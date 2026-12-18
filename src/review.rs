@@ -1,0 +1,3537 @@
+//! Review in mallee: its files at the left by folder, a file's diff at the right with the findings
+//! under their lines, all moved about as vim does and said through the review's verbs (add, reply,
+//! resolve, reopen, read), the same ones `mallee review` takes.
+//! p picks what to review: this worktree, a review kept here, or a pull request (mallee review open --pr).
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
+use ratatui::Frame;
+
+/// the review crate's: a review's files, and a file's lines
+pub use mallee_review::{File, Row};
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Finding {
+    pub id: String,
+    pub file: String,
+    pub line: u64,
+    pub state: String,
+    pub kind: String,
+    pub first: String,
+    /// who said it first
+    pub by: String,
+    /// what was said after it: (who, words)
+    pub replies: Vec<(String, String)>,
+    /// the lines it suggests in place of its own
+    pub suggest: String,
+    pub severity: String,
+    /// who it is for, as the review keeps it ("" everyone, "me", an agent): what a new one is filed with
+    pub for_who: String,
+    /// on GitHub too (the review keeps where): posted, or pulled from it
+    pub remote: bool,
+    /// who it is from and for as you say it, and where it sits for you: the review's sender, to and tray
+    pub sender: String,
+    pub to: String,
+    pub tray: String,
+    /// a claimed fix whose diff the review kept
+    pub has_evidence: bool,
+}
+
+impl From<&mallee_review::Thread> for Finding {
+    fn from(t: &mallee_review::Thread) -> Finding {
+        Finding {
+            id: t.id.clone(),
+            file: t.file.clone(),
+            line: t.line,
+            state: t.state.clone(),
+            kind: t.kind.clone(),
+            first: t.first.clone(),
+            by: t.posts.first().map(|p| p.author.clone()).unwrap_or_default(),
+            replies: t.posts.iter().skip(1).map(|p| (p.author.clone(), p.body.clone())).collect(),
+            suggest: t.suggest.clone(),
+            severity: t.severity.clone(),
+            for_who: t.for_.clone(),
+            remote: t.on_github(),
+            sender: t.sender.clone(),
+            to: t.to.clone(),
+            tray: t.tray.clone(),
+            has_evidence: t.has_evidence,
+        }
+    }
+}
+
+impl Finding {
+    /// Its tray's place in the issues panel: waiting for you, going out, just you, done.
+    pub fn tray_at(&self) -> usize {
+        ["for_you", "going_out", "just_you", "done"].iter().position(|t| *t == self.tray).unwrap_or(if self.state == "open" { 1 } else { 3 })
+    }
+}
+
+
+/// What a line of the diff side is: a row of the file, or a finding under one.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Item {
+    Row(usize),
+    Finding(String),
+    /// unchanged rows folded away: [from, to)
+    Fold(usize, usize),
+}
+
+/// Unchanged rows kept beside a change; a longer run of them is folded.
+const CONTEXT: usize = 3;
+/// The fewest rows worth folding.
+const FOLD_MIN: usize = 4;
+
+/// The runs of a file's rows that fold: unchanged rows with nothing said of them, beyond the CONTEXT
+/// rows next to a change, unless opened (by the row they start at) or all are.
+pub fn folds(rows: &[Row], open: &HashSet<usize>, all: bool) -> Vec<(usize, usize)> {
+    if all {
+        return vec![];
+    }
+    let quiet = |r: &Row| r.kind == "context" && r.threads.is_empty();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < rows.len() {
+        if !quiet(&rows[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < rows.len() && quiet(&rows[i]) {
+            i += 1;
+        }
+        let a = if start == 0 { 0 } else { start + CONTEXT };
+        let b = if i == rows.len() { i } else { i.saturating_sub(CONTEXT) };
+        if b >= a + FOLD_MIN && !open.contains(&a) {
+            out.push((a, b));
+        }
+    }
+    out
+}
+
+/// Words a comment can start from: 1 to 5 on an empty one.
+pub const QUICK: [&str; 5] = ["nit: ", "question: why is this needed?", "issue: this needs a test", "suggestion: could this be simpler?", "praise: looks good"];
+
+/// Something to review: a review kept here (its slug), or what the review opens (its words: a pull
+/// request, the last commit, this branch).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Target {
+    pub slug: String,
+    /// not reviewed yet: what the review opens for it
+    pub open: Option<mallee_review::Open>,
+    pub pr: Option<u64>,
+    pub label: String,
+    pub kind: String,
+}
+
+/// The review's overview, read top down as Settings' grouped lists: its title and verdict, what
+/// it is about, then each group's lines on a shade, the one in hand lit, where each points at the right.
+fn draw_home(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
+    let w = area.width as usize;
+    let at = |y: u16| Rect { x: area.x, y: area.y + y, width: area.width, height: 1 };
+    let verdict = if r.verdict.is_empty() { "no verdict yet".to_string() } else { r.verdict.clone() };
+    frame.render_widget(Paragraph::new(Line::from(vec![Span::styled(format!("  {}", r.label), Style::new().bold()), Span::styled(format!("   {verdict}"), dim()), Span::styled(if r.busy > 0 { "   ⋯" } else { "" }, Style::new().fg(Color::Yellow))])), at(1));
+    let read = r.files.iter().filter(|f| f.read).count();
+    let open = r.findings.iter().filter(|f| f.state == "open").count();
+    frame.render_widget(Paragraph::new(Line::styled(format!("  {} · {read} read · {open} open{}", files(r.files.len()), if r.path.is_empty() { String::new() } else { format!(" · a tour of {}", r.path.len()) }), dim())), at(2));
+    let card = w.saturating_sub(6);
+    let mut y = 4;
+    // what it is about: the summary written for whoever reads it, and a pull request's own words (their first lines)
+    let mut about: Vec<Line> = vec![];
+    for l in wrapped(&r.summary, card.saturating_sub(2)).into_iter().filter(|l| !l.is_empty()).take(4) {
+        about.push(Line::raw(format!("    {l}")));
+    }
+    if let Some(d) = &r.description {
+        about.push(Line::from(vec![Span::styled(format!("    #{} {}", d.number, d.title), Style::new().bold()), Span::styled(format!("  by {}", d.author), dim())]));
+        let body: String = d.body.lines().filter(|l| !l.trim_start().starts_with("<!--") && !l.trim().is_empty()).take(3).collect::<Vec<_>>().join(" ");
+        for l in wrapped(&body, card.saturating_sub(2)).into_iter().take(3) {
+            about.push(Line::styled(format!("    {l}"), dim()));
+        }
+        about.push(Line::styled("    P reads its GitHub threads in", dim()));
+    }
+    for l in about {
+        frame.render_widget(Paragraph::new(l), at(y));
+        y += 1;
+    }
+    if y > 4 {
+        y += 1;
+    }
+    let mut group = "";
+    let mut hits = r.hits.borrow_mut();
+    hits.clear();
+    for (i, (g, _, left, right)) in r.home_lines().into_iter().enumerate() {
+        if y + 3 >= area.height {
+            break;
+        }
+        if g != group {
+            if !group.is_empty() {
+                y += 1;
+            }
+            group = g;
+            frame.render_widget(Paragraph::new(Line::styled(format!("    {g}"), dim())), at(y));
+            y += 1;
+        }
+        let room = card.saturating_sub(right.chars().count() + 6);
+        let held = i == r.home_at;
+        let bg = if held { Color::Indexed(if focused { 24 } else { 239 }) } else { Color::Indexed(235) };
+        let line = Line::from(vec![
+            Span::raw("  "),
+            Span::styled(format!("{:<room$}", cut(&left, room)), if held { Style::new().bold() } else { Style::new() }),
+            // on the held row's blue, dim grey is unreadable
+            Span::styled(format!("  {right} ›"), if held && focused { Style::new().fg(Color::Gray) } else { dim() }),
+        ]);
+        frame.render_widget(Paragraph::new(line).style(Style::new().bg(bg)), Rect { x: area.x + 3, y: area.y + y, width: card as u16, height: 1 });
+        hits.push((Rect { x: 3, y: area.y + y, width: card as u16, height: 1 }, Hit::Home(i)));
+        y += 1;
+    }
+    if r.home_lines().is_empty() {
+        frame.render_widget(Paragraph::new(Line::styled("    nothing in this review yet", dim())), at(y));
+    }
+    let hint = match (&r.mode, &r.writing) {
+        // a gate being judged: what is written, on the hint's line
+        (Mode::Gate(name), Some(wr)) => Line::from(vec![
+            Span::styled(format!("  judge {name}: "), Style::new().bold()),
+            Span::raw(wr.clone()),
+            Span::styled("▍", Style::new().fg(Color::Cyan)),
+            Span::styled(if wr.is_empty() { "  pass, warn or fail, then why · ↵ · esc" } else { "  ↵ · esc" }, dim()),
+        ]),
+        _ => Line::from(vec![Span::styled("  ↑↓ ", Style::new().bold()), Span::styled("choose   ", dim()), Span::styled("↵ ", Style::new().bold()), Span::styled("open   ", dim()), Span::styled("tab ", Style::new().bold()), Span::styled("the files   ", dim()), Span::styled("esc", Style::new().bold())]),
+    };
+    frame.render_widget(Paragraph::new(hint), at(area.height.saturating_sub(1)));
+    if !r.note.is_empty() {
+        frame.render_widget(Paragraph::new(Line::styled(format!("  {}", r.note), Style::new().fg(Color::Yellow))), at(area.height.saturating_sub(2)));
+    }
+}
+
+/// A checklist an agent judged the change by: a head with how many hold, then each item,
+/// its mark, why and where it says so, the one in hand lit.
+fn draw_checklist(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
+    let w = area.width as usize;
+    let at = |y: u16| Rect { x: area.x, y: area.y + y, width: area.width, height: 1 };
+    let hold = r.checks.iter().filter(|c| c.mark == '✓').count();
+    let head = Style::new().bg(Color::Indexed(236));
+    frame.render_widget(Paragraph::new(Line::from(vec![
+        Span::styled(format!(" {} ", r.label), head.bold()),
+        Span::styled(format!(" {} asked · {hold} hold · {} to look at", r.checks.len(), r.checks.len() - hold), head),
+        Span::styled(" ".repeat(w), head),
+    ])), at(0));
+    let what_w = r.checks.iter().map(|c| c.what.chars().count()).max().unwrap_or(0).clamp(12, 30);
+    let mut y = 2;
+    for (i, c) in r.checks.iter().enumerate() {
+        if y + 2 >= area.height {
+            break;
+        }
+        let colour = match c.mark { '✓' => Color::Green, '!' => Color::Yellow, _ => Color::Red };
+        let look = c.mark != '✓';
+        let room = w.saturating_sub(what_w + 10 + c.at.chars().count());
+        let why: String = if c.why.chars().count() > room { c.why.chars().take(room.saturating_sub(1)).collect::<String>() + "…" } else { c.why.clone() };
+        let line = Line::from(vec![
+            Span::styled(format!("  {}  ", c.mark), Style::new().fg(colour).bold()),
+            Span::styled(format!("{:<what_w$}  ", c.what), if look { Style::new().bold() } else { Style::new() }),
+            Span::styled(format!("{why:<room$}  "), if look { Style::new() } else { Style::new().fg(Color::DarkGray) }),
+            Span::styled(c.at.clone(), Style::new().fg(Color::Indexed(117))),
+        ]);
+        let line = if i == r.at { line.style(Style::new().bg(Color::Indexed(if focused { 238 } else { 236 }))) } else { line };
+        frame.render_widget(Paragraph::new(line), at(y));
+        y += 1;
+    }
+    let hint = Line::from(vec![Span::styled("  ↑↓ ", Style::new().bold()), Span::styled("an item   ", Style::new().fg(Color::DarkGray)), Span::styled("↵ ", Style::new().bold()), Span::styled("where it says so   ", Style::new().fg(Color::DarkGray)), Span::styled("esc", Style::new().bold())]);
+    frame.render_widget(Paragraph::new(hint), at(area.height.saturating_sub(1)));
+    if !r.note.is_empty() {
+        frame.render_widget(Paragraph::new(Line::styled(format!("  {}", r.note), Style::new().fg(Color::Yellow))), at(area.height.saturating_sub(2)));
+    }
+}
+
+/// The tour's head while the walk is on a stop: which stop of how many and its part, a dot
+/// for each, then the stops around it (those passed ticked, it lit), each with why it is one.
+fn tour_lines(path: &[Stop], k: usize, w: usize) -> Vec<Line<'static>> {
+    let amber = Style::new().fg(Color::Yellow);
+    let n = path.len();
+    // which stop of how many, and its part, are in the breadcrumb and the line of how far through above
+    let mut out = vec![];
+    let shown = n.min(5);
+    let start = k.saturating_sub(2).min(n - shown);
+    for (i, st) in path.iter().enumerate().skip(start).take(shown) {
+        let on = i == k;
+        let at = format!("   {}", st.where_());
+        let room = w.saturating_sub(10 + at.chars().count());
+        let why: String = if st.why.chars().count() > room { st.why.chars().take(room.saturating_sub(1)).collect::<String>() + "…" } else { st.why.clone() };
+        let line = Line::from(vec![
+            Span::styled(if on { " › " } else { "   " }, amber),
+            Span::styled(if i < k { "✓ " } else { "  " }, Style::new().fg(Color::Green)),
+            Span::styled(format!("{:<3}", i + 1), Style::new().fg(Color::DarkGray)),
+            Span::styled(why, if on { Style::new().bold() } else { Style::new().fg(Color::Gray) }),
+            Span::styled(at, Style::new().fg(Color::DarkGray)),
+        ]);
+        out.push(if on { line.style(Style::new().bg(Color::Indexed(237))) } else { line });
+    }
+    out.push(Line::from(vec![Span::styled("   ]p ", Style::new().bold()), Span::styled("next stop   ", Style::new().fg(Color::DarkGray)), Span::styled("[p ", Style::new().bold()), Span::styled("back", Style::new().fg(Color::DarkGray))]));
+    out
+}
+
+/// A stop on the reading path: where, why, and which part of the change it is in.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Stop {
+    pub file: String,
+    pub line: u64,
+    pub old: bool,
+    pub part: String,
+    pub why: String,
+}
+
+impl Stop {
+    fn where_(&self) -> String {
+        format!("{}:{}", self.file, self.line)
+    }
+}
+
+fn stops(path: &[mallee_review::Stop]) -> Vec<Stop> {
+    path.iter().map(|p| Stop { file: p.file.clone(), line: p.line, old: p.side == "old", part: p.part.clone(), why: p.why.clone() }).collect()
+}
+
+/// Where the cursor goes once a file's rows are here.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Land {
+    First,
+    Last,
+    /// the file's last line (come to from the next file going up)
+    End,
+    /// a line of the file, on its old side (true) or its new
+    Line(u64, bool),
+}
+
+/// What the words being written become.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Mode {
+    /// a finding on the lines in hand, or a reply to the finding in hand
+    Comment,
+    /// a change asked of the agent
+    Ask,
+    /// a reply to a finding (its id)
+    Reply(String),
+    /// why the finding (its id) will not be fixed
+    WontFix(String),
+    /// a gate (its name) judged: pass, warn or fail, then why
+    Gate(String),
+    /// a claimed fix (its id) sent back: why it does not hold
+    SendBack(String),
+}
+
+/// A comment's type and severity, cycled in the composer (⌃T, ⌃G); the first is none said.
+pub const TYPES: [&str; 6] = ["", "issue", "suggestion", "question", "note", "praise"];
+pub const SEVERITIES: [&str; 5] = ["", "blocker", "major", "minor", "nit"];
+
+/// What a click on the review lands on.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Hit {
+    Stop(usize),
+    Tree(usize),
+    Item(usize),
+    Preview(usize, Item),
+    Pick(usize),
+    Picker,
+    /// a line of the overview
+    Home(usize),
+}
+
+/// What mallee asks of the review, one after another on the review's own thread (writes keep their order).
+#[derive(Debug)]
+enum Job {
+    /// the review's files, findings and verdict
+    State(String),
+    /// a verb (add, reply, resolve, verdict…) on a review, then the state it leaves
+    Say(String, Vec<String>),
+    /// the review opens something to review (the worktree, a commit, a pull request); it is then its current one
+    Open(mallee_review::Open),
+    /// what there is to review
+    Pick,
+    /// the review looks at the worktree again (an agent is changing it), then its state
+    Refresh(String, bool),
+    /// a reading path drafted from the change, kept nowhere
+    Propose(String),
+    /// the repository's rules, and the pull request's description when it is one (the review's slug, is it a pr)
+    Extras(String, bool),
+    /// the diff behind a claimed fix (the review, the finding)
+    Evidence(String, String),
+}
+
+/// What the review answered, for `Review::poll`.
+#[derive(Debug)]
+enum Done {
+    Unchanged,
+    State(String, Result<mallee_review::State, String>),
+    Said(Result<String, String>),
+    Opened(Result<mallee_review::State, String>),
+    Picked(Vec<Target>),
+    /// a file's rows (review, path), fetched on a thread of its own
+    File(String, String, Result<Vec<Row>, String>),
+    /// a reading path drafted from the change (not kept: the review's own is drawn when there is one)
+    Path(Vec<Stop>),
+    Extras(String, Vec<mallee_review::Rule>, Option<mallee_review::Description>),
+    Evidence(String, String),
+    /// an image the review changes (review, path), read and made small enough to draw
+    Image(String, String, Option<image::RgbaImage>),
+}
+
+/// Whether a path is an image mallee draws in the stream.
+pub(crate) fn is_image(path: &str) -> bool {
+    let ext = path.rsplit_once('.').map_or("", |(_, e)| e).to_ascii_lowercase();
+    matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp")
+}
+
+/// An image as the review has it (`rev:path` in git, or the file in the checkout when `rev` is empty),
+/// made no bigger than 96×64 pixels: half blocks draw two a cell, so 96 columns and 32 rows at most.
+fn read_image(checkout: &std::path::Path, rev: &str, path: &str) -> Option<(image::RgbaImage, String)> {
+    let bytes = if rev.is_empty() {
+        std::fs::read(checkout.join(path)).ok()?
+    } else {
+        let o = Command::new("git").current_dir(checkout).args(["show", &format!("{rev}:{path}")]).stdin(Stdio::null()).output().ok()?;
+        o.status.success().then_some(o.stdout)?
+    };
+    let img = image::load_from_memory(&bytes).ok()?;
+    let size = format!("{}×{}", img.width(), img.height());
+    // fine enough for kitty's graphics to draw it exactly; for blocks, small
+    let most = if kitty() { 1600 } else { 192 };
+    let img = if img.width() > most || img.height() > most { img.thumbnail(most, most) } else { img };
+    Some((img.to_rgba8(), size))
+}
+
+/// An image file in half blocks, no wider than `w` cells and no taller than `rows`; none when it cannot be
+/// read. Each is decoded once and kept, made small, for mallee's run.
+// ponytail: kept for mallee's run, never let go; a cap if threads with hundreds of pictures come
+pub fn picture(path: &str, w: usize, rows: usize) -> Option<Vec<Line<'static>>> {
+    use std::sync::{Arc, Mutex, OnceLock};
+    static KEPT: OnceLock<Mutex<HashMap<String, Option<Arc<image::RgbaImage>>>>> = OnceLock::new();
+    let kept = KEPT.get_or_init(Default::default);
+    let img = kept.lock().unwrap().get(path).cloned();
+    let img = match img {
+        Some(img) => img?,
+        None => {
+            // only ever made smaller: a small picture stays its own size
+            // kept fine enough for the terminal to draw it exactly (kitty's graphics), made smaller only past that
+            let img = image::open(path).ok().map(|i| if i.width() > 1600 || i.height() > 1600 { i.thumbnail(1600, 1600) } else { i }).map(|i| Arc::new(i.to_rgba8()));
+            let mut kept = kept.lock().unwrap();
+            // up to 10 MB each, decoded: a thread of a thousand pictures held 300 MB of them, where the thread keeps
+            // each one's lines laid out already. What could not be opened stays known; only so many pictures do.
+            // ponytail: the lot let go past 4 (40 MB at most), an LRU if a thread's pictures are decoded again too often
+            if img.is_some() && kept.values().filter(|i| i.is_some()).count() >= 4 { kept.retain(|_, i| i.is_none()); }
+            kept.insert(path.to_string(), img.clone());
+            img?
+        }
+    };
+    Some(if kitty() { placeholders(path, &img, w, rows) } else { blocks(&img, w, rows) })
+}
+
+/// An image in quadrant blocks, no wider than `w` cells and no taller than `rows`.
+fn blocks(img: &image::RgbaImage, w: usize, rows: usize) -> Vec<Line<'static>> {
+    // no taller than `rows`: as wide as that allows, at most `w`
+    let cols = (img.width() as usize).div_ceil(2).min(w.saturating_sub(6)).max(1);
+    let tall = (img.height() as usize * cols).div_ceil(2 * img.width().max(1) as usize).max(1);
+    let wide = if tall > rows { (cols * rows / tall).max(1) } else { cols };
+    let mut lines = image_lines(img, wide);
+    for l in &mut lines {
+        l.spans.remove(0); // the stream's indent: the thread has its own gutter
+    }
+    lines
+}
+
+/// Whether the terminal draws kitty's graphics placed by Unicode placeholders (Herdr's ghostty, kitty,
+/// WezTerm), so a picture is shown exactly; MALLEE_IMAGES=blocks draws them in blocks anyway, as tmux needs.
+/// Whether kitty's pictures are drawn here: in kitty, Ghostty, WezTerm, Herdr and Rex, which draw them, and
+/// through tmux in front of one of them (`through_tmux`).
+fn kitty() -> bool {
+    // tests read the same in any terminal (kitty's own are tested by placeholders() itself)
+    if cfg!(test) {
+        return false;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let v = |k| std::env::var(k).unwrap_or_default();
+        v("MALLEE_IMAGES") != "blocks" && v("TMUX").is_empty() && (matches!(v("TERM_PROGRAM").as_str(), "ghostty" | "kitty" | "WezTerm") || !v("KITTY_WINDOW_ID").is_empty() || v("TERM").contains("kitty") || !v("REX_BLOCK").is_empty())
+    }) || through_tmux()
+}
+
+/// Inside tmux, in front of a terminal that draws kitty's pictures (kitty, Ghostty), with tmux letting
+/// them pass (allow-passthrough): the placeholders are text tmux keeps, and what places the pictures goes
+/// through it wrapped (`for_tmux`). Asked again every few seconds: the terminal in front can come later (a
+/// session begun detached, attached from kitty after) or change, and what tmux passed on while none was
+/// there was lost, so a new one in front is sent every picture again.
+fn through_tmux() -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static ON: AtomicBool = AtomicBool::new(false);
+    static WATCH: std::sync::Once = std::sync::Once::new();
+    if std::env::var_os("TMUX").is_none() || std::env::var("MALLEE_IMAGES").is_ok_and(|v| v == "blocks") {
+        return false;
+    }
+    // asked off the frame (tmux answers slowly on a busy machine): a frame never waits for it
+    WATCH.call_once(|| {
+        std::thread::spawn(|| {
+            let ask = |what: &[&str]| Command::new("tmux").args(what).stdin(Stdio::null()).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+            let pane = std::env::var("TMUX_PANE").unwrap_or_default();
+            let mut was = String::new();
+            loop {
+                let passes = matches!(ask(&["show", "-gv", "allow-passthrough"]).as_str(), "on" | "all");
+                // tmux 3.2a can exit when display evaluates client_created on a detached session.
+                let front = if passes {
+                    ask(&["list-clients", "-t", &pane, "-F", "#{client_termname} #{client_tty} #{client_created}"])
+                } else {
+                    String::new()
+                };
+                let on = front.contains("kitty") || front.contains("ghostty");
+                if on && front != was {
+                    send_again();
+                }
+                ON.store(on, Ordering::Relaxed);
+                was = front;
+                std::thread::sleep(std::time::Duration::from_secs(5));
+            }
+        });
+    });
+    ON.load(Ordering::Relaxed)
+}
+
+/// kitty's graphics escape as tmux passes it on: in its passthrough, each ESC doubled.
+fn for_tmux(escape: &str) -> String {
+    format!("\x1bPtmux;{}\x1b\\", escape.replace('\x1b', "\x1b\x1b"))
+}
+
+/// Whether pictures are drawn now (inside tmux this can change: a kitty attached, or gone).
+pub fn pictures() -> bool {
+    kitty()
+}
+
+/// A cell's height over its width, as the terminal says (2 where it says nothing).
+fn cell_shape() -> f32 {
+    ratatui::crossterm::terminal::window_size().ok().filter(|s| s.width > 0 && s.height > 0 && s.columns > 0 && s.rows > 0).map_or(2.0, |s| (s.height as f32 / s.rows as f32) / (s.width as f32 / s.columns as f32))
+}
+
+/// kitty's marks for a placeholder's row and column (rowcolumn-diacritics.txt): the nth mark is n.
+const MARKS: &str = "\u{305}\u{30D}\u{30E}\u{310}\u{312}\u{33D}\u{33E}\u{33F}\u{346}\u{34A}\u{34B}\u{34C}\u{350}\u{351}\u{352}\u{357}\u{35B}\u{363}\u{364}\u{365}\u{366}\u{367}\u{368}\u{369}\u{36A}\u{36B}\u{36C}\u{36D}\u{36E}\u{36F}\u{483}\u{484}\u{485}\u{486}\u{487}\u{592}\u{593}\u{594}\u{595}\u{597}\u{598}\u{599}\u{59C}\u{59D}\u{59E}\u{59F}\u{5A0}\u{5A1}\u{5A8}\u{5A9}\u{5AB}\u{5AC}\u{5AF}\u{5C4}\u{610}\u{611}\u{612}\u{613}\u{614}\u{615}\u{616}\u{617}\u{657}\u{658}\u{659}\u{65A}\u{65B}\u{65D}\u{65E}\u{6D6}\u{6D7}\u{6D8}\u{6D9}\u{6DA}\u{6DB}\u{6DC}\u{6DF}\u{6E0}\u{6E1}\u{6E2}\u{6E4}\u{6E7}\u{6E8}\u{6EB}\u{6EC}\u{730}\u{732}\u{733}\u{735}\u{736}\u{73A}\u{73D}\u{73F}\u{740}\u{741}\u{743}\u{745}\u{747}\u{749}\u{74A}\u{7EB}\u{7EC}\u{7ED}\u{7EE}\u{7EF}\u{7F0}\u{7F1}\u{7F3}\u{816}\u{817}\u{818}\u{819}\u{81B}\u{81C}\u{81D}\u{81E}\u{81F}\u{820}\u{821}\u{822}\u{823}\u{825}\u{826}\u{827}\u{829}\u{82A}\u{82B}\u{82C}\u{82D}\u{951}\u{953}\u{954}\u{F82}\u{F83}\u{F86}\u{F87}\u{135D}\u{135E}\u{135F}\u{17DD}\u{193A}\u{1A17}\u{1A75}\u{1A76}\u{1A77}\u{1A78}\u{1A79}\u{1A7A}\u{1A7B}\u{1A7C}\u{1B6B}\u{1B6D}\u{1B6E}\u{1B6F}\u{1B70}\u{1B71}\u{1B72}\u{1B73}\u{1CD0}\u{1CD1}\u{1CD2}\u{1CDA}\u{1CDB}\u{1CE0}\u{1DC0}\u{1DC1}\u{1DC3}\u{1DC4}\u{1DC5}\u{1DC6}\u{1DC7}\u{1DC8}\u{1DC9}\u{1DCB}\u{1DCC}\u{1DD1}\u{1DD2}\u{1DD3}\u{1DD4}\u{1DD5}\u{1DD6}\u{1DD7}\u{1DD8}\u{1DD9}\u{1DDA}\u{1DDB}\u{1DDC}\u{1DDD}\u{1DDE}\u{1DDF}\u{1DE0}\u{1DE1}\u{1DE2}\u{1DE3}\u{1DE4}\u{1DE5}\u{1DE6}\u{1DFE}\u{20D0}\u{20D1}\u{20D4}\u{20D5}\u{20D6}\u{20D7}\u{20DB}\u{20DC}\u{20E1}\u{20E7}\u{20E9}\u{20F0}\u{2CEF}\u{2CF0}\u{2CF1}\u{2DE0}\u{2DE1}\u{2DE2}\u{2DE3}\u{2DE4}\u{2DE5}\u{2DE6}\u{2DE7}\u{2DE8}\u{2DE9}\u{2DEA}\u{2DEB}\u{2DEC}\u{2DED}\u{2DEE}\u{2DEF}\u{2DF0}\u{2DF1}\u{2DF2}\u{2DF3}\u{2DF4}\u{2DF5}\u{2DF6}\u{2DF7}\u{2DF8}\u{2DF9}\u{2DFA}\u{2DFB}\u{2DFC}\u{2DFD}\u{2DFE}\u{2DFF}\u{A66F}\u{A67C}\u{A67D}\u{A6F0}\u{A6F1}\u{A8E0}\u{A8E1}\u{A8E2}\u{A8E3}\u{A8E4}\u{A8E5}\u{A8E6}\u{A8E7}\u{A8E8}\u{A8E9}\u{A8EA}\u{A8EB}\u{A8EC}\u{A8ED}\u{A8EE}\u{A8EF}\u{A8F0}\u{A8F1}\u{AAB0}\u{AAB2}\u{AAB3}\u{AAB7}\u{AAB8}\u{AABE}\u{AABF}\u{AAC1}\u{FE20}\u{FE21}\u{FE22}\u{FE23}\u{FE24}\u{FE25}\u{FE26}\u{10A0F}\u{10A38}\u{1D185}\u{1D186}\u{1D187}\u{1D188}\u{1D189}\u{1D1AA}\u{1D1AB}\u{1D1AC}\u{1D1AD}\u{1D242}\u{1D243}\u{1D244}";
+
+/// What is still to be sent to the terminal: images to place, each once, by kitty's graphics protocol.
+static SENDING: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// The images placed so far, as (path, columns, rows): the id each was placed under, what was sent for it
+/// (made once: a screenshot's PNG takes a while), and whether the terminal has it now.
+type Placed = HashMap<(String, usize, usize), (u32, std::sync::Arc<String>, bool)>;
+fn sent() -> &'static std::sync::Mutex<Placed> {
+    static SENT: std::sync::OnceLock<std::sync::Mutex<Placed>> = std::sync::OnceLock::new();
+    SENT.get_or_init(Default::default)
+}
+
+/// Takes what is to be sent to the terminal before its next frame (mallee writes it as it is).
+/// The terminal may have let go of what was sent (a pane hidden, a resize): every picture is sent again
+/// the next time it is drawn.
+pub fn send_again() {
+    for p in sent().lock().unwrap().values_mut() {
+        p.2 = false;
+    }
+}
+
+pub fn kitty_sending() -> String {
+    std::mem::take(&mut *SENDING.lock().unwrap())
+}
+
+/// "1 file", "3 files".
+fn files(n: usize) -> String {
+    if n == 1 { "1 file".into() } else { format!("{n} files") }
+}
+
+/// A review's name with each whole commit id cut to its first 9 characters, as git shows them.
+fn short_commits(label: &str) -> String {
+    let mut out = String::new();
+    let mut run = String::new();
+    for c in label.chars().chain(std::iter::once(' ')) {
+        if c.is_ascii_hexdigit() {
+            run.push(c);
+            continue;
+        }
+        out += if run.len() == 40 { &run[..9] } else { &run };
+        run.clear();
+        out.push(c);
+    }
+    out.pop();
+    out
+}
+
+/// An image placed for kitty's graphics in `cols` × `rows` cells: sent once (as PNG, in 4096-byte pieces,
+/// a virtual placement the placeholders show), then its id.
+fn place(path: &str, img: &image::RgbaImage, cols: usize, rows: usize) -> u32 {
+    let mut sent = sent().lock().unwrap();
+    let key = (path.to_string(), cols, rows);
+    // each picture keeps its id; sent again (after send_again) as it was made
+    let encode = |id: u32| {
+        let mut png = Vec::new();
+        let mut text = String::new();
+        if img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).is_ok() {
+            let pieces: Vec<&[u8]> = png.chunks(3072).collect();
+            for (i, piece) in pieces.iter().enumerate() {
+                let head = if i == 0 { format!("i={id},a=T,U=1,f=100,t=d,c={cols},r={rows},") } else { String::new() };
+                let escape = format!("\x1b_Gq=2,{head}m={};{}\x1b\\", u8::from(i + 1 < pieces.len()), crate::nav::base64(piece));
+                text.push_str(&if through_tmux() { for_tmux(&escape) } else { escape });
+            }
+        }
+        std::sync::Arc::new(text)
+    };
+    let (id, escapes) = match sent.get(&key) {
+        Some((id, _, true)) => return *id,
+        Some((id, escapes, false)) if !escapes.is_empty() => (*id, escapes.clone()),
+        Some((id, _, false)) => (*id, encode(*id)),
+        // ids in the foreground's 24 bits, none of them 0
+        None => { let id = 0x4b_0000 + sent.len() as u32 + 1; (id, encode(id)) }
+    };
+    // a picture's PNG kept to send again is MBs: only the latest few are, the rest made again if needed
+    // ponytail: the lot let go past 16, an LRU if pictures are sent again often enough to be slow
+    if sent.values().filter(|p| !p.1.is_empty()).count() >= 16 {
+        for p in sent.values_mut() { p.1 = Default::default(); }
+    }
+    SENDING.lock().unwrap().push_str(&escapes);
+    sent.insert(key, (id, escapes, true));
+    id
+}
+
+/// An image as kitty's Unicode placeholders, as large as it is (in the terminal's cells), at most `w`
+/// across and `rows` down: each cell U+10EEEE marked with its row and column, its colour the image's id.
+fn placeholders(path: &str, img: &image::RgbaImage, w: usize, rows: usize) -> Vec<Line<'static>> {
+    let (iw, ih) = (img.width().max(1) as f32, img.height().max(1) as f32);
+    let shape = cell_shape();
+    let cell_w = ratatui::crossterm::terminal::window_size().ok().filter(|s| s.width > 0 && s.columns > 0).map_or(10.0, |s| s.width as f32 / s.columns as f32);
+    let most = MARKS.chars().count();
+    let mut cols = ((iw / cell_w).ceil() as usize).clamp(1, w.max(1)).min(most);
+    let mut down = ((ih * cols as f32 / (iw * shape)).round() as usize).max(1);
+    if down > rows.min(most) {
+        cols = ((cols * rows.min(most)) / down).max(1);
+        down = rows.min(most);
+    }
+    let id = place(path, img, cols, down);
+    let colour = Color::Rgb((id >> 16) as u8, (id >> 8) as u8, id as u8);
+    let mark = |n: usize| MARKS.chars().nth(n).unwrap_or('\u{305}');
+    (0..down)
+        .map(|y| {
+            let mut row = String::new();
+            for x in 0..cols {
+                row.push('\u{10EEEE}');
+                row.push(mark(y));
+                row.push(mark(x));
+            }
+            Line::from(Span::styled(row, Style::new().fg(colour)))
+        })
+        .collect()
+}
+
+/// An image in the review's stream, under its row, indented as its code is: exactly where the terminal
+/// draws kitty's graphics (`rows` at most), else in blocks.
+fn in_stream(path: &str, img: &image::RgbaImage, w: usize, rows: usize) -> Vec<Line<'static>> {
+    if !kitty() {
+        return image_lines(img, w);
+    }
+    // the same path changed (a review read again) is another picture: a few of its pixels tell them apart
+    let mark: u64 = img.as_raw().iter().step_by(97).map(|b| *b as u64).sum();
+    let key = format!("{path}#{}x{}#{mark}", img.width(), img.height());
+    let mut lines = placeholders(&key, img, w, rows);
+    for l in &mut lines {
+        l.spans.insert(0, Span::raw("      "));
+    }
+    lines
+}
+
+/// Who said a turn, as a picture two cells wide in the thread's gutter (as Delta shows them): "you" your
+/// GitHub picture, round; an agent its logo. None where the terminal cannot draw it, or
+/// it is not had yet.
+pub fn mark(who: &str) -> Option<Span<'static>> {
+    use std::sync::{Mutex, OnceLock};
+    if !kitty() {
+        return None;
+    }
+    static KEPT: OnceLock<Mutex<HashMap<String, Option<image::RgbaImage>>>> = OnceLock::new();
+    let kept = KEPT.get_or_init(Default::default);
+    let img = kept.lock().unwrap().get(who).cloned();
+    let img = match img {
+        Some(img) => img?,
+        None => {
+            let img = if who == "you" { avatar() } else { logo(who) };
+            // the avatar may come later (it is fetched): not had yet is asked again
+            if img.is_some() || who != "you" {
+                kept.lock().unwrap().insert(who.to_string(), img.clone());
+            }
+            img?
+        }
+    };
+    let id = place(&format!("mark:{who}"), &img, 2, 1);
+    let mark = |n: usize| MARKS.chars().nth(n).unwrap_or('\u{305}');
+    let cells: String = (0..2).flat_map(|x| ['\u{10EEEE}', mark(0), mark(x)]).collect();
+    Some(Span::styled(cells, Style::new().fg(Color::Rgb((id >> 16) as u8, (id >> 8) as u8, id as u8))))
+}
+
+/// mallee's cache: ~/.cache/mallee/<name>.
+fn cache(name: &str) -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".cache/mallee").join(name)
+}
+
+/// Your GitHub picture, cut round; fetched once (by gh, as you) in the background, None until it is.
+fn avatar() -> Option<image::RgbaImage> {
+    let local = std::env::var_os("MALLEE_AVATAR").map(std::path::PathBuf::from);
+    let file = local.clone().unwrap_or_else(|| cache("avatar.png"));
+    if local.is_none() && !file.is_file() {
+        static ASKED: std::sync::Once = std::sync::Once::new();
+        ASKED.call_once(|| {
+            std::thread::spawn(move || {
+                let url = Command::new("gh").args(["api", "user", "--jq", ".avatar_url"]).stdin(Stdio::null()).output().ok().filter(|o| o.status.success());
+                let Some(url) = url.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|u| u.starts_with("https://")) else { return };
+                let sep = if url.contains('?') { '&' } else { '?' };
+                let Ok(out) = Command::new("curl").args(["-fsSL", "--max-time", "10", "--max-filesize", "4194304"])
+                    .arg(format!("{url}{sep}s=64")).stdin(Stdio::null()).output() else { return };
+                if !out.status.success() { return; }
+                let Ok(image) = image::load_from_memory(&out.stdout) else { return };
+                let _ = std::fs::create_dir_all(cache(""));
+                let Ok(mut tmp) = tempfile::NamedTempFile::new_in(cache("")) else { return };
+                if image.thumbnail(64, 64).write_to(&mut tmp, image::ImageFormat::Png).is_ok() {
+                    let _ = tmp.persist_noclobber(file);
+                }
+            });
+        });
+        return None;
+    }
+    let mut img = image::ImageReader::open(&file).ok()?.with_guessed_format().ok()?.decode().ok()?.thumbnail(64, 64).to_rgba8();
+    let (w, h) = img.dimensions();
+    let (cx, cy, r) = (w as f32 / 2.0, h as f32 / 2.0, w.min(h) as f32 / 2.0);
+    for (x, y, p) in img.enumerate_pixels_mut() {
+        if (x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2) > r * r {
+            p[3] = 0;
+        }
+    }
+    Some(img)
+}
+
+/// koala's face, the agent who lives in mallee: its pixels, # fur, o inside the ears, e eyes, N nose.
+pub const MALLEE: [&str; 10] = [
+    ".###......###.",
+    "#ooo#....#ooo#",
+    "#ooo######ooo#",
+    "#oo########oo#",
+    ".############.",
+    ".###e####e###.",
+    ".#####NN#####.",
+    "..####NN####..",
+    "...###NN###...",
+    "....######....",
+];
+
+/// A pixel's colour in mallee's logo, as RGB; None where it is see-through.
+pub fn mallee_rgb(c: char) -> Option<[u8; 3]> {
+    match c {
+        '#' => Some([0xA9, 0xB4, 0xC0]),
+        'o' => Some([0xE9, 0xD6, 0xCC]),
+        'e' => Some([0x1E, 0x22, 0x27]),
+        'N' => Some([0x2E, 0x33, 0x3A]),
+        _ => None,
+    }
+}
+
+/// mallee's logo as a picture, each pixel 4×4 (kept sharp when drawn small).
+fn mallee_logo() -> image::RgbaImage {
+    image::RgbaImage::from_fn(14 * 4, 14 * 4, |x, y| {
+        // the 14×10 face in a 14×14 square, centred down
+        let (gx, gy) = ((x / 4) as usize, (y / 4) as i64 - 2);
+        let c = (0..10).contains(&gy).then(|| MALLEE[gy as usize].as_bytes()[gx] as char).and_then(mallee_rgb);
+        c.map_or(image::Rgba([0, 0, 0, 0]), |[r, g, b]| image::Rgba([r, g, b, 255]))
+    })
+}
+
+/// Icons ship with the binary, including on clean installations.
+fn logo(agent: &str) -> Option<image::RgbaImage> {
+    if agent == "mallee" { return Some(mallee_logo()); }
+    bundled_icon(agent)
+}
+
+// 64px renders of each agent's mark, monochrome in light ink.
+fn bundled_icon(agent: &str) -> Option<image::RgbaImage> {
+    let png: &[u8] = match agent {
+        "claude" => include_bytes!("icons/claude.png"),
+        "codex" => include_bytes!("icons/codex.png"),
+        "agy" => include_bytes!("icons/agy.png"),
+        "pi" => include_bytes!("icons/pi.png"),
+        "grok" => include_bytes!("icons/grok.png"),
+        "opencode" => include_bytes!("icons/opencode.png"),
+        _ => return None,
+    };
+    image::load_from_memory(png).ok().map(|i| i.to_rgba8())
+}
+
+#[test]
+fn all_agent_icons_ship_with_the_terminal() {
+    for name in crate::mux::AGENTS {
+        let img = bundled_icon(name).unwrap();
+        assert_eq!(img.dimensions(), (64, 64));
+        assert!(img.pixels().any(|pixel| pixel[3] != 0));
+    }
+}
+
+/// The quadrant block for four pixels lit (bit 0 top left, 1 top right, 2 bottom left, 3 bottom right):
+/// blocks every terminal font has.
+fn quadrant(bits: u8) -> char {
+    [' ', '▘', '▝', '▀', '▖', '▌', '▞', '▛', '▗', '▚', '▐', '▜', '▄', '▙', '▟', '█'][bits as usize & 15]
+}
+
+/// An image in quadrant blocks: each cell four pixels (two across, two down) in two colours, those brighter
+/// than the cell's middle drawn, the rest its ground, so it is twice as fine as half blocks. At most `w`
+/// cells wide; what is see-through shows the terminal's own ground.
+pub fn image_lines(img: &image::RgbaImage, w: usize) -> Vec<Line<'static>> {
+    let (iw, ih) = img.dimensions();
+    let cols = ((iw as usize).div_ceil(2)).min(w.max(1));
+    let scale = iw as f32 / (cols * 2) as f32;
+    // a cell is about twice as tall as wide: its two pixels down each stand for twice the image its two across do
+    let down = scale * 2.0;
+    let px_rows = ((ih as f32 / down) as usize).max(1);
+    let px = |x: usize, y: usize| -> Option<[u8; 3]> {
+        if y >= px_rows {
+            return None;
+        }
+        let p = img.get_pixel(((x as f32 * scale) as u32).min(iw - 1), ((y as f32 * down) as u32).min(ih - 1));
+        (p[3] >= 128).then_some([p[0], p[1], p[2]])
+    };
+    let light = |c: [u8; 3]| c[0] as u32 * 299 + c[1] as u32 * 587 + c[2] as u32 * 114;
+    let mean = |cs: &[[u8; 3]]| -> Option<Color> {
+        (!cs.is_empty()).then(|| {
+            let n = cs.len() as u32;
+            let sum = cs.iter().fold([0u32; 3], |a, c| [a[0] + c[0] as u32, a[1] + c[1] as u32, a[2] + c[2] as u32]);
+            Color::Rgb((sum[0] / n) as u8, (sum[1] / n) as u8, (sum[2] / n) as u8)
+        })
+    };
+    (0..px_rows.div_ceil(2))
+        .map(|cy| {
+            let mut line = vec![Span::raw("      ")];
+            for cx in 0..cols {
+                let cell: Vec<Option<[u8; 3]>> = (0..4).map(|i| px(cx * 2 + i % 2, cy * 2 + i / 2)).collect();
+                let seen: Vec<[u8; 3]> = cell.iter().flatten().copied().collect();
+                // the drawn pixels: the see-through left as ground; else those brighter than the cell's middle
+                let cut = if seen.len() < 4 { None } else { Some(seen.iter().map(|c| light(*c)).sum::<u32>() / 4) };
+                let on = |c: &Option<[u8; 3]>| match (c, cut) {
+                    (None, _) => false,
+                    (Some(_), None) => true,
+                    (Some(c), Some(m)) => light(*c) > m,
+                };
+                let bits = cell.iter().enumerate().filter(|(_, c)| on(c)).fold(0u8, |b, (i, _)| b | 1 << i);
+                let fore: Vec<[u8; 3]> = cell.iter().filter(|c| on(c)).flatten().copied().collect();
+                let back: Vec<[u8; 3]> = cell.iter().filter(|c| !on(c)).flatten().copied().collect();
+                let mut st = Style::new();
+                if let Some(c) = mean(&fore) {
+                    st = st.fg(c);
+                }
+                st = st.bg(mean(&back).unwrap_or(Color::Reset));
+                line.push(Span::styled(quadrant(bits).to_string(), st));
+            }
+            Line::from(line)
+        })
+        .collect()
+}
+
+// Porcelain alone stays "M" across successive saves. Include the changed files' times and
+// sizes, and enumerate untracked files inside new folders. Do this off the draw thread.
+fn worktree_stamp(root: &std::path::Path) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    use std::os::unix::ffi::OsStrExt;
+    let git = |args: &[&str]| Command::new("git").arg("--no-optional-locks").args(args)
+        .current_dir(root).output().ok().filter(|o| o.status.success()).map(|o| o.stdout);
+    let mut stamp = std::hash::DefaultHasher::new();
+    git(&["rev-parse", "HEAD"])?.hash(&mut stamp);
+    let status = git(&["status", "--porcelain", "-z", "--no-renames", "-uall"])?;
+    status.hash(&mut stamp);
+    for path in status.split(|&b| b == 0).filter_map(|entry| entry.get(3..)) {
+        if let Ok(m) = root.join(std::ffi::OsStr::from_bytes(path)).symlink_metadata() {
+            (m.len(), m.modified().ok()).hash(&mut stamp);
+        }
+    }
+    Some(stamp.finish())
+}
+
+fn work(root: PathBuf, jobs: Receiver<Job>, done: Sender<Done>) {
+    let reviews = mallee_review::Reviews::at(&root);
+    let state = |slug: &str| reviews.on(slug).state().map_err(|e| e.to_string());
+    let mut checked = None;
+    for job in jobs {
+        let out = match job {
+            Job::State(slug) => vec![Done::State(slug.clone(), state(&slug))],
+            Job::Say(slug, args) => {
+                // the keys' verbs said as `mallee review` would take them, in process
+                let mut words = args;
+                if !slug.is_empty() { words.extend(["-t".into(), slug.clone()]); }
+                let said = mallee_review::cli::run(&root, &words, false, String::new)
+                    .map(|out| out.trim().lines().last().unwrap_or("done").to_owned()).map_err(|e| e.to_string());
+                vec![Done::Said(said), Done::State(slug.clone(), state(&slug))]
+            }
+            Job::Open(what) => vec![Done::Opened(reviews.open(&what).map_err(|e| e.to_string()))],
+            Job::Pick => vec![Done::Picked(targets(&reviews))],
+            Job::Propose(slug) => vec![Done::Path(reviews.on(&slug).propose_path().map(|p| stops(&p)).unwrap_or_default())],
+            Job::Refresh(slug, force) => {
+                let stamp = worktree_stamp(&root).map(|s| (slug.clone(), s));
+                if !force && stamp.is_some() && checked == stamp {
+                    vec![Done::Unchanged]
+                } else {
+                    let result = mallee_review::engine::Repo::open(&root).and_then(|repo| repo.refresh_worktree(&slug))
+                        .map_err(|e| e.to_string()).and_then(|_| state(&slug));
+                    if result.is_ok() { checked = stamp; }
+                    vec![Done::State(slug, result)]
+                }
+            }
+            Job::Extras(slug, pr) => {
+                let on = reviews.on(&slug);
+                vec![Done::Extras(slug, on.rules().unwrap_or_default(), if pr { on.description().ok() } else { None })]
+            }
+            Job::Evidence(slug, id) => vec![Done::Evidence(id.clone(), reviews.on(&slug).evidence(&id).unwrap_or_else(|e| e.to_string()))],
+        };
+        for d in out {
+            if done.send(d).is_err() {
+                return;
+            }
+        }
+    }
+}
+
+/// What there is to review: the reviews kept here, the last commit and this branch, then the pull requests not among them.
+fn targets(reviews: &mallee_review::Reviews) -> Vec<Target> {
+    let root = reviews.root();
+    let mut all: Vec<Target> = reviews.list().unwrap_or_default().into_iter().map(|r| Target { slug: r.slug, open: None, pr: r.target.number, label: r.label, kind: r.kind }).collect();
+    // the last commit, and this branch against its base, by their commits (a review of HEAD would move with it)
+    let git = |args: &[&str]| Command::new("git").current_dir(root).args(args).stdin(Stdio::null()).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    let head = git(&["rev-parse", "--short", "HEAD"]);
+    if !head.is_empty() {
+        let range = format!("{head}~1..{head}");
+        if !all.iter().any(|t| t.label == range) {
+            all.push(Target { slug: String::new(), open: Some(mallee_review::Open::Range(range.clone())), pr: None, label: format!("{head} {}", git(&["log", "-1", "--format=%s"])), kind: "commit".into() });
+        }
+        let base = reviews.base().unwrap_or_default();
+        let ahead = git(&["rev-list", "--count", &format!("{base}..HEAD")]);
+        if !base.is_empty() && ahead != "0" && !ahead.is_empty() {
+            let range = format!("{base}..{head}");
+            // reviewed already: the kept review is the one listed
+            if !all.iter().any(|t| t.label == range) {
+                let commits = if ahead == "1" { "1 commit".to_string() } else { format!("{ahead} commits") };
+                all.push(Target { slug: String::new(), open: Some(mallee_review::Open::Range(range.clone())), pr: None, label: format!("{range}  ({commits} on this branch)"), kind: "branch".into() });
+            }
+        }
+    }
+    for pr in reviews.prs().unwrap_or_default() {
+        if !all.iter().any(|t| t.pr == Some(pr.number)) {
+            all.push(Target { slug: String::new(), open: Some(mallee_review::Open::Pr(pr.number)), pr: Some(pr.number), label: format!("#{} {}", pr.number, pr.title), kind: "pr".into() });
+        }
+    }
+    all
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Side {
+    Files,
+    Diff,
+}
+
+/// Where a line of the review's overview goes.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Home {
+    Stop(usize),
+    Finding(String),
+    Folder(String),
+    /// a gate, judged with ↵
+    Gate(String),
+    /// a rule of the repository's (its place in the list)
+    Rule(usize),
+}
+
+/// What a key comes to, for mallee.
+#[derive(Debug, PartialEq)]
+pub enum Out {
+    Stay,
+    Leave,
+    /// the open findings to the agent, to fix
+    Fix,
+    /// the keys to the agent beside it (i or a, as vim goes to insert)
+    Agent,
+    /// words to the agent: a change asked of it at the lines in hand
+    Ask(String),
+    /// one finding to the agent, to fix (its id)
+    FixOne(String),
+    /// lines of a file browsed, for the draft: where they are and their code
+    Attach(String),
+    /// what a checklist's item points at, to show (a finding, a file's line)
+    Show(String),
+    /// what an agent showed before (-1) or after (1) the one in hand
+    Shown(isize),
+    /// a file of the repository, at a line, in the person's editor
+    Edit(String, u64),
+}
+
+/// What an agent asked to be shown, waiting on the review's answer.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Want {
+    Finding(String),
+    Stop(usize),
+    Path,
+}
+
+#[derive(Debug)]
+pub struct Review {
+    root: PathBuf,
+    pub slug: String,
+    pub label: String,
+    /// what was judged of it, as the review says (no verdict, approved…)
+    pub verdict: String,
+    /// what the review is about, as written for the person about to read it
+    pub summary: String,
+    /// what must hold before merging, and what was judged
+    pub gates: Vec<mallee_review::Gate>,
+    /// the repository's rules, and a pull request's description, read once a review is opened (the review they are of)
+    pub rules: Vec<mallee_review::Rule>,
+    pub description: Option<mallee_review::Description>,
+    extras_of: String,
+    /// the diffs behind claimed fixes, fetched when their finding is opened
+    evidence: HashMap<String, String>,
+    pub files: Vec<File>,
+    pub findings: Vec<Finding>,
+    pub file: usize,
+    pub rows: Vec<Row>,
+    pub at: usize,
+    pub side: Side,
+    /// words being written: a finding on the line in hand, or a reply to the finding in hand
+    pub writing: Option<String>,
+    held_comment: String,
+    /// what to review, while it is picked
+    pub picking: Option<(Vec<Target>, usize)>,
+    /// the finding being filed is for the agent: its note says how it is handed over
+    pub for_agent: bool,
+    pub note: String,
+    pending: Option<char>,
+    /// the folder the tree's cursor is on (none: it is on the file in hand)
+    pub dir: Option<String>,
+    /// folders folded shut in the tree
+    pub folded: std::collections::HashSet<String>,
+    /// the tree shows only the files whose path has these words (case aside), typed after / while `filtering`
+    pub filter: String,
+    pub filtering: bool,
+    /// rows the diff had on screen last, for ⌃D ⌃U
+    page: std::cell::Cell<usize>,
+    /// where the last drawing put what can be clicked
+    pub hits: std::cell::RefCell<Vec<(Rect, Hit)>>,
+    /// the screen's column the review starts at, as last drawn
+    pub x: std::cell::Cell<u16>,
+    /// the review's work, off the keys: jobs to the review's thread, answers back (files fetched beside it)
+    jobs: Sender<Job>,
+    done: Receiver<Done>,
+    done_tx: Sender<Done>,
+    /// each file's rows as last fetched, and whether that was since the review last changed
+    cache: HashMap<String, (Vec<Row>, bool)>,
+    fetching: HashSet<String>,
+    /// jobs asked and not answered yet
+    pub busy: usize,
+    /// a file reached by n or N: its first finding (true) or last, once its rows are here
+    land: Option<Land>,
+    /// folds opened in the file in hand (by the row each starts at), or all of them
+    pub unfolded: HashSet<usize>,
+    pub all_open: bool,
+    pub shown_path: String,
+    /// the other end of a range of lines chosen with v (an item of the diff)
+    pub anchor: Option<usize>,
+    /// what the words being written become
+    pub mode: Mode,
+    /// the comment's type and severity, as cycled in the composer (indexes of TYPES, SEVERITIES)
+    pub kind: usize,
+    pub severity: usize,
+    /// findings folded to a chip at the end of their line, so the code reads unbroken
+    pub chips: bool,
+    /// the reading path (the review's, else drafted), the stop the walk is at, and its map while open
+    pub path: Vec<Stop>,
+    pub stop: Option<usize>,
+    pub map: Option<usize>,
+    /// what an agent asked to be shown before the review had answered (mallee show): shown once it has
+    pub want: Option<Want>,
+    /// a checklist an agent judged the change by (mallee show checklist)
+    pub checks: Vec<crate::show::Check>,
+    /// the overview the review opens on, and the line of it in hand
+    pub home: bool,
+    home_at: usize,
+    /// the finding opened in place, its whole conversation under its line
+    pub opened: Option<String>,
+    /// whether the files are drawn at the right (there is room for them)
+    pub tree_shown: std::cell::Cell<bool>,
+    /// the files' width, as dragged; and the column of the rule before them, as last drawn (0: none)
+    pub tree_width: Option<u16>,
+    pub rule: std::cell::Cell<u16>,
+    /// where the review's files are, and the commits it is between (head empty: the working tree)
+    checkout: PathBuf,
+    head: String,
+    base: String,
+    /// the images it changes, read (none if they could not be)
+    images: HashMap<String, Option<image::RgbaImage>>,
+    /// not a review: the repository's files to look through, each read whole, c attaching lines to the draft
+    pub browse: bool,
+    /// the panel at the right lists the issues (every finding) in place of the files (I switches), and the one in hand there
+    pub issues: bool,
+    pub issue_at: usize,
+    /// the agent beside the review: a new comment is for it unless said otherwise
+    pub agent: String,
+    /// who the comment being written is for: of targets(), Tab steps
+    pub to: usize,
+    /// a pull request's review: what is for everyone goes to GitHub with it
+    pub on_forge: bool,
+}
+
+impl Review {
+    fn new(root: PathBuf, slug: &str) -> Self {
+        let (jobs, rx) = channel();
+        let (done_tx, done) = channel();
+        let (r, d) = (root.clone(), done_tx.clone());
+        std::thread::spawn(move || work(r, rx, d));
+        Review { root, slug: slug.into(), label: String::new(), verdict: String::new(), summary: String::new(), gates: vec![], rules: vec![], description: None, extras_of: String::new(), evidence: HashMap::new(), files: vec![], findings: vec![], file: 0, rows: vec![], at: 0, side: Side::Files, writing: None, held_comment: String::new(), picking: None, for_agent: false, note: String::new(), pending: None, dir: None, folded: Default::default(), filter: String::new(), filtering: false, page: std::cell::Cell::new(20), hits: Default::default(), x: Default::default(), jobs, done, done_tx, cache: HashMap::new(), fetching: HashSet::new(), busy: 0, land: None, unfolded: HashSet::new(), all_open: false, shown_path: String::new(), anchor: None, mode: Mode::Comment, kind: 0, severity: 0, chips: true, path: vec![], stop: None, map: None, want: None, checks: vec![], home: false, home_at: 0, opened: None, tree_shown: std::cell::Cell::new(true), tree_width: None, rule: Default::default(), checkout: PathBuf::new(), head: String::new(), base: String::new(), images: HashMap::new(), browse: false, issues: false, issue_at: 0, agent: String::new(), to: 0, on_forge: false }
+    }
+
+    fn ask(&mut self, job: Job) {
+        if self.jobs.send(job).is_ok() {
+            self.busy += 1;
+        }
+    }
+
+    /// A review kept here, as it stands (one an agent opened).
+    pub fn kept(root: PathBuf, slug: &str) -> Self {
+        let mut r = Review::new(root, slug);
+        r.load_target();
+        r
+    }
+
+    fn load_target(&mut self) {
+        if self.slug.starts_with("worktree") {
+            self.ask(Job::Refresh(self.slug.clone(), true));
+        } else {
+            self.load();
+        }
+    }
+
+    /// The repository's files to look through as nvim does (no review): every file git
+    /// has or would take, in the tree; the file in hand read whole.
+    pub fn files(root: PathBuf) -> Self {
+        let mut r = Review::new(root.clone(), "files");
+        r.browse = true;
+        r.all_open = true;
+        r.label = "files".into();
+        r.checkout = root.clone();
+        let out = std::process::Command::new("git").args(["ls-files", "--cached", "--others", "--exclude-standard"]).current_dir(&root).stdin(Stdio::null()).output();
+        let listed = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        r.files = listed.lines().filter(|l| !l.is_empty()).map(|p| File { path: p.to_string(), read: true, ..Default::default() }).collect();
+        r.files.sort_by_cached_key(|f| order(&f.path));
+        r.files.dedup_by(|a, b| a.path == b.path);
+        r.open_file();
+        r
+    }
+
+    /// A picture an agent drew (mallee show graph): it alone, as the files browser shows an image.
+    pub fn picture(root: PathBuf, path: &str, title: &str) -> Self {
+        let mut r = Review::new(root.clone(), "picture");
+        r.browse = true;
+        r.all_open = true;
+        r.label = title.into();
+        r.checkout = root;
+        r.files = vec![File { path: path.into(), read: true, ..Default::default() }];
+        r.open_file();
+        r
+    }
+
+    /// The overview's lines, by group: the stops to read next, the findings that need you, and
+    /// the change's folders: what each is, what it points at, and where ↵ goes.
+    pub fn home_lines(&self) -> Vec<(&'static str, Home, String, String)> {
+        let mut out = vec![];
+        let from = self.stop.map_or(0, |k| k + 1);
+        for (k, st) in self.path.iter().enumerate().skip(from).take(3) {
+            out.push(("READ NEXT", Home::Stop(k), format!("{}  {}", k + 1, st.why), st.where_()));
+        }
+        // a fix claimed waits on a person first; then what is open
+        let mut needs: Vec<&Finding> = self.findings.iter().filter(|f| f.state == "addressed").collect();
+        needs.extend(self.findings.iter().filter(|f| f.state == "open"));
+        for f in needs.into_iter().take(4) {
+            let mark = match f.kind.as_str() { _ if f.state == "addressed" => "✓?", "issue" => "!", "question" => "?", "suggestion" => "~", _ => "·" };
+            out.push(("NEEDS YOU", Home::Finding(f.id.clone()), format!("{mark} {}", f.first.lines().next().unwrap_or("")), format!("{}:{}", f.file.rsplit('/').next().unwrap_or(""), f.line)));
+        }
+        let mut dirs: Vec<(String, usize, u64)> = vec![];
+        for f in &self.files {
+            let top = f.path.split_once('/').map_or(".".to_string(), |(d, _)| d.to_string());
+            match dirs.iter_mut().find(|d| d.0 == top) {
+                Some(d) => {
+                    d.1 += 1;
+                    d.2 += f.added;
+                }
+                None => dirs.push((top, 1, f.added)),
+            }
+        }
+        for (d, n, added) in dirs {
+            out.push(("FILES", Home::Folder(d.clone()), d, format!("{n} file{}  +{added}", if n == 1 { "" } else { "s" })));
+        }
+        for g in &self.gates {
+            let judged = g.gate.as_ref().map_or("not judged · ↵".to_string(), |j| if j.note.is_empty() { j.state.clone() } else { format!("{} · {}", j.state, j.note) });
+            out.push(("GATES", Home::Gate(g.name.clone()), format!("{}  {}", g.name, g.text), judged));
+        }
+        for (i, r) in self.rules.iter().enumerate() {
+            out.push(("RULES", Home::Rule(i), r.text.clone(), r.scope.join(" ")));
+        }
+        out
+    }
+
+    /// ↵ on a line of the overview: its stop, its finding, or its folder's first file.
+    fn home_go(&mut self) {
+        let Some((_, to, _, _)) = self.home_lines().into_iter().nth(self.home_at) else { return };
+        self.home = false;
+        match to {
+            Home::Stop(k) => self.go(k),
+            Home::Finding(id) => self.note = self.show_finding(&id).err().unwrap_or_default(),
+            // judged here, on the overview
+            Home::Gate(name) => {
+                self.home = true;
+                self.mode = Mode::Gate(name);
+                self.writing = Some(String::new());
+            }
+            Home::Rule(i) => {
+                self.home = true;
+                self.note = self.rules.get(i).map(|r| r.text.clone()).unwrap_or_default();
+            }
+            Home::Folder(d) => {
+                if let Some(f) = self.files.iter().position(|f| f.path.starts_with(&format!("{d}/")) || (d == "." && !f.path.contains('/'))) {
+                    self.file = f;
+                    self.at = 0;
+                    self.open_file();
+                    self.side = Side::Diff;
+                }
+            }
+        }
+    }
+
+    /// A checklist an agent judged the change by: its items, ↵ on one shows where it says so.
+    pub fn checklist(root: PathBuf, checks: Vec<crate::show::Check>, title: &str) -> Self {
+        let mut r = Review::new(root.clone(), "checklist");
+        r.browse = true;
+        r.label = title.into();
+        r.checkout = root;
+        r.at = checks.iter().position(|c| c.mark != '✓').unwrap_or(0);
+        r.checks = checks;
+        r
+    }
+
+    /// This worktree's review, brought up to date (mallee review open), else what there is to pick from.
+    pub fn open(root: PathBuf) -> Self {
+        Review::opening(root, mallee_review::Open::Worktree)
+    }
+
+    /// What the review opens (a pull request: its checkout beside the repository), as the review shown.
+    pub fn opening(root: PathBuf, what: mallee_review::Open) -> Self {
+        let mut r = Review::new(root, "");
+        r.ask(Job::Open(what));
+        r
+    }
+
+    /// The review's files and findings asked for again (they come in `poll`).
+    pub fn load(&mut self) {
+        let slug = self.slug.clone();
+        self.ask(Job::State(slug));
+    }
+
+    /// Something the review is still to answer (mallee draws more often meanwhile).
+    pub fn waiting(&self) -> bool {
+        self.busy > 0 || !self.fetching.is_empty()
+    }
+
+    /// What the review answered since the last look, taken in; true when anything was.
+    pub fn poll(&mut self) -> bool {
+        if self.writing.is_some() { return false; }
+        let mut any = false;
+        while let Ok(d) = self.done.try_recv() {
+            any = true;
+            match d {
+                Done::Unchanged => self.busy = self.busy.saturating_sub(1),
+                Done::State(slug, r) => {
+                    self.busy = self.busy.saturating_sub(1);
+                    match r {
+                        Ok(v) if slug == self.slug => {
+                            self.state(&v);
+                            self.wanted();
+                        }
+                        Ok(_) => {}
+                        Err(e) => self.note = e,
+                    }
+                }
+                Done::Said(r) => {
+                    self.note = r.unwrap_or_else(|e| e);
+                    // a finding for the agent: how it gets there
+                    if std::mem::take(&mut self.for_agent) {
+                        self.note = format!("{} · F hands the open ones to {}", self.note, self.targets()[0]);
+                    }
+                }
+                Done::Opened(r) => {
+                    self.busy = self.busy.saturating_sub(1);
+                    match r {
+                        Ok(v) => {
+                            self.slug = v.slug.clone();
+                            self.note.clear();
+                            self.file = 0;
+                            self.at = 0;
+                            self.side = Side::Files;
+                            // opened to read: its overview first, unless an agent asked to show something in it
+                            self.home = self.want.is_none() && self.stop.is_none();
+                            self.home_at = 0;
+                            self.cache.clear();
+                            self.state(&v);
+                            self.wanted();
+                        }
+                        // what the review said stays in sight, not under the picker
+                        Err(e) => {
+                            self.note = e;
+                            continue;
+                        }
+                    }
+                    if self.files.is_empty() {
+                        self.pick();
+                    }
+                }
+                Done::Image(slug, path, img) => {
+                    if slug == self.slug {
+                        self.images.insert(path, img);
+                    }
+                }
+                Done::Extras(slug, rules, description) => {
+                    self.busy = self.busy.saturating_sub(1);
+                    if slug == self.slug {
+                        self.rules = rules;
+                        self.description = description;
+                    }
+                }
+                Done::Evidence(id, diff) => {
+                    self.busy = self.busy.saturating_sub(1);
+                    self.evidence.insert(id, diff);
+                }
+                Done::Path(path) => {
+                    self.busy = self.busy.saturating_sub(1);
+                    if path.is_empty() {
+                        self.note = "no path found through this change".into();
+                    } else {
+                        self.path = path;
+                        self.map = Some(self.stop.unwrap_or(0));
+                    }
+                }
+                Done::Picked(all) => {
+                    self.busy = self.busy.saturating_sub(1);
+                    let at = all.iter().position(|t| t.slug == self.slug).unwrap_or(0);
+                    self.picking = Some((all, at));
+                    self.note.clear();
+                }
+                Done::File(slug, path, r) => {
+                    self.fetching.remove(&path);
+                    if slug != self.slug {
+                        continue;
+                    }
+                    match r {
+                        Ok(rows) => {
+                            if self.files.get(self.file).is_some_and(|f| f.path == path) {
+                                self.rows = rows.clone();
+                                self.landing();
+                                self.at = self.at.min(self.items().len().saturating_sub(1));
+                            }
+                            self.cache.insert(path, (rows, true));
+                        }
+                        Err(e) => self.note = e,
+                    }
+                }
+            }
+        }
+        any
+    }
+
+    /// the review's state of the review taken in, the file in hand kept; what was fetched before is shown until fetched again.
+    fn state(&mut self, state: &mallee_review::State) {
+        let held = self.files.get(self.file).map(|f| f.path.clone());
+        self.label = short_commits(&state.label);
+        self.checkout = if state.checkout.is_empty() { self.root.clone() } else { PathBuf::from(&state.checkout) };
+        self.head = state.head.clone();
+        self.base = state.base.clone();
+        self.files = state.files.clone();
+        self.files.sort_by_cached_key(|f| order(&f.path));
+        self.on_forge = state.target.kind == "pr";
+        self.findings = state.threads.iter().map(Finding::from).collect();
+        self.verdict = state.verdict.label.clone();
+        self.summary = state.summary.trim().to_string();
+        self.gates = state.gates.clone();
+        if self.extras_of != self.slug && !self.slug.is_empty() {
+            self.extras_of = self.slug.clone();
+            self.ask(Job::Extras(self.slug.clone(), self.on_forge));
+        }
+        // an opened finding's claimed fix: its diff, fetched once
+        let wanted: Vec<String> = self.findings.iter().filter(|f| f.has_evidence && f.state == "addressed" && !self.evidence.contains_key(&f.id)).map(|f| f.id.clone()).collect();
+        for id in wanted {
+            self.evidence.insert(id.clone(), String::new());
+            self.ask(Job::Evidence(self.slug.clone(), id));
+        }
+        let kept = stops(&state.path);
+        if !kept.is_empty() {
+            self.path = kept;
+        }
+        self.file = held.and_then(|p| self.files.iter().position(|f| f.path == p)).unwrap_or(0).min(self.files.len().saturating_sub(1));
+        for c in self.cache.values_mut() {
+            c.1 = false;
+        }
+        let dir = self.dir.take();
+        self.open_file();
+        self.dir = dir;
+    }
+
+    /// A file's rows asked on a thread of their own, unless they are here and current or on their way.
+    fn fetch(&mut self, path: &str) {
+        if self.fetching.contains(path) || self.cache.get(path).is_some_and(|c| c.1) {
+            return;
+        }
+        self.fetching.insert(path.to_string());
+        let (root, slug, path, tx) = (self.root.clone(), self.slug.clone(), path.to_string(), self.done_tx.clone());
+        // an image: read and drawn, not its bytes as lines (a removed one as it was)
+        if is_image(&path) {
+            let removed = self.files.iter().any(|f| f.path == path && f.status == "D");
+            let (checkout, rev) = (self.checkout.clone(), if removed { self.base.clone() } else { self.head.clone() });
+            std::thread::spawn(move || {
+                let (img, note) = match read_image(&checkout, &rev, &path) {
+                    Some((img, size)) => (Some(img), size),
+                    None => (None, "an image mallee could not read".to_string()),
+                };
+                let _ = tx.send(Done::Image(slug.clone(), path.clone(), img));
+                let _ = tx.send(Done::File(slug, path, Ok(vec![Row { kind: "image".into(), new: Some(1), text: note, ..Default::default() }])));
+            });
+            return;
+        }
+        if self.browse {
+            // the file as it is, each line numbered: nothing changed in it
+            std::thread::spawn(move || {
+                let rows = std::fs::read(root.join(&path)).map_err(|e| format!("{path}: {e}")).map(|b| {
+                    String::from_utf8_lossy(&b).lines().enumerate().map(|(i, l)| Row { kind: "context".into(), new: Some(i as u64 + 1), old: Some(i as u64 + 1), text: l.to_string(), ..Default::default() }).collect()
+                });
+                let _ = tx.send(Done::File(slug, path, rows));
+            });
+            return;
+        }
+        std::thread::spawn(move || {
+            let rows = mallee_review::Reviews::at(&root).on(&slug).file(&path).map_err(|e| e.to_string());
+            let _ = tx.send(Done::File(slug, path, rows));
+        });
+    }
+
+    /// The file in hand shown from what was fetched (at once), fetched again if need be, and the two either side ahead.
+    fn open_file(&mut self) {
+        self.dir = None;
+        let Some(path) = self.files.get(self.file).map(|f| f.path.clone()) else {
+            self.rows.clear();
+            return;
+        };
+        self.folded.retain(|d| !path.starts_with(&format!("{d}/")));
+        if path != self.shown_path {
+            self.unfolded.clear();
+            self.anchor = None;
+            self.shown_path = path.clone();
+        }
+        self.rows = self.cache.get(&path).map(|c| c.0.clone()).unwrap_or_default();
+        self.landing();
+        self.fetch(&path);
+        for k in [1, -1, 2, -2] {
+            if let Some(p) = self.file.checked_add_signed(k).and_then(|i| self.files.get(i)).map(|f| f.path.clone()) {
+                self.fetch(&p);
+            }
+        }
+        self.at = self.at.min(self.items().len().saturating_sub(1));
+    }
+
+    /// A file reached by n or N: its first (or last) finding in hand, once there are rows to find it in.
+    fn landing(&mut self) {
+        if self.rows.is_empty() {
+            return;
+        }
+        let Some(land) = self.land.take() else { return };
+        if let Land::Line(line, old) = land {
+            let Some(r) = self.rows.iter().position(|x| if old { x.old == Some(line) } else { x.new == Some(line) }) else {
+                // rows from before the file changed: the line is landed on when its rows come
+                if self.cache.get(&self.shown_path).is_some_and(|c| !c.1) {
+                    self.land = Some(land);
+                }
+                return;
+            };
+            // a stop inside a fold opens it
+            if let Some(&(a, _)) = folds(&self.rows, &self.unfolded, self.all_open).iter().find(|(a, b)| (*a..*b).contains(&r)) {
+                self.unfolded.insert(a);
+            }
+            self.at = self.items().iter().position(|i| *i == Item::Row(r)).unwrap_or(0);
+            return;
+        }
+        let items = self.items();
+        if land == Land::End {
+            self.at = items.len().saturating_sub(1);
+            return;
+        }
+        let is = |i: &Item| self.holds_finding(i);
+        let found = if land == Land::First { items.iter().position(is) } else { items.iter().rposition(is) };
+        self.at = found.unwrap_or(0);
+    }
+
+    /// The file in hand, as far as its rows are here: "fetching" while they are not.
+    pub fn loading(&self) -> bool {
+        self.rows.is_empty() && self.files.get(self.file).is_some_and(|f| self.fetching.contains(&f.path))
+    }
+
+    /// The diff side's lines: each row, and under it the findings on it.
+    pub fn items(&self) -> Vec<Item> {
+        let folds = folds(&self.rows, &self.unfolded, self.all_open);
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < self.rows.len() {
+            if let Some(&(a, b)) = folds.iter().find(|(a, _)| *a == i) {
+                out.push(Item::Fold(a, b));
+                i = b;
+                continue;
+            }
+            out.push(Item::Row(i));
+            if !self.chips {
+                out.extend(self.rows[i].threads.iter().map(|t| Item::Finding(t.clone())));
+            }
+            i += 1;
+        }
+        out
+    }
+
+    /// Text pasted into the words being written (on one line, as the composer is); false if none are.
+    pub fn paste(&mut self, text: &str) -> bool {
+        let Some(w) = self.writing.as_mut() else { return false };
+        // as written, lines and all: the composer takes many
+        w.push_str(&text.replace("\r\n", "\n").replace('\r', "\n"));
+        true
+    }
+
+    /// Whether a line of the diff is a finding: its own line, or (folded to chips) a line with one.
+    fn holds_finding(&self, i: &Item) -> bool {
+        match i {
+            Item::Finding(_) => true,
+            Item::Row(r) => self.chips && !self.rows[*r].threads.is_empty(),
+            Item::Fold(..) => false,
+        }
+    }
+
+    /// The finding in hand: the line it is on, or (folded to chips) the first on the line in hand.
+    fn finding_here(&self) -> Option<String> {
+        match self.items().get(self.at)? {
+            Item::Finding(id) => Some(id.clone()),
+            Item::Row(r) if self.chips => self.rows[*r].threads.first().cloned(),
+            // the line a finding was opened on, as the overview lands there
+            Item::Row(r) => self.opened.clone().filter(|o| self.rows[*r].threads.contains(o)),
+            _ => None,
+        }
+    }
+
+    /// The walk to a stop: its file, its line in hand (a fold opened for it), the diff given the keys.
+    fn go(&mut self, k: usize) {
+        let Some(stop) = self.path.get(k).cloned() else { return };
+        let Some(f) = self.files.iter().position(|f| f.path == stop.file) else { return self.note = format!("{} is not in this review", stop.file) };
+        self.stop = Some(k);
+        self.map = None;
+        self.file = f;
+        self.at = 0;
+        self.land = Some(Land::Line(stop.line, stop.old));
+        self.open_file();
+        self.side = Side::Diff;
+    }
+
+    /// The walk's map: the review's path when it has one, else one drafted from the change (asked).
+    fn walk(&mut self) {
+        if self.path.is_empty() {
+            self.note = "drafting a path through the change…".into();
+            let slug = self.slug.clone();
+            return self.ask(Job::Propose(slug));
+        }
+        self.map = Some(self.stop.unwrap_or(0));
+    }
+
+    /// The file in hand marked read, and on to the next file not read yet.
+    fn read_next(&mut self) {
+        let Some(f) = self.files.get(self.file).map(|f| f.path.clone()) else { return };
+        self.act(vec!["read".into(), f]);
+        if let Some(i) = (self.file + 1..self.files.len()).chain(0..self.file).find(|i| !self.files[*i].read) {
+            self.file = i;
+            self.at = 0;
+            self.open_file();
+        } else {
+            self.note = "every file is read".into();
+        }
+    }
+
+    /// Opens the fold in hand; true if there was one.
+    fn unfold(&mut self) -> bool {
+        let Some(Item::Fold(a, _)) = self.items().get(self.at).cloned() else { return false };
+        self.unfolded.insert(a);
+        true
+    }
+
+    /// Folds again the unchanged run the line in hand is in.
+    fn refold(&mut self) {
+        let Some(Item::Row(i)) = self.items().get(self.at).cloned() else { return };
+        if let Some(&(a, _)) = folds(&self.rows, &HashSet::new(), false).iter().find(|(a, b)| (*a..*b).contains(&i)) {
+            self.unfolded.remove(&a);
+            self.at = self.items().iter().position(|it| *it == Item::Fold(a, folds(&self.rows, &self.unfolded, false).iter().find(|f| f.0 == a).map_or(a, |f| f.1))).unwrap_or(self.at);
+        }
+    }
+
+    /// The rows chosen: from the v anchor to the line in hand, or the line in hand.
+    fn chosen(&self) -> Vec<usize> {
+        let items = self.items();
+        let (a, b) = match self.anchor {
+            Some(x) => (x.min(self.at), x.max(self.at)),
+            None => (self.at, self.at),
+        };
+        let mut rows = Vec::new();
+        for it in items.iter().take(b + 1).skip(a) {
+            match it {
+                Item::Row(i) => rows.push(*i),
+                Item::Fold(x, y) => rows.extend(*x..*y),
+                Item::Finding(_) => {}
+            }
+        }
+        rows
+    }
+
+    /// The passage chosen, as the agent is shown it: where, and its lines.
+    fn passage(&self) -> Option<String> {
+        let f = self.files.get(self.file)?;
+        let rows = self.chosen();
+        let nums: Vec<u64> = rows.iter().filter_map(|i| self.rows[*i].new.or(self.rows[*i].old)).collect();
+        let (lo, hi) = (nums.iter().min()?, nums.iter().max()?);
+        let at = if lo == hi { format!("{}:{lo}", f.path) } else { format!("{}:{lo}-{hi}", f.path) };
+        let code: Vec<String> = rows.iter().take(40).map(|i| {
+            let r = &self.rows[*i];
+            format!("{}{}", match r.kind.as_str() { "add" => "+", "del" => "-", _ => " " }, r.text)
+        }).collect();
+        Some(format!("In {at} (of the change under review):\n```\n{}\n```", code.join("\n")))
+    }
+
+    /// The lines in hand (or chosen with v) of a file browsed, for the draft: where they are, then their
+    /// code fenced in its language, whole.
+    fn attached(&self) -> Option<String> {
+        let f = self.files.get(self.file)?;
+        let rows = self.chosen();
+        let (lo, hi) = self.passage_lines()?;
+        let at = if lo == hi { format!("{}:{lo}", f.path) } else { format!("{}:{lo}-{hi}", f.path) };
+        let code: Vec<&str> = rows.iter().map(|i| self.rows[*i].text.as_str()).collect();
+        Some(format!("{at}\n```{}\n{}\n```", lang_of(&f.path), code.join("\n")))
+    }
+
+    /// The lines in hand (or chosen with v), first and last, as numbered in the file.
+    fn passage_lines(&self) -> Option<(u64, u64)> {
+        let nums: Vec<u64> = self.chosen().iter().filter_map(|i| self.rows[*i].new.or(self.rows[*i].old)).collect();
+        Some((*nums.iter().min()?, *nums.iter().max()?))
+    }
+
+    /// Every finding as the issues panel lists them: the open ones first, then by file as the tree has
+    /// them, and line.
+    pub fn issue_list(&self) -> Vec<&Finding> {
+        let mut all: Vec<&Finding> = self.findings.iter().collect();
+        let file_at = |p: &str| self.files.iter().position(|f| f.path == p).unwrap_or(usize::MAX);
+        all.sort_by_key(|f| (f.tray_at(), file_at(&f.file), f.line));
+        all
+    }
+
+    /// To a file and a line of it (a link in the thread), when it is one of these files.
+    pub fn go_to(&mut self, path: &str, line: usize) -> bool {
+        let Some(i) = self.files.iter().position(|f| f.path == path) else { return false };
+        self.file = i;
+        self.at = 0;
+        self.land = Some(Land::Line(line as u64, false));
+        self.open_file();
+        self.side = Side::Diff;
+        true
+    }
+
+    /// To the issue in hand in the panel: its file, its line, it opened under it; the keys to the stream.
+    fn to_issue(&mut self) {
+        if let Err(e) = self.show_finding(&(self.issue_at + 1).to_string()) { self.note = e; }
+    }
+
+    /// A finding shown as an agent asks (t3, or 1 for the first open one): its file at its line, it opened.
+    pub fn show_finding(&mut self, which: &str) -> Result<(), String> {
+        self.home = false;
+        if self.files.is_empty() && self.busy > 0 {
+            self.want = Some(Want::Finding(which.to_string()));
+            return Ok(());
+        }
+        let id = match which.parse::<usize>() {
+            Ok(n) => self.issue_list().get(n.saturating_sub(1)).map(|f| f.id.clone()),
+            Err(_) => Some(which.to_string()),
+        };
+        let Some(f) = id.and_then(|id| self.finding(&id)) else { return Err(format!("no finding {which} in this review")) };
+        if f.state == "detached" { return Err(format!("{} is outdated · its original line is gone or ambiguous", f.id)); }
+        let (id, file, line) = (f.id.clone(), f.file.clone(), f.line);
+        let Some(i) = self.files.iter().position(|f| f.path == file) else { return Err(format!("{file} is not in this review")) };
+        self.file = i;
+        self.at = 0;
+        self.chips = false;
+        self.land = Some(Land::Line(line, false));
+        self.open_file();
+        self.opened = Some(id);
+        self.side = Side::Diff;
+        Ok(())
+    }
+
+    /// What an agent asked to be shown before the review had answered, now that it has.
+    fn wanted(&mut self) {
+        match self.want.take() {
+            Some(Want::Finding(id)) => self.note = self.show_finding(&id).err().unwrap_or_default(),
+            Some(Want::Stop(k)) => self.note = self.show_stop(k).err().unwrap_or_default(),
+            Some(Want::Path) => self.show_path(),
+            None => {}
+        }
+    }
+
+    /// A stop of the reading path, from 0, shown as an agent asks.
+    pub fn show_stop(&mut self, k: usize) -> Result<(), String> {
+        self.home = false;
+        if self.path.is_empty() && self.busy > 0 {
+            self.want = Some(Want::Stop(k));
+            return Ok(());
+        }
+        if self.path.is_empty() {
+            return Err("this review has no reading path yet: mallee review path set writes one".into());
+        }
+        if k >= self.path.len() {
+            return Err(format!("the path has {} stops", self.path.len()));
+        }
+        self.go(k);
+        Ok(())
+    }
+
+    /// The reading path's stops, as a list, shown as an agent asks.
+    pub fn show_path(&mut self) {
+        self.home = false;
+        if self.path.is_empty() && self.busy > 0 {
+            return self.want = Some(Want::Path);
+        }
+        self.walk();
+    }
+
+    fn finding(&self, id: &str) -> Option<&Finding> {
+        self.findings.iter().find(|f| f.id == id)
+    }
+
+    /// A working tree's review looked at again (its agent is changing it), unless the review is busy with it already.
+    pub fn refresh(&mut self) {
+        if self.slug.starts_with("worktree") && !self.waiting() && self.writing.is_none() {
+            let slug = self.slug.clone();
+            self.ask(Job::Refresh(slug, false));
+        }
+    }
+
+    /// What there is to review, asked: the picker opens when it answers.
+    fn pick(&mut self) {
+        self.note = "finding what there is to review…".into();
+        self.ask(Job::Pick);
+    }
+
+    fn take(&mut self, t: Target) {
+        self.file = 0;
+        self.at = 0;
+        self.side = Side::Files;
+        if t.slug.is_empty() {
+            // not reviewed yet: the review opens it (a pull request's checkout beside the repository), and it is the review's current review
+            self.note = format!("opening {}…", t.label);
+            return self.ask(Job::Open(t.open.unwrap_or(mallee_review::Open::Worktree)));
+        }
+        self.slug = t.slug;
+        self.cache.clear();
+        self.files.clear();
+        self.rows.clear();
+        self.load_target();
+    }
+
+    /// A verb of the review's, said off the keys; the review follows when it is done.
+    fn act(&mut self, args: Vec<String>) {
+        let slug = self.slug.clone();
+        self.ask(Job::Say(slug, args));
+    }
+
+    /// Who a new comment can be for, as --for takes it: the agent beside, you alone, everyone (GitHub).
+    pub fn targets(&self) -> [&str; 3] {
+        [if self.agent.is_empty() { "claude" } else { &self.agent }, "me", "everyone"]
+    }
+
+    /// The type a new comment is filed as: the one chosen, else a suggestion when it is for the agent (the review gives an
+    /// agent only issues and suggestions to fix; a note it would never be handed), else the review's own (a note, or what
+    /// its words start with: "issue: …").
+    fn kind_said(&self) -> usize {
+        match self.kind {
+            0 if self.to.is_multiple_of(3) => 2,
+            k => k,
+        }
+    }
+
+    /// A finding on the line in hand (the new side; a removed line's on the old), or a reply to the finding in hand.
+    fn say(&mut self, words: &str) {
+        let to = self.targets()[self.to % 3].to_string();
+        let items = self.items();
+        let Some(f) = self.files.get(self.file).map(|f| f.path.clone()) else { return };
+        let chosen = self.chosen();
+        // A saved file can change under the composer while diff refreshes are paused.
+        if self.slug.starts_with("worktree") && chosen.iter().any(|&i| self.rows[i].new.is_some()) {
+            let current = std::fs::read_to_string(self.checkout.join(&f)).is_ok_and(|body| {
+                let lines: Vec<_> = body.lines().collect();
+                chosen.iter().map(|&i| &self.rows[i]).all(|r| r.new.is_none_or(|n| {
+                    n.checked_sub(1).and_then(|i| lines.get(i as usize)).copied() == Some(r.text.trim_end_matches('\r'))
+                }))
+            });
+            if !current {
+                self.held_comment = words.into();
+                self.anchor = None;
+                self.note = "File changed · select the line and press c to resume your comment".into();
+                return self.load_target();
+            }
+        }
+        let w = words.to_string();
+        let marks = |mut a: Vec<String>, k: usize, sv: usize| {
+            a.extend(["--for".into(), to.clone()]);
+            if k > 0 {
+                a.extend(["--type".into(), TYPES[k].into()]);
+            }
+            if sv > 0 {
+                a.extend(["--severity".into(), SEVERITIES[sv].into()]);
+            }
+            a
+        };
+        let k = self.kind_said();
+        self.kind = 0;
+        self.for_agent = self.to.is_multiple_of(3);
+        let sv = std::mem::take(&mut self.severity);
+        // a range chosen with v: from its first line to its last, on the new side (the old, if it is all removed)
+        if self.anchor.take().is_some() {
+            let rows: Vec<&Row> = chosen.iter().map(|i| &self.rows[*i]).collect();
+            let new: Vec<u64> = rows.iter().filter_map(|r| r.new).collect();
+            let old: Vec<u64> = rows.iter().filter_map(|r| r.old).collect();
+            let (side, nums) = if new.is_empty() { ("old", old) } else { ("new", new) };
+            let (Some(lo), Some(hi)) = (nums.iter().min(), nums.iter().max()) else { return self.note = "no lines there to say it of".into() };
+            let mut args = vec!["add".into(), "-f".into(), f, "-l".into(), lo.to_string(), "-e".into(), hi.to_string()];
+            if side == "old" {
+                args.extend(["--side".into(), "old".into()]);
+            }
+            args.push(w);
+            return self.act(marks(args, k, sv));
+        }
+        let args: Vec<String> = match items.get(self.at) {
+            Some(Item::Fold(..)) => return self.note = "open the fold first (zo)".into(),
+            Some(Item::Finding(id)) => vec!["reply".into(), id.clone(), "-m".into(), w],
+            Some(Item::Row(i)) => {
+                let r = &self.rows[*i];
+                match (r.kind.as_str(), r.new, r.old) {
+                    ("del", _, Some(old)) => marks(vec!["add".into(), "-f".into(), f, "-l".into(), old.to_string(), "--side".into(), "old".into(), w], k, sv),
+                    (_, Some(new), _) => marks(vec!["add".into(), "-f".into(), f, "-l".into(), new.to_string(), w], k, sv),
+                    _ => return self.note = "no line here to say it of".into(),
+                }
+            }
+            None => return self.note = "nothing in hand".into(),
+        };
+        self.act(args);
+    }
+
+    fn verb(&mut self, verb: &str) {
+        let Some(id) = self.finding_here() else { return self.note = format!("{verb}: on a finding (]t goes to the next)") };
+        self.act(vec![verb.into(), id]);
+    }
+
+    fn step_file(&mut self, by: isize) {
+        if self.files.is_empty() {
+            return;
+        }
+        self.file = (self.file as isize + by).clamp(0, self.files.len() as isize - 1) as usize;
+        self.at = 0;
+        self.open_file();
+    }
+
+    /// The next finding after the line in hand (or before it), in this file, else the next file that has one.
+    fn next_finding(&mut self, down: bool) {
+        let items = self.items();
+        let is = |i: &usize| self.holds_finding(&items[*i]);
+        let hit = if down { (self.at + 1..items.len()).find(is) } else { (0..self.at).rev().find(is) };
+        if let Some(i) = hit {
+            self.at = i;
+            self.side = Side::Diff;
+            return;
+        }
+        let order: Vec<usize> = if down { (self.file + 1..self.files.len()).collect() } else { (0..self.file).rev().collect() };
+        if let Some(f) = order.into_iter().find(|f| self.files[*f].threads > 0) {
+            self.file = f;
+            self.at = 0;
+            self.land = Some(if down { Land::First } else { Land::Last });
+            self.open_file();
+            self.side = Side::Diff;
+        } else {
+            self.note = "no more findings".into();
+        }
+    }
+
+    pub fn key(&mut self, mut key: KeyEvent) -> Out {
+        // a terminal that reports keys as kitty does may say shift and i, not I: the letter as typed
+        if key.modifiers.contains(KeyModifiers::SHIFT) && let KeyCode::Char(c) = key.code && c.is_ascii_lowercase() {
+            key.code = KeyCode::Char(c.to_ascii_uppercase());
+        }
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        // the overview: ↑↓ a line, ↵ goes to it, esc leaves; H from anywhere in the review comes back to it
+        // [s ]s: what an agent showed before, or after, the one in hand, wherever the review is
+        if self.writing.is_none() && !self.filtering && self.picking.is_none() {
+            match (self.pending, key.code) {
+                (Some(c @ ('[' | ']')), KeyCode::Char('s')) => {
+                    self.pending = None;
+                    return Out::Shown(if c == ']' { 1 } else { -1 });
+                }
+                (None, KeyCode::Char(c @ ('[' | ']'))) => {
+                    self.pending = Some(c);
+                    return Out::Stay;
+                }
+                // the overview, a checklist and a picture have no other [ ] chord
+                (Some('[' | ']'), _) if self.home || self.slug == "checklist" || self.slug == "picture" => self.pending = None,
+                _ => {}
+            }
+        }
+        if self.home && !self.browse && self.picking.is_none() && self.writing.is_none() {
+            let n = self.home_lines().len();
+            match key.code {
+                KeyCode::Up | KeyCode::Char('k') => self.home_at = self.home_at.saturating_sub(1),
+                KeyCode::Down | KeyCode::Char('j') => self.home_at = (self.home_at + 1).min(n.saturating_sub(1)),
+                KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right => self.home_go(),
+                KeyCode::Esc | KeyCode::Char('q') => return Out::Leave,
+                // another review, as in the files
+                KeyCode::Char('O') => self.pick(),
+                // a pull request's review threads read in from GitHub
+                KeyCode::Char('P') if self.on_forge => {
+                    self.note = "reading the pull request's threads…".into();
+                    self.act(vec!["pull".into()]);
+                }
+                KeyCode::Tab => {
+                    self.home = false;
+                    self.side = Side::Files;
+                }
+                _ => {}
+            }
+            return Out::Stay;
+        }
+        if key.code == KeyCode::Char('H') && !self.browse && self.writing.is_none() && !self.filtering && self.slug != "picture" {
+            // back on the overview at its top: the next stop to read
+            self.home = true;
+            self.home_at = 0;
+            return Out::Stay;
+        }
+        // a checklist: ↑↓ an item, ↵ where it says so
+        if self.slug == "checklist" {
+            let n = self.checks.len();
+            match key.code {
+                KeyCode::Up | KeyCode::Char('k') => self.at = self.at.saturating_sub(1),
+                KeyCode::Down | KeyCode::Char('j') => self.at = (self.at + 1).min(n.saturating_sub(1)),
+                KeyCode::Enter => match self.checks.get(self.at).map(|c| c.at.clone()).filter(|a| !a.is_empty()) {
+                    Some(at) => return Out::Show(at),
+                    None => self.note = "this one points at nothing".into(),
+                },
+                KeyCode::Esc | KeyCode::Char('q') => return Out::Leave,
+                _ => {}
+            }
+            return Out::Stay;
+        }
+        // words being written: enter files them, esc lets them go
+        if self.filtering {
+            match key.code {
+                KeyCode::Esc => {
+                    self.filtering = false;
+                    self.filter.clear();
+                }
+                KeyCode::Enter => self.filtering = false,
+                KeyCode::Backspace => {
+                    self.filter.pop();
+                }
+                KeyCode::Char(c) => self.filter.push(c),
+                _ => {}
+            }
+            // the cursor kept on what is still shown: else the first file that is
+            let shown = tree(&self.files, &self.folded, &self.filter);
+            let kept = match &self.dir {
+                Some(d) => shown.iter().any(|e| e.file.is_none() && &e.path == d),
+                None => shown.iter().any(|e| e.file == Some(self.file)),
+            };
+            if !kept && let Some(i) = shown.iter().find_map(|e| e.file) {
+                self.file = i;
+                self.at = 0;
+                self.open_file();
+            }
+            return Out::Stay;
+        }
+        if let Some(w) = self.writing.as_mut() {
+            match key.code {
+                KeyCode::Esc => {
+                    self.writing = None;
+                    self.mode = Mode::Comment;
+                }
+                // in the composer: ⌃T the type, ⌃G the severity, ⌃S (or enter) sends
+                KeyCode::Char('t') if ctrl && self.mode == Mode::Comment => self.kind = (self.kind + 1) % TYPES.len(),
+                KeyCode::Char('g') if ctrl && self.mode == Mode::Comment => self.severity = (self.severity + 1) % SEVERITIES.len(),
+                // tab: who it is for (the agent, you alone, everyone on GitHub)
+                KeyCode::Tab if self.mode == Mode::Comment => self.to = (self.to + 1) % 3,
+                // 1 to 5 on an empty comment: its quick words
+                KeyCode::Char(c @ '1'..='5') if w.is_empty() && self.mode == Mode::Comment => *w = QUICK[c as usize - '1' as usize].to_string(),
+                // shift or alt with enter: a new line in the words
+                KeyCode::Enter if key.modifiers.intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) => w.push('\n'),
+                // ⌃E: a finding becomes a change asked of the agent, and back
+                KeyCode::Char('e') if ctrl => self.mode = if self.mode == Mode::Ask { Mode::Comment } else { Mode::Ask },
+                // enter or ⌃S sends
+                KeyCode::Enter | KeyCode::Char('s') if key.code == KeyCode::Enter || ctrl => {
+                    let words = self.writing.take().unwrap_or_default();
+                    let words = words.trim();
+                    match std::mem::replace(&mut self.mode, Mode::Comment) {
+                        Mode::WontFix(id) if !words.is_empty() => self.act(vec!["wontfix".into(), id, "-m".into(), words.to_string()]),
+                        // a finding is not let go without why: the composer stays
+                        Mode::WontFix(id) => {
+                            self.mode = Mode::WontFix(id);
+                            self.writing = Some(String::new());
+                            self.note = "say why it will not be fixed".into();
+                        }
+                        Mode::Reply(id) if !words.is_empty() => self.act(vec!["reply".into(), id, "-m".into(), words.to_string()]),
+                        Mode::SendBack(id) if !words.is_empty() => self.act(vec!["reopen".into(), id, "-m".into(), words.to_string()]),
+                        Mode::SendBack(id) => {
+                            self.mode = Mode::SendBack(id);
+                            self.writing = Some(String::new());
+                            self.note = "say why the fix does not hold".into();
+                        }
+                        // pass, warn or fail, then why
+                        Mode::Gate(name) => match words.split_once(char::is_whitespace).map_or((words, ""), |(a, b)| (a, b.trim())) {
+                            (state @ ("pass" | "warn" | "fail"), why) => {
+                                let mut args = vec!["gate".into(), name, state.into()];
+                                if !why.is_empty() {
+                                    args.extend(["-m".into(), why.to_string()]);
+                                }
+                                self.act(args);
+                            }
+                            _ => {
+                                self.mode = Mode::Gate(name);
+                                self.writing = Some(words.to_string());
+                                self.note = "pass, warn or fail first, then why".into();
+                            }
+                        },
+                        Mode::Ask if !words.is_empty() => {
+                            let Some(at) = self.passage() else { return Out::Stay };
+                            self.anchor = None;
+                            return Out::Ask(format!("{words}\n\n{at}"));
+                        }
+                        Mode::Comment if !words.is_empty() => self.say(words),
+                        _ => {}
+                    }
+                }
+                KeyCode::Backspace => {
+                    w.pop();
+                }
+                KeyCode::Char(c) => w.push(c),
+                _ => {}
+            }
+            return Out::Stay;
+        }
+        if let Some((all, at)) = self.picking.as_mut() {
+            match key.code {
+                KeyCode::Char('j') | KeyCode::Down => *at = (*at + 1).min(all.len().saturating_sub(1)),
+                KeyCode::Char('k') | KeyCode::Up => *at = at.saturating_sub(1),
+                KeyCode::Enter | KeyCode::Char('l') => {
+                    let t = all.get(*at).cloned();
+                    self.picking = None;
+                    if let Some(t) = t {
+                        self.take(t);
+                    }
+                }
+                KeyCode::Esc | KeyCode::Char('q') if !self.files.is_empty() => self.picking = None,
+                KeyCode::Esc | KeyCode::Char('q') => return Out::Leave,
+                _ => {}
+            }
+            return Out::Stay;
+        }
+        // the walk's map: j k, enter goes to the stop, esc (or W) puts it away
+        if let Some(at) = self.map.as_mut() {
+            match key.code {
+                KeyCode::Char('j') | KeyCode::Down => *at = (*at + 1).min(self.path.len().saturating_sub(1)),
+                KeyCode::Char('k') | KeyCode::Up => *at = at.saturating_sub(1),
+                KeyCode::Enter | KeyCode::Char('l') => {
+                    let k = *at;
+                    self.go(k);
+                }
+                KeyCode::Esc | KeyCode::Char('q' | 'W') => self.map = None,
+                _ => {}
+            }
+            return Out::Stay;
+        }
+        let pending = self.pending.take();
+        let items_n = self.items().len();
+        self.note.clear();
+        match (self.side, pending, key.code) {
+            (Side::Files, _, KeyCode::Char('/')) => {
+                self.filtering = true;
+                self.filter.clear();
+            }
+            (_, _, KeyCode::Esc) if self.opened.is_some() => self.opened = None,
+            (_, _, KeyCode::Esc) if !self.filter.is_empty() => self.filter.clear(),
+            (_, _, KeyCode::Esc) if self.anchor.is_some() => self.anchor = None,
+            (_, _, KeyCode::Char('q')) | (_, _, KeyCode::Esc) => return Out::Leave,
+            (_, _, KeyCode::Char('O')) => self.pick(),
+            // ]h [h a change, ]f [f a file, ]t [t a finding, ]p [p a stop of the walk
+            (_, Some(']'), KeyCode::Char('h')) => {
+                self.side = Side::Diff;
+                self.at = self.hunk(true);
+            }
+            (_, Some('['), KeyCode::Char('h')) => {
+                self.side = Side::Diff;
+                self.at = self.hunk(false);
+            }
+            (_, Some(']'), KeyCode::Char('f')) => self.step_file(1),
+            (_, Some('['), KeyCode::Char('f')) => self.step_file(-1),
+            (_, Some(']'), KeyCode::Char('t')) => self.next_finding(true),
+            (_, Some('['), KeyCode::Char('t')) => self.next_finding(false),
+            (_, Some(']'), KeyCode::Char('p')) => match self.stop {
+                _ if self.path.is_empty() => self.walk(),
+                Some(k) if k + 1 < self.path.len() => self.go(k + 1),
+                Some(_) => self.note = "the walk's last stop".into(),
+                None => self.go(0),
+            },
+            (_, Some('['), KeyCode::Char('p')) => match self.stop {
+                Some(k) if k > 0 => self.go(k - 1),
+                _ => self.note = "the walk's first stop".into(),
+            },
+            (_, _, KeyCode::Char(c @ (']' | '['))) => {
+                self.pending = Some(c);
+                return Out::Stay;
+            }
+            (_, _, KeyCode::Char('W')) => self.walk(),
+            (_, _, KeyCode::Char('d')) if !ctrl => self.read_next(),
+            // findings folded to chips at the end of their lines, and back
+            (_, _, KeyCode::Char('f')) => {
+                self.chips = !self.chips;
+                self.at = self.at.min(self.items().len().saturating_sub(1));
+            }
+            // V then a, c or m: the verdict (approve, changes, comment)
+            (_, Some('V'), KeyCode::Char(c @ ('a' | 'c' | 'm'))) => {
+                let v = match c { 'a' => "approve", 'c' => "changes", _ => "comment" };
+                self.act(vec!["verdict".into(), v.into()]);
+            }
+            (_, _, KeyCode::Char('V')) => {
+                self.pending = Some('V');
+                self.note = "verdict: a approve · c changes · m comment".into();
+                return Out::Stay;
+            }
+            // S twice: the verdict and the open findings to GitHub, as one review of the pull request
+            (_, Some('S'), KeyCode::Char('S')) => {
+                self.note = "sending it to GitHub…".into();
+                self.act(vec!["submit".into()]);
+            }
+            (_, _, KeyCode::Char('S')) => {
+                self.pending = Some('S');
+                self.note = "S again sends the verdict and the open findings to GitHub, as one review".into();
+                return Out::Stay;
+            }
+            (_, _, KeyCode::Char('F')) => return Out::Fix,
+            (_, _, KeyCode::Char('i' | 'a')) => return Out::Agent,
+            // ⌃R puts the review away (it is kept as it is), as esc and q do
+            (_, _, KeyCode::Char('r')) if ctrl => return Out::Leave,
+            (_, _, KeyCode::Char('J')) => self.step_file(1),
+            (_, _, KeyCode::Char('K')) => self.step_file(-1),
+            (_, _, KeyCode::Char('j')) if ctrl => self.step_file(1),
+            (_, _, KeyCode::Char('k')) if ctrl => self.step_file(-1),
+            (_, _, KeyCode::Char('n')) => self.next_finding(true),
+            (_, _, KeyCode::Char('N')) => self.next_finding(false),
+
+            (_, _, KeyCode::Tab) => self.side = if self.side == Side::Files { Side::Diff } else { Side::Files },
+            // the panel at the right: the files, or every issue to go straight to one
+            (_, _, KeyCode::Char('I')) if !self.browse => {
+                self.issues = !self.issues;
+                self.side = Side::Files;
+                self.issue_at = self.issue_at.min(self.findings.len().saturating_sub(1));
+            }
+            (Side::Files, _, KeyCode::Char('j') | KeyCode::Down) if self.issues => self.issue_at = (self.issue_at + 1).min(self.findings.len().saturating_sub(1)),
+            (Side::Files, _, KeyCode::Char('k') | KeyCode::Up) if self.issues => self.issue_at = self.issue_at.saturating_sub(1),
+            (Side::Files, _, KeyCode::Enter | KeyCode::Char('l' | ' ') | KeyCode::Right) if self.issues => self.to_issue(),
+            // the files: j k, enter (or l) reads one
+            // the tree: j k, l (or enter) opens a folder or reads a file, h shuts a folder or goes up to it
+            (Side::Files, _, KeyCode::Char('j') | KeyCode::Down) => self.tree_move(1),
+            (Side::Files, _, KeyCode::Char('k') | KeyCode::Up) => self.tree_move(-1),
+            (Side::Files, Some('g'), KeyCode::Char('g')) => self.tree_move(isize::MIN / 2),
+            (Side::Files, _, KeyCode::Char('g')) => self.pending = Some('g'),
+            (Side::Files, _, KeyCode::Char('G')) => self.tree_move(isize::MAX / 2),
+            (Side::Files, _, KeyCode::Enter | KeyCode::Char('l' | ' ') | KeyCode::Right) => match self.dir.clone() {
+                Some(d) if key.code == KeyCode::Enter && !self.folded.contains(&d) => {
+                    self.folded.insert(d);
+                }
+                Some(d) => {
+                    self.folded.remove(&d);
+                }
+                None => self.side = Side::Diff,
+            },
+            (Side::Files, _, KeyCode::Char('h') | KeyCode::Left) => match self.dir.clone() {
+                Some(d) if !self.folded.contains(&d) => {
+                    self.folded.insert(d);
+                }
+                Some(d) => {
+                    let shown = tree(&self.files, &self.folded, &self.filter);
+                    let up = shown.iter().filter(|e| e.file.is_none() && d.starts_with(&format!("{}/", e.path))).max_by_key(|e| e.path.len());
+                    if let Some(up) = up {
+                        self.dir = Some(up.path.clone());
+                    }
+                }
+                None => {
+                    let shown = tree(&self.files, &self.folded, &self.filter);
+                    let path = self.files.get(self.file).map(|f| f.path.clone()).unwrap_or_default();
+                    if let Some(up) = shown.iter().filter(|e| e.file.is_none() && path.starts_with(&format!("{}/", e.path))).max_by_key(|e| e.path.len()) {
+                        self.dir = Some(up.path.clone());
+                    }
+                }
+            },
+            // the diff: as vim reads, and what is said of it
+            (Side::Diff, _, KeyCode::Char('h') | KeyCode::Left) => self.side = Side::Files,
+            // the stream goes on into the next file, and back up into the one before
+            (Side::Diff, _, KeyCode::Char('j') | KeyCode::Down) if self.at + 1 >= items_n && self.file + 1 < self.files.len() && !self.loading() => self.step_file(1),
+            (Side::Diff, _, KeyCode::Char('k') | KeyCode::Up) if self.at == 0 && self.file > 0 && !self.loading() => {
+                self.step_file(-1);
+                self.land = Some(Land::End);
+                self.landing();
+            }
+            (Side::Diff, _, KeyCode::Char('j') | KeyCode::Down) => self.at = (self.at + 1).min(items_n.saturating_sub(1)),
+            (Side::Diff, _, KeyCode::Char('k') | KeyCode::Up) => self.at = self.at.saturating_sub(1),
+            (Side::Diff, _, KeyCode::Char('d')) if ctrl => self.at = (self.at + self.page.get() / 2).min(items_n.saturating_sub(1)),
+            (Side::Diff, _, KeyCode::Char('u')) if ctrl => self.at = self.at.saturating_sub(self.page.get() / 2),
+            (Side::Diff, Some('g'), KeyCode::Char('g')) => self.at = 0,
+            (Side::Diff, _, KeyCode::Char('g')) => self.pending = Some('g'),
+            (Side::Diff, _, KeyCode::Char('G')) => self.at = items_n.saturating_sub(1),
+            (Side::Diff, _, KeyCode::Char('}')) => self.at = self.hunk(true),
+            (Side::Diff, _, KeyCode::Char('{')) => self.at = self.hunk(false),
+            // folds: zo (or l, space, enter) opens the one in hand, zc folds again, zR opens all, zM folds all
+            (Side::Diff, Some('z'), KeyCode::Char('o')) => {
+                self.unfold();
+            }
+            (Side::Diff, Some('z'), KeyCode::Char('c')) => self.refold(),
+            (Side::Diff, Some('z'), KeyCode::Char('R')) => self.all_open = true,
+            (Side::Diff, Some('z'), KeyCode::Char('M')) => {
+                self.all_open = false;
+                self.unfolded.clear();
+            }
+            (Side::Diff, _, KeyCode::Char('z')) => self.pending = Some('z'),
+            (Side::Diff, _, KeyCode::Char('l' | ' ') | KeyCode::Enter) if self.unfold() => {}
+            // v chooses lines from here: c comments on them, e asks the agent to change them
+            (Side::Diff, _, KeyCode::Char('v')) => self.anchor = if self.anchor.is_some() { None } else { Some(self.at) },
+            // on a line's bubble: enter unfolds the findings and opens that one
+            (Side::Diff, _, KeyCode::Enter) if self.chips && !self.browse && let Some(id) = self.finding_here() => {
+                self.chips = false;
+                self.at = self.items().iter().position(|i| *i == Item::Finding(id.clone())).unwrap_or(self.at);
+                self.opened = Some(id);
+            }
+            // on a finding: enter opens it in place (and shuts it), c replies there
+            (Side::Diff, _, KeyCode::Enter) if self.finding_here().is_some() && !self.chips => {
+                let id = self.finding_here();
+                self.opened = if self.opened == id { None } else { id };
+            }
+            // browsing: c (or enter) takes the lines in hand, or those chosen, to the draft
+            (Side::Diff, _, KeyCode::Char('c') | KeyCode::Enter) if self.browse => {
+                let Some(text) = self.attached() else { return Out::Stay };
+                self.anchor = None;
+                return Out::Attach(text);
+            }
+            (Side::Diff, _, KeyCode::Char('c')) if let Some(id) = self.finding_here().filter(|_| !self.chips) => {
+                self.opened = Some(id.clone());
+                self.mode = Mode::Reply(id);
+                self.writing = Some(String::new());
+            }
+            (Side::Diff, _, KeyCode::Char('c') | KeyCode::Enter) => self.writing = Some(std::mem::take(&mut self.held_comment)),
+            (Side::Diff, _, KeyCode::Char('e')) => {
+                self.mode = Mode::Ask;
+                self.writing = Some(String::new());
+            }
+            // E: the file in hand in the person's editor, at the line in hand
+            (Side::Diff, _, KeyCode::Char('E')) => {
+                if let (Some(f), Some((lo, _))) = (self.files.get(self.file), self.passage_lines()) {
+                    return Out::Edit(f.path.clone(), lo);
+                }
+            }
+            // on a finding: x the agent fixes it, p replies, r resolves, o reopens, w will not fix it (says why)
+            (Side::Diff, _, KeyCode::Char('x' | 'p' | 'w')) => match (self.finding_here(), key.code) {
+                (Some(id), KeyCode::Char('x')) => return Out::FixOne(id),
+                // folded to chips, the finding is not drawn: unfolded first, so the reply is written where it shows
+                (Some(id), KeyCode::Char('p' | 'w')) if self.chips => {
+                    self.chips = false;
+                    self.opened = Some(id.clone());
+                    self.mode = if key.code == KeyCode::Char('p') { Mode::Reply(id) } else { Mode::WontFix(id) };
+                    self.writing = Some(String::new());
+                }
+                (Some(id), KeyCode::Char('p')) => {
+                    self.opened = Some(id.clone());
+                    self.mode = Mode::Reply(id);
+                    self.writing = Some(String::new());
+                }
+                (Some(id), _) => {
+                    self.opened = Some(id.clone());
+                    self.mode = Mode::WontFix(id);
+                    self.writing = Some(String::new());
+                }
+                (None, _) => self.note = "on a finding (]t goes to the next)".into(),
+            },
+            (Side::Diff, _, KeyCode::Char('r')) => self.verb("resolve"),
+            // a claimed fix goes back to the agent with why; anything else just opens again
+            (Side::Diff, _, KeyCode::Char('o')) => match self.finding_here().filter(|id| self.finding(id).is_some_and(|f| f.state == "addressed")) {
+                Some(id) => {
+                    self.mode = Mode::SendBack(id);
+                    self.writing = Some(String::new());
+                }
+                None => self.verb("reopen"),
+            },
+            (Side::Diff, _, KeyCode::Char('A')) => self.verb("apply"),
+            _ => {}
+        }
+        Out::Stay
+    }
+
+    /// The tree's cursor moved by rows shown: onto a folder, or onto a file, which is then read at the right.
+    fn tree_move(&mut self, by: isize) {
+        let shown = tree(&self.files, &self.folded, &self.filter);
+        let at = here(&shown, self);
+        let to = (at as isize).saturating_add(by).clamp(0, shown.len() as isize - 1) as usize;
+        match shown.get(to) {
+            Some(Entry { file: Some(i), .. }) => {
+                if *i != self.file || self.dir.is_some() {
+                    self.file = *i;
+                    self.at = 0;
+                    self.open_file();
+                }
+            }
+            Some(e) => self.dir = Some(e.path.clone()),
+            None => {}
+        }
+    }
+
+    /// A click at (x, y) of the review's own area: what it lands on, done as its key would.
+    pub fn click(&mut self, x: u16, y: u16) -> Out {
+        if self.writing.is_some() { return Out::Stay; }
+        let at = ratatui::layout::Position { x, y };
+        let hit = self.hits.borrow().iter().rev().find(|(r, _)| r.contains(at)).map(|(_, h)| h.clone());
+        match hit {
+            Some(Hit::Stop(k)) => self.go(k),
+            Some(Hit::Home(k)) => {
+                self.home_at = k;
+                self.home_go();
+            }
+            Some(Hit::Picker) => self.pick(),
+            Some(Hit::Pick(k)) => {
+                let t = self.picking.take().and_then(|(all, _)| all.get(k).cloned());
+                if let Some(t) = t {
+                    self.take(t);
+                }
+            }
+            Some(Hit::Tree(k)) => {
+                self.side = Side::Files;
+                match tree(&self.files, &self.folded, &self.filter).get(k) {
+                    Some(Entry { file: Some(i), .. }) => {
+                        self.file = *i;
+                        self.at = 0;
+                        self.open_file();
+                    }
+                    Some(e) => {
+                        let d = e.path.clone();
+                        if !self.folded.remove(&d) {
+                            self.folded.insert(d.clone());
+                        }
+                        self.dir = Some(d);
+                    }
+                    None => {}
+                }
+            }
+            Some(Hit::Preview(file, item)) => {
+                self.file = file;
+                self.side = Side::Diff;
+                self.open_file();
+                if let Item::Finding(id) = &item {
+                    self.chips = false;
+                    self.opened = Some(id.clone());
+                }
+                self.at = self.items().iter().position(|it| *it == item).unwrap_or(0);
+                self.unfold();
+            }
+            // a line clicked once is in hand; clicked again, said something of
+            Some(Hit::Item(k)) if matches!(self.items().get(k), Some(Item::Fold(..))) => {
+                self.side = Side::Diff;
+                self.at = k;
+                self.unfold();
+            }
+            Some(Hit::Item(k)) if self.side == Side::Diff && self.at == k => match self.finding_here() {
+                Some(id) => self.opened = if self.opened.as_ref() == Some(&id) { None } else { Some(id) },
+                None => self.writing = Some(std::mem::take(&mut self.held_comment)),
+            },
+            Some(Hit::Item(k)) => {
+                self.side = Side::Diff;
+                self.at = k;
+            }
+            None => {}
+        }
+        Out::Stay
+    }
+
+    /// The wheel over the review: the diff's lines, three at a time.
+    pub fn wheel(&mut self, down: bool) {
+        if self.writing.is_some() { return; }
+        let n = self.items().len().saturating_sub(1);
+        if down && self.at == n && self.file + 1 < self.files.len() && !self.loading() {
+            self.step_file(1);
+        } else if !down && self.at == 0 && self.file > 0 && !self.loading() {
+            self.land = Some(Land::End);
+            self.step_file(-1);
+        } else {
+            self.at = if down { (self.at + 3).min(n) } else { self.at.saturating_sub(3) };
+        }
+    }
+
+    /// The next change's first row after the line in hand (or the one before it).
+    fn hunk(&self, down: bool) -> usize {
+        let items = self.items();
+        let changed = |i: usize| matches!(items.get(i), Some(Item::Row(r)) if self.rows[*r].kind != "context");
+        let starts = |i: usize| changed(i) && (i == 0 || !changed(i - 1));
+        let found = if down { (self.at + 1..items.len()).find(|i| starts(*i)) } else { (0..self.at).rev().find(|i| starts(*i)) };
+        found.unwrap_or(self.at)
+    }
+
+    /// The findings still open, for mallee's note when the review is put away.
+    pub fn open_count(&self) -> usize {
+        self.findings.iter().filter(|f| f.state == "open").count()
+    }
+}
+
+fn dim() -> Style {
+    Style::new().fg(Color::DarkGray)
+}
+
+fn put(frame: &mut Frame, x: u16, y: u16, w: u16, line: Line) {
+    frame.render_widget(Paragraph::new(line), Rect { x, y, width: w, height: 1 });
+}
+
+fn cut(t: &str, w: usize) -> String {
+    let n = t.chars().count();
+    if n <= w { t.to_string() } else { t.chars().take(w.saturating_sub(1)).chain(std::iter::once('…')).collect() }
+}
+
+/// A line of the file tree: a folder (its path), or a file (its index), at its depth.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    pub depth: usize,
+    pub name: String,
+    pub path: String,
+    pub file: Option<usize>,
+}
+
+/// A path's place in the tree: each folder before the files beside it.
+fn order(path: &str) -> Vec<(u8, String)> {
+    let parts: Vec<&str> = path.split('/').collect();
+    parts.iter().enumerate().map(|(k, p)| (u8::from(k + 1 == parts.len()), p.to_string())).collect()
+}
+
+/// The files as a tree (in `order`), a folder once above what is in it. A folder holding only one folder
+/// is one line with it (src/ui/). What is in a folded folder is not shown, nor a file without the filter's words.
+pub fn tree(files: &[File], folded: &std::collections::HashSet<String>, filter: &str) -> Vec<Entry> {
+    let words = filter.to_lowercase();
+    let mut out: Vec<Entry> = Vec::new();
+    let mut open: Vec<&str> = Vec::new();
+    for (i, f) in files.iter().enumerate() {
+        if !f.path.to_lowercase().contains(&words) {
+            continue;
+        }
+        let parts: Vec<&str> = f.path.split('/').collect();
+        let dirs = &parts[..parts.len() - 1];
+        let same = open.iter().zip(dirs).take_while(|(a, b)| a == b).count();
+        for k in same..dirs.len() {
+            out.push(Entry { depth: k, name: dirs[k].to_string(), path: dirs[..=k].join("/"), file: None });
+        }
+        open = dirs.to_vec();
+        out.push(Entry { depth: dirs.len(), name: parts[parts.len() - 1].to_string(), path: f.path.clone(), file: Some(i) });
+    }
+    // a folder whose one child is a folder takes it in, and what is under them comes up a level
+    let mut k = 0;
+    while k + 1 < out.len() {
+        let (d, next) = (out[k].depth, &out[k + 1]);
+        let lone = out[k].file.is_none() && next.file.is_none() && next.depth == d + 1 && !out[k + 2..].iter().take_while(|e| e.depth > d).any(|e| e.depth == d + 1);
+        if lone {
+            let child = out.remove(k + 1);
+            out[k].name = format!("{}/{}", out[k].name, child.name);
+            out[k].path = child.path;
+            for e in out[k + 1..].iter_mut().take_while(|e| e.depth > d) {
+                e.depth -= 1;
+            }
+        } else {
+            k += 1;
+        }
+    }
+    out.retain(|e| !folded.iter().any(|d| e.path.starts_with(&format!("{d}/"))));
+    out
+}
+
+/// Where the tree's cursor is among the lines shown.
+fn here(shown: &[Entry], r: &Review) -> usize {
+    match &r.dir {
+        Some(d) => shown.iter().position(|e| e.file.is_none() && &e.path == d),
+        None => shown.iter().position(|e| e.file == Some(r.file)),
+    }
+    .unwrap_or(0)
+}
+
+/// A finding's colour, by its type.
+fn kind_colour(kind: &str) -> Color {
+    match kind {
+        "issue" => Color::Red,
+        "question" => Color::Cyan,
+        "note" => Color::Blue,
+        "praise" => Color::Green,
+        _ => Color::Yellow,
+    }
+}
+
+/// Whose words: the person, or the agent that wrote them.
+fn who_colour(who: &str) -> Color {
+    match who {
+        w if w.contains("claude") => Color::Magenta,
+        w if w.contains("codex") => Color::Blue,
+        "github" | "everyone" | "me" => Color::Gray,
+        _ => Color::Cyan,
+    }
+}
+
+/// A sign for who a comment is from or for: you, yourself alone, GitHub, an agent.
+pub fn sign(who: &str) -> &'static str {
+    match who {
+        "you" => "●",
+        "me" => "◇",
+        "github" | "everyone" => "⊙",
+        _ => "✻",
+    }
+}
+
+/// "claude → you": who a finding is from and for, each in its colour.
+fn from_to(f: &Finding) -> Vec<Span<'static>> {
+    let one = |w: &str, bold: bool| {
+        let st = Style::new().fg(who_colour(w));
+        Span::styled(format!("{} {w}", sign(w)), if bold { st.bold() } else { st })
+    };
+    vec![one(f.sender.as_str(), true), Span::styled(" → ", dim()), one(f.to.as_str(), false)]
+}
+
+/// Words wrapped at `w`, each paragraph on its own lines.
+fn wrapped(text: &str, w: usize) -> Vec<String> {
+    let w = w.max(8);
+    let mut out = Vec::new();
+    for para in text.split('\n') {
+        let mut line = String::new();
+        for word in para.split(' ') {
+            if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > w {
+                out.push(std::mem::take(&mut line));
+            }
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(word);
+        }
+        out.push(line);
+    }
+    out
+}
+
+const ADDED: Color = Color::Rgb(29, 43, 33);
+const REMOVED: Color = Color::Rgb(46, 31, 31);
+const SHADE: Color = Color::Rgb(38, 38, 38);
+
+/// One line of the stream: the item it belongs to (none for a file's head, or a file further on), whether
+/// it is that item's first (where the cursor is drawn), the line, and the background it is painted on.
+struct Drawn {
+    item: Option<usize>,
+    lead: bool,
+    line: Line<'static>,
+    bg: Option<Color>,
+}
+
+fn push(d: &mut Vec<Drawn>, item: Option<usize>, lead: bool, line: Line<'static>, bg: Option<Color>) {
+    d.push(Drawn { item, lead, line, bg });
+}
+
+/// A file's head in the stream, as Zed heads one in a multibuffer: a bar, where it is (dim) and its name,
+/// what changed in it. Drawn on SHADE.
+fn file_head(f: &File) -> Line<'static> {
+    file_head_of(f, None)
+}
+
+/// A file's head; browsing, how many lines it has in place of what changed.
+fn file_head_of(f: &File, lines: Option<usize>) -> Line<'static> {
+    let (dir, name) = f.path.rsplit_once('/').map_or(("", f.path.as_str()), |(d, n)| (d, n));
+    let mut spans = vec![
+        Span::styled("▌ ", Style::new().fg(if lines.is_some() { Color::Cyan } else if f.read { Color::Green } else { Color::Blue })),
+        Span::styled(if dir.is_empty() { String::new() } else { format!("{dir}/") }, dim()),
+        Span::styled(name.to_string(), Style::new().bold()),
+    ];
+    match lines {
+        Some(n) => spans.push(Span::styled(format!("  {n} lines"), dim())),
+        None => spans.extend([
+            Span::styled(format!("  +{}", f.added), Style::new().fg(Color::Green)),
+            Span::styled(format!(" −{}", f.removed), Style::new().fg(Color::Red)),
+            Span::styled(if f.read { "  ✓" } else { "" }, Style::new().fg(Color::Green)),
+        ]),
+    }
+    Line::from(spans)
+}
+
+/// The language a path is written in, as mallee's highlighter names it: its extension.
+fn lang_of(path: &str) -> String {
+    path.rsplit_once('.').map_or(String::new(), |(_, e)| e.to_ascii_lowercase())
+}
+
+/// A row of code: its number (the new side's, else the old's), a bar in the gutter in its change's colour,
+/// its text highlighted; washed in that colour too unless the whole file is new (all of it would be).
+fn code_line(row: &Row, w: usize, lang: &str, wash: bool) -> (Line<'static>, Option<Color>) {
+    let n = row.new.or(row.old).map_or("    ".to_string(), |n| format!("{n:>4}"));
+    let (bar, bg) = match row.kind.as_str() {
+        "add" => (Span::styled("▎", Style::new().fg(Color::Green)), Some(ADDED)),
+        "del" => (Span::styled("▎", Style::new().fg(Color::Red)), Some(REMOVED)),
+        _ => (Span::raw(" "), None),
+    };
+    // the change a bar at the edge, as Xcode's ribbon: an added line not washed, a removed one still is
+    // (the first cell is under mallee's line between the thread and the review)
+    let mut spans = vec![Span::raw(" "), bar, Span::raw(" "), Span::styled(format!("{n}  "), Style::new().fg(Color::Indexed(240)))];
+    spans.extend(crate::view::highlight(&cut(&row.text.replace('\t', "    "), w.saturating_sub(9)), lang));
+    (Line::from(spans), bg.filter(|_| wash && row.kind == "del"))
+}
+
+/// Whether a file's rows are all new: then only the gutter's bar marks them.
+fn all_new(rows: &[Row]) -> bool {
+    rows.iter().all(|r| !matches!(r.kind.as_str(), "context" | "del"))
+}
+
+/// A finding folded to one line under its own: its type, its first words, how many answered it.
+fn finding_line(f: &Finding, w: usize) -> Line<'static> {
+    let c = kind_colour(&f.kind);
+    let kind = if f.kind.is_empty() { "note".to_string() } else { f.kind.clone() };
+    let n = f.replies.len();
+    let mut tail = if n > 0 { format!("  {n} ↩") } else { String::new() };
+    if f.state != "open" {
+        tail.push_str(&format!("  ✓ {}", f.state));
+    }
+    let room = w.saturating_sub(9 + kind.chars().count() + tail.chars().count());
+    // its writer's sign in the gutter (you, yourself alone, an agent, GitHub), bright when it waits for you
+    let who = if f.to.as_str() == "me" { "me" } else { f.sender.as_str() };
+    let st = Style::new().fg(who_colour(who));
+    Line::from(vec![
+        Span::styled(format!("    {} ", sign(who)), if (f.tray == "for_you") && f.state == "open" { st.bold() } else { st }),
+        Span::styled("▎", Style::new().fg(c)),
+        Span::styled(format!("{kind}  "), Style::new().fg(c)),
+        Span::styled(cut(&f.first.replace('\n', " "), room), dim()),
+        Span::styled(tail, Style::new().fg(if f.state == "open" { Color::DarkGray } else { Color::Green })),
+    ])
+}
+
+/// The review in `area`: every file's changes as one stream, each finding a line under its own and opened in
+/// place, the files at the right where there is room (as Delta has them); its cursor lit only while it has the keys.
+pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
+    r.rule.set(0);
+    if r.slug == "checklist" {
+        return draw_checklist(r, frame, area, focused);
+    }
+    // the overview, unless what to review is being picked (drawn over the review's own view)
+    if r.home && !r.browse && r.picking.is_none() {
+        return draw_home(r, frame, area, focused);
+    }
+    let (w, h) = (area.width, area.height);
+    // the line you are on: a shaded row (fainter while the keys are elsewhere), never an underline
+    let lit = Style::new().bg(Color::Indexed(if focused { 238 } else { 236 }));
+    let mut hits = r.hits.borrow_mut();
+    hits.clear();
+    // a picture an agent showed has no files to list
+    let tw = if w >= 100 && r.slug != "picture" { r.tree_width.map_or((w / 4).clamp(26, 34), |t| t.clamp(20, w - 50)) } else { 0 };
+    r.tree_shown.set(tw > 0);
+    let reviews = if tw > 0 { w - tw - 1 } else { w };
+    r.rule.set(if tw > 0 { reviews } else { 0 });
+    // the head: what is reviewed (a click picks another), what changed, how far through
+    let open = r.open_count();
+    let read = r.files.iter().filter(|f| f.read).count();
+    // browsing: the repository's files, how many, and the keys that matter, not a change's counts
+    let picture = r.slug == "picture";
+    let head = if picture {
+        // a picture an agent showed: what it is of
+        Line::from(vec![Span::styled(" ◇ ", Style::new().fg(Color::Yellow)), Span::styled(r.label.clone(), Style::new().bold()), Span::styled("   drawn by the agent", dim())])
+    } else if r.browse {
+        Line::from(vec![
+            Span::styled(" files", Style::new().bold()),
+            Span::styled(format!("   {} in {}", r.files.len(), r.root.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned())), dim()),
+        ])
+    } else {
+        // a breadcrumb: the review, then the part of the tour it is on; the file heads the code
+        let part = r.stop.and_then(|k| r.path.get(k)).map(|s| s.part.clone()).filter(|p| !p.is_empty());
+        let mut l = vec![Span::styled(format!(" {}", r.label), Style::new().bold()), Span::styled(" ⌄", dim())];
+        if let Some(p) = part {
+            l.extend([Span::styled("  ›  ", Style::new().fg(Color::Indexed(240))), Span::raw(p)]);
+        }
+        l.push(Span::styled(if r.verdict.is_empty() { String::new() } else { format!("   {}", r.verdict) }, dim()));
+        l.push(Span::styled(if r.busy > 0 { "   ⋯" } else { "" }, Style::new().fg(Color::Yellow)));
+        Line::from(l)
+    };
+    hits.push((Rect { x: 0, y: 0, width: (r.label.chars().count() + 3) as u16, height: 1 }, Hit::Picker));
+    put(frame, 0, 0, reviews, head);
+    // how far through: a bar of the files read, then the count, and what is open (yellow while any is)
+    let counts = if picture {
+        Line::styled("esc back ", dim())
+    } else if r.browse {
+        Line::styled("v choose · c attach · E edit · / find a file · esc ", dim())
+    } else {
+        let walk = r.stop.filter(|k| *k < r.path.len()).map_or(String::new(), |k| format!("stop {} of {}   ", k + 1, r.path.len()));
+        Line::from(vec![
+            Span::styled(walk, dim()),
+            Span::styled(format!("{read} of {} read", r.files.len()), dim()),
+            Span::styled(format!("   {open} open "), if open > 0 { Style::new().fg(Color::Yellow) } else { dim() }),
+        ])
+    };
+    let cw = counts.width() as u16;
+    if reviews > cw + 30 {
+        put(frame, reviews - cw, 0, cw, counts);
+    }
+    // under it, a thin line of how far through: the stops passed while walking, else the files read
+    let bar = u16::from(!picture && !r.browse);
+    if bar == 1 {
+        let (k, of) = match r.stop.filter(|k| *k < r.path.len()) {
+            Some(k) => (k + 1, r.path.len()),
+            None => (read, r.files.len().max(1)),
+        };
+        let lit = (reviews as usize - 2) * k / of.max(1);
+        put(frame, 1, 1, reviews - 1, Line::from(vec![Span::styled("━".repeat(lit), Style::new().fg(Color::Blue)), Span::styled("━".repeat(reviews as usize - 2 - lit), Style::new().fg(Color::Indexed(239)))]));
+    }
+    // under it: the tree's filter while there is one, or the walk's stop and why it is one
+    let walking = r.stop.filter(|k| *k < r.path.len());
+    let filtering = r.filtering || !r.filter.is_empty();
+    let tour = match walking {
+        Some(k) if !filtering => tour_lines(&r.path, k, reviews as usize),
+        _ => vec![],
+    };
+    if filtering {
+        let cursor = if r.filtering { "▍" } else { "" };
+        put(frame, 1, 1 + bar, reviews, Line::from(vec![Span::styled("/ ", Style::new().fg(Color::Yellow)), Span::raw(format!("{}{cursor}", r.filter))]));
+    }
+    for (i, l) in tour.iter().enumerate() {
+        frame.render_widget(Paragraph::new(l.clone()), Rect { x: 0, y: 1 + bar + i as u16, width: reviews, height: 1 });
+    }
+    // the file in hand heads the stream and stays there as it scrolls, as Zed's multibuffer does
+    let head_y = 1 + bar + if filtering { 1 } else { tour.len() as u16 };
+    if let Some(f) = r.files.get(r.file) {
+        let head = if picture {
+            Line::default()
+        } else if r.browse {
+            file_head_of(f, Some(r.rows.len()))
+        } else {
+            file_head(f)
+        };
+        frame.render_widget(Paragraph::new(head).style(Style::new().bg(SHADE)), Rect { x: 0, y: head_y, width: reviews, height: 1 });
+    }
+    let top_y = head_y + 1;
+    let body = h.saturating_sub(top_y + 1);
+    r.page.set(body as usize);
+    // a cell kept at the right for the file's strip
+    let dw = reviews.saturating_sub(if r.browse { 0 } else { 2 }) as usize;
+    // a file all new: every line is a change, the strip says nothing
+    let wash_all = all_new(&r.rows);
+    let items = r.items();
+    let bar = |c: Color| Span::styled("      ▎", Style::new().fg(c));
+    let mut drawn: Vec<Drawn> = Vec::new();
+    let wash = !all_new(&r.rows);
+    if r.loading() {
+        push(&mut drawn, None, false, Line::styled("        fetching…", dim()), None);
+    }
+    // what is being written, in place: a new finding, or a change asked of the agent, under the lines in hand
+    let writing_here = r.writing.as_ref().filter(|_| matches!(r.mode, Mode::Comment | Mode::Ask) && !matches!(items.get(r.at), Some(Item::Finding(_))));
+    for (k, item) in items.iter().enumerate() {
+        match item {
+            Item::Fold(a, b) => push(&mut drawn, Some(k), true, Line::styled(format!("        ⋯ {} lines", b - a), dim()), None),
+            Item::Row(i) if r.rows[*i].kind == "image" => {
+                push(&mut drawn, Some(k), true, Line::styled(format!("        {}", r.rows[*i].text), dim()), None);
+                if let Some(Some(img)) = r.images.get(&r.shown_path) {
+                    // a picture shown on its own fills the pane; one in a change, 24 rows
+                    let rows = if r.slug == "picture" { (body as usize).saturating_sub(2) } else { 24 };
+                    for l in in_stream(&r.shown_path, img, dw.saturating_sub(8), rows) {
+                        push(&mut drawn, Some(k), false, l, None);
+                    }
+                }
+            }
+            Item::Row(i) => {
+                let row = &r.rows[*i];
+                // folded to chips: the finding at the line's end, as Xcode's issue bubble (↵ opens it), the
+                // code cut short to leave it room
+                let bubble = row.threads.first().and_then(|t| r.finding(t)).filter(|_| r.chips).map(|f| {
+                    let more = if row.threads.len() > 1 { format!(" +{}", row.threads.len() - 1) } else { String::new() };
+                    (format!("◉ {}{more}", cut(&f.first.replace('\n', " "), (dw / 3).clamp(8, 48))), kind_colour(&f.kind))
+                });
+                let room = dw.saturating_sub(bubble.as_ref().map_or(0, |b| b.0.chars().count() + 2));
+                let (mut line, bg) = code_line(row, room, &lang_of(&r.shown_path), wash);
+                if let Some((b, c)) = bubble {
+                    line.spans.push(Span::raw(" ".repeat(room.saturating_sub(line.width()) + 2)));
+                    line.spans.push(Span::styled(b, Style::new().fg(c)));
+                }
+                push(&mut drawn, Some(k), true, line, bg);
+            }
+            Item::Finding(id) => {
+                let Some(f) = r.finding(id) else { continue };
+                if r.opened.as_deref() != Some(id.as_str()) {
+                    push(&mut drawn, Some(k), true, finding_line(f, dw), None);
+                    continue;
+                }
+                // opened: the whole conversation, what it suggests, a reply, on a shade under its line
+                let c = kind_colour(&f.kind);
+                let tw_ = dw.saturating_sub(10);
+                let sev = if f.severity.is_empty() { String::new() } else { format!(" · {}", f.severity) };
+                let kind = if f.state == "detached" { "outdated" } else if f.kind.is_empty() { "note" } else { f.kind.as_str() };
+                let mut head = vec![bar(c)];
+                head.extend(from_to(f));
+                head.extend([Span::raw("   "), Span::styled(kind.to_string(), Style::new().fg(c).bold()), Span::styled(format!("{sev} · {} · {id}", f.state), dim())]);
+                push(&mut drawn, Some(k), true, Line::from(head), Some(SHADE));
+                let mut said = vec![(f.by.clone(), f.first.clone())];
+                said.extend(f.replies.iter().cloned());
+                for (who, words) in said {
+                    push(&mut drawn, Some(k), false, Line::from(bar(c)), Some(SHADE));
+                    push(&mut drawn, Some(k), false, Line::from(vec![bar(c), Span::styled(who.clone(), Style::new().fg(who_colour(&who)).bold())]), Some(SHADE));
+                    for l in wrapped(&words, tw_) {
+                        push(&mut drawn, Some(k), false, Line::from(vec![bar(c), Span::raw(l)]), Some(SHADE));
+                    }
+                }
+                if !f.suggest.is_empty() {
+                    push(&mut drawn, Some(k), false, Line::from(bar(c)), Some(SHADE));
+                    for l in f.suggest.lines() {
+                        push(&mut drawn, Some(k), false, Line::from(vec![bar(c), Span::styled(format!("+  {}", cut(l, tw_)), Style::new().fg(Color::Green))]), Some(SHADE));
+                    }
+                }
+                // a claimed fix: the diff the review kept behind it, to read before confirming it
+                if let Some(diff) = r.evidence.get(id).filter(|_| f.state == "addressed") {
+                    push(&mut drawn, Some(k), false, Line::from(bar(c)), Some(SHADE));
+                    push(&mut drawn, Some(k), false, Line::from(vec![bar(c), Span::styled("the fix", Style::new().bold())]), Some(SHADE));
+                    if diff.is_empty() {
+                        push(&mut drawn, Some(k), false, Line::from(vec![bar(c), Span::styled("⋯", dim())]), Some(SHADE));
+                    }
+                    for l in diff.lines().take(40) {
+                        let st = if l.starts_with('+') && !l.starts_with("+++") { Style::new().fg(Color::Green) } else if l.starts_with('-') && !l.starts_with("---") { Style::new().fg(Color::Red) } else { dim() };
+                        push(&mut drawn, Some(k), false, Line::from(vec![bar(c), Span::styled(cut(&l.replace('\t', "    "), tw_), st)]), Some(SHADE));
+                    }
+                }
+                push(&mut drawn, Some(k), false, Line::from(bar(c)), Some(SHADE));
+                let answering = match (&r.writing, &r.mode) {
+                    (Some(wr), Mode::Reply(x)) if x == id => Some(("", wr)),
+                    (Some(wr), Mode::WontFix(x)) if x == id => Some(("why not: ", wr)),
+                    (Some(wr), Mode::SendBack(x)) if x == id => Some(("not fixed: ", wr)),
+                    _ => None,
+                };
+                match answering {
+                    Some((lead, wr)) => {
+                        for (n, l) in wrapped(&format!("{lead}{wr}"), tw_).into_iter().enumerate() {
+                            push(&mut drawn, Some(k), false, Line::from(vec![bar(c), Span::styled(if n == 0 { "❯ " } else { "  " }, Style::new().fg(Color::Cyan)), Span::raw(l)]), Some(SHADE));
+                        }
+                        if let Some(last) = drawn.last_mut() {
+                            last.line.spans.push(Span::styled("▍", Style::new().fg(Color::Cyan)));
+                        }
+                    }
+                    None => push(&mut drawn, Some(k), false, Line::from(vec![bar(c), Span::styled("❯ ", Style::new().fg(Color::Cyan)), Span::styled("p replies", dim())]), Some(SHADE)),
+                }
+                push(&mut drawn, Some(k), false, Line::from(bar(c)), Some(SHADE));
+                let send = if answering.is_some() { "↩ send" } else { "p reply" };
+                let keys = match f.state.as_str() {
+                    // a fix claimed: a person confirms it, or sends it back
+                    "addressed" => format!("{send}   r confirm   o send back   esc"),
+                    "resolved" | "wontfix" => format!("{send}   o reopen   esc"),
+                    _ => format!("{send}   w won't fix   x fix it{}   esc", if f.suggest.is_empty() { "" } else { "   A apply" }),
+                };
+                push(&mut drawn, Some(k), false, Line::from(vec![bar(c), Span::styled(keys, dim())]), Some(SHADE));
+            }
+        }
+        if k == r.at && let Some(wr) = writing_here {
+            let ask = r.mode == Mode::Ask;
+            let c = Color::Cyan;
+            let lines = r.passage_lines().map_or(String::new(), |(lo, hi)| if lo == hi { format!("on {lo}") } else { format!("on {lo}–{hi}") });
+            push(&mut drawn, Some(k), false, Line::from(vec![bar(c), Span::styled(if ask { "ask the agent to change it" } else { "new finding" }, Style::new().bold()), Span::styled(format!("  {lines}"), dim())]), Some(SHADE));
+            push(&mut drawn, Some(k), false, Line::from(bar(c)), Some(SHADE));
+            if wr.is_empty() {
+                push(&mut drawn, Some(k), false, Line::from(vec![bar(c), Span::styled("▍", Style::new().fg(c)), Span::styled(if ask { "what should change" } else { "what you see" }, dim())]), Some(SHADE));
+            } else {
+                for l in wrapped(wr, dw.saturating_sub(10)) {
+                    push(&mut drawn, Some(k), false, Line::from(vec![bar(c), Span::raw(l)]), Some(SHADE));
+                }
+                if let Some(last) = drawn.last_mut() {
+                    last.line.spans.push(Span::styled("▍", Style::new().fg(c)));
+                }
+            }
+            push(&mut drawn, Some(k), false, Line::from(bar(c)), Some(SHADE));
+            let meta = if ask {
+                Line::from(vec![bar(c), Span::styled("↩ asks the agent   ⇧↩ new line   ⌃E a finding instead   esc", dim())])
+            } else {
+                let kind = match TYPES[r.kind_said()] { "" => "note", k => k };
+                let sev = if SEVERITIES[r.severity].is_empty() { "—" } else { SEVERITIES[r.severity] };
+                let mut spans = vec![bar(c), Span::styled("for ", dim())];
+                for (i, t) in r.targets().iter().enumerate() {
+                    let name = if *t == "everyone" && r.on_forge { "github" } else { t };
+                    let held = i == r.to % 3;
+                    spans.push(Span::styled(format!(" {} {name} ", sign(name)), if held { Style::new().fg(who_colour(name)).bg(Color::Indexed(238)).bold() } else { dim() }));
+                    spans.push(Span::raw(" "));
+                }
+                spans.extend([Span::styled("  ", dim()), Span::styled(kind.to_string(), Style::new().fg(kind_colour(kind))), Span::styled(format!(" · {sev}     tab who for  ⌃T type  ⌃G severity  ↩ file it"), dim())]);
+                if wr.is_empty() {
+                    spans.push(Span::styled("   1–5 quick words", dim()));
+                }
+                Line::from(spans)
+            };
+            push(&mut drawn, Some(k), false, meta, Some(SHADE));
+        }
+    }
+    // the files after this one, as far as there is room and their rows are here: the stream goes on
+    let room_after = |d: &Vec<Drawn>| d.len() < (body as usize) * 2 + items.len();
+    // (browsing, one file at a time, as nvim shows them)
+    let mut previews = HashMap::new();
+    for (file, f) in r.files.iter().enumerate().skip(r.file + 1).filter(|_| !r.browse) {
+        if !room_after(&drawn) {
+            break;
+        }
+        let Some((rows, _)) = r.cache.get(&f.path) else { break };
+        drawn.push(Drawn { item: None, lead: false, line: Line::raw(""), bg: None });
+        previews.insert(drawn.len(), Hit::Preview(file, Item::Row(0)));
+        drawn.push(Drawn { item: None, lead: false, line: file_head(f), bg: Some(SHADE) });
+        let wash = !all_new(rows);
+        let folded = folds(rows, &HashSet::new(), r.all_open);
+        let mut i = 0;
+        while i < rows.len() && drawn.len() < (body as usize) * 3 + items.len() {
+            if let Some(&(_, b)) = folded.iter().find(|(a, _)| *a == i) {
+                previews.insert(drawn.len(), Hit::Preview(file, Item::Fold(i, b)));
+                drawn.push(Drawn { item: None, lead: false, line: Line::styled(format!("        ⋯ {} lines", b - i), dim()), bg: None });
+                i = b;
+                continue;
+            }
+            previews.insert(drawn.len(), Hit::Preview(file, Item::Row(i)));
+            if rows[i].kind == "image" {
+                drawn.push(Drawn { item: None, lead: false, line: Line::styled(format!("        {}", rows[i].text), dim()), bg: None });
+                if let Some(Some(img)) = r.images.get(&f.path) {
+                    drawn.extend(in_stream(&f.path, img, dw.saturating_sub(8), 24).into_iter().map(|line| Drawn { item: None, lead: false, line, bg: None }));
+                }
+                i += 1;
+                continue;
+            }
+            let (line, bg) = code_line(&rows[i], dw, &lang_of(&f.path), wash);
+            drawn.push(Drawn { item: None, lead: false, line, bg });
+            for t in &rows[i].threads {
+                if let Some(f) = r.finding(t) {
+                    previews.insert(drawn.len(), Hit::Preview(file, Item::Finding(t.clone())));
+                    drawn.push(Drawn { item: None, lead: false, line: finding_line(f, dw), bg: None });
+                }
+            }
+            i += 1;
+        }
+    }
+    let first = drawn.iter().position(|d| d.item == Some(r.at) && d.lead).unwrap_or(0);
+    // the item in hand and what opens under it kept in sight
+    let last = drawn.iter().rposition(|d| d.item == Some(r.at)).unwrap_or(first);
+    let span = last - first + 1;
+    let top = if span >= body as usize { first } else { first.saturating_sub((body as usize).saturating_sub(span) / 2) };
+    let top = top.min(drawn.len().saturating_sub(body as usize));
+    for (n, d) in drawn.into_iter().enumerate().skip(top).take(body as usize) {
+        let y = top_y + (n - top) as u16;
+        let chosen = d.item.is_some_and(|k| r.anchor.is_some_and(|x| (x.min(r.at)..=x.max(r.at)).contains(&k)));
+        let mut style = d.bg.map_or(Style::new(), |c| Style::new().bg(c));
+        if d.item == Some(r.at) && d.lead && r.side == Side::Diff {
+            style = lit;
+        } else if chosen && d.lead {
+            style = Style::new().bg(Color::Indexed(236));
+        }
+        frame.render_widget(Paragraph::new(d.line).style(style), Rect { x: 0, y, width: reviews, height: 1 });
+        if let Some(k) = d.item {
+            hits.push((Rect { x: 0, y, width: reviews, height: 1 }, Hit::Item(k)));
+        } else if let Some(hit) = previews.remove(&n) {
+            hits.push((Rect { x: 0, y, width: reviews, height: 1 }, hit));
+        }
+    }
+    // the file's whole length down the right edge, as Xcode's: where its changes (and findings) are
+    if !r.browse && r.rows.len() > body as usize {
+        let n = r.rows.len();
+        for y in 0..body as usize {
+            let part = &r.rows[y * n / body as usize..((y + 1) * n / body as usize).max(y * n / body as usize + 1).min(n)];
+            let colour = if part.iter().any(|x| !x.threads.is_empty()) {
+                Some(Color::Yellow)
+            } else if part.iter().any(|x| x.kind == "del") {
+                Some(Color::Red)
+            } else if part.iter().any(|x| x.kind == "add") && !wash_all {
+                Some(Color::Green)
+            } else {
+                None
+            };
+            if let Some(c) = colour {
+                frame.render_widget(Paragraph::new(Span::styled("▐", Style::new().fg(c))), Rect { x: reviews.saturating_sub(1), y: top_y + y as u16, width: 1, height: 1 });
+            }
+        }
+    }
+    // the files, at the right
+    if tw > 0 {
+        let tx = reviews + 1;
+        for y in 0..h {
+            put(frame, reviews, y, 1, Line::styled("│", dim()));
+        }
+        // its head: what it lists, the other a key away (I)
+        let head = if r.browse {
+            Line::from(vec![Span::styled(files(r.files.len()), Style::new().bold())])
+        } else {
+            let (on, off) = (Style::new().bold(), dim());
+            Line::from(vec![
+                Span::styled(files(r.files.len()), if r.issues { off } else { on }),
+                Span::styled(" · ", dim()),
+                Span::styled(format!("{} issues", r.findings.len()), if r.issues { on } else { off }),
+                Span::styled("  I", dim()),
+            ])
+        };
+        put(frame, tx + 1, 0, tw - 1, head);
+        if r.issues {
+            let list = r.issue_list();
+            let tb = h.saturating_sub(3) as usize;
+            let top = r.issue_at.saturating_sub(tb / 4).min(list.len().saturating_sub(tb / 2));
+            let inner = tw.saturating_sub(2) as usize;
+            let mut y = top_y;
+            if list.is_empty() {
+                put(frame, tx + 1, y, tw - 1, Line::styled("no issues", dim()));
+            }
+            // in trays (waiting for you, going out, just you, done), each a head, then each issue two rows:
+            // who it is from or for, its type and where, then its first words
+            let mut tray = usize::MAX;
+            for (k, f) in list.iter().enumerate().skip(top) {
+                if f.tray_at() != tray {
+                    tray = f.tray_at();
+                    if y + 3 >= h {
+                        break;
+                    }
+                    let n = list.iter().filter(|g| g.tray_at() == tray).count();
+                    let name = ["waiting for you", "going out", "just you", "done"][tray];
+                    if y > top_y {
+                        y += 1;
+                    }
+                    put(frame, tx + 1, y, tw - 1, Line::from(vec![Span::styled(name, Style::new().bold()), Span::styled(format!("  {n}"), Style::new().fg(if tray == 0 { Color::Yellow } else { Color::DarkGray }))]));
+                    y += 1;
+                }
+                if y + 1 >= h {
+                    break;
+                }
+                let c = kind_colour(&f.kind);
+                let open = f.state == "open";
+                let kind = if f.state == "detached" { "outdated" } else if f.kind.is_empty() { "note" } else { f.kind.as_str() };
+                let name = f.file.rsplit('/').next().unwrap_or(&f.file);
+                // waiting for you: who from; going out: who for (posted or not, for GitHub); else the type's dot
+                let who = match f.tray_at() {
+                    0 => f.sender.as_str(),
+                    1 => f.to.as_str(),
+                    _ => "",
+                };
+                let lead = if f.state == "detached" { Span::styled("? ", dim()) }
+                    else if who.is_empty() { Span::styled(if open { "● " } else { "✓ " }, Style::new().fg(if open { c } else { Color::Green })) } else { Span::styled(format!("{}{} {who}  ", if f.tray_at() == 1 { "→ " } else { "" }, sign(who)), Style::new().fg(who_colour(who))) };
+                let lw = lead.width();
+                let mut spans = vec![lead, Span::styled(kind.to_string(), if open { Style::new().fg(c) } else { dim() })];
+                let posted = f.tray_at() == 1 && f.to.as_str() == "github" && !f.remote;
+                let tail = if posted { "  not posted" } else { "" };
+                spans.push(Span::styled(format!("  {}", cut(&format!("{name}:{}", f.line), inner.saturating_sub(4 + lw + kind.len() + tail.len()))), dim()));
+                spans.push(Span::styled(tail, Style::new().fg(Color::Yellow)));
+                let mut first = Line::from(spans);
+                let mut second = Line::styled(format!("  {}", cut(&f.first.replace('\n', " "), inner.saturating_sub(2))), if open { Style::new() } else { dim() });
+                if k == r.issue_at {
+                    let lit = if r.side == Side::Files { Style::new().bg(Color::Indexed(238)) } else { Style::new().bg(Color::Indexed(236)) };
+                    first = first.style(lit);
+                    second = second.style(lit);
+                }
+                put(frame, tx + 1, y, tw - 1, first);
+                put(frame, tx + 1, y + 1, tw - 1, second);
+                y += 2;
+            }
+        }
+        let rows = if r.issues { vec![] } else { tree(&r.files, &r.folded, &r.filter) };
+        let held = here(&rows, r);
+        let tb = h.saturating_sub(3) as usize;
+        let ttop = held.saturating_sub(tb / 2).min(rows.len().saturating_sub(tb));
+        let inner = tw.saturating_sub(1) as usize;
+        for (k, e) in rows.iter().enumerate().skip(ttop).take(tb) {
+            let y = top_y + (k - ttop) as u16;
+            let indent = "  ".repeat(e.depth);
+            let mut line = match e.file {
+                None => Line::from(vec![Span::raw(indent), Span::styled(if r.folded.contains(&e.path) { "▸ " } else { "▾ " }, dim()), Span::styled(cut(&e.name, inner.saturating_sub(3 + 2 * e.depth)), dim())]),
+                Some(_) if r.browse => Line::from(vec![Span::raw(format!("{indent}  ")), Span::raw(cut(&e.name, inner.saturating_sub(2 + 2 * e.depth)))]),
+                Some(i) => {
+                    let f = &r.files[i];
+                    let status = Style::new().fg(match f.status.as_str() { "A" => Color::Green, "D" => Color::Red, _ => Color::Yellow });
+                    let right = format!("+{} −{} {}", f.added, f.removed, f.status);
+                    let name_w = inner.saturating_sub(right.chars().count() + 3 + 2 * e.depth);
+                    let name = cut(&e.name, name_w);
+                    let gap = inner.saturating_sub(2 + 2 * e.depth + name.chars().count() + right.chars().count());
+                    let mut spans = vec![Span::raw(format!("{indent}  ")), Span::styled(name, if f.read { dim() } else { Style::new() })];
+                    if f.threads > 0 {
+                        spans.push(Span::styled(" ●", Style::new().fg(Color::Yellow)));
+                    }
+                    let gap = gap.saturating_sub(if f.threads > 0 { 2 } else { 0 });
+                    spans.extend([Span::raw(" ".repeat(gap)), Span::styled(format!("+{}", f.added), Style::new().fg(Color::Green)), Span::styled(format!(" −{} ", f.removed), Style::new().fg(Color::Red)), Span::styled(f.status.clone(), status)]);
+                    Line::from(spans)
+                }
+            };
+            if k == held {
+                line = line.style(if r.side == Side::Files { lit } else { Style::new().add_modifier(Modifier::BOLD) });
+            }
+            put(frame, tx, y, tw, line);
+            hits.push((Rect { x: tx, y, width: tw, height: 1 }, Hit::Tree(k)));
+        }
+    }
+    // the foot: what was done
+    put(frame, 1, h.saturating_sub(1), reviews.saturating_sub(2), Line::styled(r.note.clone(), dim()));
+    // the walk's map: the change in its parts, each stop with why it is one
+    if let Some(at) = r.map {
+        let pw = (w * 3 / 4).max(40).min(w);
+        let px = (w - pw) / 2;
+        let mut lines: Vec<(Option<usize>, Line)> = Vec::new();
+        let mut part = String::new();
+        for (k, st) in r.path.iter().enumerate() {
+            if st.part != part {
+                part = st.part.clone();
+                lines.push((None, Line::styled(format!(" {part}"), Style::new().fg(Color::Blue).bold())));
+            }
+            let read = r.files.iter().any(|f| f.path == st.file && f.read);
+            lines.push((Some(k), Line::from(vec![Span::styled(if read { "   ✓ " } else { "   • " }, Style::new().fg(if read { Color::Green } else { Color::DarkGray })), Span::raw(cut(&st.why, (pw as usize).saturating_sub(36))), Span::styled(format!("  {}", st.where_()), dim())])));
+        }
+        let ph = (lines.len() as u16 + 3).min(h.saturating_sub(4));
+        let py = (h.saturating_sub(ph)) / 2;
+        frame.render_widget(ratatui::widgets::Clear, Rect { x: px, y: py, width: pw, height: ph });
+        frame.render_widget(ratatui::widgets::Block::bordered().title(format!(" the walk · {} stops · enter goes ", r.path.len())), Rect { x: px, y: py, width: pw, height: ph });
+        let held = lines.iter().position(|(k, _)| *k == Some(at)).unwrap_or(0);
+        let room = ph.saturating_sub(2) as usize;
+        let top = held.saturating_sub(room / 2).min(lines.len().saturating_sub(room));
+        for (n, (k, l)) in lines.into_iter().enumerate().skip(top).take(room) {
+            let y = py + 1 + (n - top) as u16;
+            let l = if k == Some(at) { l.style(lit) } else { l };
+            if let Some(k) = k {
+                hits.push((Rect { x: px + 1, y, width: pw - 2, height: 1 }, Hit::Stop(k)));
+            }
+            put(frame, px + 2, y, pw - 4, l);
+        }
+    }
+    // what to review, over the rest
+    if let Some((all, at)) = &r.picking {
+        let pw = (w * 2 / 3).max(40).min(w);
+        let px = (w - pw) / 2;
+        let ph = (all.len() as u16 + 3).min(h.saturating_sub(4));
+        let py = (h.saturating_sub(ph)) / 2;
+        frame.render_widget(ratatui::widgets::Clear, Rect { x: px, y: py, width: pw, height: ph });
+        frame.render_widget(ratatui::widgets::Block::bordered().title(" review what "), Rect { x: px, y: py, width: pw, height: ph });
+        for (k, t) in all.iter().enumerate().take(ph.saturating_sub(2) as usize) {
+            let kind = if t.slug.is_empty() && t.pr.is_some() { "pr · new" } else { t.kind.as_str() };
+            hits.push((Rect { x: px + 1, y: py + 1 + k as u16, width: pw - 2, height: 1 }, Hit::Pick(k)));
+            let mut l = Line::from(vec![Span::styled(format!("{kind:<9}"), dim()), Span::raw(cut(&t.label, pw as usize - 14))]);
+            if k == *at {
+                l = l.style(lit);
+            }
+            put(frame, px + 2, py + 1 + k as u16, pw - 4, l);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mallees_logo_is_a_whole_symmetric_face() {
+        for row in MALLEE {
+            assert_eq!(row.len(), 14);
+            assert_eq!(row, row.chars().rev().collect::<String>(), "mirrored");
+            assert!(row.chars().all(|c| c == '.' || mallee_rgb(c).is_some()));
+        }
+        let img = mallee_logo();
+        assert_eq!(img.get_pixel(0, 0)[3], 0, "see-through around it");
+        assert_eq!(img.get_pixel(6 * 4, 8 * 4 + 2)[3], 255, "a pixel of the head");
+    }
+
+    #[test]
+    fn kittys_escape_goes_through_tmux_wrapped_each_esc_doubled() {
+        assert_eq!(for_tmux("\x1b_Gi=1;AAAA\x1b\\"), "\x1bPtmux;\x1b\x1b_Gi=1;AAAA\x1b\x1b\\\x1b\\");
+    }
+
+    #[test]
+    fn files_are_a_tree_folders_first_and_fold() {
+        let f = |p: &str| File { path: p.into(), ..Default::default() };
+        let mut files = vec![f("README.md"), f("src/a.rs"), f("src/ui/b.rs"), f("tests/c.rs")];
+        files.sort_by_cached_key(|f| order(&f.path));
+        let line = |e: &Entry| format!("{}{}", "  ".repeat(e.depth), e.name);
+        let t: Vec<String> = tree(&files, &Default::default(), "").iter().map(line).collect();
+        assert_eq!(t, ["src", "  ui", "    b.rs", "  a.rs", "tests", "  c.rs", "README.md"]);
+        let shut: std::collections::HashSet<String> = ["src".to_string()].into();
+        let t: Vec<String> = tree(&files, &shut, "").iter().map(line).collect();
+        assert_eq!(t, ["src", "tests", "  c.rs", "README.md"]);
+        // a folder holding one folder is one line; the filter keeps the files with its words
+        let t: Vec<String> = tree(&files, &Default::default(), "B.RS").iter().map(line).collect();
+        assert_eq!(t, ["src/ui", "  b.rs"]);
+        let deep = [f("testdata/mallee/a.go"), f("testdata/mallee/b.go")];
+        let t: Vec<String> = tree(&deep, &Default::default(), "").iter().map(line).collect();
+        assert_eq!(t, ["testdata/mallee", "  a.go", "  b.go"]);
+    }
+
+    #[test]
+    fn a_comment_for_the_agent_is_one_it_can_be_handed() {
+        let mut r = Review::new(PathBuf::new(), "w");
+        assert_eq!(TYPES[r.kind_said()], "suggestion");
+        // for you: its own type, from its words
+        r.to = 1;
+        assert_eq!(TYPES[r.kind_said()], "");
+        // chosen: as chosen
+        r.kind = 1;
+        assert_eq!(TYPES[r.kind_said()], "issue");
+    }
+
+    #[test]
+    fn what_to_review_is_shown_over_an_empty_overview() {
+        let mut r = Review::new(PathBuf::new(), "w");
+        r.home = true;
+        r.note = "finding what there is to review…".into();
+        r.done_tx.send(Done::Picked(vec![Target { slug: String::new(), open: None, pr: None, label: "main..abc".into(), kind: "branch".into() }])).unwrap();
+        r.poll();
+        assert!(r.note.is_empty());
+        let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 20)).unwrap();
+        t.draw(|f| draw(&r, f, f.area(), true)).unwrap();
+        let shown: String = t.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(shown.contains("main..abc"), "{shown}");
+    }
+
+    #[test]
+    fn changed_code_keeps_the_unposted_comment_for_retargeting() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.rs"), "new line\nnormalize()\n").unwrap();
+        let mut r = Review::new(dir.path().into(), "worktree");
+        r.checkout = dir.path().into();
+        r.files = vec![File { path: "a.rs".into(), ..Default::default() }];
+        r.rows = vec![Row { new: Some(1), text: "normalize()".into(), kind: "add".into(), ..Default::default() }];
+        r.side = Side::Diff;
+        r.writing = Some("Check normalization".into());
+        r.key(KeyCode::Enter.into());
+        assert!(r.note.contains("File changed") && r.writing.is_none());
+        r.key(KeyCode::Char('c').into());
+        assert_eq!(r.writing.as_deref(), Some("Check normalization"));
+        r.findings.push(Finding { id: "t2".into(), file: "a.rs".into(), state: "detached".into(), ..Default::default() });
+        assert!(r.show_finding("t2").unwrap_err().contains("outdated"));
+    }
+
+    #[test]
+    fn fetched_rows_show_at_once_and_a_finding_is_landed_on() {
+        let mut r = Review::new(PathBuf::new(), "w");
+        r.files = vec![File { path: "a.rs".into(), threads: 1, ..Default::default() }, File { path: "b.rs".into(), threads: 1, ..Default::default() }];
+        let row = |th: &[&str]| Row { kind: "add".into(), threads: th.iter().map(|t| t.to_string()).collect(), ..Default::default() };
+        // b.rs comes back while a.rs is in hand: kept, not shown
+        r.done_tx.send(Done::File("w".into(), "b.rs".into(), Ok(vec![row(&[]), row(&["t2"])]))).unwrap();
+        assert!(r.poll());
+        assert!(r.rows.is_empty());
+        // n to it: shown at once from what was fetched, the line with its finding in hand
+        r.next_finding(true);
+        assert_eq!((r.file, r.rows.len(), r.at), (1, 2, 1));
+        // an answer for another review is not this one's
+        r.done_tx.send(Done::File("other".into(), "b.rs".into(), Ok(vec![]))).unwrap();
+        r.poll();
+        assert_eq!(r.rows.len(), 2);
+    }
+
+    #[test]
+    fn unchanged_runs_fold_beyond_their_context() {
+        let ctx = || Row { kind: "context".into(), ..Default::default() };
+        let add = || Row { kind: "add".into(), ..Default::default() };
+        // 10 unchanged, a change, 12 unchanged (one with a finding), a change, 2 unchanged
+        let mut rows: Vec<Row> = (0..10).map(|_| ctx()).collect();
+        rows.push(add());
+        rows.extend((0..12).map(|_| ctx()));
+        rows[16].threads = vec!["t1".into()];
+        rows.push(add());
+        rows.extend((0..2).map(|_| ctx()));
+        // the top run keeps 3 by the change; in the middle, a finding's row is never folded, and too short a run is kept
+        assert_eq!(folds(&rows, &HashSet::new(), false), vec![(0, 7)]);
+        let open: HashSet<usize> = [0].into();
+        assert_eq!(folds(&rows, &open, false), vec![]);
+        assert_eq!(folds(&rows, &HashSet::new(), true), vec![]);
+        let mut r = Review::new(PathBuf::new(), "w");
+        r.rows = rows;
+        let items = r.items();
+        assert_eq!(items[0], Item::Fold(0, 7));
+        assert_eq!(items[1], Item::Row(7));
+        // the fold opened, then folded again from a row in it
+        assert!(r.unfold());
+        assert_eq!(r.items()[0], Item::Row(0));
+        r.at = 2;
+        r.refold();
+        assert_eq!((r.items()[0].clone(), r.at), (Item::Fold(0, 7), 0));
+    }
+
+    #[test]
+    fn the_tour_says_where_it_is_and_ticks_the_stops_passed() {
+        let st = |f: &str, why: &str| Stop { file: f.into(), line: 10, old: false, part: "the search".into(), why: why.into() };
+        let path: Vec<Stop> = (1..=7).map(|i| st(&format!("src/f{i}.rs"), &format!("why {i}"))).collect();
+        let text = |l: &Line| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>();
+        let lines = tour_lines(&path, 3, 90);
+        let listed: Vec<String> = lines[0..5].iter().map(text).collect();
+        assert!(listed[0].contains("✓") && listed[0].contains("why 2"), "{listed:?}");
+        assert!(listed[2].contains("›") && listed[2].contains("why 4"), "{listed:?}");
+        assert!(!listed[3].contains("✓"));
+        assert!(lines.iter().all(|l| l.width() <= 90));
+    }
+
+    #[test]
+    fn a_stop_waits_for_its_line_while_the_rows_are_from_before() {
+        let ctx = |n: u64| Row { kind: "add".into(), new: Some(n), ..Default::default() };
+        let mut r = Review::new(PathBuf::new(), "w");
+        r.shown_path = "a.rs".into();
+        // the rows on hand are an old copy (3 lines): line 18 is not in them yet
+        r.rows = (1..=3).map(ctx).collect();
+        r.cache.insert("a.rs".into(), (r.rows.clone(), false));
+        r.land = Some(Land::Line(18, false));
+        r.landing();
+        assert_eq!(r.at, 0);
+        // the file's rows come: the stop lands on its line
+        r.rows = (1..=30).map(ctx).collect();
+        r.landing();
+        assert_eq!(r.items()[r.at], Item::Row(17));
+    }
+
+    #[test]
+    fn a_stop_lands_on_its_line_and_chips_fold_findings_away() {
+        let ctx = |n: u64| Row { kind: "context".into(), new: Some(n), old: Some(n), ..Default::default() };
+        let mut rows: Vec<Row> = (1..=12).map(ctx).collect();
+        rows.push(Row { kind: "add".into(), new: Some(13), ..Default::default() });
+        rows[1].threads = vec!["t1".into()];
+        let mut r = Review::new(PathBuf::new(), "w");
+        r.chips = false;
+        r.rows = rows;
+        // line 5 is folded away (only line 2, with its finding, and 10-12 by the change are kept): the stop opens it
+        r.land = Some(Land::Line(5, false));
+        r.landing();
+        assert_eq!(r.items()[r.at], Item::Row(4));
+        // chips: the finding leaves its own line and is held by the line it is on
+        assert!(r.items().contains(&Item::Finding("t1".into())));
+        r.chips = true;
+        assert!(!r.items().contains(&Item::Finding("t1".into())));
+        r.at = r.items().iter().position(|i| *i == Item::Row(1)).unwrap();
+        assert_eq!(r.finding_here(), Some("t1".into()));
+        // p on a chip: the chips unfold, so the reply is written under the finding it answers
+        r.side = Side::Diff;
+        r.key(KeyEvent::from(KeyCode::Char('p')));
+        assert!(!r.chips && r.opened.as_deref() == Some("t1") && r.mode == Mode::Reply("t1".into()));
+        // a paste keeps its lines
+        assert!(r.paste("one\r\ntwo"));
+        assert_eq!(r.writing.as_deref(), Some("one\ntwo"));
+        // w then enter with nothing said: not let go, the composer stays and asks why
+        r.writing = None;
+        r.mode = Mode::Comment;
+        r.at = r.items().iter().position(|i| *i == Item::Finding("t1".into())).unwrap();
+        r.key(KeyEvent::from(KeyCode::Char('w')));
+        r.key(KeyEvent::from(KeyCode::Enter));
+        assert!(r.mode == Mode::WontFix("t1".into()) && r.writing.as_deref() == Some(""));
+    }
+
+    #[test]
+    fn issues_list_open_ones_first_and_enter_goes_to_one() {
+        let mut r = Review::new(PathBuf::new(), "w");
+        r.files = vec![File { path: "a.rs".into(), ..Default::default() }, File { path: "b.rs".into(), ..Default::default() }];
+        let f = |id: &str, file: &str, line: u64, state: &str| Finding { id: id.into(), file: file.into(), line, state: state.into(), ..Default::default() };
+        r.findings = vec![f("t1", "b.rs", 3, "resolved"), f("t2", "b.rs", 9, "open"), f("t3", "a.rs", 5, "open")];
+        let ids: Vec<&str> = r.issue_list().iter().map(|f| f.id.as_str()).collect();
+        assert_eq!(ids, ["t3", "t2", "t1"]);
+        // I shows them, j to the second, enter: its file, it opened, the keys to the stream
+        r.key(KeyEvent::from(KeyCode::Char('I')));
+        assert!(r.issues && r.side == Side::Files);
+        r.key(KeyEvent::from(KeyCode::Char('j')));
+        r.key(KeyEvent::from(KeyCode::Enter));
+        assert_eq!((r.file, r.opened.as_deref(), r.side), (1, Some("t2"), Side::Diff));
+        assert_eq!(r.land, Some(Land::Line(9, false)));
+    }
+
+    #[test]
+    fn comments_fall_in_trays_by_who_they_are_from_and_for() {
+        let mut r = Review::new(PathBuf::new(), "w");
+        r.files = vec![File { path: "a.rs".into(), ..Default::default() }];
+        // as the review reports them: who from, who for, which tray; mallee sorts by tray and says them
+        let f = |id: &str, sender: &str, to: &str, tray: &str| Finding { id: id.into(), file: "a.rs".into(), sender: sender.into(), to: to.into(), tray: tray.into(), state: if tray == "done" { "resolved" } else { "open" }.into(), ..Default::default() };
+        r.findings = vec![f("t1", "you", "claude", "going_out"), f("t2", "claude", "you", "for_you"), f("t3", "you", "me", "just_you"), f("t5", "you", "everyone", "done"), f("t4", "github", "you", "for_you")];
+        let got: Vec<(&str, usize)> = r.issue_list().iter().map(|f| (f.id.as_str(), f.tray_at())).collect();
+        assert_eq!(got, [("t2", 0), ("t4", 0), ("t1", 1), ("t3", 2), ("t5", 3)]);
+        // tab in the composer steps who a new one is for, from the agent beside
+        r.agent = "codex".into();
+        r.writing = Some(String::new());
+        assert_eq!(r.targets()[r.to], "codex");
+        r.key(KeyEvent::from(KeyCode::Tab));
+        assert_eq!(r.targets()[r.to], "me");
+    }
+
+    #[test]
+    fn an_image_is_placed_for_kitty_once_and_shown_by_placeholders() {
+        let img = image::RgbaImage::from_pixel(40, 40, image::Rgba([9, 9, 9, 255]));
+        let lines = placeholders("/kitty-test.png", &img, 80, 50);
+        let sending = kitty_sending();
+        assert!(sending.starts_with("\x1b_Gq=2,i=") && sending.contains("a=T,U=1,f=100") && sending.ends_with("\x1b\\"), "{sending:.60}");
+        // each cell the placeholder, its row's mark and its column's
+        let first: Vec<char> = lines[0].spans[0].content.chars().take(6).collect();
+        assert_eq!(first, ['\u{10EEEE}', '\u{305}', '\u{305}', '\u{10EEEE}', '\u{305}', '\u{30D}']);
+        assert!(lines.len() > 1 && lines[1].spans[0].content.chars().nth(1) == Some('\u{30D}'));
+        // the same again is not sent again
+        placeholders("/kitty-test.png", &img, 80, 50);
+        assert!(kitty_sending().is_empty());
+    }
+
+    #[test]
+    fn an_image_is_drawn_in_quadrants_four_pixels_a_cell() {
+        // 2×4, one cell (twice as tall as wide): a dark red top over a bright green bottom; the green is
+        // drawn, the red its ground
+        let mut img = image::RgbaImage::new(2, 4);
+        for x in 0..2 {
+            for y in 0..4 {
+                img.put_pixel(x, y, if y < 2 { image::Rgba([200, 0, 0, 255]) } else { image::Rgba([0, 255, 0, 255]) });
+            }
+        }
+        let lines = image_lines(&img, 80);
+        assert_eq!((lines.len(), lines[0].spans.len()), (1, 2));
+        let cell = lines[0].spans[1].clone();
+        assert_eq!(cell.content.as_ref(), "▄");
+        assert_eq!((cell.style.fg, cell.style.bg), (Some(Color::Rgb(0, 255, 0)), Some(Color::Rgb(200, 0, 0))));
+        assert_eq!((quadrant(0), quadrant(15), quadrant(6)), (' ', '█', '▞'));
+    }
+
+    #[test]
+    fn code_in_the_stream_is_highlighted_by_its_files_language() {
+        let row = Row { kind: "add".into(), new: Some(3), text: "def f(): # why".into(), ..Default::default() };
+        let (line, bg) = code_line(&row, 80, &lang_of("src/a.py"), true);
+        // an added line is marked by its bar alone; a removed one is still washed
+        assert_eq!(bg, None);
+        assert_eq!(code_line(&Row { kind: "del".into(), ..row.clone() }, 80, "", true).1, Some(REMOVED));
+        let style_of = |t: &str| line.spans.iter().find(|s| s.content == t).map(|s| s.style.fg);
+        assert_eq!(style_of("def"), Some(Some(Color::Magenta)));
+        assert!(line.spans.iter().any(|s| s.content == "# why" && s.style.add_modifier.contains(Modifier::ITALIC)));
+    }
+
+    #[test]
+    fn a_picture_is_fitted_to_the_rows_it_may_take() {
+        // 40×80 is 20 cells across and 20 rows down (a cell twice as tall as wide): kept to 10 rows, and as
+        // wide as that allows (10 of 20)
+        let lines = blocks(&image::RgbaImage::from_pixel(40, 80, image::Rgba([9, 9, 9, 255])), 100, 40);
+        assert_eq!((lines.len(), lines[0].spans.len()), (20, 20));
+        let lines = blocks(&image::RgbaImage::from_pixel(40, 80, image::Rgba([9, 9, 9, 255])), 100, 10);
+        assert_eq!((lines.len(), lines[0].spans.len()), (10, 10));
+        assert!(picture("/nowhere.png", 100, 10).is_none());
+    }
+
+    #[test]
+    fn a_finding_sits_at_its_lines_end_and_enter_opens_it() {
+        let mut r = Review::new(PathBuf::new(), "");
+        r.side = Side::Diff;
+        let row = |th: &[&str]| Row { kind: "add".into(), threads: th.iter().map(|t| t.to_string()).collect(), ..Default::default() };
+        r.rows = vec![row(&[]), row(&["t1"]), row(&[])];
+        r.findings = vec![Finding { id: "t1".into(), state: "open".into(), first: "the comment is above the wrong arm".into(), ..Default::default() }];
+        // at its line's end, not a line of its own
+        assert_eq!(r.items(), [Item::Row(0), Item::Row(1), Item::Row(2)]);
+        r.at = 1;
+        r.key(KeyEvent::from(KeyCode::Enter));
+        assert_eq!((r.chips, r.opened.as_deref(), r.items()[r.at].clone()), (false, Some("t1"), Item::Finding("t1".into())));
+    }
+
+    #[test]
+    fn brackets_and_s_step_through_what_was_shown_and_the_tour_still_walks() {
+        let mut r = Review::new(PathBuf::new(), "w");
+        r.files = vec![File { path: "src/a.rs".into(), ..Default::default() }];
+        r.path = (1..=3).map(|i| Stop { file: "src/a.rs".into(), line: i, old: false, part: String::new(), why: String::new() }).collect();
+        let press = |r: &mut Review, c: char| r.key(KeyEvent::from(KeyCode::Char(c)));
+        assert_eq!(press(&mut r, ']'), Out::Stay);
+        assert_eq!(press(&mut r, 's'), Out::Shown(1));
+        press(&mut r, '[');
+        assert_eq!(press(&mut r, 's'), Out::Shown(-1));
+        // ]p is still the next stop
+        press(&mut r, ']');
+        press(&mut r, 'p');
+        assert_eq!(r.stop, Some(0));
+        // on the overview too, where [ ] are nothing else
+        r.home = true;
+        press(&mut r, ']');
+        assert_eq!(press(&mut r, 's'), Out::Shown(1));
+    }
+
+    #[test]
+    fn one_file_is_a_file_and_prose_is_not_coloured_as_code() {
+        assert_eq!((files(1), files(3)), ("1 file".to_string(), "3 files".to_string()));
+        assert_eq!(crate::view::highlight("hi from mallee", "txt").len(), 1);
+        assert!(crate::view::highlight("from a import b", "py").len() > 1);
+    }
+
+    #[test]
+    fn a_reviews_name_shows_commits_short() {
+        assert_eq!(short_commits("1d5832fccfe7494b6aa1bfd07d51ed40cbdcddee..HEAD"), "1d5832fcc..HEAD");
+        assert_eq!(short_commits("master..HEAD"), "master..HEAD");
+        assert_eq!(short_commits("#3802 add cafe"), "#3802 add cafe");
+    }
+
+    #[test]
+    fn the_overview_lists_what_to_read_what_needs_you_and_the_folders() {
+        let mut r = Review::new(PathBuf::new(), "w");
+        r.home = true;
+        r.path = (1..=5).map(|i| Stop { file: "src/a.rs".into(), line: i, old: false, part: String::new(), why: format!("why {i}") }).collect();
+        r.findings = vec![Finding { id: "t1".into(), state: "open".into(), kind: "issue".into(), first: "wrong arm".into(), file: "src/a.rs".into(), line: 22, ..Default::default() }, Finding { id: "t2".into(), state: "resolved".into(), ..Default::default() }];
+        r.files = vec![File { path: "src/a.rs".into(), added: 10, ..Default::default() }, File { path: "src/b.rs".into(), added: 5, ..Default::default() }, File { path: "Cargo.toml".into(), ..Default::default() }];
+        let lines = r.home_lines();
+        let groups: Vec<&str> = lines.iter().map(|l| l.0).collect();
+        assert_eq!(groups, ["READ NEXT", "READ NEXT", "READ NEXT", "NEEDS YOU", "FILES", "FILES"]);
+        assert_eq!((lines[3].2.as_str(), lines[3].3.as_str()), ("! wrong arm", "a.rs:22"));
+        assert_eq!((lines[4].2.as_str(), lines[4].3.as_str()), ("src", "2 files  +15"));
+        // ↵ on the second stop: the overview gives way to it
+        r.key(KeyEvent::from(KeyCode::Down));
+        r.key(KeyEvent::from(KeyCode::Enter));
+        assert_eq!((r.home, r.stop), (false, Some(1)));
+        // H comes back, and the next to read starts after the stop in hand
+        r.key(KeyEvent::from(KeyCode::Char('H')));
+        assert_eq!((r.home, r.home_at), (true, 0));
+        assert_eq!(r.home_lines()[0].2, "3  why 3");
+
+        // an agent showing a stop leaves the overview for it
+        r.show_stop(0).unwrap();
+        assert_eq!((r.home, r.stop), (false, Some(0)));
+        // a click on a line of the overview, as drawn, goes there: under its head and caption, the next stop (2)
+        r.home = true;
+        let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 30)).unwrap();
+        t.draw(|f| draw(&r, f, f.area(), true)).unwrap();
+        r.click(10, 5);
+        assert_eq!((r.home, r.stop), (false, Some(1)));
+    }
+
+    #[test]
+    fn gates_and_rules_are_on_the_overview_and_a_gate_is_judged_there() {
+        let mut r = Review::new(PathBuf::new(), "");
+        r.home = true;
+        r.gates = vec![mallee_review::Gate { name: "tests".into(), text: "they pass".into(), gate: None }];
+        r.rules = vec![mallee_review::Rule { text: "No unwrap.".into(), scope: vec!["src/**".into()] }];
+        let lines = r.home_lines();
+        assert_eq!(lines.iter().map(|l| (l.0, l.2.as_str(), l.3.as_str())).collect::<Vec<_>>(), [("GATES", "tests  they pass", "not judged · ↵"), ("RULES", "No unwrap.", "src/**")]);
+        // ↵ on the gate writes its verdict; a word that is not one is refused, the words kept
+        r.key(KeyEvent::from(KeyCode::Enter));
+        assert_eq!((&r.mode, r.writing.as_deref()), (&Mode::Gate("tests".into()), Some("")));
+        for c in "maybe".chars() {
+            r.key(KeyEvent::from(KeyCode::Char(c)));
+        }
+        r.key(KeyEvent::from(KeyCode::Enter));
+        assert_eq!((r.writing.as_deref(), r.note.as_str()), (Some("maybe"), "pass, warn or fail first, then why"));
+        // the summary, and a pull request's own words under it, its comments left out
+        r.summary = "Adds a flag.".into();
+        r.description = Some(mallee_review::Description { number: 7, title: "Add --csv".into(), author: "ana".into(), body: "<!-- stack 2 -->\nIt writes CSV.".into() });
+        let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20)).unwrap();
+        t.draw(|f| draw(&r, f, f.area(), true)).unwrap();
+        let shown: Vec<String> = (4..8).map(|y| (0..80).map(|x| t.backend().buffer()[(x, y)].symbol().to_string()).collect::<String>().trim().to_string()).collect();
+        assert_eq!(shown, ["Adds a flag.", "#7 Add --csv  by ana", "It writes CSV.", "P reads its GitHub threads in"]);
+    }
+
+    #[test]
+    fn findings_sit_under_their_rows() {
+        let mut r = Review::new(PathBuf::new(), "");
+        r.side = Side::Diff;
+        r.chips = false;
+        let row = |kind: &str, th: &[&str]| Row { kind: kind.into(), threads: th.iter().map(|t| t.to_string()).collect(), ..Default::default() };
+        r.rows = vec![row("context", &[]), row("del", &[]), row("add", &["t1"]), row("context", &[]), row("add", &[])];
+        assert_eq!(r.items(), [Item::Row(0), Item::Row(1), Item::Row(2), Item::Finding("t1".into()), Item::Row(3), Item::Row(4)]);
+        assert_eq!(r.hunk(true), 1, "the change after the line in hand");
+        r.at = 4;
+        assert_eq!(r.hunk(true), 5);
+        assert_eq!(r.hunk(false), 1);
+    }
+}

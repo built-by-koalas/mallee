@@ -1,0 +1,414 @@
+"""python3 tests/koala_home.py target/debug/mallee. Private terminal, checkouts and SSH fixture."""
+import json
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import time
+
+import tui_terminal
+from tui_terminal import Terminal
+
+base = tui_terminal.environment
+tui_terminal.environment = lambda home: dict(base(home), MALLEE_START="koala", TMUX_TMPDIR=str(home), SHELL="/bin/sh")
+
+
+def exercise(root):
+    home = root / "home"
+    repo, checkout = home / "shop", home / "shop.linked"
+    repo.mkdir(parents=True)
+    env = tui_terminal.environment(home)
+
+    def git(*args, cwd=repo):
+        return subprocess.check_output(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                                       cwd=cwd, env=env, text=True).strip()
+
+    git("init", "-q", "-b", "main")
+    git("commit", "-q", "--allow-empty", "-m", "first")
+    git("worktree", "add", "-q", "-b", "fix/tabs", str(checkout))
+    git("commit", "-q", "--allow-empty", "-m", "only on linked", cwd=checkout)
+    (checkout / "src").mkdir()
+    config = home / "config/mallee"
+    config.mkdir(parents=True)
+    (config / "hooks-off").touch()
+    (config / "last").write_text("claude\nclaude-haiku-5-5\n")
+    (config / "tui.toml").write_text("mode='canvas'\nwidth=60\ntoolbar='hidden'\n")
+    (config / "runtimes.json").write_text(json.dumps([{"name": n, "ssh": n + ".invalid"} for n in ("alpha", "beta", "gamma")]))
+    (config / "machine-roots.json").write_text(json.dumps({str(repo): {"beta": "~/mapped-shop"}}))
+    (home / "bin").mkdir()
+    for agent in ("claude", "codex", "pi", "opencode", "agy", "grok"):
+        stub = home / "bin" / agent
+        stub.write_text("#!/bin/sh\nexit 1\n")
+        stub.chmod(0o700)
+    ssh = home / "bin/ssh"
+    ssh.write_text('''#!/bin/sh
+echo "$@" >> "$HOME/calls"
+while test -f "$HOME/hold"; do sleep 0.05; done
+case "$*" in
+  *gamma.invalid*) if test -f "$HOME/destination"; then cat "$HOME/destination"; exit 0; fi ;;
+esac
+if test -f "$HOME/offline"; then echo "Connection refused on port 22. Check the SSH host and retry." >&2; exit 255; fi
+case "$*" in
+  *alpha.invalid*--inbox*) cat "$HOME/reply" ;;
+  *) echo '[]' ;;
+esac
+''')
+    ssh.chmod(0o700)
+    (home / "hold").touch()
+    (home / "reply").write_text("[]")
+    t = Terminal(home, "koala", cwd=checkout / "src")
+
+    def host(*args):
+        socket, = home.glob("tmux-*/mallee-ui-*")
+        return subprocess.check_output(["tmux", "-u", "-S", str(socket), *args], env=env, text=True, timeout=5).strip()
+
+    def info(fmt):
+        return host("display-message", "-p", fmt)
+
+    def back():
+        t.keys("Escape")
+        return t.expect("Resume conversation")
+
+    def resize(cols, rows):
+        t.tmux("resize-window", "-t", t.target, "-x", str(cols), "-y", str(rows))
+        for _ in range(100):
+            if info("#{pane_width} #{pane_height}") == f"{cols} {rows-2}":
+                time.sleep(0.12)
+                return
+            time.sleep(0.05)
+        raise AssertionError("resize did not reach the private host")
+
+    screen = t.expect("Checking…")
+    assert "0/3" not in screen and "offline" not in screen.lower(), screen
+    t.expect("fix/tabs")  # The local worktree scan and remote replies arrive independently.
+    t.keys("C-w", "Home")
+    t.expect("› shop ", absent="› shop.linked")
+    t.keys("Down")
+    t.expect("› shop.linked")
+
+    def anchored(label):
+        rows = t.expect(label).splitlines()
+        header = next(i for i, row in enumerate(rows) if "shop.linked" in row)
+        assert header == 2 and label in rows[header + 1] and "local" in rows[header + 3], rows
+        return next(i for i, row in enumerate(rows) if "› shop.linked" in row)
+
+    local = anchored("Checking…")
+    (home / "hold").unlink()
+    assert anchored("3 of 3 responding") == local
+    (home / "hold").touch()
+    t.click("refresh")
+    assert anchored("Checking…") == local
+    (home / "hold").unlink()
+    assert anchored("3 of 3 responding") == local
+    back()
+    screen = t.expect("3 of 3 responding")
+    assert "Needs you" not in screen and "Projects" not in screen and "fix/tabs" in screen, screen
+    assert screen.startswith("  Mallee ") and "🐨" not in screen, screen
+    assert "~/shop.linked" in screen and "What should Mallee work on?" in screen, screen
+    # Check the actual cells use the palette measured by the Rust contrast test.
+    ansi = t.tmux("capture-pane", "-pe", "-t", t.target)
+    for color, label in [(255, "~/shop.linked"), (250, "Review"), (117, "Ctrl+Z then L"), (117, " × ")]:
+        assert f"\033[38;5;{color}m{label}" in ansi, (color, label, ansi)
+    assert str(checkout) in (config / "agent/AGENTS.md").read_text()
+    assert info("#{pane_current_path}") == str(config / "agent")
+    calls = (home / "calls").read_text().splitlines()
+    for host_name in ("alpha", "beta", "gamma"):
+        expected = "mapped-shop" if host_name == "beta" else "shop.linked"
+        checks = [s for s in calls if host_name + ".invalid" in s]
+        assert checks and all(expected in s and "mallee/agent" not in s for s in checks), checks
+    subprocess.run([tui_terminal.BIN, "go", "shop@alpha", "--pane", "%7"], cwd=checkout, env=env,
+                   capture_output=True, timeout=8, check=True)
+    assert any("inbox-open" in s and "shop.linked" in s for s in (home / "calls").read_text().splitlines())
+    print("PASS  machine checks use the displayed linked checkout and honor explicit project mappings")
+
+    t.keys("C-z", "s")
+    assert "fix/tabs" in t.expect("restack")
+    back()
+    assert info("#{pane_current_path}") == str(config / "agent")
+    print("PASS  the coordinator opens the stack of the displayed linked checkout")
+
+    for cols, rows in [(186, 45), (80, 24), (46, 16)]:
+        resize(cols, rows)
+        screen = t.expect("Switch project")
+        assert "shop.linked" in screen and "fix/tabs" in screen, screen
+        assert screen.splitlines()[1] == "" and screen.splitlines()[2].startswith("  ~/shop.linked"), screen
+        assert "\n  ❯" in screen and screen.splitlines()[0].count("×") == 1, screen
+        assert screen.count("haiku 5.5") == 1 and "Review" in screen and "Canvas" in screen, screen
+        actions = ["Resume conversation", "New worktree", "Switch project", "Find commands"]
+        lines = [next(line for line in screen.splitlines() if a in line) for a in actions]
+        assert len(set(lines)) == 4 and len({line.index(a) for a, line in zip(actions, lines)}) == 1, lines
+        assert all(line.endswith(key) for line, key in zip(lines, ["Ctrl+Z then L", "Ctrl+Z then N", "Ctrl+Z then P", "Ctrl+K"])), lines
+        cursor = t.tmux("display-message", "-p", "-t", t.target, "#{cursor_x} #{cursor_y} #{cursor_flag}")
+        cx, cy, visible = map(int, cursor.split())
+        assert visible and cx == 4 and rows - 6 <= cy and screen.splitlines()[cy].startswith("  ❯") and "─" not in screen, screen
+        t.keys("Down")
+        t.expect("› Resume conversation")
+        t.keys("Up")
+        t.expect("Resume conversation", absent="› Resume")
+        t.keys("Down", "Down", "Enter")
+        assert "fix/tabs" in t.expect("New worktree  ·  shop.linked")
+        back()
+        t.click("New worktree")
+        t.expect("New worktree  ·  shop.linked")
+        back()
+        t.click("Switch project")
+        t.expect("Projects   ·")
+        back()
+        print(f"PASS  {cols} × {rows} aligned actions, focused borderless Canvas, arrow navigation and pointer targets")
+
+    t.click("+ New tab")
+    t.expect("Enter Open")
+    t.click("+ New tab")
+    t.expect("Terminal")
+    t.click("Terminal")
+    t.expect("Terminal", absent="Enter Open")
+    assert info("#{session_windows} #{window_index} #{pane_current_path}") == f"2 1 {checkout}"
+    t.keys("exit", "Enter")
+    t.expect("Resume conversation")
+    t.keys("C-q", "c")
+    t.expect("Enter Open")
+    t.keys("Up")
+    t.expect("› Terminal")
+    t.keys("Enter")
+    t.expect("Terminal", absent="Enter Open")
+    assert info("#{session_windows} #{window_index} #{pane_current_path}") == f"2 1 {checkout}"
+    t.keys("exit", "Enter")
+    t.expect("Resume conversation")
+    t.keys("C-q", "c")
+    t.expect("Enter Open")
+    t.keys("Down")
+    t.expect("› codex")
+    t.keys("2")
+    t.expect("codex · s…")
+    assert info("#{@mallee_tab}") == "codex · shop.linked"
+    assert info("#{session_windows} #{window_index} #{pane_current_path}") == f"2 1 {checkout}"
+    assert "fix/tabs" in t.expect("Remotes").splitlines()[2]
+    t.keys("keep this draft", "C-q", ":", "layout")
+    t.expect("Layout and appearance")
+    t.click("Remotes")
+    anchored("3 of 3 responding")
+    t.keys("Escape")
+    t.expect("keep this draft")
+    t.keys("C-u", "/quit", "Enter")
+    t.expect("Resume conversation")
+    print("PASS  narrow + New tab and Ctrl+Q then C create and focus terminal and agent tabs in the checkout")
+
+    resize(186, 45)
+    t.keys("Down", "x")
+    t.expect("❯ x", absent="› Resume")
+    t.paste("a" * 120 + "\nnext line")
+    screen = t.expect("next line")
+    assert "x" + "a" * 120 in screen and "Ctrl+Q then :" in screen, screen
+    t.click("Find commands")
+    t.expect("a command, or a conversation")
+    assert "next line" in back()
+    t.keys("C-u", "C-u")
+    t.expect("What should Mallee work on?")
+    t.click("Canvas")
+    t.expect("Chat")
+    t.keys("C-n")
+    t.expect("Canvas")
+    print("PASS  full-width multiline draft survives Find commands, and Chat and Canvas switch both ways")
+
+    (config / "tui.toml").write_text("mode='canvas'\nwidth=60\n")
+    # Popup discovery and execution both use the displayed checkout.
+    t.click("Popups ▾")
+    t.expect("Typing game")
+    back()
+    output = home / "popup-result"
+    for folder in (config / "popups", checkout / ".mallee/popups"):
+        folder.mkdir(parents=True)
+        tool = folder / "show status"
+        tool.write_text('#!/bin/sh\nprintf "%s|%s|%s" "$0" "$MALLEE_ROOT" "$MALLEE_POPUP" > "$HOME/popup-result"\n')
+        tool.chmod(0o755)
+    t.keys("/popup", "Enter")
+    screen = t.expect("/popup show status")
+    assert "Project popup" in screen and "Personal popup" not in screen, screen
+    t.click("/popup show status")
+    for _ in range(100):
+        if output.exists() and output.read_text():
+            break
+        time.sleep(.05)
+    assert output.read_text() == f"{tool}|{checkout}|show status"
+    print("PASS  home popup picker, project precedence, spaced filename and linked checkout")
+    t.click("More ▾")
+    t.expect("Servers")
+    t.click("Shell")
+    for _ in range(100):
+        if info("#{window_panes} #{pane_current_path}") == f"2 {checkout}":
+            break
+        time.sleep(.05)
+    else:
+        raise AssertionError(host("list-panes", "-F", "#{pane_current_path}"))
+    t.keys("exit", "Enter")
+    t.expect("Resume conversation")
+    print("PASS  the default More menu retains Servers and opens Shell inside the linked checkout")
+
+    (config / "keys.toml").write_text("prefix='ctrl-b'\n[workspace]\nprojects='i'\n[panes]\nnew-tab='t'\n[terminal]\nctrl-y='ctrl-z'\nctrl-r='none'\n")
+    screen = t.expect("Ctrl+Y then I")
+    assert "Ctrl+Y then P" not in screen and "Ctrl+R" not in screen and "Ctrl+B then T" in screen, screen
+    t.keys("C-y", "i")
+    t.expect("Projects   ·")
+    back()
+    t.keys("Down", "Enter")
+    t.expect("find a conversation")
+    back()
+    (checkout / "linked-only.md").write_text("review this")
+    t.click("Review")
+    t.expect("working tree")
+    t.keys("Enter")
+    t.expect("linked-only.md")
+    t.keys("Escape")
+    back()
+    t.click("fix/tabs")
+    assert "fix/tabs" in t.expect("Worktrees")
+    t.keys("q")
+    t.expect("Resume conversation")
+    print("PASS  remapped shortcuts, resume, clickable checkout and Review with its shortcut disabled")
+
+    (home / "offline").touch()
+    t.keys("C-l")
+    t.expect("offline")
+    back()
+    t.expect("0 of 3 responding")
+    t.click("Remote machines")
+    t.expect("Offline · alpha.invalid: Connection refused")
+    resize(46, 16)
+    narrow = t.expect("retry.")
+    assert "alpha.invalid: Connection refused on port 22. Check the SSH host and retry." in " ".join(narrow.split()), narrow
+    resize(46, 11)
+    t.keys("End")
+    end = t.expect("gamma")
+    assert "0 of 3 responding" in end and "local" not in end, end
+    t.keys("Home")
+    start = t.expect("local")
+    assert "0 of 3 responding" in start and "gamma" not in start, start
+    # Wrap, reflow and replace the diagnostics above a selected remote checkout.
+    (home / "destination").write_text(json.dumps([dict(name="target", path="/target", branch="main", windows=[])]))
+    t.keys("r")
+    t.expect("1 of 3 responding")
+    t.keys("End")
+    t.expect("› target")
+    resize(186, 45)
+    assert "› target" in t.expect("Offline · alpha.invalid")
+    (home / "offline").unlink()
+    (home / "hold").touch()
+    t.click("refresh")
+    assert "› target" in t.expect("Checking…")
+    (home / "hold").unlink()
+    assert "› target" in t.expect("3 of 3 responding")
+    (home / "destination").unlink()
+    back()
+    print("PASS  anchored machine status, wrapped errors, paging and checkout selection through reflow and refresh")
+    preview = dict(said="", doing="", sign_in=False, question="Ship this?", options=["Yes", "No"], notes=[], own="")
+    window = dict(name="claude", kind="agent", agent="claude", pane="%7", inbox=preview)
+    (home / "reply").write_text(json.dumps([dict(name="shop", path="/shop", branch="main", windows=[window])]))
+    t.keys("C-l")
+    t.expect("Ship this?")
+    back()
+    t.expect("Needs you · 1 question")
+    t.keys("Down")
+    t.expect("› Needs you")
+    resize(46, 16)
+    t.expect("› Needs you")
+    t.keys("Enter")
+    t.expect("Inbox")
+    back()
+    resize(186, 45)
+    t.click("Needs you")
+    t.expect("Ship this?")
+    back()
+    print("PASS  real SSH exit codes from a stub, visible issue detail and a conditional inbox action")
+
+    t.keys("C-y", "n")
+    t.expect("New worktree  ·  shop.linked")
+    t.keys("more-tests", "Enter")
+    t.expect("claude · shop.more-tests")
+    assert info("#{pane_current_path}") == str(home / "shop.more-tests")
+    assert git("rev-parse", "more-tests") == git("rev-parse", "fix/tabs") != git("rev-parse", "main")
+    t.keys("Escape")
+    t.expect("~/shop.more-tests")
+    t.expect("Resume conversation")
+    assert info("#{@mallee_checkout}") == str(home / "shop.more-tests")
+    t.keys("C-y", "w")
+    t.expect("Worktrees")
+    t.keys("Enter")
+    t.expect("claude · shop.more-tests")
+    assert info("#{pane_current_path}") == str(home / "shop.more-tests")
+    print("PASS  a new checkout branches from the displayed linked checkout and Escape brings it back to Mallee")
+
+    # Two conversations in the same checkout need different names even with the same agent.
+    history = home / ".claude/projects" / re.sub("[^a-zA-Z0-9]", "-", str(checkout))
+    history.mkdir(parents=True, exist_ok=True)
+    (home / "bin/claude").write_text('#!/bin/sh\ntmux set -p -t "$TMUX_PANE" @mallee_session "$2"\necho "? for shortcuts"\nexec sleep 60\n')
+    titles = ["Review #[bg=red] #3", "Fix empty results"]
+    for i, title in enumerate(titles):
+        record = dict(type="user", cwd=str(checkout), message=dict(content=title + "\nMore detail"))
+        (history / f"thread-{i}.jsonl").write_text(json.dumps(record) + "\n")
+        host("new-window", "-c", str(checkout), tui_terminal.BIN, "claude", "--thread", f"thread-{i}")
+        t.expect("More detail")
+        for _ in range(100):
+            strip = t.tmux("capture-pane", "-pt", t.target).splitlines()[0]
+            if title in strip:
+                break
+            time.sleep(.05)
+        else:
+            raise AssertionError(strip)
+        assert info("#{@mallee_tab}") == title
+    assert all(title in strip for title in titles) and strip.count("×") == 1, strip
+    assert strip.index(titles[1]) - strip.index(titles[0]) == 31, strip
+    print("PASS  two saved tasks in one checkout stay distinct, literal and aligned")
+
+    before = (home / "calls").read_text()
+    blank = home / "plain"
+    blank.mkdir()
+    other = Terminal(home, "plain", cwd=blank)
+    screen = other.expect("3 remote machines · Not checked")
+    assert "responding" not in screen and "0/3" not in screen, screen
+    other.click("Not checked")
+    other.expect("Could not identify the project history")
+    other.keys("Escape")
+    other.expect("Resume conversation")
+    assert "plain" not in (home / "calls").read_text()[len(before):]
+    here = Terminal(home, "here", cwd=repo, args=("--here",))
+    assert "Resume conversation" not in here.expect("claude · shop")
+    print("PASS  skipped project validation never reports offline and --here still opens the folder")
+
+    # Check the header against the folder recorded by the agent process.
+    for tab, label, folder in [(other, "coordinator", config / "agent"), (here, "direct", repo)]:
+        history = home / ".claude/projects" / re.sub("[^a-zA-Z0-9]", "-", str(folder))
+        history.mkdir(parents=True, exist_ok=True)
+        record = dict(type="user", cwd=str(folder), message=dict(content=label + "\nRead folder"))
+        (home / "bin/claude").write_text(f'''#!/bin/sh
+pwd > "$HOME/{label}.cwd"
+echo "? for shortcuts"
+read -r words
+printf '%s\\n' '{json.dumps(record)}' > "{history}/{label}.jsonl"
+tmux set -p -t "$TMUX_PANE" @mallee_session {label}
+exec sleep 60
+''')
+        tab.keys(label, "Enter")
+        tab.expect("Read folder")
+        assert (home / f"{label}.cwd").read_text().strip() == str(folder)
+    direct = here.expect("~/shop")
+    assert "~/shop" in direct.splitlines()[2] and "mallee/agent" not in direct.splitlines()[2], direct
+    for layout in ("Chat", "Canvas"):
+        header = other.expect(layout).splitlines()[2]
+        assert "claude in ~/config/mallee/agent" in header and "Project ~/plain" in header, header
+        other.keys("C-n")
+    other.tmux("resize-window", "-t", other.target, "-x", "46", "-y", "16")
+    assert "claude in ~/config/mallee/agent" in other.expect("Chat", absent="Project ~/plain").splitlines()[2]
+    other.tmux("resize-window", "-t", other.target, "-x", "32", "-y", "16")
+    narrow = other.expect("…mallee/agent").splitlines()[2]
+    assert "claude in " in narrow and narrow.endswith("mallee/agent"), narrow
+    print("PASS  the coordinator identifies its own folder and project, and --here runs in the checkout")
+
+
+with tempfile.TemporaryDirectory(prefix="mallee-koala-", dir="/tmp") as folder:
+    root = Path(folder).resolve()
+    try:
+        exercise(root)
+    finally:
+        for socket in [*root.glob("home/tmux-*/mallee-ui-*"), root / "mux", root / "home/private.sock"]:
+            if socket.is_socket():
+                subprocess.run(["tmux", "-S", str(socket), "kill-server"], capture_output=True)

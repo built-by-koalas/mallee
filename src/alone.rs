@@ -1,0 +1,715 @@
+//! mallee's own environment on the libraries. What it knows is said in the shapes of places.rs, so
+//! the dashboard and places read
+//! one or the other alike.
+
+use crate::remote::machine as hosts;
+use crate::{places, mux, tmux};
+
+fn git(path: &std::path::Path, args: &[&str]) -> Option<Vec<u8>> {
+    let out = std::process::Command::new("git").arg("-C").arg(path).arg("--no-optional-locks").args(args).output().ok()?;
+    out.status.success().then_some(out.stdout)
+}
+
+#[derive(Clone, Copy, Default)]
+struct Counts {
+    added: u64,
+    deleted: u64,
+    ahead: u64,
+}
+
+/// The repository's worktrees: mallee-branches' list (its names), each
+/// with mallee's agents in it as its windows, whether its work is uncommitted, and the lines its branch
+/// added and deleted since its base.
+pub fn worktrees(root: &str) -> Vec<places::Worktree> {
+    let Ok(all) = mallee_branches::Repo::open(std::path::Path::new(root)).and_then(|r| r.worktrees()) else { return vec![] };
+    let mut heads: std::collections::HashMap<_, _> = all.iter().filter_map(|w| Some((w.branch.as_deref()?, w.head.clone()))).collect();
+    // A remote base such as origin/main need not have a checkout. Resolve it once per refresh.
+    for w in all.iter().filter(|w| !w.main && w.branch.is_some() && !w.base.is_empty()) {
+        heads.entry(&w.base).or_insert_with(|| {
+            git(&w.path, &["rev-parse", "--verify", "--quiet", &w.base]).and_then(|s| String::from_utf8(s).ok()).unwrap_or_default().trim().into()
+        });
+    }
+    // The poller keeps just its last set of successful comparisons. Dirty files are always live.
+    type History = std::collections::HashMap<(String, String, std::path::PathBuf), Counts>;
+    thread_local! { static LAST: std::cell::RefCell<History> = std::cell::RefCell::default(); }
+    let previous = LAST.take();
+    let comparison = |w: &mallee_branches::Worktree| heads.get(w.base.as_str()).filter(|base| !base.is_empty()).map(|base| (base.clone(), w.head.clone(), w.path.clone()));
+
+    // Walk the history once for the largest group with a common base. Older Git and refs
+    // that moved since the worktree listing fall back to rev-list on the captured commits.
+    let mut groups = std::collections::HashMap::<String, Vec<String>>::new();
+    for w in all.iter().filter(|w| !w.main) {
+        if let (Some(branch), Some(key)) = (&w.branch, comparison(w))
+            && key.0 != key.1 && !previous.contains_key(&key)
+        {
+            groups.entry(key.0).or_default().push(format!("refs/heads/{branch}"));
+        }
+    }
+    let (common, refs) = groups.into_iter().max_by_key(|(_, refs)| refs.len()).unwrap_or_default();
+    let mut ahead_by_head = std::collections::HashMap::new();
+    if refs.len() > 1 {
+        let format = format!("--format=%(objectname) %(ahead-behind:{common})");
+        let mut args = vec!["for-each-ref", &format];
+        args.extend(refs.iter().map(String::as_str));
+        if let Some(out) = git(std::path::Path::new(root), &args) {
+            for line in String::from_utf8_lossy(&out).lines() {
+                let mut fields = line.split_whitespace();
+                if let (Some(head), Some(ahead)) = (fields.next(), fields.next().and_then(|n| n.parse::<u64>().ok())) {
+                    ahead_by_head.insert(head.to_string(), ahead);
+                }
+            }
+        }
+    }
+    let mut stats = vec![(0, Counts::default(), None); all.len()];
+    let jobs = std::sync::Mutex::new(all.iter().zip(&mut stats));
+    let panes = std::thread::scope(|s| {
+        let panes = s.spawn(mux::all_panes);
+        for _ in 0..all.len().min(8) {
+            s.spawn(|| loop {
+                let Some((w, (changed, counts, keep))) = jobs.lock().unwrap().next() else { break };
+                *changed = git(&w.path, &["status", "--porcelain"]).map_or(0, |out| out.iter().filter(|&&b| b == b'\n').count() as u64);
+                let Some(branch) = w.branch.as_deref().filter(|_| !w.main) else { continue };
+                let key = comparison(w);
+                if let Some(pair) = &key {
+                    if pair.0 == pair.1 {
+                        continue;
+                    }
+                    if let Some(cached) = previous.get(pair) {
+                        *counts = *cached;
+                        *keep = key;
+                        continue;
+                    }
+                }
+                let (base, head) = key.as_ref().map_or((w.base.as_str(), branch), |(b, h, _)| (b.as_str(), h.as_str()));
+                let batch = if base == common { ahead_by_head.get(head).copied() } else { None };
+                let ahead = batch.or_else(|| {
+                    let count = git(&w.path, &["rev-list", "--count", &format!("{base}..{head}")])?;
+                    std::str::from_utf8(&count).ok()?.trim().parse().ok()
+                });
+                let lines = if ahead == Some(0) { Some((0, 0)) } else { mallee_branches::lines_changed(&w.path, base, head).ok() };
+                if lines.is_some() && ahead.is_some() {
+                    *keep = key;
+                }
+                let (added, deleted) = lines.unwrap_or_default();
+                *counts = Counts { added, deleted, ahead: ahead.unwrap_or(0) };
+            });
+        }
+        panes.join().unwrap_or_default()
+    });
+    LAST.set(stats.iter_mut().filter_map(|(_, counts, key)| Some((key.take()?, *counts))).collect());
+    all.into_iter().zip(stats).map(|(w, (changed, Counts { added, deleted, ahead }, _))| {
+        let path = w.path.to_string_lossy().into_owned();
+        let windows = windows(&path, &panes);
+        let label = std::fs::read_to_string(w.git_dir.join("mallee-label")).ok().filter(|s| valid_label(s));
+        places::Worktree { label, session: !windows.is_empty(), name: w.name, branch: w.branch.unwrap_or_default(), main: w.main, machine: "local".into(), path, windows, dirty: changed > 0, added, deleted, changed, ahead, ..Default::default() }
+    }).collect()
+}
+
+/// The agents mallee runs in a worktree, as windows: those in its session (started by a mallee there)
+/// and the subs given it as a worktree of their own (labelled `worktree`, in their parent's session).
+fn windows(path: &str, panes: &[mux::Pane]) -> Vec<places::Window> {
+    let session = tmux::session(path);
+    panes
+        .iter()
+        .filter(|p| if p.worktree.is_empty() { p.session == session } else { p.worktree.trim_end_matches('/') == path.trim_end_matches('/') })
+        .map(|p| places::Window { index: p.window, pane: p.id.clone(), name: p.agent.clone(), kind: "agent".into(), agent: p.agent.clone(), ..Default::default() })
+        .collect()
+}
+
+/// Other opened projects with live agents, without running status or diff in each checkout.
+pub fn inbox(projects: &[String]) -> Vec<places::Worktree> {
+    let mut out = Vec::new();
+    let panes = mux::all_panes();
+    if panes.is_empty() { return out; }
+    for project in projects {
+        let root = std::path::Path::new(project);
+        let name = root.file_name().unwrap_or_default().to_string_lossy();
+        let Ok(all) = mallee_branches::Repo::open(root).and_then(|r| r.worktrees()) else { continue };
+        for w in all {
+            let path = w.path.to_string_lossy().into_owned();
+            let windows = windows(&path, &panes);
+            if windows.is_empty() || path.contains("/.claude/worktrees/") { continue; }
+            out.push(places::Worktree {
+                name: if w.name == name { w.name } else { format!("{name}/{}", w.name) }, branch: w.branch.unwrap_or_default(),
+                path, windows, ..Default::default()
+            });
+        }
+    }
+    out
+}
+
+/// The session mallee keeps for a worktree, begun there (detached) when it has none yet: where /go
+/// goes. None where tmux would not.
+pub fn session(path: &str) -> Option<String> {
+    let name = tmux::session(path);
+    if tmux::run(&["has-session", "-t", &format!("={name}")]).is_err() {
+        tmux::run(&["new-session", "-d", "-s", &name, "-c", path]).ok()?;
+    }
+    Some(name)
+}
+
+/// /remove never closes terminals. A refusal explains what still needs attention.
+pub fn remove(root: &str, worktree: &places::Worktree) -> String {
+    crate::removal::remove(root, &worktree.path, None, false).unwrap_or_else(|e| e)
+}
+
+/// Every other machine mallee knows (mallee-machines' list) with this repository's worktrees there, as
+/// the mallee installed there says them: mallee to mallee, `mallee worktrees --json` run there over the
+/// machine's protocol (ssh), on the folder at the same place under its home. Read only.
+pub fn machines(root: &str) -> Vec<places::Machine> {
+    poll_machines(root, false, || {})
+}
+
+pub fn poll_machines(root: &str, inbox: bool, checking: impl FnOnce()) -> Vec<places::Machine> {
+    let mut checking = Some(checking);
+    let known = mallee_machines::machines::Store::mallee().all().unwrap_or_default();
+    let guard = std::cell::OnceCell::new();
+    let asks: Vec<_> = known
+        .into_iter()
+        .filter(|m| m.name != "local")
+        .map(|m| {
+            let flag = if inbox { " --inbox" } else { "" };
+            let request = guard.get_or_init(|| hosts::project_guard(root)).clone().and_then(|guard| {
+                let dir = hosts::folder(root, &m.name)?;
+                hosts::repo_command(&m.name, &dir, &format!("{guard}; mallee worktrees --json .{flag}"))
+            });
+            if request.is_ok() && let Some(start) = checking.take() { start(); }
+            std::thread::spawn(move || match request {
+                Ok((host, command)) => machine(&m.name, &m.ssh, hosts::request(&host, &command)),
+                Err(detail) => places::Machine { name: m.name, ssh: m.ssh, detail, ..Default::default() },
+            })
+        })
+        .collect();
+    asks.into_iter().filter_map(|a| a.join().ok()).collect()
+}
+
+/// The shell line that runs mallee with these words on another machine (where its PATH may not have
+/// it yet).
+fn mallee_line(words: &[&str]) -> String {
+    let words: Vec<String> = words.iter().map(|w| tmux::quote(w)).collect();
+    format!("{}; exec mallee {}", hosts::PATH, words.join(" "))
+}
+
+/// mallee run on a machine with these words: what it said, or its exit code and why not.
+fn mallee_on(m: &mallee_machines::machines::Machine, words: &[&str]) -> Result<String, (i32, String)> {
+    if m.ssh.is_empty() || m.ssh.starts_with('-') { return Err((1, "invalid SSH target".into())); }
+    mallee_machines::machines::run(&m.at(), &["sh", "-c", &mallee_line(words)], Some(std::time::Duration::from_secs(15))).map_err(|e| (e.exit_code(), e.to_string()))
+}
+
+/// What another machine's mallee does to this repository's worktree there (`<worktree>@<machine>`):
+/// `mallee worktree <verb> <dir> <worktree> <more…>` run there, mallee to mallee. What it said, or why not.
+pub fn ask(target: &str, root: &str, verb: &str, more: &[&str]) -> Result<String, String> {
+    let (wt, name) = target.split_once('@').ok_or(format!("{target} is not on another machine"))?;
+    let m = hosts::target(name)?;
+    let dir = hosts::folder(root, &m.name)?;
+    hosts::verify(root, name, &dir)?;
+    let mut words = vec!["worktree", verb, &dir, wt];
+    words.extend(more);
+    mallee_on(&m, &words).map_err(|(code, e)| why_not(name, code, &e))
+}
+
+/// A branch here taken to a machine, mallee to mallee: its commits pushed to the repository's copy there
+/// (the folder at the same place under its home), and a worktree made there on it. What was here
+/// stays. The machine's ssh target, the worktree's path and name there.
+pub fn take_to(root: &str, branch: &str, machine: &str) -> Result<(String, String, String), String> {
+    let m = hosts::target(machine)?;
+    let dir = hosts::folder(root, &m.name)?;
+    hosts::verify(root, machine, &dir)?;
+    // git's address of it: under the home there, as ssh takes a path with no leading /
+    let url = format!("{}:{}", m.ssh, dir.strip_prefix("~/").unwrap_or(&dir));
+    let pushed = std::process::Command::new("git").args(["push", "--quiet", &url, &format!("refs/heads/{branch}:refs/heads/{branch}")]).current_dir(root).output().map_err(|e| e.to_string())?;
+    if !pushed.status.success() {
+        return Err(format!("{branch} could not go to {machine}: {}", String::from_utf8_lossy(&pushed.stderr).trim()));
+    }
+    let path = mallee_on(&m, &["worktree", "new", &dir, branch]).map_err(|(code, e)| why_not(machine, code, &e))?.trim().to_string();
+    let name = path.rsplit('/').next().unwrap_or(branch).to_string();
+    Ok((m.ssh, path, name))
+}
+
+/// A worktree made on a machine by its mallee (`mallee worktree new`, mallee to mallee), with `more` after
+/// the branch (from, --with, --say): its folder there.
+pub fn ask_new(root: &str, machine: &str, branch: &str, more: &[&str]) -> Result<String, String> {
+    let m = hosts::target(machine)?;
+    let dir = hosts::folder(root, &m.name)?;
+    hosts::verify(root, machine, &dir)?;
+    let mut words = vec!["worktree", "new", &dir, branch];
+    words.extend(more);
+    mallee_on(&m, &words).map(|p| p.trim().to_string()).map_err(|(code, e)| why_not(machine, code, &e))
+}
+
+/// Why another machine's mallee did not do it, as said here.
+fn why_not(machine: &str, code: i32, e: &str) -> String {
+    match code {
+        127 => format!("mallee is not installed on {machine}"),
+        _ if e.contains("unknown argument") => format!("{machine}'s mallee is older: it has no mallee worktree"),
+        _ => e.to_string(),
+    }
+}
+
+/// An agent's screen, as another machine's mallee says it (`mallee worktree read`).
+#[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq)]
+pub struct Screen {
+    pub agent: String,
+    pub screen: String,
+}
+
+/// The checkout name must work in tmux and in name@machine. Leave the Git branch intact.
+pub fn worktree_name(branch: &str) -> String {
+    branch.trim().replace(['/', ' ', '.', '@'], "-")
+}
+
+fn valid_label(s: &str) -> bool {
+    !s.is_empty() && s.chars().count() <= 64 && !s.chars().any(char::is_control)
+}
+
+/// `mallee worktree <read|answer|tell|preview|remove|attach|new> <dir> <worktree> [<n> | <words…> | <from>]`: what another
+/// machine's mallee asks of a worktree here. read says its agent's screen (JSON); answer presses an
+/// option's number in what it asks; tell says words to it; remove takes the worktree away as
+/// /remove does; attach is this terminal on its session; new makes it, on that branch. What was done, said.
+pub fn run(args: &[String]) -> Result<String, String> {
+    const RENAME: &str = "mallee worktree rename [<worktree>] <display-name|--clear>";
+    const NEW: &str = "mallee worktree new [<dir>] <branch> [--from <base>] [--with <agent|shell> [--say <task>]]";
+    const PREFIX: &str = "mallee worktree prefix [<prefix> | --clear]   e.g. team/ for new branches in this project";
+    const USAGE: &str = "mallee worktree <read|answer|tell|preview|remove|attach> <dir> <worktree> [<n> | <words…>]";
+    if args.is_empty() || matches!(args, [flag] if flag == "--help" || flag == "-h") {
+        let places = crate::session::config_file("places.toml");
+        return Ok(format!("{NEW}\n{RENAME} (keeps folder and branch)\n{PREFIX}\nmallee worktrees [--json] [<dir>]\n{USAGE}\n\nIn Mallee, press Ctrl+Z then N to create a worktree or Ctrl+Z then W to browse.\nFor new folders, edit {} and add names to the list, e.g. names = [\"sydney\", \"perth\", \"canberra\"]. Use letters, digits, - or _. First available wins. Set names = [] for branch names.", places.display()));
+    }
+    if let [verb, rest @ ..] = args && verb == "rename" {
+        use std::{io::Write, path::Path};
+        let (target, label) = match rest {
+            [label] if label == "--help" || label == "-h" => return Ok(RENAME.into()),
+            [label] => (".", label.trim()),
+            [target, label] => (target.as_str(), label.trim()),
+            _ => return Err(RENAME.into()),
+        };
+        let tree = mallee_branches::Repo::open(Path::new("."))?.resolve(target)?;
+        let path = tree.git_dir.join("mallee-label");
+        if label == "--clear" {
+            match std::fs::remove_file(path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+                _ => return Ok(format!("Restored {}", tree.name)),
+            }
+        }
+        if !valid_label(label) { return Err("Use 1–64 characters on one line".into()); }
+        let mut tmp = tempfile::NamedTempFile::new_in(tree.git_dir).map_err(|e| e.to_string())?;
+        tmp.write_all(label.as_bytes()).map_err(|e| e.to_string())?;
+        tmp.persist(path).map_err(|e| e.to_string())?;
+        return Ok(format!("{} now displays as {label} · folder and branch unchanged", tree.name));
+    }
+    if let [verb, rest @ ..] = args && verb == "prefix" {
+        let dir = std::path::Path::new(".");
+        let prefix = match rest {
+            [] => return Ok(mallee_branches::Repo::open(dir)?.config.prefix.unwrap_or_default()),
+            [arg] if arg == "--help" || arg == "-h" => return Ok(PREFIX.into()),
+            [arg] if arg == "--clear" => "",
+            [arg] if !arg.is_empty() => arg,
+            _ => return Err(PREFIX.into()),
+        };
+        crate::branch::set_prefix(dir, prefix)?;
+        return Ok(if prefix.is_empty() { "Branch prefix cleared".into() } else { format!("New branches use {prefix}") });
+    }
+    if let [verb, rest @ ..] = args && verb == "new" {
+        use clap::Parser;
+        #[derive(Parser)]
+        #[command(bin_name = "mallee worktree new", about = "Create a sibling checkout and print its path.", override_usage = NEW)]
+        struct New {
+            #[arg(value_name = "BRANCH")]
+            first: String,
+            // Older clients send <dir> <branch> [<base>].
+            #[arg(hide = true)]
+            branch: Option<String>,
+            #[arg(hide = true, conflicts_with = "from")]
+            base: Option<String>,
+            /// Start a new branch at this commit, branch or tag
+            #[arg(long)]
+            from: Option<String>,
+            // Use the initiating project's prefix without changing the other machine's settings.
+            #[arg(long, hide = true)]
+            prefix: Option<String>,
+            /// Start an agent or shell in a tmux session
+            #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(crate::agents::AGENTS.iter().copied().chain(["shell"])))]
+            with: Option<String>,
+            /// First task for an agent, or command for a shell
+            #[arg(long, requires = "with", allow_hyphen_values = true)]
+            say: Option<String>,
+        }
+        let new = match New::try_parse_from(std::iter::once(verb).chain(rest)) {
+            Ok(parsed) => parsed,
+            Err(e) if e.kind() == clap::error::ErrorKind::DisplayHelp => return Ok(e.to_string()),
+            Err(e) => return Err(e.to_string()),
+        };
+        let (dir, branch) = match new.branch {
+            Some(branch) => (home_dir(&new.first), branch),
+            None => (".".into(), new.first),
+        };
+        let from = new.from.or(new.base);
+        let mut repo = mallee_branches::Repo::open(std::path::Path::new(&dir))?;
+        if let Some(prefix) = new.prefix {
+            crate::branch::validate(&prefix)?;
+            repo.config.prefix = Some(prefix);
+        }
+        if let Some(agent) = new.with.as_deref()
+            && agent != "shell" && !crate::agents::found(agent)?
+        {
+            return Err(format!("{agent} is not installed here"));
+        }
+        let trees = repo.worktrees()?;
+        let target = if repo.config.prefix.is_some() { crate::branch::Names::load(&repo)?.worktree(&branch) } else { branch.clone() };
+        if let Some(w) = trees.iter().find(|w| w.branch.as_deref() == Some(&target)) {
+            return Err(format!("Already checked out as {} · open it in /worktrees", w.name));
+        }
+        // Supply the displayed default without overriding a matching local or origin branch.
+        if from.is_none() && repo.config.base.is_none() {
+            let base = repo.base();
+            repo.config.base = (!base.is_empty()).then_some(base);
+        }
+        let name = crate::branch::next_place(&repo)?.unwrap_or_else(|| worktree_name(&branch));
+        let made = repo.create(&branch, from.as_deref(), Some(&name))?;
+        if trees.iter().any(|w| w.path == made.path) {
+            return Err(format!("Already checked out as {} · open it in /worktrees", made.name));
+        }
+        let path = made.path.to_string_lossy().into_owned();
+        if let Some(with) = new.with {
+            start_in(&path, &with, new.say.as_deref().unwrap_or_default())?;
+        }
+        return Ok(path);
+    }
+    let [verb, dir, name, more @ ..] = args else { return Err(USAGE.into()) };
+    let dir = home_dir(dir);
+    if verb == "preview" {
+        let p = crate::removal::preview(&dir, name)?;
+        return match more {
+            [] => Ok(crate::removal::describe(&p)),
+            [arg] if arg == "--json" => serde_json::to_string(&p).map_err(|e| e.to_string()),
+            _ => Err(USAGE.into()),
+        };
+    }
+    if verb == "remove" {
+        let (stamp, include) = match more {
+            [] => (None, false),
+            [arg, stamp] if arg == "--confirm" => (Some(stamp.as_str()), false),
+            [arg, stamp, flag] if arg == "--confirm" && flag == "--include-ignored" => (Some(stamp.as_str()), true),
+            _ => return Err("mallee worktree remove <dir> <worktree> [--confirm <stamp> [--include-ignored]]".into()),
+        };
+        return crate::removal::remove(&dir, name, stamp, include);
+    }
+    let w = worktrees(&dir).into_iter().find(|w| w.name == *name).ok_or(format!("no worktree called {name}"))?;
+    let pane = || mux::panes(&w.path).into_iter().next().ok_or(format!("{name} has no agent here"));
+    match verb.as_str() {
+        // Use distinct verbs so an older Mallee never interprets this as "answer the first pane".
+        "inbox-answer" | "inbox-open" | "inbox-tell" => {
+            let [id, args @ ..] = more else { return Err(USAGE.into()) };
+            let win = w.windows.iter().find(|win| win.pane == *id && !id.is_empty()).ok_or("The agent's terminal changed")?;
+            match (verb.as_str(), args) {
+                ("inbox-open", []) => {
+                    use std::os::unix::process::CommandExt;
+                    Err(format!("tmux: {}", tmux::agent_screen(id, false)?.exec()))
+                }
+                ("inbox-answer", [expected, n]) => {
+                    use crate::asks;
+                    let n = n.parse().map_err(|_| "Choose a numbered option")?;
+                    let a = asks::on_pane(id, &win.agent, &mux::capture(id))
+                        .filter(|a| asks::quick_choice(a, &win.agent, n) && asks::prompt_id(a, &win.agent) == *expected)
+                        .ok_or("The question changed. Refresh the inbox.")?;
+                    asks::reply(id, &win.agent, &a, &asks::Reply::Choices(vec![n]))?;
+                    Ok(format!("Answered {} in {name}", win.agent))
+                }
+                ("inbox-tell", [agent, words]) if *agent == win.agent => {
+                    mux::say(id, agent, words).map(|_| format!("told {agent} in {name}"))
+                }
+                _ => Err(USAGE.into()),
+            }
+        }
+        "read" => {
+            let p = pane()?;
+            serde_json::to_string(&Screen { screen: mux::capture(&p.id), agent: p.agent }).map_err(|e| e.to_string())
+        }
+        "answer" => {
+            let n = more.first().and_then(|n| n.parse().ok()).ok_or(USAGE)?;
+            let p = pane()?;
+            crate::asks::answer(&p.id, &p.agent, n).map(|_| format!("answered {n} in {name}"))
+        }
+        "tell" => {
+            let p = pane()?;
+            mux::say(&p.id, &p.agent, &more.join(" ")).map(|_| format!("told {} in {name}", p.agent))
+        }
+        "attach" => {
+            use std::os::unix::process::CommandExt;
+            let s = session(&w.path).ok_or(format!("{name} has no session and none could be begun"))?;
+            Err(format!("tmux: {}", tmux::attach_command(&s).exec()))
+        }
+        _ => Err(USAGE.into()),
+    }
+}
+
+/// A worktree's session begun (it has none yet) running mallee on `with` (an agent), told `say` once open;
+/// or, for "shell", a shell, `say` run in it first. The session's name.
+pub fn start_in(path: &str, with: &str, say: &str) -> Result<String, String> {
+    let name = tmux::session(path);
+    let line = match with {
+        "shell" if say.trim().is_empty() => String::new(),
+        "shell" => format!("{say}\nexec \"${{SHELL:-sh}}\" -l"),
+        agent => {
+            let exe = crate::executable().map_err(|e| format!("{path} made, but cannot locate mallee: {e}"))?;
+            let mut l = format!("{} {}", tmux::quote(&exe.to_string_lossy()), tmux::quote(agent));
+            if !say.trim().is_empty() {
+                l += &format!(" --say {}", tmux::quote(say));
+            }
+            // mallee failing to start says why there, not a session gone without a word
+            l + "; s=$?; [ $s = 0 ] || { echo; echo \"mallee ended ($s) · ⏎ closes this\"; read -r _; }"
+        }
+    };
+    let mut args = vec!["new-session", "-d", "-s", &name, "-c", path];
+    if !line.is_empty() {
+        args.push(&line);
+    }
+    tmux::run(&args).map(|_| name.clone()).map_err(|e| format!("{path} made, but its session did not begin: {e}"))
+}
+
+/// A folder another machine's mallee gave as `~/…`: under this home.
+pub fn home_dir(dir: &str) -> String {
+    match dir.strip_prefix('~') {
+        Some(rest) => format!("{}{rest}", std::env::var("HOME").unwrap_or_default()),
+        None => dir.to_string(),
+    }
+}
+
+/// `mallee go <worktree>@<machine>`, alone: this terminal on that worktree's session there, through
+/// the mallee installed there (`mallee worktree attach`), over the machine's protocol with a terminal.
+pub fn go(target: &str) -> Result<(), String> {
+    go_to_pane(target, None)
+}
+
+pub fn go_to_pane(target: &str, pane: Option<&str>) -> Result<(), String> {
+    let (wt, name) = target.split_once('@').ok_or("mallee go <worktree>@<machine>")?;
+    let m = hosts::target(name)?;
+    let root = crate::sub::root()?;
+    let dir = hosts::folder(&root, &m.name)?;
+    hosts::verify(&root, name, &dir)?;
+    let mut argv = m.at().prefix();
+    if argv.is_empty() {
+        return Err(format!("{name} is this computer"));
+    }
+    argv.insert(1, "-t".into());
+    argv.push(match pane {
+        Some(id) => mallee_line(&["worktree", "inbox-open", &dir, wt, id]),
+        None => mallee_line(&["worktree", "attach", &dir, wt]),
+    });
+    use std::os::unix::process::CommandExt;
+    Err(format!("{}: {}", argv[0], std::process::Command::new(&argv[0]).args(&argv[1..]).exec()))
+}
+
+/// A machine as its mallee answered: its worktrees, or why there are none (its mallee is not
+/// installed, or too old to answer, or the machine did not answer).
+fn machine(name: &str, ssh: &str, said: Result<String, mallee_machines::Error>) -> places::Machine {
+    use mallee_machines::{Error, Failure};
+    let mut m = places::Machine { name: name.into(), ssh: ssh.into(), answers: Some(true), ..Default::default() };
+    match said {
+        Ok(out) => match serde_json::from_str::<Vec<places::Worktree>>(&out) {
+            Ok(ws) if ws.is_empty() => m.detail = "this repository is not there".into(),
+            Ok(ws) => m.worktrees = ws.into_iter().map(|w| places::Worktree { machine: name.into(), ..w }).collect(),
+            Err(_) => m.detail = "its mallee said nothing mallee reads".into(),
+        },
+        Err(e) => {
+            // A remote command error is still a reply. A local launch failure is not a probe.
+            m.answers = match &e {
+                Error::Halted | Error::Failed(Failure { code: None, .. }) => None,
+                Error::TooLong(_) | Error::Failed(Failure { code: Some(255), .. }) => Some(false),
+                _ => Some(true),
+            };
+            m.detail = match e.exit_code() {
+                127 => "mallee is not installed there".into(),
+                _ if m.answers == Some(true) && e.to_string().contains("unknown argument") => "its mallee is older: it has no mallee worktrees".into(),
+                _ => e.to_string(),
+            };
+        }
+    }
+    m
+}
+
+/// What finished and was not looked at yet in a repository's worktrees (their dashboard targets),
+/// as mallee alone keeps it across restarts: `<root>\t<target>` a line in `file` (`unread` in its
+/// config folder), every repository's in one.
+pub fn unread(file: &std::path::Path, root: &str) -> std::collections::HashSet<String> {
+    std::fs::read_to_string(file).unwrap_or_default().lines().filter_map(|l| l.split_once('\t')).filter(|(r, _)| *r == root).map(|(_, t)| t.to_string()).collect()
+}
+
+/// A repository's unread kept as it is now, the others' left as they were.
+pub fn keep_unread(file: &std::path::Path, root: &str, now: &std::collections::HashSet<String>) {
+    let was = std::fs::read_to_string(file).unwrap_or_default();
+    let mut lines: Vec<String> = was.lines().filter(|l| l.split_once('\t').is_some_and(|(r, _)| r != root)).map(String::from).collect();
+    let mut mine: Vec<&String> = now.iter().collect();
+    mine.sort();
+    lines.extend(mine.into_iter().map(|t| format!("{root}\t{t}")));
+    let _ = file.parent().map(std::fs::create_dir_all);
+    let _ = std::fs::write(file, lines.iter().map(|l| format!("{l}\n")).collect::<String>());
+}
+
+/// The projects mallee has been opened in, alone (folders, a repository's by its main checkout), the
+/// last opened first: kept one to a line in `file` (mallee's own, `projects` in its config folder).
+/// Those whose folder is gone are left out.
+pub fn projects(file: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(file).unwrap_or_default().lines().filter(|p| !p.is_empty() && std::path::Path::new(p).is_dir()).map(String::from).collect()
+}
+
+/// mallee opened in `dir`: its project (the repository's main checkout, else the folder) put first
+/// in the list. Which project that is, said.
+pub fn opened(file: &std::path::Path, dir: &str) -> String {
+    let project = mallee_branches::Repo::open(std::path::Path::new(dir)).map_or_else(|_| dir.to_string(), |r| r.root.to_string_lossy().into_owned());
+    let mut all = projects(file);
+    all.retain(|p| *p != project);
+    all.insert(0, project.clone());
+    let _ = file.parent().map(std::fs::create_dir_all);
+    let _ = std::fs::write(file, all.join("\n") + "\n");
+    project
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_worktrees_agents_are_its_sessions_and_its_subs() {
+        let pane = |id: &str, session: &str, agent: &str, window: u64| mux::Pane { id: id.into(), session: session.into(), agent: agent.into(), window, ..Default::default() };
+        let shop = tmux::session("/src/shop.bondi");
+        // %2 is a sub of the main checkout's agent, with bondi as its own worktree
+        let main = tmux::session("/src/shop");
+        let panes = [pane("%1", &shop, "claude", 1), mux::Pane { worktree: "/src/shop.bondi/".into(), ..pane("%2", &main, "codex", 2) }, pane("%3", &main, "pi", 3)];
+        let w = windows("/src/shop.bondi", &panes);
+        assert_eq!(w.iter().map(|w| (w.name.as_str(), w.index)).collect::<Vec<_>>(), [("claude", 1), ("codex", 2)]);
+        assert_eq!(windows("/src/shop", &panes).iter().map(|w| w.pane.as_str()).collect::<Vec<_>>(), ["%3"]);
+        assert!(windows("/src/shop.manly", &panes).is_empty());
+    }
+
+    #[test]
+    fn another_machines_mallee_answered_or_why_not() {
+        let said = r#"[{"name": "bondi", "path": "/home/k/src/shop.bondi", "branch": "fix", "machine": "local", "windows": [{"index": 1, "name": "claude", "kind": "agent", "agent": "claude"}]}]"#;
+        let m = machine("box", "me@box", Ok(said.into()));
+        assert_eq!((m.answers, m.worktrees[0].name.as_str(), m.worktrees[0].machine.as_str(), m.worktrees[0].windows[0].agent.as_str()), (Some(true), "bondi", "box", "claude"));
+        assert_eq!(machine("box", "", Ok("[]".into())).detail, "this repository is not there");
+        let failed = |code, why: &str| machine("box", "", Err(mallee_machines::Error::Failed(mallee_machines::Failure {
+            at: mallee_machines::Where::Here, args: vec![], code, stderr: why.into(),
+        })));
+        assert_eq!(failed(Some(127), "mallee: not found").detail, "mallee is not installed there");
+        assert_eq!(failed(Some(1), "unknown argument --json").detail, "its mallee is older: it has no mallee worktrees");
+        assert_eq!(failed(Some(2), "no such checkout").answers, Some(true));
+        assert_eq!(failed(None, "ssh missing").answers, None);
+        assert_eq!(machine("box", "", Err(mallee_machines::Error::TooLong(std::time::Duration::from_secs(15)))).answers, Some(false));
+        let gone = failed(Some(255), "box: ssh: connect to host box port 22: Connection refused");
+        assert!(gone.answers == Some(false) && gone.detail.contains("Connection refused"));
+    }
+
+    #[test]
+    fn projects_are_the_folders_mallee_was_opened_in_the_last_first() {
+        let top = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("mallee-projects-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let (shop, notes, file) = (top.join("shop"), top.join("notes"), top.join("mallee/projects"));
+        std::fs::create_dir_all(shop.join("src")).unwrap();
+        std::fs::create_dir_all(&notes).unwrap();
+        assert!(std::process::Command::new("git").current_dir(&shop).args(["init", "-q"]).output().unwrap().status.success());
+        let s = |p: &std::path::Path| p.to_string_lossy().into_owned();
+        // opened deep in a repository: the repository is the project
+        assert_eq!(opened(&file, &s(&shop.join("src"))), s(&shop));
+        assert_eq!(opened(&file, &s(&notes)), s(&notes));
+        assert_eq!(projects(&file), [s(&notes), s(&shop)]);
+        assert_eq!(opened(&file, &s(&shop)), s(&shop));
+        assert_eq!(projects(&file), [s(&shop), s(&notes)]);
+        std::fs::remove_dir_all(&notes).unwrap();
+        assert_eq!(projects(&file), [s(&shop)], "one whose folder is gone is left out");
+        let _ = std::fs::remove_dir_all(&top);
+    }
+
+    #[test]
+    fn another_machines_mallee_says_why_it_did_not() {
+        assert_eq!(why_not("box", 127, "box: sh: mallee: not found"), "mallee is not installed on box");
+        assert_eq!(why_not("box", 1, "box: mallee: unknown argument read"), "box's mallee is older: it has no mallee worktree");
+        assert_eq!(why_not("box", 255, "box: Connection refused"), "box: Connection refused");
+        assert_eq!(mallee_line(&["worktree", "read", "~/src/shop", "bondi"]), r#"export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; exec mallee worktree read '~/src/shop' bondi"#);
+        assert_eq!(home_dir("/abs"), "/abs");
+    }
+
+    #[test]
+    fn what_another_mallee_asks_of_a_worktree_here() {
+        let top = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("mallee-asked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let shop = top.join("shop");
+        std::fs::create_dir_all(&shop).unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").current_dir(&shop).args(args).output().unwrap().status.success());
+        git(&["init", "-q", "-b", "main"]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "first"]);
+        // made with a mallee config folder of the test's own (removing it reads, never writes, the real names)
+        let made = mallee_branches::Repo::at(&shop, top.join("mallee")).unwrap().create("fix", None, None).unwrap();
+        assert_eq!(made.name, "bondi");
+        // ponytail: reading and removing ask tmux about panes: tests/removal.rs does them on a private server
+        let dir = shop.to_string_lossy().into_owned();
+        let ask = |words: &[&str]| run(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>());
+        assert!(ask(&["--help"]).unwrap().contains("mallee worktree new"));
+        assert!(ask(&["new", "--help"]).unwrap().contains("--from"));
+        assert_eq!(ask(&["read", &dir, "nowhere"]), Err("no worktree called nowhere".into()));
+        assert!(ask(&["answer", &dir, "bondi", "x"]).unwrap_err().starts_with("mallee worktree <read"));
+        assert_eq!(ask(&["remove", &dir, "shop"]), Err("shop is the main checkout".into()));
+        let _ = std::fs::remove_dir_all(&top);
+    }
+
+    #[test]
+    fn unread_is_kept_per_repository() {
+        let file = std::env::temp_dir().join(format!("mallee-unread-{}", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let set = |ts: &[&str]| ts.iter().map(|t| t.to_string()).collect::<std::collections::HashSet<_>>();
+        keep_unread(&file, "/src/shop", &set(&["bondi", "fitzroy@box"]));
+        keep_unread(&file, "/src/notes", &set(&["tamworth"]));
+        assert_eq!(unread(&file, "/src/shop"), set(&["bondi", "fitzroy@box"]));
+        keep_unread(&file, "/src/shop", &set(&["fitzroy@box"]));
+        assert_eq!(unread(&file, "/src/shop"), set(&["fitzroy@box"]));
+        assert_eq!(unread(&file, "/src/notes"), set(&["tamworth"]), "another repository's stays");
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn worktrees_said_as_mallee_says_them() {
+        let top = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("mallee-alone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let root = top.join("shop");
+        std::fs::create_dir_all(&root).unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").current_dir(&root).args(args).output().unwrap().status.success());
+        git(&["init", "-q", "-b", "main"]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one"]);
+        // made with a mallee config folder of the test's own; listed (read only) as mallee reads it
+        mallee_branches::Repo::at(&root, top.join("mallee")).unwrap().create("fix", None, None).unwrap();
+        let w = worktrees(&root.to_string_lossy());
+        let said: Vec<_> = w.iter().map(|w| (w.name.as_str(), w.branch.as_str(), w.main, w.machine.as_str())).collect();
+        assert_eq!(said, [("shop", "main", true, "local"), ("bondi", "fix", false, "local")]);
+        assert_eq!((w[1].dirty, w[1].added, w[1].deleted), (false, 0, 0));
+        // a commit of two lines on its branch, and a file not yet committed
+        let fix = top.join("shop.bondi");
+        std::fs::write(fix.join("a.txt"), "one\ntwo\n").unwrap();
+        let git_in = |args: &[&str]| assert!(std::process::Command::new("git").current_dir(&fix).args(args).output().unwrap().status.success());
+        let w = worktrees(&root.to_string_lossy());
+        assert_eq!((w[1].dirty, w[1].changed, w[1].ahead, w[1].added), (true, 1, 0, 0));
+        git_in(&["add", "."]);
+        git_in(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "two"]);
+        std::fs::write(fix.join("b.txt"), "new\n").unwrap();
+        git(&["worktree", "add", "-q", "-b", "next", "../shop.zz", "fix"]);
+        git(&["-C", "../shop.zz", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "next"]);
+        let w = worktrees(&root.to_string_lossy());
+        let next = w.iter().find(|w| w.branch == "next").unwrap();
+        assert_eq!((next.ahead, next.added, next.deleted), (2, 2, 0));
+        assert_eq!((w[1].dirty, w[1].added, w[1].deleted, w[1].changed, w[1].ahead), (true, 2, 0, 1, 1));
+        assert!(!w[0].dirty);
+        std::fs::write(fix.join("c.txt"), "new\n").unwrap();
+        let w = worktrees(&root.to_string_lossy());
+        assert_eq!((w[1].changed, w[1].ahead, w[1].added), (2, 1, 2));
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+        git(&["update-ref", "refs/remotes/origin/main", "fix"]);
+        let w = worktrees(&root.to_string_lossy());
+        assert_eq!((w[1].changed, w[1].ahead, w[1].added), (2, 0, 0));
+        git(&["symbolic-ref", "-d", "refs/remotes/origin/HEAD"]);
+        git(&["merge", "--ff-only", "fix"]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "ahead of fix"]);
+        let w = worktrees(&root.to_string_lossy());
+        assert_eq!((w[1].dirty, w[1].ahead, w[1].added, w[1].deleted), (true, 0, 0, 0));
+        let _ = std::fs::remove_dir_all(&top);
+    }
+}

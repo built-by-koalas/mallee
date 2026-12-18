@@ -1,0 +1,2996 @@
+//! mallee's session: the agent a mallee follows, read in the background (its pane's screen, as it changes;
+//! its conversation, as it is written; what it asks), told as `Msg`s to whatever shows it.
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod watch;
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::readers::{self, Conversation};
+use crate::types::{self, AgentInfo, ConversationHead, Turn, WindowState};
+
+use crate::slash::Skill;
+use crate::{agents, asks, handoff, hc, live, memory, mux, recap, slash, sub, threads, tmux};
+
+// ---- what the background tells the screen --------------------------------
+
+pub enum Msg {
+    /// One line for serve, or EOF when its caller closes stdin.
+    Request(Option<String>),
+    /// what the dashboard's reader read of each worktree here
+    Details(HashMap<String, Detail>),
+    InboxAnswered(String, Result<String, String>),
+    /// turns of the conversation followed under this epoch
+    Turns(u64, Vec<Turn>),
+    /// a part of a long transcript before what is read of it (none at first), and where it begins
+    Earlier(u64, Vec<Turn>, Option<u64>),
+    /// words looked for in the part of a long transcript not read yet: whether they are there (read
+    /// from where they are, Msg::Earlier before this)
+    Sought(u64, String, bool),
+    /// what came before the handoff its conversation began with
+    Before(u64, Vec<Turn>),
+    /// the window's state under this epoch
+    State(u64, WindowState),
+    Answered(u64, Box<crate::types::Asks>, Result<Option<u64>, String>),
+    /// the conversation the window has open, found under this epoch
+    Found(u64, ConversationHead),
+    /// the conversation followed is on another model now (grok switched to one in its usage)
+    Model(u64, String),
+    /// every agent mallee knows, with its models and efforts
+    Agents(Vec<AgentInfo>),
+    /// the repository's conversations, the last written to first
+    Heads(Vec<ConversationHead>),
+    LiveJobs(Vec<crate::job::Job>),
+    /// what was typed on the timeline, and the turns of each conversation (by id) that say it
+    Said(String, HashMap<String, Vec<Turn>>),
+    /// what was typed in ⌃K, and the threads of every repository here that say it: (what to show, its folder, its id)
+    Everywhere(String, Vec<(String, String, String)>),
+    /// the notes written by others since you last read them: what is shown, its file
+    NotesNew(Vec<(String, std::path::PathBuf)>),
+    /// facts proposed from a thread (its short id) for /memory to keep
+    Suggested(String, Vec<String>),
+    /// the agent's pane under this epoch ended, its last line
+    Ended(u64, String),
+    /// what a sub of the agent came to, not yet told it: the sub's pane, the outcome's key, the words
+    Sub(String, String, String),
+    /// the main agent's tab, then its subs'; none while it has no subs
+    Tabs(Vec<sub::Tab>),
+    /// what mallee found of the worktrees and machines (standing, worktrees, machines)
+    Place(String, serde_json::Value),
+    /// the handoff's recap is written (or could not be): its first words may go
+    Recapped,
+    /// a recap the mallee says, or none could be written
+    Recap(recap::Kind, Option<String>),
+    /// what something done in the background said, for the note line (most often, that it failed)
+    Failed(String),
+    /// The terminal rejected a send, distinct from an unrelated background error.
+    SendFailed(u64, String),
+    InterruptFailed(u64, Instant, String),
+    /// Where a carried conversation went.
+    Made(String),
+    /// The new checkout path or a recoverable error for the worktree form.
+    Worktree(Result<String, String>),
+    /// the agent's turn ended in an error its screen says
+    NoReply(u64, u32, String),
+    /// what the agent's pane says: mallee's hooks' @mallee_state, and its title
+    Pane(u64, String, String),
+    /// an agent mallee started is ready in this pane, or did not start
+    Started(Result<String, String>),
+    /// the agent started as mallee opened (`Warm`) is ready, or failed
+    Warmed(Result<String, String>),
+    /// an agent come to run in this worktree just after mallee began (mallee opening its windows again
+    /// after a move, mallee's first): its pane and which agent
+    Join(String, String),
+}
+
+/// Runs something slow (typing into tmux) off the screen's thread; a failure comes back as a note.
+pub fn later(tx: &Sender<Msg>, f: impl FnOnce() -> Result<(), String> + Send + 'static) {
+    let tx = tx.clone();
+    thread::spawn(move || {
+        if let Err(e) = f() {
+            let _ = tx.send(Msg::Failed(e));
+        }
+    });
+}
+
+/// What the dashboard knows of a worktree here beyond what mallee says: read from its agent's
+/// window (what it writes, does, asks) and from its newest conversation (what it is about).
+#[derive(Default, Clone, Debug)]
+pub struct Detail {
+    pub pane: String,
+    pub thread: String,
+    pub about: String,
+    pub said: String,
+    pub doing: String,
+    pub working: bool,
+    /// its screen asks for a sign-in
+    pub sign_in: bool,
+    pub asks: Option<types::Asks>,
+}
+
+/// Only the inbox fields travel over SSH. Multi-step questions open in the agent's own terminal.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct InboxPreview {
+    said: String,
+    doing: String,
+    sign_in: bool,
+    question: Option<String>,
+    options: Vec<String>,
+    notes: Vec<String>,
+    own: String,
+}
+
+impl InboxPreview {
+    pub fn read(win: &mut crate::places::Window) {
+        let screen = mux::capture(&win.pane);
+        if screen.trim().is_empty() { return; }
+        let d = detail_of(&win.agent, &screen);
+        win.working = d.working;
+        let mut preview = Self { said: d.said, doing: d.doing, sign_in: d.sign_in, ..Default::default() };
+        if let Some(a) = asks::on_pane(&win.pane, &win.agent, &screen) {
+            preview.question = Some(a.text);
+            if a.tabs.is_empty() && a.ticked.is_empty() {
+                preview.options = a.options;
+                preview.notes = a.notes;
+                preview.own = a.own;
+            }
+        }
+        win.inbox = Some(preview);
+    }
+
+    pub fn detail(self, working: bool) -> Detail {
+        let asks = self.question.map(|text| types::Asks {
+            text, options: self.options, notes: self.notes, own: self.own, ..Default::default()
+        });
+        Detail { said: self.said, doing: self.doing, sign_in: self.sign_in, working, asks, ..Default::default() }
+    }
+}
+
+/// A worktree the dashboard's reader reads: here by its agent's pane, on a machine as mallee reads its window.
+#[derive(Clone, Debug)]
+pub struct Watched {
+    pub target: String,
+    pub pane: String,
+    pub path: String,
+    pub window: String,
+    pub agent: String,
+    pub remote: bool,
+}
+
+impl Detail {
+    /// With nothing being written: the last thing the screen shows it said (claude's ⏺ lines).
+    pub fn said_or(mut self, screen: &str) -> Detail {
+        if self.said.is_empty() {
+            self.said = screen.lines().rev().find_map(|l| l.strip_prefix("⏺ ").filter(|t| !live::TOOL_VERBS.iter().any(|v| t.starts_with(v)))).unwrap_or("").trim().to_string();
+        }
+        self
+    }
+}
+
+/// What an agent's screen says of it.
+pub fn detail_of(agent: &str, screen: &str) -> Detail {
+    let l = live::read(agent, screen);
+    Detail {
+        said: l.writing.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string(),
+        working: if agent == "codex" { codex_status(screen).0 } else { live::working(agent, screen) || !l.doing.is_empty() },
+        doing: l.doing,
+        sign_in: live::sign_in(screen),
+        asks: asks::on_screen(agent, screen),
+        ..Default::default()
+    }
+    .said_or(screen)
+}
+
+/// What the background threads work on: which window, which conversation.
+/// `epoch` grows on every switch so late answers about the old window are dropped.
+#[derive(Clone, Default)]
+pub struct Target {
+    pub epoch: u64,
+    /// the agent's tmux pane, "" on the home
+    pub pane: String,
+    /// A terminal's shell outlives the job we joined. Only that job may receive input.
+    pub terminal: Option<crate::terminal_link::Shell>,
+    pub conversation: String,
+    /// the agent in the pane, and when mallee began to follow it: a
+    /// conversation of that agent begun since is taken for the pane's
+    pub agent: String,
+    pub since: i64,
+    /// something was just said to it with no conversation known yet: looked for quickly until then
+    pub hurry: Option<Instant>,
+}
+
+impl Target {
+    pub(crate) fn terminal(&self) -> Result<Option<crate::terminal_link::Shell>, String> {
+        let Some(old) = &self.terminal else { return Ok(None) };
+        let sh = tmux::terminal(&self.pane).filter(|sh| sh.same_process(old)
+            && (old.session.is_empty() || sh.session == old.session)
+            && (sh.session.is_empty() || self.conversation.is_empty() || sh.session == self.conversation))
+            .ok_or("The terminal agent changed or exited. Open its terminal to reconnect.")?;
+        Ok(Some(sh))
+    }
+
+    /// /resume can replace a conversation without changing the terminal's foreground process.
+    /// Stage only in an empty prompt. A startup dialog, a draft or an unknown
+    /// terminal gets the live view untouched. Enter always belongs to the user.
+    pub fn stage_command(&self, command: &str) -> Result<(), String> {
+        self.check_input()?;
+        if mux::under() != mallee_mux::Mux::Tmux || command.chars().any(char::is_control) {
+            return Err("Use the terminal to enter this command".into());
+        }
+        let pos = tmux::run(&["display-message", "-pt", &self.pane, "#{cursor_x} #{cursor_y}"])?;
+        let screen = mux::capture(&self.pane);
+        let prompt = pos.trim().strip_prefix("2 ").and_then(|y| y.parse::<usize>().ok())
+            .and_then(|y| screen.lines().nth(y)).unwrap_or("").trim();
+        let empty = match self.agent.as_str() {
+            "claude" => prompt == "❯" || prompt.strip_prefix('❯').is_some_and(|s| s.trim_start().starts_with("Try ")),
+            "codex" => prompt == "›" || prompt.starts_with("› Ask Codex "),
+            "agy" => prompt == ">",
+            _ => false,
+        };
+        if !empty || asks::on_screen(&self.agent, &screen).is_some() || live::sign_in(&screen) {
+            return Err("Finish the current prompt in Terminal".into());
+        }
+        mux::under().press(&self.pane, command)
+    }
+
+    pub fn close_menu(&self, expected: &mallee_driver::Asks) -> Result<(), String> {
+        self.check_input()?;
+        let screen = mux::capture(&self.pane);
+        if !(asks::auto_notice(expected) || screen.lines().rev().filter(|l| !l.trim().is_empty()).take(4)
+            .any(|l| l.to_lowercase().contains("esc to close")))
+            || !asks::on_pane(&self.pane, &self.agent, &screen).is_some_and(|a| asks::same(&a, expected))
+        {
+            return Err("Open Terminal to check this prompt".into());
+        }
+        mux::keys(&self.pane, &["Escape"])
+    }
+
+    pub(crate) fn check_input(&self) -> Result<(), String> {
+        if !self.pane.is_empty() && !mux::alive(&self.pane) {
+            return Err("Agent exited · /resume to reconnect".into());
+        }
+        if let Some(sh) = self.terminal()? && sh.session.is_empty() && !self.conversation.is_empty()
+            && self.terminal.as_ref().is_some_and(|old| old.title != sh.title) {
+            let threads = readers::list(&self.agent, std::slice::from_ref(&sh.wt));
+            if sh.thread(threads.iter()).is_none_or(|c| c.id != self.conversation) {
+                return Err("The conversation in this terminal changed. Open it in Chat again.".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One line in ~/.cache/mallee/log: what mallee did and what came back, to find out after where a window
+/// was lost; with the process's id, as every mallee writes there.
+pub fn log(what: impl AsRef<str>) {
+    use std::io::Write;
+    let dir = PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".cache/mallee");
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("log")) {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        let _ = writeln!(f, "{now} {} {}", std::process::id(), what.as_ref());
+    }
+}
+
+// when a conversation was begun is mallee-threads'
+use readers::thread::begun;
+
+pub fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// A conversation as the timeline lists it, with the pane of mallee's that has it open.
+pub fn head(c: Conversation, panes: &[mux::Pane]) -> ConversationHead {
+    // The agent's hook sees a resume before the transcript follower can update its cached id.
+    let pane = panes.iter().find(|p| p.agent == c.agent && !c.id.is_empty()
+        && (if p.agent_session.is_empty() { &p.conv } else { &p.agent_session }) == &c.id);
+    ConversationHead {
+        id: c.id.clone(),
+        agent: c.agent.into(),
+        cwd: c.cwd.clone(),
+        running: pane.is_some(),
+        activity: match pane.map(|p| p.state.as_str()) {
+            Some("asks") => "ask",
+            Some("busy") => "run",
+            Some(_) => "open",
+            None => "",
+        },
+        window: pane.map(|p| types::WinRef { index: p.window }),
+        model: c.model.clone(),
+        asked: c.asked.clone(),
+        said: c.said.clone(),
+        active: types::rfc3339(c.active),
+        worktree: c.cwd.rsplit('/').next().unwrap_or("").into(),
+        turns: c.turns,
+        pane: pane.map(|p| p.id.clone()).unwrap_or_default(),
+        conv: c,
+        ..Default::default()
+    }
+}
+
+/// Picks the conversation for `t` from `all` (newest active first), ignoring any
+/// conversation owned by another pane and only switching to one begun after the current one.
+pub fn pick_conv(t: &Target, mine_conv: &str, others: &[&str], all: &[Conversation], started: impl Fn(&Conversation) -> i64) -> Option<Conversation> {
+    // another is taken only when it began after the one followed (a /clear, a /new): two at work at
+    // once are not gone between, each time the other wrote last
+    let after = all.iter().find(|c| c.id == t.conversation).map_or(t.since - 5, |c| started(c) + 1);
+    let fresh = all.iter().find(|c| !others.contains(&c.id.as_str()) && started(c) >= after);
+    fresh.or_else(|| all.iter().find(|c| c.id == mine_conv)).cloned()
+}
+
+/// Whose a conversation begun at `at` is, of windows started at these times (mine first): the one
+/// started last before it (a moment's grace: it is written as its first words go in).
+pub fn owner(starts: &[(bool, i64)], at: i64) -> Option<bool> {
+    starts.iter().filter(|(_, s)| *s <= at + 2).max_by_key(|(_, s)| *s).map(|(m, _)| *m)
+}
+
+/// The conversation the agent in a pane says it has open: its process is the pane's, or one the pane's
+/// shell started.
+pub fn said_session(pid: u32, agent: &str) -> Option<String> {
+    if pid == 0 {
+        return None;
+    }
+    let p = pid.to_string();
+    crate::threads::session(&p, agent).or_else(|| {
+        // ps, not pgrep -P: macOS's pgrep misses a claude under its shell
+        let out = Command::new("ps").args(["-A", "-o", "pid=,ppid="]).stdin(std::process::Stdio::null()).output().ok()?;
+        children(&String::from_utf8_lossy(&out.stdout), &p).into_iter().find_map(|c| crate::threads::session(c, agent))
+    })
+}
+
+/// The processes `ps -o pid=,ppid=` says `parent` started.
+pub fn children<'a>(ps: &'a str, parent: &str) -> Vec<&'a str> {
+    ps.lines().filter_map(|l| {
+        let mut fields = l.split_whitespace();
+        let pid = fields.next()?;
+        (fields.next()? == parent && fields.next().is_none()).then_some(pid)
+    }).collect()
+}
+
+/// The conversation a pane has open: one of its agent's, here, begun since
+/// mallee began following it and not another pane's; else the one it was tagged with.
+pub fn find(t: &Target, root: &str) -> Option<Conversation> {
+    // a sub in a worktree of its own has its conversations there; one started in a worktree's
+    // folder, where its pane is
+    let wt = Some(mux::tagged(&t.pane, "worktree")).filter(|w| !w.is_empty()).unwrap_or_else(|| mux::cwd(&t.pane));
+    let mut dirs = vec![root.to_string(), wt];
+    dirs.retain(|d| !d.is_empty());
+    dirs.dedup();
+    let mut all = readers::list(&t.agent, &dirs);
+    if t.terminal.is_some() {
+        return t.terminal().ok()??.thread(all.iter()).cloned();
+    }
+    // its hooks say which session it is in: that one, and no guess (another of the same agent here, a
+    // sub or another mallee's, begins conversations too); none while its transcript is not written yet.
+    // So does its process (claude's session file, grok's lease): the newest begun here was taken for a
+    // /clear of its, and the thread shown was another agent's. Both asked of its pane alone, at once.
+    let session = Some(mux::tagged(&t.pane, "session")).filter(|s| !s.is_empty()).or_else(|| match t.agent.as_str() {
+        // Only these agents identify a session through the pane's process.
+        "claude" | "claude-code" | "grok" => said_session(mux::pid(&t.pane)?, &t.agent),
+        _ => None,
+    });
+    if let Some(id) = session {
+        return all.into_iter().find(|c| c.id == id);
+    }
+    // the guess needs every pane: one in a worktree's folder is not among the repository's
+    let panes = mux::all_panes();
+    // its own labels read from it: the list of every pane may lack it (a multiplexer that could not list
+    // them all); the others are only so as not to take their conversations
+    let mine = panes.iter().find(|p| p.id == t.pane).cloned().unwrap_or_else(|| mux::Pane { id: t.pane.clone(), conv: mux::tagged(&t.pane, "conv"), ..Default::default() });
+    let others: Vec<&str> = panes.iter().filter(|p| p.id != t.pane).flat_map(|p| [p.conv.as_str(), p.agent_session.as_str()]).filter(|c| !c.is_empty()).collect();
+    // a conversation begun since is the window's of its agent that started last before it: a sub
+    // started a moment ago, not yet read, has the one begun then, not the main agent (which took it,
+    // and left the sub's reply empty). ponytail: two of one agent started within a second share a guess
+    let starts: Vec<(bool, i64)> = std::iter::once((true, t.since))
+        .chain(panes.iter().filter(|p| p.id != t.pane && p.agent == t.agent && p.conv.is_empty() && p.agent_session.is_empty()).filter_map(|p| {
+            mux::tagged(&p.id, "since").parse::<i64>().ok().map(|s| (false, s))
+        }))
+        .collect();
+    all.retain(|c| c.id == t.conversation || c.id == mine.conv || owner(&starts, begun(c)) != Some(false));
+    // agy says a conversation's folder only late: one begun since, of no folder yet, is this one (only
+    // while none is found: any agy anywhere begins such ones)
+    if t.agent == "agy" && t.conversation.is_empty() {
+        all.extend(readers::agy::unplaced(t.since - 5));
+        all.sort_by(|a, b| b.active.cmp(&a.active));
+    }
+    pick_conv(t, &mine.conv, &others, &all, begun)
+}
+
+// Codex does not fire its Stop hook for an aborted turn. Read only the
+// status above the last prompt, never an interruption in older scrollback.
+fn codex_status(screen: &str) -> (bool, bool) {
+    let mut prompt = false;
+    for line in screen.lines().rev().map(str::trim).filter(|l| !l.is_empty()).take(14) {
+        if line.starts_with('›') {
+            if prompt { break; }
+            prompt = true;
+        } else if line.starts_with("■ Conversation interrupted") && prompt {
+            return (false, true);
+        } else if line.starts_with('•') && line.contains("esc to interrupt") {
+            return (true, false);
+        } else if prompt && line.starts_with(['•', '■']) {
+            break;
+        }
+    }
+    (false, false)
+}
+
+// Neither does claude, stopped with ⌃C: its prompt's hook stays busy. It is stopped when what it
+// says last, just above its prompt (between the last two rules), is that it was interrupted.
+fn claude_interrupted(screen: &str) -> bool {
+    let mut rules = 0;
+    for line in screen.lines().rev().map(str::trim).filter(|l| !l.is_empty()).take(14) {
+        if line.starts_with('─') {
+            rules += 1;
+        } else if rules == 2 {
+            return line.contains("Interrupted · What should Claude do instead?");
+        }
+    }
+    false
+}
+
+fn background_jobs(screen: &str) -> usize {
+    screen.lines().rev().map(str::trim).filter(|l| !l.is_empty()).take(8).find_map(|l| {
+        let (n, rest) = l.split_once(' ')?;
+        (rest.starts_with("background terminal running") || rest.starts_with("background terminals running"))
+            .then(|| n.parse().ok()).flatten()
+    }).unwrap_or(0)
+}
+
+/// The agent's screen as it changes, streamed by the multiplexer: what it does, writes and asks, sent at
+/// each change (and again each second, for what waits on time), so an answer comes in as it is written.
+pub fn screens(target: Arc<Mutex<Target>>, tx: Sender<Msg>) {
+    let (mut epoch, mut stream, mut screen) = (None, None, None);
+    loop {
+        let t = target.lock().unwrap().clone();
+        if epoch != Some(t.epoch) {
+            epoch = Some(t.epoch);
+            stream = (!t.pane.is_empty()).then(|| {
+                let current = target.clone();
+                mux::under().watch_while(&t.pane, Duration::from_millis(120), move || current.lock().unwrap().epoch == t.epoch)
+            });
+            screen = None;
+        }
+        let Some(rx) = &stream else {
+            thread::sleep(Duration::from_millis(200));
+            continue;
+        };
+        match rx.recv_timeout(Duration::from_secs(1)) {
+            Ok(s) => screen = Some(s),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            // the pane is gone: poll says so
+            Err(_) => {
+                stream = None;
+                continue;
+            }
+        }
+        let Some(mut seen) = screen.clone() else { continue };
+        // codex asks in the background, its question waiting under "Queued follow-up inputs"
+        // until ⇧← opens it: opened, so it is asked as any question is
+        if t.agent == "codex" && seen.lines().rev().take(12).any(|l| l.contains("⇧← to answer")) && t.check_input().is_ok() {
+            let _ = mux::keys(&t.pane, &["S-Left"]);
+            thread::sleep(Duration::from_millis(300));
+            seen = mux::capture(&t.pane);
+        }
+        let (working, interrupted) = match t.agent.as_str() {
+            "codex" => codex_status(&seen),
+            "claude" => (live::working(&t.agent, &seen), claude_interrupted(&seen)),
+            _ => (live::working(&t.agent, &seen), false),
+        };
+        let background = if t.agent == "codex" { background_jobs(&seen) } else { 0 };
+        let state = WindowState { working, interrupted, background, asks: asks::on_pane(&t.pane, &t.agent, &seen), live: live::read(&t.agent, &seen), mode: live::mode(&t.agent, &seen).unwrap_or_default(), sign_in: live::sign_in(&seen) };
+        if tx.send(Msg::State(t.epoch, state)).is_err() {
+            return;
+        }
+    }
+}
+
+pub fn poll(target: Arc<Mutex<Target>>, root: String, tx: Sender<Msg>) {
+    poll_with_timeline(target, root, tx, true);
+}
+
+pub(crate) fn link_terminals(panes: &mut [mux::Pane], threads: &[Conversation]) {
+    for p in panes {
+        if let Some(sh) = &p.terminal && p.agent_session.is_empty()
+            && let Some(c) = sh.thread(threads.iter())
+        {
+            p.agent_session = c.id.clone();
+        }
+    }
+}
+
+pub(crate) fn heads(root: &str) -> Vec<ConversationHead> {
+    list_heads(readers::list_all(&[root.to_string()]), mux::panes(root))
+}
+
+fn recent(threads: Vec<Conversation>) -> impl Iterator<Item = Conversation> {
+    let mut counts = HashMap::new();
+    threads.into_iter().filter(move |c| {
+        let n = counts.entry(c.cwd.clone()).or_insert(0);
+        *n += 1;
+        *n <= 60
+    })
+}
+
+fn list_heads(threads: Vec<Conversation>, mut panes: Vec<mux::Pane>) -> Vec<ConversationHead> {
+    link_terminals(&mut panes, &threads);
+    recent(threads).map(|c| head(c, &panes)).collect()
+}
+
+fn project_sources(root: &str) -> (Vec<String>, Vec<mux::Pane>) {
+    let trees = mallee_branches::Repo::open(Path::new(root)).and_then(|r| r.worktrees()).unwrap_or_default();
+    let roots: Vec<_> = trees.into_iter().map(|w| w.path.to_string_lossy().into_owned())
+        .filter(|p| !p.contains("/.claude/worktrees/")).collect();
+    if roots.len() < 2 { (vec![root.to_string()], mux::panes(root)) } else { (roots, mux::all_panes()) }
+}
+
+pub fn project_heads(root: &str) -> Vec<ConversationHead> {
+    let (roots, panes) = project_sources(root);
+    list_heads(readers::list_all(&roots), panes)
+}
+
+// A slow provider must not hold back threads from the others. Keep its last snapshot
+// during refresh, with at most one outstanding read per provider.
+fn watch_heads(root: &str, tx: &Sender<Msg>) {
+    let (send, results) = std::sync::mpsc::channel();
+    let mut pending = HashSet::new();
+    let mut latest = BTreeMap::new();
+    loop {
+        let (roots, panes) = project_sources(root);
+        let next = Instant::now() + Duration::from_secs(10);
+        for (i, &agent) in readers::AGENTS.iter().enumerate() {
+            if !pending.insert(i) { continue; }
+            let (send, roots) = (send.clone(), roots.clone());
+            thread::spawn(move || {
+                let threads = std::panic::catch_unwind(|| readers::list(agent, &roots));
+                let _ = send.send((i, threads.ok()));
+            });
+        }
+        let roots: HashSet<_> = roots.into_iter().collect();
+        let mut changed = true;
+        while let Some(wait) = next.checked_duration_since(Instant::now()) {
+            // Coalesce fast local reads into a single paint.
+            let wait = if changed { wait.min(Duration::from_millis(80)) } else { wait };
+            if let Ok((i, threads)) = results.recv_timeout(wait) {
+                pending.remove(&i);
+                if let Some(threads) = threads { latest.insert(i, recent(threads).collect::<Vec<_>>()); }
+                changed = true;
+                if !pending.is_empty() { continue; }
+            }
+            if changed {
+                let mut all: Vec<_> = latest.values().flatten().filter(|c| roots.contains(&c.cwd)).cloned().collect();
+                all.sort_by(|a, b| b.active.cmp(&a.active));
+                if tx.send(Msg::Heads(list_heads(all, panes.clone()))).is_err() { return; }
+                changed = false;
+            }
+        }
+    }
+}
+
+fn poll_with_timeline(target: Arc<Mutex<Target>>, root: String, tx: Sender<Msg>, timeline: bool) {
+    let mut model = String::new();
+    // A slow history provider must not hold up exit detection or following a new conversation.
+    let history = timeline.then(|| {
+        let (root, tx) = (root.clone(), tx.clone());
+        thread::spawn(move || watch_heads(&root, &tx))
+    });
+    // each mallee has agents of its own: a pane it follows is marked its own, and stays so while it runs
+    // (one it went on from, a fork's first, still runs for it), so another mallee opened here starts its own
+    let (me, mut followed) = (std::process::id().to_string(), String::new());
+    for tick in 0u64.. {
+        let t = target.lock().unwrap().clone();
+        if t.pane != followed {
+            if !t.pane.is_empty() {
+                mux::tag(&t.pane, "follower", &me);
+            }
+            followed = t.pane.clone();
+        }
+        if !t.pane.is_empty() && let Err(e) = t.terminal() {
+            let _ = tx.send(Msg::Ended(t.epoch, e));
+        } else if !t.pane.is_empty() && !mux::alive(&t.pane) {
+            let said = mux::capture(&t.pane);
+            let last = said.lines().rev().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("Pane is dead")).unwrap_or("").to_string();
+            let _ = tx.send(Msg::Ended(t.epoch, last));
+        } else if !t.pane.is_empty() {
+            // what the agent's own pane says: its hooks' state and its title; what its screen asks
+            if let Some((state, title)) = mux::state_and_title(&t.pane) {
+                let _ = tx.send(Msg::Pane(t.epoch, state, title));
+            }
+            // its conversation, looked for at once while there is none, then
+            // every few seconds: /clear, /new or a resume open another
+            if t.conversation.is_empty() || tick % 3 == 0 {
+                look(&t, &root, &mut model, &tx);
+            }
+        }
+        if history.as_ref().is_some_and(|job| job.is_finished()) {
+            return;
+        }
+        // just said to, with no conversation yet: looked for every 150 ms, so its reply shows as it comes
+        for _ in 0..6 {
+            thread::sleep(Duration::from_millis(150));
+            let t = target.lock().unwrap().clone();
+            if t.conversation.is_empty() && !t.pane.is_empty() && t.hurry.is_some_and(|h| Instant::now() < h) {
+                look(&t, &root, &mut model, &tx);
+            }
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// The conversation of `t`'s pane looked for: one found told, or its model when that changed.
+fn look(t: &Target, root: &str, model: &mut String, tx: &Sender<Msg>) {
+    trace("find");
+    let found = find(t, root);
+    trace("found");
+    match found {
+        Some(c) if c.id != t.conversation => {
+            if t.terminal.is_some() && !t.conversation.is_empty() {
+                let _ = tx.send(Msg::Ended(t.epoch, "The conversation changed. Open the new one from its terminal.".into()));
+                return;
+            }
+            *model = c.model.clone();
+            if t.terminal.is_none() { mux::tag(&t.pane, "conv", &c.id); }
+            let _ = tx.send(Msg::Found(t.epoch, head(c, &[])));
+        }
+        Some(c) if !c.model.is_empty() && c.model != *model => {
+            *model = c.model.clone();
+            let _ = tx.send(Msg::Model(t.epoch, c.model));
+        }
+        _ => {}
+    }
+}
+
+/// Tool calls compressed together, and the last of them.
+struct Frozen {
+    last: u64,
+    count: usize,
+    bytes: Vec<u8>,
+}
+
+/// How many tool calls go into one compressed chunk, and how many turns past what is laid out stay whole.
+const CHUNK: usize = 512;
+
+impl Session {
+    /// Keeps whole the last `depth` turns and some, every turn but a tool call, and the tool calls before
+    /// them compressed: a long thread's tool calls were three quarters of its memory. More is let out as
+    /// more is laid out; `usize::MAX` lets all of it out.
+    pub fn fit(&mut self, depth: usize) {
+        let end = self.live.keys().next_back().copied().unwrap_or(0);
+        let from = end.saturating_sub(depth.saturating_add(CHUNK) as u64);
+        while self.frozen.last().is_some_and(|f| f.last >= from) {
+            self.thaw_one();
+        }
+        let mut moved = false;
+        loop {
+            let after = self.frozen.last().map_or(0, |f| f.last);
+            if after + 1 >= from {
+                break;
+            }
+            let calls: Vec<u64> = self.live.range(after + 1..from).filter(|(_, t)| t.kind == "tool").map(|(&n, _)| n).take(CHUNK).collect();
+            // ponytail: a part chunk stays whole, at most CHUNK calls; frozen once it fills
+            if calls.len() < CHUNK {
+                break;
+            }
+            let turns: Vec<Turn> = calls.iter().filter_map(|n| self.live.remove(n)).map(|b| *b).collect();
+            // written whole, then compressed in one go: serde's many small writes into the compressor took
+            // 39 s for a long thread on Linux
+            let squeeze = || -> Option<Vec<u8>> {
+                use std::io::Write as _;
+                let json = serde_json::to_vec(&turns).ok()?;
+                let mut z = flate2::write::DeflateEncoder::new(Vec::with_capacity(json.len() / 4), flate2::Compression::default());
+                z.write_all(&json).ok()?;
+                z.finish().ok()
+            };
+            let Some(bytes) = squeeze() else {
+                self.live.extend(turns.into_iter().map(|t| (t.n, Box::new(t))));
+                break;
+            };
+            self.frozen.push(Frozen { last: calls[calls.len() - 1], count: turns.len(), bytes });
+            moved = true;
+        }
+        // what stays, copied out of the reading thread's memory: its pages, where it sat among the calls let
+        // go of, are then empty and handed back (left there, a long thread held 93 MB on Linux, not 78)
+        if moved {
+            for t in self.live.values_mut() {
+                **t = (**t).clone();
+            }
+        }
+    }
+
+    /// All of the thread whole again, for what reads every turn.
+    pub fn thaw(&mut self) {
+        while !self.frozen.is_empty() {
+            self.thaw_one();
+        }
+    }
+
+    fn thaw_one(&mut self) {
+        let Some(f) = self.frozen.pop() else { return };
+        let turns: Vec<Turn> = serde_json::from_reader(flate2::read::DeflateDecoder::new(&f.bytes[..])).unwrap_or_default();
+        for t in turns {
+            // one come again since is the newer
+            self.live.entry(t.n).or_insert_with(|| Box::new(t));
+        }
+    }
+
+    /// How many tool calls are compressed, not laid out.
+    pub fn frozen(&self) -> usize {
+        self.frozen.iter().map(|f| f.count).sum()
+    }
+
+    /// No conversation's turns.
+    pub fn clear_turns(&mut self) {
+        self.live.clear();
+        self.frozen.clear();
+        self.unread = None;
+        self.reading_earlier = false;
+        self.seek = None;
+    }
+
+    /// Words looked for in the part of the transcript not read yet, and if they are there, it read from
+    /// there (Msg::Earlier, then Msg::Sought); false when it is all read.
+    pub fn search_earlier(&mut self, words: &str) -> bool {
+        let (Some((end, below)), Some(conv)) = (self.unread, self.conv.clone()) else { return false };
+        if self.reading_earlier {
+            self.seek = Some(words.to_string());
+            return true;
+        }
+        self.reading_earlier = true;
+        let (tx, epoch, words) = (self.tx.clone(), self.target().epoch, words.to_string());
+        thread::spawn(move || {
+            let at = readers::find_before(&conv, end, &words);
+            if let Some(at) = at {
+                let (turns, from) = readers::read_before(&conv, end, end - at, below);
+                let _ = tx.send(Msg::Earlier(epoch, turns, from));
+            } else {
+                let _ = tx.send(Msg::Earlier(epoch, vec![], Some(end)));
+            }
+            let _ = tx.send(Msg::Sought(epoch, words, at.is_some()));
+        });
+        true
+    }
+
+    /// The plan claude wrote for review (its plan plugin's file, which claude's own sidebar opens), while
+    /// it is not started: the last write to it (its turn, its file), "Start the plan" not said since.
+    pub fn plan(&self) -> Option<(u64, String)> {
+        let (n, file) = self.live.values().rev()
+            .find_map(|t| (t.kind == "tool" && t.file.ends_with("/plan-for-review.md")).then(|| (t.n, t.file.clone())))?;
+        let started = self.live.range(n + 1..).any(|(_, t)| t.kind == "asked" && t.text.trim_start().starts_with("Start the plan"));
+        (!started).then_some((n, file))
+    }
+
+    /// Whether the transcript has more before what is read of it.
+    pub fn more_before(&self) -> bool {
+        self.unread.is_some()
+    }
+
+    /// The part of the transcript before what is read of it, read in the background (Msg::Earlier);
+    /// false when there is none.
+    pub fn read_earlier(&mut self) -> bool {
+        let (Some((end, below)), Some(conv)) = (self.unread, self.conv.clone()) else { return false };
+        if !self.reading_earlier {
+            self.reading_earlier = true;
+            let (tx, epoch) = (self.tx.clone(), self.target().epoch);
+            thread::spawn(move || {
+                let (turns, from) = readers::read_before(&conv, end, END_FIRST, below);
+                let _ = tx.send(Msg::Earlier(epoch, turns, from));
+            });
+        }
+        true
+    }
+}
+
+/// A transcript longer than this is read from its end, this much at a time as it is read up to.
+const END_FIRST: u64 = 4 << 20;
+
+/// Follows one conversation: its turns read again from its transcript (only
+/// what is new is read), the changed ones sent on, until `stop`.
+fn follow(epoch: u64, conv: Conversation, mut earlier_of: Option<(String, String)>, tx: Sender<Msg>, preview: bool) -> Arc<AtomicBool> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = stop.clone();
+    thread::spawn(move || {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let mut writes = watch::writes(&conv);
+        // a long one followed from its end, what is before it read when read up to (Session::read_earlier);
+        // a client's stream numbers turns from the start, so it reads all of it
+        let mut follower = if preview {
+            let (follower, start) = readers::Follower::from_end(conv, END_FIRST);
+            if start.is_some() && tx.send(Msg::Earlier(epoch, vec![], start)).is_err() {
+                return;
+            }
+            follower
+        } else {
+            readers::Follower::new(conv)
+        };
+        let mut first = true;
+        while !stopped.load(Ordering::Relaxed) {
+            if first {
+                trace("reading");
+            }
+            let fresh = follower.changes();
+            if first {
+                trace(&format!("read {} turns", fresh.len()));
+            }
+            if !fresh.is_empty() {
+                first = false;
+                let before = earlier_of.take().map(|(agent, root)| (agent, root, handoff(&fresh)));
+                if tx.send(Msg::Turns(epoch, fresh)).is_err() {
+                    return;
+                }
+                if let Some((agent, root, from)) = before {
+                    let _ = tx.send(Msg::Before(epoch, history(from, &agent, &root, 0)));
+                }
+            }
+            if stopped.load(Ordering::Relaxed) {
+                break;
+            }
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            watch::wait(&mut writes);
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            thread::sleep(Duration::from_millis(300));
+        }
+    });
+    stop
+}
+
+/// A file of mallee's settings: $XDG_CONFIG_HOME/mallee/<name>, else ~/.config/mallee/<name>.
+pub fn config_file(name: &str) -> PathBuf {
+    let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config"));
+    base.join("mallee").join(name)
+}
+
+pub fn launch(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>) {
+    launch_as(root, agent, argv, tx, Msg::Started);
+}
+
+pub fn launch_as(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, done: fn(Result<String, String>) -> Msg) {
+    thread::spawn(move || {
+        // A missing command can exit before tmux labels the pane, leaving checkout switches waiting for readiness.
+        if mux::under() == mallee_mux::Mux::Tmux && agents::AGENTS.contains(&agent.as_str()) && agents::found(&agent) == Ok(false) {
+            let _ = tx.send(done(Err(format!("{agent} is not installed here"))));
+            return;
+        }
+        let result = mux::open(&root, &root, &agent, &argv).and_then(|pane| {
+            // this mallee's from the start: no other mallee opened meanwhile takes it
+            mux::tag(&pane, "follower", &std::process::id().to_string());
+            crate::trace("agent opened");
+            // Only the pane we just launched is ours to clean up on a failed resume.
+            if let Err(e) = ready(&pane, &agent) {
+                if agent == "codex" && codex_locked(&mux::capture(&pane)) { mux::close(&pane); }
+                return Err(e);
+            }
+            Ok(pane)
+        });
+        crate::trace("agent ready");
+        log(format!("launched {agent} {argv:?} -> {result:?}"));
+        let _ = tx.send(done(result));
+    });
+}
+
+pub(crate) const CODEX_LOCKED: &str = "Codex has this conversation open in another app. Close it there, then resume here.";
+
+fn codex_locked(screen: &str) -> bool {
+    if !screen.contains("retry") || !screen.contains("fork") { return false; }
+    let mut last = screen.trim_end().lines().rev().take(10).collect::<Vec<_>>();
+    last.reverse();
+    let footer = last.iter().flat_map(|l| l.split_whitespace()).collect::<Vec<_>>().join(" ");
+    footer.rsplit_once("r retry f fork").is_some_and(|(before, after)|
+        before.contains("This conversation is open in another app") && !after.contains('›'))
+}
+
+/// Waits until a just-started agent takes what is typed: its prompt drawn (the mode it shows under it,
+/// claude's shortcuts hint, what it asks first, a sign-in) and holding still for two looks 100 ms apart;
+/// an agent that shows none of those, its screen still for 900 ms (and 1.5 s gone), at most 30 s. An
+/// agent that ended as it started is closed, and why said.
+pub fn ready(pane: &str, agent: &str) -> Result<(), String> {
+    let (mut seen, mut same, began) = (String::new(), 0, Instant::now());
+    while began.elapsed() < Duration::from_secs(30) {
+        thread::sleep(Duration::from_millis(100));
+        if !mux::alive(pane) {
+            let said = mux::capture(pane);
+            let last = said.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
+            mux::close(pane);
+            return Err(format!("{agent} ended as it started: {last}"));
+        }
+        let screen = mux::capture(pane);
+        if agent == "codex" && codex_locked(&screen) { return Err(CODEX_LOCKED.into()); }
+        same = if screen == seen && !screen.trim().is_empty() { same + 1 } else { 0 };
+        seen = screen;
+        if same >= 2 && takes_words(agent, &seen) || same >= 9 && began.elapsed() > Duration::from_millis(1500) {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Whether an agent's screen shows it is up: its prompt with the mode under it (claude's shortcuts hint
+/// when it shows no mode), something it asks first, or a sign-in.
+fn takes_words(agent: &str, screen: &str) -> bool {
+    live::mode(agent, screen).is_some() || screen.contains("? for shortcuts") || asks::on_screen(agent, screen).is_some() || live::sign_in(screen)
+}
+
+/// When MALLEE_TRACE names a file: how long since mallee began, at each step of opening, written there.
+pub fn trace(step: &str) {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let start = *START.get_or_init(Instant::now);
+    if let Some(f) = std::env::var_os("MALLEE_TRACE") {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(f) {
+            let _ = writeln!(f, "{:>6}ms {step}", start.elapsed().as_millis());
+        }
+    }
+}
+
+/// What came before a conversation that began with mallee's handoff: the conversation the handoff names
+/// (its agent and id are in the file's name, mallee/handoffs/<agent>-<id>.md), before that whatever it
+/// began with in turn, each followed by the band it changed hands on. Nothing for one begun afresh.
+pub fn earlier(turns: &[Turn], to: &str, root: &str, depth: usize) -> Vec<Turn> {
+    history(handoff(turns), to, root, depth)
+}
+
+fn handoff(turns: &[Turn]) -> Option<(String, String)> {
+    handed_from(&turns.iter().find(|t| t.kind == "asked")?.text)
+}
+
+fn history(from: Option<(String, String)>, to: &str, root: &str, depth: usize) -> Vec<Turn> {
+    let Some((from, id)) = from else { return vec![] };
+    let Some(conv) = readers::list(&from, &[root.to_string()]).into_iter().find(|c| c.id == id) else { return vec![] };
+    // The session will own this history. Drop its parser instead of retaining another full copy.
+    let prev = readers::Follower::new(conv).changes();
+    // a chain handed round and round stops somewhere
+    let mut out = if depth < 8 { earlier(&prev, &from, root, depth + 1) } else { vec![] };
+    out.extend(prev);
+    out.push(Turn { kind: "switch".into(), from, to: to.to_string(), ..Default::default() });
+    out
+}
+
+/// The agent and conversation a handoff message hands over: its file is mallee/handoffs/<agent>-<id>.md.
+pub fn handed_from(text: &str) -> Option<(String, String)> {
+    if !crate::handoff::is_handoff(text) {
+        return None;
+    }
+    let name = text.split("/mallee/handoffs/").nth(1)?.split(".md").next()?;
+    let (agent, id) = name.trim_end_matches("-full").split_once('-')?;
+    (readers::AGENTS.contains(&agent) && id != "new").then(|| (agent.to_string(), id.to_string()))
+}
+
+/// A conversation switched to another agent and not yet sent: it goes over,
+/// written out, with the next thing said, so the new agent starts only then
+/// and answers that instead of reporting on the handoff by itself.
+pub struct Hand {
+    pub from: String,
+    pub id: String,
+    pub turns: Vec<Turn>,
+    /// what the agent in hand was before, for switching back before anything is said
+    pub was: (String, String, String),
+    /// a fork: the agent it comes from keeps running in its window
+    pub fork: bool,
+}
+
+/// The agent started as mallee opens, before anything is said (an agent takes seconds to start):
+/// the first thing said to it, on that model and effort, takes it; any other start closes it.
+pub enum Warm {
+    Starting(String, String, String),
+    Ready(String, String, String, String),
+}
+
+/// An agent being started, and what to do once it is ready.
+pub struct Starting {
+    pub agent: String,
+    pub model: String,
+    pub effort: String,
+    /// said to it once it is ready (and has asked nothing)
+    pub words: Option<String>,
+    /// the pane it takes over from, closed once it runs, and the band's note
+    pub replaces: Option<(String, String)>,
+    /// the conversation it takes up
+    pub conv: Option<Conversation>,
+}
+
+/// A mallee's session: the agent it follows, its conversation, what was said to it and what it is doing.
+pub struct Session {
+    pub root: PathBuf,
+    pub target: Arc<Mutex<Target>>,
+    pub tx: Sender<Msg>,
+    pub rx: Receiver<Msg>,
+    pub follower: Option<Arc<AtomicBool>>,
+    /// A client's live stream needs stable turn numbers from the start.
+    preview: bool,
+    /// an agent being started, and the conversation the pane has open
+    pub starting: Option<Starting>,
+    pub warm: Option<Warm>,
+    pub conv: Option<Conversation>,
+    /// switched to another agent: it is started with the next thing said
+    pub hand_next: Option<Hand>,
+    /// an agent is being started (or reads what it was handed) since then: the baton runs
+    pub hand_started: Option<Instant>,
+    pub agent: String,
+    pub model: String,
+    pub effort: String,
+    pub agents: Vec<AgentInfo>,
+    pub skills: Vec<Skill>,
+    /// turns of conversations gone on from, and the bands between them
+    pub before: Vec<Turn>,
+    pub(crate) before_revision: u64,
+    /// the open conversation's turns, by n: a turn that grew comes again
+    pub live: BTreeMap<u64, Box<Turn>>,
+    /// the tool calls long behind what is laid out, a long thread's bulk, compressed a chunk at a time,
+    /// oldest first, until read up to (`fit`): every call up to the last one's n is in one (but those of
+    /// a part read since from before)
+    frozen: Vec<Frozen>,
+    /// a long transcript read from its end: where what is read of it begins, the number of its first turn
+    /// (the next part before it is numbered beneath), and whether that part is being read
+    unread: Option<(u64, u64)>,
+    reading_earlier: bool,
+    /// words to look for once the part being read has come: read side by side, both were numbered alike
+    seek: Option<String>,
+    /// the handoff message mallee typed into the new agent, shown as a band
+    pub handed: String,
+    /// An unsent handoff's context, without the draft the user took back.
+    withheld_context: Option<String>,
+    /// what was just sent, shown until the transcript has it
+    pub pending: Option<String>,
+    pub sent: Option<Instant>,
+    /// what waits for the agent's turn to end (alt enter)
+    pub queue: Vec<String>,
+    /// the repository's conversations, for ↑
+    pub heads: Vec<ConversationHead>,
+    /// the agent's mode, as its screen last said it (it says none while it asks), and the one in hand on its list
+    pub mode: String,
+    /// /clear or /new was said: the conversation it left is not shown again
+    pub cleared_from: Option<String>,
+    /// mallee stopped the agent: it rests until something new happens
+    pub stopped: Option<Instant>,
+    /// Stop was requested but the agent has not yet returned to its prompt.
+    pub stopping: Option<Instant>,
+    /// the last turn ended (not stopped): when, and how long it took
+    pub done: Option<(Instant, u64)>,
+    /// when a model was last chosen (seconds since 1970): replies before it do not say the model
+    pub model_chosen: i64,
+    /// at work, as settle decides it; seen at work since the last send; the
+    /// newest reply's n and the last turn's n at the send; when a turn last changed
+    pub busy: bool,
+    /// something was sent and no reply has come since: a turn that ends so
+    /// ended in an error the agent's own screen shows
+    pub awaiting: bool,
+    /// after a switch, when it was: the new conversation's turns from before
+    /// are already shown above the band
+    pub live_from: Option<i64>,
+    /// what the agent's pane says: mallee's hooks' state, and its title
+    pub hook: String,
+    pub title: String,
+    pub worked: bool,
+    pub last_said: u64,
+    pub sent_after: u64,
+    pub changed: Instant,
+    /// the first thing said, held while the new agent asks something first,
+    /// and when it may be said once the question is answered
+    pub first: Option<String>,
+    pub first_after: Option<Instant>,
+    pub state: WindowState,
+    pub said_at_end: Vec<String>,
+    /// the last words said to the agent (not an answer, not a command): said again when
+    /// an answer asks for that (grok's "Switch to Grok 4.7  Then send your prompt again")
+    pub said_last: String,
+    /// since when the agent's own screen has shown it resting, while it has
+    pub resting_since: Option<Instant>,
+    /// when what its screen writes or does last changed
+    pub screen_moved: Instant,
+    /// when its last turn ended in an error
+    pub failed: Option<Instant>,
+    /// the turn ended with no reply seen: not shown as done
+    pub done_quiet: bool,
+    /// since when its question has waited for you
+    pub asked_at: Option<Instant>,
+    /// what its subs came to, said to it once it rests: (sub's pane, key, words)
+    pub sub_news: Vec<(String, String, String)>,
+    /// the main agent and its subs, as tabs over the card (none while it has no subs)
+    pub tabs: Vec<sub::Tab>,
+    /// the models used with each agent, in the order first used, for F2
+    pub recent: Vec<(String, String)>,
+    /// the turns of each conversation that say what is typed on the timeline, by id
+    pub said_in: HashMap<String, Vec<Turn>>,
+    /// /memory's suggestions from the conversation in hand: its thread and the facts (None: asking)
+    pub suggested: Option<(String, Option<Vec<String>>)>,
+    /// a handoff's recap is being written: what is handed over waits for it
+    pub recapping: bool,
+    /// a recap the mallee says (coming back, after a long turn, /recap): what of, its words
+    pub recap: Option<(recap::Kind, String)>,
+    /// a recap asked for with /recap is being written
+    pub recap_writing: bool,
+    /// what had been sent when the last recap was asked for: one of a turn, or coming back, written
+    /// while something more was sent is of a conversation gone on, and not said
+    pub recap_asked: u32,
+    /// how many times something was sent: what a recap is compared by (sent itself goes back to none
+    /// once a turn ends, or fails)
+    pub sends: u32,
+    /// the conversation a coming-back recap was thought of for: once each
+    pub recap_for: String,
+    /// started as a platform (mallee dash): the agent here is the main one, and is told so
+    pub platform: bool,
+    pub dirty: bool,
+    pub note: String,
+    pub since: Option<Instant>,
+    pub branch: String,
+    /// where the repository keeps what its worktrees share (its .git)
+    pub common: PathBuf,
+}
+
+impl Session {
+    pub(crate) fn attach_terminal(&mut self, pane: &str, group: u32, id: Option<&str>) -> Result<(), String> {
+        if !self.home() || self.starting.is_some() || self.target().terminal.is_some() || mux::under() != mallee_mux::Mux::Tmux {
+            return Err("Open the terminal from a new local chat.".into());
+        }
+        let root = self.root.to_string_lossy();
+        let sh = tmux::terminal(pane).filter(|sh| sh.group == group && sh.agent == self.agent && sh.wt == root)
+            .ok_or("The selected agent is no longer in that terminal.")?;
+        if !mux::tagged(pane, "parent").is_empty() || mux::all_panes().iter().any(|p| p.id == pane && p.followed_elsewhere()) {
+            return Err("This agent already has a chat open.".into());
+        }
+        if let Some(id) = id && sh.session != id {
+            let threads = readers::list(&self.agent, std::slice::from_ref(&sh.wt));
+            if sh.thread(threads.iter()).is_none_or(|c| c.id != id) {
+                return Err("This terminal no longer matches that chat.".into());
+            }
+        }
+        self.retarget_with(pane.into(), Some(sh));
+        Ok(())
+    }
+
+    /// A conversation taken up: joined where its agent runs, else started again on it; or, `hand_to_mine`,
+    /// handed to the agent in hand, started with what is said next.
+    pub fn take_up(&mut self, h: ConversationHead, hand_to_mine: bool) {
+        self.withheld_context = None;
+        if hand_to_mine {
+            if h.agent == self.agent {
+                return self.note = format!("it is {}'s already: enter takes it up", h.agent);
+            }
+            let turns = readers::Follower::new(h.conv.clone()).changes();
+            let (agent, model, effort) = (self.agent.clone(), self.model.clone(), self.effort.clone());
+            // that conversation, handed to the agent in hand: started with what is said next
+            let was = (agent.clone(), model.clone(), effort.clone());
+            *self.edit_before() = turns.clone();
+            self.clear_turns();
+            return self.pass_to(Hand { from: h.agent.clone(), id: h.id.clone(), turns, was, fork: false }, &agent, &model, &effort);
+        }
+        // The sidebar is a snapshot. The agent may have exited, or a shell
+        // started it, since the last refresh.
+        let mut panes = mux::panes(&h.cwd);
+        if panes.iter().any(|p| p.agent == h.agent && p.terminal.is_some() && p.agent_session.is_empty()) {
+            link_terminals(&mut panes, &readers::list(&h.agent, std::slice::from_ref(&h.cwd)));
+        }
+        let h = head(h.conv, &panes);
+        self.before.clear();
+        self.clear_turns();
+        self.live_from = None;
+        if !h.pane.is_empty() && mux::alive(&h.pane) {
+            self.agent = h.agent.clone();
+            self.model = h.model.clone();
+            self.skills = slash::skills(&self.agent, &self.root);
+            self.retarget(h.pane.clone());
+            return self.found(h);
+        }
+        self.note = format!("taking it up with {}…", h.agent);
+        let argv = agents::argv(&h.agent, "", "", &readers::resume(&h.conv));
+        // taken up with nothing said: nothing to wait for an answer to (starting covers its start)
+        self.starting = Some(Starting { agent: h.agent.clone(), model: h.model.clone(), effort: String::new(), words: None, replaces: None, conv: Some(h.conv.clone()) });
+        launch(self.root.to_string_lossy().into(), h.agent.clone(), argv, self.tx.clone());
+    }
+    /// What you say, to the agent: held for one starting, starting it where there is none yet, else sent.
+    pub fn say(&mut self, text: &str) {
+        if self.disconnected() && self.starting.is_none() {
+            let _ = self.tx.send(Msg::SendFailed(self.target().epoch, "Agent exited · Reconnect or /resume".into()));
+            return;
+        }
+        if let Some(h) = self.hand_next.take() {
+            return self.hand_now(h, text);
+        }
+        if let Some(prefix) = self.withheld_context.take() {
+            self.handed = format!("{prefix}{}{text}", handoff::SAID);
+            self.pending = Some(text.to_string());
+            if let Some(st) = self.starting.as_mut() {
+                st.words = Some(self.handed.clone());
+            } else {
+                self.first = Some(self.handed.clone());
+                self.first_after = Some(Instant::now());
+            }
+            self.note.clear();
+            self.dirty = true;
+            return;
+        }
+        if let Some(st) = self.starting.as_mut() {
+            // one is starting already (a conversation taken up, slow to open): said to it once it runs,
+            // where a second agent was started for it
+            st.words = Some(st.words.take().map_or(text.to_string(), |w| format!("{w}\n\n{text}")));
+            self.pending = st.words.clone();
+            self.dirty = true;
+            return;
+        }
+        if self.home() {
+            // on screen at once, started after this frame
+            self.note = format!("starting {}…", self.agent);
+            self.pending = Some(text.to_string());
+            self.dirty = true;
+            self.start(Some(text));
+            return;
+        }
+        self.send(text);
+    }
+    /// Says `text` to the agent: a number while it asks answers that, words where it takes your own
+    /// go there, anything else is typed in as what you say.
+    pub fn send(&mut self, text: &str) {
+        let (pane, agent) = (self.pane(), self.agent.clone());
+        // A number while it asks answers the question
+        let question = self.state.asks.clone();
+        let answer = question.as_ref().filter(|a| !a.options.is_empty()).and_then(|_| text.parse::<u64>().ok()).filter(|&n| n >= 1);
+        // words while it asks, where it offers to take your own (claude's Type something): that option, then the words
+        let owned = answer.is_none() && !text.starts_with('/') && question.as_ref().is_some_and(|a| asks::own_key(a, &agent).is_some());
+        // typed into the agent off the screen's thread: the screen answers at once
+        let line = text.to_string();
+        let send = move || match (answer, question) {
+            // Codex can draw its lock screen after the first prompt has settled.
+            _ if agent == "codex" && codex_locked(&mux::capture(&pane)) => Err(CODEX_LOCKED.into()),
+            (Some(n), Some(a)) => asks::pick(&pane, &agent, &a, n),
+            (None, Some(a)) if owned => asks::reply(&pane, &agent, &a, &asks::Reply::Words(line)),
+            _ => mux::say(&pane, &agent, &line),
+        };
+        let (tx, target) = (self.tx.clone(), self.target());
+        thread::spawn(move || {
+            if let Err(e) = target.check_input().and_then(|_| send()) {
+                let _ = tx.send(Msg::SendFailed(target.epoch, e));
+            }
+        });
+        self.record_send(text, answer, owned);
+    }
+
+    /// A client needs delivery errors before it dismisses a question.
+    pub(crate) fn reply(&mut self, reply: &asks::Reply) -> Result<(), String> {
+        let a = self.state.asks.as_ref().ok_or("The agent is no longer asking")?;
+        self.target().check_input()?;
+        asks::reply(&self.pane(), &self.agent, a, reply)?;
+        let choice = match reply {
+            asks::Reply::Choices(ns) if a.ticked.is_empty() => ns.first().copied(),
+            _ => None,
+        };
+        self.record_send("", choice, true);
+        Ok(())
+    }
+
+    pub fn question_tab(&self, i: usize) -> Result<(), String> {
+        let Some(a) = &self.state.asks else { return Ok(()) };
+        if i > a.tabs.len() || i == a.tab { return Ok(()); }
+        let t = self.target();
+        t.check_input()?;
+        asks::current(&t.pane, &t.agent, a)?;
+        mux::keys(&t.pane, &vec![if i < a.tab { "Left" } else { "Right" }; i.abs_diff(a.tab)])
+    }
+
+    /// The terminal stays responsive while the agent redraws between individual toggles.
+    pub fn answer(&self, reply: asks::Reply, ticks: Option<Vec<bool>>) {
+        let Some(mut expected) = self.state.asks.clone() else { return };
+        if let Some(ticks) = ticks { expected.ticked = ticks; }
+        let (tx, target) = (self.tx.clone(), self.target());
+        thread::spawn(move || {
+            let result = target.check_input()
+                .and_then(|_| asks::reply(&target.pane, &target.agent, &expected, &reply))
+                .map(|_| match reply {
+                    asks::Reply::Choices(ns) if expected.ticked.is_empty() => ns.first().copied(),
+                    _ => None,
+                });
+            let _ = tx.send(Msg::Answered(target.epoch, Box::new(expected), result));
+        });
+    }
+
+    fn record_send(&mut self, text: &str, answer: Option<u64>, owned: bool) {
+        self.sends += 1;
+        self.stopping = None;
+        self.stopped = None;
+        self.failed = None;
+        self.worked = false;
+        self.recap = None;
+        self.awaiting = !text.starts_with('/');
+        self.sent_after = self.live.keys().next_back().copied().unwrap_or(0);
+        // answered: the question is gone until the agent's screen says it still asks, so a key after it
+        // (enter, as after a number) is not taken for another answer
+        let asked_now = if answer.is_some() || owned { self.state.asks.take() } else { None };
+        if answer.is_some() && self.first.is_some() {
+            self.first_after = Some(Instant::now() + Duration::from_secs(3));
+        }
+        // an answer that wants what was said sent again: mallee sends it once the question is gone
+        let again = |o: &str| o.to_lowercase().contains("send your prompt again");
+        if let (Some(n), Some(a)) = (answer, &asked_now) {
+            let chosen = a.options.get(n as usize - 1).map(String::as_str).unwrap_or("");
+            if again(chosen) && !self.said_last.is_empty() && self.first.is_none() {
+                self.first = Some(self.said_last.clone());
+                self.first_after = Some(Instant::now() + Duration::from_secs(2));
+            }
+        }
+        if answer.is_none() && !owned && !text.starts_with('/') {
+            self.said_last = text.to_string();
+        }
+        if answer.is_none() && !owned && !text.starts_with('/') && text != self.handed {
+            self.pending = Some(text.to_string());
+        }
+        self.sent = Some(Instant::now());
+        self.target.lock().unwrap().hurry = Some(Instant::now() + Duration::from_secs(5));
+        crate::trace("sent");
+        self.note.clear();
+        self.dirty = true;
+    }
+
+    /// A session in `root` following `agent`, told by its background on `tx`, read from `rx`; working on
+    /// what `target` says.
+    pub fn new(root: PathBuf, agent: String, target: Arc<Mutex<Target>>, tx: Sender<Msg>, rx: Receiver<Msg>) -> Session {
+        Session {
+            root,
+            preview: true,
+            target,
+            tx,
+            rx,
+            agent,
+            common: PathBuf::new(),
+            branch: String::new(),
+            skills: Vec::new(),
+            model: String::new(),
+            effort: String::new(),
+            state: WindowState::default(),
+            dirty: false,
+            note: String::new(),
+            heads: Vec::new(),
+            mode: String::new(),
+            cleared_from: None,
+            first: None,
+            first_after: None,
+            stopped: None,
+            stopping: None,
+            done: None,
+            model_chosen: 0,
+            busy: false,
+            awaiting: false,
+            live_from: None,
+            hook: String::new(),
+            title: String::new(),
+            worked: false,
+            last_said: 0,
+            sent_after: 0,
+            changed: Instant::now(),
+            follower: None,
+            starting: None,
+            warm: None,
+            conv: None,
+            hand_next: None,
+            hand_started: None,
+            agents: Vec::new(),
+            before: Vec::new(),
+            before_revision: 0,
+            live: BTreeMap::new(),
+            frozen: Vec::new(),
+            unread: None,
+            reading_earlier: false,
+            seek: None,
+            handed: String::new(),
+            withheld_context: None,
+            pending: None,
+            sent: None,
+            queue: Vec::new(),
+            said_at_end: Vec::new(),
+            said_last: String::new(),
+            resting_since: None,
+            screen_moved: Instant::now(),
+            failed: None,
+            done_quiet: false,
+            asked_at: None,
+            sub_news: Vec::new(),
+            tabs: Vec::new(),
+            said_in: HashMap::new(),
+            suggested: None,
+            recapping: false,
+            recap: None,
+            recap_writing: false,
+            recap_asked: 0,
+            sends: 0,
+            recap_for: String::new(),
+            platform: false,
+            recent: Vec::new(),
+            since: None,
+        }
+    }
+
+    /// What the background tells, taken in: what is the session's (the conversation's turns, the
+    /// agent's model, …) changes it and is done; the rest is given back, to show.
+    pub fn take(&mut self, msg: Msg) -> Option<Msg> {
+        self.take_with_changes(msg, |_, _| {})
+    }
+
+    // The JSON stream needs the turns changed in a batch, including edits to older tool calls.
+    pub(crate) fn take_with_changes(&mut self, msg: Msg, mut changed: impl FnMut(u64, Option<Turn>)) -> Option<Msg> {
+        let epoch = self.target().epoch;
+        // a look at the agent's screen, its pane or its tabs that says what is known already lays nothing out
+        // again: three times a second they laid a long thread out whole. (settle says when being at work changes.)
+        // ponytail: the screen compared as its Debug text, Asks having no PartialEq
+        let same = match &msg {
+            Msg::State(e, s) => *e != epoch || format!("{s:?}") == format!("{:?}", self.state),
+            Msg::Pane(e, hook, title) => *e != epoch || (*hook == self.hook && *title == self.title),
+            Msg::Tabs(tabs) => *tabs == self.tabs,
+            _ => false,
+        };
+        if !same { self.dirty = true; }
+        match msg {
+            Msg::Turns(e, turns) if e == epoch => {
+                if self.frozen.last().is_some_and(|f| turns.iter().any(|t| t.n <= f.last)) {
+                    self.thaw();
+                }
+                let last = self.live.keys().next_back().copied().unwrap_or(0);
+                // a conversation mallee comes back to, of a few exchanges already: the mallee says where it stands
+                let id = self.conv.as_ref().map(|c| c.id.clone()).unwrap_or_default();
+                if self.live.is_empty() && !id.is_empty() && id != self.recap_for && self.sends == 0 && self.pending.is_none() {
+                    self.recap_for = id;
+                    if turns.iter().filter(|t| t.kind == "asked").count() >= 2 {
+                        self.ask_recap(recap::Kind::Back, &turns);
+                    }
+                }
+                if !self.state.interrupted && turns.iter().any(|t| t.n > last && t.kind == "asked") && self.stopped.is_some_and(|s| s.elapsed() > Duration::from_secs(2)) {
+                    self.stopped = None; // it writes again
+                    self.note.clear();
+                }
+                // a whole transcript come (to an empty thread, or over its end read first): its map built at once,
+                // its nodes full. Put in one by one they were left half empty (11 MB of a long thread's)
+                let mut whole: Option<(Vec<(u64, Box<Turn>)>, BTreeMap<u64, Box<Turn>>)> = (turns.len() >= 256 && turns.len() > self.live.len())
+                    .then(|| (Vec::with_capacity(turns.len()), std::mem::take(&mut self.live)));
+                for turn in turns {
+                    // What was sent is in the transcript once a new turn of
+                    // yours is: the agent may have dropped a character of it.
+                    if turn.kind == "asked" && turn.n > last {
+                        self.pending = None;
+                    }
+                    if turn.kind != "asked" {
+                        self.sent = None; // it answered: the pane says the rest
+                    }
+                    // the model it ran on, as its reply says (an agent started on its own default names none);
+                    // only a reply since the model was last chosen: older ones say the one before
+                    let since_chosen = types::seconds(&turn.at).is_none_or(|at| at >= self.model_chosen);
+                    if let Some(m) = turn.usage.as_ref().map(|u| u.model.clone()).filter(|m| since_chosen && !m.is_empty() && !m.starts_with('<') && model_name(m) != model_name(&self.model)) {
+                        self.model = m;
+                    }
+                    if turn.kind == "said" {
+                        crate::trace("reply read");
+                        self.hand_started = None; // it answered: the baton has come
+                        self.last_said = self.last_said.max(turn.n);
+                        self.awaiting = false;
+                        self.done_quiet = false;
+                    }
+                    if let Some((whole, old)) = whole.as_mut() {
+                        let again = whole.last().is_some_and(|(n, _)| *n == turn.n);
+                        let was = if again { whole.pop().map(|(_, b)| *b) } else { old.remove(&turn.n).map(|b| *b) };
+                        if was.as_ref() != Some(&turn) {
+                            self.changed = Instant::now();
+                            changed(turn.n, was);
+                        }
+                        whole.push((turn.n, Box::new(turn)));
+                    } else if self.live.get(&turn.n).map(|t| &**t) != Some(&turn) {
+                        self.changed = Instant::now();
+                        changed(turn.n, self.live.insert(turn.n, Box::new(turn)).map(|b| *b));
+                    }
+                }
+                if let Some((whole, old)) = whole {
+                    self.live = old.into_iter().chain(whole).collect();
+                }
+            }
+            Msg::Earlier(e, turns, from) if e == epoch => {
+                trace(&format!("read {} turns before, more: {}", turns.len(), from.is_some()));
+                let below = turns.first().map(|t| t.n).or(self.unread.map(|u| u.1)).unwrap_or(readers::FROM_END + 1);
+                self.unread = from.map(|f| (f, below));
+                self.reading_earlier = false;
+                self.live.extend(turns.into_iter().map(|t| (t.n, Box::new(t))));
+                self.dirty = true;
+                if let Some(words) = self.seek.take() && !self.search_earlier(&words) {
+                    self.note = format!("{words} is not in the conversation");
+                }
+            }
+            Msg::Found(e, head) if e == epoch => self.found(head),
+            Msg::Before(e, before) if e == epoch && self.before.is_empty() && !before.is_empty() => {
+                *self.edit_before() = before;
+                self.dirty = true;
+            }
+            Msg::Model(e, model) if e == epoch && model != self.model => {
+                self.model = model;
+                let (agent, model) = (self.agent.clone(), self.model.clone());
+                self.used(&agent, &model);
+            }
+            Msg::Agents(agents) => self.agents = agents,
+            Msg::Suggested(from, facts) => self.suggested = Some((from, Some(facts))),
+            Msg::Failed(e) => self.note = e,
+            Msg::InterruptFailed(at, sent, why) => {
+                if at == epoch && self.stopping == Some(sent) {
+                    self.stopping = None;
+                    self.note = format!("Couldn't stop {} · {why}", self.agent);
+                }
+            }
+            Msg::SendFailed(at, e) if at == epoch => {
+                self.pending = None;
+                self.sent = None;
+                self.awaiting = false;
+                self.hand_started = None;
+                self.note = e;
+            }
+            Msg::NoReply(at, send, e) => {
+                if at == epoch && send == self.sends && self.last_said <= self.sent_after
+                    && !self.busy && self.stopped.is_none() && self.state.asks.is_none()
+                {
+                    self.note = e;
+                    self.failed = Some(Instant::now());
+                }
+            }
+            Msg::Recapped => {
+                self.recapping = false;
+                self.dirty = true;
+            }
+            Msg::Ended(e, last) if e == epoch => {
+                {
+                    self.unfollow();
+                    let mut t = self.target.lock().unwrap();
+                    t.epoch += 1;
+                    t.pane.clear();
+                    self.state = WindowState::default();
+                }
+                // it is not at work: it is gone; what it last said is why
+                if self.stopped.is_none() || self.busy {
+                    self.note = if last.is_empty() {
+                        format!("{} exited · /resume to reconnect", self.agent)
+                    } else {
+                        format!("{} ended: {last}", self.agent)
+                    };
+                }
+                // A prompt waiting for trust or sign-in belonged only to the old pane.
+                self.first = None;
+                self.first_after = None;
+                self.sent = None;
+                self.busy = false;
+                self.since = None;
+                self.pending = None;
+                self.hook.clear();
+                self.title.clear();
+                self.stopping = None;
+                self.stopped = Some(Instant::now());
+                self.dirty = true;
+            }
+            Msg::Tabs(tabs) => {
+                if tabs != self.tabs {
+                    self.tabs = tabs;
+                }
+            }
+            Msg::Sub(pane, key, words) => {
+                self.sub_news.retain(|n| n.0 != pane);
+                self.sub_news.push((pane, key, words));
+            }
+            // joined only while nothing is: no pane, nothing starting (mallee's own early one either), nothing said
+            Msg::Join(pane, agent) if self.pane().is_empty() && !self.disconnected() && self.starting.is_none() && self.warm.is_none() && self.pending.is_none() => {
+                if agent != self.agent {
+                    self.agent = agent;
+                    self.model.clear();
+                    self.skills = slash::skills(&self.agent, &self.root);
+                }
+                self.retarget(pane);
+                // its conversation is older than now (carried over, resumed): looked for as at the start
+                self.target.lock().unwrap().since = now() - 86400;
+            }
+            Msg::Turns(..) | Msg::Earlier(..) | Msg::Found(..) | Msg::Before(..) | Msg::Model(..) | Msg::Ended(..) | Msg::Join(..) => {}
+            Msg::State(e, state) if e == epoch => self.see(state),
+            Msg::Answered(e, expected, result) if e == epoch && self.state.asks.as_ref().is_some_and(|q| asks::same(q, &expected)) => match result {
+                Err(why) => self.note = why,
+                Ok(choice) => self.record_send("", choice, true),
+            },
+            Msg::Pane(e, state, title) if e == epoch => {
+                if self.stopped.is_some() && !self.state.interrupted && state == "busy" && self.hook != "busy" {
+                    self.stopped = None;
+                    self.note.clear();
+                }
+                self.hook = state;
+                self.title = title;
+                self.settle();
+            }
+            Msg::Started(result) => self.started(result),
+            Msg::Warmed(result) => self.warmed(result),
+            Msg::State(..) | Msg::Pane(..) => {}
+            // the recap kept (or why there is none); shown as the screen will
+            Msg::Recap(kind, text) => {
+                self.recap_writing = false;
+                let stale = kind != recap::Kind::Whole && self.sends != self.recap_asked;
+                match &text {
+                    // of a turn no longer the last: said to no one
+                    Some(_) if stale => return None,
+                    Some(t) => self.recap = Some((kind, t.clone())),
+                    None if kind == recap::Kind::Whole => self.note = "no recap: claude did not write one".into(),
+                    None => {}
+                }
+                return Some(Msg::Recap(kind, text));
+            }
+            other => return Some(other),
+        }
+        None
+    }
+
+    /// What the agent's screen says now, taken in.
+    pub fn see(&mut self, state: WindowState) {
+        self.resting_since = if state.working { None } else { self.resting_since.or(Some(Instant::now())) };
+        if state.live != self.state.live {
+            self.screen_moved = Instant::now();
+        }
+        let asks = state.asks.as_ref().is_some_and(|a| !a.options.is_empty());
+        if asks != self.asked_at.is_some() { self.dirty = true; }
+        self.asked_at = if asks { self.asked_at.or(Some(Instant::now())) } else { None };
+        if !state.mode.is_empty() && state.mode != self.mode {
+            self.mode = state.mode.clone();
+            self.dirty = true;
+        }
+        // its screen asks for a sign-in: it is not at work, and only you can do that, on its own screen
+        if state.sign_in {
+            self.sent = None;
+            self.awaiting = false;
+            self.hand_started = None;
+            self.note = format!("{} needs you to sign in: ⌃\\ shows its own screen, and ⌃\\ again comes back", self.agent);
+            self.dirty = true;
+        }
+        self.state = state;
+        self.settle();
+        self.tell_subs();
+        // The first words, held while it asked, go once that is answered.
+        if self.state.asks.is_none()
+            && !self.state.sign_in
+            && !self.recapping
+            && self.first_after.is_some_and(|t| Instant::now() >= t)
+            && let Some(text) = self.first.take()
+        {
+            self.first_after = None;
+            self.send(&text);
+        }
+    }
+    /// What the background works on now.
+    pub fn target(&self) -> Target {
+        self.target.lock().unwrap().clone()
+    }
+    /// The agent started again on its conversation with argv, in place of its pane.
+    pub fn again(&mut self, argv: Vec<String>, model: &str, effort: &str, conv: Conversation) {
+        self.starting = Some(Starting {
+            agent: self.agent.clone(),
+            model: model.into(),
+            effort: effort.into(),
+            words: None,
+            replaces: None,
+            conv: Some(conv),
+        });
+        let old = self.pane();
+        mux::close(&old);
+        self.hand_started = Some(Instant::now());
+        launch(self.root.to_string_lossy().into(), self.agent.clone(), argv, self.tx.clone());
+    }
+
+    /// A recap written off the screen's thread, said by the mallee when it comes.
+    pub fn ask_recap(&mut self, kind: recap::Kind, turns: impl AsRef<[Turn]>) {
+        self.recap_text(kind, recap::transcript(&self.agent, turns.as_ref()));
+    }
+
+    pub(crate) fn recap_text(&mut self, kind: recap::Kind, text: String) {
+        let tx = self.tx.clone();
+        self.recap_writing = kind == recap::Kind::Whole;
+        self.recap_asked = self.sends;
+        thread::spawn(move || {
+            let _ = tx.send(Msg::Recap(kind, recap::write_text(kind, text)));
+        });
+    }
+
+    // The stream can detect changes to carried history without keeping a second transcript.
+    pub(crate) fn edit_before(&mut self) -> &mut Vec<Turn> {
+        self.before_revision += 1;
+        &mut self.before
+    }
+
+    pub fn band(&mut self, from: String, note: &str) {
+        self.thaw();
+        let live = std::mem::take(&mut self.live);
+        let to = self.agent.clone();
+        let before = self.edit_before();
+        before.extend(live.into_values().map(|b| *b));
+        before.push(Turn { kind: "switch".into(), from, to, note: note.into(), ..Default::default() });
+    }
+
+    /// A new agent with this conversation, started with what is said next; the one
+    /// it comes from is left running in its window. The same agent when none is named.
+    /// `keep`: only the first so many turns carried (a fork from a point in it, design 75), else all.
+    pub fn fork(&mut self, agent: Option<&str>, model: Option<&str>, effort: Option<&str>, keep: Option<usize>) {
+        self.thaw();
+        if self.working() {
+            return self.note = format!("{} is at work: esc stops it, then fork", self.agent);
+        }
+        let (was_agent, was_model, was_effort) = match &self.hand_next {
+            Some(h) => h.was.clone(),
+            None => (self.agent.clone(), self.model.clone(), self.effort.clone()),
+        };
+        let to = agent.unwrap_or(&was_agent).to_string();
+        // the same agent keeps its model and effort unless others are named
+        let same = to == was_agent;
+        let model = model.map(String::from).unwrap_or_else(|| if same { was_model.clone() } else { String::new() });
+        let effort = effort.map(String::from).unwrap_or_else(|| if same { was_effort.clone() } else { String::new() });
+        let h = match self.hand_next.take() {
+            Some(mut h) => {
+                if self.before.last().is_some_and(|t| t.kind == "switch") {
+                    self.edit_before().pop();
+                }
+                h.fork = true;
+                h
+            }
+            None => Hand {
+                from: self.agent.clone(),
+                id: self.target().conversation,
+                turns: self.before.iter().chain(self.live.values().map(|t| &**t)).take(keep.unwrap_or(usize::MAX)).cloned().collect(),
+                was: (was_agent, was_model, was_effort),
+                fork: true,
+            },
+        };
+        let mut h = h;
+        if let Some(n) = keep {
+            h.turns.truncate(n);
+        }
+        self.pass_to(h, &to, &model, &effort);
+    }
+
+    /// ⌃F: the main agent's thread forked to a sub of it, in the same agent, which
+    /// carries it on; the thread stays as it was. As `mallee thread fork`, from the main agent's pane.
+    pub fn fork_thread(&mut self) {
+        if self.home() {
+            return self.note = "no conversation here to fork yet".into();
+        }
+        let main = self.tabs.first().map_or(self.pane(), |t| t.pane.clone());
+        let session = mux::tagged(&main, "session");
+        if session.is_empty() {
+            return self.note = "its thread is not known yet: say something to it first".into();
+        }
+        let short: String = session.trim_start_matches("ses_").chars().take(8).collect();
+        self.note = format!("forking thread {short} to a sub…");
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let me = crate::executable().unwrap_or_else(|_| "mallee".into());
+            let out = Command::new(me).args(["thread", "fork", &session]).env("TMUX_PANE", &main).output();
+            let said = match out {
+                Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).lines().last().unwrap_or("").to_string(),
+                Ok(o) => String::from_utf8_lossy(&o.stderr).trim().to_string(),
+                Err(e) => e.to_string(),
+            };
+            let _ = tx.send(Msg::Failed(said));
+        });
+    }
+
+    /// The conversation the pane has open was found: followed from now.
+    pub fn found(&mut self, head: ConversationHead) {
+        // after /clear, the conversation it left is still open a moment
+        if self.cleared_from.as_deref() == Some(head.id.as_str()) {
+            return;
+        }
+        let had = !self.target().conversation.is_empty() && self.cleared_from.is_none();
+        self.cleared_from = None;
+        if !head.model.is_empty() {
+            self.model = head.model.clone();
+        }
+        let (agent, model) = (self.agent.clone(), self.model.clone());
+        self.used(&agent, &model);
+        if had {
+            self.band(self.agent.clone(), "a new conversation");
+        }
+        log(format!("found {} {} in {}", self.agent, head.id, self.pane()));
+        self.unfollow();
+        let epoch = {
+            let mut t = self.target.lock().unwrap();
+            t.conversation = head.id.clone();
+            t.epoch
+        };
+        // (its pane is labelled with it already, by poll that found it)
+        // taken up afresh (mallee started again, or joined it): what came before a handoff it began with is
+        // read back by the follower, after its own turns, each agent's with the band it changed hands on
+        let earlier_of = self.before.is_empty().then(|| (self.agent.clone(), self.root.to_string_lossy().into_owned()));
+        self.follower = Some(follow(epoch, head.conv.clone(), earlier_of, self.tx.clone(), self.preview));
+        self.conv = Some(head.conv);
+    }
+
+    /// Switches the conversation to another agent: nothing starts yet. The
+    /// band says it goes over with what is said next; switching back before
+    /// that undoes it.
+    pub fn hand(&mut self, agent: &str, model: Option<&str>, effort: Option<&str>) {
+        self.thaw();
+        if let Some(h) = self.hand_next.take_if(|h| h.from == agent) {
+            if self.before.last().is_some_and(|t| t.kind == "switch") {
+                self.edit_before().pop();
+            }
+            (self.agent, self.model, self.effort) = h.was;
+            self.skills = slash::skills(&self.agent, &self.root);
+            self.dirty = true;
+            return self.note = format!("back with {agent}");
+        }
+        if agent == self.agent {
+            return self.note = format!("already with {agent}: /model switches its model");
+        }
+        if self.working() {
+            return self.note = format!("{} is at work: esc stops it, then switch", self.agent);
+        }
+        let h = match self.hand_next.take() {
+            // switched again before saying anything: the same conversation, another agent
+            Some(mut h) => {
+                if self.before.last().is_some_and(|t| t.kind == "switch") {
+                    self.edit_before().pop();
+                }
+                h.fork = false;
+                h
+            }
+            None => Hand {
+                from: self.agent.clone(),
+                id: self.target().conversation,
+                turns: self.before.iter().chain(self.live.values().map(|t| &**t)).cloned().collect(),
+                was: (self.agent.clone(), self.model.clone(), self.effort.clone()),
+                fork: false,
+            },
+        };
+        self.pass_to(h, agent, model.unwrap_or(""), effort.unwrap_or(""));
+    }
+
+    /// No agent is started yet: mallee is on its home.
+    pub fn home(&self) -> bool {
+        self.target().pane.is_empty()
+    }
+
+    pub fn disconnected(&self) -> bool {
+        self.stopped.is_some() && self.home() && (self.conv.is_some() || self.target().terminal.is_some())
+    }
+
+    /// During startup no terminal key can retract the words held for first delivery.
+    pub fn withdraw_prompt(&mut self) -> bool {
+        let Some(words) = self.starting.as_mut().and_then(|st| st.words.take()).or_else(|| self.first.take()) else { return false; };
+        if !self.handed.is_empty() && words.starts_with(&self.handed) {
+            self.withheld_context = self.handed.split_once(handoff::SAID).map(|(context, _)| context.to_string());
+            self.handed.clear();
+        }
+        self.first_after = None;
+        self.pending = None;
+        self.hand_started = None;
+        self.note = "Cancelled before sending".into();
+        self.dirty = true;
+        true
+    }
+
+    pub fn interrupt(&mut self) {
+        if self.stopping.is_some() || self.stopped.is_some() { return; }
+        if self.state.asks.is_some() || self.state.sign_in {
+            self.note = format!("{} is waiting for you", self.agent);
+            return;
+        }
+        if self.home() || self.starting.is_some() || self.hand_next.is_some() || !self.busy {
+            self.note = "No turn to stop".into();
+            return;
+        }
+        let t = self.target();
+        let keys = slash::stop_keys(&self.agent);
+        let (tx, sent) = (self.tx.clone(), Instant::now());
+        thread::spawn(move || {
+            if let Err(why) = t.check_input().and_then(|_| mux::keys(&t.pane, keys)) {
+                let _ = tx.send(Msg::InterruptFailed(t.epoch, sent, why));
+            }
+        });
+        self.stopping = Some(sent);
+        self.note.clear();
+        self.dirty = true;
+    }
+
+    fn confirm_stop(&mut self) {
+        self.stopping = None;
+        self.stopped = Some(Instant::now());
+        self.note = "Interrupted".into();
+        self.awaiting = false;
+        self.busy = false;
+        self.pending = None;
+        self.hand_started = None;
+        self.sent = None;
+        self.since = None;
+        self.done = None;
+        self.recap = None;
+        self.dirty = true;
+    }
+
+    /// Keeps a fact in this repository's memory, and says so.
+    pub fn keep_fact(&mut self, fact: &str) {
+        self.keep_fact_from(fact, "");
+    }
+
+    pub fn keep_fact_from(&mut self, fact: &str, from: &str) {
+        self.note = match memory::repo_file().ok_or("mallee memory: not in a git repository".to_string()).and_then(|f| memory::add(&f, fact.trim(), from)) {
+            Ok(n) => format!("fact {n} kept: every agent started here from now has it"),
+            Err(e) => e,
+        };
+    }
+
+    pub fn models_of(&self, agent: &str) -> Vec<String> {
+        let listed = self.agents.iter().find(|a| a.name == agent).map(|a| a.models.iter().map(|m| m.id.clone()).collect::<Vec<_>>()).unwrap_or_default();
+        std::iter::once(String::new()).chain(listed).collect()
+    }
+
+    /// F2: the next of the models used with this agent, switched in place.
+    pub fn next_model(&mut self) {
+        let used: Vec<String> = self.recent.iter().filter(|(a, _)| *a == self.agent).map(|(_, m)| m.clone()).collect();
+        if used.len() < 2 {
+            return self.note = format!("F2 steps through the models you have used with {}: /model picks another", self.agent);
+        }
+        let at = used.iter().position(|m| *m == self.model).map_or(0, |i| (i + 1) % used.len());
+        let next = used[at].clone();
+        self.switch_model(&next, None);
+        let after = &used[(at + 1) % used.len()];
+        self.note = format!("F2  {} is on {next}   F2 again: {after}", self.agent);
+    }
+
+    pub fn pane(&self) -> String {
+        self.target().pane
+    }
+
+    /// The agent in hand is `to` from now; the conversation goes with what is said next.
+    pub fn pass_to(&mut self, h: Hand, to: &str, model: &str, effort: &str) {
+        self.withheld_context = None;
+        let from = h.from.clone();
+        self.agent = to.into();
+        self.model = model.into();
+        self.effort = effort.into();
+        self.skills = slash::skills(to, &self.root);
+        let said = h.turns.iter().any(|t| t.kind == "asked" || t.kind == "said");
+        self.band(from.clone(), if said { "goes over with what you say next" } else { "nothing said yet" });
+        self.note = if h.fork {
+            format!("a fork: {to} starts with what you say next, {from} keeps running in its window · /harness {from} undoes it")
+        } else {
+            format!("{to} starts with what you say next · /harness {from} goes back")
+        };
+        self.hand_next = Some(h);
+        self.dirty = true;
+    }
+
+    /// The models used here, the last first, for the picker's recent row.
+    pub fn recent_models(&self) -> Vec<(String, String)> {
+        self.recent.iter().rev().take(4).cloned().collect()
+    }
+
+    pub fn retarget(&mut self, pane: String) {
+        let terminal = tmux::terminal(&pane);
+        self.retarget_with(pane, terminal);
+    }
+
+    fn retarget_with(&mut self, pane: String, terminal: Option<crate::terminal_link::Shell>) {
+        log(format!("retarget {} -> {pane} ({})", self.pane(), self.agent));
+        self.dirty = true;
+        self.unfollow();
+        self.conv = None;
+        let mut t = self.target.lock().unwrap();
+        t.epoch += 1;
+        t.pane = pane;
+        t.terminal = terminal;
+        t.conversation.clear();
+        t.agent = self.agent.clone();
+        t.since = now();
+        drop(t);
+        self.state = WindowState::default();
+        self.mode.clear();
+        self.since = None;
+        self.sent = None;
+        self.busy = false;
+        self.stopping = None;
+        self.stopped = None;
+        self.hook.clear();
+        self.title.clear();
+    }
+
+
+    /// The first thing said on the home starts the agent, told it once it
+    /// is ready; what you said is on screen at once.
+    pub fn start(&mut self, text: Option<&str>) {
+        self.hand_started = text.map(|_| Instant::now());
+        self.starting = Some(Starting { agent: self.agent.clone(), model: self.model.clone(), effort: self.effort.clone(), words: text.map(str::to_owned), replaces: None, conv: None });
+        let now = (self.agent.clone(), self.model.clone(), self.effort.clone());
+        match self.warm.take() {
+            // started as mallee opened: it is the one (still starting, it is taken as it is ready)
+            // taken after this frame: what you said is on screen at once
+            Some(Warm::Ready(a, m, e, pane)) if (&a, &m, &e) == (&now.0, &now.1, &now.2) => return drop(self.tx.send(Msg::Started(Ok(pane)))),
+            Some(Warm::Starting(a, m, e)) if (&a, &m, &e) == (&now.0, &now.1, &now.2) => return self.warm = Some(Warm::Starting(a, m, e)),
+            Some(Warm::Ready(.., pane)) => mux::close(&pane),
+            // one still starting on another model is closed as it is ready (`warmed`)
+            Some(Warm::Starting(..)) | None => {}
+        }
+        launch(self.root.to_string_lossy().into(), self.agent.clone(), self.start_argv(), self.tx.clone());
+    }
+
+    pub fn start_argv(&self) -> Vec<String> {
+        let mut argv = agents::argv(&self.agent, &self.model, &self.effort, &[]);
+        // a platform's main agent is told what it is (claude takes it as its own instructions)
+        if self.platform && self.agent == "claude" {
+            argv.extend(["--append-system-prompt".into(), BRIEF.into()]);
+        }
+        argv
+    }
+
+    /// The ribbon's models of an agent: first "" (none named: the agent's own
+    /// default, as its settings say), then those it lists.
+    /// On the ribbon, what is typed narrows them, the closest first.
+    /// The agents column's rows: each agent, the one shown with its subagents under it.
+    pub fn sub_rows(&self) -> Vec<SubRow> {
+        let subagents = || self.before.iter().chain(self.live.values().map(|t| &**t)).filter(|t| t.kind == "sub").map(|t| SubRow::Sub(t.to.clone()));
+        // no subs of mallee's: the agent shown's subagents alone
+        if self.tabs.is_empty() {
+            return subagents().collect();
+        }
+        let mut rows = Vec::new();
+        for (i, t) in self.tabs.iter().enumerate() {
+            rows.push(SubRow::Tab(i));
+            if t.pane == self.pane() {
+                rows.extend(subagents());
+            }
+        }
+        rows
+    }
+
+    /// /memory's suggestions: facts the conversation in hand came to, asked of claude in the background.
+    pub fn suggest_facts(&mut self) {
+        let id = self.target().conversation;
+        let Some(c) = self.heads.iter().find(|h| h.id == id).map(|h| h.conv.clone()) else { return self.suggested = None };
+        let from = threads::id_of(&c);
+        // asked once a thread, while mallee runs
+        if self.suggested.as_ref().is_some_and(|(f, _)| *f == from) {
+            return;
+        }
+        self.suggested = Some((from.clone(), None));
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let facts = memory::suggest(&c).unwrap_or_default();
+            let _ = tx.send(Msg::Suggested(from, facts));
+        });
+    }
+
+    /// Switches the agent in hand to another model: typed into it where it
+    /// takes that, else it is started again on its conversation with it.
+    pub fn switch_model(&mut self, model: &str, effort: Option<&str>) {
+        let effort_now = effort.map_or(self.effort.clone(), String::from);
+        match agents::typed_switch(&self.agent, model, effort.unwrap_or("")) {
+            Some(lines) => {
+                let t = self.target();
+                later(&self.tx, move || lines.iter().try_for_each(|l| t.check_input().and_then(|_| mux::say(&t.pane, &t.agent, l))));
+            }
+            None => {
+                let Some(conv) = self.conv.clone() else { return self.note = format!("say something first: {} takes a model as it starts", self.agent) };
+                let mut argv = agents::argv(&self.agent, model, &effort_now, &readers::resume(&conv));
+                // opencode keeps the agent it was in (plan) when it starts again
+                if self.agent == "opencode" && self.mode == "plan" {
+                    argv = agents::opencode_as(argv, model, "plan");
+                }
+                self.again(argv, model, &effort_now, conv);
+            }
+        }
+        self.model = model.into();
+        self.model_chosen = now();
+        self.effort = effort_now;
+        let agent = self.agent.clone();
+        self.used(&agent, model);
+        self.note = format!("{} is on {model}{}", self.agent, effort.map(|e| format!(" · {e}")).unwrap_or_default());
+    }
+
+    /// The agent put into a mode: shift+tab on its own screen until it says that mode.
+    pub fn take_mode(&mut self, mode: &str) {
+        let target = self.target();
+        let (pane, agent, mode) = (self.pane(), self.agent.clone(), mode.to_string());
+        self.note = format!("{agent} goes into {mode}…");
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            for _ in 0..=live::modes(&agent).len() {
+                if live::mode(&agent, &mux::capture(&pane)).as_deref() == Some(mode.as_str()) {
+                    let does = live::modes(&agent).iter().find(|(m, _)| *m == mode).map_or("", |(_, d)| d);
+                    let _ = tx.send(Msg::Failed(format!("{agent} in {mode}: {does}")));
+                    return;
+                }
+                if target.check_input().is_err() { return; }
+                let _ = mux::keys(&pane, &["BTab"]);
+                thread::sleep(Duration::from_millis(400));
+            }
+            let _ = tx.send(Msg::Failed(format!("{agent} would not go into {mode}: ⌃\\ shows its own screen")));
+        });
+    }
+
+    /// What enter does to a conversation in the timeline.
+    pub fn take_up_says(&self, h: &ConversationHead) -> String {
+        if h.running && h.cwd == self.root.to_string_lossy() {
+            "join it".into()
+        } else if h.gone {
+            format!("take it up with {} here (its folder is gone)", h.agent)
+        } else {
+            format!("take it up with {}", h.agent)
+        }
+    }
+
+    pub fn unfollow(&mut self) {
+        if let Some(stop) = self.follower.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Keeps a model as used with the agent it is of, for F2.
+    pub fn used(&mut self, agent: &str, model: &str) {
+        if !model.is_empty() && !self.recent.iter().any(|(a, m)| a == agent && m == model) {
+            self.recent.push((agent.to_string(), model.to_string()));
+        }
+    }
+
+    /// On the home as mallee opens: the agent started at once, the first message then needs not wait for it.
+    pub fn warm_up(&mut self) {
+        if !self.home() || self.agent.is_empty() || self.starting.is_some() {
+            return;
+        }
+        self.warm = Some(Warm::Starting(self.agent.clone(), self.model.clone(), self.effort.clone()));
+        launch_as(self.root.to_string_lossy().into(), self.agent.clone(), self.start_argv(), self.tx.clone(), Msg::Warmed);
+    }
+
+    /// Reads the agent's own screen for why its turn ended with no reply,
+    /// off the screen's thread, and says it as a note.
+    pub fn why_no_reply(&self) {
+        let (pane, agent, tx) = (self.pane(), self.agent.clone(), self.tx.clone());
+        let (epoch, send) = (self.target().epoch, self.sends);
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(800)); // a reply may still be on its way
+            let screen = mux::capture(&pane);
+            // the line that says Error first, else any that says what failed
+            let lines: Vec<&str> = screen.lines().map(str::trim).collect();
+            let has = |l: &str, words: &[&str]| words.iter().any(|w| l.to_lowercase().contains(w));
+            let error = lines.iter().rposition(|l| says_error(l)).or_else(|| {
+                lines.iter().rposition(|l| has(l, &["credits", "rate limit", "unauthorized", "not logged in", "quota", "api key", "not supported"]))
+            });
+            let says = match error.map(|i| unwrapped(&lines[i..])) {
+                Some(line) => {
+                    let line = line.as_str();
+                    // a JSON error says it best in its "message"
+                    let plain = line
+                        .split_once("\"message\":\"")
+                        // the screen may wrap it before its closing quote
+                        .map_or(line.to_string(), |(_, rest)| rest.split('"').next().unwrap_or(rest).to_string());
+                    format!("{agent}: {}", sentences(&plain, 320))
+                }
+                // nothing on its screen says it failed: nothing to say
+                None => return,
+            };
+            log(format!("no reply: {says}"));
+            let _ = tx.send(Msg::NoReply(epoch, send, says));
+        });
+    }
+
+    pub fn working(&self) -> bool {
+        self.busy && self.stopped.is_none() && self.state.asks.is_none() && !self.state.sign_in
+    }
+
+    /// The terminal accepted input but the conversation hasn't acknowledged it.
+    pub fn unconfirmed(&self) -> bool {
+        self.pending.is_some() && self.starting.is_none() && self.first.is_none()
+            && self.stopped.is_none() && self.stopping.is_none() && self.state.asks.is_none() && !self.state.sign_in
+            && !self.state.working && self.sent.is_none_or(|t| t.elapsed() >= STALLED)
+            && (!self.busy || self.screen_moved.max(self.changed).elapsed() >= STALLED)
+    }
+    /// The key that opens the field for an answer of your own, where what it asks offers one:
+    /// its key where it draws one (grok's z), else the number of claude's "Type something.",
+    /// opencode's "Type your own answer", agy's "Write-in...", codex's "Other".
+    pub fn own_key(&self) -> Option<String> {
+        asks::own_key(self.state.asks.as_ref()?, &self.agent)
+    }
+    /// The next time settle can change its answer without news from the pane or transcript.
+    pub(crate) fn next_settle(&self, checked: Instant) -> Option<Instant> {
+        if let Some(request) = self.stopping {
+            return [request + SENT_GRACE, request + STOP_TIMEOUT].into_iter().find(|&at| at > checked);
+        }
+        let sent = self.sent?;
+        let quiet = sent.max(self.changed).max(self.resting_since.unwrap_or(sent));
+        [sent + SENT_GRACE, self.changed + STILL, quiet + STALLED, quiet.max(self.screen_moved) + STALLED, sent + AWAITS]
+            .into_iter().filter(|&at| at > checked).min()
+    }
+
+    /// Whether the agent works: sent something, it works at once;
+    /// it is done once the window was seen working and stopped, or a reply
+    /// came and the conversation has been still for two seconds, or after
+    /// ninety. With nothing sent from here, the window says.
+    pub fn settle(&mut self) {
+        let was = self.busy;
+        let just_sent = self.sent.is_some_and(|at| at.elapsed() < SENT_GRACE);
+        if self.state.interrupted && (!just_sent || self.stopping.is_some()) && self.state.asks.is_none() {
+            if self.hook == "busy" {
+                if !self.home() { mux::tag(&self.pane(), "state", "done"); }
+                self.hook = "done".into();
+            }
+            if self.stopped.is_none() { self.confirm_stop(); }
+            return;
+        }
+        if self.stopped.is_some() && self.state.working {
+            self.stopped = None;
+            self.note.clear();
+        }
+        if self.stopped.is_some() { return; }
+        if let Some(when) = self.stopping {
+            // claude stopped before it answers takes the turn back (what was said goes back in its prompt)
+            // and says nothing of it: no banner, its hook still busy. Resting a while after the stop is it.
+            let claude_rests = self.agent == "claude" && when.elapsed() >= SENT_GRACE;
+            if !self.state.working && (self.hook != "busy" || claude_rests) && (self.hook == "done" || when.elapsed() >= SENT_GRACE) {
+                if self.hook == "busy" {
+                    if !self.home() { mux::tag(&self.pane(), "state", "done"); }
+                    self.hook = "done".into();
+                    // what it gave back to its prompt, cleared: left there, the next send was refused
+                    if self.agent == "claude" && mux::under() == mallee_mux::Mux::Tmux && !self.home() {
+                        let pane = self.pane();
+                        thread::spawn(move || if let Err(e) = crate::tmux::clear_draft(&pane) { log(format!("clear claude's prompt: {e}")) });
+                    }
+                }
+                self.confirm_stop();
+                return;
+            }
+            if when.elapsed() < STOP_TIMEOUT { return; }
+            self.stopping = None;
+            self.note = "Stop not confirmed · check the agent's screen or try again".into();
+            self.dirty = true;
+        }
+        // The agent's own pane says first: what mallee's hooks
+        // last said there, or a braille spinner before its title. (claude puts
+        // ✳ there both resting and at work, so ✳ says nothing.) Just after a
+        // send the hook has not had time to say anything.
+        let mark = self.title.trim_start().chars().next();
+        // a hook's busy outlasted by a resting, unmoving screen and a still conversation: the turn ended
+        // without the hook that says so (codex refusing its model ends it before it begins)
+        let stalled = self.sent.is_some_and(|t| t.elapsed() >= STALLED)
+            && self.changed.elapsed() >= STALLED
+            && self.resting_since.is_some_and(|t| t.elapsed() >= STALLED);
+        if self.hook == "busy" && stalled && self.screen_moved.elapsed() >= STALLED {
+            // said on its pane too, as its hook would have, so the next read does not say busy again
+            mux::tag(&self.pane(), "state", "done");
+            self.hook = "done".into();
+        }
+        let pane_says = match mark {
+            _ if !self.hook.is_empty() => Some(self.hook == "busy"),
+            Some(c) if ('\u{2800}'..='\u{28ff}').contains(&c) => Some(true),
+            _ => None,
+        };
+        self.busy = match (self.sent, pane_says) {
+            (Some(_), _) if just_sent => true,
+            _ if self.agent == "codex" && self.state.working => true,
+            (_, Some(on)) => {
+                if !on {
+                    self.sent = None;
+                }
+                on
+            }
+            (None, None) => self.state.working,
+            (Some(_), None) if self.state.working => {
+                self.worked = true;
+                true
+            }
+            (Some(at), None) => {
+                let replied = self.last_said > self.sent_after && self.changed.elapsed() >= STILL;
+                // never seen at work, its screen resting since: it refused before it began (opencode's model not found)
+                if self.worked || replied || stalled || at.elapsed() >= AWAITS {
+                    self.sent = None;
+                    false
+                } else {
+                    true
+                }
+            }
+        };
+        if self.busy != was {
+            self.dirty = true;
+            if !self.busy && self.stopped.is_none() {
+                // how long the turn took: since it was asked, as its transcript says (an agent may rest
+                // between a task it left running and its end), else since it was seen at work
+                let asked_at = self.live.values().map(|t| &**t).rev().find(|t| t.kind == "asked").and_then(|t| types::seconds(&t.at));
+                let secs = asked_at.map_or(0, |a| (now() - a).max(0) as u64).max(self.since.map_or(0, |s| s.elapsed().as_secs()));
+                self.done = Some((Instant::now(), secs));
+                // with no reply yet it is not cheered: one coming late cheers it, an error says it failed
+                self.done_quiet = self.awaiting;
+                // a long turn: what it did, in a line; only once its transcript holds this turn's ask (an agent's
+                // file can lag its screen, and the ask it shows then is the turn before's)
+                let this_turn = asked_at.is_some_and(|a| self.since.is_none_or(|s| now() - a <= s.elapsed().as_secs() as i64 + 30));
+                if secs >= 60 && this_turn {
+                    let from = self.live.iter().rev().find(|(_, t)| t.kind == "asked").map_or(0, |(&n, _)| n);
+                    let text = recap::excerpt(&self.agent, self.live.range(from..).map(|(_, t)| &**t));
+                    self.recap_text(recap::Kind::Turn, text);
+                }
+            }
+            self.since = self.busy.then(Instant::now);
+            // a turn ended with nothing said (a resume, an error): the baton stops
+            if !self.busy && self.starting.is_none() && self.first.is_none() {
+                self.hand_started = None;
+            }
+            self.dirty = true;
+            // a turn ended with no reply: what went wrong is on the agent's own screen
+            if !self.busy && self.awaiting && self.stopped.is_none() && self.state.asks.is_none() {
+                self.awaiting = false;
+                self.why_no_reply();
+            }
+            // the turn ended: what was queued for it goes now, one at a time
+            if !self.busy && self.state.asks.is_none() && !self.queue.is_empty() {
+                let next = self.queue.remove(0);
+                self.send(&next);
+            }
+        }
+    }
+
+    /// What its subs came to, said to the agent once it rests (nothing asked, nothing on its way to
+    /// it), as one message; each told once, whether here or by its own mallee sub wait.
+    pub fn tell_subs(&mut self) {
+        // said to the main agent, while it is the one shown
+        let on_main = self.tabs.first().is_none_or(|t| t.pane == self.pane());
+        if self.sub_news.is_empty() || !on_main || self.busy || self.stopped.is_some() || self.state.asks.is_some() || self.starting.is_some() || self.pending.is_some() || self.first.is_some() || self.pane().is_empty() {
+            return;
+        }
+        let mut news: Vec<(String, String, String)> = std::mem::take(&mut self.sub_news).into_iter().filter(|(p, k, _)| sub::reported(p) != *k && mux::there(p)).collect();
+        // a question since answered in the sub's own chat (by you): said so, not asked again
+        for (p, k, words) in &mut news {
+            if k.contains(":asks:") && asks::on_screen(&mux::tagged(p, "agent"), &mux::capture(p)).is_none_or(|a| a.options.is_empty()) {
+                let who = words.lines().next().unwrap_or("").trim_end_matches(" asks:").to_string();
+                *words = format!("{who}: the person answered its question in its chat; it goes on");
+            }
+        }
+        if news.is_empty() {
+            return;
+        }
+        for (p, k, _) in &news {
+            mux::tag(p, "reported", k);
+        }
+        let said: Vec<&str> = news.iter().map(|n| n.2.as_str()).collect();
+        self.send(&format!("[mallee] what your subs came to, while you were at rest:\n\n{}", said.join("\n\n")));
+    }
+
+    /// An agent mallee started is ready (or not): it is the one in hand now.
+    pub fn started(&mut self, result: Result<String, String>) {
+        let Some(s) = self.starting.take() else { return };
+        log(format!("started {} -> {result:?}", s.agent));
+        if let Some(Warm::Ready(.., pane)) = self.warm.take() {
+            mux::close(&pane);
+        }
+        let pane = match result {
+            Ok(pane) => pane,
+            Err(e) => {
+                self.pending = None;
+                self.hand_started = None;
+                self.handed.clear();
+                self.withheld_context = None;
+                return self.note = e;
+            }
+        };
+        if let Some((old, note)) = &s.replaces {
+            mux::close(old);
+            if !note.is_empty() {
+                let from = std::mem::replace(&mut self.agent, s.agent.clone());
+                self.band(from, note);
+            }
+        }
+        if s.replaces.is_some() || (s.conv.is_none() && !self.before.is_empty()) {
+            self.live_from = Some(now() - 2);
+        }
+        self.agent = s.agent;
+        self.model = s.model;
+        remember(&self.agent, &self.model);
+        self.effort = s.effort;
+        self.skills = slash::skills(&self.agent, &self.root);
+        self.note.clear();
+        self.retarget(pane);
+        if let Some(c) = s.conv {
+            let head = head(c, &[]);
+            self.found(head);
+        }
+        // said once it shows no question (claude asks to trust a new folder first, codex to update itself):
+        // its screen read now, not the last pane's state, so a question already there holds the words
+        if let Some(words) = s.words {
+            if words != self.handed {
+                self.pending = Some(words.clone());
+            }
+            let pane = self.pane();
+            if let Some(a) = asks::on_pane(&pane, &self.agent, &mux::capture(&pane)).filter(|a| !a.options.is_empty()) {
+                self.state.asks = Some(a);
+                self.dirty = true;
+            }
+            self.first = Some(words);
+            self.first_after = Some(Instant::now());
+        }
+    }
+
+    /// The agent started as mallee opened is ready: taken where the first message waits for it,
+    /// kept for it on the home, and closed where something else was started meanwhile.
+    pub fn warmed(&mut self, result: Result<String, String>) {
+        let Some(Warm::Starting(a, m, e)) = self.warm.take() else {
+            return if let Ok(pane) = result { mux::close(&pane) };
+        };
+        let waited = self.starting.as_ref().is_some_and(|s| (&s.agent, &s.model, &s.effort) == (&a, &m, &e) && s.conv.is_none() && s.replaces.is_none());
+        match result {
+            // found by mallee's own look at its session meanwhile: it is the one in hand already
+            Ok(pane) if pane == self.pane() => {}
+            _ if waited => self.started(result),
+            Ok(pane) if self.home() && self.starting.is_none() => self.warm = Some(Warm::Ready(a, m, e, pane)),
+            Ok(pane) => mux::close(&pane),
+            // not said: nothing was asked of it yet; the first message starts it as before
+            Err(e) => log(format!("warm start failed: {e}")),
+        }
+    }
+    /// What was said after a switch: the conversation written out, the agent
+    /// started, and the two said to it as one message.
+    pub fn hand_now(&mut self, h: Hand, text: &str) {
+        let root = self.root.to_string_lossy().to_string();
+        let said = h.turns.iter().any(|t| t.kind == "asked" || t.kind == "said");
+        let words = if said {
+            match handoff::write(&handoff::dir(&root), &h.from, &h.id, &root, &h.turns) {
+                Ok((file, told)) => {
+                    // a recap over it, written meanwhile; what is handed over waits for it
+                    self.recapping = true;
+                    let (prompt, tx) = (recap::transcript(&h.from, &h.turns), self.tx.clone());
+                    thread::spawn(move || {
+                        if let Some(r) = recap::write_text(recap::Kind::Handoff, prompt) {
+                            let _ = handoff::add_recap(&file, &r);
+                        }
+                        let _ = tx.send(Msg::Recapped);
+                    });
+                    format!("{told}{}{text}", handoff::SAID)
+                }
+                Err(e) => return self.note = e,
+            }
+        } else {
+            text.to_string()
+        };
+        if said {
+            self.handed = words.clone();
+        }
+        if let Some(band) = self.edit_before().iter_mut().rev().find(|t| t.kind == "switch") {
+            band.note = match (said, h.fork) {
+                (true, true) => "forked with its context".into(),
+                (true, false) => "context handed over".into(),
+                (false, _) => String::new(),
+            };
+        }
+        self.pending = Some(text.to_string());
+        self.note = format!("starting {}…", self.agent);
+        self.hand_started = Some(Instant::now());
+        let old = self.pane();
+        // the band is up already: no second one
+        self.starting = Some(Starting {
+            agent: self.agent.clone(),
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+            words: Some(words),
+            replaces: (!h.fork && !old.is_empty()).then(|| (old, String::new())),
+            conv: None,
+        });
+        launch(root, self.agent.clone(), agents::argv(&self.agent, &self.model, &self.effort, &[]), self.tx.clone());
+    }
+}
+
+/// A row of the agents column (⌃S, design SA2): an agent of this place (its tab), or a subagent the
+/// agent shown sent (its call's id).
+pub enum SubRow {
+    Tab(usize),
+    Sub(String),
+}
+
+/// What the main agent of a platform is told when it starts: to run the project's agents with mallee's own subs.
+pub const BRIEF: &str = "You are the main agent of this project's coding agents, run through mallee. \
+When asked to start, steer or check on other agents, do it with mallee sub: `mallee sub start <agent> --worktree <branch> <task>` starts one \
+in a worktree of its own, `mallee sub ask <id> <words>` tells one more, `mallee sub wait <id>` waits for its reply, `mallee sub read <id>` reads it, \
+`mallee sub list` says who works and who asks, `mallee sub stop <id>` ends one. `mallee sub` prints every command: read it before the first such task. \
+Never push, and never remove a worktree unasked.";
+
+/// A screen line that reports an error: "error" as a word of its own (not ServerError, not
+/// on_error), said as the line's start or followed by a colon; code on the screen is not one.
+/// A line the screen wrapped, with the lines it went on onto (up to a blank one or a box's edge).
+fn unwrapped(lines: &[&str]) -> String {
+    let mut out = lines[0].to_string();
+    for l in &lines[1..] {
+        if l.is_empty() || l.starts_with(['─', '│', '╭', '╰', '>', '❯']) || out.ends_with(['.', '!']) {
+            break;
+        }
+        out.push(' ');
+        out.push_str(l);
+    }
+    out
+}
+
+/// Text cut to its whole sentences within `n` characters (its first, cut, when that alone is longer).
+fn sentences(t: &str, n: usize) -> String {
+    let head: String = t.chars().take(n).collect();
+    if head.len() == t.len() {
+        return head;
+    }
+    match head.rfind(". ") {
+        Some(i) => head[..=i].to_string(),
+        None => format!("{head}…"),
+    }
+}
+
+pub fn says_error(line: &str) -> bool {
+    let l = line.to_lowercase();
+    l.match_indices("error").any(|(i, _)| {
+        let before = l[..i].chars().next_back();
+        let after = l[i + 5..].chars().next();
+        let word = !before.is_some_and(|c| c.is_alphanumeric() || c == '_') && !after.is_some_and(|c| c.is_alphanumeric() || c == '_');
+        word && (l[..i].trim().is_empty() || after == Some(':'))
+    })
+}
+
+/// A model as a person says it: claude-haiku-5-5 is haiku 5.5,
+/// anthropic/claude-sonnet-5 is sonnet 5, gpt-6-luna stays gpt-6-luna.
+pub fn model_name(m: &str) -> String {
+    let m = m.rsplit('/').next().unwrap_or(m);
+    let m = m.strip_prefix("claude-").unwrap_or(m);
+    let mut parts: Vec<&str> = m.split('-').collect();
+    let nums: Vec<&str> = parts.iter().rev().take_while(|p| p.chars().all(|c| c.is_ascii_digit())).copied().collect();
+    if nums.is_empty() || nums.len() == parts.len() {
+        return m.to_string();
+    }
+    parts.truncate(parts.len() - nums.len());
+    let version: Vec<&str> = nums.into_iter().rev().collect();
+    format!("{} {}", parts.join("-"), version.join("."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claudes_plan_for_review_shows_from_its_last_write_until_it_is_started() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new("/x".into(), "claude".into(), Default::default(), tx, rx);
+        let e = s.target().epoch;
+        let turn = |n: u64, kind: &str, text: &str, file: &str| Turn { n, kind: kind.into(), text: text.into(), file: file.into(), ..Default::default() };
+        s.take(Msg::Turns(e, vec![turn(1, "asked", "plan it", ""), turn(2, "tool", "Wrote", "/tmp/a/notes.md")]));
+        assert_eq!(s.plan(), None, "a file of another name is no plan");
+        s.take(Msg::Turns(e, vec![turn(3, "tool", "Wrote", "/s/plan-for-review.md"), turn(4, "asked", "add the sidebar", ""), turn(5, "tool", "Edited", "/s/plan-for-review.md")]));
+        assert_eq!(s.plan(), Some((5, "/s/plan-for-review.md".into())), "its last write");
+        s.take(Msg::Turns(e, vec![turn(6, "asked", "Start the plan", "")]));
+        assert_eq!(s.plan(), None, "started");
+    }
+
+    #[test]
+    fn a_long_transcript_read_from_its_end_takes_each_part_before_beneath_it() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new("/x".into(), "claude".into(), Default::default(), tx, rx);
+        let e = s.target().epoch;
+        let top = readers::FROM_END + 1;
+        let turn = |n: u64| Turn { n, kind: "said".into(), text: format!("t{n}"), ..Default::default() };
+        s.take(Msg::Earlier(e, vec![], Some(900)));
+        s.take(Msg::Turns(e, (top..top + 3).map(turn).collect()));
+        assert!(s.more_before());
+        assert_eq!(s.unread, Some((900, top)), "the end's first turn: the next part goes beneath it");
+        s.take(Msg::Earlier(e, (top - 2..top).map(turn).collect(), Some(400)));
+        assert_eq!(s.unread, Some((400, top - 2)));
+        s.take(Msg::Earlier(e, vec![], Some(100)));
+        assert_eq!(s.unread, Some((100, top - 2)), "a part with no turns in it: still beneath the last");
+        s.take(Msg::Earlier(e, vec![turn(top - 3)], None));
+        assert!(!s.more_before(), "read from its start");
+        assert_eq!(s.live.values().map(|t| t.text.clone()).collect::<Vec<_>>(), (top - 3..top + 3).map(|n| format!("t{n}")).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn tool_calls_far_behind_are_compressed_and_come_back_as_they_were() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new("/x".into(), "claude".into(), Default::default(), tx, rx);
+        let e = s.target().epoch;
+        let turn = |n: u64| {
+            let kind = if n % 3 == 0 { "said" } else { "tool" };
+            Turn { n, kind: kind.into(), text: format!("t{n}"), note: "x".repeat(n as usize % 50), usage: (n % 7 == 0).then(Default::default), ..Default::default() }
+        };
+        s.take(Msg::Turns(e, (1..=100).map(turn).collect()));
+        s.fit(600);
+        assert_eq!(s.frozen(), 0, "a short one: nothing to compress");
+        let all: Vec<Turn> = (1..=4000).map(turn).collect();
+        s.take(Msg::Turns(e, all.clone()));
+        s.fit(600);
+        assert!(s.frozen() >= 1024, "{} compressed", s.frozen());
+        assert!((2800..=4000).all(|n| s.live.contains_key(&n)), "what is laid out and some stays whole");
+        assert!(s.live.values().filter(|t| t.n < 1000).all(|t| t.kind == "said"), "every turn but a call stays whole");
+        s.fit(3000);
+        assert!(s.frozen() < 1024 && (1000..=4000).all(|n| s.live.contains_key(&n)), "read up to: let out");
+        s.fit(600);
+        // a call come again among the compressed ones: all let out, the newer kept
+        s.take(Msg::Turns(e, vec![Turn { text: "again".into(), ..turn(5) }]));
+        assert_eq!((s.frozen(), s.live[&5].text.as_str()), (0, "again"));
+        s.fit(600);
+        s.thaw();
+        let back: Vec<Turn> = s.live.values().map(|t| (**t).clone()).collect();
+        assert_eq!(back.len(), 4000);
+        assert!(back.iter().zip(&all).all(|(a, b)| a == b || a.n == 5), "whole again, as they were");
+        s.clear_turns();
+        assert_eq!((s.live.len(), s.frozen()), (0, 0));
+    }
+
+    #[test]
+    fn a_screen_pane_or_tabs_saying_nothing_new_lay_nothing_out_again() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new("/x".into(), "claude".into(), Default::default(), tx, rx);
+        let e = s.target().epoch;
+        s.take(Msg::Pane(e, "done".into(), "t".into()));
+        s.take(Msg::State(e, WindowState::default()));
+        s.dirty = false;
+        s.take(Msg::Pane(e, "done".into(), "t".into()));
+        s.take(Msg::State(e, WindowState::default()));
+        s.take(Msg::Tabs(Vec::new()));
+        assert!(!s.dirty);
+        s.take(Msg::State(e, WindowState { mode: "plan".into(), ..Default::default() }));
+        assert!(s.dirty, "a screen that says something new");
+    }
+
+    #[test]
+    fn a_held_prompt_cannot_follow_a_dead_pane_to_its_replacement() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new("/x".into(), "claude".into(), Default::default(), tx, rx);
+        s.first = Some("only for this terminal".into());
+        s.pending = s.first.clone();
+        s.first_after = Some(Instant::now());
+        s.take(Msg::Ended(s.target().epoch, String::new()));
+        assert!(s.pending.is_none() && s.first.is_none() && s.first_after.is_none());
+        assert!(s.note.contains("/resume"));
+    }
+
+    #[test]
+    fn claude_stopped_says_so_just_above_its_prompt() {
+        let rule = "─".repeat(40);
+        let stopped = format!("❯ run the bash command: sleep 45\n  ⎿  $ sleep 45\n  ⎿  Interrupted · What should Claude do instead?\n{rule}\n❯ \n{rule}\n  ⏵⏵ auto mode on (shift+tab to cycle)\n");
+        assert!(claude_interrupted(&stopped));
+        let asked_again = format!("  ⎿  Interrupted · What should Claude do instead?\n\n❯ go on\n\n✻ Thinking…\n{rule}\n❯ \n{rule}\n  ? for shortcuts\n");
+        assert!(!claude_interrupted(&asked_again), "an interruption before the last turn: not this one's");
+        let working = format!("⏺ Sleeping\n  ⎿  $ sleep 45 (11s)\n✻ Coalescing… (19s)\n{rule}\n❯ \n{rule}\n  esc to interrupt\n");
+        assert!(!claude_interrupted(&working));
+    }
+
+    #[test]
+    fn interrupted_turn_and_background_jobs_are_independent() {
+        let screen = "■ Conversation interrupted\n────────\n› Ask Codex to do anything\n────────\n1 background terminal running · /ps to view · /stop to close";
+        assert_eq!(codex_status(screen), (false, true));
+        assert_eq!(background_jobs(screen), 1);
+        assert_eq!(background_jobs("2 background terminals running · /ps to view"), 2);
+        assert_eq!(background_jobs("• You have 1 background terminal running"), 0);
+    }
+
+    #[test]
+    fn codex_lock_needs_both_the_warning_and_the_live_retry_menu() {
+        let banner = "🔒  This conversation is open in\n another app\n r to retry\n Close it there and press R to continue here.";
+        let menu = "r retry   f fork   ←/esc command center   ⌃c/q\n exit   ⌃t transcript";
+        assert!(codex_locked(&format!("{banner}\n{menu}\n\n")));
+        assert!(!codex_locked(banner));
+        assert!(!codex_locked(menu));
+        assert!(!codex_locked(&format!("{banner}\n{menu}\n› Ask me anything")));
+        assert!(!codex_locked(&format!("{banner}\n{menu}\n{}› Ask me anything", "reply\n".repeat(10))));
+    }
+
+    #[test]
+    fn a_live_session_supersedes_the_cached_conversation_on_its_own_agent() {
+        let panes = [mux::Pane { id: "%7".into(), agent: "codex".into(), conv: "old".into(), agent_session: "now".into(), ..Default::default() }];
+        let thread = |agent, id: &str| Conversation { id: id.into(), agent, ..Default::default() };
+        assert_eq!(head(thread("codex", "now"), &panes).pane, "%7");
+        assert!(!head(thread("codex", "old"), &panes).running);
+        assert!(!head(thread("claude", "now"), &panes).running);
+        let mut unhooked = panes;
+        for (state, label) in [("busy", "run"), ("asks", "ask"), ("done", "open")] {
+            unhooked[0].state = state.into();
+            assert_eq!(head(thread("codex", "now"), &unhooked).activity, label);
+            assert_eq!(head(thread("codex", "old"), &unhooked).activity, "");
+        }
+        unhooked[0].agent_session.clear();
+        assert!(head(thread("codex", "old"), &unhooked).running);
+    }
+
+    #[test]
+    fn codex_interruption_wins_over_stale_busy_until_the_next_turn() {
+        let banner = "› run\n• Ran 4 commands\n■ Conversation interrupted - tell the model what to do differently.\n───────\n› next prompt\n───────\n";
+        assert_eq!(codex_status(banner), (false, true));
+        assert_eq!(codex_status(&format!("{banner}• New reply\n›")), (false, false));
+        assert_eq!(codex_status(&format!("{banner}• Working (7m 11s • esc to interrupt)\n───\n›")), (true, false));
+        assert_eq!(codex_status("› ■ Conversation interrupted\n›"), (false, false));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new("/x".into(), "codex".into(), Arc::default(), tx, rx);
+        s.take(Msg::Pane(0, "busy".into(), String::new()));
+        assert!(s.busy);
+        s.stopping = Some(Instant::now());
+        s.see(WindowState { interrupted: true, ..Default::default() });
+        s.take(Msg::Pane(0, "busy".into(), String::new()));
+        assert!(!s.busy && s.stopped.is_some() && s.stopping.is_none() && s.done.is_none());
+        assert_eq!(s.note, "Interrupted");
+        s.record_send("continue", None, false);
+        s.settle();
+        assert!(s.working() && s.note.is_empty());
+        s.see(WindowState { working: true, ..Default::default() });
+        assert!(s.working());
+        s.stopping = Some(Instant::now() - STOP_TIMEOUT);
+        s.settle();
+        assert!(s.working() && s.stopping.is_none() && s.note.contains("not confirmed"));
+    }
+
+    #[test]
+    fn an_old_delivery_error_cannot_replace_a_reply_or_a_new_turn() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new("/x".into(), "claude".into(), Arc::default(), tx, rx);
+        s.record_send("first", None, false);
+        let first = s.sends;
+        s.record_send("second", None, false);
+        s.take(Msg::NoReply(0, first, "old error".into()));
+        s.take(Msg::NoReply(9, s.sends, "other pane".into()));
+        assert!(s.note.is_empty() && s.failed.is_none());
+        s.last_said = s.sent_after + 1;
+        s.take(Msg::NoReply(0, s.sends, "late".into()));
+        assert!(s.note.is_empty() && s.failed.is_none());
+        s.record_send("third", None, false);
+        s.last_said = s.sent_after;
+        s.take(Msg::NoReply(0, s.sends, "current".into()));
+        assert_eq!(s.note, "current");
+    }
+
+    #[test]
+    fn claude_stopped_before_it_answers_is_stopped_once_its_screen_rests() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new("/x".into(), "claude".into(), Arc::default(), tx, rx);
+        s.take(Msg::Pane(0, "busy".into(), String::new()));
+        s.stopping = Some(Instant::now());
+        s.see(WindowState::default());
+        assert!(s.stopped.is_none(), "just stopped: its screen may not have caught up");
+        s.stopping = Some(Instant::now() - SENT_GRACE);
+        s.see(WindowState { working: true, ..Default::default() });
+        assert!(s.stopped.is_none(), "still at work: not stopped");
+        s.see(WindowState::default());
+        assert!(s.stopped.is_some() && !s.busy && s.hook == "done");
+        assert_eq!(s.note, "Interrupted");
+    }
+
+    #[test]
+    fn a_late_stop_acknowledgement_cannot_clear_a_newer_turn() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new("/x".into(), "claude".into(), Arc::default(), tx, rx);
+        let sent = Instant::now();
+        s.take(Msg::Pane(0, "busy".into(), String::new()));
+        s.stopping = Some(sent);
+        s.take(Msg::Pane(0, "done".into(), String::new()));
+        assert!(!s.busy && s.stopped.is_some());
+        s.take(Msg::Pane(0, "busy".into(), String::new()));
+        s.take(Msg::InterruptFailed(0, sent, "old terminal".into()));
+        assert!(s.working() && s.note.is_empty());
+    }
+
+    #[test]
+    fn an_error_wrapped_on_the_screen_is_read_whole() {
+        let lines = ["Error: This request requires more credits, or fewer max_tokens. You requested up to 128000 tokens, but can only afford 80982. To", "increase, visit https://example.invalid/billing.", "", "> "];
+        assert_eq!(unwrapped(&lines), "Error: This request requires more credits, or fewer max_tokens. You requested up to 128000 tokens, but can only afford 80982. To increase, visit https://example.invalid/billing.");
+        assert_eq!(sentences("One. Two three four.", 10), "One.");
+    }
+
+    #[test]
+    fn only_a_pending_send_needs_a_timer_between_events() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new(PathBuf::from("/x"), "claude".into(), Arc::default(), tx, rx);
+        let now = Instant::now();
+        assert_eq!(s.next_settle(now), None);
+        s.sent = Some(now);
+        s.changed = now;
+        s.resting_since = Some(now + Duration::from_secs(3));
+        s.screen_moved = now + Duration::from_secs(4);
+        let mut checked = now;
+        for wait in [SENT_GRACE, STILL, Duration::from_secs(13), Duration::from_secs(14), AWAITS] {
+            assert_eq!(s.next_settle(checked), Some(now + wait));
+            checked = now + wait;
+        }
+        assert_eq!(s.next_settle(checked), None);
+    }
+
+    #[test]
+    fn a_session_takes_its_turns_and_gives_back_the_screens_news() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new(PathBuf::from("/x"), "claude".into(), Arc::default(), tx, rx);
+        let said = Turn { n: 1, kind: "said".into(), text: "hi".into(), ..Default::default() };
+        assert!(s.take(Msg::Turns(0, vec![said])).is_none());
+        assert_eq!(s.live[&1].text, "hi");
+        assert_eq!(s.last_said, 1);
+        // an old window's answer is dropped
+        assert!(s.take(Msg::Turns(7, vec![Turn { n: 2, ..Default::default() }])).is_none());
+        assert!(!s.live.contains_key(&2));
+        assert!(matches!(s.take(Msg::Heads(vec![])), Some(Msg::Heads(_))));
+    }
+
+    #[test]
+    fn a_recap_written_while_more_was_said_is_not_said() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new(PathBuf::from("/x"), "claude".into(), Arc::default(), tx, rx);
+        s.recap_asked = s.sends;
+        s.take(Msg::Recap(recap::Kind::Turn, Some("did a".into())));
+        assert_eq!(s.recap.as_ref().map(|(_, t)| t.as_str()), Some("did a"));
+        // asked, then something more sent before it came: the turn it is of is not the last
+        s.recap = None;
+        s.sends += 1;
+        // the turn sent then failed, so nothing is being sent now: still not the conversation it was of
+        s.sent = None;
+        assert!(s.take(Msg::Recap(recap::Kind::Back, Some("did b".into()))).is_none());
+        assert!(s.recap.is_none());
+        // one asked for (/recap) is said all the same
+        s.take(Msg::Recap(recap::Kind::Whole, Some("all of it".into())));
+        assert!(s.recap.is_some());
+    }
+
+    #[test]
+    fn an_agent_is_up_once_its_prompt_shows() {
+        assert!(!takes_words("claude", "Claude Code v2\n\nloading…"));
+        assert!(takes_words("claude", "❯ \n  ? for shortcuts"));
+        assert!(takes_words("claude", "❯ \n  ⏵⏵ auto mode on (shift+tab to cycle)"));
+        assert!(takes_words("opencode", "┃ Build · gpt-5"));
+    }
+}
+
+/// After something is sent, how long the conversation is still once a reply
+/// came for the reply to be done (one is written as it is said), and how long
+/// the agent is taken for at work at most when nothing shows it.
+pub const STILL: Duration = Duration::from_secs(2);
+
+pub const AWAITS: Duration = Duration::from_secs(90);
+const SENT_GRACE: Duration = Duration::from_millis(1500);
+const STOP_TIMEOUT: Duration = Duration::from_secs(6);
+const STALLED: Duration = Duration::from_secs(10);
+
+/// The agent and model last chosen, kept as two lines, for mallee started with none named.
+pub fn remember(agent: &str, model: &str) {
+    let f = config_file("last");
+    let _ = f.parent().map(std::fs::create_dir_all);
+    let _ = std::fs::write(&f, format!("{agent}\n{model}\n"));
+}
+pub fn last_chosen() -> Option<(String, String)> {
+    let t = std::fs::read_to_string(config_file("last")).ok()?;
+    let mut l = t.lines();
+    let agent = l.next().filter(|a| !a.is_empty())?.to_string();
+    Some((agent, l.next().unwrap_or("").to_string()))
+}
+
+/// What a session is opened with: the agent to follow (else the one running here, else the one last
+/// chosen), and the model and effort it starts on.
+#[derive(Default, Clone, Debug)]
+pub struct Open {
+    pub agent: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// a thread of its own: no agent running here joined, now or as one comes (a second mallee split beside the first)
+    pub new: bool,
+}
+
+impl Session {
+    /// A session for the folder mallee is in: its agent's pane joined where one runs here (MALLEE_JOIN names
+    /// a Herdr terminal to adopt), and the background that follows it started. Nothing is started in a
+    /// pane before something is said.
+    pub fn open(open: Open) -> Result<Session, String> {
+        let s = Self::open_with_pickers(open, true)?;
+        s.watch(true);
+        Ok(s)
+    }
+
+    // The terminal also needs the timeline on its home screen. A serve tab can wait for a pane.
+    pub(crate) fn watch(&self, timeline: bool) {
+        let (target, tx) = (self.target.clone(), self.tx.clone());
+        thread::spawn(move || screens(target, tx));
+        let (target, tx, root) = (self.target.clone(), self.tx.clone(), self.root.to_string_lossy().into_owned());
+        thread::spawn(move || poll_with_timeline(target, root, tx, timeline));
+        let (target, tx, root) = (self.target.clone(), self.tx.clone(), self.root.to_string_lossy().into_owned());
+        thread::spawn(move || sub::watch(root, || target.lock().unwrap().pane.clone(), |pane, key, words| {
+            let _ = tx.send(Msg::Sub(pane, key, words));
+        }, |tabs| {
+            let _ = tx.send(Msg::Tabs(tabs));
+        }));
+    }
+
+    // Only the terminal needs the timeline and model picker.
+    pub(crate) fn open_with_pickers(open: Open, pickers: bool) -> Result<Session, String> {
+        // the worktree and its branch, in one call of git
+        // (a repository with no commit yet says its folder, then fails on HEAD);
+        // outside git, the folder mallee is opened in, with no branch
+        // and where its repository keeps what its worktrees share, in the same call
+        let said_by_git = Command::new("git").args(["rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel", "--abbrev-ref", "HEAD"]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        let mut said_by_git = said_by_git.lines().map(str::trim);
+        let common = said_by_git.next().filter(|r| r.starts_with('/')).map(PathBuf::from);
+        let in_git = said_by_git.next().filter(|r| r.starts_with('/')).map(String::from);
+        let root = match &in_git {
+            Some(r) => r.clone(),
+            None => std::env::current_dir().map_err(|e| format!("mallee: the folder it is in: {e}"))?.to_string_lossy().into_owned(),
+        };
+        let branch = match said_by_git.next() {
+            Some(b) if b != "HEAD" => b.to_string(),
+            _ if in_git.is_none() => String::new(),
+            // detached, or no commit yet: the branch it is on, if any
+            _ => Command::new("git").args(["branch", "--show-current"]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default(),
+        };
+
+        // `mallee <agent>` joins that agent's pane when this worktree has one open; `mallee` alone, the agent
+        // running here; with none, mallee opens on its home. Nothing is started before you say something.
+        // none named: the one last chosen, on the model it was on
+        let last = if open.agent.is_none() && open.model.is_none() { last_chosen() } else { None };
+        let mut agent = open.agent.clone().or_else(|| last.as_ref().map(|l| l.0.clone())).unwrap_or_else(|| "claude".into());
+        // a pane someone is looking at (a tmux client is on it) is theirs: not joined
+        let mut said = String::new();
+        // MALLEE_JOIN=<terminal>: an agent Herdr runs that mallee did not start, followed as one of its own
+        let joined = std::env::var("MALLEE_JOIN").ok().filter(|t| !t.is_empty() && mux::through_hc());
+        if let Some(t) = &joined {
+            agent = hc::adopt(t, &root)?;
+        }
+        // the panes here, listed once: to join one, and those there before for one coming to join
+        let here: Vec<mux::Pane> = if joined.is_some() || open.new { vec![] } else { mux::panes(&root) };
+        let pane = if let Some(t) = joined { t } else { match &open.agent {
+            Some(a) => {
+                let mine: Vec<&mux::Pane> = here.iter().filter(|p| p.agent == *a && p.parent.is_empty() && !p.followed_elsewhere() && mux::alive(&p.id)).collect();
+                let free = mine.iter().filter(|p| !p.watched).max_by_key(|p| p.window).map(|p| p.id.clone());
+                if free.is_none() && !mine.is_empty() {
+                    said = format!("{a} is open in window {} and someone is on it: ↑ joins it anyway", mine[0].window);
+                }
+                free.unwrap_or_default()
+            }
+            // none named: an agent left running here that no other mallee follows is joined (the one last
+            // chosen first, else the newest), its subs with it; with none, mallee opens on its home
+            None => {
+                let free: Vec<&mux::Pane> = here.iter().filter(|p| !p.agent.is_empty() && p.parent.is_empty() && !p.watched && !p.followed_elsewhere() && mux::alive(&p.id)).collect();
+                let pick = free.iter().filter(|p| p.agent == agent).max_by_key(|p| p.window).or_else(|| free.iter().max_by_key(|p| p.window));
+                match pick {
+                    Some(p) => {
+                        agent = p.agent.clone();
+                        p.id.clone()
+                    }
+                    None => String::new(),
+                }
+            }
+        } };
+        crate::trace("pane chosen");
+        let (tx, rx) = std::sync::mpsc::channel();
+        // none to join yet: one that comes in the next few seconds is (mallee opens a moved worktree's
+        // windows in their order, mallee's often before its agent's)
+        if pane.is_empty() && !open.new {
+            let (tx, root, agent) = (tx.clone(), root.clone(), agent.clone());
+            // only a pane that comes: one there already is another mallee's, even once that mallee has gone
+            let there: Vec<String> = here.into_iter().map(|p| p.id).collect();
+            thread::spawn(move || {
+                for _ in 0..20 {
+                    thread::sleep(Duration::from_secs(1));
+                    let free: Vec<mux::Pane> = mux::panes(&root).into_iter().filter(|p| !there.contains(&p.id) && !p.watched && p.parent.is_empty() && !p.followed_elsewhere()).collect();
+                    let pick = free.iter().find(|p| p.agent == agent).or(match free.as_slice() {
+                        [only] => Some(only),
+                        _ => None,
+                    });
+                    if let Some(p) = pick {
+                        let _ = tx.send(Msg::Join(p.id.clone(), p.agent.clone()));
+                        return;
+                    }
+                }
+            });
+        }
+        let target = Arc::new(Mutex::new(Target {
+            epoch: 1,
+            terminal: tmux::terminal(&pane),
+            pane,
+            conversation: String::new(),
+            agent: agent.clone(),
+            since: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64) - 86400,
+            ..Default::default()
+        }));
+        if pickers {
+            let tx = tx.clone();
+            thread::spawn(move || {
+                // what is known at once (the picker shows models from the start), then what every agent says
+                let _ = tx.send(Msg::Agents(agents::known()));
+                let _ = tx.send(Msg::Agents(agents::all()));
+            });
+        }
+        let root = PathBuf::from(root);
+        let mut s = Session {
+            preview: pickers,
+            skills: if pickers { slash::skills(&agent, &root) } else { Vec::new() },
+            model: open.model.or_else(|| last.filter(|l| l.0 == agent).map(|l| l.1)).unwrap_or_default(),
+            effort: open.effort.unwrap_or_default(),
+            dirty: true,
+            note: said,
+            branch,
+            common: common.unwrap_or_else(|| root.join(".git")),
+            ..Session::new(root, agent, target, tx, rx)
+        };
+        let (agent, model) = (s.agent.clone(), s.model.clone());
+        s.used(&agent, &model);
+        Ok(s)
+    }
+}

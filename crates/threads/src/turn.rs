@@ -1,0 +1,118 @@
+//! A turn of a conversation, as every agent's is read into: what was asked, said, thought and run.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Deserialize, Serialize, Clone, Default, Debug, PartialEq)]
+#[serde(default)]
+pub struct Turn {
+    pub n: u64,
+    pub kind: String,
+    /// when, as mallee gives it (RFC 3339)
+    pub at: String,
+    pub text: String,
+    pub status: String,
+    pub options: Vec<String>,
+    pub from: String,
+    pub to: String,
+    /// a command run (its whole text), or what a command in the agent answered
+    pub note: String,
+    /// what a tool gave back: its first lines, and how many it had in all
+    pub output: String,
+    pub lines: u64,
+    /// how long the tool took, in ms (0 where unknown)
+    pub took: u64,
+    /// what the reply took, on its last turn, where the agent says (claude, pi)
+    // boxed: most turns have none, and every turn held 88 bytes for it
+    pub usage: Option<Box<Usage>>,
+    /// a tool's name, as the agent called it; and the file it read, wrote or edited, or of a patch
+    /// to several, each
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub file: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    /// of a question, what was chosen once it was; of an answer, the n of the question it answers
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub answer: String,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub question: u64,
+    /// of a commit the agent made (kind commit): its short hash and its subject
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub hash: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub subject: String,
+    /// of an edit or a write: the lines it put in (trimmed, none blank), for asking a line where it came from
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub wrote: Vec<String>,
+    /// of an edit: what it changed as the agent's own hunks say ("@@ -1,5 +1,5 @@" then " ", "-", "+" lines), where its transcript keeps them (claude)
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub patch: String,
+    /// how long a thought took, in seconds, where the agent says (opencode)
+    #[serde(skip_serializing_if = "is_zero")]
+    pub seconds: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+#[derive(Deserialize, Serialize, Clone, Default, Debug, PartialEq)]
+#[serde(default)]
+pub struct Usage {
+    /// claude's reply id: several entries of one reply each say it so far
+    pub message: String,
+    pub model: String,
+    #[serde(rename = "in")]
+    pub input: u64,
+    pub out: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub cost: f64,
+}
+
+/// Seconds since 1970 of an RFC 3339 time, as mallee writes them
+/// ("2026-11-30T10:00:04.123Z" or with an offset); None when it is not one.
+pub fn seconds(at: &str) -> Option<i64> {
+    let b = at.as_bytes();
+    if b.len() < 19 || b[4] != b'-' || b[10] != b'T' {
+        return None;
+    }
+    let n = |r: std::ops::Range<usize>| at.get(r)?.parse::<i64>().ok();
+    let (y, m, d, hh, mm, ss) = (n(0..4)?, n(5..7)?, n(8..10)?, n(11..13)?, n(14..16)?, n(17..19)?);
+    // days from 1970-01-01 to y-m-d (Howard Hinnant's days_from_civil)
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    // the offset, after any fraction
+    let rest = &at[19..];
+    let rest = rest.trim_start_matches(|c: char| c == '.' || c.is_ascii_digit());
+    let off = match rest.as_bytes().first() {
+        Some(b'+') | Some(b'-') if rest.len() >= 6 => {
+            let sign = if rest.starts_with('-') { -1 } else { 1 };
+            sign * (rest[1..3].parse::<i64>().ok()? * 3600 + rest[4..6].parse::<i64>().ok()? * 60)
+        }
+        _ => 0,
+    };
+    Some(days * 86400 + hh * 3600 + mm * 60 + ss - off)
+}
+
+/// An RFC 3339 time, UTC, of seconds since 1970 (the inverse of seconds()).
+pub fn rfc3339(secs: i64) -> String {
+    let days = secs.div_euclid(86400);
+    let rem = secs.rem_euclid(86400);
+    // Howard Hinnant's civil_from_days
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
+}

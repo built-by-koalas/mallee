@@ -1,0 +1,1018 @@
+//! tmux: a pane is known by its id (%12), which tmux never changes, where a window's number moves
+//! when another closes. A pane's labels are its user options (@name).
+
+use std::process::{Command, Stdio};
+
+/// What mallee hands a plugin it calls. A tmux server keeps the environment of the process that
+/// starts it for every pane after, so no tmux started from here is handed these.
+pub const PLUGIN_CALL: [&str; 6] = ["MALLEE_PLUGIN", "MALLEE_PLUGIN_PROTOCOL", "MALLEE_PLUGIN_DATA", "MALLEE_PLUGIN_CONFIG", "MALLEE_REPO", "MALLEE_WORKTREE"];
+
+/// The tmux server's socket when one is named ($MALLEE_MUX_TMUX_SOCKET, tmux's -S): a server of its
+/// own, as a test's; else tmux's own ($TMUX_TMPDIR's default).
+fn named_socket() -> Option<String> {
+    std::env::var("MALLEE_MUX_TMUX_SOCKET").ok().filter(|s| !s.is_empty())
+}
+
+/// tmux, on the socket named, without what mallee hands a plugin; always -u: with no UTF-8 locale
+/// (launchd's, ssh's, a bare env) tmux would read and write a screen's text as ASCII, `_` for
+/// each character it cannot say.
+fn tmux() -> Command {
+    let mut c = Command::new("tmux");
+    c.arg("-u");
+    if let Some(s) = named_socket() {
+        c.args(["-S", &s]);
+    }
+    for k in PLUGIN_CALL {
+        c.env_remove(k);
+    }
+    c
+}
+
+/// Runs tmux; its output, or what it said went wrong. Asked through one control client kept for the
+/// whole process where it can be (here, a server running, no line break in what is asked): a program
+/// started each ask is what most of a mallee's time in tmux was, a few a second at rest.
+pub fn run(args: &[&str]) -> Result<String, String> {
+    if let Some(said) = through_control(args) {
+        return said;
+    }
+    spawned(args)
+}
+
+/// Runs tmux as a program of its own.
+fn spawned(args: &[&str]) -> Result<String, String> {
+    let out = crate::at::command(tmux().args(args)).stdin(Stdio::null()).output().map_err(|e| format!("tmux: {e}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+/// Runs a listing: what tmux printed; nothing when there is nothing to list (no server, no such
+/// session); what went wrong otherwise, as a prefix (ssh) failing.
+fn listed(args: &[&str]) -> Result<String, String> {
+    match run(args) {
+        Err(e) if ["no server running", "error connecting to", "can't find session"].iter().any(|n| e.contains(n)) => Ok(String::new()),
+        said => said,
+    }
+}
+
+/// Starts a command in a new window `name` of `session`, in `cwd`, and says which pane it is in.
+/// The session is made with it when there is none.
+pub fn open(session: &str, cwd: &str, name: &str, argv: &[String]) -> Result<String, String> {
+    let line = argv.iter().map(|w| crate::quote(w)).collect::<Vec<_>>().join(" ");
+    let has = run(&["has-session", "-t", &format!("={session}")]).is_ok();
+    let id = if has {
+        run(&["new-window", "-d", "-t", &format!("={session}:"), "-c", cwd, "-n", name, "-P", "-F", "#{pane_id}", &line])?
+    } else {
+        run(&["new-session", "-d", "-s", session, "-c", cwd, "-n", name, "-x", "200", "-y", "50", "-P", "-F", "#{pane_id}", &line])?
+    };
+    let id = id.trim().to_string();
+    // the program's screen stays as it was when it ends, to say why
+    let _ = run(&["set-option", "-p", "-t", &id, "remain-on-exit", "on"]);
+    Ok(id)
+}
+
+/// Starts a command in a new pane to the right of `pane`, in `cwd`: which pane.
+pub fn split(pane: &str, cwd: &str, argv: &[String]) -> Result<String, String> {
+    let line = argv.iter().map(|w| crate::quote(w)).collect::<Vec<_>>().join(" ");
+    Ok(run(&["split-window", "-d", "-h", "-t", pane, "-c", cwd, "-P", "-F", "#{pane_id}", &line])?.trim().to_string())
+}
+
+/// Its window shown and the pane chosen in it.
+pub fn focus(pane: &str) -> Result<(), String> {
+    run(&["select-window", "-t", pane])?;
+    run(&["select-pane", "-t", pane]).map(|_| ())
+}
+
+/// The session hidden windows wait in: one per server, none of mallee's or mallee's.
+const HIDDEN: &str = "_hidden";
+
+/// The pane's window moved into the hidden session, its program running on; where it came from kept
+/// on it (@mux_home), for `show`.
+pub fn hide(pane: &str) -> Result<(), String> {
+    let home = run(&["display-message", "-p", "-t", pane, "#{session_name}"])?.trim().to_string();
+    if home == HIDDEN {
+        return Ok(());
+    }
+    run(&["set-option", "-p", "-t", pane, "@mux_home", &home])?;
+    move_to(pane, HIDDEN)
+}
+
+/// A hidden pane's window back, last in the session it was hidden from (made again if it went with it).
+pub fn show(pane: &str) -> Result<(), String> {
+    let home = labelled(pane, "mux_home");
+    if home.is_empty() {
+        return Err(format!("{pane} is not hidden"));
+    }
+    move_to(pane, &home)?;
+    unlabel(pane, "mux_home");
+    Ok(())
+}
+
+/// The pane's window moved last into `session`, which is made when there is none (a session's last
+/// window moved out ends it).
+fn move_to(pane: &str, session: &str) -> Result<(), String> {
+    let to = format!("={session}:");
+    if run(&["has-session", "-t", &format!("={session}")]).is_ok() {
+        return run(&["move-window", "-d", "-s", pane, "-t", &to]).map(|_| ());
+    }
+    // a session is made with a window: its own goes once the pane's is in
+    let holder = run(&["new-session", "-d", "-s", session, "-x", "200", "-y", "50", "-P", "-F", "#{window_id}"])?.trim().to_string();
+    run(&["move-window", "-d", "-s", pane, "-t", &to, ";", "kill-window", "-t", &holder]).map(|_| ())
+}
+
+/// Two panes change places./// Two panes change places.
+pub fn swap(a: &str, b: &str) -> Result<(), String> {
+    run(&["swap-pane", "-d", "-s", a, "-t", b]).map(|_| ())
+}
+
+/// Every pane of every session, with the labels `keys` read.
+pub fn panes(keys: &[&str]) -> Result<Vec<crate::Pane>, String> {
+    const FIELDS: [&str; 7] = ["#{pane_id}", "#{session_name}", "#{window_index}", "#{pane_pid}", "#{window_active}#{session_attached}", "#{pane_title}", "#{window_name}"];
+    let fmt = FIELDS.iter().map(|f| f.to_string()).chain(keys.iter().map(|k| format!("#{{@{k}}}"))).collect::<Vec<_>>().join("\t");
+    let out = listed(&["list-panes", "-a", "-F", &fmt])?;
+    Ok(out
+        .lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.splitn(FIELDS.len() + keys.len(), '\t').collect();
+            (f.len() == FIELDS.len() + keys.len()).then(|| crate::Pane {
+                id: f[0].into(),
+                place: f[1].into(),
+                window: f[2].parse().unwrap_or(0),
+                pid: f[3].parse().unwrap_or(0),
+                // a tmux client is on its window now
+                watched: f[4] == "11",
+                title: f[5].into(),
+                name: f[6].into(),
+                labels: keys.iter().zip(&f[FIELDS.len()..]).map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            })
+        })
+        .collect())
+}
+
+/// The tmux server's socket, as a sandbox sees it ($TMUX_TMPDIR or /tmp, its links followed).
+pub fn socket() -> String {
+    if let Some(s) = named_socket() {
+        return s;
+    }
+    let dir = std::env::var("TMUX_TMPDIR").ok().filter(|d| !d.is_empty()).unwrap_or_else(|| "/tmp".into());
+    let dir = std::fs::canonicalize(&dir).map_or(dir, |d| d.to_string_lossy().into_owned());
+    let uid = crate::at::command(Command::new("id").arg("-u")).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    format!("{dir}/tmux-{uid}/default")
+}
+
+/// Labels a pane: its @<key> is `value`.
+pub fn label(pane: &str, key: &str, value: &str) {
+    let _ = run(&["set-option", "-p", "-t", pane, &format!("@{key}"), value]);
+}
+
+/// A pane's @<key>, "" when it has none.
+pub fn labelled(pane: &str, key: &str) -> String {
+    run(&["display", "-p", "-t", pane, &format!("#{{@{key}}}")]).map(|o| o.trim_end_matches('\n').to_string()).unwrap_or_default()
+}
+
+/// Takes a pane's @<key> off.
+pub fn unlabel(pane: &str, key: &str) {
+    let _ = run(&["set-option", "-p", "-u", "-t", pane, &format!("@{key}")]);
+}
+
+/// What the pane shows: its screen, as text.
+pub fn capture(pane: &str) -> String {
+    run(&["capture-pane", "-p", "-J", "-t", pane]).unwrap_or_default()
+}
+
+/// Presses keys by tmux's names: Enter, Escape, C-c, Down.
+pub fn keys(pane: &str, keys: &[&str]) -> Result<(), String> {
+    let mut args = vec!["send-keys", "-t", pane];
+    args.extend(keys);
+    run(&args).map(|_| ())
+}
+
+/// Types text into the pane's agent as one message and presses Enter: pasted, so a
+/// line break in it is no Enter; claude's vim prompt put in INSERT first.
+pub fn say(pane: &str, agent: &str, text: &str) -> Result<(), String> {
+    if agent == "claude" && claude_vim() && !capture(pane).contains("-- INSERT --") {
+        keys(pane, &["i"])?;
+    }
+    let buffer = format!("mallee-mux-{}", pane.trim_start_matches('%'));
+    let paste = |t: &str| run(&["set-buffer", "-b", &buffer, t]).and_then(|_| run(&["paste-buffer", "-p", "-d", "-b", &buffer, "-t", pane]));
+    // an image's path is attached only when it is pasted alone (claude's, codex's [Image #1]): each first, then the words
+    let (images, text) = images(text);
+    for path in &images {
+        paste(path)?;
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+    // a moment for the paste to land before Enter submits it (codex takes keys typed fast as a paste,
+    // and an Enter right after it as a new line in it)
+    let wait = if agent == "codex" { "0.4" } else { "0.08" };
+    // tmux refuses a command line over about 16 KB: a long text is loaded from stdin first
+    if text.len() > 4096 {
+        self::paste(pane, &text)?;
+        return run(&["run-shell", "-d", wait, ";", "send-keys", "-t", pane, "Enter"]).map(|_| ());
+    }
+    // tmux takes an argument's trailing ; as the end of its command: \; is a ; said
+    let text = match text.strip_suffix(';') {
+        Some(t) => format!("{t}\\;"),
+        None => text,
+    };
+    let typed: Vec<&str> = if text.contains('\n') || agent == "codex" { vec!["set-buffer", "-b", &buffer, &text, ";", "paste-buffer", "-p", "-d", "-b", &buffer, "-t", pane] } else { vec!["send-keys", "-t", pane, "-l", "--", &text] };
+    // one tmux call, the moment waited in it
+    let mut all = if text.is_empty() { vec![] } else { [typed, vec![";"]].concat() };
+    all.extend(["run-shell", "-d", wait, ";", "send-keys", "-t", pane, "Enter"]);
+    run(&all).map(|_| ())
+}
+
+/// The images in what you wrote (a path to an image file, as ⌃V or a drop puts
+/// in), and the words without them.
+fn images(text: &str) -> (Vec<String>, String) {
+    const KINDS: [&str; 5] = [".png", ".jpg", ".jpeg", ".gif", ".webp"];
+    let is_image = |w: &str| w.starts_with('/') && KINDS.iter().any(|k| w.to_lowercase().ends_with(k)) && std::path::Path::new(w).is_file();
+    let images: Vec<String> = text.split_whitespace().filter(|w| is_image(w)).map(String::from).collect();
+    if images.is_empty() {
+        return (images, text.to_string());
+    }
+    let words = text.lines().map(|l| l.split(' ').filter(|w| !is_image(w)).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join("\n");
+    (images, words.trim().to_string())
+}
+
+/// Whether claude edits its prompt as vim does, as its settings say.
+pub(crate) fn claude_vim() -> bool {
+    let home = std::env::var("HOME").unwrap_or_default();
+    for f in [format!("{home}/.claude/settings.json"), format!("{home}/.claude.json")] {
+        if let Ok(t) = std::fs::read_to_string(&f)
+            && let Ok(v) = serde_json::from_str::<serde_json::Value>(&t)
+                && let Some(m) = v["editorMode"].as_str() {
+                    return m == "vim";
+                }
+    }
+    false
+}
+
+/// Ends the pane and its program.
+pub fn close(pane: &str) {
+    let _ = run(&["kill-pane", "-t", pane]);
+}
+
+/// Whether the pane's program still runs.
+pub fn alive(pane: &str) -> bool {
+    run(&["display", "-p", "-t", pane, "#{pane_dead}"]).is_ok_and(|o| o.trim() == "0")
+}
+
+/// Whether the pane is still there (closed, it is gone; its program ended, it stays).
+pub fn there(pane: &str) -> bool {
+    run(&["display", "-p", "-t", pane, "#{pane_id}"]).is_ok_and(|o| o.trim() == pane)
+}
+
+/// The pane's title, as its program set it; None when the pane is gone.
+pub fn title(pane: &str) -> Option<String> {
+    run(&["display", "-p", "-t", pane, "#{pane_title}"]).ok().map(|o| o.trim_end_matches('\n').to_string())
+}
+
+/// The folder the pane is in now, "" when it cannot say.
+pub fn cwd(pane: &str) -> String {
+    run(&["display", "-p", "-t", pane, "#{pane_current_path}"]).map(|o| o.trim().to_string()).unwrap_or_default()
+}
+
+/// Why tmux cannot be reached from here, when a sandbox shuts it out.
+pub fn shut_out() -> Option<String> {
+    run(&["list-sessions"]).err().filter(|e| e.contains("Operation not permitted") || e.contains("Permission denied"))
+}
+
+// A session is a worktree's (mallee's are named mallee-<worktree>), a window one of its tabs. A session
+// is said by its exact name (=name), so mallee-a is never taken for mallee-ab.
+
+/// tmux's target of a session's window, its current one when `window` is "".
+pub fn target(session: &str, window: &str) -> String {
+    format!("={session}:{window}")
+}
+
+pub fn exists(session: &str) -> bool {
+    run(&["has-session", "-t", &format!("={session}")]).is_ok()
+}
+
+/// The session there, in `dir`, its first pane a login `shell` (by name, found on PATH) and marked
+/// a shell's; the session's default shell that one.
+pub fn ensure(session: &str, dir: &str, shell: Option<&str>) -> Result<(), String> {
+    let shell = match shell {
+        Some(sh) => {
+            let path = crate::at::command(Command::new("sh").args(["-c", &format!("command -v {}", crate::quote(sh))])).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+            if !path.starts_with('/') {
+                return Err(format!("shell {sh} is not on PATH here"));
+            }
+            Some(path)
+        }
+        None => None,
+    };
+    if !exists(session) {
+        up();
+        let (w, h) = ("200", "50");
+        let mut args = vec!["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", session, "-c", dir, "-x", w, "-y", h];
+        let login = shell.as_ref().map(|sh| format!("{} -l", crate::quote(sh)));
+        args.extend(login.as_deref());
+        let pane = run(&args).map_err(|e| format!("start session {session}: {e}"))?;
+        mark(pane.trim(), &crate::session::What { kind: crate::session::Kind::Shell, label: String::new() })?;
+    }
+    if let Some(sh) = &shell {
+        run(&["set-option", "-t", &target(session, ""), "default-shell", sh]).map_err(|e| format!("set shell for {session}: {e}"))?;
+    }
+    Ok(())
+}
+
+/// The session, and the popups opened on it, gone.
+pub fn kill(session: &str) -> Result<(), String> {
+    if !exists(session) {
+        return Ok(());
+    }
+    let group = run(&["display-message", "-p", "-t", &target(session, ""), "#{session_group}"])?.trim().to_string();
+    for line in run(&["list-sessions", "-F", "#{session_name}|#{session_group}|#{@mallee_popup_of}"])?.lines() {
+        let f: Vec<&str> = line.splitn(3, '|').collect();
+        let [name, member_of, owner] = f[..] else { continue };
+        // a popup of the session's, or one of its group (as views once were)
+        if name.starts_with("mallee-popup-") && (owner == session || !group.is_empty() && member_of == group)
+            && let Err(e) = run(&["kill-session", "-t", &format!("={name}")])
+                && exists(name) {
+                    return Err(format!("close popup for {session}: {e}"));
+                }
+    }
+    run(&["kill-session", "-t", &format!("={session}")]).map(|_| ()).map_err(|e| format!("kill session {session}: {e}"))
+}
+
+pub fn rename(session: &str, to: &str) -> Result<(), String> {
+    if session == to || !exists(session) {
+        return Ok(());
+    }
+    run(&["rename-session", "-t", &format!("={session}"), to]).map(|_| ()).map_err(|e| format!("rename session {session}: {e}"))
+}
+
+/// When the session was started; None when there is none.
+pub fn created(session: &str) -> Option<std::time::SystemTime> {
+    let secs: u64 = run(&["display-message", "-p", "-t", &target(session, ""), "#{session_created}"]).ok()?.trim().parse().ok()?;
+    Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+}
+
+fn no_terminal(session: &str) -> Result<(), String> {
+    use std::io::IsTerminal;
+    if std::io::stdout().is_terminal() { Ok(()) } else { Err(format!("there is no terminal here to attach {session} to: `tmux attach -t {session}` from one")) }
+}
+
+/// The tty of the client showing a pane, None when none does.
+fn client_of_pane(pane: &str) -> Option<String> {
+    if pane.is_empty() {
+        return None;
+    }
+    run(&["list-clients", "-F", "#{client_tty} #{pane_id}"]).ok()?.lines().find_map(|l| l.split_once(' ').filter(|(_, id)| *id == pane).map(|(tty, _)| tty.to_string()))
+}
+
+/// Whether this runs in tmux's pane itself (its tty is this one's), not only under $TMUX.
+fn inside_tmux() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let (Ok(_), Ok(pane)) = (std::env::var("TMUX"), std::env::var("TMUX_PANE")) else { return false };
+    let Ok(tty) = run(&["display-message", "-p", "-t", &pane, "#{pane_tty}"]) else { return false };
+    match (std::fs::metadata(tty.trim()), std::fs::metadata("/dev/stdout")) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
+/// This process becomes tmux showing the session: switched to in the client this runs in,
+/// attached otherwise. Returns only when it could not.
+pub fn attach(session: &str) -> Result<(), String> {
+    use std::os::unix::process::CommandExt;
+    // switching a client needs no terminal of this process's own (mallee runs this piped)
+    let t = format!("={session}");
+    let var = |k| std::env::var(k).unwrap_or_default();
+    let mut c = tmux();
+    if let Some(tty) = client_of_pane(&var("MALLEE_TMUX_PANE")) {
+        c.args(["switch-client", "-c", &tty, "-t", &t]);
+    } else if !var("TMUX").is_empty() && var("TMUX_PANE").is_empty() {
+        c.args(["switch-client", "-t", &t]);
+    } else if inside_tmux() {
+        c.args(["switch-client", "-t", &t]);
+        c.args(client_of_pane(&var("TMUX_PANE")).map(|tty| ["-c".to_string(), tty]).into_iter().flatten());
+    } else {
+        no_terminal(session)?;
+        c.args(["attach-session", "-t", &t]).env_remove("TMUX").env_remove("TMUX_PANE");
+    }
+    Err(format!("tmux: {}", crate::at::command(&c).exec()))
+}
+
+/// Attached through a session of the session's own group, `<session>-<view>`: the same windows,
+/// but its own size and its own front window, so a small screen beside a large one shrinks nothing and
+/// changes no one's window. The view goes when this lets go.
+pub fn attach_view(session: &str, view: &str) -> Result<(), String> {
+    no_terminal(session)?;
+    let own = format!("{session}-{view}");
+    if !exists(&own) {
+        run(&["new-session", "-d", "-s", &own, "-t", &format!("={session}")]).map_err(|e| format!("open a {view} view of {session}: {e}"))?;
+    }
+    let done = crate::at::command(tmux().args(["-u", "attach-session", "-t", &format!("={own}")]).env_remove("TMUX").env_remove("TMUX_PANE")).status();
+    let _ = run(&["kill-session", "-t", &format!("={own}")]);
+    done.map(|_| ()).map_err(|e| format!("tmux: {e}"))
+}
+
+/// Shown its window `window`, else no such window.
+pub fn select_window(session: &str, window: &str) -> Result<(), String> {
+    run(&["select-window", "-t", &target(session, window)]).map(|_| ()).map_err(|e| format!("no window {window} in {session}: {e}"))
+}
+
+/// The session's windows shown in a session of their own, opened in this terminal: every window
+/// but an editor's (and the one this runs in), a shell made when none is left; a window made in it
+/// goes to the session too. The popup goes when it is let go.
+pub fn attach_popup(session: &str, dir: &str) -> Result<(), String> {
+    no_terminal(session)?;
+    let t = format!("={session}");
+    let socket = run(&["display-message", "-p", "-t", &format!("{t}:"), "#{socket_path}"])?.trim().to_string();
+    let mut parent = String::new();
+    if let Ok(me) = std::env::var("TMUX_PANE") {
+        parent = run(&["display-message", "-p", "-t", &me, "#{window_id}"]).map(|o| o.trim().to_string()).unwrap_or_default();
+        if !parent.is_empty() {
+            let _ = run(&["set-option", "-w", "-t", &format!("{t}:{parent}"), "@mallee_editor", "1"]);
+        }
+    }
+    let mut windows: Vec<(String, bool)> = vec![];
+    for line in run(&["list-panes", "-s", "-t", &t, "-F", "#{window_id}|#{pane_current_command}|#{@mallee_editor}"])?.lines() {
+        let f: Vec<&str> = line.splitn(3, '|').collect();
+        let [window, command, ..] = f[..] else { continue };
+        let blocked = f.get(2) == Some(&"1") || window == parent || command == "nvim" || command == "vim";
+        match windows.iter_mut().find(|(w, _)| w == window) {
+            Some((_, b)) => *b |= blocked,
+            None => windows.push((window.to_string(), blocked)),
+        }
+    }
+    let selected = match windows.iter().find(|(_, b)| !b) {
+        Some((w, _)) => w.clone(),
+        None => {
+            let w = run(&["new-window", "-d", "-P", "-F", "#{window_id}", "-t", &format!("{t}:"), "-n", "shell", "-c", dir])?.trim().to_string();
+            mark(&w, &crate::session::What { kind: crate::session::Kind::Shell, label: String::new() })?;
+            windows.push((w.clone(), false));
+            w
+        }
+    };
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let view = format!("mallee-popup-{}-{stamp}", std::process::id());
+    let vt = format!("={view}");
+    let holder = run(&["new-session", "-d", "-P", "-F", "#{window_id}", "-s", &view, "-n", "mallee-popup-holder", "-c", dir])?.trim().to_string();
+    let shown = (|| {
+        for (w, _) in windows.iter().filter(|(_, b)| !b) {
+            run(&["link-window", "-a", "-s", &format!("{t}:{w}"), "-t", &format!("{vt}:")])?;
+        }
+        let hook = format!("run-shell \"tmux -u link-window -ad -s '#{{window_id}}' -t '{t}:'\"");
+        let kill = format!("kill-session -t {vt}");
+        for args in [
+            vec!["select-window", "-t", &format!("{vt}:{selected}")],
+            vec!["kill-window", "-t", &format!("{vt}:{holder}")],
+            vec!["set-option", "-t", &format!("{vt}:"), "@mallee_popup_of", session],
+            vec!["set-option", "-t", &format!("{vt}:"), "detach-on-destroy", "on"],
+            vec!["set-hook", "-t", &format!("{vt}:"), "after-new-window", &hook],
+            vec!["set-hook", "-t", &format!("{vt}:"), "client-detached", &kill],
+        ] {
+            run(&args)?;
+        }
+        crate::at::command(tmux().args(["-S", &socket, "attach-session", "-t", &vt]).env("TMUX", "").env("TMUX_PANE", "")).status().map(|_| ()).map_err(|e| format!("tmux: {e}"))
+    })();
+    let _ = run(&["kill-session", "-t", &vt]);
+    shown
+}
+
+/// The session's windows, by name.
+pub fn windows(session: &str) -> Result<Vec<String>, String> {
+    listed(&["list-windows", "-t", &format!("={session}"), "-F", "#{window_name}"]).map(|o| o.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect())
+}
+
+/// tmux's own name for a window (@12), which it keeps wherever it stands: by its name, its number,
+/// or the front one for ""; None when there is none. (display-message falls back to the front
+/// window for one that is not there, so the windows are listed instead.)
+pub fn window_id(session: &str, window: &str) -> Option<String> {
+    let out = run(&["list-windows", "-t", &format!("={session}"), "-F", "#{window_index}\t#{window_name}\t#{window_active}\t#{window_id}"]).ok()?;
+    out.lines().find_map(|l| {
+        let [index, name, active, id] = l.splitn(4, '\t').collect::<Vec<_>>()[..] else { return None };
+        let this = if window.is_empty() { active == "1" } else { name == window || index == window };
+        this.then(|| id.to_string())
+    })
+    // "^": the first window, as tmux says it
+    .or_else(|| if window == "^" { out.lines().next()?.rsplit('\t').next().map(String::from) } else { None })
+}
+
+/// The pane a window is said by (its active one); None when there is no such window.
+pub fn window_pane(session: &str, window: &str) -> Option<String> {
+    let id = window_id(session, window)?;
+    run(&["display-message", "-p", "-t", &id, "#{pane_id}"]).ok().map(|o| o.trim().to_string()).filter(|o| !o.is_empty())
+}
+
+/// What a session is styled with: tmux's palette, so a light or dark terminal colours it.
+const SESSION_STYLE: [(&str, &str); 6] = [("status", "on"), ("status-position", "bottom"), ("status-justify", "left"), ("status-style", "fg=default,bg=default"), ("status-left", " #[fg=default,bold]#S#[default]  "), ("status-left-length", "40")];
+
+/// What tmux calls a pane, and a window it names after its active pane: its label; else "shell",
+/// or the command it runs, and its folder. A format, so tmux shows it as the pane goes.
+pub const TITLE: &str = "#{?@mallee_label,#{@mallee_label},#{?#{m/r:^-?(zsh|bash|sh|fish|dash)$,#{pane_current_command}},shell,#{pane_current_command}} · #{b:pane_current_path}}";
+
+fn window_style() -> [(&'static str, String); 9] {
+    [
+        ("window-status-style", "fg=default,bg=default".into()),
+        ("window-status-current-style", "fg=default,bg=default".into()),
+        ("window-status-format", " #[fg=colour8]#I:#W#F#[default] ".into()),
+        ("window-status-current-format", " #[fg=default,bold]#I:#W#F#[default] ".into()),
+        ("window-status-separator", " ".into()),
+        ("pane-border-style", "fg=colour8,bg=default".into()),
+        ("pane-active-border-style", "fg=default,bg=default".into()),
+        ("pane-border-format", format!(" {TITLE} ")),
+        ("automatic-rename-format", TITLE.into()),
+    ]
+}
+
+/// The right of a mallee session's status line: nothing to see, but `<mallee> status-line --quiet` run
+/// there every few seconds, which has the session remembered while it is in front. "" for a
+/// session on another machine, or a test's binary.
+pub fn quiet_status(mallee: &str, remote: bool) -> String {
+    if remote || mallee.is_empty() || mallee.ends_with(".test") {
+        return String::new();
+    }
+    format!("#({} status-line --quiet \"#{{pane_current_path}}\")", crate::quote(mallee))
+}
+
+/// tmux's commands that set a target's options (a window's or a session's), joined by `;`.
+fn setting(args: &mut Vec<String>, target: &str, window: bool, options: &[(&str, String)]) {
+    for (k, v) in options {
+        if !args.is_empty() {
+            args.push(";".into());
+        }
+        args.push("set-option".into());
+        if window {
+            args.push("-w".into());
+        }
+        args.extend(["-t".into(), target.into(), k.to_string(), v.clone()]);
+    }
+}
+
+/// mallee's look on this session and its windows only, `right` the right of its status line (see
+/// `quiet_status`): one ask of tmux.
+pub fn style(session: &str, right: &str) -> Result<(), String> {
+    let t = target(session, "");
+    let mut args = vec![];
+    let mut session_style: Vec<(&str, String)> = SESSION_STYLE.iter().map(|(k, v)| (*k, v.to_string())).collect();
+    session_style.push(("status-right", right.to_string()));
+    setting(&mut args, &t, false, &session_style);
+    for w in run(&["list-windows", "-t", &t, "-F", "#{window_id}"])?.split_whitespace() {
+        setting(&mut args, w, true, &window_style());
+    }
+    run(&args.iter().map(String::as_str).collect::<Vec<_>>()).map(|_| ()).map_err(|e| format!("style {session}: {e}"))
+}
+
+/// What a pane is, kept on it as its options @mallee_kind and @mallee_label.
+pub fn mark(pane: &str, what: &crate::session::What) -> Result<(), String> {
+    let mut args = vec!["set-option", "-p", "-t", pane, "@mallee_kind", what.kind.name()];
+    if !what.label.is_empty() {
+        args.extend([";", "set-option", "-p", "-t", pane, "@mallee_label", &what.label]);
+    }
+    run(&args).map(|_| ()).map_err(|e| format!("mark pane {pane} {}: {e}", what.kind.name()))
+}
+
+/// A window `window` of the session started, unless there is one, in `dir`, running argv (with
+/// `env`, NAME=value, in its environment): marked with what it is, and in mallee's look.
+pub fn start_window(session: &str, dir: &str, window: &str, env: Option<&str>, what: Option<&crate::session::What>, argv: &[String]) -> Result<(), String> {
+    if windows(session)?.iter().any(|w| w == window) {
+        return Ok(());
+    }
+    let t = format!("={session}");
+    let mut args = vec!["new-window", "-d", "-P", "-F", "#{pane_id}", "-t", &t, "-n", window, "-c", dir];
+    if let Some(e) = env {
+        args.extend(["-e", e]);
+    }
+    args.push("--");
+    args.extend(argv.iter().map(String::as_str));
+    let pane = run(&args).map_err(|e| format!("start {window} in {session}: {e}"))?.trim().to_string();
+    // a command that ends at once takes its pane with it: marked and styled as one ask, or not at all
+    let mut set: Vec<String> = vec![];
+    if let Some(w) = what {
+        set.extend(["set-option", "-p", "-t", &pane, "@mallee_kind", w.kind.name()].map(String::from));
+        if !w.label.is_empty() {
+            set.extend([";", "set-option", "-p", "-t", &pane, "@mallee_label", &w.label].map(String::from));
+        }
+    }
+    setting(&mut set, &target(session, window), true, &window_style());
+    let _ = run(&set.iter().map(String::as_str).collect::<Vec<_>>());
+    Ok(())
+}
+
+/// What a pane runs ended and argv started in its place, in `dir` (with `env` in its
+/// environment): the pane, its window and their marks stay.
+pub fn restart_pane(pane: &str, dir: &str, env: Option<&str>, argv: &[String]) -> Result<(), String> {
+    let mut args = vec!["respawn-pane", "-k", "-t", pane, "-c", dir];
+    if let Some(e) = env {
+        args.extend(["-e", e]);
+    }
+    args.push("--");
+    args.extend(argv.iter().map(String::as_str));
+    run(&args).map(|_| ()).map_err(|e| format!("start {} again: {e}", argv.join(" ")))
+}
+
+/// A window closed, if there is one: by name or number.
+pub fn kill_window(session: &str, window: &str) -> Result<(), String> {
+    let Some(id) = window_id(session, window) else { return Ok(()) };
+    run(&["kill-window", "-t", &id]).map(|_| ()).map_err(|e| format!("stop {window} in {session}: {e}"))
+}
+
+/// A window closed and `with` put in front in its place, in the session and in each view of it
+/// that had the closed one in front: one command to tmux, so no session shows a window of tmux's
+/// choosing between the two.
+pub fn replace_window(session: &str, window: &str, with: &str) -> Result<(), String> {
+    let closed = window_id(session, window).ok_or_else(|| format!("{session} has no window {window}"))?;
+    let group = run(&["display-message", "-p", "-t", &target(session, ""), "#{session_group}"]).map(|o| o.trim().to_string()).unwrap_or_default();
+    let mut args: Vec<String> = vec![];
+    for line in run(&["list-sessions", "-F", "#{session_name}|#{session_group}|#{window_id}"]).unwrap_or_default().lines() {
+        let f: Vec<&str> = line.splitn(3, '|').collect();
+        if let [name, member_of, front] = f[..]
+            && front == closed && (name == session || !group.is_empty() && member_of == group) {
+                args.extend(["select-window".into(), "-t".into(), format!("={name}:{with}"), ";".into()]);
+            }
+    }
+    args.extend(["kill-window".into(), "-t".into(), closed]);
+    run(&args.iter().map(String::as_str).collect::<Vec<_>>()).map(|_| ()).map_err(|e| format!("stop {window} in {session}: {e}"))
+}
+
+/// A window kept, with what its command printed, once the command ends; not kept, it is as tmux's
+/// own options say again.
+pub fn keep_on_exit(session: &str, window: &str, keep: bool) -> Result<(), String> {
+    let t = target(session, window);
+    let args = if keep { vec!["set-option", "-w", "-t", &t, "remain-on-exit", "on"] } else { vec!["set-option", "-w", "-u", "-t", &t, "remain-on-exit"] };
+    run(&args).map(|_| ()).map_err(|e| format!("keep {window} of {session}: {e}"))
+}
+
+/// Whether the command of a window kept on exit has ended.
+pub fn ended(session: &str, window: &str) -> bool {
+    window_id(session, window).is_some_and(|id| run(&["display-message", "-p", "-t", &id, "#{pane_dead}"]).is_ok_and(|o| o.trim() == "1"))
+}
+
+pub fn name_first_window(session: &str, window: &str) -> Result<(), String> {
+    run(&["rename-window", "-t", &format!("={session}:^"), window]).map(|_| ()).map_err(|e| format!("name {session}'s first window: {e}"))
+}
+
+const PANE: &str = "#{window_index}\t#{window_name}\t#{pane_pid}\t#{pane_current_command}\t#{window_activity}\t#{window_active}\t#{pane_id}\t#{@mallee_kind}\t#{@mallee_label}\t#{pane_title}";
+
+/// A pane of a session from its line of PANE's fields, split by tabs (a title last: it may have tabs too).
+fn session_pane(l: &str) -> Option<crate::session::Pane> {
+    let f: Vec<&str> = l.splitn(10, '\t').collect();
+    let [index, window, pid, command, activity, active, id, kind, label, title] = f[..] else { return None };
+    Some(crate::session::Pane {
+        index: index.parse().ok()?,
+        window: window.into(),
+        pid: pid.parse().ok()?,
+        command: command.into(),
+        activity: activity.parse().ok().map(|s| std::time::UNIX_EPOCH + std::time::Duration::from_secs(s)),
+        active: active == "1",
+        id: id.into(),
+        kind: kind.parse().ok(),
+        label: label.into(),
+        title: title.into(),
+    })
+}
+
+/// The session's panes.
+pub fn session_panes(session: &str) -> Result<Vec<crate::session::Pane>, String> {
+    Ok(listed(&["list-panes", "-s", "-t", &format!("={session}"), "-F", PANE])?.lines().filter_map(session_pane).collect())
+}
+
+/// Every session's panes, by session.
+pub fn all_session_panes() -> Result<std::collections::BTreeMap<String, Vec<crate::session::Pane>>, String> {
+    let mut all: std::collections::BTreeMap<String, Vec<crate::session::Pane>> = Default::default();
+    for l in listed(&["list-panes", "-a", "-F", &format!("#{{session_name}}\t{PANE}")])?.lines() {
+        if let Some((s, p)) = l.split_once('\t').and_then(|(s, rest)| Some((s, session_pane(rest)?))) {
+            all.entry(s.to_string()).or_default().push(p);
+        }
+    }
+    Ok(all)
+}
+
+/// A value kept on a window (a tmux window option, as @mallee_context), "" when there is none.
+pub fn window_option(session: &str, window: &str, name: &str) -> Result<String, String> {
+    run(&["show-options", "-w", "-q", "-v", "-t", &target(session, window), name]).map(|o| o.trim().to_string())
+}
+
+/// A value kept on a window; "" takes it off.
+pub fn set_window_option(session: &str, window: &str, name: &str, value: &str) -> Result<(), String> {
+    let t = target(session, window);
+    let args = if value.is_empty() { vec!["set-option", "-w", "-u", "-t", &t, name] } else { vec!["set-option", "-w", "-t", &t, name, value] };
+    run(&args).map(|_| ()).map_err(|e| format!("{name}: {e}"))
+}
+
+/// Whether tmux is here to run.
+pub fn available() -> bool {
+    crate::at::command(Command::new("tmux").args(["-u", "-V"])).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+}
+
+/// What a pane shows, with tmux's escapes for its colours when `escapes`, and `back` lines of
+/// what scrolled off above it.
+pub fn capture_back(pane: &str, escapes: bool, back: u32) -> Result<String, String> {
+    let mut args = vec!["capture-pane", "-p", "-t", pane];
+    if escapes {
+        args.push("-e");
+    }
+    let from = format!("-{back}");
+    if back > 0 {
+        args.extend(["-S", &from]);
+    }
+    run(&args).map_err(|e| format!("read {pane}: {e}"))
+}
+
+/// Types text as keys, a piece at a time (tmux refuses a command line over about 16 KB), each
+/// piece whole characters; no Enter.
+pub fn press(pane: &str, text: &str) -> Result<(), String> {
+    const PIECE: usize = 4096;
+    let mut rest = text;
+    while !rest.is_empty() {
+        let mut cut = rest.len().min(PIECE);
+        while !rest.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        run(&["send-keys", "-t", pane, "-l", "--", &rest[..cut]]).map_err(|e| format!("press in {pane}: {e}"))?;
+        rest = &rest[cut..];
+    }
+    Ok(())
+}
+
+/// Pastes text into the pane, a line break in it no Enter, and presses nothing after: through a
+/// buffer loaded from stdin, as tmux refuses a long command line.
+pub fn paste(pane: &str, text: &str) -> Result<(), String> {
+    use std::io::Write;
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let buffer = format!("mallee-send-{}-{stamp}", std::process::id());
+    let mut load = crate::at::command(tmux().args(["load-buffer", "-b", &buffer, "-"])).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| format!("tmux: {e}"))?;
+    load.stdin.take().map(|mut i| i.write_all(text.as_bytes())).transpose().map_err(|e| format!("paste to {pane}: {e}"))?;
+    let out = load.wait_with_output().map_err(|e| format!("tmux: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("paste to {pane}: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    run(&["paste-buffer", "-p", "-d", "-b", &buffer, "-t", pane]).map(|_| ()).map_err(|e| format!("paste to {pane}: {e}"))
+}
+
+/// Types text into a pane of the session, Enter after it when `enter`; a pane no longer the
+/// session's is refused, its id may have gone to something else.
+pub fn answer(session: &str, pane: &str, text: &str, enter: bool) -> Result<(), String> {
+    if run(&["display-message", "-p", "-t", pane, "#{session_name}"]).map(|o| o.trim().to_string()).as_deref() != Ok(session) {
+        return Err(format!("{session}: the pane that signalled is gone"));
+    }
+    press(pane, text)?;
+    if enter {
+        keys(pane, &["Enter"])?;
+    }
+    Ok(())
+}
+
+/// Starts this Mac's tmux server through launchd when none runs, before a session is started in
+/// it: macOS ends what an app started when the app quits, so a server started under mallee.app would
+/// take every session with it. One launchd started is no app's; the job is removed once the server
+/// is up, so launchd does not start it again. Elsewhere, nothing.
+fn up() {
+    // launchd is this Mac's; elsewhere tmux starts its server itself
+    if !crate::at::At::now().is_here() {
+        return;
+    }
+    if !cfg!(target_os = "macos") || run(&["list-sessions"]).is_ok() {
+        return;
+    }
+    let Some(path) = std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join("tmux")).find(|t| t.is_file())) else { return };
+    // its environment the caller's, as a server started here would have had (launchd's is bare), less what mallee hands a plugin
+    let env: Vec<String> = std::env::vars().filter(|(k, _)| !PLUGIN_CALL.contains(&k.as_str())).map(|(k, v)| format!("{k}={v}")).collect();
+    let label = format!("dev.mallee.tmux.{}", std::process::id());
+    let socket: Vec<String> = named_socket().map(|s| vec!["-S".into(), s]).unwrap_or_default();
+    let ok = Command::new("/bin/launchctl").args(["submit", "-l", &label, "--", "/usr/bin/env", "-i"]).args(&env).arg(&path).args(&socket).args(["-u", "new-session", "-d", "-s", "_mallee-up", "sleep 10"]).status().is_ok_and(|s| s.success());
+    if !ok {
+        return;
+    }
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while std::time::Instant::now() < until && !exists("_mallee-up") {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let _ = Command::new("/bin/launchctl").args(["remove", &label]).status();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn said_whole_with_its_enter_in_one_call() {
+        let sock = std::env::temp_dir().join(format!("mallee-mux-say-{}", std::process::id()));
+        let sock = sock.to_string_lossy().to_string();
+        // SAFETY: only this test names a socket; the others start no tmux
+        unsafe { std::env::set_var("MALLEE_MUX_TMUX_SOCKET", &sock) };
+        run(&["new-session", "-d", "-s", "t", "-x", "80", "-y", "10", "cat"]).unwrap();
+        let pane = run(&["display", "-p", "-t", "t", "#{pane_id}"]).unwrap().trim().to_string();
+        // Leaving a quiet pane stops the reader without needing one last change to its screen.
+        let current = std::sync::Arc::new(());
+        let reading = std::sync::Arc::downgrade(&current);
+        let quiet = crate::Mux::Tmux.watch_while(&pane, std::time::Duration::from_millis(50), move || reading.strong_count() > 0);
+        quiet.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        drop(current);
+        assert_eq!(quiet.recv_timeout(std::time::Duration::from_secs(2)), Err(std::sync::mpsc::RecvTimeoutError::Disconnected));
+        let screens = crate::Mux::Tmux.watch(&pane, std::time::Duration::from_millis(50));
+        // past tmux's command line (which said "command too long"); the tty cuts what cat reads of it
+        let long = format!("{}end;", "x".repeat(20_000));
+        for (agent, text) in [("pi", "hello; there"), ("pi", "ends;"), ("codex", "two\nlines"), ("pi", long.as_str())] {
+            say(&pane, agent, text).unwrap();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let screen = run(&["capture-pane", "-p", "-J", "-S", "-", "-t", &pane]).unwrap();
+        // hidden, it leaves its session and runs on; shown, it is back there
+        let session_of = |p: &str| run(&["display", "-p", "-t", p, "#{session_name}"]).unwrap().trim().to_string();
+        hide(&pane).unwrap();
+        assert_eq!(session_of(&pane), HIDDEN);
+        say(&pane, "pi", "while hidden").unwrap();
+        show(&pane).unwrap();
+        assert_eq!(session_of(&pane), "t");
+        assert!(run(&["has-session", "-t", "=_hidden"]).is_err(), "the hidden session goes with its last window");
+        // watched, the screens come as they change, and stop once the pane is gone
+        let streamed: Vec<String> = screens.try_iter().collect();
+        assert!(streamed.len() > 1 && streamed.iter().any(|s| s.contains("hello; there")), "{streamed:?}");
+        let _ = run(&["kill-server"]);
+        assert!(screens.recv_timeout(std::time::Duration::from_secs(2)).is_err(), "the stream ends with its pane");
+        unsafe { std::env::remove_var("MALLEE_MUX_TMUX_SOCKET") };
+        // cat echoes each line as typed and again as it reads it at Enter (a pasted line break too)
+        assert_eq!((screen.matches("hello; there").count(), screen.matches("ends;").count(), screen.matches("lines").count()), (2, 2, 2), "{screen}");
+    }
+
+    #[test]
+    fn a_word_is_quoted_for_tmuxs_parser() {
+        assert_eq!(super::quoted("%12"), "%12");
+        assert_eq!(super::quoted("-t"), "-t");
+        assert_eq!(super::quoted("#{pane_title}"), "'#{pane_title}'");
+        assert_eq!(super::quoted("it's a; b"), "'it'\\''s a; b'");
+        assert_eq!(super::quoted(""), "''");
+    }
+
+    #[test]
+    fn images_go_before_the_words() {
+        let img = std::env::temp_dir().join(format!("mallee-mux-test-{}.png", std::process::id()));
+        std::fs::write(&img, "x").unwrap();
+        let p = img.to_string_lossy().to_string();
+        let (i, w) = images(&format!("what is {p} this?\nsee /no/such.png"));
+        std::fs::remove_file(&img).unwrap();
+        assert_eq!(i, [p]);
+        assert_eq!(w, "what is this?\nsee /no/such.png");
+        assert_eq!(images("plain words"), (vec![], "plain words".into()));
+    }
+}
+
+/// The client kept for `run`: opened on the first ask that finds a server running, opened again when
+/// it was lost (the server gone and back).
+static ASKED: std::sync::Mutex<Option<Control>> = std::sync::Mutex::new(None);
+
+/// The kept control client let go of, detached as a client asks (see Control's drop): a program that kept one
+/// calls this before it ends, as a client lost at its exit crashes tmux 3.7b's server.
+pub fn let_go() {
+    drop(ASKED.lock().unwrap_or_else(|e| e.into_inner()).take());
+}
+
+/// `args` asked through the kept control client: None where it cannot be (another machine, a line
+/// break, no server yet: a control client would start one), so the caller starts tmux instead.
+fn through_control(args: &[&str]) -> Option<Result<String, String>> {
+    // only what a mallee asks again and again, each naming what it is of (a client is attached to a
+    // session of its own, so one naming nothing would be of that); a ; alone chains commands, each
+    // answered in a block of its own: asked as a program
+    let named = args.iter().any(|a| matches!(*a, "-t" | "-a" | "-g"));
+    let again = matches!(args.first(), Some(&("display" | "display-message" | "capture-pane" | "list-panes" | "show-options" | "show" | "set-option" | "has-session")));
+    if !again || !named || !crate::at::At::now().is_here() || args.iter().any(|a| a.contains(['\n', '\r']) || *a == ";") {
+        return None;
+    }
+    // a program asking once or twice (mallee-mux's command) has no use for a client: kept from the 4th ask
+    static ASKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    if ASKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3 {
+        return None;
+    }
+    let mut kept = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    if kept.is_none() {
+        // a server already running (a client would start one), its sessions there to attach to
+        spawned(&["has-session"]).ok()?;
+        *kept = Some(Control::open()?);
+    }
+    let line = args.iter().map(|a| quoted(a)).collect::<Vec<_>>().join(" ");
+    match kept.as_mut()?.ask(&line) {
+        Some(said) => Some(said),
+        // lost (the server gone): asked as a program, and a client opened again next time
+        None => {
+            *kept = None;
+            None
+        }
+    }
+}
+
+/// A word as tmux's command parser takes it whole: single-quoted (no #{…}, ; or space read), a ' in
+/// it closed, escaped and opened again.
+fn quoted(a: &str) -> String {
+    if !a.is_empty() && a.chars().all(|c| c.is_ascii_alphanumeric() || "_-%@./:=,+".contains(c)) && !a.starts_with('-') || a.starts_with('-') && a.len() <= 3 && a[1..].chars().all(|c| c.is_ascii_alphabetic()) {
+        return a.to_string();
+    }
+    format!("'{}'", a.replace('\'', "'\\''"))
+}
+
+/// The session a control client attaches to, so that no one's session reads as watched while a pane is.
+const WATCH: &str = "_watch";
+
+/// One tmux control client kept open (`tmux -C`): panes captured again and again without starting tmux
+/// each time. It attaches to a session of its own (an idle `cat`), sizing nothing (not read-only: tmux takes it for the client of commands that name none, and a read-only one refuses them).
+pub struct Control {
+    child: std::process::Child,
+    out: std::io::BufReader<std::process::ChildStdout>,
+}
+
+impl Control {
+    pub fn open() -> Option<Control> {
+        use std::io::BufRead;
+        // started, not asked through the kept client: it is opened while that is held
+        if spawned(&["has-session", "-t", &format!("={WATCH}")]).is_err() {
+            spawned(&["new-session", "-d", "-s", WATCH, "-x", "20", "-y", "5", "cat"]).ok()?;
+        }
+        let to = format!("={WATCH}");
+        let mut child = crate::at::command(tmux().args(["-C", "attach", "-t", &to, "-f", "no-output,ignore-size"])).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+        let mut out = std::io::BufReader::new(child.stdout.take()?);
+        // attach answers first, with nothing
+        let mut line = String::new();
+        while !line.starts_with("%end") && !line.starts_with("%error") {
+            line.clear();
+            if out.read_line(&mut line).ok()? == 0 {
+                return None;
+            }
+        }
+        let mut c = Control { child, out };
+        // gone once its last client is (set from one attached, on its own session: on one none is
+        // attached to tmux ends it at once; and set-option takes no =name), so it keeps no server up,
+        // nor shows in a list, after the last mallee
+        c.ask("set-option destroy-unattached on")?.ok()?;
+        Some(c)
+    }
+
+    /// The pane's screen, as `capture` says it; None when the client is gone, or the pane.
+    pub fn capture(&mut self, pane: &str) -> Option<String> {
+        self.ask(&format!("capture-pane -p -J -t {pane}"))?.ok()
+    }
+
+    /// A command line asked: what it printed, or what tmux said went wrong; None when the client is gone.
+    pub fn ask(&mut self, line: &str) -> Option<Result<String, String>> {
+        use std::io::Write;
+        writeln!(self.child.stdin.as_mut()?, "{line}").ok()?;
+        control_answer(&mut self.out)
+    }
+}
+
+/// One answer read off a control client: what is between a %begin and the %end (or %error) with its numbers.
+/// A screen captured can hold a line starting %end; ended there, every answer after would be the one before.
+/// A block whose flags are not 1 is no answer (a hook's command, as window-layout-changed runs): skipped,
+/// or every answer after would be the one before it too.
+fn control_answer(out: &mut impl std::io::BufRead) -> Option<Result<String, String>> {
+    let mut said: Option<(String, String)> = None;
+    loop {
+        let mut got = String::new();
+        if out.read_line(&mut got).ok()? == 0 {
+            return None;
+        }
+        let tail = |w: &str| got.strip_prefix(w).map(|r| r.trim_end().to_string());
+        match &mut said {
+            None => {
+                // a notification between answers
+                if let Some(n) = tail("%begin ") {
+                    said = Some((n, String::new()));
+                }
+            }
+            Some((n, s)) if tail("%end ").as_ref() == Some(n) || tail("%error ").as_ref() == Some(n) => {
+                if n.ends_with(" 1") {
+                    let s = std::mem::take(s);
+                    return Some(if got.starts_with("%end") { Ok(s) } else { Err(s.trim().to_string()) });
+                }
+                said = None;
+            }
+            Some((_, s)) => s.push_str(&got),
+        }
+    }
+}
+
+#[test]
+fn an_answer_ends_at_its_own_end() {
+    let mut out = std::io::Cursor::new("%sessions-changed\n%begin 9 41 1\nshell$ x\n%end 1 2 1\nmore\n%end 9 41 1\n%begin 9 42 1\nno such pane\n%error 9 42 1\n");
+    assert_eq!(control_answer(&mut out), Some(Ok("shell$ x\n%end 1 2 1\nmore\n".into())));
+    assert_eq!(control_answer(&mut out), Some(Err("no such pane".into())));
+    assert_eq!(control_answer(&mut out), None);
+    let mut out = std::io::Cursor::new("%begin 9 43 0\n%end 9 43 0\n%begin 9 44 1\n%2\n%end 9 44 1\n");
+    assert_eq!(control_answer(&mut out), Some(Ok("%2\n".into())));
+}
+
+impl Drop for Control {
+    // detached as a client asks, then let go: tmux 3.7b's server crashes (server_client_get_pane) when an
+    // attached control client is lost by being killed, taking every session with it
+    fn drop(&mut self) {
+        use std::io::{BufRead, Write};
+        if let Some(i) = self.child.stdin.as_mut()
+            && writeln!(i, "detach-client").and_then(|_| i.flush()).is_ok()
+        {
+            drop(self.child.stdin.take());
+            // its %exit, then the end of what it says
+            let mut line = String::new();
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
+            while std::time::Instant::now() < until && self.out.read_line(&mut line).is_ok_and(|n| n > 0) {
+                line.clear();
+            }
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}

@@ -1,0 +1,137 @@
+//! mallee's sessions in tmux: each worktree has one of mallee's, mallee-<folder>-<hash>; its agents' panes are mallee-mux's (mux.rs). And tmux as the terminal mallee is
+//! shown in (switch-client, a popup), through `run`.
+
+pub use mallee_mux::tmux::run;
+
+/// Interactive attachments must use the same server as mallee-mux's session creation.
+pub fn attach_command(session: &str) -> std::process::Command {
+    let mut cmd = std::process::Command::new("tmux");
+    cmd.arg("-u");
+    if let Some(socket) = std::env::var_os("MALLEE_MUX_TMUX_SOCKET").filter(|s| !s.is_empty()) {
+        cmd.arg("-S").arg(socket);
+    }
+    cmd.args(["attach", "-t", &format!("={session}")]);
+    cmd
+}
+
+/// A temporary view keeps the agent in its original window, even across tmux servers.
+pub fn agent_screen(pane: &str, beside: bool) -> Result<std::process::Command, String> {
+    if pane.is_empty() { return Err("Start an agent first".into()); }
+    let target = run(&["display-message", "-p", "-t", pane, "#{socket_path}\t#{window_id}\t#{pane_id}"])?;
+    let mut fields = target.trim_end().rsplitn(3, '\t');
+    let (Some(id), Some(window), Some(socket)) = (fields.next(), fields.next(), fields.next()) else {
+        return Err("The agent's terminal is no longer open".into());
+    };
+    if id != pane || window.is_empty() { return Err("The agent's terminal changed".into()); }
+    let view = format!("mallee-native-{}-{}", std::process::id(), if beside { "split" } else { "full" });
+    if beside && run(&["has-session", "-t", &format!("={view}")]).is_ok() {
+        return Err("Agent terminal already open · Open in Chat closes its view".into());
+    }
+    let back = if beside { "Open in Chat" } else { "Back to Mallee" };
+    let mut cmd = std::process::Command::new("tmux");
+    // Link only the agent's window. Grouping the chat window too recursively shrinks a nested tmux.
+    cmd.env_remove("TMUX").env_remove("TMUX_PANE")
+        .args(["-u", "-S", socket, "new-session", "-s", &view, "-n", "mallee-screen", "/bin/cat",
+            ";", "set-option", "-t", &view, "status", "on",
+            ";", "set-option", "-t", &view, "status-style", "default",
+            ";", "set-option", "-t", &view, "status-format[0]", &format!("#[range=left,bold,fg=cyan]  ‹ {back}  F12 · Ctrl+\\#[norange,default] "),
+            ";", "set-option", "-t", &view, "mouse", "on",
+            ";", "set-option", "-t", &view, "destroy-unattached", "on",
+            ";", "bind-key", "-T", "mallee-native", "C-\\", "detach-client",
+            ";", "bind-key", "-T", "mallee-native", "F12", "detach-client",
+            ";", "bind-key", "-T", "mallee-native", "MouseDown1StatusLeft", "detach-client",
+            ";", "set-option", "-t", &view, "key-table", "mallee-native",
+            ";", "link-window", "-k", "-s", window, "-t", &format!("={view}:^"),
+            ";", "select-pane", "-t", pane]);
+    Ok(cmd)
+}
+
+pub fn terminal(pane: &str) -> Option<crate::terminal_link::Shell> {
+    if !pane.strip_prefix('%').is_some_and(|id| id.parse::<u32>().is_ok()) || crate::mux::under() != mallee_mux::Mux::Tmux { return None; }
+    // A Mallee-launched agent owns its pane. A manually launched agent only
+    // owns the foreground job and the pane survives it.
+    let format = format!("#{{@mallee_started}}\t{}", crate::terminal_link::FORMAT);
+    // display-message follows the attached client to a linked native view.
+    // Only the original window identifies the checkout and shell.
+    let filter = format!("#{{==:#{{pane_id}},{pane}}}");
+    let rows = run(&["list-panes", "-a", "-f", &filter, "-F", &format]).ok()?;
+    let row = rows.lines().filter_map(|l| l.strip_prefix('\t')).find(|l| !l.starts_with("mallee-native-"))?;
+    crate::terminal_link::Shell::parse(row).filter(|sh| sh.pane == pane && sh.group != 0)
+}
+
+// The dim suggestion and a real draft can contain identical words, even with
+// the cursor at column two. Read the attributes before pasting into the prompt.
+pub fn check_draft(pane: &str, agent: &str) -> Result<(), String> {
+    if !matches!(agent, "claude" | "codex") { return Ok(()); }
+    let screen = run(&["capture-pane", "-p", "-e", "-t", pane])?;
+    if has_draft(&screen) {
+        return Err("Unsent text in Terminal · ⌃\\ to finish or clear it".into());
+    }
+    Ok(())
+}
+
+/// What claude gave back to its prompt, stopped before it answered, cleared so the next words can be
+/// typed: ⌃U a line at a time (it empties a line, then joins it to the one before; ⌃C would arm its
+/// exit), looked at again after each.
+pub fn clear_draft(pane: &str) -> Result<(), String> {
+    // ponytail: up to 64 lines of it; longer is left, said as unsent text when next typed
+    for _ in 0..64 {
+        if !has_draft(&run(&["capture-pane", "-p", "-e", "-t", pane])?) { return Ok(()); }
+        run(&["send-keys", "-t", pane, "C-u", "C-u"])?;
+        std::thread::sleep(std::time::Duration::from_millis(80));
+    }
+    Err("Unsent text in Terminal · ⌃\\ to finish or clear it".into())
+}
+
+fn has_draft(screen: &str) -> bool {
+    let mut lines = screen.lines().rev();
+    let rule = |l: &str| l.contains("────────") || l.contains("━━━━━━━━");
+    if !lines.any(rule) { return false; }
+    let mut continuation = false;
+    for line in lines.take_while(|l| !rule(l)) {
+        if let Some((_, rest)) = line.split_once(['❯', '›']) {
+            let mut rest = rest.trim_start();
+            while let Some(sgr) = rest.strip_prefix("\x1b[").and_then(|s| s.split_once('m')) {
+                if matches!(sgr.0, "2" | "0;2") || sgr.0.starts_with("2;") { return continuation; }
+                rest = sgr.1.trim_start();
+            }
+            return continuation || !rest.is_empty();
+        }
+        continuation |= !line.trim().is_empty();
+    }
+    false
+}
+
+/// The session mallee keeps a worktree's agents in.
+pub fn session(root: &str) -> String {
+    let base: String = root.rsplit('/').next().unwrap_or("mallee").chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' }).collect();
+    let hash = root.bytes().fold(5381u32, |h, b| h.wrapping_mul(33) ^ b as u32);
+    format!("mallee-{base}-{:06x}", hash & 0xffffff)
+}
+
+pub use mallee_driver::quote;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_drafts_and_suggestions_are_distinct() {
+        let occupied = |prompt| has_draft(&format!("› old message\n────────\n{prompt}\n────────\n  shortcuts"));
+        assert!(!occupied("\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m"));
+        assert!(!occupied("❯\u{a0}\x1b[2mTry editing the file\x1b[0m"));
+        assert!(!occupied("❯\u{a0}"));
+        assert!(occupied("› Ask Codex to do anything"));
+        assert!(occupied("❯\u{a0}BLUE-Q16"));
+        assert!(occupied("› \n  second line"));
+        assert!(occupied("❯ \x1b[38;2;42;42;42mUser text"));
+    }
+
+    #[test]
+    fn a_session_a_worktree() {
+        assert!(session("/Users/x/src/shop").starts_with("mallee-shop-"));
+        assert_ne!(session("/a/shop"), session("/b/shop"));
+        assert_eq!(quote("--model"), "--model");
+        assert_eq!(quote("it's here"), "'it'\\''s here'");
+    }
+}

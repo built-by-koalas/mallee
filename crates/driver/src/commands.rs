@@ -1,0 +1,170 @@
+//! Each agent's own `/` commands (the ones built into it, and the skills and commands it finds
+//! on disk) and its flags for what it may do without asking.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// Built-in commands each agent has, typed into it as they are.
+// ponytail: a fixed list per agent; plugin and unknown commands still pass through when typed.
+pub fn builtins(agent: &str) -> &'static [(&'static str, &'static str)] {
+    match agent {
+        "claude" => &[
+            ("compact", "summarise the conversation to free context"),
+            ("clear", "start a new conversation"),
+            ("context", "what fills the context"),
+            ("cost", "what this conversation cost"),
+            ("usage", "plan usage"),
+            ("review", "review a pull request"),
+            ("init", "write a CLAUDE.md"),
+            ("memory", "edit memory files"),
+            ("mcp", "MCP servers"),
+            ("agents", "subagents"),
+            ("permissions", "tool permissions"),
+            ("rewind", "go back to an earlier point"),
+            ("todos", "the to-do list"),
+            ("status", "version, model, account"),
+            ("export", "export the conversation"),
+            ("add-dir", "add a working folder"),
+        ],
+        "codex" => &[
+            ("compact", "summarise the conversation to free context"),
+            ("new", "start a new conversation"),
+            ("diff", "show the git diff"),
+            ("review", "review the changes"),
+            ("status", "session, model, token use"),
+            ("init", "write an AGENTS.md"),
+            ("approvals", "what runs without asking"),
+            ("mcp", "MCP tools"),
+            ("mention", "mention a file"),
+        ],
+        "pi" => &[
+            ("compact", "summarise the conversation to free context"),
+            ("new", "start a new session"),
+            ("tree", "the session tree"),
+            ("fork", "fork the session"),
+            ("session", "session info"),
+            ("export", "export the session"),
+            ("copy", "copy the last reply"),
+            ("reload", "reload extensions, skills, prompts"),
+        ],
+        "opencode" => &[
+            ("compact", "summarise the conversation to free context"),
+            ("new", "start a new session"),
+            ("undo", "undo the last message"),
+            ("redo", "redo it"),
+            ("share", "share the session"),
+            ("export", "export the session"),
+            ("details", "show tool details"),
+        ],
+        _ => &[],
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Skill {
+    pub name: String,
+    pub about: String,
+}
+
+/// Where each agent finds skills (folders with a SKILL.md) and commands
+/// (markdown files), user-wide then in the worktree.
+fn places(agent: &str, root: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+    let h = |p: &str| home.join(p);
+    let r = |p: &str| root.join(p);
+    match agent {
+        "claude" => (
+            vec![h(".claude/skills"), r(".claude/skills")],
+            vec![h(".claude/commands"), r(".claude/commands")],
+        ),
+        "codex" => (
+            vec![h(".codex/skills"), h(".agents/skills"), r(".codex/skills"), r(".agents/skills")],
+            vec![h(".codex/prompts")],
+        ),
+        "pi" => (
+            vec![h(".pi/agent/skills"), h(".agents/skills"), r(".pi/skills"), r(".agents/skills")],
+            vec![h(".pi/agent/prompts"), r(".pi/prompts")],
+        ),
+        "opencode" => (
+            vec![h(".config/opencode/skills"), h(".claude/skills"), h(".agents/skills"), r(".opencode/skills"), r(".agents/skills")],
+            vec![h(".config/opencode/commands"), h(".config/opencode/command"), r(".opencode/commands")],
+        ),
+        _ => (vec![h(".agents/skills"), r(".agents/skills")], vec![]),
+    }
+}
+
+/// The skills and commands an agent has here, by name, each once (this computer's files, also
+/// when programs run on another machine).
+pub fn skills(agent: &str, root: &Path) -> Vec<Skill> {
+    let (skill_dirs, command_dirs) = places(agent, root);
+    let mut out: Vec<Skill> = Vec::new();
+    let mut add = |name: String, file: PathBuf| {
+        if !name.starts_with('.') && !out.iter().any(|s| s.name == name) {
+            let about = fs::read_to_string(&file).map(|t| description(&t)).unwrap_or_default();
+            out.push(Skill { name, about });
+        }
+    };
+    for dir in skill_dirs {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let file = entry.path().join("SKILL.md");
+            if file.is_file() {
+                add(entry.file_name().to_string_lossy().into_owned(), file);
+            }
+        }
+    }
+    for dir in command_dirs {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.extension().is_some_and(|e| e == "md") {
+                let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                add(name, path);
+            }
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+/// The `description:` of a markdown file's front matter, folded to one line.
+pub fn description(text: &str) -> String {
+    let Some(body) = text.strip_prefix("---\n") else { return String::new() };
+    let front = body.split("\n---").next().unwrap_or("");
+    let mut lines = front.lines();
+    while let Some(line) = lines.next() {
+        if let Some(rest) = line.strip_prefix("description:") {
+            let rest = rest.trim();
+            if !matches!(rest, ">" | ">-" | "|" | "|-" | "") {
+                return rest.trim_matches(['"', '\'']).to_string();
+            }
+            let folded: Vec<&str> = lines.take_while(|l| l.starts_with(' ')).map(str::trim).collect();
+            return folded.join(" ");
+        }
+    }
+    String::new()
+}
+
+/// What an agent may do without asking, named the same for every agent, and each agent's own flags for it.
+/// `ask` (or nothing) is the agent's default; a mode it has no flag for is refused, not ignored.
+pub const MODES: [&str; 4] = ["ask", "edits", "plan", "auto"];
+
+pub fn modes(agent: &str) -> &'static [&'static str] {
+    match agent {
+        "claude" => &MODES,
+        "codex" | "opencode" | "grok" => &["ask", "auto"],
+        _ => &["ask"],
+    }
+}
+
+pub fn mode_flags(agent: &str, mode: &str) -> Result<Vec<String>, String> {
+    let f = |x: &[&str]| Ok(x.iter().map(|s| s.to_string()).collect());
+    match (agent, mode) {
+        (_, "" | "ask") => Ok(Vec::new()),
+        ("claude", "edits") => f(&["--permission-mode", "acceptEdits"]),
+        ("claude", "plan") => f(&["--permission-mode", "plan"]),
+        ("claude", "auto") => f(&["--permission-mode", "auto"]),
+        ("codex", "auto") => f(&["--approve-for-me"]),
+        ("opencode", "auto") => f(&["--auto"]),
+        ("grok", "auto") => f(&["--always-approve"]),
+        _ => Err(format!("{agent} has no {mode} mode (it has {})", modes(agent).join(", "))),
+    }
+}

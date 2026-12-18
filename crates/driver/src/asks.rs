@@ -1,0 +1,688 @@
+//! What an agent's screen asks, read off the screen as mallee did (its asks.go,
+//! ported): a run of options with the agent's cursor on one, numbered
+//! ("❯ 1. Yes") or not ("❯ Yes, I trust this folder" over "Enter to confirm"),
+//! and the question above them. And answering one: a number where the
+//! options are numbered, else the cursor moved there and Enter.
+//!
+//! Nothing here knows where the screen is: what runs the agent reads it (`read`) and presses the
+//! keys said (`keys`, by tmux's names), as mallee-mux does.
+
+use crate::Asks;
+
+/// Lines that are a box's edges or claude's bar, not words.
+const FRAME: &[char] = &[' ', '\t', '│', '┃', '|', '─', '╭', '╮', '╰', '╯', '▔', '▁'];
+
+/// A line the agent's cursor is on, drawn with no number.
+fn listed(line: &str) -> Option<(usize, String)> {
+    let t = line.trim_start_matches([' ', '│', '|']);
+    for mark in ['❯', '›', '>', '▶'] {
+        if let Some(rest) = t.strip_prefix(mark) {
+            let rest = rest.trim_start();
+            let column = line.chars().count() - rest.chars().count();
+            let text = rest.trim_end_matches(FRAME).to_string();
+            return (!text.is_empty()).then_some((column, text));
+        }
+    }
+    None
+}
+
+/// A numbered option: whether the cursor is on it, its number, its words. grok draws its
+/// own as radio buttons, "┃  1 (○) Switch to Grok 4.7  Then send your prompt again": the
+/// filled one is the cursor's.
+fn numbered(line: &str) -> Option<(bool, usize, String)> {
+    let t = line.trim_start_matches([' ', '\t', '│', '┃', '|']);
+    let (cursor, t) = match t.chars().next() {
+        Some(c @ ('❯' | '›' | '>' | '▶')) => (true, t[c.len_utf8()..].trim_start()),
+        _ => (false, t),
+    };
+    let digits: String = t.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let rest = &t[digits.len()..];
+    if let Some((on, text)) = [("(●)", true), ("(○)", false)].iter().find_map(|(mark, on)| rest.trim_start().strip_prefix(mark).map(|r| (*on, r))) {
+        let text = text.trim().trim_end_matches(FRAME).to_string();
+        let n: usize = digits.parse().ok()?;
+        return (!text.is_empty()).then_some((cursor || on, n, text));
+    }
+    let rest = rest.strip_prefix('.').or_else(|| rest.strip_prefix(')'))?;
+    if digits.is_empty() || !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let text = rest.trim().trim_end_matches(FRAME).to_string();
+    Some((cursor, digits.parse().ok()?, text))
+}
+
+fn hint(line: &str) -> bool {
+    let l = line.to_lowercase();
+    l.contains("enter to") || l.contains("esc to") || l.contains("enter confirm") || l.contains("↑/↓ navigate") || l.contains("type your answer here") || l.contains("enter submit") || l.contains("enter continue") || l.contains("enter select")
+}
+
+fn drawn(line: &str) -> bool {
+    !line.trim_matches(FRAME).is_empty()
+}
+
+/// opencode's question for a permission: its title, what it would do, and its
+/// options side by side (Allow once   Always allow   Reject), ← → between them.
+fn opencode(screen: &str) -> Option<Asks> {
+    let lines: Vec<&str> = screen.lines().map(|l| l.trim_start_matches([' ', '┃']).trim_end()).collect();
+    let head = lines.iter().rposition(|l| l.contains("Permission required"))?;
+    let row = head + lines[head..].iter().position(|l| l.contains("Allow once") && l.contains("Reject"))?;
+    let what: Vec<&str> = lines[head + 1..row].iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+    let options: Vec<String> = lines[row].split("  ").map(str::trim).filter(|o| !o.is_empty()).take_while(|o| !o.contains("ctrl+") && !o.contains('⇆')).map(String::from).collect();
+    (options.len() >= 2).then(|| Asks { text: format!("Allow {}?", what.join(" ")), options, selected: 1, numbered: false, notes: Vec::new(), across: true, keys: Vec::new(), own: String::new(), ticked: Vec::new(), ..Default::default() })
+}
+
+/// A question whose options each end in the key that takes them, as grok asks whether a folder
+/// is trusted: "Yes, proceed    y" over "No, quit    n", the question a line ending in ? above.
+fn keyed(screen: &str) -> Option<Asks> {
+    let lines: Vec<&str> = screen.lines().collect();
+    let option = |l: &str| -> Option<(String, String)> {
+        let t = l.trim();
+        let (words, key) = t.rsplit_once("  ")?;
+        (key.trim().chars().count() == 1 && key.trim().chars().all(|c| c.is_ascii_alphanumeric()) && words.trim().contains(' ')).then(|| (words.trim().to_string(), key.trim().to_string()))
+    };
+    let last = lines.iter().rposition(|l| option(l).is_some())?;
+    let first = (0..=last).rev().take_while(|i| option(lines[*i]).is_some()).last()?;
+    if last - first < 1 || lines[last + 1..].iter().filter(|l| drawn(l)).count() > 3 {
+        return None;
+    }
+    let text = lines[..first].iter().rev().take(8).find(|l| l.trim().ends_with('?'))?.trim().to_string();
+    let (options, keys) = (first..=last).filter_map(|i| option(lines[i])).unzip();
+    Some(Asks { text, options, selected: 1, numbered: false, notes: Vec::new(), across: false, keys, own: String::new(), ticked: Vec::new(), ..Default::default() })
+}
+
+/// codex's review of hooks changed since it last ran them ("⚠ 7 hooks need review before they can
+/// run", "t trust all · enter review · esc close"): until it is answered, codex takes nothing.
+fn hooks_review(screen: &str) -> Option<Asks> {
+    let tail: Vec<&str> = screen.lines().rev().filter(|l| drawn(l)).take(3).collect();
+    if !tail.iter().any(|l| l.contains("t trust all") && l.contains("esc close")) {
+        return None;
+    }
+    let need = screen.lines().rev().find(|l| l.contains("need review before they can run")).map_or("hooks need review before they can run", |l| l.trim().trim_start_matches('⚠').trim());
+    Some(Asks {
+        text: format!("codex: {need} (mallee's own among them, changed by a newer mallee)"),
+        options: vec!["Trust them all".into(), "Close, and leave them off".into()],
+        selected: 1,
+        numbered: false,
+        notes: Vec::new(),
+        across: false,
+        keys: vec!["t".into(), "Escape".into()],
+        own: String::new(),
+        ticked: Vec::new(),
+        ..Default::default()
+    })
+}
+
+/// grok's approval of a step: radio options keyed by number, from 2 ("2 (●) Yes, proceed",
+/// "3 (○) No, reject"; "2/3:select" under them), the step it would take a "›" line above. An
+/// option with no key (always-approve) is not offered.
+fn grok_approval(screen: &str) -> Option<Asks> {
+    let lines: Vec<&str> = screen.lines().collect();
+    let last = lines.iter().rposition(|l| l.contains(":select") && l.contains("Tab:next option"))?;
+    let mut opts: Vec<(usize, String, bool)> = Vec::new();
+    for l in lines[..last].iter().rev().take(8) {
+        if let Some((on, n, text)) = numbered(l).filter(|(_, n, _)| *n > 0) {
+            opts.insert(0, (n, text, on));
+        }
+    }
+    if opts.len() < 2 {
+        return None;
+    }
+    let step = lines[..last].iter().rev().find_map(|l| l.trim_start_matches([' ', '┃']).strip_prefix('›').map(|t| t.trim().to_string())).unwrap_or_default();
+    let text = if step.is_empty() { "grok asks to go on".to_string() } else { format!("grok asks to: {step}") };
+    Some(Asks {
+        text,
+        selected: opts.iter().position(|o| o.2).unwrap_or(0) as u64 + 1,
+        keys: opts.iter().map(|o| o.0.to_string()).collect(),
+        options: opts.into_iter().map(|o| o.1).collect(),
+        numbered: false,
+        notes: Vec::new(),
+        across: false,
+        own: String::new(),
+        ticked: Vec::new(),
+        ..Default::default()
+    })
+}
+
+/// The question a screen ends with, when it shows one.
+pub fn on(screen: &str) -> Option<Asks> {
+    if let Some(a) = hooks_review(screen) {
+        return Some(a);
+    }
+    if let Some(a) = grok_approval(screen) {
+        return Some(a);
+    }
+    if let Some(a) = keyed(screen) {
+        return Some(a);
+    }
+    if let Some(a) = opencode(screen) {
+        return Some(a);
+    }
+    let lines: Vec<&str> = screen.trim_end().lines().collect();
+    // the last run of options numbered from 1
+    let (mut first, mut last, mut opts, mut cursor) = (0, 0, Vec::<String>::new(), 0u64);
+    let mut at: Vec<usize> = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        let Some((on, n, text)) = numbered(l) else { continue };
+        if n == 1 {
+            first = i;
+            opts = vec![text];
+            at = vec![i];
+            cursor = 0;
+        } else if n == opts.len() + 1 {
+            opts.push(text);
+            at.push(i);
+        } else {
+            continue;
+        }
+        last = i;
+        if on {
+            cursor = opts.len() as u64;
+        }
+    }
+    // under each numbered option, the words saying what it means (claude's questions draw them)
+    let notes: Vec<String> = at
+        .iter()
+        .enumerate()
+        .map(|(k, &i)| {
+            let end = at.get(k + 1).copied().unwrap_or((i + 3).min(lines.len()));
+            lines[i + 1..end].iter().filter(|l| drawn(l) && !hint(l)).map(|l| l.trim_matches(FRAME)).collect::<Vec<_>>().join(" ")
+        })
+        .collect();
+    // options whose cursor is drawn only in colour (grok's radio buttons, none filled; opencode's
+    // list, "↑↓ select  enter submit" under it): the first is where the cursor starts
+    let hinted = |i: usize| lines[i + 1..lines.len().min(i + 12)].iter().any(|l| hint(l));
+    if cursor == 0 && (at.first().is_some_and(|&i| lines[i].contains("(○)")) || (opts.len() >= 2 && hinted(last))) {
+        cursor = 1;
+    }
+    let mut asks = (opts.len() >= 2 && cursor > 0).then(|| (first, last, Asks { text: String::new(), options: opts.clone(), selected: cursor, numbered: true, notes, across: false, keys: Vec::new(), own: String::new(), ticked: Vec::new(), ..Default::default() }));
+    // or the options around the last line the cursor is on, drawn with no numbers, a hint under them
+    if let Some(at) = lines.iter().rposition(|l| listed(l).is_some() && numbered(l).is_none()) {
+        let (column, item) = listed(lines[at]).unwrap();
+        let sibling = |l: &str| {
+            let t = l.trim_start_matches([' ', '\t', '│', '|']);
+            let indent = l.chars().count() - t.chars().count();
+            let text = t.trim_end_matches(FRAME);
+            (indent == column && !text.is_empty() && !hint(text)).then(|| text.to_string())
+        };
+        let (mut a, mut b) = (at, at);
+        while a > 0 && sibling(lines[a - 1]).is_some() {
+            a -= 1;
+        }
+        while b + 1 < lines.len() && sibling(lines[b + 1]).is_some() {
+            b += 1;
+        }
+        let options: Vec<String> = (a..=b).map(|i| if i == at { listed(lines[i]).unwrap().1 } else { sibling(lines[i]).unwrap() }).collect();
+        // not past a prompt box's rule: agy's own prompt echoed over its busy "esc to cancel" is no menu
+        let hinted = lines[b + 1..lines.len().min(b + 9)].iter().take_while(|l| !l.trim().starts_with("──")).any(|l| hint(l));
+        let footer = matches!(item.as_str(), "Submit" | "Next") && opts.iter().any(|o| o.starts_with('['));
+        if !footer && options.len() >= 2 && hinted && asks.as_ref().is_none_or(|(_, l, _)| b > *l) {
+            asks = Some((a, b, Asks { text: String::new(), options, selected: (at - a + 1) as u64, numbered: false, notes: Vec::new(), across: false, keys: Vec::new(), own: String::new(), ticked: Vec::new(), ..Default::default() }));
+        }
+    }
+    let (first, last, mut asks) = asks?;
+    // claude's multi-select: a box before each option ("[✔] Apple", "[ ] Cherry"), Submit under them
+    let boxed = |o: &str| o.strip_prefix('[').and_then(|r| r.chars().next().map(|c| (c, r))).and_then(|(c, r)| r[c.len_utf8()..].strip_prefix("] ").map(|rest| (c != ' ', rest.to_string())));
+    if asks.options.iter().any(|o| boxed(o).is_some()) {
+        asks.ticked = asks.options.iter().map(|o| boxed(o).is_some_and(|(on, _)| on)).collect();
+        asks.options = asks.options.iter().map(|o| boxed(o).map_or_else(|| o.clone(), |(_, rest)| rest)).collect();
+        for n in &mut asks.notes {
+            // Submit under the last; Next, where more questions follow
+            *n = n.trim_end_matches("Submit").trim_end_matches("Next").trim_end_matches([' ', '❯', '›']).to_string();
+        }
+    }
+    // drawn last, the agent's hints and status under it: no more than a few lines
+    if lines[last + 1..].iter().filter(|l| drawn(l)).count() > 8 {
+        return None;
+    }
+    let above = &lines[..first];
+    // Keep the decision and its scope together, including when checking for a stale answer.
+    let panel = &above[above.iter().rposition(|l| l.trim_start().starts_with("────")).map_or(0, |i| i + 1)..];
+    let review = asks.options.first().is_some_and(|s| s == "Submit answers");
+    let bar = panel.iter().rposition(|l| {
+        let s = l.trim();
+        s.starts_with("Ask  ") && s.ends_with("Submit") || review && s.starts_with('←') && s.contains("Submit")
+    });
+    asks.text = if let Some(i) = bar {
+        let lines = panel[i + 1..].iter().map(|s| s.trim()).filter(|s| !s.is_empty());
+        lines.collect::<Vec<_>>().join(if review { "\n" } else { " " })
+    } else if let Some(i) = panel.iter().rposition(|s| matches!(s.trim(),
+        "Accessing workspace:" | "Folder access" | "Bash command" | "Edit file" | "Create file" | "Write file")) {
+        // its paragraphs kept apart by one blank line, as the screen shows them
+        let mut kept: Vec<&str> = Vec::new();
+        for s in panel[i..].iter().map(|s| s.trim_end()).filter(|s| !s.trim_start().starts_with("╌╌╌")) {
+            if !s.is_empty() || kept.last().is_some_and(|l| !l.is_empty()) { kept.push(s); }
+        }
+        kept.join("\n").trim().to_string()
+    } else {
+        question_above(above)
+    };
+    // under grok's options, a lettered one opens a field for your own: "z (○) Type your answer here"
+    asks.own = lines[last + 1..].iter().find_map(|l| {
+        let t = l.trim_start_matches([' ', '┃', '│']);
+        let (key, rest) = t.split_once(' ')?;
+        (key.len() == 1 && key.chars().all(|c| c.is_ascii_lowercase()) && rest.trim_start().starts_with("(○) Type your answer")).then(|| key.to_string())
+    }).unwrap_or_default();
+    Some(asks)
+}
+
+/// The sentence ending in ? of the nearest paragraph above the options, or that paragraph.
+fn question_above(lines: &[&str]) -> String {
+    let mut paragraph: Vec<String> = Vec::new();
+    let mut nearest = String::new();
+    let ask = |p: &[String], nearest: &mut String| -> Option<String> {
+        if nearest.is_empty() {
+            *nearest = p.join(" ");
+        }
+        // from the line the question ends on, back over lines it carries on from (a line begun in lower case)
+        let end = p.iter().rposition(|l| l.contains('?'))?;
+        let mut start = end;
+        while start > 0 && p[start].starts_with(|c: char| c.is_lowercase()) {
+            start -= 1;
+        }
+        let text = p[start..=end].join(" ");
+        let q = text.rfind('?')?;
+        let start = [". ", ": ", "! ", "? "].iter().filter_map(|s| text[..q].rfind(s).map(|i| i + s.len())).max().unwrap_or(0);
+        Some(text[start..=q].trim().to_string())
+    };
+    for l in lines.iter().rev().take(20) {
+        let t = l.trim_matches(FRAME);
+        if !t.is_empty() {
+            paragraph.insert(0, t.to_string());
+            continue;
+        }
+        if paragraph.is_empty() {
+            continue;
+        }
+        if let Some(q) = ask(&paragraph, &mut nearest) {
+            return q;
+        }
+        paragraph.clear();
+    }
+    if !paragraph.is_empty()
+        && let Some(q) = ask(&paragraph, &mut nearest) {
+            return q;
+        }
+    nearest.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// claude's tab bar over several questions asked together ("←  ☒ Approach  ☐ Won't-fix  ✔ Submit  →"):
+/// each question's name and whether it has its answer. Fewer than two questions: none, the card
+/// needs no tabs.
+/// claude's newer bar says it as "Ask  Size ✔   Shape   Submit": an answered one ticked after its name.
+pub fn tabs(screen: &str) -> Vec<(String, bool)> {
+    let old = screen.lines().find(|l| l.trim_start().starts_with('←') && l.trim_end().ends_with('→'));
+    let new = screen.lines().map(str::trim).find(|t| t.starts_with("Ask  ") && t.ends_with("Submit"));
+    let tabs: Vec<(String, bool)> = if let Some(bar) = old {
+        let mut found = vec![];
+        for part in bar.split(['☐', '☒']).skip(1) {
+            let name = part.split("  ").next().unwrap_or("").trim().to_string();
+            found.push(name);
+        }
+        let done: Vec<bool> = bar.chars().filter(|c| matches!(c, '☐' | '☒')).map(|c| c == '☒').collect();
+        found.into_iter().zip(done).collect()
+    } else if let Some(bar) = new {
+        bar["Ask".len()..bar.len() - "Submit".len()]
+            .split("  ")
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(|p| match p.strip_suffix('✔') {
+                Some(name) => (name.trim().to_string(), true),
+                None => (p.to_string(), false),
+            })
+            .collect()
+    } else {
+        return vec![];
+    };
+    if tabs.len() < 2 { vec![] } else { tabs }
+}
+
+/// claude's question as its AskUserQuestion call says it, over what its screen shows: the whole
+/// question (the screen gives its last sentence, cut where it wraps), each option's whole note, and
+/// whether several are taken together. The screen still says which question is open, where its
+/// cursor is and what is ticked; its own options (Type something, Chat about this) stay as they are.
+pub fn as_asked(a: &mut Asks, questions: &[serde_json::Value]) {
+    let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let shown = words(&a.text);
+    let Some((at, q)) = questions.iter().enumerate().find(|(_, q)| !shown.is_empty() && words(q["question"].as_str().unwrap_or("")).contains(&shown)) else { return };
+    if at < a.tabs.len() {
+        a.tab = at;
+    }
+    a.text = q["question"].as_str().unwrap_or("").to_string();
+    a.notes.resize(a.options.len(), String::new());
+    for (i, o) in q["options"].as_array().into_iter().flatten().enumerate() {
+        if a.options.get(i).is_some_and(|shown| words(shown) == words(o["label"].as_str().unwrap_or(""))) {
+            a.notes[i] = o["description"].as_str().unwrap_or("").to_string();
+        }
+    }
+    // several taken together, its boxes not read off the screen: none ticked yet
+    if q["multiSelect"].as_bool() == Some(true) && a.ticked.is_empty() {
+        let n = q["options"].as_array().map_or(0, Vec::len);
+        a.ticked = vec![false; n.min(a.options.len())];
+    }
+}
+
+/// Answers option n: its number where the options are numbered, else the
+/// cursor moved to it, seen there, and Enter.
+pub fn answer(n: u64, read: impl Fn() -> String, keys: impl Fn(&[&str]) -> Result<(), String>) -> Result<(), String> {
+    let asks = on(&read()).ok_or("The agent is no longer asking")?;
+    if n < 1 || n as usize > asks.options.len() {
+        return Err("That option is no longer available".into());
+    }
+    // several taken together: its number ticks it, and no Enter (that takes the one the cursor is on)
+    if !asks.ticked.is_empty() {
+        return keys(&[&n.to_string()]);
+    }
+    if asks.numbered {
+        // claude takes the number as the answer; codex moves its cursor there and waits for Enter
+        keys(&[&n.to_string()])?;
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        return match on(&read()) {
+            Some(still) if still.text == asks.text && still.options == asks.options => keys(&["Enter"]),
+            _ => Ok(()),
+        };
+    }
+    // each option has a key of its own; one that only moves to it (grok's) is taken with Enter
+    if let Some(key) = asks.keys.get(n as usize - 1) {
+        keys(&[key])?;
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        return match on(&read()) {
+            Some(still) if still.text == asks.text && still.options == asks.options => keys(&["Enter"]),
+            _ => Ok(()),
+        };
+    }
+    // side by side: back to the first, then over to it
+    if asks.across {
+        for _ in 0..asks.options.len() {
+            keys(&["Left"])?;
+        }
+        for _ in 1..n {
+            keys(&["Right"])?;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        return keys(&["Enter"]);
+    }
+    let mut at = asks.selected;
+    let mut moves = 0;
+    while at != n {
+        if moves > asks.options.len() {
+            return Err(format!("the cursor did not come to option {n}; nothing was answered"));
+        }
+        keys(&[if n < at { "Up" } else { "Down" }])?;
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        at = on(&read()).map_or(at, |a| a.selected);
+        moves += 1;
+    }
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    keys(&["Enter"])
+}
+
+/// A number toggles a checkbox without moving into its text field.
+pub fn focus_write_in(n: u64, read: impl Fn() -> String, keys: impl Fn(&[&str]) -> Result<(), String>) -> Result<(), String> {
+    let a = on(&read()).ok_or("The agent is no longer asking")?;
+    if own_key(&a, "claude") != Some(n.to_string()) || n == 0 || a.ticked.get(n as usize - 1) != Some(&true) {
+        return Err("Check the write-in choice before typing".into());
+    }
+    if a.selected != n {
+        keys(&vec![if a.selected < n { "Down" } else { "Up" }; n.abs_diff(a.selected) as usize])?;
+    }
+    for _ in 0..8 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        if on(&read()).is_some_and(|b| b.selected == n && b.text == a.text && b.options == a.options && b.ticked == a.ticked) {
+            return Ok(());
+        }
+    }
+    Err("The write-in field did not open. Check the agent’s screen.".into())
+}
+
+/// A grouped answer advances once. Its review stays open for the final decision.
+pub fn submit(read: impl Fn() -> String, keys: impl Fn(&[&str]) -> Result<(), String>) -> Result<(), String> {
+    let mut screen = read();
+    let before = on(&screen).filter(|a| a.ticked.iter().any(|&t| t)).ok_or("There is no selection to submit")?;
+    let grouped = !tabs(&screen).is_empty();
+    for i in 0..=10 {
+        if let Some(a) = on(&screen) {
+            if grouped && (a.text != before.text || a.options != before.options) { return Ok(()); }
+            if a.options.first().is_some_and(|o| o == "Submit answers") {
+                return answer(1, read, keys);
+            }
+            if a.text != before.text || a.options != before.options || a.ticked != before.ticked { break; }
+            if screen.trim_end().lines().rev().take(6).any(|l| listed(l).is_some_and(|(_, s)| matches!(s.as_str(), "Submit" | "Next"))) {
+                return keys(&["Enter"]);
+            }
+        }
+        if i == 0 { keys(&["Right"])?; }
+        std::thread::sleep(std::time::Duration::from_millis(180));
+        screen = read();
+    }
+    Err("Could not confirm Submit. Check the agent’s screen.".into())
+}
+
+/// The keys that answer option n, as far as the screen says without looking again: its number
+/// (several taken together, or numbered), its own key, or the cursor moved to it and Enter. Where
+/// the agent may want Enter after a number (codex), `answer` looks and presses it.
+pub fn keys(a: &Asks, n: u64) -> Vec<String> {
+    let i = n as usize;
+    if i < 1 || i > a.options.len() || !a.ticked.is_empty() || a.numbered {
+        return vec![n.to_string()];
+    }
+    if let Some(k) = a.keys.get(i - 1) {
+        return vec![k.clone()];
+    }
+    let mut ks: Vec<String> = vec![];
+    if a.across {
+        ks.extend(std::iter::repeat_n("Left".to_string(), a.options.len()));
+        ks.extend(std::iter::repeat_n("Right".to_string(), i - 1));
+    } else {
+        let step = if n < a.selected { "Up" } else { "Down" };
+        ks.extend(std::iter::repeat_n(step.to_string(), n.abs_diff(a.selected) as usize));
+    }
+    ks.push("Enter".into());
+    ks
+}
+
+/// The key that opens a question's field for an answer of your own: its key where it draws one
+/// (grok's z), else the number of claude's "Type something.", opencode's "Type your own answer",
+/// agy's "Write-in...", codex's "Other".
+pub fn own_key(a: &Asks, agent: &str) -> Option<String> {
+    if !a.own.is_empty() {
+        return Some(a.own.clone());
+    }
+    a.options.iter().position(|o| ["Type something", "Type your own answer", "Write-in"].iter().any(|w| o.starts_with(w)) || (agent == "codex" && o == "Other")).map(|i| (i + 1).to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codexs_key_line_is_no_options_note() {
+        let screen = "  Switch to gpt-6-luna for lower credit usage?\n\n› 1. Switch to gpt-6-luna   Fast and affordable model\n     for easier tasks.\n  2. Keep current model\n  3. Keep current model (never show again)  Hide future\n     reminders\n     enter select · esc back\n";
+        let a = on(screen).expect("a question");
+        assert!(!a.notes.iter().any(|n| n.contains("enter select")), "{:?}", a.notes);
+    }
+
+    #[test]
+    fn a_permission_keeps_its_paragraphs_apart() {
+        let screen = " Accessing workspace:\n\n /tmp/polish\n\n Quick safety check: Is this a project you trust? (Like your\n own code).\n\n\n Claude Code'll be able to read files here.\n\n ❯ No, exit\n   Yes, I trust this folder\n\n enter to confirm · esc to cancel\n";
+        let a = on(screen).expect("a question");
+        assert_eq!(a.text, "Accessing workspace:\n\n /tmp/polish\n\n Quick safety check: Is this a project you trust? (Like your\n own code).\n\n Claude Code'll be able to read files here.");
+    }
+
+    #[test]
+    fn a_custom_checkbox_needs_focus_and_submit_needs_confirmation() {
+        let screen = "Which tests?\n❯ 1. [✔] Core\n  2. [ ] Bench\n  3. [✔] Type something else\n  Submit\n  ↑/↓ to navigate · space to toggle · esc to cancel";
+        let field = screen.replace("❯ 1.", "  1.").replace("  3.", "❯ 3.");
+        let focused = std::cell::Cell::new(false);
+        focus_write_in(3, || if focused.get() { field.clone() } else { screen.into() }, |k| {
+            assert_eq!(k, ["Down", "Down"]);
+            focused.set(true);
+            Ok(())
+        }).unwrap();
+        let ready = screen.replace("❯ 1.", "  1.").replace("  Submit", "❯ Submit")
+            .replace("Type something else", "12 more").replace("space to toggle", "enter to confirm");
+        for prompt in [ready.clone(), format!("Ask  Tests ✔  Runner  Submit\n{}", ready.replace("❯ Submit", "❯    Next"))] {
+            let sent = std::cell::Cell::new(false);
+            submit(|| prompt.clone(), |k| { assert_eq!(k, ["Enter"]); sent.set(true); Ok(()) }).unwrap();
+            assert!(sent.get());
+        }
+        assert!(answer(1, String::new, |_| panic!("stale answer")).is_err());
+        assert!(answer(9, || screen.into(), |_| panic!("stale number")).is_err());
+    }
+
+    #[test]
+    fn reads_codexs_question_opened() {
+        let a = on("       \n• Working (2m 06s • esc to interrupt)                                                                                                                                                                   \n \n• Queued follow-up inputs                                                                                                                                                                               \n                                                                                       \n                         \n  Pick a colour                                                                        \n                                                 \n  › 1. Red                                                                                                                                                                                            \n    2. Blue\n    3. Other                                                                                                                                                                \n                          \n  enter submit   ⌃] skip   ⇧→ main prompt                                                       \n                                                                                                                                                                                                       \n").expect("a question");
+        assert_eq!(a.options, ["Red", "Blue", "Other"]);
+        assert_eq!(a.selected, 1);
+        assert_eq!(a.text, "Pick a colour");
+    }
+
+    #[test]
+    fn reads_groks_radio_menu() {
+        let screen = "     ❯ reply with pong\n  ┃\n  ┃  Gemini 4 Neon is not included in your weekly usage\n  ┃\n  ┃  Buy credits or switch to a Grok model to continue.\n  ┃\n  ┃  1 (○) Switch to Grok 4.7  Then send your prompt again\n  ┃  2 (○) Buy Credits         cursor.com/dashboard?tab=billing\n  ┃  3 (○) Try Again           Resubmit the last prompt once you have usage again\n  ┃\n  ┃  ↑/↓ navigate · y copy            Enter:submit\n  ┃\n  Tab:next answer  │  Esc:scrollback  │  Shift+x:dismiss\n";
+        let a = on(screen).expect("a question");
+        assert_eq!(a.options.len(), 3);
+        assert!(a.options[0].starts_with("Switch to Grok 4.7"));
+        assert!(a.numbered);
+        assert_eq!(a.selected, 1);
+        assert_eq!(a.text, "Buy credits or switch to a Grok model to continue.");
+        assert!(!a.notes.iter().any(|n| n.contains("navigate")), "grok's hint is not an option's note");
+        assert_eq!(a.own, "");
+        let q = "  ┃  Which color do you prefer?\n  ┃\n  ┃  1 (○) Red\n  ┃  2 (○) Blue\n  ┃  z (○) Type your answer here\n  ┃\n  ┃  ↑/↓ navigate · y copy     Enter:submit\n";
+        let a = on(q).expect("a question");
+        assert_eq!(a.options, ["Red", "Blue"]);
+        assert_eq!(a.own, "z");
+        assert!(a.notes.iter().all(|n| n.is_empty()), "{:?}", a.notes);
+    }
+
+    #[test]
+    fn reads_opencodes_question_list() {
+        let screen = "  ┃  Questions\n  ┃\n  ┃  Red or blue?\n  ┃\n  ┃  1. Red\n  ┃     Choose red.\n  ┃  2. Blue\n  ┃     Choose blue.\n  ┃  3. Type your own answer\n  ┃\n  ┃  ↑↓ select  enter submit  esc dismiss\n  ┃\n";
+        let a = on(screen).expect("a question");
+        assert_eq!(a.options, ["Red", "Blue", "Type your own answer"]);
+        assert_eq!(a.selected, 1);
+        assert_eq!(a.text, "Red or blue?");
+        assert_eq!(a.notes[1], "Choose blue.");
+    }
+
+    #[test]
+    fn codexs_trust_of_a_folder() {
+        let screen = "  Folder access\n  /tmp/k/tally\n  Trust this folder? Codex can read, edit, and run files here, subject to your permission settings. Folder settings can run code\n  automatically, even without a model request. Continue only if you trust these files. Your trust decision will be saved.\n› 1. Trust and continue\n  2. Back to Agent Command Center\n  enter continue · esc back · ⌃c quit\n";
+        let a = on(screen).unwrap();
+        assert!(a.text.contains("/tmp/k/tally") && a.text.contains("Trust this folder?"));
+        assert_eq!((a.options.len(), a.selected), (2, 1));
+    }
+
+    #[test]
+    fn claudes_trust_and_a_permission() {
+        let trust = " Quick safety check: Is this a project you created or one you trust?\n\n ❯ No, exit\n   Yes, I trust this folder\n\n Enter to confirm · Esc to cancel\n";
+        let a = on(trust).unwrap();
+        assert_eq!((a.text.as_str(), a.options.len(), a.selected, a.numbered), ("Is this a project you created or one you trust?", 2, 1, false));
+        let perm = " Bash command\n\n   rm -rf build\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again\n   3. No\n\n Esc to cancel\n";
+        let a = on(perm).unwrap();
+        assert!(a.text.contains("rm -rf build") && a.text.ends_with("Do you want to proceed?"));
+        assert_eq!((a.options.len(), a.selected, a.numbered), (3, 1, true));
+        let confirm = "▔▔▔▔▔▔▔▔\n  Switch model?\n  Slower next turn.\n  ❯ 1. Yes, switch\n    2. No\n  Enter to confirm · Esc to cancel\n";
+        assert_eq!(on(confirm).unwrap().text, "Switch model?");
+        // a numbered list in what it said, its prompt under it, asks nothing
+        assert!(on("⏺ Steps:\n  1. read\n  2. change\n────\n❯ \n────\n  ? for shortcuts\n").is_none());
+        // grok's, each option taken with its key
+        let grok = "   Do you trust the contents of this directory?\n        /private/tmp/k/r\n   Grok Build may run or modify contents in this directory,\n       posing security risks.\n      Yes, proceed                 y\n      No, quit                     n\n\n                         Grok Build  2.0.6 [unified]\n";
+        let a = on(grok).unwrap();
+        assert_eq!((a.text.as_str(), a.options.clone(), a.keys.clone()), ("Do you trust the contents of this directory?", vec!["Yes, proceed".to_string(), "No, quit".into()], vec!["y".to_string(), "n".into()]));
+        // opencode's, its options side by side
+        let oc = "  ┃  △ Permission required\n  ┃\n  ┃  $ ls -la\n  ┃\n  ┃   Allow once   Always allow   Reject                       ctrl+f fullscreen  ⇆ select  enter confirm\n  ┃\n";
+        let a = on(oc).unwrap();
+        assert_eq!((a.text.as_str(), a.options.clone(), a.across), ("Allow $ ls -la?", vec!["Allow once".to_string(), "Always allow".into(), "Reject".into()], true));
+        // claude's own question: each option with what it means under it
+        let colour = " ☐ Colour\nWhich colour do you prefer?\n❯ 1. Red\n     A bold, warm colour.\n  2. Green\n     A calm colour.\n  3. Type something.\n────────\n  4. Chat about this\nEnter to select · ↑/↓ to navigate · Esc to cancel\n";
+        let a = on(colour).unwrap();
+        assert_eq!((a.text.as_str(), a.options.len()), ("Which colour do you prefer?", 4));
+        assert_eq!(a.notes, vec!["A bold, warm colour.", "A calm colour.", "", ""]);
+        // claude's multi-select: its boxes are ticks, not words; Submit is no option's note
+        let multi = "←  ☒ Fruit  ✔ Submit  →\nWhich fruits do you like? Pick any.\n  1. [✔] Apple\n         Crisp and sweet.\n  2. [ ] Banana\n         Soft.\n❯ 3. [ ] Type something\n     Submit\n────────\n  4. Chat about this\nEnter to select · ↑/↓ to navigate · Esc to cancel\n";
+        let a = on(multi).unwrap();
+        assert_eq!((a.text.as_str(), a.options.clone(), a.ticked.clone()), ("Which fruits do you like?", vec!["Apple".to_string(), "Banana".into(), "Type something".into(), "Chat about this".into()], vec![true, false, false, false]));
+        assert_eq!(a.notes, vec!["Crisp and sweet.", "Soft.", "", ""]);
+        assert_eq!(on(&multi.replace("     Submit", "     Next")).unwrap().notes, a.notes);
+        // and what it ticked, to send
+        let review = "←  ☒ Fruit  ✔ Submit  →\nReview your answers\n ● Which fruits do you like? Pick any.\n   → Apple\n❯ 1. Submit answers\n  2. Cancel\n";
+        assert_eq!(on(review).unwrap().options, ["Submit answers", "Cancel"]);
+        assert!(on(review).unwrap().text.contains("Apple"));
+        let review = "Earlier question?\n─────\n Ask  Checks ✔   Runner ✔   Submit\n Checks: Unit, Lint\n Runner: Local\n ❯ 1. Submit answers\n   2. Cancel";
+        assert_eq!(on(review).unwrap().text, "Checks: Unit, Lint\nRunner: Local");
+        let q = " Ask  Retention   Detail   Submit\n Retention: 24 or 72 hours?\n ❯ 1. 24 hours\n   2. 72 hours";
+        assert_eq!(on(q).unwrap().text, "Retention: 24 or 72 hours?");
+        // as its transcript says it: the whole question, the whole note
+        let mut a = on(multi).unwrap();
+        let asked: serde_json::Value = serde_json::json!([{"question": "Something else first. Which fruits do you like? Pick any.", "multiSelect": true, "options": [{"label": "Apple", "description": "Crisp and sweet, the classic everyday pick."}, {"label": "Banana", "description": "Soft."}]}]);
+        as_asked(&mut a, asked.as_array().unwrap());
+        assert_eq!(a.text, "Something else first. Which fruits do you like? Pick any.");
+        assert_eq!(a.notes[0], "Crisp and sweet, the classic everyday pick.");
+        assert_eq!(a.options.len(), 4, "its own options stay");
+        // several asked together: the tab bar names each and says which have their answers
+        let bar = "←  ☒ Approach  ☐ Won't-fix  ☐ Wording  ✔ Submit  →\nThe won't-fix with no why?\n❯ 1. Refuse it\n  2. File it\n";
+        assert_eq!(tabs(bar), [("Approach".to_string(), true), ("Won't-fix".into(), false), ("Wording".into(), false)]);
+        let newer = "  Ask  Size ✔   Shape   Submit\n\n  Which shape?\n  ❯ 1. round\n    2. square\n";
+        assert_eq!(tabs(newer), [("Size".to_string(), true), ("Shape".into(), false)]);
+        assert!(tabs("  Ask  Size   Submit\n  Which size?\n").is_empty(), "one question: no tabs");
+        assert!(tabs(multi).is_empty(), "one question and Submit: no tabs");
+        assert!(tabs(colour).is_empty());
+        // agy's, its cursor a >
+        let agy = "Accessing workspace:\n/tmp/k/r\nDo you trust the contents of this project?\nAntigravity CLI requires permission to read, edit, and execute files here.\n> Yes, I trust this folder\n  No, exit\n  ↑/↓ Navigate · enter Confirm\n                    auto · Gemini 4 Neon · low\n";
+        let a = on(agy).unwrap();
+        assert!(a.text.contains("/tmp/k/r") && a.text.contains("Do you trust the contents of this project?"));
+        assert_eq!((a.options.len(), a.selected), (2, 1));
+        // agy at work on a prompt that wrapped: its echo is no question
+        let busy = "  ▄▀▀      ▀▀▄\n────────\n> Read-only review, change no files. In this Rust repo, read src/sub.rs and look for\n  behavior. Report each finding as file:line.\n⣾  Reading sub.rs... 6s\n└ Tip: Press ctrl+g to open an external editor.\n────────\n>\n────────\nesc to cancel        auto · Gemini 4 Neon · low\n";
+        assert!(on(busy).is_none());
+    }
+
+    #[test]
+    fn reads_codexs_hooks_review() {
+        let screen = "  Hooks\n  ⚠ 7 hooks need review before they can run.\n  Event   Installed\n› PreToolUse   2\n↓\n  t trust all · enter review · esc close\n";
+        let a = on(screen).unwrap();
+        assert!(a.text.starts_with("codex: 7 hooks need review before they can run."));
+        assert_eq!(a.keys, ["t", "Escape"]);
+    }
+
+    #[test]
+    fn reads_groks_approval() {
+        let screen = "  ┃  ›  Compile model_line snippet outside repo\n  ┃  │ mkdir -p /tmp/x\n  ┃  Auto-review can't approve this action on its own.\n  ┃\n  ┃  2 (●) Yes, proceed\n  ┃  3 (○) No, reject (type to add feedback)\n  ┃    (○) Yes, and don't ask again for anything (always-approve mode)\n  ┃\n  2/3:select  │  Tab:next option  │  Ctrl+f:expand  │  Ctrl+c:cancel  │  Esc:scrollback\n";
+        let a = on(screen).unwrap();
+        assert_eq!(a.text, "grok asks to: Compile model_line snippet outside repo");
+        assert_eq!(a.options, ["Yes, proceed", "No, reject (type to add feedback)"]);
+        assert_eq!((a.keys, a.selected), (vec!["2".to_string(), "3".to_string()], 1u64));
+    }
+
+    #[test]
+    fn answered_by_the_keys_said() {
+        let trust = |sel: u64| format!(" Is this a project you trust?\n\n {} No, exit\n {} Yes, I trust this folder\n\n Enter to confirm · Esc to cancel\n", if sel == 1 { "❯" } else { " " }, if sel == 2 { "❯" } else { " " });
+        let a = on(&trust(1)).unwrap();
+        assert_eq!(keys(&a, 2), ["Down", "Enter"]);
+        assert_eq!(keys(&on(&trust(2)).unwrap(), 1), ["Up", "Enter"]);
+        let perm = " Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n";
+        assert_eq!(keys(&on(perm).unwrap(), 2), ["2"]);
+        // the cursor moved and seen there, then Enter: the screen follows the keys pressed
+        let sel = std::cell::Cell::new(1u64);
+        let pressed = std::cell::RefCell::new(vec![]);
+        answer(2, || trust(sel.get()), |k: &[&str]| {
+            if k == ["Down"] {
+                sel.set(2);
+            }
+            pressed.borrow_mut().push(k.join(" "));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(*pressed.borrow(), ["Down", "Enter"]);
+        // claude takes the number: the question gone, no Enter after
+        let pressed = std::cell::RefCell::new(vec![]);
+        let gone = std::cell::Cell::new(false);
+        answer(2, || if gone.get() { String::new() } else { perm.to_string() }, |k: &[&str]| {
+            gone.set(true);
+            pressed.borrow_mut().push(k.join(" "));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(*pressed.borrow(), ["2"]);
+    }
+}

@@ -1,0 +1,338 @@
+//! Where mallee's agents run: the panes it opens them in, lists, labels, reads, types into and
+//! closes, all through mallee-mux's `Mux` (crates/mux), so nothing here knows one multiplexer from
+//! another. mallee's own screen moving between tmux's windows (switch-client, a popup) is tmux as the
+//! terminal mallee is shown in, not this. Its agents run in tmux, wherever mallee itself runs;
+//! MALLEE_MUX picks another: hc, herdr-core's terminals; kitty; rex.
+
+use crate::tmux;
+pub use mallee_mux::Mux;
+
+/// The agents mallee knows, as a window is named for one (claude, claude-2).
+pub const AGENTS: &[&str] = &["claude", "codex", "pi", "opencode", "agy", "grok"];
+
+/// One of mallee's agent panes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pane {
+    pub id: String,
+    /// the session mallee keeps its worktree's agents in
+    pub session: String,
+    pub window: u64,
+    pub pid: u32,
+    pub title: String,
+    pub agent: String,
+    pub conv: String,
+    pub state: String,
+    /// someone is looking at it now
+    pub watched: bool,
+    /// the pane of the agent that started it as its sub, "" for one of yours
+    pub parent: String,
+    /// the mallee following it (its process id), "" for none
+    pub follower: String,
+    /// the session its agent's hooks say it is in: its conversation's id, "" where it has no hooks
+    pub agent_session: String,
+    pub terminal: Option<crate::terminal_link::Shell>,
+    /// the worktree a sub was given as its own, "" for one in its parent's
+    pub worktree: String,
+}
+
+impl Pane {
+    /// Another mallee, still running, follows it: it is that mallee's, not joined by itself.
+    pub fn followed_elsewhere(&self) -> bool {
+        let me = std::process::id().to_string();
+        !self.follower.is_empty() && self.follower != me && std::process::Command::new("kill").args(["-0", &self.follower]).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
+    }
+}
+
+/// The multiplexer under mallee: tmux, wherever mallee runs (in Herdr, in a plain terminal),
+/// unless MALLEE_MUX names another (hc, kitty…: each a backend of mallee-mux's `Mux`).
+pub fn under() -> Mux {
+    pick(std::env::var("MALLEE_MUX").ok().and_then(|m| m.parse().ok()))
+}
+
+fn pick(said: Option<Mux>) -> Mux {
+    said.unwrap_or(Mux::Tmux)
+}
+
+/// Why mallee's agents cannot run here: tmux under them and no tmux installed. Said before anything
+/// starts, not as the first message is lost.
+pub fn missing() -> Result<(), String> {
+    let on_path = |p: &str| std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|d| d.join(p).is_file()));
+    if under() == Mux::Tmux && !on_path("tmux") {
+        return Err("mallee runs its agents in tmux, and tmux is not installed: brew install tmux (macOS), apt install tmux (Debian, Ubuntu), or MALLEE_MUX=hc for Herdr's terminals".into());
+    }
+    Ok(())
+}
+
+pub fn through_hc() -> bool {
+    under() == Mux::Hc
+}
+
+/// mallee's label `k` on a pane: mallee_<k>.
+fn key(k: &str) -> String {
+    format!("mallee_{k}")
+}
+
+/// The terminal this runs in (an agent's shell runs in its), "" in none of mallee's.
+pub fn here() -> String {
+    under().this_pane()
+}
+
+/// The terminal a sub's id names: s23 is tmux's pane %23, st5f hc's terminal t5f, smallee:claude-k1
+/// mallee's window claude-k1 of the worktree mallee.
+pub fn pane_of(id: &str) -> String {
+    let id = id.strip_prefix('s').unwrap_or(id).trim_start_matches('%');
+    if id.chars().all(|c| c.is_ascii_digit()) { format!("%{id}") } else { id.to_string() }
+}
+
+// Let hooks and agents use the launching Mallee without putting its entire build directory on PATH.
+fn cli_dir() -> Option<std::path::PathBuf> {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::{DirBuilderExt, symlink};
+    let home = std::path::PathBuf::from(std::env::var_os("HOME")?);
+    let exe = crate::executable().ok()?;
+    if !home.is_absolute() { return None; }
+    let id = Sha256::digest(exe.as_os_str().as_encoded_bytes());
+    let dir = home.join(".cache/mallee/cli").join(crate::hex(&id));
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).ok()?;
+    let link = dir.join("mallee");
+    (symlink(&exe, &link).is_ok() || link.read_link().ok()? == exe).then_some(dir)
+}
+
+/// Starts an agent in a new terminal of the worktree's, in `cwd`: which terminal it is in.
+pub fn open(root: &str, cwd: &str, agent: &str, argv: &[String]) -> Result<String, String> {
+    open_in(root, cwd, agent, argv)
+}
+
+/// Starts an agent in a new terminal, in `cwd`, counted among the agents of `root`'s worktree.
+pub fn open_in(root: &str, cwd: &str, agent: &str, argv: &[String]) -> Result<String, String> {
+    let mux = under();
+    let space = tmux::session(root);
+    let (place, name) = (space.clone(), agent.to_string());
+    let mut env = vec!["env".to_string(), format!("MALLEE_MUX={}", mux.name())];
+    let mut argv = argv.to_vec();
+    if let (Some(at), Some(socket)) = (codex_at(&argv), mux.socket()) {
+        argv.splice(at + 1..at + 1, codex_reaches(&socket));
+    }
+    if AGENTS.contains(&agent) {
+        env.extend(["MALLEE_REVIEW_AGENT=1".into(), format!("MALLEE_REVIEW_AUTHOR={agent}")]);
+        if let Some(path) = std::env::var_os("PATH")
+            && let Ok(paths) = std::env::join_paths(cli_dir().into_iter().chain(std::env::split_paths(&path)))
+            && let Some(paths) = paths.to_str() {
+            env.push(format!("PATH={paths}"));
+        }
+    }
+    env.extend(argv);
+    let (started, space_key, agent_key) = (key("started"), key("space"), key("agent"));
+    // the agent's own mallee (mallee sub, its hooks) works under the same multiplexer
+    mux.open(&place, &name, cwd, &[("mallee", "1"), (&started, "1"), (&space_key, &space), (&agent_key, agent)], &env)
+}
+
+/// An agent started by hand in a terminal (not by mallee): its pane is labelled as mallee labels its
+/// own, counted among the agents of `root`'s worktree. `off` takes back only what this put on.
+pub fn adopt(agent: &str, root: &str, off: bool) {
+    let pane = here();
+    if pane.is_empty() {
+        return;
+    }
+    let adopted = !tagged(&pane, "adopted").is_empty();
+    if adopted {
+        // A new SessionStart in the same shell supersedes the old adoption,
+        // even when the previous agent never emitted SessionEnd.
+        for k in ["adopted", "agent", "space", "state", "session", "conv", "follower"] {
+            untag(&pane, k);
+        }
+        under().unlabel(&pane, "mallee");
+    }
+    if off {
+        return;
+    }
+    // Leave Mallee's own agents alone.
+    if !tagged(&pane, "agent").is_empty() && !tagged(&pane, "space").is_empty() {
+        return;
+    }
+    let mux = under();
+    mux.label(&pane, "mallee", "1");
+    let identity = (mux == Mux::Tmux).then(|| pid(&pane).and_then(crate::terminal_link::foreground)).flatten()
+        .map_or_else(|| "1".to_string(), |group| format!("group:{group}"));
+    for (k, v) in [("adopted", identity.as_str()), ("space", &tmux::session(root)), ("agent", agent)] {
+        tag(&pane, k, v);
+    }
+}
+
+/// Where codex is in an agent's command, after any `env NAME=value` before it.
+pub fn codex_at(argv: &[String]) -> Option<usize> {
+    let at = argv.iter().position(|w| w != "env" && !w.contains('='))?;
+    (argv[at] == "codex").then_some(at)
+}
+
+/// What lets codex's sandbox reach mallee's multiplexer (mallee sub, from its shell), and nothing
+/// more: a permission profile like its own workspace one, with that one socket allowed, and its
+/// network proxy on, so the rest of the network stays shut as it is by default.
+fn codex_reaches(socket: &str) -> Vec<String> {
+    [
+        "default_permissions=\"mallee\"".to_string(),
+        "permissions.mallee.extends=\":workspace\"".into(),
+        "permissions.mallee.network.enabled=true".into(),
+        format!("permissions.mallee.network.unix_sockets={{\"{socket}\"=\"allow\"}}"),
+        "features.network_proxy=true".into(),
+    ]
+    .into_iter()
+    .flat_map(|c| ["-c".to_string(), c])
+    .collect()
+}
+
+/// The agents' terminals of this worktree.
+pub fn panes(root: &str) -> Vec<Pane> {
+    let space = tmux::session(root);
+    all_panes().into_iter().filter(|p| p.session == space).collect()
+}
+
+/// The agents' terminals of every worktree.
+pub fn all_panes() -> Vec<Pane> {
+    let mux = under();
+    let names = ["agent", "conv", "state", "parent", "follower", "session", "space", "worktree", "started"].map(key);
+    let keys: Vec<&str> = names.iter().map(String::as_str).collect();
+    // mallee's are labelled mallee=1; tmux's are every pane (its panes from before, and mallee's
+    // agents' windows, carry no such label), and cheap to list
+    let only = (mux != Mux::Tmux).then_some(("mallee", "1"));
+    mux.panes(only, &keys)
+        .into_iter()
+        // A native screen links the original windows, never a second set of agents.
+        .filter(|p| mux != Mux::Tmux || (p.pid != 0 && !p.place.starts_with("mallee-native-")))
+        .filter_map(|p| {
+            let l = |i: usize| p.labels.get(keys[i]).cloned().unwrap_or_default();
+            let terminal = if mux == Mux::Tmux && p.place.starts_with("mallee-") && l(8).is_empty() {
+                if p.place.starts_with("mallee-job-") { return None; }
+                Some(tmux::terminal(&p.id)?)
+            } else { None };
+            let mut agent = terminal.as_ref().map_or_else(|| l(0), |sh| sh.agent.clone());
+            // a window named for an agent runs that agent, labelled or not (mallee opens its windows
+            // again on another machine without mallee's labels): it is labelled now
+            if agent.is_empty() {
+                let base = p.name.rsplit_once('-').filter(|(_, n)| n.chars().all(|c| c.is_ascii_digit())).map_or(p.name.as_str(), |(b, _)| b);
+                agent = AGENTS.iter().find(|a| **a == base)?.to_string();
+            }
+            let space = l(6);
+            Some(Pane {
+                session: if space.is_empty() { p.place.clone() } else { space },
+                window: p.window,
+                pid: p.pid,
+                title: p.title.clone(),
+                agent,
+                conv: if terminal.is_some() { String::new() } else { l(1) },
+                state: terminal.as_ref().map_or_else(|| l(2), |sh| sh.state.clone()),
+                watched: p.watched,
+                parent: l(3),
+                follower: l(4),
+                agent_session: terminal.as_ref().map_or_else(|| l(5), |sh| sh.session.clone()),
+                terminal,
+                worktree: l(7),
+                id: p.id,
+            })
+        })
+        .collect()
+}
+
+/// Labels a terminal: its `key` is `value`.
+pub fn tag(pane: &str, k: &str, value: &str) {
+    under().label(pane, &key(k), value)
+}
+
+/// A terminal's label, "" when it has none.
+pub fn tagged(pane: &str, k: &str) -> String {
+    under().labelled(pane, &key(k))
+}
+
+/// Takes a terminal's label off.
+pub fn untag(pane: &str, k: &str) {
+    under().unlabel(pane, &key(k))
+}
+
+/// What the terminal shows, as text.
+pub fn capture(pane: &str) -> String {
+    under().capture(pane)
+}
+
+/// Presses keys, by tmux's names: Enter, Escape, C-c, Down.
+pub fn keys(pane: &str, keys: &[&str]) -> Result<(), String> {
+    under().keys(pane, keys)
+}
+
+/// Types a message into the agent and sends it.
+pub fn say(pane: &str, agent: &str, text: &str) -> Result<(), String> {
+    let mux = under();
+    if mux == Mux::Tmux { tmux::check_draft(pane, agent)?; }
+    mux.say(pane, agent, text)
+}
+
+/// Ends the terminal and its program.
+pub fn close(pane: &str) {
+    under().close(pane)
+}
+
+/// Whether the terminal's program still runs.
+pub fn alive(pane: &str) -> bool {
+    under().alive(pane)
+}
+
+/// Whether the terminal is still there (closed, it is gone; its program ended, it stays).
+pub fn there(pane: &str) -> bool {
+    under().there(pane)
+}
+
+/// The process the terminal runs (its shell, or the agent it was opened with).
+pub fn pid(pane: &str) -> Option<u32> {
+    under().pid(pane)
+}
+
+/// The folder the terminal is in now, "" when it cannot say.
+pub fn cwd(pane: &str) -> String {
+    under().cwd(pane)
+}
+
+/// What the agent's hooks last said it does, and its title: None when the terminal is gone.
+pub fn state_and_title(pane: &str) -> Option<(String, String)> {
+    let title = under().title(pane)?;
+    // its hooks label only a terminal mallee started (or tmux's): else what Herdr says of it, at work
+    // or not (an agent writing its answer shows no spinner, and would read as idle)
+    let state = Some(tagged(pane, "state")).filter(|s| !s.is_empty()).unwrap_or_else(|| if under().working(pane) == Some(true) { "busy".into() } else { String::new() });
+    Some((state, title))
+}
+
+/// Why the multiplexer cannot be reached from here, when a sandbox shuts it out.
+pub fn shut_out() -> Option<String> {
+    under().shut_out()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agents_run_in_tmux_unless_another_is_said() {
+        assert_eq!(pick(None), Mux::Tmux);
+        assert_eq!(pick(Some(Mux::Hc)), Mux::Hc);
+    }
+
+    #[test]
+    fn a_subs_id_names_its_terminal() {
+        assert_eq!([pane_of("s23"), pane_of("%23"), pane_of("st5f"), pane_of("t5f"), pane_of("sshop:claude-k1")], ["%23", "%23", "t5f", "t5f", "shop:claude-k1"]);
+    }
+
+    #[test]
+    fn codex_is_found_past_its_env() {
+        let v = |w: &[&str]| w.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(codex_at(&v(&["env", "MALLEE_REVIEW_AGENT=1", "codex", "-m", "x"])), Some(2));
+        assert_eq!(codex_at(&v(&["codex"])), Some(0));
+        assert_eq!(codex_at(&v(&["env", "A=b", "claude"])), None);
+    }
+
+    #[test]
+    fn codex_reaches_only_mallees_socket() {
+        let c = codex_reaches("/private/tmp/tmux-501/default");
+        assert_eq!(c.len(), 10);
+        assert!(c.iter().step_by(2).all(|f| f == "-c"));
+        assert!(c.contains(&r#"permissions.mallee.network.unix_sockets={"/private/tmp/tmux-501/default"="allow"}"#.to_string()));
+        assert!(c.contains(&"features.network_proxy=true".to_string()));
+    }
+}

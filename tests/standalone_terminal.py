@@ -1,0 +1,331 @@
+"""Run with python3 tests/standalone_terminal.py /path/to/mallee. No user tmux server or live agents."""
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from tui_terminal import BIN, environment
+
+
+def wait_for(read, expected):
+    for _ in range(100):
+        actual = read()
+        if actual == expected:
+            return
+        time.sleep(0.05)
+    raise AssertionError((expected, actual))
+
+
+def exercise(root):
+    repo = root / "a user's checkout"
+    repo.mkdir()
+    env = dict(environment(root), TMUX_TMPDIR=str(root), SHELL="/bin/sh")
+    (root / "config/mallee").mkdir(parents=True)
+    (root / "config/mallee/hooks-off").touch()
+    # a tool of yours with every quote and a $ in its name: the + menu runs it in a tab, told where it is
+    tools = root / "config/mallee/popups"
+    tools.mkdir()
+    tool = tools / 'Jen\'s "tool" $HOME'
+    said = root / "tool-said"
+    tool.write_text(f'#!/bin/sh\nprintf "%s|%s" "$MALLEE_POPUP" "$MALLEE_ROOT" > \'{said}\'\n')
+    tool.chmod(0o755)
+    subprocess.run(["git", "init", "-q"], cwd=repo, env=env, check=True)
+    outer = root / "pty"
+    agents = root / "private.sock"
+
+    def tmux(socket, *args):
+        return subprocess.check_output(["tmux", "-u", "-S", str(socket), "-f", "/dev/null", *args],
+                                       cwd=repo, env=env, text=True, timeout=5).rstrip("\n")
+
+    def hosts():
+        return [path for path in root.glob("tmux-*/mallee-ui-*") if path.is_socket()]
+
+    try:
+        # The outer server supplies only a PTY. Mallee has no inherited tmux host.
+        tmux(agents, "new-session", "-d", "-s", "keep", "sleep 120")
+        tmux(outer, "new-session", "-d", "-x", "120", "-y", "32",
+             "env", "-u", "TMUX", "-u", "TMUX_PANE", BIN, "--new")
+        wait_for(lambda: len(hosts()), 1)
+        host, = hosts()
+        def info(fmt):
+            return tmux(host, "display-message", "-p", fmt)
+        def keys(*seq):
+            tmux(outer, "send-keys", *seq)
+        def screen():
+            return tmux(host, "capture-pane", "-p")
+        wait_for(lambda: "⌃Z P projects" in screen(), True)
+        assert info("#{pane_current_path}") == str(repo)
+        def bar(bottom=False):
+            screen = tmux(outer, "capture-pane", "-p")
+            return screen.rpartition("\n")[2] if bottom else screen.partition("\n")[0]
+        wait_for(lambda: "a user's check" in bar() and "×" in bar(), True)
+        assert "🐨" not in bar() and "0:" not in bar() and bar().index("×") == 28, bar()
+        assert tmux(outer, "capture-pane", "-p").splitlines()[1] == ""
+        assert "\033[48;2;53;65;77m" in tmux(outer, "capture-pane", "-pe").splitlines()[0]
+        layout = root / "config/mallee/tui.toml"
+        layout.write_text("tabs = 'bottom'\naccent = '#87c0ba'\nbackground = 'solid'\n")
+        wait_for(lambda: tmux(host, "show-options", "-gv", "status-position"), "bottom")
+        assert "#87c0ba" in tmux(host, "show-options", "-gwv", "window-status-current-format")
+        wait_for(lambda: "a user's check" in bar(bottom=True) and "×" in bar(bottom=True), True)
+        solid = "\033[48;2;24;30;37m"
+        assert solid in tmux(outer, "capture-pane", "-pe")
+        layout.write_text("tabs = 'hidden'\n")
+        wait_for(lambda: tmux(host, "show-options", "-gv", "status"), "off")
+        layout.write_text("")
+        wait_for(lambda: "a user's check" in bar() and "×" in bar(), True)
+        assert solid not in tmux(outer, "capture-pane", "-pe")
+        print("PASS  active tab, live solid and transparent backgrounds, move, hide and restore the strip")
+        if tmux(host, "show-options", "-sqv", "extended-keys-format"):
+            # Exercise the host's translation, not just direct input to the pane.
+            for sequence in (b"\x1b[13;2u", b"\x1b[27;2;13~"):
+                keys("First line")
+                keys("-H", *(f"{b:02x}" for b in sequence))
+                keys("Second line")
+                wait_for(lambda: "Second line" in screen(), True)
+                rows = screen().splitlines()
+                first = next(i for i, row in enumerate(rows) if "First line" in row)
+                assert "Second line" in rows[first + 1], rows
+                keys("C-u", "C-n")
+                wait_for(lambda: "Second line" not in screen(), True)
+            print("PASS  Shift+Enter through the host adds a line in both layouts")
+        keys("C-q", "b")
+        wait_for(lambda: "⌃Q B sidebar" in screen(), True)
+        keys("C-q", "e")
+        wait_for(lambda: "w trees" in screen(), True)
+        keys("Escape")
+        wait_for(lambda: "⌃Q B hide" in screen(), True)
+        original = info("#{pane_id}")
+        assert "+ New tab ▾  Ctrl+Q then C" in bar() and info("#{@mallee_tab}").endswith("a user's checkout"), (bar(), info("#{@mallee_tab}"))
+
+        def surface():
+            return tmux(outer, "capture-pane", "-p")
+
+        def mouse(x, y, event):
+            data = f"\x1b[<{35 if event == 'move' else 0};{x};{y}{'m' if event == 'up' else 'M'}"
+            keys("-H", *(f"{b:02x}" for b in data.encode()))
+
+        def click_tab(label):
+            x = bar().index(label) + 1
+            mouse(x, 1, "down")
+            mouse(x, 1, "up")
+
+        def chooser():
+            return "Enter Open" in surface()
+
+        # The game is available even with no installed "type" script. Search keeps the draft.
+        keys("keep this draft")
+        wait_for(lambda: "keep this draft" in screen(), True)
+        row = next((x, y) for y, line in enumerate(surface().splitlines(), 1)
+                   if (x := line.find("Popups ▾") + 1) > 0)
+        mouse(*row, "down")
+        mouse(*row, "up")
+        wait_for(lambda: "Search popups" in surface(), True)
+        assert "Typing game" in surface() and "Personal popup" in surface(), surface()
+        keys("game")
+        wait_for(lambda: "Personal popup" in surface(), False)
+        keys("Enter")
+        wait_for(lambda: "type this line" in surface(), True)
+        keys("the quick brown fox jumps over the lazy dog")
+        wait_for(lambda: "100% right" in surface(), True)
+        keys("Enter")
+        wait_for(lambda: "keep this draft" in surface(), True)
+        keys("C-u", "/pop", "Tab")
+        wait_for(lambda: "Typing game" in surface(), True)
+        keys("ty", "Tab")
+        wait_for(lambda: "/popup type" in screen(), True)
+        keys("Enter")
+        wait_for(lambda: "type this line" in surface(), True)
+        keys("Escape")
+        wait_for(lambda: "type this line" in surface(), False)
+        keys("C-k", "typing")
+        wait_for(lambda: "Popup · type" in surface(), True)
+        keys("Escape")
+        wait_for(lambda: "Popups ▾" in surface(), True)
+        print("PASS  popup picker, typing score, draft restoration, slash completion and command search")
+
+        # A real press lasts long enough to open the chooser before release.
+        for _ in range(2):
+            mouse(100, 1, "down")
+            wait_for(chooser, True)
+            mouse(100, 1, "up")
+            time.sleep(0.12)
+            assert chooser() and info("#{session_windows}") == "1", surface()
+        terminal = next(i for i, line in enumerate(surface().splitlines(), 1) if "Terminal" in line)
+        mouse(98, terminal, "move")
+        wait_for(lambda: "› Terminal" in surface(), True)
+        keys("Escape")
+        wait_for(chooser, False)
+        assert info("#{pane_id}") == original
+        # Two clicks in one input packet used to queue another popup behind the first.
+        double = "\x1b[<0;100;1M\x1b[<0;100;1m" * 2
+        keys("-H", *(f"{b:02x}" for b in double.encode()))
+        wait_for(chooser, True)
+        keys("Escape")
+        wait_for(chooser, False)
+        time.sleep(.25)
+        assert not chooser() and info("#{session_windows}") == "1", surface()
+        mouse(100, 1, "down")
+        mouse(100, 1, "up")
+        wait_for(chooser, True)
+        # Jump straight to a row with no preceding motion event.
+        mouse(98, terminal, "down")
+        mouse(98, terminal, "up")
+        wait_for(lambda: info("#{session_windows} #{window_index}"), "2 1")
+        assert info("#{pane_current_path}") == str(repo)
+        # The same trigger must immediately work again from a shell, even in a burst.
+        for index in (2, 3):
+            mouse(100, 1, "down")
+            mouse(100, 1, "up")
+            wait_for(chooser, True)
+            keys("t")
+            wait_for(lambda: info("#{session_windows} #{window_index}"), f"{index + 1} {index}")
+        for count in ("3", "2"):
+            keys("exit", "Enter")
+            wait_for(lambda: info("#{session_windows}"), count)
+        keys("exit", "Enter")
+        wait_for(lambda: info("#{pane_id}"), original)
+        print("PASS  status click survives release and repeat, hover highlights, Esc cancels, direct click opens one focused tab")
+        keys("C-q", "c")
+        wait_for(chooser, True)
+        keys("t")
+        wait_for(lambda: info("#{session_windows}"), "2")
+        assert info("#{pane_current_path}") == str(repo)
+        tmux(host, "select-window", "-t", ":0")
+        keys("C-q", "c")
+        wait_for(lambda: 'Jen\'s "tool" $HOME' in tmux(outer, "capture-pane", "-p"), True)
+        keys("Up", "Enter")
+        wait_for(lambda: said.exists() and said.read_text(), f'Jen\'s "tool" $HOME|{repo}')
+        wait_for(lambda: info("#{session_windows}"), "2")
+        tmux(host, "select-window", "-t", ":1")
+        print("PASS  + new runs a tool with quotes and $ in its name, at the checkout, told which")
+        wait_for(lambda: "Terminal" in bar() and bar().index("×") == 59, True)
+        assert "a user's check" in bar() and bar().index("Terminal") == 33 and bar().count("×") == 1, bar()
+        shell = info("#{pane_id}")
+        assert original != shell
+        click_tab("a user's")
+        wait_for(lambda: info("#{pane_id}"), original)
+        wait_for(lambda: bar().index("×") == 28, True)
+        click_tab("Terminal")
+        wait_for(lambda: info("#{pane_id}"), shell)
+        gutter = 2 if tmux(host, "show-options", "-gqw", "pane-scrollbars") else 0
+        keys("seq 120", "Enter")
+        wait_for(lambda: "\n119\n120\n" in screen(), True)
+        assert surface().splitlines()[2].startswith(" " * gutter)
+        mouse(1, 3, "down")
+        mouse(1, 3, "up")
+        assert info("#{pane_in_mode}") == "0"
+        keys("C-q", "p")
+        wait_for(lambda: info("#{pane_id}"), original)
+        keys("C-q", "n")
+        wait_for(lambda: info("#{pane_id}"), shell)
+        for split, axis in [("|", "left"), ("-", "top")]:
+            keys("C-q", split)
+            wait_for(lambda: info("#{window_panes}"), "2")
+            assert int(info("#{pane_" + axis + "}")) > (2 if axis == "left" else 0)
+            if split == "|":
+                left, right = tmux(host, "list-panes", "-F", "#{pane_left} #{pane_right}").splitlines()
+                assert int(left.split()[0]) == gutter and int(right.split()[0]) == int(left.split()[1]) + 2 + gutter
+                click_tab("×")
+                wait_for(lambda: "Close all 2 panes in tab? [y/N]" in bar(), True)
+                keys("Enter")
+                wait_for(lambda: "Terminal" in bar(), True)
+                assert info("#{window_panes}") == "2"
+                layout.write_text("background = 'solid'\n")
+                wait_for(lambda: solid in tmux(outer, "capture-pane", "-pe"), True)
+                for option in ("window-style", "window-active-style", "pane-border-style", "pane-active-border-style"):
+                    assert "bg=#181e25" in tmux(host, "show-options", "-gwv", option).lower()
+                layout.write_text("")
+                wait_for(lambda: solid not in tmux(outer, "capture-pane", "-pe"), True)
+            keys("exit", "Enter")
+            wait_for(lambda: info("#{pane_id}"), shell)
+        for arrow in ("Left", "Right"):
+            keys("C-q", arrow)
+            wait_for(lambda: info("#{pane_id}"), original)
+            keys("C-q", arrow)
+            wait_for(lambda: info("#{pane_id}"), shell)
+        wait_for(lambda: "Terminal" in bar() and bar().index("×") == 59, True)
+        click_tab("×")
+        wait_for(lambda: "Close this tab? [y/N]" in bar(), True)
+        keys("y")
+        wait_for(lambda: info("#{session_windows} #{pane_id}"), "1 " + original)
+        print("PASS  tab focus by click and arrow, split gutters, cancel and confirm close")
+        for split, direction in [("|", "Left"), ("-", "Up"), ("%", "Left"), ('"', "Up")]:
+            keys("C-q", split)
+            wait_for(lambda: info("#{window_panes}"), "2")
+            assert info("#{pane_current_path}") == str(repo)
+            keys("C-q", direction)
+            wait_for(lambda: info("#{pane_id}"), original)
+            keys("C-q", "o")
+            wait_for(lambda: info("#{pane_id}") != original, True)
+            keys("exit", "Enter")
+            wait_for(lambda: info("#{window_panes}"), "1")
+        for base in (53, 92, 39):
+            keys("C-q")
+            wait_for(lambda: "Tabs and panes · ⌃Q" in screen(), True)
+            tmux(host, "send-keys", "-H", *(f"{b:02x}" for b in f"\x1b[{base};2u".encode()))
+            wait_for(lambda: info("#{window_panes}"), "2")
+            assert int(info("#{pane_top}" if base == 39 else "#{pane_left}")) > (0 if base == 39 else 2)
+            keys("exit", "Enter")
+            wait_for(lambda: info("#{pane_id}"), original)
+        keys("C-q", "5")
+        wait_for(lambda: "No tab 5" in screen(), True)
+        config = root / "config/mallee/keys.toml"
+        config.write_text("prefix='ctrl-b'\n[terminal]\nctrl-y='ctrl-z'\n[panes]\n"
+                          "sidebar='s'\nnew-tab='t'\nprevious-tab='u'\nsplit-right='x'\n[workspace]\nprojects='i'\n")
+        wait_for(lambda: "⌃B S hide" in screen() and "⌃Y I projects" in screen(), True)
+        wait_for(lambda: "Ctrl+B then T" in bar(), True)
+        keys("C-b", "b")
+        wait_for(lambda: "⌃B S hide" in screen(), True)
+        keys("C-b", "s")
+        wait_for(lambda: "⌃B S sidebar" in screen(), True)
+        keys("C-b", "t")
+        wait_for(chooser, True)
+        keys("t")
+        wait_for(lambda: info("#{session_windows}"), "2")
+        keys("C-b", "x")
+        wait_for(lambda: info("#{window_panes}"), "2")
+        keys("exit", "Enter")
+        wait_for(lambda: info("#{window_panes}"), "1")
+        keys("C-b", "u")
+        wait_for(lambda: info("#{pane_id}"), original)
+        keys("C-b", "n")
+        wait_for(lambda: info("#{pane_id}") != original, True)
+        keys("exit", "Enter")
+        wait_for(lambda: info("#{pane_id}"), original)
+        config.write_text("[panes]\nsidebar='c'\n")
+        wait_for(lambda: "bound to both" in screen(), True)
+        keys("C-b", "s")
+        wait_for(lambda: "w trees" in screen(), True)
+        keys("Escape")
+        wait_for(lambda: "⌃B S hide" in screen(), True)
+        print("PASS  live pane and workspace bindings, shell routing and last good config")
+        config.write_text("[terminal]\nf3='ctrl-q'\nf4='ctrl-q'\nctrl-q='none'\n")
+        wait_for(lambda: "F3 B hide" in screen(), True)
+        keys("F3", "c")
+        wait_for(chooser, True)
+        keys("t")
+        wait_for(lambda: info("#{session_windows}"), "2")
+        keys("F4", "p")
+        wait_for(lambda: info("#{pane_id}"), original)
+        keys("F4", "n")
+        wait_for(lambda: info("#{pane_id}") != original, True)
+        keys("F3", "p")
+        wait_for(lambda: info("#{pane_id}"), original)
+        config.write_text("prefix='none'\n")
+        wait_for(lambda: "⌃Z B hide" in screen(), True)
+        assert "mallee-shell" not in tmux(host, "list-keys", "-T", "root")
+        assert bar().endswith("+ New tab ▾") and "then" not in bar(), bar()
+        tmux(host, "select-window", "-t", ":1")
+        keys("exit", "Enter")
+        wait_for(lambda: info("#{pane_id}"), original)
+        print("PASS  both prefix aliases reach the shell and disabling the prefix removes both")
+        keys("/quit", "Enter")
+        wait_for(hosts, [])
+        assert tmux(agents, "list-sessions", "-F", "#{session_name}") == "keep"
+        print("PASS  standalone host, shell return, tabs, splits, checkout, exit and agent isolation")
+    finally:
+        for socket in [*hosts(), outer, agents]:
+            subprocess.run(["tmux", "-S", str(socket), "kill-server"], env=env, capture_output=True)
+
+
+with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+    exercise(Path(tmp).resolve())

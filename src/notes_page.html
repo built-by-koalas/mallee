@@ -1,0 +1,537 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mallee Notes</title>
+<link rel="stylesheet" href="/lib/quill.bubble.css">
+<script src="/lib/quill.js"></script>
+<script src="/lib/marked.js"></script>
+<script src="/lib/turndown.js"></script>
+<script src="/lib/turndown-gfm.js"></script>
+<style>
+:root {
+  --bg: #faf9f6; --raise: #ffffff; --tint: #f1efea; --tint2: #e8e5de; --text: #1f1d1a; --soft: #5f5a52; --faint: #9b958a;
+  --rule: #e6e2da; --accent: #c4673d; --accent-tint: #f6e7de; --mark: #f9e7a8; --code: #9a3f86; --danger: #b0413e;
+  --shadow: 0 1px 2px rgb(40 30 20 / .06), 0 4px 16px rgb(40 30 20 / .06);
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --serif: "Iowan Old Style", "Charter", Georgia, serif;
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #1b1b1a; --raise: #242422; --tint: #2a2a28; --tint2: #333331; --text: #ece9e3; --soft: #b0aaa0; --faint: #77726a;
+    --rule: #333330; --accent: #e08a5f; --accent-tint: #3a2a22; --mark: #5c4b1c; --code: #e09ad0; --danger: #e07a76;
+    --shadow: 0 1px 2px rgb(0 0 0 / .3), 0 6px 20px rgb(0 0 0 / .25); }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--text); font: 15px/1.6 var(--font); -webkit-font-smoothing: antialiased; }
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; padding: 0; }
+input, textarea { font: inherit; color: inherit; background: none; border: 0; outline: none; padding: 0; }
+[hidden] { display: none !important; }
+
+/* ---- every note ---- */
+.home { max-width: 1120px; margin: 0 auto; padding: 44px 40px 80px; }
+.home-head { display: flex; align-items: center; gap: 14px; margin-bottom: 26px; }
+.home-head h1 { font: 600 28px/1 var(--serif); margin: 0; flex: 1; display: flex; align-items: center; gap: 10px; }
+.new { background: var(--text); color: var(--bg); padding: 8px 16px; border-radius: 999px; font-weight: 600; font-size: 14px; }
+.new:hover { opacity: .88; }
+.tools { display: flex; align-items: center; gap: 12px; margin-bottom: 22px; flex-wrap: wrap; }
+.tabs { display: flex; background: var(--tint); border-radius: 999px; padding: 3px; }
+.tabs button { padding: 5px 14px; border-radius: 999px; font-size: 14px; color: var(--soft); }
+.tabs button.on { background: var(--raise); color: var(--text); box-shadow: var(--shadow); font-weight: 500; }
+.tabs button small { color: var(--faint); margin-left: 4px; }
+.search { flex: 1; min-width: 200px; max-width: 360px; margin-left: auto; padding: 7px 14px; border-radius: 999px; background: var(--tint); }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 22px; }
+.card { cursor: pointer; border-radius: 14px; transition: transform .15s ease; }
+.card:hover { transform: translateY(-2px); }
+.card:hover .thumb { box-shadow: 0 2px 4px rgb(40 30 20 / .08), 0 10px 28px rgb(40 30 20 / .1); }
+.thumb { position: relative; height: 170px; border-radius: 12px; background: var(--raise); box-shadow: var(--shadow); overflow: hidden; padding: 16px 18px; }
+.thumb .md { font-size: 9.5px; line-height: 1.5; pointer-events: none; }
+.thumb .md h1 { font-size: 15px; margin: 0 0 6px; } .thumb .md h2 { font-size: 12px; margin: 10px 0 4px; } .thumb .md h3 { font-size: 11px; }
+.thumb .md table { font-size: 9px; } .thumb .md pre { padding: 6px 8px; }
+.thumb::after { content: ""; position: absolute; inset: auto 0 0 0; height: 60px; background: linear-gradient(transparent, var(--raise)); }
+.badge { position: absolute; top: 10px; right: 10px; z-index: 1; background: var(--accent); color: #fff; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; }
+.card .name { margin: 12px 2px 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card .sub { margin: 1px 2px 0; color: var(--faint); font-size: 13px; display: flex; gap: 6px; white-space: nowrap; overflow: hidden; }
+.card .sub .folder { color: var(--soft); }
+.none { color: var(--faint); padding: 60px 0; text-align: center; }
+.none code { font: 13px var(--mono); color: var(--code); }
+
+/* ---- one note ---- */
+.top { position: sticky; top: 0; z-index: 4; height: 54px; display: flex; align-items: center; gap: 6px; padding: 0 16px; background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(10px); border-bottom: 1px solid transparent; transition: border-color .2s; }
+.top.scrolled { border-bottom-color: var(--rule); }
+.top .back { display: flex; align-items: center; gap: 6px; color: var(--soft); padding: 6px 10px; border-radius: 8px; font-size: 14px; }
+.top .back:hover { background: var(--tint); color: var(--text); }
+.top .crumb { flex: 1; min-width: 0; font-size: 14px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-left: 4px; }
+.top .crumb b { color: var(--text); font-weight: 500; }
+.top .state { font-size: 13px; color: var(--faint); margin-right: 6px; white-space: nowrap; }
+.tb { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 8px; font-size: 14px; color: var(--soft); }
+.tb:hover, .tb.on { background: var(--tint); color: var(--text); }
+.tb .n { background: var(--accent); color: #fff; font-size: 11px; font-weight: 600; border-radius: 999px; padding: 0 6px; }
+.stage { display: flex; }
+.paper { flex: 1; min-width: 0; padding: 30px 40px 140px; }
+.doc { max-width: 700px; margin: 0 auto; }
+.title { font: 600 38px/1.15 var(--serif); width: 100%; margin: 26px 0 8px; padding: 0; letter-spacing: -.01em; }
+.summary { width: 100%; color: var(--soft); font-size: 17px; margin-bottom: 12px; }
+.meta { color: var(--faint); font-size: 13px; padding-bottom: 22px; margin-bottom: 26px; border-bottom: 1px solid var(--rule); display: flex; gap: 8px; flex-wrap: wrap; }
+.meta .who { color: var(--soft); font-weight: 500; }
+.body { min-height: 240px; cursor: text; font-size: 16px; line-height: 1.7; }
+.edit { width: 100%; min-height: 420px; resize: none; font: 14px/1.75 var(--mono); padding: 0; overflow: hidden; }
+.banner { margin: 0 0 18px; padding: 10px 14px; border-radius: 10px; background: var(--accent-tint); display: flex; gap: 14px; align-items: center; font-size: 14px; }
+.banner span { flex: 1; }
+.banner button { font-weight: 600; color: var(--accent); }
+.foot { margin-top: 40px; color: var(--faint); font-size: 13px; }
+
+/* the panel: comments or history, only when asked for */
+.panel { width: 340px; flex: none; border-left: 1px solid var(--rule); min-height: calc(100vh - 54px); padding: 22px 20px 60px; position: sticky; top: 54px; align-self: flex-start; max-height: calc(100vh - 54px); overflow: auto; }
+.panel h4 { margin: 0 0 14px; font-size: 13px; font-weight: 600; display: flex; justify-content: space-between; }
+.panel h4 button { color: var(--faint); font-size: 18px; line-height: 1; }
+.c { padding: 12px 14px; border-radius: 12px; background: var(--raise); box-shadow: var(--shadow); margin-bottom: 12px; font-size: 14px; }
+.c.lit { outline: 2px solid var(--accent); }
+.c q { display: block; color: var(--soft); border-left: 3px solid var(--mark); padding-left: 8px; margin-bottom: 8px; quotes: none; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c .by { color: var(--faint); font-size: 12px; display: flex; justify-content: space-between; margin-top: 8px; }
+.c .by button { color: var(--accent); font-size: 12px; font-weight: 600; }
+.c textarea { width: 100%; min-height: 70px; resize: vertical; background: var(--tint); border-radius: 8px; padding: 8px 10px; font-size: 14px; }
+.acts { display: flex; gap: 12px; justify-content: flex-end; margin-top: 8px; font-size: 13px; }
+.acts .go { color: var(--accent); font-weight: 600; }
+.quiet { color: var(--faint); font-size: 14px; }
+.v { display: flex; gap: 10px; padding: 10px 10px; border-radius: 10px; cursor: pointer; }
+.v:hover, .v.on { background: var(--tint); }
+.v .rail { width: 10px; display: flex; flex-direction: column; align-items: center; padding-top: 6px; }
+.v .rail i { width: 8px; height: 8px; border-radius: 50%; background: var(--tint2); }
+.v.now .rail i { background: var(--accent); }
+.v b { font-weight: 600; font-size: 14px; }
+.v div div { color: var(--faint); font-size: 12px; }
+.float { position: absolute; z-index: 6; background: var(--text); color: var(--bg); border-radius: 8px; padding: 6px 12px; font-size: 13px; font-weight: 600; box-shadow: var(--shadow); }
+.toast { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 8px 16px; border-radius: 999px; font-size: 14px; box-shadow: var(--shadow); z-index: 9; }
+
+/* the editor (Quill, bubble theme): the note as it reads, edited in place */
+.ql-container.ql-bubble { font: inherit; }
+.ql-editor { padding: 0 0 120px; font-size: 16px; line-height: 1.7; overflow: visible; min-height: 300px; }
+.ql-editor.ql-blank::before { left: 0; right: 0; color: var(--faint); font-style: normal; }
+.ql-editor h1, .ql-editor h2, .ql-editor h3 { font-family: var(--serif); line-height: 1.25; margin: 1.4em 0 .4em; font-weight: 600; }
+.ql-editor h1 { font-size: 27px; } .ql-editor h2 { font-size: 22px; } .ql-editor h3 { font-size: 18px; }
+.ql-editor > :first-child { margin-top: 0; }
+.ql-editor p { margin: .55em 0; }
+.ql-editor ol { padding-left: .4em; margin: .4em 0; }
+.ql-editor li { margin: .15em 0; }
+.ql-editor li[data-list=checked] { color: var(--faint); text-decoration: line-through; }
+.ql-editor li[data-list=checked] > .ql-ui, .ql-editor li[data-list=unchecked] > .ql-ui { color: var(--accent); }
+.ql-bubble .ql-editor code, .ql-editor code { font: .86em var(--mono); color: var(--code); background: none; padding: 0; }
+.ql-editor .ql-code-block-container { background: var(--tint); color: var(--text); padding: 12px 16px; border-radius: 10px; font: 13.5px/1.6 var(--mono); margin: .8em 0; }
+.ql-editor blockquote { border-left: 3px solid var(--accent); color: var(--soft); padding-left: 16px; margin: 1em 0; }
+.ql-editor a { color: var(--accent); }
+.ql-editor table { border-collapse: collapse; margin: 1.2em 0; font-size: .92em; width: auto; table-layout: auto; }
+.ql-editor td { border: 0; border-bottom: 1px solid var(--rule); padding: 7px 14px; min-width: 60px; }
+.ql-editor tr:first-child td { font-weight: 600; border-bottom: 1.5px solid var(--soft); }
+.ql-editor td + td { border-left: 1px solid var(--rule); }
+.ql-bubble .ql-tooltip { background: var(--text); border-radius: 10px; box-shadow: var(--shadow); z-index: 8; }
+.ql-bubble .ql-tooltip-arrow { border-bottom-color: var(--text) !important; border-top-color: var(--text) !important; }
+.ql-bubble .ql-toolbar button, .ql-bubble .ql-picker-label { color: var(--bg); }
+.ql-bubble .ql-stroke { stroke: var(--bg) !important; } .ql-bubble .ql-fill { fill: var(--bg) !important; }
+.ql-bubble .ql-toolbar button:hover .ql-stroke, .ql-bubble .ql-toolbar button.ql-active .ql-stroke { stroke: var(--accent) !important; }
+.ql-bubble .ql-toolbar button:hover .ql-fill, .ql-bubble .ql-toolbar button.ql-active .ql-fill { fill: var(--accent) !important; }
+.ql-bubble .ql-toolbar .ql-comment { width: auto; padding: 0 8px; color: var(--bg); font-weight: 600; font-size: 13px; border-left: 1px solid color-mix(in srgb, var(--bg) 30%, transparent); margin-left: 4px; }
+.ql-bubble .ql-toolbar .ql-comment:hover { color: var(--accent); }
+.ql-bubble .ql-tooltip-editor input[type=text] { color: var(--bg); }
+
+/* markdown, drawn */
+.md h1, .md h2, .md h3 { font-family: var(--serif); line-height: 1.25; margin: 1.6em 0 .5em; }
+.md > :first-child { margin-top: 0; }
+.md h1 { font-size: 27px; } .md h2 { font-size: 22px; } .md h3 { font-size: 18px; }
+.md p { margin: .65em 0; }
+.md ul, .md ol { padding-left: 1.4em; margin: .5em 0; }
+.md li { margin: .2em 0; }
+.md li.task { list-style: none; margin-left: -1.4em; display: flex; gap: 10px; align-items: baseline; }
+.md li.task input { accent-color: var(--accent); transform: translateY(1px); }
+.md li.done > span { color: var(--faint); text-decoration: line-through; }
+.md code { font: .86em var(--mono); color: var(--code); }
+.md pre { background: var(--tint); padding: 14px 16px; border-radius: 10px; overflow: auto; }
+.md pre code { color: var(--text); }
+.md blockquote { margin: 1em 0; padding: 2px 0 2px 16px; border-left: 3px solid var(--accent); color: var(--soft); }
+.md table { border-collapse: collapse; margin: 1.2em 0; font-size: .92em; }
+.md th { text-align: left; font-weight: 600; border-bottom: 1.5px solid var(--soft); }
+.md th, .md td { padding: 7px 16px 7px 0; vertical-align: top; }
+.md td + td, .md th + th { padding-left: 16px; border-left: 1px solid var(--rule); }
+.md a { color: var(--accent); }
+.md hr { border: 0; border-top: 1px solid var(--rule); margin: 2em 0; }
+mark.cm { background: var(--mark); color: inherit; border-radius: 3px; cursor: pointer; }
+@media (max-width: 900px) { .panel { position: fixed; right: 0; top: 54px; background: var(--bg); box-shadow: var(--shadow); } .paper { padding: 20px; } .home { padding: 28px 20px; } }
+</style>
+</head>
+<body>
+<div id="home" class="home" hidden>
+  <div class="home-head"><h1>🐨 Notes</h1><button class="new" id="newBtn">New note</button></div>
+  <div class="tools"><div class="tabs" id="tabs"></div><input class="search" id="search" placeholder="Search notes" autocomplete="off"></div>
+  <div class="grid" id="grid"></div>
+</div>
+<div id="one" hidden>
+  <div class="top" id="top">
+    <button class="back" id="back" title="Every note (Esc)">← Notes</button>
+    <div class="crumb" id="crumb"></div>
+    <span class="state" id="state"></span>
+    <button class="tb" id="commentsBtn">Comments</button>
+    <button class="tb" id="historyBtn">History</button>
+    <button class="tb" id="copyBtn" title="Copy as markdown">Copy</button>
+  </div>
+  <div class="stage"><div class="paper" id="paper"></div><div class="panel" id="panel" hidden></div></div>
+</div>
+<script>
+const params = new URLSearchParams(location.search);
+const KEY = params.get('k') || '';
+const api = async (path, body) => {
+  const r = await fetch(path, body ? { method: 'POST', headers: { 'X-Mallee-Key': KEY, 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : { headers: { 'X-Mallee-Key': KEY } });
+  const j = await r.json().catch(() => ({ error: 'no answer' }));
+  if (!r.ok) { const e = new Error(j.error || r.statusText); e.status = r.status; throw e; }
+  return j;
+};
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const ago = at => { const s = Math.max(0, Date.now() / 1000 - at); return s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)}m ago` : s < 86400 ? `${Math.floor(s / 3600)}h ago` : `${Math.floor(s / 86400)}d ago`; };
+const toast = t => { const d = document.createElement('div'); d.className = 'toast'; d.textContent = t; document.body.appendChild(d); setTimeout(() => d.remove(), 2200); };
+
+// ---- markdown, drawn (what notes use: headings, lists and tasks, tables, code, quotes, links) ----
+function inline(t) {
+  return esc(t)
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>')
+    .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+}
+function md(src) {
+  const lines = src.replace(/\r/g, '').split('\n');
+  let out = '', i = 0, task = 0;
+  const cells = l => l.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim());
+  while (i < lines.length) {
+    const l = lines[i];
+    if (/^```/.test(l)) { let code = []; i++; while (i < lines.length && !/^```/.test(lines[i])) code.push(lines[i++]); i++; out += `<pre><code>${esc(code.join('\n'))}</code></pre>`; continue; }
+    const h = l.match(/^(#{1,3})\s+(.*)/);
+    if (h) { out += `<h${h[1].length}>${inline(h[2])}</h${h[1].length}>`; i++; continue; }
+    if (/^\s*([-*_])\s*\1\s*\1\s*$/.test(l)) { out += '<hr>'; i++; continue; }
+    if (/^\s*\|/.test(l) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1])) {
+      const head = cells(l); i += 2; let rows = '';
+      while (i < lines.length && /^\s*\|/.test(lines[i])) rows += '<tr>' + cells(lines[i++]).map(c => `<td>${inline(c)}</td>`).join('') + '</tr>';
+      out += `<table><thead><tr>${head.map(c => `<th>${inline(c)}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table>`; continue;
+    }
+    if (/^\s*([-*+]|\d+\.)\s/.test(l)) {
+      const tag = /^\s*\d+\./.test(l) ? 'ol' : 'ul'; out += `<${tag}>`;
+      while (i < lines.length && /^\s*([-*+]|\d+\.)\s/.test(lines[i])) {
+        const item = lines[i].replace(/^\s*([-*+]|\d+\.)\s/, ''), t = item.match(/^\[([ xX])\]\s(.*)/);
+        if (t) { const done = t[1] !== ' '; out += `<li class="task${done ? ' done' : ''}"><input type="checkbox" data-task="${task++}"${done ? ' checked' : ''}><span>${inline(t[2])}</span></li>`; }
+        else out += `<li>${inline(item)}</li>`;
+        i++;
+      }
+      out += `</${tag}>`; continue;
+    }
+    if (/^>\s?/.test(l)) { let q = []; while (i < lines.length && /^>\s?/.test(lines[i])) q.push(lines[i++].replace(/^>\s?/, '')); out += `<blockquote>${inline(q.join(' '))}</blockquote>`; continue; }
+    if (!l.trim()) { i++; continue; }
+    let p = [];
+    while (i < lines.length && lines[i].trim() && !/^(#{1,3}\s|```|\s*([-*+]|\d+\.)\s|>|\s*\|)/.test(lines[i])) p.push(lines[i++]);
+    if (!p.length) p.push(lines[i++]);
+    out += `<p>${inline(p.join(' '))}</p>`;
+  }
+  return out;
+}
+// the title is the page's: a heading at the top saying it again is left out of the drawing
+const bodyOf = (body, title) => body.startsWith('# ' + title) ? body.slice(2 + title.length).replace(/^\s*\n/, '') : body;
+
+// ---- state ----
+let places = { repo: null }, scope = 'repo', lists = { repo: [], mine: [] }, current = null;
+let dirty = false, saveTimer = null, old = null, panel = null, lit = null, pending = '', stamp = '';
+const repoName = () => (places.repo || '').split('/').pop();
+
+// ---- every note ----
+async function loadLists() {
+  const q = $('#search').value.trim();
+  for (const s of ['repo', 'mine']) {
+    if (s === 'repo' && !places.repo) { lists.repo = []; continue; }
+    try { lists[s] = await api(`/api/notes?scope=${s}&q=${encodeURIComponent(q)}`); } catch { lists[s] = []; }
+  }
+  if (!$('#home').hidden) drawHome();
+}
+async function drawHome() {
+  const tab = (s, name) => `<button class="${scope === s ? 'on' : ''}" data-scope="${s}">${esc(name)}<small>${lists[s].length}</small></button>`;
+  $('#tabs').innerHTML = (places.repo ? tab('repo', repoName()) : '') + tab('mine', 'Mine');
+  const items = lists[scope];
+  if (!items.length) {
+    $('#grid').innerHTML = `<div class="none" style="grid-column:1/-1">${$('#search').value ? 'No note says that.' : `No notes ${scope === 'mine' ? 'of yours' : 'in ' + esc(repoName())} yet. Start one, or ask an agent: <code>mallee notes write &lt;name&gt;</code>`}</div>`;
+    return;
+  }
+  // a card each, its first lines drawn as a preview (bodies read once, then kept)
+  $('#grid').innerHTML = items.map(n => {
+    const parts = n.slug.split('/'), folder = parts.length > 1 ? parts.slice(0, -1).join('/') + ' / ' : '';
+    return `<div class="card" data-open="${esc(n.slug)}"><div class="thumb">${n.new ? '<span class="badge">Updated</span>' : ''}<div class="md" data-preview="${esc(n.slug)}"></div></div>
+      <div class="name">${esc(n.title || n.slug)}</div>
+      <div class="sub"><span class="folder">${esc(folder)}</span><span>${esc(n.by)} · ${ago(n.at)}</span></div></div>`;
+  }).join('');
+  for (const n of items) {
+    const key = `${scope}/${n.slug}/${n.version}`;
+    previews[key] ??= api(`/api/note?scope=${scope}&slug=${encodeURIComponent(n.slug)}&peek=1`).then(r => `<h1>${esc(r.note.title)}</h1>` + md(bodyOf(r.note.body, r.note.title).slice(0, 1500))).catch(() => '');
+    previews[key].then(h => { const el = document.querySelector(`[data-preview="${CSS.escape(n.slug)}"]`); if (el) el.innerHTML = h; });
+  }
+}
+const previews = {};
+
+// ---- one note ----
+async function openNote(s, slug, push = true) {
+  if (dirty) await save();
+  try {
+    const r = await api(`/api/note?scope=${s}&slug=${encodeURIComponent(slug)}`);
+    current = { scope: s, slug, ...r }; old = null; pending = '';
+    if (push) history.pushState({ s, slug }, '', `?k=${KEY}&scope=${s}&note=${encodeURIComponent(slug)}`);
+    $('#home').hidden = true; $('#one').hidden = false; scrollTo(0, 0);
+    drawNote();
+  } catch (e) { toast(e.message); }
+}
+function showHome(push = true) {
+  if (dirty) save();
+  current = null; panel = null;
+  if (push) history.pushState({}, '', `?k=${KEY}`);
+  $('#one').hidden = true; $('#home').hidden = false;
+  loadLists().then(drawHome);
+}
+window.onpopstate = e => { const st = e.state || {}; st.slug ? openNote(st.s, st.slug, false) : showHome(false); };
+
+function setState(t) { $('#state').textContent = t; }
+function drawNote() {
+  const n = current.note, shown = old || n;
+  $('#crumb').innerHTML = `${esc(current.scope === 'repo' ? repoName() : 'Mine')} / <b>${esc(n.title || n.slug)}</b>`;
+  $('#commentsBtn').innerHTML = `Comments${current.comments.length ? ` <span class="n">${current.comments.length}</span>` : ''}`;
+  $('#commentsBtn').classList.toggle('on', panel === 'comments');
+  $('#historyBtn').classList.toggle('on', panel === 'history');
+  $('#paper').innerHTML = `<div class="doc">
+    ${old ? `<div class="banner"><span>Version ${old.v} · ${esc(old.by)} · ${ago(old.at)}</span><button id="restore">Restore it</button><button id="now">Back to now</button></div>` : ''}
+    <div id="banner"></div>
+    <input class="title" id="title" value="${esc(shown.title)}" placeholder="Untitled" ${old ? 'readonly' : ''}>
+    <input class="summary" id="summary" value="${esc(n.summary)}" placeholder="Add a line on what it is" ${old ? 'readonly' : ''}>
+    <div class="meta"><span class="who">${esc(n.by)}</span><span>· ${ago(n.at)}</span><span>· v${n.version}</span>${n.links.length ? `<span>· ${n.links.map(esc).join(', ')}</span>` : ''}</div>
+    ${old ? `<div class="body md" id="body">${md(bodyOf(shown.body, shown.title))}</div>` : '<div id="editor"></div>'}
+  </div>`;
+  if (!old) makeEditor(n); else quill = null;
+  $('#title').oninput = changed; $('#summary').oninput = changed;
+  if (old) { $('#restore').onclick = restore; $('#now').onclick = () => { old = null; drawNote(); }; }
+  drawPanel();
+}
+// ---- the editor: Quill, the note in it as it reads; markdown in (marked) and out (turndown) ----
+let quill = null;
+const turndown = new TurndownService({ headingStyle: 'atx', bulletListMarker: '-', codeBlockStyle: 'fenced', emDelimiter: '*', strongDelimiter: '**' });
+turndown.use(turndownPluginGfm.gfm);
+// Quill writes every list as <ol><li data-list=…>: back to - , 1. and - [ ] items
+turndown.addRule('quillList', {
+  filter: node => node.nodeName === 'LI' && node.getAttribute('data-list'),
+  replacement: (content, node) => {
+    const kind = node.getAttribute('data-list'), text = content.replace(/^\n+|\n+$/g, '').replace(/\n/g, '\n    ');
+    if (kind === 'ordered') return `${[...node.parentNode.children].indexOf(node) + 1}. ${text}\n`;
+    return (kind === 'checked' ? '- [x] ' : kind === 'unchecked' ? '- [ ] ' : '- ') + text + '\n';
+  },
+});
+turndown.addRule('quillCode', {
+  filter: node => node.nodeName === 'PRE',
+  replacement: (_, node) => '\n\n```\n' + node.textContent.replace(/\n$/, '') + '\n```\n\n',
+});
+// a table Quill keeps has no header row: its first row is the header in markdown
+turndown.addRule('quillTable', {
+  filter: node => node.nodeName === 'TABLE' && !node.querySelector('th'),
+  replacement: (_, node) => {
+    const rows = [...node.querySelectorAll('tr')].map(tr => '| ' + [...tr.children].map(td => turndown.turndown(td.innerHTML).replace(/\|/g, '\\|').replace(/\n+/g, ' ')).join(' | ') + ' |');
+    if (!rows.length) return '';
+    const cols = node.querySelector('tr').children.length;
+    rows.splice(1, 0, '|' + ' --- |'.repeat(cols));
+    return '\n\n' + rows.join('\n') + '\n\n';
+  },
+});
+// Quill splits a list where an item's kind changes (done, to do, bullet): one list again in markdown
+const toMd = () => turndown.turndown(quill.getSemanticHTML()).replace(/\n{3,}/g, '\n\n')
+  .replace(/^(\s*(?:-|\d+\.) .*)\n\n(?=\s*(?:-|\d+\.) )/gm, '$1\n').trim() + '\n';
+function toHtml(src) {
+  // marked's task items (<li><input type=checkbox>) as Quill's checklist items
+  return marked.parse(src, { gfm: true })
+    .replace(/<li>\s*<input (checked="" )?disabled="" type="checkbox">\s*/g, (_, on) => `<li data-list="${on ? 'checked' : 'unchecked'}">`)
+    .replace(/<ul>(\s*<li data-list)/g, '<ul data-checked>$1')
+    // Quill's tables have no header cells: the header is the first row (and back again on the way out)
+    .replace(/<\/?(thead|tbody)>/g, '').replace(/<th(\s[^>]*)?>/g, '<td>').replace(/<\/th>/g, '</td>');
+}
+
+function makeEditor(n) {
+  quill = new Quill('#editor', {
+    theme: 'bubble',
+    placeholder: 'Write here… (# heading, - list, [] task, > quote, ``` code)',
+    bounds: '#paper',
+    modules: {
+      table: true,
+      toolbar: {
+        container: [[{ header: 1 }, { header: 2 }, 'bold', 'italic', 'code', 'link'], [{ list: 'bullet' }, { list: 'ordered' }, { list: 'check' }, 'blockquote', 'code-block'], ['comment']],
+        // Quill skips custom buttons without a handler when it builds the toolbar.
+        handlers: { comment: toggleComments },
+      },
+      keyboard: { bindings: shortcuts() },
+    },
+  });
+  const btn = document.querySelector('.ql-comment'); if (btn) btn.textContent = 'Comment';
+  load(n.body, n.title);
+  quill.on('text-change', (_, __, source) => { if (source === 'user') changed(); });
+}
+function load(body, title) {
+  quill.setContents(quill.clipboard.convert({ html: toHtml(bodyOf(body, title)) }), 'silent');
+  quill.history.clear();
+}
+// markdown typed at a line's start becomes what it says: # ## ### heading, > quote, ``` code
+function shortcuts() {
+  const at = (prefix, format) => ({
+    key: ' ', collapsed: true, prefix, format: { 'code-block': false },
+    handler(range, ctx) {
+      const f = format(ctx.prefix);
+      this.quill.deleteText(range.index - ctx.prefix.length, ctx.prefix.length, 'user');
+      this.quill.formatLine(range.index - ctx.prefix.length, 1, f, 'user');
+      return false;
+    },
+  });
+  return {
+    heading: at(/^#{1,3}$/, p => ({ header: p.length })),
+    quote: at(/^>$/, () => ({ blockquote: true })),
+    code: at(/^```$/, () => ({ 'code-block': true })),
+  };
+}
+
+function drawPanel() {
+  const p = $('#panel');
+  p.hidden = !panel; if (!panel) return;
+  const close = '<button data-close title="Close">×</button>';
+  if (panel === 'history') {
+    p.innerHTML = `<h4>History ${close}</h4>` + current.history.map((h, i) => `<div class="v${i === 0 ? ' now' : ''}${old && old.v === h.version ? ' on' : ''}" data-ver="${h.version}"><span class="rail"><i></i></span><div><b>${i === 0 ? 'Now' : 'Version ' + h.version} · ${esc(h.by)}</b><div>${ago(h.at)}</div></div></div>`).join('');
+    return;
+  }
+  let h = `<h4>Comments ${close}</h4>`;
+  if (pending) h += `<div class="c"><q>${esc(pending)}</q><textarea id="newComment" placeholder="Comment, or ask an agent to change it"></textarea><div class="acts"><button id="cancelComment">Cancel</button><button class="go" id="sendComment">Comment</button></div></div>`;
+  if (!current.comments.length && !pending) h += '<div class="quiet">Select words in the note to comment on them. Agents read open comments with the note.</div>';
+  for (const c of current.comments) h += `<div class="c${lit == c.id ? ' lit' : ''}" data-card="${c.id}">${c.quote ? `<q>${esc(c.quote)}</q>` : ''}${esc(c.text)}<div class="by"><span>${esc(c.by)} · ${ago(c.at)}</span><button data-resolve="${c.id}">Resolve</button></div></div>`;
+  p.innerHTML = h;
+  if (pending) { $('#newComment').focus(); $('#cancelComment').onclick = () => { pending = ''; drawPanel(); }; $('#sendComment').onclick = sendComment; }
+}
+async function sendComment() {
+  const text = $('#newComment').value.trim(); if (!text) return;
+  try { await api('/api/comment', { scope: current.scope, slug: current.slug, quote: pending, text }); pending = ''; await openNote(current.scope, current.slug, false); }
+  catch (e) { toast(e.message); }
+}
+
+// saved as you type, from the version opened: a write that lost a race is shown, never lost
+function changed() { dirty = true; setState('Editing…'); clearTimeout(saveTimer); saveTimer = setTimeout(save, 800); }
+async function save() {
+  clearTimeout(saveTimer);
+  if (!dirty || !current) return;
+  const body = quill && !old ? toMd() : current.note.body;
+  const payload = { scope: current.scope, slug: current.slug, title: $('#title').value, summary: $('#summary').value, body, base: current.note.version };
+  dirty = false; setState('Saving…');
+  try {
+    const n = await api('/api/write', payload);
+    current.note = n; setState('Saved');
+    const m = $('.meta'); if (m) m.innerHTML = `<span class="who">you</span><span>· just now</span><span>· v${n.version}</span>`;
+  } catch (e) { if (e.status === 409) conflict(payload); else { dirty = true; setState(e.message); } }
+}
+async function conflict(mine) {
+  const r = await api(`/api/note?scope=${current.scope}&slug=${encodeURIComponent(current.slug)}`), theirs = r.note;
+  $('#banner').innerHTML = `<div class="banner"><span>${esc(theirs.by)} changed this note while you wrote.</span><button id="takeTheirs">Take theirs</button><button id="keepMine">Keep mine</button></div>`;
+  setState('Not saved');
+  $('#takeTheirs').onclick = () => { dirty = false; Object.assign(current, r); drawNote(); };
+  $('#keepMine').onclick = async () => { mine.base = theirs.version; current.note = await api('/api/write', mine); $('#banner').innerHTML = ''; setState('Saved'); };
+}
+async function restore() {
+  await api('/api/revert', { scope: current.scope, slug: current.slug, version: old.v });
+  toast(`Version ${old.v} restored`); await openNote(current.scope, current.slug, false);
+}
+async function newNote() {
+  const name = prompt('Name the note (words, - and _, folders by /: spec/rollout)');
+  if (!name) return;
+  const slug = name.trim().toLowerCase().replace(/\s+/g, '-');
+  try {
+    await api('/api/write', { scope, slug, title: name.trim().split('/').pop().replace(/[-_]/g, ' ').replace(/^./, c => c.toUpperCase()), body: '' });
+    await openNote(scope, slug); quill?.focus();
+  } catch (e) { toast(e.message); }
+}
+
+// ---- what you do ----
+document.addEventListener('click', async e => {
+  const t = e.target.closest('[data-open],[data-scope],[data-ver],[data-resolve],[data-task],[data-close],[data-card]');
+  if (!t) return;
+  if (t.dataset.open) return openNote(scope, t.dataset.open);
+  if (t.dataset.scope) { scope = t.dataset.scope; return drawHome(); }
+  if ('close' in t.dataset) { panel = null; old = null; return drawNote(); }
+  if (t.dataset.ver) {
+    const v = +t.dataset.ver;
+    if (v === current.note.version) { old = null; return drawNote(); }
+    old = { v, ...(await api(`/api/version?scope=${current.scope}&slug=${encodeURIComponent(current.slug)}&v=${v}`)) }; return drawNote();
+  }
+  if (t.dataset.resolve) { await api('/api/resolve', { scope: current.scope, id: +t.dataset.resolve }); return openNote(current.scope, current.slug, false); }
+  if (t.dataset.card && quill) {
+    const c = current.comments.find(c => c.id == t.dataset.card), at = c?.quote ? quill.getText().indexOf(c.quote) : -1;
+    if (at >= 0) { quill.setSelection(at, c.quote.length, 'silent'); quill.scrollSelectionIntoView?.(); }
+    lit = t.dataset.card; return drawPanel();
+  }
+  if (t.dataset.task) {
+    // a task ticked in place: the nth task of the text flips
+    let k = -1; const want = +t.dataset.task;
+    current.note.body = current.note.body.replace(/^(\s*[-*+]\s\[)([ xX])(\]\s)/gm, (m, a, x, b) => ++k === want ? a + (x === ' ' ? 'x' : ' ') + b : m);
+    dirty = true; return save().then(drawNote);
+  }
+});
+$('#back').onclick = () => showHome();
+$('#newBtn').onclick = newNote;
+function toggleComments() {
+  const r = quill?.getSelection();
+  if (r && r.length) {
+    pending = quill.getText(r.index, r.length).trim().split('\n')[0];
+    quill.setSelection(r.index + r.length, 0, 'silent');
+  }
+  panel = panel === 'comments' && !pending ? null : 'comments'; drawPanel(); $('#commentsBtn').classList.toggle('on', panel === 'comments');
+}
+$('#commentsBtn').onclick = toggleComments;
+$('#historyBtn').onclick = () => { panel = panel === 'history' ? null : 'history'; if (!panel) old = null; drawNote(); };
+$('#copyBtn').onclick = async () => { await navigator.clipboard.writeText(current.note.body); toast('Copied as markdown'); };
+let searchTimer; $('#search').oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(loadLists, 200); };
+window.onscroll = () => $('#top').classList.toggle('scrolled', scrollY > 4);
+document.addEventListener('keydown', e => {
+  const typing = /INPUT|TEXTAREA/.test(document.activeElement?.tagName);
+  if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); save(); }
+  else if (e.key === 'Escape') {
+    if (panel) { panel = null; old = null; drawNote(); }
+    else if (current && !typing && !quill?.hasFocus()) showHome();
+  }
+  else if (e.key === '/' && !typing && current === null) { e.preventDefault(); $('#search').focus(); }
+});
+window.addEventListener('beforeunload', () => { if (dirty) save(); });
+
+// ---- live: an agent's write, a file edited by hand, a comment, as they land ----
+function live() {
+  new EventSource(`/api/events?k=${KEY}`).onmessage = async ev => {
+    const s = JSON.parse(ev.data).stamp;
+    if (s === stamp) return;
+    const first = !stamp; stamp = s;
+    if (first) return;
+    await loadLists();
+    if (!current || dirty) return;
+    const was = current.note.version, comments = current.comments.length;
+    const r = await api(`/api/note?scope=${current.scope}&slug=${encodeURIComponent(current.slug)}`).catch(() => null);
+    if (!r || (r.note.version === was && r.comments.length === comments)) return;
+    // the note in hand redrawn only where you are not typing: in the editor, its text taken in place
+    Object.assign(current, r);
+    if (old) return;
+    if (quill && quill.hasFocus()) { const sel = quill.getSelection(); load(r.note.body, r.note.title); if (sel) quill.setSelection(sel, 'silent'); drawPanel(); $('.meta').innerHTML = `<span class="who">${esc(r.note.by)}</span><span>· just now</span><span>· v${r.note.version}</span>`; }
+    else drawNote();
+    if (r.note.version !== was) toast(`${r.note.by} changed this note`);
+  };
+}
+
+(async () => {
+  try { places = await api('/api/places?scope=mine'); } catch (e) { document.body.innerHTML = `<div class="home"><h1>Mallee Notes</h1><p>${esc(e.message)}</p></div>`; return; }
+  scope = params.get('scope') || (places.repo ? 'repo' : 'mine');
+  await loadLists();
+  if (!places.repo || (!lists.repo.length && lists.mine.length)) scope = params.get('scope') || 'mine';
+  const note = params.get('note');
+  history.replaceState(note ? { s: scope, slug: note } : {}, '', location.href);
+  if (note) await openNote(scope, note, false); else { $('#home').hidden = false; drawHome(); }
+  // ?still: no live stream (a screenshot waits for the page to go quiet)
+  if (!params.has('still')) live();
+})();
+</script>
+</body>
+</html>

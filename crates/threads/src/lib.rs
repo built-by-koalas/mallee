@@ -1,0 +1,1549 @@
+//! mallee-threads: every coding agent's conversations, read from where each agent keeps them, as one
+//! shape of turns: for Mallee and anything else that wants to read them.
+//!
+//! Reading each agent's own transcript, with no agent running and no mallee. Each agent
+//! keeps its conversations its own way; each module here reads one and gives
+//! back the same turns. A module has three things:
+//!
+//!   list(cwds)   the conversations had in these folders, newest first
+//!   read(conv)   its turns, numbered from 1 in order; a reply the agent is
+//!                still writing is in them where the agent writes it as it goes
+//!   resume(conv) the command line that takes it up again in its folder
+//!
+//! JSONL transcripts are read from where they were last read to, so a long
+//! conversation costs nothing once read.
+
+pub mod turn;
+pub mod thread;
+pub mod cli;
+pub use turn::{Turn, Usage, rfc3339, seconds};
+
+pub mod claude;
+pub mod agy;
+pub mod grok;
+pub mod codex;
+pub mod opencode;
+pub mod pi;
+
+use std::collections::{BTreeMap, HashMap};
+
+/// Whether a path is a picture an agent was shown (a turn of kind image).
+pub(crate) fn is_image(path: &str) -> bool {
+    let ext = path.rsplit_once('.').map_or("", |(_, e)| e).to_ascii_lowercase();
+    matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp")
+}
+
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::UNIX_EPOCH;
+
+use serde_json::Value;
+
+
+/// One conversation of an agent's.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Conversation {
+    pub agent: &'static str,
+    pub id: String,
+    /// where the agent keeps it (a file, or for opencode its session id again)
+    pub file: PathBuf,
+    /// the folder it was had in
+    pub cwd: String,
+    /// when it was last written to, seconds since 1970
+    pub active: i64,
+    /// its name (the one the agent or you gave it, else the first thing asked) and the last thing said, each on one line
+    pub asked: String,
+    pub said: String,
+    /// how many things were asked
+    pub turns: u64,
+    /// The model reported by the session or its latest reply, where available.
+    pub model: String,
+    /// the account of the agent's it was had on, as mallee keeps them; "" its usual one
+    pub account: String,
+}
+
+/// The folders an agent keeps its things in, each with its account ("" the usual one): the one its
+/// variable says (CLAUDE_CONFIG_DIR, CODEX_HOME, PI_CODING_AGENT_DIR), else its own, and each account
+/// mallee keeps of it, <mallee's config>/accounts/<agent>/<name>. Only claude, codex and pi have accounts.
+pub fn homes(agent: &str) -> Vec<(String, PathBuf)> {
+    let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".config"));
+    let var = match agent {
+        "claude" => "CLAUDE_CONFIG_DIR",
+        "codex" => "CODEX_HOME",
+        "pi" => "PI_CODING_AGENT_DIR",
+        _ => return vec![],
+    };
+    homes_in(agent, &config, std::env::var_os(var).map(PathBuf::from))
+}
+
+/// homes, with mallee's config folder and the agent's variable given.
+fn homes_in(agent: &str, config: &Path, set: Option<PathBuf>) -> Vec<(String, PathBuf)> {
+    let own = match agent {
+        "claude" => ".claude",
+        "codex" => ".codex",
+        "pi" => ".pi/agent",
+        _ => return vec![],
+    };
+    let accounts = config.join("mallee").join("accounts").join(agent);
+    // as mallee has it: the variable names the usual folder unless it names one of its accounts
+    let usual = set.filter(|p| !p.as_os_str().is_empty() && !p.starts_with(&accounts)).unwrap_or_else(|| home().join(own));
+    let mut all = vec![(String::new(), usual)];
+    let mut kept: Vec<(String, PathBuf)> = std::fs::read_dir(&accounts).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| (e.file_name().to_string_lossy().into_owned(), e.path())).collect();
+    kept.sort();
+    all.extend(kept);
+    all
+}
+
+pub const AGENTS: &[&str] = &["claude", "codex", "pi", "opencode", "agy", "grok"];
+
+pub fn list(agent: &str, cwds: &[String]) -> Vec<Conversation> {
+    let mut all = match agent {
+        "claude" => claude::list(cwds),
+        "codex" => codex::list(cwds),
+        "pi" => pi::list(cwds),
+        "opencode" => opencode::list(cwds),
+        "agy" => agy::list(cwds),
+        "grok" => grok::list(cwds),
+        _ => vec![],
+    };
+    let homes = homes(agent);
+    for c in &mut all {
+        c.account = homes.iter().find(|(_, h)| c.file.starts_with(h)).map(|(a, _)| a.clone()).unwrap_or_default();
+    }
+    all.sort_by(|a, b| b.active.cmp(&a.active));
+    all
+}
+
+/// The conversation with this id in these folders (of `agent`, or any), found without reading what
+/// every one of them holds where its file is named for its id (claude's): what it holds is as it was
+/// last read, or nothing yet. Opening one of a repository's gigabytes of transcripts read them all.
+pub fn find(agent: Option<&str>, cwds: &[String], id: &str) -> Option<Conversation> {
+    if agent.is_none_or(|a| a == "claude") && !id.is_empty() && !id.contains(['/', '.']) {
+        for cwd in cwds {
+            for path in claude::dirs_of(cwd).into_iter().map(|d| d.join(format!("{id}.jsonl"))) {
+                let Ok(meta) = path.metadata() else { continue };
+                let at = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+                let (_, head) = kept_before(&path.to_string_lossy()).unwrap_or_default();
+                let (asked, said, turns, model) = head.unwrap_or_default();
+                let account = homes("claude").into_iter().find(|(_, h)| path.starts_with(h)).map(|(a, _)| a).unwrap_or_default();
+                return Some(Conversation { agent: "claude", id: id.into(), file: path, cwd: cwd.clone(), active: at, asked, said, turns, model, account });
+            }
+        }
+    }
+    let all = match agent { Some(a) => list(a, cwds), None => list_all(cwds) };
+    all.into_iter().find(|c| c.id == id)
+}
+
+/// Every agent's conversations in these folders, newest first.
+pub fn list_all(cwds: &[String]) -> Vec<Conversation> {
+    // each agent's side by side: each reads its own folders
+    let mut all: Vec<Conversation> = std::thread::scope(|s| {
+        let asked: Vec<_> = AGENTS.iter().map(|a| s.spawn(move || list(a, cwds))).collect();
+        asked.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
+    });
+    all.sort_by(|a, b| b.active.cmp(&a.active));
+    all
+}
+
+/// A conversation's last turns, from no more than the last `bytes` of its transcript: to show a long
+/// one at once while the whole of it is read. The first turns of what is read may lack what came
+/// before them (a tool's result whose call is further back); nothing is kept for the next read.
+/// Read whole where the agent keeps no transcript file (opencode's database).
+pub fn read_end(c: &Conversation, bytes: u64) -> Vec<Turn> {
+    END.with(|e| e.set(Some(bytes)));
+    let turns = read(c);
+    END.with(|e| e.set(None));
+    turns
+}
+
+thread_local! {
+    /// Set while `read_end` reads: how much of a transcript's end `jsonl` reads, apart from what it keeps.
+    static END: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn read(c: &Conversation) -> Vec<Turn> {
+    match c.agent {
+        "claude" => claude::read(c),
+        "codex" => codex::read(c),
+        "pi" => pi::read(c),
+        "opencode" => opencode::read(c),
+        "agy" => agy::read(c),
+        "grok" => grok::read(c),
+        _ => vec![],
+    }
+}
+
+/// A subagent's own thread (its transcript at `path`, as its `sub` turn's note says), and whether it
+/// is at work still: not handed back, its call not answered (one sent to run on its own is answered at
+/// once), and its transcript written in the last two minutes.
+pub fn sub_thread(sub: &Turn) -> (Vec<Turn>, bool) {
+    if sub.note.is_empty() {
+        return (Vec::new(), sub.status.is_empty());
+    }
+    // opencode's: a session of its own, at work until it comes to rest
+    if let Some(id) = sub.note.strip_prefix("opencode:") {
+        return (opencode::sub_turns(id), sub.status.is_empty());
+    }
+    // grok's: its transcript beside its parent's, at work until the host ends its turn
+    if let Some(file) = sub.note.strip_prefix("grok:") {
+        let (turns, done) = grok::sub_turns(Path::new(file));
+        return (turns, !done);
+    }
+    // agy's: a conversation of its own, at work until it writes back
+    if let Some(id) = sub.note.strip_prefix("agy:") {
+        return (agy::sub_turns(id), sub.status.is_empty());
+    }
+    // codex's: its own rollout, at work until it gives its final answer
+    if let Some(file) = sub.note.strip_prefix("codex:") {
+        let (turns, done) = codex::sub_turns(Path::new(file));
+        let fresh = std::fs::metadata(file).and_then(|m| m.modified()).ok().and_then(|m| m.elapsed().ok()).is_some_and(|e| e.as_secs() < 120);
+        return (turns, !done && fresh);
+    }
+    let path = Path::new(&sub.note);
+    let turns = claude::sub_turns(path);
+    let handed = turns.iter().any(|t| t.note == "handback");
+    let answered = !sub.status.is_empty() && !sub.output.starts_with("Async agent launched");
+    let fresh = std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|m| m.elapsed().ok()).is_some_and(|e| e.as_secs() < 120);
+    (turns, !handed && !answered && fresh)
+}
+
+pub fn resume(c: &Conversation) -> Vec<String> {
+    match c.agent {
+        "claude" => claude::resume(c),
+        "codex" => codex::resume(c),
+        "pi" => pi::resume(c),
+        "opencode" => opencode::resume(c),
+        "agy" => agy::resume(c),
+        "grok" => grok::resume(c),
+        _ => vec![],
+    }
+}
+
+/// A conversation had on another machine, its transcript's text and the folder it was had in there, placed
+/// where this machine's agent keeps the conversations of `to` (its usual account), the folder rewritten: the
+/// agent resumes it here. Claude and Pi use project folders. Codex uses a dated rollout.
+pub fn placed(agent: &str, file: &str, from: &str, to: &str, text: &str) -> Result<PathBuf, String> {
+    let home = homes(agent).into_iter().next().map(|(_, h)| h).ok_or(format!("{agent} keeps no folder here"))?;
+    let there = match agent {
+        "codex" => return codex::place(&home, file, from, to, text),
+        "claude" => home.join("projects").join(claude::name_of(to)),
+        "pi" => home.join("sessions").join(pi::name_of(to)),
+        _ => return Err(format!("{agent}'s conversations are not kept by folder: it cannot be moved")),
+    };
+    if file.is_empty() || file.contains('/') || file.starts_with('.') {
+        return Err(format!("{file}: not a transcript's name"));
+    }
+    std::fs::create_dir_all(&there).map_err(|e| format!("{}: {e}", there.display()))?;
+    let path = there.join(file);
+    std::fs::write(&path, text.replace(&format!("\"{from}\""), &format!("\"{to}\""))).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(path)
+}
+
+pub fn copied(c: &Conversation, to: &str) -> Result<Conversation, String> {
+    let name = match c.agent {
+        "claude" => claude::name_of(to),
+        "pi" => pi::name_of(to),
+        _ => return Ok(Conversation { cwd: to.to_string(), ..c.clone() }),
+    };
+    if c.cwd == to {
+        return Ok(c.clone());
+    }
+    let (Some(dir), Some(file)) = (c.file.parent().and_then(Path::parent), c.file.file_name()) else { return Err(format!("{}: not a file", c.file.display())) };
+    let text = std::fs::read_to_string(&c.file).map_err(|e| format!("{}: {e}", c.file.display()))?;
+    let there = dir.join(name);
+    std::fs::create_dir_all(&there).map_err(|e| format!("{}: {e}", there.display()))?;
+    let file = there.join(file);
+    std::fs::write(&file, text.replace(&format!("\"{}\"", c.cwd), &format!("\"{to}\""))).map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok(Conversation { cwd: to.to_string(), file, ..c.clone() })
+}
+
+// ---- shared pieces ---------------------------------------------------------------
+
+/// A file's modification time, seconds since 1970; 0 when it cannot be said.
+pub(crate) fn mtime(path: &Path) -> i64 {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// A file's modification time in ms, 0 when it cannot be said: what show --follow looks for.
+pub fn mtime_ms(path: &Path) -> u128 {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis())
+}
+
+pub(crate) fn home() -> PathBuf {
+    PathBuf::from(std::env::var("HOME").unwrap_or_default())
+}
+
+/// The lines of a tool's output kept: what a thread shows of it, opened.
+pub(crate) const OUTPUT_LINES: usize = 8;
+
+/// The ms into its day of an RFC 3339 time ("…T17:28:05.938Z"): enough for how long a tool took.
+fn day_ms(at: &str) -> Option<u64> {
+    let t = at.split_once('T')?.1;
+    let (h, rest) = t.split_once(':')?;
+    let (m, s) = rest.split_once(':')?;
+    let s: f64 = s.trim_end_matches('Z').split(['+', '-']).next()?.parse().ok()?;
+    Some((h.parse::<u64>().ok()? * 3600 + m.parse::<u64>().ok()? * 60) * 1000 + (s * 1000.0) as u64)
+}
+
+/// Text on one line, cut to what a list shows.
+pub fn one_line(text: &str) -> String {
+    let mut chars = text.split_whitespace().flat_map(|word| std::iter::once(' ').chain(word.chars())).skip(1);
+    let mut line: String = chars.by_ref().take(200).collect();
+    if chars.next().is_some() {
+        line.push('…');
+    }
+    line
+}
+
+fn lines_of(text: &str) -> usize {
+    if text.is_empty() { 0 } else { text.trim_end_matches('\n').split('\n').count() }
+}
+
+/// Lines added and removed going from one text to another, as a diff counts
+/// them closely enough for a line: what is not in common at either end.
+pub(crate) fn changed(old: &str, new: &str) -> (usize, usize) {
+    let a: Vec<&str> = old.lines().collect();
+    let b: Vec<&str> = new.lines().collect();
+    let head = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let tail = a[head..].iter().rev().zip(b[head..].iter().rev()).take_while(|(x, y)| x == y).count();
+    (b.len() - head - tail, a.len() - head - tail)
+}
+
+/// What a tool call did, in a line: Read a.txt, Edited x.go +6 −2, Ran go test.
+/// Ported from mallee's toolTurn; input is the call's arguments.
+pub fn tool(name: &str, input: &Value) -> String {
+    let s = |k: &str| input.get(k).and_then(Value::as_str).unwrap_or("");
+    let file = [s("file_path"), s("path"), s("notebook_path")].into_iter().find(|f| !f.is_empty()).unwrap_or("");
+    let base = Path::new(file).file_name().map_or(file.to_string(), |f| f.to_string_lossy().into_owned());
+    let short = |t: &str| {
+        let line = t.trim().lines().next().unwrap_or("");
+        if line.chars().count() > 120 { line.chars().take(120).collect::<String>() + "…" } else { line.to_string() }
+    };
+    match name.to_lowercase().as_str() {
+        "bash" | "shell" | "exec_command" | "shell_command" => format!("Ran {}", short(&value_text(input.get("command")))),
+        "edit" | "multiedit" | "notebookedit" => {
+            let (mut a, mut r) = changed(s("old_string"), s("new_string"));
+            for e in input.get("edits").and_then(Value::as_array).into_iter().flatten() {
+                let es = |k: &str| e.get(k).and_then(Value::as_str).unwrap_or("");
+                let (x, y) = changed(&format!("{}{}", es("old_string"), es("oldText")), &format!("{}{}", es("new_string"), es("newText")));
+                a += x;
+                r += y;
+            }
+            format!("Edited {base} +{a} −{r}")
+        }
+        "write" => format!("Wrote {base} +{}", lines_of(s("content"))),
+        "read" => format!("Read {base}"),
+        "grep" => format!("Searched for {}", short(s("pattern"))),
+        "glob" | "find" => format!("Looked for {}", short(s("pattern"))),
+        "ls" => format!("Listed {}", if file.is_empty() { "." } else { file }),
+        "agent" | "task" => format!("Asked an agent: {}", short(s("description"))),
+        "webfetch" => format!("Fetched {}", s("url")),
+        "websearch" => format!("Searched the web for {}", short(s("query"))),
+        "todowrite" | "todo" => "Updated its to-do list".into(),
+        "skill" => format!("Used the skill {}", s("skill")),
+        // a question put to you (claude's, agy's): its words; your answer is its output
+        "askuserquestion" | "ask_question" => {
+            let qs: Vec<String> = input.get("questions").and_then(Value::as_array).into_iter().flatten().filter_map(|q| q.get("question").and_then(Value::as_str)).map(short).collect();
+            if qs.is_empty() { "Asked you".into() } else { format!("Asked: {}", qs.join(" · ")) }
+        }
+        other => {
+            let parts: Vec<&str> = other.split("__").collect();
+            if parts.len() == 3 && parts[0] == "mcp" { format!("Used {} of {}", parts[2], parts[1]) } else { format!("Used {name}") }
+        }
+    }
+}
+
+const PATCH_LINES: usize = 400;
+
+/// A tool call's turn: what it did in a line (tool), its name, the file it read, wrote or edited, and
+/// of a command run, the whole of it (note).
+pub(crate) fn tool_turn(name: &str, input: &Value, at: &str) -> Turn {
+    let (mut file, mut note) = (String::new(), String::new());
+    match name.to_lowercase().as_str() {
+        "edit" | "multiedit" | "notebookedit" | "write" | "read" => {
+            let s = |k: &str| input.get(k).and_then(Value::as_str).unwrap_or("");
+            file = [s("file_path"), s("path"), s("notebook_path")].into_iter().find(|f| !f.is_empty()).unwrap_or("").to_string();
+        }
+        "bash" | "shell" | "exec_command" | "shell_command" => note = value_text(input.get("command")),
+        _ => {}
+    }
+    Turn { kind: "tool".into(), at: at.into(), text: tool(name, input), name: name.into(), file, note, wrote: wrote(name, input), ..Default::default() }
+}
+
+/// The lines an edit or a write put in: of each edit, its new text's lines the old text did not have.
+fn wrote(name: &str, input: &Value) -> Vec<String> {
+    let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let mut pairs: Vec<(String, String)> = match name.to_lowercase().as_str() {
+        "edit" | "multiedit" | "notebookedit" => vec![(s(input, "old_string") + &s(input, "oldString") + &s(input, "oldText"), s(input, "new_string") + &s(input, "newString") + &s(input, "newText"))],
+        "write" => vec![(String::new(), s(input, "content"))],
+        _ => return vec![],
+    };
+    for e in input.get("edits").and_then(Value::as_array).into_iter().flatten() {
+        pairs.push((s(e, "old_string") + &s(e, "oldText"), s(e, "new_string") + &s(e, "newText")));
+    }
+    let mut out: Vec<String> = vec![];
+    for (old, new) in pairs {
+        let had: std::collections::HashSet<&str> = old.lines().map(str::trim).collect();
+        out.extend(new.lines().map(str::trim).filter(|l| !l.is_empty() && !had.contains(l)).map(str::to_string));
+    }
+    out
+}
+
+/// The commits a tool's output shows were made, as git commit prints each ("[main 1a2b3c4] fix
+/// it"; a first one "(root-commit)" too): a commit turn each, its hash cut to 7.
+pub(crate) fn commits(output: &str, at: &str) -> Vec<Turn> {
+    let mut found = Vec::new();
+    for (i, _) in output.match_indices('[') {
+        let rest = &output[i + 1..];
+        let branch = rest.find(char::is_whitespace).unwrap_or(0);
+        let Some(rest) = rest.get(branch..).filter(|_| branch > 0).and_then(|r| r.strip_prefix(' ')) else { continue };
+        let rest = rest.strip_prefix("(root-commit) ").unwrap_or(rest);
+        let hex = rest.bytes().take_while(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b)).count();
+        let Some(subject) = rest[hex..].strip_prefix("] ").filter(|_| (7..=40).contains(&hex)) else { continue };
+        let subject = subject.split('\n').next().unwrap_or("").trim();
+        found.push(Turn { kind: "commit".into(), at: at.into(), hash: rest[..7].into(), subject: subject.into(), ..Default::default() });
+    }
+    found
+}
+
+/// A command given as a string or as an argv list.
+fn value_text(v: Option<&Value>) -> String {
+    match v {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "),
+        _ => String::new(),
+    }
+}
+
+/// What a JSONL reader keeps between lines: the turns so far, and where each
+/// tool call is among them by the id the agent gave it, so its result can
+/// say how it went.
+#[derive(Default, Clone)]
+pub(crate) struct Ctx {
+    pub turns: Turns,
+    pub calls: HashMap<String, usize>,
+    subs: Vec<usize>,
+    /// each question asked, by the id the agent gave its asking, where it is among the turns
+    pub asks: HashMap<String, usize>,
+    pub cwd: String,
+    /// the name the agent gave the conversation (claude's ai-title), or you did (/rename): what names it
+    pub title: String,
+    pub renamed: bool,
+    /// the model the agent says its next replies run on, where it says so per turn (codex's turn_context)
+    pub model: String,
+    // Only a live follower needs to report revisions to turns it has already delivered.
+    sent: usize,
+    edits: BTreeMap<usize, Turn>,
+    /// up to where finished tool calls were let go of, delivered and well behind the last turn
+    released: usize,
+    /// what turns are numbered on from: a transcript read from its end numbers them high, earlier
+    /// parts read later beneath (`Follower::from_end`, `read_before`)
+    first: u64,
+}
+
+/// How many of the last turns a follower keeps whole, tool calls and all, for what still comes to them.
+const KEPT_WHOLE: usize = 256;
+
+/// A reader's turns, by their index. A follower lets go of those long delivered: the ones it emptied are
+/// gone (a long thread's 28,000 empty turns held 15 MB), the few it kept whole are `held` by index.
+#[derive(Default, Clone)]
+pub(crate) struct Turns {
+    base: usize,
+    kept: Vec<Turn>,
+    held: BTreeMap<usize, Turn>,
+    /// what a turn let go of reads and writes as: nothing
+    void: Turn,
+}
+
+impl Turns {
+    pub fn len(&self) -> usize {
+        self.base + self.kept.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    pub fn push(&mut self, t: Turn) {
+        self.kept.push(t);
+    }
+    pub fn get(&self, i: usize) -> Option<&Turn> {
+        if i < self.base { self.held.get(&i) } else { self.kept.get(i - self.base) }
+    }
+    pub fn last_mut(&mut self) -> Option<&mut Turn> {
+        self.kept.last_mut()
+    }
+    /// the turns not let go of yet, in order
+    pub fn iter(&self) -> std::slice::Iter<'_, Turn> {
+        self.kept.iter()
+    }
+    pub fn iter_mut(&mut self) -> std::slice::IterMut<'_, Turn> {
+        self.kept.iter_mut()
+    }
+    pub fn capacity(&self) -> usize {
+        self.kept.capacity()
+    }
+    /// the turns from `i` on, taken out
+    pub fn drain_from(&mut self, i: usize) -> std::vec::Drain<'_, Turn> {
+        self.kept.drain(i.max(self.base) - self.base..)
+    }
+    /// all of them: only a reader that let go of none has them all
+    pub fn into_vec(self) -> Vec<Turn> {
+        debug_assert_eq!(self.base, 0, "a follower's turns, some let go of");
+        self.kept
+    }
+    /// what a turn let go of is written to, and nothing reads
+    fn nothing(&mut self) -> &mut Turn {
+        self.void = Turn::default();
+        &mut self.void
+    }
+    /// Lets go of the turns before `end` that were emptied, keeping those with something in them.
+    fn forget(&mut self, end: usize) {
+        if end <= self.base {
+            return;
+        }
+        for (i, t) in (self.base..).zip(self.kept.drain(..end - self.base)) {
+            if !t.kind.is_empty() {
+                self.held.insert(i, t);
+            }
+        }
+        self.base = end;
+        self.kept.shrink_to(self.kept.len() * 2);
+    }
+}
+
+impl std::ops::Index<usize> for Turns {
+    type Output = Turn;
+    fn index(&self, i: usize) -> &Turn {
+        if i < self.base { self.held.get(&i).unwrap_or(&self.void) } else { &self.kept[i - self.base] }
+    }
+}
+
+impl std::ops::IndexMut<usize> for Turns {
+    fn index_mut(&mut self, i: usize) -> &mut Turn {
+        if i >= self.base {
+            return &mut self.kept[i - self.base];
+        }
+        if self.held.contains_key(&i) { self.held.get_mut(&i).unwrap() } else { self.nothing() }
+    }
+}
+
+impl Ctx {
+    fn changes(&mut self, saved: usize) -> Vec<Turn> {
+        let mut changed = Vec::with_capacity(self.edits.len() + self.turns.len().saturating_sub(self.sent));
+        for (i, was) in std::mem::take(&mut self.edits) {
+            if let Some(t) = self.turns.get(i) && was != *t {
+                changed.push(t.clone());
+            }
+        }
+        // Only the last message can still receive usage. Keep earlier calls and questions
+        // for their results, but hand the bulk of the transcript to the caller once.
+        let end = self.turns.len();
+        for i in self.sent.saturating_sub(1)..end {
+            let t = &mut self.turns[i];
+            if i + 1 < saved && matches!(t.kind.as_str(), "asked" | "said" | "thought") {
+                let message = std::mem::take(t);
+                if i >= self.sent {
+                    changed.push(message);
+                }
+            } else if i >= self.sent && i + KEPT_WHOLE < end && t.kind == "tool" && !t.status.is_empty() {
+                // a call long finished, handed over whole and let go of here at once: cloned, a whole transcript's
+                // calls were held twice as it was read
+                let n = t.n;
+                changed.push(std::mem::replace(t, Turn { n, ..Default::default() }));
+            } else if i >= self.sent {
+                changed.push(t.clone());
+            }
+        }
+        self.sent = end;
+        // a tool call long finished, well behind the last turn: the caller has it, kept here it was a long
+        // thread's second copy of every call (10s of MB). Only its number stays.
+        for i in self.released..end.saturating_sub(KEPT_WHOLE) {
+            let t = &mut self.turns[i];
+            if t.kind == "tool" && !t.status.is_empty() {
+                *t = Turn { n: t.n, ..Default::default() };
+            }
+        }
+        self.released = self.released.max(end.saturating_sub(KEPT_WHOLE));
+        // and what was let go of is gone, but a long way back at once: each time, the rest are moved down
+        if self.released >= self.turns.base + KEPT_WHOLE * 4 {
+            self.turns.forget(self.released);
+        }
+        changed
+    }
+
+    fn edit(&mut self, i: usize) -> &mut Turn {
+        // let go of once delivered: what would change it is dropped, not sent as a turn with nothing in it
+        if i < self.sent && self.turns[i].kind.is_empty() {
+            return self.turns.nothing();
+        }
+        if i < self.sent {
+            self.edits.entry(i).or_insert_with(|| self.turns[i].clone());
+        }
+        &mut self.turns[i]
+    }
+
+    fn last_mut(&mut self) -> Option<&mut Turn> {
+        let i = self.turns.len().checked_sub(1)?;
+        Some(self.edit(i))
+    }
+
+    /// Adds a turn, numbered on; its index.
+    pub fn push(&mut self, mut t: Turn) -> usize {
+        t.n = self.first + self.turns.len() as u64 + 1;
+        if t.kind == "sub" {
+            self.subs.push(self.turns.len());
+        }
+        self.turns.push(t);
+        self.turns.len() - 1
+    }
+    /// A tool call: its turn, kept under its id for its result.
+    pub fn call(&mut self, id: &str, t: Turn) {
+        let i = self.push(t);
+        if !id.is_empty() {
+            self.calls.insert(id.to_string(), i);
+        }
+    }
+    /// A question put to the person, kept under `id` for its answer.
+    pub fn ask(&mut self, id: &str, t: Turn) {
+        let i = self.push(t);
+        self.asks.insert(id.to_string(), i);
+    }
+
+    /// What the person chose for the question asked under `id`: an answer turn, saying which
+    /// question (0 where it was not read), and the question saying it too.
+    pub fn answer(&mut self, id: &str, text: &str, at: &str) {
+        let mut question = 0;
+        if let Some(i) = self.asks.remove(id) {
+            self.edit(i).answer = text.into();
+            question = self.turns[i].n;
+        }
+        self.push(Turn { kind: "answer".into(), at: at.into(), text: text.into(), question, ..Default::default() });
+    }
+
+    /// What a tool call gave back, when it came back: its first lines and how long it took.
+    pub fn output(&mut self, id: &str, text: &str, at: &str) {
+        let Some(&i) = self.calls.get(id) else { return };
+        let t = self.edit(i);
+        t.lines = text.lines().count() as u64;
+        // its last lines, as Delta shows them: where a command ended up, not how it began
+        let skip = (t.lines as usize).saturating_sub(OUTPUT_LINES);
+        t.output = text.lines().skip(skip).map(|l| l.chars().take(160).collect::<String>()).collect::<Vec<_>>().join("\n");
+        if let (Some(a), Some(b)) = (day_ms(&t.at), day_ms(at)) {
+            t.took = (b + 86_400_000 - a) % 86_400_000;
+        }
+    }
+
+    /// An edit's hunks, as its result says them: kept on its turn, at most PATCH_LINES lines.
+    pub fn patch(&mut self, id: &str, hunks: &[Value]) {
+        let Some(&i) = self.calls.get(id) else { return };
+        let mut text = Vec::new();
+        for h in hunks {
+            let n = |k: &str| h[k].as_u64().unwrap_or(0);
+            text.push(format!("@@ -{},{} +{},{} @@", n("oldStart"), n("oldLines"), n("newStart"), n("newLines")));
+            text.extend(h["lines"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|l| l.chars().take(400).collect::<String>()));
+        }
+        text.truncate(PATCH_LINES);
+        self.edit(i).patch = text.join("\n");
+    }
+
+    /// A tool call's result: ok, or error.
+    pub fn result(&mut self, id: &str, failed: bool) {
+        self.outcome(id, if failed { "error" } else { "ok" });
+    }
+
+    fn outcome(&mut self, id: &str, status: &str) {
+        if let Some(&i) = self.calls.get(id) {
+            self.edit(i).status = status.into();
+        }
+    }
+}
+
+#[derive(Default)]
+struct Tail {
+    offset: u64,
+    scanned: u64,
+    ctx: Ctx,
+}
+
+// One-shot reads and subagents share recent cursors. Keep a large active transcript on
+// its own so frequent subagent polls still parse only the append.
+const RECENT: usize = 8;
+const RECENT_BYTES: u64 = 16 << 20;
+type Tails = HashMap<PathBuf, (std::time::Instant, Tail)>;
+static TAILS: Mutex<Option<Tails>> = Mutex::new(None);
+
+impl Tail {
+    // Source bytes estimate the strings, the vector also reserves space for the Turn fields.
+    fn weight(&self) -> u64 {
+        self.offset.saturating_add((self.ctx.turns.capacity() * std::mem::size_of::<Turn>()) as u64)
+    }
+}
+
+/// A folder's entries, listed once and kept 2s: an agent's folder of every project's folders (claude's
+/// runs to thousands) is looked through once a repository.
+pub(crate) fn entries(dir: &Path) -> std::sync::Arc<Vec<PathBuf>> {
+    type Listed = HashMap<PathBuf, (std::time::Instant, std::sync::Arc<Vec<PathBuf>>)>;
+    static LISTED: Mutex<Option<Listed>> = Mutex::new(None);
+    // locked while listing, so repositories looked through side by side wait for one listing
+    let mut listed = LISTED.lock().unwrap();
+    let listed = listed.get_or_insert_with(HashMap::new);
+    if let Some((at, all)) = listed.get(dir)
+        && at.elapsed() < std::time::Duration::from_secs(2)
+    {
+        return all.clone();
+    }
+    let all = std::sync::Arc::new(std::fs::read_dir(dir).into_iter().flatten().flatten().map(|d| d.path()).collect::<Vec<_>>());
+    listed.insert(dir.to_path_buf(), (std::time::Instant::now(), all.clone()));
+    all
+}
+
+/// How much of a transcript is read and parsed at once: 4 MB reads a 777 MB one as fast as 16 MB (1 s)
+/// at half the memory the parsing leaves behind (90 MB, not 180); 1 MB is half as slow again.
+const CHUNK: usize = 4 << 20;
+
+/// Each line of whole lines parsed, in order (one not JSON is None), split across the machine's cores
+/// when there is much of it.
+fn parse_lines(bytes: &[u8]) -> Vec<Option<Value>> {
+    let lines: Vec<&[u8]> = bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()).collect();
+    // a line not UTF-8 throughout read as near as it can be, as before
+    let parse = |l: &&[u8]| serde_json::from_slice::<Value>(l).ok().or_else(|| serde_json::from_str(&String::from_utf8_lossy(l)).ok());
+    let cores = if bytes.len() < (1 << 20) || lines.len() < 2 { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()) };
+    if cores < 2 {
+        return lines.iter().map(parse).collect();
+    }
+    let per = lines.len().div_ceil(cores).max(1);
+    std::thread::scope(|sc| {
+        let parts: Vec<_> = lines.chunks(per).map(|part| sc.spawn(move || part.iter().map(parse).collect::<Vec<_>>())).collect();
+        parts.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
+    })
+}
+
+/// The turns of a JSONL transcript, each line handed to `line` once: what is
+/// new since the last call is read and parsed, nothing else. A file that
+/// shrank is read again from its start.
+pub(crate) fn jsonl(path: &Path, line: fn(&Value, &mut Ctx)) -> Ctx {
+    if let Some(bytes) = END.with(|e| e.get()) {
+        return jsonl_end(path, line, bytes);
+    }
+    // Parse outside the lock so other transcripts can be read in parallel.
+    let taken = TAILS.lock().unwrap().as_mut().and_then(|tails| tails.remove(path));
+    let mut tail = taken.map(|(_, t)| t).unwrap_or_default();
+    extend(path, line, &mut tail);
+    let ctx = tail.ctx.clone();
+    let mut guard = TAILS.lock().unwrap();
+    let tails = guard.get_or_insert_with(HashMap::new);
+    let mut size = tails.values().fold(tail.weight(), |n, (_, t)| n.saturating_add(t.weight()));
+    while tails.len() >= RECENT || size > RECENT_BYTES {
+        let Some((key, _)) = tails.iter().min_by_key(|(_, (time, _))| time) else { break };
+        if let Some((_, old)) = tails.remove(&key.clone()) {
+            size = size.saturating_sub(old.weight());
+        }
+    }
+    tails.insert(path.to_path_buf(), (std::time::Instant::now(), tail));
+    ctx
+}
+
+fn extend(path: &Path, line: fn(&Value, &mut Ctx), tail: &mut Tail) {
+    let len = std::fs::metadata(path).map_or(0, |m| m.len());
+    if len < tail.offset {
+        *tail = Tail::default();
+    } else if len < tail.scanned {
+        tail.scanned = tail.offset;
+    }
+    if len <= tail.scanned { return; }
+    let Ok(mut file) = std::fs::File::open(path) else { return };
+    let chunk = (len - tail.scanned).min(CHUNK as u64);
+    let mut buf = vec![0; chunk as usize];
+    while tail.scanned < len {
+        let n = (len - tail.scanned).min(chunk) as usize;
+        if file.seek(SeekFrom::Start(tail.scanned)).is_err() || file.read_exact(&mut buf[..n]).is_err() { return; }
+        // A split record can be megabytes. Scan only new bytes until the newline arrives.
+        let Some(last) = buf[..n].iter().rposition(|b| *b == b'\n') else {
+            tail.scanned += n as u64;
+            continue;
+        };
+        let end = tail.scanned + last as u64 + 1;
+        let Ok(size) = usize::try_from(end - tail.offset) else { return };
+        if tail.scanned > tail.offset {
+            if size > buf.len() {
+                buf = vec![0; size];
+            }
+            if file.seek(SeekFrom::Start(tail.offset)).is_err() || file.read_exact(&mut buf[..size]).is_err() { return; }
+        }
+        for v in parse_lines(&buf[..size]).into_iter().flatten() {
+            line(&v, &mut tail.ctx);
+        }
+        tail.offset = end;
+        tail.scanned = if tail.scanned + n as u64 == len { len } else { end };
+    }
+}
+
+/// Follow one conversation. For plain append-only transcripts keep a single parser, owned by
+/// this follower, so closing the conversation releases it and an idle poll costs one stat.
+pub struct Follower {
+    conv: Conversation,
+    line: Option<fn(&Value, &mut Ctx)>,
+    tail: Tail,
+}
+
+fn parser(agent: &str) -> Option<fn(&Value, &mut Ctx)> {
+    match agent {
+        "claude" => Some(claude::line),
+        "codex" => Some(codex::line),
+        "agy" => Some(agy::line),
+        "pi" => Some(pi::line),
+        _ => None,
+    }
+}
+
+impl Follower {
+    pub fn new(conv: Conversation) -> Self {
+        Self { line: parser(conv.agent), conv, tail: Tail::default() }
+    }
+
+    /// Follows from the last `bytes` of a long transcript, not all of it: its turns numbered from
+    /// `FROM_END` on, and where in the transcript they begin, for `read_before` (None: from its start).
+    /// Agents whose transcript is not one turn a line (pi's tree, opencode's database) are read whole.
+    pub fn from_end(conv: Conversation, bytes: u64) -> (Self, Option<u64>) {
+        let mut f = Self::new(conv);
+        let len = std::fs::metadata(&f.conv.file).map_or(0, |m| m.len());
+        if f.line.is_none() || f.conv.agent == "pi" || len <= bytes {
+            return (f, None);
+        }
+        let Some(start) = line_after(&f.conv.file, len - bytes) else { return (f, None) };
+        f.tail.offset = start;
+        f.tail.scanned = start;
+        f.tail.ctx.first = FROM_END;
+        (f, Some(start))
+    }
+
+    /// New turns and edits to earlier ones, in their original order.
+    pub fn changes(&mut self) -> Vec<Turn> {
+        if let Some(line) = self.line {
+            let offset = self.tail.offset;
+            extend(&self.conv.file, line, &mut self.tail);
+            let ctx = &mut self.tail.ctx;
+            // Claude and Codex can create a subagent file without touching the parent.
+            if !ctx.subs.is_empty() {
+                match self.conv.agent {
+                    "claude" => claude::link(&self.conv, ctx),
+                    "codex" => codex::link(&self.conv, ctx),
+                    "agy" if offset != self.tail.offset => agy::link(&self.conv, ctx),
+                    _ => {}
+                }
+            }
+            return if self.conv.agent == "pi" {
+                pi::changes(&self.conv.file, ctx)
+            } else {
+                ctx.changes(ctx.turns.len())
+            };
+        }
+        let turns = read(&self.conv);
+        let changed = turns.iter().enumerate().filter(|(i, t)| self.tail.ctx.turns.get(*i) != Some(*t)).map(|(_, t)| t.clone()).collect();
+        self.tail.ctx = Ctx { turns: Turns { kept: turns, ..Turns::default() }, ..Ctx::default() };
+        changed
+    }
+}
+
+/// What a transcript followed from its end numbers its turns from: earlier parts go beneath it.
+pub const FROM_END: u64 = 1 << 40;
+
+/// Where the first whole line at or after `at` begins; None at the end.
+fn line_after(path: &Path, at: u64) -> Option<u64> {
+    use std::io::BufRead;
+    if at == 0 { return Some(0); }
+    let mut f = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+    f.seek(SeekFrom::Start(at - 1)).ok()?;
+    // from the byte before: a line starting at `at` is found whole
+    let skipped = f.skip_until(b'\n').ok()?;
+    (skipped > 0).then_some(at - 1 + skipped as u64)
+}
+
+/// The turns of up to `bytes` of a transcript before `end` (where a part read already begins), from
+/// the first whole line in them, numbered on to just beneath `below`; and where they begin (None: at
+/// its start). A tool call's result past `end` is not found: the call shows unfinished.
+pub fn read_before(c: &Conversation, end: u64, bytes: u64, below: u64) -> (Vec<Turn>, Option<u64>) {
+    let Some(line) = parser(c.agent) else { return (vec![], None) };
+    let Some(start) = line_after(&c.file, end.saturating_sub(bytes)).filter(|s| *s < end) else { return (vec![], None) };
+    let mut ctx = Ctx::default();
+    // a chunk at a time, of whole lines: a search's gigabyte read at once held three
+    let Ok(mut f) = std::fs::File::open(&c.file) else { return (vec![], Some(start)) };
+    let (mut at, mut size, mut buf) = (start, CHUNK as u64, Vec::new());
+    while at < end {
+        buf.resize((end - at).min(size) as usize, 0);
+        if f.seek(SeekFrom::Start(at)).and_then(|_| f.read_exact(&mut buf)).is_err() { break; }
+        let whole = if at + buf.len() as u64 == end { buf.len() } else if let Some(i) = buf.iter().rposition(|b| *b == b'\n') { i + 1 } else {
+            size *= 2; // a line longer than a chunk: read whole
+            continue;
+        };
+        for v in parse_lines(&buf[..whole]).into_iter().flatten() {
+            line(&v, &mut ctx);
+        }
+        (at, size) = (at + whole as u64, CHUNK as u64);
+    }
+    match c.agent {
+        "claude" => claude::link(c, &mut ctx),
+        "codex" => codex::link(c, &mut ctx),
+        "agy" => agy::link(c, &mut ctx),
+        _ => {}
+    }
+    let mut turns = ctx.turns.into_vec();
+    let from = below.saturating_sub(turns.len() as u64);
+    for (i, t) in turns.iter_mut().enumerate() {
+        t.n = from + i as u64;
+    }
+    (turns, (start > 0).then_some(start))
+}
+
+/// Where the last line before `end` that holds `words` (in any case) begins: for a search to read a
+/// transcript from there (`read_before`), not all of it. Looked for in its bytes, nothing parsed: words
+/// written escaped there (a quote, a line's end) are not found.
+pub fn find_before(c: &Conversation, end: u64, words: &str) -> Option<u64> {
+    let q = words.to_ascii_lowercase();
+    if q.is_empty() || parser(c.agent).is_none() { return None; }
+    let mut f = std::fs::File::open(&c.file).ok()?;
+    let (mut at, mut found) = (0, None);
+    let mut buf = vec![0; CHUNK];
+    while at < end {
+        let n = (end - at).min(CHUNK as u64) as usize;
+        f.seek(SeekFrom::Start(at)).ok()?;
+        f.read_exact(&mut buf[..n]).ok()?;
+        // ponytail: whole lines a chunk; one longer than a chunk is cut, a match in it found from the cut
+        let whole = if at + n as u64 == end { n } else { buf[..n].iter().rposition(|b| *b == b'\n').map_or(n, |i| i + 1) };
+        buf[..whole].make_ascii_lowercase();
+        let text = String::from_utf8_lossy(&buf[..whole]);
+        if let Some(i) = text.rfind(&q) {
+            found = Some(at + text[..i].rfind('\n').map_or(0, |l| l + 1) as u64);
+        }
+        at += whole as u64;
+    }
+    found
+}
+
+/// The turns of a transcript's last `bytes`, from the first whole line in them; nothing kept.
+fn jsonl_end(path: &Path, line: fn(&Value, &mut Ctx), bytes: u64) -> Ctx {
+    let mut ctx = Ctx::default();
+    let Ok(mut f) = std::fs::File::open(path) else { return ctx };
+    let len = f.metadata().map_or(0, |m| m.len());
+    let from = len.saturating_sub(bytes);
+    let _ = f.seek(SeekFrom::Start(from));
+    let mut buf = Vec::new();
+    if f.read_to_end(&mut buf).is_err() {
+        return ctx;
+    }
+    // cut in a line: it starts after the first newline
+    let start = if from == 0 { 0 } else { buf.iter().position(|b| *b == b'\n').map_or(buf.len(), |i| i + 1) };
+    let upto = buf.iter().rposition(|b| *b == b'\n').map_or(start, |i| i + 1).max(start);
+    for v in parse_lines(&buf[start..upto]).into_iter().flatten() {
+        line(&v, &mut ctx);
+    }
+    ctx
+}
+
+/// What a conversation is said to hold: the first thing asked, the last said, its turns, its model.
+pub(crate) type Head = (String, String, u64, String);
+
+/// Heads already read, by the file (or session) they were read from and its age and size: kept on
+/// disk between runs, so mallee started again reads only what changed (a repository's transcripts
+/// run to gigabytes). A head is None for what had nothing in it.
+static KEPT: Mutex<Option<HashMap<String, (i64, u64, Option<Head>)>>> = Mutex::new(None);
+static KEPT_NEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn kept_file() -> PathBuf {
+    let base = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"));
+    // named for how heads are read: a reader that reads differently starts a new one
+    base.join("mallee-threads").join("heads-14.json")
+}
+
+/// The head kept for `key` while it is still `at` old and `len` long.
+pub(crate) fn kept(key: &str, at: i64, len: u64) -> Option<Option<Head>> {
+    let mut k = KEPT.lock().unwrap();
+    let k = k.get_or_insert_with(|| std::fs::read(kept_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default());
+    k.get(key).filter(|(a, l, _)| *a == at && *l == len).map(|(_, _, h)| h.clone())
+}
+
+/// What was kept for `key` however it has changed since: how much of it was read, and its head then.
+pub(crate) fn kept_before(key: &str) -> Option<(u64, Option<Head>)> {
+    let mut k = KEPT.lock().unwrap();
+    let k = k.get_or_insert_with(|| std::fs::read(kept_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default());
+    k.get(key).map(|(_, l, h)| (*l, h.clone()))
+}
+
+pub(crate) fn keep(key: String, at: i64, len: u64, head: Option<Head>) {
+    KEPT.lock().unwrap().get_or_insert_with(Default::default).insert(key, (at, len, head));
+    KEPT_NEW.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Cache files contain private conversation text. Stream to a private sibling, then replace atomically.
+fn save_cache(path: &Path, data: &impl serde::Serialize) -> std::io::Result<()> {
+    use std::io::{BufWriter, Write};
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let tmp = path.with_extension(format!("{}.{}.tmp", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut out = BufWriter::new(options.open(&tmp)?);
+    let result = serde_json::to_writer(&mut out, data).map_err(std::io::Error::other)
+        .and_then(|_| out.flush()).and_then(|_| std::fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(tmp);
+    }
+    result
+}
+
+pub(crate) fn save_kept() {
+    if KEPT_NEW.swap(false, std::sync::atomic::Ordering::Relaxed)
+        && let Some(heads) = KEPT.lock().unwrap().as_mut()
+    {
+        // other programs keep heads in the same file (every mallee open, each CLI run): what they kept
+        // since this one read it is taken in, not written over, else each reads again what another read
+        let file = kept_file();
+        let disk: HashMap<String, (i64, u64, Option<Head>)> = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        merge_kept(heads, disk);
+        let _ = save_cache(&file, heads);
+    }
+}
+
+/// Heads kept elsewhere taken into these: of two for a file, the one read further into it.
+fn merge_kept(heads: &mut HashMap<String, (i64, u64, Option<Head>)>, other: HashMap<String, (i64, u64, Option<Head>)>) {
+    for (key, theirs) in other {
+        match heads.get(&key) {
+            Some(mine) if mine.1 >= theirs.1 => {}
+            _ => { heads.insert(key, theirs); }
+        }
+    }
+}
+
+/// Listing a JSONL file needs only its head. A full read also keeps every turn for the next read.
+fn file_head(path: &Path, line: fn(&Value, &mut Ctx)) -> Option<Head> {
+    let meta = path.metadata().ok()?;
+    let len = meta.len();
+    let at = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as i64);
+    let key = path.to_string_lossy();
+    if let Some(h) = kept(&key, at, len) {
+        return h;
+    }
+    let before = kept_before(&key).and_then(|(read, h)| Some((read, h?))).filter(|(read, _)| *read < len);
+    let (head, read) = scan_head(path, line, before, usize::MAX, |_| false);
+    keep(key.into_owned(), if read == len { at } else { 0 }, read, head.clone());
+    head
+}
+
+fn include((asked, said, n, model): &mut Head, turn: Turn) {
+    if let Some(u) = turn.usage.filter(|u| !u.model.is_empty() && !u.model.starts_with('<')) {
+        *model = u.model;
+    }
+    match turn.kind.as_str() {
+        "asked" => {
+            *n += 1;
+            // A command names a thread only until something else is asked.
+            if asked.is_empty() || (asked.starts_with('/') && !turn.text.starts_with('/')) {
+                *asked = title(&turn.text);
+            }
+        }
+        "said" => *said = turn.text,
+        _ => {}
+    }
+}
+
+fn summary(path: &Path, line: fn(&Value, &mut Ctx), from: Option<(u64, Head)>) -> (Option<Head>, u64) {
+    // Claude's large image and tool output records are skipped when listing, and what says nothing of
+    // its head is not parsed (a first listing of a repository's 1.7 GB took 4 s of CPU)
+    scan_head(path, line, from, 256 * 1024, claude::needless)
+}
+
+/// A transcript's head, carried on from the end of its last whole line.
+fn scan_head(path: &Path, line: fn(&Value, &mut Ctx), from: Option<(u64, Head)>, max_line: usize, skip: fn(&[u8]) -> bool) -> (Option<Head>, u64) {
+    let (start, before) = from.unzip();
+    let mut had = before.is_some();
+    let mut head = before.unwrap_or_default();
+    let Ok((ctx, read)) = scan_lines(path, line, start.unwrap_or(0), max_line, skip, |turn| {
+        had = true;
+        include(&mut head, turn);
+    }) else { return (None, 0) };
+    if !ctx.title.is_empty() {
+        head.0 = ctx.title;
+    }
+    head.1 = one_line(&head.1);
+    if !ctx.model.is_empty() {
+        head.3 = ctx.model;
+    }
+    (had.then_some(head), read)
+}
+
+/// For titles, words and commits. These need no later edits to earlier turns.
+/// A line `skip` says nothing of is not parsed.
+fn scan_lines(path: &Path, line: fn(&Value, &mut Ctx), start: u64, max_line: usize, skip: fn(&[u8]) -> bool, mut take: impl FnMut(Turn)) -> std::io::Result<(Ctx, u64)> {
+    use std::io::BufRead;
+    let mut file = std::fs::File::open(path)?;
+    if start != 0 {
+        file.seek(SeekFrom::Start(start))?;
+    }
+    // a large buffer: 8 KB at a time a first listing made 200,000 reads of a repository's 1.7 GB
+    let mut f = std::io::BufReader::with_capacity(1 << 20, file);
+    let (mut ctx, mut read) = (Ctx::default(), start);
+    let mut consumed = start;
+    let mut bytes = Vec::new();
+    loop {
+        bytes.clear();
+        // Discard oversized attachments a piece at a time. Only advance the cursor at a newline.
+        let got = (&mut f).take(max_line as u64).read_until(b'\n', &mut bytes)?;
+        if got == 0 { break }
+        consumed += got as u64;
+        if bytes.last() != Some(&b'\n') {
+            continue;
+        }
+        let size = consumed - read;
+        read = consumed;
+        if size > max_line as u64 || skip(&bytes) {
+            continue;
+        }
+        if let Ok(v) = serde_json::from_slice::<Value>(&bytes).or_else(|_| serde_json::from_str(&String::from_utf8_lossy(&bytes))) {
+            line(&v, &mut ctx);
+        }
+        // Later tool results and answers can change earlier turns, but never their titles or counts.
+        for turn in ctx.turns.drain_from(0) {
+            take(turn);
+        }
+        ctx.subs.clear();
+        ctx.calls.clear();
+        ctx.asks.clear();
+    }
+    Ok((ctx, read))
+}
+
+/// What names a thread from what was asked: one line of it; of a thread carried on from another
+/// (mallee sub start --from), its task, not what was carried; of one given mallee's memory first
+/// (agy), its task, not the memory.
+fn title(text: &str) -> String {
+    let text = text.rsplit_once("\n\nYour task now: ").map_or(text, |x| x.1);
+    // of one handed over by mallee ("Read …/mallee/handoffs/… first", then "What I say now:"), what was said with it
+    let text = if text.starts_with("Read ") && text.contains("/mallee/handoffs/") { text.split_once("\n\nWhat I say now:\n\n").map_or(text, |x| x.1) } else { text };
+    let mut rest = text;
+    if text.starts_with("Memory koala keeps:") {
+        for part in text.split("\n\n") {
+            if !(part.starts_with("Memory koala keeps:") || part.starts_with("Everywhere:\n") || part.starts_with("In this repository:\n")) {
+                rest = &text[part.as_ptr() as usize - text.as_ptr() as usize..];
+                break;
+            }
+        }
+    }
+    one_line(rest)
+}
+
+pub(crate) fn head_of(turns: &[Turn]) -> (String, String, u64) {
+    let asks = || turns.iter().filter(|t| t.kind == "asked");
+    let asked = asks().find(|t| !t.text.starts_with('/')).or(asks().next()).map(|t| title(&t.text)).unwrap_or_default();
+    let said = turns.iter().rev().find(|t| t.kind == "said").map(|t| one_line(&t.text)).unwrap_or_default();
+    (asked, said, turns.iter().filter(|t| t.kind == "asked").count() as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn heads_kept_by_another_program_are_taken_in_not_written_over() {
+        let h = |s: &str| Some((s.to_string(), String::new(), 1, String::new()));
+        let mut mine = std::collections::HashMap::from([("a".to_string(), (1, 100, h("mine a"))), ("b".to_string(), (1, 50, h("mine b")))]);
+        let theirs = std::collections::HashMap::from([("b".to_string(), (2, 80, h("their b"))), ("c".to_string(), (1, 10, h("their c"))), ("a".to_string(), (0, 40, h("old a")))]);
+        super::merge_kept(&mut mine, theirs);
+        assert_eq!(mine["a"].2, h("mine a"), "mine read further");
+        assert_eq!(mine["b"].2, h("their b"), "theirs read further");
+        assert_eq!(mine["c"].2, h("their c"), "only theirs");
+    }
+
+
+    #[test]
+    fn one_line_collapses_spaces_before_cutting_at_character_200() {
+        assert_eq!(one_line("   \n "), "");
+        assert_eq!(one_line("  two\t words \n"), "two words");
+        let title = "🦀".repeat(200);
+        assert_eq!(one_line(&format!("{title} \n")), title);
+        assert_eq!(one_line(&format!("{title}next")), format!("{title}…"));
+    }
+
+    #[test]
+    fn reading_many_transcripts_releases_older_cursors_and_keeps_copies_distinct() {
+        let root = std::env::temp_dir().join(format!("mallee-reads-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let read = |i: usize| {
+            let file = root.join(format!("{i}.jsonl"));
+            std::fs::write(&file, format!("{}\n", json!({"type":"user","message":{"content":format!("question {i}")}}))).unwrap();
+            let c = Conversation { agent: "claude", id: "copied".into(), file, ..Default::default() };
+            assert_eq!(crate::read(&c)[0].text, format!("question {i}"));
+        };
+        for i in 0..=RECENT {
+            read(i);
+        }
+        let guard = TAILS.lock().unwrap();
+        let tails = guard.as_ref().unwrap();
+        assert!(tails.len() <= RECENT);
+        assert!(!tails.contains_key(&root.join("0.jsonl")));
+        drop(guard);
+        read(0);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// held by a test while it names CLAUDE_CONFIG_DIR's value
+    static CLAUDE_HOME: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn a_claude_thread_is_found_by_its_id_without_reading_it() {
+        let home = std::env::temp_dir().join(format!("mallee-find-{}", std::process::id()));
+        let cwd = "/work/find-me";
+        let dir = home.join(".claude/projects").join(claude::name_of(cwd));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("abc.jsonl"), "not read\n").unwrap();
+        let _held = CLAUDE_HOME.lock().unwrap_or_else(|e| e.into_inner());
+        let was = std::env::var_os("CLAUDE_CONFIG_DIR");
+        // SAFETY: the tests that name CLAUDE_CONFIG_DIR's value take turns (CLAUDE_HOME)
+        unsafe { std::env::set_var("CLAUDE_CONFIG_DIR", home.join(".claude")) };
+        let found = find(Some("claude"), &[cwd.to_string()], "abc");
+        let missing = find(Some("claude"), &[cwd.to_string()], "nope");
+        match was { Some(v) => unsafe { std::env::set_var("CLAUDE_CONFIG_DIR", v) }, None => unsafe { std::env::remove_var("CLAUDE_CONFIG_DIR") } }
+        let found = found.expect("found by its file's name");
+        assert_eq!((found.file, found.cwd.as_str()), (dir.join("abc.jsonl"), cwd));
+        assert!(missing.is_none());
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_transcript_followed_from_its_end_and_read_back_page_by_page_is_the_whole_of_it() {
+        let file = std::env::temp_dir().join(format!("mallee-from-end-{}.jsonl", std::process::id()));
+        let lines: String = (0..200).map(|i| format!("{}\n", json!({"type":"user","message":{"content":format!("question {i}")}}))).collect();
+        std::fs::write(&file, &lines).unwrap();
+        let c = Conversation { agent: "claude", id: "from-end".into(), file: file.clone(), ..Default::default() };
+        let whole: Vec<String> = crate::read(&c).into_iter().map(|t| t.text).collect();
+        let (mut f, mut start) = Follower::from_end(c.clone(), 1000);
+        let mut got = f.changes();
+        assert!(start.is_some() && got.len() < 200, "only the end read");
+        assert_eq!(got[0].n, FROM_END + 1);
+        while let Some(end) = start {
+            let below = got[0].n;
+            let (page, from) = read_before(&c, end, 1000, below);
+            assert_eq!(page.last().map(|t| t.n + 1), Some(below), "numbered on to just beneath");
+            got.splice(0..0, page);
+            start = from;
+        }
+        assert_eq!(got.iter().map(|t| t.text.clone()).collect::<Vec<_>>(), whole);
+        assert!(got.windows(2).all(|w| w[0].n < w[1].n));
+        // a search reads from the line it is found on
+        let end = std::fs::metadata(&file).unwrap().len();
+        let at = find_before(&c, end - 10, "QUESTION 7\"").unwrap();
+        let (found, _) = read_before(&c, end - 10, end - 10 - at, 1);
+        assert_eq!(found[0].text, "question 7");
+        assert!(find_before(&c, end, "not there").is_none());
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn follow_scans_a_split_record_once_and_parses_it_when_complete() {
+        use std::io::Write;
+        let file = std::env::temp_dir().join(format!("mallee-partial-{}.jsonl", std::process::id()));
+        let mut f = std::fs::File::create(&file).unwrap();
+        let mut reader = Follower::new(Conversation { agent: "claude", file: file.clone(), ..Default::default() });
+        let text = "x".repeat(CHUNK + 1) + "🍎";
+        let message = json!({"type":"user","message":{"content":text}}).to_string();
+        let cut = message.find('🍎').unwrap() + 1;
+        for bytes in message.as_bytes()[..cut].chunks(CHUNK / 2) {
+            f.write_all(bytes).unwrap();
+            assert!(reader.changes().is_empty());
+            assert_eq!(reader.tail.scanned, f.metadata().unwrap().len());
+            assert_eq!(reader.tail.offset, 0);
+        }
+        f.write_all(&message.as_bytes()[cut..]).unwrap();
+        let next = json!({"type":"user","message":{"content":"next"}});
+        writeln!(f, "\n{next}").unwrap();
+        let turns = reader.changes();
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0].text, text);
+        assert_eq!(turns[1].text, "next");
+        assert!(reader.changes().is_empty());
+        // Truncating just the pending bytes keeps earlier turns and numbering.
+        write!(f, "{message}").unwrap();
+        assert!(reader.changes().is_empty());
+        f.set_len(reader.tail.offset).unwrap();
+        f.seek(SeekFrom::End(0)).unwrap();
+        writeln!(f, "{next}").unwrap();
+        assert_eq!(reader.changes()[0].n, 3);
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn a_follower_reports_delayed_results_and_only_complete_appends() {
+        use std::io::Write;
+        let file = std::env::temp_dir().join(format!("mallee-follow-{}.jsonl", std::process::id()));
+        let mut f = std::fs::File::create(&file).unwrap();
+        let mut reader = Follower::new(Conversation { agent: "claude", file: file.clone(), ..Default::default() });
+        let message = |part: Value| json!({"type":"assistant","message":{"content":[part]}});
+        let tool = message(json!({"type":"tool_use","name":"Bash","id":"a","input":{"command":"ls"}}));
+        let text = message(json!({"type":"text","text":"waiting"}));
+        writeln!(f, "{tool}\n{text}").unwrap();
+        assert_eq!(reader.changes().len(), 2);
+        assert!(reader.changes().is_empty());
+        let result = json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a","content":"file.txt"}]}});
+        write!(f, "{result}").unwrap();
+        assert!(reader.changes().is_empty());
+        writeln!(f, "\n{text}").unwrap();
+        let changed = reader.changes();
+        assert_eq!(changed.iter().map(|t| t.n).collect::<Vec<_>>(), [1, 3]);
+        assert_eq!(changed[0].output, "file.txt");
+        assert!(reader.tail.ctx.turns[1].text.is_empty(), "released after delivery");
+        assert_eq!(changed[0].status, "ok");
+        assert!(reader.changes().is_empty());
+        assert!(!TAILS.lock().unwrap().as_ref().is_some_and(|tails| tails.contains_key(&file)));
+        std::fs::write(&file, format!("{text}\n")).unwrap();
+        assert_eq!(reader.changes()[0].n, 1);
+        assert_eq!(reader.tail.ctx.turns.len(), 1);
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn a_subagent_can_get_its_file_after_the_parent_is_idle() {
+        let file = std::env::temp_dir().join(format!("mallee-subfile-{}.jsonl", std::process::id()));
+        let call = format!("late-{}", std::process::id());
+        let task = json!({"type":"assistant","message":{"content":[{"type":"tool_use","name":"Agent","id":call,"input":{"description":"test"}}]}});
+        std::fs::write(&file, format!("{task}\n")).unwrap();
+        let mut reader = Follower::new(Conversation { agent: "claude", file: file.clone(), ..Default::default() });
+        assert!(reader.changes()[0].note.is_empty());
+        let sub = file.with_extension("").join("subagents");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("test.meta.json"), json!({"toolUseId":call}).to_string()).unwrap();
+        assert!(reader.changes()[0].note.ends_with("test.jsonl"));
+        assert!(reader.changes().is_empty());
+        std::fs::remove_dir_all(file.with_extension("")).unwrap();
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn a_follower_reports_late_usage_even_as_a_subagent_starts() {
+        use std::io::Write;
+        let file = std::env::temp_dir().join(format!("mallee-follow-sub-{}.jsonl", std::process::id()));
+        let mut f = std::fs::File::create(&file).unwrap();
+        let c = Conversation { agent: "codex", file: file.clone(), ..Default::default() };
+        let mut reader = Follower::new(c.clone());
+        let answer = json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"text":"starting"}]}});
+        writeln!(f, "{answer}").unwrap();
+        assert_eq!(reader.changes().len(), 1);
+        let usage = json!({"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"output_tokens":7}}}});
+        let sub = json!({"type":"response_item","payload":{"type":"function_call","name":"spawn_agent","arguments":"{}"}});
+        writeln!(f, "{usage}\n{sub}").unwrap();
+        let changed = reader.changes();
+        assert_eq!(changed, read(&c));
+        assert_eq!(changed[0].usage.as_ref().unwrap().out, 7);
+        assert_eq!(changed[1].kind, "sub");
+        assert!(reader.changes().is_empty());
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn a_long_transcripts_end_is_read_apart_from_its_whole() {
+        let dir = std::env::temp_dir().join(format!("mallee-threads-end-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("c.jsonl");
+        let ask = |t: &str| format!("{{\"type\":\"user\",\"message\":{{\"role\":\"user\",\"content\":\"{t}\"}}}}\n");
+        let body: String = (0..2000).map(|i| ask(&format!("question {i}"))).collect();
+        std::fs::write(&file, &body).unwrap();
+        let c = Conversation { agent: "claude", file: file.clone(), ..Default::default() };
+        let end = read_end(&c, 2000);
+        assert!(!end.is_empty() && end.len() < 100, "only the end: {}", end.len());
+        assert_eq!(end.last().map(|t| t.text.as_str()), Some("question 1999"));
+        assert_eq!(read(&c).len(), 2000, "the whole read is not the end's");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn lines_parsed_side_by_side_keep_their_order() {
+        let body: String = (0..40_000).map(|i| format!("{{\"n\":{i},\"pad\":\"{}\"}}\n", "x".repeat(20))).collect::<String>() + "not json\n";
+        assert!(body.len() > 1 << 20, "enough to be split across cores");
+        let got = parse_lines(body.as_bytes());
+        assert_eq!(got.len(), 40_001);
+        assert!(got[..40_000].iter().enumerate().all(|(i, v)| v.as_ref().is_some_and(|v| v["n"] == i)));
+        assert!(got[40_000].is_none());
+    }
+
+    use super::*;
+
+    #[test]
+    fn a_reply_claude_made_itself_names_no_model() {
+        let mut head: Head = Default::default();
+        let said = |model: &str| Turn { kind: "said".into(), text: "x".into(), usage: Some(Box::new(Usage { model: model.into(), ..Default::default() })), ..Default::default() };
+        include(&mut head, said("claude-opus-5-5"));
+        include(&mut head, said("<synthetic>"));
+        assert_eq!(head.3, "claude-opus-5-5");
+    }
+
+    #[test]
+    fn a_conversation_from_another_machine_is_placed_where_its_agent_keeps_it() {
+        let home = std::env::temp_dir().join(format!("mallee-threads-placed-{}", std::process::id()));
+        let _held = CLAUDE_HOME.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: the tests that name CLAUDE_CONFIG_DIR's value take turns (CLAUDE_HOME)
+        unsafe { std::env::set_var("CLAUDE_CONFIG_DIR", &home) };
+        let text = "{\"cwd\":\"/home/k/shop\",\"text\":\"/home/k/shop/x.rs\"}\n";
+        let path = placed("claude", "s1.jsonl", "/home/k/shop", "/Users/me/shop", text).unwrap();
+        unsafe { std::env::remove_var("CLAUDE_CONFIG_DIR") };
+        assert_eq!(path, home.join("projects").join(claude::name_of("/Users/me/shop")).join("s1.jsonl"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"cwd\":\"/Users/me/shop\",\"text\":\"/home/k/shop/x.rs\"}\n", "the folder, not paths under it");
+        assert!(placed("claude", "../x.jsonl", "/a", "/b", "").is_err());
+        assert!(placed("codex", "s1.jsonl", "/a", "/b", "").is_err());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_conversation_copied_to_another_folder_is_had_there() {
+        let home = std::env::temp_dir().join(format!("mallee-threads-copied-{}", std::process::id()));
+        let dir = home.join(claude::name_of("/w/a"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("s1.jsonl");
+        std::fs::write(&file, "{\"cwd\":\"/w/a\",\"text\":\"/w/a/x.rs\"}\n").unwrap();
+        let c = Conversation { agent: "claude", id: "s1".into(), file, cwd: "/w/a".into(), ..Default::default() };
+        let to = copied(&c, "/w/b").unwrap();
+        assert_eq!(to.file, home.join(claude::name_of("/w/b")).join("s1.jsonl"));
+        assert_eq!(std::fs::read_to_string(&to.file).unwrap(), "{\"cwd\":\"/w/b\",\"text\":\"/w/a/x.rs\"}\n", "only the folder it was had in");
+        assert_eq!(copied(&Conversation { agent: "codex", ..c.clone() }, "/w/b").unwrap().file, c.file, "codex resumes by id");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_carried_thread_is_named_by_its_task() {
+        assert_eq!(title("This is a conversation claude had.\n\nPERSON: hi\n\nYour task now: next part"), "next part");
+        assert_eq!(title("fix it"), "fix it");
+        assert_eq!(title("Memory koala keeps: facts.\n\nIn this repository:\n- a\n- b\n\nbuild it\n\nthen test"), "build it then test");
+    }
+
+    #[test]
+    fn keeps_a_head_while_its_file_is_unchanged() {
+        let h: Head = ("fix it".into(), "done".into(), 2, "opus".into());
+        keep("test:/a.jsonl".into(), 10, 99, Some(h.clone()));
+        assert_eq!(kept("test:/a.jsonl", 10, 99), Some(Some(h)));
+        assert_eq!(kept("test:/a.jsonl", 11, 99), None, "written to since: read again");
+        assert_eq!(kept("test:/a.jsonl", 10, 100), None);
+        keep("test:/empty.jsonl".into(), 1, 0, None);
+        assert_eq!(kept("test:/empty.jsonl", 1, 0), Some(None), "nothing in it, and known so");
+    }
+    use serde_json::json;
+
+    #[test]
+    fn tools_say_what_they_did() {
+        assert_eq!(tool("Read", &json!({"file_path": "/x/a.txt"})), "Read a.txt");
+        assert_eq!(tool("ask_question", &json!({"questions": [{"question": "hi or hello?", "options": ["hi", "hello"]}]})), "Asked: hi or hello?");
+        assert_eq!(tool("Edit", &json!({"file_path": "/x/r.go", "old_string": "a\nb\nc", "new_string": "a\nB\nB2\nc"})), "Edited r.go +2 −1");
+        assert_eq!(tool("Bash", &json!({"command": "go test ./...\nmore"})), "Ran go test ./...");
+        assert_eq!(tool("exec_command", &json!({"command": ["git", "status"]})), "Ran git status");
+        assert_eq!(tool("mcp__charts__shot", &json!({})), "Used shot of charts");
+    }
+
+    #[test]
+    fn commits_are_what_git_commit_printed() {
+        let out = "[mallee 1a2b3c4d] fix the retry\n 2 files changed\n[main (root-commit) 0f0f0f0] first\n[x] [y zz] [b 123456] short";
+        let got: Vec<(String, String)> = commits(out, "t").into_iter().map(|t| (t.hash, t.subject)).collect();
+        assert_eq!(got, [("1a2b3c4".to_string(), "fix the retry".to_string()), ("0f0f0f0".into(), "first".into())]);
+    }
+
+    #[test]
+    fn a_tool_says_its_name_and_its_file() {
+        let t = tool_turn("Edit", &json!({"file_path": "/x/r.go", "old_string": "a", "new_string": "b"}), "t");
+        assert_eq!((t.kind.as_str(), t.name.as_str(), t.file.as_str(), t.text.as_str()), ("tool", "Edit", "/x/r.go", "Edited r.go +1 −1"));
+        assert_eq!(t.wrote, vec!["b".to_string()]);
+        // only the lines an edit put in, not those it kept
+        let kept = tool_turn("Edit", &json!({"file_path": "/x/r.go", "old_string": "a\n  c", "new_string": "a\n  return max(0, c)\n  c"}), "t");
+        assert_eq!(kept.wrote, vec!["return max(0, c)".to_string()]);
+        let ran = tool_turn("shell", &json!({"command": "mallee new x\n"}), "t");
+        assert_eq!((ran.file.as_str(), ran.note.as_str()), ("", "mallee new x\n"), "a command whole, and a file only of what reads, writes or edits one");
+        let p = crate::codex::patch("*** Begin Patch\n*** Update File: a.rs\n+x\n*** Add File: b.rs\n+y\n*** End Patch", "t");
+        assert_eq!((p.name.as_str(), p.files.as_slice(), p.text.as_str()), ("apply_patch", &["a.rs".to_string(), "b.rs".to_string()][..], "Edited 2 files +2 −0"));
+    }
+
+    #[test]
+    fn an_answer_says_its_question() {
+        let mut ctx = Ctx::default();
+        ctx.push(Turn { kind: "asked".into(), ..Default::default() });
+        ctx.ask("c1#0", Turn { kind: "question".into(), text: "which?".into(), ..Default::default() });
+        ctx.answer("c1#0", "this one", "t");
+        ctx.answer("gone#0", "unasked", "t");
+        assert_eq!((ctx.turns[1].answer.as_str(), ctx.turns[2].question, ctx.turns[3].question), ("this one", 2, 0));
+    }
+
+    #[test]
+    fn a_turns_json_leaves_out_what_it_has_not() {
+        let t = Turn { n: 3, kind: "commit".into(), at: "t".into(), hash: "1a2b3c4".into(), subject: "fix".into(), ..Default::default() };
+        let j = serde_json::to_value(&t).unwrap();
+        assert!(j.get("name").is_none() && j.get("question").is_none(), "new fields skipped when empty: {j}");
+        let back: Turn = serde_json::from_value(json!({"n": 1, "kind": "said", "text": "old json"})).unwrap();
+        assert_eq!((back.text.as_str(), back.hash.as_str()), ("old json", ""), "and old JSON still reads");
+    }
+
+    #[test]
+    fn a_character_cut_in_two_by_a_write_is_read_whole() {
+        static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        fn line(v: &Value, _: &mut Ctx) {
+            SEEN.lock().unwrap().push(v["t"].as_str().unwrap_or("").to_string());
+        }
+        let path = std::env::temp_dir().join(format!("mallee-utf8-{}.jsonl", std::process::id()));
+        let whole = "{\"t\":\"caf\u{e9}\"}\n".as_bytes().to_vec();
+        let cut = whole.iter().position(|b| *b == 0xc3).unwrap() + 1;
+        std::fs::write(&path, &whole[..cut]).unwrap();
+        jsonl(&path, line);
+        std::fs::write(&path, &whole).unwrap();
+        jsonl(&path, line);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(*SEEN.lock().unwrap(), ["caf\u{e9}"]);
+    }
+}
+
+#[cfg(test)]
+mod homes_tests {
+    #[test]
+    fn a_handed_thread_is_named_by_what_was_said_with_it() {
+        assert_eq!(crate::title("Read /r/.git/mallee/handoffs/pi-1.md first: it is my conversation so far.\n\nWhat I say now:\n\nAdd a --csv flag"), "Add a --csv flag");
+    }
+
+    #[test]
+    fn an_agents_homes_are_its_own_and_each_account_mallee_keeps() {
+        let config = std::env::temp_dir().join(format!("mallee-threads-homes-{}", std::process::id()));
+        let accounts = config.join("mallee/accounts/claude");
+        for a in ["work", "personal"] {
+            std::fs::create_dir_all(accounts.join(a)).unwrap();
+        }
+        std::fs::write(accounts.join("chosen.json"), "{}").unwrap();
+        let names = |set| super::homes_in("claude", &config, set).into_iter().map(|(a, _)| a).collect::<Vec<_>>();
+        assert_eq!(names(None), ["", "personal", "work"], "a file there is no account");
+        let usual = |set| super::homes_in("claude", &config, set)[0].1.clone();
+        assert_eq!(usual(Some("/x/claude".into())), std::path::PathBuf::from("/x/claude"), "the variable names the usual one");
+        assert_eq!(usual(Some(accounts.join("work"))), super::home().join(".claude"), "unless it names an account");
+        assert!(super::homes_in("grok", &config, None).is_empty());
+        std::fs::remove_dir_all(&config).unwrap();
+    }
+
+    #[test]
+    fn a_follower_lets_go_of_long_finished_calls_and_drops_what_comes_to_them_late() {
+        let mut ctx = crate::Ctx::default();
+        for k in 0..300 {
+            ctx.call(&format!("c{k}"), crate::Turn { kind: "tool".into(), text: format!("Read {k}"), ..Default::default() });
+            ctx.result(&format!("c{k}"), false);
+        }
+        assert_eq!(ctx.changes(ctx.turns.len()).len(), 300);
+        assert!(ctx.turns[0].text.is_empty() && ctx.turns[0].n == 1, "far behind and finished: let go, its number kept");
+        assert_eq!(ctx.turns[299].text, "Read 299", "the last ones kept whole");
+        ctx.output("c0", "late", "");
+        ctx.output("c299", "on time", "");
+        let changed = ctx.changes(ctx.turns.len());
+        assert_eq!(changed.iter().map(|t| (t.n, t.output.as_str())).collect::<Vec<_>>(), [(300, "on time")]);
+        // far more: the emptied ones are gone, numbering and what is kept whole go on
+        ctx.push(crate::Turn { kind: "image".into(), text: "kept".into(), ..Default::default() });
+        for k in 300..2000 {
+            ctx.call(&format!("c{k}"), crate::Turn { kind: "tool".into(), text: format!("Read {k}"), ..Default::default() });
+            ctx.result(&format!("c{k}"), false);
+        }
+        assert_eq!(ctx.changes(ctx.turns.len()).len(), 1701);
+        assert!(ctx.turns.iter().len() < 1000, "the emptied ones gone");
+        assert_eq!((ctx.turns.len(), ctx.turns[300].text.as_str(), ctx.turns[2000].n), (2001, "kept", 2001));
+        ctx.output("c10", "late", "");
+        ctx.output("c1999", "on time", "");
+        let changed = ctx.changes(ctx.turns.len());
+        assert_eq!(changed.iter().map(|t| (t.n, t.output.as_str())).collect::<Vec<_>>(), [(2001, "on time")]);
+    }
+}

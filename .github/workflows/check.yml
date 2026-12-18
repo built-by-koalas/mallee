@@ -1,0 +1,96 @@
+name: Check and package
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Build review artifacts for this Cargo version on main (no v). Leave blank for checks only.'
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check release request
+        if: github.event_name == 'workflow_dispatch' && inputs.version != ''
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          actual=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "mallee").version')
+          test "$actual" = "$VERSION"
+          test -s "docs/releases/v$actual.md"
+      - name: Run workspace and terminal checks
+        env:
+          MALLEE_MUX_TMUX_SOCKET: ${{ runner.temp }}/mallee.sock
+          TMUX_TMPDIR: ${{ runner.temp }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends tmux lsof
+          cargo test --workspace --locked
+          cargo build --bin mallee --locked
+          for suite in update review threads tui_terminal standalone_terminal; do
+            python3 "tests/$suite.py" target/debug/mallee
+          done
+
+  package:
+    if: github.event_name == 'workflow_dispatch' && inputs.version != ''
+    needs: check
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, platform: macos-aarch64 }
+          - { runner: macos-15-intel, platform: macos-x86_64 }
+          - { runner: ubuntu-24.04, platform: linux-x86_64 }
+          - { runner: ubuntu-24.04-arm, platform: linux-aarch64 }
+    runs-on: ${{ matrix.runner }}
+    env:
+      VERSION: ${{ inputs.version }}
+      PLATFORM: ${{ matrix.platform }}
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and verify native assets
+        shell: bash
+        run: |
+          export RUSTFLAGS="--remap-path-prefix=$PWD=/mallee --remap-path-prefix=$HOME=/builder"
+          name="mallee-$PLATFORM"
+          mkdir dist
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends musl-tools binutils dpkg-dev rpm rpm2cpio cpio
+            target="$(uname -m)-unknown-linux-musl"
+            rustup target add "$target"
+            CC=musl-gcc cargo build --locked --release --bin mallee --target "$target"
+            ./linux/package.sh "$VERSION" "target/$target/release/mallee" dist
+          else
+            arch=$(uname -m | sed 's/^arm64$/aarch64/')
+            test "$PLATFORM" = "macos-$arch"
+            cargo build --locked --release --bin mallee
+            cp target/release/mallee "dist/$name"
+            if [[ "$arch" == aarch64 ]]; then codesign --verify --strict "dist/$name"; fi
+            (cd dist && shasum -a 256 "$name" > "$name.sha256")
+          fi
+          "dist/$name" --version | grep -Fx "mallee $VERSION"
+          python3 tests/update.py "dist/$name"
+          python3 tests/release_assets.py dist --platform "$PLATFORM"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mallee-${{ inputs.version }}-${{ matrix.platform }}-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error

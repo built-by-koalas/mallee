@@ -1,0 +1,555 @@
+//! mallee-branches: git worktrees the way mallee keeps them, for Mallee and anything else that makes
+//! them. A worktree of a repository at `/src/shop` is `/src/shop.<name>`, named from mallee's pool of
+//! places; its records of them are kept in mallee's own files.
+//!
+//!   records  `<git common dir>/mallee/worktrees.json`: each worktree's path and name
+//!   names    `<mallee config>/names.json`: every name handed out, and the pool they come from
+//!   stack    `<git common dir>/mallee/stack.json`: a branch on a branch
+//!
+//! Sessions and windows are mallee-mux's, agents mallee-agent-drive's, conversations mallee-threads'.
+
+pub mod at;
+pub mod names;
+mod prepare;
+pub mod records;
+pub mod stack;
+
+pub use records::Record;
+
+use names::Names;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// A repository, as mallee opens it: its main checkout, git's common folder, and mallee's config.
+#[derive(Debug, Clone)]
+pub struct Repo {
+    /// the main checkout, whose worktrees are `<root>.<name>`
+    pub root: PathBuf,
+    /// git's common folder; mallee keeps the repository's records in its `mallee`
+    pub common: PathBuf,
+    /// mallee's config folder (`$XDG_CONFIG_HOME/mallee`, else `~/.config/mallee`): config.toml, names.json
+    pub home: PathBuf,
+    pub config: Config,
+}
+
+/// What of mallee's config a worktree is made by (`base`, `prefix`, `names`, `clone`, `commit_times`,
+/// `setup`), read from
+/// `<home>/config.toml`, the main checkout's `.mallee.toml` and `<common>/mallee/config.toml`, each over
+/// the one before.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Config {
+    /// what a new branch starts from, else where the main checkout is
+    pub base: Option<String>,
+    /// put before a new branch's name
+    pub prefix: Option<String>,
+    /// the repository's own worktree names, handed out before the pool's
+    pub names: Vec<String>,
+    /// paths (globs) copied from the main checkout into a new worktree
+    pub clone: Vec<String>,
+    /// a new worktree's tracked files given their last commit's time
+    pub commit_times: bool,
+    /// the command mallee runs in a new worktree, in a window of its session (mallee-mux's): read here
+    /// for what makes worktrees to know there is one, never run
+    pub setup: Vec<String>,
+}
+
+/// A worktree of the repository, as git lists it, with mallee's record of it.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct Worktree {
+    /// mallee's name for it; its folder's name where mallee has no record of it
+    pub name: String,
+    pub path: PathBuf,
+    /// None when detached
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub head: String,
+    /// the main checkout
+    pub main: bool,
+    /// mallee keeps a record of it (mallee's word)
+    pub adopted: bool,
+    /// what its branch is on: the layer under it in a stack, else the repository's base
+    pub base: String,
+    /// its own folder of git's, where its HEAD and index are: the common folder for the main
+    /// checkout
+    pub git_dir: PathBuf,
+}
+
+/// mallee's config folder.
+pub fn mallee_home() -> PathBuf {
+    if !at::At::now().is_here() {
+        return at::there_home().unwrap_or_default();
+    }
+    match std::env::var_os("XDG_CONFIG_HOME").filter(|x| !x.is_empty()) {
+        Some(x) => PathBuf::from(x).join("mallee"),
+        None => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config/mallee"),
+    }
+}
+
+/// git in a folder: what it printed, trimmed, or what it said went wrong.
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let out = at::command(Command::new("git").arg("-C").arg(dir).args(args)).stdin(Stdio::null()).output().map_err(|e| format!("git: {e}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    } else {
+        Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()))
+    }
+}
+
+/// A path with its links followed, as mallee keeps paths (git.Resolve); as given when it is not there.
+// ponytail: on another machine, as given (git's paths there are whole already); realpath there when a link matters
+fn resolved(path: &Path) -> PathBuf {
+    if !at::At::now().is_here() {
+        return path.to_path_buf();
+    }
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// The top of the worktree a folder is in.
+fn toplevel(dir: &Path) -> Result<PathBuf, String> {
+    git(dir, &["rev-parse", "--show-toplevel"]).map(|t| resolved(Path::new(&t)))
+}
+
+/// Uncommitted work in a worktree: changed, added or untracked files (only read: no index written).
+pub fn dirty(path: &Path) -> Result<bool, String> {
+    git(path, &["--no-optional-locks", "status", "--porcelain"]).map(|s| !s.is_empty())
+}
+
+/// Lines added and deleted on a branch since it left its base (`git diff --numstat base...head`,
+/// as mallee's listing counts them); a binary file counts none.
+pub fn lines_changed(path: &Path, base: &str, head: &str) -> Result<(u64, u64), String> {
+    let out = git(path, &["--no-optional-locks", "diff", "--numstat", &format!("{base}...{head}")])?;
+    Ok(out.lines().filter_map(|l| l.split_once('\t')).map(|(a, rest)| (a.parse().unwrap_or(0), rest.split('\t').next().and_then(|d| d.parse().ok()).unwrap_or(0))).fold((0, 0), |(a, d), (x, y)| (a + x, d + y)))
+}
+
+impl Config {
+    fn load(home: &Path, common: &Path) -> Result<Config, String> {
+        #[derive(Deserialize, Default)]
+        struct Part {
+            base: Option<String>,
+            prefix: Option<String>,
+            names: Option<Vec<String>>,
+            clone: Option<Vec<String>>,
+            commit_times: Option<bool>,
+            setup: Option<Vec<String>>,
+        }
+        let mut files = vec![home.join("config.toml")];
+        if common.file_name().is_some_and(|n| n == ".git") {
+            files.push(common.with_file_name(".mallee.toml"));
+        }
+        files.push(common.join("mallee/config.toml"));
+        let mut c = Config::default();
+        for f in files {
+            let Ok(text) = at::read(&f).map(|b| String::from_utf8_lossy(&b).into_owned()) else { continue };
+            let p: Part = toml::from_str(&text).map_err(|e| format!("{}: {e}", f.display()))?;
+            c.base = p.base.or(c.base);
+            c.prefix = p.prefix.or(c.prefix);
+            c.names = p.names.unwrap_or(c.names);
+            c.clone = p.clone.unwrap_or(c.clone);
+            c.commit_times = p.commit_times.unwrap_or(c.commit_times);
+            c.setup = p.setup.unwrap_or(c.setup);
+        }
+        c.base = c.base.filter(|b| !b.is_empty());
+        c.prefix = c.prefix.filter(|p| !p.is_empty());
+        Ok(c)
+    }
+}
+
+impl Repo {
+    /// The repository a folder is in, with mallee's config folder where mallee keeps it.
+    pub fn open(dir: &Path) -> Result<Repo, String> {
+        Repo::at(dir, mallee_home())
+    }
+
+    /// The repository a folder is in, with mallee's config folder at `home`.
+    pub fn at(dir: &Path, home: PathBuf) -> Result<Repo, String> {
+        let said = git(dir, &["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"])// git's own words when it is not that the folder is no repository's (the prefix failing, as ssh's)
+            .map_err(|e| match ["not a git repository", "cannot change to"].iter().any(|n| e.contains(n)) {
+                true => format!("{} is not inside a git repository", dir.display()),
+                false => e,
+            })?;
+        let (top, common) = said.split_once('\n').ok_or("git rev-parse said too little")?;
+        let common = resolved(Path::new(common.trim()));
+        let root = match common.file_name() {
+            Some(n) if n == ".git" => common.parent().map(Path::to_path_buf).unwrap_or_default(),
+            _ => resolved(Path::new(top)),
+        };
+        let config = Config::load(&home, &common)?;
+        Ok(Repo { root, common, home, config })
+    }
+
+    fn mallee_dir(&self) -> PathBuf {
+        self.common.join("mallee")
+    }
+
+    fn names_path(&self) -> PathBuf {
+        self.home.join("names.json")
+    }
+
+    fn names<'a>(&'a self, path: &'a Path) -> Names<'a> {
+        Names { path, own: &self.config.names }
+    }
+
+    /// mallee's records of the repository's worktrees.
+    pub fn records(&self) -> Result<Vec<Record>, String> {
+        records::load(&self.mallee_dir())
+    }
+
+    /// What a new branch starts from and a worktree's work is measured against: the config's base,
+    /// else origin's default branch (origin/main), else main or master (BaseBranch).
+    pub fn base(&self) -> String {
+        if let Some(b) = &self.config.base {
+            return b.clone();
+        }
+        if let Some(b) = git(&self.root, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]).ok().filter(|b| !b.is_empty()) {
+            return b;
+        }
+        ["main", "master"].into_iter().find(|b| git(&self.root, &["rev-parse", "--verify", "--quiet", b]).is_ok()).unwrap_or_default().to_string()
+    }
+
+    /// The repository's worktrees, the main checkout first, as git lists them (those whose folder
+    /// is gone left out), each with mallee's name for it.
+    pub fn worktrees(&self) -> Result<Vec<Worktree>, String> {
+        let records = self.records()?;
+        let base = self.base();
+        let stack = self.mallee_dir().join("stack.json");
+        let mut list: Vec<Worktree> = vec![];
+        let porcelain = git(&self.root, &["worktree", "list", "--porcelain"])?;
+        for block in porcelain.split("\n\n") {
+            let mut w = Worktree { name: String::new(), path: PathBuf::new(), branch: None, head: String::new(), main: list.is_empty(), adopted: false, base: base.clone(), git_dir: PathBuf::new() };
+            for line in block.lines() {
+                if let Some(p) = line.strip_prefix("worktree ") {
+                    w.path = resolved(Path::new(p));
+                } else if let Some(h) = line.strip_prefix("HEAD ") {
+                    w.head = h.to_string();
+                } else if let Some(b) = line.strip_prefix("branch ") {
+                    w.branch = Some(b.trim_start_matches("refs/heads/").to_string());
+                }
+            }
+            if w.path.as_os_str().is_empty() || (!w.main && !at::exists(&w.path)) {
+                continue;
+            }
+            w.git_dir = match w.main {
+                true => self.common.clone(),
+                false => at::read(&w.path.join(".git")).ok().map(|d| String::from_utf8_lossy(&d).into_owned()).and_then(|d| d.trim().strip_prefix("gitdir: ").map(|g| resolved(Path::new(g)))).unwrap_or_default(),
+            };
+            match records.iter().find(|r| r.path == w.path) {
+                Some(r) => (w.name, w.adopted) = (r.name.clone(), true),
+                None => w.name = w.path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+            }
+            if let Some(parent) = w.branch.as_deref().and_then(|b| stack::parent_of(&stack, b)) {
+                w.base = parent;
+            }
+            list.push(w);
+        }
+        Ok(list)
+    }
+
+    /// The worktree a folder is in.
+    pub fn here(&self, dir: &Path) -> Result<Worktree, String> {
+        let top = toplevel(dir).map_err(|_| format!("{} is not inside a worktree of this repository", dir.display()))?;
+        self.worktrees()?.into_iter().find(|w| w.path == top).ok_or(format!("{} is not a worktree of this repository", top.display()))
+    }
+
+    /// The worktree a word names, as mallee finds one: a path (with a /, or .), then mallee's name for
+    /// it (case aside), then its branch, then its folder's name.
+    pub fn resolve(&self, query: &str) -> Result<Worktree, String> {
+        let all = self.worktrees()?;
+        let path = if query.contains('/') || query == "." { toplevel(Path::new(query)).ok() } else { None };
+        let found = path
+            .and_then(|p| all.iter().find(|w| w.path == p))
+            .or_else(|| all.iter().find(|w| w.adopted && w.name.eq_ignore_ascii_case(query)))
+            .or_else(|| all.iter().find(|w| !query.is_empty() && w.branch.as_deref() == Some(query)))
+            .or_else(|| all.iter().find(|w| !query.is_empty() && w.path.file_name().is_some_and(|n| n == query)));
+        found.cloned().ok_or(format!("no worktree called {query:?}"))
+    }
+
+    /// A worktree for a branch, as `mallee new` makes one (newWorktree): with the config's prefix put
+    /// before a new branch's name, at `<root>.<name>`, `name` or the next free one from mallee's pool,
+    /// and recorded. A new branch starts at `from`, else origin's branch of its name, else the
+    /// config's base, else where the main checkout is; then readied as mallee readies one (the config's
+/// `clone` and `commit_times`; its `setup` is not run). A branch already in a worktree is that one.
+    pub fn create(&self, branch: &str, from: Option<&str>, name: Option<&str>) -> Result<Record, String> {
+        at::here_only("new")?;
+        if branch.is_empty() {
+            return Err("a worktree needs a branch name".into());
+        }
+        if let Some(f) = from
+            && git(&self.root, &["rev-parse", &format!("{f}^{{commit}}")]).is_err()
+        {
+            return Err(format!("{f} is not a commit, branch or tag here"));
+        }
+        let has = |b: &str| git(&self.root, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{b}")]).is_ok();
+        let on_origin = |b: &str| git(&self.root, &["rev-parse", "--verify", "--quiet", &format!("refs/remotes/origin/{b}")]).is_ok();
+        let mut branch = branch.to_string();
+        if let Some(p) = &self.config.prefix
+            && !branch.starts_with(p.as_str())
+            && !has(&branch)
+            && !on_origin(&branch)
+        {
+            branch = format!("{p}{branch}");
+        }
+        if git(&self.root, &["check-ref-format", "--branch", &branch]).is_err() {
+            return Err(format!("{branch:?} is not a valid branch name — no spaces, no .., no ~ ^ : ? * [ or \\"));
+        }
+        // a branch checked out already: its worktree, recorded when mallee had no record of it
+        if let Some(w) = self.worktrees()?.into_iter().find(|w| w.branch.as_deref() == Some(branch.as_str())) {
+            let record = match self.records()?.into_iter().find(|r| r.path == w.path) {
+                Some(r) => r,
+                None => self.adopt(&w.path)?,
+            };
+            if let Some(n) = name.filter(|n| *n != record.name) {
+                return Err(format!("{branch} is already checked out as {}; the name {n} was not used", record.name));
+            }
+            return Ok(record);
+        }
+        let names_path = self.names_path();
+        let names = self.names(&names_path);
+        let at = |n: &str| PathBuf::from(format!("{}.{n}", self.root.display()));
+        let name = match name {
+            Some(n) => {
+                records::check_name(n)?;
+                if at(n).exists() {
+                    return Err(format!("{n} is taken: {} already exists", at(n).display()));
+                }
+                names.claim(n, &at(n))?;
+                n.to_string()
+            }
+            None => names.allocate_for(|n| Some(at(n)).filter(|p| !p.exists()))?,
+        };
+        let path = at(&name);
+        let create = !has(&branch);
+        if from.is_some() && !create {
+            let _ = names.release(&path);
+            return Err(format!("{branch} already exists — a new start needs a new branch"));
+        }
+        let start = from
+            .map(str::to_string)
+            .or_else(|| (create && on_origin(&branch)).then(|| format!("origin/{branch}")))
+            .or_else(|| self.config.base.clone().filter(|b| create && git(&self.root, &["rev-parse", b]).is_ok()));
+        let _ = git(&self.root, &["worktree", "prune"]);
+        let p = path.to_string_lossy();
+        let mut args = vec!["worktree", "add"];
+        match (create, &start) {
+            (true, Some(s)) => args.extend(["-b", &branch, &p, s]),
+            (true, None) => args.extend(["-b", &branch, &p]),
+            (false, _) => args.extend([&*p, &branch]),
+        }
+        if let Err(e) = git(&self.root, &args) {
+            let _ = names.release(&path);
+            return Err(e);
+        }
+        let record = Record::new(resolved(&path), &name);
+        records::put(&self.mallee_dir(), record.clone())?;
+        prepare::prepare(&self.root, &record.path, &self.config.clone, self.config.commit_times).map_err(|e| format!("{name} created, but preparing it failed: {e}"))?;
+        Ok(record)
+    }
+
+    /// A worktree mallee had no record of, recorded (adopt): the main checkout by its folder's name
+    /// where it can have it, else by the name it has or the next free one.
+    fn adopt(&self, path: &Path) -> Result<Record, String> {
+        let names_path = self.names_path();
+        let names = self.names(&names_path);
+        let own = self.root.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let name = match path == self.root && records::check_name(&own).is_ok() && names.claim(&own, path).is_ok() {
+            true => own,
+            false => names.allocate(path)?,
+        };
+        let record = Record::new(resolved(path), &name);
+        records::put(&self.mallee_dir(), record.clone())?;
+        Ok(record)
+    }
+
+    /// A worktree taken away (`mallee rm`): refused while it has uncommitted work unless `force`;
+    /// git's worktree removed, its record forgotten and its name given back. Its branch stays.
+    /// Only one mallee keeps a record of.
+    pub fn remove(&self, query: &str, force: bool) -> Result<Record, String> {
+        at::here_only("rm")?;
+        let w = self.resolve(query)?;
+        let record = self.records()?.into_iter().find(|r| r.path == w.path).ok_or(format!("{} is a worktree of this repository but mallee has no record of it", w.path.display()))?;
+        if w.main {
+            return Err(format!("{} is the main checkout", record.name));
+        }
+        if !force && dirty(&w.path)? {
+            return Err(format!("{} has uncommitted changes — commit them, or remove it with force to discard them", record.name));
+        }
+        let p = w.path.to_string_lossy();
+        let mut args = vec!["worktree", "remove"];
+        if force {
+            args.push("--force");
+        }
+        args.push(&p);
+        git(&self.root, &args)?;
+        records::remove(&self.mallee_dir(), &record.path)?;
+        self.names(&self.names_path()).release(&record.path)?;
+        Ok(record)
+    }
+
+    /// A new branch on the one a worktree is on, a layer of its stack (`mallee new --stack`): checked
+    /// out there, or, with `own`, in a worktree of its own, which is said. Beside the layers already
+    /// on that branch (a fork), or, with `insert`, under them.
+    pub fn layer(&self, on: &Worktree, name: &str, own: bool, insert: bool) -> Result<(String, Option<Record>), String> {
+        at::here_only("a layer")?;
+        let parent = on.branch.clone().ok_or(format!("{} is detached — a layer sits on a branch", on.name))?;
+        let branch = match &self.config.prefix {
+            Some(p) if !name.starts_with(p.as_str()) => format!("{p}{name}"),
+            _ => name.to_string(),
+        };
+        if git(&on.path, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok() {
+            return Err(format!("{branch} already exists"));
+        }
+        match own {
+            true => git(&on.path, &["branch", &branch, &parent])?,
+            false => git(&on.path, &["checkout", "-b", &branch])?,
+        };
+        stack::record(&self.mallee_dir().join("stack.json"), &branch, &parent, insert)?;
+        let made = if own { Some(self.create(&branch, None, None)?) } else { None };
+        Ok((branch, made))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A repository of its own, with one commit, and a mallee config folder beside it.
+    fn temp_repo(tag: &str) -> (PathBuf, PathBuf) {
+        let top = resolved(&std::env::temp_dir()).join(format!("mallee-branches-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let repo = top.join("shop");
+        std::fs::create_dir_all(&repo).unwrap();
+        for args in [&["init", "-q", "-b", "main"][..], &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one"]] {
+            git(&repo, args).unwrap();
+        }
+        (repo, top.join("mallee"))
+    }
+
+    #[test]
+    fn a_branchs_lines_changed_since_its_base() {
+        let (dir, home) = temp_repo("lines");
+        let w = Repo::at(&dir, home).unwrap().create("fix", None, None).unwrap();
+        assert_eq!(lines_changed(&w.path, "main", "fix").unwrap(), (0, 0));
+        std::fs::write(w.path.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        std::fs::write(w.path.join("b.bin"), [0u8, 1, 2]).unwrap();
+        assert!(dirty(&w.path).unwrap());
+        for args in [&["add", "."][..], &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "two"]] {
+            git(&w.path, args).unwrap();
+        }
+        std::fs::write(w.path.join("a.txt"), "one\n").unwrap();
+        git(&w.path, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "three"]).unwrap();
+        assert_eq!(lines_changed(&w.path, "main", "fix").unwrap(), (1, 0), "against the base, not the last commit; a binary file counts none");
+        assert!(!dirty(&w.path).unwrap());
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn made_listed_found_and_taken_away_as_mallee_does() {
+        let (dir, home) = temp_repo("lifecycle");
+        let repo = Repo::at(&dir, home.clone()).unwrap();
+        assert_eq!(repo.root, dir);
+        assert_eq!(repo.base(), "main");
+
+        let a = repo.create("fix-retry", None, None).unwrap();
+        assert_eq!((a.name.as_str(), a.path.clone()), ("bondi", PathBuf::from(format!("{}.bondi", dir.display()))));
+        assert_eq!(repo.create("fix-retry", None, None).unwrap(), a, "a branch in a worktree is that worktree");
+        assert!(repo.create("fix-retry", None, Some("other")).unwrap_err().contains("already checked out as bondi"));
+        let b = repo.create("menu", Some("main"), Some("menu")).unwrap();
+        assert_eq!(b.name, "menu");
+        assert!(repo.create("x", None, Some("a.b")).is_err());
+        assert!(repo.create("bad name", None, None).unwrap_err().contains("not a valid branch name"));
+
+        let all = repo.worktrees().unwrap();
+        let said: Vec<_> = all.iter().map(|w| (w.name.as_str(), w.branch.as_deref(), w.main, w.adopted)).collect();
+        assert_eq!(said, [("shop", Some("main"), true, false), ("bondi", Some("fix-retry"), false, true), ("menu", Some("menu"), false, true)]);
+        assert_eq!((all[0].git_dir.clone(), all[1].git_dir.clone()), (dir.join(".git"), dir.join(".git/worktrees/shop.bondi")));
+
+        // found by name, branch, folder and path; and the one a folder is in
+        assert_eq!(repo.resolve("Bondi").unwrap().path, a.path);
+        assert_eq!(repo.resolve("menu").unwrap().path, b.path);
+        assert_eq!(repo.resolve(&a.path.display().to_string()).unwrap().path, a.path);
+        assert_eq!(repo.resolve("shop").unwrap().path, dir);
+        std::fs::create_dir_all(a.path.join("deep/er")).unwrap();
+        assert_eq!(repo.here(&a.path.join("deep/er")).unwrap().name, "bondi");
+        assert!(repo.resolve("nowhere").is_err());
+
+        // mallee's files, as mallee writes them
+        let written = std::fs::read_to_string(dir.join(".git/mallee/worktrees.json")).unwrap();
+        assert_eq!(written, format!("[\n  {{\n    \"path\": \"{}\",\n    \"name\": \"bondi\"\n  }},\n  {{\n    \"path\": \"{}\",\n    \"name\": \"menu\"\n  }}\n]\n", a.path.display(), b.path.display()));
+        assert!(std::fs::read_to_string(home.join("names.json")).unwrap().contains("\"bondi\": "));
+
+        // uncommitted work keeps it, unless forced; its name goes back to the pool, its branch stays
+        std::fs::write(a.path.join("wip"), "x").unwrap();
+        assert!(repo.remove("bondi", false).unwrap_err().contains("uncommitted"));
+        assert_eq!(repo.remove("fix-retry", true).unwrap().name, "bondi");
+        assert!(!a.path.exists());
+        assert!(repo.remove("shop", true).is_err(), "the main checkout is not taken away");
+        assert_eq!(repo.records().unwrap().len(), 1);
+        assert_eq!(repo.create("again", None, None).unwrap().name, "bondi");
+        assert!(git(&dir, &["rev-parse", "--verify", "refs/heads/fix-retry"]).is_ok());
+
+        // a layer on menu, in a worktree of its own; what is on menu now says so
+        let menu = repo.resolve("menu").unwrap();
+        let (branch, made) = repo.layer(&menu, "menu-icons", true, false).unwrap();
+        assert_eq!((branch.as_str(), made.map(|r| r.name)), ("menu-icons", Some("manly".to_string())));
+        assert_eq!(repo.resolve("menu-icons").unwrap().base, "menu");
+        assert_eq!(repo.resolve("menu").unwrap().base, "main");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn config_read_as_mallee_reads_it() {
+        let (dir, home) = temp_repo("config");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("config.toml"), "prefix = \"me/\"\nnames = [\"a\"]\n[dotfiles]\nsetup = [\"x\"]\n").unwrap();
+        std::fs::write(dir.join(".mallee.toml"), "names = [\"Own\"]\n").unwrap();
+        std::fs::create_dir_all(dir.join(".git/mallee")).unwrap();
+        std::fs::write(dir.join(".git/mallee/config.toml"), "base = \"main\"\nsetup = [\"npm\", \"ci\"]\n").unwrap();
+        let repo = Repo::at(&dir, home).unwrap();
+        assert_eq!(repo.config, Config { base: Some("main".into()), prefix: Some("me/".into()), names: vec!["Own".into()], setup: vec!["npm".into(), "ci".into()], ..Config::default() });
+        let r = repo.create("thing", None, None).unwrap();
+        assert_eq!(r.name, "own");
+        assert_eq!(repo.resolve("own").unwrap().branch.as_deref(), Some("me/thing"));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn readied_as_mallee_readies_a_new_worktree() {
+        let (dir, home) = temp_repo("prepare");
+        let write = |p: &str, s: &str| {
+            std::fs::create_dir_all(dir.join(p).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(p), s).unwrap();
+        };
+        let commit = |m: &str, when: &str| {
+            git(&dir, &["add", "-A"]).unwrap();
+            let out = Command::new("git").current_dir(&dir).env("GIT_COMMITTER_DATE", when).args(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", m]).output().unwrap();
+            assert!(out.status.success());
+        };
+        write("old.txt", "a\n");
+        write(".gitignore", "node_modules/\n");
+        write("README.md", "fixture\n");
+        commit("old", "2024-03-01T12:00:00Z");
+        write("new.txt", "b\n");
+        commit("newer", "2025-06-01T12:00:00Z");
+        write("node_modules/left-pad/index.js", "module.exports = 1\n");
+        write("app/.env.local", "SECRET=1\n");
+        write("README.md", "changed in the main checkout, not committed\n");
+        let mut repo = Repo::at(&dir, home).unwrap();
+        repo.config.clone = ["node_modules", "app/.env*", "README.md", "not-there"].map(String::from).to_vec();
+        repo.config.commit_times = true;
+
+        let r = repo.create("due-dates", None, None).unwrap();
+        let read = |p: &Path| std::fs::read_to_string(p).unwrap();
+        assert_eq!(read(&r.path.join("node_modules/left-pad/index.js")), "module.exports = 1\n");
+        assert_eq!(read(&r.path.join("app/.env.local")), "SECRET=1\n");
+        assert_eq!(read(&r.path.join("README.md")), "fixture\n", "what the worktree has is not copied over");
+        // a copy, not a link: the worktree's changes stay its own
+        std::fs::write(r.path.join("node_modules/left-pad/index.js"), "mine").unwrap();
+        assert_eq!(read(&dir.join("node_modules/left-pad/index.js")), "module.exports = 1\n");
+        let dated = |f: &str| std::fs::metadata(r.path.join(f)).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        assert_eq!((dated("old.txt"), dated("new.txt")), (1709294400, 1748779200));
+
+        repo.config.clone = vec!["../elsewhere".into()];
+        assert!(repo.create("outside", None, None).unwrap_err().contains("inside the repository"));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+}

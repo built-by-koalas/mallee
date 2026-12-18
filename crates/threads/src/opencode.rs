@@ -1,0 +1,405 @@
+//! opencode keeps its sessions in a database of its own whose tables are its
+//! own to change, so its own program is asked for them, as JSON:
+//!
+//!   opencode api GET /api/session?order=desc&limit=N[&cursor=…]   every session: id, folder, times
+//!   opencode session export <id>                                  one, whole: what it is and each message
+//!
+//! The list is asked again only once its database has been written to, and
+//! never more than once every few seconds; a session is exported again only
+//! once its times have moved or while it is at work.
+
+use std::collections::VecDeque;
+use std::io::Read;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use super::{Conversation, Ctx, Turn, Usage, head_of, home, mtime, tool_turn};
+
+/// What the list says of a session; times are milliseconds since 1970.
+#[derive(Clone, Default, PartialEq)]
+struct Session {
+    id: String,
+    cwd: String,
+    times: [i64; 4], // created, updated, busy, idle
+    /// the session that began it, for a subagent's (opencode's task); its title says what it does
+    parent: String,
+    title: String,
+    /// the model it runs on, provider/model as opencode takes one
+    model: String,
+}
+
+impl Session {
+    fn of(v: &Value) -> Option<Session> {
+        let t = |k: &str| v["time"][k].as_i64().unwrap_or(0);
+        let id = v["id"].as_str().filter(|id| !id.is_empty())?;
+        let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
+        Some(Session { id: id.into(), cwd: v["location"]["directory"].as_str().unwrap_or("").into(), times: [t("created"), t("updated"), t("busy"), t("idle")], parent: text("parentID"), title: text("title"), model: [&v["model"]["providerID"], &v["model"]["id"]].map(|p| p.as_str().unwrap_or("")).join("/") }.with_model())
+    }
+    /// Its model, none where opencode gives one half.
+    fn with_model(mut self) -> Session {
+        if self.model.starts_with('/') || self.model.ends_with('/') {
+            self.model.clear();
+        }
+        self
+    }
+    fn active(&self) -> i64 {
+        self.times.iter().max().copied().unwrap_or(0) / 1000
+    }
+    /// Nothing more is being written of it: it came to rest since it last set to work.
+    fn at_rest(&self) -> bool {
+        self.times[2] <= self.times[3]
+    }
+}
+
+/// The folder opencode keeps its data in.
+fn data() -> PathBuf {
+    std::env::var("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|_| home().join(".local").join("share")).join("opencode")
+}
+
+/// What its database was as last written: each opencode*.db and its log.
+fn written() -> Vec<(String, i64, u64)> {
+    let mut out = Vec::new();
+    for f in std::fs::read_dir(data()).into_iter().flatten().flatten() {
+        let name = f.file_name().to_string_lossy().into_owned();
+        if name.starts_with("opencode") && (name.ends_with(".db") || name.ends_with(".db-wal")) {
+            out.push((name, mtime(&f.path()), f.metadata().map_or(0, |m| m.len())));
+        }
+    }
+    out.sort();
+    out
+}
+
+const WITHIN: Duration = Duration::from_secs(30);
+const EVERY: Duration = Duration::from_secs(3);
+const PAGE: usize = 1000;
+
+/// What opencode prints to args, or None where it failed or took too long.
+fn ask(args: &[&str]) -> Option<String> {
+    let mut child = Command::new("opencode").args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    let reading = std::thread::spawn(move || {
+        let mut out = String::new();
+        stdout.read_to_string(&mut out).map(|_| out).ok()
+    });
+    let begun = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return reading.join().ok().flatten().filter(|_| status.success()),
+            Ok(None) if begun.elapsed() < WITHIN => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+struct Asked {
+    at: Instant,
+    written: Vec<(String, i64, u64)>,
+    all: Vec<Session>,
+}
+
+static ASKED: Mutex<Option<Asked>> = Mutex::new(None);
+
+/// Every session opencode has, subagents' left out.
+fn sessions() -> Vec<Session> {
+    if !data().is_dir() {
+        return vec![]; // opencode has kept nothing here: it is not started to say so
+    }
+    let mut asked = ASKED.lock().unwrap();
+    let now = written();
+    if let Some(a) = asked.as_mut()
+        && (a.at.elapsed() < EVERY || (!now.is_empty() && a.written == now)) {
+            return a.all.clone();
+        }
+    let mut all = Vec::new();
+    let mut cursor = String::new();
+    loop {
+        let mut path = format!("/api/session?order=desc&limit={PAGE}");
+        if !cursor.is_empty() {
+            path += &format!("&cursor={}", escape(&cursor));
+        }
+        let Some(page) = ask(&["api", "GET", &path]).and_then(|o| serde_json::from_str::<Value>(&o).ok()) else { break };
+        let Some(data) = page["data"].as_array() else { break };
+        all.extend(data.iter().filter_map(Session::of));
+        let next = page["cursor"]["next"].as_str().unwrap_or("");
+        if data.len() < PAGE || next.is_empty() || next == cursor {
+            break;
+        }
+        cursor = next.to_string();
+    }
+    *asked = Some(Asked { at: Instant::now(), written: now, all: all.clone() });
+    all
+}
+
+/// A query value, each byte not plainly safe as %XX.
+fn escape(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+/// Only opened, idle sessions benefit from reusing a full export.
+static KEPT: Mutex<VecDeque<(Session, Vec<Turn>)>> = Mutex::new(VecDeque::new());
+
+fn turns_of(s: &Session) -> Vec<Turn> {
+    if s.at_rest() && let Some((_, turns)) = KEPT.lock().unwrap().iter().find(|(was, _)| was == s) {
+        return turns.clone();
+    }
+    let Some(turns) = export(s) else { return vec![] };
+    if s.at_rest() {
+        let mut kept = KEPT.lock().unwrap();
+        kept.retain(|(old, _)| old.id != s.id);
+        kept.push_front((s.clone(), turns.clone()));
+        kept.truncate(super::RECENT);
+    }
+    turns
+}
+
+fn export(s: &Session) -> Option<Vec<Turn>> {
+    let whole: Value = serde_json::from_str(&ask(&["session", "export", &s.id])?).ok()?;
+    if whole["info"]["id"].as_str() != Some(s.id.as_str()) {
+        return None;
+    }
+    Some(turns(whole["messages"].as_array().map_or(&[][..], Vec::as_slice)))
+}
+
+/// A conversation's messages as turns: what you typed, and of the agent's,
+/// what it thought, said and did. The others (synthetic, shell, compaction,
+/// idle, a switch of agent or model) are opencode's own.
+fn turns(messages: &[Value]) -> Vec<Turn> {
+    let mut ctx = Ctx::default();
+    for m in messages {
+        let at = m["time"]["created"].as_i64().map(at_ms).unwrap_or_default();
+        match m["type"].as_str() {
+            Some("user") => {
+                let text = m["text"].as_str().unwrap_or("");
+                if !text.trim().is_empty() {
+                    ctx.push(Turn { kind: "asked".into(), at, text: text.into(), ..Default::default() });
+                }
+            }
+            Some("assistant") => {
+                let before = ctx.turns.len();
+                for part in m["content"].as_array().into_iter().flatten() {
+                    let text = part["text"].as_str().unwrap_or("");
+                    match part["type"].as_str() {
+                        Some("text") if !text.trim().is_empty() => {
+                            ctx.push(Turn { kind: "said".into(), at: at.clone(), text: text.into(), ..Default::default() });
+                        }
+                        Some("reasoning") if !text.trim().is_empty() => {
+                            // how long it thought, to the nearest second, where opencode says
+                            let (begun, done) = (part["time"]["created"].as_u64().unwrap_or(0), part["time"]["completed"].as_u64().unwrap_or(0));
+                            let seconds = if begun > 0 && done > begun { (done - begun + 500) / 1000 } else { 0 };
+                            ctx.push(Turn { kind: "thought".into(), at: at.clone(), text: text.into(), seconds, ..Default::default() });
+                        }
+                        Some("tool") => part_tool(part, &at, &mut ctx),
+                        _ => {}
+                    }
+                }
+                let tokens = &m["tokens"];
+                if ctx.turns.len() > before && tokens.is_object() {
+                    let n = |v: &Value| v.as_u64().unwrap_or(0);
+                    let model = &m["model"];
+                    ctx.turns.last_mut().unwrap().usage = Some(Box::new(Usage {
+                        message: m["id"].as_str().unwrap_or("").into(),
+                        model: match (model["providerID"].as_str(), model["id"].as_str()) {
+                            (Some(p), Some(id)) => format!("{p}/{id}"),
+                            _ => String::new(),
+                        },
+                        input: n(&tokens["input"]),
+                        out: n(&tokens["output"]),
+                        cache_read: n(&tokens["cache"]["read"]),
+                        cache_write: n(&tokens["cache"]["write"]),
+                        cost: m["cost"].as_f64().unwrap_or(0.0),
+                    }));
+                }
+            }
+            _ => {}
+        }
+    }
+    ctx.turns.into_vec()
+}
+
+/// An RFC 3339 time, to the millisecond, of opencode's milliseconds since 1970.
+fn at_ms(ms: i64) -> String {
+    let secs = crate::turn::rfc3339(ms.div_euclid(1000));
+    format!("{}.{:03}Z", secs.trim_end_matches('Z'), ms.rem_euclid(1000))
+}
+
+/// A tool part in a line; a question asked is a turn of its own, with what
+/// was chosen as its answer.
+fn part_tool(part: &Value, at: &str, ctx: &mut Ctx) {
+    let name = part["name"].as_str().unwrap_or("");
+    let said = if name.eq_ignore_ascii_case("subagent") { "task" } else { name }; // as mallee names it
+    let mut input = part["state"]["input"].clone();
+    if let Some(written) = input.as_str() {
+        if written.trim().is_empty() {
+            // begun, nothing it is handed written yet
+            ctx.push(Turn { kind: "tool".into(), at: at.into(), text: format!("Using {said}"), name: name.into(), ..Default::default() });
+            return;
+        }
+        input = serde_json::from_str(written).unwrap_or_default();
+    }
+    if let Some(qs) = input["questions"].as_array().filter(|q| !q.is_empty()) {
+        let answers = &part["state"]["metadata"]["answers"];
+        for (i, q) in qs.iter().enumerate() {
+            let options = q["options"].as_array().into_iter().flatten().filter_map(|o| o["label"].as_str().map(String::from)).collect();
+            let chosen: Vec<&str> = answers[i].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            let id = format!("{}#{i}", part["id"].as_str().unwrap_or(""));
+            ctx.ask(&id, Turn { kind: "question".into(), at: at.into(), text: q["question"].as_str().unwrap_or("").into(), options, ..Default::default() });
+            if !chosen.is_empty() {
+                ctx.answer(&id, &chosen.join(", "), at);
+            }
+        }
+        return;
+    }
+    let s = |k: &str| input[k].as_str().unwrap_or("");
+    let first = |a: &str, b: &str| if s(a).is_empty() { s(b).to_string() } else { s(a).to_string() };
+    let t = if !s("patchText").is_empty() {
+        super::codex::patch(s("patchText"), at)
+    } else {
+        Turn { name: name.into(), ..tool_turn(said, &json!({ "path": first("path", "filePath"), "command": s("command"), "description": s("description"),
+            "pattern": s("pattern"), "query": s("query"), "url": s("url"), "skill": first("id", "name"),
+            "old_string": s("oldString"), "new_string": s("newString"), "content": s("content") }), at) }
+    };
+    let status = match part["state"]["status"].as_str() {
+        Some("completed") => "ok",
+        Some("error") => "error",
+        _ => "",
+    };
+    ctx.push(Turn { status: status.into(), ..t });
+    // the commits it made, as git commit printed them
+    let output: String = part["state"]["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).collect();
+    for c in crate::commits(&output, at) {
+        ctx.push(c);
+    }
+}
+
+fn summary(turns: &[Turn]) -> Option<super::Head> {
+    if turns.is_empty() {
+        return None;
+    }
+    let (asked, said, n) = head_of(turns);
+    let model = turns.iter().rev().find_map(|t| t.usage.as_ref()).map(|u| u.model.clone()).unwrap_or_default();
+    Some((asked, said, n, model))
+}
+
+pub fn list(cwds: &[String]) -> Vec<Conversation> {
+    // a subagent's session is its parent's, not a conversation of its own
+    let mine: Vec<Session> = sessions().into_iter().filter(|s| s.parent.is_empty() && cwds.contains(&s.cwd)).collect();
+    // Keep the millisecond stamp: multiple replies can land in the same second.
+    let key = |s: &Session| format!("opencode:{}", s.id);
+    let stamp = |s: &Session| s.times.into_iter().max().unwrap_or_default();
+    let mut heads = Vec::new();
+    let mut todo = Vec::new();
+    for s in mine {
+        if let Some(h) = super::kept(&key(&s), stamp(&s), 0) {
+            heads.push((s, h));
+        } else {
+            todo.push(s);
+        }
+    }
+    // Discard each full export before loading another. A failed export can be retried.
+    let load = |s: &Session| {
+        let turns = export(s)?;
+        let head = summary(&turns);
+        super::keep(key(s), stamp(s), 0, head.clone());
+        head
+    };
+    let batch = todo.len().div_ceil(4).max(1);
+    std::thread::scope(|scope| {
+        let reads: Vec<_> = todo.chunks(batch).map(|some| scope.spawn(move || {
+            some.iter().map(|s| (s.clone(), load(s))).collect::<Vec<_>>()
+        })).collect();
+        heads.extend(reads.into_iter().flat_map(|h| h.join().unwrap_or_default()));
+    });
+    super::save_kept();
+    heads
+        .into_iter()
+        .filter_map(|(s, h)| h.map(|(asked, said, turns, model)| Conversation { agent: "opencode", file: PathBuf::from(&s.id), active: s.active(), id: s.id, cwd: s.cwd, asked, said, turns, model: if s.model.is_empty() { model } else { s.model }, ..Default::default() }))
+        .collect()
+}
+
+pub fn read(c: &Conversation) -> Vec<Turn> {
+    let all = sessions();
+    let s = all.iter().find(|s| s.id == c.id).cloned().unwrap_or(Session { id: c.id.clone(), cwd: c.cwd.clone(), times: [0, 0, 1, 0], ..Default::default() });
+    with_subs(turns_of(&s), &all, &c.id)
+}
+
+/// The sessions `id` began (its subagents), each a sub turn where it began, its thread its session.
+fn with_subs(mut turns: Vec<Turn>, all: &[Session], id: &str) -> Vec<Turn> {
+    for child in all.iter().filter(|x| x.parent == id) {
+        let at = at_ms(child.times[0]);
+        let sub = Turn { kind: "sub".into(), at: at.clone(), text: child.title.clone(), from: "task".into(), to: child.id.clone(), note: format!("opencode:{}", child.id), status: if child.at_rest() { "ok".into() } else { String::new() }, ..Default::default() };
+        let i = turns.iter().position(|t| t.at > at).unwrap_or(turns.len());
+        turns.insert(i, sub);
+    }
+    for (i, t) in turns.iter_mut().enumerate() {
+        t.n = i as u64 + 1;
+    }
+    turns
+}
+
+/// A subagent's own thread: the session it is.
+pub fn sub_turns(id: &str) -> Vec<Turn> {
+    let s = sessions().into_iter().find(|s| s.id == id).unwrap_or(Session { id: id.into(), cwd: String::new(), times: [0, 0, 1, 0], ..Default::default() });
+    turns_of(&s)
+}
+
+pub fn resume(c: &Conversation) -> Vec<String> {
+    vec!["opencode".into(), "--session".into(), c.id.clone()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_an_export() {
+        let messages = json!([
+            {"type": "user", "time": {"created": 1000}, "text": "fix it"},
+            {"type": "synthetic", "text": "<shell …>"},
+            {"type": "assistant", "id": "m1", "model": {"id": "kimi-k3.1-pro", "providerID": "opencode-go"}, "cost": 0.5,
+             "tokens": {"input": 3, "output": 9, "cache": {"read": 100, "write": 5}}, "content": [
+                {"type": "reasoning", "text": "look first", "time": {"created": 1000, "completed": 3600}},
+                {"type": "tool", "name": "read", "state": {"status": "completed", "input": {"filePath": "/w/a.txt"}}},
+                {"type": "tool", "name": "bash", "state": {"status": "error", "input": {"command": "go test"}}},
+                {"type": "tool", "id": "p1", "name": "question", "state": {"status": "completed", "input": {"questions": [{"question": "Which?", "options": [{"label": "A"}]}]}, "metadata": {"answers": [["A"]]}}},
+                {"type": "tool", "name": "bash", "state": {"status": "completed", "input": {"command": "git commit -m x"}, "content": [{"text": "[main 0abc1234] x"}]}},
+                {"type": "tool", "name": "apply_patch", "state": {"status": "completed", "input": {"patchText": "*** Update File: x.go\n+a"}}},
+                {"type": "tool", "name": "subagent", "state": {"status": "streaming", "input": ""}},
+                {"type": "text", "text": "done"}]}
+        ]);
+        let t = turns(messages.as_array().unwrap());
+        assert_eq!(summary(&t), Some(("fix it".into(), "done".into(), 1, "opencode-go/kimi-k3.1-pro".into())));
+        let kinds: Vec<&str> = t.iter().map(|t| t.kind.as_str()).collect();
+        assert_eq!(kinds, ["asked", "thought", "tool", "tool", "question", "answer", "tool", "commit", "tool", "tool", "said"]);
+        assert_eq!(t.iter().map(|t| t.n).collect::<Vec<_>>(), (1..=11).collect::<Vec<_>>());
+        assert_eq!(t[1].seconds, 3, "it thought 2.6s");
+        assert_eq!((t[4].answer.as_str(), t[5].question, t[7].hash.as_str()), ("A", 5, "0abc123"));
+        assert_eq!((t[2].name.as_str(), t[2].file.as_str()), ("read", "/w/a.txt"));
+        assert_eq!((t[0].at.as_str(), at_ms(1_796_000_000_042)), ("1970-01-01T00:00:01.000Z", "2026-11-30T00:53:20.042Z".to_string()));
+        assert_eq!((t[2].text.as_str(), t[2].status.as_str()), ("Read a.txt", "ok"));
+        assert_eq!((t[3].text.as_str(), t[3].status.as_str()), ("Ran go test", "error"));
+        assert_eq!(t[8].text, "Edited x.go +1 −0");
+        assert_eq!(t[9].text, "Using task");
+        let u = t[10].usage.as_ref().unwrap();
+        assert_eq!((u.model.as_str(), u.cache_read, u.cost), ("opencode-go/kimi-k3.1-pro", 100, 0.5));
+        assert_eq!(escape("a b/c"), "a%20b%2Fc");
+    }
+
+    #[test]
+    fn a_session_it_began_is_a_subagent_where_it_began() {
+        let s = |id: &str, parent: &str, created: i64, rest: bool| Session { id: id.into(), cwd: "/w".into(), times: [created, created, if rest { 0 } else { 9 }, if rest { 1 } else { 0 }], parent: parent.into(), title: format!("{id} work"), ..Default::default() };
+        let all = [s("p", "", 1_000, true), s("c1", "p", 5_000, true), s("c2", "p", 9_000, false), s("x", "other", 5_000, true)];
+        let turn = |at: i64, kind: &str| Turn { kind: kind.into(), at: crate::turn::rfc3339(at), ..Default::default() };
+        let got = with_subs(vec![turn(1, "asked"), turn(7, "said")], &all, "p");
+        let kinds: Vec<(&str, &str, &str)> = got.iter().map(|t| (t.kind.as_str(), t.to.as_str(), t.status.as_str())).collect();
+        assert_eq!(kinds, [("asked", "", ""), ("sub", "c1", "ok"), ("said", "", ""), ("sub", "c2", "")]);
+        assert_eq!(got.iter().map(|t| t.n).collect::<Vec<_>>(), [1, 2, 3, 4]);
+    }
+}

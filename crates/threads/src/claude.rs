@@ -1,0 +1,732 @@
+//! claude: ~/.claude/projects/<folder, each character not a letter or digit as ->/<id>.jsonl,
+//! one entry a line. A user entry is what you typed, or tool results; an
+//! assistant entry is one block of a reply (text, thinking, a tool call),
+//! each carrying the reply's usage so far under its message id.
+
+use std::path::PathBuf;
+
+use serde_json::Value;
+
+use super::{Conversation, Ctx, Turn, Usage, jsonl, one_line, summary, tool_turn};
+
+/// claude's projects folders: its usual one's and each account's (crate::homes).
+fn projects() -> Vec<PathBuf> {
+    crate::homes("claude").into_iter().map(|(_, h)| h.join("projects")).collect()
+}
+
+/// The questions claude's AskUserQuestion still waits on in conversation `session` (its hooks put
+/// the id on its pane): its last such call with no result after it, read from the transcript's end.
+pub fn open_questions(session: &str) -> Vec<Value> {
+    use std::io::{Read, Seek, SeekFrom};
+    if session.is_empty() {
+        return Vec::new();
+    }
+    let name = format!("{session}.jsonl");
+    let Some(file) = projects().iter().flat_map(|p| std::fs::read_dir(p).into_iter().flatten().flatten()).map(|d| d.path().join(&name)).find(|p| p.exists()) else { return Vec::new() };
+    let Ok(mut f) = std::fs::File::open(&file) else { return Vec::new() };
+    // shortcut: the last 512 KiB; a question asked before that much more was written is not open
+    let len = f.metadata().map_or(0, |m| m.len());
+    let _ = f.seek(SeekFrom::Start(len.saturating_sub(512 * 1024)));
+    let mut bytes = Vec::new();
+    let _ = f.read_to_end(&mut bytes);
+    let (mut id, mut questions) = (String::new(), Vec::new());
+    for l in String::from_utf8_lossy(&bytes).lines() {
+        let Ok(e) = serde_json::from_str::<Value>(l) else { continue };
+        for b in e["message"]["content"].as_array().into_iter().flatten() {
+            if b["type"] == "tool_use" && b["name"] == "AskUserQuestion" {
+                id = b["id"].as_str().unwrap_or("").to_string();
+                questions = b["input"]["questions"].as_array().cloned().unwrap_or_default();
+            } else if b["type"] == "tool_result" && b["tool_use_id"].as_str() == Some(id.as_str()) {
+                questions.clear();
+            }
+        }
+    }
+    questions
+}
+
+/// The folder claude keeps a working folder's conversations in.
+/// The name claude gives a folder's place in its projects: each character but a letter or digit a -.
+pub(crate) fn name_of(cwd: &str) -> String {
+    cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
+}
+
+/// The folders claude keeps conversations of whose names start as `cwd`'s: each of its own folders and
+/// of those beside it named alike (a removed worktree, <cwd>.<name>), and more.
+pub fn alike(cwd: &str) -> Vec<PathBuf> {
+    let name = name_of(cwd);
+    projects().iter().flat_map(|p| crate::entries(p).iter().filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&name))).cloned().collect::<Vec<_>>()).collect()
+}
+
+/// Where claude keeps a folder's conversations, in its usual folder and each account's.
+pub fn dirs_of(cwd: &str) -> Vec<PathBuf> {
+    projects().into_iter().map(|p| p.join(name_of(cwd))).collect()
+}
+
+/// What you typed in a user entry: "" for tool results, claude's own
+/// messages (<command-…>, caveats, the note that you stopped it) and the summary a compacted
+/// session opens with.
+fn typed(e: &Value) -> String {
+    if e["isMeta"].as_bool() == Some(true) {
+        return String::new();
+    }
+    let content = &e["message"]["content"];
+    let text = match content {
+        Value::String(s) => s.clone(),
+        Value::Array(blocks) => {
+            if blocks.iter().any(|b| b["type"] == "tool_result") {
+                return String::new();
+            }
+            blocks.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("")
+        }
+        _ => String::new(),
+    };
+    let t = text.trim();
+    // what herdr's hc typed in for you: <hc from="t5">words</hc>
+    let t = match t.strip_prefix("<hc ").and_then(|r| r.split_once('>')).and_then(|(_, r)| r.strip_suffix("</hc>")) {
+        Some(words) => words.trim(),
+        None => t,
+    };
+    if (t.starts_with('<') && !t.starts_with("<pasted_content ")) || t.starts_with("This session is being continued") || t.starts_with("[Request interrupted") {
+        return String::new();
+    }
+    // what was pasted is between <pasted_content id=…> tags: the words, without them
+    if t.contains("<pasted_content ") {
+        let lines: Vec<&str> = t.lines().filter(|l| !l.trim_start().starts_with("<pasted_content ") && !l.trim_start().starts_with("</pasted_content")).collect();
+        return lines.join("\n").trim().to_string();
+    }
+    t.to_string()
+}
+
+/// The pictures in a user entry (pasted, dropped), each kept once as a file in mallee's cache:
+/// their paths, for an `image` turn.
+fn pictures(e: &Value) -> Vec<String> {
+    let Some(blocks) = e["message"]["content"].as_array() else { return Vec::new() };
+    saved(blocks, e["uuid"].as_str().unwrap_or("x"))
+}
+
+/// The base64 images among these blocks, each kept once as `<id>-<n>.<ext>` in mallee's cache: their paths.
+fn saved(blocks: &[Value], id: &str) -> Vec<String> {
+    let dir = PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".cache/mallee/images");
+    let mut out = Vec::new();
+    for (n, b) in blocks.iter().filter(|b| b["type"] == "image" && b["source"]["type"] == "base64").enumerate() {
+        let ext = match b["source"]["media_type"].as_str() {
+            Some("image/jpeg") => "jpg",
+            Some("image/gif") => "gif",
+            Some("image/webp") => "webp",
+            _ => "png",
+        };
+        let path = dir.join(format!("{id}-{n}.{ext}"));
+        if !path.exists() {
+            let Some(bytes) = b["source"]["data"].as_str().and_then(unbase64) else { continue };
+            if std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, bytes)).is_err() {
+                continue;
+            }
+        }
+        out.push(path.display().to_string());
+    }
+    out
+}
+
+/// Standard base64, padded or not; None when it is not.
+// ponytail: a dozen lines over a crate for the one place mallee reads base64
+fn unbase64(s: &str) -> Option<Vec<u8>> {
+    let val = |c: u8| match c {
+        b'A'..=b'Z' => Some(c - b'A'),
+        b'a'..=b'z' => Some(c - b'a' + 26),
+        b'0'..=b'9' => Some(c - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    };
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0);
+    for c in s.bytes().filter(|c| !c.is_ascii_whitespace() && *c != b'=') {
+        acc = (acc << 6) | val(c)? as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// What is between `<tag>` and `</tag>` in `text`.
+fn between<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
+    let from = text.find(&format!("<{tag}>"))? + tag.len() + 2;
+    let to = text[from..].find(&format!("</{tag}>"))? + from;
+    Some(text[from..to].trim())
+}
+
+/// Whether a line says nothing of a transcript's head (what is asked, said, its title, its model),
+/// told from its first 4 KB, where claude writes its kind and a tool result's start: a kind `entry`
+/// reads nothing of, or a user's line that gives tools back (never what was asked, `typed`). Checked
+/// against every line of a repository's 1.7 GB: 79% of it skipped, nothing needed among it.
+pub(crate) fn needless(line: &[u8]) -> bool {
+    let head = &line[..line.len().min(4096)];
+    let find = |what: &[u8], from: usize| head[from.min(head.len())..].windows(what.len()).position(|w| w == what).map(|i| i + from);
+    let Some(at) = find(b"\"type\":\"", 0).map(|i| i + 8) else { return false };
+    let kind = &head[at..at + head[at..].iter().position(|b| *b == b'"').unwrap_or(0)];
+    // ponytail: kinds seen in claude's transcripts; one new is parsed, as before
+    const NEEDLESS: [&[u8]; 21] = [b"api-request-blob", b"data-flow-records", b"data-flow-incomplete", b"api-request", b"api-request-shape",
+        b"api-request-route", b"file-history-snapshot", b"file-history-delta", b"bridge-session", b"progress", b"queue-operation",
+        b"last-prompt", b"permission-mode", b"cost-state", b"atis-latch", b"mode", b"call-started", b"session-owner", b"derived-from",
+        b"tools-used", b"pr-link"];
+    if NEEDLESS.contains(&kind) {
+        return true;
+    }
+    // its content's first block a tool's result, its id written before its type or not
+    kind == b"user" && find(b"\"content\":[{", at).is_some_and(|c| {
+        let block = &head[c..head.len().min(c + 200)];
+        let close = block.iter().position(|b| *b == b'}').unwrap_or(block.len());
+        block[..close].windows(22).any(|w| w == b"\"type\":\"tool_result\"")
+    })
+}
+
+pub(crate) fn line(e: &Value, ctx: &mut Ctx) {
+    // a side task's (a subagent's, read from its own transcript), or a headless run another
+    // program made (a title for its chat): not yours
+    if e["isSidechain"].as_bool() == Some(true) || e["entrypoint"].as_str().is_some_and(|p| p.starts_with("sdk")) {
+        return;
+    }
+    entry(e, ctx);
+}
+
+/// A line of a subagent's own transcript (subagents/agent-<id>.jsonl): all of it its side task's.
+fn side_line(e: &Value, ctx: &mut Ctx) {
+    entry(e, ctx);
+}
+
+fn entry(e: &Value, ctx: &mut Ctx) {
+    if ctx.cwd.is_empty()
+        && let Some(c) = e["cwd"].as_str() {
+            ctx.cwd = c.to_string();
+        }
+    let at = e["timestamp"].as_str().unwrap_or("").to_string();
+    match e["type"].as_str() {
+        // its name: the one you gave it (/rename) over the one claude gave it
+        Some("custom-title") => {
+            if let Some(t) = e["customTitle"].as_str().filter(|t| !t.trim().is_empty()) {
+                (ctx.title, ctx.renamed) = (one_line(t), true);
+            }
+        }
+        Some("ai-title") if !ctx.renamed => {
+            if let Some(t) = e["aiTitle"].as_str().filter(|t| !t.trim().is_empty()) {
+                ctx.title = one_line(t);
+            }
+        }
+        // how long the answer took, under it
+        Some("system") if e["subtype"] == "turn_duration" => {
+            if let Some(ms) = e["durationMs"].as_u64() {
+                ctx.push(Turn { kind: "took".into(), at, text: ms.to_string(), ..Default::default() });
+            }
+        }
+        // compacted: what it holds from here on is what is left, until its next reply says again
+        Some("system") if e["subtype"] == "compact_boundary" => {
+            let left = e["compactMetadata"]["postTokens"].as_u64().unwrap_or(0);
+            let was = e["compactMetadata"]["preTokens"].as_u64().unwrap_or(0);
+            ctx.push(Turn { kind: "compacted".into(), at, text: was.to_string(), usage: Some(Box::new(Usage { input: left, ..Default::default() })), ..Default::default() });
+        }
+        Some("user") if e["message"]["content"].as_str().is_some_and(|t| t.contains("<command-name>") || t.contains("<local-command-stdout>")) => {
+            let t = e["message"]["content"].as_str().unwrap_or("");
+            // a command you ran in claude itself (/model opus), and what it answered, on it
+            if let Some(name) = between(t, "command-name") {
+                let args = between(t, "command-args").unwrap_or("");
+                let text = if args.is_empty() { name.to_string() } else { format!("{name} {args}") };
+                ctx.push(Turn { kind: "command".into(), at, text, ..Default::default() });
+            } else if let (Some(out), Some(last)) = (between(t, "local-command-stdout"), ctx.last_mut())
+                && last.kind == "command" && !out.is_empty() {
+                    last.note = out.to_string();
+                }
+        }
+        // what you said while it was at work, taken into the turn it was in (claude's queue, absorbed mid
+        // turn): your turn where it took it, not one waiting at the end
+        Some("attachment") if e["attachment"]["type"] == "queued_command" && e["attachment"]["commandMode"] != "bash" => {
+            // (a <task-notification> claude queued for itself is not yours)
+            if let Some(said) = e["attachment"]["prompt"].as_str().filter(|s| !s.trim().is_empty() && !s.trim_start().starts_with('<')) {
+                ctx.push(Turn { kind: "asked".into(), at, text: said.to_string(), ..Default::default() });
+            }
+        }
+        Some("user") => {
+            // stopped mid tool: claude says it was rejected, as when you decline one; it was interrupted
+            if e["message"]["content"].as_array().into_iter().flatten().any(|b| b["text"].as_str().is_some_and(|t| t.starts_with("[Request interrupted by user for tool use]")))
+                && let Some(t) = ctx.turns.iter_mut().rev().find(|t| t.kind == "tool").filter(|t| t.status == "rejected") {
+                    t.status = "interrupted".into();
+                }
+            let said = typed(e);
+            let shown = pictures(e);
+            if !said.is_empty() || !shown.is_empty() {
+                if !said.is_empty() {
+                    ctx.push(Turn { kind: "asked".into(), at: at.clone(), text: said, ..Default::default() });
+                }
+                for path in shown {
+                    ctx.push(Turn { kind: "image".into(), at: at.clone(), text: path, ..Default::default() });
+                }
+            }
+            // what tools gave back, a picture pasted beside it or not
+            for b in e["message"]["content"].as_array().into_iter().flatten() {
+                if b["type"] == "tool_result" {
+                    let id = b["tool_use_id"].as_str().unwrap_or("");
+                    let out = match &b["content"] {
+                        Value::String(s) => s.clone(),
+                        Value::Array(parts) => parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n"),
+                        _ => String::new(),
+                    };
+                    let failed = b["is_error"] == true;
+                    if failed && (e["toolUseResult"] == "User rejected tool use" || out.starts_with("The user doesn't want to proceed with this tool use.")) {
+                        ctx.outcome(id, "rejected");
+                    } else {
+                        ctx.result(id, failed);
+                    }
+                    ctx.output(id, out.trim_end(), &at);
+                    // what the person chose, of the questions asked (AskUserQuestion's result says)
+                    let r = &e["toolUseResult"];
+                    // an edit's own hunks, line numbers and all
+                    if let Some(hunks) = r["structuredPatch"].as_array().filter(|h| !h.is_empty()) {
+                        ctx.patch(id, hunks);
+                    } else if r["type"] == "create" && let Some(body) = r["content"].as_str() {
+                        // a file made whole: every line of it put in
+                        let lines: Vec<String> = body.lines().map(|l| format!("+{l}")).collect();
+                        ctx.patch(id, &[serde_json::json!({"oldStart": 0, "oldLines": 0, "newStart": 1, "newLines": lines.len(), "lines": lines})]);
+                    }
+                    for (i, q) in r["questions"].as_array().into_iter().flatten().enumerate() {
+                        if let Some(answer) = q["question"].as_str().and_then(|q| r["answers"][q].as_str()) {
+                            ctx.answer(&format!("{id}#{i}"), answer, &at);
+                        }
+                    }
+                    // the commits it made, as git commit printed them
+                    for c in crate::commits(&out, &at) {
+                        ctx.push(c);
+                    }
+                    // what a tool showed as a picture (a screenshot, an image it read): drawn after it
+                    if let Value::Array(parts) = &b["content"] {
+                        for path in saved(parts, &format!("{}-{id}", e["uuid"].as_str().unwrap_or("x"))) {
+                            ctx.push(Turn { kind: "image".into(), at: at.clone(), text: path, ..Default::default() });
+                        }
+                    }
+                }
+            }
+        }
+        Some("assistant") => {
+            let m = &e["message"];
+            let before = ctx.turns.len();
+            for b in m["content"].as_array().into_iter().flatten() {
+                match b["type"].as_str() {
+                    Some("text") => {
+                        let t = b["text"].as_str().unwrap_or("");
+                        // what claude puts in itself on resuming a turn left open: no reply
+                        if m["model"] == "<synthetic>" && t.trim() == "No response requested." { continue; }
+                        if !t.trim().is_empty() {
+                            ctx.push(Turn { kind: "said".into(), at: at.clone(), text: t.to_string(), ..Default::default() });
+                        }
+                    }
+                    Some("thinking") => {
+                        let t = b["thinking"].as_str().unwrap_or("");
+                        if !t.trim().is_empty() {
+                            ctx.push(Turn { kind: "thought".into(), at: at.clone(), text: t.to_string(), ..Default::default() });
+                        }
+                    }
+                    Some("tool_use") => {
+                        let input = &b["input"];
+                        if let Some(qs) = input["questions"].as_array() {
+                            let id = b["id"].as_str().unwrap_or("");
+                            for (i, q) in qs.iter().enumerate() {
+                                let options = q["options"].as_array().into_iter().flatten().filter_map(|o| o["label"].as_str().map(String::from)).collect();
+                                ctx.ask(&format!("{id}#{i}"), Turn { kind: "question".into(), at: at.clone(), text: q["question"].as_str().unwrap_or("").into(), options, ..Default::default() });
+                            }
+                            continue;
+                        }
+                        // files sent to the person: its caption said, each image drawn, as the chat shows them
+                        if b["name"] == "SendUserFile" {
+                            let caption = input["caption"].as_str().unwrap_or("").trim();
+                            if !caption.is_empty() {
+                                ctx.push(Turn { kind: "said".into(), at: at.clone(), text: caption.to_string(), ..Default::default() });
+                            }
+                            for f in input["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str()) {
+                                let kind = if crate::is_image(f) { "image" } else { "said" };
+                                let text = if kind == "image" { f.to_string() } else { format!("sent {f}") };
+                                ctx.push(Turn { kind: kind.into(), at: at.clone(), text, ..Default::default() });
+                            }
+                            continue;
+                        }
+                        // a subagent handing its report back: what it found, said (marked as its handing back)
+                        if b["name"] == "SubagentHandback" {
+                            ctx.push(Turn { kind: "said".into(), at: at.clone(), text: input["message"].as_str().unwrap_or("").into(), note: "handback".into(), ..Default::default() });
+                            continue;
+                        }
+                        // a subagent sent: its own turn, by the call's id, so its transcript is found
+                        if matches!(b["name"].as_str(), Some("Agent" | "Task")) {
+                            let kind = input["subagent_type"].as_str().filter(|k| !k.is_empty()).unwrap_or("agent");
+                            let id = b["id"].as_str().unwrap_or("");
+                            ctx.call(id, Turn { kind: "sub".into(), at: at.clone(), text: input["description"].as_str().unwrap_or("").into(), from: kind.into(), to: id.into(), ..Default::default() });
+                            continue;
+                        }
+                        ctx.call(b["id"].as_str().unwrap_or(""), tool_turn(b["name"].as_str().unwrap_or(""), input, &at));
+                    }
+                    _ => {}
+                }
+            }
+            // the reply's usage, on the last turn this entry made
+            if ctx.turns.len() > before {
+                let u = &m["usage"];
+                if u.is_object() {
+                    let n = |k: &str| u[k].as_u64().unwrap_or(0);
+                    let last = ctx.turns.last_mut().unwrap();
+                    last.usage = Some(Box::new(Usage {
+                        message: m["id"].as_str().unwrap_or("").into(),
+                        model: m["model"].as_str().unwrap_or("").into(),
+                        input: n("input_tokens"),
+                        out: n("output_tokens"),
+                        cache_read: n("cache_read_input_tokens"),
+                        cache_write: n("cache_creation_input_tokens"),
+                        cost: 0.0,
+                    }));
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn list(cwds: &[String]) -> Vec<Conversation> {
+    // each transcript: as it was read while unchanged (this run or one before), else read again, those side by side
+    let mut todo = Vec::new();
+    let mut out = Vec::new();
+    let conv = |path: &std::path::Path, name: String, cwd: String, at: i64, (asked, said, turns, model): super::Head| Conversation { agent: "claude", id: name, active: at, file: path.to_path_buf(), cwd, asked, said, turns, model, ..Default::default() };
+    for cwd in cwds {
+        for f in dirs_of(cwd).iter().flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten()) {
+            let path = f.path();
+            let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            if path.extension().is_none_or(|e| e != "jsonl") || name.starts_with("agent-") {
+                continue;
+            }
+            let Ok(meta) = path.metadata() else { continue };
+            let at = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+            let len = meta.len();
+            match super::kept(&path.to_string_lossy(), at, len) {
+                Some(h) => out.extend(h.map(|h| conv(&path, name, cwd.clone(), at, h))),
+                None => todo.push((path, name, cwd.clone(), at, len)),
+            }
+        }
+    }
+    std::thread::scope(|s| {
+        // One worker per file can exhaust the process on a large, uncached project.
+        let each = todo.len().div_ceil(8).max(1);
+        let reads: Vec<_> = todo.chunks(each).map(|files| s.spawn(move || {
+            files.iter().filter_map(|(path, name, cwd, at, len)| {
+                let key = path.to_string_lossy().into_owned();
+                let before = super::kept_before(&key).and_then(|(read, h)| Some((read, h?))).filter(|(read, _)| read < len);
+                let (h, read) = summary(path, line, before);
+                super::keep(key, if read == *len { *at } else { 0 }, read, h.clone());
+                h.map(|h| conv(path, name.clone(), cwd.clone(), *at, h))
+            }).collect::<Vec<_>>()
+        })).collect();
+        out.extend(reads.into_iter().flat_map(|r| r.join().unwrap_or_default()));
+    });
+    super::save_kept();
+    out
+}
+
+pub fn read(c: &Conversation) -> Vec<Turn> {
+    let mut ctx = jsonl(&c.file, line);
+    link(c, &mut ctx);
+    ctx.turns.into_vec()
+}
+
+pub(crate) fn link(c: &Conversation, ctx: &mut Ctx) {
+    for pos in 0..ctx.subs.len() {
+        let i = ctx.subs[pos];
+        let t = &ctx.turns[i];
+        if t.note.is_empty() && let Some(p) = sub_file(&c.file, &t.to) {
+            ctx.edit(i).note = p.display().to_string();
+        }
+    }
+}
+
+/// The transcript of the subagent the call `call` (its tool_use id) sent, from the conversation in
+/// `file`: claude keeps it beside it, subagents/agent-<id>.jsonl, named by the .meta.json beside that.
+fn sub_file(file: &std::path::Path, call: &str) -> Option<PathBuf> {
+    static FOUND: std::sync::Mutex<Option<std::collections::HashMap<String, PathBuf>>> = std::sync::Mutex::new(None);
+    if let Some(p) = FOUND.lock().unwrap().get_or_insert_with(Default::default).get(call) {
+        return Some(p.clone());
+    }
+    let dir = file.with_extension("").join("subagents");
+    let found = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|d| d.path()).find(|p| {
+        p.to_string_lossy().ends_with(".meta.json")
+            && std::fs::read_to_string(p).ok().and_then(|m| serde_json::from_str::<Value>(&m).ok()).is_some_and(|m| m["toolUseId"] == call)
+    })?;
+    let path = PathBuf::from(found.to_string_lossy().replace(".meta.json", ".jsonl"));
+    FOUND.lock().unwrap().get_or_insert_with(Default::default).insert(call.to_string(), path.clone());
+    Some(path)
+}
+
+/// A subagent's own thread, from its transcript: what it was asked, what it did, what it said.
+pub fn sub_turns(path: &std::path::Path) -> Vec<Turn> {
+    jsonl(path, side_line).turns.into_vec()
+}
+
+pub fn resume(c: &Conversation) -> Vec<String> {
+    vec!["claude".into(), "--resume".into(), c.id.clone()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn files_sent_to_the_person_are_their_caption_and_their_images() {
+        let lines = [json!({"type": "assistant", "timestamp": "t1", "message": {"id": "m1", "content": [{"type": "tool_use", "id": "c1", "name": "SendUserFile", "input": {"files": ["/d/a.png", "/d/r.pdf"], "caption": "the screens"}}]}})];
+        let path = std::env::temp_dir().join(format!("mallee-sent-{}.jsonl", std::process::id()));
+        std::fs::write(&path, lines.iter().map(|l| l.to_string() + "\n").collect::<String>()).unwrap();
+        let got: Vec<(String, String)> = jsonl(&path, line).turns.iter().map(|t| (t.kind.clone(), t.text.clone())).collect();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(got, [("said".into(), "the screens".into()), ("image".into(), "/d/a.png".into()), ("said".into(), "sent /d/r.pdf".into())]);
+    }
+
+    #[test]
+    fn a_picture_a_tool_showed_is_an_image_turn_after_it() {
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+        let uuid = format!("mallee-test-{}", std::process::id());
+        let lines = [
+            json!({"type": "assistant", "timestamp": "t1", "message": {"id": "m1", "content": [{"type": "tool_use", "id": "c1", "name": "Read", "input": {"file_path": "/w/shot.png"}}]}}),
+            json!({"type": "user", "uuid": uuid, "timestamp": "t2", "message": {"content": [{"type": "tool_result", "tool_use_id": "c1", "content": [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": png}}]}]}}),
+        ];
+        let path = std::env::temp_dir().join(format!("mallee-picture-{}.jsonl", std::process::id()));
+        std::fs::write(&path, lines.iter().map(|l| l.to_string() + "\n").collect::<String>()).unwrap();
+        let turns = jsonl(&path, line).turns.into_vec();
+        let shown: Vec<&Turn> = turns.iter().filter(|t| t.kind == "image").collect();
+        assert_eq!(shown.len(), 1, "{turns:#?}");
+        assert!(shown[0].text.ends_with(&format!("{uuid}-c1-0.png")) && std::path::Path::new(&shown[0].text).is_file());
+        let _ = std::fs::remove_file(&shown[0].text);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_thread_is_named_by_its_title_and_yours_wins() {
+        let path = std::env::temp_dir().join(format!("mallee-title-{}.jsonl", std::process::id()));
+        let user = json!({"type": "user", "cwd": "/w", "timestamp": "t1", "message": {"content": "run ls and wc -l on README.md"}});
+        let ai = |t: &str| json!({"type": "ai-title", "aiTitle": t, "sessionId": "s"});
+        let write = |ls: &[serde_json::Value]| std::fs::write(&path, ls.iter().map(|l| l.to_string() + "\n").collect::<String>()).unwrap();
+        write(&[user.clone()]);
+        assert_eq!(summary(&path, line, None).0.unwrap().0, "run ls and wc -l on README.md");
+        write(&[user.clone(), ai("Count README lines")]);
+        assert_eq!(summary(&path, line, None).0.unwrap().0, "Count README lines");
+        write(&[user.clone(), json!({"type": "custom-title", "customTitle": "readme"}), ai("Count README lines")]);
+        assert_eq!(summary(&path, line, None).0.unwrap().0, "readme");
+        // read on from where it was read to: the name holds
+        let (h, read) = summary(&path, line, None);
+        assert_eq!(summary(&path, line, Some((read, h.unwrap()))).0.unwrap().0, "readme");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn summary_skips_long_rows_only_when_complete() {
+        use std::io::Write;
+        let path = std::env::temp_dir().join(format!("mallee-large-{}.jsonl", std::process::id()));
+        let msg = |s: &str| json!({"type":"user","message":{"content":s}});
+        let first = format!("{}\n", msg("start"));
+        let mut f = std::fs::File::create(&path).unwrap();
+        write!(f, "{first}{}", msg(&"x".repeat(600_000))).unwrap();
+        let (h, read) = summary(&path, line, None);
+        assert_eq!(read as usize, first.len());
+        writeln!(f, "\n{}", msg("next")).unwrap();
+        let (h, read) = summary(&path, line, Some((read, h.unwrap())));
+        assert_eq!(read, f.metadata().unwrap().len());
+        assert_eq!(h.unwrap().2, 2);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn its_summary_is_what_a_whole_read_says() {
+        let lines = [
+            json!({"type": "user", "cwd": "/w", "timestamp": "t1", "message": {"content": "fix   the retry"}}),
+            json!({"type": "assistant", "timestamp": "t2", "message": {"id": "m1", "content": [{"type": "tool_use", "id": "c1", "name": "Read", "input": {"file_path": "/w/a.go"}}]}}),
+            json!({"type": "user", "timestamp": "t3", "message": {"content": [{"type": "tool_result", "tool_use_id": "c1", "content": "x"}]}}),
+            json!({"type": "assistant", "timestamp": "t4", "message": {"id": "m2", "content": [{"type": "text", "text": "Done."}]}}),
+            json!({"type": "user", "timestamp": "t5", "message": {"content": "and test it"}}),
+            json!({"type": "assistant", "timestamp": "t6", "message": {"id": "m3", "content": [{"type": "text", "text": "Tested."}]}}),
+        ];
+        let path = std::env::temp_dir().join(format!("mallee-summary-{}.jsonl", std::process::id()));
+        std::fs::write(&path, lines.iter().map(|l| l.to_string() + "\n").collect::<String>()).unwrap();
+        let whole = crate::head_of(&jsonl(&path, line).turns.into_vec());
+        let (a, s, n, _) = summary(&path, line, None).0.unwrap();
+        assert_eq!((a, s, n), whole.clone());
+        assert_eq!(whole, ("fix the retry".to_string(), "Tested.".to_string(), 2));
+        // read as it is had: its first lines, then on from there, a line still being written last
+        let text = |ls: &[serde_json::Value]| ls.iter().map(|l| l.to_string() + "\n").collect::<String>();
+        std::fs::write(&path, text(&lines[..4]) + "{\"type\":\"user\",\"mess").unwrap();
+        let (h, read) = summary(&path, line, None);
+        assert_eq!(read as usize, text(&lines[..4]).len(), "to the last whole line");
+        std::fs::write(&path, text(&lines)).unwrap();
+        let (h, read) = summary(&path, line, Some((read, h.unwrap())));
+        assert_eq!((h.map(|(a, s, n, _)| (a, s, n)), read as usize), (Some(whole), text(&lines).len()), "as a whole read says");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn what_you_said_while_it_worked_is_your_turn_where_it_was_taken() {
+        let dir = std::env::temp_dir().join(format!("mallee-queued-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lines = [
+            json!({"type": "user", "timestamp": "t1", "message": {"content": "build the tip page"}}),
+            json!({"type": "assistant", "timestamp": "t2", "message": {"id": "m1", "content": [{"type": "tool_use", "id": "c1", "name": "Bash", "input": {"command": "ls"}}]}}),
+            json!({"type": "queue-operation", "operation": "enqueue", "timestamp": "t3", "content": "the filters can be made even better !"}),
+            json!({"type": "attachment", "timestamp": "t4", "attachment": {"type": "queued_command", "prompt": "the filters can be made even better !", "commandMode": "prompt"}}),
+            json!({"type": "assistant", "timestamp": "t5", "message": {"id": "m2", "content": [{"type": "text", "text": "Filters: I agree they can go further."}]}}),
+        ];
+        let file = dir.join("q1.jsonl");
+        std::fs::write(&file, lines.iter().map(|l| l.to_string() + "\n").collect::<String>()).unwrap();
+        let c = Conversation { agent: "claude", id: "q1".into(), file: file.clone(), ..Default::default() };
+        let turns: Vec<(String, String)> = read(&c).into_iter().filter(|t| matches!(t.kind.as_str(), "asked" | "said")).map(|t| (t.kind, t.text)).collect();
+        assert_eq!(turns, [("asked".to_string(), "build the tip page".to_string()), ("asked".into(), "the filters can be made even better !".into()), ("said".into(), "Filters: I agree they can go further.".into())]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_subagent_is_its_own_turn_and_its_transcript_its_thread() {
+        let dir = std::env::temp_dir().join(format!("mallee-sub-{}", std::process::id()));
+        let subs = dir.join("s1").join("subagents");
+        std::fs::create_dir_all(&subs).unwrap();
+        let parent = [
+            json!({"type": "user", "timestamp": "t1", "message": {"content": "look into it"}}),
+            json!({"type": "assistant", "timestamp": "t2", "message": {"id": "m1", "content": [{"type": "tool_use", "id": "call1", "name": "Agent", "input": {"description": "why it drops its place", "subagent_type": "Explore", "prompt": "find why"}}]}}),
+            json!({"type": "user", "timestamp": "t3", "message": {"content": [{"type": "tool_result", "tool_use_id": "call1", "content": "the cause is unpark"}]}}),
+        ];
+        let own = [
+            json!({"type": "user", "isSidechain": true, "timestamp": "t2", "message": {"content": "find why"}}),
+            json!({"type": "assistant", "isSidechain": true, "timestamp": "t2", "message": {"id": "s1", "content": [{"type": "tool_use", "id": "r1", "name": "Read", "input": {"file_path": "/w/review.rs"}}]}}),
+            json!({"type": "assistant", "isSidechain": true, "timestamp": "t3", "message": {"id": "s2", "content": [{"type": "tool_use", "id": "h1", "name": "SubagentHandback", "input": {"message": "The cause is unpark."}}]}}),
+        ];
+        let write = |p: &std::path::Path, ls: &[Value]| std::fs::write(p, ls.iter().map(|l| l.to_string() + "\n").collect::<String>()).unwrap();
+        let file = dir.join("s1.jsonl");
+        write(&file, &parent);
+        write(&subs.join("agent-a1.jsonl"), &own);
+        std::fs::write(subs.join("agent-a1.meta.json"), json!({"agentType": "Explore", "toolUseId": "call1"}).to_string()).unwrap();
+        let c = Conversation { agent: "claude", id: "s1".into(), file: file.clone(), ..Default::default() };
+        let turns = read(&c);
+        let sub = turns.iter().find(|t| t.kind == "sub").expect("the Agent call is a sub turn");
+        assert_eq!((sub.from.as_str(), sub.text.as_str(), sub.status.as_str()), ("Explore", "why it drops its place", "ok"));
+        assert!(sub.note.ends_with("agent-a1.jsonl"), "{}", sub.note);
+        // its own thread: what it was asked, what it did, what it found; answered, so not at work
+        let (thread, running) = crate::sub_thread(sub);
+        let kinds: Vec<&str> = thread.iter().map(|t| t.kind.as_str()).collect();
+        assert_eq!(kinds, ["asked", "tool", "said"]);
+        assert_eq!(thread[2].text, "The cause is unpark.");
+        assert!(!running);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_question_is_answered_and_a_commit_made_is_said() {
+        let mut ctx = Ctx::default();
+        for e in [
+            json!({"type": "assistant", "timestamp": "t1", "message": {"id": "m1", "content": [{"type": "tool_use", "id": "q1", "name": "AskUserQuestion", "input": {"questions": [{"question": "Which?", "options": [{"label": "A"}, {"label": "B"}]}]}}]}}),
+            json!({"type": "user", "timestamp": "t2", "toolUseResult": {"questions": [{"question": "Which?"}], "answers": {"Which?": "B"}}, "message": {"content": [{"type": "tool_result", "tool_use_id": "q1", "content": "B"}]}}),
+            json!({"type": "assistant", "timestamp": "t3", "message": {"id": "m2", "content": [{"type": "tool_use", "id": "c1", "name": "Bash", "input": {"command": "git commit -m fix"}}]}}),
+            json!({"type": "user", "timestamp": "t4", "message": {"content": [{"type": "tool_result", "tool_use_id": "c1", "content": "[main 1a2b3c4] fix\n 1 file changed"}]}}),
+            json!({"type": "attachment", "timestamp": "t5", "attachment": {"type": "queued_command", "prompt": "<task-notification> done", "commandMode": "prompt"}}),
+            // an answer given with a picture pasted beside it
+            json!({"type": "assistant", "timestamp": "t6", "message": {"id": "m3", "content": [{"type": "tool_use", "id": "q2", "name": "AskUserQuestion", "input": {"questions": [{"question": "Next?"}]}}]}}),
+            json!({"type": "user", "timestamp": "t7", "toolUseResult": {"questions": [{"question": "Next?"}], "answers": {"Next?": "this"}}, "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "q2", "content": "this"}, {"type": "image", "source": {"type": "url"}}]}}),
+        ] {
+            line(&e, &mut ctx);
+        }
+        let kinds: Vec<&str> = ctx.turns.iter().map(|t| t.kind.as_str()).collect();
+        assert_eq!(kinds, ["question", "answer", "tool", "commit", "question", "answer"], "a task notification is not yours");
+        assert_eq!((ctx.turns[0].answer.as_str(), ctx.turns[1].text.as_str(), ctx.turns[1].question), ("B", "B", 1));
+        assert_eq!((ctx.turns[2].name.as_str(), ctx.turns[3].hash.as_str(), ctx.turns[3].subject.as_str()), ("Bash", "1a2b3c4", "fix"));
+    }
+
+    #[test]
+    fn base64_reads_back() {
+        assert_eq!(unbase64("aGVsbG8=").unwrap(), b"hello");
+        assert_eq!(unbase64("aGk").unwrap(), b"hi");
+        assert!(unbase64("a$b").is_none());
+    }
+
+    #[test]
+    fn claudes_own_notes_are_not_yours() {
+        let said = |c: Value| typed(&json!({"type": "user", "message": {"content": c}}));
+        assert_eq!(said(json!([{"type": "text", "text": "[Request interrupted by user for tool use]"}])), "");
+        assert_eq!(said(json!("This session is being continued from a previous conversation...")), "");
+        assert_eq!(said(json!("fix it")), "fix it");
+    }
+
+    #[test]
+    fn a_resumed_turns_placeholder_is_no_reply() {
+        let mut ctx = Ctx::default();
+        line(&json!({"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"No response requested."}]}}), &mut ctx);
+        assert!(ctx.turns.is_empty());
+    }
+
+    #[test]
+    fn an_edit_keeps_its_hunks() {
+        let mut ctx = Ctx::default();
+        ctx.call("e", Turn::default());
+        line(&json!({"type":"user","toolUseResult":{"structuredPatch":[{"oldStart":1,"oldLines":2,"newStart":1,"newLines":2,"lines":[" a","-b","+c"]}]},
+            "message":{"content":[{"type":"tool_result","tool_use_id":"e","content":"ok"}]}}), &mut ctx);
+        assert_eq!(ctx.turns[0].patch, "@@ -1,2 +1,2 @@\n a\n-b\n+c");
+        ctx.call("w", Turn::default());
+        line(&json!({"type":"user","toolUseResult":{"type":"create","content":"# notes\n- a\n","structuredPatch":[]},
+            "message":{"content":[{"type":"tool_result","tool_use_id":"w","content":"ok"}]}}), &mut ctx);
+        assert_eq!(ctx.turns[1].patch, "@@ -0,0 +1,2 @@\n+# notes\n+- a");
+    }
+
+    #[test]
+    fn stopping_a_tool_is_an_interruption_not_a_rejection() {
+        let mut ctx = Ctx::default();
+        ctx.call("c", Turn { kind: "tool".into(), ..Default::default() });
+        line(&json!({"type":"user","toolUseResult":"User rejected tool use","message":{"content":[{"type":"tool_result","tool_use_id":"c","is_error":true,
+            "content":"The user doesn't want to proceed with this tool use. The tool use was rejected."}]}}), &mut ctx);
+        line(&json!({"type":"user","message":{"content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}), &mut ctx);
+        assert_eq!(ctx.turns[0].status, "interrupted");
+    }
+
+    #[test]
+    fn declining_a_permission_is_not_a_failed_command() {
+        let mut ctx = Ctx::default();
+        ctx.call("c", Turn::default());
+        line(&json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c","is_error":true,
+            "content":"The user doesn't want to proceed with this tool use. The tool use was rejected."}]}}), &mut ctx);
+        assert_eq!(ctx.turns[0].status, "rejected");
+    }
+
+    #[test]
+    fn reads_a_turn() {
+        let mut ctx = Ctx::default();
+        for e in [
+            json!({"type": "user", "cwd": "/w", "timestamp": "t1", "message": {"content": "fix it"}}),
+            json!({"type": "assistant", "timestamp": "2026-12-06T17:28:05.938Z", "message": {"id": "m1", "model": "claude-haiku-5-5", "content": [
+                {"type": "thinking", "thinking": "look first"},
+                {"type": "tool_use", "id": "c1", "name": "Read", "input": {"file_path": "/w/a.txt"}}],
+                "usage": {"input_tokens": 3, "output_tokens": 9, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 5}}}),
+            json!({"type": "user", "timestamp": "2026-12-06T17:28:06.565Z", "message": {"content": [{"type": "tool_result", "tool_use_id": "c1", "is_error": false, "content": "one\ntwo"}]}}),
+            json!({"type": "assistant", "message": {"id": "m2", "content": [{"type": "text", "text": "done"}]}}),
+            json!({"type": "system", "subtype": "turn_duration", "durationMs": 2112}),
+            json!({"type": "system", "subtype": "compact_boundary", "compactMetadata": {"preTokens": 367018, "postTokens": 49413}}),
+            json!({"type": "user", "isMeta": true, "message": {"content": "<local-command-caveat>The command below was run</local-command-caveat>"}}),
+            json!({"type": "user", "message": {"content": "<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args>opus</command-args>"}}),
+            json!({"type": "user", "message": {"content": "<local-command-stdout>Set model to Opus</local-command-stdout>"}}),
+            json!({"type": "user", "message": {"content": "<pasted_content id=\"ab\">\nRead it\n</pasted_content id=\"ab\">"}}),
+            json!({"type": "user", "message": {"content": "<hc from=\"t5\">/model opus</hc>"}}),
+            json!({"type": "user", "entrypoint": "sdk-cli", "message": {"content": "Name this chat"}}),
+        ] {
+            line(&e, &mut ctx);
+        }
+        let kinds: Vec<&str> = ctx.turns.iter().map(|t| t.kind.as_str()).collect();
+        assert_eq!(kinds, ["asked", "thought", "tool", "said", "took", "compacted", "command", "asked", "asked"]);
+        assert_eq!((ctx.turns[4].text.as_str(), ctx.turns[6].text.as_str(), ctx.turns[6].note.as_str()), ("2112", "/model opus", "Set model to Opus"));
+        // compacted, it holds what is left: the last usage says so
+        assert_eq!((ctx.turns[5].text.as_str(), ctx.turns[5].usage.as_ref().map(|u| u.input)), ("367018", Some(49413)));
+        assert_eq!(ctx.turns[7].text, "Read it");
+        assert_eq!(ctx.turns[8].text, "/model opus");
+        assert_eq!(ctx.turns[2].text, "Read a.txt");
+        assert_eq!(ctx.turns[2].status, "ok");
+        assert_eq!((ctx.turns[2].output.as_str(), ctx.turns[2].lines, ctx.turns[2].took), ("one\ntwo", 2, 627));
+        assert_eq!(ctx.turns[2].usage.as_ref().unwrap().cache_read, 100);
+        assert_eq!(ctx.cwd, "/w");
+        assert_eq!(name_of("/Users/x/src/a.b"), "-Users-x-src-a-b");
+    }
+}

@@ -1,0 +1,376 @@
+//! agy (the Antigravity CLI): ~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/
+//! transcript_full.jsonl, a step a line, written as it goes; an agy before
+//! that file has only transcript.jsonl, which cuts long fields short and has
+//! each argument of a tool as JSON in a string. Neither says the folder it
+//! was had in: folders() does, from agy's own history and caches.
+//!
+//! A step is what you sent (USER_INPUT from USER_EXPLICIT), a reply with its
+//! thinking, the tools it calls and what it took (PLANNER_RESPONSE), or what
+//! a tool gave back (any other step from MODEL), which is told from the
+//! others by its place alone: the call that is the i-th of the reply at step
+//! s is answered at step s+1+i.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use serde_json::{Value, json};
+
+use super::{Conversation, Ctx, Turn, Usage, file_head, home, jsonl, mtime, tool_turn};
+
+fn base() -> PathBuf {
+    home().join(".gemini").join("antigravity-cli")
+}
+
+/// A conversation's transcript, the full one where there is one.
+fn transcript(id: &str) -> Option<PathBuf> {
+    let logs = base().join("brain").join(id).join(".system_generated").join("logs");
+    ["transcript_full.jsonl", "transcript.jsonl"].into_iter().map(|n| logs.join(n)).find(|p| p.exists())
+}
+
+const FOLDERS_READ: [&str; 3] = ["history.jsonl", "cache/last_conversations.json", "cache/conversation_metadata.json"];
+
+static FOLDERS: Mutex<Option<(Vec<i64>, HashMap<String, String>)>> = Mutex::new(None);
+
+/// The folder each conversation was made in, by its id; read again only once
+/// one of the files it is read from has been written since.
+fn folders() -> HashMap<String, String> {
+    let home = base();
+    let stamp: Vec<i64> = FOLDERS_READ.iter().flat_map(|n| {
+        let p = home.join(n);
+        [mtime(&p), std::fs::metadata(&p).map_or(-1, |m| m.len() as i64)]
+    }).collect();
+    let mut kept = FOLDERS.lock().unwrap();
+    if let Some((was, folders)) = kept.as_ref()
+        && *was == stamp {
+            return folders.clone();
+        }
+    let folders = folders_in(&home);
+    *kept = Some((stamp, folders.clone()));
+    folders
+}
+
+/// As agy keeps them: history.jsonl, a line for each thing typed with the
+/// folder and, since it has, the conversation; cache/last_conversations.json,
+/// the one last begun in each folder; cache/conversation_metadata.json, each
+/// it listed when it last started, with its folders as file URIs, the first
+/// its own.
+fn folders_in(home: &Path) -> HashMap<String, String> {
+    let mut folders = HashMap::new();
+    let read = |n: &str| std::fs::read_to_string(home.join(n)).unwrap_or_default();
+    for l in read(FOLDERS_READ[0]).lines() {
+        let typed: Value = serde_json::from_str(l).unwrap_or_default();
+        if let (Some(id), Some(ws)) = (typed["conversationId"].as_str(), typed["workspace"].as_str())
+            && !id.is_empty() && !ws.is_empty() {
+                folders.insert(id.to_string(), ws.to_string());
+            }
+    }
+    let last: Value = serde_json::from_str(&read(FOLDERS_READ[1])).unwrap_or_default();
+    for (folder, id) in last.as_object().into_iter().flatten() {
+        if let Some(id) = id.as_str() {
+            folders.insert(id.to_string(), folder.clone());
+        }
+    }
+    let listed: Value = serde_json::from_str(&read(FOLDERS_READ[2])).unwrap_or_default();
+    for (id, one) in listed["conversations"].as_object().into_iter().flatten() {
+        let uri = one["summary"]["WorkspaceURIs"][0].as_str().unwrap_or("");
+        if let Some(path) = uri.strip_prefix("file://").map(unescape).filter(|p| !p.is_empty()) {
+            folders.insert(id.clone(), path);
+        }
+    }
+    folders
+}
+
+/// A URI's path as it is: each %XX the byte it stands for.
+fn unescape(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = b.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok());
+        match (b[i], hex) {
+            (b'%', Some(byte)) => {
+                out.push(byte);
+                i += 3;
+            }
+            (c, _) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// What you sent: agy puts it between <USER_REQUEST> and </USER_REQUEST>,
+/// and what it adds (the time, a setting changed) after them.
+fn request(content: &str) -> String {
+    let r = content.strip_prefix("<USER_REQUEST>\n").unwrap_or(content);
+    let r = r.rfind("\n</USER_REQUEST>").map_or(r, |end| &r[..end]);
+    r.trim().to_string()
+}
+
+/// Whether a command failed, as agy says before its output, after when it
+/// was begun and done; None of any other tool's, which says nothing of it.
+fn status(content: &str) -> Option<bool> {
+    for l in content.split('\n') {
+        let said = ["Created At", "Completed At", "The tool's output was truncated"].iter().any(|p| l.starts_with(p));
+        if said || l.trim_matches([' ', '\t']).is_empty() {
+            continue;
+        }
+        let l = l.trim_start_matches([' ', '\t']);
+        if l.starts_with("The command completed successfully") {
+            return Some(false);
+        }
+        let code = l.strip_prefix("Command exited with code ")?;
+        let n: String = code.chars().enumerate().take_while(|(i, c)| c.is_ascii_digit() || (*i == 0 && *c == '-')).map(|(_, c)| c).collect();
+        return n.parse::<i64>().ok().map(|n| n != 0);
+    }
+    None
+}
+
+/// An argument as it was handed: one transcript.jsonl wrote as JSON in a
+/// string is read as the value it holds, where that is a quoted string.
+fn arg(args: &Value, key: &str) -> Value {
+    let v = args.as_object().and_then(|o| o.iter().find(|(k, _)| k.eq_ignore_ascii_case(key))).map(|(_, v)| v.clone()).unwrap_or_default();
+    match v.as_str() {
+        Some(held) if held.starts_with('"') => serde_json::from_str(held).unwrap_or(v),
+        _ => v,
+    }
+}
+
+/// A call in a line, by the name mallee says the same thing under.
+fn call(c: &Value, at: &str) -> Turn {
+    let args = &c["args"];
+    let s = |k: &str| arg(args, k).as_str().unwrap_or("").to_string();
+    let or = |a: String, b: String| if a.is_empty() { b } else { a };
+    let file = or(or(s("AbsolutePath"), s("Path")), s("TargetFile"));
+    match c["name"].as_str().unwrap_or("") {
+        "run_command" => tool_turn("bash", &json!({ "command": s("CommandLine") }), at),
+        "view_file" | "read_file" => tool_turn("read", &json!({ "path": file }), at),
+        "write_to_file" | "write_file" => tool_turn("write", &json!({ "path": file, "content": or(s("CodeContent"), s("Content")) }), at),
+        "replace_file_content" | "multi_replace_file_content" | "edit_file" => {
+            let mut chunks = arg(args, "ReplacementChunks");
+            if let Some(list) = chunks.as_str() {
+                chunks = serde_json::from_str(list).unwrap_or_default();
+            }
+            let edits: Vec<Value> = chunks.as_array().into_iter().flatten().map(|ch| {
+                json!({ "old_string": arg(ch, "TargetContent"), "new_string": arg(ch, "ReplacementContent") })
+            }).collect();
+            tool_turn("edit", &json!({ "path": file, "old_string": or(s("TargetContent"), s("Target")), "new_string": or(s("ReplacementContent"), s("Replacement")), "edits": edits }), at)
+        }
+        "grep_search" => tool_turn("grep", &json!({ "pattern": s("Query") }), at),
+        "find_by_name" => tool_turn("find", &json!({ "pattern": s("Pattern") }), at),
+        "list_dir" => tool_turn("ls", &json!({ "path": s("DirectoryPath") }), at),
+        "search_web" => tool_turn("websearch", &json!({ "query": s("Query") }), at),
+        "ask_question" => tool_turn("ask_question", args, at),
+        name => tool_turn(name, &json!({}), at),
+    }
+}
+
+pub(crate) fn line(s: &Value, ctx: &mut Ctx) {
+    let at = s["created_at"].as_str().unwrap_or("").to_string();
+    let step = s["step_index"].as_u64().unwrap_or(0);
+    let content = s["content"].as_str().unwrap_or("");
+    match (s["type"].as_str().unwrap_or(""), s["source"].as_str().unwrap_or("")) {
+        ("USER_INPUT", "USER_EXPLICIT") => {
+            let asked = request(content);
+            if !asked.is_empty() {
+                ctx.push(Turn { kind: "asked".into(), at, text: asked, ..Default::default() });
+            }
+        }
+        ("PLANNER_RESPONSE", _) => {
+            let before = ctx.turns.len();
+            let thinking = s["thinking"].as_str().unwrap_or("");
+            if !thinking.trim().is_empty() {
+                ctx.push(Turn { kind: "thought".into(), at: at.clone(), text: thinking.to_string(), ..Default::default() });
+            }
+            if !content.trim().is_empty() {
+                ctx.push(Turn { kind: "said".into(), at: at.clone(), text: content.to_string(), ..Default::default() });
+            }
+            for (i, c) in s["tool_calls"].as_array().into_iter().flatten().enumerate() {
+                let id = if step > 0 { (step + 1 + i as u64).to_string() } else { String::new() };
+                // a subagent it sends: its own turn, by its role and type; what answers the call names its conversation
+                if c["name"] == "invoke_subagent" {
+                    let a = |k: &str| arg(&c["args"], k).as_str().unwrap_or("").to_string();
+                    ctx.call(&id, Turn { kind: "sub".into(), at: at.clone(), text: a("Role"), from: if a("TypeName").is_empty() { "agent".into() } else { a("TypeName") }, to: id.clone(), ..Default::default() });
+                    continue;
+                }
+                ctx.call(&id, call(c, &at));
+            }
+            if ctx.turns.len() > before && s["output_tokens"].is_u64() {
+                let n = |k: &str| s[k].as_u64().unwrap_or(0);
+                ctx.turns.last_mut().unwrap().usage = Some(Box::new(Usage {
+                    model: s["model"].as_str().unwrap_or("").into(),
+                    input: n("input_tokens"),
+                    out: n("output_tokens"),
+                    cache_read: n("cache_read_tokens"),
+                    ..Default::default()
+                }));
+            }
+        }
+        (_, "MODEL") if step > 0 => {
+            if let Some(failed) = status(content) {
+                ctx.result(&step.to_string(), failed);
+            }
+            // what it gave back: a command's output, else what it said past its times
+            let body = content.split_once("Command output:\n").map_or_else(
+                || content.lines().filter(|l| !["Created At", "Completed At", "Duration"].iter().any(|p| l.starts_with(p))).collect::<Vec<_>>().join("\n"),
+                |(_, out)| out.to_string(),
+            );
+            ctx.output(&step.to_string(), body.trim(), &at);
+            for c in crate::commits(content, &at) {
+                ctx.push(c);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn list(cwds: &[String]) -> Vec<Conversation> {
+    let mut out = Vec::new();
+    for (id, cwd) in folders() {
+        if !cwds.contains(&cwd) {
+            continue;
+        }
+        let Some(file) = transcript(&id) else { continue };
+        let Some((asked, said, turns, model)) = file_head(&file, line) else { continue };
+        out.push(Conversation { agent: "agy", id, active: mtime(&file), file, cwd, asked, said, turns, model, ..Default::default() });
+    }
+    super::save_kept();
+    out
+}
+
+/// Conversations agy has not yet said the folder of (it writes that down
+/// late), begun since `since`: for mallee to find the one it just started.
+pub fn unplaced(since: i64) -> Vec<Conversation> {
+    let placed = folders();
+    let Ok(dirs) = std::fs::read_dir(base().join("brain")) else { return vec![] };
+    dirs.flatten()
+        .filter_map(|d| {
+            let id = d.file_name().to_string_lossy().into_owned();
+            if placed.contains_key(&id) {
+                return None;
+            }
+            let file = transcript(&id)?;
+            let born = std::fs::metadata(&file).and_then(|m| m.created()).ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
+            if born < since {
+                return None;
+            }
+            let (asked, said, turns, model) = file_head(&file, line).unwrap_or_default();
+            Some(Conversation { agent: "agy", id, active: mtime(&file), file, cwd: String::new(), asked, said, turns, model, ..Default::default() })
+        })
+        .collect()
+}
+
+pub fn read(c: &Conversation) -> Vec<Turn> {
+    let mut ctx = jsonl(&c.file, line);
+    link(c, &mut ctx);
+    ctx.turns.into_vec()
+}
+
+pub(crate) fn link(c: &Conversation, ctx: &mut Ctx) {
+    // each subagent: the conversation the call's answer names; done once it has written back
+    // (a message from it, or the notice that it failed)
+    if !ctx.subs.is_empty() {
+        let whole = std::fs::read_to_string(&c.file).unwrap_or_default();
+        for pos in 0..ctx.subs.len() {
+            let t = ctx.edit(ctx.subs[pos]);
+            let Some(id) = sub_id(&t.output) else { continue };
+            t.note = format!("agy:{id}");
+            t.to = id.clone();
+            t.status = if whole.contains(&format!("sender={id} ")) { "ok".into() } else if whole.contains(&format!("with id \\\"{id}\\\" encountered an error")) { "error".into() } else { String::new() };
+        }
+    }
+}
+
+/// The conversation a subagent was given, from what answered the call that sent it.
+fn sub_id(output: &str) -> Option<String> {
+    let at = output.find("\"conversationId\"")?;
+    let rest = &output[at + 16..];
+    let id: String = rest.trim_start_matches([':', ' ', '"']).chars().take_while(|c| c.is_ascii_hexdigit() || *c == '-').collect();
+    (!id.is_empty()).then_some(id)
+}
+
+/// A subagent's own thread: what it was sent (the message its transcript begins with), then its work.
+pub fn sub_turns(id: &str) -> Vec<Turn> {
+    let Some(file) = transcript(id) else { return vec![] };
+    let mut turns = jsonl(&file, line).turns.into_vec();
+    let whole = std::fs::read_to_string(&file).unwrap_or_default();
+    let first: Value = whole.lines().next().and_then(|l| serde_json::from_str(l).ok()).unwrap_or_default();
+    // its report goes back by send_message: what it said, last
+    let report = whole.lines().filter(|l| l.contains("\"send_message\"")).filter_map(|l| serde_json::from_str::<Value>(l).ok()).flat_map(|s| {
+        let at = s["created_at"].as_str().unwrap_or("").to_string();
+        s["tool_calls"].as_array().cloned().unwrap_or_default().into_iter().filter(|c| c["name"] == "send_message").map(move |c| (at.clone(), arg(&c["args"], "Message").as_str().unwrap_or("").to_string()))
+    }).last();
+    if let Some((at, said)) = report.filter(|(_, m)| !m.trim().is_empty()) {
+        turns.push(Turn { kind: "said".into(), at, text: said, note: "handback".into(), ..Default::default() });
+    }
+    if let Some((_, task)) = first["content"].as_str().unwrap_or("").split_once(" content=") {
+        let task = task.rsplit_once("\n</SYSTEM_MESSAGE>").map_or(task, |(t, _)| t);
+        turns.insert(0, Turn { kind: "asked".into(), at: first["created_at"].as_str().unwrap_or("").into(), text: task.trim().into(), ..Default::default() });
+    }
+    turns
+}
+
+pub fn resume(c: &Conversation) -> Vec<String> {
+    vec!["agy".into(), "--conversation".into(), c.id.clone()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn listing_uses_the_latest_model_without_keeping_the_transcript() {
+        let file = std::env::temp_dir().join(format!("mallee-agy-{}.jsonl", std::process::id()));
+        let ask = json!({"type":"USER_INPUT","source":"USER_EXPLICIT","content":"fix it"});
+        let reply = json!({"type":"PLANNER_RESPONSE","model":"fast","output_tokens":2,"content":"done"});
+        std::fs::write(&file, format!("{ask}\n{reply}\n")).unwrap();
+        assert_eq!(file_head(&file, line), Some(("fix it".into(), "done".into(), 1, "fast".into())));
+        assert!(!crate::TAILS.lock().unwrap().as_ref().is_some_and(|tails| tails.contains_key(&file)));
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn reads_a_transcript() {
+        let mut ctx = Ctx::default();
+        for s in [
+            json!({"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "created_at": "t0",
+                "content": "<USER_REQUEST>\nfix it\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nthe time\n</ADDITIONAL_METADATA>"}),
+            json!({"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
+                "input_tokens": 3, "cache_read_tokens": 100, "output_tokens": 9, "thinking": "look first",
+                "tool_calls": [{"name": "run_command", "args": {"CommandLine": "go test ./..."}},
+                               {"name": "view_file", "args": {"AbsolutePath": "\"/w/a.txt\""}}]}),
+            json!({"step_index": 2, "source": "MODEL", "type": "GENERIC", "content": "Created At: x\nCompleted At: y\nCommand exited with code 1.\n\nCommand output:\nFAIL"}),
+            json!({"step_index": 3, "source": "MODEL", "type": "GENERIC", "content": "File Path: a.txt"}),
+            json!({"step_index": 4, "source": "MODEL", "type": "PLANNER_RESPONSE", "content": "done"}),
+        ] {
+            line(&s, &mut ctx);
+        }
+        let kinds: Vec<&str> = ctx.turns.iter().map(|t| t.kind.as_str()).collect();
+        assert_eq!(kinds, ["asked", "thought", "tool", "tool", "said"]);
+        assert_eq!(ctx.turns[0].text, "fix it");
+        assert_eq!((ctx.turns[2].text.as_str(), ctx.turns[2].status.as_str()), ("Ran go test ./...", "error"));
+        assert_eq!((ctx.turns[3].text.as_str(), ctx.turns[3].status.as_str()), ("Read a.txt", ""));
+        assert_eq!(ctx.turns[2].output, "FAIL");
+        let u = ctx.turns[3].usage.as_ref().unwrap();
+        assert_eq!((u.model.as_str(), u.cache_read, u.out), ("gemini-4-neon-high", 100, 9));
+        assert_eq!(unescape("/Users/x/my%20repo"), "/Users/x/my repo");
+    }
+
+    #[test]
+    fn a_subagent_it_invokes_is_a_sub_turn_named_by_its_role() {
+        let mut ctx = Ctx::default();
+        for s in [
+            json!({"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE",
+                "tool_calls": [{"name": "invoke_subagent", "args": {"Prompt": "look", "Role": "Docs Researcher", "TypeName": "research"}}]}),
+            json!({"step_index": 2, "source": "MODEL", "type": "GENERIC", "content": "Created At: x\nCreated the following subagent:\n{\n  \"conversationId\": \"6353-68aa\",\n  \"logAbsoluteUri\": \"file:///x\"\n}"}),
+        ] {
+            line(&s, &mut ctx);
+        }
+        let t = &ctx.turns[0];
+        assert_eq!((t.kind.as_str(), t.text.as_str(), t.from.as_str()), ("sub", "Docs Researcher", "research"));
+        assert_eq!(sub_id(&t.output).as_deref(), Some("6353-68aa"));
+    }
+}

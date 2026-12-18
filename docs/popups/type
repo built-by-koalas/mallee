@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""Mallee's built-in typing game. Open Popups or run /popup type."""
+import os, random, subprocess, sys, termios, time, tty
+
+root = os.environ.get("MALLEE_ROOT", ".")
+files = subprocess.run(["git", "-C", root, "ls-files", "-z"], capture_output=True).stdout.split(b"\0")
+lines = []
+for f in random.sample(files, min(len(files), 20)):
+    try:
+        path = os.path.join(root, os.fsdecode(f))
+        if not os.path.isfile(path) or os.path.islink(path) or os.path.getsize(path) > 512 * 1024:
+            continue
+        with open(path, encoding="utf-8") as h:
+            for line in h:
+                line = line.strip()
+                if 30 <= len(line) <= 70 and line.isascii() and line.isprintable():
+                    lines.append(line)
+    except (OSError, UnicodeDecodeError):
+        pass
+target = random.choice(lines) if lines else "the quick brown fox jumps over the lazy dog"
+
+def draw(typed):
+    out = "".join(("\x1b[32m" if i < len(typed) and typed[i] == c else "\x1b[31m" if i < len(typed) else "\x1b[38;5;250m") + c for i, c in enumerate(target))
+    sys.stdout.write(f"\x1b[2J\x1b[H  type this line · Esc quits\r\n\r\n  {out}\x1b[0m\r\n\r\n  {typed}")
+    sys.stdout.flush()
+
+fd = sys.stdin.fileno()
+saved = termios.tcgetattr(fd)
+tty.setraw(fd)
+typed, start = "", None
+try:
+    draw(typed)
+    while len(typed) < len(target):
+        ch = os.read(fd, 1).decode(errors="ignore")
+        if ch in ("\x1b", "\x03"):
+            break
+        if ch in ("\x7f", "\b"):
+            typed = typed[:-1]
+        elif ch.isprintable():
+            start = start or time.monotonic()
+            typed += ch
+        draw(typed)
+finally:
+    termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+if start and len(typed) >= len(target):
+    secs = time.monotonic() - start
+    right = sum(a == b for a, b in zip(typed, target))
+    print(f"\n\n  {len(target) / 5 / (secs / 60):.0f} wpm · {100 * right // len(target)}% right · Enter closes")
+    input()

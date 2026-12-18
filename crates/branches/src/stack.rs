@@ -1,0 +1,269 @@
+//! Stacks: a branch on a branch. `<git common dir>/mallee/stack.json` says each layer's parent
+//! (`{"parents": {branch: parent}, "names": {stack: bottom}}`, or the older flat `{branch: parent}`),
+//! as mallee's stack package keeps it.
+
+use crate::records::write;
+use crate::{Repo, git};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+#[derive(Serialize, Deserialize, Default)]
+struct File {
+    #[serde(default)]
+    parents: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    names: BTreeMap<String, String>,
+}
+
+fn read(path: &Path) -> Result<File, String> {
+    let data = match crate::at::read(path) {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(File::default()),
+        Err(e) => return Err(format!("read {}: {e}", path.display())),
+    };
+    let v: serde_json::Value = serde_json::from_slice(&data).map_err(|e| format!("read {}: {e}", path.display()))?;
+    if v.get("parents").is_some_and(|p| p.is_object()) {
+        return serde_json::from_value(v).map_err(|e| format!("read {}: {e}", path.display()));
+    }
+    Ok(File { parents: serde_json::from_value(v).map_err(|e| format!("read {}: {e}", path.display()))?, names: BTreeMap::new() })
+}
+
+/// The layer under a branch, None where it is in no stack.
+pub fn parent_of(path: &Path, branch: &str) -> Option<String> {
+    read(path).ok()?.parents.remove(branch).filter(|p| !p.is_empty())
+}
+
+/// A branch put on a parent: beside the layers already on it (a fork), or, with `insert`, between
+/// the parent and them, which are on the branch after (mallee's Record).
+pub fn record(path: &Path, branch: &str, parent: &str, insert: bool) -> Result<(), String> {
+    let mut f = read(path)?;
+    for (above, on) in f.parents.iter_mut().filter(|_| insert) {
+        if on == parent && above != branch {
+            *on = branch.to_string();
+        }
+    }
+    f.parents.insert(branch.to_string(), parent.to_string());
+    write(path, &f)
+}
+
+/// A branch taken out of its stack (landed, or no longer wanted), the branch itself kept: what was on
+/// it goes on what it was on, and a stack named from it is named from the layer that takes its place.
+pub fn forget(path: &Path, branch: &str) -> Result<(), String> {
+    let mut f = read(path)?;
+    let Some(under) = f.parents.remove(branch) else { return Err(format!("{branch} is in no stack")) };
+    let above: Vec<String> = f.parents.iter().filter(|(_, on)| *on == branch).map(|(b, _)| b.clone()).collect();
+    for b in &above {
+        f.parents.insert(b.clone(), under.clone());
+    }
+    let next = above.first().cloned();
+    f.names.retain(|_, bottom| bottom != branch || next.is_some());
+    for bottom in f.names.values_mut().filter(|b| *b == branch) {
+        bottom.clone_from(next.as_ref().expect("kept only with a next layer"));
+    }
+    write(path, &f)
+}
+
+/// A layer of a stack, bottom first, as mallee's stack package says one.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct Layer {
+    pub branch: String,
+    /// the layer under it; the base for the bottom one
+    pub parent: String,
+    /// merged into the base
+    pub landed: bool,
+    /// its commits its parent has not
+    pub ahead: u32,
+    /// the layer under it has commits it lacks: a restack is due
+    pub needs_restack: bool,
+    /// the bottom layer is behind the base, which moved on: a restack takes it, but nothing in the
+    /// stack is out of step
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub base_moved: bool,
+    /// the branch asked about
+    pub current: bool,
+    /// the worktree it is checked out in, by mallee's name for it
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
+}
+
+/// A branch's stack, bottom first, as git has its branches now (Store.Of): from the bottom under
+/// the branch up, the first child by name where a layer has several. A branch in no stack is a
+/// stack of one, on the base.
+pub fn layers(path: &Path, dir: &Path, branch: &str, base: &str) -> Result<Vec<Layer>, String> {
+    let parents = read(path)?.parents;
+    let mut bottom = branch.to_string();
+    while let Some(p) = parents.get(&bottom).filter(|p| *p != base && !p.is_empty()) {
+        bottom = p.clone();
+    }
+    // the whole tree on the bottom layer, each layer before those on it (a fork's branches in name
+    // order, each with all that is on it before the next): a stack is the tree with no forks
+    let mut ordered = vec![];
+    let mut seen = BTreeSet::new();
+    let mut todo = vec![bottom];
+    while let Some(b) = todo.pop() {
+        if !seen.insert(b.clone()) {
+            continue;
+        }
+        // BTreeMap: in name order; pushed last first, so the first is taken next
+        todo.extend(parents.iter().filter(|(above, on)| **on == b && !seen.contains(*above)).map(|(above, _)| above.clone()).rev());
+        ordered.push(b);
+    }
+    let heads: BTreeMap<String, String> = git(dir, &["for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads"])
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split_once(' ').map(|(n, s)| (n.to_string(), s.to_string())))
+        .collect();
+    let merged: BTreeSet<String> = match base {
+        "" => BTreeSet::new(),
+        b => git(dir, &["branch", "--format=%(refname:short)", "--merged", b]).unwrap_or_default().lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect(),
+    };
+    let mut out = vec![];
+    for name in ordered.into_iter().filter(|n| heads.contains_key(n)) {
+        let parent = parents.get(&name).filter(|p| !p.is_empty()).cloned().unwrap_or_else(|| base.to_string());
+        let (behind, ahead) = match heads.contains_key(&parent) || parent == base {
+            true => behind_ahead(dir, &parent, &name),
+            false => (0, 0),
+        };
+        let landed = !base.is_empty() && merged.contains(&name);
+        out.push(Layer {
+            needs_restack: !landed && parent != base && heads.get(&parent).is_some_and(|s| !s.is_empty()) && behind > 0,
+            base_moved: !landed && parent == base && behind > 0,
+            current: name == branch,
+            branch: name,
+            parent,
+            landed,
+            ahead,
+            worktree: None,
+        });
+    }
+    Ok(out)
+}
+
+/// The commits `head` lacks of `base`, and those it has that `base` has not; none when git cannot say.
+fn behind_ahead(dir: &Path, base: &str, head: &str) -> (u32, u32) {
+    let out = git(dir, &["rev-list", "--left-right", "--count", &format!("{base}...{head}")]).unwrap_or_default();
+    let mut n = out.split_whitespace().map(|w| w.parse().unwrap_or(0));
+    (n.next().unwrap_or(0), n.next().unwrap_or(0))
+}
+
+fn is_ancestor(dir: &Path, ancestor: &str, descendant: &str) -> bool {
+    git(dir, &["merge-base", "--is-ancestor", ancestor, descendant]).is_ok()
+}
+
+/// The first line of what failed: git's own words, after the command `git` said.
+fn first_line(e: &str) -> &str {
+    let e = e.split_once(": ").map_or(e, |(_, said)| said);
+    e.lines().next().unwrap_or("")
+}
+
+fn checkout(dir: &Path, branch: &str) -> Result<(), String> {
+    git(dir, &["checkout", branch]).map(|_| ()).map_err(|e| format!("move to {branch}: {}", first_line(&e)))
+}
+
+/// What a rebase stopped by a conflict says.
+pub const REBASE_STOPPED: &str = "the rebase stopped for a conflict — resolve it, `git rebase --continue`, then restack again";
+
+/// Whether a rebase is under way in the worktree at `dir`.
+fn rebasing(dir: &Path) -> bool {
+    ["rebase-merge", "rebase-apply"].iter().any(|p| git(dir, &["rev-parse", "--git-path", p]).is_ok_and(|at| crate::at::exists(&dir.join(at))))
+}
+
+impl Repo {
+    /// The stack of `branch`, as checked out at `dir`, each layer with the worktree it is in: on
+    /// `base`, the repository's base when None.
+    pub fn layers(&self, dir: &Path, branch: &str, base: Option<&str>) -> Result<Vec<Layer>, String> {
+        let base = base.map_or_else(|| self.base(), String::from);
+        let mut all = layers(&self.mallee_dir().join("stack.json"), dir, branch, &base)?;
+        let trees = self.worktrees()?;
+        for l in &mut all {
+            l.worktree = trees.iter().find(|w| w.branch.as_deref() == Some(l.branch.as_str())).map(|w| w.name.clone());
+        }
+        Ok(all)
+    }
+
+    /// The layer under a branch in its stack, None where it is in none.
+    pub fn parent_of(&self, branch: &str) -> Option<String> {
+        parent_of(&self.mallee_dir().join("stack.json"), branch)
+    }
+
+    /// Each layer of `branch`'s stack, checked out at `dir`, rebased onto its parent where it no
+    /// longer sits on it (Restack): those rebased, bottom first; the worktree back on `branch`
+    /// after. Refused with uncommitted work, which a rebase rewrites history under.
+    pub fn restack(&self, dir: &Path, branch: &str, base: Option<&str>) -> Result<Vec<Layer>, String> {
+        let base = base.map_or_else(|| self.base(), String::from);
+        let layers = layers(&self.mallee_dir().join("stack.json"), dir, branch, &base)?;
+        match crate::dirty(dir) {
+            Err(e) => return Err(format!("cannot tell whether {} is clean, so nothing is restacked: {e}", dir.display())),
+            Ok(true) => return Err("there are uncommitted changes — a restack rewrites history under them".into()),
+            Ok(false) => {}
+        }
+        let before: BTreeMap<&str, String> = layers.iter().map(|l| (l.branch.as_str(), git(dir, &["rev-parse", &l.branch]).unwrap_or_default())).collect();
+        let mut moved = vec![];
+        for l in &layers {
+            if l.landed || is_ancestor(dir, &l.parent, &l.branch) {
+                continue;
+            }
+            let old = match before.get(l.parent.as_str()).filter(|o| !o.is_empty() && is_ancestor(dir, o, &l.branch)) {
+                Some(o) => o.clone(),
+                None => git(dir, &["merge-base", "--fork-point", &l.parent, &l.branch]).or_else(|_| git(dir, &["merge-base", &l.parent, &l.branch])).unwrap_or_default(),
+            };
+            checkout(dir, &l.branch)?;
+            if let Err(e) = git(dir, &["rebase", "--onto", &l.parent, &old, &l.branch]) {
+                let e = format!("restack {} onto {}: {}", l.branch, l.parent, first_line(&e));
+                return Err(if rebasing(dir) { format!("{REBASE_STOPPED}: {e}") } else { e });
+            }
+            moved.push(l.clone());
+        }
+        checkout(dir, branch)?;
+        Ok(moved)
+    }
+
+    /// The worktree at `dir` moved, in place, to the layer above its branch (`up`) or below it: the
+    /// branch it is on now; None at the top or the bottom. Refused with uncommitted changes to
+    /// tracked files, which would go with it.
+    pub fn step(&self, dir: &Path, up: bool, base: Option<&str>) -> Result<Option<String>, String> {
+        let branch = git(dir, &["symbolic-ref", "--quiet", "--short", "HEAD"]).map_err(|_| format!("{} is detached, and a stack is made of branches", dir.display()))?;
+        let base = base.map_or_else(|| self.base(), String::from);
+        let layers = layers(&self.mallee_dir().join("stack.json"), dir, &branch, &base)?;
+        let here = layers.iter().find(|l| l.current).ok_or(format!("{branch} is not in a stack"))?;
+        // up: the first layer on this one (of a fork, in name order); down: the one under it
+        let Some(next) = (if up { layers.iter().find(|l| l.parent == branch && l.branch != branch) } else { layers.iter().find(|l| l.branch == here.parent && l.branch != branch) }) else { return Ok(None) };
+        match git(dir, &["--no-optional-locks", "status", "--porcelain", "-uno"]) {
+            Err(e) => return Err(format!("cannot tell whether {} is clean, so it stays on {branch}: {e}", dir.display())),
+            Ok(s) if !s.is_empty() => return Err(format!("{branch} has uncommitted changes — commit or stash them first, or they go with you to {}", next.branch)),
+            Ok(_) => {}
+        }
+        checkout(dir, &next.branch)?;
+        Ok(Some(next.branch.clone()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_layer_goes_between_a_parent_and_what_was_on_it() {
+        let dir = std::env::temp_dir().join(format!("mallee-branches-stack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("stack.json");
+        std::fs::write(&path, r#"{"top": "bottom"}"#).unwrap();
+        assert_eq!(parent_of(&path, "top").as_deref(), Some("bottom"));
+        record(&path, "middle", "bottom", true).unwrap();
+        assert_eq!(parent_of(&path, "top").as_deref(), Some("middle"));
+        assert_eq!(parent_of(&path, "bottom"), None);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\n  \"parents\": {\n    \"middle\": \"bottom\",\n    \"top\": \"middle\"\n  }\n}\n");
+        // without insert: beside what is on it, a fork
+        record(&path, "side", "bottom", false).unwrap();
+        assert_eq!(parent_of(&path, "middle").as_deref(), Some("bottom"));
+        assert_eq!(parent_of(&path, "side").as_deref(), Some("bottom"));
+        // taken out: what was on it goes on what it was on
+        forget(&path, "middle").unwrap();
+        assert_eq!(parent_of(&path, "middle"), None);
+        assert_eq!(parent_of(&path, "top").as_deref(), Some("bottom"));
+        assert!(forget(&path, "middle").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

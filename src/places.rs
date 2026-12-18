@@ -1,0 +1,76 @@
+//! What mallee knows of the worktrees here and on other machines: who waits on you, who works, what
+//! finished unread, each worktree and the agents' windows in it.
+
+use serde::{Deserialize, Serialize};
+
+/// Who waits on you, who works, what finished unread, on every machine .
+#[derive(Deserialize, Default, Debug, Clone, PartialEq)]
+#[serde(default)]
+pub struct Standing {
+    pub waiting: Vec<Signal>,
+    pub working: Vec<Signal>,
+    pub done_unread: Vec<Signal>,
+    pub machines: Vec<Machine>,
+}
+
+#[derive(Deserialize, Default, Debug, Clone, PartialEq)]
+#[serde(default)]
+pub struct Signal {
+    pub repository: String,
+    /// the repository's folder
+    pub root: String,
+    pub worktree: String,
+    pub machine: String,
+    pub agent: String,
+    pub kind: String,
+    pub line: String,
+    pub since: String,
+}
+
+#[derive(Deserialize, Serialize, Default, Debug, Clone, PartialEq)]
+#[serde(default)]
+pub struct Machine {
+    pub name: String,
+    pub ssh: String,
+    /// None when no SSH result exists (for example, the checkout failed local validation).
+    pub answers: Option<bool>,
+    pub detail: String,
+    pub worktrees: Vec<Worktree>,
+}
+
+/// A worktree.
+#[derive(Deserialize, Serialize, Default, Debug, Clone, PartialEq)]
+#[serde(default)]
+pub struct Worktree {
+    /// Display only. Remote actions still use the checkout's original name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub name: String,
+    pub path: String,
+    pub branch: String,
+    pub main: bool,
+    pub dirty: bool,
+    pub session: bool,
+    pub machine: String,
+    pub unreachable: bool,
+    pub added: u64,
+    pub deleted: u64,
+    /// files changed and not committed, and commits on its base
+    pub changed: u64,
+    pub ahead: u64,
+    pub windows: Vec<Window>,
+}
+
+#[derive(Deserialize, Serialize, Default, Debug, Clone, PartialEq)]
+#[serde(default)]
+pub struct Window {
+    pub index: u64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub pane: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inbox: Option<crate::session::InboxPreview>,
+    pub name: String,
+    pub kind: String,
+    pub agent: String,
+    pub working: bool,
+}

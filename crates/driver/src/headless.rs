@@ -1,0 +1,207 @@
+//! claude driven headless: started on a stream folder, it follows in.jsonl (what it is told, as
+//! stream-json lines) and writes out.jsonl (its thread as it goes) and err.log. What it asks, and
+//! its answer: claude asks through its permission prompt tool on stdio: a `control_request` (`can_use_tool`) in out.jsonl, for a
+//! question of its own (AskUserQuestion: up to four, each with options) or a tool it would use.
+//! Unanswered while in.jsonl has no `control_response` for it. The questions of one request are
+//! put one at a time; their answers, kept beside the stream, go together.
+
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use serde_json::{Map, Value, json};
+
+use crate::{Asks, quote};
+
+/// What claude is started with, after its own line, to be driven headless: turns in and its thread
+/// out as stream-json (thinking summarised, a reply as it is written), and what it asks, a question
+/// or a tool to allow, asked on stdio (a `control_request` in out.jsonl).
+pub const FLAGS: [&str; 11] = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--thinking-display", "summarized", "--permission-prompt-tool", "stdio"];
+
+/// The shell line that runs `run` (a command line, its words quoted, FLAGS among them) on a stream
+/// folder: in.jsonl followed from its first line, out.jsonl and err.log written.
+pub fn pipe(dir: &Path, run: &str) -> String {
+    let q = |f: &str| quote(&dir.join(f).to_string_lossy());
+    format!("tail -n +1 -f {} | {run} > {} 2> {}", q("in.jsonl"), q("out.jsonl"), q("err.log"))
+}
+
+/// Starts claude's line (`argv`, as agents::argv made it) headless on a stream folder, in `cwd`, in a
+/// process group of its own that outlives the caller, its first turn `task`; its group's id, kept in
+/// the folder (pid) for stop.
+pub fn start(dir: &Path, argv: &[String], cwd: &Path, task: &str) -> Result<u32, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    say(dir, task)?;
+    let (program, args) = argv.split_first().ok_or("no command to start")?;
+    // the agent where programs run, in cwd there; the pipe to its stream folder here
+    let agent = crate::at::command(Command::new(program).args(args).args(FLAGS).current_dir(cwd));
+    let run = std::iter::once(agent.get_program()).chain(agent.get_args()).map(|w| quote(&w.to_string_lossy())).collect::<Vec<_>>().join(" ");
+    let mut sh = Command::new("sh");
+    sh.arg("-c").arg(pipe(dir, &run));
+    if let Some(d) = agent.get_current_dir() {
+        sh.current_dir(d);
+    }
+    use std::os::unix::process::CommandExt;
+    let child = sh.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn().map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("pid"), child.id().to_string()).map_err(|e| e.to_string())?;
+    Ok(child.id())
+}
+
+/// Ends what start started on a stream folder: its process group.
+pub fn stop(dir: &Path) -> Result<(), String> {
+    let pid = std::fs::read_to_string(dir.join("pid")).map_err(|_| format!("{}: nothing started there", dir.display()))?;
+    // here: the group is this computer's, the prefix (ssh) among it
+    let ok = Command::new("kill").arg("--").arg(format!("-{}", pid.trim())).status().is_ok_and(|s| s.success());
+    let _ = std::fs::remove_file(dir.join("pid"));
+    if ok { Ok(()) } else { Err(format!("{}: it had ended", dir.display())) }
+}
+
+/// A request not yet answered: its id, the tool, its input, and the answers given so far.
+pub struct Pending {
+    pub id: String,
+    pub tool: String,
+    pub input: Value,
+    pub answers: Map<String, Value>,
+}
+
+fn lines(path: &Path) -> Vec<Value> {
+    std::fs::read_to_string(path).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+}
+
+fn kept(dir: &Path, id: &str) -> std::path::PathBuf {
+    dir.join(format!("answers-{id}.json"))
+}
+
+/// The first request it made that has no answer yet.
+pub fn pending(dir: &Path) -> Option<Pending> {
+    let answered: Vec<String> = lines(&dir.join("in.jsonl")).iter().filter(|e| e["type"] == "control_response").filter_map(|e| e["response"]["request_id"].as_str().map(String::from)).collect();
+    let e = lines(&dir.join("out.jsonl")).into_iter().find(|e| e["type"] == "control_request" && e["request"]["subtype"] == "can_use_tool" && e["request_id"].as_str().is_some_and(|id| !answered.iter().any(|a| a == id)))?;
+    let id = e["request_id"].as_str().unwrap_or("").to_string();
+    let answers = std::fs::read_to_string(kept(dir, &id)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    Some(Pending { id, tool: e["request"]["tool_name"].as_str().unwrap_or("").to_string(), input: e["request"]["input"].clone(), answers })
+}
+
+/// What it said last, as its stream's last result has it: its reply where its thread is not on
+/// this machine to be read.
+pub fn last_said(dir: &Path) -> String {
+    lines(&dir.join("out.jsonl")).iter().rev().find(|e| e["type"] == "result").and_then(|e| e["result"].as_str()).unwrap_or("").to_string()
+}
+
+/// The question of a request not yet answered (AskUserQuestion's next one).
+fn question(p: &Pending) -> Option<&Value> {
+    p.input["questions"].as_array()?.iter().find(|q| q["question"].as_str().is_some_and(|t| !p.answers.contains_key(t)))
+}
+
+/// What it asks, as a question: the words, the options, what each means.
+pub fn asks(p: &Pending) -> Asks {
+    if p.tool == "AskUserQuestion"
+        && let Some(q) = question(p)
+    {
+        let opts = q["options"].as_array().cloned().unwrap_or_default();
+        let label = |o: &Value| o["label"].as_str().unwrap_or("").to_string();
+        let multi = q["multiSelect"].as_bool() == Some(true);
+        return Asks {
+            text: q["question"].as_str().unwrap_or("").to_string(),
+            options: opts.iter().map(label).collect(),
+            notes: opts.iter().map(|o| o["description"].as_str().unwrap_or("").to_string()).collect(),
+            ticked: if multi { vec![false; opts.len()] } else { Vec::new() },
+            numbered: true,
+            ..Default::default()
+        };
+    }
+    Asks { text: format!("Allow it? {}", tool(&p.tool, &p.input)), options: vec!["Yes".into(), "No".into()], numbered: true, ..Default::default() }
+}
+
+/// A tool it would use, in a line: what it runs, or the file or address it touches, after its name.
+fn tool(name: &str, input: &Value) -> String {
+    let what = ["command", "file_path", "path", "notebook_path", "url", "pattern", "query", "description"].iter().find_map(|k| input[*k].as_str().filter(|s| !s.is_empty()));
+    let line = what.and_then(|w| w.trim().lines().next()).unwrap_or_default();
+    let line = if line.chars().count() > 120 { line.chars().take(120).collect::<String>() + "…" } else { line.to_string() };
+    match name.to_lowercase().as_str() {
+        "bash" | "shell" | "exec_command" | "shell_command" => format!("Ran {line}"),
+        _ if line.is_empty() => name.to_string(),
+        _ => format!("{name}: {line}"),
+    }
+}
+
+/// An answer: an option's number (several for a multi-select: "1 3"), or words of your own. The
+/// response sent once every question of the request has one; what was done, said.
+pub fn answer(dir: &Path, words: &str) -> Result<String, String> {
+    let mut p = pending(dir).ok_or("it asks nothing now")?;
+    let a = asks(&p);
+    let numbers: Vec<usize> = words.split([' ', ',']).filter(|w| !w.is_empty()).map_while(|w| w.parse().ok()).collect();
+    let picked: Vec<String> = numbers.iter().filter_map(|n| a.options.get(n.wrapping_sub(1)).cloned()).collect();
+    let said = if picked.is_empty() || picked.len() != numbers.len() { words.trim().to_string() } else { picked.join(", ") };
+    let response = if p.tool == "AskUserQuestion" {
+        p.answers.insert(a.text.clone(), json!(said));
+        if question(&p).is_some() {
+            std::fs::write(kept(dir, &p.id), Value::Object(p.answers.clone()).to_string()).map_err(|e| e.to_string())?;
+            return Ok(format!("{said}; it asks one more"));
+        }
+        let mut input = p.input.clone();
+        input["answers"] = Value::Object(p.answers.clone());
+        json!({"behavior": "allow", "updatedInput": input})
+    } else if said == "Yes" {
+        json!({"behavior": "allow", "updatedInput": p.input})
+    } else {
+        let why = if said == "No" { "The user said no." } else { said.as_str() };
+        json!({"behavior": "deny", "message": why})
+    };
+    send(dir, &json!({"type": "control_response", "response": {"subtype": "success", "request_id": p.id, "response": response}}))?;
+    let _ = std::fs::remove_file(kept(dir, &p.id));
+    Ok(said)
+}
+
+/// Words said to it as its next turn: a user line appended to what it follows.
+pub fn say(dir: &Path, words: &str) -> Result<(), String> {
+    send(dir, &json!({"type": "user", "message": {"role": "user", "content": words}}))
+}
+
+/// Stops what it is doing, and it stays (esc, in its own screen); `id` names the request.
+pub fn interrupt(dir: &Path, id: &str) -> Result<(), String> {
+    send(dir, &json!({"type": "control_request", "request_id": id, "request": {"subtype": "interrupt"}}))
+}
+
+/// A line appended to what it follows.
+pub fn send(dir: &Path, line: &Value) -> Result<(), String> {
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("in.jsonl")).map_err(|e| e.to_string())?;
+    writeln!(f, "{line}").map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn its_last_result_is_what_it_said() {
+        let dir = std::env::temp_dir().join(format!("mallee-driver-said-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("out.jsonl"), "{\"type\":\"result\",\"result\":\"first\"}\nnot json\n{\"type\":\"assistant\"}\n{\"type\":\"result\",\"result\":\"ok from fedora\"}\n").unwrap();
+        assert_eq!(last_said(&dir), "ok from fedora");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn its_questions_are_answered_one_by_one_and_sent_together() {
+        let dir = std::env::temp_dir().join(format!("mallee-driver-headless-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let q = |t: &str| json!({"question": t, "options": [{"label": "Tea", "description": "hot"}, {"label": "Coffee"}], "multiSelect": false});
+        let req = json!({"type": "control_request", "request_id": "r1", "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {"questions": [q("Drink?"), q("Later?")]}}});
+        std::fs::write(dir.join("out.jsonl"), format!("{req}\n")).unwrap();
+        let a = asks(&pending(&dir).unwrap());
+        assert_eq!((a.text.as_str(), a.options.len(), a.notes[0].as_str()), ("Drink?", 2, "hot"));
+        assert_eq!(answer(&dir, "2").unwrap(), "Coffee; it asks one more");
+        assert_eq!(asks(&pending(&dir).unwrap()).text, "Later?");
+        assert_eq!(answer(&dir, "with milk").unwrap(), "with milk");
+        assert!(pending(&dir).is_none());
+        let sent: Value = serde_json::from_str(std::fs::read_to_string(dir.join("in.jsonl")).unwrap().trim()).unwrap();
+        assert_eq!(sent["response"]["response"]["updatedInput"]["answers"], json!({"Drink?": "Coffee", "Later?": "with milk"}));
+        // a tool it would use: yes or no
+        let bash = json!({"type": "control_request", "request_id": "r2", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "git push"}}});
+        std::fs::write(dir.join("out.jsonl"), format!("{req}\n{bash}\n")).unwrap();
+        assert_eq!(asks(&pending(&dir).unwrap()).text, "Allow it? Ran git push");
+        answer(&dir, "2").unwrap();
+        assert!(std::fs::read_to_string(dir.join("in.jsonl")).unwrap().contains("\"deny\""));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
