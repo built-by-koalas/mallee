@@ -94,3 +94,29 @@ jobs:
           name: mallee-${{ inputs.version }}-${{ matrix.platform }}-${{ github.sha }}
           path: dist/
           if-no-files-found: error
+
+  release:
+    # every platform's assets, checked together, as a draft release v<version> for you to publish
+    if: github.event_name == 'workflow_dispatch' && inputs.version != ''
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ inputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: mallee-${{ inputs.version }}-*-${{ github.sha }}
+          path: dist
+          merge-multiple: true
+      - name: Check every asset and draft the release
+        run: |
+          python3 tests/release_assets.py dist
+          gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Mallee $VERSION" --notes-file "docs/releases/v$VERSION.md" --draft
