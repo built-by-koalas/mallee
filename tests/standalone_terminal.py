@@ -220,9 +220,11 @@ def exercise(root):
         keys("seq 120", "Enter")
         wait_for(lambda: "\n119\n120\n" in screen(), True)
         assert surface().splitlines()[2].startswith(" " * gutter)
-        mouse(1, 3, "down")
-        mouse(1, 3, "up")
-        assert info("#{pane_in_mode}") == "0"
+        # a click in the scrollbar gutter is empty space, not a scroll (tmux 3.6+ has the gutter)
+        if gutter:
+            mouse(1, 3, "down")
+            mouse(1, 3, "up")
+            assert info("#{pane_in_mode}") == "0"
         keys("C-q", "p")
         wait_for(lambda: info("#{pane_id}"), original)
         keys("C-q", "n")
