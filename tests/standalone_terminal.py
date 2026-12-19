@@ -12,7 +12,10 @@ def wait_for(read, expected):
         if actual == expected:
             return
         time.sleep(0.05)
-    raise AssertionError((expected, actual))
+    raise AssertionError((expected, actual, SCREEN() if SCREEN else ""))
+
+
+SCREEN = None  # set once the host runs: what it shows, printed with a wait that fails
 
 
 def exercise(root):
@@ -52,6 +55,8 @@ def exercise(root):
             tmux(outer, "send-keys", *seq)
         def screen():
             return tmux(host, "capture-pane", "-p")
+        global SCREEN
+        SCREEN = lambda: tmux(outer, "capture-pane", "-p")
         wait_for(lambda: "⌃Z P projects" in screen(), True)
         assert info("#{pane_current_path}") == str(repo)
         def bar(bottom=False):
@@ -127,6 +132,8 @@ def exercise(root):
         keys("the quick brown fox jumps over the lazy dog")
         wait_for(lambda: "100% right" in surface(), True)
         keys("Enter")
+        # the game's popup gone before typing on: else the keys go to it while it closes
+        wait_for(lambda: "100% right" in surface() or "type this line" in surface(), False)
         wait_for(lambda: "keep this draft" in surface(), True)
         keys("C-u", "/pop")
         # the slash menu first: a Tab sent with the letters can come before it (slow runners)
