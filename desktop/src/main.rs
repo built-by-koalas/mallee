@@ -454,6 +454,8 @@ fn sidebar_clicks_select_fold_and_restore() {
     assert!(cx.debug_bounds("mallee").unwrap().top() < cx.debug_bounds("parent").unwrap().top());
     assert!(cx.debug_bounds("parent").unwrap().top() < cx.debug_bounds("other").unwrap().top());
     assert!(cx.debug_bounds("other thread").is_none());
+    assert_eq!(cx.debug_bounds("icon-mallee").unwrap().size.width, px(16.));
+    assert_eq!(cx.debug_bounds("icon-codex").unwrap().size.width, px(14.));
     assert!(cx.debug_bounds("unread-another").is_some());
     assert!(cx.debug_bounds("old").is_none());
     assert!(cx.debug_bounds("checkout-main").is_none());
