@@ -486,8 +486,10 @@ fn state(s: &Session) -> Value {
         if s.phone_lease.is_some() {
             let stable = crate::asks::permission(&s.pane()).is_some();
             if !stable || (!a.own.is_empty() && !crate::asks::takes_note(a)) { shown["custom"] = json!(false); }
-            if stable || a.ticked.is_empty() {
+            if (stable || a.ticked.is_empty()) && matches!(crate::tmux::line_input(&s.pane()), Ok(false)) {
                 shown["request"] = json!(crate::asks::pane_prompt(&s.pane(), &s.agent, a));
+            } else {
+                shown["custom"] = json!(false);
             }
         }
         shown
@@ -618,6 +620,7 @@ mod tests {
             "title":"Checks", "doing":"Testing", "busy":false, "waiting":true, "current":true}]})).unwrap();
         say(&mut out, &Refusal::Occupied.reply(json!(3))).unwrap();
         say(&mut out, &Refusal::Gone.reply(json!(4))).unwrap();
+        say(&mut out, &Answer { id: json!(5), result: json!({"through":1}) }).unwrap();
         let fixture = "ios/MalleeTests/koala.jsonl";
         if std::env::var("UPDATE_PHONE_FIXTURE").as_deref() == Ok("1") {
             std::fs::write(fixture, &out).unwrap();

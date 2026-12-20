@@ -152,10 +152,11 @@ private func stateOf(_ target: KoalaTarget, busy: Bool = false, asks: Question? 
 @Test func decodesTheRustConnectStream() throws {
     let url = try #require(Bundle(for: TestResources.self).url(forResource: "koala", withExtension: "jsonl"))
     let rows = try String(contentsOf: url, encoding: .utf8).split(separator: "\n").map { try packet(String($0)) }
-    guard rows.count == 10, case .greeting(let hello) = rows[0], case .opened = rows[1],
+    guard rows.count == 11, case .greeting(let hello) = rows[0], case .opened = rows[1],
           case .reset(2) = rows[2], case .turn(let earlier) = rows[3], case .turn(let reply) = rows[4],
           case .state(let session) = rows[5], case .agents(let agents) = rows[6], case .koalas(let koalas) = rows[7],
-          case .reply(3, .some, false, .occupied, nil) = rows[8], case .reply(4, .some, false, .gone, nil) = rows[9] else {
+          case .reply(3, .some, false, .occupied, nil) = rows[8], case .reply(4, .some, false, .gone, nil) = rows[9],
+          case .reply(5, nil, false, nil, 1) = rows[10] else {
         Issue.record("Unexpected connect --koala --sessions stream")
         return
     }

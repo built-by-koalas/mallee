@@ -415,7 +415,7 @@ fi
         print("PASS  multi-select submits under one lock, no delayed Enter into an identical replacement prompt")
 
         # A letter shortcut isn't proof that the resulting field still belongs to this question.
-        cmd = r"""printf '  ┃  Which color?\n  ┃\n  ┃  1 (○) Red\n  ┃  2 (○) Blue\n  ┃  z (○) Type your answer here\n  ┃\n  ┃  ↑/↓ navigate · y copy     Enter:submit\n'; cat > "$HOME/grok.input" """
+        cmd = r"""stty -icanon -echo; printf '  ┃  Which color?\n  ┃\n  ┃  1 (○) Red\n  ┃  2 (○) Blue\n  ┃  z (○) Type your answer here\n  ┃\n  ┃  ↑/↓ navigate · y copy     Enter:submit\n'; cat > "$HOME/grok.input" """
         grok = extra(space, "write-in", cmd)
         for key, value in [("agent", "grok"), ("state", "asks"), ("permission", "grok")]:
             mux("set", "-p", "-t", grok, "@mallee_" + key, value)
@@ -448,12 +448,22 @@ fi
         assert not (home / "draft.input").read_text() and (home / "stale.input").read_text() == "next\n"
         # An unfinished answer in a canonical tty must never combine with the phone's digit.
         options = r"\n".join(("❯ " if i == 1 else "  ") + str(i) + ". Build " + str(i) for i in range(1, 13))
-        p = extra(space, "line", r"""printf 'Which build?\n""" + options + r"""\nEnter to select · ↑/↓ to navigate · Esc to cancel\n'
+        p = extra(space, "line", r"""stty -icanon -echo; printf 'Which build?\n""" + options + r"""\nEnter to select · ↑/↓ to navigate · Esc to cancel\n'
+while ! test -f "$HOME/line-mode"; do sleep .03; done
+stty icanon echo; touch "$HOME/canonical"
 while ! test -f "$HOME/redraw"; do sleep .03; done
 printf '\r\033[2K'; cat > "$HOME/line" """)
         mux("set", "-pt", p, "@mallee_state", "asks")
         mux("set", "-pt", p, "@mallee_permission", "line-1")
         line = dict(agent="claude", pane=p, pid=int(mux("display", "-pt", p, "#{pane_pid}")), conv="line")
+        assert phone.request("select", target=line).get("result")
+        ask = phone.until(lambda r: r.get("target") == line and r.get("asks"))["asks"]
+        assert len(ask["options"]) == 12 and ask["request"]
+        (home / "line-mode").touch()
+        for _ in range(40):
+            if (home / "canonical").exists(): break
+            time.sleep(.05)
+        else: raise AssertionError("terminal did not enter line mode")
         mux("send-keys", "-t", p, "1")
         assert mux("display", "-pt", p, "#{cursor_x}") == "1"
         (home / "redraw").touch()
@@ -461,9 +471,7 @@ printf '\r\033[2K'; cat > "$HOME/line" """)
             if mux("display", "-pt", p, "#{cursor_x}") == "0": break
             time.sleep(.05)
         else: raise AssertionError("canonical terminal did not redraw")
-        assert phone.request("select", target=line).get("result")
-        ask = phone.until(lambda r: r.get("target") == line and r.get("asks"))["asks"]
-        assert len(ask["options"]) == 12 and ask["request"]
+        assert not phone.request("state")["result"]["asks"].get("request")
         combined = phone.request("answer", question=ask, target=line, n=[2])
         time.sleep(.1)
         print("Answer with 1 already typed", combined, (home / "line").read_bytes())

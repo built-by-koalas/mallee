@@ -8,3 +8,4 @@
 {"event":"koalas","koalas":[{"target":{"pane":"%2","pid":17,"agent":"claude","conv":"chat"},"model":"opus","effort":"medium","title":"Checks","doing":"Testing","busy":false,"waiting":true,"current":true}]}
 {"id":3,"code":"occupied","error":"This chat is open on another connection. Retry after it disconnects."}
 {"id":4,"code":"gone","error":"The saved agent is no longer available in that pane."}
+{"id":5,"result":{"through":1}}
