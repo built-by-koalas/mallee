@@ -7,20 +7,34 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		3BF4FDC77E844E58CA4FBE65 /* Mallee.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0D92284F627E140F18D37124 /* Mallee.framework */; };
+		20C6D5D18805A18739F57987 /* MalleeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA5F8F14366997020400D06D /* MalleeApp.swift */; };
+		3B3C5C1D63CF196BCECCD3AE /* Grove.png in Resources */ = {isa = PBXBuildFile; fileRef = 554BDBFDC483C44A53D61ED5 /* Grove.png */; };
 		44E4EC945BD17D6DEDDED657 /* NIOSSH in Frameworks */ = {isa = PBXBuildFile; productRef = 4523CB9D2059484F458820A8 /* NIOSSH */; };
 		507FAC9C62811B38DA2DFD6F /* Machine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33CCD25589B51B45CE6DB18A /* Machine.swift */; };
-		64BAFBF2C31EAE6221A861C4 /* Mallee.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 0D92284F627E140F18D37124 /* Mallee.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		683C0B533313539764BFD2A4 /* Steps.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52E9CB3731E5E002FC642432 /* Steps.swift */; };
 		7EB5C446C96B634633B49BA7 /* Protocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31E054AF4A85D6C1B9DB2E19 /* Protocol.swift */; };
+		969462DA0BE3ADF19CDF3E1D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 5D1CCD68EE2C0EBD4B698186 /* Assets.xcassets */; };
 		A060F1E25FAF6195785B1584 /* SSH.swift in Sources */ = {isa = PBXBuildFile; fileRef = 081F3E340DF7BE89273EB998 /* SSH.swift */; };
+		A6902BAA88B4FBF7431C6178 /* ConversationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9F94A87AB40FF8DB634C821 /* ConversationView.swift */; };
 		A9DD944A432A48B2729D8489 /* Chat.swift in Sources */ = {isa = PBXBuildFile; fileRef = F913AD60898001442C9A9FD1 /* Chat.swift */; };
+		C2C6730ECCFA909B431C898A /* Composer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A83C4F71E4DA5FA56EEB3B8 /* Composer.swift */; };
+		C67E51931FE648C38762AB8F /* Dictation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2EB6D026AFDB120FEDE14CEF /* Dictation.swift */; };
 		C7FC4F84A3DD9FA0871E8B64 /* NIOCore in Frameworks */ = {isa = PBXBuildFile; productRef = 778C3220DE94BD3B9F15DF75 /* NIOCore */; };
+		CB94C10B017942ACF69B31AA /* ChatTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 03B8F3402B08DD3681EF907A /* ChatTests.swift */; };
+		CC5B410EBBB926DE4A425BA8 /* ChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10DEC0F5753BDC0DDF8FD2D5 /* ChatView.swift */; };
 		CE862A0EA786E1C399828CA2 /* NIOPosix in Frameworks */ = {isa = PBXBuildFile; productRef = 849C57EC020B7D5B234E42B6 /* NIOPosix */; };
 		FA7C9141EF69FBFA23AD67FA /* Conversation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9EDC39672F19FFD11671D2FC /* Conversation.swift */; };
 		FE07E79D852A48DDDDF86B3C /* ProtocolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87623A8EA7E3090D94852F80 /* ProtocolTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
+		18ECF3B23CD037E076E28A9B /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 2D191C6402168C78E07E2757 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = E56DED63E93E56A70913AE7F;
+			remoteInfo = Mallee;
+		};
 		26F1A3AC2994CD883B6626F5 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 2D191C6402168C78E07E2757 /* Project object */;
@@ -30,40 +44,28 @@
 		};
 /* End PBXContainerItemProxy section */
 
-/* Begin PBXCopyFilesBuildPhase section */
-		5DA9B8B6BB7A26DBF93B436B /* Embed Frameworks */ = {
-			isa = PBXCopyFilesBuildPhase;
-			buildActionMask = 2147483647;
-			dstPath = "";
-			dstSubfolderSpec = 10;
-			files = (
-				64BAFBF2C31EAE6221A861C4 /* Mallee.framework in Embed Frameworks */,
-			);
-			name = "Embed Frameworks";
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-/* End PBXCopyFilesBuildPhase section */
-
 /* Begin PBXFileReference section */
+		03B8F3402B08DD3681EF907A /* ChatTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatTests.swift; sourceTree = "<group>"; };
 		081F3E340DF7BE89273EB998 /* SSH.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSH.swift; sourceTree = "<group>"; };
-		0D92284F627E140F18D37124 /* Mallee.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Mallee.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+		0A83C4F71E4DA5FA56EEB3B8 /* Composer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Composer.swift; sourceTree = "<group>"; };
+		10DEC0F5753BDC0DDF8FD2D5 /* ChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatView.swift; sourceTree = "<group>"; };
+		2EB6D026AFDB120FEDE14CEF /* Dictation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Dictation.swift; sourceTree = "<group>"; };
+		30AE0690393BEB501F9DAF4C /* MalleeUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = MalleeUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		31E054AF4A85D6C1B9DB2E19 /* Protocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Protocol.swift; sourceTree = "<group>"; };
 		33CCD25589B51B45CE6DB18A /* Machine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Machine.swift; sourceTree = "<group>"; };
+		4BF000DCE42C795AB9E778B5 /* Mallee.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Mallee.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		52E9CB3731E5E002FC642432 /* Steps.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Steps.swift; sourceTree = "<group>"; };
+		554BDBFDC483C44A53D61ED5 /* Grove.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = Grove.png; sourceTree = "<group>"; };
+		5D1CCD68EE2C0EBD4B698186 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		87623A8EA7E3090D94852F80 /* ProtocolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProtocolTests.swift; sourceTree = "<group>"; };
 		9EDC39672F19FFD11671D2FC /* Conversation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Conversation.swift; sourceTree = "<group>"; };
 		B451C351C67D341AB751B158 /* MalleeTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = MalleeTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		B9F94A87AB40FF8DB634C821 /* ConversationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationView.swift; sourceTree = "<group>"; };
+		CA5F8F14366997020400D06D /* MalleeApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MalleeApp.swift; sourceTree = "<group>"; };
 		F913AD60898001442C9A9FD1 /* Chat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Chat.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
-		71D9BAA1957BA6976B32F53E /* Frameworks */ = {
-			isa = PBXFrameworksBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-				3BF4FDC77E844E58CA4FBE65 /* Mallee.framework in Frameworks */,
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
 		B80F2F2240F57EE4D8408B2A /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
@@ -80,20 +82,37 @@
 		0B74F83880E4291379987003 /* Mallee */ = {
 			isa = PBXGroup;
 			children = (
+				5D1CCD68EE2C0EBD4B698186 /* Assets.xcassets */,
 				F913AD60898001442C9A9FD1 /* Chat.swift */,
+				10DEC0F5753BDC0DDF8FD2D5 /* ChatView.swift */,
+				0A83C4F71E4DA5FA56EEB3B8 /* Composer.swift */,
 				9EDC39672F19FFD11671D2FC /* Conversation.swift */,
+				B9F94A87AB40FF8DB634C821 /* ConversationView.swift */,
+				2EB6D026AFDB120FEDE14CEF /* Dictation.swift */,
+				554BDBFDC483C44A53D61ED5 /* Grove.png */,
 				33CCD25589B51B45CE6DB18A /* Machine.swift */,
+				CA5F8F14366997020400D06D /* MalleeApp.swift */,
 				31E054AF4A85D6C1B9DB2E19 /* Protocol.swift */,
 				081F3E340DF7BE89273EB998 /* SSH.swift */,
+				52E9CB3731E5E002FC642432 /* Steps.swift */,
 			);
 			path = Mallee;
+			sourceTree = "<group>";
+		};
+		1BCF1158B2866C75F9766CD0 /* MalleeUITests */ = {
+			isa = PBXGroup;
+			children = (
+				03B8F3402B08DD3681EF907A /* ChatTests.swift */,
+			);
+			path = MalleeUITests;
 			sourceTree = "<group>";
 		};
 		59127281435D0C5AFB67BA66 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				0D92284F627E140F18D37124 /* Mallee.framework */,
+				4BF000DCE42C795AB9E778B5 /* Mallee.app */,
 				B451C351C67D341AB751B158 /* MalleeTests.xctest */,
+				30AE0690393BEB501F9DAF4C /* MalleeUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -103,6 +122,7 @@
 			children = (
 				0B74F83880E4291379987003 /* Mallee */,
 				7F504565B2192055A0254740 /* MalleeTests */,
+				1BCF1158B2866C75F9766CD0 /* MalleeUITests */,
 				59127281435D0C5AFB67BA66 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -123,8 +143,6 @@
 			buildConfigurationList = BFE659B7CA9E234AC725812A /* Build configuration list for PBXNativeTarget "MalleeTests" */;
 			buildPhases = (
 				3FD1B04D5855E5F08FAFC98B /* Sources */,
-				71D9BAA1957BA6976B32F53E /* Frameworks */,
-				5DA9B8B6BB7A26DBF93B436B /* Embed Frameworks */,
 			);
 			buildRules = (
 			);
@@ -138,11 +156,30 @@
 			productReference = B451C351C67D341AB751B158 /* MalleeTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
+		C005E047BD0136B6294CAAE7 /* MalleeUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 19A076D753592CFF4700421C /* Build configuration list for PBXNativeTarget "MalleeUITests" */;
+			buildPhases = (
+				93BC49AABD774DD251791008 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				ECFC4559D39365CCA9B80ABD /* PBXTargetDependency */,
+			);
+			name = MalleeUITests;
+			packageProductDependencies = (
+			);
+			productName = MalleeUITests;
+			productReference = 30AE0690393BEB501F9DAF4C /* MalleeUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 		E56DED63E93E56A70913AE7F /* Mallee */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = AF6C140A0E6E959004125D68 /* Build configuration list for PBXNativeTarget "Mallee" */;
 			buildPhases = (
 				D95046E99F6E50413433AC14 /* Sources */,
+				094233A49AC349411898E64C /* Resources */,
 				B80F2F2240F57EE4D8408B2A /* Frameworks */,
 			);
 			buildRules = (
@@ -156,8 +193,8 @@
 				849C57EC020B7D5B234E42B6 /* NIOPosix */,
 			);
 			productName = Mallee;
-			productReference = 0D92284F627E140F18D37124 /* Mallee.framework */;
-			productType = "com.apple.product-type.framework";
+			productReference = 4BF000DCE42C795AB9E778B5 /* Mallee.app */;
+			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
 
@@ -170,6 +207,10 @@
 				TargetAttributes = {
 					3263A4D75E5FA5182CE9F6DF = {
 						ProvisioningStyle = Automatic;
+					};
+					C005E047BD0136B6294CAAE7 = {
+						ProvisioningStyle = Automatic;
+						TestTargetID = E56DED63E93E56A70913AE7F;
 					};
 					E56DED63E93E56A70913AE7F = {
 						ProvisioningStyle = Automatic;
@@ -196,9 +237,22 @@
 			targets = (
 				E56DED63E93E56A70913AE7F /* Mallee */,
 				3263A4D75E5FA5182CE9F6DF /* MalleeTests */,
+				C005E047BD0136B6294CAAE7 /* MalleeUITests */,
 			);
 		};
 /* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		094233A49AC349411898E64C /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				969462DA0BE3ADF19CDF3E1D /* Assets.xcassets in Resources */,
+				3B3C5C1D63CF196BCECCD3AE /* Grove.png in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		3FD1B04D5855E5F08FAFC98B /* Sources */ = {
@@ -209,15 +263,29 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		93BC49AABD774DD251791008 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				CB94C10B017942ACF69B31AA /* ChatTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		D95046E99F6E50413433AC14 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
 				A9DD944A432A48B2729D8489 /* Chat.swift in Sources */,
+				CC5B410EBBB926DE4A425BA8 /* ChatView.swift in Sources */,
+				C2C6730ECCFA909B431C898A /* Composer.swift in Sources */,
 				FA7C9141EF69FBFA23AD67FA /* Conversation.swift in Sources */,
+				A6902BAA88B4FBF7431C6178 /* ConversationView.swift in Sources */,
+				C67E51931FE648C38762AB8F /* Dictation.swift in Sources */,
 				507FAC9C62811B38DA2DFD6F /* Machine.swift in Sources */,
+				20C6D5D18805A18739F57987 /* MalleeApp.swift in Sources */,
 				7EB5C446C96B634633B49BA7 /* Protocol.swift in Sources */,
 				A060F1E25FAF6195785B1584 /* SSH.swift in Sources */,
+				683C0B533313539764BFD2A4 /* Steps.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -229,28 +297,49 @@
 			target = E56DED63E93E56A70913AE7F /* Mallee */;
 			targetProxy = 26F1A3AC2994CD883B6626F5 /* PBXContainerItemProxy */;
 		};
+		ECFC4559D39365CCA9B80ABD /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = E56DED63E93E56A70913AE7F /* Mallee */;
+			targetProxy = 18ECF3B23CD037E076E28A9B /* PBXContainerItemProxy */;
+		};
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		33DAF24D05EAD050E482AAFC /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_IDENTITY = "";
-				CURRENT_PROJECT_VERSION = 1;
-				DEFINES_MODULE = YES;
-				DYLIB_COMPATIBILITY_VERSION = 1;
-				DYLIB_CURRENT_VERSION = 1;
-				DYLIB_INSTALL_NAME_BASE = "@rpath";
-				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_KEY_CFBundleDisplayName = Mallee;
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to your machine over SSH to chat with koala.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Dictate messages to koala.";
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Transcribe your dictation into a draft you can edit before sending.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = dev.mllee.Mallee;
 				SDKROOT = iphoneos;
-				SKIP_INSTALL = YES;
 				TARGETED_DEVICE_FAMILY = "1,2";
-				VERSIONING_SYSTEM = "apple-generic";
+			};
+			name = Release;
+		};
+		3B43482FC6EA528A7848AA46 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.mllee.MalleeUITests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = Mallee;
 			};
 			name = Release;
 		};
@@ -266,8 +355,25 @@
 				PRODUCT_BUNDLE_IDENTIFIER = dev.mllee.MalleeTests;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Mallee.app/Mallee";
 			};
 			name = Release;
+		};
+		61082252BAD588BFA8D42154 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.mllee.MalleeUITests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = Mallee;
+			};
+			name = Debug;
 		};
 		638DB50AC1BB2A81E3B42F88 /* Debug */ = {
 			isa = XCBuildConfiguration;
@@ -349,6 +455,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = dev.mllee.MalleeTests;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Mallee.app/Mallee";
 			};
 			name = Debug;
 		};
@@ -416,28 +523,37 @@
 		F71238CCAA66D937077574FC /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_IDENTITY = "";
-				CURRENT_PROJECT_VERSION = 1;
-				DEFINES_MODULE = YES;
-				DYLIB_COMPATIBILITY_VERSION = 1;
-				DYLIB_CURRENT_VERSION = 1;
-				DYLIB_INSTALL_NAME_BASE = "@rpath";
-				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_KEY_CFBundleDisplayName = Mallee;
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to your machine over SSH to chat with koala.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Dictate messages to koala.";
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Transcribe your dictation into a draft you can edit before sending.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = dev.mllee.Mallee;
 				SDKROOT = iphoneos;
-				SKIP_INSTALL = YES;
 				TARGETED_DEVICE_FAMILY = "1,2";
-				VERSIONING_SYSTEM = "apple-generic";
 			};
 			name = Debug;
 		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		19A076D753592CFF4700421C /* Build configuration list for PBXNativeTarget "MalleeUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				61082252BAD588BFA8D42154 /* Debug */,
+				3B43482FC6EA528A7848AA46 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
 		AF6C140A0E6E959004125D68 /* Build configuration list for PBXNativeTarget "Mallee" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (

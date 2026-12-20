@@ -16,7 +16,7 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "E56DED63E93E56A70913AE7F"
-               BuildableName = "Mallee.framework"
+               BuildableName = "Mallee.app"
                BlueprintName = "Mallee"
                ReferencedContainer = "container:Mallee.xcodeproj">
             </BuildableReference>
@@ -33,7 +33,7 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "E56DED63E93E56A70913AE7F"
-            BuildableName = "Mallee.framework"
+            BuildableName = "Mallee.app"
             BlueprintName = "Mallee"
             ReferencedContainer = "container:Mallee.xcodeproj">
          </BuildableReference>
@@ -47,6 +47,17 @@
                BlueprintIdentifier = "3263A4D75E5FA5182CE9F6DF"
                BuildableName = "MalleeTests.xctest"
                BlueprintName = "MalleeTests"
+               ReferencedContainer = "container:Mallee.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "C005E047BD0136B6294CAAE7"
+               BuildableName = "MalleeUITests.xctest"
+               BlueprintName = "MalleeUITests"
                ReferencedContainer = "container:Mallee.xcodeproj">
             </BuildableReference>
          </TestableReference>
@@ -64,15 +75,16 @@
       debugDocumentVersioning = "YES"
       debugServiceExtension = "internal"
       allowLocationSimulation = "YES">
-      <MacroExpansion>
+      <BuildableProductRunnable
+         runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "E56DED63E93E56A70913AE7F"
-            BuildableName = "Mallee.framework"
+            BuildableName = "Mallee.app"
             BlueprintName = "Mallee"
             ReferencedContainer = "container:Mallee.xcodeproj">
          </BuildableReference>
-      </MacroExpansion>
+      </BuildableProductRunnable>
    </LaunchAction>
    <ProfileAction
       buildConfiguration = "Release"
@@ -80,15 +92,16 @@
       savedToolIdentifier = ""
       useCustomWorkingDirectory = "NO"
       debugDocumentVersioning = "YES">
-      <MacroExpansion>
+      <BuildableProductRunnable
+         runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "E56DED63E93E56A70913AE7F"
-            BuildableName = "Mallee.framework"
+            BuildableName = "Mallee.app"
             BlueprintName = "Mallee"
             ReferencedContainer = "container:Mallee.xcodeproj">
          </BuildableReference>
-      </MacroExpansion>
+      </BuildableProductRunnable>
    </ProfileAction>
    <AnalyzeAction
       buildConfiguration = "Debug">
