@@ -97,7 +97,8 @@ fn tags(html: &str) -> Vec<Tag> {
     const CLOSE_P: [&str; 31] = ["address", "article", "aside", "blockquote", "details", "dialog", "div", "dl", "fieldset", "figcaption", "figure", "footer",
         "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "main", "menu", "nav", "ol", "p", "pre", "section", "table", "ul"];
     const VOID: [&str; 14] = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"];
-    const RAW: [&str; 4] = ["script", "style", "textarea", "title"];
+    // their insides are text, or (a template's) a fragment of their own, no element of the page
+    const RAW: [&str; 5] = ["script", "style", "template", "textarea", "title"];
     let lower = html.to_ascii_lowercase();
     let after = |from: usize, s: &str| lower[from..].find(s).map_or(html.len(), |e| from + e + s.len());
     let name_at = |from: usize| lower[from..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect::<String>();
@@ -202,29 +203,50 @@ fn framed_marks(html: &str) -> Vec<(String, String)> {
     out
 }
 
-/// Stands for a named character reference not decoded here (one character, as a browser reads most).
-const ANY: char = '\u{FFFF}';
+/// Around a named character reference not decoded here, kept as written: to a browser it is one or two
+/// characters, not ASCII, or (a name HTML does not have, as in AT&T;) itself.
+const REF: char = '\u{e000}';
+const FER: char = '\u{e001}';
 
 /// Text as a browser reads it from HTML: its character references decoded (the usual named ones, and numbers;
-/// another name is ANY).
+/// another name kept between REF and FER).
 fn decoded(raw: &str) -> String {
     let (mut out, mut rest) = (String::new(), raw);
     while let Some(i) = rest.find('&') {
         out.push_str(&rest[..i]);
         rest = &rest[i..];
-        let end = rest.char_indices().take(12).find(|&(_, c)| c == ';').map(|(k, _)| k);
+        let end = rest.char_indices().take(40).find(|&(_, c)| c == ';').map(|(k, _)| k);
         let c = end.and_then(|e| match &rest[1..e] {
             "amp" => Some('&'), "lt" => Some('<'), "gt" => Some('>'), "quot" => Some('"'), "apos" => Some('\''), "nbsp" => Some('\u{a0}'),
             n => n.strip_prefix("#x").or_else(|| n.strip_prefix("#X")).and_then(|h| u32::from_str_radix(h, 16).ok())
                 .or_else(|| n.strip_prefix('#').and_then(|d| d.parse().ok())).and_then(char::from_u32)
-                .or_else(|| (!n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric())).then_some(ANY)),
+,
         });
         match (c, end) {
             (Some(c), Some(e)) => { out.push(c); rest = &rest[e + 1..]; }
+            (None, Some(e)) if e > 1 && rest[1..e].chars().all(|c| c.is_ascii_alphanumeric()) => {
+                out.extend([REF].into_iter().chain(rest[..=e].chars()).chain([FER]));
+                rest = &rest[e + 1..];
+            }
             _ => { out.push('&'); rest = &rest[1..]; }
         }
     }
     out + rest
+}
+
+/// Whether text read from the .mled (decoded) is what a browser showed: a reference kept between REF and
+/// FER is itself, or one or two characters that are not ASCII.
+fn shows(ours: &[char], seen: &[char]) -> bool {
+    match ours.split_first() {
+        None => seen.is_empty(),
+        Some((&REF, rest)) => {
+            let k = rest.iter().position(|&c| c == FER).unwrap_or(rest.len());
+            let (name, after) = (&rest[..k], rest.get(k + 1..).unwrap_or_default());
+            (seen.starts_with(name) && shows(after, &seen[name.len()..]))
+                || (1..=2).any(|n| seen.len() >= n && seen[..n].iter().all(|c| !c.is_ascii()) && shows(after, &seen[n..]))
+        }
+        Some((c, rest)) => seen.first() == Some(c) && shows(rest, &seen[1..]),
+    }
 }
 
 /// Text's words, as HTML collapses its whitespace (a no-break space is no whitespace).
@@ -414,13 +436,13 @@ impl Designs {
         let old = &d.html[from..to];
         // the element the browser showed may not be the one the .mled has there (HTML the parser here reads otherwise)
         let (ours, theirs) = (words(&decoded(old)), words(seen));
-        let same = ours.chars().count() == theirs.chars().count() && ours.chars().zip(theirs.chars()).all(|(a, b)| a == b || a == ANY);
-        if !same { return Err(format!("<{name}> there reads differently in the .mled than on the canvas: edit it in the file")); }
+        if !shows(&ours.chars().collect::<Vec<_>>(), &theirs.chars().collect::<Vec<_>>()) { return Err(format!("<{name}> there reads differently in the .mled than on the canvas: edit it in the file")); }
         let new = text.trim_matches([' ', '\t', '\n', '\r', '\x0c']).replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-        if old.trim() == new { return Ok(d); }
+        if old.trim_matches([' ', '\t', '\n', '\r', '\x0c']) == new { return Ok(d); }
         // its text alone replaced: start..end, inside the whitespace around it (all whitespace: kept before it)
-        let start = to - old.trim_start().len();
-        let end = (from + old.trim_end().len()).max(start);
+        const WS: [char; 5] = [' ', '\t', '\n', '\r', '\x0c'];
+        let start = to - old.trim_start_matches(WS).len();
+        let end = (from + old.trim_end_matches(WS).len()).max(start);
         let html = format!("{}{new}{}", &d.html[..start], &d.html[end..]);
         let d = save(&tx, &self.dir, slug, html, by, Some(base))?;
         tx.commit().map_err(|e| e.to_string())?;
@@ -886,10 +908,20 @@ mod tests {
         assert_eq!(element_name(&s.read("open").unwrap().unwrap().html, "f", &[1]).as_deref(), Some("div"));
         assert!(s.set_text("open", "f", &[1], "First", "One", "you", 1).unwrap().html.contains("<div>One</div><div>2 < 3"));
         assert!(s.set_text("open", "f", &[2], "2 < 3 & 4", "2 < 4", "you", 2).unwrap().html.contains("<div>2 &lt; 4</div>"));
-        assert_eq!(decoded("a &amp; b &#x41;&#66; &lt;é&amp &nbsp; &ééééééééééé; &mdash;"), "a & b AB <é&amp \u{a0} &ééééééééééé; \u{ffff}");
+        assert_eq!(decoded("a &amp; b &#x41;&#66; &lt;é&amp &nbsp; &ééééééééééé; &mdash;"), "a & b AB <é&amp \u{a0} &ééééééééééé; \u{e000}&mdash;\u{e001}");
+        let shown = |ours: &str, seen: &str| shows(&decoded(ours).chars().collect::<Vec<_>>(), &seen.chars().collect::<Vec<_>>());
+        assert!(shown("Terms &DoubleRightArrow; FAQ", "Terms ⇒ FAQ") && shown("AT&T; Verizon", "AT&T; Verizon") && !shown("x &zz; y", "x ff y"));
         s.write("ent", "<h1 data-frame=\"f\">Cost &mdash; details</h1>".into(), "you", None).unwrap();
         assert!(s.set_text("ent", "f", &[], "Cost — details", "Cost", "you", 1).is_ok(), "an entity not decoded here stands for what the browser showed");
         assert!(s.set_text("ent", "f", &[], "Price", "x", "you", 2).is_err());
+        // a <template>'s insides are no element of the page: its <hr> closes no <p>
+        s.write("tpl", "<div data-frame=\"f\"><p>Title<template><hr></template></p><div>Price</div></div>".into(), "you", None).unwrap();
+        assert_eq!(element_name(&s.read("tpl").unwrap().unwrap().html, "f", &[1]).as_deref(), Some("div"));
+        assert_eq!(element_name(&s.read("tpl").unwrap().unwrap().html, "f", &[0, 0, 0]), None);
+        // no-break spaces around a text are its own: edited twice, not doubled
+        s.write("nb", "<b data-frame=\"f\">\u{a0}Sale\u{a0}</b>".into(), "you", None).unwrap();
+        s.set_text("nb", "f", &[], "\u{a0}Sale\u{a0}", "\u{a0}Offer\u{a0}", "you", 1).unwrap();
+        assert!(s.set_text("nb", "f", &[], "\u{a0}Offer\u{a0}", "\u{a0}Offer!\u{a0}", "you", 2).unwrap().html.contains(">\u{a0}Offer!\u{a0}</b>"));
         // a stray </p> is an empty <p> to a browser: what follows is where the browser has it, and it is no element to mark
         s.write("stray", "<div data-frame=\"f\"><p>Same<div>Same</div></p><div>Same</div><menu><li>a<menu><li>b</menu></menu></div>".into(), "you", None).unwrap();
         let html = s.read("stray").unwrap().unwrap().html;

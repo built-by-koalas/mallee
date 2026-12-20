@@ -202,7 +202,8 @@ let asked = 0, answered = 0;
 async function fetchDesign(at, quiet = true) {
   const n = ++asked, asking = api(`/api/design?slug=${encodeURIComponent(at)}`);
   // opening a design says what went wrong; a refresh that fails waits for the next
-  const r = await (quiet ? asking.catch(() => null) : asking);
+  // (an error for a design no longer open is no one's)
+  const r = await asking.catch(err => { if (quiet || slug !== at || n < answered) return null; throw err; });
   if (!r || slug !== at || n < answered || (cur?.design.slug === at && r.design.version < cur.design.version)) return null;
   answered = n;
   return r;
@@ -333,12 +334,13 @@ async function send(c) {
   } catch (err) {
     return toast(err.status === 409 ? 'The design changed since you clicked: click the element again, your text comes with you' : err.message);
   } finally { sending = false; }
-  // said: out of the box, whatever answer comes
-  if (opened === o) world.querySelector('.thread textarea').value = '';
+  // said: out of the box, whatever answer comes (unless more was typed meanwhile)
+  const box = opened === o && world.querySelector('.thread textarea');
+  if (box && box.value.trim() === text) box.value = '';
   const r = await fetchDesign(at);
   if (r) cur = r;
   // no answer: another design open, or a later answer (asked after this was said, so with it) drawn already
-  else if (slug !== at) return;
+  else if (slug !== at || !cur) return;
   // a new comment's thread opens on the mark it was given
   if (opened === o && id) { const n = cur.comments.find(c => c.id === id); opened = n && { frame: n.frame, mark: n.mark }; }
   draw();
@@ -406,7 +408,7 @@ async function copy() {
   const clean = n => {
     if (n.localName === 'script') return '';
     n.querySelectorAll('script').forEach(s => s.remove());
-    n.querySelectorAll('template').forEach(t => clean(t.content));
+    for (const t of [n, ...n.querySelectorAll('template')]) if (t.content) clean(t.content);
     for (const e of n.nodeType === 1 ? [n, ...n.querySelectorAll('*')] : n.querySelectorAll('*')) for (const a of [...e.attributes])
       if (a.name === 'data-c' || a.name === 'srcdoc' || a.name.startsWith('on') || /^\s*javascript:/i.test(a.value)) e.removeAttribute(a.name);
     return n.outerHTML;
@@ -437,12 +439,12 @@ function editText(h) {
   // as it reads: its whitespace collapsed unless the element keeps it (a <pre>); a no-break space kept
   const was = /^pre|break-spaces/.test(cs.whiteSpace) ? h.node.textContent : h.node.textContent.replace(/[ \t\n\r\f]+/g, ' ').replace(/^ | $/g, '');
   // a draft refused comes back on the same element of the same design alone (and is checked against what it shows)
-  const back = carried && carried.at === slug && carried.frame === h.frame && String(carried.path) === String(h.path);
+  const back = carried && carried.at === slug && carried.frame === h.frame && String(carried.path) === String(h.path) && carried.was === was;
   ta.value = back ? carried.text : was; carried = null;
   let done = false;
   const finish = async keep => {
     if (done) return;
-    done = true; ta.remove(); h.node.style.visibility = shown;
+    done = true; ta.remove(); h.node.style.setProperty('visibility', ...shown);
     const text = ta.value.replace(/^[ \t\n\r\f]+|[ \t\n\r\f]+$/g, '');
     if (!keep || text === was || slug !== o.at) return;
     if (!text) return toast('A text cannot be empty: there is nothing left to click on');
@@ -451,7 +453,7 @@ function editText(h) {
     catch (err) {
       textSaving = false;
       // what was typed comes along to the next text clicked
-      if (err.status === 409) carried = { at: o.at, frame: o.frame, path: o.path, text };
+      if (err.status === 409) carried = { at: o.at, frame: o.frame, path: o.path, was, text };
       return toast(err.status === 409 ? 'The design changed while you typed: click the text again, your text comes back to it' : err.message);
     }
     await reload(o.at).finally(() => { textSaving = false; });
@@ -460,11 +462,12 @@ function editText(h) {
     if (e.key === 'Escape') { e.stopPropagation(); finish(false); }
     else if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); finish(true); }
   };
-  ta.onblur = () => finish(true);
+  // a draft brought back is saved by Enter alone: clicking away from it is no yes
+  ta.onblur = () => finish(!back);
   h.el.append(ta);
   // its own text out of sight while edited over (a descender reaches past its box)
-  const shown = h.node.style.visibility;
-  h.node.style.visibility = 'hidden';
+  const shown = [h.node.style.getPropertyValue('visibility'), h.node.style.getPropertyPriority('visibility')];
+  h.node.style.setProperty('visibility', 'hidden', 'important');
   ta.focus(); ta.select();
 }
 
@@ -479,6 +482,7 @@ function showDraft(f) {
   if (!d) { d = document.createElement('div'); d.className = 'draft'; world.append(d); }
   Object.assign(d.style, { left: `${f.x}px`, top: `${f.y}px`, width: `${f.width}px`, height: `${f.height}px` });
 }
+let adding = false;
 function nameFrame(f) {
   document.querySelector('.ask:not([inert])')?.remove();
   const taken = new Set((cur?.frames || []).map(f => f.name));
@@ -490,12 +494,13 @@ function nameFrame(f) {
 
   const box = world.querySelector(':scope > .draft'), close = () => { a.remove(); box?.remove(); };
   const add = async () => {
-    // once: Add or Cancel do nothing while it is sent
-    if (a.inert) return;
-    a.inert = true;
+    // once: Add or Cancel do nothing while it is sent, and no other frame is drawn
+    if (adding) return;
+    adding = a.inert = true;
     const name = a.querySelector('input').value.trim();
     try { await api('/api/design/frame', { slug: o.at, name, ...f, base: o.base }); }
     catch (err) { a.inert = false; return toast(err.status === 409 ? 'The design changed meanwhile: draw it again' : err.message); }
+    finally { adding = false; }
     close();
     if (slug === o.at) { use('select'); reload(o.at); }
   };
@@ -503,11 +508,11 @@ function nameFrame(f) {
   a.querySelector('[data-drop]').onclick = () => a.inert || close();
   a.querySelector('input').onkeydown = e => { if (e.key === 'Enter') add(); if (e.key === 'Escape') { e.stopPropagation(); close(); } };
   document.body.append(a);
-  // beside the box, else on its left; never out of the window
-  const r = box.getBoundingClientRect(), c = a.getBoundingClientRect();
+  // beside the box, else on its left; never out of the window, nor under the top bar or the toolbar
+  const r = box.getBoundingClientRect(), c = a.getBoundingClientRect(), bottom = $('#tools').getBoundingClientRect().top - 8;
   const x = r.right + 12 + c.width < innerWidth ? r.right + 12 : r.left - 12 - c.width;
   a.style.left = `${Math.max(8, Math.min(x, innerWidth - c.width - 8))}px`;
-  a.style.top = `${Math.max(52, Math.min(r.top, innerHeight - c.height - 8))}px`;
+  a.style.top = `${Math.max(52, Math.min(r.top, bottom - c.height))}px`;
   a.querySelector('input').select();
 }
 
@@ -537,7 +542,7 @@ async function loadList() {
   return all;
 }
 async function open(s) {
-  slug = s; fitted = false; world.innerHTML = ''; opened = null; picked = null; editors = [];
+  slug = s; fitted = false; world.innerHTML = ''; opened = null; picked = null; editors = []; cur = null;
   document.querySelector('.ask')?.remove();
   history.replaceState(null, '', `?design=${encodeURIComponent(s)}`);
   $('#pick').value = s;
@@ -545,14 +550,14 @@ async function open(s) {
   if (!r) return;
   cur = r; draw(); readEditors();
 }
-function fail(t) { world.innerHTML = ''; $('#empty').hidden = false; $('#empty').innerHTML = `<div>${t}</div>`; }
+function fail(t) { document.querySelector('.ask')?.remove(); world.innerHTML = ''; $('#empty').hidden = false; $('#empty').innerHTML = `<div>${t}</div>`; }
 
 // ---- pan and zoom: drag the canvas, scroll to move, pinch or ⌘/⌃ scroll to zoom where the pointer is ----
 // a press that does not move is a click: on an element, a comment; on a pin, its thread
 let drag = null;
 view.addEventListener('pointerdown', e => {
   if (e.button > 1 || e.target.closest('.thread, .ask, .edit')) return;
-  drag = { x: e.clientX - px, y: e.clientY - py, down: e, moved: false, from: tool === 'frame' && cur && e.button === 0 && !e.target.closest('.pin') && !document.querySelector('.ask[inert]') && spot(e) };
+  drag = { x: e.clientX - px, y: e.clientY - py, down: e, moved: false, from: tool === 'frame' && cur && e.button === 0 && !e.target.closest('.pin') && !adding && spot(e) };
   view.setPointerCapture(e.pointerId);
 });
 view.addEventListener('pointermove', e => {
