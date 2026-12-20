@@ -86,12 +86,15 @@ For koala’s own write-in option, send `answer` with `question` and `text` inst
 | `mallee sub wait [<name>…] [--timeout s]` | Wait until a sub replies or asks something |
 | `mallee sub ask <name> "<more>"` | Send its next message |
 | `mallee sub answer <name> <n \| words>` | Answer its question |
+| `mallee sub reply <name>` | Answer a specific question with JSON on stdin |
 | `mallee sub read <name>` · `mallee sub screen <name>` | Read its reply or see its terminal |
 | `mallee sub interrupt <name>` · `mallee sub stop <name>` | Cancel the current turn or end the sub |
 | `mallee sub pass <from> <to> "<note>"` | Hand one's reply to another |
 | `mallee sub board [add \| give \| take \| done]` | Share tasks between you and your subs |
 
 Pick a short task name such as `relay-tests`. Otherwise Mallee uses the last part of the requested branch, then the first few words of the task, then the agent kind. Names are 1–16 lowercase ASCII letters, digits and single internal hyphens, starting with a letter. `koala` and ID spellings are reserved. A compare such as `mallee sub start claude,codex --name save "Check retries"` starts `save-claude` and `save-codex`.
+
+For two models of the same agent, omit `--name` or start them separately. On Herdr, `t<hex>` and `st<hex>` also identify terminals.
 
 Use the full name from any checkout on the same server, including for nested subs. Automatic duplicates get `-2`, `-3` and so on. A taken explicit name is an error. A new task in a reused conversation keeps its name. Stopping or renaming releases the old name.
 

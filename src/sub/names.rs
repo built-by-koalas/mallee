@@ -5,17 +5,20 @@ use std::sync::{Arc, Barrier, Mutex, OnceLock};
 
 const LIMIT: usize = 16;
 
-fn valid(name: &str) -> bool {
+fn valid(name: &str, hc: bool) -> bool {
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     name.len() <= LIMIT && name.starts_with(|c: char| c.is_ascii_lowercase())
         && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         && !name.ends_with('-') && !name.contains("--") && name != "koala"
         && !name.strip_prefix('s').is_some_and(digits)
-        && !name.strip_prefix('s').unwrap_or(name).strip_prefix('t').is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        && !(hc && name.strip_prefix('s').unwrap_or(name).strip_prefix('t').is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit())))
 }
 
 pub(super) fn check(name: &str) -> Result<(), String> {
-    if valid(name) { Ok(()) } else { Err(format!("invalid sub name {name:?}: use 1–{LIMIT} lowercase letters, digits and single hyphens, starting with a letter (koala and IDs are reserved)")) }
+    let hc = mux::through_hc();
+    if valid(name, hc) { return Ok(()); }
+    let ids = if hc { "s123, t<hex> and st<hex>" } else { "s123" };
+    Err(format!("invalid sub name {name:?}: use 1–{LIMIT} lowercase letters, digits and single hyphens, starting with a letter (koala and IDs like {ids} are reserved)"))
 }
 
 fn stem(task: &str, branch: &str, agent: &str) -> String {
@@ -35,7 +38,8 @@ fn stem(task: &str, branch: &str, agent: &str) -> String {
         }
         base.push_str(&word[..word.len().min(LIMIT)].to_ascii_lowercase());
     }
-    if valid(&base) { base } else if valid(agent) { agent.into() } else { "task".into() }
+    let hc = mux::through_hc();
+    if valid(&base, hc) { base } else if valid(agent, hc) { agent.into() } else { "task".into() }
 }
 
 pub(super) fn suffix(base: &str, tail: &str) -> String {
@@ -46,7 +50,7 @@ pub(super) fn suffix(base: &str, tail: &str) -> String {
 // A pre-name pane has no saved claim. Its own number keeps the alias stable when siblings close.
 pub(crate) fn legacy(p: &Pane) -> String {
     let id = p.id.trim_start_matches('%');
-    let tail = if id.len() <= 10 && id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+    let tail = if !id.is_empty() && id.len() <= 10 && id.bytes().all(|b| b.is_ascii_alphanumeric()) {
         id.to_ascii_lowercase()
     } else {
         use sha2::{Digest, Sha256};
@@ -117,9 +121,17 @@ pub(super) fn with_claim<T>(member: Option<Preparing>, open: impl FnOnce() -> Re
     open()
 }
 
+fn by_id<'a>(panes: &'a [Pane], key: &str) -> Option<&'a Pane> {
+    let raw = mux::pane_of(key);
+    panes.iter().find(|p| !p.parent.is_empty() && (p.id == key || p.id == raw || super::id_of(&p.id) == key))
+}
+
+fn by_name<'a>(panes: &'a [Pane], key: &str) -> impl Iterator<Item = &'a Pane> {
+    panes.iter().filter(move |p| !p.parent.is_empty() && !key.is_empty() && p.name == key)
+}
+
 fn taken(panes: &[Pane], name: &str) -> bool {
-    let id = mux::pane_of(name);
-    panes.iter().any(|p| !p.parent.is_empty() && (p.name == name || p.id == id || super::id_of(&p.id) == name))
+    by_id(panes, name).is_some() || by_name(panes, name).next().is_some()
 }
 
 pub(super) fn available(panes: &[Pane], name: &str) -> Result<(), String> {
@@ -147,10 +159,8 @@ pub(super) fn set(pane: &str, name: &str) -> Result<(), String> {
 }
 
 pub(super) fn resolve<'a>(panes: &'a [Pane], key: &str) -> Result<&'a Pane, String> {
-    let pane = mux::pane_of(key);
-    let subs = panes.iter().filter(|p| !p.parent.is_empty());
-    if let Some(p) = subs.clone().find(|p| p.id == pane || super::id_of(&p.id) == key) { return Ok(p); }
-    let mut matches = subs.filter(|p| !key.is_empty() && p.name == key);
+    if let Some(p) = by_id(panes, key) { return Ok(p); }
+    let mut matches = by_name(panes, key);
     let p = matches.next().ok_or_else(|| format!("no sub {key}: mallee sub list --all says which there are"))?;
     if matches.next().is_some() { return Err(format!("ambiguous sub name {key}: use its id from mallee sub list --all --json")); }
     Ok(p)
@@ -171,13 +181,18 @@ mod tests {
         for key in ["st5f", "t5f", "tests"] { assert_eq!(resolve(&panes, key).unwrap().id, "t5f"); }
         assert_eq!(resolve(&panes, "sshop:claude-k1").unwrap().name, "pass");
         assert_eq!(resolve(&panes, "s13").unwrap().name, "docs");
+        assert_eq!(resolve(&panes, "13").unwrap().name, "docs");
         for key in ["s1", "sav", "unknown", ""] { assert!(resolve(&panes, key).is_err()); }
         assert!(resolve(&[sub("%1", "same"), sub("%2", "same")], "same").unwrap_err().contains("ambiguous"));
     }
 
     #[test]
     fn names_fit_and_collisions_never_reassign_a_sibling() {
-        for bad in ["", "s124", "%124", "124", "st5f", "t5f", "koala", "-x", "x-", "x--y", "A", "a/b", "x\ny", "12345678901234567", "abcdefghijklmnopq"] { assert!(!valid(bad), "{bad}"); }
+        for bad in ["", "s124", "%124", "124", "koala", "-x", "x-", "x--y", "A", "a/b", "x\ny", "12345678901234567", "abcdefghijklmnopq"] { assert!(!valid(bad, false), "{bad}"); }
+        for word in ["tab", "tea", "tdd", "std", "t5f", "st5f"] {
+            assert!(valid(word, false) && !valid(word, true), "{word} is an ID only on hc");
+        }
+        assert!(valid(&legacy(&sub("%", "")), false));
         assert_eq!(stem("/goal Fix flaky save test", "", "agy"), "fix-flaky-save");
         assert_eq!(stem("Task", "team/relay-tests", "agy"), "relay-tests");
         assert_eq!(stem("You are the lead on GitHub issue #41.", "", "agy"), "issue-41");

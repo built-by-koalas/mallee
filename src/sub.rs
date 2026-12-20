@@ -13,6 +13,7 @@ const HELP: &str = "mallee sub start <agent>[,<agent>…] [--name <name>] [--mod
     Reuse an idle conversation or start one named from the branch or task.
     --new and --name start fresh. Compare starts each agent on the same task,
     e.g. claude,codex --name save gives save-claude and save-codex.
+    Use different kinds with --name, or omit it to compare two models of one kind.
     Specify models as claude:opus,codex:gpt-6-luna.
     --worktree creates a separate branch and checkout. --on runs it on a
     machine Mallee reaches, reusing and keeping a checkout already there.
@@ -21,12 +22,14 @@ Names are exact across folders on this server. Use 1–16 lowercase letters,
 digits and single internal hyphens, starting with a letter. IDs and koala
 are reserved. Automatic clashes get -2, -3, etc. Explicit names must be free.
 Every name below also accepts a pane ID such as s124. Get IDs with list --json.
+On hc, t<hex> and st<hex> are terminal IDs too.
 
 mallee sub list [--all] [--json]           your subs here, or every folder's with --all
 mallee sub rename <name> <new-name>        change a live name, keeping its ID and thread
 mallee sub wait [<name>…] [--timeout s]    wait for replies or a question (default 540 s)
 mallee sub ask <name> <words…>             tell a sub more as its next turn
 mallee sub answer <name> <n | words…>      answer by option number or in your own words
+mallee sub reply <name>                    answer a specific question using JSON on stdin
 mallee sub interrupt <name>                stop the current turn and leave the sub running
 mallee sub board [add <task…> | give <n> <name> | take [n] | done <n> [result…]]
                                           share tasks with your subs in the sidebar
@@ -116,8 +119,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             // --all: every folder's subs, each said with its folder
             let all = rest.iter().any(|a| a == "--all");
             let panes = mux::try_all_panes()?;
-            let (space, me) = (tmux::session(&root), me());
-            let mut mine: Vec<_> = panes.iter().filter(|p| !p.parent.is_empty() && (all || (p.session == space && (me.is_empty() || p.parent == me)))).cloned().collect();
+            let mut mine = subs(&panes, &root, all);
             let parent = |p: &mux::Pane| panes.iter().find(|x| x.id == p.parent);
             if rest.iter().any(|a| a == "--json") {
                 // an agent that does not say its session (agy, no hook): its thread found, and kept
@@ -267,9 +269,9 @@ pub(crate) fn replace(old: &str, new: &str, model: &str) -> Result<(), String> {
 }
 
 /// The subs of the agent running this (every sub, run from no agent's pane).
-fn mine(root: &str) -> Vec<mux::Pane> {
-    let me = me();
-    mux::panes(root).into_iter().filter(|p| !p.parent.is_empty() && (me.is_empty() || p.parent == me)).collect()
+fn subs(panes: &[mux::Pane], root: &str, all: bool) -> Vec<mux::Pane> {
+    let (space, me) = (tmux::session(root), me());
+    panes.iter().filter(|p| !p.parent.is_empty() && (all || (p.session == space && (me.is_empty() || p.parent == me)))).cloned().collect()
 }
 
 /// IDs and names work from any checkout, including koala's own folder.
@@ -323,7 +325,7 @@ fn board(root: &str, rest: &[String]) -> Result<(), String> {
     let f = board::file(root);
     let num = |w: Option<&String>| w.and_then(|w| w.trim_start_matches('#').parse::<u32>().ok());
     let (cmd, words) = match rest.split_first() {
-        None => return Ok(println!("{}", board::said(&board::read(&f), &mux::all_panes()))),
+        None => return Ok(println!("{}", board::said(&board::read(&f), &mux::try_all_panes()?))),
         Some((c, w)) => (c.as_str(), w),
     };
     let finish = |n: u32| format!("when it is done: mallee sub board done {n} \"<what it came to, in one line>\"");
@@ -348,7 +350,7 @@ fn board(root: &str, rest: &[String]) -> Result<(), String> {
         "take" => {
             let me = me();
             let by = if me.is_empty() { "you".to_string() } else { id_of(&me) };
-            let t = board::take(&f, num(words.first()), &by, &mux::all_panes())?;
+            let t = board::take(&f, num(words.first()), &by, &mux::try_all_panes()?)?;
             println!("task {}: {}\n{}", t.n, t.what, finish(t.n));
         }
         "done" => {
@@ -513,7 +515,7 @@ fn start(root: &str, rest: &[String], group: Option<names::Preparing>) -> Result
     }
     // a sub of yours of that agent (and model, where one is named) at rest, its last reply told: it takes the task
     let compare = group.is_some();
-    if !new && !compare && let Some(p) = mine(root).into_iter().find(|p| p.agent == *agent && idle(p) && (model.is_empty() || tag(&p.id, "model") == model)) {
+    if !new && !compare && let Some(p) = subs(&mux::try_all_panes()?, root, false).into_iter().find(|p| p.agent == *agent && idle(p) && (model.is_empty() || tag(&p.id, "model") == model)) {
         assign(&p, &task)?;
         tell(&p, &task)?;
         let _ = writeln!(out, "{} {} was idle and took the task (its conversation goes on; --new starts another); mallee sub wait {} for its reply", p.name, agent, p.name);
@@ -976,7 +978,7 @@ fn wait(root: &str, rest: &[String]) -> Result<(), String> {
     }
     // none named: each of yours with something still to come (one idle, its reply told, is not waited for)
     let mut left: Vec<mux::Pane> = if ids.is_empty() {
-        mine(root).into_iter().filter(|p| !idle(p)).collect()
+        subs(&mux::try_all_panes()?, root, false).into_iter().filter(|p| !idle(p)).collect()
     } else {
         let panes = mux::try_all_panes()?;
         let mut seen = std::collections::HashSet::new();
@@ -996,11 +998,13 @@ fn wait(root: &str, rest: &[String]) -> Result<(), String> {
     // a question told before, still unanswered: said again at the end, and the others waited for meanwhile
     let mut known: Vec<String> = Vec::new();
     while !left.is_empty() {
+        // A question can return early. Refresh every sibling's hint first.
+        for p in &mut left {
+            let name = tag(&p.id, "name");
+            if !name.is_empty() { p.name = name; }
+        }
         let mut i = 0;
         while i < left.len() {
-            // Keep waiting on the original pane through a rename.
-            let name = tag(&left[i].id, "name");
-            if !name.is_empty() { left[i].name = name; }
             if let Some((key, out)) = watches[i].step(root, &left[i], &left[i].name) {
                 if key.contains(":asks:") && tag(&left[i].id, "reported") == key {
                     known.push(format!("{} {} still asks, as told before: {}", left[i].name, left[i].agent, out.lines().nth(1).unwrap_or("")));
@@ -1196,8 +1200,11 @@ pub fn watch(root: String, shown: impl Fn() -> String, on: impl Fn(String, Strin
                 (_, b) => b.clone(),
             };
             let from = tag(&p.id, "from");
-            let from = if from.is_empty() { from } else {
-                panes.iter().find(|q| id_of(&q.id) == from).map(|q| q.name.clone()).unwrap_or_else(|| tag(&p.id, "from_name"))
+            let from = if from.is_empty() { from } else if let Some(q) = panes.iter().find(|q| id_of(&q.id) == from) {
+                q.name.clone()
+            } else {
+                let last = tag(&p.id, "from_name");
+                if last.is_empty() { from } else { last }
             };
             list.push(Tab {
                 pane: p.id.clone(), pid: p.pid, agent: p.agent.clone(), name: p.name.clone(), task: p.task.clone(),

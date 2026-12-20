@@ -34,6 +34,8 @@ def named_subs(root):
     assert "taken" in sub("rename", sid, "test-relay", ok=False)
     sub("stop", "test-relay")
     assert listed() == {"test-relay-2": sid}
+    sub("rename", sid, "tab")  # a word in tmux, an address in hc
+    assert listed() == {"tab": sid}
     sub("rename", sid, "retry")
     assert listed() == {"retry": sid}
     sub("ask", "test-relay-2", "wrong", ok=False)
@@ -47,7 +49,10 @@ def named_subs(root):
     assert "taken" in sub("start", "claude,pi", "--name", "search", "Check retry", ok=False)
     sub("start", "claude,claude", "--name", "repeat", "Check retry", ok=False)
     assert set(listed()) == {"retry", "search-pi"}
-    sub("stop", "search-pi")
+    other = listed()["search-pi"]
+    assert "search-pi" in sub("pass", sid, "search-pi", "Do the review")
+    sub("interrupt", other)
+    sub("stop", other)
     env["TMUX_PANE"] = pane
     started = sub("start", "claude,pi", "--name", "save", "Check retry")
     assert "save-claude claude started" in started and "save-pi pi started" in started
@@ -56,8 +61,13 @@ def named_subs(root):
     assert set(listed()) == {"retry", "save-claude", "save-pi"}
     assert sub("list", "--all").count("(under retry)") == 2
     sub("board", "add", "Coverage")
-    sub("board", "give", "1", "retry")
-    sub("rename", "retry", "coverage")
+    # A pane that predates names has just a task. Reassignment must pin its alias.
+    subprocess.run(["tmux", "-S", env["MALLEE_MUX_TMUX_SOCKET"], "set-option", "-pu", "-t", pane, "@mallee_name"], env=env, check=True)
+    old = "test-relay-" + sid[1:]
+    assert listed()[old] == sid
+    sub("board", "give", "1", old)
+    assert listed()[old] == sid
+    sub("rename", old, "coverage")
     assert "coverage claude" in sub("board")
     assert json.loads((repo / ".mallee-board.json").read_text())[0]["by"] == sid
     sub("stop", sid)
