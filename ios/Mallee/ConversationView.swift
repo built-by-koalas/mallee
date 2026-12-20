@@ -67,7 +67,8 @@ struct ConversationView: View {
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
                 .defaultScrollAnchor(atEnd ? .bottom : .top, for: .sizeChanges)
                 .defaultScrollAnchor(.top, for: .alignment)
-                .onChange(of: chat.transcript.turns.count, initial: true) {
+                // Markdown finishes off the main actor. Its final height can change after replay.
+                .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, _ in
                     if atEnd { proxy.scrollTo("bottom", anchor: .bottom) }
                 }
                 .onChange(of: area.size.height) {
@@ -75,7 +76,7 @@ struct ConversationView: View {
                 }
                 .onScrollPhaseChange { _, phase, context in
                     if phase == .interacting { atEnd = false }
-                    if phase == .idle {
+                    if phase == .idle && !atEnd {
                         atEnd = context.geometry.contentSize.height - context.geometry.visibleRect.maxY < 60
                     }
                 }
