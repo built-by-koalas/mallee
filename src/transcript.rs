@@ -100,6 +100,18 @@ pub struct ToolCounts {
     pub edits: bool,
 }
 
+pub fn tool_skipped(t: &Turn) -> bool {
+    matches!(t.status.as_str(), "rejected" | "interrupted")
+}
+
+/// Codex can record the wrapper without an extractable shell command.
+pub fn tool_label(t: &Turn) -> &str {
+    match t.text.as_str() {
+        "Used exec" | "Used exec_command" | "Used shell_command" => "Ran a command",
+        text => text,
+    }
+}
+
 pub fn tool_counts(steps: &[&Turn]) -> ToolCounts {
     let mut kinds: Vec<(String, usize)> = Vec::new();
     let (mut add, mut del, mut failed, mut thought, mut edits) = (0u64, 0u64, 0, false, false);
@@ -117,12 +129,12 @@ pub fn tool_counts(steps: &[&Turn]) -> ToolCounts {
             count("showed".into());
             continue;
         }
-        if matches!(t.status.as_str(), "rejected" | "interrupted") {
+        if tool_skipped(t) {
             count(t.status.clone());
             continue;
         }
         failed += usize::from(t.status == "error");
-        let verb = t.text.split(' ').next().unwrap_or("");
+        let verb = tool_label(t).split(' ').next().unwrap_or("");
         for w in t.text.split(' ') {
             if let Some(n) = w.strip_prefix('+').and_then(|n| n.parse::<u64>().ok()) {
                 add = add.saturating_add(n);
