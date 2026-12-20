@@ -13,7 +13,7 @@ use std::time::Duration;
 pub fn describe(a: &Asks, agent: &str) -> Value {
     let tabs: Vec<_> = a.tabs.iter().filter(|_| !a.ambiguous_tab).map(|(name, done)| json!({"name": name, "done": done})).collect();
     let own = own_key(a, agent);
-    json!({"text": a.text, "options": a.options, "notes": a.notes, "selected": a.selected,
+    json!({"prompt": a.prompt, "text": a.text, "options": a.options, "notes": a.notes, "selected": a.selected,
         "multi": !a.ticked.is_empty(), "ticked": a.ticked, "tabs": tabs, "tab": a.tab,
         "custom": own.is_some(), "write_in": own.and_then(|k| k.parse::<usize>().ok())})
 }
@@ -29,7 +29,7 @@ impl Reply {
     pub fn read(params: &Value, current: &Value) -> Result<Self, String> {
         if let Some(asked) = params.get("question") {
             // A moving cursor or different ticks don't change the question itself.
-            if ["request", "text", "options", "notes", "multi", "tab", "tabs"].iter().any(|&k| asked[k] != current[k]) {
+            if ["request", "prompt", "text", "options", "notes", "multi", "tab", "tabs"].iter().any(|&k| asked[k] != current[k]) {
                 return Err("The question changed. Check the new choices before answering.".into());
             }
         }
@@ -66,6 +66,10 @@ pub(crate) fn changes(a: &Asks, ns: &[u64]) -> Result<Vec<u64>, String> {
 
 /// Ticks, completion marks and the highlighted row can move while answering the same question.
 pub fn same(a: &Asks, b: &Asks) -> bool {
+    a.prompt == b.prompt && same_content(a, b)
+}
+
+fn same_content(a: &Asks, b: &Asks) -> bool {
     a.text == b.text && a.options == b.options && a.notes == b.notes
         && a.numbered == b.numbered && a.keys == b.keys && a.own == b.own && a.across == b.across
         && a.tab == b.tab && a.ambiguous_tab == b.ambiguous_tab && a.ticked.is_empty() == b.ticked.is_empty()
@@ -100,8 +104,13 @@ fn appearance(pane: &str) -> Option<String> {
 /// Never offer a remote choice if the question changed during capture or has no stable identity.
 pub(crate) fn pane_prompt(pane: &str, agent: &str, a: &Asks) -> Option<String> {
     if a.ambiguous_tab { return None; }
+    identity(pane, agent, a)
+}
+
+/// The person can still answer an ambiguous tab locally, where the screen is in front of them.
+fn identity(pane: &str, agent: &str, a: &Asks) -> Option<String> {
     let nonce = appearance(pane)?;
-    current(pane, agent, a).ok()?;
+    parse(pane, agent, &crate::mux::capture(pane)).filter(|now| same_content(a, now))?;
     (appearance(pane)? == nonce).then(|| prompt_id(a, agent, &nonce))
 }
 
@@ -113,6 +122,7 @@ fn prompt_id(a: &Asks, agent: &str, nonce: &str) -> String {
 }
 
 pub(crate) fn current(pane: &str, agent: &str, expected: &Asks) -> Result<Asks, String> {
+    if expected.prompt.is_none() { return Err("Cannot verify this question. Answer it in Terminal.".into()); }
     on_pane(pane, agent, &crate::mux::capture(pane))
         .filter(|a| same(a, expected))
         .ok_or_else(|| "The question changed. Check the agent’s screen.".to_string())
@@ -141,9 +151,9 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
         Ok(())
     };
     let press = |keys: &[&str]| { check()?; crate::mux::keys(pane, keys) };
-    if agent == "codex" && takes_note(expected) { return codex::reply(pane, expected, reply, check); }
     let current = || current(pane, agent, expected);
     let mut a = current()?;
+    if agent == "codex" && takes_note(expected) { return codex::reply(pane, expected, reply, check); }
     let (ns, custom) = match reply {
         Reply::Note(..) => return Err("This question does not take notes".into()),
         Reply::Words(text) if a.ticked.is_empty() => {
@@ -307,6 +317,10 @@ fn two_tabs_can_ask_the_same_question() {
 fn replies_follow_the_question_and_the_final_selection() {
     let mut a = Asks { text: "Where?".into(), options: vec!["Here".into(), "There".into(), "Type something.".into()], ..Default::default() };
     let q = describe(&a, "claude");
+    let replacement = Asks { prompt: Some("new".into()), ..a.clone() };
+    assert!(!same(&a, &replacement));
+    assert!(Reply::read(&json!({"question":q,"n":[1]}), &describe(&replacement, "claude")).is_err());
+    assert!(reply("", "claude", &a, &Reply::Choices(vec![1])).unwrap_err().contains("Terminal"));
     assert_eq!(q["write_in"], 3);
     assert_eq!(Reply::read(&json!({"question":q,"text":"2"}), &q), Ok(Reply::Words("2".into())));
     assert_eq!(Reply::cli("Here, but wait", &a), Ok(Reply::Words("Here, but wait".into())));
@@ -380,6 +394,12 @@ pub(crate) fn on_screen(agent: &str, screen: &str) -> Option<Asks> {
 
 /// What a pane's screen asks; claude's own question as it asked it, where its transcript has it.
 pub fn on_pane(pane: &str, agent: &str, screen: &str) -> Option<Asks> {
+    let mut a = parse(pane, agent, screen)?;
+    a.prompt = identity(pane, agent, &a);
+    Some(a)
+}
+
+fn parse(pane: &str, agent: &str, screen: &str) -> Option<Asks> {
     let mut a = on_screen(agent, screen)?;
     if auto_notice(&a) { return Some(a); }
     if agent == "claude" {

@@ -195,7 +195,7 @@ impl ThreadView {
     fn stage(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
         let c = &mut self.compose;
         let Some(q) = &c.open else { return };
-        if c.sending || c.answered {
+        if c.sending || c.answered || !q.question.verified() {
             return;
         }
         c.stage.choose(&q.question.asks, n);
@@ -221,6 +221,9 @@ impl ThreadView {
             return self.notice("Remove control characters before sending.".into(), cx);
         }
         let action = if let Some(q) = &c.open {
+            if !q.question.verified() {
+                return self.notice("Cannot verify this question. Answer it in Terminal.".into(), cx);
+            }
             let Some(reply) = c.stage.reply(&q.question.asks, &c.words.buf.text) else {
                 let reason = if c.stage.writing { "Type an answer first." } else { "Choose an option first." };
                 return self.notice(reason.into(), cx);
@@ -326,6 +329,12 @@ impl ThreadView {
             "waiting".into()
         };
         let mut body = self.question_heading(&a.text, format!("{name} asks"), "◆", t.wait, &status, t);
+        if !q.question.verified() {
+            for option in &a.options {
+                body = body.child(div().text_color(t.t2).child(option.clone()));
+            }
+            return body.child(div().text_color(t.t3).child("Cannot verify this question. Answer it in Terminal."));
+        }
         let rows = c.stage.own.unwrap_or(0).max(a.options.len());
         for n in 1..=rows {
             let own = c.stage.own == Some(n);

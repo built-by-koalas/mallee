@@ -89,6 +89,7 @@ struct Question: Codable, Hashable {
     let custom: Bool
     let write_in: Int?
     var request: String?
+    var prompt: String?
 
     var title: String {
         guard !tabs.isEmpty else { return "koala asks" }

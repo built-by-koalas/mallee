@@ -30,6 +30,9 @@ use serde::Deserialize;
 #[derive(Deserialize, Default, Debug, Clone, PartialEq)]
 #[serde(default)]
 pub struct Asks {
+    /// Opaque identity of the observed prompt, supplied by the terminal adapter.
+    #[serde(skip)]
+    pub prompt: Option<String>,
     pub text: String,
     pub options: Vec<String>,
     pub selected: u64,

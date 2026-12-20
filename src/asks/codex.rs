@@ -74,7 +74,7 @@ fn card(screen: &str) -> Option<Card> {
 
 pub(super) fn reply(pane: &str, expected: &Asks, reply: &Reply, check: impl Fn() -> Result<(), String>) -> Result<(), String> {
     let press = |keys: &[&str]| { check()?; mux::keys(pane, keys) };
-    let before = card(&mux::capture(pane)).filter(|c| same(&c.shown(), expected))
+    let before = card(&mux::capture(pane)).filter(|c| super::same_content(&c.shown(), expected))
         .ok_or("The Codex question changed. Check Terminal.")?;
     if before.editing { return Err("Finish the open note in Terminal".into()); }
     let (choice, text) = match reply {

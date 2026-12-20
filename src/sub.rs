@@ -965,18 +965,21 @@ pub struct Question {
     pub asks: Asks,
     pub request: Option<String>,
     pub custom: bool,
-    prompt: Option<String>,
 }
 
 impl Question {
+    pub fn verified(&self) -> bool {
+        self.request.as_ref().or(self.asks.prompt.as_ref()).is_some_and(|id| !id.is_empty())
+    }
+
     pub fn same(&self, other: &Self) -> bool {
-        self.request == other.request && self.prompt == other.prompt && asks::same(&self.asks, &other.asks)
+        self.verified() && self.request == other.request && asks::same(&self.asks, &other.asks)
     }
 }
 
 fn stream_question(stream: &str) -> Option<Question> {
     let q = crate::headless::pending(std::path::Path::new(stream))?;
-    Some(Question { asks: crate::headless::asks(&q), request: Some(q.id), custom: q.tool == "AskUserQuestion", prompt: None })
+    Some(Question { asks: crate::headless::asks(&q), request: Some(q.id), custom: q.tool == "AskUserQuestion" })
 }
 
 /// Read the selected agent's actual screen even when its last hook still says busy.
@@ -995,9 +998,8 @@ fn inspect(p: &mux::Pane, question: bool) -> (State, Option<Question>) {
     if !question && hook != State::Idle { return (hook, None); }
     let screen = mux::capture(&p.id);
     if question && let Some(a) = asking(&p.id, &p.agent, &screen) {
-        let prompt = asks::pane_prompt(&p.id, &p.agent, &a);
         let custom = asks::own_key(&a, &p.agent).is_some();
-        return (State::Waiting, Some(Question { asks: a, request: None, custom, prompt }));
+        return (State::Waiting, Some(Question { asks: a, request: None, custom }));
     }
     (screen_state(p, &p.state, &screen, &crate::detail_of(&p.agent, &screen)), None)
 }
@@ -1384,6 +1386,18 @@ mod tests {
             .env("SHELL", "/bin/sh").env("HOME", tmp.path()).output().unwrap();
         assert!(out.status.success(), "{out:?}");
         assert_eq!(std::fs::read_to_string(cwd.join("received")).unwrap(), format!("--model\0a b\0--\0{task}\0"));
+    }
+
+    #[test]
+    fn indistinguishable_questions_are_read_only_without_a_prompt_token() {
+        let q = Question { asks: Asks::default(), request: None, custom: false };
+        assert!(!q.verified() && !q.same(&q));
+        let mut copy = q.clone();
+        copy.asks.prompt = Some("one".into());
+        assert!(copy.same(&copy) && !q.same(&copy));
+        let mut next = copy.clone();
+        next.asks.prompt = Some("two".into());
+        assert!(!copy.same(&next));
     }
 
     #[test]
