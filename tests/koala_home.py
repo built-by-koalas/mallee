@@ -398,6 +398,14 @@ echo "? for shortcuts"
 read -r words
 printf '%s\\n' '{json.dumps(record)}' > "{history}/{label}.jsonl"
 tmux set -p -t "$TMUX_PANE" @mallee_session {label}
+if [ "{label}" = direct ]; then
+    read -r start
+    for question in "Which build?" "Which tests?"; do
+        printf '\\033[2J\\033[H%s\\n❯ 1. Basic\\n  2. All\\nEnter to select · ↑/↓ to navigate · Esc to cancel\\n' "$question"
+        read -r choice
+    done
+    printf '%s' "$choice" > "$HOME/choice"
+fi
 exec sleep 60
 ''')
         tab.keys(label, "Enter")
@@ -426,6 +434,35 @@ exec sleep 60
         replies = [row for row in map(json.loads, output.splitlines()) if isinstance(row, dict) and row.get("id") == 1]
         assert len(replies) == 1 and reason in replies[0].get("error", ""), replies
     print("PASS  phone reconnect distinguishes an occupied koala from a different project")
+
+    # Only the question changes. The pane, worktree and two numbered buttons stay identical.
+    pane = (home / "direct.pane").read_text()
+
+    def press(*keys):
+        subprocess.run(["tmux", "-S", env["MALLEE_MUX_TMUX_SOCKET"], "send-keys", "-t", pane, *keys],
+                       env=env, timeout=5, check=True)
+
+    def prompt(question):
+        here.expect(question)
+        with subprocess.Popen([tui_terminal.BIN, "connect"], cwd=repo, env=env, text=True,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as stream:
+            assert json.loads(stream.stdout.readline()) == {"connect": 1}
+            trees = json.loads(stream.stdout.readline())
+            stream.communicate(timeout=5)
+        return next(w["inbox"]["prompt"] for tree in trees for w in tree["windows"] if w["pane"] == pane)
+
+    press("Enter")
+    old = prompt("Which build?")
+    press("1", "Enter")
+    current = prompt("Which tests?")
+    requests = [dict(id=n, method="inbox-answer", params=dict(worktree="shop", pane=pane, prompt=p, n=n))
+                for n, p in enumerate([old, current], 1)]
+    output = subprocess.check_output([tui_terminal.BIN, "connect", "--koala", "--new"], cwd=repo, env=env,
+                                     input="".join(json.dumps(r) + "\n" for r in requests), text=True, timeout=10)
+    replies = [r for r in map(json.loads, output.splitlines()) if isinstance(r, dict) and "id" in r]
+    assert "question changed" in replies[0]["error"] and "Answered claude" in replies[1]["result"], replies
+    assert (home / "choice").read_text() == "2"
+    print("PASS  the phone can answer only the current question in the same project pane")
 
 
 with tempfile.TemporaryDirectory(prefix="mallee-koala-", dir="/tmp") as folder:
