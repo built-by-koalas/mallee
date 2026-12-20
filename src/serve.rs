@@ -46,7 +46,7 @@ struct TurnEvent<'a> {
     before: Option<bool>,
 }
 
-pub fn run(args: &[String]) -> Result<(), String> {
+pub fn run(args: &[String], project: Option<std::path::PathBuf>) -> Result<(), String> {
     crate::mux::missing()?;
     // mallee's hooks say when the agent works; put in where they are not
     let _ = crate::hooks::ensure();
@@ -65,12 +65,27 @@ pub fn run(args: &[String]) -> Result<(), String> {
     });
     let mut out = BufWriter::new(std::io::stdout().lock());
     let mut said = Said::default();
+    if let Some(dir) = project.clone() {
+        let machines: Vec<_> = mallee_machines::Store::mallee().all()?.into_iter().map(|m| m.name).collect();
+        let projects = crate::alone::projects(&crate::config_file("projects"));
+        say(&mut out, &json!({"connect": crate::alone::CONNECT, "koala": 1, "machines": machines, "projects": projects}));
+        let tx = s.tx.clone();
+        thread::spawn(move || {
+            if let Err(e) = crate::alone::snapshots(&dir.to_string_lossy(), |line| tx.send(Msg::Snapshot(line.into())).is_ok()) {
+                let _ = tx.send(Msg::Failed(e));
+            }
+        });
+    }
     say(&mut out, &json!({"event": "opened", "root": s.root, "branch": s.branch, "agent": s.agent, "model": s.model, "pane": s.pane()}));
     let mut watching = false;
     let mut next = None;
     loop {
         // Drain a batch up to the next request. Its answer must include all earlier events.
         while let Some(msg) = next.take().or_else(|| s.rx.try_recv().ok()) {
+            if let Msg::Snapshot(line) = msg {
+                writeln!(out, "{line}").and_then(|()| out.flush()).map_err(|e| e.to_string())?;
+                continue;
+            }
             if matches!(msg, Msg::Request(_)) {
                 next = Some(msg);
                 break;
@@ -114,6 +129,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
                         s.dirty = true;
                         let result = if matches!(r.method.as_str(), "attach" | "reconnect") && !fresh {
                             Err(format!("{} needs serve --new", r.method))
+                        } else if let Some(dir) = &project && r.method == "inbox-answer" {
+                            inbox_answer(dir, &r.params)
                         } else { ask(&mut s, &r.method, &r.params) };
                         match result {
                             Ok(result) => say(&mut out, &Answer { id: r.id, result }),
@@ -133,6 +150,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
     s.unfollow();
     mallee_mux::tmux::let_go();
     Ok(())
+}
+
+fn inbox_answer(dir: &std::path::Path, p: &Value) -> Result<Value, String> {
+    let field = |key: &str| p[key].as_str().map(str::to_owned).ok_or_else(|| format!("Missing {key}"));
+    let n = p["n"].as_u64().ok_or("Choose a numbered option")?;
+    crate::alone::run(&["inbox-answer".into(), dir.to_string_lossy().into_owned(), field("worktree")?,
+        field("pane")?, field("prompt")?, n.to_string()]).map(Value::String)
 }
 
 fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {

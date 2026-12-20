@@ -24,6 +24,8 @@ use crate::{agents, asks, handoff, hc, live, memory, mux, recap, slash, sub, thr
 pub enum Msg {
     /// One line for serve, or EOF when its caller closes stdin.
     Request(Option<String>),
+    /// A connect snapshot alongside the session events.
+    Snapshot(String),
     /// what the dashboard's reader read of each worktree here
     Details(HashMap<String, Detail>),
     InboxAnswered(String, Result<String, String>),
@@ -124,6 +126,8 @@ pub struct InboxPreview {
     doing: String,
     sign_in: bool,
     question: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prompt: Option<String>,
     options: Vec<String>,
     notes: Vec<String>,
     own: String,
@@ -137,12 +141,13 @@ impl InboxPreview {
         win.working = d.working;
         let mut preview = Self { said: d.said, doing: d.doing, sign_in: d.sign_in, ..Default::default() };
         if let Some(a) = asks::on_pane(&win.pane, &win.agent, &screen) {
-            preview.question = Some(a.text);
             if a.tabs.is_empty() && a.ticked.is_empty() {
+                preview.prompt = Some(asks::prompt_id(&a, &win.agent));
                 preview.options = a.options;
                 preview.notes = a.notes;
                 preview.own = a.own;
             }
+            preview.question = Some(a.text);
         }
         win.inbox = Some(preview);
     }

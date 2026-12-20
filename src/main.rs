@@ -5642,7 +5642,7 @@ mallee [agent] [--here] [--model <m>] [--effort <e>] [--say <words>]  ·  mallee
                      mallee sub <start|wait|ask|answer|read|list|stop> …  ·  mallee thread <list|search|show|resume|why|fork> …  ·  mallee mcp  ·  mallee memory <list|add|rm|suggest> …  ·  mallee popup [list | new <name> | open <name>]  ·  mallee notes [list|read|write|patch|search|history|revert|comment] …  ·  mallee design [list|path|shot|comments|reply] …  ·  mallee agents [--json]  ·  mallee go <worktree>@<machine>  ·  mallee stop\n\
                      mallee context [connect [machine] | list [words…] | show machine key | open machine key | pull machine key --with-files | refresh | disconnect [machine]]\n\
                      mallee machine [list | add <name> <ssh-target> | check <name> | map <name> <folder> | unmap <name>]\n\
-                     mallee worktree rename [<worktree>] <display-name|--clear>  ·  mallee worktree new <branch> [--from <base>]  ·  mallee worktree prefix [<prefix> | --clear]  ·  mallee worktrees [--json] [<dir>]  ·  mallee connect [<dir>]  ·  mallee stack [show|new <name>|go <branch>|restack] [--json]  ·  mallee projects [--json]  ·  mallee env <show|up|down|rm|shell|host …> [-C <worktree>]\n\
+                     mallee worktree rename [<worktree>] <display-name|--clear>  ·  mallee worktree new <branch> [--from <base>]  ·  mallee worktree prefix [<prefix> | --clear]  ·  mallee worktrees [--json] [<dir>]  ·  mallee connect [<dir> | --koala [--new]]  ·  mallee stack [show|new <name>|go <branch>|restack] [--json]  ·  mallee projects [--json]  ·  mallee env <show|up|down|rm|shell|host …> [-C <worktree>]\n\
                      mallee review <verb> [args…]  ·  code review (mallee review help)\n\n\
                      mallee keeps its own worktrees, projects, and other machines' mallee, reached over ssh.\n\
                      mallee dash is the platform: every agent in every worktree on every machine,\n\
@@ -5862,11 +5862,10 @@ fn shell_style(host: &mut Command, layout: &tui::Layout) {
                ";", "set", "-gwq", "pane-scrollbars", "on"]);
 }
 
-/// Give a bare terminal a host for tabs and splits. Keep the agent socket independent
-/// so closing the last UI pane doesn't take the worktree's agents with it.
 /// koala's home, made ready: a folder of its own, its instructions there for whichever agent reads them,
 /// and the repository mallee was run in, so work said without a place is done there.
-fn koala_home(repo: &Path) -> Result<PathBuf, String> {
+fn enter_koala() -> Result<PathBuf, String> {
+    let repo = PathBuf::from(sub::root()?);
     let dir = config_file("agent");
     let mut text = include_str!("agent/AGENTS.md").to_string();
     text.push_str(&format!("\n## Where the person is\nThey opened Mallee in `{}`. Work they ask for without naming a place is in that repository: `cd` there before `mallee sub start`.\n", repo.display()));
@@ -5874,9 +5873,12 @@ fn koala_home(repo: &Path) -> Result<PathBuf, String> {
         .and_then(|_| std::fs::write(dir.join("AGENTS.md"), text))
         .and_then(|_| std::fs::write(dir.join("CLAUDE.md"), include_str!("agent/CLAUDE.md")))
         .map_err(|e| format!("{}: {e}", dir.display()))?;
-    Ok(dir)
+    std::env::set_current_dir(&dir).map_err(|e| format!("mallee: koala's home: {e}"))?;
+    Ok(repo)
 }
 
+/// Give a bare terminal a host for tabs and splits. Keep the agent socket independent
+/// so closing the last UI pane doesn't take the worktree's agents with it.
 fn standalone_host(args: &[String]) -> Result<bool, String> {
     // in your own tmux too: mallee's host opens inside its pane, its tabs and keys apart from yours.
     // Not inside a mallee host already, nor when told to start right here (MALLEE_START=here).
@@ -6017,7 +6019,7 @@ fn run() -> Result<(), String> {
     }
     // the session with no screen, in JSON lines: for any other interface to be built on
     if all.first().is_some_and(|a| a == "serve") {
-        return mallee::serve::run(&all[1..]);
+        return mallee::serve::run(&all[1..], None);
     }
     if all.first().is_some_and(|a| a == "mcp") {
         return mcp::run();
@@ -6053,6 +6055,9 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     if all.first().is_some_and(|a| a == "connect") {
+        if all.get(1).is_some_and(|a| a == "--koala") {
+            return mallee::serve::run(&all[2..], Some(enter_koala()?));
+        }
         // this repository's worktrees and agents as one stream, for another machine's mallee
         return alone::connect(&alone::home_dir(all.get(1).map_or(".", |d| d.as_str())));
     }
@@ -6112,10 +6117,7 @@ fn run() -> Result<(), String> {
     // koala first: plain `mallee` opens koala's home; the folder it was run in is kept, its work shown there
     let koala_first = std::env::var("MALLEE_START").as_deref() != Ok("here");
     let opened_in = if koala_first && !(args.here || args.dash || args.agent.is_some() || args.thread.is_some() || args.new || args.say.is_some()) {
-        let repo = PathBuf::from(sub::root()?);
-        let home = koala_home(&repo)?;
-        std::env::set_current_dir(&home).map_err(|e| format!("mallee: koala's home: {e}"))?;
-        Some(repo)
+        Some(enter_koala()?)
     } else {
         None
     };

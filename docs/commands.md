@@ -49,6 +49,14 @@ Everything mallee does from a shell. `mallee --help` prints the full list, and m
 | `mallee notes …` | Notes kept in the repository, shared by its worktrees (`mallee notes` for more) |
 | `mallee design …` | Designs (`.mled`, plain HTML and CSS): `open` draws them live in your browser, to pan, zoom, comment on an element, edit a text, add a frame and copy an element as HTML, and shows which agent is editing which frame; `shot` renders a frame to a PNG (needs Chrome or Chromium); `comments`, `reply` (`mallee design` for more) |
 
+### A chat over SSH
+
+Run `mallee connect --koala` in the project on the host. It opens koala’s usual home, joining an available conversation or starting one when you first speak. Add `--new` for a fresh chat. As with `mallee serve`, you can pass `--agent`, `--model` and `--effort`.
+
+Keep stdin open. The first JSON line includes `"connect":1`, `"koala":1`, configured machine names (excluding this host) and local project paths. Check both versions before sending anything. Subsequent lines mix the same worktree arrays as `mallee connect .` with [session events and replies](../src/serve.rs). A `reset` replaces history with the next `count` turns. Later turns update by number. Closing stdin leaves the agent running.
+
+Send one JSON object per line, for example `{"id":1,"method":"say","params":{"prompt":true,"text":"Where are we?"}}`. Use `interrupt` to stop. For koala’s own questions use `answer` with the original `state.asks` as `question` and one-based choices in `n`. For a simple worktree question use `inbox-answer` with `worktree` (its name), `pane`, the original `inbox.prompt` as `prompt` and a single one-based `n`. A changed question is refused.
+
 ## Subagents
 
 | Command | Does |
@@ -91,6 +99,7 @@ Add `--worktree <branch>` to `sub start` to give the sub its own worktree, and `
 
 | Command | Does |
 | --- | --- |
+| `mallee connect [<dir>]` | Follow this repository’s worktrees and agent inboxes as JSON lines |
 | `mallee machine add <name> <ssh-target>` | Add one |
 | `mallee machine check \| list` | Check, list |
 | `mallee machine map <name> <folder>` · `unmap <name>` | Where the clone is there |

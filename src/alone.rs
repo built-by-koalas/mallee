@@ -186,7 +186,6 @@ pub const CONNECT: u64 = 1;
 /// each time it changes. It ends when its reader closes its end (stdin), or no longer reads it.
 pub fn connect(dir: &str) -> Result<(), String> {
     use std::io::Write;
-    use std::time::{Duration, Instant};
     std::thread::spawn(|| {
         let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
         // the tmux control client kept for its many asks let go of first: one lost crashes tmux 3.7b
@@ -195,35 +194,37 @@ pub fn connect(dir: &str) -> Result<(), String> {
     });
     let mut out = std::io::stdout().lock();
     let mut say = |line: &str| writeln!(out, "{line}").and_then(|()| out.flush()).is_ok();
-    let said = (|| {
-        if !say(&serde_json::json!({ "connect": CONNECT }).to_string()) { return Ok(()); }
-        let (mut list, mut git_read, mut last) = (Vec::new(), None::<Instant>, String::new());
-        loop {
-            // ponytail: git every 10s and the agents' screens every 2s, read here and said only when they
-            // change, whether anyone looks or not; the reader saying when it looks (on stdin) if this costs
-            if git_read.is_none_or(|t| t.elapsed() >= Duration::from_secs(10)) {
-                list = worktrees(dir);
-                git_read = Some(Instant::now());
-            } else {
-                let panes = mux::all_panes();
-                for w in &mut list {
-                    w.windows = windows(&w.path, &panes);
-                    w.session = !w.windows.is_empty();
-                }
-            }
-            for w in list.iter_mut().filter(|w| !w.path.contains("/.claude/worktrees/")) {
-                for win in &mut w.windows { crate::session::InboxPreview::read(win); }
-            }
-            let now = serde_json::to_string(&list).map_err(|e| e.to_string())?;
-            if now != last {
-                if !say(&now) { return Ok(()); }
-                last = now;
-            }
-            std::thread::sleep(Duration::from_secs(2));
-        }
-    })();
+    let said = if say(&serde_json::json!({ "connect": CONNECT }).to_string()) { snapshots(dir, say) } else { Ok(()) };
     mallee_mux::tmux::let_go();
     said
+}
+
+pub(crate) fn snapshots(dir: &str, mut say: impl FnMut(&str) -> bool) -> Result<(), String> {
+    use std::time::{Duration, Instant};
+    let (mut list, mut git_read, mut last) = (Vec::new(), None::<Instant>, String::new());
+    loop {
+        // ponytail: git every 10s and the agents' screens every 2s, read here and said only when they
+        // change, whether anyone looks or not; the reader saying when it looks (on stdin) if this costs
+        if git_read.is_none_or(|t| t.elapsed() >= Duration::from_secs(10)) {
+            list = worktrees(dir);
+            git_read = Some(Instant::now());
+        } else {
+            let panes = mux::all_panes();
+            for w in &mut list {
+                w.windows = windows(&w.path, &panes);
+                w.session = !w.windows.is_empty();
+            }
+        }
+        for w in list.iter_mut().filter(|w| !w.path.contains("/.claude/worktrees/")) {
+            for win in &mut w.windows { crate::session::InboxPreview::read(win); }
+        }
+        let now = serde_json::to_string(&list).map_err(|e| e.to_string())?;
+        if now != last {
+            if !say(&now) { return Ok(()); }
+            last = now;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
 }
 
 /// Every other machine's stream kept open (`mallee connect` there, over ssh, one each): `say` hears
