@@ -302,7 +302,7 @@ fi
             argv = json.loads((home / (cid + ".argv")).read_text())
             assert argv[argv.index("--model")+1] == "opus" and argv[argv.index("--effort")+1] == effort
             assert not (home / (cid + ".input")).exists()
-            assert phone.request("say", text=words, target=target).get("result") is True
+            assert phone.request("say", text=words, target=target).get("result") == {"through": 0}
             phone.until(lambda r: r.get("turn", {}).get("text") == "Reply to " + words)
             state = phone.request("state")["result"]
             assert state["conv"] == cid
@@ -357,7 +357,7 @@ fi
 
         select(a, "Reply to first koala")
         stopped = home / (a["conv"] + ".stopped")
-        assert phone.request("say", text="work", target=a).get("result") is True
+        assert phone.request("say", text="work", target=a).get("result") == {"through": 2}
         phone.until(lambda r: r.get("turn", {}).get("text") == "Reply to work")
         for _ in range(60):
             if phone.request("state")["result"]["busy"] and mux("display", "-pt", a["pane"], "#{@mallee_state}") == "busy":
@@ -658,7 +658,7 @@ printf '\033[2J\033[HThinking high\n──────────\n \n───
             print("PASS  all six provider titles win over the original request, clearing a title restores the request")
         finally:
             enclosed.close()
-        assert empty == cold and first.get("result") and (home / "cold.input").read_text() == "first words\n"
+        assert empty == cold and first.get("result") == {"through": 0} and (home / "cold.input").read_text() == "first words\n"
         assert joined.get("code") == "occupied" and summary["title"] == "first koala" and summary["doing"] == "Reply to first koala"
         print("PASS  first prompt before transcript, fresh Home preview, legacy lease and isolated koala root")
     finally:

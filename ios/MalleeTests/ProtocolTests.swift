@@ -155,7 +155,7 @@ private func stateOf(_ target: KoalaTarget, busy: Bool = false, asks: Question? 
     guard rows.count == 10, case .greeting(let hello) = rows[0], case .opened = rows[1],
           case .reset(2) = rows[2], case .turn(let earlier) = rows[3], case .turn(let reply) = rows[4],
           case .state(let session) = rows[5], case .agents(let agents) = rows[6], case .koalas(let koalas) = rows[7],
-          case .reply(3, .some, false, .occupied) = rows[8], case .reply(4, .some, false, .gone) = rows[9] else {
+          case .reply(3, .some, false, .occupied, nil) = rows[8], case .reply(4, .some, false, .gone, nil) = rows[9] else {
         Issue.record("Unexpected connect --koala --sessions stream")
         return
     }
@@ -628,6 +628,13 @@ private func stateOf(_ target: KoalaTarget, busy: Bool = false, asks: Question? 
     try chat.receive(.reply(2, nil))
     try chat.receive(stateOf(unnamed))
     chat.draft = "Private"
+    chat.home()
+    try chat.receive(.reply(3, nil))
+    chat.select(unnamed)
+    try chat.receive(.reply(4, nil))
+    try chat.receive(stateOf(unnamed))
+    #expect(chat.draft.isEmpty && chat.restorableDraft == "Private")
+    chat.restoreDraft()
     try chat.receive(stateOf(resumed))
     #expect(chat.draft.isEmpty && chat.restorableDraft == "Private")
     chat.send()
@@ -660,6 +667,21 @@ private func stateOf(_ target: KoalaTarget, busy: Bool = false, asks: Question? 
     #expect(chat.restorableDraft == "Repeat")
     try chat.receive(.turn(Turn(n: 10, kind: "asked", text: "Repeat", status: "", at: "", note: "")))
     #expect(chat.restorableDraft == nil)
+
+    // A cold select can acknowledge the write before the first transcript arrives.
+    chat.home()
+    try chat.receive(.reply(4, nil))
+    chat.select(live)
+    try chat.receive(.reply(5, nil))
+    try chat.receive(stateOf(live))
+    chat.draft = "Again"
+    chat.send()
+    try chat.receive(packet(#"{"id":6,"result":{"through":9}}"#))
+    try chat.receive(.reset(2))
+    try chat.receive(.turn(Turn(n: 9, kind: "asked", text: "Again", status: "", at: "", note: "")))
+    try chat.receive(.turn(Turn(n: 10, kind: "asked", text: "Again", status: "", at: "", note: "")))
+    try chat.receive(stateOf(live))
+    #expect(chat.sending == nil && chat.restorableDraft == nil)
 }
 
 @MainActor @Test func aRejectedSendNeverStopsSomeoneElsesTurn() throws {

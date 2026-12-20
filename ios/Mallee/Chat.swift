@@ -242,7 +242,7 @@ final class Chat {
         editor = target
         guard let target else { return }
         let unnamed = KoalaTarget(pane: target.pane, pid: target.pid, agent: target.agent, conv: "")
-        if let edit = edits.removeValue(forKey: target) {
+        if !target.conv.isEmpty, let edit = edits.removeValue(forKey: target) {
             message = edit.draft
             writeIn = edit.writeIn
             interruptedSend = edit.interrupted
@@ -428,7 +428,7 @@ final class Chat {
                 sending = nil
                 interruptedSend = nil
             }
-        case .reply(let id, let error, let withdrawn, let code):
+        case .reply(let id, let error, let withdrawn, let code, let through):
             guard let method = requests.removeValue(forKey: id) else { return }
             if let error {
                 if method == .say { recoverDraft() }
@@ -444,7 +444,7 @@ final class Chat {
                 }
                 notice = error
             } else if method == .home || method == .select || method == .new {
-                if method != .select || editor != expected { moveEditor(to: nil) }
+                if method != .select || editor != expected || editor?.conv.isEmpty == true { moveEditor(to: nil) }
                 session = nil
                 selected = []
                 answeredQuestion = nil
@@ -454,8 +454,9 @@ final class Chat {
                 if method != .select { defaults.removeObject(forKey: "conversation") }
             } else if method == .interrupt && withdrawn {
                 recoverDraft()
-            } else if method == .say && sending?.first == "/" {
-                sending = nil
+            } else if method == .say {
+                if sending?.first == "/" { sending = nil }
+                if let through { sentAfterTurn = max(sentAfterTurn ?? 0, through) }
             } else if method == .answer && writeIn == writtenAnswer {
                 writeIn = nil
             }

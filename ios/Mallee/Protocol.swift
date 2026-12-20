@@ -147,9 +147,9 @@ enum ReconnectFailure: String { case gone, occupied }
 enum Packet: Decodable {
     case greeting(Greeting), agents([Agent]), koalas([Koala]), opened, state(SessionState), reset(Int), turn(Turn)
     case windows([Worktree.Window])
-    case reply(Int, String?, withdrawn: Bool = false, code: ReconnectFailure? = nil), failed(String), note(String), other
+    case reply(Int, String?, withdrawn: Bool = false, code: ReconnectFailure? = nil, through: UInt64? = nil), failed(String), note(String), other
 
-    private enum Key: CodingKey { case connect, event, agents, koalas, id, result, withdrawn, error, code, turn, before, count, text }
+    private enum Key: CodingKey { case connect, event, agents, koalas, id, result, withdrawn, through, error, code, turn, before, count, text }
 
     init(from decoder: Decoder) throws {
         if var array = try? decoder.unkeyedContainer() {
@@ -167,7 +167,8 @@ enum Packet: Decodable {
             let result = try? fields.nestedContainer(keyedBy: Key.self, forKey: .result)
             self = .reply(id, try fields.decodeIfPresent(String.self, forKey: .error),
                           withdrawn: try result?.decodeIfPresent(Bool.self, forKey: .withdrawn) ?? false,
-                          code: try fields.decodeIfPresent(String.self, forKey: .code).flatMap(ReconnectFailure.init))
+                          code: try fields.decodeIfPresent(String.self, forKey: .code).flatMap(ReconnectFailure.init),
+                          through: try result?.decodeIfPresent(UInt64.self, forKey: .through))
         } else if fields.contains(.error) && !fields.contains(.event) {
             throw ConnectionError.remote(try fields.decode(String.self, forKey: .error))
         } else {

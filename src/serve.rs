@@ -388,7 +388,19 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
             s.attach_terminal(text("pane").ok_or("attach needs a terminal")?, group, text("id"))?;
         }
         "say" if p["prompt"] == true && s.state.asks.is_some() => return Err("Answer the pending question first".into()),
-        "say" if s.phone_lease.is_some() => s.phone_prompt(text("text").ok_or("say: no text")?)?,
+        "say" if s.phone_lease.is_some() => {
+            // A cold select can still be reading its first snapshot when the phone sends.
+            let through = if s.sessions {
+                s.live.keys().next_back().copied().or_else(|| {
+                    let t = s.target();
+                    if t.address().is_empty() { return None; }
+                    let c = crate::session::find(&t, &s.root.to_string_lossy())?;
+                    crate::readers::Follower::new(c).changes().last().map(|turn| turn.n)
+                }).unwrap_or(0)
+            } else { 0 };
+            s.phone_prompt(text("text").ok_or("say: no text")?)?;
+            if s.sessions { return Ok(json!({"through": through})); }
+        }
         "say" => s.say(text("text").ok_or("say: no text")?),
         "shared_say" => {
             let id = text("conv").ok_or("missing conversation")?;
