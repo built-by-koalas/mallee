@@ -619,7 +619,20 @@ pub(crate) fn age(at: &str) -> String {
 }
 
 pub fn ago(at: &str) -> String {
-    let Some(then) = crate::types::seconds(at) else { return String::new() };
+    crate::types::seconds(at).map(ago_secs).unwrap_or_default()
+}
+
+/// When a machine away was last seen (seconds since 1970): "seen 5m ago", "seen just now".
+pub fn seen(then: u64) -> String {
+    match ago_secs(then as i64).as_str() {
+        "now" => "seen just now".into(),
+        "yesterday" => "seen yesterday".into(),
+        a => format!("seen {a} ago"),
+    }
+}
+
+/// How long ago a time in seconds since 1970 was, as `ago` says it.
+pub fn ago_secs(then: i64) -> String {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     match (now - then).max(0) {
         s if s < 120 => "now".into(),
@@ -4088,6 +4101,22 @@ fn left_sidebar(app: &App, frame: &mut Frame) {
                 ]
             }
             crate::LeftRow::Pane(_, what) => vec![Span::styled("  ▢ ", Style::new().fg(Color::DarkGray)), Span::styled(cut(what, (w as usize).saturating_sub(4)), grey())],
+            crate::LeftRow::Remote { key, target, agent, .. } => {
+                let d = app.details.get(key);
+                let (mark, c) = if d.is_some_and(|d| d.asks.is_some() || d.sign_in) { ("?", Color::Yellow) }
+                    else if d.is_some_and(|d| d.working) { ("◆", Color::Blue) }
+                    else if app.finished.contains(key) { ("✓", Color::Green) }
+                    else { ("◇", Color::DarkGray) };
+                // the worktree's name cut, never where it runs
+                let (name, at) = target.rsplit_once('@').unwrap_or((target, ""));
+                let room = (w as usize).saturating_sub(6 + agent.chars().count() + at.chars().count() + 1);
+                vec![Span::styled(format!("  {mark} "), Style::new().fg(c).bold()), Span::raw(sidebar_field(name, room).trim_end().to_string()),
+                    Span::styled(format!("@{at}"), HOME_META), Span::styled(format!(" {agent}"), HOME_META)]
+            }
+            crate::LeftRow::Away(name, at) => {
+                let said = format!(" away · {}", seen(*at));
+                vec![Span::styled("  ○ ", grey()), Span::raw(sidebar_field(name, (w as usize).saturating_sub(4 + said.chars().count()))), Span::styled(said, HOME_META)]
+            }
         };
         let current = matches!(row, crate::LeftRow::Thread(id) if *id == now);
         let shade = |line: Line<'static>| if picked { line.bg(HOME_SELECTED) } else if current { line.bg(YOURS) } else { line };
@@ -4412,8 +4441,9 @@ fn places_menu(app: &App, frame: &mut Frame) {
     drawn.clear();
     for (mach, up, wts) in places {
         let host = m.standing.machines.iter().find(|h| h.name == mach);
-        let state = host.map_or("", |host| match host.answers {
-            None => "   Not checked", Some(false) => "   Offline", Some(true) => "   Responding",
+        let state = host.map_or(String::new(), |host| match (host.answers, host.last_seen) {
+            (Some(false), Some(seen_at)) => format!("   Away · {}", seen(seen_at)),
+            (None, _) => "   Not checked".into(), (Some(false), _) => "   Offline".into(), (Some(true), _) => "   Responding".into(),
         });
         let name = middle(&mach, (w as usize).saturating_sub(state.len() + 2));
         let mut head = Line::from(vec![
@@ -4445,7 +4475,8 @@ fn places_menu(app: &App, frame: &mut Frame) {
                 Some(("asks you", _)) => ("? asks you".to_string(), Color::Yellow),
                 Some(("working", _)) => (format!("{} working", spin()), Color::Blue),
                 Some(("done", _)) => ("✓ done".to_string(), Color::Green),
-                _ if wt.windows.iter().any(|x| x.working) => (format!("{} working", spin()), Color::Blue),
+                // (a machine away: what it did when last seen, not what it does)
+                _ if up && wt.windows.iter().any(|x| x.working) => (format!("{} working", spin()), Color::Blue),
                 _ => (String::new(), Color::DarkGray),
             };
             let mut line = vec![
