@@ -22,7 +22,17 @@ pub(super) fn check(name: &str) -> Result<(), String> {
 }
 
 fn stem(task: &str, branch: &str, agent: &str) -> String {
-    let source = if branch.is_empty() { task.trim().trim_start_matches("/goal ") } else { branch.rsplit('/').next().unwrap_or(branch) };
+    let branch = branch.rsplit('/').next().unwrap_or_default();
+    let hc = mux::through_hc();
+    if valid(branch, hc) { return branch.into(); }
+    for source in [branch, task.trim().trim_start_matches("/goal ")] {
+        let base = slug(source);
+        if valid(&base, hc) { return base; }
+    }
+    if valid(agent, hc) { agent.into() } else { "task".into() }
+}
+
+fn slug(source: &str) -> String {
     // A common assignment starts "You are the lead on GitHub issue #41 …".
     if let Some((_, issue)) = source.split_once("issue #") {
         let number: String = issue.chars().take_while(char::is_ascii_digit).take(10).collect();
@@ -38,8 +48,7 @@ fn stem(task: &str, branch: &str, agent: &str) -> String {
         }
         base.push_str(&word[..word.len().min(LIMIT)].to_ascii_lowercase());
     }
-    let hc = mux::through_hc();
-    if valid(&base, hc) { base } else if valid(agent, hc) { agent.into() } else { "task".into() }
+    base
 }
 
 pub(super) fn suffix(base: &str, tail: &str) -> String {
@@ -206,6 +215,10 @@ mod tests {
         assert!(valid(&legacy(&sub("%", "")), false));
         assert_eq!(stem("/goal Fix flaky save test", "", "agy"), "fix-flaky-save");
         assert_eq!(stem("Task", "team/relay-tests", "agy"), "relay-tests");
+        assert_eq!(stem("Task", "team/fix-a-b-c", "codex"), "fix-a-b-c");
+        for branch in ["issues/123", "team/koala", "team/s124", "team/修正"] {
+            assert_eq!(stem("Fix search", branch, "codex"), "fix-search");
+        }
         assert_eq!(stem("You are the lead on GitHub issue #41.", "", "agy"), "issue-41");
         assert_eq!(stem("🦀 修正", "", "agy"), "agy");
         assert_eq!(choose(&[], Some("save"), "", "", "codex", true).unwrap(), "save-codex");
