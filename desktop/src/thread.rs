@@ -161,7 +161,7 @@ fn kind(t: &Turn) -> Option<Kind> {
         "asked" => Kind::Person,
         "said" => Kind::Prose,
         "tool" | "did" if t.text.contains("mallee/handoffs/") => return None,
-        "tool" | "did" if t.text.starts_with("Ran ") => Kind::Command,
+        "tool" | "did" if t.shell_command().is_some() => Kind::Command,
         "tool" | "did"
             if !t.patch.is_empty()
                 || !t.wrote.is_empty()
@@ -596,6 +596,13 @@ fn diff_rows(t: &Turn) -> Vec<PatchLine<'_>> {
     rows
 }
 
+fn running(t: &Turn, after: &[Arc<Entry>]) -> bool {
+    t.status == "running"
+        || (t.kind == "tool"
+            && t.status.is_empty()
+            && after.iter().all(|e| matches!(e.turn.kind.as_str(), "tool" | "sub" | "thought")))
+}
+
 fn header(kind: Kind, title: &str, theme: &Theme) -> Div {
     let outline = div().border_1().rounded(px(2.)).border_color(theme.t3);
     let icon = if kind == Kind::Command {
@@ -714,16 +721,22 @@ impl ThreadView {
     }
 
     fn terminal(&self, i: usize, t: &Turn, theme: &Theme, cx: &Context<Self>) -> Div {
-        let (cmd, output) = if t.kind == "command" {
-            (t.text.as_str(), t.note.as_str())
-        } else {
-            let short = t.text.strip_prefix("Ran ").unwrap_or(&t.text);
-            (if t.note.is_empty() { short } else { &t.note }, t.output.as_str())
+        let (cmd, output) = match t.shell_command() {
+            Some(cmd) => (cmd, t.output.as_str()),
+            None => (t.text.as_str(), t.note.as_str()),
         };
-        let mut head = header(Kind::Command, cmd.lines().next().unwrap_or(""), theme);
+        let first = cmd.trim_start().lines().next().unwrap_or("");
+        let title = if !first.is_empty() {
+            first
+        } else if !t.name.is_empty() {
+            &t.name
+        } else {
+            "Terminal"
+        };
+        let mut head = header(Kind::Command, title, theme);
         if matches!(t.status.as_str(), "error" | "interrupted" | "rejected") {
             head = head.child(div().text_color(theme.fail).child(t.status.clone()));
-        } else if t.status.is_empty() && t.kind == "tool" && i + 1 == self.doc.blocks.len() {
+        } else if running(t, &self.doc.entries[self.doc.blocks[i].range.end..]) {
             head = head.child("running");
         }
         let key = (t.n, Detail::Fold);
@@ -731,10 +744,21 @@ impl ThreadView {
         let lines = output.lines().count();
         let shown = if open { lines } else { lines.min(8) };
         let total = t.lines.max(lines as u64);
-        let mut body =
-            div().px(px(12.)).child(div().flex().child(div().text_color(theme.t3).flex_none().child("$ ")).child(
-                div().flex_1().min_w_0().child(if open { cmd } else { cmd.lines().next().unwrap_or("") }.to_owned()),
-            ));
+        let mut body = div().px(px(12.));
+        let long = first.chars().nth(160).is_some();
+        if !first.is_empty() {
+            body = body.child(
+                div().flex().child(div().text_color(theme.t3).flex_none().child("$ ")).child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .when(long && !open, |d| d.overflow_hidden().text_ellipsis().line_clamp(2))
+                        .child(if open { cmd } else { first }.to_owned()),
+                ),
+            );
+        } else if output.is_empty() {
+            body = body.child(div().text_color(theme.t3).child("Command text unavailable"));
+        }
         for line in output.lines().take(shown) {
             let mut text = div().min_h(px(20.));
             if line.ends_with("... ok") || line.starts_with("PASS ") {
@@ -745,7 +769,7 @@ impl ThreadView {
         if (shown as u64) < total {
             body = body.child(div().text_color(theme.t3).child(format!("… {shown} of {total}")));
         }
-        if lines > 8 || cmd.lines().count() > 1 {
+        if lines > 8 || long || cmd.lines().nth(1).is_some() {
             body = body.child(self.disclosure(i, key, cx).text_color(theme.t2).child(if open {
                 "Show less"
             } else {
@@ -1230,6 +1254,16 @@ mod tests {
             rows.iter().map(|b| b.kind).collect::<Vec<_>>(),
             [Kind::Person, Kind::Tools, Kind::Edit, Kind::Command, Kind::Thought, Kind::Prose]
         );
+    }
+
+    #[test]
+    fn concurrent_commands_stay_live_until_a_result_or_the_next_reply() {
+        let mut first = turn(1, "tool", "Ran cargo test");
+        let second = Arc::new(Entry::new(turn(2, "tool", "Ran cargo clippy"), "claude"));
+        assert!(running(&first, std::slice::from_ref(&second)));
+        assert!(!running(&first, &[second, Arc::new(Entry::new(turn(3, "said", "Done."), "claude"))]));
+        first.status = "ok".into();
+        assert!(!running(&first, &[]));
     }
 
     #[test]
