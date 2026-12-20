@@ -1,5 +1,6 @@
 //! A phone can follow the koala on the desktop without replacing the desktop's follower.
-use crate::{agents, mux};
+use crate::{agents, mux, readers, session};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Command;
@@ -46,6 +47,56 @@ pub(crate) fn main_agent(p: &mux::Pane) -> bool {
 
 pub(crate) fn current<'a>(panes: &'a [mux::Pane], agent: Option<&str>) -> Option<&'a mux::Pane> {
     let visible = desktops();
-    panes.iter().filter(|p| agent.is_none_or(|a| a == p.agent) && visible.contains_key(&p.follower) && main_agent(p))
-        .max_by_key(|p| (visible[&p.follower], p.window))
+    panes.iter().filter(|p| agent.is_none_or(|a| a == p.agent) && visible.get(&p.follower).is_some_and(|(active, _)| *active) && main_agent(p))
+        .max_by_key(|p| (visible[&p.follower].1, p.window))
+}
+
+/// A pane survives /resume and a tmux server can recycle a pane number.
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
+pub(crate) struct Target {
+    pub pane: String,
+    pub pid: u32,
+    pub agent: String,
+    pub conv: String,
+}
+
+impl Target {
+    pub fn of(p: &mux::Pane) -> Self {
+        let id = if p.agent_session.is_empty() { &p.conv } else { &p.agent_session };
+        Self { pane: p.id.clone(), pid: p.pid, agent: p.agent.clone(), conv: id.clone() }
+    }
+
+    pub fn selected(s: &session::Session) -> Option<Self> {
+        let t = s.target();
+        if t.pane.is_empty() { return None; }
+        Some(Self { pane: t.pane, pid: t.observing?.0, agent: t.agent, conv: t.conversation })
+    }
+}
+
+/// Home is the agent directory's top-level panes only. Don't send the worktree inbox
+/// or enumerate saved conversations, including those of subs in this same directory.
+pub(crate) fn snapshot(root: &str) -> Value {
+    let panes = mux::panes(root);
+    let current = current(&panes, None);
+    let mut rows = Vec::new();
+    let short = |s: &str| s.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").chars().take(180).collect::<String>();
+    for p in panes.iter().filter(|p| main_agent(p)) {
+        let target = Target::of(p);
+        let detail = session::detail_of(&p.agent, &mux::capture(&p.id));
+        let mut model = mux::tagged(&p.id, "model");
+        let mut title = String::new();
+        if !target.conv.is_empty() && let Some(c) = readers::find(Some(&p.agent), &[root.to_owned()], &target.conv) {
+            if !c.model.is_empty() { model = c.model; }
+            title = short(&c.asked);
+        }
+        let waiting = detail.sign_in || detail.asks.is_some() || p.state == "asks";
+        let doing = if detail.sign_in { "Sign in on the machine" }
+            else if let Some(a) = &detail.asks { &a.text }
+            else if !detail.doing.is_empty() { &detail.doing }
+            else { &detail.said };
+        rows.push(json!({"target": target, "model": model, "effort": mux::tagged(&p.id, "effort"),
+            "title": title, "doing": short(doing), "busy": detail.working || p.state == "busy",
+            "waiting": waiting, "current": current.is_some_and(|c| c.id == p.id)}));
+    }
+    json!({"event": "koalas", "koalas": rows})
 }

@@ -51,7 +51,14 @@ Everything mallee does from a shell. `mallee --help` prints the full list, and m
 
 ### A chat over SSH
 
-Run `mallee connect --koala` in the project on the host. It opens koala’s usual home, joining a free conversation for this checkout or starting one when you first speak. Each koala gets its own default checkout in `MALLEE_KOALA_PROJECT`. Add `--new` for a fresh chat or before an exact `reconnect` by conversation ID and pane. A pane already in use stays with its current connection. As with `mallee serve`, you can pass `--agent`, `--model` and `--effort`.
+Run `mallee connect --koala --sessions` over SSH to browse the host’s running koalas. The first line must include `"connect":1`, `"koala":1` and `"sessions":true`. The stream includes `agents` with mallee’s installed flags, model IDs, labels and efforts, and `koalas` with the current desktop marker, agent, activity and waiting state. Only top-level orchestrators in the shared koala directory appear. Each has a `target` with pane, process ID, agent and conversation ID.
+
+- Send `{"id":2,"method":"select","params":{"target":{"pane":"%3","pid":401,"agent":"claude","conv":"example"}}}` with the exact target from the list. This observes a desktop koala without taking its follower or sending any input. The iPhone selects the foreground desktop koala on the first list only.
+- Send `{"id":3,"method":"new","params":{"agent":"claude","model":"opus","effort":"medium"}}` to start a separate koala in the default checkout supplied by the SSH command. Use the IDs the host sent. An empty model or effort uses the agent’s default.
+- Send `say`, `answer` and `interrupt` with the **current** `state.target` in `params.target`. Wait for state after a selection. An answer also needs the entire displayed `question`, including its `request`. Without a request ID the question needs the desktop. Input is serialized with the desktop. Close a direct Terminal attachment before typing on the phone.
+- Send `{"id":4,"method":"home"}` to stop following without ending the conversation. A second phone receives `occupied` until the first lets go. Use the ping and retry rules below.
+
+For the single-conversation protocol run `mallee connect --koala` in a project. It prefers that checkout’s active desktop koala, including older panes without a project tag. With no desktop it can join a free pane or start on first input. Each koala gets a default checkout in `MALLEE_KOALA_PROJECT`. Add `--new` for a fresh chat or before an exact `reconnect` by conversation ID and pane. As with `mallee serve`, you can pass `--agent`, `--model` and `--effort`.
 
 Keep stdin open. The first JSON line includes `"connect":1`, `"koala":1`, configured machine names (excluding this host) and local project paths. Check both versions before sending anything. Subsequent lines mix the same worktree arrays as `mallee connect .` with [session events and replies](../src/serve.rs). A `reset` replaces history with the next `count` turns. Later turns update by number. Closing stdin leaves the agent running.
 

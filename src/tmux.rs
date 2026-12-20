@@ -59,6 +59,47 @@ pub fn terminal(pane: &str) -> Option<crate::terminal_link::Shell> {
     crate::terminal_link::Shell::parse(row).filter(|sh| sh.pane == pane && sh.group != 0)
 }
 
+/// Direct terminal input bypasses Mallee's lock. Include linked native views.
+pub(crate) fn check_unattached(pane: &str) -> Result<(), String> {
+    let rows = run(&["list-panes", "-a", "-F", "#{pane_id} #{window_active} #{session_attached}"])?;
+    let mut found = false;
+    for row in rows.lines() {
+        let mut fields = row.split_whitespace();
+        if fields.next() != Some(pane) { continue; }
+        found = true;
+        if fields.next() == Some("1") && fields.next() != Some("0") {
+            return Err("Leave the agent's Terminal view before sending from the phone.".into());
+        }
+    }
+    if found { Ok(()) } else { Err("The koala is no longer running.".into()) }
+}
+
+/// A draft can survive detaching the terminal. For the other agents require their
+/// empty input area, including every continuation line.
+pub(crate) fn check_phone_prompt(agent: &str, screen: &str) -> Result<(), String> {
+    let mut lines = screen.trim_end().lines().rev().map(str::trim);
+    let rule = |s: &&str| s.starts_with("────") || s.starts_with("━━━━");
+    let empty = match agent {
+        "claude" | "codex" => true, // check_draft reads their style attributes.
+        "pi" | "agy" => {
+            if lines.find(rule).is_none() { return Err("Check the input in Terminal.".into()); }
+            let mut box_lines = lines.by_ref().take_while(|l| !rule(l)).peekable();
+            box_lines.peek().is_some() && box_lines.all(|l| l.is_empty() || (agent == "agy" && l == ">"))
+        }
+        "grok" => {
+            let bottom = lines.find(|l| l.starts_with('╰') && l.ends_with('╯'));
+            bottom.is_some() && lines.next().is_some_and(|l| l.trim_matches('│').trim() == "❯")
+                && lines.next().is_some_and(|l| l.starts_with('╭'))
+        }
+        "opencode" => {
+            let mode = lines.find(|l| l.starts_with('┃') && matches!(l.trim_start_matches('┃').split_whitespace().next(), Some("Build" | "Plan")));
+            mode.is_some() && lines.take_while(|l| l.starts_with('┃')).all(|l| l.trim_start_matches('┃').trim().is_empty())
+        }
+        _ => false,
+    };
+    if empty { Ok(()) } else { Err("Finish or clear the draft in Terminal before sending.".into()) }
+}
+
 // The dim suggestion and a real draft can contain identical words, even with
 // the cursor at column two. Read the attributes before pasting into the prompt.
 pub fn check_draft(pane: &str, agent: &str) -> Result<(), String> {
@@ -114,6 +155,20 @@ pub use mallee_driver::quote;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_phone_never_submits_a_desktop_draft() {
+        for (agent, prompt, cursor) in [
+            ("pi", "────────\n|\n────────\nmodel • high", "|"),
+            ("agy", "────────\n> |\n────────\n? for shortcuts", "|"),
+            ("grok", "╭────╮\n│ ❯ |  │\n╰── Grok ─╯\nShift+Tab:mode", "|"),
+            ("opencode", "  ┃ |\n  ┃\n  ┃  Build · model\n  ╹▀▀▀▀", "|"),
+        ] {
+            assert!(check_phone_prompt(agent, &prompt.replace(cursor, "")).is_ok(), "{agent}");
+            assert!(check_phone_prompt(agent, &prompt.replace(cursor, "unfinished")).is_err(), "{agent}");
+            assert!(check_phone_prompt(agent, "unknown prompt").is_err(), "{agent}");
+        }
+    }
 
     #[test]
     fn native_drafts_and_suggestions_are_distinct() {

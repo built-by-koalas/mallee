@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::types::{Asks, Turn};
-use crate::{Msg, Open, Session, recap};
+use crate::{Msg, Open, Session, agents, koala, mux, recap};
 
 /// What a request asks, read off its line.
 #[derive(serde::Deserialize)]
@@ -133,15 +133,24 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
 pub fn run_with_project(args: &[String], project: Option<std::path::PathBuf>) -> Result<(), String> {
     crate::mux::missing()?;
-    let machines = if project.is_some() {
+    let sessions = project.is_some() && args.iter().any(|a| a == "--sessions");
+    let machines = if project.is_some() && !sessions {
         mallee_machines::Store::mallee().all().unwrap_or_default().into_iter().filter(|m| m.name != "local").map(|m| m.name).collect()
     } else { Vec::new() };
     let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
-    let open = Open { agent: flag("--agent"), model: flag("--model"), effort: flag("--effort"), new: args.iter().any(|a| a == "--new") };
+    let open = Open { agent: flag("--agent"), model: flag("--model"), effort: flag("--effort"), new: sessions || args.iter().any(|a| a == "--new") };
     let fresh = open.new;
     let stdout = std::io::stdout().as_fd().try_clone_to_owned().map_err(|e| e.to_string())?;
     let mut s = Session::open_with_pickers(open, false, project.clone())?;
-    if s.phone_lease.is_none() { let _ = crate::hooks::ensure(); }
+    if sessions {
+        s.phone_home();
+        let tx = s.tx.clone();
+        thread::spawn(move || {
+            let mut cached = agents::known();
+            for a in &mut cached { a.installed = agents::found(&a.name) == Ok(true); }
+            if tx.send(Msg::Agents(cached)).is_ok() { let _ = tx.send(Msg::Agents(agents::all())); }
+        });
+    } else if s.phone_lease.is_none() { let _ = crate::hooks::ensure(); }
     let tx = s.tx.clone();
     thread::spawn(move || {
         for line in std::io::stdin().lock().lines().map_while(Result::ok) {
@@ -152,13 +161,25 @@ pub fn run_with_project(args: &[String], project: Option<std::path::PathBuf>) ->
         let _ = tx.send(Msg::Request(None));
     });
     let out = Output::new(std::fs::File::from(stdout), &s, Duration::from_secs(45));
-    let hello = project.as_ref().map(|_| greeting(machines, crate::alone::projects(&crate::config_file("projects"))));
+    let hello = project.as_ref().map(|_| if sessions { sessions_greeting() }
+        else { greeting(machines, crate::alone::projects(&crate::config_file("projects"))) });
     let inbox = project.map(|dir| {
         let tx = s.tx.clone();
+        let root = s.root.to_string_lossy().into_owned();
         let (stop, stopped) = std::sync::mpsc::channel::<()>();
         let reader = thread::spawn(move || {
             let wait = |d| matches!(stopped.recv_timeout(d), Err(std::sync::mpsc::RecvTimeoutError::Timeout));
-            if let Err(e) = crate::alone::snapshots(&dir.to_string_lossy(), |line| tx.send(Msg::Snapshot(line.into())).is_ok(), wait) {
+            if sessions {
+                let mut last = String::new();
+                loop {
+                    let now = koala::snapshot(&root).to_string();
+                    if now != last {
+                        if tx.send(Msg::Snapshot(now.clone())).is_err() { break; }
+                        last = now;
+                    }
+                    if !wait(Duration::from_secs(2)) { break; }
+                }
+            } else if let Err(e) = crate::alone::snapshots(&dir.to_string_lossy(), |line| tx.send(Msg::Snapshot(line.into())).is_ok(), wait) {
                 let _ = tx.send(Msg::Failed(e));
             }
         });
@@ -167,7 +188,7 @@ pub fn run_with_project(args: &[String], project: Option<std::path::PathBuf>) ->
     let result = stream(&mut s, out, hello, fresh);
     // the agent keeps running, as when mallee's screen quits; tmux's client let go of as a client asks
     s.unfollow();
-    if s.phone_lease.is_none() { crate::mux::release(&s.pane()); }
+    if s.phone_lease.take().is_none() { mux::release(&s.pane()); }
     if let Some((stop, reader)) = inbox {
         drop(stop);
         let _ = reader.join();
@@ -177,6 +198,10 @@ pub fn run_with_project(args: &[String], project: Option<std::path::PathBuf>) ->
         Err(e) if !matches!(e.kind(), io::ErrorKind::BrokenPipe | io::ErrorKind::TimedOut) => Err(e.to_string()),
         _ => Ok(()),
     }
+}
+
+fn sessions_greeting() -> Value {
+    json!({"connect": crate::alone::CONNECT, "koala": 1, "sessions": true})
 }
 
 fn greeting(machines: Vec<String>, projects: Vec<String>) -> Value {
@@ -202,12 +227,15 @@ fn stream(s: &mut Session, mut out: Output, hello: Option<Value>, fresh: bool) -
                 out.flush()?;
                 continue;
             }
+            if s.sessions && let Msg::Agents(list) = &msg {
+                say(&mut out, &json!({"event":"agents", "agents":list}))?;
+            }
             if matches!(msg, Msg::Request(_)) {
                 next = Some(msg);
                 break;
             }
             let failure = match &msg {
-                Msg::Started(Err(e)) if s.starting.as_ref().is_some_and(|st| st.words.is_some() || st.conv.is_some()) => Some(e),
+                Msg::Started(Err(e)) if s.sessions || s.starting.as_ref().is_some_and(|st| st.words.is_some() || st.conv.is_some()) => Some(e),
                 Msg::SendFailed(at, e) if *at == s.target().epoch => Some(e),
                 _ => None,
             };
@@ -249,7 +277,9 @@ fn stream(s: &mut Session, mut out: Output, hello: Option<Value>, fresh: bool) -
                     }
                     Ok(r) => {
                         s.dirty = true;
-                        let result = if matches!(r.method.as_str(), "attach" | "reconnect") && !fresh {
+                        let result = if s.sessions {
+                            session_request(s, &r.method, &r.params)
+                        } else if matches!(r.method.as_str(), "attach" | "reconnect") && !fresh {
                             Err(format!("{} needs serve --new", r.method).into())
                         } else if let Some(dir) = &s.koala_project && r.method == "inbox-answer" {
                             inbox_answer(dir, &r.params).map_err(Refusal::from)
@@ -270,6 +300,52 @@ fn stream(s: &mut Session, mut out: Output, hello: Option<Value>, fresh: bool) -
     }
     out.completed()?;
     Ok(())
+}
+
+fn session_request(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
+    if method == "state" { return Ok(state(s)); }
+    if s.starting.is_some() { return Err("Wait for the new koala to start.".into()); }
+    let target = || serde_json::from_value::<koala::Target>(p["target"].clone()).map_err(|_| Refusal::Gone);
+    match method {
+        "home" => s.phone_home(),
+        "select" => {
+            let target = target()?;
+            let root = s.root.to_string_lossy();
+            let pane = mux::panes(&root).into_iter().find(|p| koala::Target::of(p) == target && koala::main_agent(p)).ok_or(Refusal::Gone)?;
+            if koala::Target::selected(s).as_ref() == Some(&target) { return Ok(json!(true)); }
+            if pane.followed_elsewhere() && !koala::desktops().contains_key(&pane.follower) {
+                return Err(Refusal::Occupied);
+            }
+            let lease = mux::pane_lock(&pane.id, "phone")?.ok_or(Refusal::Occupied)?;
+            s.phone_home();
+            s.agent = pane.agent;
+            s.model = mux::tagged(&pane.id, "model");
+            s.effort = mux::tagged(&pane.id, "effort");
+            s.phone_lease = Some(lease);
+            s.target.lock().unwrap().observing = Some((pane.pid, target.conv));
+            s.retarget(pane.id);
+        }
+        "new" => {
+            let name = p["agent"].as_str().ok_or("Choose an agent.")?;
+            let agent = s.agents.iter().find(|a| a.name == name && a.installed).ok_or("Choose an installed agent.")?;
+            let model = p["model"].as_str().ok_or("Choose a model.")?;
+            let effort = p["effort"].as_str().ok_or("Choose an effort.")?;
+            if !model.is_empty() && !agent.models.iter().any(|m| m.id == model) { return Err("Choose a listed model.".into()); }
+            if !effort.is_empty() && !agent.efforts.iter().any(|e| e == effort) { return Err("Choose a listed effort.".into()); }
+            let _ = crate::hooks::ensure();
+            s.phone_home();
+            s.agent = name.into();
+            s.model = model.into();
+            s.effort = effort.into();
+            s.start(None);
+        }
+        "say" | "interrupt" | "answer" => {
+            if s.phone_lease.is_none() || koala::Target::selected(s) != Some(target()?) { return Err(Refusal::Gone); }
+            return ask(s, method, p);
+        }
+        _ => return Err(format!("no koala method {method}").into()),
+    }
+    Ok(json!(true))
 }
 
 fn inbox_answer(dir: &std::path::Path, p: &Value) -> Result<Value, String> {
@@ -376,7 +452,7 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
                 if s.phone() && let Some(p) = panes.iter().find(|p| p.id == pane)
                     && crate::koala::desktops().contains_key(&p.follower) && crate::koala::main_agent(p) {
                     s.phone_lease = Some(crate::mux::pane_lock(pane, "phone")?.ok_or(Refusal::Occupied)?);
-                    s.target.lock().unwrap().observing = Some(p.pid);
+                    s.target.lock().unwrap().observing = Some((p.pid, id.to_owned()));
                 } else if panes.iter().any(|p| p.id == pane && p.watched) || !crate::mux::claim(pane, s.koala_project.as_deref())? {
                     return Err(Refusal::Occupied);
                 }
@@ -400,14 +476,16 @@ fn state(s: &Session) -> Value {
         }
         shown
     });
-    json!({
+    let mut value = json!({
         "event": "state", "agent": s.agent, "model": s.model, "effort": s.effort, "pane": s.pane(), "mode": s.mode,
         "conv": s.conv.as_ref().map_or(String::new(), |c| c.id.clone()),
         "busy": s.busy, "stopping": s.stopping.is_some(), "interrupted": s.stopped.is_some(), "background": s.state.background,
         "starting": s.starting.is_some(), "recapping": s.recapping, "asks": asks, "sign_in": s.state.sign_in,
         "writing": s.state.live.writing, "doing": s.state.live.doing, "pending": s.pending,
         "unconfirmed": !s.busy && s.unconfirmed(),
-    })
+    });
+    if s.sessions { value["target"] = json!(koala::Target::selected(s)); }
+    value
 }
 
 /// What was last told, so only what changed is told again.

@@ -63,8 +63,12 @@ def exercise(root):
     env = tui_terminal.environment(home)
     (config / "hooks-off").touch()
     (config / "last").write_text("claude\nopus\n")
-    fake.write_text('''#!/usr/bin/env python3
-import json, os, re, subprocess, sys
+    cache = home / ".cache/mallee/driver"
+    cache.mkdir(parents=True)
+    for name in ("pi", "opencode", "agy", "grok"):
+        (cache / f"models-{name}.json").write_text(json.dumps([dict(id="test-" + name, label=name.title())]))
+    fake.write_text(r'''#!/usr/bin/env python3
+import json, os, re, signal, subprocess, sys
 from pathlib import Path
 home, pane = Path.home(), os.environ["TMUX_PANE"]
 cid = "chat-" + pane[1:]
@@ -72,6 +76,11 @@ dir = home / ".claude/projects" / re.sub("[^a-zA-Z0-9]", "-", os.getcwd())
 dir.mkdir(parents=True, exist_ok=True)
 model = sys.argv[sys.argv.index("--model")+1] if "--model" in sys.argv else "opus"
 (home / (cid + ".argv")).write_text(json.dumps(sys.argv[1:]))
+def stopped(*_):
+    (home / (cid + ".stopped")).touch()
+    subprocess.run(["tmux", "set", "-p", "-t", pane, "@mallee_state", "done"], check=True)
+    print("\033[2J\033[H? for shortcuts", flush=True)
+signal.signal(signal.SIGINT, stopped)
 print("? for shortcuts", flush=True)
 for words in sys.stdin:
     with (home / (cid + ".input")).open("a") as log:
@@ -80,7 +89,19 @@ for words in sys.stdin:
         for role, content in [("user", words.strip()), ("assistant", "Reply to " + words.strip())]:
             print(json.dumps(dict(type=role, cwd=os.getcwd(), message=dict(role=role, model=model,
                 content=[dict(type="text", text=content)]))), file=out)
-    subprocess.run(["tmux", "set", "-p", "-t", pane, "@mallee_session", cid], check=True)
+    if words.strip() != "first koala":
+        subprocess.run(["tmux", "set", "-p", "-t", pane, "@mallee_session", cid], check=True)
+    if words.strip() == "work":
+        subprocess.run(["tmux", "set", "-p", "-t", pane, "@mallee_state", "busy"], check=True)
+        print("✻ Thinking… (1s)", flush=True)
+        continue
+    if words.strip() == "ask":
+        for key, value in [("state", "asks"), ("permission", "first")]:
+            subprocess.run(["tmux", "set", "-p", "-t", pane, "@mallee_" + key, value], check=True)
+        print("\033[2J\033[HWhich build?\n❯ 1. Basic\n  2. All\nEnter to select · ↑/↓ to navigate · Esc to cancel", flush=True)
+        (home / (cid + ".choice")).write_text(input())
+        subprocess.run(["tmux", "set", "-p", "-t", pane, "@mallee_state", "done"], check=True)
+        print("\033[2J\033[H", end="")
     print("? for shortcuts", flush=True)
 ''')
     fake.chmod(0o700)
@@ -139,6 +160,117 @@ for words in sys.stdin:
     assert mux("display", "-pt", pane, "#{@mallee_follower}") == owner
     assert (home / (old + ".input")).read_text() == "desktop\nphone\n"
     print("PASS  active untagged desktop beats the free pane, both see the transcript, one explicit send")
+
+    phone = Phone(home, "--sessions")
+    try:
+        assert phone.hello == {"connect": 1, "koala": 1, "sessions": True}
+
+        def event(name):
+            return next((r for r in phone.events if r.get("event") == name), None) or phone.until(lambda r: r.get("event") == name)
+
+        catalog = {a["name"]: a for a in event("agents")["agents"]}
+        assert set(catalog) == {"claude", "codex", "agy", "opencode", "pi", "grok"}
+        assert all(a["models"] and a["installed"] for a in catalog.values())
+        assert catalog["opencode"]["efforts"] == [] and catalog["pi"]["models"][0]["id"] == "test-pi"
+        rows = event("koalas")["koalas"]
+        assert {r["target"]["pane"] for r in rows} == {pane, other}, rows
+        live, = [r["target"] for r in rows if r["current"]]
+        assert live["pane"] == pane and live["conv"] == old
+        for suspect in [sub, project]:
+            pid = int(mux("display", "-pt", suspect, "#{pane_pid}"))
+            conv = mux("display", "-pt", suspect, "#{@mallee_session}")
+            assert phone.request("select", target=dict(live, pane=suspect, pid=pid, conv=conv))["code"] == "gone"
+        assert "error" in phone.request("threads")
+        assert "error" in phone.request("inbox-answer")
+        assert "error" in phone.request("new", agent="sh", model="", effort="")
+        assert "error" in phone.request("new", agent="claude", model="other", effort="")
+        assert "error" in phone.request("new", agent="opencode", model="test-opencode", effort="max")
+        print("PASS  only main koalas, foreground marker, driver catalog for six agents, no project or sub access")
+
+        def select(target, text):
+            assert phone.request("select", target=target).get("result") is True
+            phone.until(lambda r: r.get("turn", {}).get("text") == text)
+            assert phone.request("state")["result"]["target"] == target
+
+        def new(effort, words):
+            assert phone.request("new", agent="claude", model="opus", effort=effort).get("result") is True
+            target = phone.until(lambda r: r.get("event") == "state" and r.get("target"))["target"]
+            cid = "chat-" + target["pane"][1:]
+            argv = json.loads((home / (cid + ".argv")).read_text())
+            assert argv[argv.index("--model")+1] == "opus" and argv[argv.index("--effort")+1] == effort
+            assert not (home / (cid + ".input")).exists()
+            assert phone.request("say", text=words, target=target).get("result") is True
+            phone.until(lambda r: r.get("turn", {}).get("text") == "Reply to " + words)
+            state = phone.request("state")["result"]
+            assert state["conv"] == cid
+            return state["target"]
+
+        select(live, "Reply to phone")
+        assert phone.request("select", target=live).get("result") is True
+        assert phone.request("home").get("result") is True
+        a = new("medium", "first koala")
+        assert mux("display", "-pt", a["pane"], "#{@mallee_session}") == ""
+        assert mux("display", "-pt", a["pane"], "#{@mallee_conv}") == a["conv"]
+        b = new("high", "ask")
+        assert a != b and b != live
+        assert phone.request("say", text="late", target=a)["code"] == "gone"
+        assert phone.request("interrupt", target=a)["code"] == "gone"
+        assert phone.request("say", text="missing")["code"] == "gone"
+        def waiting(r):
+            return any(k["waiting"] and k["target"] == b for k in r.get("koalas", []))
+
+        snapshot = next((r for r in reversed(phone.events) if waiting(r)), None)
+        rows = (snapshot or phone.until(waiting))["koalas"]
+        assert any(k["target"] == a and k["effort"] == "medium" and k["model"] == "opus" for k in rows)
+        q = phone.request("state")["result"]["asks"]
+        if not q:
+            q = phone.until(lambda r: r.get("event") == "state" and r.get("target") == b and r.get("asks"))["asks"]
+        assert q["request"] and "Which build?" in q["text"]
+        assert "error" in phone.request("say", text="1", target=b)
+        mux("set", "-p", "-t", b["pane"], "@mallee_permission", "second")
+        assert "error" in phone.request("answer", n=[1], target=b, question=q)
+        choice = home / (b["conv"] + ".choice")
+        assert not choice.exists()
+        q2 = phone.request("state")["result"]["asks"]
+        assert q["request"] != q2["request"]
+        assert phone.request("answer", n=[2], target=b, question=q2).get("result") is True
+        select(a, "Reply to first koala")
+        assert choice.read_text() == "2"
+        select(live, "Reply to phone")
+        select(b, "Reply to ask")
+        assert (home / (a["conv"] + ".input")).read_text() == "first koala\n"
+        assert (home / (b["conv"] + ".input")).read_text() == "ask\n"
+        assert (home / (old + ".input")).read_text() == "desktop\nphone\n"
+        assert owner == mux("display", "-pt", pane, "#{@mallee_follower}")
+        assert not (home / "unexpected-agent").exists()
+        print("PASS  created two koalas, switched among three, rejected late input and stale permission, answered current prompt")
+
+        select(a, "Reply to first koala")
+        stopped = home / (a["conv"] + ".stopped")
+        assert phone.request("say", text="work", target=a).get("result") is True
+        phone.until(lambda r: r.get("turn", {}).get("text") == "Reply to work")
+        for _ in range(60):
+            if phone.request("state")["result"]["busy"] and mux("display", "-pt", a["pane"], "#{@mallee_state}") == "busy":
+                break
+            time.sleep(.05)
+        else:
+            raise AssertionError(phone.events[-3:])
+        assert phone.request("interrupt", target=a).get("result") is True
+        for _ in range(80):
+            if stopped.exists():
+                break
+            time.sleep(.05)
+        assert stopped.exists(), (phone.request("state"), [r for r in phone.events if r.get("event") == "note"][-3:])
+        with (config / "locks" / ("input-" + pane.encode().hex())).open("a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            desktop.keys("desktop again", "Enter")
+            time.sleep(.5)
+            assert (home / (old + ".input")).read_text() == "desktop\nphone\n"
+        desktop.expect("Reply to desktop again")
+        assert (home / (old + ".input")).read_text() == "desktop\nphone\ndesktop again\n"
+        print("PASS  selected the same chat twice, found a hookless transcript, stopped only the active fake, desktop input survived contention")
+    finally:
+        phone.close()
 
 
 with tempfile.TemporaryDirectory(prefix="koala-", dir="/tmp") as temp:

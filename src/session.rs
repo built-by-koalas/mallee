@@ -206,8 +206,8 @@ pub fn detail_of(agent: &str, screen: &str) -> Detail {
 #[derive(Clone, Default)]
 pub struct Target {
     pub epoch: u64,
-    /// A phone observing an existing koala is pinned to this process, never its replacement.
-    pub observing: Option<u32>,
+    /// Pin the process and the conversation selected by the phone, even before the first poll.
+    pub observing: Option<(u32, String)>,
     /// the agent's tmux pane, "" on the home
     pub pane: String,
     /// A terminal's shell outlives the job we joined. Only that job may receive input.
@@ -270,13 +270,14 @@ impl Target {
     }
 
     pub(crate) fn check_input(&self) -> Result<(), String> {
-        if let Some(pid) = self.observing {
+        if let Some((pid, expected)) = &self.observing {
             let current = crate::koala::identity(&self.pane);
-            if mux::pid(&self.pane) != Some(pid) || mux::tagged(&self.pane, "agent") != self.agent
+            if mux::pid(&self.pane) != Some(*pid) || mux::tagged(&self.pane, "agent") != self.agent
                 || mux::tagged(&self.pane, "started") != "1" || !mux::tagged(&self.pane, "parent").is_empty()
-                || self.conversation != current {
+                || self.conversation != current || (!expected.is_empty() && *expected != current) {
                 return Err("This koala changed. Open it again before sending.".into());
             }
+            tmux::check_unattached(&self.pane)?;
         }
         if !self.pane.is_empty() && !mux::alive(&self.pane) {
             return Err("Agent exited · /resume to reconnect".into());
@@ -385,7 +386,10 @@ pub fn find(t: &Target, root: &str) -> Option<Conversation> {
     // An observer follows the desktop's exact transcript, never a newer sibling's.
     if t.observing.is_some() {
         let id = crate::koala::identity(&t.pane);
-        return (!id.is_empty()).then(|| readers::find(Some(&t.agent), &[root.to_owned()], &id)).flatten();
+        if !id.is_empty() { return readers::find(Some(&t.agent), &[root.to_owned()], &id); }
+        // A new koala without session hooks first creates a transcript on input.
+        // Only use normal first-turn discovery after the phone actually sent one.
+        if t.hurry.is_none() || !t.conversation.is_empty() { return None; }
     }
     // a sub in a worktree of its own has its conversations there; one started in a worktree's
     // folder, where its pane is
@@ -616,7 +620,8 @@ fn poll_with_timeline(target: Arc<Mutex<Target>>, root: String, tx: Sender<Msg>,
         let t = target.lock().unwrap().clone();
         if !t.pane.is_empty() && let Err(e) = t.terminal() {
             let _ = tx.send(Msg::Ended(t.epoch, e));
-        } else if t.observing.is_some() && mux::pid(&t.pane) != t.observing {
+        } else if let Some((pid, expected)) = &t.observing
+            && (mux::pid(&t.pane) != Some(*pid) || (!expected.is_empty() && *expected != crate::koala::identity(&t.pane))) {
             let _ = tx.send(Msg::Ended(t.epoch, "The koala changed".into()));
         } else if !t.pane.is_empty() && !mux::alive(&t.pane) {
             let said = mux::capture(&t.pane);
@@ -655,12 +660,15 @@ fn look(t: &Target, root: &str, model: &mut String, tx: &Sender<Msg>) {
     trace("found");
     match found {
         Some(c) if c.id != t.conversation => {
-            if (t.terminal.is_some() || t.observing.is_some()) && !t.conversation.is_empty() {
+            if ((t.terminal.is_some() || t.observing.is_some()) && !t.conversation.is_empty())
+                || t.observing.as_ref().is_some_and(|(_, id)| !id.is_empty() && *id != c.id) {
                 let _ = tx.send(Msg::Ended(t.epoch, "The conversation changed. Open the new one from its terminal.".into()));
                 return;
             }
             *model = c.model.clone();
-            if t.terminal.is_none() && t.observing.is_none() { mux::tag(&t.pane, "conv", &c.id); }
+            if t.terminal.is_none() && (t.observing.is_none() || (t.hurry.is_some() && t.check_input().is_ok())) {
+                mux::tag(&t.pane, "conv", &c.id);
+            }
             let _ = tx.send(Msg::Found(t.epoch, head(c, &[])));
         }
         Some(c) if !c.model.is_empty() && c.model != *model => {
@@ -1037,6 +1045,7 @@ pub struct Session {
     /// The checkout on koala's home screen. Its conversation directory is shared across projects.
     pub(crate) koala_project: Option<PathBuf>,
     pub(crate) phone_lease: Option<std::fs::File>,
+    pub(crate) sessions: bool,
     pub target: Arc<Mutex<Target>>,
     pub tx: Sender<Msg>,
     pub rx: Receiver<Msg>,
@@ -1269,6 +1278,10 @@ impl Session {
     /// Says `text` to the agent: a number while it asks answers that, words where it takes your own
     /// go there, anything else is typed in as what you say.
     pub fn send(&mut self, text: &str) {
+        self.send_reporting(text, Vec::new());
+    }
+
+    fn send_reporting(&mut self, text: &str, reports: Vec<(String, String, String)>) {
         let (pane, agent) = (self.pane(), self.agent.clone());
         // A number while it asks answers the question
         let question = self.state.asks.clone();
@@ -1288,6 +1301,8 @@ impl Session {
         thread::spawn(move || {
             if let Err(e) = target.check_input().and_then(|_| send()) {
                 let _ = tx.send(Msg::SendFailed(target.epoch, e));
+            } else {
+                for (pane, key, _) in reports { mux::tag(&pane, "reported", &key); }
             }
         });
         self.record_send(text, answer, owned);
@@ -1300,11 +1315,14 @@ impl Session {
         target.check_input()?;
         let screen = mux::capture(&target.pane);
         if self.busy || self.state.asks.is_some() || self.state.sign_in || self.first.is_some()
+            || matches!(mux::tagged(&target.pane, "state").as_str(), "asks" | "busy")
+            || detail_of(&self.agent, &screen).working
             || screen.trim().is_empty() || asks::on_pane(&target.pane, &self.agent, &screen).is_some()
             || live::sign_in(&screen) || (self.agent == "codex" && codex_locked(&screen))
             || words.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
             return Err("Check the active koala and any pending question before sending.".into());
         }
+        tmux::check_phone_prompt(&self.agent, &screen)?;
         mux::say_locked(&target.pane, &self.agent, words)?;
         self.record_send(words, None, false);
         Ok(())
@@ -1372,7 +1390,7 @@ impl Session {
         let again = |o: &str| o.to_lowercase().contains("send your prompt again");
         if let (Some(n), Some(a)) = (answer, &asked_now) {
             let chosen = a.options.get(n as usize - 1).map(String::as_str).unwrap_or("");
-            if again(chosen) && !self.said_last.is_empty() && self.first.is_none() {
+            if self.phone_lease.is_none() && again(chosen) && !self.said_last.is_empty() && self.first.is_none() {
                 self.first = Some(self.said_last.clone());
                 self.first_after = Some(Instant::now() + Duration::from_secs(2));
             }
@@ -1397,6 +1415,7 @@ impl Session {
             root,
             koala_project: None,
             phone_lease: None,
+            sessions: false,
             preview: true,
             target,
             tx,
@@ -1602,6 +1621,7 @@ impl Session {
                 self.dirty = true;
             }
             Msg::Ended(e, last) if e == epoch => {
+                if self.sessions { self.phone_lease = None; }
                 {
                     self.unfollow();
                     let mut t = self.target.lock().unwrap();
@@ -1950,8 +1970,15 @@ impl Session {
             let stop = || {
                 let _input = mux::input(&t.pane)?;
                 t.check_input()?;
-                if t.observing.is_some() && asks::on_pane(&t.pane, &t.agent, &mux::capture(&t.pane)).is_some() {
-                    return Err("Check the pending question first.".into());
+                if t.observing.is_some() {
+                    let screen = mux::capture(&t.pane);
+                    let detail = detail_of(&t.agent, &screen);
+                    if detail.sign_in || detail.asks.is_some() || screen.trim().is_empty()
+                        || (!detail.working && mux::tagged(&t.pane, "state") != "busy") {
+                        return Err("This koala is no longer working.".into());
+                    }
+                    tmux::check_draft(&t.pane, &t.agent)?;
+                    tmux::check_phone_prompt(&t.agent, &screen)?;
                 }
                 mux::keys(&t.pane, keys)
             };
@@ -2044,6 +2071,9 @@ impl Session {
 
     fn retarget_with(&mut self, pane: String, terminal: Option<crate::terminal_link::Shell>) {
         log(format!("retarget {} -> {pane} ({})", self.pane(), self.agent));
+        if self.preview && self.koala_project.is_some() && self.pane() != pane {
+            mux::release(&self.pane());
+        }
         // Explicit terminal switches can also take over a watched pane.
         if !pane.is_empty() && self.phone_lease.is_none() { mux::tag(&pane, "follower", &std::process::id().to_string()); }
         self.dirty = true;
@@ -2433,11 +2463,8 @@ impl Session {
         if news.is_empty() {
             return;
         }
-        for (p, k, _) in &news {
-            mux::tag(p, "reported", k);
-        }
-        let said: Vec<&str> = news.iter().map(|n| n.2.as_str()).collect();
-        self.send(&format!("[mallee] what your subs came to, while you were at rest:\n\n{}", said.join("\n\n")));
+        let said = news.iter().map(|n| n.2.as_str()).collect::<Vec<_>>().join("\n\n");
+        self.send_reporting(&format!("[mallee] what your subs came to, while you were at rest:\n\n{said}"), news);
     }
 
     /// An agent mallee started is ready (or not): it is the one in hand now.
@@ -2459,6 +2486,19 @@ impl Session {
         };
         if let Some(project) = &self.koala_project {
             mux::tag(&pane, "koala_project", &project.to_string_lossy());
+            mux::tag(&pane, "model", &s.model);
+            mux::tag(&pane, "effort", &s.effort);
+        }
+        if self.sessions {
+            let claim = mux::pane_lock(&pane, "phone");
+            mux::release(&pane);
+            match (claim, mux::pid(&pane)) {
+                (Ok(Some(lock)), Some(pid)) => {
+                    self.phone_lease = Some(lock);
+                    self.target.lock().unwrap().observing = Some((pid, String::new()));
+                }
+                _ => return self.note = "Could not open the new koala. Check the koala list.".into(),
+            }
         }
         if let Some((old, note)) = &s.replaces {
             mux::close(old);
@@ -2472,7 +2512,7 @@ impl Session {
         }
         self.agent = s.agent;
         self.model = s.model;
-        remember(&self.agent, &self.model);
+        if !self.phone() { remember(&self.agent, &self.model); }
         self.effort = s.effort;
         self.skills = slash::skills(&self.agent, &self.root);
         self.note.clear();
@@ -3048,6 +3088,22 @@ impl Session {
         !self.preview && self.koala_project.is_some()
     }
 
+    /// Keep the SSH connection, model catalog and pollers. Everything else, including a
+    /// pending answer and transcript, belongs to the old koala. Discard its late events.
+    pub(crate) fn phone_home(&mut self) {
+        self.unfollow();
+        let mut t = self.target.lock().unwrap();
+        *t = Target { epoch: t.epoch + 1, ..Default::default() };
+        drop(t);
+        let rx = std::mem::replace(&mut self.rx, std::sync::mpsc::channel().1);
+        *self = Session {
+            sessions: true, preview: false, dirty: true,
+            koala_project: self.koala_project.take(),
+            agents: std::mem::take(&mut self.agents),
+            ..Session::new(self.root.clone(), String::new(), self.target.clone(), self.tx.clone(), rx)
+        };
+    }
+
     pub(crate) fn project_panes(root: &str, project: Option<&Path>) -> Vec<mux::Pane> {
         let mut panes = mux::panes(root);
         if let Some(project) = project {
@@ -3127,7 +3183,7 @@ impl Session {
             crate::koala::current(&here, open.agent.as_deref())
         } else { None };
         let mut phone_lease = None;
-        let observing = desktop.map(|p| p.pid);
+        let observing = desktop.map(|p| (p.pid, crate::koala::Target::of(p).conv));
         let mut pane = if let Some(p) = desktop {
             phone_lease = Some(mux::pane_lock(&p.id, "phone")?.ok_or("This koala is already open on a phone.")?);
             agent = p.agent.clone();

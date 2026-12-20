@@ -59,11 +59,15 @@ fn follower_lock() -> std::io::Result<std::fs::File> {
 
 // Keep a complete input sequence (including its draft check and delayed Enter) indivisible.
 // The independent phone lease never replaces a desktop follower. Both die with their process.
-pub(crate) fn pane_lock(pane: &str, purpose: &str) -> Result<Option<std::fs::File>, String> {
+fn pane_file(pane: &str, purpose: &str) -> Result<std::fs::File, String> {
     let dir = crate::config_file("locks");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let file = std::fs::File::options().write(true).create(true).truncate(false)
-        .open(dir.join(format!("{purpose}-{}", crate::hex(pane.as_bytes())))).map_err(|e| e.to_string())?;
+    std::fs::File::options().write(true).create(true).truncate(false)
+        .open(dir.join(format!("{purpose}-{}", crate::hex(pane.as_bytes())))).map_err(|e| e.to_string())
+}
+
+pub(crate) fn pane_lock(pane: &str, purpose: &str) -> Result<Option<std::fs::File>, String> {
+    let file = pane_file(pane, purpose)?;
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),
         Err(std::fs::TryLockError::WouldBlock) => Ok(None),
@@ -318,7 +322,17 @@ pub fn keys(pane: &str, keys: &[&str]) -> Result<(), String> {
 
 /// Types a message into the agent and sends it.
 pub fn say(pane: &str, agent: &str, text: &str) -> Result<(), String> {
-    let _input = input(pane)?;
+    // Desktop input already runs off the UI thread. Wait through a phone paste
+    // instead of dropping a queued message or sub report on lock contention.
+    let file = pane_file(pane, "input")?;
+    if let Err(e) = file.try_lock() {
+        if let std::fs::TryLockError::Error(e) = e { return Err(e.to_string()); }
+        file.lock().map_err(|e| e.to_string())?;
+        let screen = capture(pane);
+        if crate::asks::on_pane(pane, agent, &screen).is_some() || crate::live::sign_in(&screen) {
+            return Err("Check the agent's question before sending.".into());
+        }
+    }
     say_locked(pane, agent, text)
 }
 
