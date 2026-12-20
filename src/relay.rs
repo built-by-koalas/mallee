@@ -3,12 +3,14 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use rustix::fs::{Mode, OFlags};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::io::{self, BufRead, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 
 const HELP: &str = "mallee relay serve --stdio
 Experimental. No authentication or encryption. Use synthetic data only.";
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
+const SCHEMA: i64 = 1;
 const MAX_BODY: usize = 64 * 1024;
 const MAX_FRAME: u64 = 96 * 1024; // base64 plus the JSON envelope, including the newline
 
@@ -23,7 +25,7 @@ enum Request {
     Read {
         log: String,
         after: i64,
-        #[serde(skip_serializing_if = "Option::is_none")]
+        #[serde(default, deserialize_with = "read_checkpoint", skip_serializing_if = "Option::is_none")]
         checkpoint: Option<String>,
     },
 }
@@ -53,16 +55,40 @@ fn open(name: &str) -> Result<Connection, String> {
     }
     // Concurrent first opens can fail the switch to WAL without waiting for SQLite's busy timeout.
     init.lock().map_err(|e| e.to_string())?;
-    let db = crate::notes::database(&dir, name)?;
-    db.execute_batch(
-        "PRAGMA synchronous = FULL;
-        CREATE TABLE IF NOT EXISTS events(
-            log TEXT NOT NULL, seq INTEGER NOT NULL, id TEXT NOT NULL, body BLOB NOT NULL, digest TEXT NOT NULL,
-            PRIMARY KEY(log, seq), UNIQUE(log, id)
-        );",
-    )
-    .map_err(|e| e.to_string())?;
+    let mut db = crate::notes::database(&dir, name)?;
+    db.pragma_update(None, "synchronous", "FULL").map_err(|e| e.to_string())?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+    let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+    if version == 0
+        && tx
+            .query_row("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)", [], |r| r.get::<_, bool>(0))
+            .map_err(|e| e.to_string())?
+    {
+        tx.execute_batch(
+            "CREATE TABLE events(
+                log TEXT NOT NULL, seq INTEGER NOT NULL CHECK(seq>0), id TEXT NOT NULL,
+                body BLOB NOT NULL, digest TEXT NOT NULL CHECK(length(digest)=64),
+                PRIMARY KEY(log, seq), UNIQUE(log, id)
+            );",
+        )
+        .map_err(|e| e.to_string())?;
+        tx.pragma_update(None, "user_version", SCHEMA).map_err(|e| e.to_string())?;
+    } else if version != SCHEMA {
+        return Err(format!(
+            "unsupported relay schema {version} in {name} (expected {SCHEMA}). Use a matching build or a fresh data directory"
+        ));
+    }
+    tx.commit().map_err(|e| e.to_string())?;
     Ok(db)
+}
+
+// Only omission disables the check. Explicit null is not a checkpoint.
+fn read_checkpoint<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+    let value = String::deserialize(input)?;
+    if value.len() != 64 || !value.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err(serde::de::Error::custom("invalid relay checkpoint"));
+    }
+    Ok(Some(value))
 }
 
 fn head(db: &Connection, log: &str) -> rusqlite::Result<i64> {
@@ -90,7 +116,14 @@ fn append(db: &mut Connection, log: &str, id: &str, body: &[u8]) -> rusqlite::Re
     let seq = head(&tx, log)? + 1;
     // A restored relay can reuse a sequence, even with the same last event but a different prefix.
     let previous = checkpoint(&tx, log, seq - 1)?.unwrap_or_default();
-    let digest = crate::notes::hash(&[previous.as_bytes(), b"\0", id.as_bytes(), b"\0", body].concat());
+    let mut hash = Sha256::new();
+    hash.update(b"mallee-relay-checkpoint-v1\0");
+    for field in [log, &previous, id] {
+        hash.update(field.as_bytes());
+        hash.update([0]);
+    }
+    hash.update(body);
+    let digest = crate::hex(&hash.finalize());
     tx.execute(
         "INSERT INTO events(log, seq, id, body, digest) VALUES (?1, ?2, ?3, ?4, ?5)",
         params![log, seq, id, body, digest],

@@ -29,7 +29,7 @@ fn serve(data: &Path, input: &str) -> Vec<Value> {
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     let output = String::from_utf8(result.stdout).unwrap();
     let mut lines = output.lines();
-    assert_eq!(lines.next(), Some(r#"{"relay":1}"#));
+    assert_eq!(lines.next(), Some(r#"{"relay":2}"#));
     lines.map(|l| serde_json::from_str(l).unwrap()).collect()
 }
 
@@ -70,8 +70,8 @@ fn log_orders_binary_events_and_retries_by_id_across_restarts() {
     let retry = r#"{"op":"append","log":"a","id":"z","body":"AP8K"}
 {"op":"append","log":"a","id":"z","body":"AA=="}
 {"op":"append","log":"a","id":"a","body":"AA=="}
-{"op":"read","log":"a","after":1,"checkpoint":"90919a208b1c2a9159471f3f7da82359"}
-{"op":"read","log":"a","after":1,"checkpoint":"00000000000000000000000000000000"}
+{"op":"read","log":"a","after":1,"checkpoint":"34069cedf4dd9d6e31117b04022e1f48e7146968d213c95303cade41d1c05e32"}
+{"op":"read","log":"a","after":1,"checkpoint":"0000000000000000000000000000000000000000000000000000000000000000"}
 {"op":"read","log":"b","after":1}
 {"op":"read","log":"b","after":2}
 "#;
@@ -179,10 +179,13 @@ fn malformed_requests_do_not_change_the_log() {
 {"op":"append","log":"l","id":"a","seq":2,"body":""}
 {"op":"append","log":"l","id":"a","id":"b","body":""}
 {"op":"read","log":"l","after":-1}
-{"op":"read","log":"l","after":0,"checkpoint":"00000000000000000000000000000000"}
+{"op":"read","log":"l","after":0,"checkpoint":"0000000000000000000000000000000000000000000000000000000000000000"}
 {"op":"read","log":"l","after":0}
 "#;
     let mut expected = vec![json!({"op":"invalid"}); 7];
     expected.push(json!({"op":"end","log":"l","seq":0}));
     assert_eq!(serve(dir.path(), input), expected);
 }
+
+#[path = "relay/store.rs"]
+mod store;
