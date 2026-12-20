@@ -53,5 +53,10 @@ with tempfile.TemporaryDirectory() as temp:
     assert len(state["files"]) == 1 and len(state["path"]) == 2, state
     review("read", "hello.py")
     assert "1 read" in review("brief")
+    # a first pass: the words an agent is handed, naming this review, its diff, and that it only files
+    slug = state["slug"]
+    handed = review("pass")
+    assert f"-t {slug} add -f FILE" in handed and "git diff " in handed and "Do not change any file" in handed, handed
+    assert review("-t", slug, "pass") == handed
     assert "no verb" in review("nonsense", refused=True)
     print("PASS  open, file as an agent, refuse its resolve, address, reply, resolve, draft and write a path, read, state")
