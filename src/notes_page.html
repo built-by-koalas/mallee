@@ -245,7 +245,7 @@ const bodyOf = (body, title) => body.startsWith('# ' + title) ? body.slice(2 + t
 
 // ---- state ----
 let places = { repo: null }, scope = 'repo', lists = { repo: [], mine: [] }, current = null;
-let dirty = false, saveTimer = null, old = null, panel = null, threads = true, pending = '', stamp = '';
+let dirty = false, saveTimer = null, old = null, panel = null, threads = true, pending = null, stamp = '';
 const repoName = () => (places.repo || '').split('/').pop();
 
 // ---- every note ----
@@ -271,7 +271,7 @@ async function openNote(s, slug, push = true) {
   if (dirty) await save();
   try {
     const r = await api(`/api/note?scope=${s}&slug=${encodeURIComponent(slug)}`);
-    current = { scope: s, slug, ...r }; old = null; pending = ''; $('#newer')?.remove();
+    current = { scope: s, slug, ...r }; old = null; pending = null; $('#newer')?.remove();
     if (push) history.pushState({ s, slug }, '', `?k=${KEY}&scope=${s}&note=${encodeURIComponent(slug)}`);
     $('#home').hidden = true; $('#one').hidden = false; $('#app').classList.add('reading'); scrollTo(0, 0);
     drawNote(); drawHome();
@@ -398,31 +398,41 @@ function drawPanel() {
   p.innerHTML = `<h4>History <button data-close title="Close">×</button></h4>` + current.history.map((h, i) => `<div class="v${i === 0 ? ' now' : ''}${old && old.v === h.version ? ' on' : ''}" data-ver="${h.version}"><span class="rail"><i></i></span><div><b>${i === 0 ? 'Now' : 'Version ' + h.version} · ${esc(h.by)}</b><div>${ago(h.at)}</div></div></div>`).join('');
 }
 
-// ---- comments inline: a thread for each passage commented on (a reply is a comment on the same words) ----
+// ---- comments inline: a thread for each occurrence of the quoted words ----
+const norm = t => t.replace(/\u00a0/g, ' ');
+// Quill counts each embed as one position in selections and getLine, but skips it in getText.
+const editorText = () => norm(quill.getContents().ops.map(op => typeof op.insert === 'string' ? op.insert : '\ufffc').join(''));
 function drawThreads() {
   document.querySelectorAll('#flow .thread').forEach(t => t.remove());
   $('#gaps').textContent = '';
   if (!quill || !threads) return;
   const by = new Map();
-  for (const c of current.comments) by.set(c.quote, [...(by.get(c.quote) || []), c]);
+  for (const c of current.comments) {
+    const key = `${c.occurrence}:${norm(c.quote)}`;
+    if (!by.has(key)) by.set(key, []);
+    by.get(key).push(c);
+  }
+  const start = ({ quote, occurrence }, composer = false) => `<div class="thread"${composer ? ' id="composer"' : ''} data-quote="${esc(quote)}" data-occurrence="${occurrence}">${quote ? `<q>${esc(quote)}</q>` : ''}`;
   let h = '';
-  for (const [quote, cs] of by) h += `<div class="thread" data-quote="${esc(quote)}">${quote ? `<q>${esc(quote)}</q>` : ''}
+  for (const cs of by.values()) h += `${start(cs[0])}
     ${cs.map(c => `<div class="cm" data-card="${c.id}"><div class="by"><b>${esc(c.by)}</b>${ago(c.at)}</div>${esc(c.text)}</div>`).join('')}
     <div class="acts"><button data-reply>Reply</button><button data-resolve="${cs.map(c => c.id).join(',')}">Resolve</button></div></div>`;
-  if (pending) h += `<div class="thread" id="composer" data-quote="${esc(pending)}"><q>${esc(pending)}</q><textarea id="newComment" placeholder="Comment, or ask an agent to change it"></textarea>
+  if (pending) h += `${start(pending, true)}<textarea id="newComment" placeholder="Comment, or ask an agent to change it"></textarea>
     <div class="acts"><button class="go" id="sendComment">Comment</button><button id="cancelComment">Cancel</button></div></div>`;
   $('#flow').insertAdjacentHTML('beforeend', h);
   place();
-  if (pending) { $('#newComment').focus(); $('#cancelComment').onclick = () => { pending = ''; drawThreads(); }; $('#sendComment').onclick = () => sendComment($('#newComment'), pending); }
+  if (pending) { $('#newComment').focus(); $('#cancelComment').onclick = () => { pending = null; drawThreads(); }; $('#sendComment').onclick = () => sendComment($('#newComment')); }
 }
 // each thread under the block its words are in (a list item, a paragraph); the block's bottom margin makes the room.
 // Quill owns the editor's DOM, so the room is a rule in a style sheet of its own, never an edit there.
 function place() {
   const flow = $('#flow'); if (!flow || !quill) return;
-  const norm = t => t.replace(/\u00a0/g, ' '), text = norm(quill.getText()), room = new Map(), placed = [];
+  const text = editorText(), room = new Map(), placed = [];
   const path = el => { let p = ''; for (; el !== quill.root; el = el.parentElement) p = ` > :nth-child(${[...el.parentElement.children].indexOf(el) + 1})` + p; return '.ql-editor' + p; };
   for (const t of flow.querySelectorAll('.thread')) {
-    const at = t.dataset.quote ? text.indexOf(norm(t.dataset.quote)) : -1;
+    const quote = norm(t.dataset.quote);
+    let at = quote ? text.indexOf(quote) : -1;
+    for (let i = 0; at >= 0 && i < +t.dataset.occurrence; i++) at = text.indexOf(quote, at + 1);
     let el = at >= 0 ? quill.getLine(at)[0]?.domNode : null;
     while (el && el.parentElement !== quill.root && el.tagName !== 'LI') el = el.parentElement;
     t.classList.toggle('loose', !el);  // its words are no longer in the note: under it, after the rest
@@ -434,9 +444,10 @@ function place() {
   for (const [t, el, off] of placed) t.style.top = `${el.getBoundingClientRect().bottom - top + 8 + off}px`;
 }
 addEventListener('resize', () => place());
-async function sendComment(field, quote) {
+async function sendComment(field) {
   const text = field.value.trim(); if (!text) return;
-  try { await api('/api/comment', { scope: current.scope, slug: current.slug, quote, text }); pending = ''; await openNote(current.scope, current.slug, false); }
+  const { quote, occurrence } = field.closest('.thread').dataset;
+  try { await api('/api/comment', { scope: current.scope, slug: current.slug, quote, occurrence: +occurrence, text }); await openNote(current.scope, current.slug, false); }
   catch (e) { toast(e.message); }
 }
 
@@ -498,7 +509,7 @@ document.addEventListener('click', async e => {
     acts.insertAdjacentHTML('beforebegin', '<textarea placeholder="Reply"></textarea>');
     acts.innerHTML = '<button class="go" data-send>Reply</button><button data-cancel>Cancel</button>';
     const field = th.querySelector('textarea'); field.focus(); place();
-    acts.querySelector('[data-send]').onclick = () => sendComment(field, th.dataset.quote);
+    acts.querySelector('[data-send]').onclick = () => sendComment(field);
     acts.querySelector('[data-cancel]').onclick = drawThreads;
     return;
   }
@@ -514,7 +525,14 @@ $('#newBtn').onclick = newNote;
 function toggleComments() {
   const r = quill?.getSelection();
   if (r && r.length) {
-    pending = quill.getText(r.index, r.length).trim().split('\n')[0];
+    const quote = norm(quill.getText(r.index, r.length)).trim().split('\n')[0];
+    pending = null;
+    if (quote) {
+      const text = editorText();
+      let occurrence = 0;
+      for (let i = text.indexOf(quote); i >= 0 && i < r.index; i = text.indexOf(quote, i + 1)) occurrence++;
+      pending = { quote, occurrence };
+    }
     quill.setSelection(r.index + r.length, 0, 'silent');
     threads = true;
   } else threads = !threads;
@@ -571,16 +589,19 @@ function live() {
     const r = await api(`/api/note?scope=${at.scope}&slug=${encodeURIComponent(at.slug)}`).catch(() => null);
     // another note opened while this one was asked for: its answer is not for it
     if (!r || current !== at || (r.note.version === was.version && r.comments.length === comments)) return;
-    const theirs = r.note.version !== was.version && r.note.by !== 'you';
+    // While drafting, the version we save from stays behind the one the bar has already shown.
+    if (!old && r.note.by !== 'you' && r.note.version > Math.max(was.version, at.announced ?? 0)) {
+      at.announced = r.note.version;
+      newer(r.note.by, was.body, r.note.body);
+    }
     // text you have not saved yet (the note's, or a comment's) is kept: the bar says what changed, and saving offers theirs or yours
     const drafting = [...document.querySelectorAll('.thread textarea')].some(f => f.value.trim());
-    if (dirty || drafting) { if (theirs) newer(r.note.by, was.body, r.note.body); return; }
+    if (dirty || drafting) return;
     // the note in hand redrawn only where you are not typing: in the editor, its text taken in place
     Object.assign(current, r);
     if (old) return;
     if (quill && quill.hasFocus()) { const sel = quill.getSelection(); load(r.note.body, r.note.title); if (sel) quill.setSelection(sel, 'silent'); $('#title').value = r.note.title; $('#summary').value = r.note.summary; drawThreads(); $('.meta').innerHTML = edited(r.note.by, 'just now', r.note.version); }
     else drawNote();
-    if (theirs) newer(r.note.by, was.body, r.note.body);
   };
 }
 
