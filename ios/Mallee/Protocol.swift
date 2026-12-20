@@ -51,6 +51,10 @@ struct Question: Codable, Hashable {
     let tab: Int
     let custom: Bool
     let write_in: Int?
+
+    func written(_ text: String, selected: Set<Int>) -> Answer {
+        Answer(question: self, text: text, ticked: multi ? options.indices.map { selected.contains($0 + 1) } : nil)
+    }
 }
 
 struct SessionState: Decodable {
@@ -77,9 +81,10 @@ struct Turn: Decodable, Identifiable, Equatable {
     let at: String
     let note: String
     var answer: String?
+    var question: UInt64?
     var before = false
 
-    private enum CodingKeys: String, CodingKey { case n, kind, text, status, at, note, answer }
+    private enum CodingKeys: String, CodingKey { case n, kind, text, status, at, note, answer, question }
     var id: String { (before ? "previous-" : "") + String(n) }
 }
 
@@ -167,6 +172,7 @@ struct Answer: Encodable {
     let question: Question
     var n: [Int]?
     var text: String?
+    var ticked: [Bool]?
 }
 
 struct InboxAnswer: Encodable, Equatable {

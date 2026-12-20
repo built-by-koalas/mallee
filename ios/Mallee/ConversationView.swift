@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct ConversationView: View {
-    let chat: Chat
+    @Bindable var chat: Chat
     @State private var atEnd = true
 
     var body: some View {
@@ -14,6 +14,7 @@ struct ConversationView: View {
                             let current = exchange.id == exchanges.last?.id && chat.pending == nil
                             VStack(alignment: .leading, spacing: 12) {
                                 if let prompt = exchange.prompt { bubble(prompt, area.size.width) }
+                                if let output = exchange.output { Text(output) }
                                 if !exchange.steps.isEmpty || (current && chat.working) {
                                     Steps(exchange: exchange, chat: chat, live: current && chat.working)
                                 }
@@ -33,7 +34,7 @@ struct ConversationView: View {
                         }
                         if let question = chat.session?.asks {
                             QuestionCard(title: "koala asks", text: question.text, options: question.options,
-                                         notes: question.notes, multi: question.multi, ticked: question.ticked,
+                                         notes: question.notes, multi: question.multi, selected: $chat.selected,
                                          writeIn: question.write_in, custom: question.custom) { choices in
                                 chat.answer(question, choices: choices)
                             }.id(question).disabled(chat.answering)
@@ -106,7 +107,7 @@ struct ConversationView: View {
                    !chat.answered(pane: pane) {
                     let title = "\(window.label) asks · \(window.machine ?? chat.machine?.host ?? tree.name)"
                     QuestionCard(title: title, text: text, options: item.prompt == nil ? [] : item.options,
-                                 notes: item.notes, writeIn: item.write_in) { choices in
+                                 notes: item.notes, selected: .constant([]), writeIn: item.write_in) { choices in
                         if let prompt = item.prompt, let n = choices.first {
                             chat.answer(InboxAnswer(worktree: tree.name, pane: pane, prompt: prompt, n: n))
                         }
@@ -158,11 +159,10 @@ private struct QuestionCard: View {
     let options: [String]
     let notes: [String]
     var multi = false
-    var ticked: [Bool] = []
+    @Binding var selected: Set<Int>
     var writeIn: Int?
     var custom = false
     let answer: ([Int]) -> Void
-    @State private var selected: Set<Int> = []
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -206,11 +206,11 @@ private struct QuestionCard: View {
                     Text("Submit choices").frame(minHeight: 44).contentShape(Rectangle())
                 }.disabled(selected.isEmpty)
             }
-            if custom { Text("Or type your answer below.").font(.footnote) }
+            if custom {
+                Text(multi ? "Send a typed answer below to include it with your choices." : "Or type your answer below.")
+                    .font(.footnote)
+            }
             if options.isEmpty { Text("Open this question in Terminal.").font(.footnote) }
-        }
-        .onChange(of: ticked, initial: true) {
-            selected = Set(ticked.indices.filter { ticked[$0] }.map { $0 + 1 })
         }
         .padding(.horizontal, 14).padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)

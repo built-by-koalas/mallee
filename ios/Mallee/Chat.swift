@@ -17,6 +17,7 @@ final class Chat {
     private(set) var sending: String?
     private var answeredInbox: [Int: InboxAnswer] = [:]
     var draft = ""
+    var selected: Set<Int> = []
     var notice: String?
 
     private var link: SSH?
@@ -167,6 +168,10 @@ final class Chat {
             connected = true
             let previous = session
             session = state
+            if previous?.asks != state.asks {
+                let ticks = state.asks?.ticked ?? []
+                selected = Set(ticks.indices.filter { ticks[$0] && $0 + 1 != state.asks?.write_in }.map { $0 + 1 })
+            }
             if state.asks != answeredQuestion { answeredQuestion = nil }
             if previous?.pending != nil && state.pending == nil { sending = nil }
             if let selected = Effort(rawValue: state.effort) { effort = selected }
@@ -215,7 +220,7 @@ final class Chat {
             }
             answeredQuestion = question
             writtenAnswer = draft
-            request(.answer, Answer(question: question, text: text))
+            request(.answer, question.written(text, selected: selected))
         } else {
             sending = text
             draft = ""

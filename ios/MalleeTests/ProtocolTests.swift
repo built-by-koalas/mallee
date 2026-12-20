@@ -79,6 +79,26 @@ func packet(_ string: String) throws -> Packet {
     let reply = try JSONDecoder().decode(Reply.self, from: JSONEncoder().encode(request))
     #expect(reply.params.question == question)
     #expect(reply.params.n == [2])
+    #expect(question.written("Other", selected: []).ticked == nil)
+}
+
+@MainActor @Test func aWriteInKeepsTheFinalChoicesAndEchoesTheOriginalQuestion() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let chat = Chat(defaults: defaults)
+    try chat.receive(packet(#"{"connect":1,"koala":1}"#))
+    try chat.receive(.opened)
+    let state = try packet(#"{"event":"state","busy":false,"starting":false,"stopping":false,"interrupted":false,"sign_in":false,"writing":"","doing":"","conv":"","pane":"","model":"opus","effort":"medium","asks":{"text":"Tests?","options":["Core","Bench","Other"],"notes":[],"multi":true,"ticked":[true,false,false],"tabs":[],"tab":0,"custom":true,"write_in":3}}"#)
+    try chat.receive(state)
+    #expect(chat.selected == [1])
+    chat.selected = [2]
+    try chat.receive(state)
+    let question = try #require(chat.session?.asks)
+    let reply = question.written("Also test SSH", selected: chat.selected)
+    #expect(reply.ticked == [false, true, false])
+    #expect(reply.question.ticked == [true, false, false])
+    #expect(reply.text == "Also test SSH" && reply.n == nil)
 }
 
 @MainActor @Test func aDisconnectedChatNeverSendsAndRestoresAnUnconfirmedDraft() throws {
@@ -154,6 +174,18 @@ func packet(_ string: String) throws -> Packet {
     #expect(PullRequest("https://github.com.invalid/a/b/pull/50") == nil)
     #expect(PullRequest(url + "foo") == nil)
     #expect(PullRequest("file:///tmp/review") == nil)
+}
+
+@Test func simultaneousQuestionsPairByNumberAndCommandsKeepTheirOutput() throws {
+    var transcript = Transcript()
+    for (n, kind, text, question) in [(1, "question", "Platform?", 0), (2, "question", "Style?", 0),
+                                      (3, "answer", "iOS", 1), (4, "answer", "Plain", 2)] {
+        let line = #"{"event":"turn","turn":{"n":\#(n),"kind":"\#(kind)","text":"\#(text)","at":"","note":"","status":"","question":\#(question),"answer":"chosen"}}"#
+        if case .turn(let turn) = try packet(line) { transcript.update(turn) }
+    }
+    transcript.update(Turn(n: 5, kind: "command", text: "/model", status: "", at: "", note: "Using Opus"))
+    #expect(transcript.exchanges.first?.replies.map(\.text) == ["Platform?", "iOS", "Style?", "Plain"])
+    #expect(transcript.exchanges.last?.output == "Using Opus")
 }
 
 @MainActor @Test func staleInboxChoicesAndWriteInsNeverGoToTheTerminal() throws {

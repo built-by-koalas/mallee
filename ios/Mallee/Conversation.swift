@@ -3,6 +3,7 @@ import Foundation
 struct Exchange: Identifiable {
     let id: String
     var prompt: String?
+    var output: String?
     var steps: [Turn] = []
     var replies: [Turn] = []
 
@@ -30,12 +31,16 @@ extension Transcript {
         for turn in turns {
             switch turn.kind {
             case "asked", "command":
-                result.append(Exchange(id: turn.id, prompt: turn.text))
+                let output = turn.kind == "command" && !turn.note.isEmpty ? turn.note : nil
+                result.append(Exchange(id: turn.id, prompt: turn.text, output: output))
             case "said", "question", "answer", "tool", "sub", "did":
                 if turn.kind == "question" && turn.answer == nil { continue }
                 if result.isEmpty { result.append(Exchange(id: turn.id)) }
                 let last = result.count - 1
-                if turn.kind == "said" || turn.kind == "answer" || turn.kind == "question" {
+                if let question = turn.question, turn.kind == "answer",
+                   let index = result[last].replies.lastIndex(where: { $0.kind == "question" && $0.n == question && $0.before == turn.before }) {
+                    result[last].replies.insert(turn, at: index + 1)
+                } else if turn.kind == "said" || turn.kind == "answer" || turn.kind == "question" {
                     result[last].replies.append(turn)
                 } else {
                     result[last].steps.append(turn)
