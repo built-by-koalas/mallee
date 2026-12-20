@@ -7,7 +7,7 @@
 //! joined, resumed, or with hand handed to the agent in hand), reconnect {id, pane} (join only),
 //! attach {pane, group, id?} (a live terminal
 //! selected from a fresh local session), answer {question?, n: [..]} (final
-//! choices) or {question, text} (a written reply), quit. Echoing state.asks guards against stale replies.
+//! choices) or {question, text, ticked?} (a written reply), quit. Echoing state.asks guards against stale replies.
 //! Out, one a line: an answer `{"id":1,"result":…}` or `{"id":1,"error":"…"}`, and events as the session
 //! changes: `{"event":"turn","turn":{…}}` (a turn new or changed, the earlier ones first), `{"event":"reset","count":n}`
 //! (replace the current history with the next n turns as one batch), `{"event":"state",…}`
@@ -19,7 +19,7 @@ use std::time::Instant;
 
 use serde_json::{Value, json};
 
-use crate::types::Turn;
+use crate::types::{Asks, Turn};
 use crate::{Msg, Open, Session, recap};
 
 /// What a request asks, read off its line.
@@ -172,6 +172,21 @@ fn inbox_answer(dir: &std::path::Path, p: &Value) -> Result<Value, String> {
         field("pane")?, field("prompt")?, n.to_string()]).map(Value::String)
 }
 
+fn read_answer(mut question: Asks, agent: &str, p: &Value) -> Result<(Asks, crate::asks::Reply), String> {
+    use crate::asks::{Reply, describe};
+    let reply = Reply::read(p, &describe(&question, agent))?;
+    if let Some(ticks) = p.get("ticked") {
+        let ticks: Vec<bool> = serde_json::from_value(ticks.clone()).map_err(|_| "Invalid checkboxes")?;
+        if !matches!(reply, Reply::Words(_)) || p.get("question").is_none() || question.ticked.is_empty()
+            || ticks.len() != question.ticked.len() || ticks.len() != question.options.len()
+        {
+            return Err("Check the question and its choices before writing in an answer.".into());
+        }
+        question.ticked = ticks;
+    }
+    Ok((question, reply))
+}
+
 fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let text = |k: &str| p[k].as_str().filter(|t| !t.trim().is_empty());
     if matches!(method, "say" | "shared_say" | "answer" | "interrupt" | "mode" | "model") {
@@ -219,9 +234,9 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             return Ok(Value::Array(heads));
         }
         "answer" => {
-            let a = s.state.asks.as_ref().ok_or("The agent is no longer asking")?;
-            let reply = crate::asks::Reply::read(p, &crate::asks::describe(a, &s.agent))?;
-            s.reply(&reply)?;
+            let a = s.state.asks.clone().ok_or("The agent is no longer asking")?;
+            let (expected, reply) = read_answer(a, &s.agent, p)?;
+            s.reply(&expected, &reply)?;
         }
         "open" | "reconnect" => {
             let id = text("id").ok_or("open: no id")?;
@@ -334,6 +349,21 @@ fn say(out: &mut impl Write, v: &impl serde::Serialize) {
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn a_write_in_includes_the_final_checkboxes_only_for_the_echoed_question() {
+        let a = Asks { options: vec!["Core".into(), "Bench".into(), "Type something".into()],
+            ticked: vec![true, false, false], ..Default::default() };
+        let q = crate::asks::describe(&a, "claude");
+        let mut p = json!({"question": q, "ticked": [false, true, false], "text": "Also test SSH"});
+        let (expected, reply) = read_answer(a.clone(), "claude", &p).unwrap();
+        assert_eq!(expected.ticked, [false, true, false]);
+        assert_eq!(reply, crate::asks::Reply::Words("Also test SSH".into()));
+        p["question"]["options"][0] = json!("Changed");
+        assert!(read_answer(a.clone(), "claude", &p).is_err());
+        assert!(read_answer(a.clone(), "claude", &json!({"text":"Other", "ticked":[false,true,false]})).is_err());
+        assert!(read_answer(a, "claude", &json!({"question":q, "text":"Other", "ticked":[true]})).is_err());
+    }
 
     #[test]
     fn stop_can_take_back_a_prompt_while_the_handoff_is_still_being_prepared() {

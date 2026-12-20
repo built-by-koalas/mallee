@@ -1280,8 +1280,7 @@ impl Session {
     }
 
     /// A client needs delivery errors before it dismisses a question.
-    pub(crate) fn reply(&mut self, reply: &asks::Reply) -> Result<(), String> {
-        let a = self.state.asks.as_ref().ok_or("The agent is no longer asking")?;
+    pub(crate) fn reply(&mut self, a: &types::Asks, reply: &asks::Reply) -> Result<(), String> {
         self.target().check_input()?;
         asks::reply(&self.pane(), &self.agent, a, reply)?;
         let choice = match reply {

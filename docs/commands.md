@@ -59,6 +59,8 @@ Send one JSON object per line, for example `{"id":1,"method":"say","params":{"pr
 
 A sub’s window can include `since` (Unix seconds) and `machine` (the name given to `--on`). A remote sub appears in the checkout that owns its SSH pane. Only offer quick replies when `inbox.prompt` is present and skip the `inbox.write_in` choice, which needs the terminal.
 
+For koala’s own write-in option, send `answer` with `question` and `text` instead of `n`. Include `ticked` for a multi-select write-in, one boolean per option in display order. Mallee adds the write-in option to the checked choices.
+
 ## Subagents
 
 | Command | Does |
