@@ -143,7 +143,10 @@ Add `--worktree <branch>` to `sub start` to give the sub its own worktree, and `
 
 `mallee relay serve --stdio` opens an experimental event log in
 `$XDG_DATA_HOME/mallee/relay/relay.db` (default `~/.local/share/mallee/relay/relay.db`).
-The relay requires a private `relay/` directory (mode 0700) and creates it on first use.
+The relay creates a private `relay/` directory on first use. It must be owned by the
+effective user with mode 0700. Use a trusted data root on a local filesystem that supports
+SQLite WAL. Startup refuses a linked `mallee/` or `relay/` directory and verifies WAL mode.
+The parent `mallee/` must have the same owner and cannot be group- or world-writable.
 Storage schema 1 uses full SHA-256 checkpoints. A different version or an unversioned,
 nonempty database is refused. Keep the old store and use a fresh data directory for this pilot.
 Use synthetic data only. Anyone on the pipe can read and append to any log. There is no

@@ -42,28 +42,63 @@ enum Reply {
     Invalid,
 }
 
-fn open(name: &str) -> Result<Connection, String> {
-    let dir = crate::data_dir().join("relay");
-    if !dir.is_absolute() {
+fn private(metadata: &std::fs::Metadata, user: u32) -> bool {
+    metadata.uid() == user && metadata.mode() & 0o777 == 0o700
+}
+
+fn directory(root: &std::path::Path) -> Result<std::fs::File, String> {
+    if !root.is_absolute() {
         return Err("set an absolute XDG_DATA_HOME or HOME for the relay".into());
     }
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|e| e.to_string())?;
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(root).map_err(|e| e.to_string())?;
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let init = std::fs::File::from(rustix::fs::open(&dir, flags, Mode::empty()).map_err(|e| e.to_string())?);
-    if init.metadata().map_err(|e| e.to_string())?.mode() & 0o077 != 0 {
-        return Err(format!("{} must be private to the relay user (mode 0700)", dir.display()));
+    let user = rustix::process::geteuid().as_raw();
+    let parent = std::fs::File::from(rustix::fs::open(root, flags, Mode::empty()).map_err(|e| e.to_string())?);
+    let metadata = parent.metadata().map_err(|e| e.to_string())?;
+    if metadata.uid() != user || metadata.mode() & 0o022 != 0 {
+        return Err(format!("{} must be owned by the relay user and writable only by that user", root.display()));
     }
+    if let Err(e) = rustix::fs::mkdirat(&parent, "relay", Mode::from_raw_mode(0o700))
+        && e != rustix::io::Errno::EXIST
+    {
+        return Err(e.to_string());
+    }
+    let init =
+        std::fs::File::from(rustix::fs::openat(&parent, "relay", flags, Mode::empty()).map_err(|e| e.to_string())?);
+    if !private(&init.metadata().map_err(|e| e.to_string())?, user) {
+        return Err(format!("{} must be owned by the relay user with mode 0700", root.join("relay").display()));
+    }
+    Ok(init)
+}
+
+fn require_wal(db: &Connection) -> Result<(), String> {
+    let mode: String = db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+    if mode != "wal" {
+        return Err(format!("relay requires SQLite WAL, got {mode}. Use a local filesystem that supports WAL"));
+    }
+    Ok(())
+}
+
+fn open(root: &std::path::Path, name: &str) -> Result<Connection, String> {
+    let init = directory(root)?;
     // Concurrent first opens can fail the switch to WAL without waiting for SQLite's busy timeout.
     init.lock().map_err(|e| e.to_string())?;
-    let mut db = crate::notes::database(&dir, name)?;
-    db.pragma_update(None, "synchronous", "FULL").map_err(|e| e.to_string())?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
-    let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(|e| e.to_string())?;
-    if version == 0
-        && tx
+    let mut db = crate::notes::connect_database(&root.join("relay"), name)?;
+    // WAL mode persists in the file. Refuse unknown stores before changing their header.
+    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+    let fresh = version == 0
+        && db
             .query_row("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)", [], |r| r.get::<_, bool>(0))
-            .map_err(|e| e.to_string())?
-    {
+            .map_err(|e| e.to_string())?;
+    if !fresh && version != SCHEMA {
+        return Err(format!(
+            "unsupported relay schema {version} in {name} (expected {SCHEMA}). Use a matching build or a fresh data directory"
+        ));
+    }
+    require_wal(&db)?;
+    db.pragma_update(None, "synchronous", "FULL").map_err(|e| e.to_string())?;
+    if fresh {
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
         tx.execute_batch(
             "CREATE TABLE events(
                 log TEXT NOT NULL, seq INTEGER NOT NULL CHECK(seq>0), id TEXT NOT NULL,
@@ -73,12 +108,8 @@ fn open(name: &str) -> Result<Connection, String> {
         )
         .map_err(|e| e.to_string())?;
         tx.pragma_update(None, "user_version", SCHEMA).map_err(|e| e.to_string())?;
-    } else if version != SCHEMA {
-        return Err(format!(
-            "unsupported relay schema {version} in {name} (expected {SCHEMA}). Use a matching build or a fresh data directory"
-        ));
+        tx.commit().map_err(|e| e.to_string())?;
     }
-    tx.commit().map_err(|e| e.to_string())?;
     Ok(db)
 }
 
@@ -221,7 +252,29 @@ pub fn run(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-        ["serve", "--stdio"] => serve(&mut open("relay.db")?, &mut io::stdin().lock(), &mut io::stdout().lock()),
+        ["serve", "--stdio"] => {
+            serve(&mut open(&crate::data_dir(), "relay.db")?, &mut io::stdin().lock(), &mut io::stdout().lock())
+        }
         _ => Err(HELP.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wal_must_actually_be_active() {
+        let db = Connection::open_in_memory().unwrap();
+        db.pragma_update(None, "journal_mode", "WAL").unwrap();
+        assert!(require_wal(&db).unwrap_err().contains("requires SQLite WAL"));
+    }
+
+    #[test]
+    fn private_mode_alone_cannot_authorize_another_owners_directory() {
+        let d = tempfile::tempdir().unwrap();
+        let m = directory(d.path()).unwrap().metadata().unwrap();
+        assert!(private(&m, m.uid()));
+        assert!(!private(&m, m.uid().wrapping_add(1)));
     }
 }
