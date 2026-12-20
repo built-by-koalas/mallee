@@ -1,5 +1,8 @@
 //! A conversation is one document. Only the visible blocks are laid out.
-use crate::theme::Theme;
+use crate::{
+    compose::{Compose, delivery},
+    theme::Theme,
+};
 use gpui::{
     Context, Div, FollowMode, FontWeight, HighlightStyle, ListAlignment, ListState, ObjectFit, Role, SharedString,
     Stateful, StyledImage, StyledText, Task, Window, div, font, img, list, prelude::*, px, rgb,
@@ -363,6 +366,7 @@ enum Detail {
 }
 
 pub struct ThreadView {
+    pub(crate) compose: Compose,
     id: String,
     file: PathBuf,
     pub(crate) list: ListState,
@@ -383,7 +387,7 @@ impl ThreadView {
     }
 
     pub fn new(conv: Conversation, cx: &mut Context<Self>) -> Self {
-        let list = ListState::new(0, ListAlignment::Top, px(240.));
+        let list = ListState::new(1, ListAlignment::Top, px(240.));
         list.set_follow_mode(FollowMode::Tail);
         let fonts = cx.text_system();
         let mono = if fonts.get_font_for_id(fonts.resolve_font(&font("SF Mono"))).is_some_and(|f| f.family == "SF Mono")
@@ -396,6 +400,7 @@ impl ThreadView {
             std::env::var("USER").ok().and_then(|u| u.chars().next()).unwrap_or('Y').to_uppercase().to_string().into();
         let cwd = PathBuf::from(&conv.cwd);
         let id = conv.id.clone();
+        let compose = Compose::new(mallee::head(conv.clone(), &[]), cx);
         let file = conv.file.clone();
         let task = cx.spawn(async move |this, cx| {
             // A proof at an absolute block number needs the start of the transcript.
@@ -407,19 +412,30 @@ impl ThreadView {
                 None
             };
             let bytes = if at.is_some() { u64::MAX } else { PAGE };
-            let mut feed = cx.background_spawn(async move { Feed::new(conv, bytes) }).await;
+            let mut feed = cx
+                .background_spawn(async move { (!conv.file.as_os_str().is_empty()).then(|| Feed::new(conv, bytes)) })
+                .await;
             let mut near_top = false;
             let mut minute = mallee::now() / 60;
             loop {
+                let Ok(pane) = this.read_with(cx, |v, _| v.compose.pane.clone()) else {
+                    break;
+                };
                 let owner = this.clone();
-                let (next, doc) = cx
+                let (next, doc, live) = cx
                     .background_spawn(async move {
-                        let doc = feed.poll(near_top, || owner.is_upgradable());
-                        (feed, doc)
+                        let doc = feed.as_mut().and_then(|feed| feed.poll(near_top, || owner.is_upgradable()));
+                        let live = pane.as_deref().map(delivery::observe);
+                        (feed, doc, pane.zip(live))
                     })
                     .await;
                 feed = next;
                 let Ok(top) = this.update(cx, |view, cx| {
+                    if let Some((pane, live)) = live
+                        && view.compose.pane.as_ref().is_some_and(|p| Arc::ptr_eq(p, &pane))
+                    {
+                        view.refresh_live(live, cx);
+                    }
                     let now = mallee::now() / 60;
                     if !view.loaded || doc.is_some() || now != minute {
                         if let Some(last) = doc.as_ref().and_then(|d| d.keep_through) {
@@ -427,6 +443,12 @@ impl ThreadView {
                         }
                         minute = now;
                         if let Some(doc) = doc {
+                            if let Some(last) = doc.entries.last() {
+                                // Each new turn can retire one pending message. Ignore synthetic handoff numbers.
+                                let after = view.doc.entries.last().map_or(0, |e| e.turn.n);
+                                let turns = doc.entries.iter().rev().map(|e| &e.turn);
+                                view.compose.received(turns.take_while(|t| t.n > after && t.n <= last.turn.n));
+                            }
                             view.doc.replace(doc, &view.list);
                         }
                         if !view.loaded
@@ -446,6 +468,7 @@ impl ThreadView {
             }
         });
         Self {
+            compose,
             id,
             file,
             list,
@@ -1085,7 +1108,7 @@ impl ThreadView {
                 }
                 match &sub.state {
                     SubState::Asks(questions) => {
-                        for q in questions {
+                        for q in questions.iter().filter(|q| !self.compose.matches_question(&q.text)) {
                             details = details.child(self.question(q, name, true, theme));
                         }
                     }
@@ -1142,23 +1165,16 @@ impl ThreadView {
         div().child(rows).child(details)
     }
 
-    fn question(&self, t: &Turn, agent: &str, pending: bool, theme: &Theme) -> Div {
-        let answered = !t.answer.is_empty();
-        let (mark, color, status) = if answered {
-            ("✓", theme.tint_t, "answered".to_owned())
-        } else if pending {
-            let age = readers::seconds(&t.at).map(readers::cli::ago).unwrap_or_default();
-            let status = match age.as_str() {
-                "now" | "" => "waiting".into(),
-                a if a.ends_with('m') => format!("waiting {} min", a.trim_end_matches('m')),
-                a => format!("waiting {a}"),
-            };
-            ("◆", theme.wait, status)
-        } else {
-            ("○", theme.t3, "no answer recorded".to_owned())
-        };
-        let verb = if !answered && pending { "asks" } else { "asked" };
-        let mut body = div()
+    pub(crate) fn question_heading(
+        &self,
+        text: &str,
+        label: String,
+        mark: &'static str,
+        color: gpui::Hsla,
+        status: &str,
+        theme: &Theme,
+    ) -> Div {
+        div()
             .mt(px(6.))
             .mb(px(16.))
             .border_t(px(0.5))
@@ -1175,7 +1191,7 @@ impl ThreadView {
                     .line_height(px(16.))
                     .text_color(color)
                     .child(mark)
-                    .child(format!("{agent} {verb}"))
+                    .child(label)
                     .child(div().text_color(theme.t3).child(format!("· {status}"))),
             )
             .child(
@@ -1184,8 +1200,31 @@ impl ThreadView {
                     .font_weight(FontWeight::SEMIBOLD)
                     .line_height(px(24.))
                     .mb(px(10.))
-                    .child(rich(&t.text, theme, self.mono)),
-            );
+                    .child(rich(text, theme, self.mono)),
+            )
+    }
+
+    fn question(&self, t: &Turn, agent: &str, pending: bool, theme: &Theme) -> Div {
+        let answered = !t.answer.is_empty();
+        let waiting = pending && self.compose.state == mallee::sub::State::Waiting && !self.compose.asking();
+        let (mark, color, status) = if answered {
+            ("✓", theme.tint_t, "answered".to_owned())
+        } else if waiting {
+            let age = readers::seconds(&t.at).map(readers::cli::ago).unwrap_or_default();
+            let status = match age.as_str() {
+                "now" | "" => "waiting".into(),
+                a if a.ends_with('m') => format!("waiting {} min", a.trim_end_matches('m')),
+                a => format!("waiting {a}"),
+            };
+            ("◆", theme.wait, status)
+        } else if pending {
+            let offline = self.compose.pane.is_none() || self.compose.state == mallee::sub::State::Failed;
+            ("○", theme.t3, if offline { "agent offline" } else { "no longer asking" }.to_owned())
+        } else {
+            ("○", theme.t3, "no answer recorded".to_owned())
+        };
+        let verb = if !answered && waiting { "asks" } else { "asked" };
+        let mut body = self.question_heading(&t.text, format!("{agent} {verb}"), mark, color, &status, theme);
         let mut matched = false;
         for (i, option) in t.options.iter().enumerate() {
             let selected = chosen(t, option);
@@ -1272,33 +1311,42 @@ impl ThreadView {
         body
     }
 
+    pub(crate) fn person(&self) -> Div {
+        div().relative().mt(px(6.)).child(
+            div()
+                .absolute()
+                .left(px(-40.))
+                .top_0()
+                .size(px(22.))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rgb(0x5e6ad2))
+                .text_color(rgb(0xffffff))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(10.))
+                .line_height(px(12.))
+                .child(self.initial.clone()),
+        )
+    }
+
     fn row(&self, i: usize, theme: &Theme, cx: &Context<Self>) -> Div {
+        let content = if i == self.doc.blocks.len() { self.footer(theme, cx) } else { self.block(i, theme, cx) };
+        div()
+            .w_full()
+            .flex()
+            .justify_center()
+            .px(px(52.))
+            .child(div().w_full().max_w(px(720.)).min_w_0().child(content))
+    }
+
+    fn block(&self, i: usize, theme: &Theme, cx: &Context<Self>) -> Div {
         let block = &self.doc.blocks[i];
         let entry = &self.doc.entries[block.range.start];
         let t = &entry.turn;
-        let content = match block.kind {
-            Kind::Person => div()
-                .relative()
-                .mt(px(6.))
-                .pb(px(24.))
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(-40.))
-                        .top_0()
-                        .size(px(22.))
-                        .rounded_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(rgb(0x5e6ad2))
-                        .text_color(rgb(0xffffff))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(10.))
-                        .line_height(px(12.))
-                        .child(self.initial.clone()),
-                )
-                .child(self.prose(&t.text, &entry.images, theme)),
+        match block.kind {
+            Kind::Person => self.person().pb(px(24.)).child(self.prose(&t.text, &entry.images, theme)),
             Kind::Prose => self.prose(&t.text, &entry.images, theme).pb(px(16.)),
             Kind::Tools | Kind::Thought => self.fold(i, theme, cx),
             Kind::Edit => self
@@ -1311,24 +1359,22 @@ impl ThreadView {
                 let pending = self.doc.entries[block.range.end..]
                     .iter()
                     .all(|e| matches!(e.turn.kind.as_str(), "question" | "answer" | "took"));
-                self.question(t, entry.agent, pending, theme)
+                if pending && t.answer.is_empty() && self.compose.matches_question(&t.text) {
+                    div()
+                } else {
+                    self.question(t, entry.agent, pending, theme)
+                }
             }
             Kind::Image => picture(self.cwd.join(&t.text), theme).mb(px(14.)),
             Kind::Marker => {
                 div().pb(px(14.)).text_size(px(14.)).line_height(px(20.)).text_color(theme.t3).child(marker(t))
             }
-        };
-        div()
-            .w_full()
-            .flex()
-            .justify_center()
-            .px(px(52.))
-            .child(div().w_full().max_w(px(720.)).min_w_0().child(content))
+        }
     }
 }
 
 impl Render for ThreadView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
         let page = div()
             .size_full()
@@ -1337,19 +1383,17 @@ impl Render for ThreadView {
             .text_color(theme.t1)
             .text_size(px(16.))
             .line_height(px(23.));
-        if self.doc.blocks.is_empty() {
-            return page.flex().justify_center().pt(px(36.)).text_color(theme.t3).child(if self.loaded {
-                "No turns yet."
-            } else {
-                "Reading thread…"
-            });
+        if !self.loaded {
+            return page.flex().justify_center().pt(px(36.)).text_color(theme.t3).child("Reading thread…");
         }
-        page.child(
-            list(self.list.clone(), cx.processor(move |this, i, _, cx| this.row(i, &theme, cx).into_any()))
-                .size_full()
-                .pt(px(30.))
-                .pb(px(20.)),
-        )
+        self.bind_input(page.relative(), window, cx)
+            .child(
+                list(self.list.clone(), cx.processor(move |this, i, _, cx| this.row(i, &theme, cx).into_any()))
+                    .size_full()
+                    .pt(px(30.))
+                    .pb(px(23.)),
+            )
+            .children(self.floating_notice(cx.global::<Theme>()))
     }
 }
 
@@ -1363,7 +1407,7 @@ mod tests {
 
     #[test]
     fn a_result_above_and_a_new_turn_below_keep_the_reader_in_place() {
-        let list = ListState::new(0, ListAlignment::Top, px(240.));
+        let list = ListState::new(1, ListAlignment::Top, px(240.));
         list.set_follow_mode(FollowMode::Tail);
         let mut doc = Document::default();
         let mut entries =

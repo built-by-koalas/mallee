@@ -26,6 +26,7 @@ macro_rules! icon {
 
 mod bars;
 mod catalog;
+mod compose;
 mod sidebar;
 pub mod theme;
 mod thread;
@@ -112,15 +113,27 @@ impl Shell {
         let thread = self.thread().or_else(|| self.project()?.threads.first());
         // A live pane can acquire a transcript and its session id on a later refresh.
         let key = thread.map(|t| t.key().to_owned());
-        let source = thread.and_then(Thread::conversation);
-        if !self
-            .document
-            .as_ref()
-            .zip(source)
-            .is_some_and(|(v, c)| v.read(cx).follows(c))
-        {
-            self.document = source.map(|c| cx.new(|cx| ThreadView::new(c.clone(), cx)));
-        }
+        self.document = thread
+            .filter(|t| t.conversation().is_some() || t.pane.is_some())
+            .map(|t| {
+                let doc = self
+                    .document
+                    .as_ref()
+                    .filter(|doc| {
+                        let v = doc.read(cx);
+                        v.follows(&t.head.conv)
+                            && (t.conversation().is_some() || v.compose.head.pane == t.head.pane)
+                    })
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        let doc = cx.new(|cx| ThreadView::new(t.head.conv.clone(), cx));
+                        cx.subscribe(&doc, |_, _, _: &compose::StatusChanged, cx| cx.notify())
+                            .detach();
+                        doc
+                    });
+                doc.update(cx, |v, cx| v.bind(t, cx));
+                doc
+            });
         self.selected = key;
         if let (Some(doc), Some(thread)) = (&self.document, self.thread()) {
             doc.update(cx, |view, cx| view.set_children(&thread.subs, cx));
@@ -398,11 +411,12 @@ fn sidebar_clicks_select_fold_and_restore() {
     click(cx, 80., 377.);
     let sub = selected(cx, "sub");
     let list = sub.read_with(cx, |v, _| v.list.clone()).unwrap();
-    assert_eq!(list.item_count(), 1);
+    // The composer is the last item in the same scrolling document.
+    assert_eq!(list.item_count(), 2);
     writeln!(log, "{message}").unwrap();
     cx.executor().advance_clock(Duration::from_millis(500));
     cx.run_until_parked();
-    assert_eq!(list.item_count(), 2);
+    assert_eq!(list.item_count(), 3);
     // Folding a selected sub returns to the parent. Folding a sibling leaves selection alone.
     click(cx, 80., 377.);
     assert!(sub.upgrade().is_some());
@@ -412,8 +426,8 @@ fn sidebar_clicks_select_fold_and_restore() {
     writeln!(log, "{message}").unwrap();
     cx.executor().advance_clock(Duration::from_millis(500));
     cx.run_until_parked();
-    assert_eq!(list.item_count(), 2);
-    assert_eq!(parent.read_with(cx, |v, _| v.list.item_count()).unwrap(), 3);
+    assert_eq!(list.item_count(), 3);
+    assert_eq!(parent.read_with(cx, |v, _| v.list.item_count()).unwrap(), 4);
     click(cx, 80., 377.);
     click(cx, 22., 349.);
     click(cx, 22., 349.);
