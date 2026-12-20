@@ -688,6 +688,11 @@ printf '\033[2J\033[HThinking high\n──────────\n \n───
 
         # A dotfiles repository enclosing the config folder is not koala's project.
         subprocess.run(["git", "init", "-q", str(config.parent)], env=env, check=True)
+        # A host upgraded in place can already have a request-only summary for the whole file.
+        previous = folder / "stamp_short.jsonl"
+        stat = previous.stat()
+        write(home / ".cache/mallee-threads/heads-14.json", {
+            str(previous): [stat.st_mtime_ns, stat.st_size, ["Hi", "Hello!", 1, ""]]})
         enclosed = Phone(home, "--sessions")
         try:
             print("Koala root", enclosed.opened["root"])

@@ -957,7 +957,7 @@ static KEPT_NEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 fn kept_file() -> PathBuf {
     let base = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"));
     // named for how heads are read: a reader that reads differently starts a new one
-    base.join("mallee-threads").join("heads-14.json")
+    base.join("mallee-threads").join("heads-15.json")
 }
 
 /// The head kept for `key` while it is still `at` old and `len` long.
