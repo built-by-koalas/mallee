@@ -11,6 +11,18 @@ fn git(path: &std::path::Path, args: &[&str]) -> Option<Vec<u8>> {
     out.status.success().then_some(out.stdout)
 }
 
+pub use mallee_branches::{Change, ChangedFile};
+
+/// The files behind the checkout status bar's branch totals.
+pub fn checkout_changes(status: &places::Worktree) -> Result<Vec<ChangedFile>, String> {
+    if status.main || status.branch.is_empty() {
+        return Ok(vec![]);
+    }
+    let path = std::path::Path::new(&status.path);
+    let tree = mallee_branches::Repo::open(path)?.here(path)?;
+    mallee_branches::changed_files(path, &tree.base, &tree.head)
+}
+
 /// Tracked and untracked paths for @, the file browser and full-tree searches.
 pub fn checkout_files(root: &std::path::Path) -> Result<Vec<String>, String> {
     listed(root, &[])
@@ -1177,6 +1189,9 @@ mod tests {
         let folder = if cfg!(unix) { top.join("link") } else { fix.clone() };
         let one = checkout_status(&root.to_string_lossy(), &format!("{}/src/", folder.display())).unwrap();
         assert_eq!((one.branch.as_str(), one.added, one.deleted), ("fix", w[1].added, w[1].deleted));
+        assert_eq!(checkout_changes(&one).unwrap(), [ChangedFile {
+            path: "a.txt".into(), kind: Change::Added, added: one.added, deleted: one.deleted,
+        }]);
         let main = checkout_status(&root.to_string_lossy(), &root.to_string_lossy()).unwrap();
         assert_eq!((main.branch.as_str(), main.added, main.deleted), ("main", 0, 0));
         assert!(checkout_status(&root.to_string_lossy(), &format!("{}-sibling", fix.display())).is_none());
