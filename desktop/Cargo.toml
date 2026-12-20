@@ -12,3 +12,6 @@ gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"] }
 jiff = "0.2"
 mallee = { path = ".." }
+
+[features]
+proof = ["gpui_platform/test-support"]

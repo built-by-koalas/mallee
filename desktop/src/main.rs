@@ -1,4 +1,6 @@
 //! Run from a repository with `cargo run --manifest-path <mallee>/desktop/Cargo.toml`.
+//! A debug build with `--features proof` saves the first loaded frame to `MALLEE_DESKTOP_SHOT`
+//! and quits. For that frame only, `MALLEE_DESKTOP_THEME` can be `light` or `dark`.
 use gpui::{
     App, Bounds, Context, KeyBinding, QuitMode, TitlebarOptions, Window, WindowAppearance,
     WindowBounds, WindowOptions, actions, div, point, prelude::*, px, size,
@@ -131,6 +133,25 @@ impl Shell {
             let trees = read.await;
             this.update(cx, |shell, cx| {
                 shell.trees = trees;
+                #[cfg(all(debug_assertions, feature = "proof"))]
+                if let Some(path) = std::env::var_os("MALLEE_DESKTOP_SHOT") {
+                    cx.defer(move |cx| {
+                        let Some(window) = cx.windows().first().copied() else {
+                            return;
+                        };
+                        window
+                            .update(cx, |_, window, cx| {
+                                window.draw(cx).clear(cx);
+                                window
+                                    .render_to_image()
+                                    .expect("render shell")
+                                    .save(path)
+                                    .expect("save screenshot");
+                                cx.quit();
+                            })
+                            .expect("open window");
+                    });
+                }
                 cx.notify();
             })
             .ok();
@@ -165,6 +186,14 @@ impl Render for Shell {
 }
 
 fn appearance(window: &mut Window, cx: &mut App) {
+    #[cfg(all(debug_assertions, feature = "proof"))]
+    if std::env::var_os("MALLEE_DESKTOP_SHOT").is_some() {
+        match std::env::var("MALLEE_DESKTOP_THEME").as_deref() {
+            Ok("dark") => return cx.set_global(Theme::dark()),
+            Ok("light") => return cx.set_global(Theme::light()),
+            _ => {}
+        }
+    }
     cx.set_global(match window.appearance() {
         WindowAppearance::Dark | WindowAppearance::VibrantDark => Theme::dark(),
         WindowAppearance::Light | WindowAppearance::VibrantLight => Theme::light(),
@@ -211,4 +240,93 @@ fn main() {
             .detach_and_log_err(cx);
             cx.activate(true);
         });
+}
+
+#[cfg(all(test, feature = "proof"))]
+#[test]
+fn sidebar_clicks_select_fold_and_restore() {
+    use catalog::{Day, State};
+    use mallee::types::ConversationHead;
+
+    let thread = |name: &str, subs| Thread {
+        head: ConversationHead {
+            id: name.into(),
+            asked: name.into(),
+            agent: "codex".into(),
+            ..Default::default()
+        },
+        state: State::Idle,
+        project: None,
+        remote: None,
+        day: Day::Today,
+        subs,
+    };
+    let project = Project {
+        root: "/dev/null/mallee".into(),
+        threads: vec![
+            thread("parent", vec![thread("sub", vec![])]),
+            thread("another", vec![]),
+            Thread {
+                day: Day::Earlier,
+                ..thread("old", vec![])
+            },
+        ],
+    };
+    let other = Project {
+        root: "/dev/null/other".into(),
+        threads: vec![thread("other thread", vec![])],
+    };
+    let helper = Thread {
+        project: Some(0),
+        ..thread("helper", vec![])
+    };
+    let mut cx = gpui::TestAppContext::single();
+    cx.set_global(Theme::dark());
+    let (view, cx) = cx.add_window_view(|_, _| Shell {
+        data: Some(Catalog {
+            projects: vec![project, other],
+            koala: thread("koala", vec![helper]),
+            waiting: false,
+        }),
+        ..Default::default()
+    });
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    let click = |cx: &mut gpui::VisualTestContext, x, y| {
+        cx.simulate_click(point(px(x), px(y)), Default::default());
+        cx.run_until_parked();
+    };
+    let selected = |cx: &mut gpui::VisualTestContext, title: &str| {
+        view.read_with(cx, |s, _| assert_eq!(s.thread().unwrap().title(), title));
+    };
+    // Folding a selected sub returns to the parent. Folding a sibling leaves selection alone.
+    click(cx, 80., 377.);
+    selected(cx, "sub");
+    click(cx, 22., 349.);
+    selected(cx, "parent");
+    click(cx, 80., 377.);
+    click(cx, 22., 349.);
+    click(cx, 22., 349.);
+    view.read_with(cx, |s, _| {
+        assert!(s.folded.contains("parent"));
+        assert_eq!(s.thread().unwrap().key(), "another");
+    });
+    click(cx, 85., 405.);
+    assert!(view.read_with(cx, |s, _| s.earlier));
+    click(cx, 85., 433.);
+    selected(cx, "old");
+    click(cx, 65., 252.);
+    view.read_with(cx, |s, _| {
+        assert!(!s.earlier);
+        assert_eq!(s.thread().unwrap().title(), "other thread");
+    });
+    // Koala's helper works in the first project while the sidebar browses the second.
+    click(cx, 80., 148.);
+    view.read_with(cx, |s, _| {
+        assert_eq!(s.project().unwrap().name(), "other");
+        assert_eq!(s.status_project().unwrap().name(), "mallee");
+    });
+    click(cx, 95., 19.);
+    assert!(view.read_with(cx, |s, _| s.hidden));
+    click(cx, 95., 19.);
+    assert!(!view.read_with(cx, |s, _| s.hidden));
 }
