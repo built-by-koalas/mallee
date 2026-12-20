@@ -380,6 +380,7 @@ fn sidebar_clicks_select_fold_and_restore() {
     another.head.conv.file = copy.clone();
     let project = Project {
         root: "/dev/null/mallee".into(),
+        other_checkouts: vec![],
         threads: vec![
             thread("parent", vec![thread("sub", vec![])]),
             another,
@@ -396,6 +397,7 @@ fn sidebar_clicks_select_fold_and_restore() {
     };
     let other = Project {
         root: "/dev/null/other".into(),
+        other_checkouts: vec![],
         threads: vec![thread("other thread", vec![])],
     };
     let mut helper = thread("helper", vec![]);
@@ -410,6 +412,7 @@ fn sidebar_clicks_select_fold_and_restore() {
             projects: vec![project, other],
             koala: thread("koala", vec![helper]),
             waiting: false,
+            unread: HashSet::new(),
         }),
         ..Default::default()
     });
