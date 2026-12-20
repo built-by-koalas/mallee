@@ -5,17 +5,19 @@ claude writes them. Nothing of yours is read or shown.
   python3 design/screens.py target/debug/mallee [scene …]    # all scenes, or the ones named
 
 Writes docs/screens/<scene>.png. Needs tmux, git, python3 with Pillow.
+Set MALLEE_SCREENS_DIR to a short parent path for each run's temporary folder (default /tmp).
 """
 from __future__ import annotations
 
-import json, os, re, shutil, subprocess, sys, time
+import json, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 BIN = str(Path(sys.argv[1]).resolve())
 ONLY = sys.argv[2:]
 OUT = Path("docs/screens").resolve()
-ROOT = Path("/private/tmp/mallee-screens")          # short, so nothing long shows; HOME is ROOT/home → paths read ~/…
+TEMP = tempfile.TemporaryDirectory(prefix="mallee-screens-", dir=os.getenv("MALLEE_SCREENS_DIR") or "/tmp")
+ROOT = Path(TEMP.name).resolve()
 HOME = ROOT / "home"
 SHOP = HOME / "code/shop"
 COLS, ROWS = 116, 44
@@ -44,11 +46,6 @@ def mallee(*args, cwd=SHOP, check=True):
     return sh(BIN, *args, cwd=cwd, check=check, env={**env(), "GIT_AUTHOR_NAME": "Sam", "GIT_AUTHOR_EMAIL": "sam@example.com", "GIT_COMMITTER_NAME": "Sam", "GIT_COMMITTER_EMAIL": "sam@example.com", "GIT_CONFIG_GLOBAL": "/dev/null"})
 
 def make_home():
-    if ROOT.exists():
-        for sock in ROOT.rglob("*"):
-            if sock.is_socket():
-                subprocess.run(["tmux", "-S", str(sock), "kill-server"], capture_output=True)
-        shutil.rmtree(ROOT)
     (HOME / "bin").mkdir(parents=True)
     (HOME / "config/mallee").mkdir(parents=True)
     (HOME / "config/mallee/places.toml").write_text('names = ["sydney", "perth", "hobart", "darwin"]\n')
@@ -388,9 +385,13 @@ def main():
             print(f"!! {name}: {e}")
         finally:
             if s: s.close()
-    subprocess.run(["tmux", "-S", str(SOCK), "kill-server"], capture_output=True)
-    subprocess.run(["tmux", "-S", str(HOME / "private.sock"), "kill-server"], capture_output=True)
 
 
 if __name__ == "__main__":
-    main()
+    with TEMP:
+        try:
+            main()
+        finally:
+            for sock in [*ROOT.glob("tmux-*/mallee-ui-*"), SOCK, HOME / "private.sock"]:
+                if sock.is_socket():
+                    subprocess.run(["tmux", "-S", str(sock), "kill-server"], capture_output=True)
