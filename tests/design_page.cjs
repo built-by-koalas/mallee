@@ -43,7 +43,7 @@ async function canvas(t, html = DESIGN('Welcome')) {
   page.setDefaultTimeout(6000);
   await page.goto(value.split(' ')[2]);
   await page.locator('.frame iframe').nth(1).waitFor();
-  return { page, save };
+  return { page, save, mallee: args => execFileSync(binary, args, opts).toString() };
 }
 const inFrame = (page, name, sel) => page.frameLocator(`.frame[data-name="${name}"] iframe:not(.next)`).locator(sel);
 
@@ -120,4 +120,100 @@ test("the page's key is never a frame's referrer, whatever the design asks", asy
   assert.equal(new URL(page.url()).searchParams.get('k'), null);
   await page.reload();
   await page.locator('.frame iframe').nth(1).waitFor();
+});
+
+test('click an element to comment: a pin on it, its thread beside the pin, Reply and Resolve', async t => {
+  const { page, mallee } = await canvas(t);
+  const comments = () => JSON.parse(mallee(['design', 'comments', 'app/home', '--json']));
+  const h1 = await inFrame(page, 'home', 'h1').boundingBox();
+  await page.mouse.move(h1.x + 10, h1.y + h1.height / 2);
+  await page.locator('.hover').waitFor();
+  await page.mouse.down(); await page.mouse.up();
+  await page.locator('.thread textarea').fill('Warmer, and bigger?');
+  await page.locator('.thread [data-send]').click();
+  await page.locator('.pin').waitFor();
+  assert.deepEqual(comments().map(c => [c.frame, c.by, c.text, c.detached]), [['home', 'you', 'Warmer, and bigger?', false]]);
+  assert.match(mallee(['design', 'path', 'app/home']) && require('node:fs').readFileSync(mallee(['design', 'path', 'app/home']).trim(), 'utf8'), /<h1 data-c="c1">/);
+  // the pin on the heading's top right, the thread just beside it
+  const [pin, th, h] = [await page.locator('.pin').boundingBox(), await page.locator('.thread').boundingBox(), await inFrame(page, 'home', 'h1').boundingBox()];
+  assert.ok(Math.abs(pin.x + pin.width / 2 - (h.x + h.width)) < 2 && Math.abs(pin.y + pin.height / 2 - h.y) < 2, 'pin on its element');
+  assert.ok(th.x > pin.x + pin.width - 2 && Math.abs(th.y - pin.y) < 4, 'thread beside its pin');
+  // an agent answers: it shows in the open thread as it lands
+  mallee(['design', 'reply', 'app/home', '1', 'Done:', 'warmer', 'orange', '--by', 'codex']);
+  await page.locator('.thread .cm', { hasText: 'warmer orange' }).waitFor();
+  await page.locator('.thread textarea').fill('Thanks');
+  await page.locator('.thread [data-send]').click();
+  await page.locator('.thread .cm').nth(2).waitFor();
+  assert.deepEqual(comments().map(c => [c.by, c.text]), [['you', 'Warmer, and bigger?'], ['codex', 'Done: warmer orange'], ['you', 'Thanks']]);
+  assert.equal(await page.locator('.pin').textContent(), '3');
+  await page.locator('.thread [data-resolve]').click();
+  await page.locator('.pin').waitFor({ state: 'detached' });
+  assert.deepEqual(comments(), []);
+});
+
+test("a comment whose element an agent took away stays on its frame, detached", async t => {
+  const { page, save, mallee } = await canvas(t);
+  await page.waitForTimeout(1500); // the live stream's first stamp
+  const p = await inFrame(page, 'settings', 'p').boundingBox();
+  await page.mouse.click(p.x + 5, p.y + 5);
+  await page.locator('.thread textarea').fill('Louder');
+  await page.keyboard.press('ControlOrMeta+Enter');
+  await page.locator('.pin').waitFor();
+  const on = await page.locator('.pin').boundingBox();
+  save(DESIGN('Welcome').replace('<p>Quiet</p>', '<h2>Loud</h2>'));
+  await page.locator('.pin.gone').waitFor();
+  const [gone, frame] = [await page.locator('.pin.gone').boundingBox(), await page.locator('.frame[data-name="settings"]').boundingBox()];
+  assert.ok(gone.x > frame.x + frame.width && gone.y < frame.y + 40 && gone.x !== on.x, 'beside its frame, top right');
+  assert.deepEqual(JSON.parse(mallee(['design', 'comments', 'app/home', '--json'])).map(c => [c.frame, c.detached]), [['settings', true]]);
+  await page.locator('.pin.gone').click();
+  assert.match(await page.locator('.thread').textContent(), /Louder.*gone from the design/);
+});
+
+test('a comment is made on the version you clicked: never on another element, and never in a table the browser reads differently', async t => {
+  const table = '<table><tr><td><div class="cell">A cell</div></td></tr></table>';
+  const { page, save, mallee } = await canvas(t, DESIGN('Welcome', table));
+  const comments = () => JSON.parse(mallee(['design', 'comments', 'app/home', '--json']));
+  await page.waitForTimeout(1500);
+  // clicked, then an agent puts an element before it: refused, and the text comes along to the next click
+  const p = await inFrame(page, 'settings', 'p').boundingBox();
+  await page.mouse.click(p.x + 5, p.y + 5);
+  await page.locator('.thread textarea').fill('Louder');
+  save(DESIGN('Welcome', table).replace('<p>Quiet</p>', '<h2>New</h2><p>Quiet</p>'));
+  await page.locator('#state', { hasText: 'v2' }).waitFor();
+  await page.locator('.thread [data-send]').click();
+  await page.locator('.toast', { hasText: 'click the element again' }).waitFor();
+  assert.deepEqual(comments(), []);
+  const q = await inFrame(page, 'settings', 'p').boundingBox();
+  await page.mouse.click(q.x + 5, q.y + 5);
+  assert.equal(await page.locator('.thread textarea').inputValue(), 'Louder');
+  await page.locator('.thread [data-send]').click();
+  await page.locator('.pin').waitFor();
+  assert.match(require('node:fs').readFileSync(mallee(['design', 'path', 'app/home']).trim(), 'utf8'), /<p data-c="c1">Quiet/);
+  // the browser's <tbody> is not in the text: refused, nothing marked
+  const cell = await inFrame(page, 'settings', '.cell').boundingBox();
+  await page.mouse.click(cell.x + 5, cell.y + 5);
+  await page.locator('.thread textarea').fill('Wider');
+  await page.locator('.thread [data-send]').click();
+  await page.locator('.toast', { hasText: '<tbody>' }).waitFor();
+  assert.equal(comments().length, 1);
+});
+
+test('threads whose elements are gone sit one under another on their frame', async t => {
+  const { page, save, mallee } = await canvas(t);
+  await page.waitForTimeout(1500);
+  for (const sel of ['h1', 'img']) {
+    const v = await page.locator('#state').textContent();
+    const b = await inFrame(page, 'home', sel).boundingBox();
+    await page.mouse.click(b.x + 2, b.y + 2);
+    await page.locator('.thread textarea').fill(`on ${sel}`);
+    await page.locator('.thread [data-send]').click();
+    await page.locator('#state').filter({ hasNotText: v }).waitFor();
+    await page.keyboard.press('Escape');
+  }
+  await page.locator('.pin').nth(1).waitFor();
+  save(DESIGN('Welcome').replace(/<h1>.*<\/section>\n<section data-frame="settings">/s, '<p>gone</p></section>\n<section data-frame="settings">'));
+  await page.locator('.pin.gone').nth(1).waitFor();
+  const [a, b] = [await page.locator('.pin.gone').nth(0).boundingBox(), await page.locator('.pin.gone').nth(1).boundingBox()];
+  assert.ok(Math.abs(a.x - b.x) < 1 && b.y - a.y > 20, `apart: ${JSON.stringify([a, b])}`);
+  assert.deepEqual(JSON.parse(mallee(['design', 'comments', 'app/home', '--json'])).map(c => c.detached), [true, true]);
 });

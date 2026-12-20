@@ -120,8 +120,9 @@ fn handle(stream: TcpStream, places: &Places) -> std::io::Result<()> {
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let s = |k: &str| body[k].as_str().unwrap_or("").to_string();
     if path.starts_with("/api/design") {
-        return match design(&method, path, &q, places) {
+        return match design(&method, path, &q, &body, places) {
             Ok(v) => reply(stream, 200, &v),
+            Err(e) if e.contains(" now, not ") => reply(stream, 409, &json!({"error": e})),
             Err(e) => reply(stream, 400, &json!({"error": e})),
         };
     }
@@ -167,9 +168,11 @@ fn handle(stream: TcpStream, places: &Places) -> std::io::Result<()> {
     }
 }
 
-/// The canvas's calls: the designs, and one with its frames and open comments.
-fn design(method: &str, path: &str, q: &dyn Fn(&str) -> String, places: &Places) -> Result<Value, String> {
-    let designs = crate::design::Designs::open(places.designs.as_deref().ok_or("not in a git repository: designs are kept in one")?)?;
+/// The canvas's calls: the designs, one with its frames and open comments, and your comments on it.
+fn design(method: &str, path: &str, q: &dyn Fn(&str) -> String, body: &Value, places: &Places) -> Result<Value, String> {
+    let s = |k: &str| body[k].as_str().unwrap_or("").to_string();
+    let text = || Some(s("text")).filter(|t| !t.trim().is_empty()).ok_or("say something");
+    let mut designs = crate::design::Designs::open(places.designs.as_deref().ok_or("not in a git repository: designs are kept in one")?)?;
     match (method, path) {
         ("GET", "/api/designs") => Ok(json!(designs.list()?.into_iter().map(|d| json!({"slug": d.slug, "version": d.version, "by": d.by, "at": d.at})).collect::<Vec<_>>())),
         ("GET", "/api/design") => {
@@ -177,6 +180,21 @@ fn design(method: &str, path: &str, q: &dyn Fn(&str) -> String, places: &Places)
             let d = designs.read(&slug)?.ok_or_else(|| format!("no design {slug}"))?;
             Ok(json!({"frames": crate::design::frames(&d.html)?, "comments": designs.comments(Some(&slug))?, "design": d}))
         }
+        ("POST", "/api/design/comment") => {
+            let (slug, frame, base) = (s("slug"), s("frame"), body["base"].as_i64().unwrap_or(0));
+            let path: Vec<usize> = body["path"].as_array().and_then(|a| a.iter().map(|i| i.as_u64().map(|i| i as usize)).collect()).ok_or("no such element")?;
+            let tags: Vec<Option<String>> = body["tags"].as_array().map(|a| a.iter().map(|t| t.as_str().map(str::to_ascii_lowercase)).collect()).unwrap_or_default();
+            // the way to the element as the browser parsed it, step by step, read the same in the .mled as written
+            // (a browser adds a <tbody> the text may not have)
+            let d = designs.read(&slug)?.ok_or_else(|| format!("no design {slug}"))?;
+            let ours: Vec<Option<String>> = (1..=path.len()).map(|k| crate::design::element_name(&d.html, &frame, &path[..k])).collect();
+            if d.version == base && ours != tags {
+                return Err("that element could not be found in the .mled as written (a browser adds some, as a table's <tbody>): comment on the element around it".into());
+            }
+            designs.comment(&slug, &frame, &path, &text()?, "you", base).map(|id| json!({"id": id}))
+        }
+        ("POST", "/api/design/reply") => designs.reply(&s("slug"), body["id"].as_i64().unwrap_or(0), &text()?, "you").map(|id| json!({"id": id})),
+        ("POST", "/api/design/resolve") => designs.resolve(body["id"].as_i64().unwrap_or(0)).map(|_| json!({})),
         _ => Err("no such thing".into()),
     }
 }
@@ -198,7 +216,9 @@ fn events(mut s: TcpStream, places: &Places, designs: bool) -> std::io::Result<(
         // opening the designs takes in a .mled an agent edited by hand
         if let Some(designs) = places.designs.as_deref().filter(|d| designs && d.join("designs.db").exists()).and_then(|d| crate::design::Designs::open(d).ok()) {
             for d in designs.list().unwrap_or_default() { now.push_str(&format!("d{}:{};", d.slug, d.version)); }
-            now.push_str(&format!("dc{}|", designs.comments(None).map(|c| c.len()).unwrap_or(0)));
+            // how many, and the last: one resolved and another said within a second still changes it
+            let open = designs.comments(None).unwrap_or_default();
+            now.push_str(&format!("dc{}:{}|", open.len(), open.iter().map(|c| c.id).max().unwrap_or(0)));
         }
         if now != last {
             write!(s, "data: {}\n\n", json!({"stamp": now}))?;

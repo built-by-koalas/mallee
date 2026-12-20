@@ -165,6 +165,13 @@ fn element<'t>(tags: &'t [Tag], html: &str, frame: &str, path: &[usize]) -> Opti
     tags.get(at)
 }
 
+/// The name of the element at `path` in a frame (as `element` finds it), lower case.
+pub fn element_name(html: &str, frame: &str, path: &[usize]) -> Option<String> {
+    let all = tags(html);
+    let t = element(&all, html, frame, path)?;
+    Some(html[t.start + 1..t.name_end].to_ascii_lowercase())
+}
+
 /// The comment marks a design's elements carry.
 fn marks(html: &str) -> Vec<String> {
     tags(html).iter().filter_map(|t| attr(&html[t.start..t.end], "data-c").map(str::to_string)).collect()
@@ -555,6 +562,7 @@ mod tests {
         assert_eq!(at("settings", &[0]), Some("<p>"));
         assert_eq!(at("home", &[9]), None);
         assert_eq!(at("nowhere", &[]), None);
+        assert_eq!((element_name(HOME, "home", &[2, 1]).as_deref(), element_name(HOME, "home", &[7])), (Some("li"), None));
     }
 
     #[test]
