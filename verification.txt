@@ -1,0 +1,139 @@
+Mallee on iPhone   /   Live koalas
+20 December 2026  ·  phone-live-koala  ·  aca332a  ·  base b290c18
+Local worktree at /Users/joneskim/src/mallee.phone-live-koala
+All commits are local. See commits.txt for the full sequence, oldest first.
+
+What went wrong
+
+The desktop already followed the person’s live pane. The old host skipped followers
+during discovery and refused them on reconnect. The iOS client could also explicitly
+request a fresh chat. The missing project label on upgraded panes was incidental.
+In the private regression on the original host, connect opened free pane %2 when
+desktop pane %0 was active. With the fix the same test sees and follows %0.
+
+The host now matches the desktop follower process to the foreground pane on each
+attached Mallee UI server, using the most recent session activity to break ties.
+Only live top-level agents in koala’s home qualify. The phone subscribes without
+taking the desktop’s follower. An exclusive phone lease and shared input lock protect
+writes. The host verifies pane, process, agent, conversation and current question.
+The person’s choice was to open the active desktop on connect with Back to Koalas.
+A reconnect to a selected conversation checks its saved identity.
+
+What passed
+
+  cargo test --workspace --locked                         440 passed, 0 failed
+  cargo build --bin mallee --locked                       passed
+  node tests/phone_hooks.mjs                              5 checks
+  python3 tests/koala_home.py <binary>                    24 checks
+  python3 tests/tui_terminal.py <binary>                  7 checks
+  python3 tests/phone_koala.py <binary>                   16 checks
+  python3 tests/{update,review,threads,standalone_terminal}.py
+    Each suite was run separately, all 15 checks passed.
+  <binary> layout test                                    8 checks
+    Private scripted terminal sessions covered the current shortcuts, narrow prompts,
+    checklists, repeated questions, draft restoration, commands and sidebar resizing.
+  xcodebuild test -project ios/Mallee.xcodeproj -scheme Mallee
+    -destination 'platform=iOS Simulator,id=E2D431C3-DFFD-4FB9-90C2-0BB527E34154'
+    -parallel-testing-enabled NO
+    47 Swift tests and 2 UI tests passed, 0 failures.
+  xcodebuild ... -configuration Release -destination 'generic/platform=iOS'
+    CODE_SIGNING_ALLOWED=NO build                          BUILD SUCCEEDED
+  git diff --check b290c18                                clean
+
+The private Rust checks used isolated tmux sockets, temporary homes and fake agents.
+The five provider hook checks and the other 62 checks above are counted separately
+from the built-in layout command. Some of these scripts cover the same scenarios.
+The ordinary Xcode tests use an in-memory transport. The additional Simulator proof
+uses the app sources via a symlink in a temporary XCTest project, an authenticated
+loopback-only SSH harness, the built Rust binary and a private tmux server. It accepts
+one Simulator public key and one exact connect command. All visible chat content is
+test data. No live transcript text was retained in this directory.
+
+Read-only Mac verification at aca332a
+
+  7 main sessions, 5 with attached foreground desktops.
+  Independently expected and selected %32, Claude, untagged, already followed.
+  connect --koala --sessions supplied Home in 2.37 s with title, model and activity.
+  One protocol select, no terminal input. First turn at 3.39 s, full reset at 3.44 s.
+  1,724 transcript events, 1,662,187 bytes, including 293 requests and 416 replies.
+  connect --koala opened the same pane with zero stdin bytes and streamed both roles.
+  A wrapper allowed only read-only tmux operations. Its logs recorded list-panes,
+  display and capture-pane. The process, owner and tags were unchanged afterwards.
+  Nothing was sent, answered, pasted or interrupted in the real conversation.
+
+Simulator evidence
+
+  Dedicated iPhone 17 Pro, iOS 26.3.1. The main flow used aca332a over loopback.
+  koalas/01–10   Open the current desktop, Back to two named koalas, open a waiting
+                 question, select Claude, Opus and Medium, start a third, get a reply
+                 and return to the original conversation with no cross-thread text.
+  koalas/11–12   A separate 1,872,069-byte synthetic history includes a very large
+                 reply. The newest exchange was hittable in 6.34 s from cold launch.
+                 A subsequent send and the PR in the new reply were also hittable.
+  send-and-reply.mp4    xcrun simctl io recordVideo with H.264, trimmed to 7.47 s.
+                 The phone sends “Hello from the phone” to the fake desktop.
+                 Its log has exactly one additional message. The reply arrives there.
+  markdown/      Light and dark replies with nested lists, a quote, a table, code
+                 and Copy. Both the guide and the PR disclosed their URLs. The test
+                 cancelled both sheets. No browser or remote image was needed.
+  largest/       Scrolling, Latest message and Back at the maximum Dynamic Type
+                 size. The first title wraps. Scroll to see additional sessions.
+
+Representative regressions and independent reviews
+
+  cecb533, e0a07fe, da9ec47
+    Discovery and the sessions protocol. The private test failed at the base with
+    the wrong pane. It now rejects project agents, subs, a second phone, a reused
+    pane, late input and switches to the wrong chat. It checks a side-by-side
+    desktop, two independent starts, reconnect, a valid answer and stale questions.
+    The host supplies the agent, model and effort catalogs. b7a510c tests one slow
+    provider alongside the other five.
+  6e45e32, 90463c1, 998079a, c5bb43e, 69c5c79
+    plan/agent-names. Six native titles win over first words. A rename survives
+    automatic titling. Clearing the title restores the original request. Reading
+    a pre-upgrade Pi summary previously returned “Hi” instead of “[iOS] Fix the
+    build”. The updated reader invalidates that stale cache. An empty title shows
+    “koala”. Swift tests cover old packets, relay-tests, s42, %42 and a released
+    name moving to a second pane that already existed. A replay previously moved
+    the old step to the wrong machine. The test asserts the exact outgoing answer
+    for the original pane and prompt, and rejects a stale prompt and another pane.
+    See helperMetadataAcceptsExactNamesAndLegacyPaneIDsOnly,
+    renamingCannotRouteAnAnswerByName, conversationTitlesArePresentationOnly.
+  8b705b6, d5381b2, 5b4253b, eee2e09
+    MarkdownTests covers inline styling, lists, tables, quotes, complete code,
+    blocked HTML/images/unsafe links, distinct PR destinations, bounded input and
+    unfinished code fences. Native parsing runs off the main actor, capped at
+    32 KiB per reply with block and table limits. The current Swift fixture uses
+    sanitized real Claude, Codex, agy, OpenCode, Pi and Grok turns and real koala
+    Markdown shapes. See sixRealAgentReadersPreserveToolsQuestionsAndPRs and
+    serve::tests::phone_wire_fixture.
+  e0a07fe, da9ec47, db4b8cb, 0e0f4cd, 3d0bef7, dd5a314, 43cb540, 19aadc4, a2348cb, 4fe9759
+    Claude Opus s569 and Codex s603 identified stale Stop, merged drafts, dropped
+    desktop input, duplicate selections, reconnect contention, a nested lock and
+    permission changes during Enter. Private tests cover competing writes, busy to
+    idle, delayed Enter, pasted text, canonical and raw input, duplicate tabs,
+    identical re-asks, invalid answer fields and changed conversation IDs.
+  b67732e, e6d0500, 8114ea1, e4265b3, 561ba92
+    Lost acknowledgements, cross-chat drafts and stale model selection. Swift
+    exercises disconnect, replay, repeated prompts, fresh choices, a draft before
+    the agent reports its ID, and refusal to stop someone else’s turn.
+  aca332a
+    The final Codex recheck found one more ownership collision. An exited agy
+    sibling with an identical request AND reply was wrongly selected as “orphan”.
+    The new test reproduces it. Matching words can no longer assign a transcript.
+    The agy helper s724 verified that its own process held the conversation’s
+    presence file open. Only the open descriptor identifies the session, even
+    before its workspace is recorded. The test exercises identical active and
+    exited siblings and an unrelated unplaced thread. Codex s603 confirmed the
+    previously open case closed in aca332a after its 11 other sequences passed
+    static review. Reviewers inspected code. The test runs above are independent.
+
+Limits
+
+  No physical iPhone, signing, installation, external machine, live send, push or
+  pull request. The owner checks a real send after updating both host and phone.
+  Each provider has fixture coverage. Live send tests used fake agents. Session
+  hooks matter for Codex, Pi and OpenCode. An unidentified session waits for
+  evidence before assigning any transcript. Unverifiable question
+  controls stay in Terminal. The setup Form and remaining HIG polish are deferred.
+

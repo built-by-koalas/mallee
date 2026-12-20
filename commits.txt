@@ -1,0 +1,36 @@
+cecb533  Follow the desktop’s active koala without taking its pane or sending automatic input
+e0a07fe  List, open and start independent koalas over one authenticated connection
+da9ec47  Open the active koala on iPhone and switch or start sessions from the host catalog
+8b705b6  Render bounded Markdown replies with native text, scrollable code and tables, and reviewed web links
+db4b8cb  Guard each permission key and submit checklists under the original pane lock
+0e0f4cd  Require an empty input frame and honor confirmed Codex interruptions on the phone
+3d0bef7  Pin a koala before its first turn, isolate Home and honor leases across phone protocols
+c7950cd  Follow session changes and recover late first replies without guessing another agent’s transcript
+b67732e  Bind drafts to the question and defer Stop until the host accepts the phone’s send
+e6d0500  Keep New koala intent through reconnect and reject stale model choices
+dd5a314  Submit a line-based answer once while rechecking every key in raw menus
+f452693  Recover Home after a failed launch and render inactive links in koala previews
+d5381b2  Keep dense replies readable and links distinct, and disable copying truncated code
+8114ea1  Require a draft restore across unknown identities and wait for send acceptance before replay
+12ee84b  Verify hookless turns before sending, follow OpenCode selections and withhold expired models
+43cb540  Recheck phone submissions after paste and guard desktop answers through redraws
+21d76b0  Batch live koala discovery and skip shell probes outside the selected session
+c679909  Record a sub’s parent before publishing its agent to koala discovery
+6e45e32  Name a koala by its thread title or first real request without changing its address
+90463c1  Show named helpers inside koala steps and pin every answer to its pane and prompt
+e4265b3  Protect unnamed drafts across desktop switches and distinguish initial history from a receipt
+5b4253b  Offer Copy only when Foundation saw a complete code fence
+b7a510c  Publish agent defaults and model catalogs without waiting for the slowest provider
+19aadc4  Recheck the editor after paste and withhold ambiguous tabs, merged digits and stale Enter keys
+7316aaa  Refuse ambiguous sibling transcripts and verify a visible exchange before hookless input
+bff9b6a  Keep idle fixture reports out of the desktop input contention test
+998079a  Read native thread names for all six agents and retain explicit renames
+c5bb43e  Keep each recorded sub step on its original machine when a name is reused
+561ba92  Confirm early sends against the host transcript and keep unidentified drafts unassigned
+eee2e09  Follow the latest reply as Markdown and large type settle into place
+a2348cb  Guard redraws, completed tabs and partial approvals around terminal input
+fbac99c  Require a matching visible reply before adopting a hookless first conversation
+4fe9759  Expose only verifiable questions and test cold delivery in the Rust phone fixture
+0abc5b7  Document live koala titles, reconnect, message receipts and input limits
+69c5c79  Rebuild request-only thread summaries after upgrading the title reader
+aca332a  Identify new koala transcripts by their owning process or session instead of matching text
