@@ -1,0 +1,11 @@
+PASS  clean relay-log, 6246298 -> a9b53b2 -> 952b477, each diff checked and relay files formatted
+PASS  final-bottom.log 429 Rust tests including 7 relay tests
+PASS  final-ci.log 436 Rust tests including 14 relay tests
+PASS  22 Python checks
+PASS  6/6 mutants failed intended tests, baseline and restored suites passed
+PASS  first-open races, concurrent syncs, CLI documentation, process exits, slow reader, Clippy warnings off changed lines
+PASS  952b477f79ca76972e85c0e64db24ec63cdba1a5  same Linux SHA256 on both hosts
+PASS  asciinema v2, 44 timed output frames, 57.7s, exact transcript match, both remote scratch directories removed
+PASS  58 protocol frames, 10 paired SSH sessions, 14 reads, 11 independently verified prefix checkpoints
+PASS  5 unique appends, 10 matching events across two clients, lost receipt recovered, both idle at cursor 5
+PASS  all evidence links, 9 review stops, helper verdicts and draft PR text present

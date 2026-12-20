@@ -1,0 +1,85 @@
+Mallee #7  |  2026-12-20T15:33:00.888350+00:00  |  952b477f79ca76972e85c0e64db24ec63cdba1a5
+Synthetic bytes only. SSH host keys checked. Agent forwarding disabled. No installed files changed.
+The coordinator connects two SSH pipes. The box relay and both clients run the same Linux binary.
+[box] private temporary root /tmp/mallee-relay-test.AaYKGtaVRS5o
+[box] Linux x86_64  verified SHA256 5638e1f3b4d6ed83730f6cdf259a9a563a2bc167f91f18bd3e2467d63934bf60  CLI OK
+[fedora] private temporary root /tmp/mallee-relay-test.lMmGUVufEco5
+[fedora] Linux x86_64  verified SHA256 5638e1f3b4d6ed83730f6cdf259a9a563a2bc167f91f18bd3e2467d63934bf60  CLI OK
+[box/server] malformed checkpoint at cursor zero refused: {"op":"invalid"}
+
+=== Initial replication ===
+[box] mallee relay queue lab box-1  bytes=15  exit=0
+
+[seed] ssh -T box mallee relay sync lab --stdio  <-->  ssh -T box mallee relay serve --stdio
+  read.after=[0, 0]  append=['box-1']  replay=['1:box-1']
+  relay exit=0  client exit=0
+
+[initial] ssh -T fedora mallee relay sync lab --stdio  <-->  ssh -T box mallee relay serve --stdio
+  read.after=[0]  append=[]  replay=['1:box-1']
+  relay exit=0  client exit=0
+
+=== Fedora client disconnected from the relay ===
+[fedora] no relay stream: exit=1  relay disconnected
+[fedora] mallee relay queue lab z-offline  bytes=3  exit=0
+[fedora] mallee relay queue lab a-offline  bytes=5  exit=0
+[fedora] mallee relay queue lab z-offline  bytes=3  exit=0
+[box] mallee relay queue lab box-2  bytes=13  exit=0
+
+[while-offline] ssh -T box mallee relay sync lab --stdio  <-->  ssh -T box mallee relay serve --stdio
+  read.after=[1, 1]  append=['box-2']  replay=['2:box-2']
+  relay exit=0  client exit=0
+[fedora/client] integrity=ok  seq=1..1  body=BLOB  outbox=['z-offline', 'a-offline']
+
+=== Reconnect, catch up first, drain FIFO, ignore the duplicate ===
+
+[reconnect] ssh -T fedora mallee relay sync lab --stdio  <-->  ssh -T box mallee relay serve --stdio
+  read.after=[1, 2, 3]  append=['z-offline', 'a-offline']  replay=['2:box-2', '3:z-offline', '4:a-offline']
+  relay exit=0  client exit=0
+
+[peer-replay] ssh -T box mallee relay sync lab --stdio  <-->  ssh -T box mallee relay serve --stdio
+  read.after=[2]  append=[]  replay=['3:z-offline', '4:a-offline']
+  relay exit=0  client exit=0
+PASS  box == fedora == relay after reconnect, 4 contiguous events
+
+=== Deliberately drop one receipt after SQLite commit ===
+[fedora] mallee relay queue lab lost-receipt  bytes=11  exit=0
+
+[cut] ssh -T fedora mallee relay sync lab --stdio  <-->  ssh -T box mallee relay serve --stdio
+  injected loss after commit: {"op":"stored","log":"lab","id":"lost-receipt","seq":5}
+  read.after=[4]  append=['lost-receipt']  replay=[]
+  relay exit=0  client exit=1  expected: relay disconnected
+[fedora/client] integrity=ok  seq=1..4  body=BLOB  outbox=['lost-receipt']
+
+[recover] ssh -T fedora mallee relay sync lab --stdio  <-->  ssh -T box mallee relay serve --stdio
+  read.after=[4]  append=[]  replay=['5:lost-receipt']
+  relay exit=0  client exit=0
+
+[last-replay] ssh -T box mallee relay sync lab --stdio  <-->  ssh -T box mallee relay serve --stdio
+  read.after=[4]  append=[]  replay=['5:lost-receipt']
+  relay exit=0  client exit=0
+
+=== Both clients reconnect again with nothing pending ===
+
+[idle-box] ssh -T box mallee relay sync lab --stdio  <-->  ssh -T box mallee relay serve --stdio
+  read.after=[5]  append=[]  replay=[]
+  relay exit=0  client exit=0
+[box/client] integrity=ok  seq=1..5  body=BLOB  outbox=[]
+
+[idle-fedora] ssh -T fedora mallee relay sync lab --stdio  <-->  ssh -T box mallee relay serve --stdio
+  read.after=[5]  append=[]  replay=[]
+  relay exit=0  client exit=0
+[fedora/client] integrity=ok  seq=1..5  body=BLOB  outbox=[]
+[box/server] integrity=ok  seq=1..5  body=BLOB
+
+$ mallee relay read lab  # identical to both clients and the complete relay replay
+{"op":"event","log":"lab","id":"box-1","seq":1,"body":"c3ludGhldGljIGZpcnN0"}
+{"op":"event","log":"lab","id":"box-2","seq":2,"body":"ZHVyaW5nIG91dGFnZQ=="}
+{"op":"event","log":"lab","id":"z-offline","seq":3,"body":"AP8K"}
+{"op":"event","log":"lab","id":"a-offline","seq":4,"body":"bGF0ZXI="}
+{"op":"event","log":"lab","id":"lost-receipt","seq":5,"body":"c3RvcmVkIG9uY2U="}
+{"op":"end","log":"lab","seq":5}
+PASS  box == fedora == relay | 5 exact BLOBs | 0 pending | 0 duplicate appends | idle reads after 5
+PASS  lost receipt recovered by replay with no resend
+[box] removed and verified absence of /tmp/mallee-relay-test.AaYKGtaVRS5o
+[fedora] removed and verified absence of /tmp/mallee-relay-test.lMmGUVufEco5
+PASS  live SSH proof complete in 57.6s

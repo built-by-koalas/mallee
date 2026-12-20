@@ -1,0 +1,19 @@
+/tmp/relay-proof/isolated python3 /tmp/relay-proof/mutate.py
+952b477f79ca76972e85c0e64db24ec63cdba1a5
+Isolated archive 952b477f79ca76972e85c0e64db24ec63cdba1a5
+baseline ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.99s
+order Ok(Some(seq)) -> Ok(Some(seq + 1))
+KILLED order by log_orders_binary_events_and_retries_by_id_across_restarts
+dedup same.then_some(seq) -> (!same).then_some(seq)
+KILLED dedup by log_orders_binary_events_and_retries_by_id_across_restarts
+replay while after < end { -> while after + 1 < end {
+KILLED replay by log_orders_binary_events_and_retries_by_id_across_restarts
+fifo ORDER BY ticket LIMIT 1 -> ORDER BY ticket DESC LIMIT 1
+KILLED fifo by two_clients_converge_after_offline_posts_and_restart
+history let checkpoint = checkpoint(db, log, after).map_err(|e| e.to_string())?; -> let checkpoint = None;
+KILLED history by a_restored_relay_cannot_splice_a_different_history_onto_the_copy
+lost-ack send(out, &Request::Append -> db.execute("DELETE FROM outbox WHERE log=?1 AND id=?2", params![log,id]).unwrap();
+        send(out, &Request::Append
+KILLED lost-ack by retry_a_lost_append_then_recover_a_lost_receipt_and_a_torn_replay
+restored ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.85s
+6/6 independent mutations detected
