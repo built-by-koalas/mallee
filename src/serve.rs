@@ -311,12 +311,13 @@ fn session_request(s: &mut Session, method: &str, p: &Value) -> Result<Value, Re
         "select" => {
             let target = target()?;
             let root = s.root.to_string_lossy();
-            let pane = mux::panes(&root).into_iter().find(|p| koala::Target::of(p) == target && koala::main_agent(p)).ok_or(Refusal::Gone)?;
+            let mut pane = mux::panes(&root).into_iter().find(|p| p.id == target.pane && koala::main_agent(p) && koala::Target::of(p) == target).ok_or(Refusal::Gone)?;
             if koala::Target::selected(s).as_ref() == Some(&target) { return Ok(json!(true)); }
+            let lease = mux::pane_lock(&pane.id, "phone")?.ok_or(Refusal::Occupied)?;
+            pane.follower = mux::tagged(&pane.id, "follower");
             if pane.followed_elsewhere() && !koala::desktops().contains_key(&pane.follower) {
                 return Err(Refusal::Occupied);
             }
-            let lease = mux::pane_lock(&pane.id, "phone")?.ok_or(Refusal::Occupied)?;
             s.phone_home();
             s.agent = pane.agent;
             s.model = mux::tagged(&pane.id, "model");
@@ -456,7 +457,7 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
                     && crate::koala::desktops().contains_key(&p.follower) && crate::koala::main_agent(p) {
                     s.phone_lease = Some(crate::mux::pane_lock(pane, "phone")?.ok_or(Refusal::Occupied)?);
                     s.target.lock().unwrap().observing = Some((p.pid, id.to_owned()));
-                } else if panes.iter().any(|p| p.id == pane && p.watched) || !crate::mux::claim(pane, s.koala_project.as_deref())? {
+                } else if panes.iter().any(|p| p.id == pane && p.watched) || !crate::koala::claim(pane, s.koala_project.as_deref(), s.phone())? {
                     return Err(Refusal::Occupied);
                 }
                 s.retarget(h.pane.clone());
@@ -488,7 +489,11 @@ fn state(s: &Session) -> Value {
         "writing": s.state.live.writing, "doing": s.state.live.doing, "pending": s.pending,
         "unconfirmed": !s.busy && s.unconfirmed(),
     });
-    if s.sessions { value["target"] = json!(koala::Target::selected(s)); }
+    if s.sessions {
+        let target = koala::Target::selected(s);
+        if let Some(t) = &target { value["conv"] = json!(t.conv); }
+        value["target"] = json!(target);
+    }
     value
 }
 

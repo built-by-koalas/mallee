@@ -45,6 +45,7 @@ pub enum Msg {
     Answered(u64, Box<crate::types::Asks>, Result<Option<u64>, String>),
     /// the conversation the window has open, found under this epoch
     Found(u64, ConversationHead),
+    Identified(u64, String),
     /// the conversation followed is on another model now (grok switched to one in its usage)
     Model(u64, String),
     /// every agent mallee knows, with its models and efforts
@@ -222,6 +223,11 @@ pub struct Target {
 }
 
 impl Target {
+    /// SessionStart can precede the first line of a transcript. Keep that pin for delivery.
+    pub(crate) fn address(&self) -> &str {
+        if self.conversation.is_empty() && let Some((_, id)) = &self.observing { id } else { &self.conversation }
+    }
+
     pub(crate) fn terminal(&self) -> Result<Option<crate::terminal_link::Shell>, String> {
         let Some(old) = &self.terminal else { return Ok(None) };
         let sh = tmux::terminal(&self.pane).filter(|sh| sh.same_process(old)
@@ -270,11 +276,11 @@ impl Target {
     }
 
     pub(crate) fn check_input(&self) -> Result<(), String> {
-        if let Some((pid, expected)) = &self.observing {
+        if let Some((pid, _)) = &self.observing {
             let current = crate::koala::identity(&self.pane);
             if mux::pid(&self.pane) != Some(*pid) || mux::tagged(&self.pane, "agent") != self.agent
                 || mux::tagged(&self.pane, "started") != "1" || !mux::tagged(&self.pane, "parent").is_empty()
-                || self.conversation != current || (!expected.is_empty() && *expected != current) {
+                || self.address() != current {
                 return Err("This koala changed. Open it again before sending.".into());
             }
             tmux::check_unattached(&self.pane)?;
@@ -620,8 +626,8 @@ fn poll_with_timeline(target: Arc<Mutex<Target>>, root: String, tx: Sender<Msg>,
         let t = target.lock().unwrap().clone();
         if !t.pane.is_empty() && let Err(e) = t.terminal() {
             let _ = tx.send(Msg::Ended(t.epoch, e));
-        } else if let Some((pid, expected)) = &t.observing
-            && (mux::pid(&t.pane) != Some(*pid) || (!expected.is_empty() && *expected != crate::koala::identity(&t.pane))) {
+        } else if let Some((pid, _)) = &t.observing
+            && (mux::pid(&t.pane) != Some(*pid) || (!t.address().is_empty() && t.address() != crate::koala::identity(&t.pane))) {
             let _ = tx.send(Msg::Ended(t.epoch, "The koala changed".into()));
         } else if !t.pane.is_empty() && !mux::alive(&t.pane) {
             let said = mux::capture(&t.pane);
@@ -657,6 +663,10 @@ fn poll_with_timeline(target: Arc<Mutex<Target>>, root: String, tx: Sender<Msg>,
 fn look(t: &Target, root: &str, model: &mut String, tx: &Sender<Msg>) {
     trace("find");
     let found = find(t, root);
+    if found.is_none() && t.observing.is_some() && t.address().is_empty() {
+        let id = crate::koala::identity(&t.pane);
+        if !id.is_empty() { let _ = tx.send(Msg::Identified(t.epoch, id)); }
+    }
     trace("found");
     match found {
         Some(c) if c.id != t.conversation => {
@@ -1584,6 +1594,10 @@ impl Session {
                     self.note = format!("{words} is not in the conversation");
                 }
             }
+            Msg::Identified(e, id) => {
+                let mut t = self.target.lock().unwrap();
+                if e == epoch && t.address().is_empty() && let Some((_, pin)) = &mut t.observing { *pin = id; }
+            }
             Msg::Found(e, head) if e == epoch => self.found(head),
             Msg::Before(e, before) if e == epoch && self.before.is_empty() && !before.is_empty() => {
                 *self.edit_before() = before;
@@ -2496,7 +2510,7 @@ impl Session {
             match (claim, mux::pid(&pane)) {
                 (Ok(Some(lock)), Some(pid)) => {
                     self.phone_lease = Some(lock);
-                    self.target.lock().unwrap().observing = Some((pid, String::new()));
+                    self.target.lock().unwrap().observing = Some((pid, crate::koala::identity(&pane)));
                 }
                 _ => return self.note = "Could not open the new koala. Check the koala list.".into(),
             }
@@ -3151,7 +3165,11 @@ impl Session {
         // (a repository with no commit yet says its folder, then fails on HEAD);
         // outside git, the folder mallee is opened in, with no branch
         // and where its repository keeps what its worktrees share, in the same call
-        let said_by_git = Command::new("git").args(["rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel", "--abbrev-ref", "HEAD"]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        // Koala's own directory is a hard boundary, even inside a dotfiles checkout.
+        let said_by_git = if koala_project.is_some() { String::new() } else {
+            Command::new("git").args(["rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel", "--abbrev-ref", "HEAD"])
+                .output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
+        };
         let mut said_by_git = said_by_git.lines().map(str::trim);
         let common = said_by_git.next().filter(|r| r.starts_with('/')).map(PathBuf::from);
         let in_git = said_by_git.next().filter(|r| r.starts_with('/')).map(String::from);
@@ -3213,7 +3231,7 @@ impl Session {
                 }
             }
         } };
-        if observing.is_none() && !pane.is_empty() && !mux::claim(&pane, koala_project.as_deref())? {
+        if observing.is_none() && !pane.is_empty() && !crate::koala::claim(&pane, koala_project.as_deref(), !pickers && koala_project.is_some())? {
             pane.clear();
         }
         crate::trace("pane chosen");

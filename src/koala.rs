@@ -10,6 +10,16 @@ pub(crate) fn identity(pane: &str) -> String {
     if id.is_empty() { mux::tagged(pane, "conv") } else { id }
 }
 
+// Legacy clients publish a follower instead of holding a phone lease. Serialize that claim
+// with a sessions client acquiring the lease and checking for a non-desktop follower.
+pub(crate) fn claim(pane: &str, project: Option<&std::path::Path>, phone: bool) -> Result<bool, String> {
+    let _lease = if phone {
+        let Some(lock) = mux::pane_lock(pane, "phone")? else { return Ok(false) };
+        Some(lock)
+    } else { None };
+    mux::claim(pane, project)
+}
+
 /// The UI and the agents are on different tmux servers. Match the follower to its
 /// actual UI pane. Session activity records input; window activity includes redraws.
 pub(crate) fn desktops() -> HashMap<String, (bool, u64)> {
@@ -69,7 +79,8 @@ impl Target {
     pub fn selected(s: &session::Session) -> Option<Self> {
         let t = s.target();
         if t.pane.is_empty() { return None; }
-        Some(Self { pane: t.pane, pid: t.observing?.0, agent: t.agent, conv: t.conversation })
+        let conv = t.address().to_owned();
+        Some(Self { pane: t.pane, pid: t.observing?.0, agent: t.agent, conv })
     }
 }
 
@@ -84,16 +95,26 @@ pub(crate) fn snapshot(root: &str) -> Value {
         let target = Target::of(p);
         let detail = session::detail_of(&p.agent, &mux::capture(&p.id));
         let mut model = mux::tagged(&p.id, "model");
-        let mut title = String::new();
+        let (mut title, mut last) = (String::new(), String::new());
         if !target.conv.is_empty() && let Some(c) = readers::find(Some(&p.agent), &[root.to_owned()], &target.conv) {
-            if !c.model.is_empty() { model = c.model; }
             title = short(&c.asked);
+            last = short(&c.said);
+            if !c.model.is_empty() { model = c.model.clone(); }
+            // Claude's direct lookup has only a cached summary. Never scan the whole directory for Home.
+            if c.agent == "claude" {
+                let tail = readers::read_end(&c, 32 * 1024);
+                if title.is_empty() && let Some(t) = tail.iter().find(|t| t.kind == "asked") { title = short(&t.text); }
+                if let Some(t) = tail.iter().rev().find(|t| t.kind == "said") { last = short(&t.text); }
+                if let Some(m) = tail.iter().rev().filter_map(|t| t.usage.as_ref()).map(|u| &u.model)
+                    .find(|m| !m.is_empty() && !m.starts_with('<')) { model = m.clone(); }
+            }
         }
         let waiting = detail.sign_in || detail.asks.is_some() || p.state == "asks";
         let doing = if detail.sign_in { "Sign in on the machine" }
             else if let Some(a) = &detail.asks { &a.text }
             else if !detail.doing.is_empty() { &detail.doing }
-            else { &detail.said };
+            else if !detail.said.is_empty() { &detail.said }
+            else { &last };
         rows.push(json!({"target": target, "model": model, "effort": mux::tagged(&p.id, "effort"),
             "title": title, "doing": short(doing), "busy": detail.working || p.state == "busy",
             "waiting": waiting, "current": current.is_some_and(|c| c.id == p.id)}));

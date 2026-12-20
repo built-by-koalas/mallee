@@ -150,7 +150,7 @@ for words in sys.stdin:
             mux("set", "-p", "-t", p, "@mallee_" + key, value)
         return p
 
-    other = extra(space, "other")
+    other = extra(space, "other", r"""printf '──────────\n❯ \n──────────\n? for shortcuts\n'; cat > "$HOME/cold.input" """)
     sub = extra(space, "sub")
     mux("set", "-p", "-t", sub, "@mallee_parent", pane)
     project = extra("mallee-project", "project")
@@ -211,6 +211,15 @@ for words in sys.stdin:
         assert "error" in phone.request("new", agent="opencode", model="test-opencode", effort="max")
         print("PASS  only main koalas, foreground marker, driver catalog for six agents, no project or sub access")
 
+
+        # New hooks name sessions before a reader has seen even one line.
+        empty = next(r["target"] for r in rows if r["target"]["pane"] == other)
+        assert phone.request("select", target=empty).get("result") is True
+        cold = phone.request("state")["result"]["target"]
+        first = phone.request("say", target=empty, text="first words")
+        print("Cold koala", cold, first)
+        assert phone.request("home").get("result") is True
+
         def select(target, text):
             assert phone.request("select", target=target).get("result") is True
             phone.until(lambda r: r.get("turn", {}).get("text") == text)
@@ -246,6 +255,13 @@ for words in sys.stdin:
         snapshot = next((r for r in reversed(phone.events) if waiting(r)), None)
         rows = (snapshot or phone.until(waiting))["koalas"]
         assert any(k["target"] == a and k["effort"] == "medium" and k["model"] == "opus" for k in rows)
+        summary = next(r for r in rows if r["target"] == a)
+        legacy = Phone(home, "--new", "--agent", "claude")
+        try:
+            joined = legacy.request("reconnect", id=b["conv"], pane=b["pane"])
+            print("Legacy lease", joined, "home summary", summary["title"], summary["doing"])
+        finally:
+            legacy.close()
         q = phone.request("state")["result"]["asks"]
         if not q:
             q = phone.until(lambda r: r.get("event") == "state" and r.get("target") == b and r.get("asks"))["asks"]
@@ -340,6 +356,19 @@ for words in sys.stdin:
         assert "error" in draft and idle.get("result"), (draft, idle)
         assert not (home / "draft.input").read_text() and (home / "stale.input").read_text() == "next\n"
         print("PASS  draft containing a rule is protected and interrupted Codex accepts the next prompt")
+
+        # A dotfiles repository enclosing the config folder is not koala's project.
+        subprocess.run(["git", "init", "-q", str(config.parent)], env=env, check=True)
+        enclosed = Phone(home, "--sessions")
+        try:
+            print("Koala root", enclosed.opened["root"])
+            assert Path(enclosed.opened["root"]) == config / "agent"
+            assert any(k["target"] == live for k in enclosed.until(lambda r: "koalas" in r)["koalas"])
+        finally:
+            enclosed.close()
+        assert empty == cold and first.get("result") and (home / "cold.input").read_text() == "first words\n"
+        assert joined.get("code") == "occupied" and summary["title"] == "first koala" and summary["doing"] == "Reply to first koala"
+        print("PASS  first prompt before transcript, fresh Home preview, legacy lease and isolated koala root")
     finally:
         phone.close()
 
