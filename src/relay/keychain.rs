@@ -83,7 +83,8 @@ fn stored(key: &str) -> Result<Option<Session>, String> {
 }
 
 pub(super) fn load(root: &Path) -> Result<Session, String> {
-    let _dir = super::directory(root, true).map_err(|e| e.to_string())?;
+    let _dir = super::directory(root, false)
+        .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { MISSING.into() } else { e.to_string() })?;
     stored(&slot(root)?)?.ok_or_else(|| MISSING.into())
 }
 

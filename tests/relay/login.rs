@@ -265,3 +265,23 @@ fn native_keychain_cli_lifecycle() {
     assert_eq!(sessions(), 0);
     assert!(!whoami().status.success());
 }
+
+#[test]
+fn a_signed_out_cli_does_not_create_a_local_copy_or_relay() {
+    let d = tempfile::tempdir().unwrap();
+    for args in [
+        &["read", "l"][..],
+        &["queue", "l", "draft"],
+        &["whoami"],
+        &["sync", "l"],
+        &["logout"],
+        &["whoami", "--stdio"],
+        &["sync", "l", "--stdio"],
+        &["logout", "--stdio"],
+    ] {
+        let result = run(d.path(), args, b"");
+        assert!(!result.status.success() && result.stdout.is_empty(), "{args:?}");
+        assert!(String::from_utf8_lossy(&result.stderr).contains("keychain"));
+        assert!(!d.path().join("mallee").exists(), "{args:?}");
+    }
+}

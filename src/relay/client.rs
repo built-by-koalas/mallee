@@ -368,12 +368,13 @@ fn password(name: &str, from_stdin: bool) -> Result<String, String> {
 fn exchange(
     root: &Path,
     args: &[&str],
+    session: Option<Session>,
     from_stdin: bool,
     input: &mut impl BufRead,
     out: &mut impl Write,
 ) -> Result<String, String> {
-    match args {
-        ["signup", name] => {
+    match (args, session) {
+        (["signup", name], None) => {
             hello(input)?;
             let password = password(name, from_stdin)?;
             match sign_in(Request::Signup { name: name.to_string(), password }, input, out)? {
@@ -381,7 +382,7 @@ fn exchange(
                 _ => Err("relay registration failed".into()),
             }
         }
-        ["login", name] => {
+        (["login", name], None) => {
             let session = Session::login(name, || password(name, from_stdin), input, out)?;
             if let Err(e) = keychain::save(root, &session) {
                 session.revoke(input, out).map_err(|_| format!("{e}. Remote session revocation unconfirmed"))?;
@@ -389,15 +390,13 @@ fn exchange(
             }
             Ok(format!("signed in as {name}"))
         }
-        ["logout"] => {
-            let session = keychain::load(root)?;
+        (["logout"], Some(session)) => {
             session.check_origin(input)?;
             session.revoke(input, out)?;
             keychain::forget(root, Some(&session))?;
             Ok("signed out".into())
         }
-        _ => {
-            let session = keychain::load(root)?;
+        (_, Some(session)) => {
             let result = match args {
                 ["whoami"] => session.resume(input, out).map(|()| session.user.name.clone()),
                 ["sync", log] => session.sync(root, log, input, out).map(|()| String::new()),
@@ -412,6 +411,7 @@ fn exchange(
                 Err(SyncError::Other(e)) => Err(e),
             }
         }
+        _ => Err(super::HELP.into()),
     }
 }
 
@@ -423,11 +423,17 @@ pub(super) fn run(root: &Path, args: &[&str]) -> Result<(), String> {
         ["login" | "signup" | "sync", _] | ["whoami" | "logout"] => (args, false, false),
         _ => return Err(super::HELP.into()),
     };
-    if args[0] == "login" {
-        keychain::available(root)?;
-    }
+    // A signed-out command must not start a local server and create an empty store.
+    let session = match args[0] {
+        "login" => {
+            keychain::available(root)?;
+            None
+        }
+        "signup" => None,
+        _ => Some(keychain::load(root)?),
+    };
     if stdio {
-        let message = exchange(root, args, false, &mut io::stdin().lock(), &mut io::stdout().lock())?;
+        let message = exchange(root, args, session, false, &mut io::stdin().lock(), &mut io::stdout().lock())?;
         if !message.is_empty() {
             eprintln!("{message}");
         }
@@ -441,6 +447,7 @@ pub(super) fn run(root: &Path, args: &[&str]) -> Result<(), String> {
         let result = exchange(
             root,
             args,
+            session,
             from_stdin,
             &mut BufReader::new(child.stdout.take().unwrap()),
             &mut child.stdin.take().unwrap(),
