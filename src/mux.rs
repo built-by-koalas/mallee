@@ -29,6 +29,10 @@ pub struct Pane {
     pub watched: bool,
     /// the pane of the agent that started it as its sub, "" for one of yours
     pub parent: String,
+    /// Live sub metadata. The pane id remains the target for all operations.
+    pub name: String,
+    pub task: String,
+    pub branch: String,
     /// the mallee following it (its process id), "" for none
     pub follower: String,
     /// the session its agent's hooks say it is in: its conversation's id, "" where it has no hooks
@@ -175,7 +179,7 @@ pub fn open(root: &str, cwd: &str, agent: &str, argv: &[String]) -> Result<Strin
 /// Starts an agent in a new terminal, in `cwd`, counted among the agents of `root`'s worktree.
 pub use open as open_in;
 
-pub(crate) fn open_with_parent(root: &str, cwd: &str, agent: &str, argv: &[String], parent: Option<&str>) -> Result<String, String> {
+pub(crate) fn open_with_parent(root: &str, cwd: &str, agent: &str, argv: &[String], sub: Option<(&str, &str)>) -> Result<String, String> {
     let mux = under();
     let space = tmux::session(root);
     let (place, name) = (space.clone(), agent.to_string());
@@ -195,10 +199,13 @@ pub(crate) fn open_with_parent(root: &str, cwd: &str, agent: &str, argv: &[Strin
     env.extend(argv);
     let (started, space_key, agent_key) = (key("started"), key("space"), key("agent"));
     // the agent's own mallee (mallee sub, its hooks) works under the same multiplexer
-    let parent_key = key("parent");
+    let (parent_key, name_key) = (key("parent"), key("name"));
     let mut labels: Vec<(&str, &str)> = vec![("mallee", "1"), (&started, "1"), (&space_key, &space)];
     // Never publish a sub as a top-level agent, even between tmux label writes.
-    if let Some(parent) = parent { labels.push((&parent_key, parent)); }
+    if let Some((parent, name)) = sub {
+        labels.push((&name_key, name));
+        labels.push((&parent_key, parent));
+    }
     labels.push((&agent_key, agent));
     mux.open(&place, &name, cwd, &labels, &env)
 }
@@ -259,22 +266,28 @@ fn codex_reaches(socket: &str) -> Vec<String> {
 
 /// The agents' terminals of this worktree.
 pub fn panes(root: &str) -> Vec<Pane> {
-    listed(Some(&tmux::session(root)))
+    listed(Some(&tmux::session(root))).unwrap_or_default()
 }
 
 /// The agents' terminals of every worktree.
 pub fn all_panes() -> Vec<Pane> {
+    try_all_panes().unwrap_or_default()
+}
+
+/// A failed listing cannot establish that a name is free.
+pub(crate) fn try_all_panes() -> Result<Vec<Pane>, String> {
     listed(None)
 }
 
-fn listed(session: Option<&str>) -> Vec<Pane> {
+fn listed(session: Option<&str>) -> Result<Vec<Pane>, String> {
     let mux = under();
-    let names = ["agent", "conv", "state", "parent", "follower", "session", "space", "worktree", "started", "machine", "since", "model", "effort"].map(key);
+    // Keep task last: a headline may itself contain a tab.
+    let names = ["agent", "conv", "state", "parent", "follower", "session", "space", "worktree", "started", "machine", "since", "model", "effort", "name", "branch", "task"].map(key);
     let keys: Vec<&str> = names.iter().map(String::as_str).collect();
     // mallee's are labelled mallee=1; tmux's are every pane (its panes from before, and mallee's
     // agents' windows, carry no such label), and cheap to list
     let only = (mux != Mux::Tmux).then_some(("mallee", "1"));
-    mux.panes(only, &keys)
+    Ok(mux.try_panes(only, &keys)?
         .into_iter()
         // A native screen links the original windows, never a second set of agents.
         .filter(|p| mux != Mux::Tmux || (p.pid != 0 && !p.place.starts_with("mallee-native-")))
@@ -295,7 +308,7 @@ fn listed(session: Option<&str>) -> Vec<Pane> {
                 let base = p.name.rsplit_once('-').filter(|(_, n)| n.chars().all(|c| c.is_ascii_digit())).map_or(p.name.as_str(), |(b, _)| b);
                 agent = AGENTS.iter().find(|a| **a == base)?.to_string();
             }
-            Some(Pane {
+            let mut pane = Pane {
                 session: space,
                 managed: l(8) == "1" && !l(0).is_empty(),
                 model: l(11),
@@ -308,6 +321,9 @@ fn listed(session: Option<&str>) -> Vec<Pane> {
                 state: terminal.as_ref().map_or_else(|| l(2), |sh| sh.state.clone()),
                 watched: p.watched,
                 parent: l(3),
+                name: l(13),
+                branch: l(14),
+                task: l(15),
                 follower: l(4),
                 agent_session: terminal.as_ref().map_or_else(|| l(5), |sh| sh.session.clone()),
                 terminal,
@@ -315,9 +331,13 @@ fn listed(session: Option<&str>) -> Vec<Pane> {
                 machine: l(9),
                 since: l(10).parse().ok(),
                 id: p.id,
-            })
+            };
+            if !pane.parent.is_empty() && pane.name.is_empty() {
+                pane.name = crate::sub::names::legacy(&pane);
+            }
+            Some(pane)
         })
-        .collect()
+        .collect())
 }
 
 /// Labels a terminal: its `key` is `value`.

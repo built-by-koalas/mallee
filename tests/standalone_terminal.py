@@ -1,9 +1,51 @@
 """Run with python3 tests/standalone_terminal.py /path/to/mallee. No user tmux server or live agents."""
+from concurrent.futures import ThreadPoolExecutor
+import json
 import subprocess
 import tempfile
 import time
 from pathlib import Path
 from tui_terminal import BIN, environment, isolated, prepare
+
+
+def named_subs(root):
+    home, repo, _, agent = prepare(root)
+    agent.write_text('#!/bin/sh\necho "ready $TMUX_PANE"\nwhile read line; do echo "$line" >> "$HOME/$TMUX_PANE"; done\n')
+    agent.chmod(0o700)
+    env = dict(environment(home), TMUX_TMPDIR=str(root))
+
+    def sub(*args, ok=True):
+        run = subprocess.run([BIN, "sub", *args], cwd=repo, env=env, capture_output=True, text=True, timeout=15)
+        assert (run.returncode == 0) == ok, run
+        return run.stdout if ok else run.stderr
+
+    def listed():
+        return {p["name"]: p["id"] for p in json.loads(sub("list", "--json"))}
+
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(lambda _: sub("start", "claude", "--new", "Test relay"), range(2)))
+    names = listed()
+    assert set(names) == {"test-relay", "test-relay-2"}, names
+    sid = names["test-relay-2"]
+    pane = "%" + sid[1:]
+    assert sid.startswith("s") and pane in sub("screen", sid) == sub("screen", "test-relay-2")
+    assert "taken" in sub("start", "claude", "--name", "test-relay", "Another", ok=False)
+    assert "taken" in sub("rename", sid, "test-relay", ok=False)
+    sub("stop", "test-relay")
+    assert listed() == {"test-relay-2": sid}
+    sub("rename", sid, "retry")
+    assert listed() == {"retry": sid}
+    sub("ask", "test-relay-2", "wrong", ok=False)
+    sub("ask", "retry", "by-name")
+    sub("ask", sid, "by-id")
+    log = home / pane
+    wait_for(lambda: log.read_text().splitlines() if log.exists() else [], ["by-name", "by-id"])
+    assert sub("wait", sid, "retry", "--timeout", "0").count("still") == 1
+    (home / "bin/pi").write_text(agent.read_text())
+    sub("start", "claude,pi", "--name", "save", "Check retry")
+    assert set(listed()) == {"retry", "save-claude", "save-pi"}
+    sub("stop", sid)
+    print("PASS  concurrent sub names, stable pane IDs, rename, ask and stop")
 
 
 def failed_sub(root):
@@ -353,6 +395,7 @@ def exercise(root):
             subprocess.run(["tmux", "-S", str(socket), "kill-server"], env=env, capture_output=True)
 
 
+isolated(named_subs)
 isolated(failed_sub)
 with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
     exercise(Path(tmp).resolve())

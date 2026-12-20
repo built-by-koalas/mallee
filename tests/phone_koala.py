@@ -168,7 +168,7 @@ for words in sys.stdin:
     project = extra("mallee-project", "project")
     named = extra(space, "claude-99")
     mux("set", "-pu", "-t", named, "@mallee_agent")
-    # At the first instant a sub has an agent label, Home must already see its parent.
+    # When Home first sees the agent, its name and parent must both be visible.
     tools = home / "probe"
     tools.mkdir()
     probe = tools / "tmux"
@@ -177,20 +177,20 @@ test "$3" = "$HOME/private.sock" || exit 1
 if test "$4" = has-session && test "$#" = 4; then exit 1; fi
 "$PRIVATE_TMUX" "$@" || exit $?
 if test "$8" = @mallee_agent; then
-  "$PRIVATE_TMUX" -S "$3" display -pt "$7" '#{@mallee_parent}' > "$HOME/first-parent"
+  "$PRIVATE_TMUX" -S "$3" display -pt "$7" '#{@mallee_parent} #{@mallee_name}' > "$HOME/first-parent"
   "$PRIVATE_TMUX" -S "$3" set -pt "$7" @mallee_session fixture-sub
 fi
 ''')
     probe.chmod(0o700)
     child = dict(env, PATH=str(tools) + os.pathsep + env["PATH"], PRIVATE_TMUX=shutil.which("tmux"), TMUX_PANE=pane)
     subprocess.run([binary, "sub", "start", "claude", "--new", "fixture"], cwd=config / "agent", env=child, timeout=12, check=True)
-    assert (home / "first-parent").read_text().strip() == pane
+    assert (home / "first-parent").read_text().strip() == f"{pane} fixture"
     # These dummy subs have nothing to report. Otherwise after 15 seconds the desktop
     # legitimately types a missing-reply notice, interleaving it with our lock test.
     for dummy in mux("list-panes", "-a", "-F", "#{pane_id}", "-f", "#{@mallee_parent}").split():
         sent = mux("display", "-pt", dummy, "#{@mallee_sent}")
         mux("set", "-pt", dummy, "@mallee_reported", sent + ":replied")
-    print("PASS  sub already has a parent when discovery can first identify its agent")
+    print("PASS  sub already has a name and parent when discovery can first identify its agent")
 
     phone = Phone(home)
     try:

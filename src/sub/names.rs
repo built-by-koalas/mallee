@@ -1,0 +1,140 @@
+//! A live name is an exact alias for one pane, wherever the caller is.
+use crate::mux::{self, Pane};
+use std::fs::File;
+
+const LIMIT: usize = 16;
+
+pub(crate) fn valid(name: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    name.len() <= LIMIT && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !name.ends_with('-') && !name.contains("--") && name != "koala"
+        && !name.strip_prefix('s').is_some_and(digits)
+        && !name.strip_prefix('s').unwrap_or(name).strip_prefix('t').is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+pub(super) fn check(name: &str) -> Result<(), String> {
+    if valid(name) { Ok(()) } else { Err(format!("invalid sub name {name:?}: use 1–{LIMIT} lowercase letters, digits and single hyphens, starting with a letter (koala and IDs are reserved)")) }
+}
+
+fn stem(task: &str, branch: &str, agent: &str) -> String {
+    let source = if branch.is_empty() { task.trim().trim_start_matches("/goal ") } else { branch.rsplit('/').next().unwrap_or(branch) };
+    // A common assignment starts "You are the lead on GitHub issue #41 …".
+    if let Some((_, issue)) = source.split_once("issue #") {
+        let number: String = issue.chars().take_while(char::is_ascii_digit).take(10).collect();
+        if !number.is_empty() { return format!("issue-{number}"); }
+    }
+    let mut base = String::new();
+    for word in source.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).take(3) {
+        if base.is_empty() {
+            if !word.as_bytes()[0].is_ascii_alphabetic() { continue; }
+        } else {
+            if base.len() + 1 + word.len() > LIMIT { break; }
+            base.push('-');
+        }
+        base.push_str(&word[..word.len().min(LIMIT)].to_ascii_lowercase());
+    }
+    if valid(&base) { base } else if valid(agent) { agent.into() } else { "task".into() }
+}
+
+fn suffix(base: &str, tail: &str) -> String {
+    let end = base.len().min(LIMIT - tail.len() - 1);
+    format!("{}-{tail}", base[..end].trim_end_matches('-'))
+}
+
+// A pre-name pane has no saved claim. Its own number keeps the alias stable when siblings close.
+pub(crate) fn legacy(p: &Pane) -> String {
+    let id = p.id.trim_start_matches('%');
+    let tail = if id.len() <= 10 && id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        id.to_ascii_lowercase()
+    } else {
+        use sha2::{Digest, Sha256};
+        crate::hex(&Sha256::digest(id)[..4])
+    };
+    suffix(&stem(&p.task, &p.branch, &p.agent), &tail)
+}
+
+// Cover lookup through publication, including starts from other processes and parallel compares.
+pub(super) fn lock() -> Result<File, String> {
+    // Clients of a named server can have different HOME and XDG settings.
+    let socket = mux::under().socket().map(std::path::PathBuf::from);
+    let dir = socket.as_deref().and_then(std::path::Path::parent).filter(|d| d.is_absolute())
+        .map(std::path::Path::to_owned).unwrap_or_else(|| crate::config_file("sub-names"));
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new().mode(0o700).recursive(true).create(&dir).map_err(|e| e.to_string())?;
+    let file = File::open(dir).map_err(|e| e.to_string())?;
+    file.lock().map_err(|e| format!("cannot claim a sub name: {e}"))?;
+    Ok(file)
+}
+
+fn taken(panes: &[Pane], name: &str) -> bool {
+    let id = mux::pane_of(name);
+    panes.iter().any(|p| !p.parent.is_empty() && (p.name == name || p.id == id || super::id_of(p) == name))
+}
+
+pub(super) fn available(panes: &[Pane], name: &str) -> Result<(), String> {
+    if taken(panes, name) { return Err(format!("sub name {name} is taken: choose another name")); }
+    Ok(())
+}
+
+pub(super) fn choose(panes: &[Pane], explicit: Option<&str>, task: &str, branch: &str, agent: &str, compare: bool) -> Result<String, String> {
+    let base = explicit.map(str::to_owned).unwrap_or_else(|| stem(task, branch, agent));
+    let base = if compare { suffix(&base, agent) } else { base };
+    if explicit.is_some() { available(panes, &base)?; return Ok(base); }
+    let mut name = base.clone();
+    let mut n = 1;
+    while taken(panes, &name) {
+        n += 1;
+        name = suffix(&base, &n.to_string());
+    }
+    Ok(name)
+}
+
+pub(super) fn set(pane: &str, name: &str) -> Result<(), String> {
+    mux::tag(pane, "name", name);
+    if mux::tagged(pane, "name") != name { return Err(format!("could not set sub name {name} on {pane}")); }
+    Ok(())
+}
+
+pub(super) fn resolve<'a>(panes: &'a [Pane], key: &str) -> Result<&'a Pane, String> {
+    let pane = mux::pane_of(key);
+    let subs = panes.iter().filter(|p| !p.parent.is_empty());
+    if let Some(p) = subs.clone().find(|p| p.id == pane || super::id_of(p) == key) { return Ok(p); }
+    let mut matches = subs.filter(|p| !key.is_empty() && p.name == key);
+    let p = matches.next().ok_or_else(|| format!("no sub {key}: mallee sub list --all says which there are"))?;
+    if matches.next().is_some() { return Err(format!("ambiguous sub name {key}: use its id from mallee sub list --all --json")); }
+    Ok(p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sub(id: &str, name: &str) -> Pane {
+        Pane { id: id.into(), parent: "%1".into(), name: name.into(), agent: "claude".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn a_name_never_shadows_an_id_or_targets_a_main_agent() {
+        let panes = [sub("%124", "save"), sub("t5f", "tests"), sub("shop:claude-k1", "pass"), sub("13", "docs"), Pane { id: "%1".into(), ..Default::default() }];
+        for key in ["s124", "%124", "124", "save"] { assert_eq!(resolve(&panes, key).unwrap().id, "%124"); }
+        for key in ["st5f", "t5f", "tests"] { assert_eq!(resolve(&panes, key).unwrap().id, "t5f"); }
+        assert_eq!(resolve(&panes, "sshop:claude-k1").unwrap().name, "pass");
+        assert_eq!(resolve(&panes, "s13").unwrap().name, "docs");
+        for key in ["s1", "sav", "unknown", ""] { assert!(resolve(&panes, key).is_err()); }
+        assert!(resolve(&[sub("%1", "same"), sub("%2", "same")], "same").unwrap_err().contains("ambiguous"));
+    }
+
+    #[test]
+    fn names_fit_and_collisions_never_reassign_a_sibling() {
+        for bad in ["", "s124", "%124", "124", "st5f", "t5f", "koala", "-x", "x-", "x--y", "A", "a/b", "x\ny", "12345678901234567", "abcdefghijklmnopq"] { assert!(!valid(bad), "{bad}"); }
+        assert_eq!(stem("/goal Fix flaky save test", "", "agy"), "fix-flaky-save");
+        assert_eq!(stem("Task", "team/relay-tests", "agy"), "relay-tests");
+        assert_eq!(stem("You are the lead on GitHub issue #41.", "", "agy"), "issue-41");
+        assert_eq!(stem("🦀 修正", "", "agy"), "agy");
+        assert_eq!(choose(&[], Some("save"), "", "", "codex", true).unwrap(), "save-codex");
+        let panes = [sub("%1", "abcdefghijklmnop"), sub("%2", "abcdefghijklmn-2")];
+        assert_eq!(choose(&panes, None, "abcdefghijklmnopq", "", "codex", false).unwrap(), "abcdefghijklmn-3");
+        assert!(choose(&panes, Some("abcdefghijklmnop"), "", "", "codex", false).is_err());
+    }
+}
