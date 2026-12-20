@@ -423,6 +423,7 @@ fn threads(comments: &[Comment]) -> Vec<Vec<&Comment>> {
 }
 
 const HELP: &str = "mallee design [list] [--json]                   the designs here
+mallee design open [<name>] [--no-browser]     the canvas in your browser: every frame drawn live, pan and zoom
 mallee design path <name>                       its .mled file, the one to edit (taken in as a new version when next opened)
 mallee design shot <name> [frame] [--out f.png] [--json]   a frame (the first when none is named) as a PNG, to look at what you made
 mallee design comments [<name>] [--json]        the open threads, on one design or all: each comment's id, who said it, on what
@@ -441,6 +442,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let json = args.iter().any(|a| a == "--json");
     args.retain(|a| a != "--json");
     let by = take(&mut args, "--by").unwrap_or_else(writer);
+    if args.first().is_some_and(|a| a == "open") {
+        let browser = !args.iter().any(|a| a == "--no-browser");
+        let slug = args.get(1).filter(|a| !a.starts_with("--")).map(|s| checked(s).map(|s| format!("&design={s}"))).transpose()?;
+        return crate::notes_page::serve("Mallee Design", "/design", &slug.unwrap_or_default(), browser);
+    }
     let dir = repo_dir_in(Path::new(".")).ok_or("not in a git repository: designs are kept in one")?;
     let mut designs = Designs::open(&dir)?;
     match args.first().map(String::as_str) {

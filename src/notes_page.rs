@@ -5,6 +5,7 @@
 //!
 //! Served on 127.0.0.1 only, and every call needs the key in the address it opens, so no other page can
 //! read or write your notes. JSON over HTTP; GET /api/events streams a line each time the notes change.
+//! `mallee design open` serves its canvas (/design) from this same server and stream.
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -15,6 +16,8 @@ use serde_json::{Value, json};
 use crate::notes::Notes;
 
 const PAGE: &str = include_str!("notes_page.html");
+/// `mallee design open`: the canvas, on the same server and live stream.
+const CANVAS: &str = include_str!("design_page.html");
 /// The editor (Quill) and markdown both ways (marked in, turndown out), served from mallee itself: nothing from the network.
 const LIBS: &[(&str, &str, &str)] = &[
     ("/lib/quill.js", "text/javascript", include_str!("notes_vendor/quill.js")),
@@ -27,6 +30,8 @@ const LIBS: &[(&str, &str, &str)] = &[
 struct Places {
     repo: Option<PathBuf>,
     mine: PathBuf,
+    /// the repository's designs folder
+    designs: Option<PathBuf>,
     key: String,
 }
 
@@ -41,16 +46,22 @@ impl Places {
 
 /// mallee notes open [name]: serves the page, opens it in the browser, runs until ⌃C.
 pub fn run(mine: bool, slug: Option<String>, browser: bool) -> Result<(), String> {
+    let open = slug.map(|s| format!("&scope={}&note={s}", if mine { "mine" } else { "repo" })).unwrap_or_default();
+    serve("Mallee Notes", "/", &open, browser)
+}
+
+/// The notes server, opened at `page` (`/` the notes, `/design` the canvas) with `open` after its key.
+pub(crate) fn serve(name: &str, page: &str, open: &str, browser: bool) -> Result<(), String> {
     let places = Places {
         repo: crate::notes::repo_dir(),
         mine: crate::notes::global_dir(),
+        designs: crate::design::repo_dir_in(Path::new(".")),
         key: random::<16>()?.iter().map(|b| format!("{b:02x}")).collect(),
     };
     let listener = (7427..7447).find_map(|p| TcpListener::bind(("127.0.0.1", p)).ok()).ok_or("no free port from 7427")?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-    let open = slug.map(|s| format!("&scope={}&note={s}", if mine { "mine" } else { "repo" })).unwrap_or_default();
-    let url = format!("http://127.0.0.1:{port}/?k={}{open}", places.key);
-    println!("Mallee Notes: {url}\n(⌃C to stop)");
+    let url = format!("http://127.0.0.1:{port}{page}?k={}{open}", places.key);
+    println!("{name}: {url}\n(⌃C to stop)");
     let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
     if browser { let _ = std::process::Command::new(opener).arg(&url).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn(); }
     let places = std::sync::Arc::new(places);
@@ -82,11 +93,11 @@ fn handle(stream: TcpStream, places: &Places) -> std::io::Result<()> {
     }
     let (path, query) = target.split_once('?').unwrap_or((&target, ""));
     let q = |k: &str| query.split('&').find_map(|kv| kv.split_once('=').filter(|(a, _)| *a == k).map(|(_, v)| unescape(v))).unwrap_or_default();
-    if method == "GET" && path == "/" {
+    if let Some(page) = [("/", PAGE), ("/design", CANVAS)].iter().find(|(p, _)| *p == path).map(|(_, page)| page).filter(|_| method == "GET") {
         // the page itself holds nothing: it reads the notes with the key its address carries
         let mut s = stream;
-        write!(s, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", PAGE.len())?;
-        return s.write_all(PAGE.as_bytes());
+        write!(s, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", page.len())?;
+        return s.write_all(page.as_bytes());
     }
     if let Some((_, kind, text)) = LIBS.iter().find(|(p, _, _)| *p == path).filter(|_| method == "GET") {
         let mut s = stream;
@@ -107,6 +118,12 @@ fn handle(stream: TcpStream, places: &Places) -> std::io::Result<()> {
     r.read_exact(&mut body)?;
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let s = |k: &str| body[k].as_str().unwrap_or("").to_string();
+    if path.starts_with("/api/design") {
+        return match design(&method, path, &q, places) {
+            Ok(v) => reply(stream, 200, &v),
+            Err(e) => reply(stream, 400, &json!({"error": e})),
+        };
+    }
     let scope = if method == "GET" { q("scope") } else { s("scope") };
     let result = places.dir(&scope).and_then(Notes::open).and_then(|mut notes| match (method.as_str(), path) {
         ("GET", "/api/places") => Ok(json!({"repo": places.repo.as_ref().map(|d| d.parent().and_then(Path::parent).map(|p| p.display().to_string()).unwrap_or_default())})),
@@ -149,7 +166,21 @@ fn handle(stream: TcpStream, places: &Places) -> std::io::Result<()> {
     }
 }
 
-/// A line each time either set of notes changes (a write here, an agent's, a file edited by hand).
+/// The canvas's calls: the designs, and one with its frames and open comments.
+fn design(method: &str, path: &str, q: &dyn Fn(&str) -> String, places: &Places) -> Result<Value, String> {
+    let designs = crate::design::Designs::open(places.designs.as_deref().ok_or("not in a git repository: designs are kept in one")?)?;
+    match (method, path) {
+        ("GET", "/api/designs") => Ok(json!(designs.list()?.into_iter().map(|d| json!({"slug": d.slug, "version": d.version, "by": d.by, "at": d.at})).collect::<Vec<_>>())),
+        ("GET", "/api/design") => {
+            let slug = q("slug");
+            let d = designs.read(&slug)?.ok_or_else(|| format!("no design {slug}"))?;
+            Ok(json!({"frames": crate::design::frames(&d.html)?, "comments": designs.comments(Some(&slug))?, "design": d}))
+        }
+        _ => Err("no such thing".into()),
+    }
+}
+
+/// A line each time either set of notes, or a design, changes (a write here, an agent's, a file edited by hand).
 // ponytail: each open page looks every second (a file walk and a query); a watcher if many pages stay open
 fn events(mut s: TcpStream, places: &Places) -> std::io::Result<()> {
     write!(s, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: keep-alive\r\n\r\n")?;
@@ -162,6 +193,11 @@ fn events(mut s: TcpStream, places: &Places) -> std::io::Result<()> {
                 for n in notes.list().unwrap_or_default() { now.push_str(&format!("{}:{};", n.slug, n.version)); }
                 now.push_str(&format!("c{}|", notes.comments(None).map(|c| c.len()).unwrap_or(0)));
             }
+        }
+        // opening the designs takes in a .mled an agent edited by hand
+        if let Some(designs) = places.designs.as_deref().filter(|d| d.join("designs.db").exists()).and_then(|d| crate::design::Designs::open(d).ok()) {
+            for d in designs.list().unwrap_or_default() { now.push_str(&format!("d{}:{};", d.slug, d.version)); }
+            now.push_str(&format!("dc{}|", designs.comments(None).map(|c| c.len()).unwrap_or(0)));
         }
         if now != last {
             write!(s, "data: {}\n\n", json!({"stamp": now}))?;
