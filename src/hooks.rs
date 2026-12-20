@@ -264,7 +264,8 @@ fn command(state: &str) -> String {
     if let Some(agent) = state.strip_prefix("end:") {
         return format!("{K}; {IN} && {{ k state \"\"; {session}; }} >/dev/null 2>&1; {}; true {MARK}", adopt(agent, " --off"));
     }
-    format!("{K}; {IN} && {{ k state \"{state}\"; {session}; }} >/dev/null 2>&1; true {MARK}")
+    let permission = if state == "asks" { r#"k permission "$$-$(date +%s)"; "# } else { "" };
+    format!("{K}; {IN} && {{ {permission}k state \"{state}\"; {session}; }} >/dev/null 2>&1; true {MARK}")
 }
 
 fn home() -> PathBuf {
@@ -672,6 +673,10 @@ mod tests {
             std::fs::read_to_string(dir.join("said")).unwrap_or_default()
         };
         assert_eq!(said("busy", &[("TMUX_PANE", "%9")]), "tmux set-option -p -t %9 @mallee_state busy\ntmux set-option -p -t %9 @mallee_session abc\n");
+        let permission = || said("asks", &[("TMUX_PANE", "%9")]);
+        let first = permission();
+        assert!(first.starts_with("tmux set-option -p -t %9 @mallee_permission "));
+        assert_ne!(first, permission());
         assert_eq!(said("", &[("TMUX_PANE", "%9")]), "tmux set-option -p -u -t %9 @mallee_state\ntmux set-option -p -t %9 @mallee_session abc\n");
         assert_eq!(said("compacted", &[("TMUX_PANE", "%9")]), "tmux set-option -p -t %9 @mallee_state done\n");
         assert_eq!(said("busy", &[("MALLEE_MUX", "hc"), ("HC_TERMINAL_ID", "t5f"), ("TMUX_PANE", "%9")]), "hc label t5f mallee_state=busy\nhc label t5f mallee_session=abc\n");

@@ -416,8 +416,9 @@ printf '%s\\n' '{json.dumps(record)}' > "{history}/{label}.jsonl"
 tmux set -p -t "$TMUX_PANE" @mallee_session {label}
 if [ "{label}" = direct ]; then
     read -r start
-    for question in "Which build?" "Which tests?"; do
+    for question in "Which build?" "Which tests?" "Which tests?"; do
         printf '\\033[2J\\033[H%s\\n❯ 1. Basic\\n  2. All\\nEnter to select · ↑/↓ to navigate · Esc to cancel\\n' "$question"
+        echo "$question" >> "$HOME/questions"
         read -r choice
     done
     printf '%s' "$choice" > "$HOME/choice"
@@ -521,13 +522,22 @@ exec sleep 60
     press("Enter")
     old = prompt("Which build?")
     press("1", "Enter")
+    previous = prompt("Which tests?")
+    assert previous == prompt("Which tests?")
+    press("1", "Enter")
+    for _ in range(100):
+        if len((home / "questions").read_text().splitlines()) == 3:
+            break
+        time.sleep(.02)
     current = prompt("Which tests?")
+    assert previous != current, "identical-looking questions reused the same prompt id"
     requests = [dict(id=n, method="inbox-answer", params=dict(worktree="shop", pane=pane, prompt=p, n=n))
                 for n, p in enumerate([old, current], 1)]
+    requests.insert(1, dict(id=3, method="inbox-answer", params=dict(worktree="shop", pane=pane, prompt=previous, n=1)))
     output = subprocess.check_output([tui_terminal.BIN, "connect", "--koala", "--new"], cwd=repo, env=env,
                                      input="".join(json.dumps(r) + "\n" for r in requests), text=True, timeout=10)
     replies = [r for r in map(json.loads, output.splitlines()) if isinstance(r, dict) and "id" in r]
-    assert "question changed" in replies[0]["error"] and "Answered claude" in replies[1]["result"], replies
+    assert all("question changed" in r["error"] for r in replies[:2]) and "Answered claude" in replies[2]["result"], replies
     assert (home / "choice").read_text() == "2"
     print("PASS  the phone can answer only the current question in the same project pane")
 

@@ -1360,8 +1360,8 @@ impl App {
             return asks::reply(&d.pane, &row.agent, a, &asks::Reply::Choices(vec![n]));
         }
         if row.machine == "local" || row.pane.is_empty() { return Err("Refresh to find the agent's terminal".into()); }
+        let id = d.prompt.clone().ok_or("Open this conversation to answer")?;
         if !self.sending_choice.insert(row.key.clone()) { return Err("An answer is already on its way".into()); }
-        let id = asks::prompt_id(a, &row.agent);
         let (tx, root) = (self.session.tx.clone(), self.checkout().to_string_lossy().into_owned());
         thread::spawn(move || {
             // what its machine says it did, and which machine that is

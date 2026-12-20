@@ -629,7 +629,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
                     use crate::asks;
                     let n = n.parse().map_err(|_| "Choose a numbered option")?;
                     let a = asks::on_pane(id, &win.agent, &mux::capture(id))
-                        .filter(|a| asks::quick_choice(a, &win.agent, n) && asks::prompt_id(a, &win.agent) == *expected)
+                        .filter(|a| asks::quick_choice(a, &win.agent, n) && asks::pane_prompt(id, &win.agent, a).as_ref() == Some(expected))
                         .ok_or("The question changed. Refresh the inbox.")?;
                     asks::reply(id, &win.agent, &a, &asks::Reply::Choices(vec![n]))?;
                     Ok(format!("Answered {} in {name}", win.agent))

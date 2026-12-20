@@ -109,6 +109,7 @@ pub fn later(tx: &Sender<Msg>, f: impl FnOnce() -> Result<(), String> + Send + '
 #[derive(Default, Clone, Debug)]
 pub struct Detail {
     pub pane: String,
+    pub prompt: Option<String>,
     pub thread: String,
     pub about: String,
     pub said: String,
@@ -145,7 +146,7 @@ impl InboxPreview {
         if let Some(a) = asks::on_pane(&win.pane, &win.agent, &screen) {
             if a.tabs.is_empty() && a.ticked.is_empty() {
                 if (1..=a.options.len()).any(|n| asks::quick_choice(&a, &win.agent, n as u64)) {
-                    preview.prompt = Some(asks::prompt_id(&a, &win.agent));
+                    preview.prompt = asks::pane_prompt(&win.pane, &win.agent, &a);
                     preview.write_in = asks::own_key(&a, &win.agent).and_then(|k| k.parse().ok());
                 }
                 preview.options = a.options;
@@ -161,7 +162,7 @@ impl InboxPreview {
         let asks = self.question.map(|text| types::Asks {
             text, options: self.options, notes: self.notes, own: self.own, ..Default::default()
         });
-        Detail { said: self.said, doing: self.doing, sign_in: self.sign_in, working, asks, ..Default::default() }
+        Detail { said: self.said, doing: self.doing, sign_in: self.sign_in, working, asks, prompt: self.prompt, ..Default::default() }
     }
 }
 

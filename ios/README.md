@@ -26,7 +26,7 @@ restrict ssh-ed25519 YOUR_PUBLIC_KEY mallee-iphone
 
 Tap a suggestion to edit it before sending. Type `@` to mention an agent, machine or project, or `/` for shortcuts. The model chip changes Opus effort. Use the iPhone keyboard for dictation. Tap the step count to expand it. Tap a GitHub pull request card to open its URL.
 
-Koala’s own questions accept the choices it offers. A project agent’s simple choices go to the specific pane and prompt shown. Open multi-step or write-in questions from other agents in Terminal.
+Koala’s own questions accept the choices it offers. A project agent’s simple choices go to the specific pane and prompt shown. The host identifies each appearance using a permission hook or tmux’s `pane_output_generation`. When neither is available, or a question has multiple steps or needs a written answer, open it in Terminal.
 
 The phone saves the connection, pinned fingerprint and conversation address. It reads the transcript from Mallee. First pairing can join a free koala pane for this project. Leaving the app disconnects SSH and keeps the agent running. Reopening tries the same conversation and pane. If another connection owns it, the phone retries for 47 seconds on the same SSH connection. After a silent network loss the host releases the pane 45 seconds after the last phone ping. If the pane has closed, the app forgets that conversation address and offers **New chat**.
 
