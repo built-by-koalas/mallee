@@ -566,7 +566,18 @@ fn recent(threads: Vec<Conversation>) -> impl Iterator<Item = Conversation> {
 /// Match the timeline to one snapshot of agent panes, keeping the latest threads per checkout.
 pub fn list_heads(threads: Vec<Conversation>, mut panes: Vec<mux::Pane>) -> Vec<ConversationHead> {
     link_terminals(&mut panes, &threads);
-    recent(threads).map(|c| head(c, &panes)).collect()
+    // Resume in another worktree keeps the session id. Only the local copy can drive its pane.
+    let mut folders = HashMap::new();
+    let copied: HashSet<_> = threads.iter().filter(|c| {
+        folders.insert((c.agent, &c.id), &c.cwd).is_some_and(|cwd| cwd != &c.cwd)
+    }).map(|c| c.id.clone()).collect();
+    recent(threads).map(|c| {
+        if !copied.contains(&c.id) { return head(c, &panes); }
+        let space = tmux::session(&c.cwd);
+        let here: Vec<_> = panes.iter().filter(|p| p.folder() == c.cwd
+            || (p.worktree.is_empty() && p.parent.is_empty() && p.session == space)).cloned().collect();
+        head(c, &here)
+    }).collect()
 }
 
 /// Folders included in the project timeline, also used to read several projects in one pass.
@@ -2974,6 +2985,15 @@ mod tests {
         assert!(!codex_locked(menu));
         assert!(!codex_locked(&format!("{banner}\n{menu}\n› Ask me anything")));
         assert!(!codex_locked(&format!("{banner}\n{menu}\n{}› Ask me anything", "reply\n".repeat(10))));
+    }
+
+    #[test]
+    fn resumed_copies_only_target_their_own_worktree() {
+        let copy = |cwd: &str| Conversation { id: "copied".into(), agent: "claude", cwd: cwd.into(), file: PathBuf::from(cwd).join("copied.jsonl"), ..Default::default() };
+        let pane = |id: &str, cwd: &str| mux::Pane { id: id.into(), agent: "claude".into(), agent_session: "copied".into(), session: tmux::session(cwd), cwd: cwd.into(), ..Default::default() };
+        let heads = list_heads(vec![copy("/a"), copy("/b"), copy("/c")], vec![pane("%7", "/b"), pane("%8", "/a")]);
+        assert_eq!(heads.iter().map(|h| h.pane.as_str()).collect::<Vec<_>>(), ["%8", "%7", ""]);
+        assert!(!heads[2].running);
     }
 
     #[test]
