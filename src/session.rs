@@ -1347,7 +1347,8 @@ impl Session {
             mux::under().paste(&target.pane, words)?;
             thread::sleep(Duration::from_millis(if matches!(self.agent.as_str(), "claude" | "codex") { 400 } else { 80 }));
             target.check_input()?;
-            if !ready(&mux::capture(&target.pane)) {
+            let shown = mux::capture(&target.pane);
+            if !tmux::after_paste(&self.agent, &screen, &shown, words).is_some_and(|ui| ready(&ui)) {
                 return Err("The prompt changed after paste. Check the draft in Terminal.".into());
             }
             mux::keys(&target.pane, &["Enter"])

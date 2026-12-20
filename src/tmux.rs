@@ -75,12 +75,18 @@ pub(crate) fn check_unattached(pane: &str) -> Result<(), String> {
 }
 
 /// A canonical terminal withholds a numbered answer from the program until newline.
-pub(crate) fn reads_lines(pane: &str) -> bool {
+pub(crate) fn line_input(pane: &str) -> Result<bool, String> {
     use rustix::{fs::{Mode, OFlags, open}, termios::{LocalModes, tcgetattr}};
-    if crate::mux::under() != mallee_mux::Mux::Tmux || !mallee_mux::at::At::now().is_here() { return false; }
-    let Ok(tty) = run(&["display", "-p", "-t", pane, "#{pane_tty}"]) else { return false };
-    let Ok(fd) = open(tty.trim_end(), OFlags::RDONLY | OFlags::NOCTTY | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty()) else { return false };
-    tcgetattr(fd).is_ok_and(|t| t.local_modes.contains(LocalModes::ICANON))
+    if crate::mux::under() != mallee_mux::Mux::Tmux || !mallee_mux::at::At::now().is_here() { return Ok(false); }
+    let status = run(&["display", "-p", "-t", pane, "#{pane_tty}\t#{cursor_x}"])?;
+    let (tty, column) = status.trim_end().split_once('\t').ok_or("Cannot check the answer line.")?;
+    let fd = open(tty, OFlags::RDONLY | OFlags::NOCTTY | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty()).map_err(|e| e.to_string())?;
+    let flags = tcgetattr(fd).map_err(|e| e.to_string())?.local_modes;
+    if !flags.contains(LocalModes::ICANON) { return Ok(false); }
+    if column != "0" || !flags.contains(LocalModes::ECHO) {
+        return Err("Finish or clear the answer in Terminal.".into());
+    }
+    Ok(true)
 }
 
 /// A draft can survive detaching the terminal. Dim suggestions need the styled capture.
@@ -93,23 +99,43 @@ pub(crate) fn check_phone_input(pane: &str, agent: &str, screen: &str) -> Result
 }
 
 fn check_phone_prompt(agent: &str, screen: &str) -> Result<(), String> {
-    let mut lines = screen.trim_end().lines().rev().map(str::trim);
-    let empty = match agent {
-        "claude" | "codex" => draft(screen) == Some(false),
-        "pi" | "agy" => prompt_box(screen).is_some_and(|body| !body.is_empty()
-            && body.iter().all(|l| l.is_empty() || (agent == "agy" && *l == ">"))),
-        "grok" => {
-            let bottom = lines.find(|l| l.starts_with('╰') && l.ends_with('╯'));
-            bottom.is_some() && lines.next().is_some_and(|l| l.trim_matches('│').trim() == "❯")
-                && lines.next().is_some_and(|l| l.starts_with('╭'))
+    let lines: Vec<_> = screen.lines().collect();
+    let empty = editor(agent, &lines).is_some_and(|region| {
+        if region.is_empty() || (region.start == 0 && agent != "opencode") { return false; }
+        let body = &lines[region];
+        match agent {
+            "claude" | "codex" => occupied(body) == Some(false),
+            "pi" | "agy" => body.iter().all(|l| l.trim().is_empty() || (agent == "agy" && l.trim() == ">")),
+            "grok" => body.len() == 1 && body[0].trim().trim_matches('│').trim() == "❯",
+            "opencode" => body.iter().all(|l| l.trim_start().trim_start_matches('┃').trim().is_empty()),
+            _ => false,
         }
-        "opencode" => {
-            let mode = lines.find(|l| l.starts_with('┃') && matches!(l.trim_start_matches('┃').split_whitespace().next(), Some("Build" | "Plan")));
-            mode.is_some() && lines.take_while(|l| l.starts_with('┃')).all(|l| l.trim_start_matches('┃').trim().is_empty())
-        }
-        _ => false,
-    };
+    });
     if empty { Ok(()) } else { Err("Finish or clear the draft in Terminal before sending.".into()) }
+}
+
+/// Only Enter into the editor that received this paste. Inspect the surrounding UI for
+/// approvals and login screens without mistaking the person's own words for either.
+pub(crate) fn after_paste(agent: &str, before: &str, after: &str, words: &str) -> Option<String> {
+    let same = |text: &str| text.split_whitespace().eq(words.split_whitespace());
+    if let Some(echo) = after.strip_prefix(before.trim_end()) && !echo.trim().is_empty() && same(echo) {
+        return Some(before.to_owned()); // A canonical tty echoes on the line below the prompt.
+    }
+    let mut lines: Vec<_> = after.lines().collect();
+    let region = editor(agent, &lines)?;
+    if region.start == 0 && agent != "opencode" { return None; }
+    let text = lines.drain(region).map(|line| match agent {
+        "grok" => line.trim().trim_matches('│').trim(),
+        "opencode" => line.trim_start().trim_start_matches('┃').trim(),
+        _ => line.trim(),
+    }).collect::<Vec<_>>().join(" ");
+    let prompt = match agent {
+        "claude" | "codex" | "grok" => text.trim().strip_prefix(['❯', '›'])?.trim(),
+        "agy" => text.trim().strip_prefix('>').unwrap_or(&text).trim(),
+        _ => text.trim(),
+    };
+    let collapsed = (prompt.starts_with("[Pasted text #") || prompt.starts_with("[Pasted Content ")) && prompt.ends_with(']');
+    (same(prompt) || collapsed).then(|| lines.join("\n"))
 }
 
 // The dim suggestion and a real draft can contain identical words, even with
@@ -136,29 +162,48 @@ pub fn clear_draft(pane: &str) -> Result<(), String> {
     Err("Unsent text in Terminal · ⌃\\ to finish or clear it".into())
 }
 
-// Preserve the border column. An indented row of dashes can be part of a multiline draft.
-fn prompt_box(screen: &str) -> Option<Vec<&str>> {
-    fn plain_start(mut line: &str) -> &str {
-        while let Some((_, tail)) = line.strip_prefix("\x1b[").and_then(|s| s.split_once('m')) { line = tail; }
-        line
-    }
-    let border = |line: &str| {
-        let text = line.trim_start();
-        (text.starts_with("────") || text.starts_with("━━━━")).then_some(line.len() - text.len())
-    };
-    let mut lines = screen.lines().rev().map(plain_start);
-    let column = lines.find_map(border)?;
-    let mut body = Vec::new();
-    for line in lines {
-        if border(line) == Some(column) { return Some(body); }
-        body.push(plain_start(line.trim()).trim());
-    }
-    None
+fn plain_start(mut line: &str) -> &str {
+    while let Some((_, tail)) = line.strip_prefix("\x1b[").and_then(|s| s.split_once('m')) { line = tail; }
+    line
 }
 
-// Unknown screens are not empty prompts. Only the phone requires positive proof of an empty box.
+// The first visible row may already be inside a clipped editor.
+fn editor(agent: &str, lines: &[&str]) -> Option<std::ops::Range<usize>> {
+    if agent == "opencode" {
+        let end = lines.iter().rposition(|l| l.trim_start().strip_prefix('┃').is_some_and(|mode|
+            matches!(mode.split_whitespace().next(), Some("Build" | "Plan"))))?;
+        let start = lines[..end].iter().rposition(|l| !l.trim_start().starts_with('┃')).map_or(0, |n| n + 1);
+        return Some(start..end);
+    }
+    if agent == "grok" {
+        let end = lines.iter().rposition(|l| l.trim().starts_with('╰') && l.trim().ends_with('╯'))?;
+        let start = lines[..end].iter().rposition(|l| l.trim_start().starts_with('╭'))?;
+        return Some(start + 1..end);
+    }
+    // An indented, shorter or annotated separator may itself be part of a draft.
+    let border = |line: &str| {
+        let line = plain_start(line);
+        let text = line.trim_start();
+        let dash = text.chars().next().filter(|c| matches!(c, '─' | '━'))?;
+        let tail = text.trim_start_matches(dash);
+        let width = text.len() - tail.len();
+        (width >= 4 * dash.len_utf8() && plain_start(tail).trim().is_empty()).then_some((line.len() - text.len(), width, dash))
+    };
+    let end = lines.iter().rposition(|l| border(l).is_some())?;
+    let bottom = border(lines[end]);
+    let start = lines[..end].iter().rposition(|l| border(l) == bottom).map_or(0, |n| n + 1);
+    Some(start..end)
+}
+
 fn draft(screen: &str) -> Option<bool> {
-    let body = prompt_box(screen)?;
+    let lines: Vec<_> = screen.lines().collect();
+    let region = editor("claude", &lines)?;
+    let complete = region.start != 0;
+    occupied(&lines[region]).filter(|&draft| complete || draft)
+}
+
+fn occupied(lines: &[&str]) -> Option<bool> {
+    let body: Vec<_> = lines.iter().map(|line| plain_start(plain_start(line).trim()).trim()).collect();
     let prompt = body.iter().find(|l| l.starts_with(['❯', '›']))?;
     let continuation = body.iter().filter(|l| !l.is_empty()).count() > 1;
     let mut rest = prompt.strip_prefix(['❯', '›'])?.trim_start();
@@ -199,6 +244,26 @@ mod tests {
     }
 
     #[test]
+    fn a_paste_needs_its_own_editor_and_does_not_turn_into_a_login_warning() {
+        let words = "Why does it say not authenticated?";
+        for (agent, prompt) in [
+            ("claude", "────────\n❯ |\n────────\n? for shortcuts"),
+            ("codex", "────────\n› |\n────────"),
+            ("pi", "────────\n|\n────────\nmodel"),
+            ("agy", "────────\n> |\n────────\n? for shortcuts"),
+            ("grok", "╭────╮\n│ ❯ |  │\n╰── Grok ─╯\nShift+Tab:mode"),
+            ("opencode", "  ┃ |\n  ┃\n  ┃  Build · model\n  ╹▀▀▀▀"),
+        ] {
+            let before = prompt.replace('|', "");
+            let after = prompt.replace('|', words);
+            let ui = after_paste(agent, &before, &after, words).unwrap_or_else(|| panic!("{agent}"));
+            assert!(!crate::live::sign_in(&ui));
+            assert!(after_paste(agent, &before, &after, "other").is_none());
+            assert!(after_paste(agent, &before, "Allow this edit?\n❯ 1. Yes", words).is_none());
+        }
+    }
+
+    #[test]
     fn native_drafts_and_suggestions_are_distinct() {
         let occupied = |prompt| draft(&format!("› old message\n────────\n{prompt}\n────────\n  shortcuts")) == Some(true);
         assert!(!occupied("\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m"));
@@ -216,6 +281,19 @@ mod tests {
         assert!(occupied("❯ \x1b[38;2;42;42;42mUser text"));
         assert!(check_phone_prompt("pi", "────────\nprivate\n  ────────\n \n────────").is_err());
         assert!(check_phone_prompt("agy", "────────\n> private\n  ────────\n>\n────────").is_err());
+    }
+
+    #[test]
+    fn clipped_editors_keep_their_drafts_but_never_look_ready_for_remote_input() {
+        assert_eq!(draft("› unfinished\n────────"), Some(true));
+        assert_eq!(draft("❯ private\n  more\n────────\n? for shortcuts"), Some(true));
+        assert!(check_phone_prompt("codex", "› \n────────").is_err());
+    }
+
+    #[test]
+    fn a_short_rule_in_the_editor_does_not_hide_unsent_text() {
+        assert!(check_phone_prompt("pi", "────────\nprivate\n──── notes\n \n────────").is_err());
+        assert!(check_phone_prompt("pi", "────────\nprivate\n────\n \n────────").is_err());
     }
 
     #[test]

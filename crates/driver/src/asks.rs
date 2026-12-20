@@ -353,10 +353,17 @@ pub fn as_asked(a: &mut Asks, questions: &[serde_json::Value]) {
     // found by its words; else, where the screen's question is muddled (a table above, a preview beside),
     // by its options
     let by_words = |q: &serde_json::Value| !shown.is_empty() && words(q["question"].as_str().unwrap_or("")).contains(&shown);
-    // Repeated questions keep the tab identified by the screen's completion marks.
-    let best = |test: &dyn Fn(&serde_json::Value) -> bool| questions.iter().enumerate()
-        .filter(|(_, q)| test(q)).max_by_key(|(i, _)| (*i == a.tab && *i < a.tabs.len(), std::cmp::Reverse(*i)));
-    let Some((at, q)) = best(&by_words).or_else(|| best(&by_options)) else { return };
+    let mut candidates: Vec<_> = questions.iter().enumerate().filter(|(_, q)| by_words(q)).collect();
+    if candidates.is_empty() {
+        candidates.extend(questions.iter().enumerate().filter(|(_, q)| by_options(q)));
+    } else if candidates.len() > 1 && candidates.iter().any(|(_, q)| by_options(q)) {
+        candidates.retain(|(_, q)| by_options(q));
+    }
+    // A user can navigate between unfinished tabs without changing their completion marks.
+    if candidates.len() > 1 { candidates.retain(|(i, _)| !a.tabs.get(*i).is_some_and(|(_, done)| *done)); }
+    a.ambiguous_tab = a.tabs.len() > 1 && candidates.len() != 1 && a.tabs.iter().filter(|(_, done)| !done).count() != 1;
+    if a.ambiguous_tab { return; }
+    let Some((at, q)) = candidates.first().copied() else { return };
     if at < a.tabs.len() {
         a.tab = at;
     }

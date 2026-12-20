@@ -96,7 +96,7 @@ for words in sys.stdin:
         subprocess.run(["tmux", "set", "-p", "-t", pane, "@mallee_state", "busy"], check=True)
         print("✻ Thinking… (1s)\n──────────\n❯ \n──────────\n? for shortcuts", flush=True)
         continue
-    if words.strip() in ("multi", "repeated"):
+    if words.strip() in ("multi", "repeated", "raw-again"):
         import termios, tty
         previous = termios.tcgetattr(0)
         tty.setcbreak(0)
@@ -108,8 +108,9 @@ for words in sys.stdin:
                      "❯ 1. [✔] Core\n  2. [ ] Bench\n  Submit")
             options = boxes + "\n↑/↓ to navigate · space to toggle · esc to cancel" if words.strip() == "multi" else basic
             print("\033[2J\033[HWhich build?\n" + options, flush=True)
-        tag("permission", "one")
-        tag("state", "asks")
+        if words.strip() != "raw-again":
+            tag("permission", "one")
+            tag("state", "asks")
         show(False)
         with (home / (cid + ".keys")).open("wb", buffering=0) as keys:
             keys.write(os.read(0, 1))
@@ -372,7 +373,7 @@ fi
         assert (home / (old + ".input")).read_text() == "desktop\nphone\ndesktop again\n"
         print("PASS  selected the same chat twice, found a hookless transcript, stopped only the active fake, desktop input survived contention")
 
-        desktop.keys("repeated", "Enter")
+        desktop.keys("raw-again", "Enter")
         desktop.expect("Which build?")
         desktop.keys("Enter")
         desktop_keys = home / (old + ".keys")
@@ -431,18 +432,45 @@ fi
         print("Claude after Stop", claude)
         assert "error" in draft and idle.get("result"), (draft, idle)
         assert not (home / "draft.input").read_text() and (home / "stale.input").read_text() == "next\n"
-        # A permission may appear after paste but before an interactive agent accepts Enter.
-        cmd = r"""stty -icanon -echo; printf '──────────\n❯ \n──────────\n'
-dd bs=1 count=5 of="$HOME/pasted" 2>/dev/null
-printf '\033[2J\033[HAllow this edit?\n❯ 1. Yes\n  2. No\nEnter to select · ↑/↓ to navigate · Esc to cancel\n'
-cat > "$HOME/approval" """
-        p = extra(space, "paste-race", cmd)
-        race = dict(agent="claude", pane=p, pid=int(mux("display", "-pt", p, "#{pane_pid}")), conv="paste-race")
-        assert phone.request("select", target=race).get("result")
-        sent = phone.request("say", target=race, text="draft")
-        time.sleep(.2)
-        assert (home / "pasted").read_text() == "draft"
-        print("Approval after paste", sent, (home / "approval").read_bytes())
+        # An unfinished answer in a canonical tty must never combine with the phone's digit.
+        options = r"\n".join(("❯ " if i == 1 else "  ") + str(i) + ". Build " + str(i) for i in range(1, 13))
+        p = extra(space, "line", r"""printf 'Which build?\n""" + options + r"""\nEnter to select · ↑/↓ to navigate · Esc to cancel\n'; cat > "$HOME/line" """)
+        mux("set", "-pt", p, "@mallee_state", "asks")
+        mux("set", "-pt", p, "@mallee_permission", "line-1")
+        line = dict(agent="claude", pane=p, pid=int(mux("display", "-pt", p, "#{pane_pid}")), conv="line")
+        mux("send-keys", "-t", p, "1")
+        assert mux("display", "-pt", p, "#{cursor_x}") == "1"
+        assert phone.request("select", target=line).get("result")
+        ask = phone.until(lambda r: r.get("target") == line and r.get("asks"))["asks"]
+        assert len(ask["options"]) == 12 and ask["request"]
+        combined = phone.request("answer", question=ask, target=line, n=[2])
+        time.sleep(.1)
+        print("Answer with 1 already typed", combined, (home / "line").read_bytes())
+
+        # A permission can replace the composer during paste, even before all options are drawn.
+        def paste_race(name, more):
+            cmd = r"""stty -icanon -echo; printf '──────────\n❯ \n──────────\n'
+dd bs=1 count=5 of="$HOME/NAME.pasted" 2>/dev/null
+printf '\033[2J\033[HAllow this edit?\n❯ 1. Yes\nMORE'
+cat > "$HOME/NAME.approval" """.replace("NAME", name).replace("MORE", more)
+            p = extra(space, name, cmd)
+            race = dict(agent="claude", pane=p, pid=int(mux("display", "-pt", p, "#{pane_pid}")), conv=name)
+            assert phone.request("select", target=race).get("result")
+            sent = phone.request("say", target=race, text="draft")
+            time.sleep(.2)
+            assert (home / (name + ".pasted")).read_text() == "draft"
+            keys = (home / (name + ".approval")).read_bytes()
+            print("Approval after paste", name, sent, keys)
+            return "error" in sent and not keys
+
+        full = paste_race("paste-race", r"  2. No\nEnter to select · ↑/↓ to navigate · Esc to cancel\n")
+        partial = paste_race("partial", "")
+        p = extra(space, "echo", r"""printf '──────────\n❯ \n──────────\n'; cat > "$HOME/echo" """)
+        echo = dict(agent="claude", pane=p, pid=int(mux("display", "-pt", p, "#{pane_pid}")), conv="echo")
+        assert phone.request("select", target=echo).get("result")
+        words = "Why does it say not authenticated?"
+        accepted = phone.request("say", target=echo, text=words)
+        print("Quoted sign-in text", accepted)
 
         # A hookless Codex editor redraw would invalidate the question after Tab.
         cmd = r"""stty -icanon -echo; printf 'Question 1/1\nChoose one?\n› 1. Red\n  2. None of the above\n\ntab to add notes | enter to submit answer\n'
@@ -454,7 +482,8 @@ cat > "$HOME/note" """
         ask = phone.until(lambda r: r.get("target") == note and r.get("asks"))["asks"]
         assert "error" in phone.request("answer", question=ask, target=note, text="Blue")
         print("Hookless note", ask["custom"], (home / "note").read_bytes())
-        assert (home / "approval").stat().st_size == 0 and "error" in sent
+        assert full and partial and accepted.get("result") and (home / "echo").read_text() == words + "\n"
+        assert "error" in combined and not (home / "line").read_bytes()
         assert (home / "note").stat().st_size == 0 and not ask["custom"]
         assert desktop_keys.read_bytes() == b"1" and claude.get("result")
         print("PASS  no extra desktop Enter, no permission after paste, no unsafe note, stale Stop hooks and drafts guarded")

@@ -11,7 +11,7 @@ use std::time::Duration;
 
 /// The same question and one-based option numbers serve threads and subs.
 pub fn describe(a: &Asks, agent: &str) -> Value {
-    let tabs: Vec<_> = a.tabs.iter().map(|(name, done)| json!({"name": name, "done": done})).collect();
+    let tabs: Vec<_> = a.tabs.iter().filter(|_| !a.ambiguous_tab).map(|(name, done)| json!({"name": name, "done": done})).collect();
     let own = own_key(a, agent);
     json!({"text": a.text, "options": a.options, "notes": a.notes, "selected": a.selected,
         "multi": !a.ticked.is_empty(), "ticked": a.ticked, "tabs": tabs, "tab": a.tab,
@@ -68,7 +68,7 @@ pub(crate) fn changes(a: &Asks, ns: &[u64]) -> Result<Vec<u64>, String> {
 pub fn same(a: &Asks, b: &Asks) -> bool {
     a.text == b.text && a.options == b.options && a.notes == b.notes
         && a.numbered == b.numbered && a.keys == b.keys && a.own == b.own && a.across == b.across
-        && a.tab == b.tab && a.ticked.is_empty() == b.ticked.is_empty()
+        && a.tab == b.tab && a.ambiguous_tab == b.ambiguous_tab && a.ticked.is_empty() == b.ticked.is_empty()
         && a.tabs.iter().map(|t| &t.0).eq(b.tabs.iter().map(|t| &t.0))
 }
 
@@ -99,6 +99,7 @@ fn appearance(pane: &str) -> Option<String> {
 
 /// Never offer a remote choice if the question changed during capture or has no stable identity.
 pub(crate) fn pane_prompt(pane: &str, agent: &str, a: &Asks) -> Option<String> {
+    if a.ambiguous_tab { return None; }
     let nonce = appearance(pane)?;
     current(pane, agent, a).ok()?;
     (appearance(pane)? == nonce).then(|| prompt_id(a, agent, &nonce))
@@ -186,20 +187,18 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
             }
             return Err("Claude is still waiting. Review the notice and try again.".into());
         }
-        // In line mode echoing the digit would itself invalidate a hookless output nonce.
-        if request.is_some() && a.numbered && crate::tmux::reads_lines(pane) {
+        if a.numbered && crate::tmux::line_input(pane)? {
             return press(&[&n.to_string(), "Enter"]);
         }
-        // A number or arrow may be ignored, or move to a different question before Enter.
+        // A digit may submit one question before a second, identical one appears.
         let mux = crate::mux::under();
+        let unchanged = a.numbered && request.is_none() && stable.is_none() && a.selected == n;
+        let before = unchanged.then(|| appearance(pane)).flatten();
         return mallee_driver::asks::answer(n, || mux.capture(pane), |keys| {
-            // Line-oriented pickers echo the chosen number on its own input line.
-            if request.is_none() && keys == ["Enter"] && a.numbered
-                && let Some((body, echo)) = mux.capture(pane).trim_end().rsplit_once('\n')
-                && echo == n.to_string() && on_pane(pane, agent, body).is_some_and(|q| same(&q, expected)) {
-                return press(keys);
-            }
             let live = current()?;
+            if keys == ["Enter"] && unchanged && (before.is_none() || appearance(pane) != before) {
+                return Err("The question redrew. Check the current choice in Terminal.".into());
+            }
             // Horizontal and hotkey-only pickers have no cursor in the captured text.
             if keys == ["Enter"] && live.selected != n && !live.across && live.keys.is_empty() && agent != "opencode" {
                 return Err("The menu moved. Check the selected option.".into());
@@ -264,12 +263,18 @@ fn matching_questions_stay_on_the_current_tab() {
         {"question":"Which?", "options":[{"label":"All", "description":"Client files"}]},
         {"question":"Which?", "options":[{"label":"All", "description":"Server files"}]}
     ]);
+    let mut uncertain = a.clone();
+    mallee_driver::asks::as_asked(&mut uncertain, questions.as_array().unwrap());
+    assert!(uncertain.ambiguous_tab);
+    assert!(uncertain.notes.is_empty(), "completion marks cannot tell which unfinished tab the user navigated to");
+    assert!(describe(&uncertain, "claude")["tabs"].as_array().unwrap().is_empty());
     let first = prompt_id(&a, "claude", "request");
     a.tabs[0].1 = true;
     let changed = prompt_id(&a, "claude", "request");
     a.tab = 1;
     mallee_driver::asks::as_asked(&mut a, questions.as_array().unwrap());
     assert_eq!(a.tab, 1);
+    assert!(!a.ambiguous_tab);
     assert_eq!(a.notes, ["Server files"]);
     assert_ne!(first, changed);
 }
@@ -345,7 +350,7 @@ pub fn auto_notice(a: &Asks) -> bool {
 
 /// The approval that follows the notice also explicitly requires the person to check the action.
 pub fn manual_only(a: &Asks) -> bool {
-    a.text.contains(AUTO_NOTICE)
+    a.ambiguous_tab || a.text.contains(AUTO_NOTICE)
 }
 
 /// The unnumbered notice precedes the command approval. Leave permission changes in Terminal.
