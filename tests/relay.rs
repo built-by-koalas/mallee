@@ -24,14 +24,136 @@ fn run(data: &Path, args: &[&str], input: &[u8]) -> std::process::Output {
     })
 }
 
-fn serve(data: &Path, input: &str) -> Vec<Value> {
+const PASSWORD: &str = "disposable account test password";
+
+fn raw(data: &Path, input: &str) -> Vec<Value> {
     let result = run(data, &["serve", "--stdio"], input.as_bytes());
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
-    let output = String::from_utf8(result.stdout).unwrap();
-    let mut lines = output.lines();
-    assert_eq!(lines.next(), Some(r#"{"relay":1}"#));
-    lines.map(|l| serde_json::from_str(l).unwrap()).collect()
+    let text = String::from_utf8(result.stdout).unwrap();
+    let mut lines = text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap());
+    let hello = lines.next().unwrap();
+    assert_eq!(hello["relay"], 2);
+    assert_eq!(hello["origin"].as_str().unwrap().len(), 32);
+    lines.collect()
 }
+
+struct Pipe {
+    child: std::process::Child,
+    output: std::io::BufReader<std::process::ChildStdout>,
+}
+
+impl Pipe {
+    fn open(dir: &Path) -> Self {
+        let mut child = relay(dir).args(["serve", "--stdio"]).spawn().unwrap();
+        let output = std::io::BufReader::new(child.stdout.take().unwrap());
+        Self { child, output }
+    }
+    fn receive(&mut self) -> Value {
+        use std::io::BufRead;
+        let mut line = String::new();
+        self.output.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+    fn request(&mut self, line: &str) -> Value {
+        writeln!(self.child.stdin.as_mut().unwrap(), "{line}").unwrap();
+        self.receive()
+    }
+}
+
+impl Drop for Pipe {
+    fn drop(&mut self) {
+        self.child.stdin.take();
+        if std::thread::panicking() {
+            let _ = self.child.kill();
+        }
+        let _ = self.child.wait();
+    }
+}
+
+// The real client protocol, with synthetic sessions held in memory instead of touching the user's OS keychain.
+struct Client {
+    home: tempfile::TempDir,
+    session: mallee::relay::client::Session,
+}
+
+impl Client {
+    fn login(dir: &Path, name: &str) -> Self {
+        let mut p = Pipe::open(dir);
+        let session = mallee::relay::client::Session::login(
+            name,
+            || Ok(PASSWORD.into()),
+            &mut p.output,
+            p.child.stdin.as_mut().unwrap(),
+        )
+        .unwrap();
+        Self { home: tempfile::tempdir().unwrap(), session }
+    }
+    fn credentials(&self) -> Value {
+        serde_json::to_value(&self.session).unwrap()
+    }
+    fn root(&self) -> &Path {
+        self.home.path()
+    }
+    fn queue(&self, id: &str, body: &[u8]) -> Result<(), String> {
+        self.session.queue(self.root(), "l", id, body)
+    }
+
+    // Send a scripted suffix after a matching handshake. Never include the whoami token in an assertion.
+    fn scripted(&self, log: &str, tail: &[u8]) -> (bool, Vec<Value>) {
+        let key = self.credentials();
+        let hello = json!({"relay":2,"origin":key["origin"]});
+        let user = json!({"op":"identity","user":key["user"]});
+        let mut input = format!("{hello}\n{user}\n").into_bytes();
+        input.extend_from_slice(tail);
+        let mut out = vec![];
+        let result = self.session.sync(self.root(), log, &mut &input[..], &mut out);
+        let lines = String::from_utf8(out).unwrap();
+        let mut requests = lines.lines().map(|line| serde_json::from_str::<Value>(line).unwrap());
+        assert_eq!(requests.next().unwrap()["op"], "whoami");
+        (result.is_ok(), requests.collect())
+    }
+}
+
+struct Server {
+    dir: tempfile::TempDir,
+    ada: Client,
+}
+
+impl Server {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let ada = Self::signup(dir.path(), "ada");
+        Self { dir, ada }
+    }
+    fn path(&self) -> &Path {
+        self.dir.path()
+    }
+    fn db(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(self.path().join("mallee/relay/relay.db")).unwrap()
+    }
+    fn signup(dir: &Path, name: &str) -> Client {
+        let result = run(dir, &["signup", name, "--password-stdin"], PASSWORD.as_bytes());
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        Client::login(dir, name)
+    }
+    fn register(&self, name: &str) -> Client {
+        Self::signup(self.path(), name)
+    }
+    fn pipe(&self) -> Pipe {
+        let mut pipe = Pipe::open(self.path());
+        assert_eq!(pipe.receive()["origin"], self.ada.credentials()["origin"]);
+        pipe
+    }
+    fn serve(&self, input: &str) -> Vec<Value> {
+        let resume = json!({"op":"whoami","token":self.ada.credentials()["token"]});
+        let mut replies = raw(self.path(), &format!("{resume}\n{input}"));
+        assert_eq!(replies.remove(0)["op"], "identity");
+        replies
+    }
+}
+
+#[path = "relay/login.rs"]
+mod login;
 
 #[test]
 fn an_empty_data_home_falls_back_to_the_private_home_store() {
@@ -60,13 +182,13 @@ fn refuse_a_shared_or_linked_store_before_creating_the_db() {
 
 #[test]
 fn log_orders_binary_events_and_retries_by_id_across_restarts() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Server::new();
     let stored = |log, id, seq| json!({"op":"stored","log":log,"id":id,"seq":seq});
     let first = r#"{"op":"append","log":"a","id":"z","body":"AP8K"}
 {"op":"append","log":"b","id":"z","body":""}
 {"op":"append","log":"a","id":"b","body":"AP8K"}
 "#;
-    assert_eq!(serve(dir.path(), first), [stored("a", "z", 1), stored("b", "z", 1), stored("a", "b", 2)]);
+    assert_eq!(dir.serve(first), [stored("a", "z", 1), stored("b", "z", 1), stored("a", "b", 2)]);
     let retry = r#"{"op":"append","log":"a","id":"z","body":"AP8K"}
 {"op":"append","log":"a","id":"z","body":"AA=="}
 {"op":"append","log":"a","id":"a","body":"AA=="}
@@ -76,7 +198,7 @@ fn log_orders_binary_events_and_retries_by_id_across_restarts() {
 {"op":"read","log":"b","after":2}
 "#;
     assert_eq!(
-        serve(dir.path(), retry),
+        dir.serve(retry),
         [
             stored("a", "z", 1),
             json!({"op":"conflict"}),
@@ -93,7 +215,7 @@ fn log_orders_binary_events_and_retries_by_id_across_restarts() {
 
 #[test]
 fn concurrent_writers_share_one_sequence_and_one_receipt() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Server::new();
     let barrier = std::sync::Barrier::new(2);
     let writer = |name| {
         let mut input = String::from("{\"op\":\"append\",\"log\":\"l\",\"id\":\"shared\",\"body\":\"\"}\n");
@@ -101,7 +223,7 @@ fn concurrent_writers_share_one_sequence_and_one_receipt() {
             input.push_str(&format!("{{\"op\":\"append\",\"log\":\"l\",\"id\":\"{name}{i}\",\"body\":\"\"}}\n"));
         }
         barrier.wait();
-        let replies = serve(dir.path(), &input);
+        let replies = dir.serve(&input);
         assert_eq!(replies[0]["seq"], 1);
         replies[1..].iter().map(|r| r["seq"].as_i64().unwrap()).collect::<Vec<_>>()
     };
@@ -117,19 +239,19 @@ fn concurrent_writers_share_one_sequence_and_one_receipt() {
 
 #[test]
 fn racing_different_bytes_for_one_id_commits_only_the_winner() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Server::new();
     let barrier = std::sync::Barrier::new(2);
     let send = |body| {
         let request = json!({"op":"append","log":"l","id":"one","body":body});
         barrier.wait();
-        (body, serve(dir.path(), &format!("{request}\n")).remove(0))
+        (body, dir.serve(&format!("{request}\n")).remove(0))
     };
     let replies = std::thread::scope(|s| {
         let a = s.spawn(|| send("YQ=="));
         let b = send("Yg==");
         [a.join().unwrap(), b]
     });
-    let rows = serve(dir.path(), "{\"op\":\"read\",\"log\":\"l\",\"after\":0}\n");
+    let rows = dir.serve("{\"op\":\"read\",\"log\":\"l\",\"after\":0}\n");
     assert_eq!(rows[1], json!({"op":"end","log":"l","seq":1}));
     assert!(replies.iter().any(|(body, _)| rows[0]["body"] == *body));
     for (body, reply) in replies {
@@ -143,7 +265,7 @@ fn racing_different_bytes_for_one_id_commits_only_the_winner() {
 
 #[test]
 fn only_complete_bounded_frames_can_append() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Server::new();
     let append = |body: &str| format!("{{\"op\":\"append\",\"log\":\"l\",\"id\":\"e\",\"body\":\"{body}\"}}");
     let full = STANDARD.encode([255; 65536]);
     for input in [append("AA=="), " ".repeat(100_000) + "\n"] {
@@ -159,7 +281,7 @@ fn only_complete_bounded_frames_can_append() {
         append(&full)
     );
     assert_eq!(
-        serve(dir.path(), &input),
+        dir.serve(&input),
         [
             json!({"op":"invalid"}),
             json!({"op":"invalid"}),
@@ -172,7 +294,7 @@ fn only_complete_bounded_frames_can_append() {
 
 #[test]
 fn malformed_requests_do_not_change_the_log() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Server::new();
     let input = r#"{
 ["append","l","array","AA=="]
 {"op":"append","log":"l","id":"","body":""}
@@ -182,39 +304,27 @@ fn malformed_requests_do_not_change_the_log() {
 {"op":"read","log":"l","after":0,"checkpoint":"00000000000000000000000000000000"}
 {"op":"read","log":"l","after":0}
 "#;
-    let mut expected = vec![json!({"op":"invalid"}); 7];
-    expected.push(json!({"op":"end","log":"l","seq":0}));
-    assert_eq!(serve(dir.path(), input), expected);
+    for line in input.lines().take(7) {
+        assert_eq!(dir.serve(&format!("{line}\n")), [json!({"op":"invalid"})]);
+    }
+    assert_eq!(dir.serve(&format!("{}\n", input.lines().last().unwrap())), [json!({"op":"end","log":"l","seq":0})]);
 }
 
-fn queue(data: &Path, id: &str, body: &[u8]) {
-    let result = run(data, &["queue", "l", id], body);
-    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+fn queue(data: &Client, id: &str, body: &[u8]) {
+    data.queue(id, body).unwrap()
+}
+fn read(data: &Client) -> Vec<Value> {
+    let mut out = vec![];
+    data.session.read(data.root(), "l", &mut out).unwrap();
+    String::from_utf8(out).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect()
 }
 
-fn read(data: &Path) -> Vec<Value> {
-    let result = run(data, &["read", "l"], &[]);
-    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
-    String::from_utf8(result.stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+fn try_sync(data: &Client, server: &Server) -> Result<(), mallee::relay::client::SyncError> {
+    let mut p = Pipe::open(server.path());
+    data.session.sync(data.root(), "l", &mut p.output, p.child.stdin.as_mut().unwrap())
 }
-
-// Each connection is a fresh process on the same relay database, as with a forced SSH command.
-fn try_sync(data: &Path, server: &Path) -> std::process::Output {
-    let mut remote = relay(server).args(["serve", "--stdio"]).spawn().unwrap();
-    let result = relay(data)
-        .args(["sync", "l", "--stdio"])
-        .stdin(remote.stdout.take().unwrap())
-        .stdout(remote.stdin.take().unwrap())
-        .output()
-        .unwrap();
-    let done = remote.wait_with_output().unwrap();
-    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
-    result
-}
-
-fn sync(data: &Path, server: &Path) {
-    let result = try_sync(data, server);
-    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+fn sync(data: &Client, server: &Server) {
+    try_sync(data, server).unwrap();
 }
 
 #[test]
@@ -235,11 +345,10 @@ fn help_flags_do_not_open_a_database_or_read_the_pipe() {
 
 #[test]
 fn simultaneous_syncs_preserve_the_queue_and_body_limit() {
-    let server = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
-    let (data, server) = (data.path(), server.path());
+    let server = &Server::new();
+    let data = &server.ada;
     let body = [255; 65536];
-    assert!(!run(data, &["queue", "l", "large"], &[255; 65537]).status.success());
+    assert!(data.queue("large", &[255; 65537]).is_err());
     queue(data, "large", &body);
     queue(data, "after", b"");
     let barrier = std::sync::Barrier::new(2);
@@ -255,15 +364,15 @@ fn simultaneous_syncs_preserve_the_queue_and_body_limit() {
     assert_eq!(rows[0]["body"], STANDARD.encode(body));
     assert_eq!(rows[1]["id"], "after");
     assert_eq!(rows[2], json!({"op":"end","log":"l","seq":2}));
-    assert_eq!(rows, serve(server, "{\"op\":\"read\",\"log\":\"l\",\"after\":0}\n"));
+    assert_eq!(rows, server.serve("{\"op\":\"read\",\"log\":\"l\",\"after\":0}\n"));
 }
 
 #[test]
 fn two_clients_converge_after_offline_posts_and_restart() {
-    let server = tempfile::tempdir().unwrap();
-    let a = tempfile::tempdir().unwrap();
-    let b = tempfile::tempdir().unwrap();
-    let (server, a, b) = (server.path(), a.path(), b.path());
+    let server = &Server::new();
+    let a = &server.ada;
+    let b = &server.register("bo");
+    assert_ne!(a.credentials()["user"]["account"], b.credentials()["user"]["account"]);
     queue(a, "first", b"a");
     sync(a, server);
     sync(b, server);
@@ -271,8 +380,8 @@ fn two_clients_converge_after_offline_posts_and_restart() {
     queue(b, "z", &[0, 255, 10]);
     queue(b, "b", b"b");
     queue(b, "z", &[0, 255, 10]);
-    assert!(!run(b, &["queue", "l", "z"], b"different").status.success());
-    assert!(!run(b, &["sync", "l", "--stdio"], &[]).status.success());
+    assert!(b.queue("z", b"different").is_err());
+    assert!(b.session.sync(b.root(), "l", &mut &b""[..], &mut vec![]).is_err());
     queue(a, "second", b"s");
     sync(a, server);
     assert_eq!(read(b), before);
@@ -287,43 +396,38 @@ fn two_clients_converge_after_offline_posts_and_restart() {
     ];
     assert_eq!(read(a), expected);
     assert_eq!(read(b), expected);
-    assert_eq!(serve(server, "{\"op\":\"read\",\"log\":\"l\",\"after\":0}\n"), expected);
+    assert_eq!(server.serve("{\"op\":\"read\",\"log\":\"l\",\"after\":0}\n"), expected);
     queue(b, "z", &[0, 255, 10]);
-    let again = run(b, &["sync", "l", "--stdio"], b"{\"relay\":1}\n{\"op\":\"end\",\"log\":\"l\",\"seq\":4}\n");
-    assert!(again.status.success());
-    let request = serde_json::from_slice::<Value>(&again.stdout).unwrap();
+    let (ok, requests) = b.scripted("l", b"{\"op\":\"end\",\"log\":\"l\",\"seq\":4}\n");
+    assert!(ok);
+    assert_eq!(requests.len(), 1);
+    let request = &requests[0];
     assert_eq!(request["after"], 4);
     assert_eq!(request["checkpoint"].as_str().unwrap().len(), 32);
 }
 
 #[test]
 fn retry_a_lost_append_then_recover_a_lost_receipt_and_a_torn_replay() {
-    let server = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
-    let data = data.path();
+    let server = &Server::new();
+    let data = &server.ada;
     queue(data, "a", b"a");
     queue(data, "b", b"b");
-    let args = ["sync", "l", "--stdio"];
-    let empty = b"{\"relay\":1}\n{\"op\":\"end\",\"log\":\"l\",\"seq\":0}\n";
-    // Disconnect after the first append left the client. Neither it nor the next ID can be lost.
-    let first = run(data, &args, empty);
-    assert!(!first.status.success());
-    let retry = run(data, &args, empty);
-    assert_eq!(first.stdout, retry.stdout);
-    let requests = String::from_utf8(retry.stdout).unwrap();
-    let (_, append) = requests.split_once('\n').unwrap();
-    assert_eq!(serde_json::from_str::<Value>(append).unwrap(), json!({"op":"append","log":"l","id":"a","body":"YQ=="}));
-    // This time the relay committed it but the receipt did not reach the client.
-    assert_eq!(serve(server.path(), append)[0]["seq"], 1);
-    let torn = b"{\"relay\":1}\n{\"op\":\"event\",\"log\":\"l\",\"id\":\"a\",\"seq\":1,\"body\":\"YQ==\"}";
-    assert!(!run(data, &args, torn).status.success());
+    let empty = b"{\"op\":\"end\",\"log\":\"l\",\"seq\":0}\n";
+    let (ok, first) = data.scripted("l", empty);
+    assert!(!ok);
+    let (ok, retry) = data.scripted("l", empty);
+    assert!(!ok);
+    assert_eq!(first, retry);
+    assert_eq!(retry[1], json!({"op":"append","log":"l","id":"a","body":"YQ=="}));
+    assert_eq!(server.serve(&format!("{}\n", retry[1]))[0]["seq"], 1);
+    let torn = b"{\"op\":\"event\",\"log\":\"l\",\"id\":\"a\",\"seq\":1,\"body\":\"YQ==\"}";
+    assert!(!data.scripted("l", torn).0);
     assert_eq!(read(data), [json!({"op":"end","log":"l","seq":0})]);
-    let cut =
-        b"{\"relay\":1}\n{\"op\":\"event\",\"log\":\"l\",\"id\":\"a\",\"seq\":1,\"body\":\"YQ==\"}\n{\"op\":\"end\"";
-    assert!(!run(data, &args, cut).status.success());
-    let resumed = run(data, &args, b"{\"relay\":1}\n");
-    assert_eq!(serde_json::from_slice::<Value>(&resumed.stdout).unwrap()["after"], 1);
-    sync(data, server.path());
+    let cut = b"{\"op\":\"event\",\"log\":\"l\",\"id\":\"a\",\"seq\":1,\"body\":\"YQ==\"}\n{\"op\":\"end\"";
+    assert!(!data.scripted("l", cut).0);
+    let (_, resumed) = data.scripted("l", b"");
+    assert_eq!(resumed[0]["after"], 1);
+    sync(data, server);
     assert_eq!(
         read(data),
         [
@@ -336,28 +440,31 @@ fn retry_a_lost_append_then_recover_a_lost_receipt_and_a_torn_replay() {
 
 #[test]
 fn a_restored_relay_cannot_splice_a_different_history_onto_the_copy() {
-    let original = tempfile::tempdir().unwrap();
-    let restored = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
-    let (original, restored, data) = (original.path(), restored.path(), data.path());
+    let original = &Server::new();
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("mallee/relay");
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&store).unwrap();
+    original.db().execute("VACUUM INTO ?1", [store.join("relay.db").to_str().unwrap()]).unwrap();
+    let restored = &Server { ada: Client::login(dir.path(), "ada"), dir };
+    let data = &original.ada;
     queue(data, "first", b"x");
     queue(data, "same", b"s");
     sync(data, original);
     let before = read(data);
     queue(data, "pending", b"p");
-    assert!(!try_sync(data, restored).status.success());
+    assert!(try_sync(data, restored).is_err());
     // Even the last ID and bytes match. An earlier event changed while the client was away.
-    serve(
-        restored,
+    restored.serve(
         r#"{"op":"append","log":"l","id":"first","body":"eQ=="}
 {"op":"append","log":"l","id":"same","body":"cw=="}
 {"op":"append","log":"l","id":"later","body":"eg=="}
 "#,
     );
-    assert!(!try_sync(data, restored).status.success());
+    assert!(try_sync(data, restored).is_err());
     assert_eq!(read(data), before);
     assert_eq!(
-        serve(restored, "{\"op\":\"read\",\"log\":\"l\",\"after\":3}\n"),
+        restored.serve("{\"op\":\"read\",\"log\":\"l\",\"after\":3}\n"),
         [json!({"op":"end","log":"l","seq":3})]
     );
     sync(data, original);
@@ -366,13 +473,12 @@ fn a_restored_relay_cannot_splice_a_different_history_onto_the_copy() {
 
 #[test]
 fn an_invalid_peer_cannot_advance_the_cursor_or_erase_the_queue() {
-    let dir = tempfile::tempdir().unwrap();
-    let data = dir.path();
-    let args = ["sync", "l", "--stdio"];
+    let server = &Server::new();
+    let data = &server.ada;
     queue(data, "mine", b"x");
-    for hello in ["{\"relay\":2}\n", "[1]\n"] {
-        let wrong = run(data, &args, hello.as_bytes());
-        assert!(!wrong.status.success() && wrong.stdout.is_empty());
+    for hello in ["{\"relay\":1}\n", "[1]\n", "{\"relay\":2,\"origin\":\"00000000000000000000000000000000\"}\n"] {
+        let mut out = vec![];
+        assert!(data.session.sync(data.root(), "l", &mut hello.as_bytes(), &mut out).is_err() && out.is_empty());
     }
     for reply in [
         r#"{"op":"invalid"}"#,
@@ -390,8 +496,8 @@ fn an_invalid_peer_cannot_advance_the_cursor_or_erase_the_queue() {
 {"op":"event","log":"l","seq":1,"id":"mine","body":"eA=="}
 {"op":"end","log":"l","seq":1}"#,
     ] {
-        let input = format!("{{\"relay\":1}}\n{reply}\n");
-        assert!(!run(data, &args, input.as_bytes()).status.success());
+        let input = format!("{reply}\n");
+        assert!(!data.scripted("l", input.as_bytes()).0);
         assert_eq!(read(data), [json!({"op":"end","log":"l","seq":0})]);
     }
     for receipt in [
@@ -401,41 +507,34 @@ fn an_invalid_peer_cannot_advance_the_cursor_or_erase_the_queue() {
         r#"{"op":"stored","log":"l","seq":1,"id":"other"}"#,
         r#"{"op":"stored","log":"l","seq":0,"id":"mine"}"#,
     ] {
-        let input = format!("{{\"relay\":1}}\n{{\"op\":\"end\",\"log\":\"l\",\"seq\":0}}\n{receipt}\n");
-        let result = run(data, &args, input.as_bytes());
-        assert!(!result.status.success());
-        assert_eq!(String::from_utf8(result.stdout).unwrap().lines().count(), 2);
+        let input = format!("{{\"op\":\"end\",\"log\":\"l\",\"seq\":0}}\n{receipt}\n");
+        let (ok, sent) = data.scripted("l", input.as_bytes());
+        assert!(!ok);
+        assert_eq!(sent.len(), 2);
     }
-    let server = tempfile::tempdir().unwrap();
-    sync(data, server.path());
+    sync(data, server);
     assert_eq!(read(data)[0]["id"], "mine");
-    let stale = br#"{"relay":1}
-{"op":"event","log":"l","seq":1,"id":"mine","body":"eA=="}
+    let stale = br#"{"op":"event","log":"l","seq":1,"id":"mine","body":"eA=="}
 {"op":"end","log":"l","seq":1}
 "#;
-    assert!(!run(data, &args, stale).status.success());
+    assert!(!data.scripted("l", stale).0);
 }
 
 #[test]
 fn a_receipt_does_not_skip_an_intervening_event_or_drain_another_log() {
-    let dir = tempfile::tempdir().unwrap();
-    let data = dir.path();
+    let server = &Server::new();
+    let data = &server.ada;
     queue(data, "mine", b"x");
-    assert!(run(data, &["queue", "other", "mine"], b"y").status.success());
-    let input = br#"{"relay":1}
-{"op":"end","log":"l","seq":0}
+    data.session.queue(data.root(), "other", "mine", &b"y"[..]).unwrap();
+    let input = br#"{"op":"end","log":"l","seq":0}
 {"op":"stored","log":"l","seq":2,"id":"mine"}
 {"op":"event","log":"l","seq":1,"id":"peer","body":"AA=="}
 {"op":"event","log":"l","seq":2,"id":"mine","body":"eA=="}
 {"op":"end","log":"l","seq":2}
 "#;
-    let result = run(data, &["sync", "l", "--stdio"], input);
-    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
-    let sent = String::from_utf8(result.stdout).unwrap();
-    assert_eq!(
-        serde_json::from_str::<Value>(sent.lines().last().unwrap()).unwrap(),
-        json!({"op":"read","log":"l","after":0})
-    );
+    let (ok, sent) = data.scripted("l", input);
+    assert!(ok);
+    assert_eq!(sent.last().unwrap(), &json!({"op":"read","log":"l","after":0}));
     assert_eq!(
         read(data),
         [
@@ -444,11 +543,6 @@ fn a_receipt_does_not_skip_an_intervening_event_or_drain_another_log() {
             json!({"op":"end","log":"l","seq":2}),
         ]
     );
-    let other =
-        run(data, &["sync", "other", "--stdio"], b"{\"relay\":1}\n{\"op\":\"end\",\"log\":\"other\",\"seq\":0}\n");
-    let sent = String::from_utf8(other.stdout).unwrap();
-    assert_eq!(
-        serde_json::from_str::<Value>(sent.lines().last().unwrap()).unwrap(),
-        json!({"op":"append","log":"other","id":"mine","body":"eQ=="})
-    );
+    let (_, sent) = data.scripted("other", b"{\"op\":\"end\",\"log\":\"other\",\"seq\":0}\n");
+    assert_eq!(sent.last().unwrap(), &json!({"op":"append","log":"other","id":"mine","body":"eQ=="}));
 }

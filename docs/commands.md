@@ -144,20 +144,58 @@ Add `--worktree <branch>` to `sub start` to give the sub its own worktree, and `
 `mallee relay serve --stdio` opens an experimental event log in
 `$XDG_DATA_HOME/mallee/relay/relay.db` (default `~/.local/share/mallee/relay/relay.db`).
 The relay requires a private `relay/` directory (mode 0700) and creates it on first use.
-Use synthetic data only. Anyone on the pipe can read and append to any log. There is no
-authentication or encryption yet.
+**Use synthetic data only.** All signed-in accounts on a relay can access every log.
+The server stores the bytes you submit. Content encryption and thread permissions come later.
+Anyone with shell access as the service user can read its files, so use a dedicated user
+and restrict its SSH keys to the relay command before admitting other people.
 
-The first line is `{"relay":1}`. Send one JSON request per line and read its full reply before
-sending another. Log and event IDs are 1–128 visible ASCII characters without spaces. The body
-is standard base64 for up to 64 KiB of arbitrary bytes. Each line including its newline fits in 96 KiB.
+### Mallee accounts
+
+| Command | Does |
+| --- | --- |
+| `mallee relay signup <name>` | Register on this relay. Start with a lowercase ASCII letter, then use lowercase letters, digits, `-` or `_` (32 characters total). |
+| `mallee relay login <name>` | Prompt without echo and save a 24-hour session in macOS Keychain or the Linux user keyring. |
+| `mallee relay whoami` | Check the session with the relay and print the account name. |
+| `mallee relay logout` | Revoke this session, then forget the token. Retry on the original relay if disconnected. |
+
+By default these commands and `sync` start the local relay over private pipes. For a remote
+relay add `--stdio` to each one and connect both directions over trusted transport as below.
+Check the SSH host key before entering a password. The relay ID detects accidental changes
+of endpoint. It cannot authenticate a server. Never log these streams.
+
+Use 15–128 characters after Unicode NFC normalization, without line breaks or NUL. The server stores a salted Argon2id
+verifier. Five attempts for one name within a minute trigger a one-minute cooldown.
+There is also a shared limit of 60 attempts per minute. For local scripts only,
+`signup` and `login` accept `--password-stdin` from a pipe closed after one password.
+Keep passwords and tokens out of command arguments, environment variables and config.
+
+Each data root has one active login. Log out before switching accounts. If the original
+relay is gone, `mallee relay logout --local` clears only the local credential. The remote
+token can still work until expiry. Keep the client and relay clocks in sync. There is no file
+fallback for a locked or missing keychain. Linux may forget the key on reboot or when the
+last process exits. Sign in again to resume work. The server stores only a SHA-256 digest
+of each random 256-bit token and checks expiry and revocation even on an open connection.
+
+### Stdio protocol
+
+The greeting is `{"relay":2,"origin":"<32 lowercase hex digits>"}`. Send one JSON object per
+line and read its full reply before sending another. Log and event IDs are 1–128 visible ASCII
+characters without spaces. The body is standard base64 for up to 64 KiB of arbitrary bytes.
+Each line including its newline fits in 96 KiB.
 
 | Request | Reply |
 | --- | --- |
+| `{"op":"signup","name":"ada","password":"<secret>"}` | `{"op":"registered"}`. Sign in separately. |
+| `{"op":"login","name":"ada","password":"<secret>"}` | `session` with a secret `token` and `user` containing immutable `account`, `name` and Unix `expires` in seconds. Binds this pipe. |
+| `{"op":"whoami","token":"<secret>"}` | `identity` with `user`. Resumes the session on a fresh pipe. |
+| `{"op":"logout","token":"<secret>"}` | `{"op":"loggedout"}` even if already revoked. |
 | `{"op":"append","log":"a","id":"z","body":"AP8K"}` | `{"op":"stored","log":"a","id":"z","seq":1}` after commit. Retrying the same bytes returns the same sequence. Different bytes under that ID return `{"op":"conflict"}`. |
 | `{"op":"read","log":"a","after":0}` | One `{"op":"event","log":"a","id":"z","seq":1,"body":"AP8K"}` per event strictly after the cursor, then `{"op":"end","log":"a","seq":1}` at the snapshot's end. A cursor past that end returns `{"op":"ahead"}`. |
 
 Each log counts from 1. Read again from the last contiguous sequence to catch later writes.
-Malformed requests return `{"op":"invalid"}`. A torn or oversized line closes the connection.
+Before authentication, after expiry or after logout, reads and appends return `unauthorized`.
+A refused login also returns `unauthorized`. Wait a minute after `limited`.
+Malformed frames return `invalid` and can clear the binding. A torn or oversized line closes the connection.
 
 For a nonzero cursor, a read may include the `checkpoint` of the events through that cursor.
 A mismatch returns `{"op":"diverged"}` before replay. Each checkpoint is the first 16 bytes
@@ -167,15 +205,16 @@ by new writes. It cannot authenticate a relay.
 
 ### Offline clients
 
-Each machine keeps a separate `client.db` beside `relay.db`. Start with a fresh data directory
-if you tested a build from before checkpoints. Use a distinct log ID for each stream across
-relays. The caller supplies a stable, unique ID for each post. The CLI reserves `-h` and
-`--help` for help.
+Each machine keeps a separate `client-<origin>-<account>.db` per identity. The old unscoped
+`client.db` stays untouched. Offline commands require an unexpired local session. A remote
+revocation takes effect locally on the next contact. Logout leaves the local copy and outbox
+in place for the same account. Use a stable, unique ID for each post. The CLI reserves
+`-h` and `--help` for help.
 
 | Command | Does |
 | --- | --- |
 | `mallee relay queue <log> <id>` | Read raw bytes from stdin and save them locally, even when offline. Reuse the same ID only to retry the same bytes. |
-| `mallee relay sync <log> --stdio` | Connect stdin to the relay's stdout and stdout to its stdin. Catch up, send queued events in order, then exit. Run it again on reconnect. |
+| `mallee relay sync <log> [--stdio]` | Authenticate with the relay. Catch up, send queued events in order, then exit. Run it again on reconnect. |
 | `mallee relay read <log>` | Read the committed local copy offline as `event` and `end` lines. Pending posts have no sequence yet. |
 
 Sync checks the greeting before sending. It removes a queued post in the same transaction
@@ -185,21 +224,30 @@ history or shorter relay log stops sync. Keep the database and check the relay b
 An ID conflict leaves the post queued and blocks later sends on that log. There is no command
 to discard pending data. Use fresh log and event IDs for the next experiment.
 
-Try both ends locally in a disposable data directory. The pipe carries replies and the
-FIFO carries requests. For SSH, replace the command before `<"$d/requests"` with
-`ssh -T host mallee relay serve --stdio` on a private test host. That host uses its own
-data directory. Set a scratch `XDG_DATA_HOME` in the remote command to isolate it too.
+Try both ends locally with disposable credentials. To try SSH, replace just the server
+command before `<"$d/requests"` with `ssh -T host mallee relay serve --stdio` on a private
+test host. Point the remote command at its own scratch data directory too. The FIFO carries
+requests and the pipe carries replies. Password prompts use the controlling terminal.
+Client status goes to stderr in this mode.
 
 ```sh
 (
   set -eu
+  umask 077
   d=$(mktemp -d)
   trap 'rm -rf "${d:?}"' EXIT
   export XDG_DATA_HOME="$d"
   mkfifo "$d/requests"
+  relay_exchange() {
+    mallee relay serve --stdio <"$d/requests" | mallee relay "$@" --stdio >"$d/requests"
+  }
+  relay_exchange signup ada
+  relay_exchange login ada
+  relay_exchange whoami
   printf demo | mallee relay queue sample first
-  mallee relay serve --stdio <"$d/requests" | mallee relay sync sample --stdio >"$d/requests"
+  relay_exchange sync sample
   mallee relay read sample
+  relay_exchange logout
 )
 ```
 
