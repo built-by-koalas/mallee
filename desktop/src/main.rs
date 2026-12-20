@@ -284,6 +284,11 @@ fn sidebar_clicks_select_fold_and_restore() {
                 day: Day::Earlier,
                 ..thread("old", vec![])
             },
+            Thread {
+                day: Day::Earlier,
+                state: State::Waiting,
+                ..thread("still waiting", vec![])
+            },
         ],
     };
     let other = Project {
@@ -325,8 +330,10 @@ fn sidebar_clicks_select_fold_and_restore() {
         assert_eq!(s.thread().unwrap().key(), "another");
     });
     click(cx, 85., 405.);
-    assert!(view.read_with(cx, |s, _| s.earlier));
+    selected(cx, "still waiting");
     click(cx, 85., 433.);
+    assert!(view.read_with(cx, |s, _| s.earlier));
+    click(cx, 85., 461.);
     selected(cx, "old");
     click(cx, 65., 252.);
     view.read_with(cx, |s, _| {

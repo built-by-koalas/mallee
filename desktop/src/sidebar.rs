@@ -222,6 +222,18 @@ impl Shell {
                 Day::Today => "Today",
                 Day::Yesterday => "Yesterday",
                 Day::Earlier => {
+                    let (visible, quiet): (Vec<_>, Vec<_>) = group.iter().partition(|thread| {
+                        thread.activity() >= State::Working
+                            || self
+                                .selected
+                                .as_deref()
+                                .is_some_and(|key| thread.find(key).is_some())
+                    });
+                    let row_for = |thread| self.thread_row(thread, 0, false, cx);
+                    list = list.children(visible.into_iter().map(row_for));
+                    if quiet.is_empty() {
+                        continue;
+                    }
                     let arrow = if self.earlier {
                         icon!("down", t.t2)
                     } else {
@@ -232,25 +244,22 @@ impl Shell {
                             .text_color(t.t2)
                             .aria_expanded(self.earlier)
                             .child(label("Earlier"))
-                            .child(arrow)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .w(px(12.))
+                                    .child(arrow.size(px(13.))),
+                            )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.earlier = !this.earlier;
                                 cx.notify();
                             })),
                     );
-                    list = list.children(
-                        group
-                            .iter()
-                            .filter(|thread| {
-                                self.earlier
-                                    || thread.activity() >= State::Working
-                                    || self
-                                        .selected
-                                        .as_ref()
-                                        .is_some_and(|key| thread.find(key).is_some())
-                            })
-                            .map(|thread| self.thread_row(thread, 0, false, cx)),
-                    );
+                    if self.earlier {
+                        list = list.children(quiet.into_iter().map(row_for));
+                    }
                     continue;
                 }
             };
