@@ -5434,8 +5434,7 @@ fn sidebar(app: &App, frame: &mut Frame) {
         head.push(Span::styled(format!("  {}", said.join(" · ")), Style::new().fg(if n("asks") > 0 { Color::Yellow } else { Color::DarkGray })));
     }
     put(frame, x, 2, w as u16, Line::from(head));
-    // ponytail: read whole at each draw (a few hundred bytes); a watch on the file if it grows
-    let board = crate::board::read(&app.board_file);
+    let board = &app.session.board;
     let mut y = 4u16;
     // the board, where there is one, keeps the rows it needs under the agents
     let board_rows = if board.is_empty() { 0 } else { 3 + board.len() as u16 + board.iter().filter(|b| b.done && !b.came_to.is_empty()).count() as u16 };
@@ -5512,7 +5511,6 @@ fn sidebar(app: &App, frame: &mut Frame) {
                 "ended" => ("×", Color::Red),
                 _ => ("◇", Color::DarkGray),
             };
-            let id = crate::sub::id_of(&t.pane);
             let mut head = vec![Span::styled(fork, branch()), Span::styled(format!("{mark} "), Style::new().fg(c).bold())];
             head.extend(logo(&t.agent));
             let free = w.saturating_sub(head.iter().map(Span::width).sum());
@@ -5527,7 +5525,7 @@ fn sidebar(app: &App, frame: &mut Frame) {
                 let len = Span::raw(&label).width();
                 if len <= spare { head.push(Span::styled(label, style)); spare -= len; }
             };
-            if let Some(b) = board.iter().find(|b| b.by == id && !b.done) {
+            if let Some(b) = board.iter().find(|b| !b.done && b.held_by(&t.pane, t.pid)) {
                 detail(format!(" #{}", b.n), Style::new().fg(Color::Magenta));
             }
             if !t.from.is_empty() { detail(format!(" ← {}", t.from), Style::new().fg(Color::Magenta)); }
@@ -5578,14 +5576,13 @@ fn sidebar(app: &App, frame: &mut Frame) {
         let (todo, taken, done) = (count(&|b| b.by.is_empty() && !b.done), count(&|b| !b.by.is_empty() && !b.done), count(&|b| b.done));
         put(frame, x, y, w as u16, Line::from(vec![Span::styled("board", Style::new().bold()), Span::styled(format!("  {todo} to do · {taken} taken · {done} done"), dim())]));
         y += 2;
-        for b in &board {
+        for b in board {
             if y + 2 > bottom {
                 break;
             }
             let (c, words) = if b.done { (Color::Green, dim()) } else if b.by.is_empty() { (Color::White, Style::new()) } else { (Color::Blue, Style::new()) };
             let who = if b.by.is_empty() { Span::styled("to do", Style::new().fg(Color::Yellow)) } else {
-                let name = b.owner(app.session.tabs.iter().map(|t| (t.pane.as_str(), t.pid, t.name.as_str())));
-                Span::styled(middle(&name, w.saturating_sub(10)), dim())
+                Span::styled(middle(&b.name, w.saturating_sub(10)), dim())
             };
             let num = format!("{} {} ", crate::board::mark(b), b.n);
             let room = w.saturating_sub(num.chars().count() + who.width() + 1);

@@ -66,7 +66,7 @@ pub enum Msg {
     /// what a sub of the agent came to, not yet told it: the sub's pane, the outcome's key, the words
     Sub(String, String, String),
     /// the main agent's tab, then its subs'; none while it has no subs
-    Tabs(Vec<sub::Tab>),
+    Tabs(Vec<sub::Tab>, Vec<crate::board::Task>),
     /// what mallee found of the worktrees and machines (standing, worktrees, machines)
     Place(String, serde_json::Value),
     /// the handoff's recap is written (or could not be): its first words may go
@@ -1159,6 +1159,7 @@ pub struct Session {
     pub sub_news: Vec<(String, String, String)>,
     /// the main agent and its subs, as tabs over the card (none while it has no subs)
     pub tabs: Vec<sub::Tab>,
+    pub board: Vec<crate::board::Task>,
     /// the models used with each agent, in the order first used, for F2
     pub recent: Vec<(String, String)>,
     /// the turns of each conversation that say what is typed on the timeline, by id
@@ -1530,6 +1531,7 @@ impl Session {
             asked_at: None,
             sub_news: Vec::new(),
             tabs: Vec::new(),
+            board: Vec::new(),
             said_in: HashMap::new(),
             suggested: None,
             recapping: false,
@@ -1559,7 +1561,7 @@ impl Session {
         let same = match &msg {
             Msg::State(e, s) => *e != epoch || format!("{s:?}") == format!("{:?}", self.state),
             Msg::Pane(e, hook, title) => *e != epoch || (*hook == self.hook && *title == self.title),
-            Msg::Tabs(tabs) => *tabs == self.tabs,
+            Msg::Tabs(tabs, board) => *tabs == self.tabs && *board == self.board,
             _ => false,
         };
         if !same { self.dirty = true; }
@@ -1708,11 +1710,7 @@ impl Session {
                 self.stopped = Some(Instant::now());
                 self.dirty = true;
             }
-            Msg::Tabs(tabs) => {
-                if tabs != self.tabs {
-                    self.tabs = tabs;
-                }
-            }
+            Msg::Tabs(tabs, board) => (self.tabs, self.board) = (tabs, board),
             Msg::Sub(pane, key, words) => {
                 self.sub_news.retain(|n| n.0 != pane);
                 self.sub_news.push((pane, key, words));
@@ -2910,7 +2908,7 @@ mod tests {
         s.dirty = false;
         s.take(Msg::Pane(e, "done".into(), "t".into()));
         s.take(Msg::State(e, WindowState::default()));
-        s.take(Msg::Tabs(Vec::new()));
+        s.take(Msg::Tabs(Vec::new(), Vec::new()));
         assert!(!s.dirty);
         s.take(Msg::State(e, WindowState { mode: "plan".into(), ..Default::default() }));
         assert!(s.dirty, "a screen that says something new");
@@ -3208,8 +3206,8 @@ impl Session {
         let (target, tx, root) = (self.target.clone(), self.tx.clone(), self.root.to_string_lossy().into_owned());
         thread::spawn(move || sub::watch(root, || target.lock().unwrap().pane.clone(), |pane, key, words| {
             let _ = tx.send(Msg::Sub(pane, key, words));
-        }, |tabs| {
-            let _ = tx.send(Msg::Tabs(tabs));
+        }, |tabs, board| {
+            let _ = tx.send(Msg::Tabs(tabs, board));
         }));
     }
 

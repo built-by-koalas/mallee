@@ -928,8 +928,6 @@ struct App {
     /// the plan's lines as drawn, and the one picked to comment on (with the plan's version)
     plan_lines: std::cell::RefCell<Vec<String>>,
     plan_line: Option<((u64, String), String)>,
-    /// the file of the board this worktree's agents share (mallee sub board), for the sidebar
-    pub(crate) board_file: PathBuf,
     /// when the mallee was last clicked: it is pleased a moment
     pub(crate) petted: Option<Instant>,
     /// a wave, and what it says (hi as mallee opens, the agent that took the work over)
@@ -1923,7 +1921,7 @@ impl App {
     fn drain(&mut self) {
         self.ask_notes_new();
         while let Ok(msg) = self.session.rx.try_recv() {
-            let selected = self.left_at.filter(|_| matches!(msg, Msg::Heads(_) | Msg::LiveJobs(_) | Msg::Place(..) | Msg::Tabs(_)))
+            let selected = self.left_at.filter(|_| matches!(msg, Msg::Heads(_) | Msg::LiveJobs(_) | Msg::Place(..) | Msg::Tabs(..)))
                 .and_then(|i| self.left_rows().get(i).cloned());
             if let Some((_, input)) = &self.outgoing {
                 let epoch = self.session.target().epoch;
@@ -6240,7 +6238,6 @@ fn run() -> Result<(), String> {
     // links in the thread: the repository's files and its reviews
     let _ = view::LINK_ROOT.set((root.clone(), common.join("mallee-review/reviews")));
     trace("app built");
-    let board_file = board::file(&root.to_string_lossy());
     let layout = tui::load();
     let layout_error = layout.as_ref().err().cloned();
     let layout = layout.unwrap_or_default();
@@ -6385,7 +6382,6 @@ fn run() -> Result<(), String> {
         plan_scroll: std::cell::Cell::new(0),
         plan_lines: Default::default(),
         plan_line: None,
-        board_file,
         petted: None,
         wave: Some((Instant::now(), "hi".into())),
         native_command: None,

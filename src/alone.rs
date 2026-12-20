@@ -115,8 +115,7 @@ fn windows(path: &str, panes: &[mux::Pane]) -> Vec<places::Window> {
         .filter(|p| if p.worktree.is_empty() || !p.machine.is_empty() { p.session == session } else { p.worktree.trim_end_matches('/') == path.trim_end_matches('/') })
         .map(|p| places::Window {
             index: p.window, pane: p.id.clone(), machine: p.machine.clone(), since: p.since,
-            name: if p.name.is_empty() { p.agent.clone() } else { p.name.clone() },
-            kind: "agent".into(), agent: p.agent.clone(), ..Default::default()
+            name: p.actor().into(), kind: "agent".into(), agent: p.agent.clone(), ..Default::default()
         })
         .collect()
 }

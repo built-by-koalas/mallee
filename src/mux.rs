@@ -45,6 +45,12 @@ pub struct Pane {
 }
 
 impl Pane {
+    pub(crate) fn actor(&self) -> &str {
+        if !self.name.is_empty() { &self.name }
+        else if self.session == tmux::session(&crate::config_file("agent").to_string_lossy()) { "koala" }
+        else { &self.agent }
+    }
+
     /// Another mallee, still running, follows it: it is that mallee's, not joined by itself.
     pub fn followed_elsewhere(&self) -> bool {
         followed_elsewhere(&self.follower)

@@ -24,15 +24,15 @@ pub struct Task {
 }
 
 impl Task {
-    pub fn owner<'a>(&self, mut live: impl Iterator<Item = (&'a str, u32, &'a str)>) -> String {
-        if let Some((_, _, name)) = live.find(|(id, pid, name)| !name.is_empty() && (self.pid == 0 || self.pid == *pid) && id_of(id) == self.by) {
-            return name.to_string();
-        }
-        if self.name.is_empty() { self.by.clone() } else { format!("{} (last)", self.name) }
+    pub fn held_by(&self, pane: &str, pid: u32) -> bool {
+        (self.pid == 0 || self.pid == pid) && id_of(pane) == self.by
     }
 
-    fn who(&self, panes: &[Pane]) -> String {
-        self.owner(panes.iter().map(|p| (p.id.as_str(), p.pid, p.name.as_str())))
+    pub(crate) fn who(&self, panes: &[Pane]) -> String {
+        if let Some(p) = panes.iter().find(|p| self.held_by(&p.id, p.pid)) {
+            return p.actor().to_string();
+        }
+        if self.name.is_empty() { self.by.clone() } else { format!("{} (last)", self.name) }
     }
 }
 
@@ -68,7 +68,8 @@ pub fn said(tasks: &[Task], panes: &[Pane]) -> String {
     tasks
         .iter()
         .map(|t| {
-            let who = if t.by.is_empty() { "to do".to_string() } else { format!("{} {}", t.who(panes), t.agent) };
+            let mut who = if t.by.is_empty() { "to do".to_string() } else { t.who(panes) };
+            if !t.agent.is_empty() && t.agent != who { who.push(' '); who.push_str(&t.agent); }
             let came = if t.came_to.is_empty() { String::new() } else { format!("\n      {}", t.came_to) };
             format!("{} {:<3} {:<48} {who}{came}", mark(t), t.n, t.what)
         })
@@ -103,7 +104,7 @@ pub fn take(file: &Path, n: Option<u32>, by: &str, panes: &[Pane]) -> Result<Tas
     if let Some(p) = holder {
         t.pid = p.pid;
         t.agent.clone_from(&p.agent);
-        t.name.clone_from(&p.name);
+        t.name = p.actor().into();
     }
     let t = t.clone();
     write(file, &tasks)?;
@@ -141,7 +142,9 @@ mod tests {
         assert!(said(&tasks, &panes).contains("one Ctx now"));
         assert!(said(&tasks, &panes).contains("cleanup codex"));
         assert!(said(&tasks, &[]).contains("refactor (last) codex"));
+        assert!(tasks[0].held_by("%25", 42));
         panes[0].pid = 43;
+        assert!(!tasks[0].held_by("%25", 43));
         assert!(said(&tasks, &panes).contains("refactor (last) codex"));
         assert_eq!(tasks[0].by, "s25");
         std::fs::remove_file(&f).unwrap();

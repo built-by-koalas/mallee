@@ -1171,8 +1171,9 @@ pub struct Tab {
 /// Follows the subs of the agent mallee shows (its pane from `shown()`; the main agent's, while a sub
 /// of it is shown), hands on what each comes to that nothing has reported yet (`on(sub's pane, key,
 /// words)`), and the tabs: the main agent, then its subs (`tabs(…)`, none while it has no subs).
-pub fn watch(root: String, shown: impl Fn() -> String, on: impl Fn(String, String, String), tabs: impl Fn(Vec<Tab>)) {
+pub fn watch(root: String, shown: impl Fn() -> String, on: impl Fn(String, String, String), tabs: impl Fn(Vec<Tab>, Vec<crate::board::Task>)) {
     let mut watches: std::collections::HashMap<String, Watch> = Default::default();
+    let board = crate::board::file(&root);
     loop {
         let cur = shown();
         let main = match tag(&cur, "parent") {
@@ -1216,12 +1217,7 @@ pub fn watch(root: String, shown: impl Fn() -> String, on: impl Fn(String, Strin
         if !list.is_empty() {
             let parent = panes.iter().find(|p| p.id == main);
             let agent = parent.map(|p| p.agent.clone()).unwrap_or_default();
-            let name = match parent {
-                Some(p) if !p.name.is_empty() => p.name.clone(),
-                Some(p) if p.session == tmux::session(&crate::config_file("agent").to_string_lossy()) => "koala".into(),
-                Some(_) => agent.clone(),
-                None => "shell".into(),
-            };
+            let name = parent.map_or("shell", mux::Pane::actor).to_string();
             let model = tag(&main, "model");
             let thread = parent.map(|p| if p.agent_session.is_empty() { &p.conv } else { &p.agent_session }).cloned().unwrap_or_default();
             list.insert(0, Tab {
@@ -1229,7 +1225,10 @@ pub fn watch(root: String, shown: impl Fn() -> String, on: impl Fn(String, Strin
                 doing: String::new(), said: String::new(), model, place: String::new(), from: String::new(), thread,
             });
         }
-        tabs(list);
+        // A task can belong to a sibling or grandchild outside the visible tabs.
+        let mut tasks = crate::board::read(&board);
+        for t in &mut tasks { t.name = t.who(&panes); }
+        tabs(list, tasks);
         std::thread::sleep(Duration::from_secs(2));
     }
 }
