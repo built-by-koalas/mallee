@@ -5,7 +5,8 @@ claude writes them. Nothing of yours is read or shown.
   python3 design/screens.py target/debug/mallee [scene …]    # all scenes, or the ones named
 
 Writes docs/screens/<scene>.png. Needs tmux, git, python3 with Pillow.
-Set MALLEE_SCREENS_DIR to a short parent path for each run's temporary folder (default /tmp).
+Set MALLEE_SCREENS_DIR to a short parent path for each run's temporary folder (default /tmp),
+MALLEE_SCREENS_SIZE to COLSxROWS (default 116x44) and MALLEE_SCREENS_OUT to another folder for the PNGs.
 """
 from __future__ import annotations
 
@@ -15,12 +16,12 @@ from PIL import Image, ImageDraw, ImageFont
 
 BIN = str(Path(sys.argv[1]).resolve())
 ONLY = sys.argv[2:]
-OUT = Path("docs/screens").resolve()
+OUT = Path(os.getenv("MALLEE_SCREENS_OUT") or "docs/screens").resolve()
 TEMP = tempfile.TemporaryDirectory(prefix="mallee-screens-", dir=os.getenv("MALLEE_SCREENS_DIR") or "/tmp")
 ROOT = Path(TEMP.name).resolve()
 HOME = ROOT / "home"
 SHOP = HOME / "code/shop"
-COLS, ROWS = 116, 44
+COLS, ROWS = map(int, (os.getenv("MALLEE_SCREENS_SIZE") or "116x44").split("x"))
 
 # ---------------------------------------------------------------- the made-up home
 
@@ -154,6 +155,9 @@ exec sleep 100000
         .tool("Bash", {"command": "mallee worktree new fix-empty-search --with claude --say 'make an empty search return nothing, and test it'", "description": "A worktree for the fix"}, str(HOME / "code/sydney"))
         .tool("Bash", {"command": "mallee sub start codex --worktree results-page 'add src/results.js that renders search results as text, with a test'", "description": "Codex drafts the results page"}, "s2 · codex · ~/code/perth")
         .tool("Bash", {"command": "mallee sub wait s2 --timeout 540", "description": "Wait for codex"}, "s2 codex replied: Added src/results.js and test/results.test.js; npm test passes (3 tests).")
+        .tool("Agent", {"description": "Check how the cart counts items", "subagent_type": "Explore", "prompt": "Read src/cart.js and say how items are counted."},
+              "count() sums each item's qty; total() multiplies price by qty. Neither checks for a negative qty.")
+        .you("[mallee] what your subs came to, while you were at rest:\n\n[s2] results-page codex replied:\nAdded src/results.js and test/results.test.js; npm test passes (3 tests).\n\n[s3] search-docs agy asks:\nShould the README show the empty-query rule?\nanswer it (about its task): mallee sub answer s3 <number>\n\n[s4] cart-check grok ended: it stopped before finishing")
         .says("Both are done:\n\n- **sydney** (`fix-empty-search`): claude made an empty query return nothing and added a test. 2 tests pass.\n- **perth** (`results-page`): codex added `src/results.js` and its test. 3 tests pass.\n\nReview each with **Ctrl+Z W**, open the worktree, then **Ctrl+R**. Nothing is pushed.")
         .took(212000).write())
 
@@ -324,7 +328,7 @@ def review():
 
 @scene
 def koala():
-    s = Screen(HOME / "config/mallee/agent", "claude", "--thread", "k0a1a000-orchestrate"); s.wait("Nothing is pushed"); s.shot("koala"); return s
+    s = Screen(HOME / "config/mallee/agent", "claude", "--thread", "k0a1a000-orchestrate"); s.wait("Both are done"); s.shot("koala"); return s
 
 @scene
 def chat():
