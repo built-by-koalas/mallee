@@ -977,7 +977,7 @@ def layout(root: Path):
     t.expect("Layout · preview")
     t.keys("End")
     t.expect("Background")
-    t.keys("Right")
+    t.keys("Left")
     t.expect("solid")
     solid = "\033[48;2;24;30;37m"
     assert solid in t.tmux("capture-pane", "-pe", "-t", t.target)
@@ -1214,6 +1214,74 @@ done
     assert after.count("claude:command") == 1 and after.index("[canvas.event]") < after.index("claude:command") < after.index("[chat]"), after
     assert subprocess.check_output([BIN, "layout", "show"], env=environment(home), text=True) == after
     print("PASS  agent updates Canvas, runs layout test from its own pane and preserves the draft and settings")
+
+
+def review_change(root: Path):
+    from tui_terminal import prepare
+    home, repo, _, agent = prepare(root, "pi")
+    agent.write_text('#!/bin/sh\nprintf "%s\\n" "$MALLEE_REVIEW_AGENT" "$MALLEE_REVIEW_AUTHOR" "$@" > "$HOME/task"\nexec sleep 60\n')
+    agent.chmod(0o700)
+    def git(*args):
+        subprocess.run(["git", *args], cwd=repo, env=environment(home), check=True)
+    git("init", "-q", "-b", "main")
+    (repo / "fruit").write_text("apples\n")
+    git("add", "fruit")
+    git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "base")
+    (repo / "fruit").write_text("pears\n")
+    return home, repo
+
+
+def review_pass(root: Path):
+    home, repo = review_change(root)
+    t = Terminal(home, cwd=repo)
+    t.expect("More ▾")
+    t.keys("C-r")
+    t.expect("working tree")
+    t.keys("R")
+    t.expect("first pass · choose agent")
+    t.tmux("resize-window", "-t", t.target, "-x", "80", "-y", "10")
+    t.keys("j", "j", "j", "j", "j")
+    t.expect("grok")
+    t.keys("Escape")
+    t.expect("READ NEXT", absent="choose agent")
+    t.keys("Tab")
+    t.expect("pears")
+    assert not (home / "task").exists()
+    # The review on screen is still the working tree, even when another becomes current.
+    subprocess.check_output([BIN, "review", "open", "-r", "HEAD..HEAD"], cwd=repo, env=environment(home))
+    t.keys("R", "j", "j", "Enter")
+    t.expect("pi started")
+    task = (home / "task").read_text().splitlines()
+    expected = subprocess.check_output([BIN, "review", "-t", "worktree", "pass"], cwd=repo, env=environment(home), text=True)
+    assert task[:2] == ["1", "pi"] and task[-1] == expected.strip(), task
+    assert not (home / "unexpected-agent").exists()
+    # The other scripted agents exit immediately. Surface the failure in the pane.
+    t.keys("R", "j", "Enter")
+    t.expect("codex ended as it started")
+    print("PASS  cancel a first pass, start the chosen agent on the displayed review and show launch failures")
+
+
+def review_split(root: Path):
+    home, repo = review_change(root)
+    def open_diff(user, name, split):
+        t = Terminal(user, name, cwd=repo)
+        t.expect("More ▾")
+        t.keys("C-r")
+        t.expect("working tree")
+        t.keys("Tab")
+        screen = t.expect("pears")
+        old = next(line for line in screen.splitlines() if "apples" in line)
+        assert ("pears" in old) == split, screen
+        return t
+    first = open_diff(home, "first", False)
+    first.keys("s", "H")
+    first.expect("READ NEXT")
+    open_diff(root / "lab", "other", False)
+    second = open_diff(home, "second", True)
+    second.keys("s", "H")
+    second.expect("READ NEXT")
+    open_diff(home, "third", False)
+    print("PASS  side by side and back to one stream across sessions, private to each person")
 
 
 def review_layout(root: Path):
@@ -2154,7 +2222,7 @@ for check in (lambda r: agent_menu(r, "claude", "chrome", "❯"),
               lambda r: agent_menu(r, "agy", "artifact", ">"),
               lambda r: servers(r, "claude"), lambda r: servers(r, "codex"),
               shortcuts, palette, canvas, menus, stats, recovery, spacing, split_inbox, lambda r: split_inbox(r, True), remote_inbox, layout, thread_config,
-              live_layout_request, review_layout, action_keys, long_question, late_thread, hook_health, interrupted_layout, checkout_branch, branch_stack, places, toolbar, exercise, create, inbox):
+              live_layout_request, review_layout, review_pass, review_split, action_keys, long_question, late_thread, hook_health, interrupted_layout, checkout_branch, branch_stack, places, toolbar, exercise, create, inbox):
     with tempfile.TemporaryDirectory(prefix="mallee-projects-", dir="/tmp") as directory:
         root = Path(directory).resolve()
         path = os.environ["PATH"]

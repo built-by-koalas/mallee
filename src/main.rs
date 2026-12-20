@@ -41,7 +41,7 @@ enter sends, and steers it while it works · alt enter waits for its turn to end
 ⌃Q by default, then c new tab · p/n previous/next · l last · | right · - down · arrows move · z zoom · b sidebar · e enter sidebar · f focus tree · v agent terminal\n\
 ⌃L Inbox · ↑↓ and enter choose an answer · space toggles checkboxes · ⌃Z L conversations · ⌃Z D recover draft · ⌃Z R reconnect\n\
 esc stops it · ⌃G reads it (v chooses, y copies, c comments, m remembers) · ⌃S its subs · ⌃F forks its thread to a sub · ⌃←→ goes between it and them · ⌃O tool calls · ⌃T thinking · ⌃\\ its own screen and back\n\
-⌃R review (here: files, diff and findings by vim's keys; p picks a review or pull request; /fix sends what it found) · ⌃⌥H the chat, ⌃⌥L the review · ⌃P the / menu · F2 the next model you used · @ a file · ⌃Z then: p projects · w worktrees · n new worktree · j jobs · s stack · b toggle sidebar · e focus sidebar · v review · a agent · m model · o own screen · q queue · ? this\n\
+⌃R review (O pick a review or pull request · R first pass · s side by side · /fix send findings) · ⌃⌥H the chat, ⌃⌥L the review · ⌃P the / menu · F2 the next model you used · @ a file · ⌃Z then: p projects · w worktrees · n new worktree · j jobs · s stack · b toggle sidebar · e focus sidebar · v review · a agent · m model · o own screen · q queue · ? this\n\
 Branch stack · ↑↓ select · Enter switch · n new layer · i insert · r restack · v review · p copy PR commands · x twice take out · Esc back\n\
 ⌃C clears, stops, or twice quits · PgUp/PgDn scroll";
 
@@ -5284,6 +5284,12 @@ impl App {
         if let Some(r) = self.review.as_mut().filter(|_| !self.on_agent) {
             match r.key(key) {
                 review::Out::Stay => {}
+                review::Out::Pass => r.pick_reviewer(&self.session.agents),
+                review::Out::Split => {
+                    if let Err(e) = tui::replace("review-diff", if r.split { b"split\n" } else { b"unified\n" }) {
+                        r.note = format!("could not save diff layout: {e}");
+                    }
+                }
                 review::Out::Leave => {
                     let open = r.open_count();
                     let key = self.keys.hint("ctrl-r", "reopen review");

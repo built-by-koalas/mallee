@@ -4,7 +4,7 @@ Mallee has code review built in: the files, the diff and findings, next to the c
 
 ## Open a review
 
-Press **Ctrl+R**. It reviews the uncommitted changes in this checkout. **p** picks another review or a pull request.
+Press **Ctrl+R**. It reviews the uncommitted changes in this checkout. **O** picks another review or a pull request.
 
 ![Review beside the conversation](screens/review.png)
 
@@ -28,7 +28,8 @@ Move as you would in vim:
 | **J** **K** | Next or previous file |
 | **n** **N** | Next or previous finding |
 | **]h** **[h**, **]f** **[f** | Next or previous change, file |
-| **s** | Old and new side by side, each removed line beside the one that replaced it; **s** again for one stream |
+| **R** | Choose an agent for a first pass. **Enter** starts it on the review in front of you. **Esc** cancels. |
+| **s** | Switch between one stream and side by side. Mallee remembers your choice across sessions. |
 | **F** | Send the findings to the agent to fix |
 | **q** or **Esc** | Leave the review |
 

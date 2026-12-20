@@ -5012,6 +5012,7 @@ fn shortcut_rows(keys: &crate::keys::Keys, query: &str, w: u16) -> Vec<Line<'sta
     group("Read thread", &[("Start reading", "ctrl-g"), ("Scroll", "pageup / pagedown"), ("First / last", "gg / G"),
         ("Find", "/"), ("Next / previous match", "n / N"), ("Fold details", "tab"), ("Select / copy", "v / y"), ("Comment / remember", "c / m"), ("Return to draft", "esc")], true);
     group("Review", &[("Chat / review focus", "ctrl-alt-h / ctrl-alt-l"), ("Pick review or PR", "O"),
+        ("First pass by an agent", "R"), ("Toggle side by side", "s"),
         ("Review home", "H"), ("Comment type", "ctrl-t"), ("Comment severity", "ctrl-g"),
         ("Comment", "c"), ("Resolve / reopen", "r / o"), ("Fix finding", "x"), ("Send findings", "/fix")], true);
     rows

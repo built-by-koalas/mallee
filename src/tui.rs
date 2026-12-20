@@ -355,10 +355,12 @@ fn lock_layout(text: &str) -> Result<fs::File, String> {
     Ok(lock)
 }
 
-fn replace(name: &str, data: &[u8]) -> Result<(), String> {
+pub(crate) fn replace(name: &str, data: &[u8]) -> Result<(), String> {
     let file = config_file(name);
     if file.is_symlink() { return Err(format!("Edit the linked {name} directly")); }
-    let mut tmp = tempfile::NamedTempFile::new_in(file.parent().unwrap()).map_err(|e| e.to_string())?;
+    let dir = file.parent().unwrap();
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
     tmp.write_all(data).map_err(|e| e.to_string())?;
     tmp.persist(file).map_err(|e| e.error.to_string())?;
     Ok(())
