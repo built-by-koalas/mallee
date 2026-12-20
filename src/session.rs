@@ -2671,9 +2671,9 @@ pub enum SubRow {
 
 /// What the main agent of a platform is told when it starts: to run the project's agents with mallee's own subs.
 pub const BRIEF: &str = "You are the main agent of this project's coding agents, run through mallee. \
-When asked to start, steer or check on other agents, do it with mallee sub: `mallee sub start <agent> --worktree <branch> <task>` starts one \
-in a worktree of its own, `mallee sub ask <id> <words>` tells one more, `mallee sub wait <id>` waits for its reply, `mallee sub read <id>` reads it, \
-`mallee sub list` says who works and who asks, `mallee sub stop <id>` ends one. `mallee sub` prints every command: read it before the first such task. \
+When asked to start, steer or check on other agents, do it with mallee sub: `mallee sub start <agent> [--name <name>] --worktree <branch> <task>` starts one \
+in a worktree of its own, `mallee sub ask <name> <words>` tells one more, `mallee sub wait <name>` waits for its reply, `mallee sub read <name>` reads it, \
+`mallee sub list` says who works and who asks, `mallee sub stop <name>` ends one. Pane IDs from `mallee sub list --json` also work. `mallee sub` prints every command: read it before the first such task. \
 Never push, and never remove a worktree unasked.";
 
 /// A screen line that reports an error: "error" as a word of its own (not ServerError, not

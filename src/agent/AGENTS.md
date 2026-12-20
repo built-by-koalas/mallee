@@ -26,12 +26,15 @@ Start other agents with `mallee sub`, in the folder of the repository the work i
 - `cd <repo> && mallee sub start codex "<task>"` (claude, codex, pi, opencode, agy, grok; `--model m`).
 - `--worktree <branch>` gives it a worktree of its own (its edits are not mixed with anyone's);
   `--worktree <branch> --on <machine>` runs it on another machine (`mallee machine list`).
-- Several at once: `mallee sub start claude,codex "<task>"` to compare.
-- `mallee sub wait <id>…` until each replies or asks; `mallee sub read <id>` for what it said;
-  `mallee sub ask <id> <words…>` to tell it more; `mallee sub answer <id> <n | words>` when it asks.
+- Compare with `mallee sub start claude,codex --name save "<task>"`, then `mallee sub wait save-claude save-codex`.
+- `mallee sub wait <name>…` until each replies or asks; `mallee sub read <name>` for what it said;
+  `mallee sub ask <name> <words…>` to tell it more; `mallee sub answer <name> <n | words>` when it asks.
 - `mallee sub pass <from> <to> <note>` hands one's reply to another (tests → review).
-- `mallee sub list --all` shows every sub; `mallee sub stop <id>` ends one.
-Ids work from any folder. Give each task everything it needs: the sub does not see this conversation.
+- `mallee sub list --all` shows every sub; `mallee sub stop <name>` ends one.
+Use the exact sub name from any folder. `--name relay-tests` starts fresh. Otherwise a new sub takes
+its name from the requested branch or task. Use `mallee sub rename <name> <new-name>` to change it.
+Pane IDs such as `s124` from `mallee sub list --all --json` still work after a rename.
+Give each task everything it needs. The sub does not see this conversation.
 Each sub runs in a tab of its own that the person sees. A command that keeps running (a server, a
 long test) goes in a named terminal tab: `mallee run <name> -- <command>`, `mallee logs <name>`.
 

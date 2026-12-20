@@ -56,24 +56,28 @@ conversation, in your folder. The person sees each sub (⌃S in mallee), can ope
 answer what it asks. Drive subs from your shell:
 
 ```
-mallee sub start <agent> [--model m] [--effort e] [--new] [--worktree <branch>] "<task>"   # → its id, e.g. s12
-mallee sub wait [<id>…] [--timeout s]    # blocks until each replies, or one asks (back at once); prints what it said
-mallee sub ask <id> "<more>"              # its next turn; it remembers the conversation
-mallee sub answer <id> <n | words>        # answer what it asks (an option's number, or words; 1 3 ticks several)
-mallee sub start claude,codex,agy "<task>"   # the same task to several, to compare their replies
+mallee sub start <agent> [--name <name>] [--model m] [--effort e] [--new] [--worktree <branch>] "<task>"   # prints its name, e.g. save-tests
+mallee sub wait [<name>…] [--timeout s]    # blocks until each replies, or one asks (back at once); prints what it said
+mallee sub ask <name> "<more>"              # its next turn; it remembers the conversation
+mallee sub answer <name> <n | words>        # answer what it asks (an option's number, or words; 1 3 ticks several)
+mallee sub start claude,codex --name save "<task>"   # compare save-claude and save-codex
+mallee sub rename <name> <new-name>
 mallee sub pass <from> <to> "<note>"      # one sub's last reply to another as its next turn
-mallee sub board [add "<task>" | give <n> <id> | take [n] | done <n> "<what it came to>"]   # shared tasks
+mallee sub board [add "<task>" | give <n> <name> | take [n] | done <n> "<what it came to>"]   # shared tasks
 mallee thread search <words> | show <id> | fork <id> [--agent a] "<task>"   # past conversations, every agent's
-mallee sub read <id>  ·  mallee sub list  ·  mallee sub stop <id>
+mallee sub read <name>  ·  mallee sub list  ·  mallee sub stop <name>
 ```
 
-Agents: claude, codex, agy, grok, opencode, pi (`mallee sub start` says which are there).
+Pick claude, codex, agy, grok, opencode or pi. Use the exact live name from any checkout.
+`--name save-tests` starts fresh. Otherwise the branch or task supplies the name on a new sub.
+Every command also accepts the pane ID (e.g. s124) from `mallee sub list --all --json`.
+Use the ID for delayed commands because a rename or stop releases the name.
 `mallee sub` talks to mallee's tmux: where your shell is sandboxed, run it outside the sandbox (ask for
 that if you must) from the first call.
 
 ## How to work with them
 
-- **Several parts: use the board.** `mallee sub board add` each part, then `mallee sub board give <n> <id>`
+- **Several parts: use the board.** `mallee sub board add` each part, then `mallee sub board give <n> <name>`
   to a sub; it is told the task and to run `mallee sub board done <n> "<one line>"` when it ends. Given a
   board task yourself, as a sub, do mark it done that way. The person sees the board beside the chat.
 - **When a sub asks.** mallee says whether it is about its task or a permission. About its task: answer it
@@ -96,7 +100,7 @@ that if you must) from the first call.
   here; `mallee sub stop` takes the worktree away if it left nothing there, else says how to merge it.
 - **Reuse.** `start` gives the task to an idle sub of that agent (its conversation goes on); `--new`
   starts a fresh one. Stop subs you are done with.
-- **Waiting.** Short work: `mallee sub wait <id>` (it returns after 540 s at most; your shell tool
+- **Waiting.** Short work: `mallee sub wait <name>` (it returns after 540 s at most; your shell tool
   may stop sooner, so pass `--timeout`). Long work: start it and end your turn: mallee tells you what
   each sub came to, in a message starting `[mallee]`, once you are at rest.
 - **Questions.** When `wait` says a sub asks (a permission, a folder to trust, a choice), answer it
