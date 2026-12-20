@@ -57,6 +57,24 @@ fn follower_lock() -> std::io::Result<std::fs::File> {
     Ok(file)
 }
 
+// Keep a complete input sequence (including its draft check and delayed Enter) indivisible.
+// The independent phone lease never replaces a desktop follower. Both die with their process.
+pub(crate) fn pane_lock(pane: &str, purpose: &str) -> Result<Option<std::fs::File>, String> {
+    let dir = crate::config_file("locks");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let file = std::fs::File::options().write(true).create(true).truncate(false)
+        .open(dir.join(format!("{purpose}-{}", crate::hex(pane.as_bytes())))).map_err(|e| e.to_string())?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+pub(crate) fn input(pane: &str) -> Result<std::fs::File, String> {
+    pane_lock(pane, "input")?.ok_or_else(|| "Another input is being delivered. Check the conversation and try again.".into())
+}
+
 pub(crate) fn claim(pane: &str, project: Option<&std::path::Path>) -> Result<bool, String> {
     if project.is_none() && matches!(under(), Mux::Rex | Mux::Ghostty) { return Ok(true); }
     let _lock = follower_lock().map_err(|e| format!("Claim agent: {e}"))?;
@@ -300,6 +318,11 @@ pub fn keys(pane: &str, keys: &[&str]) -> Result<(), String> {
 
 /// Types a message into the agent and sends it.
 pub fn say(pane: &str, agent: &str, text: &str) -> Result<(), String> {
+    let _input = input(pane)?;
+    say_locked(pane, agent, text)
+}
+
+pub(crate) fn say_locked(pane: &str, agent: &str, text: &str) -> Result<(), String> {
     let mux = under();
     if mux == Mux::Tmux { tmux::check_draft(pane, agent)?; }
     mux.say(pane, agent, text)

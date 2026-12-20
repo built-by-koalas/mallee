@@ -445,11 +445,19 @@ exec sleep 60
     pane = (home / "coordinator.pane").read_text()
     phone = [tui_terminal.BIN, "connect", "--koala", "--agent", "claude"]
     request = json.dumps(dict(id=1, method="reconnect", params=dict(id="coordinator", pane=pane)))
-    for folder, code in [(blank, "occupied"), (checkout, "gone")]:
+    mux = ["tmux", "-S", env["MALLEE_MUX_TMUX_SOCKET"]]
+
+    def owner():
+        return subprocess.check_output([*mux, "display", "-pt", pane, "#{@mallee_follower}"], env=env, text=True).strip()
+
+    desktop = owner()
+    assert desktop
+    for folder, code in [(blank, None), (checkout, "gone")]:
         output = subprocess.check_output([*phone, "--new"], input=request + "\n", cwd=folder, env=env, text=True, timeout=10)
         replies = [row for row in map(json.loads, output.splitlines()) if isinstance(row, dict) and row.get("id") == 1]
-        assert len(replies) == 1 and replies[0].get("error") and replies[0].get("code") == code, replies
-    print("PASS  phone reconnect distinguishes an occupied koala from a different project")
+        assert len(replies) == 1 and replies[0].get("code") == code and (replies[0].get("result") is True) == (code is None), replies
+        assert owner() == desktop
+    print("PASS  a phone can rejoin a desktop koala without taking ownership or crossing projects")
     for method in ("open", "attach"):
         switch = json.dumps(dict(id=1, method=method, params=dict(id="coordinator", pane=pane)))
         output = subprocess.check_output([*phone, "--new"], input=switch + "\n", cwd=blank, env=env, text=True, timeout=10)
@@ -458,21 +466,20 @@ exec sleep 60
     print("PASS  desktop open and attach cannot steal a koala pane")
 
     # A koala started before project tags existed must still be joinable on upgrade.
+    subprocess.run([*mux, "set-option", "-pu", "-t", pane, "@mallee_koala_project"], env=env, check=True)
+    output = subprocess.check_output(phone, input="", cwd=blank, env=env, text=True, timeout=10)
+    assert json.loads(output.splitlines()[1])["pane"] == pane and owner() == desktop, output
+    print("PASS  automatic join prefers the untagged desktop and leaves it in charge")
     other.keys("/quit", "Enter")
-    mux = ["tmux", "-S", env["MALLEE_MUX_TMUX_SOCKET"]]
     for _ in range(100):
         if other.target not in other.tmux("list-sessions", "-F", "#{session_name}").splitlines():
             break
         time.sleep(.05)
     else:
         raise AssertionError("koala terminal did not close")
-    subprocess.run([*mux, "set-option", "-pu", "-t", pane, "@mallee_koala_project"], env=env, check=True)
     output = subprocess.check_output(phone, input="", cwd=blank, env=env, text=True, timeout=10)
     assert json.loads(output.splitlines()[1])["pane"] == pane, output
     print("PASS  an upgraded client finds the untagged koala")
-
-    def owner():
-        return subprocess.check_output([*mux, "display", "-pt", pane, "#{@mallee_follower}"], env=env, text=True).strip()
 
     for reconnect in (True, False):
         args = phone + (["--new"] if reconnect else [])

@@ -115,6 +115,11 @@ pub(crate) fn current(pane: &str, agent: &str, expected: &Asks) -> Result<Asks, 
 
 /// Re-read the pane just before sending. Never type a stale choice into the agent's next prompt.
 pub fn reply(pane: &str, agent: &str, expected: &Asks, reply: &Reply) -> Result<(), String> {
+    let _input = crate::mux::input(pane)?;
+    reply_locked(pane, agent, expected, reply)
+}
+
+pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Reply) -> Result<(), String> {
     if agent == "codex" && takes_note(expected) { return codex::reply(pane, expected, reply); }
     let current = || current(pane, agent, expected);
     let mut a = current()?;
@@ -137,7 +142,7 @@ pub fn reply(pane: &str, agent: &str, expected: &Asks, reply: &Reply) -> Result<
             }
             crate::mux::keys(pane, &[&key])?;
             std::thread::sleep(Duration::from_millis(400));
-            return crate::mux::say(pane, agent, text);
+            return crate::mux::say_locked(pane, agent, text);
         }
         Reply::Words(text) => {
             let n = own_key(&a, agent).and_then(|k| k.parse::<u64>().ok()).ok_or("No write-in choice")?;
@@ -264,7 +269,10 @@ pub fn answer(pane: &str, agent: &str, n: u64) -> Result<(), String> {
 }
 
 pub(crate) fn pick(pane: &str, agent: &str, a: &Asks, n: u64) -> Result<(), String> {
-    if !a.ticked.is_empty() { return toggle(pane, agent, a, n); }
+    if !a.ticked.is_empty() {
+        let _input = crate::mux::input(pane)?;
+        return toggle(pane, agent, a, n);
+    }
     reply(pane, agent, a, &Reply::Choices(vec![n]))
 }
 
@@ -277,6 +285,7 @@ fn toggle(pane: &str, agent: &str, a: &Asks, n: u64) -> Result<(), String> {
 
 /// Sends what is ticked in a multi-select on the pane.
 pub fn submit(pane: &str) -> Result<(), String> {
+    let _input = crate::mux::input(pane)?;
     let mux = crate::mux::under();
     mallee_driver::asks::submit(|| mux.capture(pane), |k| mux.keys(pane, k))
 }
