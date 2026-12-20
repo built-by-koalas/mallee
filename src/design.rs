@@ -19,8 +19,8 @@
 //! next opened. A write made from an older version than the design's is refused. A comment anchors to an
 //! element by a mark mallee adds only to commented elements (`data-c="c7"`); when that element is gone the
 //! comment stays on its frame, detached.
-use crate::notes::{Staged, checked, hash, now, place, stage};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use crate::notes::{checked, database, hash, now, place, take_in};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -183,10 +183,7 @@ pub struct Designs {
 impl Designs {
     /// The designs in `dir`, files changed outside mallee taken in first.
     pub fn open(dir: &Path) -> Result<Self, String> {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let db = Connection::open(dir.join("designs.db")).map_err(|e| e.to_string())?;
-        db.busy_timeout(std::time::Duration::from_secs(10)).map_err(|e| e.to_string())?;
-        db.pragma_update(None, "journal_mode", "WAL").map_err(|e| e.to_string())?;
+        let db = database(dir, "designs.db")?;
         db.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
         let mut designs = Designs { dir: dir.to_path_buf(), db };
         designs.take_in()?;
@@ -198,49 +195,11 @@ impl Designs {
         self.dir.join(format!("{slug}.mled"))
     }
 
-    /// Each .mled here against what the database last wrote of it, as notes do: one changed outside mallee is a
-    /// new version by "file"; one put back to an older version of mallee's own is written again; one gone is
-    /// taken out, its history kept.
     fn take_in(&mut self) -> Result<(), String> {
-        let mut files = Vec::new();
-        let mut dirs = vec![self.dir.clone()];
-        while let Some(d) = dirs.pop() {
-            for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
-                let p = e.path();
-                let name = e.file_name().to_string_lossy().into_owned();
-                if name.starts_with('.') { continue; }
-                if p.is_dir() { dirs.push(p); } else if let Some(stem) = name.strip_suffix(".mled") {
-                    let rel = p.parent().and_then(|par| par.strip_prefix(&self.dir).ok()).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
-                    let slug = if rel.is_empty() { stem.to_string() } else { format!("{rel}/{stem}") };
-                    if checked(&slug).is_ok() { files.push((slug, p)); }
-                }
-            }
-        }
-        let dir = self.dir.clone();
-        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
-        let mut staged = Vec::new();
-        for (slug, path) in &files {
-            let Ok(bytes) = std::fs::read(path) else { continue };
-            let h = hash(&bytes);
-            let row: Option<(String, i64)> = tx.query_row("SELECT file_hash, deleted FROM designs WHERE slug = ?1", [slug], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(|e| e.to_string())?;
-            if row.as_ref().is_some_and(|(stored, deleted)| *stored == h && *deleted == 0) { continue; }
-            let mallees_own: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM history WHERE slug = ?1 AND file_hash = ?2)", params![slug, h], |r| r.get(0)).map_err(|e| e.to_string())?;
-            if mallees_own && row.as_ref().is_some_and(|(_, deleted)| *deleted == 0) {
-                if let Some(d) = get(&tx, slug)? { staged.push(stage(dir.join(format!("{slug}.mled")), &d.html)?); }
-                continue;
-            }
-            staged.push(save(&tx, &dir, slug, String::from_utf8_lossy(&bytes).into_owned(), "file", None)?.1);
-        }
-        let live: Vec<String> = {
-            let mut q = tx.prepare("SELECT slug FROM designs WHERE deleted = 0").map_err(|e| e.to_string())?;
-            q.query_map([], |r| r.get(0)).map_err(|e| e.to_string())?.flatten().collect()
-        };
-        for slug in live.iter().filter(|s| !files.iter().any(|(f, _)| f == *s)) {
-            tx.execute("UPDATE designs SET deleted = 1 WHERE slug = ?1", [slug]).map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM search WHERE slug = ?1", [slug]).map_err(|e| e.to_string())?;
-        }
-        tx.commit().map_err(|e| e.to_string())?;
-        place(staged)
+        take_in(&mut self.db, &self.dir, "designs", ".mled", |tx, slug, html| {
+            save(tx, &self.dir, slug, html, "file", None)?;
+            Ok(())
+        })
     }
 
     /// A design written (made, or its next version): from `base` when given, refused if it has moved on
@@ -255,11 +214,9 @@ impl Designs {
                 return Err(format!("frame {} is in the header but no element has data-frame=\"{}\"", f.name, f.name));
             }
         }
-        let dir = self.dir.clone();
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
-        let (d, staged) = save(&tx, &dir, slug, html, by, base)?;
+        let d = save(&tx, &self.dir, slug, html, by, base)?;
         tx.commit().map_err(|e| e.to_string())?;
-        place(vec![staged])?;
         Ok(d)
     }
 
@@ -301,7 +258,6 @@ impl Designs {
     /// first time (a new version by `by`); a later comment on it shares the mark.
     pub fn comment(&mut self, slug: &str, frame: &str, path: &[usize], text: &str, by: &str, base: i64) -> Result<i64, String> {
         self.take_in()?;
-        let dir = self.dir.clone();
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
         let d = get(&tx, slug)?.ok_or_else(|| format!("no design {slug}"))?;
         if d.version != base { return Err(format!("{slug} is at version {} now, not {base}: look again, then comment", d.version)); }
@@ -310,17 +266,15 @@ impl Designs {
         let has = attr(&d.html[el.start..el.end], "data-c").map(str::to_string);
         tx.execute("INSERT INTO comments(slug, frame, mark, text, by, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![slug, frame, has.clone().unwrap_or_default(), text, by, now()]).map_err(|e| e.to_string())?;
         let id = tx.last_insert_rowid();
-        let mut staged = vec![];
         if has.is_none() {
             // c<its id>, unless the file already has that mark (one written by hand, or copied)
             let taken = marks(&d.html);
             let mark = (id..).map(|n| format!("c{n}")).find(|m| !taken.contains(m)).unwrap_or_default();
             tx.execute("UPDATE comments SET mark = ?1 WHERE id = ?2", params![mark, id]).map_err(|e| e.to_string())?;
             let html = format!("{} data-c=\"{mark}\"{}", &d.html[..el.name_end], &d.html[el.name_end..]);
-            staged.push(save(&tx, &dir, slug, html, by, Some(base))?.1);
+            save(&tx, &self.dir, slug, html, by, Some(base))?;
         }
         tx.commit().map_err(|e| e.to_string())?;
-        place(staged)?;
         Ok(id)
     }
 
@@ -349,8 +303,8 @@ fn get(db: &Connection, slug: &str) -> Result<Option<Design>, String> {
         |r| Ok(Design { slug: r.get(0)?, html: r.get(1)?, version: r.get(2)?, by: r.get(3)?, at: r.get(4)? })).optional().map_err(|e| e.to_string())
 }
 
-/// The next version of a design, in the database (not yet committed) and staged as its file.
-fn save(tx: &Connection, dir: &Path, slug: &str, html: String, by: &str, base: Option<i64>) -> Result<(Design, Staged), String> {
+/// The next version of a design, in the database (not yet committed) and in its file.
+fn save(tx: &Transaction<'_>, dir: &Path, slug: &str, html: String, by: &str, base: Option<i64>) -> Result<Design, String> {
     let was: Option<i64> = tx.query_row("SELECT version FROM designs WHERE slug = ?1", [slug], |r| r.get(0)).optional().map_err(|e| e.to_string())?;
     if let (Some(base), Some(v)) = (base, was) && base != v {
         return Err(format!("{slug} is at version {v} now, not {base}: read it again, then write"));
@@ -366,8 +320,8 @@ fn save(tx: &Connection, dir: &Path, slug: &str, html: String, by: &str, base: O
         tx.execute("INSERT INTO search(slug, html) VALUES (?1, ?2)", params![slug, d.html])?;
         Ok::<_, rusqlite::Error>(())
     })().map_err(|e| e.to_string())?;
-    let staged = stage(dir.join(format!("{slug}.mled")), &d.html)?;
-    Ok((d, staged))
+    place(dir, &format!("{slug}.mled"), &d.html)?;
+    Ok(d)
 }
 
 #[cfg(test)]
