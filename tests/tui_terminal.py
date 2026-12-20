@@ -96,11 +96,14 @@ def personal_flow(root: Path):
         copied = subprocess.check_output([BIN, name, "show"], text=True, env=environment(home), timeout=5)
         assert copied.split("\n", 1)[1] == current, f"Effective {name} did not round-trip"
     agent.write_text(r'''#!/usr/bin/env python3
-import os, time, tty
+import os, subprocess, time, tty
 from pathlib import Path
 print("? for shortcuts\n❯ ", flush=True)
 assert input() == "Test my settings"
 tty.setraw(0)
+# This picker redraws after a digit and needs Enter, like a hooked permission request.
+for key, value in (("permission", "sample"), ("state", "asks")):
+    subprocess.run(["tmux", "-S", os.environ["MALLEE_MUX_TMUX_SOCKET"], "set", "-pt", os.environ["TMUX_PANE"], "@mallee_" + key, value], check=True)
 def ask(n):
     os.write(1, ("\033[2J\033[HWhich sample?\r\n" + ("❯" if n == 1 else " ") + " 1. Sample A\r\n"
                  + ("❯" if n == 2 else " ") + " 2. Sample B\r\nEnter to select · ↑/↓ to navigate · Esc to cancel").encode())

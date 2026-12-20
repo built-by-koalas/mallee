@@ -106,6 +106,8 @@ for words in sys.stdin:
             subprocess.run(["tmux", "set", "-p", "-t", pane, "@mallee_" + key, value], check=True)
         def show(ready):
             basic = "❯ 1. Basic\n  2. All\nEnter to select · ↑/↓ to navigate · Esc to cancel"
+            if words.strip() == "raw-again" and not ready:
+                basic = "  1. Basic\n❯ 2. All\nEnter to select · ↑/↓ to navigate · Esc to cancel"
             boxes = ("  1. [✔] Core\n  2. [✔] Bench\n❯ Submit" if ready else
                      "❯ 1. [✔] Core\n  2. [ ] Bench\n  Submit")
             options = boxes + "\n↑/↓ to navigate · space to toggle · esc to cancel" if words.strip() == "multi" else basic
@@ -124,10 +126,14 @@ for words in sys.stdin:
         tag("state", "done")
         print("\033[2J\033[H", end="")
     if words.strip() == "ask":
+        import termios, tty
+        previous = termios.tcgetattr(0)
+        tty.setcbreak(0)
         for key, value in [("state", "asks"), ("permission", "first")]:
             subprocess.run(["tmux", "set", "-p", "-t", pane, "@mallee_" + key, value], check=True)
         print("\033[2J\033[HWhich build?\n❯ 1. Basic\n  2. All\nEnter to select · ↑/↓ to navigate · Esc to cancel", flush=True)
-        (home / (cid + ".choice")).write_text(input())
+        (home / (cid + ".choice")).write_bytes(os.read(0, 1))
+        termios.tcsetattr(0, termios.TCSANOW, previous)
         subprocess.run(["tmux", "set", "-p", "-t", pane, "@mallee_state", "done"], check=True)
         print("\033[2J\033[H", end="")
     print("──────────\n❯ \n──────────\n? for shortcuts", flush=True)
@@ -383,7 +389,7 @@ fi
 
         desktop.keys("raw-again", "Enter")
         desktop.expect("Which build?")
-        desktop.keys("Enter")
+        desktop.keys("Up", "Enter")
         desktop_keys = home / (old + ".keys")
         for _ in range(100):
             if desktop_keys.exists() and desktop_keys.stat().st_size:
@@ -442,12 +448,19 @@ fi
         assert not (home / "draft.input").read_text() and (home / "stale.input").read_text() == "next\n"
         # An unfinished answer in a canonical tty must never combine with the phone's digit.
         options = r"\n".join(("❯ " if i == 1 else "  ") + str(i) + ". Build " + str(i) for i in range(1, 13))
-        p = extra(space, "line", r"""printf 'Which build?\n""" + options + r"""\nEnter to select · ↑/↓ to navigate · Esc to cancel\n'; cat > "$HOME/line" """)
+        p = extra(space, "line", r"""printf 'Which build?\n""" + options + r"""\nEnter to select · ↑/↓ to navigate · Esc to cancel\n'
+while ! test -f "$HOME/redraw"; do sleep .03; done
+printf '\r\033[2K'; cat > "$HOME/line" """)
         mux("set", "-pt", p, "@mallee_state", "asks")
         mux("set", "-pt", p, "@mallee_permission", "line-1")
         line = dict(agent="claude", pane=p, pid=int(mux("display", "-pt", p, "#{pane_pid}")), conv="line")
         mux("send-keys", "-t", p, "1")
         assert mux("display", "-pt", p, "#{cursor_x}") == "1"
+        (home / "redraw").touch()
+        for _ in range(40):
+            if mux("display", "-pt", p, "#{cursor_x}") == "0": break
+            time.sleep(.05)
+        else: raise AssertionError("canonical terminal did not redraw")
         assert phone.request("select", target=line).get("result")
         ask = phone.until(lambda r: r.get("target") == line and r.get("asks"))["asks"]
         assert len(ask["options"]) == 12 and ask["request"]
@@ -456,11 +469,12 @@ fi
         print("Answer with 1 already typed", combined, (home / "line").read_bytes())
 
         # A permission can replace the composer during paste, even before all options are drawn.
-        def paste_race(name, more):
+        def paste_race(name, more, keep=False):
             cmd = r"""stty -icanon -echo; printf '──────────\n❯ \n──────────\n'
 dd bs=1 count=5 of="$HOME/NAME.pasted" 2>/dev/null
-printf '\033[2J\033[HAllow this edit?\n❯ 1. Yes\nMORE'
+printf '\033[2J\033[HEDITORAllow this edit?\n❯ 1. Yes\nMORE'
 cat > "$HOME/NAME.approval" """.replace("NAME", name).replace("MORE", more)
+            cmd = cmd.replace("EDITOR", r"──────────\n❯ draft\n──────────\n" if keep else "")
             p = extra(space, name, cmd)
             race = dict(agent="claude", pane=p, pid=int(mux("display", "-pt", p, "#{pane_pid}")), conv=name)
             assert phone.request("select", target=race).get("result")
@@ -473,6 +487,7 @@ cat > "$HOME/NAME.approval" """.replace("NAME", name).replace("MORE", more)
 
         full = paste_race("paste-race", r"  2. No\nEnter to select · ↑/↓ to navigate · Esc to cancel\n")
         partial = paste_race("partial", "")
+        appended = paste_race("below", "", keep=True)
         p = extra(space, "echo", r"""printf '──────────\n❯ \n──────────\n'; cat > "$HOME/echo" """)
         echo = dict(agent="claude", pane=p, pid=int(mux("display", "-pt", p, "#{pane_pid}")), conv="echo")
         assert phone.request("select", target=echo).get("result")
@@ -490,7 +505,7 @@ cat > "$HOME/note" """
         ask = phone.until(lambda r: r.get("target") == note and r.get("asks"))["asks"]
         assert "error" in phone.request("answer", question=ask, target=note, text="Blue")
         print("Hookless note", ask["custom"], (home / "note").read_bytes())
-        assert full and partial and accepted.get("result") and (home / "echo").read_text() == words + "\n"
+        assert full and partial and appended and accepted.get("result") and (home / "echo").read_text() == words + "\n"
         assert "error" in combined and not (home / "line").read_bytes()
         assert (home / "note").stat().st_size == 0 and not ask["custom"]
         assert desktop_keys.read_bytes() == b"1" and claude.get("result")

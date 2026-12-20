@@ -359,9 +359,8 @@ pub fn as_asked(a: &mut Asks, questions: &[serde_json::Value]) {
     } else if candidates.len() > 1 && candidates.iter().any(|(_, q)| by_options(q)) {
         candidates.retain(|(_, q)| by_options(q));
     }
-    // A user can navigate between unfinished tabs without changing their completion marks.
-    if candidates.len() > 1 { candidates.retain(|(i, _)| !a.tabs.get(*i).is_some_and(|(_, done)| *done)); }
-    a.ambiguous_tab = a.tabs.len() > 1 && candidates.len() != 1 && a.tabs.iter().filter(|(_, done)| !done).count() != 1;
+    // A completed tab can be revisited without changing its check mark.
+    a.ambiguous_tab = a.tabs.len() > 1 && candidates.len() != 1;
     if a.ambiguous_tab { return; }
     let Some((at, q)) = candidates.first().copied() else { return };
     if at < a.tabs.len() {

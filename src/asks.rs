@@ -192,11 +192,11 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
         }
         // A digit may submit one question before a second, identical one appears.
         let mux = crate::mux::under();
-        let unchanged = a.numbered && request.is_none() && stable.is_none() && a.selected == n;
-        let before = unchanged.then(|| appearance(pane)).flatten();
+        let guard_redraw = a.numbered && request.is_none() && stable.is_none();
+        let before = guard_redraw.then(|| appearance(pane)).flatten();
         return mallee_driver::asks::answer(n, || mux.capture(pane), |keys| {
             let live = current()?;
-            if keys == ["Enter"] && unchanged && (before.is_none() || appearance(pane) != before) {
+            if keys == ["Enter"] && guard_redraw && (before.is_none() || appearance(pane) != before) {
                 return Err("The question redrew. Check the current choice in Terminal.".into());
             }
             // Horizontal and hotkey-only pickers have no cursor in the captured text.
@@ -274,6 +274,12 @@ fn matching_questions_stay_on_the_current_tab() {
     a.tab = 1;
     mallee_driver::asks::as_asked(&mut a, questions.as_array().unwrap());
     assert_eq!(a.tab, 1);
+    assert!(a.ambiguous_tab, "a completed tab may still be selected");
+    assert!(a.notes.is_empty());
+    a.text = "Server?".into();
+    let mut distinct = questions;
+    distinct[1]["question"] = json!("Server?");
+    mallee_driver::asks::as_asked(&mut a, distinct.as_array().unwrap());
     assert!(!a.ambiguous_tab);
     assert_eq!(a.notes, ["Server files"]);
     assert_ne!(first, changed);

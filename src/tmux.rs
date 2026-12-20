@@ -102,6 +102,7 @@ fn check_phone_prompt(agent: &str, screen: &str) -> Result<(), String> {
     let lines: Vec<_> = screen.lines().collect();
     let empty = editor(agent, &lines).is_some_and(|region| {
         if region.is_empty() || (region.start == 0 && agent != "opencode") { return false; }
+        if selector(&lines[region.end..]) { return false; }
         let body = &lines[region];
         match agent {
             "claude" | "codex" => occupied(body) == Some(false),
@@ -114,16 +115,22 @@ fn check_phone_prompt(agent: &str, screen: &str) -> Result<(), String> {
     if empty { Ok(()) } else { Err("Finish or clear the draft in Terminal before sending.".into()) }
 }
 
+// A permission menu can appear below the editor one row at a time.
+fn selector(lines: &[&str]) -> bool {
+    lines.iter().any(|line| plain_start(line.trim_start()).trim_start().starts_with(['❯', '›', '>']))
+}
+
 /// Only Enter into the editor that received this paste. Inspect the surrounding UI for
 /// approvals and login screens without mistaking the person's own words for either.
-pub(crate) fn after_paste(agent: &str, before: &str, after: &str, words: &str) -> Option<String> {
+pub(crate) fn after_paste(agent: &str, before: &str, after: &str, words: &str, canonical: bool) -> Option<String> {
     let same = |text: &str| text.split_whitespace().eq(words.split_whitespace());
-    if let Some(echo) = after.strip_prefix(before.trim_end()) && !echo.trim().is_empty() && same(echo) {
-        return Some(before.to_owned()); // A canonical tty echoes on the line below the prompt.
+    if canonical {
+        let echo = after.strip_prefix(before.trim_end())?;
+        return (!echo.trim().is_empty() && same(echo)).then(|| before.to_owned());
     }
     let mut lines: Vec<_> = after.lines().collect();
     let region = editor(agent, &lines)?;
-    if region.start == 0 && agent != "opencode" { return None; }
+    if (region.start == 0 && agent != "opencode") || selector(&lines[region.end..]) { return None; }
     let text = lines.drain(region).map(|line| match agent {
         "grok" => line.trim().trim_matches('│').trim(),
         "opencode" => line.trim_start().trim_start_matches('┃').trim(),
@@ -192,6 +199,10 @@ pub(crate) fn editor(agent: &str, lines: &[&str]) -> Option<std::ops::Range<usiz
     let end = lines.iter().rposition(|l| border(l).is_some())?;
     let bottom = border(lines[end]);
     let start = lines[..end].iter().rposition(|l| border(l) == bottom).map_or(0, |n| n + 1);
+    // Without a distinct prompt glyph an exact-width rule in a draft looks like its top edge.
+    if matches!(agent, "pi" | "agy") && lines[..start.saturating_sub(1)].iter().any(|l| border(l) == bottom) {
+        return None;
+    }
     Some(start..end)
 }
 
@@ -256,10 +267,15 @@ mod tests {
         ] {
             let before = prompt.replace('|', "");
             let after = prompt.replace('|', words);
-            let ui = after_paste(agent, &before, &after, words).unwrap_or_else(|| panic!("{agent}"));
+            let ui = after_paste(agent, &before, &after, words, false).unwrap_or_else(|| panic!("{agent}"));
             assert!(!crate::live::sign_in(&ui));
-            assert!(after_paste(agent, &before, &after, "other").is_none());
-            assert!(after_paste(agent, &before, "Allow this edit?\n❯ 1. Yes", words).is_none());
+            assert!(after_paste(agent, &before, &after, "other", false).is_none());
+            assert!(after_paste(agent, &before, "Allow this edit?\n❯ 1. Yes", words, false).is_none());
+            let interrupted = format!("{after}\nAllow this edit?\n❯ 1. Yes");
+            assert!(after_paste(agent, &before, &interrupted, words, false).is_none(), "{agent}");
+            let echo = format!("{before}\n{words}");
+            assert!(after_paste(agent, &before, &echo, words, false).is_none());
+            assert!(after_paste(agent, &before, &echo, words, true).is_some());
         }
     }
 
@@ -294,6 +310,8 @@ mod tests {
     fn a_short_rule_in_the_editor_does_not_hide_unsent_text() {
         assert!(check_phone_prompt("pi", "────────\nprivate\n──── notes\n \n────────").is_err());
         assert!(check_phone_prompt("pi", "────────\nprivate\n────\n \n────────").is_err());
+        assert!(check_phone_prompt("pi", "────────\nprivate\n────────\n \n────────").is_err());
+        assert!(check_phone_prompt("agy", "────────\n> private\n────────\n>\n────────").is_err());
     }
 
     #[test]

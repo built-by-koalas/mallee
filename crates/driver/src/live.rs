@@ -301,7 +301,11 @@ pub fn sign_in(screen: &str) -> bool {
     let tail: Vec<&str> = screen.lines().rev().filter(|l| !l.trim().is_empty()).take(14).collect();
     tail.iter().any(|l| {
         let l = l.to_lowercase();
-        l.contains("sign in with your") || l.contains("waiting for approval") || l.contains("please run /login") || l.contains("not authenticated") || l.contains("select login method")
+        let status = l.trim_start_matches(|c: char| !c.is_alphanumeric());
+        if l.trim_start().starts_with(['❯', '›', '>']) { return false; }
+        status.starts_with("sign in with your") || status.starts_with("waiting for approval") || l.contains("please run /login")
+            || status.starts_with("not authenticated") || status.starts_with("you are not authenticated")
+            || l.contains(": not authenticated") || status.starts_with("select login method")
     })
 }
 
@@ -436,6 +440,9 @@ mod tests {
         assert!(sign_in("   Sign in with your Cursor account in the browser\n      Waiting for approval\n  Back Esc | Quit Ctrl+q\n"));
         assert!(sign_in("⏺ Login reached its time limit · Please run /login\n❯ \n"));
         assert!(!sign_in("⏺ Done.\n❯ \n  ? for shortcuts\n"));
+        assert!(sign_in("Not authenticated. Sign in to continue."));
+        assert!(!sign_in("Why does it say not authenticated?\n────────\n❯ \n────────"));
+        assert!(!sign_in("❯ Why does it say not authenticated?\n⏺ Done.\n❯ "));
     }
 
     #[test]

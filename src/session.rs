@@ -1338,6 +1338,10 @@ impl Session {
             return Err("Check the active koala and any pending question before sending.".into());
         }
         tmux::check_phone_input(&target.pane, &self.agent, &screen)?;
+        let canonical = tmux::line_input(&target.pane)?;
+        if canonical && words.contains('\n') {
+            return Err("A line-mode terminal cannot safely paste multiple lines.".into());
+        }
         if target.address().is_empty() && !mux::tagged(&target.pane, "phone_first").is_empty() {
             return Err("Wait for the first message to appear in this koala before sending again.".into());
         }
@@ -1350,7 +1354,7 @@ impl Session {
             thread::sleep(Duration::from_millis(if matches!(self.agent.as_str(), "claude" | "codex") { 400 } else { 80 }));
             target.check_input()?;
             let shown = mux::capture(&target.pane);
-            if !tmux::after_paste(&self.agent, &screen, &shown, words).is_some_and(|ui| ready(&ui)) {
+            if !tmux::after_paste(&self.agent, &screen, &shown, words, canonical).is_some_and(|ui| ready(&ui)) {
                 return Err("The prompt changed after paste. Check the draft in Terminal.".into());
             }
             mux::keys(&target.pane, &["Enter"])
@@ -1370,6 +1374,10 @@ impl Session {
         target.check_input()?;
         if self.phone_lease.is_some() && (request.is_none() || asks::pane_prompt(&target.pane, &self.agent, a).as_deref() != request) {
             return Err("The question changed. Review it again.".into());
+        }
+        // A redraw can hide a digit still buffered by the tty. Never append a remote answer to it.
+        if self.phone_lease.is_some() && tmux::line_input(&target.pane)? {
+            return Err("Finish this line-mode question in Terminal.".into());
         }
         asks::reply_locked(&target.pane, &self.agent, a, reply, request)?;
         let choice = match reply {
