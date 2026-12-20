@@ -1332,6 +1332,9 @@ impl Session {
             return Err("Check the active koala and any pending question before sending.".into());
         }
         tmux::check_phone_input(&target.pane, &self.agent, &screen)?;
+        if target.address().is_empty() && !mux::tagged(&target.pane, "phone_first").is_empty() {
+            return Err("Wait for the first message to appear in this koala before sending again.".into());
+        }
         if target.address().is_empty() { crate::koala::first_send(&target.pane, words); }
         if let Err(e) = mux::under().say(&target.pane, &self.agent, words) {
             if target.address().is_empty() { mux::untag(&target.pane, "phone_first"); }

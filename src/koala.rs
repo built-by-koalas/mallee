@@ -30,12 +30,22 @@ pub(crate) fn matches(t: &session::Target, pid: u32) -> bool {
     let threads = readers::list(&t.agent, std::slice::from_ref(&root));
     let Some(current) = threads.iter().find(|c| c.id == cached) else { return false };
     let panes = mux::panes(&root);
-    !threads.iter().any(|c| c.id != cached && c.active >= current.active && !other_owns(&panes, t, &c.id))
+    if threads.iter().any(|c| c.id != cached && c.active >= current.active && !other_owns(&panes, t, &c.id)) { return false; }
+    // A hookless /new may have cleared the screen without writing a second file yet.
+    let screen = mux::capture(&t.pane);
+    let compact = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    let visible = compact(&screen);
+    readers::read_end(current, 32 * 1024).iter().rev().filter(|turn| matches!(turn.kind.as_str(), "asked" | "said"))
+        .take(2).any(|turn| {
+            let text = compact(&turn.text);
+            let tail = text.char_indices().rev().nth(47).map_or(text.as_str(), |(at, _)| &text[at..]);
+            tail.chars().count() >= 8 && visible.contains(tail)
+        })
 }
 
 fn fingerprint(text: &str) -> String {
     use sha2::{Digest, Sha256};
-    crate::hex(&Sha256::digest(readers::one_line(text)))
+    crate::hex(&Sha256::digest(text.trim()))
 }
 
 /// Only a deliberate first send can authorize discovery without a session ID. Keep
@@ -49,8 +59,11 @@ pub(crate) fn first_thread(t: &session::Target, root: &str) -> Option<readers::C
     let (sent, hash) = marker.split_once(':')?;
     let sent = sent.parse::<i64>().ok()?;
     let panes = mux::panes(root);
+    if panes.iter().any(|p| p.id != t.pane && p.agent == t.agent && p.conv.is_empty() && p.agent_session.is_empty()
+        && mux::tagged(&p.id, "phone_first").split_once(':').is_some_and(|(_, h)| h == hash)) { return None; }
     let mut candidates = readers::list(&t.agent, &[root.to_owned()]).into_iter().filter(|c| {
-        readers::thread::begun(c) >= sent - 1 && fingerprint(&c.asked) == hash && !other_owns(&panes, t, &c.id)
+        c.active >= sent - 1 && readers::thread::begun(c) >= sent - 1 && !other_owns(&panes, t, &c.id)
+            && readers::read(c).iter().find(|turn| turn.kind == "asked").is_some_and(|turn| fingerprint(&turn.text) == hash)
     });
     let c = candidates.next()?;
     if candidates.next().is_some() { return None; }

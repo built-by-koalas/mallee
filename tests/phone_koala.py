@@ -185,6 +185,9 @@ for words in sys.stdin:
     assert (home / (old + ".input")).read_text() == "desktop\nphone\n"
     print("PASS  active untagged desktop beats the free pane, both see the transcript, one explicit send")
 
+    # An installed agent's expired cache is never an acceptable startup choice.
+    os.utime(cache / "models-pi.json", (1, 1))
+    (home / "bin/pi").write_text('#!/bin/sh\ntest "$1" = --list-models || exit 1\nprintf "example current\\n"\n')
     phone = Phone(home, "--sessions")
     try:
         assert phone.hello == {"connect": 1, "koala": 1, "sessions": True}
@@ -195,7 +198,9 @@ for words in sys.stdin:
         catalog = {a["name"]: a for a in event("agents")["agents"]}
         assert set(catalog) == {"claude", "codex", "agy", "opencode", "pi", "grok"}
         assert all(a["models"] and a["installed"] for a in catalog.values())
-        assert catalog["opencode"]["efforts"] == [] and catalog["pi"]["models"][0]["id"] == "test-pi"
+        assert catalog["opencode"]["efforts"] == []
+        pi_model = catalog["pi"]["models"][0]["id"]
+        print("First pi model offered", pi_model)
         rows = event("koalas")["koalas"]
         assert {r["target"]["pane"] for r in rows} == {pane, other}, rows
         live, = [r["target"] for r in rows if r["current"]]
@@ -360,6 +365,11 @@ for words in sys.stdin:
 
         def untagged(agent, words):
             cmd = r"""printf '──────────\n \n──────────\n? for shortcuts\n'; cat > "$HOME/""" + agent + """.input" """
+            if agent == "pi":
+                cmd = r"""printf '──────────\n \n──────────\n'; read -r first
+echo "$first" > "$HOME/pi.input"
+while ! test -f "$HOME/switch"; do sleep .05; done
+printf '\033[2J\033[HNew session\n──────────\n \n──────────\n'; cat >> "$HOME/pi.input" """
             p = extra(space, agent, cmd)
             mux("set", "-pt", p, "@mallee_agent", agent)
             mux("set", "-pu", "-t", p, "@mallee_session")
@@ -368,7 +378,8 @@ for words in sys.stdin:
             assert phone.request("say", text=words, target=target).get("result")
             return target
 
-        agy = untagged("agy", "local request")
+        prefix = "repeated introduction " * 12
+        agy = untagged("agy", prefix + "local request")
         base = home / ".gemini/antigravity-cli"
 
         def agy_file(name, text):
@@ -378,13 +389,23 @@ for words in sys.stdin:
                 dict(type="USER_INPUT", source="USER_EXPLICIT", content=text)) + "\n")
 
         agy_file("elsewhere", "a different project")
+        agy_file("sibling", prefix + "different request")
+        def place(name):
+            with (base / "history.jsonl").open("a") as history:
+                print(json.dumps(dict(workspace=str(config / "agent"), conversationId=name)), file=history)
+        place("sibling")
         time.sleep(1)
         unexpected = mux("display", "-pt", agy["pane"], "#{@mallee_conv}")
-        print("Unplaced conversation adopted", unexpected or "none")
-        agy_file("local", "local request")
-        (base / "history.jsonl").write_text(json.dumps(dict(workspace=str(config / "agent"), conversationId="local")) + "\n")
+        print("Unrelated conversation adopted", unexpected or "none")
+        marker = mux("display", "-pt", agy["pane"], "#{@mallee_phone_first}")
+        assert phone.request("home").get("result")
         if not unexpected:
-            phone.until(lambda r: r.get("turn", {}).get("text") == "local request")
+            assert phone.request("select", target=agy).get("result")
+            assert "error" in phone.request("say", text="second request", target=agy)
+            assert marker and mux("display", "-pt", agy["pane"], "#{@mallee_phone_first}") == marker
+            agy_file("local", prefix + "local request")
+            place("local")
+            phone.until(lambda r: r.get("turn", {}).get("text") == prefix + "local request")
         assert phone.request("home").get("result")
 
         pi = untagged("pi", "after leaving")
@@ -410,10 +431,20 @@ for words in sys.stdin:
             mux("set", "-pt", pi["pane"], "@mallee_conv", "a")
             assert phone.request("select", target=dict(pi, conv="a")).get("result")
         phone.until(lambda r: r.get("turn", {}).get("text") == "after leaving")
+        (home / "switch").touch()
+        for _ in range(40):
+            if "New session" in mux("capture-pane", "-p", "-t", pi["pane"]):
+                break
+            time.sleep(.05)
+        else:
+            raise AssertionError("private pi did not switch")
+        unnamed = phone.request("say", text="wrong chat", target=dict(pi, conv="a"))
+        print("Send after hookless switch before first reply", unnamed)
         pi_file("b", "new chat in Terminal")
         stale = phone.request("say", text="misdirected", target=dict(pi, conv="a"))
         assert "error" in stale and (home / "pi.input").read_text() == "after leaving\n", stale
-        assert not unexpected and recovered
+        assert not unexpected and recovered and "error" in unnamed
+        assert pi_model == "example/current", pi_model
         print("PASS  ignored an unplaced agy, recovered a late pi transcript and refused input after a hookless switch")
 
         # A dotfiles repository enclosing the config folder is not koala's project.

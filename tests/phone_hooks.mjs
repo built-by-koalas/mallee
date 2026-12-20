@@ -33,6 +33,9 @@ try {
   delete process.env.MALLEE_MUX;
   const command = JSON.parse(readFileSync(join(home, '.codex/hooks.json'))).hooks.PermissionRequest[0].hooks[0].command;
   const plugin = await (await import(join(home, 'config/opencode/plugins/mallee-state.js'))).MalleeStatePlugin();
+  await plugin.event({ event: { type: 'tui.session.select', properties: { sessionID: 'selected' } } });
+  await until(() => display('#{@mallee_session}') === 'selected', 'opencode did not name the switched session');
+  console.log('PASS opencode follows a selection before a new chat message');
   const pi = {};
   (await import(join(home, '.pi/agent/extensions/mallee-state.ts'))).default({ on: (event, f) => pi[event] = f });
   for (const id of ['pi-first', 'pi-switched']) {

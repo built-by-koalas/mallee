@@ -149,6 +149,9 @@ export const MalleeStatePlugin = async ({ directory } = {}) => {
       const asking = event?.type === "permission.asked" || event?.type === "question.asked";
       if (children.has(p.sessionID) && !asking) return;
       switch (event?.type) {
+        case "tui.session.select":
+          session(p.sessionID);
+          break;
         case "session.status": {
           const kind = typeof p.status === "string" ? p.status : p.status?.type;
           if (kind === "idle") say("done");

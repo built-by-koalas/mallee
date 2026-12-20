@@ -145,11 +145,8 @@ pub fn run_with_project(args: &[String], project: Option<std::path::PathBuf>) ->
     if sessions {
         s.phone_home();
         let tx = s.tx.clone();
-        thread::spawn(move || {
-            let mut cached = agents::known();
-            for a in &mut cached { a.installed = agents::found(&a.name) == Ok(true); }
-            if tx.send(Msg::Agents(cached)).is_ok() { let _ = tx.send(Msg::Agents(agents::all())); }
-        });
+        // The picker authorizes a launch. Only offer the driver's refreshed catalog.
+        thread::spawn(move || { let _ = tx.send(Msg::Agents(agents::all())); });
     } else if s.phone_lease.is_none() { let _ = crate::hooks::ensure(); }
     let tx = s.tx.clone();
     thread::spawn(move || {
