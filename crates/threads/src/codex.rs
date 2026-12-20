@@ -468,7 +468,7 @@ fn output(raw: &Value) -> (String, Option<i64>) {
     match raw {
         Value::String(text) => {
             let inner: Value = serde_json::from_str(text).unwrap_or_default();
-            let out = inner["output"].as_str().filter(|o| !o.is_empty()).unwrap_or(text);
+            let out = inner["output"].as_str().unwrap_or(text);
             (out.to_string(), inner["metadata"]["exit_code"].as_i64())
         }
         Value::Array(_) => (texts(raw).concat(), None),
@@ -713,6 +713,21 @@ mod tests {
         assert_eq!(t.shell_command(), Some("cargo test\ngit diff --check"));
         assert_eq!((t.output.as_str(), t.lines, t.status.as_str()), ("passed\nclean\nfinished", 3, "ok"));
         assert_eq!(script("tools.exec_command({cmd:'pwd'})", "").unwrap().text, "Ran pwd");
+    }
+
+    #[test]
+    fn an_empty_command_result_does_not_print_its_envelope() {
+        let mut ctx = Ctx::default();
+        let args = json!({"cmd":"true"}).to_string();
+        line(&json!({"type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"c","arguments":args}}), &mut ctx);
+        let empty = json!({"output":"","metadata":{"exit_code":0}}).to_string();
+        line(&json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"c","output":empty}}), &mut ctx);
+        let t = &ctx.turns[0];
+        assert_eq!(t.shell_command(), Some("true"));
+        assert_eq!((t.output.as_str(), t.lines, t.status.as_str()), ("", 0, "ok"));
+        for text in [r#"{"other":true}"#, "not JSON"] {
+            assert_eq!(output(&json!(text)), (text.to_string(), None));
+        }
     }
 
     #[test]
