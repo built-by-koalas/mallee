@@ -190,8 +190,10 @@ that saves its matching replay. After an interruption, the next sync resumes at 
 contiguous local sequence. If a concurrent sync advances the local copy, verify its new
 checkpoint before publishing the next draft. A gap, different history or shorter relay log
 stops sync. Keep the database and check the relay before retrying.
-An ID conflict leaves the post queued and blocks later sends on that log. There is no command
-to discard pending data. Use fresh log and event IDs for the next experiment.
+If a peer has committed the same ID with different bytes, sync saves the relay's copy,
+retains the draft and reports the log and ID. Later sends stay behind that draft in FIFO
+order. Sync still fetches new events before reporting the conflict, so offline reads show
+the committed history. There is no discard command. Use fresh random event IDs.
 
 Try both ends locally in a disposable data directory. The pipe carries replies and the
 FIFO carries requests. For SSH, replace the command before `<"$d/requests"` with

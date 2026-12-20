@@ -380,7 +380,10 @@ fn an_invalid_peer_cannot_advance_the_cursor_or_erase_the_queue() {
         r#"{"op":"event","log":"l","seq":1,"id":"other","body":"?!"}"#,
         r#"{"op":"event","log":"l","seq":2,"id":"mine","body":"eA=="}"#,
         r#"{"op":"event","log":"else","seq":1,"id":"mine","body":"eA=="}"#,
-        r#"{"op":"event","log":"l","seq":1,"id":"mine","body":"AA=="}"#,
+        r#"{"op":"end","log":"l","seq":0}
+{"op":"stored","log":"l","seq":1,"id":"mine"}
+{"op":"event","log":"l","seq":1,"id":"mine","body":"AA=="}
+{"op":"end","log":"l","seq":1}"#,
         r#"{"op":"end","log":"l","seq":10}"#,
         r#"{"op":"end","log":"l","seq":0}
 {"op":"stored","log":"l","seq":2,"id":"mine"}

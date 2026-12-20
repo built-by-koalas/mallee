@@ -31,18 +31,23 @@ pub(super) fn read(log: &str, out: &mut impl Write) -> Result<(), String> {
     super::replay(&client(log)?, log.into(), 0, None, out)
 }
 
+fn conflict(log: &str, id: &str) -> String {
+    format!("relay log {log:?}, event {id:?} has different bytes. Any pending draft was retained")
+}
+
 fn known(db: &Connection, log: &str, id: &str, body: &[u8]) -> Result<bool, String> {
     let same: Option<bool> = db
         .query_row(
-            "SELECT body = ?3 FROM outbox WHERE log = ?1 AND id = ?2
-         UNION ALL SELECT body = ?3 FROM events WHERE log = ?1 AND id = ?2",
+            "SELECT min(same) FROM (
+                SELECT body = ?3 AS same FROM outbox WHERE log = ?1 AND id = ?2
+                UNION ALL SELECT body = ?3 FROM events WHERE log = ?1 AND id = ?2
+            )",
             params![log, id, body],
             |r| r.get(0),
         )
-        .optional()
         .map_err(|e| e.to_string())?;
     match same {
-        Some(false) => Err("different bytes for the same relay event ID".into()),
+        Some(false) => Err(conflict(log, id)),
         _ => Ok(same.is_some()),
     }
 }
@@ -69,11 +74,12 @@ fn receive<T: serde::de::DeserializeOwned>(input: &mut impl BufRead) -> Result<T
 
 fn remember(db: &mut Connection, log: &str, id: &str, seq: i64, body: &[u8]) -> Result<(), String> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
-    known(&tx, log, id, body)?;
     if record(&tx, log, id, body).map_err(|e| e.to_string())? != Some(seq) {
         return Err("inconsistent relay sequence".into());
     }
-    tx.execute("DELETE FROM outbox WHERE log = ?1 AND id = ?2", params![log, id]).map_err(|e| e.to_string())?;
+    // Another writer can claim a pending ID. Keep its log entry and preserve our different draft.
+    tx.execute("DELETE FROM outbox WHERE log = ?1 AND id = ?2 AND body = ?3", params![log, id, body])
+        .map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())
 }
 
@@ -81,7 +87,7 @@ fn catch_up(
     db: &mut Connection,
     log: &str,
     mut after: i64,
-    receipt: Option<(i64, &str)>,
+    receipt: Option<(i64, &str, &[u8])>,
     input: &mut impl BufRead,
     out: &mut impl Write,
 ) -> Result<i64, String> {
@@ -90,16 +96,18 @@ fn catch_up(
     loop {
         match receive(input)? {
             Reply::Event { log: name, id, seq, body } if name == log && valid(&id) && seq == after + 1 => {
-                if let Some((at, expected)) = receipt
-                    && (seq == at) != (id == expected)
+                let body = decode(&body).ok_or("invalid relay body")?;
+                if let Some((at, expected, sent)) = receipt
+                    && ((seq == at) != (id == expected) || seq == at && body != sent)
                 {
                     return Err("receipt does not match relay replay".into());
                 }
-                let body = decode(&body).ok_or("invalid relay body")?;
                 remember(db, log, &id, seq, &body)?;
                 after = seq;
             }
-            Reply::End { log: name, seq } if name == log && seq == after && receipt.is_none_or(|(at, _)| at <= seq) => {
+            Reply::End { log: name, seq }
+                if name == log && seq == after && receipt.is_none_or(|(at, ..)| at <= seq) =>
+            {
                 return Ok(seq);
             }
             Reply::Ahead => return Err("relay is behind the local copy".into()),
@@ -107,6 +115,13 @@ fn catch_up(
             _ => return Err("unexpected event or gap in relay replay".into()),
         }
     }
+}
+
+struct Draft {
+    id: String,
+    body: Vec<u8>,
+    current: i64,
+    conflict: bool,
 }
 
 pub(super) fn sync(log: &str, input: &mut impl BufRead, out: &mut impl Write) -> Result<(), String> {
@@ -120,16 +135,17 @@ pub(super) fn sync(log: &str, input: &mut impl BufRead, out: &mut impl Write) ->
     after = catch_up(&mut db, log, after, None, input, out)?;
     loop {
         // The prefix and the next draft must come from one SQLite snapshot.
-        let next: Option<(String, Vec<u8>, i64)> = db
+        let next = db
             .query_row(
-                "SELECT id, body, (SELECT coalesce(max(seq),0) FROM events WHERE log=?1)
-                 FROM outbox WHERE log = ?1 ORDER BY ticket LIMIT 1",
+                "SELECT id, body, (SELECT coalesce(max(seq),0) FROM events WHERE log=?1),
+                    EXISTS(SELECT 1 FROM events WHERE log=?1 AND id=o.id)
+                 FROM outbox o WHERE log = ?1 ORDER BY ticket LIMIT 1",
                 [log],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok(Draft { id: r.get(0)?, body: r.get(1)?, current: r.get(2)?, conflict: r.get(3)? }),
             )
             .optional()
             .map_err(|e| e.to_string())?;
-        let Some((id, body, current)) = next else { return Ok(()) };
+        let Some(Draft { id, body, current, conflict: blocked }) = next else { return Ok(()) };
         if current < after {
             return Err("local relay history changed during sync".into());
         }
@@ -137,13 +153,16 @@ pub(super) fn sync(log: &str, input: &mut impl BufRead, out: &mut impl Write) ->
             after = catch_up(&mut db, log, current, None, input, out)?;
             continue;
         }
-        send(out, &Request::Append { log: log.into(), id: id.clone(), body: STANDARD.encode(body) })?;
+        if blocked {
+            return Err(conflict(log, &id));
+        }
+        send(out, &Request::Append { log: log.into(), id: id.clone(), body: STANDARD.encode(&body) })?;
         let seq = match receive(input)? {
             Reply::Stored { log: name, id: stored, seq } if name == log && stored == id && seq > after => seq,
-            Reply::Conflict => return Err("relay event ID already used for different bytes".into()),
+            Reply::Conflict => return Err(conflict(log, &id)),
             _ => return Err("unexpected relay receipt".into()),
         };
         // Other clients may have appended between our read and our write.
-        after = catch_up(&mut db, log, after, Some((seq, &id)), input, out)?;
+        after = catch_up(&mut db, log, after, Some((seq, &id, &body)), input, out)?;
     }
 }

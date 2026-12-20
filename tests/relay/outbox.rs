@@ -87,3 +87,80 @@ fn fifo_selection_uses_the_log_and_ticket_index_without_a_sort() {
         explain.query_map(["l"], |r| r.get::<_, String>(3)).unwrap().collect::<Result<Vec<_>, _>>().unwrap().join(" ");
     assert!(plan.contains("outbox_fifo") && !plan.contains("TEMP B-TREE"), "{plan}");
 }
+
+#[test]
+fn a_peer_id_collision_preserves_the_draft_and_does_not_freeze_replay() {
+    let s = tempfile::tempdir().unwrap();
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let (a, b, s) = (a.path(), b.path(), s.path());
+    queue(a, "clash", b"private-draft");
+    queue(a, "blocked", b"also-waiting");
+    queue(b, "clash", b"peer-body");
+    queue(b, "next", b"second");
+    sync(b, s);
+    for id in ["next", "later"] {
+        if id == "later" {
+            queue(b, id, b"third");
+            sync(b, s);
+        }
+        let result = try_sync(a, s);
+        let error = String::from_utf8(result.stderr).unwrap();
+        assert!(
+            !result.status.success()
+                && error.contains("log \"l\"")
+                && error.contains("clash")
+                && error.contains("retained")
+        );
+        for text in ["private-draft", "peer-body", "also-waiting"] {
+            assert!(!error.contains(text) && !error.contains(&STANDARD.encode(text)));
+        }
+        assert_eq!(read(a), read(b));
+        assert_eq!(read(a).iter().rev().nth(1).unwrap()["id"], id);
+    }
+    let cmd = local(a);
+    let drafts = cmd
+        .prepare("SELECT id,body FROM outbox ORDER BY ticket")
+        .unwrap()
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(drafts, [("clash".into(), b"private-draft".to_vec()), ("blocked".into(), b"also-waiting".to_vec())]);
+}
+
+#[test]
+fn a_retired_id_cannot_be_requeued_with_different_bytes() {
+    let s = tempfile::tempdir().unwrap();
+    let d = tempfile::tempdir().unwrap();
+    let data = d.path();
+    queue(data, "same", b"original");
+    sync(data, s.path());
+    let result = run(data, &["queue", "l", "same"], b"different");
+    assert!(!result.status.success());
+    let message = String::from_utf8(result.stderr).unwrap();
+    assert!(message.contains("log \"l\"") && message.contains("same") && !message.contains("original"));
+    assert_eq!(local(data).query_row("SELECT count(*) FROM outbox", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+}
+
+#[test]
+fn a_failed_outbox_delete_rolls_back_the_local_event_insert() {
+    let s = tempfile::tempdir().unwrap();
+    let d = tempfile::tempdir().unwrap();
+    let data = d.path();
+    queue(data, "pending", b"draft");
+    let db = local(data);
+    db.execute_batch(
+        "CREATE TRIGGER fail_delete BEFORE DELETE ON outbox BEGIN SELECT RAISE(ABORT,'injected delete failure'); END;",
+    )
+    .unwrap();
+    let result = try_sync(data, s.path());
+    assert!(!result.status.success() && String::from_utf8_lossy(&result.stderr).contains("injected delete failure"));
+    assert_eq!(db.query_row("SELECT count(*) FROM events", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    assert_eq!(db.query_row("SELECT body FROM outbox", [], |r| r.get::<_, Vec<u8>>(0)).unwrap(), b"draft");
+    db.execute_batch("DROP TRIGGER fail_delete").unwrap();
+    sync(data, s.path());
+    assert_eq!(read(data)[0]["id"], "pending");
+    assert_eq!(read(data)[1]["seq"], 1);
+    assert_eq!(db.query_row("SELECT count(*) FROM outbox", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+}
