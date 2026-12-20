@@ -184,7 +184,7 @@ impl Shell {
             .when_some(self.document.as_ref(), |bar, doc| {
                 let compose = &doc.read(cx).compose;
                 let stop = compose.working();
-                if compose.asking() && !stop {
+                if compose.replaced || (compose.asking() && !stop) {
                     return bar;
                 }
                 let target = doc.entity_id();

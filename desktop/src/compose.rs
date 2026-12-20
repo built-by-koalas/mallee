@@ -27,6 +27,7 @@ pub(crate) struct Compose {
     revision: u64,
     sending: bool,
     session: Option<Box<mallee::session::Session>>,
+    pub(crate) replaced: bool,
     answered: bool,
     pending: Vec<gpui::SharedString>,
     notice: Option<(String, Task<()>)>,
@@ -47,6 +48,7 @@ impl Compose {
             revision: 0,
             sending: false,
             session: None,
+            replaced: false,
             answered: false,
             pending: vec![],
             notice: None,
@@ -62,7 +64,20 @@ impl Compose {
     }
 
     fn editable(&self) -> bool {
+        if self.replaced {
+            return false;
+        }
         if self.asking() { self.stage.writing && !self.sending && !self.answered } else { self.state != State::Waiting }
+    }
+
+    pub(crate) fn unfinished(&self) -> bool {
+        self.sending || !self.pending.is_empty() || !self.draft.buf.text.is_empty() || !self.words.buf.text.is_empty()
+            || self.session.as_ref().is_some_and(|s| s.stopping.is_some())
+    }
+
+    pub(crate) fn refocus(&mut self) {
+        self.focus_on_open = true;
+        self.replaced = false;
     }
 
     fn input(&self) -> &Input {
@@ -91,6 +106,9 @@ impl Compose {
 
 impl ThreadView {
     pub(crate) fn bind(&mut self, thread: &Thread, cx: &mut Context<Self>) {
+        if self.compose.replaced {
+            self.compose.refocus();
+        }
         self.compose.head = thread.head.clone();
         let pane = thread.pane.as_ref().filter(|p| {
             p.alive != Some(false) || !p.parent.is_empty() || !p.machine.is_empty() || thread.conversation().is_none()
@@ -98,7 +116,7 @@ impl ThreadView {
         let same = match (&self.compose.pane, pane) {
             (Some(a), Some(b)) => a.same_recipient(b),
             // The catalog can predate a freshly resumed pane. Its live observer detects exit.
-            (Some(_), None) => self.compose.state != State::Failed,
+            (Some(_), None) => self.compose.state != State::Failed || self.compose.unfinished(),
             (None, None) => true,
             _ => false,
         };
@@ -201,7 +219,7 @@ impl ThreadView {
     fn stage(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
         let c = &mut self.compose;
         let Some(q) = &c.open else { return };
-        if c.sending || c.answered || !q.question.verified() {
+        if c.replaced || c.sending || c.answered || !q.question.verified() {
             return;
         }
         c.stage.choose(&q.question.asks, n);
@@ -246,7 +264,7 @@ impl ThreadView {
     }
 
     fn dispatch(&mut self, action: Action, cx: &mut Context<Self>) {
-        if self.compose.sending {
+        if self.compose.replaced || self.compose.sending {
             return;
         }
         let head = self.compose.head.clone();
@@ -313,6 +331,9 @@ impl ThreadView {
     pub(crate) fn footer(&self, t: &Theme, cx: &Context<Self>) -> Div {
         let c = &self.compose;
         let mut footer = div().w_full();
+        if c.replaced {
+            return footer.text_color(t.t2).child("The agent changed. Select a thread to continue. Your draft stays with the original agent.");
+        }
         for text in &c.pending {
             footer = footer.child(self.person().pb(px(24.)).text_color(t.t2).child(text.clone()));
         }

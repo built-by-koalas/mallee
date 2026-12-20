@@ -39,6 +39,7 @@ struct Shell {
     project: usize,
     selected: Option<ThreadKey>,
     document: Option<gpui::Entity<ThreadView>>,
+    drafts: Vec<gpui::Entity<ThreadView>>,
     tree: Option<Worktree>,
     tree_read: Option<gpui::Task<()>>,
     folded: HashSet<ThreadKey>,
@@ -110,30 +111,50 @@ impl Shell {
     }
 
     fn open_selected(&mut self, cx: &mut Context<Self>) {
+        if let Some(doc) = &self.document
+            && self.selected.is_some()
+            && self.thread().is_none_or(|t| !doc.read(cx).belongs_to(t))
+        {
+            doc.update(cx, |v, cx| {
+                v.compose.replaced = true;
+                cx.notify();
+            });
+            cx.notify();
+            return;
+        }
+        self.show_selected(cx);
+    }
+
+    fn show_selected(&mut self, cx: &mut Context<Self>) {
+        let mut drafts = std::mem::take(&mut self.drafts);
+        drafts.retain(|doc| doc.read(cx).compose.unfinished());
+        let current = self.document.take();
         let thread = self.thread().or_else(|| self.project()?.threads.first());
-        // A live pane can acquire a transcript and its session id on a later refresh.
+        let mut current = current.filter(|doc| {
+            let same = thread.is_some_and(|t| doc.read(cx).belongs_to(t));
+            if !same && doc.read(cx).compose.unfinished() {
+                doc.update(cx, |v, _| v.suspend());
+                drafts.push(doc.clone());
+            }
+            same
+        });
         let key = thread.map(|t| t.key().to_owned());
         self.document = thread
             .filter(|t| t.conversation().is_some() || t.pane.is_some())
             .map(|t| {
-                let doc = self
-                    .document
-                    .as_ref()
-                    .filter(|doc| {
-                        let v = doc.read(cx);
-                        v.follows(&t.head.conv)
-                            && (t.conversation().is_some() || v.compose.head.pane == t.head.pane)
-                    })
-                    .cloned()
+                let doc = current
+                    .take()
+                    .or_else(|| drafts.iter().position(|d| d.read(cx).belongs_to(t)).map(|i| drafts.swap_remove(i)))
                     .unwrap_or_else(|| {
                         let doc = cx.new(|cx| ThreadView::new(t.head.conv.clone(), cx));
                         cx.subscribe(&doc, |_, _, _: &compose::StatusChanged, cx| cx.notify())
                             .detach();
                         doc
                     });
-                doc.update(cx, |v, cx| v.bind(t, cx));
+                doc.update(cx, |v, cx| v.reopen(t, cx));
                 doc
             });
+        self.drafts = drafts;
         self.selected = key;
         if let (Some(doc), Some(thread)) = (&self.document, self.thread()) {
             doc.update(cx, |view, cx| view.set_children(&thread.subs, cx));
@@ -154,7 +175,7 @@ impl Shell {
 
     fn select(&mut self, key: ThreadKey, cx: &mut Context<Self>) {
         self.selected = Some(key);
-        self.open_selected(cx);
+        self.show_selected(cx);
     }
 
     fn checkout(&self) -> Option<(&str, &str)> {

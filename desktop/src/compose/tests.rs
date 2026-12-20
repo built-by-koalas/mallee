@@ -81,6 +81,8 @@ fn keyboard_to_private_agent() {
         }
         assert_eq!(received(name), bytes);
     };
+    check_draft_owner(&thread, parent, child);
+    assert!(received("parent").is_empty() && received("tests").is_empty());
     // A stale offline row cannot take a follower from this process or another live client.
     for owner in [child.pid.to_string(), std::process::id().to_string()] {
         mux::tag(&parent.id, "follower", &owner);
@@ -261,4 +263,85 @@ fn keyboard_to_private_agent() {
         assert!(err.contains("changed"), "{err}");
     });
     assert_eq!(received("parent"), [paste_only.as_slice(), b"2"].concat());
+}
+
+fn check_draft_owner(thread: &Thread, parent: &Pane, child: &Pane) {
+    let mut app = TestAppContext::single();
+    app.set_global(Theme::dark());
+    let row = |p: &Pane| Thread {
+        head: ConversationHead { agent: p.agent.clone(), pane: p.id.clone(), id: p.conversation().into(), ..Default::default() },
+        pane: Some(Arc::new(p.clone())),
+        state: State::Idle,
+        project: None,
+        remote: None,
+        subs: vec![],
+        day: crate::catalog::Day::Today,
+    };
+    let mut koala = row(parent);
+    koala.subs.push(row(child));
+    let key = koala.key();
+    let other = koala.subs[0].key();
+    let (shell, cx) = app.add_window_view(|_, cx| {
+        let mut s = crate::Shell {
+            data: Some(crate::Catalog { projects: vec![], koala, waiting: false }),
+            hidden: true,
+            ..Default::default()
+        };
+        s.select(key.clone(), cx);
+        s
+    });
+    tick(cx);
+    cx.simulate_input("for original");
+    let draft = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| s.document.as_ref().unwrap().read(cx).compose.draft.buf.text.clone())
+    };
+    shell.update(cx, |s, cx| s.select(other.clone(), cx));
+    tick(cx);
+    assert_eq!(draft(cx), "");
+    shell.update(cx, |s, cx| s.select(key.clone(), cx));
+    tick(cx);
+    assert_eq!(draft(cx), "for original");
+
+    let replace = |id: &str, cx: &mut VisualTestContext| {
+        mux::tag(&parent.id, "session", id);
+        let p = mux::all_panes().into_iter().find(|p| p.id == parent.id).unwrap();
+        shell.update(cx, |s, cx| {
+            s.data.as_mut().unwrap().koala = row(&p);
+            s.open_selected(cx);
+        });
+        tick(cx);
+    };
+    replace("replacement", cx);
+    cx.simulate_keystrokes("enter");
+    assert!(shell.read_with(cx, |s, cx| s.document.as_ref().unwrap().read(cx).compose.replaced));
+    shell.update(cx, |s, cx| s.select(key.clone(), cx));
+    tick(cx);
+    assert_eq!(draft(cx), "");
+    replace("parent", cx);
+    shell.update(cx, |s, cx| s.select(key, cx));
+    tick(cx);
+    assert_eq!(draft(cx), "for original");
+    shell.update(cx, |s, cx| {
+        s.data.as_mut().unwrap().koala.head.conv = thread.head.conv.clone();
+        s.open_selected(cx);
+    });
+    tick(cx);
+    assert_eq!(draft(cx), "for original");
+    assert!(shell.read_with(cx, |s, cx| s.document.as_ref().unwrap().read(cx).follows(&thread.head.conv)));
+
+    // A failed send completes after navigation. Restore only to the original editor.
+    mux::tag(&parent.id, "state", "asks");
+    let original = shell.update(cx, |s, cx| {
+        let original = s.thread().unwrap().key();
+        s.document.as_ref().unwrap().update(cx, |v, cx| v.submit(cx));
+        s.data.as_mut().unwrap().koala.subs.push(row(child));
+        s.select(other, cx);
+        original
+    });
+    tick(cx);
+    assert_eq!(draft(cx), "");
+    mux::untag(&parent.id, "state");
+    shell.update(cx, |s, cx| s.select(original, cx));
+    tick(cx);
+    assert_eq!(draft(cx), "for original");
 }

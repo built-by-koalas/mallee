@@ -377,10 +377,40 @@ pub struct ThreadView {
     mono: &'static str,
     initial: SharedString,
     pub(crate) loaded: bool,
-    _follow: Task<()>,
+    follow: Option<Task<()>>,
 }
 
 impl ThreadView {
+    pub(crate) fn belongs_to(&self, thread: &crate::Thread) -> bool {
+        let c = &self.compose;
+        match (&c.pane, &thread.pane) {
+            (Some(old), Some(now)) if !old.same_recipient(now) => false,
+            (Some(p), Some(_)) if self.file.as_os_str().is_empty() => {
+                thread.conversation().is_none_or(|conv| p.agent == conv.agent && p.conversation() == conv.id)
+            }
+            (None, Some(p)) if !p.parent.is_empty() || !p.machine.is_empty() => false,
+            _ => thread.conversation().is_some_and(|conv| self.follows(conv)),
+        }
+    }
+
+    // Keep the editor and the destination of an in-flight delivery, without keeping the file reader.
+    pub(crate) fn suspend(&mut self) {
+        self.follow = None;
+        self.doc = Document::default();
+        self.children.clear();
+        self.toggled.clear();
+    }
+
+    pub(crate) fn reopen(&mut self, thread: &crate::Thread, cx: &mut Context<Self>) {
+        if self.follow.is_none() || !self.follows(&thread.head.conv) {
+            let mut fresh = Self::new(thread.head.conv.clone(), cx);
+            std::mem::swap(&mut fresh.compose, &mut self.compose);
+            *self = fresh;
+            self.compose.refocus();
+        }
+        self.bind(thread, cx);
+    }
+
     pub(crate) fn follows(&self, conv: &Conversation) -> bool {
         // Grok can store several sessions in one prompt history.
         self.id == conv.id && self.file == conv.file
@@ -479,7 +509,7 @@ impl ThreadView {
             mono,
             initial,
             loaded: false,
-            _follow: task,
+            follow: Some(task),
         }
     }
 }
