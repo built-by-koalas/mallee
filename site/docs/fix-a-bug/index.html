@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fix a bug — mallee docs</title>
+<link rel="icon" href="/assets/mallee-mark.svg">
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body class="page docs">
+<header class="top"><nav class="row menu" aria-label="Site"><a class="brand" href="/"><img src="/assets/mallee-mark.svg" alt="" class="av-k"> mallee</a><span class="gap"></span><a class="acc" aria-current="page" href="/docs/">Docs</a><a href="/changelog/">Changelog</a><a href="https://github.com/built-by-koalas/mallee">GitHub</a></nav></header>
+<div class="docs-grid">
+<aside class="docs-nav" aria-label="Docs">
+<input class="docs-search" type="search" placeholder="Search docs  /" aria-label="Search docs">
+<ol class="docs-results" hidden></ol>
+<nav><p class="nav-group">Getting started</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/install/">Install</a></li><li><a href="/docs/getting-started/">Your first change</a></li></ul><p class="nav-group">Concepts</p><ul><li><a href="/docs/concepts/">How mallee works</a></li></ul><p class="nav-group">Use cases</p><ul><li><a href="/docs/fix-a-bug/" aria-current=page>Fix a bug</a></li><li><a href="/docs/parallel-work/">Several things at once</a></li><li><a href="/docs/compare-agents/">Compare two agents</a></li><li><a href="/docs/stacked-changes/">Stacked changes</a></li><li><a href="/docs/review-a-pull-request/">Review a pull request</a></li><li><a href="/docs/dev-servers/">Keep a dev server running</a></li><li><a href="/docs/pick-up-later/">Pick up where you left off</a></li><li><a href="/docs/work-on-a-server/">Work on a server</a></li></ul><p class="nav-group">Guides</p><ul><li><a href="/docs/conversations/">Conversations</a></li><li><a href="/docs/worktrees/">Worktrees and stacks</a></li><li><a href="/docs/review/">Review</a></li><li><a href="/docs/jobs/">Jobs and popups</a></li><li><a href="/docs/remote/">Other machines</a></li><li><a href="/docs/customize/">Customize</a></li></ul><p class="nav-group">Reference</p><ul><li><a href="/docs/keys/">Keys</a></li><li><a href="/docs/commands/">Commands</a></li><li><a href="/docs/files/">Files</a></li></ul><p class="nav-group">Help</p><ul><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></nav>
+</aside>
+<main class="docs-body">
+<h1 id="fix-a-bug">Fix a bug</h1>
+<p>The everyday loop: give the bug its own worktree, let an agent fix it, read what changed, send back what's wrong, and commit. Here, the shop's search returns every product when the query is empty.</p>
+<h2 id="1-make-a-worktree-for-it">1. Make a worktree for it</h2>
+<p>In the project, press <strong>Ctrl+Z</strong> then <strong>N</strong>. Type a branch name, <code>fix-empty-search</code>. <strong>From</strong> is <code>main</code>. Leave <strong>With</strong> on mallee, or pick an agent and type its first task there.</p>
+<p><img alt="The New worktree form" src="/assets/screens/new-worktree.png" /></p>
+<p>Press <strong>Enter</strong>. Mallee creates the checkout beside the project (here it takes the place name <code>sydney</code>) and opens it. The agent you start there can't touch your main checkout.</p>
+<p>From a shell, the same in one line:</p>
+<pre><code class="language-sh">mallee worktree new fix-empty-search --from main --with claude --say &quot;make an empty search return nothing, and test it&quot;
+</code></pre>
+<h2 id="2-say-whats-wrong">2. Say what's wrong</h2>
+<p>Type the task and press <strong>Enter</strong>:</p>
+<blockquote>
+<p>make an empty search return nothing, and test it</p>
+</blockquote>
+<p>A good task says what's wrong and how you'll know it's fixed. While the agent works you can keep typing: <strong>Enter</strong> steers it now, <strong>Alt+Enter</strong> waits for its turn to end, <strong>Esc</strong> stops it.</p>
+<h2 id="3-watch-it-work">3. Watch it work</h2>
+<p>Every file it reads, every edit and every command appears in the conversation as it happens. Edits show as diffs.</p>
+<p><img alt="The finished conversation: the edits, the test run and the summary" src="/assets/screens/conversation.png" /></p>
+<p><strong>Ctrl+O</strong> shows or hides tool calls. If you'd rather see the agent's own screen, press <strong>Ctrl+Q</strong> then <strong>V</strong>; <strong>F12</strong> comes back.</p>
+<p><img alt="Claude Code's own screen" src="/assets/screens/agent-terminal.png" /></p>
+<h2 id="4-review-the-change">4. Review the change</h2>
+<p>Press <strong>Ctrl+R</strong>. The diff opens beside the conversation: <strong>J</strong> and <strong>K</strong> move between files, <strong>n</strong> between findings, <strong>Tab</strong> between the file list and the diff.</p>
+<p><img alt="Review beside the conversation" src="/assets/screens/review.png" /></p>
+<p>Select a line and press <strong>c</strong> to leave a comment. A finding sits on its line until it's resolved.</p>
+<p><img alt="A finding on a line" src="/assets/screens/finding.png" /></p>
+<h2 id="5-send-it-back">5. Send it back</h2>
+<p>Press <strong>F</strong> in the review, or type <code>/fix</code> in the conversation. The agent gets every open finding, fixes them, and marks each one addressed. Read the diff again; resolve what's done, or reopen it.</p>
+<h2 id="6-commit-and-hand-it-on">6. Commit and hand it on</h2>
+<p>Ask the agent to commit (<em>"commit this with a clear message"</em>), or commit yourself in a shell (<strong>Ctrl+Q</strong> then <strong>|</strong> opens one beside you). Mallee never pushes and never opens pull requests; push and open the PR yourself, the way you always do.</p>
+<p>When the branch is merged, remove the worktree: <strong>Ctrl+Z</strong> then <strong>W</strong>, select it, <strong>d</strong>. The branch stays.</p>
+<nav class="pager" aria-label="Pages"><a class="prev" href="/docs/concepts/"><small>Previous</small>How mallee works</a><a class="next" href="/docs/parallel-work/"><small>Next</small>Several things at once</a></nav>
+<p class="fine"><a href="https://github.com/built-by-koalas/mallee/blob/main/docs/fix-a-bug.md">Edit this page on GitHub</a></p>
+</main>
+<aside class="docs-toc" aria-label="On this page"><p class="nav-group">On this page</p><ul><li><a href="#1-make-a-worktree-for-it">1. Make a worktree for it</a></li><li><a href="#2-say-whats-wrong">2. Say what's wrong</a></li><li><a href="#3-watch-it-work">3. Watch it work</a></li><li><a href="#4-review-the-change">4. Review the change</a></li><li><a href="#5-send-it-back">5. Send it back</a></li><li><a href="#6-commit-and-hand-it-on">6. Commit and hand it on</a></li></ul></aside>
+</div>
+<script src="/assets/docs.js" defer></script>
+</body>
+</html>

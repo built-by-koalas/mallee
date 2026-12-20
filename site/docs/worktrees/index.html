@@ -13,15 +13,17 @@
 <aside class="docs-nav" aria-label="Docs">
 <input class="docs-search" type="search" placeholder="Search docs  /" aria-label="Search docs">
 <ol class="docs-results" hidden></ol>
-<nav><p class="nav-group">Getting started</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/install/">Install</a></li><li><a href="/docs/getting-started/">Your first change</a></li></ul><p class="nav-group">Concepts</p><ul><li><a href="/docs/concepts/">How mallee works</a></li></ul><p class="nav-group">Guides</p><ul><li><a href="/docs/conversations/">Conversations</a></li><li><a href="/docs/worktrees/" aria-current=page>Worktrees and stacks</a></li><li><a href="/docs/review/">Review</a></li><li><a href="/docs/jobs/">Jobs and popups</a></li><li><a href="/docs/remote/">Other machines</a></li><li><a href="/docs/customize/">Customize</a></li></ul><p class="nav-group">Reference</p><ul><li><a href="/docs/keys/">Keys</a></li><li><a href="/docs/commands/">Commands</a></li><li><a href="/docs/files/">Files</a></li></ul><p class="nav-group">Help</p><ul><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></nav>
+<nav><p class="nav-group">Getting started</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/install/">Install</a></li><li><a href="/docs/getting-started/">Your first change</a></li></ul><p class="nav-group">Concepts</p><ul><li><a href="/docs/concepts/">How mallee works</a></li></ul><p class="nav-group">Use cases</p><ul><li><a href="/docs/fix-a-bug/">Fix a bug</a></li><li><a href="/docs/parallel-work/">Several things at once</a></li><li><a href="/docs/compare-agents/">Compare two agents</a></li><li><a href="/docs/stacked-changes/">Stacked changes</a></li><li><a href="/docs/review-a-pull-request/">Review a pull request</a></li><li><a href="/docs/dev-servers/">Keep a dev server running</a></li><li><a href="/docs/pick-up-later/">Pick up where you left off</a></li><li><a href="/docs/work-on-a-server/">Work on a server</a></li></ul><p class="nav-group">Guides</p><ul><li><a href="/docs/conversations/">Conversations</a></li><li><a href="/docs/worktrees/" aria-current=page>Worktrees and stacks</a></li><li><a href="/docs/review/">Review</a></li><li><a href="/docs/jobs/">Jobs and popups</a></li><li><a href="/docs/remote/">Other machines</a></li><li><a href="/docs/customize/">Customize</a></li></ul><p class="nav-group">Reference</p><ul><li><a href="/docs/keys/">Keys</a></li><li><a href="/docs/commands/">Commands</a></li><li><a href="/docs/files/">Files</a></li></ul><p class="nav-group">Help</p><ul><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></nav>
 </aside>
 <main class="docs-body">
 <h1 id="worktrees-and-stacks">Worktrees and stacks</h1>
 <h2 id="projects">Projects</h2>
-<p><strong>Ctrl+Z</strong> then <strong>P</strong> (or <code>/projects</code>) lists the repositories you've opened mallee in. <strong>a</strong> opens a new folder, <strong>/</strong> filters, <strong>Enter</strong> shows its checkouts, and <strong>f</strong> forgets one from the list (its files stay). On a wide screen, the selected project's conversations sit beside it: <strong>Tab</strong> moves to them, <strong>p</strong> pins one, <strong>a</strong> archives it.</p>
+<p><strong>Ctrl+Z</strong> then <strong>P</strong> (or <code>/projects</code>) lists the repositories you've opened mallee in.</p>
+<p><img alt="Projects" src="/assets/screens/projects.png" />
+ <strong>a</strong> opens a new folder, <strong>/</strong> filters, <strong>Enter</strong> shows its checkouts, and <strong>f</strong> forgets one from the list (its files stay). On a wide screen, the selected project's conversations sit beside it: <strong>Tab</strong> moves to them, <strong>p</strong> pins one, <strong>a</strong> archives it.</p>
 <h2 id="switch-worktree">Switch worktree</h2>
 <p><strong>Ctrl+Z</strong> then <strong>W</strong> (or <code>/worktrees</code>) lists the current project's checkouts. <strong>Enter</strong> opens one; <strong>r</strong> refreshes Git status and agents; <strong>/</strong> filters; <strong>Esc</strong> goes back. Each worktree has its own agents, terminals and jobs.</p>
-<p><img alt="The Worktrees list" src="/assets/screens/02-worktrees.png" /></p>
+<p><img alt="The Worktrees list" src="/assets/screens/worktrees.png" /></p>
 <h2 id="make-a-worktree">Make a worktree</h2>
 <p>In the list, highlight the branch to start from and press <strong>n</strong>. Type the new branch name, then <strong>Enter</strong> to create it and <strong>Enter</strong> again to open it.</p>
 <p><strong>Ctrl+Z</strong> then <strong>N</strong> (or <code>/worktree fix/login</code>) opens the full form. <strong>Tab</strong> or <strong>↑</strong> <strong>↓</strong> move between fields, <strong>←</strong> <strong>→</strong> change a choice:</p>
@@ -30,7 +32,7 @@
 <li><strong>On</strong>: this computer, or a <a href="/docs/remote/">machine</a> you've added.</li>
 <li><strong>With</strong>: mallee, an agent with an optional first task, or a shell with an optional command.</li>
 </ul>
-<p><img alt="The New worktree form" src="/assets/screens/08-new-worktree.png" /></p>
+<p><img alt="The New worktree form" src="/assets/screens/new-worktree.png" /></p>
 <p>From a shell:</p>
 <pre><code class="language-sh">mallee worktree new fix/login --from main          # prints the new folder
 folder=$(mallee worktree new fix/login --from main) &amp;&amp; cd &quot;$folder&quot; &amp;&amp; mallee
@@ -47,7 +49,7 @@ mallee worktree new fix/login --with codex --say &quot;fix the login redirect&qu
 <p>To label a worktree without renaming anything, run <code>mallee worktree rename "CRM UI"</code> (or ask an agent to). <code>mallee worktree rename sydney --clear</code> takes the label off.</p>
 <h2 id="the-branch-stack">The branch stack</h2>
 <p><strong>Ctrl+Z</strong> then <strong>S</strong> (or <code>/stack</code>) shows the stack, base first. <strong>●</strong> marks the branch checked out here; <strong>on #2</strong> means a branch builds on branch 2.</p>
-<p><img alt="The branch stack" src="/assets/screens/09-stack.png" /></p>
+<p><img alt="The branch stack" src="/assets/screens/stack.png" /></p>
 <table>
 <thead>
 <tr>

@@ -9,6 +9,10 @@ import markdown
 NAV = [
     ("Getting started", [("index", "Overview"), ("install", "Install"), ("getting-started", "Your first change")]),
     ("Concepts", [("concepts", "How mallee works")]),
+    ("Use cases", [("fix-a-bug", "Fix a bug"), ("parallel-work", "Several things at once"), ("compare-agents", "Compare two agents"),
+                   ("stacked-changes", "Stacked changes"), ("review-a-pull-request", "Review a pull request"),
+                   ("dev-servers", "Keep a dev server running"), ("pick-up-later", "Pick up where you left off"),
+                   ("work-on-a-server", "Work on a server")]),
     ("Guides", [("conversations", "Conversations"), ("worktrees", "Worktrees and stacks"), ("review", "Review"),
                 ("jobs", "Jobs and popups"), ("remote", "Other machines"), ("customize", "Customize")]),
     ("Reference", [("keys", "Keys"), ("commands", "Commands"), ("files", "Files")]),

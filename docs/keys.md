@@ -2,6 +2,8 @@
 
 The defaults. **F1** searches them in mallee, and `mallee keys show` prints yours. To change them, see [Customize](customize.md#keys).
 
+![F1: every shortcut, searchable](../site/assets/screens/shortcuts.png)
+
 ## Everywhere
 
 | Key | Does |

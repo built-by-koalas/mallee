@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keep a dev server running — mallee docs</title>
+<link rel="icon" href="/assets/mallee-mark.svg">
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body class="page docs">
+<header class="top"><nav class="row menu" aria-label="Site"><a class="brand" href="/"><img src="/assets/mallee-mark.svg" alt="" class="av-k"> mallee</a><span class="gap"></span><a class="acc" aria-current="page" href="/docs/">Docs</a><a href="/changelog/">Changelog</a><a href="https://github.com/built-by-koalas/mallee">GitHub</a></nav></header>
+<div class="docs-grid">
+<aside class="docs-nav" aria-label="Docs">
+<input class="docs-search" type="search" placeholder="Search docs  /" aria-label="Search docs">
+<ol class="docs-results" hidden></ol>
+<nav><p class="nav-group">Getting started</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/install/">Install</a></li><li><a href="/docs/getting-started/">Your first change</a></li></ul><p class="nav-group">Concepts</p><ul><li><a href="/docs/concepts/">How mallee works</a></li></ul><p class="nav-group">Use cases</p><ul><li><a href="/docs/fix-a-bug/">Fix a bug</a></li><li><a href="/docs/parallel-work/">Several things at once</a></li><li><a href="/docs/compare-agents/">Compare two agents</a></li><li><a href="/docs/stacked-changes/">Stacked changes</a></li><li><a href="/docs/review-a-pull-request/">Review a pull request</a></li><li><a href="/docs/dev-servers/" aria-current=page>Keep a dev server running</a></li><li><a href="/docs/pick-up-later/">Pick up where you left off</a></li><li><a href="/docs/work-on-a-server/">Work on a server</a></li></ul><p class="nav-group">Guides</p><ul><li><a href="/docs/conversations/">Conversations</a></li><li><a href="/docs/worktrees/">Worktrees and stacks</a></li><li><a href="/docs/review/">Review</a></li><li><a href="/docs/jobs/">Jobs and popups</a></li><li><a href="/docs/remote/">Other machines</a></li><li><a href="/docs/customize/">Customize</a></li></ul><p class="nav-group">Reference</p><ul><li><a href="/docs/keys/">Keys</a></li><li><a href="/docs/commands/">Commands</a></li><li><a href="/docs/files/">Files</a></li></ul><p class="nav-group">Help</p><ul><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></nav>
+</aside>
+<main class="docs-body">
+<h1 id="keep-a-dev-server-running">Keep a dev server running</h1>
+<p>Run the things you leave running, such as a dev server, a watcher or a long test, as <strong>jobs</strong>. They keep going when you close mallee, and you can see their output from any conversation.</p>
+<h2 id="start-it">Start it</h2>
+<p>In the checkout:</p>
+<pre><code class="language-sh">mallee run web --ready &quot;listening&quot; -- npm run dev
+</code></pre>
+<p><code>--ready</code> waits until the server prints that word, so you know it's up before you carry on. For something that finishes, <code>--wait</code> waits and returns its exit status:</p>
+<pre><code class="language-sh">mallee run test --wait -- npm test
+</code></pre>
+<p>Your agents use the same command for servers, because mallee's hooks tell them to. That way a server an agent starts doesn't die with its turn, and you can see it too.</p>
+<h2 id="watch-it">Watch it</h2>
+<p>Press <strong>Ctrl+Z</strong> then <strong>J</strong> for <strong>Jobs</strong>: what's running in this checkout and its latest output. <strong>Enter</strong> opens a job's terminal; <strong>Ctrl+\</strong> comes back with it still running.</p>
+<p><img alt="Jobs: a passed test run and a ready web server" src="/assets/screens/jobs.png" /></p>
+<p>From a shell:</p>
+<pre><code class="language-sh">mallee jobs                  # what's running
+mallee logs web --lines 40   # its output
+mallee jobs stop web         # Ctrl-C to it
+mallee jobs history web      # earlier runs
+</code></pre>
+<h2 id="a-button-for-it">A button for it</h2>
+<p>Put a button on the toolbar that runs it, in <code>~/.config/mallee/tui.toml</code>:</p>
+<pre><code class="language-toml">[[buttons]]
+label = &quot;Tests&quot;
+run = &quot;npm test&quot;
+</code></pre>
+<p>See <a href="/docs/customize/#add-your-own-buttons">Customize</a>.</p>
+<nav class="pager" aria-label="Pages"><a class="prev" href="/docs/review-a-pull-request/"><small>Previous</small>Review a pull request</a><a class="next" href="/docs/pick-up-later/"><small>Next</small>Pick up where you left off</a></nav>
+<p class="fine"><a href="https://github.com/built-by-koalas/mallee/blob/main/docs/dev-servers.md">Edit this page on GitHub</a></p>
+</main>
+<aside class="docs-toc" aria-label="On this page"><p class="nav-group">On this page</p><ul><li><a href="#start-it">Start it</a></li><li><a href="#watch-it">Watch it</a></li><li><a href="#a-button-for-it">A button for it</a></li></ul></aside>
+</div>
+<script src="/assets/docs.js" defer></script>
+</body>
+</html>

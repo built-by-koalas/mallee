@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Review a pull request — mallee docs</title>
+<link rel="icon" href="/assets/mallee-mark.svg">
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body class="page docs">
+<header class="top"><nav class="row menu" aria-label="Site"><a class="brand" href="/"><img src="/assets/mallee-mark.svg" alt="" class="av-k"> mallee</a><span class="gap"></span><a class="acc" aria-current="page" href="/docs/">Docs</a><a href="/changelog/">Changelog</a><a href="https://github.com/built-by-koalas/mallee">GitHub</a></nav></header>
+<div class="docs-grid">
+<aside class="docs-nav" aria-label="Docs">
+<input class="docs-search" type="search" placeholder="Search docs  /" aria-label="Search docs">
+<ol class="docs-results" hidden></ol>
+<nav><p class="nav-group">Getting started</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/install/">Install</a></li><li><a href="/docs/getting-started/">Your first change</a></li></ul><p class="nav-group">Concepts</p><ul><li><a href="/docs/concepts/">How mallee works</a></li></ul><p class="nav-group">Use cases</p><ul><li><a href="/docs/fix-a-bug/">Fix a bug</a></li><li><a href="/docs/parallel-work/">Several things at once</a></li><li><a href="/docs/compare-agents/">Compare two agents</a></li><li><a href="/docs/stacked-changes/">Stacked changes</a></li><li><a href="/docs/review-a-pull-request/" aria-current=page>Review a pull request</a></li><li><a href="/docs/dev-servers/">Keep a dev server running</a></li><li><a href="/docs/pick-up-later/">Pick up where you left off</a></li><li><a href="/docs/work-on-a-server/">Work on a server</a></li></ul><p class="nav-group">Guides</p><ul><li><a href="/docs/conversations/">Conversations</a></li><li><a href="/docs/worktrees/">Worktrees and stacks</a></li><li><a href="/docs/review/">Review</a></li><li><a href="/docs/jobs/">Jobs and popups</a></li><li><a href="/docs/remote/">Other machines</a></li><li><a href="/docs/customize/">Customize</a></li></ul><p class="nav-group">Reference</p><ul><li><a href="/docs/keys/">Keys</a></li><li><a href="/docs/commands/">Commands</a></li><li><a href="/docs/files/">Files</a></li></ul><p class="nav-group">Help</p><ul><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></nav>
+</aside>
+<main class="docs-body">
+<h1 id="review-a-pull-request">Review a pull request</h1>
+<p>Mallee's review works on any change, not only your agents': a teammate's pull request, a range of commits, or what's uncommitted.</p>
+<h2 id="open-it">Open it</h2>
+<p>You need the <a href="https://cli.github.com">GitHub CLI</a> signed in (<code>gh auth login</code>). In the repository:</p>
+<pre><code class="language-sh">mallee review open --pr 42
+</code></pre>
+<p>Then press <strong>Ctrl+R</strong>. Or press <strong>Ctrl+R</strong> first and <strong>p</strong> to pick a pull request or an earlier review.</p>
+<p>Other things you can review:</p>
+<pre><code class="language-sh">mallee review open                  # what's uncommitted here
+mallee review open -r main..HEAD    # the commits on this branch
+</code></pre>
+<h2 id="read-it">Read it</h2>
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th>Does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>J</strong> <strong>K</strong></td>
+<td>Next, previous file</td>
+</tr>
+<tr>
+<td><strong>]h</strong> <strong>[h</strong></td>
+<td>Next, previous change</td>
+</tr>
+<tr>
+<td><strong>n</strong> <strong>N</strong></td>
+<td>Next, previous finding</td>
+</tr>
+<tr>
+<td><strong>Tab</strong></td>
+<td>File list or diff</td>
+</tr>
+<tr>
+<td><strong>c</strong></td>
+<td>Comment on the selected line</td>
+</tr>
+</tbody>
+</table>
+<h2 id="get-an-agents-eye-on-it">Get an agent's eye on it</h2>
+<p>Ask an agent in the conversation beside the review: <em>"review this change for bugs; file each as a finding"</em>. It files findings on their lines with <code>mallee review add</code>, each with a type (issue, suggestion, question, note) and a severity.</p>
+<p><img alt="A finding on a line" src="/assets/screens/finding.png" /></p>
+<p>Findings are suggestions: you resolve them or reopen them. The agent can reply to a finding or mark it addressed, but resolving and the verdict are yours:</p>
+<pre><code class="language-sh">mallee review resolve &lt;id&gt;
+mallee review verdict approve        # or: changes, comment
+</code></pre>
+<h2 id="send-it-back-to-github">Send it back to GitHub</h2>
+<p><code>mallee review submit</code> posts your review to the pull request through <code>gh</code>. Check <code>mallee review help</code> for every verb.</p>
+<nav class="pager" aria-label="Pages"><a class="prev" href="/docs/stacked-changes/"><small>Previous</small>Stacked changes</a><a class="next" href="/docs/dev-servers/"><small>Next</small>Keep a dev server running</a></nav>
+<p class="fine"><a href="https://github.com/built-by-koalas/mallee/blob/main/docs/review-a-pull-request.md">Edit this page on GitHub</a></p>
+</main>
+<aside class="docs-toc" aria-label="On this page"><p class="nav-group">On this page</p><ul><li><a href="#open-it">Open it</a></li><li><a href="#read-it">Read it</a></li><li><a href="#get-an-agents-eye-on-it">Get an agent's eye on it</a></li><li><a href="#send-it-back-to-github">Send it back to GitHub</a></li></ul></aside>
+</div>
+<script src="/assets/docs.js" defer></script>
+</body>
+</html>

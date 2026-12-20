@@ -13,18 +13,30 @@
 <aside class="docs-nav" aria-label="Docs">
 <input class="docs-search" type="search" placeholder="Search docs  /" aria-label="Search docs">
 <ol class="docs-results" hidden></ol>
-<nav><p class="nav-group">Getting started</p><ul><li><a href="/docs/" aria-current=page>Overview</a></li><li><a href="/docs/install/">Install</a></li><li><a href="/docs/getting-started/">Your first change</a></li></ul><p class="nav-group">Concepts</p><ul><li><a href="/docs/concepts/">How mallee works</a></li></ul><p class="nav-group">Guides</p><ul><li><a href="/docs/conversations/">Conversations</a></li><li><a href="/docs/worktrees/">Worktrees and stacks</a></li><li><a href="/docs/review/">Review</a></li><li><a href="/docs/jobs/">Jobs and popups</a></li><li><a href="/docs/remote/">Other machines</a></li><li><a href="/docs/customize/">Customize</a></li></ul><p class="nav-group">Reference</p><ul><li><a href="/docs/keys/">Keys</a></li><li><a href="/docs/commands/">Commands</a></li><li><a href="/docs/files/">Files</a></li></ul><p class="nav-group">Help</p><ul><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></nav>
+<nav><p class="nav-group">Getting started</p><ul><li><a href="/docs/" aria-current=page>Overview</a></li><li><a href="/docs/install/">Install</a></li><li><a href="/docs/getting-started/">Your first change</a></li></ul><p class="nav-group">Concepts</p><ul><li><a href="/docs/concepts/">How mallee works</a></li></ul><p class="nav-group">Use cases</p><ul><li><a href="/docs/fix-a-bug/">Fix a bug</a></li><li><a href="/docs/parallel-work/">Several things at once</a></li><li><a href="/docs/compare-agents/">Compare two agents</a></li><li><a href="/docs/stacked-changes/">Stacked changes</a></li><li><a href="/docs/review-a-pull-request/">Review a pull request</a></li><li><a href="/docs/dev-servers/">Keep a dev server running</a></li><li><a href="/docs/pick-up-later/">Pick up where you left off</a></li><li><a href="/docs/work-on-a-server/">Work on a server</a></li></ul><p class="nav-group">Guides</p><ul><li><a href="/docs/conversations/">Conversations</a></li><li><a href="/docs/worktrees/">Worktrees and stacks</a></li><li><a href="/docs/review/">Review</a></li><li><a href="/docs/jobs/">Jobs and popups</a></li><li><a href="/docs/remote/">Other machines</a></li><li><a href="/docs/customize/">Customize</a></li></ul><p class="nav-group">Reference</p><ul><li><a href="/docs/keys/">Keys</a></li><li><a href="/docs/commands/">Commands</a></li><li><a href="/docs/files/">Files</a></li></ul><p class="nav-group">Help</p><ul><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></nav>
 </aside>
 <main class="docs-body">
 <h1 id="mallee-docs">Mallee docs</h1>
 <p>Mallee runs your coding agents in the terminal. You talk to <strong>koala</strong>, the main orchestrator. It runs Claude Code, Codex and the other agents for you, each task in its own Git worktree, and you review what they changed without leaving the terminal.</p>
-<p><img alt="koala's home in mallee: the mallee tree above the actions Resume conversation, New worktree, Switch project and Find commands" src="/assets/screens/00-home.png" /></p>
+<p><img alt="koala's home in mallee: the mallee tree above the actions Resume conversation, New worktree, Switch project and Find commands" src="/assets/screens/home.png" /></p>
 <h2 id="start-here">Start here</h2>
 <ol>
 <li><strong><a href="/docs/install/">Install</a></strong> mallee. It's one line on macOS or Linux.</li>
 <li><strong><a href="/docs/getting-started/">Your first change</a></strong> takes about five minutes: open a project, hand koala a task, review what it did.</li>
 <li><strong><a href="/docs/concepts/">How mallee works</a></strong> explains koala, agents, worktrees and sessions once, so the rest makes sense.</li>
 </ol>
+<h2 id="use-cases">Use cases</h2>
+<p>Step by step, with screenshots:</p>
+<ul>
+<li><strong><a href="/docs/fix-a-bug/">Fix a bug</a></strong>: a worktree, an agent, a review, a commit.</li>
+<li><strong><a href="/docs/parallel-work/">Work on several things at once</a></strong>: let koala split the work across agents and worktrees.</li>
+<li><strong><a href="/docs/compare-agents/">Compare two agents</a></strong>: the same task to Claude and Codex.</li>
+<li><strong><a href="/docs/stacked-changes/">Stacked changes</a></strong>: one big change as small layers, each its own pull request.</li>
+<li><strong><a href="/docs/review-a-pull-request/">Review a pull request</a></strong>: a teammate's PR, with an agent's findings.</li>
+<li><strong><a href="/docs/dev-servers/">Keep a dev server running</a></strong>: servers and tests that outlive the conversation.</li>
+<li><strong><a href="/docs/pick-up-later/">Pick up where you left off</a></strong>: old conversations, search, memory.</li>
+<li><strong><a href="/docs/work-on-a-server/">Work on a server</a></strong>: agents on a bigger machine, driven from your laptop.</li>
+</ul>
 <h2 id="find-your-way">Find your way</h2>
 <table>
 <thead>
@@ -76,7 +88,7 @@
 <nav class="pager" aria-label="Pages"><span></span><a class="next" href="/docs/install/"><small>Next</small>Install</a></nav>
 <p class="fine"><a href="https://github.com/built-by-koalas/mallee/blob/main/docs/index.md">Edit this page on GitHub</a></p>
 </main>
-<aside class="docs-toc" aria-label="On this page"><p class="nav-group">On this page</p><ul><li><a href="#start-here">Start here</a></li><li><a href="#find-your-way">Find your way</a></li><li><a href="#two-keys-to-remember">Two keys to remember</a></li></ul></aside>
+<aside class="docs-toc" aria-label="On this page"><p class="nav-group">On this page</p><ul><li><a href="#start-here">Start here</a></li><li><a href="#use-cases">Use cases</a></li><li><a href="#find-your-way">Find your way</a></li><li><a href="#two-keys-to-remember">Two keys to remember</a></li></ul></aside>
 </div>
 <script src="/assets/docs.js" defer></script>
 </body>

@@ -1,0 +1,396 @@
+"""Takes the docs' screenshots from the real mallee, in a private tmux with a made-up home:
+a demo project (shop), worktrees, a stack, and a scripted claude whose conversations are written as
+claude writes them. Nothing of yours is read or shown.
+
+  python3 design/screens.py target/debug/mallee [scene …]    # all scenes, or the ones named
+
+Writes site/assets/screens/<scene>.png. Needs tmux, git, python3 with Pillow.
+"""
+from __future__ import annotations
+
+import json, os, re, shutil, subprocess, sys, time
+from pathlib import Path
+from PIL import Image, ImageDraw, ImageFont
+
+BIN = str(Path(sys.argv[1]).resolve())
+ONLY = sys.argv[2:]
+OUT = Path("site/assets/screens").resolve()
+ROOT = Path("/private/tmp/mallee-screens")          # short, so nothing long shows; HOME is ROOT/home → paths read ~/…
+HOME = ROOT / "home"
+SHOP = HOME / "code/shop"
+COLS, ROWS = 116, 44
+
+# ---------------------------------------------------------------- the made-up home
+
+def sh(*args, cwd=None, env=None, check=True):
+    return subprocess.run(args, cwd=cwd, env=env, text=True, capture_output=True, check=check).stdout
+
+def git(*args, cwd=SHOP):
+    env = {**os.environ, "GIT_AUTHOR_NAME": "Sam", "GIT_AUTHOR_EMAIL": "sam@example.com", "GIT_COMMITTER_NAME": "Sam",
+           "GIT_COMMITTER_EMAIL": "sam@example.com", "HOME": str(HOME), "GIT_CONFIG_GLOBAL": "/dev/null"}
+    return sh("git", *args, cwd=cwd, env=env)
+
+FILES = {
+    "README.md": "# shop\n\nA small online shop: products, search and a cart.\n\n    npm install\n    npm test\n",
+    "package.json": '{\n  "name": "shop",\n  "type": "module",\n  "scripts": { "dev": "node src/server.js", "test": "node --test" }\n}\n',
+    "src/server.js": "import { createServer } from 'node:http';\nimport { search } from './search.js';\n\ncreateServer((req, res) => {\n  const url = new URL(req.url, 'http://x');\n  res.end(JSON.stringify(search(url.searchParams.get('q') ?? '')));\n}).listen(3000, () => console.log('listening on :3000'));\n",
+    "src/search.js": "import { products } from './products.js';\n\nexport function search(query) {\n  return products.filter((p) => p.name.includes(query));\n}\n",
+    "src/products.js": "export const products = [\n  { id: 1, name: 'Teapot', price: 24 },\n  { id: 2, name: 'Tea cups', price: 18 },\n  { id: 3, name: 'Kettle', price: 39 },\n];\n",
+    "src/cart.js": "export function total(items) {\n  return items.reduce((sum, i) => sum + i.price * i.qty, 0);\n}\n",
+    "test/search.test.js": "import { test } from 'node:test';\nimport assert from 'node:assert';\nimport { search } from '../src/search.js';\n\ntest('finds by name', () => {\n  assert.equal(search('Kettle').length, 1);\n});\n",
+}
+
+def mallee(*args, cwd=SHOP, check=True):
+    return sh(BIN, *args, cwd=cwd, check=check, env={**env(), "GIT_AUTHOR_NAME": "Sam", "GIT_AUTHOR_EMAIL": "sam@example.com", "GIT_COMMITTER_NAME": "Sam", "GIT_COMMITTER_EMAIL": "sam@example.com", "GIT_CONFIG_GLOBAL": "/dev/null"})
+
+def make_home():
+    if ROOT.exists():
+        for sock in ROOT.rglob("*"):
+            if sock.is_socket():
+                subprocess.run(["tmux", "-S", str(sock), "kill-server"], capture_output=True)
+        shutil.rmtree(ROOT)
+    (HOME / "bin").mkdir(parents=True)
+    (HOME / "config/mallee").mkdir(parents=True)
+    (HOME / "config/mallee/places.toml").write_text('names = ["sydney", "perth", "hobart", "darwin"]\n')
+    cache = HOME / ".cache/mallee/driver"; cache.mkdir(parents=True)
+    for p in ("pi", "opencode", "agy", "grok"):
+        (cache / f"models-{p}.json").write_text("[]")
+    SHOP.mkdir(parents=True)
+    for name, body in FILES.items():
+        (SHOP / name).parent.mkdir(parents=True, exist_ok=True)
+        (SHOP / name).write_text(body)
+    git("init", "-q", "-b", "main")
+    git("add", "-A"); git("commit", "-qm", "A shop: products, search, a cart")
+    (SHOP / "src/cart.js").write_text(FILES["src/cart.js"] + "\nexport function count(items) {\n  return items.reduce((n, i) => n + i.qty, 0);\n}\n")
+    git("commit", "-qam", "Count the items in a cart")
+    # a stack, made as mallee makes one: search-api on main, search-ui on it
+    mallee("stack", "new", "search-api")
+    (SHOP / "src/search.js").write_text("import { products } from './products.js';\n\nexport function search(query) {\n  const q = query.trim().toLowerCase();\n  return products.filter((p) => p.name.toLowerCase().includes(q));\n}\n")
+    git("commit", "-qam", "Search ignores case and spaces")
+    mallee("stack", "new", "search-ui")
+    (SHOP / "src/results.js").write_text("export function render(results) {\n  return results.map((p) => `${p.name} · $${p.price}`).join('\\n');\n}\n")
+    git("add", "-A"); git("commit", "-qm", "Show search results")
+    # a worktree with an agent's work in it, not yet committed: what review shows
+    git("worktree", "add", "-q", "-b", "fix-empty-search", str(HOME / "code/sydney"), "main")
+    (HOME / "code/sydney/src/search.js").write_text("import { products } from './products.js';\n\nexport function search(query) {\n  const q = query.trim().toLowerCase();\n  if (!q) return [];\n  return products.filter((p) => p.name.toLowerCase().includes(q));\n}\n")
+    (HOME / "code/sydney/test/search.test.js").write_text(FILES["test/search.test.js"] + "\ntest('an empty query finds nothing', () => {\n  assert.deepEqual(search('  '), []);\n});\n")
+    agents()
+
+# ---------------------------------------------------------------- a scripted claude, and what it said
+
+def mangle(folder: Path) -> str:
+    return re.sub(r"[^a-zA-Z0-9]", "-", str(folder))
+
+class Thread:
+    """A conversation written as claude writes its transcript."""
+    def __init__(self, folder: Path, sid: str, title: str):
+        self.folder, self.sid, self.lines, self.n = folder, sid, [], 0
+        self.lines.append({"type": "ai-title", "aiTitle": title, "sessionId": sid})
+        self.t = 1797000000
+
+    def _base(self, kind):
+        self.n += 1; self.t += 7
+        return {"type": kind, "cwd": str(self.folder), "sessionId": self.sid, "uuid": f"{self.sid}-{self.n}",
+                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(self.t))}
+
+    def you(self, text):
+        self.lines.append({**self._base("user"), "message": {"role": "user", "content": text}}); return self
+
+    def says(self, text):
+        self.lines.append({**self._base("assistant"), "message": {"id": f"m{self.n}", "role": "assistant", "model": "claude-opus-5-5",
+                           "content": [{"type": "text", "text": text}], "usage": {"input_tokens": 18200, "output_tokens": 640}}}); return self
+
+    def tool(self, name, args, out="", patch=None, create=None):
+        tid = f"toolu_{self.sid}_{self.n}"
+        self.lines.append({**self._base("assistant"), "message": {"id": f"m{self.n}", "role": "assistant", "model": "claude-opus-5-5",
+                           "content": [{"type": "tool_use", "id": tid, "name": name, "input": args}]}})
+        result = {}
+        if patch: result = {"filePath": args.get("file_path", ""), "structuredPatch": patch}
+        if create is not None: result = {"type": "create", "filePath": args.get("file_path", ""), "content": create}
+        self.lines.append({**self._base("user"), "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "content": out}]},
+                           "toolUseResult": result}); return self
+
+    def took(self, ms):
+        self.lines.append({**self._base("system"), "subtype": "turn_duration", "durationMs": ms}); return self
+
+    def write(self):
+        d = HOME / ".claude/projects" / mangle(self.folder); d.mkdir(parents=True, exist_ok=True)
+        (d / f"{self.sid}.jsonl").write_text("".join(json.dumps(l) + "\n" for l in self.lines))
+
+def hunk(old_start, lines):
+    o = sum(1 for l in lines if not l.startswith("+")); n = sum(1 for l in lines if not l.startswith("-"))
+    return [{"oldStart": old_start, "oldLines": o, "newStart": old_start, "newLines": n, "lines": lines}]
+
+def agents():
+    # claude, as mallee starts it: it names its session, shows a screen like claude's, and waits
+    (HOME / "bin/claude").write_text(r'''#!/bin/sh
+sid=""
+while [ $# -gt 0 ]; do case "$1" in --session-id|--resume|-r) sid="$2"; shift;; esac; shift; done
+[ -n "$sid" ] && tmux set -p -t "$TMUX_PANE" @mallee_session "$sid"
+printf '\n \033[38;5;173m✻\033[0m Welcome to \033[1mClaude Code\033[0m\n\n   /help for help, /status for your current setup\n\n   cwd: ~%s\n\n' "${PWD#$HOME}"
+printf ' \033[38;5;246m> \033[0mmake an empty search return nothing, and test it\n\n'
+printf ' \033[38;5;173m●\033[0m Update(src/search.js)\n   └  Updated src/search.js with 2 additions\n\n'
+printf ' \033[38;5;173m●\033[0m Bash(npm test)\n   └  ✔ finds by name\n      ✔ an empty query finds nothing\n\n'
+printf ' \033[38;5;173m●\033[0m Done: an empty or blank query now returns no results.\n\n'
+printf '\033[38;5;240m╭──────────────────────────────────────────────────╮\033[0m\n\033[38;5;240m│\033[0m > \033[38;5;240m                                               │\033[0m\n\033[38;5;240m╰──────────────────────────────────────────────────╯\033[0m\n  ? for shortcuts\n'
+exec sleep 100000
+''')
+    (HOME / "bin/claude").chmod(0o755)
+    sydney = HOME / "code/sydney"
+    (Thread(sydney, "a1b2c3d4-fix-empty", "Empty search returns everything")
+        .you("make an empty search return nothing, and test it")
+        .says("I'll look at how search handles the query first.")
+        .tool("Read", {"file_path": str(sydney / "src/search.js")}, FILES["src/search.js"])
+        .says("`search('')` matches every product, because every name includes the empty string. I'll trim the query and return nothing when it's empty.")
+        .tool("Edit", {"file_path": str(sydney / "src/search.js"), "old_string": "x", "new_string": "y"}, "updated",
+              patch=hunk(3, [" export function search(query) {", "-  return products.filter((p) => p.name.includes(query));", "+  const q = query.trim().toLowerCase();", "+  if (!q) return [];", "+  return products.filter((p) => p.name.toLowerCase().includes(q));", " }"]))
+        .tool("Edit", {"file_path": str(sydney / "test/search.test.js"), "old_string": "x", "new_string": "y"}, "updated",
+              patch=hunk(6, ["   assert.equal(search('Kettle').length, 1);", " });", "+", "+test('an empty query finds nothing', () => {", "+  assert.deepEqual(search('  '), []);", "+});"]))
+        .tool("Bash", {"command": "npm test", "description": "Run the tests"}, "✔ finds by name (0.4ms)\n✔ an empty query finds nothing (0.1ms)\nℹ tests 2\nℹ pass 2\nℹ fail 0")
+        .says("Done. An empty or blank query now returns no results, and search ignores case.\n\n- `src/search.js`: trims and lowercases the query; returns `[]` when it's empty\n- `test/search.test.js`: a test for the empty query\n\nBoth tests pass. Press Ctrl+R to review the change.")
+        .took(48000).write())
+    koala = HOME / "config/mallee/agent"
+    koala.mkdir(parents=True, exist_ok=True)
+    (Thread(koala, "k0a1a000-orchestrate", "Search: fix empty results, then add a results page")
+        .you("in ~/code/shop: fix the empty search bug, and in parallel have codex draft the results page")
+        .says("Two independent tasks, so two worktrees and two agents:")
+        .tool("Bash", {"command": "mallee worktree new fix-empty-search --with claude --say 'make an empty search return nothing, and test it'", "description": "A worktree for the fix"}, str(HOME / "code/sydney"))
+        .tool("Bash", {"command": "mallee sub start codex --worktree results-page 'add src/results.js that renders search results as text, with a test'", "description": "Codex drafts the results page"}, "s2 · codex · ~/code/perth")
+        .tool("Bash", {"command": "mallee sub wait s2 --timeout 540", "description": "Wait for codex"}, "s2 codex replied: Added src/results.js and test/results.test.js; npm test passes (3 tests).")
+        .says("Both are done:\n\n- **sydney** (`fix-empty-search`): claude made an empty query return nothing and added a test. 2 tests pass.\n- **perth** (`results-page`): codex added `src/results.js` and its test. 3 tests pass.\n\nReview each with **Ctrl+Z W**, open the worktree, then **Ctrl+R**. Nothing is pushed.")
+        .took(212000).write())
+
+# ---------------------------------------------------------------- driving it
+
+SOCK = ROOT / "outer.sock"
+
+def env():
+    node = os.path.dirname(shutil.which("node") or "/usr/bin/node")
+    return {"PATH": f"{HOME / 'bin'}:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin:{node}", "HOME": str(HOME), "TERM": "xterm-256color",
+            "XDG_CONFIG_HOME": str(HOME / "config"), "XDG_DATA_HOME": str(HOME / "data"), "XDG_CACHE_HOME": str(HOME / ".cache"),
+            "MALLEE_MUX_TMUX_SOCKET": str(HOME / "private.sock"), "TMUX_TMPDIR": str(ROOT), "SHELL": "/bin/sh", "LANG": "en_US.UTF-8"}
+
+def tmux(*args):
+    return subprocess.run(["tmux", "-S", str(SOCK), "-f", "/dev/null", *args], env=env(), text=True, capture_output=True, check=True).stdout
+
+class Screen:
+    def __init__(self, cwd: Path, *args: str, start="here"):
+        self.name = f"s{int(time.time() * 1000) % 10**8}"
+        tmux("new-session", "-d", "-s", self.name, "-x", str(COLS), "-y", str(ROWS), "-c", str(cwd),
+             "env", *(f"{k}={v}" for k, v in env().items()), f"MALLEE_START={start}", BIN, *args)
+        tmux("set-option", "-s", "escape-time", "0")
+
+    def text(self):
+        return tmux("capture-pane", "-pt", self.name)
+
+    def wait(self, words, gone=None, secs=20):
+        end = time.monotonic() + secs
+        while time.monotonic() < end:
+            s = self.text()
+            if words in s and (gone is None or gone not in s):
+                time.sleep(.4)        # let it finish drawing
+                return s
+            time.sleep(.1)
+        raise AssertionError(f"waiting for {words!r}\n{self.text()}")
+
+    def keys(self, *keys, pause=.5):
+        for k in keys:
+            tmux("send-keys", "-t", self.name, *([k] if not k.startswith("lit:") else ["-l", k[4:]]))
+            time.sleep(.08)
+        time.sleep(pause)
+
+    def shot(self, scene):
+        # the made-up home as a person's home would read, where mallee prints a whole path
+        text = tmux("capture-pane", "-e", "-pt", self.name).replace(str(HOME), "/Users/sam")
+        draw(text, OUT / f"{scene}.png")
+        print("  ", scene)
+
+    def close(self):
+        tmux("kill-session", "-t", self.name)
+
+# ---------------------------------------------------------------- drawing a captured screen
+
+BG, FG = (26, 30, 36), (214, 219, 224)
+PALETTE = [(40, 44, 52), (224, 108, 117), (152, 195, 121), (229, 192, 123), (97, 175, 239), (198, 120, 221), (86, 182, 194), (171, 178, 191),
+           (92, 99, 112), (224, 108, 117), (152, 195, 121), (229, 192, 123), (97, 175, 239), (198, 120, 221), (86, 182, 194), (230, 230, 230)]
+S = 2                                   # 2x, sharp on a high-density screen
+CW, CH = 11 * S, 22 * S
+FONTS = Path.home() / "Library/Fonts"
+REG = ImageFont.truetype(str(FONTS / "JetBrainsMonoNerdFont-Regular.ttf"), 17 * S)
+BOLD = ImageFont.truetype(str(FONTS / "JetBrainsMonoNerdFont-Bold.ttf"), 17 * S)
+FALLBACK = ImageFont.truetype("/System/Library/Fonts/Supplemental/Arial Unicode.ttf", 16 * S)
+from fontTools.ttLib import TTFont
+HAS = set(TTFont(str(FONTS / "JetBrainsMonoNerdFont-Regular.ttf")).getBestCmap())
+
+def colour(n):
+    if n < 16: return PALETTE[n]
+    if n < 232:
+        n -= 16; v = [0, 95, 135, 175, 215, 255]; return (v[n // 36], v[n // 6 % 6], v[n % 6])
+    g = 8 + (n - 232) * 10; return (g, g, g)
+
+def draw(text, path):
+    lines = text.rstrip("\n").split("\n")[:ROWS]
+    img = Image.new("RGB", (COLS * CW, ROWS * CH), BG); d = ImageDraw.Draw(img)
+    for y, line in enumerate(lines):
+        fg, bg, bold, dim, rev, under = FG, None, False, False, False, False
+        x = 0
+        for tok in re.split(r"(\x1b\[[0-9;:]*m)", line):
+            m = re.fullmatch(r"\x1b\[([0-9;:]*)m", tok)
+            if m:
+                p = [int(v) if v else 0 for v in re.split("[;:]", m[1])] or [0]; i = 0
+                while i < len(p):
+                    c = p[i]
+                    if c == 0: fg, bg, bold, dim, rev, under = FG, None, False, False, False, False
+                    elif c == 1: bold = True
+                    elif c == 2: dim = True
+                    elif c == 4: under = True
+                    elif c == 7: rev = True
+                    elif c == 22: bold = dim = False
+                    elif c == 24: under = False
+                    elif c == 27: rev = False
+                    elif 30 <= c <= 37: fg = PALETTE[c - 30]
+                    elif 90 <= c <= 97: fg = PALETTE[c - 82]
+                    elif 40 <= c <= 47: bg = PALETTE[c - 40]
+                    elif 100 <= c <= 107: bg = PALETTE[c - 92]
+                    elif c == 39: fg = FG
+                    elif c == 49: bg = None
+                    elif c in (38, 48) and i + 1 < len(p):
+                        if p[i + 1] == 5: col = colour(p[i + 2]); i += 2
+                        else: col = tuple(p[i + 2:i + 5]); i += 4
+                        if c == 38: fg = col
+                        else: bg = col
+                    i += 1
+                continue
+            for ch in tok:
+                f, b = (bg or BG, fg) if rev else (fg, bg)
+                if dim: f = tuple((a + c2) // 2 for a, c2 in zip(f, b or BG))
+                X, Y = x * CW, y * CH
+                if b: d.rectangle((X, Y, X + CW - 1, Y + CH - 1), fill=b)
+                if ch == "▀": d.rectangle((X, Y, X + CW - 1, Y + CH // 2 - 1), fill=f)
+                elif ch == "▄": d.rectangle((X, Y + CH // 2, X + CW - 1, Y + CH - 1), fill=f)
+                elif ch == "█": d.rectangle((X, Y, X + CW - 1, Y + CH - 1), fill=f)
+                elif ch != " ":
+                    font = (BOLD if bold else REG) if ord(ch) in HAS else FALLBACK
+                    d.text((X, Y + 2 * S), ch, font=font, fill=f)
+                if under: d.line((X, Y + CH - 3 * S, X + CW, Y + CH - 3 * S), fill=f, width=S)
+                x += 1
+    img.save(path, optimize=True)
+
+# ---------------------------------------------------------------- the scenes
+
+SCENES = {}
+def scene(fn):
+    SCENES[fn.__name__.replace("_", "-")] = fn
+    return fn
+
+@scene
+def home():
+    s = Screen(SHOP, start="koala"); s.wait("Resume conversation"); s.shot("home"); return s
+
+@scene
+def new_conversation():
+    s = Screen(SHOP); s.wait("work on"); s.shot("new-conversation"); return s
+
+@scene
+def shortcuts():
+    s = Screen(SHOP); s.wait("work on"); s.keys("F1"); s.wait("Shortcuts"); s.shot("shortcuts"); return s
+
+@scene
+def find():
+    s = Screen(SHOP); s.wait("work on"); s.keys("C-k"); s.keys("lit:work"); s.shot("find"); return s
+
+@scene
+def worktrees():
+    s = Screen(SHOP); s.wait("work on"); s.keys("C-z", "w"); s.wait("sydney"); s.shot("worktrees"); return s
+
+@scene
+def new_worktree():
+    s = Screen(SHOP); s.wait("work on"); s.keys("C-z", "n"); s.wait("Branch"); s.keys("lit:results-page"); s.shot("new-worktree"); return s
+
+@scene
+def stack():
+    s = Screen(SHOP); s.wait("work on"); s.keys("C-z", "s"); s.wait("search-api"); s.shot("stack"); return s
+
+@scene
+def conversation():
+    s = Screen(HOME / "code/sydney", "claude", "--thread", "a1b2c3d4-fix-empty"); s.wait("Both tests pass"); s.shot("conversation"); return s
+
+@scene
+def agent_terminal():
+    s = Screen(HOME / "code/sydney", "claude", "--thread", "a1b2c3d4-fix-empty"); s.wait("Both tests pass")
+    s.keys("C-q", "v"); s.wait("Welcome to"); s.shot("agent-terminal"); return s
+
+@scene
+def review():
+    s = Screen(HOME / "code/sydney", "claude", "--thread", "a1b2c3d4-fix-empty"); s.wait("Both tests pass")
+    s.keys("C-r"); s.wait("FILES"); s.keys("l", "j", "l"); time.sleep(1); s.shot("review"); return s
+
+@scene
+def koala():
+    s = Screen(HOME / "config/mallee/agent", "claude", "--thread", "k0a1a000-orchestrate"); s.wait("Nothing is pushed"); s.shot("koala"); return s
+
+@scene
+def chat():
+    s = Screen(HOME / "code/sydney", "claude", "--thread", "a1b2c3d4-fix-empty"); s.wait("Both tests pass")
+    s.keys("C-n"); time.sleep(1); s.shot("chat"); return s
+
+@scene
+def conversations():
+    s = Screen(SHOP); s.wait("work on"); s.keys("C-z", "l"); s.wait("Empty search"); s.shot("conversations"); return s
+
+@scene
+def projects():
+    s = Screen(SHOP); s.wait("work on"); s.keys("C-z", "p"); s.wait("shop"); time.sleep(1); s.shot("projects"); return s
+
+@scene
+def models():
+    s = Screen(SHOP); s.wait("work on"); s.keys("Tab"); time.sleep(1.5); s.shot("models"); return s
+
+@scene
+def jobs():
+    mallee("run", "web", "--ready", "listening", "--", "node", "src/server.js")
+    mallee("run", "test", "--wait", "--", "node", "--test", check=False)
+    s = Screen(SHOP); s.wait("work on"); s.keys("C-z", "j"); s.wait("web"); time.sleep(1); s.shot("jobs"); return s
+
+@scene
+def layout():
+    s = Screen(SHOP); s.wait("work on"); s.keys("C-z", ","); s.wait("Window"); s.shot("layout"); return s
+
+@scene
+def machines():
+    mallee("machine", "add", "lab", "sam@buildbox", check=False)
+    s = Screen(SHOP); s.wait("work on"); s.keys("C-w"); time.sleep(2); s.shot("machines"); return s
+
+@scene
+def popups():
+    s = Screen(SHOP); s.wait("work on"); s.keys("lit:/popup", "Space"); time.sleep(1); s.shot("popups"); return s
+
+@scene
+def finding():
+    sydney = HOME / "code/sydney"
+    mallee("review", "open", cwd=sydney)
+    mallee("review", "add", "-f", "src/search.js", "-l", "5", "--type", "suggestion", "--severity", "minor",
+           "A query of only spaces is trimmed to empty here too; worth a line in the README.", cwd=sydney, check=False)
+    s = Screen(sydney, "claude", "--thread", "a1b2c3d4-fix-empty"); s.wait("Both tests pass")
+    s.keys("C-r"); s.wait("FILES"); s.keys("l", "j", "l"); time.sleep(1); s.shot("finding"); return s
+
+
+def main():
+    OUT.mkdir(parents=True, exist_ok=True)
+    make_home()
+    for name, fn in SCENES.items():
+        if ONLY and name not in ONLY:
+            continue
+        s = None
+        try:
+            s = fn()
+        except AssertionError as e:
+            print(f"!! {name}: {e}")
+        finally:
+            if s: s.close()
+    subprocess.run(["tmux", "-S", str(SOCK), "kill-server"], capture_output=True)
+    subprocess.run(["tmux", "-S", str(HOME / "private.sock"), "kill-server"], capture_output=True)
+
+
+if __name__ == "__main__":
+    main()

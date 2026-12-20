@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pick up where you left off — mallee docs</title>
+<link rel="icon" href="/assets/mallee-mark.svg">
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body class="page docs">
+<header class="top"><nav class="row menu" aria-label="Site"><a class="brand" href="/"><img src="/assets/mallee-mark.svg" alt="" class="av-k"> mallee</a><span class="gap"></span><a class="acc" aria-current="page" href="/docs/">Docs</a><a href="/changelog/">Changelog</a><a href="https://github.com/built-by-koalas/mallee">GitHub</a></nav></header>
+<div class="docs-grid">
+<aside class="docs-nav" aria-label="Docs">
+<input class="docs-search" type="search" placeholder="Search docs  /" aria-label="Search docs">
+<ol class="docs-results" hidden></ol>
+<nav><p class="nav-group">Getting started</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/install/">Install</a></li><li><a href="/docs/getting-started/">Your first change</a></li></ul><p class="nav-group">Concepts</p><ul><li><a href="/docs/concepts/">How mallee works</a></li></ul><p class="nav-group">Use cases</p><ul><li><a href="/docs/fix-a-bug/">Fix a bug</a></li><li><a href="/docs/parallel-work/">Several things at once</a></li><li><a href="/docs/compare-agents/">Compare two agents</a></li><li><a href="/docs/stacked-changes/">Stacked changes</a></li><li><a href="/docs/review-a-pull-request/">Review a pull request</a></li><li><a href="/docs/dev-servers/">Keep a dev server running</a></li><li><a href="/docs/pick-up-later/" aria-current=page>Pick up where you left off</a></li><li><a href="/docs/work-on-a-server/">Work on a server</a></li></ul><p class="nav-group">Guides</p><ul><li><a href="/docs/conversations/">Conversations</a></li><li><a href="/docs/worktrees/">Worktrees and stacks</a></li><li><a href="/docs/review/">Review</a></li><li><a href="/docs/jobs/">Jobs and popups</a></li><li><a href="/docs/remote/">Other machines</a></li><li><a href="/docs/customize/">Customize</a></li></ul><p class="nav-group">Reference</p><ul><li><a href="/docs/keys/">Keys</a></li><li><a href="/docs/commands/">Commands</a></li><li><a href="/docs/files/">Files</a></li></ul><p class="nav-group">Help</p><ul><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></nav>
+</aside>
+<main class="docs-body">
+<h1 id="pick-up-where-you-left-off">Pick up where you left off</h1>
+<p>Mallee runs your agents in tmux, so closing the terminal stops nothing. Coming back tomorrow, everything is where it was.</p>
+<h2 id="come-back">Come back</h2>
+<p>Run <code>mallee</code> in the project. koala's home has <strong>Resume conversation</strong> at the top: <strong>Ctrl+Z</strong> then <strong>L</strong>.</p>
+<p><img alt="This project's conversations" src="/assets/screens/conversations.png" /></p>
+<p><strong>Enter</strong> takes a conversation up again with its agent. <strong>Tab</strong> hands it to a different agent.</p>
+<h2 id="find-an-old-conversation">Find an old conversation</h2>
+<ul>
+<li><strong>Ctrl+K</strong> on an empty prompt searches commands and conversations together.</li>
+<li><strong>Ctrl+Z</strong> then <strong>P</strong> lists your projects, each with its conversations.</li>
+<li>From a shell, <code>mallee thread search &lt;words&gt;</code> finds the turns that said them, in every agent's conversations.</li>
+</ul>
+<p><img alt="Projects, and the conversations of the selected one" src="/assets/screens/projects.png" /></p>
+<p><img alt="Ctrl+K: commands and conversations" src="/assets/screens/find.png" /></p>
+<h2 id="ask-why">Ask why</h2>
+<p><code>mallee thread why src/search.js:5</code> finds the conversation that made the commit that changed that line, and what was asked. It works with a commit too: <code>mallee thread why a1b2c3d</code>.</p>
+<h2 id="keep-what-matters">Keep what matters</h2>
+<p>Decisions that should outlast a conversation, such as <em>"tests use node --test, not jest"</em>, go in memory:</p>
+<pre><code class="language-sh">mallee memory add &quot;Tests use node --test, not jest&quot;
+</code></pre>
+<p>Every agent mallee starts here is told them. Agents can add to it too when you settle something.</p>
+<h2 id="lost-a-draft">Lost a draft?</h2>
+<p><strong>Ctrl+Z</strong> then <strong>D</strong> brings back what you were typing, even after a crash. It never sends anything.</p>
+<nav class="pager" aria-label="Pages"><a class="prev" href="/docs/dev-servers/"><small>Previous</small>Keep a dev server running</a><a class="next" href="/docs/work-on-a-server/"><small>Next</small>Work on a server</a></nav>
+<p class="fine"><a href="https://github.com/built-by-koalas/mallee/blob/main/docs/pick-up-later.md">Edit this page on GitHub</a></p>
+</main>
+<aside class="docs-toc" aria-label="On this page"><p class="nav-group">On this page</p><ul><li><a href="#come-back">Come back</a></li><li><a href="#find-an-old-conversation">Find an old conversation</a></li><li><a href="#ask-why">Ask why</a></li><li><a href="#keep-what-matters">Keep what matters</a></li><li><a href="#lost-a-draft">Lost a draft?</a></li></ul></aside>
+</div>
+<script src="/assets/docs.js" defer></script>
+</body>
+</html>

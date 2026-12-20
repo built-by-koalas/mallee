@@ -6,6 +6,8 @@ Everything here is kept in `~/.config/mallee` (or `$XDG_CONFIG_HOME/mallee`) on 
 
 Press **Ctrl+Z** then **,** (or `/layout`, or **Ctrl+K** and `settings`). **Tab** moves between the pages: Window, Canvas, Chat, Home bar, Thread bar and Questions. **↑** **↓** pick a setting, **←** **→** change it, and you see the result as you go. **/** searches every page. **Enter** saves; **Esc** throws the preview away. **u** undoes the last save.
 
+![Layout settings](../site/assets/screens/layout.png)
+
 You can also ask an agent: *"Put the sidebar on the right and keep Chat quiet."* It uses the same command you can run yourself:
 
 ```sh

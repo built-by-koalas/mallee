@@ -13,7 +13,7 @@
 <aside class="docs-nav" aria-label="Docs">
 <input class="docs-search" type="search" placeholder="Search docs  /" aria-label="Search docs">
 <ol class="docs-results" hidden></ol>
-<nav><p class="nav-group">Getting started</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/install/">Install</a></li><li><a href="/docs/getting-started/">Your first change</a></li></ul><p class="nav-group">Concepts</p><ul><li><a href="/docs/concepts/">How mallee works</a></li></ul><p class="nav-group">Guides</p><ul><li><a href="/docs/conversations/">Conversations</a></li><li><a href="/docs/worktrees/">Worktrees and stacks</a></li><li><a href="/docs/review/">Review</a></li><li><a href="/docs/jobs/" aria-current=page>Jobs and popups</a></li><li><a href="/docs/remote/">Other machines</a></li><li><a href="/docs/customize/">Customize</a></li></ul><p class="nav-group">Reference</p><ul><li><a href="/docs/keys/">Keys</a></li><li><a href="/docs/commands/">Commands</a></li><li><a href="/docs/files/">Files</a></li></ul><p class="nav-group">Help</p><ul><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></nav>
+<nav><p class="nav-group">Getting started</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/install/">Install</a></li><li><a href="/docs/getting-started/">Your first change</a></li></ul><p class="nav-group">Concepts</p><ul><li><a href="/docs/concepts/">How mallee works</a></li></ul><p class="nav-group">Use cases</p><ul><li><a href="/docs/fix-a-bug/">Fix a bug</a></li><li><a href="/docs/parallel-work/">Several things at once</a></li><li><a href="/docs/compare-agents/">Compare two agents</a></li><li><a href="/docs/stacked-changes/">Stacked changes</a></li><li><a href="/docs/review-a-pull-request/">Review a pull request</a></li><li><a href="/docs/dev-servers/">Keep a dev server running</a></li><li><a href="/docs/pick-up-later/">Pick up where you left off</a></li><li><a href="/docs/work-on-a-server/">Work on a server</a></li></ul><p class="nav-group">Guides</p><ul><li><a href="/docs/conversations/">Conversations</a></li><li><a href="/docs/worktrees/">Worktrees and stacks</a></li><li><a href="/docs/review/">Review</a></li><li><a href="/docs/jobs/" aria-current=page>Jobs and popups</a></li><li><a href="/docs/remote/">Other machines</a></li><li><a href="/docs/customize/">Customize</a></li></ul><p class="nav-group">Reference</p><ul><li><a href="/docs/keys/">Keys</a></li><li><a href="/docs/commands/">Commands</a></li><li><a href="/docs/files/">Files</a></li></ul><p class="nav-group">Help</p><ul><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></nav>
 </aside>
 <main class="docs-body">
 <h1 id="jobs-and-popups">Jobs and popups</h1>
@@ -29,7 +29,7 @@ mallee jobs stop web                           # send it Ctrl-C
 mallee jobs history check                      # earlier runs
 </code></pre>
 <p>In mallee, <strong>Ctrl+Z</strong> then <strong>J</strong> opens <strong>Jobs and servers</strong>. <strong>↑</strong> <strong>↓</strong> preview recent output; <strong>Enter</strong> opens a job's terminal, and <strong>Ctrl+\</strong> comes back with it still running.</p>
-<p><img alt="Jobs and servers" src="/assets/screens/10-servers.png" /></p>
+<p><img alt="Jobs and servers" src="/assets/screens/jobs.png" /></p>
 <ul>
 <li><code>--cwd &lt;dir&gt;</code> runs it in a folder relative to the checkout root; <code>--env KEY</code> passes a variable through.</li>
 <li>Mallee keeps up to 20 earlier runs of each job, with their status and Git revision. It doesn't keep the arguments or environment, but output can still contain secrets.</li>
@@ -39,6 +39,7 @@ mallee jobs history check                      # earlier runs
 <p>Add a button that runs a job, sends a message or does an action. See <a href="/docs/customize/#add-your-own-buttons">Customize</a>.</p>
 <h2 id="popups">Popups</h2>
 <p>A <strong>popup</strong> is a small program that floats over mallee, such as lazygit. Open the list with <strong>Popups</strong> on the toolbar, <code>/popup</code>, or <strong>Ctrl+K</strong> and its name.</p>
+<p><img alt="The popup list" src="/assets/screens/popups.png" /></p>
 <p>Mallee comes with one, a <strong>typing game</strong> (<code>/popup type</code>, needs Python 3), which picks a line from a file in this checkout.</p>
 <p>To add your own, put an executable in <code>~/.config/mallee/popups/</code> (for you) or <code>.mallee/popups/</code> (for this project). For lazygit:</p>
 <pre><code class="language-sh">mkdir -p ~/.config/mallee/popups

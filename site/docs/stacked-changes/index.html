@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stacked changes — mallee docs</title>
+<link rel="icon" href="/assets/mallee-mark.svg">
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body class="page docs">
+<header class="top"><nav class="row menu" aria-label="Site"><a class="brand" href="/"><img src="/assets/mallee-mark.svg" alt="" class="av-k"> mallee</a><span class="gap"></span><a class="acc" aria-current="page" href="/docs/">Docs</a><a href="/changelog/">Changelog</a><a href="https://github.com/built-by-koalas/mallee">GitHub</a></nav></header>
+<div class="docs-grid">
+<aside class="docs-nav" aria-label="Docs">
+<input class="docs-search" type="search" placeholder="Search docs  /" aria-label="Search docs">
+<ol class="docs-results" hidden></ol>
+<nav><p class="nav-group">Getting started</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/install/">Install</a></li><li><a href="/docs/getting-started/">Your first change</a></li></ul><p class="nav-group">Concepts</p><ul><li><a href="/docs/concepts/">How mallee works</a></li></ul><p class="nav-group">Use cases</p><ul><li><a href="/docs/fix-a-bug/">Fix a bug</a></li><li><a href="/docs/parallel-work/">Several things at once</a></li><li><a href="/docs/compare-agents/">Compare two agents</a></li><li><a href="/docs/stacked-changes/" aria-current=page>Stacked changes</a></li><li><a href="/docs/review-a-pull-request/">Review a pull request</a></li><li><a href="/docs/dev-servers/">Keep a dev server running</a></li><li><a href="/docs/pick-up-later/">Pick up where you left off</a></li><li><a href="/docs/work-on-a-server/">Work on a server</a></li></ul><p class="nav-group">Guides</p><ul><li><a href="/docs/conversations/">Conversations</a></li><li><a href="/docs/worktrees/">Worktrees and stacks</a></li><li><a href="/docs/review/">Review</a></li><li><a href="/docs/jobs/">Jobs and popups</a></li><li><a href="/docs/remote/">Other machines</a></li><li><a href="/docs/customize/">Customize</a></li></ul><p class="nav-group">Reference</p><ul><li><a href="/docs/keys/">Keys</a></li><li><a href="/docs/commands/">Commands</a></li><li><a href="/docs/files/">Files</a></li></ul><p class="nav-group">Help</p><ul><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></nav>
+</aside>
+<main class="docs-body">
+<h1 id="stacked-changes">Stacked changes</h1>
+<p>A big change reviews badly. Split it into layers, each a branch on the one below: the search API, then the results page on top of it. Reviewers read one small layer at a time, and the bottom one can merge while you're still writing the top.</p>
+<h2 id="start-a-stack">Start a stack</h2>
+<p>In the checkout, on the branch the stack builds on:</p>
+<pre><code class="language-sh">mallee stack new search-api       # a layer on the branch here, checked out here
+# … commit the API …
+mallee stack new search-ui        # a layer on search-api
+# … commit the page …
+</code></pre>
+<p>Or press <strong>Ctrl+Z</strong> then <strong>S</strong> and <strong>n</strong> on the checked-out branch. Branch prefixes apply here too (see <a href="/docs/worktrees/#branch-prefix">Worktrees</a>).</p>
+<p><img alt="A stack: main, then search-api, then search-ui" src="/assets/screens/stack.png" /></p>
+<p>The stack reads base first. <strong>●</strong> marks the branch checked out here; <strong>Parent</strong> is the layer each builds on; <strong>Ahead</strong> counts its own commits.</p>
+<h2 id="move-between-layers">Move between layers</h2>
+<p>Select a layer and press <strong>Enter</strong>, or <code>mallee stack go search-api</code>. A layer checked out in another worktree opens there.</p>
+<p>To give a layer its own agent, make it in a worktree of its own: <code>mallee stack new search-ui --worktree</code>.</p>
+<h2 id="change-a-lower-layer">Change a lower layer</h2>
+<p>Fix the bottom layer, commit, then press <strong>r</strong> (or <code>mallee stack restack</code>). Each layer is rebased onto the one under it, so the top ones pick up the fix.</p>
+<p><strong>i</strong> inserts a new layer between the checked-out branch and its children. <strong>x</strong> twice takes a layer out: its branch stays, and what was on it moves onto its parent.</p>
+<h2 id="review-each-layer">Review each layer</h2>
+<p><strong>v</strong> reviews the selected layer against its parent, so you read only what that layer adds.</p>
+<h2 id="open-the-pull-requests">Open the pull requests</h2>
+<p>Press <strong>p</strong>, or run <code>mallee stack pr</code>. Mallee prints one <code>gh pr create</code> line per layer, base first, each based on the layer under it:</p>
+<pre><code class="language-sh">mallee stack pr
+</code></pre>
+<p>Push the branches and run those lines yourself. Mallee never pushes or opens pull requests.</p>
+<nav class="pager" aria-label="Pages"><a class="prev" href="/docs/compare-agents/"><small>Previous</small>Compare two agents</a><a class="next" href="/docs/review-a-pull-request/"><small>Next</small>Review a pull request</a></nav>
+<p class="fine"><a href="https://github.com/built-by-koalas/mallee/blob/main/docs/stacked-changes.md">Edit this page on GitHub</a></p>
+</main>
+<aside class="docs-toc" aria-label="On this page"><p class="nav-group">On this page</p><ul><li><a href="#start-a-stack">Start a stack</a></li><li><a href="#move-between-layers">Move between layers</a></li><li><a href="#change-a-lower-layer">Change a lower layer</a></li><li><a href="#review-each-layer">Review each layer</a></li><li><a href="#open-the-pull-requests">Open the pull requests</a></li></ul></aside>
+</div>
+<script src="/assets/docs.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Compare two agents — mallee docs</title>
+<link rel="icon" href="/assets/mallee-mark.svg">
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body class="page docs">
+<header class="top"><nav class="row menu" aria-label="Site"><a class="brand" href="/"><img src="/assets/mallee-mark.svg" alt="" class="av-k"> mallee</a><span class="gap"></span><a class="acc" aria-current="page" href="/docs/">Docs</a><a href="/changelog/">Changelog</a><a href="https://github.com/built-by-koalas/mallee">GitHub</a></nav></header>
+<div class="docs-grid">
+<aside class="docs-nav" aria-label="Docs">
+<input class="docs-search" type="search" placeholder="Search docs  /" aria-label="Search docs">
+<ol class="docs-results" hidden></ol>
+<nav><p class="nav-group">Getting started</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/install/">Install</a></li><li><a href="/docs/getting-started/">Your first change</a></li></ul><p class="nav-group">Concepts</p><ul><li><a href="/docs/concepts/">How mallee works</a></li></ul><p class="nav-group">Use cases</p><ul><li><a href="/docs/fix-a-bug/">Fix a bug</a></li><li><a href="/docs/parallel-work/">Several things at once</a></li><li><a href="/docs/compare-agents/" aria-current=page>Compare two agents</a></li><li><a href="/docs/stacked-changes/">Stacked changes</a></li><li><a href="/docs/review-a-pull-request/">Review a pull request</a></li><li><a href="/docs/dev-servers/">Keep a dev server running</a></li><li><a href="/docs/pick-up-later/">Pick up where you left off</a></li><li><a href="/docs/work-on-a-server/">Work on a server</a></li></ul><p class="nav-group">Guides</p><ul><li><a href="/docs/conversations/">Conversations</a></li><li><a href="/docs/worktrees/">Worktrees and stacks</a></li><li><a href="/docs/review/">Review</a></li><li><a href="/docs/jobs/">Jobs and popups</a></li><li><a href="/docs/remote/">Other machines</a></li><li><a href="/docs/customize/">Customize</a></li></ul><p class="nav-group">Reference</p><ul><li><a href="/docs/keys/">Keys</a></li><li><a href="/docs/commands/">Commands</a></li><li><a href="/docs/files/">Files</a></li></ul><p class="nav-group">Help</p><ul><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></nav>
+</aside>
+<main class="docs-body">
+<h1 id="compare-two-agents">Compare two agents</h1>
+<p>Not sure which agent handles a task best? Give the same task to two and read both answers.</p>
+<h2 id="ask-both">Ask both</h2>
+<p>From koala, or any agent's shell:</p>
+<pre><code class="language-sh">mallee sub start claude,codex &quot;why does an empty search return every product? Don't change anything; explain and propose a fix&quot;
+mallee sub wait
+</code></pre>
+<p>Each gets the same task, in its own conversation. <code>wait</code> prints what each said. For code changes, give each its own worktree so they don't edit the same files:</p>
+<pre><code class="language-sh">mallee sub start claude --worktree empty-search-claude &quot;make an empty search return nothing, and test it&quot;
+mallee sub start codex --worktree empty-search-codex &quot;make an empty search return nothing, and test it&quot;
+</code></pre>
+<p>Then review each worktree with <strong>Ctrl+R</strong> and keep the better one.</p>
+<h2 id="switch-agent-or-model-for-one-conversation">Switch agent or model for one conversation</h2>
+<p>With an empty prompt, press <strong>Tab</strong>: every agent you have and its models. <strong>←</strong> <strong>→</strong> change effort where the model offers it; type to search.</p>
+<p><img alt="The model picker" src="/assets/screens/models.png" /></p>
+<p><strong>F2</strong> goes back to the last model you used.</p>
+<h2 id="a-second-opinion-on-a-change">A second opinion on a change</h2>
+<p>Hand one agent's result to another for review:</p>
+<pre><code class="language-sh">mallee sub pass s1 s2 &quot;review this change; list anything wrong with file and line&quot;
+</code></pre>
+<p>Or open the change with <code>mallee review open</code> and ask an agent to file findings with <code>mallee review add</code>. You decide what's resolved.</p>
+<nav class="pager" aria-label="Pages"><a class="prev" href="/docs/parallel-work/"><small>Previous</small>Several things at once</a><a class="next" href="/docs/stacked-changes/"><small>Next</small>Stacked changes</a></nav>
+<p class="fine"><a href="https://github.com/built-by-koalas/mallee/blob/main/docs/compare-agents.md">Edit this page on GitHub</a></p>
+</main>
+<aside class="docs-toc" aria-label="On this page"><p class="nav-group">On this page</p><ul><li><a href="#ask-both">Ask both</a></li><li><a href="#switch-agent-or-model-for-one-conversation">Switch agent or model for one conversation</a></li><li><a href="#a-second-opinion-on-a-change">A second opinion on a change</a></li></ul></aside>
+</div>
+<script src="/assets/docs.js" defer></script>
+</body>
+</html>

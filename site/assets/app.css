@@ -219,3 +219,5 @@ body.docs { display: block; }
   .docs-nav nav ul { display: contents; }
   .docs-nav .nav-group { display: none; }
 }
+.docs-body blockquote { margin: 10px 0 16px; padding: 8px 14px; background: var(--chip); border-left: 2px solid var(--blue); }
+.docs-body blockquote p { margin: 0; }

@@ -2,13 +2,16 @@
 
 ## Projects
 
-**Ctrl+Z** then **P** (or `/projects`) lists the repositories you've opened mallee in. **a** opens a new folder, **/** filters, **Enter** shows its checkouts, and **f** forgets one from the list (its files stay). On a wide screen, the selected project's conversations sit beside it: **Tab** moves to them, **p** pins one, **a** archives it.
+**Ctrl+Z** then **P** (or `/projects`) lists the repositories you've opened mallee in.
+
+![Projects](../site/assets/screens/projects.png)
+ **a** opens a new folder, **/** filters, **Enter** shows its checkouts, and **f** forgets one from the list (its files stay). On a wide screen, the selected project's conversations sit beside it: **Tab** moves to them, **p** pins one, **a** archives it.
 
 ## Switch worktree
 
 **Ctrl+Z** then **W** (or `/worktrees`) lists the current project's checkouts. **Enter** opens one; **r** refreshes Git status and agents; **/** filters; **Esc** goes back. Each worktree has its own agents, terminals and jobs.
 
-![The Worktrees list](../site/assets/screens/02-worktrees.png)
+![The Worktrees list](../site/assets/screens/worktrees.png)
 
 ## Make a worktree
 
@@ -20,7 +23,7 @@ In the list, highlight the branch to start from and press **n**. Type the new br
 - **On**: this computer, or a [machine](remote.md) you've added.
 - **With**: mallee, an agent with an optional first task, or a shell with an optional command.
 
-![The New worktree form](../site/assets/screens/08-new-worktree.png)
+![The New worktree form](../site/assets/screens/new-worktree.png)
 
 From a shell:
 
@@ -52,7 +55,7 @@ To label a worktree without renaming anything, run `mallee worktree rename "CRM 
 
 **Ctrl+Z** then **S** (or `/stack`) shows the stack, base first. **●** marks the branch checked out here; **on #2** means a branch builds on branch 2.
 
-![The branch stack](../site/assets/screens/09-stack.png)
+![The branch stack](../site/assets/screens/stack.png)
 
 | Key | Does |
 | --- | --- |
