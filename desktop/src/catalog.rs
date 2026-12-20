@@ -1,10 +1,7 @@
 //! A single read of the agent histories for all local projects and koala.
 use jiff::{Timestamp, Zoned};
 use mallee::{alone, config_file, kept, mux, readers, session, sub, tmux, types::ConversationHead};
-use std::{
-    collections::{HashMap, HashSet},
-    path::Path,
-};
+use std::{collections::HashMap, path::Path};
 
 pub use mallee::sub::State;
 
@@ -65,9 +62,6 @@ impl Thread {
 
     fn nest(&mut self, children: &mut HashMap<String, Vec<Thread>>) {
         self.subs = children.remove(&self.head.pane).unwrap_or_default();
-        // Leave siblings in pane order while the agents take turns writing.
-        self.subs
-            .sort_by_key(|s| s.head.window.as_ref().map(|w| w.index));
         for sub in &mut self.subs {
             sub.nest(children);
         }
@@ -121,9 +115,22 @@ impl Sources {
                 folders.insert(path, i);
             }
         }
+        let panes = mux::all_panes();
         let mut paths: Vec<_> = folders.keys().cloned().collect();
         paths.push(home.clone());
-        let panes = mux::all_panes();
+        // Transcript providers filter by exact cwd, including agents started in a subfolder.
+        let local = panes
+            .iter()
+            .filter(|p| p.machine.is_empty())
+            .map(mux::Pane::folder);
+        for dir in local.chain(cwd.to_str()) {
+            if !dir.is_empty()
+                && !paths.iter().any(|p| p == dir)
+                && alone::checkout_path(dir, folders.keys().map(Path::new)).is_some()
+            {
+                paths.push(dir.into());
+            }
+        }
         let states = panes
             .iter()
             .map(|p| (p.id.clone(), sub::state(p)))
@@ -204,6 +211,16 @@ impl Sources {
             }
         }
         heads.retain(|h| !self.archived.contains(&h.id));
+        // Preserve the original cwd on the conversation for the reader.
+        for head in &mut heads {
+            if head.cwd != self.home
+                && !self.folders.contains_key(&head.cwd)
+                && let Some(path) =
+                    alone::checkout_path(&head.cwd, self.folders.keys().map(Path::new))
+            {
+                head.cwd = path.to_string_lossy().into_owned();
+            }
+        }
         heads
     }
 }
@@ -253,13 +270,13 @@ impl Catalog {
         let home_session = tmux::session(home);
         let is_koala = |p: &mux::Pane| p.session == home_session && p.parent.is_empty();
         let waiting = states.values().any(|s| *s == State::Waiting);
-        let parents: HashSet<_> = panes
+        let sessions: HashMap<_, _> = folders
             .iter()
-            .filter(|p| is_koala(p) || heads.iter().any(|h| h.pane == p.id))
-            .map(|p| p.id.as_str())
+            .map(|(path, &index)| (tmux::session(path), (path, index)))
             .collect();
-        for h in heads {
-            let pane = panes.iter().find(|p| p.id == h.pane);
+        let by_id: HashMap<_, _> = panes.iter().map(|p| (p.id.as_str(), p)).collect();
+        for mut h in heads {
+            let pane = by_id.get(h.pane.as_str()).copied();
             let state = match states.get(&h.pane) {
                 Some(&state) => state,
                 None if h.said.is_empty() => State::Idle,
@@ -290,11 +307,13 @@ impl Catalog {
                 machine: p.machine.clone(),
                 branch: p.branch.clone(),
             });
-            let project = folders.get(&h.cwd).copied().or_else(|| {
-                let session = &pane?.session;
-                projects
-                    .iter()
-                    .position(|p| tmux::session(&p.root) == *session)
+            let local = folders.get(&h.cwd).copied().filter(|_| remote.is_none());
+            let project = local.or_else(|| {
+                let (path, index) = sessions.get(&pane?.session)?;
+                if remote.is_none() {
+                    h.cwd.clone_from(path);
+                }
+                Some(*index)
             });
             let thread = Thread {
                 head: h,
@@ -304,11 +323,19 @@ impl Catalog {
                 day,
                 subs: vec![],
             };
-            if parents.contains(parent) {
+            if !parent.is_empty() && parent != "-" {
                 children.entry(parent.into()).or_default().push(thread);
             } else if let Some(project) = project {
                 projects[project].threads.push(thread);
             }
+        }
+        // Window numbers can be reused and only have meaning inside their session.
+        let order = |thread: &Thread| {
+            let p = by_id[thread.head.pane.as_str()];
+            (p.since.unwrap_or(u64::MAX), p.window)
+        };
+        for siblings in children.values_mut() {
+            siblings.sort_by_key(order);
         }
         for pane in panes.iter().filter(|p| is_koala(p)) {
             for mut sub in children.remove(&pane.id).unwrap_or_default() {
@@ -316,16 +343,20 @@ impl Catalog {
                 koala.subs.push(sub);
             }
         }
-        koala
-            .subs
-            .sort_by_key(|s| s.head.window.as_ref().map(|w| w.index));
+        koala.subs.sort_by_key(order);
+        for root in projects.iter_mut().flat_map(|p| &mut p.threads) {
+            root.nest(&mut children);
+        }
+        // A missing or untracked parent must not hide a child in a known project.
+        for orphan in children.into_values().flatten() {
+            if let Some(i) = orphan.project {
+                projects[i].threads.push(orphan);
+            }
+        }
         for project in &mut projects {
             project
                 .threads
                 .sort_by_key(|t| (t.day, std::cmp::Reverse(t.head.conv.active)));
-            for thread in &mut project.threads {
-                thread.nest(&mut children);
-            }
         }
         Self {
             projects,
@@ -339,6 +370,64 @@ impl Catalog {
 mod tests {
     use super::*;
     use mallee::{mux::Pane, readers::Conversation};
+
+    #[test]
+    fn worktree_sessions_and_orphaned_subs_keep_their_projects() {
+        let pane = |id: &str, parent: &str, cwd: &str| Pane {
+            id: id.into(),
+            parent: parent.into(),
+            cwd: cwd.into(),
+            alive: Some(true),
+            state: "busy".into(),
+            ..Default::default()
+        };
+        let panes = [
+            pane("root", "", "/app/trees/fix/src/"),
+            Pane {
+                since: Some(20),
+                window: 1,
+                ..pane("later", "root", "/app")
+            },
+            Pane {
+                since: Some(10),
+                window: 8,
+                session: tmux::session("/app/trees/fix"),
+                machine: "box".into(),
+                branch: "topic".into(),
+                state: "asks".into(),
+                ..pane("earlier", "root", "/remote/app")
+            },
+            pane("absent", "", "/elsewhere"),
+            pane("orphan", "absent", "/app/"),
+        ];
+        let sources = Sources {
+            roots: vec!["/app/".into()],
+            folders: HashMap::from([("/app".into(), 0), ("/app/trees/fix".into(), 0)]),
+            states: panes
+                .iter()
+                .map(|p| (p.id.clone(), sub::state(p)))
+                .collect(),
+            panes: panes.into(),
+            ..Default::default()
+        };
+        let data = Catalog::group(
+            &sources,
+            sources.heads(vec![], session::now()),
+            &Zoned::now(),
+        );
+        assert!(data.waiting);
+        let project = &data.projects[0];
+        assert_eq!(project.name(), "app");
+        let roots = &project.threads;
+        assert_eq!(roots.len(), 2);
+        assert_eq!(roots[0].head.cwd, "/app/trees/fix");
+        assert_eq!(roots[1].key(), "orphan");
+        let subs = &roots[0].subs;
+        assert_eq!([subs[0].key(), subs[1].key()], ["earlier", "later"]);
+        assert_eq!(subs[0].project, Some(0));
+        assert_eq!(subs[0].remote.as_ref().unwrap().branch, "topic");
+        assert_eq!(roots[0].activity(), State::Waiting);
+    }
 
     #[test]
     fn active_panes_show_up_before_their_first_transcript() {
