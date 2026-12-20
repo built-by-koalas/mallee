@@ -10,7 +10,7 @@ use gpui::{
 use mallee::{alone, places::Worktree};
 use std::collections::HashSet;
 
-use catalog::{Catalog, Project, Thread};
+use catalog::{Catalog, Project, Thread, ThreadKey};
 use theme::Theme;
 use thread::ThreadView;
 
@@ -36,11 +36,11 @@ actions!(desktop, [Next, Previous, Close, Quit]);
 struct Shell {
     data: Option<Catalog>,
     project: usize,
-    selected: Option<String>,
+    selected: Option<ThreadKey>,
     document: Option<gpui::Entity<ThreadView>>,
     tree: Option<Worktree>,
     tree_read: Option<gpui::Task<()>>,
-    folded: HashSet<String>,
+    folded: HashSet<ThreadKey>,
     earlier: bool,
     hidden: bool,
 }
@@ -83,7 +83,7 @@ impl Shell {
                                 return;
                             };
                             shell.project = i;
-                            shell.selected = Some(thread.key().to_owned());
+                            shell.selected = Some(thread.key());
                         }
                         shell.data = Some(data);
                         shell.open_selected(cx);
@@ -103,7 +103,7 @@ impl Shell {
     }
 
     fn thread(&self) -> Option<&Thread> {
-        let key = self.selected.as_deref()?;
+        let key = self.selected.as_ref()?;
         let data = self.data.as_ref()?;
         data.koala.find(key).or_else(|| self.project()?.find(key))
     }
@@ -136,7 +136,7 @@ impl Shell {
         self.data.as_ref()?.projects.get(self.checkout_project())
     }
 
-    fn select(&mut self, key: String, cx: &mut Context<Self>) {
+    fn select(&mut self, key: ThreadKey, cx: &mut Context<Self>) {
         self.selected = Some(key);
         self.open_selected(cx);
     }
@@ -333,11 +333,18 @@ fn sidebar_clicks_select_fold_and_restore() {
         day: Day::Today,
         subs,
     };
+    // A resumed transcript in a second worktree keeps its original session id.
+    let copy = file.with_extension("copy.jsonl");
+    std::fs::copy(&file, &copy).unwrap();
+    let mut another = thread("another", vec![]);
+    another.head.id = "parent".into();
+    another.head.conv.id = "parent".into();
+    another.head.conv.file = copy.clone();
     let project = Project {
         root: "/dev/null/mallee".into(),
         threads: vec![
             thread("parent", vec![thread("sub", vec![])]),
-            thread("another", vec![]),
+            another,
             Thread {
                 day: Day::Earlier,
                 ..thread("old", vec![])
@@ -377,7 +384,7 @@ fn sidebar_clicks_select_fold_and_restore() {
         view.read_with(cx, |s, cx| {
             let thread = s.thread().unwrap();
             assert_eq!(thread.title(), title);
-            assert_eq!(s.selected.as_deref(), Some(thread.key()));
+            assert_eq!(s.selected, Some(thread.key()));
             let doc = s.document.as_ref().unwrap();
             assert!(doc.read(cx).follows(&thread.head.conv));
             assert!(doc.read(cx).loaded);
@@ -407,9 +414,10 @@ fn sidebar_clicks_select_fold_and_restore() {
     click(cx, 22., 349.);
     click(cx, 22., 349.);
     view.read_with(cx, |s, _| {
-        assert!(s.folded.contains("parent"));
-        assert_eq!(s.thread().unwrap().key(), "another");
+        assert!(s.folded.contains(&s.project().unwrap().threads[0].key()));
+        assert_eq!(s.thread().unwrap().head.conv.file, copy);
     });
+    selected(cx, "another");
     click(cx, 85., 405.);
     selected(cx, "still waiting");
     click(cx, 85., 433.);
@@ -442,4 +450,5 @@ fn sidebar_clicks_select_fold_and_restore() {
     assert!(!view.read_with(cx, |s, _| s.hidden));
     assert!(koala.upgrade().is_some());
     std::fs::remove_file(file).unwrap();
+    std::fs::remove_file(copy).unwrap();
 }

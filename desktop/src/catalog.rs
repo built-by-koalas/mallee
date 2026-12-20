@@ -13,6 +13,12 @@ pub enum Day {
     Earlier,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ThreadKey {
+    Transcript(String, std::path::PathBuf),
+    Pane(String),
+}
+
 pub struct Thread {
     pub head: ConversationHead,
     pub state: State,
@@ -28,11 +34,10 @@ pub struct Remote {
 }
 
 impl Thread {
-    pub fn key(&self) -> &str {
-        if self.head.id.is_empty() {
-            &self.head.pane
-        } else {
-            &self.head.id
+    pub fn key(&self) -> ThreadKey {
+        match self.conversation() {
+            Some(c) => ThreadKey::Transcript(c.id.clone(), c.file.clone()),
+            None => ThreadKey::Pane(self.head.pane.clone()),
         }
     }
 
@@ -45,12 +50,22 @@ impl Thread {
         }
     }
 
-    pub fn find(&self, key: &str) -> Option<&Self> {
-        if self.key() == key || (!key.is_empty() && self.head.pane == key) {
+    fn matching(&self, test: impl Fn(&Thread) -> bool + Copy) -> Option<&Self> {
+        if test(self) {
             Some(self)
         } else {
-            self.subs.iter().find_map(|s| s.find(key))
+            self.subs.iter().find_map(|s| s.matching(test))
         }
+    }
+
+    pub fn find(&self, key: &ThreadKey) -> Option<&Self> {
+        self.matching(|t| match key {
+            ThreadKey::Transcript(id, file) => t.head.conv.id == *id && t.head.conv.file == *file,
+            // Only a selection made before the first transcript can follow a pane.
+            ThreadKey::Pane(pane) => {
+                t.head.pane == *pane && (!pane.is_empty() || t.conversation().is_none())
+            }
+        })
     }
 
     pub fn conversation(&self) -> Option<&readers::Conversation> {
@@ -79,7 +94,7 @@ pub struct Project {
 }
 
 impl Project {
-    pub fn find(&self, key: &str) -> Option<&Thread> {
+    pub fn find(&self, key: &ThreadKey) -> Option<&Thread> {
         self.threads.iter().find_map(|t| t.find(key))
     }
 
@@ -240,13 +255,14 @@ impl Catalog {
         if id == "koala" {
             return Some((0, &self.koala));
         }
-        if let Some(t) = self.koala.find(id) {
+        let matches = |t: &Thread| t.head.id == id && t.conversation().is_some();
+        if let Some(t) = self.koala.matching(matches) {
             return Some((0, t));
         }
         self.projects
             .iter()
             .enumerate()
-            .find_map(|(i, p)| Some((i, p.find(id)?)))
+            .find_map(|(i, p)| Some((i, p.threads.iter().find_map(|t| t.matching(matches))?)))
     }
 
     pub fn read(cwd: &Path, mut publish: impl FnMut(Self) -> bool) {
@@ -444,9 +460,12 @@ mod tests {
         let roots = &project.threads;
         assert_eq!(roots.len(), 2);
         assert_eq!(roots[0].head.cwd, "/app/trees/fix");
-        assert_eq!(roots[1].key(), "orphan");
+        assert_eq!(roots[1].head.pane, "orphan");
         let subs = &roots[0].subs;
-        assert_eq!([subs[0].key(), subs[1].key()], ["earlier", "later"]);
+        assert_eq!(
+            [subs[0].head.pane.as_str(), subs[1].head.pane.as_str()],
+            ["earlier", "later"]
+        );
         assert_eq!(subs[0].project, Some(0));
         assert_eq!(subs[0].remote.as_ref().unwrap().branch, "topic");
         assert_eq!(roots[0].activity(), State::Waiting);
@@ -565,7 +584,10 @@ mod tests {
         );
         let roots = &data.projects[0].threads;
         assert_eq!(
-            roots.iter().map(|r| (r.key(), r.day)).collect::<Vec<_>>(),
+            roots
+                .iter()
+                .map(|r| (r.head.id.as_str(), r.day))
+                .collect::<Vec<_>>(),
             [
                 ("pin", Day::Pinned),
                 ("first", Day::Today),
@@ -574,11 +596,11 @@ mod tests {
                 ("old", Day::Earlier)
             ]
         );
-        assert_eq!(data.koala.subs[0].key(), "helper");
+        assert_eq!(data.koala.subs[0].head.id, "helper");
         assert_eq!(data.koala.subs[0].project, Some(1));
         assert!(data.projects[1].threads.is_empty());
-        assert_eq!(roots[3].subs[0].key(), "child");
-        assert_eq!(roots[3].subs[0].subs[0].key(), "grandchild");
+        assert_eq!(roots[3].subs[0].head.id, "child");
+        assert_eq!(roots[3].subs[0].subs[0].head.id, "grandchild");
         assert_eq!(roots[3].state, State::Done);
         assert_eq!(roots[3].activity(), State::Waiting);
         assert!(data.waiting);
