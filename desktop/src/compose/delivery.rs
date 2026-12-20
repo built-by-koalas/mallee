@@ -1,10 +1,10 @@
-//! Opening a document only observes. Each explicit action owns its target and message channel.
+//! Keep one session for the open thread. Only an explicit chat message may resume it.
 use mallee::{
     asks::Reply,
     mux::{self, Pane},
     session::{Msg, Session, Target, resume_recipient},
     sub::{self, Question, State},
-    types::{ConversationHead, WindowState},
+    types::ConversationHead,
 };
 use std::sync::{Arc, Mutex, mpsc};
 
@@ -59,39 +59,39 @@ pub(super) enum Action {
 }
 
 // A live question or stop must never take up an ended agent. Keep the exact foreground job.
-fn session(head: &ConversationHead, pane: Option<&Pane>) -> Session {
+fn session(head: &ConversationHead, pane: Option<&Arc<Pane>>) -> Box<Session> {
     let target = pane
         .map(|p| Target {
             pane: p.id.clone(),
             terminal: p.terminal.clone(),
-            recipient: Some(Arc::new(p.clone())),
+            recipient: Some(p.clone()),
             conversation: head.id.clone(),
             agent: p.agent.clone(),
             ..Default::default()
         })
         .unwrap_or_default();
     let (tx, rx) = mpsc::channel();
-    Session::new(head.cwd.clone().into(), head.agent.clone(), Arc::new(Mutex::new(target)), tx, rx)
+    Box::new(Session::new(head.cwd.clone().into(), head.agent.clone(), Arc::new(Mutex::new(target)), tx, rx))
 }
 
-fn finish(s: Session) -> Result<(), String> {
-    // Only outstanding deliveries still hold a sender. Wait for those, with no timer guessing success.
-    drop(s.tx);
-    for event in s.rx {
-        match event {
-            Msg::Answered(_, _, Err(e)) | Msg::SendFailed(_, e) | Msg::Failed(e) => return Err(e),
-            Msg::InterruptFailed(_, _, why) => return Err(format!("Couldn’t stop {} · {why}", s.agent)),
+fn finish(s: &mut Session) -> Result<(), String> {
+    let epoch = s.target().epoch;
+    loop {
+        match s.rx.recv().map_err(|_| "The agent disconnected.")? {
+            Msg::Delivered(at) if at == epoch => return Ok(()),
+            msg @ (Msg::SendFailed(..) | Msg::InterruptFailed(..) | Msg::Failed(_)) => {
+                s.take(msg);
+                return Err(s.note.clone());
+            }
             _ => {}
         }
     }
-    Ok(())
 }
 
-fn resume(head: ConversationHead, pane: &mut Option<Arc<Pane>>, words: String) -> Result<(), String> {
+fn resume(s: &mut Session, head: &ConversationHead, pane: &mut Option<Arc<Pane>>, words: String) -> Result<(), String> {
     if head.conv.file.as_os_str().is_empty() || head.conv.id.is_empty() || head.agent.is_empty() {
         return Err("No conversation to resume.".into());
     }
-    let mut s = session(&head, None);
     let mut offline = head.clone();
     offline.pane.clear();
     s.take_up(offline, false);
@@ -102,7 +102,7 @@ fn resume(head: ConversationHead, pane: &mut Option<Arc<Pane>>, words: String) -
     }
     s.unfollow(); // ThreadView already follows this file.
     if s.home() {
-        return Err(s.note);
+        return Err(s.note.clone());
     }
     let id = s.pane();
     let result = (|| {
@@ -112,10 +112,10 @@ fn resume(head: ConversationHead, pane: &mut Option<Arc<Pane>>, words: String) -
             .ok_or("The conversation changed while resuming. Nothing was sent.")?;
         // Keep following this exact pane even if the first delivery needs a retry.
         let p = pane.insert(Arc::new(p));
+        s.target.lock().unwrap().recipient = Some(p.clone());
         if sub::observe(p).0 == State::Waiting {
             return Err("Answer the startup question first. Your message is still in the composer.".into());
         }
-        s.target.lock().unwrap().recipient = Some(p.clone());
         s.say(&words);
         finish(s)
     })();
@@ -123,16 +123,24 @@ fn resume(head: ConversationHead, pane: &mut Option<Arc<Pane>>, words: String) -
     result
 }
 
-pub(super) fn deliver(head: ConversationHead, pane: &mut Option<Arc<Pane>>, action: Action) -> Result<(), String> {
-    let Some(pane) = pane.as_deref() else {
-        return match action {
-            Action::Say(words) => resume(head, pane, words),
-            _ => Err("The agent is offline. Nothing was sent.".into()),
-        };
+pub(super) fn deliver(
+    head: &ConversationHead,
+    pane: &mut Option<Arc<Pane>>,
+    saved: &mut Option<Box<Session>>,
+    action: Action,
+) -> Result<(), String> {
+    let Some(bound) = pane.as_ref() else {
+        let Action::Say(words) = action else { return Err("The agent is offline. Nothing was sent.".into()) };
+        let mut s = session(head, None);
+        let result = resume(&mut s, head, pane, words);
+        if pane.is_some() {
+            *saved = Some(s);
+        }
+        return result;
     };
     let panes = mux::all_panes();
-    let p = pane.current(&panes)?;
-    let mut s = session(&head, Some(pane));
+    let p = bound.current(&panes)?;
+    let create = || session(head, Some(bound));
     match action {
         Action::Answer(open, reply, ticks) => {
             let owner = open.pane.current(&panes)?;
@@ -140,46 +148,45 @@ pub(super) fn deliver(head: ConversationHead, pane: &mut Option<Arc<Pane>>, acti
             let Some(mut q) = sub::observe(owner).1.filter(|q| expected.same(q)) else {
                 return Err("The question changed or closed. Nothing was sent.".into());
             };
-            if owner.id != pane.id && owner.parent != pane.id {
+            if owner.id != p.id && owner.parent != p.id {
                 return Err("The sub no longer belongs to this thread.".into());
             }
-            if !owner.parent.is_empty() || q.request.is_some() {
-                // Stream requests compare the complete original question, including defaults.
-                if q.request.is_none() {
-                    q.asks.ticked = ticks;
-                }
-                sub::answer_to(owner, &q.asks, q.request.as_deref(), reply)?;
-            } else {
-                s.state.asks = Some(q.asks);
-                s.answer(reply, Some(ticks));
+            if q.request.is_none() {
+                q.asks.ticked = ticks;
             }
+            if !owner.parent.is_empty() || q.request.is_some() {
+                return sub::answer_to(owner, &q.asks, q.request.as_deref(), reply).map(|_| ());
+            }
+            saved.get_or_insert_with(create).reply(&q.asks, &reply, None)
         }
         Action::Say(words) => {
             if sub::observe(p).0 == State::Waiting {
                 return Err("The agent is waiting for an answer. Your message was not sent.".into());
             }
-            if !p.parent.is_empty() {
-                sub::tell(p, &words)?;
-            } else {
-                s.say(&words);
+            if !p.parent.is_empty() || !p.stream.is_empty() {
+                return sub::tell(p, &words);
             }
+            let s = saved.get_or_insert_with(create);
+            s.say(&words);
+            finish(s)
         }
         Action::Stop => {
-            if sub::observe(p).0 != State::Working {
+            let state = sub::observe(p).0;
+            if state != State::Working {
                 return Err(format!("{} is no longer working.", p.agent));
             }
-            if !p.stream.is_empty() {
-                sub::interrupt(p)?;
-            } else {
-                s.take(Msg::State(s.target().epoch, WindowState { working: true, ..Default::default() }));
-                s.interrupt();
-                if !s.note.is_empty() {
-                    return Err(s.note);
-                }
+            let s = saved.get_or_insert_with(create);
+            s.observe_turn(state);
+            if s.stopping.is_some() {
+                return Ok(());
             }
+            s.interrupt();
+            if !s.note.is_empty() {
+                return Err(s.note.clone());
+            }
+            finish(s)
         }
     }
-    finish(s)
 }
 
 #[cfg(test)]

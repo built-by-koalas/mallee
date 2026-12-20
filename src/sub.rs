@@ -400,16 +400,18 @@ fn stream_dir() -> Result<std::path::PathBuf, String> {
 }
 
 pub fn interrupt(p: &mux::Pane) -> Result<(), String> {
-    match tag(&p.id, "stream") {
-        s if !s.is_empty() => crate::headless::interrupt(std::path::Path::new(&s), &format!("mallee-{}", now())),
+    p.current(&mux::all_panes())?;
+    match p.stream.as_str() {
+        s if !s.is_empty() => crate::headless::interrupt(std::path::Path::new(s), &format!("mallee-{}", now())),
         _ => mux::keys(&p.id, &["Escape"]),
     }
 }
 
 /// Says words to a sub as its next turn, and when.
 pub fn tell(p: &mux::Pane, words: &str) -> Result<(), String> {
-    match tag(&p.id, "stream") {
-        s if !s.is_empty() => crate::headless::say(std::path::Path::new(&s), words)?,
+    p.current(&mux::all_panes())?;
+    match p.stream.as_str() {
+        s if !s.is_empty() => crate::headless::say(std::path::Path::new(s), words)?,
         _ => mux::say_to(p, words)?,
     }
     mux::tag(&p.id, "sent", &now().to_string());

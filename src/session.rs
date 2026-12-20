@@ -76,6 +76,8 @@ pub enum Msg {
     /// what something done in the background said, for the note line (most often, that it failed)
     Failed(String),
     /// The terminal rejected a send, distinct from an unrelated background error.
+    /// A checked write reached the bound pane. Transcript and stop confirmation follow separately.
+    Delivered(u64),
     SendFailed(u64, String),
     InterruptFailed(u64, Instant, String),
     /// Where a carried conversation went.
@@ -1370,6 +1372,7 @@ impl Session {
                 let _ = tx.send(Msg::SendFailed(target.epoch, e));
             } else {
                 for (pane, key, _) in reports { mux::tag(&pane, "reported", &key); }
+                if target.recipient.is_some() { let _ = tx.send(Msg::Delivered(target.epoch)); }
             }
         });
         self.record_send(text, answer, owned);
@@ -1431,7 +1434,7 @@ impl Session {
     }
 
     /// A client needs delivery errors before it dismisses a question.
-    pub(crate) fn reply(&mut self, a: &types::Asks, reply: &asks::Reply, request: Option<&str>) -> Result<(), String> {
+    pub fn reply(&mut self, a: &types::Asks, reply: &asks::Reply, request: Option<&str>) -> Result<(), String> {
         let target = self.target();
         let _input = mux::input(&target.pane)?;
         target.check_input()?;
@@ -2070,6 +2073,16 @@ impl Session {
         true
     }
 
+    /// A passive client has a real pane observation but no TUI screen watcher.
+    pub fn observe_turn(&mut self, state: sub::State) {
+        self.busy = state == sub::State::Working;
+        if self.busy {
+            self.stopped = None;
+        } else if self.stopping.is_some() && state != sub::State::Failed {
+            self.confirm_stop();
+        }
+    }
+
     pub fn interrupt(&mut self) {
         if self.stopping.is_some() || self.stopped.is_some() { return; }
         if self.state.asks.is_some() || self.state.sign_in {
@@ -2096,10 +2109,18 @@ impl Session {
                     }
                     tmux::check_phone_input(&t.pane, &t.agent, &screen)?;
                 }
+                if let Some(p) = &t.recipient {
+                    let panes = mux::all_panes();
+                    let live = p.current(&panes)?;
+                    if sub::observe(live).0 != sub::State::Working { return Err("The turn has ended".into()); }
+                    if !live.stream.is_empty() { return sub::interrupt(live); }
+                }
                 mux::keys(&t.pane, keys)
             };
             if let Err(why) = stop() {
                 let _ = tx.send(Msg::InterruptFailed(t.epoch, sent, why));
+            } else if t.recipient.is_some() {
+                let _ = tx.send(Msg::Delivered(t.epoch));
             }
         });
         self.stopping = Some(sent);

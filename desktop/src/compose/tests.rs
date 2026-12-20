@@ -84,7 +84,7 @@ fn keyboard_to_private_agent() {
     // A stale offline row cannot take a follower from this process or another live client.
     for owner in [child.pid.to_string(), std::process::id().to_string()] {
         mux::tag(&parent.id, "follower", &owner);
-        let result = delivery::deliver(thread.head.clone(), &mut None, Action::Say("wrong".into()));
+        let result = delivery::deliver(&thread.head, &mut None, &mut None, Action::Say("wrong".into()));
         assert!(result.unwrap_err().contains("already has a chat"));
         assert_eq!(mux::tagged(&parent.id, "follower"), owner);
         assert!(received("parent").is_empty());
@@ -127,6 +127,8 @@ fn keyboard_to_private_agent() {
     click(cx, "send-answer");
     expect("parent", b"hi\rab\r2\r");
     show(parent, "busy");
+    tick(cx);
+    cx.simulate_keystrokes("escape");
     tick(cx);
     cx.simulate_keystrokes("escape");
     expect("parent", b"hi\rab\r2\r\x03");
@@ -216,7 +218,7 @@ fn keyboard_to_private_agent() {
     fs::copy(&conv.file, &nested.file).unwrap();
     let mut head = session::head(nested, &[]);
     head.cwd = repo.to_string_lossy().into_owned();
-    delivery::deliver(head, &mut None, Action::Say("local".into())).unwrap();
+    delivery::deliver(&head, &mut None, &mut None, Action::Say("local".into())).unwrap();
     assert_eq!(received("feature/nested"), b"local\r");
     assert!(!repo.join("nested").exists());
 

@@ -26,6 +26,7 @@ pub(crate) struct Compose {
     stage: Stage,
     revision: u64,
     sending: bool,
+    session: Option<Box<mallee::session::Session>>,
     answered: bool,
     pending: Vec<gpui::SharedString>,
     notice: Option<(String, Task<()>)>,
@@ -45,6 +46,7 @@ impl Compose {
             stage: Stage::default(),
             revision: 0,
             sending: false,
+            session: None,
             answered: false,
             pending: vec![],
             notice: None,
@@ -102,6 +104,7 @@ impl ThreadView {
         };
         if !same {
             self.compose.pane = pane.cloned();
+            self.compose.session = None;
             self.refresh_live(Live { state: thread.state, open: None }, cx);
         }
     }
@@ -117,6 +120,9 @@ impl ThreadView {
             return;
         }
         c.state = live.state;
+        if let Some(s) = c.session.as_mut() {
+            s.observe_turn(live.state);
+        }
         if changed {
             let stale = c.asking()
                 && !c.sending
@@ -259,15 +265,20 @@ impl ThreadView {
         }
         self.compose.sending = true;
         self.update_tail(true, cx);
+        let mut session = self.compose.session.take();
         let task = cx.background_spawn(async move {
-            let result = delivery::deliver(head, &mut pane, action);
-            (pane, result)
+            let result = delivery::deliver(&head, &mut pane, &mut session, action);
+            (pane, session, result)
         });
         cx.spawn(async move |this, cx| {
-            let (pane, result) = task.await;
+            let (pane, session, result) = task.await;
             this.update(cx, |this, cx| {
                 let c = &mut this.compose;
                 c.sending = false;
+                c.session = session;
+                if let Some(s) = c.session.as_mut() {
+                    s.observe_turn(c.state);
+                }
                 if c.pane.is_none() {
                     c.pane = pane;
                 }
