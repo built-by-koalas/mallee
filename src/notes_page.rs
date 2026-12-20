@@ -120,8 +120,9 @@ fn handle(stream: TcpStream, places: &Places) -> std::io::Result<()> {
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let s = |k: &str| body[k].as_str().unwrap_or("").to_string();
     if path.starts_with("/api/design") {
-        return match design(&method, path, &q, places) {
+        return match design(&method, path, &q, &body, places) {
             Ok(v) => reply(stream, 200, &v),
+            Err(e) if e.contains(" now, not ") => reply(stream, 409, &json!({"error": e})),
             Err(e) => reply(stream, 400, &json!({"error": e})),
         };
     }
@@ -167,9 +168,11 @@ fn handle(stream: TcpStream, places: &Places) -> std::io::Result<()> {
     }
 }
 
-/// The canvas's calls: the designs, and one with its frames and open comments.
-fn design(method: &str, path: &str, q: &dyn Fn(&str) -> String, places: &Places) -> Result<Value, String> {
-    let designs = crate::design::Designs::open(places.designs.as_deref().ok_or("not in a git repository: designs are kept in one")?)?;
+/// The canvas's calls: the designs, one with its frames and open comments, and your comments on it.
+fn design(method: &str, path: &str, q: &dyn Fn(&str) -> String, body: &Value, places: &Places) -> Result<Value, String> {
+    let s = |k: &str| body[k].as_str().unwrap_or("").to_string();
+    let text = || Some(s("text")).filter(|t| !t.trim().is_empty()).ok_or("say something");
+    let mut designs = crate::design::Designs::open(places.designs.as_deref().ok_or("not in a git repository: designs are kept in one")?)?;
     match (method, path) {
         ("GET", "/api/designs") => Ok(json!(designs.list()?.into_iter().map(|d| json!({"slug": d.slug, "version": d.version, "by": d.by, "at": d.at})).collect::<Vec<_>>())),
         ("GET", "/api/design") => {
@@ -177,6 +180,18 @@ fn design(method: &str, path: &str, q: &dyn Fn(&str) -> String, places: &Places)
             let d = designs.read(&slug)?.ok_or_else(|| format!("no design {slug}"))?;
             Ok(json!({"frames": crate::design::frames(&d.html)?, "comments": designs.comments(Some(&slug))?, "design": d}))
         }
+        ("POST", "/api/design/comment") => {
+            let (slug, frame, base) = (s("slug"), s("frame"), body["base"].as_i64().unwrap_or(0));
+            let path: Vec<usize> = body["path"].as_array().map(|a| a.iter().filter_map(|i| i.as_u64().map(|i| i as usize)).collect()).unwrap_or_default();
+            // the element as the browser parsed it, checked against the store's reading of the same text
+            let d = designs.read(&slug)?.ok_or_else(|| format!("no design {slug}"))?;
+            if d.version == base && !crate::design::element_name(&d.html, &frame, &path).is_some_and(|n| n.eq_ignore_ascii_case(&s("tag"))) {
+                return Err(format!("that <{}> could not be found in the .mled as written: comment on the element around it", s("tag")));
+            }
+            designs.comment(&slug, &frame, &path, &text()?, "you", base).map(|id| json!({"id": id}))
+        }
+        ("POST", "/api/design/reply") => designs.reply(&s("slug"), body["id"].as_i64().unwrap_or(0), &text()?, "you").map(|id| json!({"id": id})),
+        ("POST", "/api/design/resolve") => designs.resolve(body["id"].as_i64().unwrap_or(0)).map(|_| json!({})),
         _ => Err("no such thing".into()),
     }
 }

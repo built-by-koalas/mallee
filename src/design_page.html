@@ -16,7 +16,7 @@
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text); font: 14px/1.5 var(--font); -webkit-font-smoothing: antialiased; }
-button, select { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; padding: 0; outline: none; }
+button, select, textarea { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; padding: 0; outline: none; }
 [hidden] { display: none !important; }
 .top { position: fixed; top: 0; left: 0; right: 0; z-index: 4; height: 44px; display: flex; align-items: center; gap: 8px; padding: 0 12px 0 16px; border-bottom: 1px solid var(--rule); background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(10px); font-size: 13px; }
 .top b { font-weight: 600; margin-right: 4px; }
@@ -37,6 +37,23 @@ button, select { font: inherit; color: inherit; background: none; border: 0; cur
 /* white behind a frame, as Chrome draws it in mallee design shot; the page's events reach the canvas, not the frame */
 .frame iframe { position: absolute; left: 0; top: 0; display: block; border: 0; background: #fff; pointer-events: none; box-shadow: 0 0 0 calc(1px / var(--z)) var(--tint2); }
 .frame iframe.next { visibility: hidden; }
+/* comments: an outline on the element under the pointer, a pin on each thread, the thread beside its pin;
+   each the same size at any zoom */
+.hover, .sel { position: absolute; pointer-events: none; outline: calc(1.5px / var(--z)) solid var(--accent); }
+.hover { background: var(--accent-tint); }
+.pin { position: absolute; z-index: 2; width: 24px; height: 24px; margin: -12px 0 0 -12px; transform: scale(calc(1 / var(--z)));
+  border-radius: 50% 50% 50% 3px; background: var(--accent); color: #000; font: 700 11px/24px var(--font); text-align: center; box-shadow: var(--shadow); }
+.pin.gone { background: var(--tint2); color: var(--soft); }
+.pin.on { outline: 2px solid var(--text); }
+.thread { position: absolute; z-index: 3; width: 300px; user-select: text; -webkit-user-select: text; transform: scale(calc(1 / var(--z))); transform-origin: 0 0; cursor: auto;
+  background: var(--raise); border: 1px solid var(--tint2); border-radius: 12px; box-shadow: var(--shadow); padding: 12px 14px; font-size: 13px; }
+.cm + .cm { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--rule); }
+.cm b { font-weight: 600; } .cm span { color: var(--faint); margin-left: 6px; font-size: 12px; }
+.cm p { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.thread .gone { color: var(--faint); font-size: 12px; margin-top: 8px; }
+.thread textarea { display: block; width: 100%; min-height: 56px; resize: vertical; margin-top: 10px; padding: 8px 10px; border-radius: 8px; background: var(--tint); border: 0; outline: none; color: var(--text); }
+.thread .acts { display: flex; gap: 14px; margin-top: 8px; }
+.thread .acts button { color: var(--faint); } .thread .acts .go { color: var(--accent); font-weight: 600; }
 .empty { position: fixed; inset: 44px 0 0 0; display: grid; place-items: center; color: var(--faint); text-align: center; padding: 20px; }
 .empty code { font: 12px var(--mono); color: var(--soft); background: var(--tint); padding: 2px 6px; border-radius: 4px; }
 .toast { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); background: var(--tint2); color: var(--text); padding: 8px 16px; border-radius: 999px; font-size: 14px; box-shadow: var(--shadow); z-index: 9; }
@@ -58,12 +75,13 @@ const params = new URLSearchParams(location.search);
 const KEY = params.get('k') || sessionStorage.getItem('mallee-key') || '';
 sessionStorage.setItem('mallee-key', KEY);
 history.replaceState(null, '', location.pathname + (params.get('design') ? `?design=${encodeURIComponent(params.get('design'))}` : ''));
-const api = async path => {
-  const r = await fetch(path, { headers: { 'X-Mallee-Key': KEY } });
+const api = async (path, body) => {
+  const r = await fetch(path, body ? { method: 'POST', headers: { 'X-Mallee-Key': KEY, 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : { headers: { 'X-Mallee-Key': KEY } });
   const j = await r.json().catch(() => ({ error: 'no answer' }));
-  if (!r.ok) throw new Error(j.error || r.statusText);
+  if (!r.ok) { const e = new Error(j.error || r.statusText); e.status = r.status; throw e; }
   return j;
 };
+const toast = t => { const d = document.createElement('div'); d.className = 'toast'; d.textContent = t; document.body.appendChild(d); setTimeout(() => d.remove(), 2600); };
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const ago = at => { const s = Math.max(0, Date.now() / 1000 - at); return s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)}m ago` : s < 86400 ? `${Math.floor(s / 3600)}h ago` : `${Math.floor(s / 86400)}d ago`; };
@@ -123,7 +141,7 @@ function draw() {
     el.style.cssText = `left: ${f.x}px; top: ${f.y}px; width: ${f.width}px; height: ${f.height}px`;
     el.querySelector('.name').innerHTML = `<b>${esc(f.name)}</b>${f.width} × ${f.height}`;
     const doc = frameDoc(d.html, f), shown = el.querySelector('iframe:not(.next)');
-    if (shown && shown.srcdoc === doc) continue;
+    if (shown && shown.srcdoc === doc) { pins(el); continue; }
     // the new drawing is made out of sight and takes the old one's place once loaded: no blank flash
     el.querySelectorAll('iframe.next').forEach(n => n.remove());
     const fr = document.createElement('iframe');
@@ -131,13 +149,127 @@ function draw() {
     // what a design loads (an image's address) is never told this page's, which holds the key
     fr.referrerPolicy = 'no-referrer';
     fr.title = f.name; fr.width = f.width; fr.height = f.height;
-    if (shown) { fr.className = 'next'; fr.onload = () => { shown.remove(); fr.className = ''; }; }
+    // pins go where the elements are once it is drawn
+    fr.onload = () => { shown?.remove(); fr.className = ''; pins(el); card(); };
+    if (shown) fr.className = 'next';
     fr.srcdoc = doc;
     el.append(fr);
   }
   for (const el of gone.values()) el.remove();
   if (!fitted) { fitted = true; fit(); }
+  card();
 }
+
+// ---- comments: click an element to comment; its thread opens beside its pin ----
+// what is open: a thread { frame, mark }, or a new comment { frame, path, tag, box }
+let opened = null;
+const frameEl = name => [...world.children].find(e => e.dataset.name === name);
+const docOf = el => el.querySelector('iframe:not(.next)')?.contentDocument;
+const rootOf = (el, doc) => doc?.querySelector(`[data-frame="${CSS.escape(el.dataset.name)}"]`);
+// comments on one element of a frame are a thread, in the order first said
+function threads() {
+  const out = [];
+  for (const c of cur?.comments || []) {
+    const t = out.find(t => t[0].frame === c.frame && t[0].mark === c.mark);
+    if (t) t.push(c); else out.push([c]);
+  }
+  return out;
+}
+// where a thread's pin is in its frame: its element's top right, or, its element gone, down the frame's right edge
+function anchor(el, t) {
+  const doc = docOf(el), at = !t[0].detached && doc?.querySelector(`[data-c="${CSS.escape(t[0].mark)}"]`);
+  if (at) { const b = at.getBoundingClientRect(); return [`${b.right}px`, `${b.top}px`]; }
+  const i = threads().filter(u => u[0].frame === t[0].frame && u[0].detached).indexOf(t);
+  return ['calc(100% + 20px / var(--z))', `calc(${20 + i * 32}px / var(--z))`];
+}
+function pins(el) {
+  el.querySelectorAll('.pin').forEach(p => p.remove());
+  // not yet drawn (an iframe's first document is blank): its pins come when it loads
+  if (!rootOf(el, docOf(el))) return;
+  for (const t of threads().filter(t => t[0].frame === el.dataset.name)) {
+    const [left, top] = anchor(el, t), p = document.createElement('button');
+    p.className = `pin${t[0].detached ? ' gone' : ''}${opened?.mark === t[0].mark && opened.frame === t[0].frame ? ' on' : ''}`;
+    p.dataset.mark = t[0].mark; p.textContent = t.length; p.title = t[0].detached ? 'Its element is gone from the design' : `${t.length} on this element`;
+    p.style.left = left; p.style.top = top;
+    el.append(p);
+  }
+}
+// the open thread, or the new comment, drawn beside its pin; one with text you have not sent is left as it is
+function card(force) {
+  for (const c of world.querySelectorAll('.thread, .sel')) if (force || !c.querySelector?.('textarea')?.value.trim()) c.remove();
+  world.querySelectorAll('.pin.on').forEach(p => p.classList.remove('on'));
+  const el = opened && frameEl(opened.frame);
+  if (!el || world.querySelector('.thread')) return;
+  let at, box, html;
+  if (opened.mark) {
+    const t = threads().find(t => t[0].frame === opened.frame && t[0].mark === opened.mark);
+    if (!t) { opened = null; return; }
+    at = anchor(el, t);
+    el.querySelector(`.pin[data-mark="${CSS.escape(opened.mark)}"]`)?.classList.add('on');
+    const e = !t[0].detached && docOf(el)?.querySelector(`[data-c="${CSS.escape(opened.mark)}"]`);
+    box = e && e.getBoundingClientRect();
+    html = t.map(c => `<div class="cm"><b>${esc(c.by)}</b><span>${ago(c.at)}</span><p>${esc(c.text)}</p></div>`).join('')
+      + (t[0].detached ? '<div class="gone">Its element is gone from the design: the thread stays on its frame.</div>' : '')
+      + `<textarea placeholder="Reply"></textarea><div class="acts"><button class="go" data-send>Reply</button><button data-resolve="${t.map(c => c.id)}">Resolve</button></div>`;
+  } else {
+    box = opened.box; at = [`${box.right}px`, `${box.top}px`];
+    html = `<textarea placeholder="Comment on this &lt;${esc(opened.tag)}&gt;"></textarea><div class="acts"><button class="go" data-send>Comment</button><button data-cancel>Cancel</button></div>`;
+  }
+  if (box) el.insertAdjacentHTML('beforeend', `<div class="sel" style="left:${box.left}px;top:${box.top}px;width:${box.width}px;height:${box.height}px"></div>`);
+  const c = document.createElement('div');
+  c.className = 'thread'; c.innerHTML = html;
+  c.style.left = `calc(${at[0]} + 22px / var(--z))`; c.style.top = `calc(${at[1]} - 12px / var(--z))`;
+  el.append(c);
+  if (!opened.mark) c.querySelector('textarea').focus();
+}
+// the element of a frame under the pointer: where it is (child by child from the frame's element) and its box
+function hit(e) {
+  if (e.target.closest('.pin, .thread, .name')) return null;
+  const el = e.target.closest('.frame'), doc = el && docOf(el), root = rootOf(el, doc);
+  if (!root) return null;
+  const r = el.getBoundingClientRect(), t = doc.elementFromPoint((e.clientX - r.left) / z, (e.clientY - r.top) / z);
+  if (!t || !root.contains(t)) return null;
+  const path = [];
+  for (let n = t; n !== root; n = n.parentElement) path.unshift([...n.parentElement.children].indexOf(n));
+  return { el, frame: el.dataset.name, path, tag: t.tagName.toLowerCase(), box: t.getBoundingClientRect() };
+}
+function hoverOn(h) {
+  world.querySelector('.hover')?.remove();
+  if (h) h.el.insertAdjacentHTML('beforeend', `<div class="hover" style="left:${h.box.left}px;top:${h.box.top}px;width:${h.box.width}px;height:${h.box.height}px"></div>`);
+}
+function clicked(e) {
+  const pin = e.target.closest('.pin');
+  if (pin) opened = { frame: pin.closest('.frame').dataset.name, mark: pin.dataset.mark };
+  else { const h = hit(e); opened = h && { frame: h.frame, path: h.path, tag: h.tag, box: h.box }; }
+  hoverOn(null); card(true);
+}
+async function send(c) {
+  const text = c.querySelector('textarea').value.trim();
+  if (!text) return;
+  let id;
+  try {
+    if (opened.mark) await api('/api/design/reply', { slug, id: threads().find(t => t[0].mark === opened.mark && t[0].frame === opened.frame)[0].id, text });
+    else id = (await api('/api/design/comment', { slug, frame: opened.frame, path: opened.path, tag: opened.tag, text, base: cur.design.version })).id;
+  } catch (err) { return toast(err.status === 409 ? 'The design changed meanwhile: click the element again' : err.message); }
+  c.querySelector('textarea').value = '';
+  cur = await api(`/api/design?slug=${encodeURIComponent(slug)}`);
+  // a new comment's thread opens on the mark it was given
+  if (id) { const n = cur.comments.find(c => c.id === id); opened = n && { frame: n.frame, mark: n.mark }; }
+  card(true); draw();
+}
+document.addEventListener('click', async e => {
+  const t = e.target.closest('.thread [data-send], .thread [data-cancel], .thread [data-resolve]');
+  if (!t) return;
+  if (t.dataset.resolve) {
+    // resolving a thread resolves every comment in it (one an agent resolved already is passed over)
+    for (const id of t.dataset.resolve.split(',')) await api('/api/design/resolve', { id: +id }).catch(() => {});
+    opened = null;
+    cur = await api(`/api/design?slug=${encodeURIComponent(slug)}`);
+    return draw();
+  }
+  if ('cancel' in t.dataset) { opened = null; return card(true); }
+  send(t.closest('.thread'));
+});
 
 async function loadList() {
   const all = await api('/api/designs');
@@ -145,7 +277,7 @@ async function loadList() {
   return all;
 }
 async function open(s) {
-  slug = s; fitted = false; world.innerHTML = '';
+  slug = s; fitted = false; world.innerHTML = ''; opened = null;
   history.replaceState(null, '', `?design=${encodeURIComponent(s)}`);
   $('#pick').value = s;
   cur = await api(`/api/design?slug=${encodeURIComponent(s)}`);
@@ -154,15 +286,21 @@ async function open(s) {
 function fail(t) { world.innerHTML = ''; $('#empty').hidden = false; $('#empty').innerHTML = `<div>${t}</div>`; }
 
 // ---- pan and zoom: drag the canvas, scroll to move, pinch or ⌘/⌃ scroll to zoom where the pointer is ----
+// a press that does not move is a click: on an element, a comment; on a pin, its thread
 let drag = null;
 view.addEventListener('pointerdown', e => {
-  if (e.button > 1) return;
-  drag = { x: e.clientX - px, y: e.clientY - py };
-  view.setPointerCapture(e.pointerId); view.classList.add('panning');
+  if (e.button > 1 || e.target.closest('.thread')) return;
+  drag = { x: e.clientX - px, y: e.clientY - py, down: e, moved: false };
+  view.setPointerCapture(e.pointerId);
 });
-view.addEventListener('pointermove', e => { if (drag) { px = e.clientX - drag.x; py = e.clientY - drag.y; apply(); } });
+view.addEventListener('pointermove', e => {
+  if (!drag) return hoverOn(hit(e));
+  if (!drag.moved && Math.hypot(e.clientX - drag.down.clientX, e.clientY - drag.down.clientY) < 4) return;
+  drag.moved = true; view.classList.add('panning'); hoverOn(null);
+  px = e.clientX - drag.x; py = e.clientY - drag.y; apply();
+});
 const stop = () => { drag = null; view.classList.remove('panning'); };
-view.addEventListener('pointerup', stop);
+view.addEventListener('pointerup', () => { const d = drag; stop(); if (d && !d.moved && d.down.button === 0) clicked(d.down); });
 view.addEventListener('pointercancel', stop);
 view.addEventListener('wheel', e => {
   e.preventDefault();
@@ -171,7 +309,11 @@ view.addEventListener('wheel', e => {
   else { px -= e.deltaX; py -= e.deltaY; apply(); }
 }, { passive: false });
 document.addEventListener('keydown', e => {
-  if (e.target.tagName === 'SELECT') return;
+  if (e.key === 'Escape' && opened) { opened = null; return card(true); }
+  if (/SELECT|TEXTAREA/.test(e.target.tagName)) {
+    if (e.target.tagName === 'TEXTAREA' && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send(e.target.closest('.thread'));
+    return;
+  }
   const r = view.getBoundingClientRect(), mid = [r.width / 2, r.height / 2];
   if (e.key === '!' || (e.shiftKey && e.code === 'Digit1')) fit();
   else if (e.key === ')' || (e.shiftKey && e.code === 'Digit0')) zoomAt(1 / z, ...mid);
@@ -197,7 +339,8 @@ function live() {
     const at = slug, r = await api(`/api/design?slug=${encodeURIComponent(at)}`).catch(() => null);
     // another design picked meanwhile, or a newer answer drawn already: this one is not for now
     if (!r || slug !== at || (cur && r.design.version < cur.design.version)) return;
-    if (cur && r.design.version === cur.design.version && r.comments.length === cur.comments.length) return;
+    const said = c => c.comments.map(c => `${c.id}${c.detached}`).join();
+    if (cur && r.design.version === cur.design.version && said(r) === said(cur)) return;
     cur = r; draw();
   };
 }
