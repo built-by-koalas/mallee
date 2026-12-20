@@ -451,6 +451,21 @@ exec sleep 60
         assert len(replies) == 1 and reason in replies[0].get("error", ""), replies
     print("PASS  phone reconnect distinguishes an occupied koala from a different project")
 
+    # A koala started before project tags existed must still be joinable on upgrade.
+    other.keys("/quit", "Enter")
+    mux = ["tmux", "-S", env["MALLEE_MUX_TMUX_SOCKET"]]
+    for _ in range(100):
+        if other.target not in other.tmux("list-sessions", "-F", "#{session_name}").splitlines():
+            break
+        time.sleep(.05)
+    else:
+        raise AssertionError("koala terminal did not close")
+    subprocess.run([*mux, "set-option", "-pu", "-t", pane, "@mallee_koala_project"], env=env, check=True)
+    phone = [tui_terminal.BIN, "connect", "--koala", "--agent", "claude"]
+    output = subprocess.check_output(phone, input="", cwd=blank, env=env, text=True, timeout=10)
+    assert json.loads(output.splitlines()[1])["pane"] == pane, output
+    print("PASS  an upgraded client finds the untagged koala")
+
     # Only the question changes. The pane, worktree and two numbered buttons stay identical.
     pane = (home / "direct.pane").read_text()
 

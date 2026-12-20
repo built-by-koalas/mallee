@@ -2991,7 +2991,10 @@ impl Session {
     pub(crate) fn project_panes(root: &str, project: Option<&Path>) -> Vec<mux::Pane> {
         let mut panes = mux::panes(root);
         if let Some(project) = project {
-            panes.retain(|p| Path::new(&mux::tagged(&p.id, "koala_project")) == project);
+            panes.retain(|p| {
+                let tag = mux::tagged(&p.id, "koala_project");
+                tag.is_empty() || Path::new(&tag) == project
+            });
         }
         panes
     }
