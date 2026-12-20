@@ -20,15 +20,25 @@ fn a_machine_is_heard_kept_as_last_seen_when_its_stream_drops_and_heard_again() 
     let ssh = dir.join("ssh");
     std::fs::write(&ssh, r#"#!/bin/sh
 while [ "$1" = "-o" ]; do shift 2; done
-[ "$1" = fixture ] || exit 255
+case "$1" in
+  fixture) echo $$ > "$(dirname "$0")/pid" ;;
+  # a machine whose mallee is older: its home has a mallee without `connect`
+  older) HOME="$(dirname "$0")/older" ;;
+  *) exit 255 ;;
+esac
 shift
 if [ "$1" = -- ]; then shift; fi
-echo $$ > "$(dirname "$0")/pid"
-exec sh -c "$*"
+# exec'd, not forked: the pid kept is the `mallee connect` it runs (dash forks a -c's last command)
+exec sh -c "exec $*"
 "#).unwrap();
     std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::create_dir_all(dir.join(".local/bin")).unwrap();
     symlink(env!("CARGO_BIN_EXE_mallee"), dir.join(".local/bin/mallee")).unwrap();
+    let older = dir.join("older");
+    std::fs::create_dir_all(older.join(".local/bin")).unwrap();
+    symlink(dir.join("there"), older.join("there")).unwrap();
+    std::fs::write(older.join(".local/bin/mallee"), format!("#!/bin/sh\n[ \"$1\" = connect ] && {{ echo 'mallee: unknown argument .' >&2; exit 1; }}\nexec {} \"$@\"\n", env!("CARGO_BIN_EXE_mallee"))).unwrap();
+    std::fs::set_permissions(older.join(".local/bin/mallee"), std::fs::Permissions::from_mode(0o700)).unwrap();
     let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
     // SAFETY: set before any thread of this test binary's single test starts
     unsafe {
@@ -39,17 +49,24 @@ exec sh -c "$*"
     }
     let add = Command::new(env!("CARGO_BIN_EXE_mallee")).args(["machine", "add", "lab", "fixture"]).current_dir(&here).output().unwrap();
     assert!(add.status.success(), "{add:?}");
-    let map = Command::new(env!("CARGO_BIN_EXE_mallee")).args(["machine", "map", "lab", "~/there"]).current_dir(&here).output().unwrap();
-    assert!(map.status.success(), "{map:?}");
+    for (name, ssh) in [("lab", "fixture"), ("old", "older")] {
+        if name != "lab" {
+            let add = Command::new(env!("CARGO_BIN_EXE_mallee")).args(["machine", "add", name, ssh]).current_dir(&here).output().unwrap();
+            assert!(add.status.success(), "{add:?}");
+        }
+        let map = Command::new(env!("CARGO_BIN_EXE_mallee")).args(["machine", "map", name, "~/there"]).current_dir(&here).output().unwrap();
+        assert!(map.status.success(), "{map:?}");
+    }
 
     let (tx, heard) = mpsc::channel();
     let (_again, asks) = mpsc::channel();
     let root = here.to_string_lossy().into_owned();
     std::thread::spawn(move || mallee::alone::follow_machines(&root, asks, move |ms| tx.send(ms).is_ok()));
-    let until = |what: &str, ok: &dyn Fn(&mallee::places::Machine) -> bool| loop {
-        let ms = heard.recv_timeout(Duration::from_secs(20)).unwrap_or_else(|_| panic!("never {what}"));
-        if let Some(m) = ms.into_iter().find(|m| m.name == "lab" && ok(m)) { return m; }
+    let until_on = |name: &str, what: &str, ok: &dyn Fn(&mallee::places::Machine) -> bool| loop {
+        let ms = heard.recv_timeout(Duration::from_secs(20)).unwrap_or_else(|_| panic!("{name} never {what}"));
+        if let Some(m) = ms.into_iter().find(|m| m.name == name && ok(m)) { return m; }
     };
+    let until = |what: &str, ok: &dyn Fn(&mallee::places::Machine) -> bool| until_on("lab", what, ok);
 
     let m = until("heard", &|m| m.answers == Some(true) && !m.worktrees.is_empty());
     assert_eq!((m.worktrees[0].name.as_str(), m.worktrees[0].machine.as_str(), m.detail.as_str()), ("there", "lab", ""));
@@ -63,4 +80,8 @@ exec sh -c "$*"
 
     // and it is opened again
     until("heard again", &|m| m.answers == Some(true));
+
+    // a machine whose mallee is older (no connect) is asked as before, and says why
+    let old = until_on("old", "asked as before", &|m| m.answers == Some(true) && !m.worktrees.is_empty());
+    assert_eq!((old.worktrees[0].machine.as_str(), old.detail.as_str()), ("old", "its mallee is older: asked every 6s, update it to connect"));
 }

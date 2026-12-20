@@ -905,6 +905,8 @@ export HOME="$(cd "$HOME/../lab" && pwd)"
 export XDG_CONFIG_HOME="$HOME/config" XDG_DATA_HOME="$HOME/data"
 export MALLEE_START=here MALLEE_MUX_TMUX_SOCKET="$HOME/private.sock" PATH="$HOME/bin:$PATH"
 cd "$HOME"
+# the stream exec'd, not forked, so the pid kept is its mallee's (dash forks a -c's last command)
+case "$*" in *"mallee connect"*) exec /bin/sh -c "exec $*" ;; esac
 exec /bin/sh -c "$*"
 """)
     ssh.chmod(0o700)

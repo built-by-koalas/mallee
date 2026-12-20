@@ -268,7 +268,31 @@ fn follow(root: &str, name: &str, woken: std::sync::mpsc::Receiver<()>, tell: im
     use std::sync::mpsc::RecvTimeoutError;
     use std::time::Duration;
     let mut wait = Duration::from_secs(5);
+    // its mallee has no `connect` (older): asked as before, every 6s, until a refresh tries the stream again
+    let mut older = false;
     loop {
+        if older {
+            let asked = hosts::project_guard(root).and_then(|g| hosts::repo_command(name, &hosts::folder(root, name)?, &format!("{g}; mallee worktrees --json . --inbox")));
+            let fresh = match asked {
+                Ok((host, command)) => machine(name, "", hosts::request(&host, &command)),
+                Err(detail) => places::Machine { detail, ..Default::default() },
+            };
+            let up = fresh.answers == Some(true) && fresh.detail.is_empty();
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+            if !tell(&|m| {
+                let (ssh, seen) = (m.ssh.clone(), m.last_seen);
+                *m = places::Machine { ssh, last_seen: if up { Some(now) } else { seen }, ..fresh.clone() };
+                if up { m.detail = "its mallee is older: asked every 6s, update it to connect".into(); }
+                // (one seen before and not reached now is away, as it was last seen)
+                if !up && m.answers != Some(true) && seen.is_some() { m.answers = Some(false); }
+            }) { return; }
+            match woken.recv_timeout(Duration::from_secs(6)) {
+                Err(RecvTimeoutError::Disconnected) => return,
+                Ok(()) => older = false,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            continue;
+        }
         // the project checked each time (its history may have begun since)
         let request = hosts::project_guard(root).and_then(|g| {
             let dir = hosts::folder(root, name)?;
@@ -321,6 +345,7 @@ fn follow(root: &str, name: &str, woken: std::sync::mpsc::Receiver<()>, tell: im
         // a wake that came while it was open is not one to open it again for
         let _ = woken.try_recv();
         if !tell(&|m| ended(m, refused.as_deref(), code, &stderr, &host.at().to_string())) { return; }
+        if refused.is_none() && stderr.contains("unknown argument") { older = true; continue; }
         if let Err(RecvTimeoutError::Disconnected) = woken.recv_timeout(wait) { return; }
         wait = (wait * 2).min(Duration::from_secs(60));
     }
