@@ -28,7 +28,7 @@
 <pre><code class="language-sh">curl -fsSL https://raw.githubusercontent.com/built-by-koalas/mallee/main/install.sh | sh
 </code></pre>
 <p>The <a href="https://github.com/built-by-koalas/mallee/blob/main/install.sh">script</a> downloads the build for your computer, checks it against its published SHA-256 checksum and puts it in <code>~/.local/bin</code>. To put it somewhere else, set <code>MALLEE_BIN</code>:</p>
-<pre><code class="language-sh">curl -fsSL https://raw.githubusercontent.com/built-by-koalas/mallee/main/install.sh | MALLEE_BIN=/usr/local/bin sh
+<pre><code class="language-sh">curl -fsSL https://raw.githubusercontent.com/built-by-koalas/mallee/main/install.sh | MALLEE_BIN=~/bin sh
 </code></pre>
 <p>If <code>~/.local/bin</code> isn't on your PATH, the script prints the line to add to <code>~/.zshrc</code> or <code>~/.bashrc</code>. Open a new terminal afterwards.</p>
 <h3 id="other-ways">Other ways</h3>

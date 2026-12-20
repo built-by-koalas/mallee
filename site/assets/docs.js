@@ -33,7 +33,10 @@ for (const pre of document.querySelectorAll(".docs-body pre")) {
     await navigator.clipboard.writeText(pre.querySelector("code").textContent);
     b.textContent = "copied"; setTimeout(() => (b.textContent = "copy"), 1200);
   });
-  pre.append(b);
+  // the button sits on a wrapper that doesn't scroll, so a long line slides under nothing
+  const wrap = document.createElement("div");
+  wrap.className = "pre";
+  pre.replaceWith(wrap); wrap.append(pre, b);
 }
 
 const toc = [...document.querySelectorAll(".docs-toc a")];
