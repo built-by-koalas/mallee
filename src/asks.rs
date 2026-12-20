@@ -69,7 +69,8 @@ pub fn same(a: &Asks, b: &Asks) -> bool {
     a.prompt == b.prompt && same_content(a, b)
 }
 
-fn same_content(a: &Asks, b: &Asks) -> bool {
+/// For displaying delivery errors across a redraw only. Input always requires the prompt identity.
+pub fn same_content(a: &Asks, b: &Asks) -> bool {
     a.text == b.text && a.options == b.options && a.notes == b.notes
         && a.numbered == b.numbered && a.keys == b.keys && a.own == b.own && a.across == b.across
         && a.tab == b.tab && a.ambiguous_tab == b.ambiguous_tab && a.ticked.is_empty() == b.ticked.is_empty()
@@ -81,8 +82,7 @@ pub fn quick_choice(a: &Asks, agent: &str, n: u64) -> bool {
         && a.ticked.is_empty() && a.tabs.is_empty() && own_key(a, agent) != Some(n.to_string())
 }
 
-// A permission hook identifies the same prompt through cosmetic redraws. Otherwise use
-// the pane's output counter, which changes even if identical prompts arrive between polls.
+// A permission hook identifies the same prompt through cosmetic redraws.
 pub(crate) fn permission(pane: &str) -> Option<String> {
     use crate::mux;
     if mux::tagged(pane, "state") == "asks" {
@@ -92,13 +92,74 @@ pub(crate) fn permission(pane: &str) -> Option<String> {
     None
 }
 
-fn appearance(pane: &str) -> Option<String> {
-    if let Some(nonce) = permission(pane) { return Some(nonce); }
-    if crate::mux::under() != mallee_mux::Mux::Tmux { return None; }
-    let stamp = crate::tmux::run(&["display", "-p", "-t", pane, "#{pid}:#{pane_pid}:#{pane_output_generation}"]).ok()?;
-    let stamp = stamp.trim_end();
-    let (_, generation) = stamp.rsplit_once(':')?;
-    generation.parse::<u64>().ok().map(|_| stamp.to_owned())
+/// The hook survives cursor redraws. Without one, only the next expected redraw can advance the counter.
+#[derive(Debug, PartialEq)]
+struct Appearance {
+    owner: String,
+    generation: Option<u64>,
+}
+
+impl Appearance {
+    fn nonce(&self) -> String {
+        format!("{}:{:?}", self.owner, self.generation)
+    }
+
+    fn accepts(&self, next: &Self, redraw: bool) -> bool {
+        self == next || (redraw && self.owner == next.owner
+            && self.generation.is_some_and(|n| n.checked_add(1).is_some_and(|n| Some(n) == next.generation)))
+    }
+}
+
+fn appearance(pane: &str) -> Option<Appearance> {
+    use crate::mux;
+    if mux::under() != mallee_mux::Mux::Tmux {
+        let request = mux::tagged(pane, "permission");
+        return (!request.is_empty() && mux::tagged(pane, "state") == "asks")
+            .then(|| Appearance { owner: format!("{pane}:{request}"), generation: None });
+    }
+    let stamp = crate::tmux::run(&["display", "-p", "-t", pane, concat!(
+        "#{pid}:#{pane_id}:#{pane_pid}:#{pane_current_command}:#{@mallee_agent}:#{@mallee_session}:",
+        "#{@mallee_conv}:#{@mallee_parent}:#{@mallee_machine}:#{@mallee_since}:#{@mallee_worktree}:",
+        "#{@mallee_stream}:#{pane_current_path}\t#{@mallee_state}\t#{@mallee_permission}\t#{pane_output_generation}"
+    )]).ok()?;
+    let mut fields = stamp.trim_end_matches(['\r', '\n']).rsplitn(4, '\t');
+    let (generation, request, state, owner) = (fields.next()?, fields.next()?, fields.next()?, fields.next()?);
+    if state == "asks" && !request.is_empty() {
+        Some(Appearance { owner: format!("{owner}:{request}"), generation: None })
+    } else {
+        Some(Appearance { owner: owner.into(), generation: Some(generation.parse().ok()?) })
+    }
+}
+
+const CHANGED: &str = "The question or agent changed. Check Terminal before answering.";
+
+struct Prompt<'a> {
+    pane: &'a str,
+    stamp: std::cell::RefCell<Appearance>,
+}
+
+impl<'a> Prompt<'a> {
+    fn new(pane: &'a str, agent: &str, expected: &Asks) -> Result<Self, String> {
+        let id = expected.prompt.as_ref().ok_or("Cannot verify this question. Answer it in Terminal.")?;
+        let stamp = appearance(pane).filter(|s| &prompt_id(expected, agent, &s.nonce()) == id).ok_or(CHANGED)?;
+        Ok(Self { pane, stamp: std::cell::RefCell::new(stamp) })
+    }
+
+    fn check(&self, redraw: bool) -> Result<(), String> {
+        let mut stamp = self.stamp.borrow_mut();
+        *stamp = appearance(self.pane).filter(|s| stamp.accepts(s, redraw)).ok_or(CHANGED)?;
+        Ok(())
+    }
+
+    fn keys(&self, keys: &[&str], redraw: bool) -> Result<(), String> {
+        self.check(redraw)?;
+        crate::mux::keys(self.pane, keys)
+    }
+
+    fn paste(&self, text: &str, redraw: bool) -> Result<(), String> {
+        self.check(redraw)?;
+        crate::mux::under().paste(self.pane, text)
+    }
 }
 
 /// Never offer a remote choice if the question changed during capture or has no stable identity.
@@ -111,7 +172,7 @@ pub(crate) fn pane_prompt(pane: &str, agent: &str, a: &Asks) -> Option<String> {
 fn identity(pane: &str, agent: &str, a: &Asks) -> Option<String> {
     let nonce = appearance(pane)?;
     parse(pane, agent, &crate::mux::capture(pane)).filter(|now| same_content(a, now))?;
-    (appearance(pane)? == nonce).then(|| prompt_id(a, agent, &nonce))
+    (appearance(pane)? == nonce).then(|| prompt_id(a, agent, &nonce.nonce()))
 }
 
 fn prompt_id(a: &Asks, agent: &str, nonce: &str) -> String {
@@ -138,42 +199,37 @@ pub fn reply(pane: &str, agent: &str, expected: &Asks, reply: &Reply) -> Result<
 }
 
 pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Reply, request: Option<&str>) -> Result<(), String> {
-    let stable = permission(pane);
-    if request.is_some() && stable.is_none() && (!expected.ticked.is_empty() || !matches!(reply, Reply::Choices(_))) {
+    if request.is_some() && permission(pane).is_none() && (!expected.ticked.is_empty() || !matches!(reply, Reply::Choices(_))) {
         return Err("Finish this question in Terminal. Its identity changes on redraw.".into());
     }
-    // A number may already have submitted this question. An identical one can appear before Enter.
-    let check = || {
-        if stable.is_some() && permission(pane) != stable
-            || request.is_some_and(|id| appearance(pane).is_none_or(|nonce| prompt_id(expected, agent, &nonce) != id)) {
-            return Err("The question changed. Review it again.".to_string());
-        }
-        Ok(())
-    };
-    let press = |keys: &[&str]| { check()?; crate::mux::keys(pane, keys) };
-    let current = || current(pane, agent, expected);
+    if request.is_some_and(|id| expected.prompt.as_deref() != Some(id)) { return Err(CHANGED.into()); }
+    let prompt = Prompt::new(pane, agent, expected)?;
+    let current = || parse(pane, agent, &crate::mux::capture(pane))
+        .filter(|a| same_content(a, expected)).ok_or(CHANGED);
     let mut a = current()?;
-    if agent == "codex" && takes_note(expected) { return codex::reply(pane, expected, reply, check); }
+    if agent == "codex" && takes_note(expected) { return codex::reply(&prompt, expected, reply); }
     let (ns, custom) = match reply {
         Reply::Note(..) => return Err("This question does not take notes".into()),
         Reply::Words(text) if a.ticked.is_empty() => {
             let key = own_key(&a, agent).ok_or("This question only takes one of the listed options")?;
             if agent != "claude" && request.is_none() {
-                press(&[&key])?;
+                prompt.keys(&[&key], false)?;
                 std::thread::sleep(Duration::from_millis(400));
-                return crate::mux::say_locked(pane, agent, text);
+                prompt.check(true)?;
+                return crate::mux::under().say(pane, agent, text);
             }
             let n = key.parse::<u64>().map_err(|_| "Open this write-in field in Terminal.")?;
-            if a.selected != n || agent != "claude" { press(&[&key])?; }
-            // A disappearing menu is not proof that its write-in field is focused.
+            let moved = a.selected != n;
+            if moved { prompt.keys(&[&key], false)?; }
             for _ in 0..8 {
                 std::thread::sleep(Duration::from_millis(100));
                 if current().is_ok_and(|q| q.selected == n) {
-                    if request.is_none() { return crate::mux::under().say(pane, agent, text); }
-                    check()?;
-                    crate::mux::under().paste(pane, text)?;
+                    prompt.paste(text, moved)?;
                     std::thread::sleep(Duration::from_millis(400));
-                    return press(&["Enter"]);
+                    let live = parse(pane, agent, &crate::mux::capture(pane)).ok_or(CHANGED)?;
+                    let typed = written(&a, &live, n, text);
+                    if live.selected != n || (!typed && !same_content(&a, &live)) { return Err(CHANGED.into()); }
+                    return prompt.keys(&["Enter"], typed);
                 }
             }
             return Err("Check the write-in field in Terminal".into());
@@ -189,7 +245,7 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
     if a.ticked.is_empty() {
         let n = keys[0];
         if auto_notice(&a) {
-            press(&[&a.keys[n as usize - 1]])?;
+            prompt.keys(&[&a.keys[n as usize - 1]], false)?;
             // Claude can ignore Enter while mounting the notice. Never retry into the approval.
             for _ in 0..10 {
                 std::thread::sleep(Duration::from_millis(80));
@@ -198,33 +254,36 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
             return Err("Claude is still waiting. Review the notice and try again.".into());
         }
         if a.numbered && crate::tmux::line_input(pane)? {
-            return press(&[&n.to_string(), "Enter"]);
+            return prompt.keys(&[&n.to_string(), "Enter"], false);
         }
         // A digit may submit one question before a second, identical one appears.
         let mux = crate::mux::under();
-        let guard_redraw = a.numbered && request.is_none() && stable.is_none();
-        let before = guard_redraw.then(|| appearance(pane)).flatten();
+        let previous = std::cell::Cell::new(a.selected);
         return mallee_driver::asks::answer(n, || mux.capture(pane), |keys| {
-            let live = current()?;
-            if keys == ["Enter"] && guard_redraw && (before.is_none() || appearance(pane) != before) {
-                return Err("The question redrew. Check the current choice in Terminal.".into());
+            // Line-oriented pickers echo the chosen number on its own input line.
+            if keys == ["Enter"] && a.numbered
+                && let Some((body, echo)) = mux.capture(pane).trim_end().rsplit_once('\n')
+                && echo == n.to_string() && parse(pane, agent, body).is_some_and(|q| same_content(&q, expected)) {
+                return prompt.keys(keys, true);
             }
+            let live = current()?;
             // Horizontal and hotkey-only pickers have no cursor in the captured text.
             if keys == ["Enter"] && live.selected != n && !live.across && live.keys.is_empty() && agent != "opencode" {
                 return Err("The menu moved. Check the selected option.".into());
             }
-            press(keys)
+            let changed = previous.replace(live.selected) != live.selected;
+            prompt.keys(keys, changed && (keys == ["Enter"] || !live.numbered))
         });
     }
     // A tick is a toggle. Wait for the redraw, never send it twice on a slow pane.
     for n in keys {
-        check()?;
-        toggle(pane, agent, &a, n)?;
+        if current()?.ticked != a.ticked { return Err("The selection changed. Review the choices.".into()); }
+        prompt.keys(&[&n.to_string()], false)?;
         let i = n as usize - 1;
         a.ticked[i] = !a.ticked[i];
         if !(0..15).any(|_| {
             std::thread::sleep(Duration::from_millis(70));
-            current().is_ok_and(|q| q.ticked == a.ticked)
+            current().is_ok_and(|q| q.ticked == a.ticked) && prompt.check(true).is_ok()
         }) {
             return Err("The agent didn’t confirm the selection. Review the choices.".into());
         }
@@ -234,18 +293,44 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
     }
     if let Some((n, text)) = custom {
         let mux = crate::mux::under();
-        mallee_driver::asks::focus_write_in(n, || mux.capture(pane), press)?;
-        check()?;
-        mux.paste(pane, text)?;
+        mallee_driver::asks::focus_write_in(n, || mux.capture(pane), |k| prompt.keys(k, false))?;
+        let field = current()?;
+        if field.selected != n || field.ticked != a.ticked { return Err(CHANGED.into()); }
+        prompt.paste(text, field.selected != a.selected)?;
         std::thread::sleep(Duration::from_millis(300));
-        let typed = on_pane(pane, agent, &mux.capture(pane)).is_some_and(|q| q.text == a.text
-            && q.options.get(n as usize - 1).is_some_and(|s| s.trim() == text.trim())
-            && changes(&q, &ns).is_ok_and(|k| k.is_empty()));
-        if !typed { return Err("Check the write-in answer in Terminal before submitting".into()); }
-        press(&["Enter"])?;
+        let live = parse(pane, agent, &mux.capture(pane)).ok_or(CHANGED)?;
+        if !written(&a, &live, n, text) || live.ticked != a.ticked {
+            return Err("Check the write-in answer in Terminal before submitting".into());
+        }
+        prompt.keys(&["Enter"], true)?;
+        a = live;
         std::thread::sleep(Duration::from_millis(300));
     }
-    mallee_driver::asks::submit(|| crate::mux::capture(pane), press)
+    let mux = crate::mux::under();
+    mallee_driver::asks::submit(|| mux.capture(pane), |keys| {
+        let live = parse(pane, agent, &mux.capture(pane)).ok_or(CHANGED)?;
+        if !same_content(&live, &a) || live.ticked != a.ticked { return Err(CHANGED.into()); }
+        prompt.keys(keys, false)
+    })
+}
+
+fn written(before: &Asks, after: &Asks, n: u64, text: &str) -> bool {
+    let mut expected = before.clone();
+    let Some(option) = expected.options.get_mut(n as usize - 1) else { return false };
+    *option = text.trim().to_owned();
+    same_content(&expected, after)
+}
+
+#[test]
+fn only_an_expected_redraw_can_advance_a_pane_counter() {
+    let stamp = |s: &str, n| Appearance { owner: s.into(), generation: n };
+    let old = stamp("pane", Some(12));
+    assert!(old.accepts(&old, false));
+    assert!(old.accepts(&stamp("pane", Some(13)), true));
+    assert!(!old.accepts(&stamp("pane", Some(13)), false));
+    assert!(!old.accepts(&stamp("pane", Some(14)), true));
+    assert!(!old.accepts(&stamp("other", Some(13)), true));
+    assert!(!stamp("one", None).accepts(&stamp("two", None), true));
 }
 
 #[test]
@@ -352,14 +437,7 @@ fn toggle(pane: &str, agent: &str, a: &Asks, n: u64) -> Result<(), String> {
     if n == 0 || n > a.ticked.len() as u64 { return Err("Missing checkbox".into()); }
     if current(pane, agent, a)?.ticked != a.ticked { return Err("The selection changed. Review the choices.".into()); }
     let keys = mallee_driver::asks::keys(a, n);
-    crate::mux::keys(pane, &[&keys[0]])
-}
-
-/// Sends what is ticked in a multi-select on the pane.
-pub fn submit(pane: &str) -> Result<(), String> {
-    let _input = crate::mux::input(pane)?;
-    let mux = crate::mux::under();
-    mallee_driver::asks::submit(|| mux.capture(pane), |k| mux.keys(pane, k))
+    Prompt::new(pane, agent, a)?.keys(&[&keys[0]], false)
 }
 
 const AUTO_NOTICE: &str = "Auto mode can't check actions in this session";

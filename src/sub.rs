@@ -857,12 +857,15 @@ fn answer(rest: &[String], params: Option<&serde_json::Value>) -> Result<(), Str
 
 /// Deliver to the sub that asked, including a task it was holding for approval.
 pub fn answer_to(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Reply) -> Result<String, String> {
+    p.current(&mux::all_panes())?;
     if let Some(request) = request {
-        let dir = std::path::PathBuf::from(tag(&p.id, "stream"));
+        if p.stream.is_empty() { return Err("The agent changed streams.".into()); }
+        let dir = std::path::PathBuf::from(&p.stream);
         let said = answer_stream(&dir, request, a, reply).map_err(|e| format!("mallee sub answer {}: {e}", p.name))?;
         mux::tag(&p.id, "sent", &now().to_string());
         return Ok(format!("{} {} answered: {said}; mallee sub wait {}", p.name, p.agent, p.name));
     }
+    if !p.stream.is_empty() { return Err("Check the agent’s current request.".into()); }
     asks::reply(&p.id, &p.agent, a, &reply)?;
     // a task held back while it asked goes in now, once it is ready for it
     let pending = tag(&p.id, "pending");

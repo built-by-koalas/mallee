@@ -1958,7 +1958,7 @@ impl App {
             let asked = self.session.state.asks.as_ref().filter(|_| changing).cloned();
             let sent = self.session.sent;
             if let Msg::Answered(e, expected, result) = &msg && *e == self.session.target().epoch
-                && asked.as_ref().is_some_and(|q| asks::same(q, expected)) {
+                && asked.as_ref().is_some_and(|q| asks::same(q, expected) || (result.is_err() && asks::same_content(q, expected))) {
                 self.question.sending = false;
                 self.question.error = result.as_ref().err().cloned();
             }

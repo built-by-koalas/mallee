@@ -243,5 +243,20 @@ fn keyboard_to_private_agent() {
     // The agent replaces the chat field with a question as soon as it sees the paste.
     let error = mux::say(&parent.id, "claude", "yes!").unwrap_err();
     assert!(error.contains("already be in Terminal"), "{error}");
-    assert_eq!(received("parent"), b"hi\rab\r2\r\x033yes\r\x03next\ryes!");
+    let paste_only = b"hi\rab\r2\r\x033yes\r\x03next\ryes!";
+    assert_eq!(received("parent"), paste_only);
+
+    // A new request can reuse every word and even highlight the requested option.
+    show(parent, "asks");
+    let displayed = mallee::sub::observe(parent).1.unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            expect("parent", &[paste_only.as_slice(), b"2"].concat());
+            mux::tag(&parent.id, "permission", "replacement");
+        });
+        let reply = mallee::asks::Reply::Choices(vec![2]);
+        let err = mallee::asks::reply(&parent.id, &parent.agent, &displayed.asks, &reply).unwrap_err();
+        assert!(err.contains("changed"), "{err}");
+    });
+    assert_eq!(received("parent"), [paste_only.as_slice(), b"2"].concat());
 }
