@@ -211,12 +211,15 @@ final class Chat {
                 selected = Set(ticks.indices.filter { ticks[$0] && $0 + 1 != state.asks?.write_in }.map { $0 + 1 })
             }
             if state.asks != answeredQuestion { answeredQuestion = nil }
-            if state.pending == nil && !state.starting && !requests.values.contains(.say) { sending = nil }
+            if state.pending == nil && !state.starting && !requests.values.contains(.say) {
+                // Claude can take a prompt back on Stop without ever recording an asked turn.
+                if state.interrupted, let sending { interruptedSend = .accepted(sending) }
+                sending = nil
+            }
             if let selected = Effort(rawValue: state.effort) { effort = selected }
             if !state.conv.isEmpty && !state.pane.isEmpty && (state.conv != previous?.conv || state.pane != previous?.pane) {
                 defaults.set(["id": state.conv, "pane": state.pane], forKey: "conversation")
             }
-            if state.interrupted { sending = nil }
         case .reset(let count):
             transcript.reset(count)
         case .turn(let turn):
@@ -237,7 +240,7 @@ final class Chat {
                 notice = error
             } else if method == .interrupt && withdrawn {
                 recoverDraft()
-            } else if method == .interrupt || (method == .say && sending?.first == "/") {
+            } else if method == .say && sending?.first == "/" {
                 sending = nil
             } else if method == .answer && draft == writtenAnswer {
                 draft = ""
@@ -247,6 +250,7 @@ final class Chat {
             recoverDraft()
             notice = message
         case .note(let text):
+            if text == "Interrupted" && interruptedSend != nil { return }
             if !text.isEmpty && !text.hasPrefix("starting ") { notice = text }
         case .greeting, .other: break
         }

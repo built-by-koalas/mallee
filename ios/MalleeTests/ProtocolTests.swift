@@ -288,6 +288,33 @@ func packet(_ string: String) throws -> Packet {
     #expect(chat.draft == "Queued")
 }
 
+@MainActor @Test func stoppingBeforeTheTranscriptEchoOffersRestoreWithoutResending() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let chat = Chat(defaults: defaults)
+    chat.connect(to: Machine(host: "127.0.0.1", user: "tester"))
+    defer { chat.suspend() }
+    try chat.receive(packet(#"{"connect":1,"koala":1}"#))
+    try chat.receive(.opened)
+    try chat.receive(.reply(1, nil))
+    func state(_ stopped: Bool) throws -> Packet {
+        try packet(#"{"event":"state","busy":false,"starting":false,"stopping":false,"interrupted":\#(stopped),"sign_in":false,"writing":"","doing":"","conv":"live","pane":"%4","model":"opus","effort":"medium"}"#)
+    }
+    try chat.receive(state(false))
+    chat.draft = "Keep me"
+    chat.send()
+    try chat.receive(.reply(2, nil))
+    chat.stop()
+    try chat.receive(.reply(3, nil))
+    try chat.receive(state(true))
+    try chat.receive(.note("Interrupted"))
+    #expect(chat.draft.isEmpty && !chat.working && chat.notice == nil)
+    chat.draft = "Next"
+    chat.restoreAccepted()
+    #expect(chat.draft == "Keep me\nNext")
+}
+
 @MainActor @Test func reconnectRequiresTheSavedConversationAndPaneBeforeEnablingSend() throws {
     let suite = UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))
