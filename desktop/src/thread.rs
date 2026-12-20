@@ -893,8 +893,13 @@ fn picture(path: PathBuf, theme: &Theme) -> Div {
 }
 
 fn chosen(t: &Turn, option: &str) -> bool {
-    !t.answer.is_empty()
-        && (t.answer == option || (!t.options.contains(&t.answer) && t.answer.split(", ").any(|part| part == option)))
+    if t.answer.is_empty() || t.options.contains(&t.answer) {
+        return !t.answer.is_empty() && t.answer == option;
+    }
+    let mut parts = t.answer.split(',').map(str::trim);
+    t.answer.contains(',')
+        && parts.clone().all(|part| t.options.iter().any(|label| label == part))
+        && parts.any(|part| part == option)
 }
 
 fn agent_mark(agent: &str, mono: &'static str) -> Div {
@@ -1432,6 +1437,9 @@ mod tests {
         assert!(!chosen(&q, "Edit"));
         q.answer = "Edit, Review".into();
         assert!(chosen(&q, "Edit") && chosen(&q, "Review"));
+        q.answer = "Edit, but wait".into();
+        assert!(!q.options.iter().any(|o| chosen(&q, o)));
+        q.answer = "Edit, Review".into();
         q.options.push("Edit, Review".into());
         assert!(chosen(&q, "Edit, Review") && !chosen(&q, "Edit"));
         q.answer = "Wait".into();
