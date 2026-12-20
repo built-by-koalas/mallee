@@ -57,6 +57,8 @@ Keep stdin open. The first JSON line includes `"connect":1`, `"koala":1`, config
 
 Send one JSON object per line, for example `{"id":1,"method":"say","params":{"prompt":true,"text":"Where are we?"}}`. Use `interrupt` to stop. For koala’s own questions use `answer` with the original `state.asks` as `question` and one-based choices in `n`. For a simple worktree question use `inbox-answer` with `worktree` (its name), `pane`, the original `inbox.prompt` as `prompt` and a single one-based `n`. A changed question is refused.
 
+A sub’s window can include `since` (Unix seconds) and `machine` (the name given to `--on`). A remote sub appears in the checkout that owns its SSH pane. Only offer quick replies when `inbox.prompt` is present and skip the `inbox.write_in` choice, which needs the terminal.
+
 ## Subagents
 
 | Command | Does |

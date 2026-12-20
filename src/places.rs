@@ -70,6 +70,10 @@ pub struct Window {
     pub index: u64,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub pane: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub machine: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inbox: Option<crate::session::InboxPreview>,
     pub name: String,

@@ -111,8 +111,12 @@ fn windows(path: &str, panes: &[mux::Pane]) -> Vec<places::Window> {
     let session = tmux::session(path);
     panes
         .iter()
-        .filter(|p| if p.worktree.is_empty() { p.session == session } else { p.worktree.trim_end_matches('/') == path.trim_end_matches('/') })
-        .map(|p| places::Window { index: p.window, pane: p.id.clone(), name: p.agent.clone(), kind: "agent".into(), agent: p.agent.clone(), ..Default::default() })
+        // A remote sub's checkout is there. Its SSH terminal belongs to the session here.
+        .filter(|p| if p.worktree.is_empty() || !p.machine.is_empty() { p.session == session } else { p.worktree.trim_end_matches('/') == path.trim_end_matches('/') })
+        .map(|p| places::Window {
+            index: p.window, pane: p.id.clone(), machine: p.machine.clone(), since: p.since,
+            name: p.agent.clone(), kind: "agent".into(), agent: p.agent.clone(), ..Default::default()
+        })
         .collect()
 }
 
@@ -793,6 +797,17 @@ mod tests {
         assert_eq!(w.iter().map(|w| (w.name.as_str(), w.index)).collect::<Vec<_>>(), [("claude", 1), ("codex", 2)]);
         assert_eq!(windows("/src/shop", &panes).iter().map(|w| w.pane.as_str()).collect::<Vec<_>>(), ["%3"]);
         assert!(windows("/src/shop.manly", &panes).is_empty());
+    }
+
+    #[test]
+    fn a_remote_sub_stays_with_its_local_ssh_pane() {
+        let panes = [mux::Pane {
+            session: tmux::session("/src/shop"), id: "%8".into(), agent: "claude".into(),
+            worktree: "/src/shop.remote".into(), machine: "lab".into(), since: Some(123), ..Default::default()
+        }];
+        assert!(windows("/src/shop.remote", &panes).is_empty());
+        let list = windows("/src/shop", &panes);
+        assert_eq!((list[0].pane.as_str(), list[0].machine.as_str(), list[0].since), ("%8", "lab", Some(123)));
     }
 
     #[test]

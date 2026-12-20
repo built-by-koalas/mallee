@@ -33,6 +33,8 @@ pub struct Pane {
     pub terminal: Option<crate::terminal_link::Shell>,
     /// the worktree a sub was given as its own, "" for one in its parent's
     pub worktree: String,
+    pub machine: String,
+    pub since: Option<u64>,
 }
 
 impl Pane {
@@ -190,7 +192,7 @@ pub fn panes(root: &str) -> Vec<Pane> {
 /// The agents' terminals of every worktree.
 pub fn all_panes() -> Vec<Pane> {
     let mux = under();
-    let names = ["agent", "conv", "state", "parent", "follower", "session", "space", "worktree", "started"].map(key);
+    let names = ["agent", "conv", "state", "parent", "follower", "session", "space", "worktree", "started", "machine", "since"].map(key);
     let keys: Vec<&str> = names.iter().map(String::as_str).collect();
     // mallee's are labelled mallee=1; tmux's are every pane (its panes from before, and mallee's
     // agents' windows, carry no such label), and cheap to list
@@ -227,6 +229,8 @@ pub fn all_panes() -> Vec<Pane> {
                 agent_session: terminal.as_ref().map_or_else(|| l(5), |sh| sh.session.clone()),
                 terminal,
                 worktree: l(7),
+                machine: l(9),
+                since: l(10).parse().ok(),
                 id: p.id,
             })
         })

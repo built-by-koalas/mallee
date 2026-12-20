@@ -128,6 +128,8 @@ pub struct InboxPreview {
     question: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    write_in: Option<usize>,
     options: Vec<String>,
     notes: Vec<String>,
     own: String,
@@ -142,7 +144,10 @@ impl InboxPreview {
         let mut preview = Self { said: d.said, doing: d.doing, sign_in: d.sign_in, ..Default::default() };
         if let Some(a) = asks::on_pane(&win.pane, &win.agent, &screen) {
             if a.tabs.is_empty() && a.ticked.is_empty() {
-                preview.prompt = Some(asks::prompt_id(&a, &win.agent));
+                if (1..=a.options.len()).any(|n| asks::quick_choice(&a, &win.agent, n as u64)) {
+                    preview.prompt = Some(asks::prompt_id(&a, &win.agent));
+                    preview.write_in = asks::own_key(&a, &win.agent).and_then(|k| k.parse().ok());
+                }
                 preview.options = a.options;
                 preview.notes = a.notes;
                 preview.own = a.own;
