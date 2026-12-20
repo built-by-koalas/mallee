@@ -282,7 +282,8 @@ fn follow(root: &str, name: &str, woken: std::sync::mpsc::Receiver<()>, tell: im
         let (host, mut child) = match started {
             Ok(r) => r,
             Err(detail) => {
-                if !tell(&|m| { m.answers = None; m.detail.clone_from(&detail); }) { return; }
+                // (one seen before is away meanwhile, as it was last seen)
+                if !tell(&|m| { m.answers = m.last_seen.map(|_| false); m.detail.clone_from(&detail); }) { return; }
                 if let Err(RecvTimeoutError::Disconnected) = woken.recv_timeout(Duration::from_secs(60)) { return; }
                 continue;
             }
