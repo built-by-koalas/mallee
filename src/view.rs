@@ -783,6 +783,15 @@ const LINK: Color = Color::Indexed(117);
 
 // Use xterm colours with stable contrast on dark terminals, independent of ANSI "bright black".
 pub(super) const SOLID_BACKGROUND: Color = Color::from_u32(0x181e25);
+
+/// What mallee paints behind itself and its terminals; None leaves the terminal's own showing.
+pub fn background(b: crate::tui::Background) -> Option<Color> {
+    match b {
+        crate::tui::Background::Black => Some(Color::from_u32(0x000000)),
+        crate::tui::Background::Solid => Some(SOLID_BACKGROUND),
+        crate::tui::Background::Transparent => None,
+    }
+}
 pub(super) const HOME_TEXT: Style = Style::new().fg(Color::Indexed(255));
 pub(super) const HOME_META: Style = Style::new().fg(Color::Indexed(250));
 pub(super) const HOME_SELECTED: Color = Color::from_u32(0x204b59);
@@ -7142,6 +7151,12 @@ mod laid_kept {
         laid_done();
         lay("a");
         assert_eq!(lays.get(), 2, "a layout without it let it go");
+    }
+
+    #[test]
+    fn background_black_by_default_and_transparent_leaves_the_terminal() {
+        assert_eq!(super::background(crate::tui::Background::Black).map(|c| c.to_string()).as_deref(), Some("#000000"));
+        assert_eq!(super::background(crate::tui::Background::Transparent), None);
     }
 
     #[test]

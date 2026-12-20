@@ -88,7 +88,7 @@ fn load_heads(folders: Vec<String>, tx: std::sync::mpsc::Sender<(String, Vec<mal
     });
 }
 
-pub fn browse(terminal: &mut DefaultTerminal, here: &Path, start: Start, keys: &crate::keys::Keys, solid: bool) -> Result<Option<(PathBuf, Option<String>)>, String> {
+pub fn browse(terminal: &mut DefaultTerminal, here: &Path, start: Start, keys: &crate::keys::Keys, fill: Option<ratatui::style::Color>) -> Result<Option<(PathBuf, Option<String>)>, String> {
     let file = config_file("projects");
     let current = project(here);
     let selected = if let Start::Trees(Some(path)) = &start { Path::new(path) } else { here };
@@ -180,7 +180,7 @@ pub fn browse(terminal: &mut DefaultTerminal, here: &Path, start: Start, keys: &
             let h = area.height;
             wide = !trees && area.width >= 90;
             if !wide { on_threads = false; }
-            if solid { f.buffer_mut().set_style(area, Style::new().bg(crate::view::SOLID_BACKGROUND)); }
+            if let Some(bg) = fill { f.buffer_mut().set_style(area, Style::new().bg(bg)); }
             if h < 7 || area.width < 34 {
                 f.render_widget(format!("Enlarge terminal · {}", keys.hint("ctrl-c", "close")), area);
                 return;

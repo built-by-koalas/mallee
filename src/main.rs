@@ -5746,9 +5746,9 @@ fn new_tab_menu(exe: &str) -> String {
 }
 
 fn shell_style(host: &mut Command, layout: &tui::Layout) {
-    use tui::{Background, Bar};
+    use tui::Bar;
     let accent = if layout.accent.is_empty() { "colour117" } else { &layout.accent };
-    let bg = match layout.background { Background::Transparent => "default".to_owned(), Background::Solid => view::SOLID_BACKGROUND.to_string() };
+    let bg = view::background(layout.background).map_or("default".to_owned(), |c| c.to_string());
     let base = format!("bg={bg},fg=default");
     // Fit 30, 23 or 15 cells, including the close target. tmux recalculates on resize.
     let width = "#{?#{e|>=:#{client_width},100},25,#{?#{e|>=:#{client_width},72},18,10}}";
@@ -6423,7 +6423,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
     }
     while !app.quit {
         if let Some(start) = app.pending_projects.take() {
-            match projects::browse(terminal, app.checkout(), start, &app.keys, app.host_socket.is_none() && app.layout.background == tui::Background::Solid) {
+            match projects::browse(terminal, app.checkout(), start, &app.keys, app.host_socket.is_none().then(|| view::background(app.layout.background)).flatten()) {
                 Ok(Some((path, thread))) => {
                     // pinned and archived may have changed on the page
                     app.pinned = mallee::kept::ids("pinned");
@@ -6602,9 +6602,9 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             if let Some(help) = &mut app.help { view::help(help, &app.keys, f); }
             if let Some(edit) = &app.layout_edit { view::layout_editor(app, edit, f); }
             // In another host, paint only Mallee's own cells and leave its tmux settings alone.
-            if app.host_socket.is_none() && app.layout.background == tui::Background::Solid {
+            if app.host_socket.is_none() && let Some(bg) = view::background(app.layout.background) {
                 for cell in &mut f.buffer_mut().content {
-                    if cell.bg == ratatui::style::Color::Reset { cell.set_bg(view::SOLID_BACKGROUND); }
+                    if cell.bg == ratatui::style::Color::Reset { cell.set_bg(bg); }
                 }
             }
             if let Some(sel) = &app.selection && sel.start != sel.end {

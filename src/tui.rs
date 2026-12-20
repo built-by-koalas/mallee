@@ -16,7 +16,7 @@ pub enum Bar { Top, Bottom, Hidden }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Background { Transparent, Solid }
+pub enum Background { Black, Transparent, Solid }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -221,7 +221,7 @@ impl Default for Layout {
             projects: false,
             branches: true,
             tabs: Bar::Top,
-            background: Background::Transparent,
+            background: Background::Black,
             toolbar: Bar::Top,
             home_buttons: vec![Worktrees, New, Review, Servers, Popups],
             thread_buttons: vec![Terminal, Button::Mode, Review, Servers, Popups],
@@ -416,7 +416,7 @@ mallee layout set chat.thoughts hidden chat.output-lines 6
 mallee layout set questions.confirm true questions.notes focused questions.rows 12
 mallee layout set canvas.tool.claude:Edit inherit
 
-Background is transparent by default (use the terminal background) or solid (dark).
+Background is black by default, transparent (use the terminal background) or solid (dark grey).
 Questions in both modes accept confirm (true to preview before sending), notes
 (all or focused) and rows (6–40 or 0 for auto). Focused notes require confirmation.
 Use chat.* and canvas.* independently. For tools use folded, expanded or hidden.
@@ -523,7 +523,7 @@ const WINDOW: &[Field] = &[
     ("width", "Thread width", &["0", "40", "60", "80", "90", "100", "120", "140", "160", "200"]),
     ("centered", "Center thread", TOGGLE),
     ("accent", "Accent", &["", "#68b3ae", "#f09871", "#d4b168", "#84c395", "#88aff8", "#bc99ef"]),
-    ("background", "Background", &["transparent", "solid"]),
+    ("background", "Background", &["black", "transparent", "solid"]),
 ];
 const QUESTIONS: &[Field] = &[
     ("confirm", "Confirm before sending", TOGGLE),
@@ -706,7 +706,7 @@ mod tests {
     #[test]
     fn background_is_shared_by_canvas_and_chat() {
         let start = parse("").unwrap();
-        assert_eq!(start.background, Background::Transparent);
+        assert_eq!(start.background, Background::Black);
         let mut changed = set(&start, &["background", "solid"]).unwrap();
         changed.switch();
         assert_eq!(changed.background, Background::Solid);
