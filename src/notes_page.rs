@@ -182,11 +182,14 @@ fn design(method: &str, path: &str, q: &dyn Fn(&str) -> String, body: &Value, pl
         }
         ("POST", "/api/design/comment") => {
             let (slug, frame, base) = (s("slug"), s("frame"), body["base"].as_i64().unwrap_or(0));
-            let path: Vec<usize> = body["path"].as_array().map(|a| a.iter().filter_map(|i| i.as_u64().map(|i| i as usize)).collect()).unwrap_or_default();
-            // the element as the browser parsed it, checked against the store's reading of the same text
+            let path: Vec<usize> = body["path"].as_array().and_then(|a| a.iter().map(|i| i.as_u64().map(|i| i as usize)).collect()).ok_or("no such element")?;
+            let tags: Vec<Option<String>> = body["tags"].as_array().map(|a| a.iter().map(|t| t.as_str().map(str::to_ascii_lowercase)).collect()).unwrap_or_default();
+            // the way to the element as the browser parsed it, step by step, read the same in the .mled as written
+            // (a browser adds a <tbody> the text may not have)
             let d = designs.read(&slug)?.ok_or_else(|| format!("no design {slug}"))?;
-            if d.version == base && !crate::design::element_name(&d.html, &frame, &path).is_some_and(|n| n.eq_ignore_ascii_case(&s("tag"))) {
-                return Err(format!("that <{}> could not be found in the .mled as written: comment on the element around it", s("tag")));
+            let ours: Vec<Option<String>> = (1..=path.len()).map(|k| crate::design::element_name(&d.html, &frame, &path[..k])).collect();
+            if d.version == base && ours != tags {
+                return Err("that element could not be found in the .mled as written (a browser adds some, as a table's <tbody>): comment on the element around it".into());
             }
             designs.comment(&slug, &frame, &path, &text()?, "you", base).map(|id| json!({"id": id}))
         }
@@ -213,7 +216,9 @@ fn events(mut s: TcpStream, places: &Places, designs: bool) -> std::io::Result<(
         // opening the designs takes in a .mled an agent edited by hand
         if let Some(designs) = places.designs.as_deref().filter(|d| designs && d.join("designs.db").exists()).and_then(|d| crate::design::Designs::open(d).ok()) {
             for d in designs.list().unwrap_or_default() { now.push_str(&format!("d{}:{};", d.slug, d.version)); }
-            now.push_str(&format!("dc{}|", designs.comments(None).map(|c| c.len()).unwrap_or(0)));
+            // how many, and the last: one resolved and another said within a second still changes it
+            let open = designs.comments(None).unwrap_or_default();
+            now.push_str(&format!("dc{}:{}|", open.len(), open.iter().map(|c| c.id).max().unwrap_or(0)));
         }
         if now != last {
             write!(s, "data: {}\n\n", json!({"stamp": now}))?;
