@@ -70,6 +70,7 @@ private final class TestResources {}
     #expect(hello.machines == ["lab"] && hello.projects == ["/shop"])
     #expect(earlier.before && !live.before && live.text == "Ready 🐨")
     #expect(session.pane == "%2" && session.conv == "chat" && session.writing == "Checking")
+    #expect(session.unconfirmed == false)
     #expect(session.asks?.ticked == [true, false] && session.asks?.tabs.first?.name == "Build")
     let window = try #require(trees.first?.windows.first)
     #expect(window.pane == "%7" && window.since == 120 && window.working)
@@ -369,6 +370,31 @@ private final class TestResources {}
     chat.draft = "Next"
     chat.restoreAccepted()
     #expect(chat.draft == "Keep me\nNext")
+}
+
+@MainActor @Test func idleTerminalWithoutAReceiptOffersRecoveryWithoutSendingAgain() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let chat = Chat(defaults: defaults) { MemoryTransport() }
+    defer { chat.suspend() }
+    chat.connect(to: Machine(host: "test.invalid", user: "tester"))
+    try chat.receive(packet(#"{"connect":1,"koala":1}"#))
+    try chat.receive(.opened)
+    func state(pending: Bool, unconfirmed: Bool = false) throws -> Packet {
+        let text = pending ? #""Keep me""# : "null"
+        return try packet(#"{"event":"state","busy":false,"starting":false,"stopping":false,"interrupted":false,"sign_in":false,"writing":"","doing":"","conv":"","pane":"%4","model":"opus","effort":"medium","pending":\#(text),"unconfirmed":\#(unconfirmed)}"#)
+    }
+    try chat.receive(state(pending: false))
+    chat.draft = "Keep me"
+    chat.send()
+    try chat.receive(.reply(2, nil))
+    try chat.receive(state(pending: true))
+    #expect(chat.working && chat.pending == "Keep me" && chat.interruptedSend == nil)
+    try chat.receive(state(pending: true, unconfirmed: true))
+    #expect(!chat.working && chat.pending == nil && chat.interruptedSend != nil)
+    chat.restoreAccepted()
+    #expect(chat.draft == "Keep me" && chat.sending == nil)
 }
 
 @MainActor @Test func onlyANewerEchoConfirmsASendAndRestoreStaysWithThatConversation() throws {

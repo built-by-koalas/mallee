@@ -64,6 +64,7 @@ struct SessionState: Decodable {
     let interrupted: Bool
     let sign_in: Bool
     let pending: String?
+    let unconfirmed: Bool?
     let writing: String
     let doing: String
     let asks: Question?
@@ -71,6 +72,8 @@ struct SessionState: Decodable {
     let pane: String
     let model: String
     let effort: String
+
+    var activePrompt: String? { unconfirmed == true ? nil : pending }
 }
 
 struct Turn: Decodable, Identifiable, Equatable {

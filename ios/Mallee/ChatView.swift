@@ -23,12 +23,14 @@ struct ChatView: View {
                     if let message = chat.notice {
                         Text(message).font(.footnote)
                     } else if case .accepted = chat.interruptedSend {
-                        Text("Mallee accepted your message. Check the chat before restoring it.").font(.footnote)
+                        Text("Delivery unconfirmed. Check the chat and Terminal before resending.").font(.footnote)
+                    } else {
+                        Text("Delivery uncertain. Check the chat before resending your draft.").font(.footnote)
+                    }
+                    if case .accepted = chat.interruptedSend {
                         Button(action: chat.restoreAccepted) {
                             Text("Restore").frame(minHeight: 44).contentShape(Rectangle())
                         }
-                    } else {
-                        Text("Delivery uncertain. Check the chat before resending your draft.").font(.footnote)
                     }
                     Spacer()
                     if !chat.connected && !chat.connecting && chat.machine != nil {

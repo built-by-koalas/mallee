@@ -61,6 +61,8 @@ After `--new`, send `{"id":2,"method":"reconnect","params":{"id":"conversation-i
 
 Send one JSON object per line, for example `{"id":1,"method":"say","params":{"prompt":true,"text":"Where are we?"}}`. Use `interrupt` to stop. For koala’s own questions use `answer` with the original `state.asks` as `question` and one-based choices in `n`. For a simple worktree question use `inbox-answer` with `worktree` (its name), `pane`, the original `inbox.prompt` as `prompt` and a single one-based `n`. A changed question is refused.
 
+A successful `say` means Mallee queued the message. If the terminal becomes idle without a transcript receipt, `state.unconfirmed` becomes true. Keep `state.pending` available as a draft and check the conversation before resending.
+
 A sub’s window can include `since` (Unix seconds) and `machine` (the name given to `--on`). A remote sub appears in the checkout that owns its SSH pane. Only offer quick replies when `inbox.prompt` is present and skip the `inbox.write_in` choice, which needs the terminal.
 
 For koala’s own write-in option, send `answer` with `question` and `text` instead of `n`. Include `ticked` for a multi-select write-in, one boolean per option in display order. Mallee adds the write-in option to the checked choices.

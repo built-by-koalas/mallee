@@ -34,7 +34,7 @@ Mallee’s Claude, Codex, OpenCode and pi hooks identify each new prompt when th
 
 The phone saves the connection, pinned fingerprint and conversation address. It reads the transcript from Mallee. First pairing can join a free koala pane for this project. Leaving the app disconnects SSH and keeps the agent running. Reopening tries the same conversation and pane. If another connection owns it, the phone retries for 47 seconds on the same SSH connection. After a silent network loss the host releases the pane 45 seconds after the last phone ping. If the pane has closed, the app forgets that conversation address and offers **New chat**.
 
-**New chat** starts separately on the next message. **Stop** interrupts koala’s current turn. If a send was interrupted, check the restored transcript before resending the draft.
+**New chat** starts separately on the next message. **Stop** interrupts koala’s current turn. If delivery is unconfirmed, **Restore** copies the message back into the composer. Check the chat and the host’s terminal before sending again.
 
 ## Check
 

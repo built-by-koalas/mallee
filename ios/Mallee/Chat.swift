@@ -57,10 +57,10 @@ final class Chat {
 
     var working: Bool {
         guard connected, session?.asks == nil, session?.sign_in != true else { return false }
-        return sending != nil || session?.starting == true || session?.busy == true || session?.pending != nil
+        return pending != nil || session?.starting == true || session?.busy == true
     }
 
-    var pending: String? { sending ?? session?.pending }
+    var pending: String? { sending ?? session?.activePrompt }
     var answering: Bool {
         answeredQuestion != nil || requests.values.contains(.answer) || requests.values.contains(.inboxAnswer)
     }
@@ -254,7 +254,7 @@ final class Chat {
                 selected = Set(ticks.indices.filter { ticks[$0] && $0 + 1 != state.asks?.write_in }.map { $0 + 1 })
             }
             if state.asks != answeredQuestion { answeredQuestion = nil }
-            if let sending, state.pending == nil && !state.starting && !requests.values.contains(.say)
+            if let sending, state.activePrompt == nil && !state.starting && !requests.values.contains(.say)
                 && (state.interrupted || !state.busy) {
                 // An idle agent (including Stop) need not have recorded the prompt yet.
                 interruptedSend = .accepted(sending)

@@ -393,6 +393,7 @@ fn state(s: &Session) -> Value {
         "busy": s.busy, "stopping": s.stopping.is_some(), "interrupted": s.stopped.is_some(), "background": s.state.background,
         "starting": s.starting.is_some(), "recapping": s.recapping, "asks": asks, "sign_in": s.state.sign_in,
         "writing": s.state.live.writing, "doing": s.state.live.doing, "pending": s.pending,
+        "unconfirmed": !s.busy && s.unconfirmed(),
     })
 }
 
@@ -582,6 +583,27 @@ mod tests {
         assert!(read_answer(a.clone(), "claude", &p).is_err());
         assert!(read_answer(a.clone(), "claude", &json!({"text":"Other", "ticked":[false,true,false]})).is_err());
         assert!(read_answer(a, "claude", &json!({"question":q, "text":"Other", "ticked":[true]})).is_err());
+    }
+
+    #[test]
+    fn only_a_stalled_idle_prompt_is_unconfirmed() {
+        let (tx, rx) = mpsc::channel();
+        let mut s = Session::new("/x".into(), "claude".into(), Default::default(), tx, rx);
+        s.koala_project = Some("/x".into());
+        s.pending = Some("Keep me".into());
+        s.first = s.pending.clone();
+        assert_eq!(state(&s)["unconfirmed"], false);
+        s.first = None;
+        s.sent = Some(Instant::now());
+        assert_eq!(state(&s)["unconfirmed"], false);
+        s.sent = None;
+        s.busy = true;
+        assert_eq!(state(&s)["unconfirmed"], false);
+        s.busy = false;
+        assert_eq!(state(&s)["unconfirmed"], true);
+        assert_eq!(state(&s)["pending"], "Keep me");
+        s.state.working = true;
+        assert_eq!(state(&s)["unconfirmed"], false);
     }
 
     #[test]
