@@ -1,15 +1,21 @@
 //! A conversation is one document. Only the visible blocks are laid out.
 use crate::theme::Theme;
 use gpui::{
-    Context, Div, FollowMode, FontWeight, HighlightStyle, ListAlignment, ListState, ObjectFit, SharedString,
-    StyledImage, StyledText, Task, Window, div, font, img, list, prelude::*, px, rgb,
+    Context, Div, FollowMode, FontWeight, HighlightStyle, ListAlignment, ListState, ObjectFit, Role, SharedString,
+    Stateful, StyledImage, StyledText, Task, Window, div, font, img, list, prelude::*, px, rgb,
 };
 use mallee::{
     handoff,
     readers::{self, Conversation, Follower, Turn},
     transcript,
 };
-use std::{collections::BTreeMap, ops::Range, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, HashSet},
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -160,6 +166,8 @@ impl Feed {
 pub struct ThreadView {
     pub(crate) list: ListState,
     doc: Document,
+    cwd: PathBuf,
+    expanded: HashSet<(u64, usize)>,
     mono: &'static str,
     initial: SharedString,
     loaded: bool,
@@ -179,6 +187,7 @@ impl ThreadView {
         };
         let initial =
             std::env::var("USER").ok().and_then(|u| u.chars().next()).unwrap_or('Y').to_uppercase().to_string().into();
+        let cwd = PathBuf::from(&conv.cwd);
         let task = cx.spawn(async move |this, cx| {
             let mut feed = cx.background_spawn(async move { Feed::new(conv) }).await;
             let mut near_top = false;
@@ -206,7 +215,16 @@ impl ThreadView {
                 cx.background_executor().timer(Duration::from_millis(400)).await;
             }
         });
-        Self { list, doc: Document::default(), mono, initial, loaded: false, _follow: task }
+        Self {
+            list,
+            doc: Document::default(),
+            cwd,
+            expanded: HashSet::new(),
+            mono,
+            initial,
+            loaded: false,
+            _follow: task,
+        }
     }
 
     fn replace(&mut self, doc: Document) {
@@ -228,6 +246,165 @@ impl ThreadView {
             .count();
         self.list.splice(first..old.blocks.len() - tail, doc.blocks.len() - first - tail);
         self.doc = doc;
+    }
+}
+
+fn file_label<'a>(t: &'a Turn, cwd: &Path) -> &'a str {
+    if t.file.is_empty() {
+        let name = t.text.split_once(' ').map_or(t.text.as_str(), |(_, rest)| rest);
+        return name.split_once(" +").map_or(name, |(file, _)| file);
+    }
+    Path::new(&t.file).strip_prefix(cwd).ok().and_then(Path::to_str).unwrap_or(&t.file)
+}
+
+#[derive(Default)]
+struct Summary {
+    text: String,
+    emphasis: Vec<Range<usize>>,
+    failed: usize,
+}
+
+impl Summary {
+    fn name(&mut self, s: &str) {
+        let start = self.text.len();
+        self.text.push_str(s);
+        self.emphasis.push(start..self.text.len());
+    }
+
+    fn styled(self, theme: &Theme) -> StyledText {
+        let face =
+            HighlightStyle { color: Some(theme.t2), font_weight: Some(FontWeight::MEDIUM), ..Default::default() };
+        StyledText::new(self.text).with_highlights(self.emphasis.into_iter().map(|range| (range, face)))
+    }
+}
+
+fn summary(steps: &[&Turn], cwd: &Path) -> Summary {
+    let first = steps[0];
+    let mut out = Summary::default();
+    if first.kind == "thought" {
+        out.text = if first.seconds > 0 { format!("Thought for {}s", first.seconds) } else { "Thought".into() };
+        return out;
+    }
+    let counts = transcript::tool_counts(steps);
+    out.failed = counts.failed;
+    for (key, n) in &counts.kinds {
+        let start = out.text.is_empty();
+        if !start {
+            out.text.push_str(", ");
+        }
+        match key.as_str() {
+            "read" if *n <= 2 => {
+                out.text.push_str(if start { "Read " } else { "read " });
+                for (i, t) in steps.iter().filter(|t| t.text.starts_with("Read ")).take(*n).enumerate() {
+                    if i > 0 {
+                        out.text.push_str(" and ");
+                    }
+                    out.name(file_label(t, cwd));
+                }
+            }
+            "read" => out.text.push_str(&format!("{} {n} files", if start { "Read" } else { "read" })),
+            "searched" => {
+                let mut searches = steps.iter().filter_map(|t| t.text.strip_prefix("Searched for "));
+                let pattern = searches.next();
+                out.text.push_str(if start { "Searched" } else { "searched" });
+                if let Some(term) = pattern.filter(|s| !s.is_empty() && searches.filter(|q| q == s).count() + 1 == *n) {
+                    out.text.push_str(" for ");
+                    out.name(term);
+                    if *n == 2 {
+                        out.text.push_str(" twice");
+                    } else if *n > 2 {
+                        out.text.push_str(&format!(" {n} times"));
+                    }
+                } else if *n > 1 {
+                    out.text.push_str(&format!(" {n} times"));
+                }
+            }
+            "edited" if steps.len() == 1 => {
+                out.text.push_str(if first.text.starts_with("Wrote ") { "Wrote " } else { "Edited " });
+                out.name(file_label(first, cwd));
+            }
+            "rejected" | "interrupted" => out.text.push_str(&format!("{n} {key}")),
+            _ if steps.len() == 1 => out.text.push_str(&first.text),
+            key => {
+                let mut label = match key {
+                    "listed" => format!("listed {n} folder{}", if *n == 1 { "" } else { "s" }),
+                    "fetched" => format!("fetched {n} page{}", if *n == 1 { "" } else { "s" }),
+                    _ if *n > 1 => format!("{key} ×{n}"),
+                    _ => key.to_owned(),
+                };
+                if start && let Some(initial) = label.get_mut(..1) {
+                    initial.make_ascii_uppercase();
+                }
+                out.text.push_str(&label);
+            }
+        }
+    }
+    out
+}
+
+impl ThreadView {
+    fn disclosure(&self, i: usize, key: (u64, usize), cx: &Context<Self>) -> Stateful<Div> {
+        let theme = cx.global::<Theme>();
+        let (hover, focus) = (theme.hov, theme.tint_s);
+        div()
+            .id(format!("turn-{}-{}", key.0, key.1))
+            .role(Role::Button)
+            .aria_expanded(self.expanded.contains(&key))
+            .focusable()
+            .tab_index(0)
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .focus_visible(move |s| s.bg(focus))
+            .on_click(cx.listener(move |view, _, _, cx| {
+                if !view.expanded.remove(&key) {
+                    view.expanded.insert(key);
+                }
+                view.list.pause_following_tail();
+                view.list.remeasure_items(i..i + 1);
+                cx.notify();
+            }))
+    }
+
+    fn fold(&self, i: usize, theme: &Theme, cx: &Context<Self>) -> Div {
+        let block = &self.doc.blocks[i];
+        let turns = self.doc.entries[block.range.clone()].iter().map(|e| &e.turn).collect::<Vec<_>>();
+        let t = turns[0];
+        let open = self.expanded.contains(&(t.n, 0));
+        let title = summary(&turns, &self.cwd);
+        let failed = title.failed;
+        let mut body = div().text_size(px(14.)).line_height(px(20.)).text_color(theme.t3).pb(px(14.)).child(
+            self.disclosure(i, (t.n, 0), cx)
+                .aria_label(title.text.clone())
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .rounded(px(4.))
+                .child(div().min_w_0().truncate().child(title.styled(theme)))
+                .when(failed > 0, |d| {
+                    d.child(div().flex_none().text_color(theme.fail).child(format!("· {failed} failed")))
+                })
+                .child(if open { "⌄" } else { "›" }),
+        );
+        if open {
+            let mut detail = div().mt(px(8.)).pl(px(16.)).border_l_1().border_color(theme.line2);
+            if block.kind == Kind::Thought {
+                detail = detail.child(self.prose(&self.doc.entries[block.range.start], theme));
+            } else {
+                for turn in turns {
+                    let failed = matches!(turn.status.as_str(), "error" | "rejected" | "interrupted");
+                    let label = if failed { format!("{} · {}", turn.text, turn.status) } else { turn.text.clone() };
+                    detail = detail
+                        .child(div().py(px(2.)).text_color(if failed { theme.fail } else { theme.t2 }).child(label));
+                    if !turn.output.is_empty() {
+                        detail = detail.child(
+                            div().font_family(self.mono).text_size(px(13.)).pb(px(6.)).child(turn.output.clone()),
+                        );
+                    }
+                }
+            }
+            body = body.child(detail);
+        }
+        body
     }
 }
 
@@ -342,7 +519,7 @@ impl ThreadView {
         body
     }
 
-    fn row(&self, i: usize, theme: &Theme) -> Div {
+    fn row(&self, i: usize, theme: &Theme, cx: &Context<Self>) -> Div {
         let block = &self.doc.blocks[i];
         let entry = &self.doc.entries[block.range.start];
         let t = &entry.turn;
@@ -370,6 +547,7 @@ impl ThreadView {
                 )
                 .child(self.prose(entry, theme)),
             Kind::Prose => self.prose(entry, theme).pb(px(16.)),
+            Kind::Tools | Kind::Edit | Kind::Thought => self.fold(i, theme, cx),
             Kind::Image => picture(t.text.clone().into(), theme).mb(px(14.)),
             _ => div().pb(px(14.)).text_size(px(14.)).line_height(px(20.)).text_color(theme.t3).child(marker(t)),
         };
@@ -400,7 +578,7 @@ impl Render for ThreadView {
             });
         }
         page.child(
-            list(self.list.clone(), cx.processor(move |this, i, _, _| this.row(i, &theme).into_any()))
+            list(self.list.clone(), cx.processor(move |this, i, _, cx| this.row(i, &theme, cx).into_any()))
                 .size_full()
                 .pt(px(30.))
                 .pb(px(20.)),
@@ -435,5 +613,18 @@ mod tests {
             rows.iter().map(|b| b.kind).collect::<Vec<_>>(),
             [Kind::Person, Kind::Tools, Kind::Edit, Kind::Command, Kind::Thought, Kind::Prose]
         );
+    }
+
+    #[test]
+    fn folds_distinguish_repeated_searches_and_emphasize_names() {
+        let read = turn(1, "tool", "Read a.rs");
+        let q = turn(2, "tool", "Searched for save_note");
+        let cwd = Path::new("/project");
+        let s = summary(&[&read, &read, &read, &read, &q, &q], cwd);
+        assert_eq!(s.text, "Read 4 files, searched for save_note twice");
+        assert_eq!(&s.text[s.emphasis[0].clone()], "save_note");
+        let b = Turn { file: "/project/src/b.rs".into(), ..turn(3, "tool", "Read b.rs") };
+        assert_eq!(summary(&[&read, &b], cwd).text, "Read a.rs and src/b.rs");
+        assert_eq!(summary(&[&q, &turn(3, "tool", "Searched for other")], cwd).text, "Searched 2 times");
     }
 }
