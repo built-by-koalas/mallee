@@ -36,7 +36,7 @@ final class Chat {
     private var edits: [KoalaTarget: Edit] = [:]
     private(set) var sending: String?
     private var sentAfterTurn: UInt64 = 0
-    enum InterruptedSend { case unconfirmed, accepted(String) }
+    enum InterruptedSend { case unconfirmed, accepted(String), unassigned(String) }
     var interruptedSend: InterruptedSend?
     private var message = ""
     private var writeIn: WriteIn?
@@ -113,7 +113,7 @@ final class Chat {
         } else {
             chosen.fingerprint = nil
         }
-        chooseOnConnect = newKoala
+        if target != nil || newKoala { chooseOnConnect = newKoala }
         open(chosen)
     }
 
@@ -189,6 +189,7 @@ final class Chat {
     func forget() {
         suspend()
         machine = nil
+        chooseOnConnect = false
         interruptedSend = nil
         message = ""
         writeIn = nil
@@ -200,8 +201,15 @@ final class Chat {
         notice = nil
     }
 
-    func restoreAccepted() {
-        guard case .accepted(let text) = interruptedSend else { return }
+    var restorableDraft: String? {
+        switch interruptedSend {
+        case .accepted(let text), .unassigned(let text): text
+        default: nil
+        }
+    }
+
+    func restoreDraft() {
+        guard let text = restorableDraft else { return }
         message = message.isEmpty ? text : text + "\n" + message
         interruptedSend = nil
     }
@@ -232,11 +240,14 @@ final class Chat {
         editor = target
         guard let target else { return }
         let unnamed = KoalaTarget(pane: target.pane, pid: target.pid, agent: target.agent, conv: "")
-        if let edit = edits.removeValue(forKey: target) ?? edits.removeValue(forKey: unnamed) {
+        if let edit = edits.removeValue(forKey: target) {
             message = edit.draft
             writeIn = edit.writeIn
             interruptedSend = edit.interrupted
             sentAfterTurn = edit.sentAfter
+        } else if let edit = edits.removeValue(forKey: unnamed) {
+            // The same process may have resumed another chat while we were away.
+            interruptedSend = edit.draft.isEmpty ? edit.interrupted : .unassigned(edit.draft)
         }
     }
 
@@ -387,6 +398,11 @@ final class Chat {
         case .turn(let turn):
             let replay = transcript.replaying
             transcript.update(turn)
+            // The host acknowledges a successful say before forwarding its turns.
+            if requests.values.contains(.say) {
+                if !turn.before { sentAfterTurn = max(sentAfterTurn, turn.n) }
+                return
+            }
             guard !transcript.replaying else { return }
             let expected: String
             if let sending { expected = sending }

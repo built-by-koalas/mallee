@@ -343,7 +343,7 @@ private func stateOf(_ target: KoalaTarget, busy: Bool = false, asks: Question? 
     try chat.receive(.reply(7, nil))
     chat.suspend()
     #expect(chat.draft.isEmpty)
-    chat.restoreAccepted()
+    chat.restoreDraft()
     #expect(chat.draft == "Queued")
 }
 
@@ -371,7 +371,7 @@ private func stateOf(_ target: KoalaTarget, busy: Bool = false, asks: Question? 
     try chat.receive(.note("Interrupted"))
     #expect(chat.draft.isEmpty && !chat.working && chat.notice == nil)
     chat.draft = "Next"
-    chat.restoreAccepted()
+    chat.restoreDraft()
     #expect(chat.draft == "Keep me\nNext")
 }
 
@@ -397,7 +397,7 @@ private func stateOf(_ target: KoalaTarget, busy: Bool = false, asks: Question? 
     #expect(chat.working && chat.pending == "Keep me" && chat.interruptedSend == nil)
     try chat.receive(state(pending: true, unconfirmed: true))
     #expect(!chat.working && chat.pending == nil && chat.interruptedSend != nil)
-    chat.restoreAccepted()
+    chat.restoreDraft()
     #expect(chat.draft == "Keep me" && chat.sending == nil)
 }
 
@@ -453,6 +453,35 @@ private func stateOf(_ target: KoalaTarget, busy: Bool = false, asks: Question? 
     #expect(chat.interruptedSend == nil && chat.draft.isEmpty)
 }
 
+@MainActor @Test func replayCannotAcknowledgeAnUnacceptedSendAndRetryKeepsNewIntent() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let chat = Chat(defaults: defaults) { MemoryTransport() }
+    defer { chat.suspend() }
+    let hello = try packet(#"{"connect":1,"koala":1,"sessions":true}"#)
+    chat.connect(to: Machine(host: "test.invalid", user: "tester"))
+    try chat.receive(hello)
+    try chat.receive(.opened)
+    try chat.receive(.koalas([row(live, current: true)]))
+    try chat.receive(.reply(2, nil))
+    try chat.receive(stateOf(live))
+    chat.draft = "Repeat"
+    chat.send()
+    try chat.receive(.reset(1))
+    try chat.receive(.turn(Turn(n: 8, kind: "asked", text: "Repeat", status: "", at: "", note: "")))
+    try chat.receive(.reply(3, "Check the active question."))
+    #expect(chat.draft == "Repeat" && chat.sending == nil)
+    chat.suspend()
+    chat.connect(newKoala: true)
+    chat.suspend()
+    chat.connect()
+    try chat.receive(hello)
+    try chat.receive(.opened)
+    try chat.receive(.koalas([row(live, current: true)]))
+    #expect(chat.choosing && chat.onHome)
+}
+
 @MainActor @Test func messageDraftsAndWrittenAnswersStayWithTheirOriginalQuestion() throws {
     let suite = UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))
@@ -473,6 +502,8 @@ private func stateOf(_ target: KoalaTarget, busy: Bool = false, asks: Question? 
     chat.select(live)
     try chat.receive(.reply(4, nil))
     try chat.receive(stateOf(live))
+    #expect(chat.draft.isEmpty)
+    chat.restoreDraft()
     #expect(chat.draft == "My prompt")
 
     func ask(_ tab: Int) -> Question {

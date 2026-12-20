@@ -30,13 +30,15 @@ struct ChatView: View {
                 HStack {
                     if let message = chat.notice {
                         Text(message).font(.footnote)
+                    } else if case .unassigned = chat.interruptedSend {
+                        Text("A draft was left before this conversation opened. Check that it belongs here.").font(.footnote)
                     } else if case .accepted = chat.interruptedSend {
                         Text("Delivery unconfirmed. Check the chat and Terminal before resending.").font(.footnote)
                     } else {
                         Text("Delivery uncertain. Check the chat before resending your draft.").font(.footnote)
                     }
-                    if case .accepted = chat.interruptedSend {
-                        Button(action: chat.restoreAccepted) {
+                    if chat.restorableDraft != nil && chat.notice == nil && chat.session?.asks == nil {
+                        Button(action: chat.restoreDraft) {
                             Text("Restore").frame(minHeight: 44).contentShape(Rectangle())
                         }
                     }
