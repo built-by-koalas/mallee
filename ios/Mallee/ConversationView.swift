@@ -177,8 +177,8 @@ private struct Reply: View {
             .padding(.leading, CGFloat(min(4, max(0, style.depth - 1))) * 18)
             .padding(.leading, style.quote ? 12 : 0)
             .overlay(alignment: .leading) { if style.quote { Capsule().fill(.tertiary).frame(width: 3) } }
-        case .code(let language, let code):
-            CodeBlock(language: language, code: code)
+        case .code(let language, let code, let partial):
+            CodeBlock(language: language, code: code, partial: partial)
         case .table(let rows):
             ScrollView(.horizontal) {
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
@@ -225,6 +225,7 @@ private struct Reply: View {
 private struct CodeBlock: View {
     let language: String?
     let code: String
+    let partial: Bool
     @State private var copied: String?
 
     var body: some View {
@@ -232,13 +233,17 @@ private struct CodeBlock: View {
             HStack {
                 Text(language ?? "Code").foregroundStyle(.secondary).lineLimit(1)
                 Spacer()
-                Button {
-                    UIPasteboard.general.string = code
-                    copied = code
-                } label: {
-                    Label(copied == code ? "Copied" : "Copy", systemImage: copied == code ? "checkmark" : "doc.on.doc")
-                        .frame(minWidth: 44, minHeight: 44)
-                }.accessibilityLabel(copied == code ? "Code copied" : "Copy code")
+                if partial {
+                    Text("Incomplete code").frame(minHeight: 44)
+                } else {
+                    Button {
+                        UIPasteboard.general.string = code
+                        copied = code
+                    } label: {
+                        Label(copied == code ? "Copied" : "Copy", systemImage: copied == code ? "checkmark" : "doc.on.doc")
+                            .frame(minWidth: 44, minHeight: 44)
+                    }.accessibilityLabel(copied == code ? "Code copied" : "Copy code")
+                }
             }.font(.footnote.weight(.medium)).padding(.horizontal, 12)
             ScrollView(.horizontal) {
                 Text(verbatim: code).font(.system(.subheadline, design: .monospaced))

@@ -54,7 +54,7 @@ import Testing
         ```
         """)
     try #require(doc.blocks.count == 2)
-    guard case .table(let rows) = doc.blocks[0], case .code(let language, let code) = doc.blocks[1] else {
+    guard case .table(let rows) = doc.blocks[0], case .code(let language, let code, false) = doc.blocks[1] else {
         Issue.record("Missing koala table or code")
         return
     }
@@ -94,4 +94,34 @@ import Testing
     #expect(table.shortened)
     guard case .table(let rows) = table.blocks.first else { Issue.record("Missing bounded table"); return }
     #expect(rows.count == 64)
+}
+
+@Test func extremeFormattingStillShowsTextWithinTheBlockLimit() async throws {
+    let dense = await Markdown.read(String(repeating: "**x** y ", count: 300))
+    guard case .text(let first, _) = dense.blocks.first else {
+        Issue.record("An over-budget paragraph still needs a readable prefix")
+        return
+    }
+    #expect(dense.shortened && String(first.characters).hasPrefix("x y "))
+    let paragraphs = String(repeating: "Text\n\n", count: 159)
+    for suffix in ["See [this PR](https://github.com/a/b/pull/1)", "| a | b |\n|---|---|\n| 1 | 2 |\n\nAfter"] {
+        let doc = await Markdown.read(paragraphs + suffix)
+        #expect(doc.shortened && doc.blocks.count == 160)
+    }
+}
+
+@Test func aLinkNextToAPullRequestKeepsItsOwnDestination() async throws {
+    let doc = await Markdown.read("[Fix](https://github.com/a/b/pull/1) · [CI](https://example.org/build)")
+    guard case .text(let text, _) = doc.blocks.first, case .pull(let pull) = doc.blocks.last else {
+        Issue.record("A link disappeared into the pull request card")
+        return
+    }
+    #expect(text.runs.compactMap { $0.link?.host } == ["github.com", "example.org"])
+    #expect(pull.detail == "a/b")
+}
+
+@Test func shortenedCodeIsNotOfferedAsACompleteCopy() async {
+    let doc = await Markdown.read("```sh\n" + String(repeating: "echo example ", count: 4_000) + "\n```")
+    guard case .code(_, _, true) = doc.blocks.last else { Issue.record("An incomplete script needs a warning"); return }
+    #expect(doc.shortened)
 }

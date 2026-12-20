@@ -3,7 +3,7 @@ import Foundation
 struct Markdown: Sendable {
     enum Block: Sendable {
         case text(AttributedString, Style)
-        case code(String?, String)
+        case code(String?, String, partial: Bool)
         case table([[AttributedString]])
         case pull(PullRequest)
         case rule
@@ -65,6 +65,9 @@ struct Markdown: Sendable {
             let part = doc[range]
             remaining -= part.runs.count
             guard remaining >= 0, result.blocks.count < 160 else {
+                if result.blocks.isEmpty && table.isEmpty {
+                    result.blocks.append(.text(AttributedString(String(part.characters)), Style()))
+                }
                 result.shortened = true
                 break
             }
@@ -95,7 +98,7 @@ struct Markdown: Sendable {
             case .codeBlock(let language):
                 var code = String(part.characters)
                 if code.last == "\n" { code.removeLast() }
-                result.blocks.append(.code(language, code))
+                result.blocks.append(.code(language, code, partial: result.shortened && range.upperBound == doc.endIndex))
             case .thematicBreak: result.blocks.append(.rule)
             default:
                 let text = inline(part)
@@ -110,6 +113,10 @@ struct Markdown: Sendable {
             }
         }
         if !table.isEmpty { result.blocks.append(.table(table)) }
+        if result.blocks.count > 160 {
+            result.blocks.removeLast(result.blocks.count - 160)
+            result.shortened = true
+        }
         return result
     }
 
@@ -154,7 +161,8 @@ struct PullRequest: Sendable {
             let bare = label == link.absoluteString
             title = bare ? "Pull request \(number)" : label
             let suffix = String(text[range.upperBound...].characters)
-            if range.lowerBound == text.startIndex && (suffix.isEmpty || suffix.hasPrefix(" · ") && !suffix.contains("\n")) {
+            if range.lowerBound == text.startIndex && !text[range.upperBound...].runs.contains(where: { $0.link != nil })
+                && (suffix.isEmpty || suffix.hasPrefix(" · ") && !suffix.contains("\n")) {
                 detail = suffix.isEmpty ? String(match.1) : String(suffix.dropFirst(3))
                 sentence = nil
             } else {
