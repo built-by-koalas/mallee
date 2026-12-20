@@ -2,7 +2,8 @@
 // Only the generated artwork ships with the Rust binary.
 import assert from 'node:assert/strict';
 import {writeFileSync} from 'node:fs';
-import {crc32, deflateSync, gzipSync} from 'node:zlib';
+import {gzipSync} from 'node:zlib';
+import {png} from './png.mjs';
 import {cycleMs, letters, logo, makeGrove} from './mallee-mark.mjs';
 
 const write = (file, data) => writeFileSync(new URL(file, import.meta.url), data);
@@ -21,30 +22,13 @@ function svg(width, height, pixels) {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" shape-rendering="crispEdges">\n${body}\n</svg>\n`;
 }
 
-const icon = makeGrove(64,64,3.8,3.8)(0,0,0).map(c => c ? rgb(c.ink) : 0);
-write('mallee-mark.svg', svg(64,64,icon));
+const icon = makeGrove(64,64,3.8,3.8)(0,0,0);
+write('mallee-mark.svg', svg(64,64,icon.map(c => c ? rgb(c.ink) : 0)));
 const word = [...letters.join('')].map(c => c === '#' ? 0x89e7c5 : 0);
 write('mallee-word.svg', svg(letters[0].length,letters.length,word));
 
 // One 64x64 RGBA PNG for the terminal's image protocol, like src/icons/*.png.
-function uint(n) {
-  const buf = Buffer.alloc(4);
-  buf.writeUInt32BE(n);
-  return buf;
-}
-function chunk(type, data) {
-  const body = Buffer.concat([Buffer.from(type), data]);
-  return Buffer.concat([uint(data.length), body, uint(crc32(body))]);
-}
-const raw = Buffer.alloc(64 * (1 + 64 * 4)); // filter 0, then RGBA on each row
-icon.forEach((color, i) => {
-  if (color) raw.writeUInt32BE(color * 256 + 255, 1 + Math.floor(i/64) + i*4);
-});
-write('../src/icons/mallee.png', Buffer.concat([
-  Buffer.from('89504e470d0a1a0a','hex'),
-  chunk('IHDR', Buffer.concat([uint(64), uint(64), Buffer.from([8,6,0,0,0])])),
-  chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))
-]));
+write('../src/icons/mallee.png', png(64,64, (x,y) => icon[y*64+x]?.ink));
 
 // Index the (glyph, colour) pairs once. Blank cells leave the user's background alone.
 const palette = [[' ', 0]], ids = new Map(), interval = 100;
