@@ -72,19 +72,21 @@ input, textarea { font: inherit; color: inherit; background: none; border: 0; ou
 .banner span { flex: 1; }
 .banner button { font-weight: 600; color: var(--accent); }
 
-/* the panel: history (and comments), only when asked for */
+/* the panel: history, only when asked for */
 .panel { width: 320px; flex: none; border-left: 1px solid var(--rule); padding: 18px 18px 60px; position: sticky; top: 52px; align-self: flex-start; max-height: calc(100vh - 52px); overflow: auto; }
 .panel h4 { margin: 0 0 14px; font-size: 13px; font-weight: 600; display: flex; justify-content: space-between; }
 .panel h4 button { color: var(--faint); font-size: 18px; line-height: 1; }
-.c { padding: 12px 14px; border-radius: 10px; background: var(--raise); border: 1px solid var(--rule); margin-bottom: 10px; font-size: 14px; }
-.c.lit { border-color: var(--accent); }
-.c q { display: block; color: var(--soft); border-left: 2px solid var(--accent); padding-left: 8px; margin-bottom: 8px; quotes: none; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.c .by { color: var(--faint); font-size: 12px; display: flex; justify-content: space-between; margin-top: 8px; }
-.c .by button { color: var(--accent); font-size: 12px; font-weight: 600; }
-.c textarea { width: 100%; min-height: 70px; resize: vertical; background: var(--tint); border-radius: 8px; padding: 8px 10px; font-size: 14px; }
-.acts { display: flex; gap: 12px; justify-content: flex-end; margin-top: 8px; font-size: 13px; }
-.acts .go { color: var(--accent); font-weight: 600; }
-.quiet { color: var(--faint); font-size: 14px; }
+/* comments inline: a thread right under the line it is about, the text below moved down to make room */
+.flow { position: relative; }
+.thread { position: absolute; left: 24px; right: 0; padding: 2px 0 2px 14px; border-left: 2px solid var(--accent); font-size: 14px; line-height: 1.5; }
+.thread.loose { position: static; margin: 0 0 16px; }
+.thread q { display: block; quotes: none; color: var(--faint); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cm { margin: 6px 0; }
+.cm .by { color: var(--faint); font-size: 12px; } .cm .by b { color: var(--soft); font-weight: 600; margin-right: 4px; }
+.thread textarea { display: block; width: 100%; min-height: 56px; resize: vertical; background: var(--tint); border-radius: 8px; padding: 8px 10px; margin-top: 6px; font-size: 14px; }
+.acts { display: flex; gap: 14px; margin-top: 4px; font-size: 12px; color: var(--faint); }
+.acts button:hover, .acts .go { color: var(--accent); }
+.acts .go { font-weight: 600; }
 .v { display: flex; gap: 10px; padding: 8px 10px; border-radius: 8px; cursor: pointer; }
 .v:hover, .v.on { background: var(--tint); }
 .v .rail { width: 10px; display: flex; flex-direction: column; align-items: center; padding-top: 6px; }
@@ -149,6 +151,7 @@ input, textarea { font: inherit; color: inherit; background: none; border: 0; ou
   .top .back { display: block; } .panel { position: fixed; right: 0; top: 52px; background: var(--bg); box-shadow: var(--shadow); } .paper { padding: 16px 20px 120px; }
 }
 </style>
+<style id="gaps"></style>
 </head>
 <body>
 <div class="app" id="app">
@@ -235,7 +238,7 @@ const bodyOf = (body, title) => body.startsWith('# ' + title) ? body.slice(2 + t
 
 // ---- state ----
 let places = { repo: null }, scope = 'repo', lists = { repo: [], mine: [] }, current = null;
-let dirty = false, saveTimer = null, old = null, panel = null, lit = null, pending = '', stamp = '';
+let dirty = false, saveTimer = null, old = null, panel = null, threads = true, pending = '', stamp = '';
 const repoName = () => (places.repo || '').split('/').pop();
 
 // ---- every note ----
@@ -286,7 +289,7 @@ function drawNote() {
   // who is on the note: everyone who wrote a version of it or has a comment open, the last writer first
   const who = [...new Set([n.by, ...current.history.map(h => h.by), ...current.comments.map(c => c.by)])];
   $('#whoOn').innerHTML = who.slice(0, 5).map(w => `<span title="${esc(w)}">${esc(w.slice(0, 1))}</span>`).join('');
-  $('#commentsBtn').classList.toggle('on', panel === 'comments');
+  $('#commentsBtn').classList.toggle('on', threads);
   $('#historyBtn').classList.toggle('on', panel === 'history');
   $('#paper').innerHTML = `<div class="doc">
     ${old ? `<div class="banner"><span>Version ${old.v} · ${esc(old.by)} · ${ago(old.at)}</span><button id="restore">Restore it</button><button id="now">Back to now</button></div>` : ''}
@@ -294,12 +297,12 @@ function drawNote() {
     <input class="title" id="title" value="${esc(shown.title)}" placeholder="Untitled" ${old ? 'readonly' : ''}>
     <input class="summary" id="summary" value="${esc(n.summary)}" placeholder="Add a line on what it is" ${old ? 'readonly' : ''}>
     <div class="meta">${edited(n.by, ago(n.at), n.version)}${n.links.length ? `<span>· ${n.links.map(esc).join(', ')}</span>` : ''}</div>
-    ${old ? `<div class="body md" id="body">${md(bodyOf(shown.body, shown.title))}</div>` : '<div id="editor"></div>'}
+    ${old ? `<div class="body md" id="body">${md(bodyOf(shown.body, shown.title))}</div>` : '<div class="flow" id="flow"><div id="editor"></div></div>'}
   </div>`;
   if (!old) makeEditor(n); else quill = null;
   $('#title').oninput = changed; $('#summary').oninput = changed;
   if (old) { $('#restore').onclick = restore; $('#now').onclick = () => { old = null; drawNote(); }; }
-  drawPanel();
+  drawPanel(); drawThreads();
 }
 // ---- the editor: Quill, the note in it as it reads; markdown in (marked) and out (turndown) ----
 let quill = null;
@@ -358,7 +361,7 @@ function makeEditor(n) {
   });
   const btn = document.querySelector('.ql-comment'); if (btn) btn.textContent = 'Comment';
   load(n.body, n.title);
-  quill.on('text-change', (_, __, source) => { if (source === 'user') changed(); });
+  quill.on('text-change', (_, __, source) => { if (source === 'user') changed(); requestAnimationFrame(place); });
 }
 function load(body, title) {
   quill.setContents(quill.clipboard.convert({ html: toHtml(bodyOf(body, title)) }), 'silent');
@@ -385,21 +388,48 @@ function shortcuts() {
 function drawPanel() {
   const p = $('#panel');
   p.hidden = !panel; if (!panel) return;
-  const close = '<button data-close title="Close">×</button>';
-  if (panel === 'history') {
-    p.innerHTML = `<h4>History ${close}</h4>` + current.history.map((h, i) => `<div class="v${i === 0 ? ' now' : ''}${old && old.v === h.version ? ' on' : ''}" data-ver="${h.version}"><span class="rail"><i></i></span><div><b>${i === 0 ? 'Now' : 'Version ' + h.version} · ${esc(h.by)}</b><div>${ago(h.at)}</div></div></div>`).join('');
-    return;
-  }
-  let h = `<h4>Comments ${close}</h4>`;
-  if (pending) h += `<div class="c"><q>${esc(pending)}</q><textarea id="newComment" placeholder="Comment, or ask an agent to change it"></textarea><div class="acts"><button id="cancelComment">Cancel</button><button class="go" id="sendComment">Comment</button></div></div>`;
-  if (!current.comments.length && !pending) h += '<div class="quiet">Select words in the note to comment on them. Agents read open comments with the note.</div>';
-  for (const c of current.comments) h += `<div class="c${lit == c.id ? ' lit' : ''}" data-card="${c.id}">${c.quote ? `<q>${esc(c.quote)}</q>` : ''}${esc(c.text)}<div class="by"><span>${esc(c.by)} · ${ago(c.at)}</span><button data-resolve="${c.id}">Resolve</button></div></div>`;
-  p.innerHTML = h;
-  if (pending) { $('#newComment').focus(); $('#cancelComment').onclick = () => { pending = ''; drawPanel(); }; $('#sendComment').onclick = sendComment; }
+  p.innerHTML = `<h4>History <button data-close title="Close">×</button></h4>` + current.history.map((h, i) => `<div class="v${i === 0 ? ' now' : ''}${old && old.v === h.version ? ' on' : ''}" data-ver="${h.version}"><span class="rail"><i></i></span><div><b>${i === 0 ? 'Now' : 'Version ' + h.version} · ${esc(h.by)}</b><div>${ago(h.at)}</div></div></div>`).join('');
 }
-async function sendComment() {
-  const text = $('#newComment').value.trim(); if (!text) return;
-  try { await api('/api/comment', { scope: current.scope, slug: current.slug, quote: pending, text }); pending = ''; await openNote(current.scope, current.slug, false); }
+
+// ---- comments inline: a thread for each passage commented on (a reply is a comment on the same words) ----
+function drawThreads() {
+  document.querySelectorAll('#flow .thread').forEach(t => t.remove());
+  $('#gaps').textContent = '';
+  if (!quill || !threads) return;
+  const by = new Map();
+  for (const c of current.comments) by.set(c.quote, [...(by.get(c.quote) || []), c]);
+  let h = '';
+  for (const [quote, cs] of by) h += `<div class="thread" data-quote="${esc(quote)}">${quote ? `<q>${esc(quote)}</q>` : ''}
+    ${cs.map(c => `<div class="cm" data-card="${c.id}"><div class="by"><b>${esc(c.by)}</b>${ago(c.at)}</div>${esc(c.text)}</div>`).join('')}
+    <div class="acts"><button data-reply>Reply</button><button data-resolve="${cs.map(c => c.id).join(',')}">Resolve</button></div></div>`;
+  if (pending) h += `<div class="thread" id="composer" data-quote="${esc(pending)}"><q>${esc(pending)}</q><textarea id="newComment" placeholder="Comment, or ask an agent to change it"></textarea>
+    <div class="acts"><button class="go" id="sendComment">Comment</button><button id="cancelComment">Cancel</button></div></div>`;
+  $('#flow').insertAdjacentHTML('beforeend', h);
+  place();
+  if (pending) { $('#newComment').focus(); $('#cancelComment').onclick = () => { pending = ''; drawThreads(); }; $('#sendComment').onclick = () => sendComment($('#newComment'), pending); }
+}
+// each thread under the block its words are in (a list item, a paragraph); the block's bottom margin makes the room.
+// Quill owns the editor's DOM, so the room is a rule in a style sheet of its own, never an edit there.
+function place() {
+  const flow = $('#flow'); if (!flow || !quill) return;
+  const norm = t => t.replace(/\u00a0/g, ' '), text = norm(quill.getText()), room = new Map(), placed = [];
+  const path = el => { let p = ''; for (; el !== quill.root; el = el.parentElement) p = ` > :nth-child(${[...el.parentElement.children].indexOf(el) + 1})` + p; return '.ql-editor' + p; };
+  for (const t of flow.querySelectorAll('.thread')) {
+    const at = t.dataset.quote ? text.indexOf(norm(t.dataset.quote)) : -1;
+    let el = at >= 0 ? quill.getLine(at)[0]?.domNode : null;
+    while (el && el.parentElement !== quill.root && el.tagName !== 'LI') el = el.parentElement;
+    t.classList.toggle('loose', !el);  // its words are no longer in the note: under it, after the rest
+    if (!el) continue;
+    const at2 = room.get(el) || 0; room.set(el, at2 + t.offsetHeight + 10); placed.push([t, el, at2]);
+  }
+  $('#gaps').textContent = [...room].map(([el, h]) => `${path(el)} { margin-bottom: ${h + 14}px !important; }`).join('\n');
+  const top = flow.getBoundingClientRect().top;
+  for (const [t, el, off] of placed) t.style.top = `${el.getBoundingClientRect().bottom - top + 8 + off}px`;
+}
+addEventListener('resize', () => place());
+async function sendComment(field, quote) {
+  const text = field.value.trim(); if (!text) return;
+  try { await api('/api/comment', { scope: current.scope, slug: current.slug, quote, text }); pending = ''; await openNote(current.scope, current.slug, false); }
   catch (e) { toast(e.message); }
 }
 
@@ -440,7 +470,7 @@ async function newNote() {
 
 // ---- what you do ----
 document.addEventListener('click', async e => {
-  const t = e.target.closest('[data-open],[data-scope],[data-ver],[data-resolve],[data-task],[data-close],[data-card]');
+  const t = e.target.closest('[data-open],[data-scope],[data-ver],[data-resolve],[data-reply],[data-task],[data-close]');
   if (!t) return;
   if (t.dataset.open) return openNote(scope, t.dataset.open);
   if (t.dataset.scope) { scope = t.dataset.scope; return drawHome(); }
@@ -450,11 +480,20 @@ document.addEventListener('click', async e => {
     if (v === current.note.version) { old = null; return drawNote(); }
     old = { v, ...(await api(`/api/version?scope=${current.scope}&slug=${encodeURIComponent(current.slug)}&v=${v}`)) }; return drawNote();
   }
-  if (t.dataset.resolve) { await api('/api/resolve', { scope: current.scope, id: +t.dataset.resolve }); return openNote(current.scope, current.slug, false); }
-  if (t.dataset.card && quill) {
-    const c = current.comments.find(c => c.id == t.dataset.card), at = c?.quote ? quill.getText().indexOf(c.quote) : -1;
-    if (at >= 0) { quill.setSelection(at, c.quote.length, 'silent'); quill.scrollSelectionIntoView?.(); }
-    lit = t.dataset.card; return drawPanel();
+  // resolving a thread resolves every comment in it (one an agent resolved already is passed over)
+  if (t.dataset.resolve) {
+    const { scope: sc, slug } = current;
+    for (const id of t.dataset.resolve.split(',')) await api('/api/resolve', { scope: sc, id: +id }).catch(() => {});
+    return openNote(sc, slug, false);
+  }
+  if ('reply' in t.dataset) {
+    const th = t.closest('.thread'), acts = t.parentElement;
+    acts.insertAdjacentHTML('beforebegin', '<textarea placeholder="Reply"></textarea>');
+    acts.innerHTML = '<button class="go" data-send>Reply</button><button data-cancel>Cancel</button>';
+    const field = th.querySelector('textarea'); field.focus(); place();
+    acts.querySelector('[data-send]').onclick = () => sendComment(field, th.dataset.quote);
+    acts.querySelector('[data-cancel]').onclick = drawThreads;
+    return;
   }
   if (t.dataset.task) {
     // a task ticked in place: the nth task of the text flips
@@ -470,8 +509,9 @@ function toggleComments() {
   if (r && r.length) {
     pending = quill.getText(r.index, r.length).trim().split('\n')[0];
     quill.setSelection(r.index + r.length, 0, 'silent');
-  }
-  panel = panel === 'comments' && !pending ? null : 'comments'; drawPanel(); $('#commentsBtn').classList.toggle('on', panel === 'comments');
+    threads = true;
+  } else threads = !threads;
+  $('#commentsBtn').classList.toggle('on', threads); drawThreads();
 }
 $('#commentsBtn').onclick = toggleComments;
 $('#historyBtn').onclick = () => { panel = panel === 'history' ? null : 'history'; if (!panel) old = null; drawNote(); };
@@ -503,7 +543,7 @@ function live() {
     // the note in hand redrawn only where you are not typing: in the editor, its text taken in place
     Object.assign(current, r);
     if (old) return;
-    if (quill && quill.hasFocus()) { const sel = quill.getSelection(); load(r.note.body, r.note.title); if (sel) quill.setSelection(sel, 'silent'); drawPanel(); $('.meta').innerHTML = edited(r.note.by, 'just now', r.note.version); }
+    if (quill && quill.hasFocus()) { const sel = quill.getSelection(); load(r.note.body, r.note.title); if (sel) quill.setSelection(sel, 'silent'); drawThreads(); $('.meta').innerHTML = edited(r.note.by, 'just now', r.note.version); }
     else drawNote();
     if (r.note.version !== was) toast(`${r.note.by} changed this note`);
   };
