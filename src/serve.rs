@@ -297,6 +297,9 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
         s.target().check_input()?;
     }
     match method {
+        "open" | "attach" if s.koala_project.is_some() => {
+            return Err("Use reconnect with the saved koala conversation and pane.".into());
+        }
         "attach" => {
             let group = p["group"].as_u64().and_then(|g| u32::try_from(g).ok()).ok_or("attach needs a foreground process")?;
             s.attach_terminal(text("pane").ok_or("attach needs a terminal")?, group, text("id"))?;
