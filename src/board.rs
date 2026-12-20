@@ -2,6 +2,7 @@
 //! out (or a sub takes one), and each is marked done with what it came to. Kept as JSON in the
 //! worktree's git folder, so nothing new shows in the repository; the sidebar reads it there.
 
+use crate::{mux::Pane, sub::id_of};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -14,6 +15,8 @@ pub struct Task {
     pub by: String,
     /// Its name at assignment, for a sub that has since stopped.
     pub name: String,
+    /// A new tmux server can issue the same pane number to someone else.
+    pub pid: u32,
     pub agent: String,
     pub done: bool,
     /// what it came to, said as it was marked done
@@ -21,8 +24,15 @@ pub struct Task {
 }
 
 impl Task {
-    pub fn owner(&self) -> &str {
-        if self.name.is_empty() { &self.by } else { &self.name }
+    pub fn owner<'a>(&self, mut live: impl Iterator<Item = (&'a str, u32, &'a str)>) -> String {
+        if let Some((_, _, name)) = live.find(|(id, pid, name)| !name.is_empty() && (self.pid == 0 || self.pid == *pid) && id_of(id) == self.by) {
+            return name.to_string();
+        }
+        if self.name.is_empty() { self.by.clone() } else { format!("{} (last)", self.name) }
+    }
+
+    fn who(&self, panes: &[Pane]) -> String {
+        self.owner(panes.iter().map(|p| (p.id.as_str(), p.pid, p.name.as_str())))
     }
 }
 
@@ -51,14 +61,14 @@ pub fn mark(t: &Task) -> &'static str {
 }
 
 /// The board, a line a task, as `mallee sub board` says it.
-pub fn said(tasks: &[Task]) -> String {
+pub fn said(tasks: &[Task], panes: &[Pane]) -> String {
     if tasks.is_empty() {
         return "the board is empty: mallee sub board add <task> puts one on it".into();
     }
     tasks
         .iter()
         .map(|t| {
-            let who = if t.by.is_empty() { "to do".to_string() } else { format!("{} {}", t.owner(), t.agent) };
+            let who = if t.by.is_empty() { "to do".to_string() } else { format!("{} {}", t.who(panes), t.agent) };
             let came = if t.came_to.is_empty() { String::new() } else { format!("\n      {}", t.came_to) };
             format!("{} {:<3} {:<48} {who}{came}", mark(t), t.n, t.what)
         })
@@ -76,7 +86,7 @@ pub fn add(file: &Path, what: &str) -> Result<u32, String> {
 }
 
 /// Gives task n (the first to do, with none) to a sub; the task.
-pub fn take(file: &Path, n: Option<u32>, by: &str, agent: &str, name: &str) -> Result<Task, String> {
+pub fn take(file: &Path, n: Option<u32>, by: &str, panes: &[Pane]) -> Result<Task, String> {
     let mut tasks = read(file);
     let t = match n {
         Some(n) => tasks.iter_mut().find(|t| t.n == n).ok_or(format!("no task {n} on the board"))?,
@@ -85,10 +95,16 @@ pub fn take(file: &Path, n: Option<u32>, by: &str, agent: &str, name: &str) -> R
     if t.done {
         return Err(format!("task {} is done already", t.n));
     }
-    if !t.by.is_empty() && t.by != by {
-        return Err(format!("task {} is {}'s already", t.n, t.owner()));
+    let holder = panes.iter().find(|p| id_of(&p.id) == by);
+    if !t.by.is_empty() && (t.by != by || (t.pid != 0 && holder.is_none_or(|p| p.pid != t.pid))) {
+        return Err(format!("task {} is {}'s already", t.n, t.who(panes)));
     }
-    (t.by, t.agent, t.name) = (by.to_string(), agent.to_string(), name.to_string());
+    t.by = by.to_string();
+    if let Some(p) = holder {
+        t.pid = p.pid;
+        t.agent.clone_from(&p.agent);
+        t.name.clone_from(&p.name);
+    }
     let t = t.clone();
     write(file, &tasks)?;
     Ok(t)
@@ -113,15 +129,20 @@ mod tests {
         let f = std::env::temp_dir().join(format!("mallee-board-{}.json", std::process::id()));
         let _ = std::fs::remove_file(&f);
         assert_eq!((add(&f, "refactor Ctx").unwrap(), add(&f, "tests").unwrap()), (1, 2));
-        assert_eq!(take(&f, None, "s25", "codex", "refactor").unwrap().n, 1, "the first to do");
-        assert!(take(&f, Some(1), "s26", "agy", "tests").is_err(), "another's already");
-        assert_eq!(take(&f, None, "s26", "agy", "tests").unwrap().n, 2);
-        assert!(take(&f, None, "s27", "grok", "docs").is_err(), "none waits");
+        let mut panes = [Pane { id: "%25".into(), pid: 42, agent: "codex".into(), name: "refactor".into(), ..Default::default() }];
+        assert_eq!(take(&f, None, "s25", &panes).unwrap().n, 1, "the first to do");
+        panes[0].name = "cleanup".into();
+        assert_eq!(take(&f, Some(1), "s26", &panes).unwrap_err(), "task 1 is cleanup's already");
+        assert_eq!(take(&f, None, "s26", &panes).unwrap().n, 2);
+        assert!(take(&f, None, "s27", &panes).is_err(), "none waits");
         done(&f, 1, "one Ctx now").unwrap();
         let tasks = read(&f);
         assert_eq!(tasks.iter().map(mark).collect::<Vec<_>>(), ["✓", "◆"]);
-        assert!(said(&tasks).contains("one Ctx now"));
-        assert!(said(&tasks).contains("refactor codex"));
+        assert!(said(&tasks, &panes).contains("one Ctx now"));
+        assert!(said(&tasks, &panes).contains("cleanup codex"));
+        assert!(said(&tasks, &[]).contains("refactor (last) codex"));
+        panes[0].pid = 43;
+        assert!(said(&tasks, &panes).contains("refactor (last) codex"));
         assert_eq!(tasks[0].by, "s25");
         std::fs::remove_file(&f).unwrap();
     }

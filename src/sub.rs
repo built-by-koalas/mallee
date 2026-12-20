@@ -293,13 +293,7 @@ fn board(root: &str, rest: &[String]) -> Result<(), String> {
     let f = board::file(root);
     let num = |w: Option<&String>| w.and_then(|w| w.trim_start_matches('#').parse::<u32>().ok());
     let (cmd, words) = match rest.split_first() {
-        None => {
-            let mut tasks = board::read(&f);
-            for p in mux::all_panes().iter().filter(|p| !p.name.is_empty()) {
-                for t in tasks.iter_mut().filter(|t| t.by == id_of(&p.id)) { t.name.clone_from(&p.name); }
-            }
-            return Ok(println!("{}", board::said(&tasks)));
-        }
+        None => return Ok(println!("{}", board::said(&board::read(&f), &mux::all_panes()))),
         Some((c, w)) => (c.as_str(), w),
     };
     let finish = |n: u32| format!("when it is done: mallee sub board done {n} \"<what it came to, in one line>\"");
@@ -314,17 +308,17 @@ fn board(root: &str, rest: &[String]) -> Result<(), String> {
         }
         "give" => {
             let (n, id) = (num(words.first()).ok_or(HELP)?, words.get(1).ok_or(HELP)?);
-            let p = sub(id)?;
-            let t = board::take(&f, Some(n), &id_of(&p.id), &p.agent, &p.name)?;
-            assign(&p, &t.what)?;
-            tell(&p, &format!("Your task, number {n} on the board mallee keeps for us: {}\n\nWhen it is done, run: mallee sub board done {n} \"<what it came to, in one line>\"", t.what))?;
+            let panes = mux::try_all_panes()?;
+            let p = names::resolve(&panes, id)?;
+            let t = board::take(&f, Some(n), &id_of(&p.id), &panes)?;
+            assign(p, &t.what)?;
+            tell(p, &format!("Your task, number {n} on the board mallee keeps for us: {}\n\nWhen it is done, run: mallee sub board done {n} \"<what it came to, in one line>\"", t.what))?;
             println!("{} {} has task {n} and was told; mallee sub wait {}", p.name, p.agent, p.name);
         }
         "take" => {
             let me = me();
-            let (by, agent) = if me.is_empty() { ("you".to_string(), String::new()) } else { (id_of(&me), tag(&me, "agent")) };
-            let name = if me.is_empty() { String::new() } else { tag(&me, "name") };
-            let t = board::take(&f, num(words.first()), &by, &agent, &name)?;
+            let by = if me.is_empty() { "you".to_string() } else { id_of(&me) };
+            let t = board::take(&f, num(words.first()), &by, &mux::all_panes())?;
             println!("task {}: {}\n{}", t.n, t.what, finish(t.n));
         }
         "done" => {
@@ -1121,6 +1115,7 @@ impl Watch {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tab {
     pub pane: String,
+    pub pid: u32,
     pub agent: String,
     pub name: String,
     /// Direct children, shown under this sub. Only their parent receives their reports.
@@ -1175,7 +1170,7 @@ pub fn watch(root: String, shown: impl Fn() -> String, on: impl Fn(String, Strin
                 panes.iter().find(|q| id_of(&q.id) == from).map(|q| q.name.clone()).unwrap_or_else(|| tag(&p.id, "from_name"))
             };
             list.push(Tab {
-                pane: p.id.clone(), agent: p.agent.clone(), name: p.name.clone(), task: p.task.clone(),
+                pane: p.id.clone(), pid: p.pid, agent: p.agent.clone(), name: p.name.clone(), task: p.task.clone(),
                 children: panes.iter().filter(|q| q.parent == p.id).map(|q| q.name.clone()).collect(),
                 state: w.state, doing: w.doing.clone(), said: w.said.clone(), model: tag(&p.id, "model"),
                 place, from, thread: tag(&p.id, "forked"),
@@ -1193,7 +1188,7 @@ pub fn watch(root: String, shown: impl Fn() -> String, on: impl Fn(String, Strin
             let model = tag(&main, "model");
             let thread = parent.map(|p| if p.agent_session.is_empty() { &p.conv } else { &p.agent_session }).cloned().unwrap_or_default();
             list.insert(0, Tab {
-                pane: main, name, agent, task: String::new(), children: Vec::new(), state: "",
+                pane: main, pid: parent.map_or(0, |p| p.pid), name, agent, task: String::new(), children: Vec::new(), state: "",
                 doing: String::new(), said: String::new(), model, place: String::new(), from: String::new(), thread,
             });
         }

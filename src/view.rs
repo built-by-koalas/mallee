@@ -5581,8 +5581,8 @@ fn sidebar(app: &App, frame: &mut Frame) {
             }
             let (c, words) = if b.done { (Color::Green, dim()) } else if b.by.is_empty() { (Color::White, Style::new()) } else { (Color::Blue, Style::new()) };
             let who = if b.by.is_empty() { Span::styled("to do", Style::new().fg(Color::Yellow)) } else {
-                let name = app.session.tabs.iter().find(|t| crate::sub::id_of(&t.pane) == b.by).map_or(b.owner(), |t| &t.name);
-                Span::styled(middle(name, w.saturating_sub(10)), dim())
+                let name = b.owner(app.session.tabs.iter().map(|t| (t.pane.as_str(), t.pid, t.name.as_str())));
+                Span::styled(middle(&name, w.saturating_sub(10)), dim())
             };
             let num = format!("{} {} ", crate::board::mark(b), b.n);
             let room = w.saturating_sub(num.chars().count() + who.width() + 1);
