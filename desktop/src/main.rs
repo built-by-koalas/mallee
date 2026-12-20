@@ -242,7 +242,7 @@ fn main() {
         });
 }
 
-#[cfg(all(test, feature = "proof"))]
+#[cfg(test)]
 #[test]
 fn sidebar_clicks_select_fold_and_restore() {
     use catalog::{Day, State};
