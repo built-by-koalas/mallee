@@ -29,7 +29,7 @@ pub(crate) struct Compose {
     sending: bool,
     session: Option<Box<mallee::session::Session>>,
     pub(crate) replaced: bool,
-    answered: bool,
+    awaiting_advance: Option<Task<()>>,
     pending: Vec<gpui::SharedString>,
     notice: Option<(String, Task<()>)>,
 }
@@ -51,7 +51,7 @@ impl Compose {
             sending: false,
             session: None,
             replaced: false,
-            answered: false,
+            awaiting_advance: None,
             pending: vec![],
             notice: None,
         }
@@ -69,11 +69,16 @@ impl Compose {
         if self.replaced || !self.keyboard_ready {
             return false;
         }
-        if self.asking() { self.stage.writing && !self.sending && !self.answered } else { self.state != State::Waiting }
+        if self.asking() {
+            self.stage.writing && !self.sending && self.awaiting_advance.is_none()
+        } else {
+            self.state != State::Waiting
+        }
     }
 
     pub(crate) fn unfinished(&self) -> bool {
         self.sending
+            || self.awaiting_advance.is_some()
             || !self.pending.is_empty()
             || !self.draft.buf.text.is_empty()
             || !self.words.buf.text.is_empty()
@@ -83,6 +88,14 @@ impl Compose {
     pub(crate) fn refocus(&mut self) {
         self.focus_on_open = true;
         self.replaced = false;
+    }
+
+    fn reset_stage(&mut self) {
+        self.stage = self
+            .open
+            .as_ref()
+            .map(|q| Stage::new(&q.question.asks, &q.pane.agent, q.question.custom))
+            .unwrap_or_default();
     }
 
     fn input(&self) -> &Input {
@@ -148,22 +161,18 @@ impl ThreadView {
         }
         if changed {
             let focus_changed = !c.keyboard_ready
-                || (c.asking() && !c.answered)
+                || (c.asking() && c.awaiting_advance.is_none())
                 || (live.open.is_some() && !c.draft.buf.text.is_empty());
             c.keyboard_ready = !focus_changed;
             let stale = c.asking()
                 && !c.sending
-                && !c.answered
+                && c.awaiting_advance.is_none()
                 && (c.stage.pick.is_some() || !c.stage.ticks.is_empty() || c.stage.writing);
             c.revision += 1;
-            c.stage = live
-                .open
-                .as_ref()
-                .map(|q| Stage::new(&q.question.asks, &q.pane.agent, q.question.custom))
-                .unwrap_or_default();
             c.words = Input::default();
             c.open = live.open;
-            c.answered = false;
+            c.reset_stage();
+            c.awaiting_advance = None;
             if stale {
                 self.notice(
                     if live.state == State::Failed {
@@ -230,7 +239,7 @@ impl ThreadView {
     fn stage(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
         let c = &mut self.compose;
         let Some(q) = &c.open else { return };
-        if c.replaced || c.sending || c.answered || !q.question.verified() {
+        if c.replaced || c.sending || c.awaiting_advance.is_some() || !q.question.verified() {
             return;
         }
         c.stage.choose(&q.question.asks, n);
@@ -241,8 +250,8 @@ impl ThreadView {
     }
 
     pub(crate) fn escape(&mut self, cx: &mut Context<Self>) {
-        if let Some(q) = &self.compose.open {
-            self.compose.stage = Stage::new(&q.question.asks, &q.pane.agent, q.question.custom);
+        if self.compose.asking() {
+            self.compose.reset_stage();
             self.update_tail(false, cx);
         } else {
             self.stop(cx);
@@ -257,7 +266,7 @@ impl ThreadView {
 
     pub(crate) fn submit(&mut self, cx: &mut Context<Self>) {
         let c = &self.compose;
-        if c.sending || c.answered || (c.editable() && c.input().marked.is_some()) {
+        if c.sending || c.awaiting_advance.is_some() || (c.editable() && c.input().marked.is_some()) {
             return;
         }
         if c.editable() && c.input().buf.text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t')) {
@@ -322,7 +331,20 @@ impl ThreadView {
                 match result {
                     Ok(()) => {
                         if answering && c.revision == revision {
-                            c.answered = true;
+                            // Sending keys is not an acknowledgment. A new prompt cancels this timer.
+                            c.awaiting_advance = Some(cx.spawn(async |this, cx| {
+                                cx.background_executor().timer(Duration::from_secs(4)).await;
+                                this.update(cx, |this, cx| {
+                                    this.compose.awaiting_advance = None;
+                                    this.compose.reset_stage();
+                                    this.notice(
+                                        "Still waiting for an answer. Choose again or finish in Terminal.".into(),
+                                        cx,
+                                    );
+                                    this.update_tail(false, cx);
+                                })
+                                .ok();
+                            }));
                         }
                     }
                     Err(why) => {
@@ -451,7 +473,11 @@ impl ThreadView {
         if c.stage.writing {
             body = body.child(self.person().child(self.editor(name, t, cx)));
         }
-        let label = format!("Send to {name} on {machine}");
+        let label = if c.awaiting_advance.is_some() {
+            format!("Sent · Waiting for {name}…")
+        } else {
+            format!("Send to {name} on {machine}")
+        };
         body.child(
             div().mt(px(12.)).flex().child(
                 div()
@@ -468,7 +494,7 @@ impl ThreadView {
                     .items_center()
                     .text_size(px(12.5))
                     .font_weight(FontWeight::MEDIUM)
-                    .when(c.sending || c.answered, |b| b.opacity(0.6))
+                    .when(c.sending || c.awaiting_advance.is_some(), |b| b.opacity(0.6))
                     .cursor_pointer()
                     .child(label)
                     .on_click(cx.listener(move |this, _, window, cx| {

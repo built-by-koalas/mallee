@@ -165,6 +165,19 @@ fn keyboard_to_private_agent() {
     assert!(received("tests").is_empty());
     click(cx, "send-answer");
     expect("tests", b"2\r");
+    // The fake leaves the question open. A retry needs a fresh pick and another Send.
+    click(cx, "send-answer");
+    cx.executor().advance_clock(Duration::from_secs(6));
+    cx.run_until_parked();
+    doc.read_with(cx, |v, _| {
+        assert!(v.compose.notice.as_ref().unwrap().0.contains("Still waiting"));
+        assert!(!v.compose.stage.selected(2));
+    });
+    cx.simulate_keystrokes("enter");
+    click(cx, "answer-2");
+    assert_eq!(received("tests"), b"2\r");
+    click(cx, "send-answer");
+    expect("tests", b"2\r2\r");
     assert_eq!(received("parent"), b"hi\rab\r2\r\x03");
     show(child, "done");
     show(parent, "asks");
@@ -186,7 +199,7 @@ fn keyboard_to_private_agent() {
     tick(cx);
     click(cx, "send-or-stop");
     expect("parent", b"hi\rab\r2\r\x033yes\r\x03");
-    assert_eq!(received("tests"), b"2\r");
+    assert_eq!(received("tests"), b"2\r2\r");
     show(child, "done");
     show(parent, "draft");
     tick(cx);
@@ -218,7 +231,7 @@ fn keyboard_to_private_agent() {
     assert!(!mux::alive(&child.id));
     click(cx, "send-answer");
     doc.read_with(cx, |v, _| assert!(v.compose.notice.as_ref().unwrap().0.contains("offline")));
-    assert_eq!(received("tests"), b"2\r");
+    assert_eq!(received("tests"), b"2\r2\r");
     assert_eq!(received("parent"), b"hi\rab\r2\r\x033yes\r\x03next\r");
 
     let mut conv = thread.head.conv;
