@@ -661,6 +661,9 @@ impl ThreadView {
                         format!("Proposed change to {}", file_label(turn, &self.cwd))
                     } else if failed {
                         format!("{} · {}", transcript::tool_label(turn), turn.status)
+                    } else if !turn.patch.is_empty() {
+                        let (add, del) = diff_totals(turn);
+                        format!("{} +{add} −{del}", file_label(turn, &self.cwd))
                     } else {
                         transcript::tool_label(turn).to_owned()
                     };
@@ -716,6 +719,19 @@ fn diff_rows(t: &Turn) -> Vec<PatchLine<'_>> {
         rows.retain(|r| !matches!(r, PatchLine::File(_)));
     }
     rows
+}
+
+fn diff_totals(t: &Turn) -> (u64, u64) {
+    if let Some(totals) = &t.truncated_patch_totals {
+        return **totals;
+    }
+    if !t.patch.is_empty() {
+        return t.patch.lines().fold((0, 0), |(add, del), line| {
+            (add + u64::from(line.starts_with('+')), del + u64::from(line.starts_with('-')))
+        });
+    }
+    let counts = transcript::tool_counts(&[t]);
+    if counts.add == 0 && counts.del == 0 { (t.wrote.len() as u64, 0) } else { (counts.add, counts.del) }
 }
 
 fn running(t: &Turn, after: &[Arc<Entry>]) -> bool {
@@ -774,19 +790,10 @@ impl ThreadView {
             return div();
         }
         let file = file_label(t, &self.cwd);
-        let counts = transcript::tool_counts(&[t]);
-        let (mut add, mut del) = (counts.add, counts.del);
-        if add == 0 && del == 0 {
-            for row in &rows {
-                match row {
-                    PatchLine::Line { sign: "+", .. } => add += 1,
-                    PatchLine::Line { sign: "-", .. } => del += 1,
-                    _ => {}
-                }
-            }
-        }
+        let (add, del) = diff_totals(t);
         let head = header(Kind::Edit, file, theme)
             .when(t.patch.is_empty(), |d| d.child("additions only"))
+            .when(t.truncated_patch_totals.is_some(), |d| d.child("truncated"))
             .child(div().text_color(theme.addt).child(format!("+{add}")))
             .child(div().text_color(theme.delt).child(format!("−{del}")));
         let key = (t.n, Detail::Diff);
@@ -1511,11 +1518,15 @@ mod tests {
         let mut edit = Turn {
             patch: "@@ -12,2 +12,3 @@\n-old\n+new\n+next\n rest\n@@ -33 +34 @@\n-last\n+end".into(),
             wrote: vec!["new".into()],
-            ..turn(7, "tool", "Edited src/lib.rs +3 −2")
+            ..turn(7, "tool", "Edited src/lib.rs +1 −1")
         };
         assert!(diff_rows(&edit).is_empty());
         assert_eq!(summary(&[&edit], Path::new("/repo")).text, "Unconfirmed edit · src/lib.rs");
         edit.status = "ok".into();
+        assert_eq!(diff_totals(&edit), (3, 2));
+        edit.truncated_patch_totals = Some(Box::new((501, 442)));
+        assert_eq!(diff_totals(&edit), (501, 442));
+        edit.truncated_patch_totals = None;
         let rows = diff_rows(&edit);
         assert_eq!(rows[0], Line { number: Some(12), sign: "-", body: "old" });
         assert_eq!(rows[3], Line { number: Some(14), sign: " ", body: "rest" });
@@ -1533,6 +1544,7 @@ mod tests {
             ]
         );
         edit.patch.clear();
+        assert_eq!(diff_totals(&edit), (1, 1));
         assert_eq!(diff_rows(&edit), [Line { number: None, sign: "+", body: "new" }]);
         edit.status = "rejected".into();
         assert!(diff_rows(&edit).is_empty());
