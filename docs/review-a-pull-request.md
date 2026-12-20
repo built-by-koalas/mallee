@@ -10,7 +10,7 @@ You need the [GitHub CLI](https://cli.github.com) signed in (`gh auth login`). I
 mallee review open --pr 42
 ```
 
-Then press **Ctrl+R**. Or press **Ctrl+R** first and **p** to pick a pull request or an earlier review.
+Then press **Ctrl+R**. Or press **Ctrl+R** first and **O** to pick a pull request or an earlier review.
 
 Other things you can review:
 
@@ -31,7 +31,7 @@ mallee review open -r main..HEAD    # the commits on this branch
 
 ## Get an agent's eye on it
 
-Ask an agent in the conversation beside the review: *"review this change for bugs; file each as a finding"*. It files findings on their lines with `mallee review add`, each with a type (issue, suggestion, question, note) and a severity.
+Press **R** in the review, choose an agent and press **Enter**. This starts a fresh agent, just like `mallee review pass AGENT` in the shell. It files findings on their lines with `mallee review add` and leaves the code alone.
 
 ![A finding on a line](screens/finding.png)
 

@@ -1,7 +1,7 @@
 //! Review in mallee: its files at the left by folder, a file's diff at the right with the findings
 //! under their lines, all moved about as vim does and said through the review's verbs (add, reply,
 //! resolve, reopen, read), the same ones `mallee review` takes.
-//! p picks what to review: this worktree, a review kept here, or a pull request (mallee review open --pr).
+//! O picks what to review, R picks an agent for a first pass.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -160,6 +160,21 @@ pub struct Target {
     pub kind: String,
 }
 
+#[derive(Debug)]
+enum Choices {
+    Reviews(Vec<Target>),
+    Agents(Vec<String>),
+}
+
+impl Choices {
+    fn len(&self) -> usize {
+        match self {
+            Self::Reviews(all) => all.len(),
+            Self::Agents(all) => all.len(),
+        }
+    }
+}
+
 /// The review's overview, read top down as Settings' grouped lists: its title and verdict, what
 /// it is about, then each group's lines on a shade, the one in hand lit, where each points at the right.
 fn draw_home(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
@@ -231,7 +246,7 @@ fn draw_home(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
             Span::styled("▍", Style::new().fg(Color::Cyan)),
             Span::styled(if wr.is_empty() { "  pass, warn or fail, then why · ↵ · esc" } else { "  ↵ · esc" }, dim()),
         ]),
-        _ => Line::from(vec![Span::styled("  ↑↓ ", Style::new().bold()), Span::styled("choose   ", dim()), Span::styled("↵ ", Style::new().bold()), Span::styled("open   ", dim()), Span::styled("tab ", Style::new().bold()), Span::styled("the files   ", dim()), Span::styled("esc", Style::new().bold())]),
+        _ => Line::from(vec![Span::styled("  ↑↓ ", Style::new().bold()), Span::styled("choose   ", dim()), Span::styled("↵ ", Style::new().bold()), Span::styled("open   ", dim()), Span::styled("R ", Style::new().bold()), Span::styled("first pass   ", dim()), Span::styled("tab ", Style::new().bold()), Span::styled("the files   ", dim()), Span::styled("esc", Style::new().bold())]),
     };
     frame.render_widget(Paragraph::new(hint), at(area.height.saturating_sub(1)));
     if !r.note.is_empty() {
@@ -397,6 +412,7 @@ enum Done {
     Unchanged,
     State(String, Result<mallee_review::State, String>),
     Said(Result<String, String>),
+    Pass(String, String),
     Opened(Result<mallee_review::State, String>),
     Picked(Vec<Target>),
     /// a file's rows (review, path), fetched on a thread of its own
@@ -948,6 +964,10 @@ pub enum Home {
 pub enum Out {
     Stay,
     Leave,
+    /// choose an agent for a first pass
+    Pass,
+    /// remember the diff layout
+    Split,
     /// the open findings to the agent, to fix
     Fix,
     /// the keys to the agent beside it (i or a, as vim goes to insert)
@@ -1000,8 +1020,7 @@ pub struct Review {
     /// words being written: a finding on the line in hand, or a reply to the finding in hand
     pub writing: Option<String>,
     held_comment: String,
-    /// what to review, while it is picked
-    pub picking: Option<(Vec<Target>, usize)>,
+    picking: Option<(Choices, usize)>,
     /// the finding being filed is for the agent: its note says how it is handed over
     pub for_agent: bool,
     pub note: String,
@@ -1252,6 +1271,9 @@ impl Review {
             any = true;
             match d {
                 Done::Unchanged => self.busy = self.busy.saturating_sub(1),
+                Done::Pass(slug, note) => {
+                    self.note = if slug == self.slug { note } else { format!("{slug} · {note}") };
+                }
                 Done::State(slug, r) => {
                     self.busy = self.busy.saturating_sub(1);
                     match r {
@@ -1276,6 +1298,7 @@ impl Review {
                         Ok(v) => {
                             if v.slug != self.slug {
                                 (self.path, self.stop) = (vec![], None);
+                                self.picking = None;
                             }
                             self.slug = v.slug.clone();
                             self.note.clear();
@@ -1336,8 +1359,9 @@ impl Review {
                 }
                 Done::Picked(all) => {
                     self.busy = self.busy.saturating_sub(1);
+                    if self.picking.is_some() { continue; }
                     let at = all.iter().position(|t| t.slug == self.slug).unwrap_or(0);
-                    self.picking = Some((all, at));
+                    self.picking = Some((Choices::Reviews(all), at));
                     self.note.clear();
                 }
                 Done::File(slug, path, r) => {
@@ -1376,6 +1400,7 @@ impl Review {
         self.summary = state.summary.trim().to_string();
         self.gates = state.gates.clone();
         if self.extras_of != self.slug && !self.slug.is_empty() {
+            self.split = std::fs::read_to_string(crate::config_file("review-diff")).is_ok_and(|s| s.trim() == "split");
             self.extras_of = self.slug.clone();
             self.ask(Job::Extras(self.slug.clone(), self.on_forge));
         }
@@ -1795,6 +1820,41 @@ impl Review {
         self.ask(Job::Pick);
     }
 
+    pub fn pick_reviewer(&mut self, agents: &[crate::agents::AgentInfo]) {
+        let names: Vec<_> = agents.iter().filter(|a| a.installed).map(|a| a.name.clone()).collect();
+        if names.is_empty() {
+            self.note = "no agents installed".into();
+        } else {
+            self.picking = Some((Choices::Agents(names), 0));
+        }
+    }
+
+    fn choose(&mut self, k: usize) {
+        let Some((choices, _)) = self.picking.take() else { return };
+        match choices {
+            Choices::Reviews(all) => {
+                if let Some(t) = all.into_iter().nth(k) { self.take(t); }
+            }
+            Choices::Agents(all) => {
+                let Some(agent) = all.into_iter().nth(k) else { return };
+                self.note = format!("starting {agent} for a first pass…");
+                // Starting a sub can wait for its prompt. Keep the review's own worker free.
+                let (root, slug, tx) = (self.root.clone(), self.slug.clone(), self.done_tx.clone());
+                std::thread::spawn(move || {
+                    let result = mallee::executable().and_then(|exe| Command::new(exe).current_dir(root)
+                        .args(["review", "-t", &slug, "pass", &agent]).output());
+                    let note = match result {
+                        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).lines().next().unwrap_or_default().into(),
+                        Ok(out) if out.stderr.is_empty() => format!("could not start {agent} ({})", out.status),
+                        Ok(out) => String::from_utf8_lossy(&out.stderr).trim().into(),
+                        Err(e) => format!("could not start {agent}: {e}"),
+                    };
+                    let _ = tx.send(Done::Pass(slug, note));
+                });
+            }
+        }
+    }
+
     fn take(&mut self, t: Target) {
         self.file = 0;
         self.at = 0;
@@ -1950,6 +2010,7 @@ impl Review {
         // [s ]s: what an agent showed before, or after, the one in hand, wherever the review is
         if self.writing.is_none() && !self.filtering && self.picking.is_none() {
             match (self.pending, key.code) {
+                (None, KeyCode::Char('R')) if !ctrl && !self.browse && self.map.is_none() && !self.files.is_empty() => return Out::Pass,
                 (Some(c @ ('[' | ']')), KeyCode::Char('s')) => {
                     self.pending = None;
                     return Out::Shown(if c == ']' { 1 } else { -1 });
@@ -2106,11 +2167,8 @@ impl Review {
                 KeyCode::Char('j') | KeyCode::Down => *at = (*at + 1).min(all.len().saturating_sub(1)),
                 KeyCode::Char('k') | KeyCode::Up => *at = at.saturating_sub(1),
                 KeyCode::Enter | KeyCode::Char('l') => {
-                    let t = all.get(*at).cloned();
-                    self.picking = None;
-                    if let Some(t) = t {
-                        self.take(t);
-                    }
+                    let k = *at;
+                    self.choose(k);
                 }
                 KeyCode::Esc | KeyCode::Char('q') if !self.files.is_empty() => self.picking = None,
                 KeyCode::Esc | KeyCode::Char('q') => return Out::Leave,
@@ -2196,6 +2254,7 @@ impl Review {
                     None => None,
                 };
                 self.at = at.unwrap_or(self.at).min(items.len().saturating_sub(1));
+                return Out::Split;
             }
             // V then a, c or m: the verdict (approve, changes, comment)
             (_, Some('V'), KeyCode::Char(c @ ('a' | 'c' | 'm'))) => {
@@ -2405,12 +2464,7 @@ impl Review {
                 self.home_go();
             }
             Some(Hit::Picker) => self.pick(),
-            Some(Hit::Pick(k)) => {
-                let t = self.picking.take().and_then(|(all, _)| all.get(k).cloned());
-                if let Some(t) = t {
-                    self.take(t);
-                }
-            }
+            Some(Hit::Pick(k)) => self.choose(k),
             Some(Hit::Tree(k)) => {
                 self.side = Side::Files;
                 match tree(&self.files, &self.folded, &self.filter, !self.path.is_empty()).get(k) {
@@ -3266,22 +3320,37 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
             put(frame, px + 2, y, pw - 4, l);
         }
     }
-    // what to review, over the rest
+    // what to review, or who should give it a first pass
     if let Some((all, at)) = &r.picking {
         let pw = (w * 2 / 3).max(40).min(w);
         let px = (w - pw) / 2;
         let ph = (all.len() as u16 + 3).min(h.saturating_sub(4));
         let py = (h.saturating_sub(ph)) / 2;
         frame.render_widget(ratatui::widgets::Clear, Rect { x: px, y: py, width: pw, height: ph });
-        frame.render_widget(ratatui::widgets::Block::bordered().title(" review what "), Rect { x: px, y: py, width: pw, height: ph });
-        for (k, t) in all.iter().enumerate().take(ph.saturating_sub(2) as usize) {
-            let kind = if t.slug.is_empty() && t.pr.is_some() { "pr · new" } else { t.kind.as_str() };
-            hits.push((Rect { x: px + 1, y: py + 1 + k as u16, width: pw - 2, height: 1 }, Hit::Pick(k)));
-            let mut l = Line::from(vec![Span::styled(format!("{kind:<9}"), dim()), Span::raw(cut(&t.label, pw as usize - 14))]);
+        let block = ratatui::widgets::Block::bordered();
+        let block = match all {
+            Choices::Reviews(_) => block.title(" review what "),
+            Choices::Agents(_) => block.title(" first pass · choose agent ").title_bottom(" ↑↓ choose · ↵ start · esc cancel "),
+        };
+        frame.render_widget(block, Rect { x: px, y: py, width: pw, height: ph });
+        hits.clear();
+        let room = ph.saturating_sub(2) as usize;
+        let top = at.saturating_sub(room / 2).min(all.len().saturating_sub(room));
+        for k in top..all.len().min(top + room) {
+            let y = py + 1 + (k - top) as u16;
+            hits.push((Rect { x: px + 1, y, width: pw - 2, height: 1 }, Hit::Pick(k)));
+            let mut l = match all {
+                Choices::Reviews(reviews) => {
+                    let t = &reviews[k];
+                    let kind = if t.slug.is_empty() && t.pr.is_some() { "pr · new" } else { t.kind.as_str() };
+                    Line::from(vec![Span::styled(format!("{kind:<9}"), dim()), Span::raw(cut(&t.label, pw as usize - 14))])
+                }
+                Choices::Agents(agents) => Line::from(vec![crate::view::agent_mark(&agents[k]), Span::raw(format!("  {}", agents[k]))]),
+            };
             if k == *at {
                 l = l.style(lit);
             }
-            put(frame, px + 2, py + 1 + k as u16, pw - 4, l);
+            put(frame, px + 2, y, pw - 4, l);
         }
     }
 }
