@@ -94,6 +94,13 @@ input, textarea { font: inherit; color: inherit; background: none; border: 0; ou
 .v.now .rail i { background: var(--accent); }
 .v b { font-weight: 600; font-size: 14px; }
 .v div div { color: var(--faint); font-size: 12px; }
+/* a newer version saved while you read: a small floating bar, its changes a click away */
+.newer { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); z-index: 9; width: max-content; max-width: min(640px, 92vw); background: var(--raise); border: 1px solid var(--tint2); border-radius: 12px; box-shadow: var(--shadow); font-size: 13px; }
+.newer .row { display: flex; gap: 14px; align-items: center; padding: 8px 14px; }
+.newer .row span { flex: 1; } .newer b { color: var(--accent); font-weight: 600; }
+.newer .go { color: var(--accent); font-weight: 600; } .newer button:not(.go) { color: var(--faint); font-size: 16px; line-height: 1; }
+.diff { margin: 0; border-top: 1px solid var(--rule); padding: 10px 14px; max-height: 40vh; overflow: auto; font: 12.5px/1.6 var(--mono); white-space: pre-wrap; }
+.diff .add { color: var(--accent); } .diff .del { color: var(--faint); text-decoration: line-through; }
 .toast { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); background: var(--tint2); color: var(--text); padding: 8px 16px; border-radius: 999px; font-size: 14px; box-shadow: var(--shadow); z-index: 9; }
 
 /* the editor (Quill, bubble theme): the note as it reads, edited in place */
@@ -255,7 +262,7 @@ function drawHome() {
   $('#tabs').innerHTML = (places.repo ? tab('repo', repoName()) : '') + tab('mine', 'Mine');
   const items = lists[scope], on = current?.scope === scope ? current.slug : '';
   $('#list').innerHTML = items.length
-    ? items.map(n => `<div class="item${n.slug === on ? ' on' : ''}" data-open="${esc(n.slug)}" title="${esc(n.slug)} · ${esc(n.by)} · ${ago(n.at)}"><span>${esc(n.title || n.slug)}</span>${n.new ? '<i title="Updated"></i>' : ''}</div>`).join('')
+    ? items.map(n => `<div class="item${n.slug === on ? ' on' : ''}" data-open="${esc(n.slug)}" title="${esc(n.slug)} · ${esc(n.by)} · ${ago(n.at)}"><span>${esc(n.title || n.slug)}</span>${n.new && n.slug !== on ? '<i title="Updated"></i>' : ''}</div>`).join('')
     : `<div class="none">${$('#search').value ? 'No note says that.' : `No notes yet. Start one, or ask an agent: <code>mallee notes write &lt;name&gt;</code>`}</div>`;
 }
 
@@ -264,7 +271,7 @@ async function openNote(s, slug, push = true) {
   if (dirty) await save();
   try {
     const r = await api(`/api/note?scope=${s}&slug=${encodeURIComponent(slug)}`);
-    current = { scope: s, slug, ...r }; old = null; pending = '';
+    current = { scope: s, slug, ...r }; old = null; pending = ''; $('#newer')?.remove();
     if (push) history.pushState({ s, slug }, '', `?k=${KEY}&scope=${s}&note=${encodeURIComponent(slug)}`);
     $('#home').hidden = true; $('#one').hidden = false; $('#app').classList.add('reading'); scrollTo(0, 0);
     drawNote(); drawHome();
@@ -272,7 +279,7 @@ async function openNote(s, slug, push = true) {
 }
 function showHome(push = true) {
   if (dirty) save();
-  current = null; panel = null;
+  current = null; panel = null; $('#newer')?.remove();
   if (push) history.pushState({}, '', `?k=${KEY}`);
   $('#one').hidden = true; $('#home').hidden = false; $('#app').classList.remove('reading');
   loadLists();
@@ -528,6 +535,29 @@ document.addEventListener('keydown', e => {
 });
 window.addEventListener('beforeunload', () => { if (dirty) save(); });
 
+function newer(by, from, to) {
+  $('#newer')?.remove();
+  const lines = diff(from, to).filter(([, l]) => l.trim()).map(([k, l]) => `<div class="${k}">${k === 'add' ? '+' : '−'} ${esc(l)}</div>`).join('');
+  document.body.insertAdjacentHTML('beforeend', `<div class="newer" id="newer"><div class="row"><span><b>${esc(by)}</b> saved a newer version${dirty ? ' · your unsaved text is kept' : ''}</span>
+    <button class="go" id="showChanges">Show changes</button><button id="hideNewer" title="Dismiss">×</button></div><pre class="diff" hidden>${lines || 'Only the title or summary changed.'}</pre></div>`);
+  $('#showChanges').onclick = () => { const d = $('#newer .diff'); d.hidden = !d.hidden; $('#showChanges').textContent = d.hidden ? 'Show changes' : 'Hide changes'; };
+  $('#hideNewer').onclick = () => $('#newer').remove();
+}
+// the lines taken out and put in, from one text to another (the lines both keep are left out)
+// ponytail: an O(n·m) table over lines, fine for notes; Myers' diff if a note runs to thousands of lines
+function diff(a, b) {
+  const x = a.split('\n'), y = b.split('\n'), n = x.length, m = y.length;
+  const L = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = x[i] === y[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const out = [];
+  for (let i = 0, j = 0; i < n || j < m;) {
+    if (i < n && j < m && x[i] === y[j]) { i++; j++; }
+    else if (j < m && (i === n || L[i][j + 1] >= L[i + 1][j])) out.push(['add', y[j++]]);
+    else out.push(['del', x[i++]]);
+  }
+  return out;
+}
+
 // ---- live: an agent's write, a file edited by hand, a comment, as they land ----
 function live() {
   new EventSource(`/api/events?k=${KEY}`).onmessage = async ev => {
@@ -536,16 +566,19 @@ function live() {
     const first = !stamp; stamp = s;
     if (first) return;
     await loadLists();
-    if (!current || dirty) return;
-    const was = current.note.version, comments = current.comments.length;
+    if (!current) return;
+    const was = current.note, comments = current.comments.length;
     const r = await api(`/api/note?scope=${current.scope}&slug=${encodeURIComponent(current.slug)}`).catch(() => null);
-    if (!r || (r.note.version === was && r.comments.length === comments)) return;
+    if (!r || (r.note.version === was.version && r.comments.length === comments)) return;
+    const theirs = r.note.version !== was.version && r.note.by !== 'you';
+    // text you have not saved yet is kept: the bar says what changed, and saving offers theirs or yours
+    if (dirty) { if (theirs) newer(r.note.by, was.body, r.note.body); return; }
     // the note in hand redrawn only where you are not typing: in the editor, its text taken in place
     Object.assign(current, r);
     if (old) return;
     if (quill && quill.hasFocus()) { const sel = quill.getSelection(); load(r.note.body, r.note.title); if (sel) quill.setSelection(sel, 'silent'); drawThreads(); $('.meta').innerHTML = edited(r.note.by, 'just now', r.note.version); }
     else drawNote();
-    if (r.note.version !== was) toast(`${r.note.by} changed this note`);
+    if (theirs) newer(r.note.by, was.body, r.note.body);
   };
 }
 
