@@ -319,9 +319,7 @@ pub fn now() -> i64 {
 
 /// A conversation as the timeline lists it, with the pane of mallee's that has it open.
 pub fn head(c: Conversation, panes: &[mux::Pane]) -> ConversationHead {
-    // The agent's hook sees a resume before the transcript follower can update its cached id.
-    let pane = panes.iter().find(|p| p.agent == c.agent && !c.id.is_empty()
-        && (if p.agent_session.is_empty() { &p.conv } else { &p.agent_session }) == &c.id);
+    let pane = panes.iter().find(|p| p.agent == c.agent && !c.id.is_empty() && p.conversation() == c.id);
     ConversationHead {
         id: c.id.clone(),
         agent: c.agent.into(),

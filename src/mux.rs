@@ -55,6 +55,11 @@ impl Pane {
         else { &self.agent }
     }
 
+    /// A resume hook sees the new conversation before the follower updates its cached id.
+    pub fn conversation(&self) -> &str {
+        if self.agent_session.is_empty() { &self.conv } else { &self.agent_session }
+    }
+
     /// A sub's assigned checkout takes precedence over its terminal's current folder.
     pub fn folder(&self) -> &str {
         if self.worktree.is_empty() { &self.cwd } else { &self.worktree }
@@ -125,7 +130,7 @@ pub(crate) fn claim(pane: &str, project: Option<&std::path::Path>) -> Result<boo
     Ok(true)
 }
 
-pub(crate) fn release(pane: &str) {
+pub fn release(pane: &str) {
     if !pane.is_empty() && let Ok(_lock) = follower_lock() && tagged(pane, "follower") == std::process::id().to_string() {
         untag(pane, "follower");
     }
