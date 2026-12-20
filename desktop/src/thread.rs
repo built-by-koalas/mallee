@@ -7,7 +7,7 @@ use gpui::{
 use mallee::{
     handoff,
     readers::{self, Conversation, Follower, Turn},
-    transcript,
+    transcript::{self, PatchLine},
 };
 use std::{
     collections::{BTreeMap, HashSet},
@@ -408,6 +408,201 @@ impl ThreadView {
     }
 }
 
+fn code(line: &str, lang: &str, theme: &Theme) -> StyledText {
+    let line = line.replace('\t', "    ");
+    let mut styles = Vec::new();
+    let mut end = 0;
+    let dark = theme.bg.l < 0.5;
+    transcript::code(&line, lang, |s, token| {
+        use transcript::Token;
+        let start = end;
+        end += s.len();
+        let color = match token {
+            Token::Keyword => rgb(if dark { 0xc678dd } else { 0xa626a4 }).into(),
+            Token::String => rgb(if dark { 0x98c379 } else { 0x19702e }).into(),
+            Token::Call => rgb(if dark { 0x61afef } else { 0x315ac2 }).into(),
+            Token::Comment => theme.t3,
+            _ => return,
+        };
+        styles.push((start..end, HighlightStyle { color: Some(color), ..Default::default() }));
+    });
+    StyledText::new(line).with_highlights(styles)
+}
+
+fn diff_rows(t: &Turn) -> Vec<PatchLine<'_>> {
+    if matches!(t.status.as_str(), "error" | "rejected" | "interrupted") {
+        return Vec::new();
+    }
+    if t.patch.is_empty() {
+        return t.wrote.iter().map(|body| PatchLine::Line { number: None, sign: "+", body }).collect();
+    }
+    let mut rows = transcript::patch_lines(&t.patch);
+    if rows.iter().filter(|r| matches!(r, PatchLine::File(_))).count() == 1 {
+        rows.retain(|r| !matches!(r, PatchLine::File(_)));
+    }
+    rows
+}
+
+fn header(kind: Kind, title: &str, theme: &Theme) -> Div {
+    let outline = div().border_1().rounded(px(2.)).border_color(theme.t3);
+    let icon = if kind == Kind::Command {
+        outline.w(px(12.)).h(px(10.)).text_size(px(8.)).line_height(px(7.)).text_center().child("›_")
+    } else {
+        outline
+            .w(px(9.))
+            .h(px(11.))
+            .relative()
+            .child(div().absolute().right_0().top_0().size(px(3.)).border_l_1().border_b_1().border_color(theme.t3))
+    };
+    div()
+        .h(px(30.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .px(px(12.))
+        .border_b(px(0.5))
+        .border_color(theme.line)
+        .text_size(px(12.))
+        .text_color(theme.t2)
+        .child(icon)
+        .child(div().flex_1().min_w_0().truncate().child(title.to_owned()))
+}
+
+impl ThreadView {
+    fn card(&self, head: Div, body: Div, theme: &Theme) -> Div {
+        div()
+            .rounded(px(8.))
+            .border(px(0.5))
+            .border_color(theme.line2)
+            .overflow_hidden()
+            .bg(theme.code)
+            .mb(px(14.))
+            .child(head)
+            .child(body.py(px(8.)).font_family(self.mono).text_size(px(13.)).line_height(px(20.)))
+    }
+
+    fn diff(&self, i: usize, t: &Turn, theme: &Theme, cx: &Context<Self>) -> Div {
+        let rows = diff_rows(t);
+        if rows.is_empty() {
+            return div();
+        }
+        let file = file_label(t, &self.cwd);
+        let counts = transcript::tool_counts(&[t]);
+        let (mut add, mut del) = (counts.add, counts.del);
+        if add == 0 && del == 0 {
+            for row in &rows {
+                match row {
+                    PatchLine::Line { sign: "+", .. } => add += 1,
+                    PatchLine::Line { sign: "-", .. } => del += 1,
+                    _ => {}
+                }
+            }
+        }
+        let head = header(Kind::Edit, file, theme)
+            .when(t.patch.is_empty(), |d| d.child("additions only"))
+            .child(div().text_color(theme.addt).child(format!("+{add}")))
+            .child(div().text_color(theme.delt).child(format!("−{del}")));
+        let key = (t.n, 1);
+        let open = self.expanded.contains(&key);
+        let mut body = div();
+        let mut lang = file.rsplit('.').next().unwrap_or("");
+        let mut wide = false;
+        for row in rows.iter().take(if open { rows.len() } else { 24 }) {
+            let row = match row {
+                PatchLine::File(path) => {
+                    lang = path.rsplit('.').next().unwrap_or("");
+                    div().px(px(12.)).text_color(theme.t2).child(path.to_string())
+                }
+                PatchLine::Gap => div().pl(px(38.)).text_color(theme.t3).child("⋮"),
+                PatchLine::Line { number, sign, body } => {
+                    let (bg, fg) = match *sign {
+                        "-" => (Some(theme.del), theme.delt),
+                        "+" => (Some(theme.add), theme.addt),
+                        _ => (None, theme.t3),
+                    };
+                    let long = body.len() > 76 || body.contains('\t');
+                    wide |= long;
+                    div()
+                        .px(px(12.))
+                        .flex()
+                        .min_h(px(20.))
+                        .when_some(bg, |d, color| d.bg(color))
+                        .child(
+                            div()
+                                .min_w(px(34.))
+                                .mr(px(14.))
+                                .text_right()
+                                .text_color(theme.t3)
+                                .child(number.map(|n| n.to_string()).unwrap_or_default()),
+                        )
+                        .child(div().w(px(14.)).flex_none().text_color(fg).child(sign.to_string()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .when(long && !open, |d| d.truncate())
+                                .child(code(body, lang, theme)),
+                        )
+                }
+            };
+            body = body.child(row);
+        }
+        if rows.len() > 24 || wide {
+            let label = if open {
+                "Show less".into()
+            } else if rows.len() > 24 {
+                format!("… 24 of {} · Show all", rows.len())
+            } else {
+                "Show all".into()
+            };
+            body = body.child(self.disclosure(i, key, cx).px(px(12.)).text_color(theme.t3).child(label));
+        }
+        self.card(head, body, theme)
+    }
+
+    fn terminal(&self, i: usize, t: &Turn, theme: &Theme, cx: &Context<Self>) -> Div {
+        let (cmd, output) = if t.kind == "command" {
+            (t.text.as_str(), t.note.as_str())
+        } else {
+            let short = t.text.strip_prefix("Ran ").unwrap_or(&t.text);
+            (if t.note.is_empty() { short } else { &t.note }, t.output.as_str())
+        };
+        let mut head = header(Kind::Command, cmd.lines().next().unwrap_or(""), theme);
+        if matches!(t.status.as_str(), "error" | "interrupted" | "rejected") {
+            head = head.child(div().text_color(theme.fail).child(t.status.clone()));
+        } else if t.status.is_empty() && t.kind == "tool" && i + 1 == self.doc.blocks.len() {
+            head = head.child("running");
+        }
+        let key = (t.n, 0);
+        let open = self.expanded.contains(&key);
+        let lines = output.lines().count();
+        let shown = if open { lines } else { lines.min(8) };
+        let total = t.lines.max(lines as u64);
+        let mut body =
+            div().px(px(12.)).child(div().flex().child(div().text_color(theme.t3).flex_none().child("$ ")).child(
+                div().flex_1().min_w_0().child(if open { cmd } else { cmd.lines().next().unwrap_or("") }.to_owned()),
+            ));
+        for line in output.lines().take(shown) {
+            let mut text = div().min_h(px(20.));
+            if line.ends_with("... ok") || line.starts_with("PASS ") {
+                text = text.text_color(theme.addt);
+            }
+            body = body.child(text.child(line.replace('\t', "    ")));
+        }
+        if (shown as u64) < total {
+            body = body.child(div().text_color(theme.t3).child(format!("… {shown} of {total}")));
+        }
+        if lines > 8 || cmd.lines().count() > 1 {
+            body = body.child(self.disclosure(i, key, cx).text_color(theme.t2).child(if open {
+                "Show less"
+            } else {
+                "Show all"
+            }));
+        }
+        self.card(head, body, theme)
+    }
+}
+
 fn rich(text: &str, theme: &Theme, mono: &'static str) -> StyledText {
     let mut words = String::new();
     let mut styles = Vec::new();
@@ -469,13 +664,15 @@ impl ThreadView {
     fn prose(&self, entry: &Entry, theme: &Theme) -> Div {
         let mut body = div().w_full();
         let mut fence = String::new();
+        let mut lang = "";
         let mut images = entry.images.iter().peekable();
         for (i, line) in entry.turn.text.lines().enumerate() {
             if let Some((_, path)) = images.next_if(|(index, _)| *index == i) {
                 body = body.child(picture(path.clone(), theme));
                 continue;
             }
-            if transcript::fence_info(line, &mut fence).is_some() {
+            if let Some(info) = transcript::fence_info(line, &mut fence) {
+                lang = info;
                 continue;
             }
             if !fence.is_empty() {
@@ -487,7 +684,7 @@ impl ThreadView {
                         .bg(theme.code)
                         .px(px(12.))
                         .min_h(px(20.))
-                        .child(line.replace('\t', "    ")),
+                        .child(code(line, lang, theme)),
                 );
                 continue;
             }
@@ -547,7 +744,12 @@ impl ThreadView {
                 )
                 .child(self.prose(entry, theme)),
             Kind::Prose => self.prose(entry, theme).pb(px(16.)),
-            Kind::Tools | Kind::Edit | Kind::Thought => self.fold(i, theme, cx),
+            Kind::Tools | Kind::Thought => self.fold(i, theme, cx),
+            Kind::Edit => self
+                .fold(i, theme, cx)
+                .pb_0()
+                .child(div().pt(px(14.)).text_color(theme.t1).child(self.diff(i, t, theme, cx))),
+            Kind::Command => self.terminal(i, t, theme, cx),
             Kind::Image => picture(t.text.clone().into(), theme).mb(px(14.)),
             _ => div().pb(px(14.)).text_size(px(14.)).line_height(px(20.)).text_color(theme.t3).child(marker(t)),
         };
@@ -626,5 +828,35 @@ mod tests {
         let b = Turn { file: "/project/src/b.rs".into(), ..turn(3, "tool", "Read b.rs") };
         assert_eq!(summary(&[&read, &b], cwd).text, "Read a.rs and src/b.rs");
         assert_eq!(summary(&[&q, &turn(3, "tool", "Searched for other")], cwd).text, "Searched 2 times");
+    }
+
+    #[test]
+    fn edits_show_hunk_offsets_and_only_recorded_changes() {
+        use PatchLine::{File, Gap, Line};
+        let mut edit = Turn {
+            patch: "@@ -12,2 +12,3 @@\n-old\n+new\n+next\n rest\n@@ -33 +34 @@\n-last\n+end".into(),
+            wrote: vec!["new".into()],
+            ..turn(7, "tool", "Edited src/lib.rs +3 −2")
+        };
+        let rows = diff_rows(&edit);
+        assert_eq!(rows[0], Line { number: Some(12), sign: "-", body: "old" });
+        assert_eq!(rows[3], Line { number: Some(14), sign: " ", body: "rest" });
+        assert_eq!(rows[4], Gap);
+        assert_eq!(rows[5], Line { number: Some(33), sign: "-", body: "last" });
+        assert_eq!(rows[6], Line { number: Some(34), sign: "+", body: "end" });
+        edit.patch = "*** a.rs\n@@\n+fn a() {}\n*** b.rs\n@@\n-b".into();
+        assert_eq!(
+            diff_rows(&edit),
+            [
+                File("a.rs"),
+                Line { number: None, sign: "+", body: "fn a() {}" },
+                File("b.rs"),
+                Line { number: None, sign: "-", body: "b" }
+            ]
+        );
+        edit.patch.clear();
+        assert_eq!(diff_rows(&edit), [Line { number: None, sign: "+", body: "new" }]);
+        edit.status = "rejected".into();
+        assert!(diff_rows(&edit).is_empty());
     }
 }
