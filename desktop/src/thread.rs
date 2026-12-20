@@ -725,6 +725,11 @@ fn running(t: &Turn, after: &[Arc<Entry>]) -> bool {
             && after.iter().all(|e| matches!(e.turn.kind.as_str(), "tool" | "sub" | "thought")))
 }
 
+fn terminal_preview(output: &str, recorded: u64) -> (Vec<&str>, u64) {
+    let lines = output.lines().count();
+    (output.lines().skip(lines.saturating_sub(8)).collect(), recorded.max(lines as u64))
+}
+
 fn header(kind: Kind, title: &str, theme: &Theme) -> Div {
     let outline = div().border_1().rounded(px(2.)).border_color(theme.t3);
     let icon = if kind == Kind::Command {
@@ -842,7 +847,7 @@ impl ThreadView {
         self.card(head, body, theme)
     }
 
-    fn terminal(&self, i: usize, t: &Turn, theme: &Theme, cx: &Context<Self>) -> Div {
+    fn terminal(&self, i: usize, t: &Turn, theme: &Theme) -> Div {
         let (cmd, output) = match t.shell_command() {
             Some(cmd) => (cmd, t.output.as_str()),
             None => (t.text.as_str(), t.note.as_str()),
@@ -861,11 +866,8 @@ impl ThreadView {
         } else if running(t, &self.doc.entries[self.doc.blocks[i].range.end..]) {
             head = head.child("running");
         }
-        let key = (t.n, Detail::Fold);
-        let open = self.open(key);
-        let lines = output.lines().count();
-        let shown = if open { lines } else { lines.min(8) };
-        let total = t.lines.max(lines as u64);
+        let (lines, total) = terminal_preview(output, t.lines);
+        let shown = lines.len() as u64;
         let mut body = div().px(px(12.));
         let long = first.chars().nth(160).is_some();
         if !first.is_empty() {
@@ -874,29 +876,22 @@ impl ThreadView {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .when(long && !open, |d| d.overflow_hidden().text_ellipsis().line_clamp(2))
-                        .child(if open { cmd } else { first }.to_owned()),
+                        .when(long, |d| d.overflow_hidden().text_ellipsis().line_clamp(2))
+                        .child(first.to_owned()),
                 ),
             );
         } else if output.is_empty() {
             body = body.child(div().text_color(theme.t3).child("Command text unavailable"));
         }
-        for line in output.lines().take(shown) {
+        for line in lines {
             let mut text = div().min_h(px(20.));
             if line.ends_with("... ok") || line.starts_with("PASS ") {
                 text = text.text_color(theme.addt);
             }
             body = body.child(text.child(line.replace('\t', "    ")));
         }
-        if (shown as u64) < total {
+        if shown < total {
             body = body.child(div().text_color(theme.t3).child(format!("… {shown} of {total}")));
-        }
-        if lines > 8 || long || cmd.lines().nth(1).is_some() {
-            body = body.child(self.disclosure(i, key, cx).text_color(theme.t2).child(if open {
-                "Show less"
-            } else {
-                "Show all"
-            }));
         }
         self.card(head, body, theme)
     }
@@ -1309,7 +1304,7 @@ impl ThreadView {
                 .fold(i, theme, cx)
                 .pb_0()
                 .child(div().pt(px(14.)).text_color(theme.t1).child(self.diff(i, t, theme, cx))),
-            Kind::Command => self.terminal(i, t, theme, cx),
+            Kind::Command => self.terminal(i, t, theme),
             Kind::Subs => self.subs(i, theme, cx),
             Kind::Question => {
                 let pending = self.doc.entries[block.range.end..]
@@ -1461,6 +1456,15 @@ mod tests {
             rows.iter().map(|b| b.kind).collect::<Vec<_>>(),
             [Kind::Person, Kind::Tools, Kind::Edit, Kind::Command, Kind::Thought, Kind::Prose]
         );
+    }
+
+    #[test]
+    fn terminal_previews_keep_the_end_and_the_recorded_total() {
+        let (lines, total) = terminal_preview("0\n1\n2\n3\n4\n5\n6\n7\n8\n9\n", 0);
+        assert_eq!(lines, ["2", "3", "4", "5", "6", "7", "8", "9"]);
+        assert_eq!(total, 10);
+        assert_eq!(terminal_preview("last", 32), (vec!["last"], 32));
+        assert_eq!(terminal_preview("", 0), (vec![], 0));
     }
 
     #[test]
