@@ -14,6 +14,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 
 use crate::types::{ConversationHead, Turn};
+use mallee::transcript::{self, Inline, fence_info, numbered, reply_image};
 use crate::slash::{self, Item};
 use crate::tui::{Bar, Button, Detail, Output};
 use crate::{App, Go, Hit, Overlay};
@@ -717,33 +718,19 @@ fn tool_spans(text: &str) -> Vec<Span<'static>> {
     out
 }
 
-/// Inline markdown in a line: `code` in grey, **bold** as bold.
 fn inline(l: &str, base: Style) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
-    // bold runs across code: **`a` b** is bold throughout, the code in it too
-    let mut bold = false;
-    for (i, part) in l.split('`').enumerate() {
-        if i % 2 == 1 {
-            // a file of the repository's, or a review kept here: a link, ↵ on its line opens it
-            // code in a colour of its own, no box (as Agent View draws it)
-            let style = if link(part).is_some() { Style::new().fg(LINK).underlined() } else { Style::new().fg(Color::Magenta) };
-            spans.push(Span::styled(part.to_string(), if bold { style.bold() } else { style }));
-        } else {
-            for (j, p) in part.split("**").enumerate() {
-                bold ^= j > 0;
-                let style = if bold { base.bold() } else { base };
-                // a link [words](where) is its words, underlined
-                let mut rest = p;
-                while let Some(mid) = rest.find("](") {
-                    let (Some(open), Some(close)) = (rest[..mid].rfind('['), rest[mid..].find(')')) else { break };
-                    spans.push(Span::styled(rest[..open].to_string(), style));
-                    spans.push(Span::styled(rest[open + 1..mid].to_string(), style.underlined()));
-                    rest = &rest[mid + close + 1..];
-                }
-                spans.extend(math(rest, style));
+    transcript::inline(l, |part, kind, bold| {
+        let style = if bold { base.bold() } else { base };
+        match kind {
+            Inline::Text => spans.extend(math(part, style)),
+            Inline::Link => spans.push(Span::styled(part.to_string(), style.underlined())),
+            Inline::Code => {
+                let code = if link(part).is_some() { Style::new().fg(LINK).underlined() } else { Style::new().fg(Color::Magenta) };
+                spans.push(Span::styled(part.to_string(), if bold { code.bold() } else { code }));
             }
         }
-    }
+    });
     spans
 }
 
@@ -946,24 +933,6 @@ fn laid(kind: &'static str, text: &str, width: usize, out: &mut Vec<Line<'static
     LAID.with(|l| { l.borrow_mut().1.insert(key, out[from..].to_vec()); });
 }
 
-// A longer outer fence can contain shorter examples, even during streaming.
-fn fence_info<'a>(line: &'a str, open: &mut String) -> Option<&'a str> {
-    let t = line.trim_start();
-    let marker = t.chars().next().filter(|c| matches!(c, '`' | '~'))?;
-    let rest = t.trim_start_matches(marker);
-    let run = &t[..t.len() - rest.len()];
-    if run.len() < 3 { return None; }
-    if open.is_empty() {
-        if marker == '`' && rest.contains('`') { return None; }
-        open.push_str(run);
-    } else if run.starts_with(open.as_str()) && rest.trim().is_empty() {
-        open.clear();
-    } else {
-        return None;
-    }
-    Some(rest.trim())
-}
-
 fn reply_lines(style: Content<'_>, text: &str, width: usize, out: &mut Vec<Line<'static>>) {
     let words = |t: &str, out: &mut Vec<Line<'static>>| {
         if style.thread.markdown { said_lines(style, t, width, out); }
@@ -983,15 +952,6 @@ fn reply_lines(style: Content<'_>, text: &str, width: usize, out: &mut Vec<Line<
         }
     }
     if !part.is_empty() { words(&part, out); }
-}
-
-/// The image a reply's line is, alone on it: its path bare or in backticks, or a markdown link or image to it.
-fn reply_image(line: &str) -> Option<String> {
-    let t = line.trim().trim_matches('`');
-    let t = t.strip_suffix(')').and_then(|r| r.rsplit_once("](")).map_or(t, |(text, path)| {
-        if text.trim_start_matches('!').starts_with('[') { path } else { t }
-    });
-    crate::dropped_image(t)
 }
 
 fn said_lines(style: Content<'_>, text: &str, width: usize, out: &mut Vec<Line<'static>>) {
@@ -1124,13 +1084,6 @@ fn said_lines(style: Content<'_>, text: &str, width: usize, out: &mut Vec<Line<'
         };
         out.push(line);
     }
-}
-
-/// "12. text" or "3) text": its number and its text.
-fn numbered(t: &str) -> Option<(&str, &str)> {
-    let digits = t.chars().take_while(char::is_ascii_digit).count();
-    let rest = &t[digits..];
-    (digits > 0 && (rest.starts_with(". ") || rest.starts_with(") "))).then(|| (&t[..digits + 1], &rest[2..]))
 }
 
 /// A list item wrapped to `width` by words, its later rows starting under its text, not under its bullet.

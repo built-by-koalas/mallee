@@ -28,7 +28,7 @@ pub mod pi;
 use std::collections::{BTreeMap, HashMap};
 
 /// Whether a path is a picture an agent was shown (a turn of kind image).
-pub(crate) fn is_image(path: &str) -> bool {
+pub fn is_image(path: &str) -> bool {
     let ext = path.rsplit_once('.').map_or("", |(_, e)| e).to_ascii_lowercase();
     matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp")
 }

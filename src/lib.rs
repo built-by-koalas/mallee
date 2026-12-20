@@ -51,6 +51,7 @@ pub mod tex;
 pub mod vim;
 pub mod sub;
 pub mod threads;
+pub mod transcript;
 pub mod terminal_link;
 pub mod tmux;
 pub mod types;

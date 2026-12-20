@@ -425,12 +425,6 @@ enum Done {
     Image(String, String, Option<image::RgbaImage>),
 }
 
-/// Whether a path is an image mallee draws in the stream.
-pub(crate) fn is_image(path: &str) -> bool {
-    let ext = path.rsplit_once('.').map_or("", |(_, e)| e).to_ascii_lowercase();
-    matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp")
-}
-
 /// An image as the review has it (`rev:path` in git, or the file in the checkout when `rev` is empty),
 /// made no bigger than 96×64 pixels: half blocks draw two a cell, so 96 columns and 32 rows at most.
 fn read_image(checkout: &std::path::Path, rev: &str, path: &str) -> Option<(image::RgbaImage, String)> {
@@ -1427,7 +1421,7 @@ impl Review {
         self.fetching.insert(path.to_string());
         let (root, slug, path, tx) = (self.root.clone(), self.slug.clone(), path.to_string(), self.done_tx.clone());
         // an image: read and drawn, not its bytes as lines (a removed one as it was)
-        if is_image(&path) {
+        if crate::readers::is_image(&path) {
             let removed = self.files.iter().any(|f| f.path == path && f.status == "D");
             let (checkout, rev) = (self.checkout.clone(), if removed { self.base.clone() } else { self.head.clone() });
             std::thread::spawn(move || {
