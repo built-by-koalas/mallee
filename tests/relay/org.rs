@@ -182,6 +182,38 @@ fn invitations_and_approvals_use_the_target_account_and_proven_key() {
 }
 
 #[test]
+fn a_departing_owner_cannot_rely_on_a_signed_out_or_revoked_coowner() {
+    for revoked in [false, true] {
+        let s = Server::new();
+        let bo = s.register("bo");
+        s.ada.changed(s.path(), "lab", json!({"action":"role","account":"bo","role":"owner"}));
+        if revoked {
+            s.ada.changed(s.path(), "lab", json!({"action":"revoke","account":"bo"}));
+        } else {
+            let logout = json!({"op":"logout","token":bo.credentials()["token"]});
+            assert_eq!(raw(s.path(), &format!("{logout}\n"))[0]["op"], "loggedout");
+        }
+        let mut owner = s.pipe();
+        denied(owner.manage("lab", json!({"action":"role","account":"ada","role":"admin"})));
+        let fresh = Client::login(s.path(), "bo");
+        denied(owner.manage("lab", json!({"action":"remove","account":"ada"})));
+        assert_eq!(owner.request(LIST)["items"][0]["role"], "owner");
+        fresh.changed(s.path(), "lab", json!({"action":"request_device"}));
+        let key = fresh.session.device().unwrap();
+        s.ada.changed(s.path(), "lab", json!({"action":"approve","account":"bo","device":key}));
+        let expire = |seconds| {
+            s.db()
+                .execute("UPDATE sessions SET expires=unixepoch()+?1 WHERE device=?2", rusqlite::params![seconds, key])
+                .unwrap();
+        };
+        expire(0);
+        denied(owner.manage("lab", json!({"action":"remove","account":"ada"})));
+        expire(300);
+        s.ada.changed(s.path(), "lab", json!({"action":"remove","account":"ada"}));
+    }
+}
+
+#[test]
 fn concurrent_owner_departures_leave_an_approved_owner() {
     let s = Server::new();
     let bo = s.register("bo");

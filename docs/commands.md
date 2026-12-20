@@ -224,7 +224,8 @@ Lists print one JSON object per line to stdout locally or stderr in pipe mode.
 Owners and admins manage group and thread access for everyone, including other admins.
 Changes to those grants never remove the owner's management rights. Only an owner can
 change a privileged membership, so an admin needs an owner to step down or leave.
-Owners can only leave or step down voluntarily with another approved owner remaining.
+Owners can only leave or step down voluntarily while another owner has a live session
+on an approved device in this organization. Have that owner sign in before the handoff.
 To help a co-owner, revoke their sessions. Have them sign back in on a safe device.
 If needed, approve their independently verified replacement key. You can disable the
 lost key within 15 minutes of revocation while another approved device has a fresh

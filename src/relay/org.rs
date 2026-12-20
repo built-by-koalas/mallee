@@ -395,8 +395,7 @@ fn change(db: &Connection, org: &str, actor: &str, role: Role, command: &Action)
                 && matches!(command, Action::Remove { .. } | Action::Role { .. })
                 && (id != actor
                     || !db.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM members m JOIN devices d ON d.org=m.org AND d.account=m.account
-                     WHERE m.org=?1 AND m.role='owner' AND m.account<>?2 AND d.approved=1)",
+                        "SELECT EXISTS(SELECT 1 FROM eligible WHERE org=?1 AND role='owner' AND account<>?2)",
                         [org, actor],
                         |r| r.get::<_, bool>(0),
                     )?)
