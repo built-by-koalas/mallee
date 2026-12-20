@@ -116,33 +116,44 @@ pub(crate) fn current(pane: &str, agent: &str, expected: &Asks) -> Result<Asks, 
 /// Re-read the pane just before sending. Never type a stale choice into the agent's next prompt.
 pub fn reply(pane: &str, agent: &str, expected: &Asks, reply: &Reply) -> Result<(), String> {
     let _input = crate::mux::input(pane)?;
-    reply_locked(pane, agent, expected, reply)
+    reply_locked(pane, agent, expected, reply, None)
 }
 
-pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Reply) -> Result<(), String> {
-    if agent == "codex" && takes_note(expected) { return codex::reply(pane, expected, reply); }
+pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Reply, request: Option<&str>) -> Result<(), String> {
+    // A number may already have submitted this question. An identical one can appear before Enter.
+    let check = || {
+        if let Some(id) = request && appearance(pane).is_none_or(|nonce| prompt_id(expected, agent, &nonce) != id) {
+            return Err("The question changed. Review it again.".to_string());
+        }
+        Ok(())
+    };
+    let press = |keys: &[&str]| { check()?; crate::mux::keys(pane, keys) };
+    if agent == "codex" && takes_note(expected) { return codex::reply(pane, expected, reply, check); }
     let current = || current(pane, agent, expected);
     let mut a = current()?;
     let (ns, custom) = match reply {
         Reply::Note(..) => return Err("This question does not take notes".into()),
         Reply::Words(text) if a.ticked.is_empty() => {
             let key = own_key(&a, agent).ok_or("This question only takes one of the listed options")?;
-            if agent == "claude" {
-                let n = key.parse::<u64>().map_err(|_| "No numbered write-in choice")?;
-                if a.selected != n { crate::mux::keys(pane, &[&key])?; }
-                // Claude draws the question below the last rule. Above it is chat history,
-                // not a chat draft. Only type into the same, focused write-in field.
-                for _ in 0..8 {
-                    std::thread::sleep(Duration::from_millis(100));
-                    if current().is_ok_and(|q| q.selected == n) {
-                        return crate::mux::under().say(pane, agent, text);
-                    }
-                }
-                return Err("Check the write-in field in Terminal".into());
+            if agent != "claude" && request.is_none() {
+                press(&[&key])?;
+                std::thread::sleep(Duration::from_millis(400));
+                return crate::mux::say_locked(pane, agent, text);
             }
-            crate::mux::keys(pane, &[&key])?;
-            std::thread::sleep(Duration::from_millis(400));
-            return crate::mux::say_locked(pane, agent, text);
+            let n = key.parse::<u64>().map_err(|_| "Open this write-in field in Terminal.")?;
+            if a.selected != n || agent != "claude" { press(&[&key])?; }
+            // A disappearing menu is not proof that its write-in field is focused.
+            for _ in 0..8 {
+                std::thread::sleep(Duration::from_millis(100));
+                if current().is_ok_and(|q| q.selected == n) {
+                    if request.is_none() { return crate::mux::under().say(pane, agent, text); }
+                    check()?;
+                    crate::mux::under().paste(pane, text)?;
+                    std::thread::sleep(Duration::from_millis(400));
+                    return press(&["Enter"]);
+                }
+            }
+            return Err("Check the write-in field in Terminal".into());
         }
         Reply::Words(text) => {
             let n = own_key(&a, agent).and_then(|k| k.parse::<u64>().ok()).ok_or("No write-in choice")?;
@@ -155,7 +166,7 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
     if a.ticked.is_empty() {
         let n = keys[0];
         if auto_notice(&a) {
-            crate::mux::keys(pane, &[&a.keys[n as usize - 1]])?;
+            press(&[&a.keys[n as usize - 1]])?;
             // Claude can ignore Enter while mounting the notice. Never retry into the approval.
             for _ in 0..10 {
                 std::thread::sleep(Duration::from_millis(80));
@@ -170,18 +181,19 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
             if keys == ["Enter"] && a.numbered
                 && let Some((body, echo)) = mux.capture(pane).trim_end().rsplit_once('\n')
                 && echo == n.to_string() && on_pane(pane, agent, body).is_some_and(|q| same(&q, expected)) {
-                return mux.keys(pane, keys);
+                return press(keys);
             }
             let live = current()?;
             // Horizontal and hotkey-only pickers have no cursor in the captured text.
             if keys == ["Enter"] && live.selected != n && !live.across && live.keys.is_empty() && agent != "opencode" {
                 return Err("The menu moved. Check the selected option.".into());
             }
-            mux.keys(pane, keys)
+            press(keys)
         });
     }
     // A tick is a toggle. Wait for the redraw, never send it twice on a slow pane.
     for n in keys {
+        check()?;
         toggle(pane, agent, &a, n)?;
         let i = n as usize - 1;
         a.ticked[i] = !a.ticked[i];
@@ -197,17 +209,18 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
     }
     if let Some((n, text)) = custom {
         let mux = crate::mux::under();
-        mallee_driver::asks::focus_write_in(n, || mux.capture(pane), |k| mux.keys(pane, k))?;
+        mallee_driver::asks::focus_write_in(n, || mux.capture(pane), press)?;
+        check()?;
         mux.paste(pane, text)?;
         std::thread::sleep(Duration::from_millis(300));
         let typed = on_pane(pane, agent, &mux.capture(pane)).is_some_and(|q| q.text == a.text
             && q.options.get(n as usize - 1).is_some_and(|s| s.trim() == text.trim())
             && changes(&q, &ns).is_ok_and(|k| k.is_empty()));
         if !typed { return Err("Check the write-in answer in Terminal before submitting".into()); }
-        mux.keys(pane, &["Enter"])?;
+        press(&["Enter"])?;
         std::thread::sleep(Duration::from_millis(300));
     }
-    submit(pane)
+    mallee_driver::asks::submit(|| crate::mux::capture(pane), press)
 }
 
 #[test]

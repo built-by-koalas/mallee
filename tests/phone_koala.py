@@ -95,6 +95,30 @@ for words in sys.stdin:
         subprocess.run(["tmux", "set", "-p", "-t", pane, "@mallee_state", "busy"], check=True)
         print("✻ Thinking… (1s)", flush=True)
         continue
+    if words.strip() in ("multi", "repeated"):
+        import termios, tty
+        previous = termios.tcgetattr(0)
+        tty.setcbreak(0)
+        def tag(key, value):
+            subprocess.run(["tmux", "set", "-p", "-t", pane, "@mallee_" + key, value], check=True)
+        def show(ready):
+            basic = "❯ 1. Basic\n  2. All\nEnter to select · ↑/↓ to navigate · Esc to cancel"
+            boxes = ("  1. [✔] Core\n  2. [✔] Bench\n❯ Submit" if ready else
+                     "❯ 1. [✔] Core\n  2. [ ] Bench\n  Submit")
+            options = boxes + "\n↑/↓ to navigate · space to toggle · esc to cancel" if words.strip() == "multi" else basic
+            print("\033[2J\033[HWhich build?\n" + options, flush=True)
+        tag("permission", "one")
+        tag("state", "asks")
+        show(False)
+        with (home / (cid + ".keys")).open("wb", buffering=0) as keys:
+            keys.write(os.read(0, 1))
+            if words.strip() == "repeated":
+                tag("permission", "two")
+            show(True)
+            keys.write(os.read(0, 1))
+        termios.tcsetattr(0, termios.TCSANOW, previous)
+        tag("state", "done")
+        print("\033[2J\033[H", end="")
     if words.strip() == "ask":
         for key, value in [("state", "asks"), ("permission", "first")]:
             subprocess.run(["tmux", "set", "-p", "-t", pane, "@mallee_" + key, value], check=True)
@@ -119,9 +143,9 @@ for words in sys.stdin:
     old = "chat-" + pane[1:]
     mux("set", "-pu", "-t", pane, "@mallee_koala_project")
     # A more recent free pane and a sub must not outrank the active desktop.
-    def extra(session, name):
+    def extra(session, name, command="cat"):
         action = ["new-window", "-t", session + ":"] if session == space else ["new-session", "-s", session]
-        p = mux(*action, "-dP", "-F", "#{pane_id}", "-n", name, "cat")
+        p = mux(*action, "-dP", "-F", "#{pane_id}", "-n", name, command)
         for key, value in [("started", "1"), ("agent", "claude"), ("session", name)]:
             mux("set", "-p", "-t", p, "@mallee_" + key, value)
         return p
@@ -269,6 +293,37 @@ for words in sys.stdin:
         desktop.expect("Reply to desktop again")
         assert (home / (old + ".input")).read_text() == "desktop\nphone\ndesktop again\n"
         print("PASS  selected the same chat twice, found a hookless transcript, stopped only the active fake, desktop input survived contention")
+
+        def respond(mode, choices):
+            target = new("medium", mode)
+            q = phone.request("state")["result"]["asks"]
+            if not q:
+                q = phone.until(lambda r: r.get("event") == "state" and r.get("target") == target and r.get("asks"))["asks"]
+            assert q["request"] and q["multi"] == (mode == "multi"), q
+            result = phone.request("answer", target=target, question=q, n=choices)
+            time.sleep(.2)
+            return result, (home / (target["conv"] + ".keys")).read_bytes()
+
+        multi, toggled = respond("multi", [1, 2])
+        repeated, pressed = respond("repeated", [1])
+        assert multi.get("result") and toggled == b"2\n" and "error" in repeated and pressed == b"1", (
+            multi, toggled, repeated, pressed)
+        print("PASS  multi-select submits under one lock, no delayed Enter into an identical replacement prompt")
+
+        # A letter shortcut isn't proof that the resulting field still belongs to this question.
+        cmd = r"""printf '  ┃  Which color?\n  ┃\n  ┃  1 (○) Red\n  ┃  2 (○) Blue\n  ┃  z (○) Type your answer here\n  ┃\n  ┃  ↑/↓ navigate · y copy     Enter:submit\n'; cat > "$HOME/grok.input" """
+        grok = extra(space, "write-in", cmd)
+        for key, value in [("agent", "grok"), ("state", "asks"), ("permission", "grok")]:
+            mux("set", "-p", "-t", grok, "@mallee_" + key, value)
+        mux("set", "-pu", "-t", grok, "@mallee_session")
+        target = dict(agent="grok", pane=grok, pid=int(mux("display", "-pt", grok, "#{pane_pid}")), conv="")
+        assert phone.request("select", target=target).get("result") is True
+        q = phone.until(lambda r: r.get("event") == "state" and r.get("target") == target and r.get("asks"))["asks"]
+        assert q["request"] and "color" in q["text"]
+        for text in ("bad\x1b", "green"):
+            assert "error" in phone.request("answer", target=target, question=q, text=text)
+        assert (home / "grok.input").stat().st_size == 0
+        print("PASS  no text delivered to an unverifiable write-in field")
     finally:
         phone.close()
 

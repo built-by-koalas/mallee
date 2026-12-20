@@ -359,6 +359,9 @@ fn read_answer(mut question: Asks, shown: &Value, p: &Value) -> Result<(Asks, cr
     use crate::asks::Reply;
     if !p["question"].is_object() { return Err("Echo the displayed question before answering.".into()); }
     let reply = Reply::read(p, shown)?;
+    if let Reply::Words(text) = &reply && text.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
+        return Err("Remove control characters from the answer.".into());
+    }
     if let Some(ticks) = p.get("ticked") {
         let ticks: Vec<bool> = serde_json::from_value(ticks.clone()).map_err(|_| "Invalid checkboxes")?;
         if !matches!(reply, Reply::Words(_)) || question.ticked.is_empty()
@@ -472,6 +475,7 @@ fn state(s: &Session) -> Value {
     let asks = s.state.asks.as_ref().filter(|a| !a.options.is_empty()).map(|a| {
         let mut shown = crate::asks::describe(a, &s.agent);
         if s.phone_lease.is_some() {
+            if !a.own.is_empty() && !crate::asks::takes_note(a) { shown["custom"] = json!(false); }
             shown["request"] = json!(crate::asks::pane_prompt(&s.pane(), &s.agent, a));
         }
         shown

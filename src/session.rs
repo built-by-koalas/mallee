@@ -1336,7 +1336,7 @@ impl Session {
         if self.phone_lease.is_some() && (request.is_none() || asks::pane_prompt(&target.pane, &self.agent, a).as_deref() != request) {
             return Err("The question changed. Review it again.".into());
         }
-        asks::reply_locked(&target.pane, &self.agent, a, reply)?;
+        asks::reply_locked(&target.pane, &self.agent, a, reply, request)?;
         let choice = match reply {
             asks::Reply::Choices(ns) if a.ticked.is_empty() => ns.first().copied(),
             _ => None,

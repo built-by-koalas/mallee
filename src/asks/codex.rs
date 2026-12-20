@@ -72,7 +72,8 @@ fn card(screen: &str) -> Option<Card> {
     Some(Card { question, note, editing })
 }
 
-pub(super) fn reply(pane: &str, expected: &Asks, reply: &Reply) -> Result<(), String> {
+pub(super) fn reply(pane: &str, expected: &Asks, reply: &Reply, check: impl Fn() -> Result<(), String>) -> Result<(), String> {
+    let press = |keys: &[&str]| { check()?; mux::keys(pane, keys) };
     let before = card(&mux::capture(pane)).filter(|c| same(&c.shown(), expected))
         .ok_or("The Codex question changed. Check Terminal.")?;
     if before.editing { return Err("Finish the open note in Terminal".into()); }
@@ -80,7 +81,7 @@ pub(super) fn reply(pane: &str, expected: &Asks, reply: &Reply) -> Result<(), St
         Reply::Choices(ns) => {
             let n = changes(expected, ns)?[0];
             if n > 9 { return Err("Choose this option in Terminal".into()); }
-            return mux::keys(pane, &[&n.to_string()]);
+            return press(&[&n.to_string()]);
         }
         Reply::Note(n, text) => (*n, text),
         Reply::Words(text) => {
@@ -95,7 +96,7 @@ pub(super) fn reply(pane: &str, expected: &Asks, reply: &Reply) -> Result<(), St
     }
     let at = before.question.selected;
     if at != choice {
-        mux::keys(pane, &vec![if at < choice { "Down" } else { "Up" }; choice.abs_diff(at) as usize])?;
+        press(&vec![if at < choice { "Down" } else { "Up" }; choice.abs_diff(at) as usize])?;
     }
     let wait = |editing: bool, note: Option<&str>| -> Result<(), String> {
         for _ in 0..10 {
@@ -108,15 +109,16 @@ pub(super) fn reply(pane: &str, expected: &Asks, reply: &Reply) -> Result<(), St
         Err("Check the selected option and note in Terminal".into())
     };
     if at != choice { wait(false, before.note.as_deref())?; }
-    mux::keys(pane, &["Tab"])?;
+    press(&["Tab"])?;
     if let Some(previous) = before.note.as_deref() {
         wait(true, Some(previous))?;
-        mux::keys(pane, &["C-u"])?;
+        press(&["C-u"])?;
     }
     wait(true, Some("Add notes"))?;
+    check()?;
     mux::under().paste(pane, text)?;
     wait(true, Some(&text.split_whitespace().collect::<Vec<_>>().join(" ")))?;
-    mux::keys(pane, &["Enter"])
+    press(&["Enter"])
 }
 
 #[test]
