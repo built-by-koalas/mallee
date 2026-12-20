@@ -16,7 +16,7 @@ mod nav;
 mod popups;
 mod projects;
 mod review;
-pub mod sidebar;
+mod sidebar;
 mod tui;
 mod update;
 mod view;
@@ -237,37 +237,6 @@ impl Help {
     fn hooks() -> Self { Self { hooks: Some(hooks::status()), ..Self::default() } }
 }
 
-/// A row of the left sidebar: the projects, then the open project's
-/// threads (the pinned first), each worktree's under it, the subagents under the thread in hand.
-#[derive(Clone, Debug, PartialEq)]
-pub enum LeftRow {
-    Archived(usize),
-    AllTrees,
-    LiveJob(String),
-    Layer { path: String, branch: String, number: usize, parent: Option<usize>, current: bool },
-    StackMore(String, usize),
-    Head(&'static str),
-    /// a day's group of threads (now, today, …), folded or open, and how many threads it has
-    Day(&'static str, usize),
-    /// the threads not shown yet: of which worktree (none: the one there is), how many
-    Older(Option<String>, usize),
-    /// a project's folder
-    Project(String),
-    /// a worktree: its name, its folder, and how deep it is in its stack
-    Wt(String, String, usize),
-    /// a thread, by its id
-    Thread(String),
-    /// a sub of the thread in hand: its tab
-    Tab(usize),
-    /// a pane of tmux's beside mallee's (opened with ⌃⌥|, or yours): its id, what runs in it and where
-    Pane(String, String),
-    /// an agent on another machine: its dashboard key (what it does is looked up by it as drawn), where
-    /// it runs (`worktree@machine`), its pane there and its agent
-    Remote { key: String, target: String, pane: String, agent: String, name: String },
-    /// another machine that is away: its name, and when it was last seen (seconds since 1970)
-    Away(String, u64),
-}
-
 /// The new-worktree card: what is typed and chosen on each row.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NewWt {
@@ -385,8 +354,6 @@ fn place_target(machine: &str, wt: &places::Worktree) -> String {
 pub struct PlaceState {
     pub standing: places::Standing,
     pub worktrees: Vec<places::Worktree>,
-    parents: HashMap<String, String>,
-    stacks: HashMap<String, Arc<[String]>>,
     /// alone: the other projects mallee has been opened in (their folders), the last opened first
     pub projects: Vec<String>,
     pub inbox: Vec<places::Worktree>,
@@ -895,18 +862,10 @@ struct App {
     logo_visible: std::cell::Cell<bool>,
     /// the left sidebar open (⌃Z B), and its picked row while it has the keys
     pub left: bool,
-    pub left_at: Option<usize>,
+    pub left_at: Option<sidebar::Item>,
     only_tree: Option<String>,
     live_jobs: Vec<mallee::job::Job>,
-    left_start: std::cell::Cell<usize>,
-    folded_trees: std::collections::HashSet<String>,
-    /// the sidebar's day groups folded (now, today, …), and how many more of its threads were asked for
-    folded_days: std::collections::HashSet<&'static str>,
-    left_more: usize,
-    /// each worktree's threads asked for past its newest five
-    wt_more: HashMap<String, usize>,
-    expanded_stacks: std::collections::HashSet<String>,
-    drawn_left: std::cell::RefCell<Vec<LeftRow>>,
+    sidebar: sidebar::State,
     /// the recent threads on home, as last drawn (Hit::RecentThread is a place in it)
     pub recent: std::cell::RefCell<Vec<String>>,
     /// the subs' sidebar closed with ⌃S (it opens by itself while there are subs and room)
@@ -1922,9 +1881,8 @@ impl App {
 
     fn drain(&mut self) {
         self.ask_notes_new();
+        self.refresh_sidebar();
         while let Ok(msg) = self.session.rx.try_recv() {
-            let selected = self.left_at.filter(|_| matches!(msg, Msg::Heads(_) | Msg::LiveJobs(_) | Msg::Place(..) | Msg::Tabs(..)))
-                .and_then(|i| self.left_rows().get(i).cloned());
             if let Some((_, input)) = &self.outgoing {
                 let epoch = self.session.target().epoch;
                 match &msg {
@@ -1967,9 +1925,6 @@ impl App {
             let msg = self.session.take(msg);
             if starts && self.session.starting.is_none() && let Some(command) = self.native_command.take() && !self.session.home() {
                 self.native_menu(command);
-            }
-            if msg.is_none() && let Some(row) = &selected {
-                self.left_at = self.left_rows().iter().position(|r| r == row);
             }
             if asked.as_ref().is_some_and(|old| self.session.state.asks.as_ref().is_none_or(|q| !asks::same(old, q))) {
                 self.question = Question::default();
@@ -2050,8 +2005,6 @@ impl App {
                     } else if q.starts_with("worktrees") {
                         m.worktrees = serde_json::from_value(v).unwrap_or_default();
                         if self.only_tree.as_ref().is_some_and(|p| m.here(p).is_none()) { self.only_tree = None; }
-                        m.parents = m.worktrees.iter().find(|w| w.main).map(|w| mallee::stack::parents(Path::new(&w.path))).unwrap_or_default();
-                        m.stacks = mallee::stack::groups(&m.parents);
                         if let Some(here) = self.world.as_ref().and_then(|m| m.here(&self.checkout().to_string_lossy())) {
                             if self.opened_in.is_none() { self.session.branch.clone_from(&here.branch); }
                             if self.overlay == Overlay::Stack && !self.stack.iter().any(|l| l.current && l.branch == here.branch) {
@@ -2100,9 +2053,6 @@ impl App {
                 }
                 Msg::Details(d) if self.dash || self.session.home() => self.update_details(&self.dash_rows(), d, false),
                 _ => {}
-            }
-            if let Some(row) = selected {
-                self.left_at = self.left_rows().iter().position(|r| *r == row);
             }
         }
     }
@@ -3507,14 +3457,6 @@ impl App {
         self.edited();
     }
 
-    fn sidebar_checkout(&self) -> Option<String> {
-        let i = self.left_at?;
-        match self.left_rows().into_iter().nth(i)? {
-            LeftRow::Wt(_, path, _) | LeftRow::Project(path) => Some(path),
-            _ => None,
-        }
-    }
-
     fn open_new_wt(&mut self) {
         let selected = self.sidebar_checkout();
         let source = selected.as_deref().map(Path::new).unwrap_or_else(|| self.checkout());
@@ -3785,152 +3727,6 @@ impl App {
         self.host(&["select-pane", flag], &[]);
     }
 
-    /// The left sidebar's rows (see LeftRow).
-    pub fn left_rows(&self) -> Vec<LeftRow> {
-        let mut rows = vec![];
-        let wts: Vec<&places::Worktree> = self.world.as_ref().map(|m| m.worktrees.iter().filter(|w| !w.path.contains("/.claude/worktrees/")).collect()).unwrap_or_default();
-        let focus = self.only_tree.as_deref();
-        if focus.is_some() {
-            rows.push(LeftRow::AllTrees);
-        } else if self.layout.projects {
-            // the projects: this one, then the others mallee was opened in (alone)
-            let root = wts.iter().find(|w| w.main).map_or_else(|| self.session.root.to_string_lossy().into_owned(), |w| w.path.clone());
-            let mut projects = vec![root.clone()];
-            for p in self.world.as_ref().map(|m| m.projects.clone()).unwrap_or_default() {
-                if !projects.contains(&p) {
-                    projects.push(p);
-                }
-            }
-            rows.push(LeftRow::Head("projects"));
-            rows.extend(projects.into_iter().map(LeftRow::Project));
-        }
-        let now = self.session.target().conversation;
-        let heads: Vec<&ConversationHead> = self.session.heads.iter().filter(|h| !self.archived.contains(&h.id) && focus.is_none_or(|p| h.cwd == p)).collect();
-        let thread = |rows: &mut Vec<LeftRow>, h: &ConversationHead| {
-            rows.push(LeftRow::Thread(h.id.clone()));
-            if h.id == now {
-                rows.extend((1..self.session.tabs.len()).map(LeftRow::Tab));
-            }
-        };
-        let pinned: Vec<&&ConversationHead> = heads.iter().filter(|h| self.pinned.contains(&h.id)).collect();
-        if !pinned.is_empty() {
-            rows.push(LeftRow::Head("pinned"));
-            for h in pinned {
-                thread(&mut rows, h);
-            }
-        }
-        let rest: Vec<&&ConversationHead> = heads.iter().filter(|h| !self.pinned.contains(&h.id)).collect();
-        let here = self.session.root.to_string_lossy();
-        let active = self.world.as_ref().and_then(|m| m.here(&here));
-        let mut shown_stacks = std::collections::HashSet::new();
-        let mut stack = |rows: &mut Vec<LeftRow>, w: &places::Worktree| {
-            rows.extend(self.live_jobs.iter().filter(|j| j.run.wt == w.path).map(|j| LeftRow::LiveJob(j.run.id.clone())));
-            let Some(world) = &self.world else { return };
-            let Some(layers) = world.stacks.get(&w.branch) else { return };
-            // Show a shared stack once, at the active checkout when it belongs to it.
-            if focus.is_none() && (active.is_some_and(|a| a.path != w.path && layers.contains(&a.branch))
-                || !shown_stacks.insert(layers.first())) { return; }
-            let expanded = self.expanded_stacks.contains(&w.path);
-            let current = layers.iter().position(|b| b == &w.branch).unwrap_or(0);
-            let start = if expanded { 0 } else { current.saturating_sub(1).min(layers.len().saturating_sub(3)) };
-            for (i, branch) in layers.iter().enumerate().skip(start).take(if expanded { layers.len() } else { 3 }) {
-                let parent = world.parents.get(branch).filter(|p| *p != branch)
-                    .and_then(|p| layers.iter().position(|b| b == p)).map(|n| n + 1);
-                rows.push(LeftRow::Layer { path: w.path.clone(), branch: branch.clone(), number: i + 1, parent, current: i == current });
-            }
-            if layers.len() > 3 { rows.push(LeftRow::StackMore(w.path.clone(), layers.len())); }
-        };
-        if wts.len() > 1 || focus.is_some() {
-            if focus.is_none() { rows.push(LeftRow::Head("worktrees")); }
-            // each worktree heads its threads (its newest few, and the one in hand), the main checkout first,
-            // as their stacks make them a tree: a layer under the worktree whose branch it is on
-            let mut order: Vec<&&places::Worktree> = wts.iter().collect();
-            order.sort_by_key(|w| !w.main);
-            let parents = &self.world.as_ref().unwrap().parents;
-            let branches: Vec<String> = order.iter().map(|w| w.branch.clone()).collect();
-            // New activity updates a row in place while the sidebar is open.
-            let previous = self.drawn_left.borrow();
-            let positions: HashMap<_, _> = previous.iter().enumerate().filter_map(|(i, r)| match r {
-                LeftRow::Thread(id) => Some((id, i)), _ => None,
-            }).collect();
-            for (i, depth) in mallee::stack::tree(&branches, parents) {
-                let w = order[i];
-                if focus.is_some_and(|p| p != w.path) { continue; }
-                let depth = if focus.is_some() { 0 } else { depth };
-                rows.push(LeftRow::Wt(w.name.clone(), w.path.clone(), depth));
-                if self.folded_trees.contains(&w.path) { continue; }
-                stack(&mut rows, w);
-                // its newest five (and more as asked), then how many older
-                let limit = 5 + self.wt_more.get(&w.path).copied().unwrap_or(0);
-                let all = rest.iter().filter(|h| h.cwd == w.path).count();
-                let mut visible: Vec<_> = rest.iter().filter(|h| h.cwd == w.path).enumerate().filter(|(i, h)| focus.is_some() || *i < limit || h.id == now || h.running).map(|(_, h)| h).collect();
-                let older = all - visible.len();
-                visible.sort_by_key(|h| positions.get(&h.id).copied().unwrap_or(usize::MAX));
-                for h in visible {
-                    thread(&mut rows, h);
-                }
-                if older > 0 { rows.push(LeftRow::Older(Some(w.path.clone()), older)); }
-            }
-        } else {
-            let single = wts.first();
-            if let Some(w) = single { rows.push(LeftRow::Wt(w.branch.clone(), w.path.clone(), 0)); }
-            if !single.is_some_and(|w| self.folded_trees.contains(&w.path)) {
-                if let Some(w) = single { stack(&mut rows, w); }
-                // one worktree: its threads by when they were last written to, under now, today, yesterday, …, each
-                // group folding; the newest few, then how many older (as Agent View's sidebar)
-                let limit = 12 + self.left_more;
-                let mut last = "";
-                let shown: Vec<&&&ConversationHead> = rest.iter().enumerate().filter(|(i, h)| *i < limit || h.id == now || h.running).map(|(_, h)| h).collect();
-                for h in &shown {
-                    let when = view::when(&h.active);
-                    if when != last {
-                        rows.push(LeftRow::Day(when, shown.iter().filter(|o| view::when(&o.active) == when).count()));
-                        last = when;
-                    }
-                    if !self.folded_days.contains(when) { thread(&mut rows, h); }
-                }
-                if last.is_empty() {
-                    rows.push(LeftRow::Head("threads"));
-                }
-                if rest.len() > shown.len() { rows.push(LeftRow::Older(None, rest.len() - shown.len())); }
-            }
-        }
-        if focus.is_some_and(|p| Path::new(p) != self.session.root) { return rows; }
-        let archived = self.session.heads.len() - heads.len();
-        if archived > 0 && focus.is_none() { rows.push(LeftRow::Archived(archived)); }
-        // the agents running here whose thread is not listed yet (just begun): under a head of their own
-        if !heads.iter().any(|h| h.id == now) && !self.session.tabs.is_empty() {
-            rows.push(LeftRow::Head("here"));
-            rows.extend((0..self.session.tabs.len()).map(LeftRow::Tab));
-        }
-        if focus.is_some() { return rows; }
-        // the agents on every other machine, each where it runs; a machine away, when it was last seen
-        let machines = self.world.as_ref().map(|m| m.standing.machines.as_slice()).unwrap_or_default();
-        let mut there = vec![];
-        for m in machines.iter().filter(|m| m.name != "local") {
-            match (m.answers, m.last_seen) {
-                (Some(true), _) => for w in m.worktrees.iter().filter(|w| !w.path.contains("/.claude/worktrees/")) {
-                    there.extend(w.windows.iter().filter(|x| x.kind == "agent" && !x.pane.is_empty()).map(|x| LeftRow::Remote {
-                        key: inbox_key(&m.name, &w.path, &x.pane), target: format!("{}@{}", w.name, m.name), pane: x.pane.clone(),
-                        agent: if x.agent.is_empty() { x.name.clone() } else { x.agent.clone() }, name: x.name.clone(),
-                    }));
-                },
-                (Some(false), Some(seen)) => there.push(LeftRow::Away(m.name.clone(), seen)),
-                _ => {}
-            }
-        }
-        if !there.is_empty() {
-            rows.push(LeftRow::Head("other machines"));
-            rows.extend(there);
-        }
-        let panes = self.host_panes();
-        if !panes.is_empty() {
-            rows.push(LeftRow::Head("panes"));
-            rows.extend(panes.into_iter().map(|(id, what)| LeftRow::Pane(id, what)));
-        }
-        rows
-    }
-
     /// The other panes of the tmux window mallee is in: each its id, and what runs there in which folder.
     /// ponytail: tmux's only; Herdr's panes when mallee in Herdr misses them.
     fn host_panes(&self) -> Vec<(String, String)> {
@@ -3975,169 +3771,6 @@ impl App {
         let mut cmd = Command::new(mallee::executable().unwrap_or_else(|_| "mallee".into()));
         cmd.current_dir(self.checkout()).args(["go", target, "--pane", pane]);
         self.foreground = Some(cmd);
-    }
-
-    fn focus_tree(&mut self) {
-        // another machine's rows have no worktree here to focus on
-        if self.only_tree.is_none() && matches!(self.left_at.and_then(|i| self.left_rows().into_iter().nth(i)), Some(LeftRow::Remote { .. } | LeftRow::Away(..))) { return; }
-        let path = self.only_tree.take().unwrap_or_else(|| {
-            let path = match self.left_at.and_then(|i| self.left_rows().into_iter().nth(i)) {
-                Some(LeftRow::Wt(_, p, _) | LeftRow::Layer { path: p, .. } | LeftRow::StackMore(p, _)) => Some(p),
-                Some(LeftRow::Thread(id)) => self.session.heads.iter().find(|h| h.id == id).map(|h| h.cwd.clone()),
-                Some(LeftRow::LiveJob(id)) => self.live_jobs.iter().find(|j| j.run.id == id).map(|j| j.run.wt.clone()),
-                _ => None,
-            }.unwrap_or_else(|| self.session.root.to_string_lossy().into_owned());
-            if self.world.as_ref().and_then(|m| m.here(&path)).is_some() {
-                self.folded_trees.remove(&path);
-                self.only_tree = Some(path.clone());
-            }
-            path
-        });
-        self.focus_left();
-        if let Some(i) = self.left_rows().iter().position(|r| matches!(r, LeftRow::Wt(_, p, _) if p == &path)) {
-            self.left_at = Some(i);
-        }
-    }
-
-    fn focus_left(&mut self) {
-        self.left = true;
-        let _ = self.refresh_projects.send(());
-        let _ = self.read_stack();
-        let rows = self.left_rows();
-        let now = LeftRow::Thread(self.session.target().conversation);
-        let here = self.session.root.to_string_lossy().into_owned();
-        self.left_at = rows.iter().position(|r| *r == now).or_else(|| rows.iter().position(|r| matches!(r, LeftRow::Wt(_, p, _) if *p == here))).or_else(|| rows.iter().position(|r| !matches!(r, LeftRow::Head(_))))
-            // nothing but headings yet (a new repository, no threads): the sidebar still opens, on the first
-            .or_else(|| (!rows.is_empty()).then_some(0));
-        self.session.dirty = true;
-    }
-
-    fn fold_tree(&mut self, row: &LeftRow) {
-        match row {
-            LeftRow::Wt(_, path, _) => {
-                if !self.folded_trees.remove(path) { self.folded_trees.insert(path.clone()); }
-            }
-            LeftRow::Day(when, _) => {
-                if !self.folded_days.remove(when) { self.folded_days.insert(when); }
-            }
-            _ => return,
-        }
-        self.left_at = self.left_rows().iter().position(|r| r == row);
-    }
-
-    /// The left sidebar with the keys: ↑↓ (j k, ⌃J ⌃K) a row, ⏎ opens it, esc (⌃L) gives the keys back to the
-    /// draft, ⌃H goes on to Herdr's pane on the left.
-    fn left_key(&mut self, key: KeyEvent) {
-        let rows = self.left_rows();
-        let at = self.left_at.unwrap_or(0).min(rows.len().saturating_sub(1));
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let pickable = |i: &usize| !matches!(rows[*i], LeftRow::Head(_));
-        match key.code {
-            KeyCode::Char('f') if key.modifiers.is_empty() => self.focus_tree(),
-            KeyCode::Down | KeyCode::Char('j') => self.left_at = (at + 1..rows.len()).find(pickable).or(Some(at)),
-            KeyCode::Up | KeyCode::Char('k') => self.left_at = (0..at).rev().find(pickable).or(Some(at)),
-            KeyCode::Char('l') if ctrl => self.left_at = None,
-            KeyCode::Char('h') if ctrl => {
-                if mux::through_hc() {
-                    self.left_by = Some(false);
-                    herdr::go("left");
-                }
-                return;
-            }
-            KeyCode::Char('p') if key.modifiers.is_empty() => self.pending_projects = Some(projects::Start::Projects),
-            KeyCode::Char('w') if key.modifiers.is_empty() => self.pending_projects = Some(projects::Start::Trees(self.sidebar_checkout())),
-            KeyCode::Char('n') if key.modifiers.is_empty() => self.open_new_wt(),
-            KeyCode::Char(' ') if key.modifiers.is_empty() => {
-                if let Some(row) = rows.get(at) { self.fold_tree(row); }
-            }
-            KeyCode::Char('g') if !ctrl => self.left_at = (0..rows.len()).find(pickable),
-            KeyCode::Char('G') => self.left_at = (0..rows.len()).rev().find(pickable),
-            KeyCode::Enter | KeyCode::Char('l') if !ctrl => {
-                if let Some(row) = rows.into_iter().nth(at) { self.left_do(row); }
-            }
-            KeyCode::Char('q') if key.modifiers.is_empty() => self.toggle_left(),
-            KeyCode::Esc | KeyCode::Tab => self.left_at = None,
-            KeyCode::Char('h') if key.modifiers.contains(KeyModifiers::ALT) => self.left_do(LeftRow::Archived(0)),
-            // ⌥P ⌥A ⌥X on a thread, as on the conversations: pinned, archived, deleted; ⌥H the archived
-            KeyCode::Char(c @ ('p' | 'a' | 'x')) if key.modifiers.contains(KeyModifiers::ALT)
-                || c == 'a' && key.modifiers.is_empty() && matches!(rows.get(at), Some(LeftRow::Thread(_))) => {
-                let draft = std::mem::take(&mut self.input.text);
-                let id = match rows.get(at) { Some(LeftRow::Thread(id)) => Some(id.clone()), _ => None };
-                if let Some(k) = id.and_then(|id| self.timeline().iter().position(|h| h.id == id)) {
-                    self.pick = k;
-                    self.set_apart(c);
-                }
-                self.input.text = draft;
-                self.pick = 0;
-                let n = self.left_rows().len();
-                self.left_at = Some(at.min(n.saturating_sub(1)));
-            }
-            // An archive shortcut on a worktree must not insert an "a" in the draft.
-            KeyCode::Char('a') if key.modifiers.is_empty() => {}
-            // anything else is the draft's
-            _ => {
-                self.left_at = None;
-                return self.key(key);
-            }
-        }
-        self.session.dirty = true;
-    }
-
-    /// A row of the left sidebar opened: a project (mallee there), a worktree (its session), a thread
-    /// (taken up here, as from ↑), a sub (shown, as ⌃→ does).
-    fn left_do(&mut self, row: LeftRow) {
-        self.left_at = None;
-        let here = self.session.root.to_string_lossy();
-        match row {
-            LeftRow::AllTrees => self.focus_tree(),
-            LeftRow::LiveJob(id) => {
-                if let Some(job) = self.live_jobs.iter().find(|j| j.run.id == id) {
-                    match mallee::jobs::preview(job) {
-                        Ok(_) => self.show_terminal(&job.pane.clone()),
-                        Err(e) => self.session.note = e,
-                    }
-                }
-            }
-            LeftRow::Archived(_) => {
-                self.open_filter(Overlay::Timeline);
-                self.show_archived = true;
-                self.pick = 0;
-            }
-            LeftRow::Head(_) => {}
-            LeftRow::Day(..) => self.fold_tree(&row),
-            LeftRow::Older(None, _) => self.left_more += 20,
-            LeftRow::Older(Some(path), _) => *self.wt_more.entry(path).or_default() += 20,
-            LeftRow::StackMore(path, _) => {
-                if !self.expanded_stacks.remove(&path) { self.expanded_stacks.insert(path.clone()); }
-                self.left_at = self.left_rows().iter().position(|r| matches!(r, LeftRow::StackMore(p, _) if p == &path));
-            }
-            LeftRow::Layer { path, branch, .. } => {
-                let trees = self.world.as_ref().map(|m| m.worktrees.as_slice()).unwrap_or_default();
-                let target = trees.iter().find(|w| w.branch == branch).or_else(|| trees.iter().find(|w| w.path == path));
-                if let Some(w) = target.filter(|w| w.path != here) {
-                    self.left_do(LeftRow::Wt(w.name.clone(), w.path.clone(), 0));
-                } else {
-                    self.open_stack();
-                    if let Some(i) = self.stack.iter().position(|l| l.branch == branch) { self.pick = i; }
-                }
-            }
-            LeftRow::Project(p) | LeftRow::Wt(_, p, _) if p == here => {}
-            LeftRow::Project(p) => self.go_there(&format!("project:{p}")),
-            LeftRow::Wt(_, path, _) => self.switch_checkout(path.into()),
-            LeftRow::Thread(id) if id == self.session.target().conversation => {}
-            LeftRow::Thread(id) => {
-                self.show_archived = false;
-                self.session.note = "taking it up…".into();
-                self.later = Some(Box::new(move |app: &mut App| app.take_up(&id, false)));
-            }
-            LeftRow::Tab(t) => self.to_tab(t),
-            LeftRow::Pane(id, _) => {
-                self.host(&["select-pane", "-t", &id], &[]);
-            }
-            LeftRow::Remote { target, pane, .. } => self.go_pane(&target, &pane),
-            LeftRow::Away(name, at) => self.session.note = format!("{name} is away · last {}", view::seen(at)),
-        }
-        self.session.dirty = true;
     }
 
     /// A popup opened by name: over mallee in tmux, else in mallee's screen until it exits.
@@ -4292,10 +3925,10 @@ impl App {
         self.pick = 0;
         match row {
             Go::Worktree(_, path) => {
-                let Some(w) = self.world.as_ref().and_then(|m| m.here(&path)) else {
+                let Some(_) = self.world.as_ref().and_then(|m| m.here(&path)) else {
                     return self.session.note = "This worktree is no longer available".into();
                 };
-                self.left_do(LeftRow::Wt(w.name.clone(), path, 0));
+                self.switch_checkout(path.into());
             }
             Go::Agent(agent) => {
                 self.open_ribbon();
@@ -4559,7 +4192,7 @@ impl App {
                                 return self.session.note = "Checkout changed · reopen the stack".into();
                             };
                             self.close_filter();
-                            self.left_do(LeftRow::Wt(w.name, w.path, 0));
+                            self.switch_checkout(w.path.into());
                         } else {
                             self.stack_do(&["go".into(), b]);
                         }
@@ -4934,8 +4567,7 @@ impl App {
             if self.overlay != Overlay::None { return self.overlay_key(key.into()); }
             if self.dash && !self.dash_card { return self.dash_key(key.into()); }
             if let Some(Hit::Left(i)) = hit {
-                if self.left_at.is_none() { self.left_at = Some(i); }
-                return self.left_key(key.into());
+                return self.scroll_left(i, key);
             }
             if matches!(hit, Some(Hit::Menu(_))) { return self.key(key.into()); }
             if matches!(hit, Some(Hit::PlanBody | Hit::PlanLine(_))) {
@@ -5041,12 +4673,7 @@ impl App {
             }
             Some(Hit::Left(i)) => {
                 if self.overlay != Overlay::None { self.overlay_key(KeyCode::Esc.into()); }
-                let row = self.drawn_left.borrow().get(i).cloned();
-                if let Some(row) = row {
-                    if target.is_some_and(|(area, _)| m.column < area.x + 2) && matches!(row, LeftRow::Wt(..)) {
-                        self.fold_tree(&row);
-                    } else { self.left_do(row); }
-                }
+                self.click_left(i, m.column.saturating_sub(target.map_or(0, |(area, _)| area.x)));
             }
             Some(Hit::Subs) => self.open_subs(),
             Some(Hit::Mallee) => {
@@ -6364,13 +5991,7 @@ fn run() -> Result<(), String> {
         left_at: None,
         only_tree: None,
         live_jobs: vec![],
-        left_start: Default::default(),
-        folded_trees: Default::default(),
-        folded_days: Default::default(),
-        left_more: 0,
-        wt_more: HashMap::new(),
-        expanded_stacks: Default::default(),
-        drawn_left: Default::default(),
+        sidebar: Default::default(),
         recent: Default::default(),
         cols: 0,
         short_window: false,

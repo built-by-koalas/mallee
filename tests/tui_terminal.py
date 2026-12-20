@@ -220,7 +220,7 @@ time.sleep(60)
     (repo / "ready").touch()
     for _ in range(100):
         screen = t.expect("next draft")
-        if any(row.find("THREADS") > 70 for row in screen.splitlines()): break
+        if any(row.find("PROJECTS") > 70 for row in screen.splitlines()): break
         time.sleep(.06)
     else: raise AssertionError(screen)
     assert not (home / "wrong-version").exists()
@@ -312,8 +312,8 @@ time.sleep(60)
     assert (repo / "received").read_bytes() == actual
     t.click("u Undo")
     restored = t.expect("next draft", absent="Confirm before sending")
-    assert layout.read_text() == original and "THREADS" in restored
-    assert any(0 <= row.find("THREADS") < 10 for row in restored.splitlines())
+    assert layout.read_text() == original and "PROJECTS" in restored
+    assert any(0 <= row.find("PROJECTS") < 10 for row in restored.splitlines())
     print("PASS  example question, undo and original Chat configuration")
 
 

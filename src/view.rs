@@ -30,7 +30,7 @@ fn dim() -> Style {
 fn grey() -> Style {
     Style::new().fg(Color::Gray)
 }
-fn branch() -> Style {
+pub(super) fn branch() -> Style {
     Style::new().fg(Color::Indexed(240))
 }
 /// How far the baton has run: quickly at first, slowing as it nears the
@@ -95,7 +95,7 @@ fn spin() -> &'static str {
     let ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as usize);
     SPIN[ms / 100 % SPIN.len()]
 }
-fn put(frame: &mut Frame, x: u16, y: u16, w: u16, line: Line) {
+pub(super) fn put(frame: &mut Frame, x: u16, y: u16, w: u16, line: Line) {
     if y < frame.area().height && w > 0 {
         frame.render_widget(line, Rect { x, y, width: w, height: 1 });
     }
@@ -106,11 +106,11 @@ fn put_right(frame: &mut Frame, x: u16, y: u16, w: u16, line: Line) {
     put(frame, x + w - lw, y, lw, line);
 }
 /// Where something a click can land on was drawn.
-fn hit(app: &App, x: u16, y: u16, w: u16, h: u16, what: Hit) {
+pub(super) fn hit(app: &App, x: u16, y: u16, w: u16, h: u16, what: Hit) {
     app.hits.borrow_mut().push((Rect { x, y, width: w, height: h }, what));
 }
 
-fn actions(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, items: &[(&str, Hit)]) {
+pub(super) fn actions(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, items: &[(&str, Hit)]) {
     let mut at = x;
     for &(text, action) in items {
         let width = Line::from(text).width() as u16;
@@ -589,20 +589,6 @@ fn took(secs: i64) -> String {
     if secs < 60 { format!("{secs}s") } else { format!("{}m {}s", secs / 60, secs % 60) }
 }
 /// How long ago a time was, as the timeline says it.
-/// Which part of the past a time is in, as the sidebar heads its threads: now (this hour), today, yesterday,
-/// this week, earlier.
-pub fn when(at: &str) -> &'static str {
-    let Some(then) = crate::types::seconds(at) else { return "earlier" };
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    match (now - then).max(0) {
-        s if s < 3600 => "now",
-        s if s < 86400 => "today",
-        s if s < 2 * 86400 => "yesterday",
-        s if s < 7 * 86400 => "this week",
-        _ => "earlier",
-    }
-}
-
 /// How long ago, in three columns or fewer: now, 12m, 3h, 2d, 5w.
 pub(crate) fn age(at: &str) -> String {
     let Some(then) = crate::types::seconds(at) else { return String::new() };
@@ -3672,7 +3658,7 @@ fn sidebar_prefix(app: &App) -> String {
 
 /// Whether the left sidebar is open with enough room beside the thread.
 pub fn left_open(app: &App, width: u16) -> bool {
-    app.left && !app.dash && !app.is_koala() && width >= left_width(app, width) + 50 + if side_open(app, width) { side_w(app) } else { 0 }
+    app.left && !app.dash && !app.koala_welcome() && width >= left_width(app, width) + 50 + if side_open(app, width) { side_w(app) } else { 0 }
 }
 
 fn cell_prefix(span: &Span, mut left: usize) -> String {
@@ -3692,323 +3678,6 @@ pub(crate) fn sidebar_field(text: &str, cells: usize) -> String {
     let used = Span::raw(&out).width();
     out.push_str(&" ".repeat(cells.saturating_sub(used)));
     out
-}
-
-/// The left sidebar: the projects, then the open project's threads, the
-/// pinned first, each worktree's under it with its stack layer at its right, the subs of the thread in
-/// hand under it; the thread in hand lit, the picked row reversed while it has the keys.
-fn left_sidebar(app: &App, frame: &mut Frame) {
-    let full = frame.area();
-    let bottom = full.height.saturating_sub(1);
-    let drawer = !left_open(app, full.width);
-    let width = if drawer { full.width } else { left_width(app, full.width) };
-    let right = !drawer && app.layout.sidebar == crate::tui::Side::Right;
-    let start_x = if right { full.width - width - if side_open(app, full.width) { side_w(app) } else { 0 } } else { 0 };
-    if width < 8 || full.height < 5 {
-        frame.render_widget(app.keys.sidebar.hint(&app.keys, ratatui::crossterm::event::KeyCode::Esc, "back"), full);
-        return;
-    }
-    if !drawer {
-        frame.render_widget(ratatui::widgets::Clear, Rect { x: start_x, width, ..full });
-        let edge = if right { start_x } else { width - 1 };
-        for y in 0..=bottom {
-            put(frame, edge, y, 1, Line::styled("│", branch()));
-        }
-        hit(app, edge, 0, 1, bottom + 1, Hit::Edge(crate::Edge::Nav));
-    }
-    let pad = if width >= 40 { 4 } else { 2 };
-    let x = start_x + u16::from(right) + pad;
-    let w = width - 2 * pad;
-    let origin = x - 2; // the fold arrow and its hit area
-    let rows = app.left_rows();
-    let now = app.session.target().conversation;
-    let here = app.session.root.to_string_lossy().into_owned();
-    let current = if app.session.disconnected() { "" }
-        else if app.session.state.asks.is_some() || app.session.hook == "asks" { "ask" }
-        else if app.session.working() { "run" }
-        else if !app.session.pane().is_empty() { "open" } else { "" };
-    let activity = |h: &crate::types::ConversationHead| if h.id == now { current } else { h.activity };
-    let first_project = rows.iter().position(|r| matches!(r, crate::LeftRow::Project(_)));
-    // A place and its branch are one stop, even when they occupy two lines.
-    let first_row = if app.canvas_on() && full.height >= 16 { 2 } else { 1 };
-    let room = bottom.saturating_sub(first_row + 1) as usize;
-    let repo = app.world.as_ref().and_then(|m| m.worktrees.iter().find(|x| x.main)).map(|x| format!("{}.", x.name)).unwrap_or_default();
-    let places: Vec<_> = rows.iter().enumerate().map(|(i, row)| {
-        let crate::LeftRow::Wt(name, path, _) = row else { return None };
-        let m = app.world.as_ref()?;
-        let tree = m.here(path)?;
-        let label = tree.label.as_deref().unwrap_or_else(|| name.strip_prefix(&repo).unwrap_or(name));
-        let branch = tree.branch.as_str();
-        let stack = rows[i + 1..].iter().find(|r| !matches!(r, crate::LeftRow::LiveJob(_)));
-        let show = app.layout.branches && room > 1 && !app.folded_trees.contains(path) && !matches!(stack, Some(crate::LeftRow::Layer { .. }))
-            && !branch.is_empty() && branch != label && crate::alone::worktree_name(branch) != label;
-        Some((label, branch, show))
-    }).collect();
-    let fit = |end: usize| {
-        let mut left = room;
-        let mut first = end;
-        while first > 0 {
-            let height = if matches!(places[first - 1], Some((_, _, true))) { 2 } else { 1 };
-            if height > left { break; }
-            first -= 1;
-            left -= height;
-        }
-        first
-    };
-    let mut start = app.left_start.get().min(fit(rows.len()));
-    if let Some(at) = app.left_at.filter(|i| *i < rows.len())
-        .or_else(|| rows.iter().position(|r| matches!(r, crate::LeftRow::Thread(id) if *id == now)))
-        .or_else(|| rows.iter().position(|r| matches!(r, crate::LeftRow::Wt(_, p, _) if *p == here)))
-    {
-        start = start.min(at).max(fit(at + 1));
-    }
-    app.left_start.set(start);
-    let mut y = first_row;
-    // Walk the ancestors above the viewport too, so scrolling never changes a thread's depth.
-    let mut in_wt = 0;
-    let mut day = "";
-    let last_group = rows.iter().rposition(|r| matches!(r, crate::LeftRow::Day(..) | crate::LeftRow::Older(None, _)));
-    let guide = Style::new().fg(Color::Indexed(246));
-    let (fork, end, line, gap) = if w >= 32 { ("├─", "└─", "│  ", "   ") } else { ("├", "└", "│ ", "  ") };
-    let join = |last| if last { end } else { fork };
-    let rail = |last| if last { gap } else { line };
-    for (k, row) in rows.iter().enumerate().take(start + room) {
-        if y > bottom.saturating_sub(2) { break; }
-        match row {
-            crate::LeftRow::Head(_) => { in_wt = 0; day = ""; }
-            crate::LeftRow::Wt(_, _, depth) => { in_wt = depth + 1; day = ""; }
-            crate::LeftRow::Day(..) if in_wt > 0 => day = rail(Some(k) == last_group),
-            _ => {}
-        }
-        if k < start { continue; }
-        let last_thread = || !matches!(rows[k + 1..].iter().find(|r| !matches!(r, crate::LeftRow::Tab(_))),
-            Some(crate::LeftRow::Thread(_) | crate::LeftRow::Older(Some(_), _)));
-        let picked = app.left_at == Some(k);
-        let mut subtitle = None;
-        let l: Vec<Span> = match row {
-            crate::LeftRow::AllTrees => vec![Span::styled("‹ All worktrees", home_key().bold())],
-            crate::LeftRow::LiveJob(id) => {
-                let Some(j) = app.live_jobs.iter().find(|j| j.run.id == *id) else { continue };
-                let label = j.status.label();
-                let lead = format!("{}▸ ", "  ".repeat(in_wt.max(1)));
-                let room = (w as usize).saturating_sub(Span::raw(&lead).width() + label.len() + 2);
-                vec![Span::styled(lead, branch()), Span::raw(sidebar_field(&j.run.name, room)),
-                    Span::styled(format!("  {label}"), Style::new().fg(Color::Green))]
-            }
-            crate::LeftRow::Layer { branch: name, number, parent, current, .. } => {
-                let lead = format!("{}{} {number} ", "  ".repeat(in_wt), if *current { "●" } else { "│" });
-                let room = (w as usize).saturating_sub(shown(&lead));
-                let relation = if room < 15 { String::new() } else { parent.map_or_else(|| "  base".into(), |n| format!("  on #{n}")) };
-                let cells = room.saturating_sub(relation.len());
-                vec![Span::styled(lead, if *current { home_key().bold() } else { HOME_META }),
-                     Span::styled(sidebar_field(&middle(name, cells), cells), if *current { HOME_TEXT.bold() } else { HOME_TEXT }),
-                     Span::styled(relation, HOME_META)]
-            }
-            crate::LeftRow::StackMore(path, n) => {
-                let label = if app.expanded_stacks.contains(path) { "▴ Collapse stack".into() } else { format!("▾ Show all {n} branches") };
-                vec![Span::styled(format!("{}{label}", "  ".repeat(in_wt)), Style::new().fg(accent()))]
-            }
-            crate::LeftRow::Archived(n) => vec![Span::styled(format!("  Archived · {n}"), grey())],
-            crate::LeftRow::Day(t, n) => {
-                let open = !app.folded_days.contains(t);
-                let mut c = t.chars();
-                let title = c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default();
-                let lead = if in_wt > 0 { format!("{} ", join(Some(k) == last_group)) } else { String::new() };
-                vec![Span::styled(lead, guide), Span::styled(if open { "▾ " } else { "▸ " }, home_key().bold()),
-                     Span::styled(title, HOME_TEXT.bold()), Span::styled(format!("  {n}"), HOME_META)]
-            }
-            crate::LeftRow::Older(wt, n) => {
-                let pad = if wt.is_some() || in_wt > 0 { format!("{}{end} ", "  ".repeat(in_wt.saturating_sub(1))) } else { String::new() };
-                vec![Span::styled(cut(&format!("{pad}{n} older · ↵ more · {} to search", app.keys.shown("ctrl-k")), w as usize), HOME_META)]
-            }
-            crate::LeftRow::Head(t) => {
-                let title = t.to_uppercase();
-                let rule = "─".repeat((w as usize).saturating_sub(title.len() + 1));
-                vec![Span::styled(title, HOME_TEXT.bold()), Span::styled(format!(" {rule}"), branch())]
-            }
-            crate::LeftRow::Project(p) => {
-                let name = p.rsplit('/').next().unwrap_or(p).to_string();
-                let this = first_project == Some(k);
-                vec![Span::styled(if this { "● " } else { "  " }, Style::new().fg(accent())), Span::styled(cut(&name, w as usize - 2), if this { Style::new().bold() } else { grey() })]
-            }
-            crate::LeftRow::Wt(name, path, d) => {
-                let this = *path == here;
-                let icon = if app.folded_trees.contains(path) { "▸" } else { "▾" };
-                put(frame, origin, y, 1, Line::styled(icon, home_key().bold()));
-                let (name, branch_of, show_branch) = places[k].unwrap_or((name, "", false));
-                // in the stack in hand: to restack onto what moved under it, or landed
-                // landed goes unsaid: nothing to do there
-                let state = app.stack.iter().find(|l| l.branch == branch_of).filter(|_| app.stack.len() > 1).map(|l| if l.needs_restack { "restack" } else { "" }).unwrap_or_default();
-                // The active pane can start before its transcript appears.
-                let mut run = usize::from(this && current == "run");
-                let mut ask = usize::from(this && current == "ask");
-                for h in app.session.heads.iter().filter(|h| h.cwd == *path && h.id != now) {
-                    match h.activity { "ask" => ask += 1, "run" => run += 1, _ => {} }
-                }
-                let jobs = app.live_jobs.iter().filter(|j| j.run.wt == *path).count();
-                let mut status = String::new();
-                if ask > 0 { status += &format!("  {ask} ask"); }
-                if run > 0 { status += &format!("  {run} run"); }
-                if jobs > 0 { status += &format!("  {jobs} job{}", if jobs == 1 { "" } else { "s" }); }
-                if !state.is_empty() { status += "  restack"; }
-                if status.is_empty() && app.folded_trees.contains(path) {
-                    let n = app.session.heads.iter().filter(|h| h.cwd == *path && !app.archived.contains(&h.id) && !app.pinned.contains(&h.id)).count();
-                    if n > 0 { status = format!("  {n} chat{}", if n == 1 { "" } else { "s" }); }
-                }
-                // a layer under the one it is on, a corner joining them
-                let lead = if *d == 0 { String::new() } else { format!("{}└ ", "  ".repeat(d - 1)) };
-                let marker = if this { " ●" } else { "" };
-                let indent = 2 + lead.chars().count();
-                let space = (w as usize).saturating_sub(indent);
-                if show_branch {
-                    let short = if Span::raw(branch_of).width() > space {
-                        branch_of.rsplit('/').next().unwrap_or(branch_of)
-                    } else { branch_of };
-                    subtitle = Some(format!("{}{}", " ".repeat(indent), sidebar_field(short, space)));
-                }
-                let space = space.saturating_sub(marker.chars().count());
-                if space < status.len() + 8 {
-                    status.clear();
-                    if ask > 0 { status += &format!("  ?{ask}"); }
-                    if run > 0 { status += &format!("  ▶{run}"); }
-                    if jobs > 0 { status += &format!("  ▸{jobs}"); }
-                    if !state.is_empty() { status += "  !"; }
-                }
-                let n = space.saturating_sub(Span::raw(&status).width());
-                vec![
-                    Span::styled(lead, branch()),
-                    Span::styled("⑂ ", if this { Style::new().fg(accent()) } else { branch() }),
-                    Span::styled(sidebar_field(name, n), if this { Style::new().fg(accent()).bold() } else { Style::new().bold() }),
-                    Span::styled(marker, Style::new().fg(accent())),
-                    Span::styled(status, if ask > 0 || !state.is_empty() { Style::new().fg(Color::Yellow) } else if run + jobs > 0 { Style::new().fg(Color::Green) } else { grey() }),
-                ]
-            }
-            crate::LeftRow::Thread(id) => {
-                let Some(h) = app.session.heads.iter().find(|h| h.id == *id) else { continue };
-                let this = *id == now;
-                if this { put(frame, x - 1, y, 1, Line::styled("▌", home_key().bold())); }
-                let link = format!("{}{day}{} ", "  ".repeat(in_wt.saturating_sub(1)), join(last_thread()));
-                let mut l = vec![Span::styled(link, if this { home_key() } else { guide })];
-                // its agent's sign, as its answers are marked; its age at the right
-                // Kitty encodes the image id in the foreground colour. Keep the span intact.
-                let mark = agent_mark(&h.agent);
-                l.extend([mark, Span::raw(" ")]);
-                let (status, style) = match activity(h) {
-                    "ask" => ("ask".to_string(), Style::new().fg(Color::Yellow).bold()),
-                    "run" => ("run".to_string(), Style::new().fg(Color::Green).bold()),
-                    _ => (age(&h.active), HOME_META),
-                };
-                let n = (w as usize).saturating_sub(l.iter().map(Span::width).sum::<usize>() + 6);
-                l.push(Span::styled(sidebar_field(h.title(), n), if this { HOME_TEXT.bold() } else { HOME_TEXT }));
-                l.push(Span::styled(format!("  {status:>4}"), style));
-                l
-            }
-            crate::LeftRow::Tab(t) => {
-                let Some(tab) = app.session.tabs.get(*t) else { continue };
-                let last = *t + 1 == app.session.tabs.len();
-                let (mark, c) = match tab.state {
-                    "working" => ("◆", Color::Blue),
-                    "asks" => ("?", Color::Yellow),
-                    "done" => ("✓", Color::Green),
-                    "ended" => ("×", Color::Red),
-                    _ => ("◇", Color::DarkGray),
-                };
-                let selected = tab.pane == app.session.pane();
-                let mut line = vec![
-                    Span::styled(format!("{}{day}{}{} ", "  ".repeat(in_wt.saturating_sub(1)), rail(last_thread()), join(last)), guide),
-                    Span::styled(format!("{mark} "), Style::new().fg(c).bold()),
-                ];
-                line.extend(logo(&tab.agent));
-                let free = (w as usize).saturating_sub(line.iter().map(Span::width).sum());
-                line.push(Span::styled(middle(&tab.name, free), if selected { HOME_TEXT.bold() } else { HOME_TEXT }));
-                if tab.place.starts_with('@') && free > tab.name.len() + 2 {
-                    line.push(Span::styled(format!(" {}", cut(&tab.place, free - tab.name.len() - 1)), HOME_META));
-                }
-                line
-            }
-            crate::LeftRow::Pane(_, what) => vec![Span::styled("  ▢ ", Style::new().fg(Color::DarkGray)), Span::styled(cut(what, (w as usize).saturating_sub(4)), grey())],
-            crate::LeftRow::Remote { key, target, agent, name, .. } => {
-                let d = app.details.get(key);
-                let (mark, c) = if d.is_some_and(|d| d.asks.is_some() || d.sign_in) { ("?", Color::Yellow) }
-                    else if d.is_some_and(|d| d.working) { ("◆", Color::Blue) }
-                    else if app.finished.contains(key) { ("✓", Color::Green) }
-                    else { ("◇", Color::DarkGray) };
-                // the worktree's name cut, never where it runs
-                let (place, at) = target.rsplit_once('@').unwrap_or((target, ""));
-                let mut line = vec![Span::styled(format!("  {mark} "), Style::new().fg(c).bold())];
-                let (label, detail) = if name.is_empty() || name == agent {
-                    (place, format!("@{at} {agent}"))
-                } else {
-                    line.extend(logo(agent));
-                    (name.as_str(), format!(" @{at}"))
-                };
-                let room = (w as usize).saturating_sub(line.iter().map(Span::width).sum::<usize>() + shown(&detail));
-                line.extend([Span::raw(middle(label, room)), Span::styled(detail, HOME_META)]);
-                line
-            }
-            crate::LeftRow::Away(name, at) => {
-                let said = format!(" away · {}", seen(*at));
-                vec![Span::styled("  ○ ", grey()), Span::raw(sidebar_field(name, (w as usize).saturating_sub(4 + said.chars().count()))), Span::styled(said, HOME_META)]
-            }
-        };
-        let current = matches!(row, crate::LeftRow::Thread(id) if *id == now);
-        let shade = |line: Line<'static>| if picked { line.bg(HOME_SELECTED) } else if current { line.bg(YOURS) } else { line };
-        if !matches!(row, crate::LeftRow::Head(_)) {
-            hit(app, origin, y, w + 3, 1, Hit::Left(k));
-        }
-        put(frame, x, y, w, shade(Line::from(l)));
-        y += 1;
-        if let Some(text) = subtitle.filter(|_| y <= bottom.saturating_sub(2)) {
-            hit(app, origin, y, w + 3, 1, Hit::Left(k));
-            put(frame, x, y, w, shade(Line::styled(text, HOME_META)));
-            y += 1;
-        }
-    }
-    *app.drawn_left.borrow_mut() = rows;
-    let hide = app.keys.hint("prefix b", "hide");
-
-    let keys = &app.keys.sidebar;
-    let local = |c, title| keys.hint(&app.keys, ratatui::crossterm::event::KeyCode::Char(c), title);
-    let back = keys.hint(&app.keys, ratatui::crossterm::event::KeyCode::Esc, "back");
-    let close = local('q', "hide");
-    let trees = local('w', "trees");
-    let new = local('n', "new");
-    let focus = local('f', "focus");
-    let archive = local('a', "Archive");
-    let focused = app.left_at.is_some();
-    let projects = if focused { local('p', "projects") } else { app.keys.hint("ctrl-z p", "projects") };
-    let worktrees = if focused { trees } else { app.keys.hint("ctrl-z w", if w >= 30 { "worktrees" } else { "trees" }) };
-    let (projects, worktrees) = if shown(&projects) + shown(&worktrees) + 2 <= w as usize {
-        (projects, worktrees)
-    } else { ("Projects".into(), "Worktrees".into()) };
-    let controls = |frame: &mut Frame, y, items: &[(&str, Hit)]| {
-        let used = items.iter().map(|(s, _)| shown(s)).sum::<usize>();
-        let gap = if used + 4 * items.len().saturating_sub(1) <= w as usize { 4 } else { 2 };
-        let mut at = x;
-        for &(text, action) in items {
-            let n = shown(text) as u16;
-            if at + n > x + w { continue; }
-            let (key, label) = text.rsplit_once(' ').unwrap_or(("", text));
-            let mut line = Line::from(" ");
-            if !key.is_empty() { line.push_span(Span::styled(format!("{key} "), home_key().bold())); }
-            line.push_span(Span::styled(label, HOME_TEXT.bold()));
-            put(frame, at - 1, y, n + 2, line.bg(YOURS));
-            hit(app, at - 1, y, n + 2, 1, action);
-            at += n + gap;
-        }
-    };
-    controls(frame, 0, &[(&projects, Hit::Leader('p')), (&worktrees, Hit::Leader('w'))]);
-    let nav = app.keys.hint("prefix e", "focus");
-    let buttons: &[(&str, Hit)] = if drawer {
-        &[(&back, Hit::ToggleLeft), (&new, Hit::Leader('n')), (&focus, Hit::Leader('f'))]
-    } else if app.left_at.is_some_and(|i| matches!(app.drawn_left.borrow().get(i), Some(crate::LeftRow::Thread(_)))) {
-        &[(&archive, Hit::Archive), (&close, Hit::ToggleLeft)]
-    } else if app.left_at.is_some() {
-        &[(&new, Hit::Leader('n')), (&focus, Hit::Leader('f')), (&close, Hit::ToggleLeft)]
-    } else {
-        &[(&hide, Hit::ToggleLeft), (&nav, Hit::Leader('e'))]
-    };
-    controls(frame, bottom, buttons);
 }
 
 /// Whether an agent is at work, starting, or a recap being written: said at the bottom, not by the mallee up top.
@@ -5508,13 +5177,12 @@ fn dashboard(app: &App, frame: &mut Frame) {
     for (i, r) in rows.iter().enumerate().skip((app.dash_pick + 1).saturating_sub(fit)) {
         let on = i == app.dash_pick && !card;
         let d = app.details.get(&r.key).filter(|_| r.up);
-        let (mark, c) = match r.state {
-            "asks" => ("?".to_string(), Color::Yellow),
-            "working" => (spin().to_string(), Color::Blue),
-            "done" => ("✓".to_string(), Color::Green),
-            _ => ("·".to_string(), Color::DarkGray),
-        };
-        let mut right = logo(&r.agent);
+        let mut line = Line::from(logo(&r.agent));
+        if !r.agent.is_empty() {
+            line.push_span(crate::sidebar::inbox_mark(app, r));
+            line.push_span("  ");
+        }
+        let mut right = Vec::new();
         right.push(Span::styled(format!("{:<aw$}  ", r.agent), Style::new().fg(color(&r.agent))));
         if r.machine != "local" {
             right.push(Span::styled(format!("on {}  ", r.machine), if r.up { dim() } else { Style::new().fg(Color::Red) }));
@@ -5522,14 +5190,12 @@ fn dashboard(app: &App, frame: &mut Frame) {
         if !r.since.is_empty() { right.push(Span::styled(format!("{:>tw$}", ago(&r.since)), dim())); }
         let rw: usize = right.iter().map(|s| s.width()).sum();
         let about = d.map(|d| d.about.clone()).filter(|a| !a.is_empty()).unwrap_or_else(|| if r.agent.is_empty() { "no agent here".into() } else { r.line.clone() });
-        let nw = name_width.min((w as usize).saturating_sub(rw + 4));
+        let left = (w as usize).saturating_sub(rw + line.width() + 1);
+        let nw = name_width.min(left);
         let place = if r.here { format!("{} (here)", r.name) } else { r.name.clone() };
         let name = agent_place(r, &place, nw);
-        let line = Line::from(vec![
-            Span::styled(format!("{mark}  "), Style::new().fg(c)),
-            Span::styled(format!("{name}{}", " ".repeat(nw.saturating_sub(Span::raw(&name).width()))), if on { Style::new().bold() } else { Style::new() }),
-            Span::styled(cut(&about, (w as usize).saturating_sub(nw + rw + 6)), dim()),
-        ]);
+        line.push_span(Span::styled(sidebar_field(&name, nw), if on { Style::new().bold() } else { Style::new() }));
+        line.push_span(Span::styled(cut(&about, left.saturating_sub(nw + 2)), dim()));
         // what the line in hand opens to
         let mut body: Vec<Line<'static>> = Vec::new();
         if on {
@@ -5715,7 +5381,7 @@ pub fn draw(app: &mut App, frame: &mut Frame) {
 
 fn screen(app: &mut App, frame: &mut Frame) {
     if app.left_at.is_some() && !left_open(app, frame.area().width) {
-        return left_sidebar(app, frame);
+        return crate::sidebar::draw(app, frame);
     }
     screen_of(app, frame);
     let area = frame.area();
@@ -5725,7 +5391,7 @@ fn screen(app: &mut App, frame: &mut Frame) {
     }
     if let Some(menu) = &app.more { tools_menu(app, frame, menu); }
     if left_open(app, frame.area().width) {
-        left_sidebar(app, frame);
+        crate::sidebar::draw(app, frame);
     }
 }
 
