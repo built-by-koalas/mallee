@@ -36,6 +36,7 @@ flate2 = "1.1.11"
 argon2 = { version = "0.5.3", default-features = false, features = ["alloc", "password-hash", "zeroize"] }
 rpassword = "7"
 unicode-normalization = "0.1"
+ed25519-dalek = { version = "2.2.0", default-features = false, features = ["zeroize", "fast"] }
 
 [target.'cfg(target_env = "musl")'.dependencies]
 mimalloc = "0.1.52"

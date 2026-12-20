@@ -2,8 +2,12 @@
 use super::{
     Hello, MAX_BODY, Reply, Request, VERSION, checkpoint, decode, frame, head, line, open, record, send, valid,
 };
-use super::{auth, keychain};
+use super::{
+    auth, device,
+    keychain::{self, Forget},
+};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use ed25519_dalek::SigningKey;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, BufReader, IsTerminal, Read, Write};
@@ -29,24 +33,28 @@ impl<T: Into<String>> From<T> for SyncError {
     }
 }
 
-#[derive(Serialize, Deserialize, PartialEq)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Session {
-    origin: String,
-    user: auth::Identity,
-    token: String,
+    pub(super) origin: String,
+    pub(super) user: auth::Identity,
+    pub(super) token: String,
+    #[serde(skip)]
+    pub(super) key: Option<SigningKey>,
+    #[serde(skip)]
+    pub(super) new_key: bool,
 }
 
 fn hex(s: &str, size: usize) -> bool {
     s.len() == size && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn hello(input: &mut impl BufRead) -> Result<String, String> {
-    let Hello { relay, origin } = receive(input)?;
-    if relay != VERSION || !hex(&origin, 32) {
+fn hello(input: &mut impl BufRead) -> Result<Hello, String> {
+    let hello: Hello = receive(input)?;
+    if hello.relay != VERSION || !hex(&hello.origin, 32) || !hex(&hello.challenge, 64) {
         return Err("unsupported relay greeting".into());
     }
-    Ok(origin)
+    Ok(hello)
 }
 
 fn sign_in(req: Request, input: &mut impl BufRead, out: &mut impl Write) -> Result<Reply, String> {
@@ -59,22 +67,39 @@ fn sign_in(req: Request, input: &mut impl BufRead, out: &mut impl Write) -> Resu
 }
 
 impl Session {
+    /// Pass a data root for an existing OS-backed key, or None for an ephemeral device.
     pub fn login(
+        root: Option<&Path>,
         name: &str,
         password: impl FnOnce() -> Result<String, String>,
         input: &mut impl BufRead,
         out: &mut impl Write,
     ) -> Result<Self, String> {
-        let origin = hello(input)?;
+        let hello = hello(input)?;
         let password = password()?;
         match sign_in(Request::Login { name: name.into(), password }, input, out)? {
             Reply::Session { user, token }
                 if user.name == name && auth::name_ok(name) && hex(&user.account, 32) && hex(&token, 64) =>
             {
-                let session = Self { origin, user, token };
-                if !session.active() || session.user.expires > crate::notes::now() + auth::LIFETIME + 300 {
-                    session.revoke(input, out)?;
-                    return Err("invalid session expiry. Check the relay and client clocks".into());
+                let mut session = Self { origin: hello.origin.clone(), user, token, key: None, new_key: false };
+                let mut enroll = || -> Result<(), String> {
+                    if !session.active() || session.user.expires > crate::notes::now() + auth::LIFETIME + 300 {
+                        return Err("invalid session expiry. Check the relay and client clocks".into());
+                    }
+                    let saved = root.map(|p| keychain::device(p, &session)).transpose()?.flatten();
+                    session.new_key = saved.is_none();
+                    session.key = Some(match saved {
+                        Some(key) => key,
+                        None => SigningKey::from_bytes(&auth::random()?),
+                    });
+                    session.prove(&hello, input, out).map_err(|e| match e {
+                        SyncError::Refused => "relay device proof refused".into(),
+                        SyncError::Other(message) => message,
+                    })
+                };
+                if let Err(e) = enroll() {
+                    session.revoke(input, out).map_err(|_| format!("{e}. Remote session revocation unconfirmed"))?;
+                    return Err(e);
                 }
                 Ok(session)
             }
@@ -82,11 +107,26 @@ impl Session {
         }
     }
 
-    fn check_origin(&self, input: &mut impl BufRead) -> Result<(), String> {
-        if hello(input)? != self.origin {
+    fn check_origin(&self, input: &mut impl BufRead) -> Result<Hello, String> {
+        let hello = hello(input)?;
+        if hello.origin != self.origin {
             return Err("different relay; no credentials sent".into());
         }
-        Ok(())
+        Ok(hello)
+    }
+
+    fn prove(&self, hello: &Hello, input: &mut impl BufRead, out: &mut impl Write) -> Result<(), SyncError> {
+        let key = self.key.as_ref().ok_or("missing device key. Sign out and log in again")?;
+        send(out, &device::proof(hello, &self.user.account, &self.token, key))?;
+        match receive(input)? {
+            Reply::Ready => Ok(()),
+            Reply::Unauthorized => Err(SyncError::Refused),
+            _ => Err("unexpected relay proof reply".into()),
+        }
+    }
+
+    pub fn device(&self) -> Result<String, String> {
+        self.key.as_ref().map(device::public).ok_or_else(|| "missing device key".into())
     }
 
     pub(super) fn active(&self) -> bool {
@@ -94,11 +134,14 @@ impl Session {
         now > 0 && self.user.expires > now
     }
 
-    fn resume(&self, input: &mut impl BufRead, out: &mut impl Write) -> Result<(), SyncError> {
-        self.check_origin(input)?;
+    pub fn resume(&self, input: &mut impl BufRead, out: &mut impl Write) -> Result<(), SyncError> {
+        if self.key.is_none() {
+            return Err("missing device key. Sign out and log in again".into());
+        }
+        let hello = self.check_origin(input)?;
         send(out, &Request::Whoami { token: self.token.clone() })?;
         match receive(input)? {
-            Reply::Identity { user } if user == self.user && self.active() => Ok(()),
+            Reply::Identity { user } if user == self.user && self.active() => self.prove(&hello, input, out),
             Reply::Identity { user } if user == self.user => Err("session expired locally. Check your clock".into()),
             Reply::Unauthorized => Err(SyncError::Refused),
             _ => Err("relay identity does not match session".into()),
@@ -136,7 +179,7 @@ impl Session {
     }
 
     fn copy_name(&self, log: &str) -> Result<String, String> {
-        if !self.active() || !hex(&self.origin, 32) || !hex(&self.user.account, 32) {
+        if self.key.is_none() || !self.active() || !hex(&self.origin, 32) || !hex(&self.user.account, 32) {
             return Err(DENIED.into());
         }
         if !valid(log) {
@@ -383,21 +426,26 @@ fn exchange(
             }
         }
         (["login", name], None) => {
-            let session = Session::login(name, || password(name, from_stdin), input, out)?;
+            let session = Session::login(Some(root), name, || password(name, from_stdin), input, out)?;
             if let Err(e) = keychain::save(root, &session) {
                 session.revoke(input, out).map_err(|_| format!("{e}. Remote session revocation unconfirmed"))?;
                 return Err(e);
             }
             Ok(format!("signed in as {name}"))
         }
-        (["logout"], Some(session)) => {
+        (["logout", ..], Some(session)) => {
             session.check_origin(input)?;
             session.revoke(input, out)?;
-            keychain::forget(root, Some(&session))?;
+            keychain::forget(
+                root,
+                Some(&session),
+                if args.ends_with(&["--forget-device"]) { Forget::Device } else { Forget::Session },
+            )?;
             Ok("signed out".into())
         }
         (_, Some(session)) => {
             let result = match args {
+                ["device"] => session.resume(input, out).and_then(|()| session.device().map_err(Into::into)),
                 ["whoami"] => session.resume(input, out).map(|()| session.user.name.clone()),
                 ["sync", log] => session.sync(root, log, input, out).map(|()| String::new()),
                 _ => Err(super::HELP.into()),
@@ -405,7 +453,7 @@ fn exchange(
             match result {
                 Ok(message) => Ok(message),
                 Err(SyncError::Refused) => {
-                    keychain::forget(root, Some(&session))?;
+                    keychain::forget(root, Some(&session), Forget::Session)?;
                     Err(DENIED.into())
                 }
                 Err(SyncError::Other(e)) => Err(e),
@@ -419,8 +467,11 @@ pub(super) fn run(root: &Path, args: &[&str]) -> Result<(), String> {
     let (args, stdio, from_stdin) = match args {
         ["login" | "signup", _, "--password-stdin"] => (&args[..2], false, true),
         ["login" | "signup" | "sync", _, "--stdio"] => (&args[..2], true, false),
-        ["whoami" | "logout", "--stdio"] => (&args[..1], true, false),
-        ["login" | "signup" | "sync", _] | ["whoami" | "logout"] => (args, false, false),
+        ["logout", "--forget-device", "--stdio"] => (&args[..2], true, false),
+        ["whoami" | "device" | "logout", "--stdio"] => (&args[..1], true, false),
+        ["login" | "signup" | "sync", _] | ["whoami" | "device" | "logout"] | ["logout", "--forget-device"] => {
+            (args, false, false)
+        }
         _ => return Err(super::HELP.into()),
     };
     // A signed-out command must not start a local server and create an empty store.
@@ -430,7 +481,8 @@ pub(super) fn run(root: &Path, args: &[&str]) -> Result<(), String> {
             None
         }
         "signup" => None,
-        _ => Some(keychain::load(root)?),
+        "logout" => Some(keychain::load(root)?),
+        _ => Some(keychain::load_with_device(root)?),
     };
     if stdio {
         let message = exchange(root, args, session, false, &mut io::stdin().lock(), &mut io::stdout().lock())?;

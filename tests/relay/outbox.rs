@@ -37,6 +37,9 @@ fn a_concurrent_sync_must_recheck_the_new_prefix_before_publishing_to_a_restore(
         let resume = server.request(&requests.next().unwrap().unwrap());
         assert_eq!(resume["op"], "identity");
         writeln!(wire, "{resume}").unwrap();
+        let ready = server.request(&requests.next().unwrap().unwrap());
+        assert_eq!(ready["op"], "ready");
+        writeln!(wire, "{ready}").unwrap();
         let request = requests.next().unwrap().unwrap();
         let empty = server.request(&request);
         assert_eq!(empty, json!({"op":"end","log":"l","seq":0}));
@@ -91,7 +94,7 @@ fn reading_a_missing_copy_creates_nothing_and_a_wrong_version_is_refused() {
     assert!(!data.root().join("relay").exists());
     queue(data, "draft", b"waiting");
     let db = local(data);
-    assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0)).unwrap(), 2);
+    assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0)).unwrap(), 3);
     db.pragma_update(None, "user_version", 920).unwrap();
     assert!(data.session.read(data.root(), "l", &mut vec![]).unwrap_err().contains("relay schema"));
 }
@@ -247,4 +250,20 @@ fn a_bad_replay_terminator_cannot_commit_the_buffered_batch() {
         assert!(!data.scripted("l", input.as_bytes()).0);
         assert_eq!(read(data)[0]["seq"], 0);
     }
+}
+
+#[test]
+fn device_upgrade_keeps_the_local_copy_and_pending_bytes() {
+    let s = Server::new();
+    let a = &s.ada;
+    queue(a, "one", b"committed");
+    sync(a, &s);
+    queue(a, "two", b"pending");
+    let db = local(a);
+    db.pragma_update(None, "user_version", 2).unwrap();
+    assert_eq!(read(a)[0]["id"], "one");
+    assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 3);
+    assert_eq!(db.query_row("SELECT body FROM outbox", [], |r| r.get::<_, Vec<u8>>(0)).unwrap(), b"pending");
+    sync(a, &s);
+    assert_eq!(read(a)[1]["id"], "two");
 }

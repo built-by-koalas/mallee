@@ -147,8 +147,10 @@ The relay creates a private `relay/` directory on first use. It must be owned by
 effective user with mode 0700. Use a trusted data root on a local filesystem that supports
 SQLite WAL. Startup refuses a linked `mallee/` or `relay/` directory and verifies WAL mode.
 The parent `mallee/` must have the same owner and cannot be group- or world-writable.
-Storage schema 2 uses full SHA-256 checkpoints. A different version or an unversioned,
-nonempty database is refused. Keep the old store and use a fresh data directory for this pilot.
+Stop older workers before upgrading. Schema 3 keeps schema 2 accounts and data but revokes
+old sessions. Clear the earlier credential with `mallee relay logout` (or `logout --local`
+if the relay is unreachable) and sign in again. Older unscoped or unversioned stores are
+refused. Keep them separate and use a fresh data directory for this pilot.
 **Use synthetic data only.** All signed-in accounts on a relay can access every log.
 The server stores the bytes you submit. Content encryption and thread permissions come later.
 Anyone with shell access as the service user can read its files, so use a dedicated user
@@ -160,8 +162,10 @@ and restrict its SSH keys to the relay command before admitting other people.
 | --- | --- |
 | `mallee relay signup <name>` | Register on this relay. Start with a lowercase ASCII letter, then use lowercase letters, digits, `-` or `_` (32 characters total). |
 | `mallee relay login <name>` | Prompt without echo and save a 24-hour session in macOS Keychain or the Linux user keyring. |
-| `mallee relay whoami` | Check the session with the relay and print the account name. |
+| `mallee relay whoami` | Check the session and device with the relay and print the account name. |
+| `mallee relay device` | Print this account's verified device public key. |
 | `mallee relay logout` | Revoke this session, then forget the token. Retry on the original relay if disconnected. |
+| `mallee relay logout --forget-device` | Also erase this device's local signing key. The next login uses a new key. |
 
 By default these commands and `sync` start the local relay over private pipes. For a remote
 relay add `--stdio` to each one and connect both directions over trusted transport as below.
@@ -181,9 +185,19 @@ fallback for a locked or missing keychain. Linux may forget the key on reboot or
 last process exits. Sign in again to resume work. The server stores only a SHA-256 digest
 of each random 256-bit token and checks expiry and revocation even on an open connection.
 
+The first login generates an Ed25519 device key per local data root, relay and account.
+Its private key stays in a separate OS keychain entry across ordinary logout and login.
+A password alone lets someone enroll a new key in this experiment. The proof prevents
+use of a copied token without its matching key. It does not encrypt posts.
+If the relay is gone, `logout --local --forget-device` can also remove a key after
+sign-out when only one key remains. With several keys, sign in to select the account.
+Use `logout --local --forget-all-devices` only to erase every local device key for this
+data root, including after keychain corruption. Neither local command revokes a remote token.
+
 ### Stdio protocol
 
-The greeting is `{"relay":3,"origin":"<32 lowercase hex digits>"}`. Send one JSON object per
+The greeting is `{"relay":4,"origin":"<32 lowercase hex digits>","challenge":"<64 lowercase hex digits>"}`.
+Send one JSON object per
 line and read its full reply before sending another. Log and event IDs are 1–128 visible ASCII
 characters without spaces. The body is standard base64 for up to 64 KiB of arbitrary bytes.
 Each line including its newline fits in 96 KiB.
@@ -191,11 +205,18 @@ Each line including its newline fits in 96 KiB.
 | Request | Reply |
 | --- | --- |
 | `{"op":"signup","name":"ada","password":"<secret>"}` | `{"op":"registered"}`. Sign in separately. |
-| `{"op":"login","name":"ada","password":"<secret>"}` | `session` with a secret `token` and `user` containing immutable `account`, `name` and Unix `expires` in seconds. Binds this pipe. |
-| `{"op":"whoami","token":"<secret>"}` | `identity` with `user`. Resumes the session on a fresh pipe. |
+| `{"op":"login","name":"ada","password":"<secret>"}` | `session` with a secret `token` and `user` containing immutable `account`, `name` and Unix `expires` in seconds. Follow with device proof. |
+| `{"op":"whoami","token":"<secret>"}` | `identity` with `user`. Follow with device proof on this fresh pipe. |
+| `{"op":"prove","device":"<public key>","signature":"<signature>"}` | `ready` authorizes the pipe. A failed or repeated proof returns `unauthorized`. |
 | `{"op":"logout","token":"<secret>"}` | `{"op":"loggedout"}` even if already revoked. |
 | `{"op":"append","log":"a","id":"z","body":"AP8K"}` | `{"op":"stored","log":"a","id":"z","seq":1}` after commit. Retrying the same bytes returns the same sequence. Different bytes under that ID return `{"op":"conflict"}`. |
 | `{"op":"read","log":"a","after":0}` | One `{"op":"event","log":"a","id":"z","seq":1,"body":"AP8K"}` per event strictly after the cursor, then `{"op":"end","log":"a","seq":1}` at the snapshot's end. A cursor past that end returns `{"op":"ahead"}`. |
+
+Use one proof per pipe. Sign the ASCII strings `mallee-device-v1`, origin, challenge,
+account ID, SHA-256 of the token as lowercase hex, and public key, in that order with
+one zero byte between fields. Encode the Ed25519 public key and signature with unpadded
+URL-safe base64. A login token becomes usable only after proof on that pipe. A later `whoami`
+requires that same key for proof. Any new authentication clears the previous binding.
 
 Each log counts from 1. Read again from the last contiguous sequence to catch later writes.
 Before authentication, after expiry or after logout, reads and appends return `unauthorized`.
@@ -259,7 +280,7 @@ Client status goes to stderr in this mode.
   printf demo | mallee relay queue sample first
   relay_exchange sync sample
   mallee relay read sample
-  relay_exchange logout
+  relay_exchange logout --forget-device
 )
 ```
 

@@ -26,7 +26,7 @@ fn expired_sessions_cannot_identify_append_or_replay_even_on_an_open_pipe() {
     let mut pipe = s.pipe();
     let key = s.ada.credentials();
     let resume = json!({"op":"whoami","token":key["token"]});
-    assert_eq!(pipe.request(&resume.to_string())["op"], "identity");
+    assert_eq!(pipe.request(READ)["op"], "end");
     s.db().execute("UPDATE sessions SET expires=unixepoch()", []).unwrap();
     for line in [READ, POST] {
         assert_eq!(pipe.request(line), json!({"op":"unauthorized"}));
@@ -40,8 +40,9 @@ fn expired_sessions_cannot_identify_append_or_replay_even_on_an_open_pipe() {
 fn logout_revokes_only_that_session_and_failed_reauthentication_clears_the_pipe() {
     let s = Server::new();
     let key = s.ada.credentials();
-    let mut pipe = s.pipe();
-    let second = pipe.request(&json!({"op":"login","name":"ada","password":PASSWORD}).to_string());
+    let other = Client::login(s.path(), "ada");
+    let mut pipe = other.pipe(s.path());
+    let second = other.credentials();
     assert!(second["token"].is_string() && second["token"] != key["token"]);
     assert_eq!(pipe.request(READ)["op"], "end");
     assert_eq!(call(s.path(), json!({"op":"logout","token":second["token"]}))["op"], "loggedout");
@@ -148,7 +149,6 @@ fn logout_stops_a_slow_replay_before_the_next_unbuffered_event() {
         .unwrap();
     let mut pipe = s.pipe();
     let token = &s.ada.credentials()["token"];
-    assert_eq!(pipe.request(&json!({"op":"whoami","token":token}).to_string())["op"], "identity");
     assert_eq!(pipe.request(READ)["op"], "event");
     assert_eq!(call(s.path(), json!({"op":"logout","token":token}))["op"], "loggedout");
     let mut received = 1;
@@ -190,7 +190,8 @@ fn a_bad_greeting_never_prompts_and_a_multiline_password_is_never_truncated() {
     let mut output = Vec::new();
     let mut old = &b"{\"relay\":1}\n"[..];
     assert!(
-        mallee::relay::client::Session::login("ada", || panic!("password requested"), &mut old, &mut output).is_err()
+        mallee::relay::client::Session::login(None, "ada", || panic!("password requested"), &mut old, &mut output)
+            .is_err()
     );
     assert!(output.is_empty());
     let dir = tempfile::tempdir().unwrap();
@@ -233,7 +234,7 @@ fn native_keychain_cli_lifecycle() {
     struct Local(tempfile::TempDir);
     impl Drop for Local {
         fn drop(&mut self) {
-            let _ = relay(self.0.path()).args(["logout", "--local"]).output();
+            let _ = relay(self.0.path()).args(["logout", "--local", "--forget-all-devices"]).output();
         }
     }
     let local = Local(tempfile::tempdir().unwrap());
@@ -244,10 +245,13 @@ fn native_keychain_cli_lifecycle() {
     assert!(cli(&["signup", "ada", "--password-stdin"], PASSWORD.as_bytes()).status.success());
     assert!(login());
     assert_eq!(whoami().stdout, b"ada\n");
+    let key = cli(&["device"], b"").stdout;
+    assert_eq!(key.len(), 44);
     let duplicate = cli(&["login", "ada", "--stdio"], b"");
     assert!(!duplicate.status.success());
     assert!(String::from_utf8_lossy(&duplicate.stderr).contains("already signed in"));
-    let wrong = cli(&["logout", "--stdio"], b"{\"relay\":3,\"origin\":\"00000000000000000000000000000000\"}\n");
+    let wrong_hello = json!({"relay":4,"origin":"0".repeat(32),"challenge":"0".repeat(64)});
+    let wrong = cli(&["logout", "--stdio"], format!("{wrong_hello}\n").as_bytes());
     assert!(!wrong.status.success() && wrong.stdout.is_empty());
     assert_eq!(whoami().stdout, b"ada\n");
     let db = Connection::open(dir.join("mallee/relay/relay.db")).unwrap();
@@ -256,12 +260,19 @@ fn native_keychain_cli_lifecycle() {
     assert!(cli(&["logout", "--local"], b"").status.success());
     assert!(!whoami().status.success());
     assert_eq!(sessions(), 1);
+    assert!(cli(&["logout", "--local", "--forget-device"], b"").status.success());
     assert!(login());
+    let replacement = cli(&["device"], b"").stdout;
+    assert_ne!(replacement, key);
     db.execute("DELETE FROM sessions", []).unwrap();
     assert!(!whoami().status.success());
     assert!(!cli(&["read", "l"], b"").status.success());
     assert!(login());
-    assert!(cli(&["logout"], b"").status.success());
+    assert_eq!(replacement, cli(&["device"], b"").stdout);
+    assert!(cli(&["logout", "--forget-device"], b"").status.success());
+    assert!(login());
+    assert_ne!(replacement, cli(&["device"], b"").stdout);
+    assert!(cli(&["logout", "--forget-device"], b"").status.success());
     assert_eq!(sessions(), 0);
     assert!(!whoami().status.success());
 }

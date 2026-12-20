@@ -9,14 +9,17 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 
 mod auth;
 pub mod client;
+mod device;
 mod keychain;
 
 const HELP: &str = "mallee relay serve --stdio
 mallee relay signup <name> [--stdio]   create a Mallee account
 mallee relay login <name> [--stdio]    store a session in the OS keychain
 mallee relay whoami [--stdio]          check the live session
+mallee relay device [--stdio]          show the proven device public key
 mallee relay logout [--stdio]          revoke and forget the session
-mallee relay logout --local            forget locally without revoking the remote session
+mallee relay logout --forget-device [--stdio]   also erase this local device key
+mallee relay logout --local [--forget-device | --forget-all-devices]   forget without remote revocation
 mallee relay queue <log> <id>     queue raw bytes from stdin
 mallee relay sync <log> [--stdio] exchange JSON lines with a relay until caught up
 mallee relay read <log>           read the local committed copy
@@ -24,8 +27,8 @@ Log and event IDs must be 1–128 visible ASCII characters without spaces.
 Without --stdio, connect to the local relay. Passwords are prompted on the terminal.
 Local signup and login can read a single password from a pipe with --password-stdin.
 Experimental. No thread permissions or content encryption. Use synthetic data only.";
-const VERSION: u8 = 3;
-const SCHEMA: i64 = 2;
+const VERSION: u8 = 4;
+const SCHEMA: i64 = 3;
 const MAX_BODY: usize = 64 * 1024;
 const MAX_FRAME: u64 = 96 * 1024; // base64 plus the JSON envelope, including the newline
 
@@ -34,6 +37,7 @@ const MAX_FRAME: u64 = 96 * 1024; // base64 plus the JSON envelope, including th
 struct Hello {
     relay: u8,
     origin: String,
+    challenge: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -53,6 +57,10 @@ enum Request {
     Logout {
         token: String,
     },
+    Prove {
+        device: String,
+        signature: String,
+    },
     Append {
         log: String,
         id: String,
@@ -69,6 +77,7 @@ enum Request {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 enum Reply {
+    Ready,
     Registered,
     Session { token: String, user: auth::Identity },
     Identity { user: auth::Identity },
@@ -140,24 +149,30 @@ fn open(root: &std::path::Path, name: &str, schema: &str) -> Result<Connection, 
         && db
             .query_row("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)", [], |r| r.get::<_, bool>(0))
             .map_err(|e| e.to_string())?;
-    if !fresh && version != SCHEMA {
+    if !fresh && !(2..=SCHEMA).contains(&version) {
         return Err(format!(
             "unsupported relay schema {version} in {name} (expected {SCHEMA}). Use a matching build or a fresh data directory"
         ));
     }
     require_wal(&db)?;
     db.pragma_update(None, "synchronous", "FULL").map_err(|e| e.to_string())?;
-    if fresh {
+    if version != SCHEMA {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
-        tx.execute_batch(
-            "CREATE TABLE events(
+        if fresh {
+            tx.execute_batch(
+                "CREATE TABLE events(
                 log TEXT NOT NULL, seq INTEGER NOT NULL CHECK(seq>0), id TEXT NOT NULL,
                 body BLOB NOT NULL, digest TEXT NOT NULL CHECK(length(digest)=64),
                 PRIMARY KEY(log, seq), UNIQUE(log, id)
             );",
-        )
-        .map_err(|e| e.to_string())?;
-        tx.execute_batch(schema).map_err(|e| e.to_string())?;
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute_batch(schema).map_err(|e| e.to_string())?;
+        } else if version == 2 && name == "relay.db" {
+            // Passwords and the relay ID survive. Existing bearer tokens have no device binding.
+            tx.execute_batch("ALTER TABLE sessions ADD COLUMN device TEXT; DELETE FROM sessions;")
+                .map_err(|e| e.to_string())?;
+        }
         tx.pragma_update(None, "user_version", SCHEMA).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
     }
@@ -297,7 +312,10 @@ fn serve(db: &mut Connection, input: &mut impl BufRead, out: &mut impl Write) ->
     db.pragma_update(None, "foreign_keys", true).map_err(|e| e.to_string())?;
     let origin =
         db.query_row("SELECT origin FROM relay WHERE id=1", [], |row| row.get(0)).map_err(|e| e.to_string())?;
-    send(out, &Hello { relay: VERSION, origin })?;
+    let hello = Hello { relay: VERSION, origin, challenge: crate::hex(&auth::random::<32>()?) };
+    send(out, &hello)?;
+    let mut challenge = Some(hello);
+    let mut pending: Option<auth::Pending> = None;
     let mut binding = None;
     while let Some(bytes) = line(input)? {
         let allowed = || auth::current(db, &binding).map(|id| id.is_some()).map_err(|e| e.to_string());
@@ -305,7 +323,19 @@ fn serve(db: &mut Connection, input: &mut impl BufRead, out: &mut impl Write) ->
             None => {
                 // A malformed reauthentication must not leave the previous account bound.
                 binding = None;
+                pending = None;
                 Reply::Invalid
+            }
+            Some(Request::Prove { device, signature }) => {
+                binding = None;
+                if let (Some(hello), Some(session)) = (challenge.take(), pending.take())
+                    && device::verify(db, &hello, &session, &device, &signature).map_err(|e| e.to_string())?
+                {
+                    binding = Some(session.digest);
+                    Reply::Ready
+                } else {
+                    Reply::Unauthorized
+                }
             }
             Some(Request::Append { .. } | Request::Read { .. }) if !allowed()? => Reply::Unauthorized,
             Some(Request::Append { log, id, body }) if valid(&log) && valid(&id) => match decode(&body) {
@@ -320,7 +350,10 @@ fn serve(db: &mut Connection, input: &mut impl BufRead, out: &mut impl Write) ->
             Some(
                 req
                 @ (Request::Signup { .. } | Request::Login { .. } | Request::Whoami { .. } | Request::Logout { .. }),
-            ) => auth::handle(db, &mut binding, req)?,
+            ) => {
+                binding = None;
+                auth::handle(db, &mut pending, req)?
+            }
             _ => Reply::Invalid,
         };
         send(out, &reply)?;
@@ -345,15 +378,20 @@ pub fn run(args: &[String]) -> Result<(), String> {
         ["serve", "--stdio"] => {
             serve(&mut open(&root, "relay.db", auth::SCHEMA)?, &mut io::stdin().lock(), &mut io::stdout().lock())
         }
-        ["logout", "--local"] => {
-            keychain::forget(&root, None)?;
+        ["logout", "--local"] | ["logout", "--local", "--forget-device" | "--forget-all-devices"] => {
+            let what = match args.get(2) {
+                Some(&"--forget-all-devices") => keychain::Forget::AllDevices,
+                Some(_) => keychain::Forget::Device,
+                None => keychain::Forget::Session,
+            };
+            keychain::forget(&root, None, what)?;
             eprintln!("Local session cleared. A remote token may remain valid until it expires.");
             Ok(())
         }
         ["queue" | "sync" | "read", log, ..] if !valid(log) => Err(format!("invalid relay log ID\n{HELP}")),
         ["queue", _, id] if !valid(id) => Err(format!("invalid relay event ID\n{HELP}")),
-        ["queue", log, id] => keychain::load(&root)?.queue(&root, log, id, io::stdin().lock()),
-        ["read", log] => keychain::load(&root)?.read(&root, log, &mut io::stdout().lock()),
+        ["queue", log, id] => keychain::load_with_device(&root)?.queue(&root, log, id, io::stdin().lock()),
+        ["read", log] => keychain::load_with_device(&root)?.read(&root, log, &mut io::stdout().lock()),
         _ => client::run(&root, &args),
     }
 }

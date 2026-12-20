@@ -32,7 +32,7 @@ fn raw(data: &Path, input: &str) -> Vec<Value> {
     let text = String::from_utf8(result.stdout).unwrap();
     let mut lines = text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap());
     let hello = lines.next().unwrap();
-    assert_eq!(hello["relay"], 3);
+    assert_eq!(hello["relay"], 4);
     assert_eq!(hello["origin"].as_str().unwrap().len(), 32);
     lines.collect()
 }
@@ -80,6 +80,7 @@ impl Client {
     fn login(dir: &Path, name: &str) -> Self {
         let mut p = Pipe::open(dir);
         let session = mallee::relay::client::Session::login(
+            None,
             name,
             || Ok(PASSWORD.into()),
             &mut p.output,
@@ -88,6 +89,12 @@ impl Client {
         .unwrap();
         Self { home: tempfile::tempdir().unwrap(), session }
     }
+    fn pipe(&self, dir: &Path) -> Pipe {
+        let mut p = Pipe::open(dir);
+        self.session.resume(&mut p.output, p.child.stdin.as_mut().unwrap()).unwrap();
+        p
+    }
+
     fn credentials(&self) -> Value {
         serde_json::to_value(&self.session).unwrap()
     }
@@ -105,15 +112,17 @@ impl Client {
     // Send a scripted suffix after a matching handshake. Never include the whoami token in an assertion.
     fn scripted_result(&self, log: &str, tail: &[u8]) -> (Result<(), mallee::relay::client::SyncError>, Vec<Value>) {
         let key = self.credentials();
-        let hello = json!({"relay":3,"origin":key["origin"]});
+        let hello = json!({"relay":4,"origin":key["origin"],"challenge":"0".repeat(64)});
         let user = json!({"op":"identity","user":key["user"]});
-        let mut input = format!("{hello}\n{user}\n").into_bytes();
+        let ready = json!({"op":"ready"});
+        let mut input = format!("{hello}\n{user}\n{ready}\n").into_bytes();
         input.extend_from_slice(tail);
         let mut out = vec![];
         let result = self.session.sync(self.root(), log, &mut &input[..], &mut out);
         let lines = String::from_utf8(out).unwrap();
         let mut requests = lines.lines().map(|line| serde_json::from_str::<Value>(line).unwrap());
         assert_eq!(requests.next().unwrap()["op"], "whoami");
+        assert_eq!(requests.next().unwrap()["op"], "prove");
         (result, requests.collect())
     }
 }
@@ -152,17 +161,23 @@ impl Server {
         Self { ada: Client::login(dir.path(), "ada"), dir }
     }
     fn pipe(&self) -> Pipe {
-        let mut pipe = Pipe::open(self.path());
-        assert_eq!(pipe.receive()["origin"], self.ada.credentials()["origin"]);
-        pipe
+        self.ada.pipe(self.path())
     }
     fn serve(&self, input: &str) -> Vec<Value> {
-        let resume = json!({"op":"whoami","token":self.ada.credentials()["token"]});
-        let mut replies = raw(self.path(), &format!("{resume}\n{input}"));
-        assert_eq!(replies.remove(0)["op"], "identity");
-        replies
+        use std::io::BufRead;
+        let mut p = self.pipe();
+        let mut stdin = p.child.stdin.take().unwrap();
+        let rows = std::thread::scope(|scope| {
+            scope.spawn(move || stdin.write_all(input.as_bytes()).unwrap());
+            (&mut p.output).lines().map(|l| serde_json::from_str(&l.unwrap()).unwrap()).collect()
+        });
+        assert!(p.child.wait().unwrap().success());
+        rows
     }
 }
+
+#[path = "relay/device.rs"]
+mod device;
 
 #[path = "relay/login.rs"]
 mod login;
@@ -488,6 +503,7 @@ fn an_invalid_peer_cannot_advance_the_cursor_or_erase_the_queue() {
         "[1]\n",
         "{\"relay\":2}\n",
         "{\"relay\":3,\"origin\":\"00000000000000000000000000000000\"}\n",
+        "{\"relay\":4,\"origin\":\"00000000000000000000000000000000\",\"challenge\":\"0000000000000000000000000000000000000000000000000000000000000000\"}\n",
     ] {
         let mut out = vec![];
         assert!(data.session.sync(data.root(), "l", &mut hello.as_bytes(), &mut out).is_err() && out.is_empty());
