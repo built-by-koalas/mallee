@@ -1314,16 +1314,18 @@ impl Session {
         let _input = mux::input(&target.pane)?;
         target.check_input()?;
         let screen = mux::capture(&target.pane);
+        let hook = mux::tagged(&target.pane, "state");
+        let interrupted = self.agent == "codex" && self.stopped.is_some() && codex_status(&screen).1;
         if self.busy || self.state.asks.is_some() || self.state.sign_in || self.first.is_some()
-            || matches!(mux::tagged(&target.pane, "state").as_str(), "asks" | "busy")
+            || hook == "asks" || (hook == "busy" && !interrupted)
             || detail_of(&self.agent, &screen).working
             || screen.trim().is_empty() || asks::on_pane(&target.pane, &self.agent, &screen).is_some()
             || live::sign_in(&screen) || (self.agent == "codex" && codex_locked(&screen))
             || words.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
             return Err("Check the active koala and any pending question before sending.".into());
         }
-        tmux::check_phone_prompt(&self.agent, &screen)?;
-        mux::say_locked(&target.pane, &self.agent, words)?;
+        tmux::check_phone_input(&target.pane, &self.agent, &screen)?;
+        mux::under().say(&target.pane, &self.agent, words)?;
         self.record_send(words, None, false);
         Ok(())
     }
@@ -1977,8 +1979,7 @@ impl Session {
                         || (!detail.working && mux::tagged(&t.pane, "state") != "busy") {
                         return Err("This koala is no longer working.".into());
                     }
-                    tmux::check_draft(&t.pane, &t.agent)?;
-                    tmux::check_phone_prompt(&t.agent, &screen)?;
+                    tmux::check_phone_input(&t.pane, &t.agent, &screen)?;
                 }
                 mux::keys(&t.pane, keys)
             };

@@ -74,13 +74,20 @@ pub(crate) fn check_unattached(pane: &str) -> Result<(), String> {
     if found { Ok(()) } else { Err("The koala is no longer running.".into()) }
 }
 
-/// A draft can survive detaching the terminal. For the other agents require their
-/// empty input area, including every continuation line.
-pub(crate) fn check_phone_prompt(agent: &str, screen: &str) -> Result<(), String> {
+/// A draft can survive detaching the terminal. Dim suggestions need the styled capture.
+pub(crate) fn check_phone_input(pane: &str, agent: &str, screen: &str) -> Result<(), String> {
+    if matches!(agent, "claude" | "codex") {
+        check_phone_prompt(agent, &run(&["capture-pane", "-p", "-e", "-t", pane])?)
+    } else {
+        check_phone_prompt(agent, screen)
+    }
+}
+
+fn check_phone_prompt(agent: &str, screen: &str) -> Result<(), String> {
     let mut lines = screen.trim_end().lines().rev().map(str::trim);
     let rule = |s: &&str| s.starts_with("────") || s.starts_with("━━━━");
     let empty = match agent {
-        "claude" | "codex" => true, // check_draft reads their style attributes.
+        "claude" | "codex" => draft(screen) == Some(false),
         "pi" | "agy" => {
             if lines.find(rule).is_none() { return Err("Check the input in Terminal.".into()); }
             let mut box_lines = lines.by_ref().take_while(|l| !rule(l)).peekable();
@@ -105,7 +112,7 @@ pub(crate) fn check_phone_prompt(agent: &str, screen: &str) -> Result<(), String
 pub fn check_draft(pane: &str, agent: &str) -> Result<(), String> {
     if !matches!(agent, "claude" | "codex") { return Ok(()); }
     let screen = run(&["capture-pane", "-p", "-e", "-t", pane])?;
-    if has_draft(&screen) {
+    if draft(&screen) == Some(true) {
         return Err("Unsent text in Terminal · ⌃\\ to finish or clear it".into());
     }
     Ok(())
@@ -117,30 +124,35 @@ pub fn check_draft(pane: &str, agent: &str) -> Result<(), String> {
 pub fn clear_draft(pane: &str) -> Result<(), String> {
     // ponytail: up to 64 lines of it; longer is left, said as unsent text when next typed
     for _ in 0..64 {
-        if !has_draft(&run(&["capture-pane", "-p", "-e", "-t", pane])?) { return Ok(()); }
+        if draft(&run(&["capture-pane", "-p", "-e", "-t", pane])?) != Some(true) { return Ok(()); }
         run(&["send-keys", "-t", pane, "C-u", "C-u"])?;
         std::thread::sleep(std::time::Duration::from_millis(80));
     }
     Err("Unsent text in Terminal · ⌃\\ to finish or clear it".into())
 }
 
-fn has_draft(screen: &str) -> bool {
-    let mut lines = screen.lines().rev();
-    let rule = |l: &str| l.contains("────────") || l.contains("━━━━━━━━");
-    if !lines.any(rule) { return false; }
-    let mut continuation = false;
-    for line in lines.take_while(|l| !rule(l)) {
-        if let Some((_, rest)) = line.split_once(['❯', '›']) {
-            let mut rest = rest.trim_start();
-            while let Some(sgr) = rest.strip_prefix("\x1b[").and_then(|s| s.split_once('m')) {
-                if matches!(sgr.0, "2" | "0;2") || sgr.0.starts_with("2;") { return continuation; }
-                rest = sgr.1.trim_start();
-            }
-            return continuation || !rest.is_empty();
+// Unknown screens are not empty prompts. Only the phone requires positive proof of an empty box.
+fn draft(screen: &str) -> Option<bool> {
+    fn start(line: &str) -> &str {
+        let mut s = line.trim_start();
+        while let Some((_, tail)) = s.strip_prefix("\x1b[").and_then(|t| t.split_once('m')) {
+            s = tail.trim_start();
         }
-        continuation |= !line.trim().is_empty();
+        s
     }
-    false
+    let rule = |l: &&str| l.starts_with("────────") || l.starts_with("━━━━━━━━");
+    let mut lines = screen.lines().rev().map(start).filter(|l| !l.is_empty());
+    lines.find(rule)?;
+    let mut content = lines.take_while(|l| !rule(l));
+    let mut prompt = content.next()?;
+    let mut continuation = false;
+    for line in content { prompt = line; continuation = true; }
+    let mut rest = prompt.strip_prefix(['❯', '›'])?.trim_start();
+    while let Some((sgr, tail)) = rest.strip_prefix("\x1b[").and_then(|s| s.split_once('m')) {
+        if matches!(sgr, "2" | "0;2") || sgr.starts_with("2;") { return Some(continuation); }
+        rest = tail.trim_start();
+    }
+    Some(continuation || !rest.is_empty())
 }
 
 /// The session mallee keeps a worktree's agents in.
@@ -159,6 +171,8 @@ mod tests {
     #[test]
     fn a_phone_never_submits_a_desktop_draft() {
         for (agent, prompt, cursor) in [
+            ("claude", "────────\n❯ |\n────────\n? for shortcuts", "|"),
+            ("codex", "────────\n› |\n────────", "|"),
             ("pi", "────────\n|\n────────\nmodel • high", "|"),
             ("agy", "────────\n> |\n────────\n? for shortcuts", "|"),
             ("grok", "╭────╮\n│ ❯ |  │\n╰── Grok ─╯\nShift+Tab:mode", "|"),
@@ -172,11 +186,15 @@ mod tests {
 
     #[test]
     fn native_drafts_and_suggestions_are_distinct() {
-        let occupied = |prompt| has_draft(&format!("› old message\n────────\n{prompt}\n────────\n  shortcuts"));
+        let occupied = |prompt| draft(&format!("› old message\n────────\n{prompt}\n────────\n  shortcuts")) == Some(true);
         assert!(!occupied("\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m"));
         assert!(!occupied("❯\u{a0}\x1b[2mTry editing the file\x1b[0m"));
         assert!(!occupied("❯\u{a0}"));
         assert!(occupied("› Ask Codex to do anything"));
+        assert!(occupied("› keep ──────── private"));
+        assert!(occupied("❯ ━━━━━━━━"));
+        assert!(occupied("❯ keep\n  ❯"));
+        assert!(occupied("› \n  second ❯ line ────────"));
         assert!(occupied("❯\u{a0}BLUE-Q16"));
         assert!(occupied("› \n  second line"));
         assert!(occupied("❯ \x1b[38;2;42;42;42mUser text"));

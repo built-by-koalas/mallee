@@ -79,9 +79,9 @@ model = sys.argv[sys.argv.index("--model")+1] if "--model" in sys.argv else "opu
 def stopped(*_):
     (home / (cid + ".stopped")).touch()
     subprocess.run(["tmux", "set", "-p", "-t", pane, "@mallee_state", "done"], check=True)
-    print("\033[2J\033[H? for shortcuts", flush=True)
+    print("\033[2J\033[H──────────\n❯ \n──────────\n? for shortcuts", flush=True)
 signal.signal(signal.SIGINT, stopped)
-print("? for shortcuts", flush=True)
+print("──────────\n❯ \n──────────\n? for shortcuts", flush=True)
 for words in sys.stdin:
     with (home / (cid + ".input")).open("a") as log:
         print(words.strip(), file=log)
@@ -93,7 +93,7 @@ for words in sys.stdin:
         subprocess.run(["tmux", "set", "-p", "-t", pane, "@mallee_session", cid], check=True)
     if words.strip() == "work":
         subprocess.run(["tmux", "set", "-p", "-t", pane, "@mallee_state", "busy"], check=True)
-        print("✻ Thinking… (1s)", flush=True)
+        print("✻ Thinking… (1s)\n──────────\n❯ \n──────────\n? for shortcuts", flush=True)
         continue
     if words.strip() in ("multi", "repeated"):
         import termios, tty
@@ -126,7 +126,7 @@ for words in sys.stdin:
         (home / (cid + ".choice")).write_text(input())
         subprocess.run(["tmux", "set", "-p", "-t", pane, "@mallee_state", "done"], check=True)
         print("\033[2J\033[H", end="")
-    print("? for shortcuts", flush=True)
+    print("──────────\n❯ \n──────────\n? for shortcuts", flush=True)
 ''')
     fake.chmod(0o700)
     desktop = tui_terminal.Terminal(home, "desktop", cwd=home)
@@ -324,6 +324,22 @@ for words in sys.stdin:
             assert "error" in phone.request("answer", target=target, question=q, text=text)
         assert (home / "grok.input").stat().st_size == 0
         print("PASS  no text delivered to an unverifiable write-in field")
+
+        def codex(name, line):
+            cmd = r"""printf '■ Conversation interrupted - tell the model what to do differently.\n──────────\n› %s\n──────────\n' '""" + line + """'; cat > "$HOME/""" + name + """.input" """
+            pid = extra(space, name, cmd)
+            for key, value in [("agent", "codex"), ("state", "busy" if not line else "done")]:
+                mux("set", "-p", "-t", pid, "@mallee_" + key, value)
+            mux("set", "-pu", "-t", pid, "@mallee_session")
+            target = dict(agent="codex", pane=pid, pid=int(mux("display", "-pt", pid, "#{pane_pid}")), conv="")
+            assert phone.request("select", target=target).get("result") is True
+            phone.until(lambda r: r.get("event") == "state" and r.get("target") == target and r.get("interrupted"))
+            return phone.request("say", text="next", target=target)
+
+        draft, idle = codex("draft", "keep ──────── private"), codex("stale", "")
+        assert "error" in draft and idle.get("result"), (draft, idle)
+        assert not (home / "draft.input").read_text() and (home / "stale.input").read_text() == "next\n"
+        print("PASS  draft containing a rule is protected and interrupted Codex accepts the next prompt")
     finally:
         phone.close()
 
