@@ -76,12 +76,14 @@ struct Output {
     line: Vec<u8>,
     send: mpsc::SyncSender<Vec<u8>>,
     ready: mpsc::Receiver<Vec<u8>>,
-    timeout: Duration,
+    timeout: Option<Duration>,
     deadline: Option<Instant>,
 }
 
 impl Output {
-    fn new(mut sink: impl Write + Send + 'static, session: mpsc::Sender<Msg>, timeout: Duration) -> Self {
+    fn new(mut sink: impl Write + Send + 'static, s: &Session, heartbeat: Duration) -> Self {
+        let session = s.tx.clone();
+        let timeout = s.koala_project.as_ref().map(|_| heartbeat);
         let (send, lines) = mpsc::sync_channel::<Vec<u8>>(1);
         let (done, ready) = mpsc::sync_channel(1);
         done.send(Vec::new()).unwrap();
@@ -99,9 +101,12 @@ impl Output {
     }
 
     fn completed(&self) -> io::Result<Vec<u8>> {
+        let Some(timeout) = self.timeout else {
+            return self.ready.recv().map_err(|_| io::ErrorKind::BrokenPipe.into());
+        };
         let wait = match self.deadline {
             Some(at) => at.checked_duration_since(Instant::now()).ok_or(io::ErrorKind::TimedOut)?,
-            None => self.timeout,
+            None => timeout,
         };
         self.ready.recv_timeout(wait).map_err(|e| match e {
             mpsc::RecvTimeoutError::Timeout => io::ErrorKind::TimedOut.into(),
@@ -147,7 +152,7 @@ pub fn run_with_project(args: &[String], project: Option<std::path::PathBuf>) ->
         }
         let _ = tx.send(Msg::Request(None));
     });
-    let out = Output::new(std::fs::File::from(stdout), s.tx.clone(), Duration::from_secs(45));
+    let out = Output::new(std::fs::File::from(stdout), &s, Duration::from_secs(45));
     let hello = project.as_ref().map(|_| greeting(machines, crate::alone::projects(&crate::config_file("projects"))));
     let inbox = project.map(|dir| {
         let tx = s.tx.clone();
@@ -235,8 +240,8 @@ fn stream(s: &mut Session, mut out: Output, hello: Option<Value>, fresh: bool) -
                         break;
                     }
                     // Opt in on the first ping. A phone that loses its network may never close stdin.
-                    Ok(r) if s.koala_project.is_some() && r.method == "ping" => {
-                        out.deadline = Some(Instant::now() + out.timeout);
+                    Ok(r) if let Some(timeout) = out.timeout && r.method == "ping" => {
+                        out.deadline = Some(Instant::now() + timeout);
                         say(&mut out, &Answer { id: r.id, result: true })?;
                     }
                     Ok(r) if r.method == "turns" => {
@@ -506,6 +511,23 @@ mod tests {
     }
 
     #[test]
+    fn slow_desktop_writes_do_not_expire_like_a_phone() {
+        struct Slow;
+        impl Write for Slow {
+            fn write(&mut self, line: &[u8]) -> io::Result<usize> {
+                thread::sleep(Duration::from_millis(25));
+                Ok(line.len())
+            }
+            fn flush(&mut self) -> io::Result<()> { Ok(()) }
+        }
+        let (tx, rx) = mpsc::channel();
+        let mut s = Session::new("/x".into(), "claude".into(), Default::default(), tx.clone(), rx);
+        let out = Output::new(Slow, &s, Duration::from_millis(5));
+        tx.send(Msg::Request(None)).unwrap();
+        stream(&mut s, out, None, true).unwrap();
+    }
+
+    #[test]
     fn heartbeat_expires_while_the_writer_and_next_snapshot_are_blocked() {
         struct Stalled(mpsc::Sender<()>, mpsc::Receiver<()>);
         impl Write for Stalled {
@@ -525,7 +547,7 @@ mod tests {
         let (blocked, started) = mpsc::channel();
         let (release, wait) = mpsc::channel();
         let timeout = Duration::from_millis(75);
-        let out = Output::new(Stalled(blocked, wait), tx.clone(), timeout);
+        let out = Output::new(Stalled(blocked, wait), &s, timeout);
         tx.send(Msg::Request(Some(json!({"id":9,"method":"ping"}).to_string()))).unwrap();
         tx.send(Msg::Snapshot("[]".into())).unwrap();
         tx.send(Msg::Request(None)).unwrap();
