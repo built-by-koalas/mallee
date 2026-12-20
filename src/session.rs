@@ -761,12 +761,13 @@ impl Session {
 
     /// The plan claude wrote for review (its plan plugin's file, which claude's own sidebar opens), while
     /// it is not started: the file a tool last named, written however (Write, or a `cp` from a shell),
-    /// and "Start the plan" not said since it last changed. Its version is when it changed (seconds).
+    /// and "Start the plan" not said since it last changed. Its version is when it changed (ns).
     pub fn plan(&self) -> Option<(u64, String)> {
         let file = self.live.values().rev().find_map(|t| plan_named(t))?;
-        let changed = std::fs::metadata(&file).and_then(|m| m.modified()).ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+        let changed = std::fs::metadata(&file).and_then(|m| m.modified()).ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() as u64;
+        // ponytail: a turn's time is in seconds; a new version in Start's own second stays hidden
         let started = self.live.values().any(|t| t.kind == "asked" && t.text.trim_start().starts_with("Start the plan")
-            && types::seconds(&t.at).is_some_and(|at| at >= changed as i64));
+            && types::seconds(&t.at).is_some_and(|at| at >= (changed / 1_000_000_000) as i64));
         (!started).then_some((changed, file))
     }
 
@@ -2571,8 +2572,9 @@ pub fn plan_quote(plan: &str, row: &str) -> String {
     let row = bare(row);
     if row.is_empty() { return row; }
     // ponytail: the first line holding the row; a short row said on two lines finds the first
-    plan.lines().find(|l| bare(l).contains(&row))
-        .map_or(row.clone(), |l| l.trim().trim_start_matches(['#', '-', '*', '+', '>', ' ']).to_string())
+    let unmarked = |l: &str| l.trim().trim_start_matches(['#', '-', '*', '+', '>', ' ']).to_string();
+    plan.lines().map(unmarked).find(|l| bare(l) == row).or_else(|| plan.lines().map(unmarked).find(|l| bare(l).contains(&row)))
+        .unwrap_or(row)
 }
 
 /// A comment on a line of the plan, as claude's own plan box sends it (see plan_start).
@@ -2615,24 +2617,25 @@ mod tests {
         // copied there by a command, as claude did when it wrote it elsewhere first
         write(1_700_000_000);
         s.take(Msg::Turns(e, vec![tool(2, "Bash", "", &format!("cp /t/plan-for-review.md {file} && echo ok"))]));
-        assert_eq!(s.plan(), Some((1_700_000_000, file.clone())));
+        assert_eq!(s.plan(), Some((1_700_000_000_000_000_000, file.clone())));
         s.take(Msg::Turns(e, vec![asked(3, &plan_start(&file), "2023-11-14T22:13:25Z")]));
         assert_eq!(s.plan(), None, "started after it changed");
         s.take(Msg::Turns(e, vec![tool(4, "Bash", "", &format!("cat {file}")), tool(5, "Read", &file, "")]));
         assert_eq!(s.plan(), None, "read again once started, not shown again");
         write(1_700_000_100);
-        assert_eq!(s.plan(), Some((1_700_000_100, file.clone())), "a newer version, however written");
+        assert_eq!(s.plan(), Some((1_700_000_100_000_000_000, file.clone())), "a newer version, however written");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn a_row_of_the_plan_as_drawn_quotes_its_whole_line() {
-        let plan = "# Plan\n\n## Current state\n\n- No type hints, to match `add`'s style (say if you\n  want both)\n3. Keep __main__ short\n";
+        let plan = "# Plan\n\n- Deploy it tomorrow\n- Deploy\n\n## Current state\n\n- No type hints, to match `add`'s style (say if you\n  want both)\n3. Keep __main__ short\n";
         assert_eq!(plan_quote(plan, "Current state"), "Current state");
         assert_eq!(plan_quote(plan, "  • No type hints, to match add's style"), "No type hints, to match `add`'s style (say if you");
         assert_eq!(plan_quote(plan, "    (say if you"), "No type hints, to match `add`'s style (say if you", "a row it wrapped onto");
         assert_eq!(plan_quote(plan, "3. Keep main short"), "3. Keep __main__ short");
         assert_eq!(plan_quote(plan, "   "), "");
+        assert_eq!(plan_quote(plan, "• Deploy"), "Deploy", "the line it is, before one it is part of");
     }
 
     #[test]

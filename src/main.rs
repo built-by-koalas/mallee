@@ -918,7 +918,7 @@ struct App {
     plan_scroll: std::cell::Cell<usize>,
     /// the plan's lines as drawn, and the one picked to comment on (with the plan's version)
     plan_lines: std::cell::RefCell<Vec<String>>,
-    plan_line: Option<(u64, String)>,
+    plan_line: Option<((u64, String), String)>,
     /// the file of the board this worktree's agents share (mallee sub board), for the sidebar
     pub(crate) board_file: PathBuf,
     /// when the mallee was last clicked: it is pleased a moment
@@ -1920,8 +1920,9 @@ impl App {
                 match &msg {
                     Msg::Turns(e, turns) if *e == epoch => {
                         let body = input.clone().sent();
+                        // a comment on claude's plan is said with its words first
                         if turns.iter().any(|t| t.kind == "asked" && !self.session.live.contains_key(&t.n)
-                            && (t.text.trim() == body.trim() || t.text.split_once(handoff::SAID).is_some_and(|(_, words)| words.trim() == body.trim())))
+                            && (t.text.trim() == body.trim() || t.text.trim().strip_prefix("On the plan: ").is_some_and(|said| said.starts_with(&format!("{}\n\n", body.trim()))) || t.text.split_once(handoff::SAID).is_some_and(|(_, words)| words.trim() == body.trim())))
                             && let Some((draft, _)) = self.outgoing.take()
                             && let Err(e) = draft.delivered()
                         {
@@ -2340,8 +2341,6 @@ impl App {
             // Anything else is the agent's own command.
         }
         let commented = if command { None } else { self.plan_commented(text) };
-        // the draft cleared once the comment, as said, is in the transcript
-        if let (Some(said), Some((_, input))) = (&commented, &mut self.outgoing) { input.set(said.clone()); }
         let text = commented.as_deref().unwrap_or(text);
         // a handoff's agent waves once it runs
         self.wave_next |= self.session.hand_next.is_some();
@@ -2680,11 +2679,14 @@ impl App {
         }
         let kept = std::mem::take(&mut self.input);
         let draft = self.draft.take();
+        // said as it is, not as a comment on a line of claude's plan picked meanwhile
+        let picked = self.plan_line.take();
         self.input.set(text.to_string());
         self.submit();
         let accepted = self.input.text.is_empty();
         self.input = kept;
         self.draft = draft;
+        self.plan_line = picked;
         accepted
     }
 
@@ -2698,8 +2700,8 @@ impl App {
 
     /// The line of claude's plan picked to comment on, while that version of it is shown.
     pub(crate) fn plan_pick(&self) -> Option<&str> {
-        let (v, line) = self.plan_line.as_ref()?;
-        view::plan_shown(self).and(self.session.plan()).filter(|(now, _)| now == v).map(|_| line.as_str())
+        let (plan, line) = self.plan_line.as_ref()?;
+        view::plan_shown(self).and(self.session.plan()).filter(|now| now == plan).map(|_| line.as_str())
     }
 
     fn send(&mut self, text: &str) {
@@ -4927,14 +4929,11 @@ impl App {
             }
             Some(Hit::Stop) if self.session.working() => self.session.interrupt(),
             // as claude's own sidebar starts it; what you were writing kept
-            // the line picked to comment on let go, or Start would be said as a comment on it
-            Some(Hit::PlanStart) => if let Some(file) = view::plan_shown(self) {
-                let line = self.plan_line.take();
-                if !self.tell(&mallee::session::plan_start(&file)) { self.plan_line = line; }
-            }
+            Some(Hit::PlanStart) => if let Some(file) = view::plan_shown(self)
+                && self.tell(&mallee::session::plan_start(&file)) { self.plan_line = None; },
             Some(Hit::PlanLine(i)) => {
                 let line = self.plan_lines.borrow().get(i).cloned();
-                self.plan_line = if self.plan_pick() == line.as_deref() { None } else { line.zip(self.session.plan()).map(|(l, (v, _))| (v, l)) };
+                self.plan_line = if self.plan_pick() == line.as_deref() { None } else { self.session.plan().zip(line) };
             }
             Some(Hit::PlanClose) if self.note_open.is_some() => self.note_open = None,
             Some(Hit::PlanClose) => {
@@ -5455,7 +5454,7 @@ impl App {
                 let text = std::mem::take(&mut self.input).sent().trim().to_string();
                 if !text.is_empty() {
                     if self.session.working() {
-                        let text = self.plan_commented(&text).unwrap_or(text);
+                        let text = if text.starts_with('/') { None } else { self.plan_commented(&text) }.unwrap_or(text);
                         self.session.queue.push(text);
                         self.session.dirty = true;
                     } else {
