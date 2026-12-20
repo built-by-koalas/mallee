@@ -9,7 +9,7 @@ mod source;
 pub(crate) enum Tab {
     File(PathBuf),
     Diff(PathBuf),
-    Terminal(String),
+    Terminal { job: Option<String> },
     Note(String),
     Design(String),
     Preview(Option<u16>),
@@ -25,7 +25,10 @@ impl Tab {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned(),
-            Self::Terminal(name) | Self::Note(name) | Self::Design(name) => name.clone(),
+            Self::Terminal { job: None } => "shell".into(),
+            Self::Terminal { job: Some(name) } | Self::Note(name) | Self::Design(name) => {
+                name.clone()
+            }
             Self::Preview(Some(port)) => format!("localhost:{port}"),
             Self::Preview(None) => "localhost".into(),
         }
@@ -203,6 +206,21 @@ mod tests {
         assert_eq!(tabs.active, 1);
         tabs.close();
         assert_eq!(tabs.active, 0);
+    }
+
+    #[test]
+    fn an_interactive_shell_and_a_named_job_have_distinct_tabs() {
+        let mut tabs = Tabs::default();
+        tabs.open(Tab::Terminal { job: None });
+        tabs.open(Tab::Terminal {
+            job: Some("save".into()),
+        });
+        tabs.open(Tab::Terminal { job: None });
+        assert_eq!(
+            tabs.other.iter().map(Tab::label).collect::<Vec<_>>(),
+            ["shell", "save"]
+        );
+        assert_eq!(tabs.active, 1);
     }
 
     #[test]

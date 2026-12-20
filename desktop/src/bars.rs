@@ -170,7 +170,8 @@ impl Shell {
         let icon = match tab {
             Tab::File(_) => Some(icon!("file", t.t3)),
             Tab::Diff(_) => Some(icon!("split", t.t3)),
-            Tab::Terminal(_) => None,
+            Tab::Terminal { job: None } => Some(icon!("term", t.t3)),
+            Tab::Terminal { job: Some(_) } => None,
             Tab::Note(_) => Some(icon!("note", t.t3)),
             Tab::Design(_) => Some(icon!("design", t.t3)),
             Tab::Preview(_) => Some(icon!("globe", t.t3)),
@@ -257,11 +258,7 @@ impl Shell {
             }))
             .when(open, |d| {
                 let choices = [
-                    (
-                        "Terminal",
-                        Tab::Terminal("shell".into()),
-                        icon!("term", t.t2),
-                    ),
+                    ("Terminal", Tab::Terminal { job: None }, icon!("term", t.t2)),
                     ("Note", Tab::Note("Note".into()), icon!("note", t.t2)),
                     (
                         "Design",
