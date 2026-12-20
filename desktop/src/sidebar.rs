@@ -1,6 +1,6 @@
 use crate::{
     Shell, Theme,
-    catalog::{Project, State, Thread, ThreadKey},
+    catalog::{Day, Project, State, Thread, ThreadKey},
     icons::{agent_icon, state_glyph},
 };
 use gpui::{
@@ -176,12 +176,13 @@ impl Shell {
         } else {
             thread.state
         };
+        let quiet = state == State::Done || state == State::Idle && thread.day >= Day::Yesterday;
         let mut name = label(title)
             .when(unread, |l| {
                 l.font_weight(FontWeight::SEMIBOLD)
                     .debug_selector(|| format!("unread-{title}"))
             })
-            .when(!selected && !unread && !root && state <= State::Done, |l| {
+            .when(!selected && !unread && !root && quiet, |l| {
                 l.text_color(t.t2)
             });
         if selected && !root {
@@ -203,10 +204,28 @@ impl Shell {
                 .child(name.flex_none())
                 .child(meta(place, t).line_height(px(14.)).truncate());
         }
+        let icon = if root {
+            agent_icon("koala", 16.)
+        } else {
+            agent_icon(&thread.head.agent, 14.)
+        };
+        let badge = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(2.))
+            .child(icon)
+            .when(!root || state >= State::Working, |badge| {
+                badge.children(
+                    state_glyph(state, t)
+                        .map(|g| g.w(px(9.)).debug_selector(|| format!("state-{title}"))),
+                )
+            });
         let mut line = button(
             row()
                 .relative()
                 .pl(px(left))
+                .when(!root, |r| r.pr(px(5.)).gap(px(4.)))
                 .when(selected && !root, |r| r.h(px(44.))),
             format!("thread-{key:?}"),
             title,
@@ -214,18 +233,13 @@ impl Shell {
             t,
         )
         .children((0..depth).map(|n| guide(gutter + n as f32 * 16., t)))
-        .map(|r| {
-            if root {
-                r.child(agent_icon("koala", 16.))
-            } else {
-                r.gap(px(5.)).child(agent_icon(&thread.head.agent, 14.))
-            }
+        .when(!root, |r| {
+            let suffix = if unread { ", unread" } else { "" };
+            r.aria_label(format!("{title}, {}{suffix}", thread.head.agent))
         })
+        .child(badge)
         .child(name)
-        .when(folded, |r| r.child(meta(thread.subs.len().to_string(), t)))
-        .when(!root || state >= State::Working, |r| {
-            r.children(state_glyph(state, t))
-        });
+        .when(folded, |r| r.child(meta(thread.subs.len().to_string(), t)));
         if !thread.subs.is_empty() {
             let id = key.clone();
             let contains_selection = self
