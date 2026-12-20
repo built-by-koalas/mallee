@@ -323,19 +323,15 @@ impl Shell {
                                 .child(self.thread_row(&data.koala, 0, true, cx)),
                         )
                         .child(heading("Projects", t))
-                        .child(
-                            div()
-                                .id("projects")
-                                .max_h(px(168.))
-                                .overflow_y_scroll()
-                                .children(
-                                    data.projects
-                                        .iter()
-                                        .enumerate()
-                                        .map(|(i, p)| self.project_row(i, p, cx)),
-                                ),
+                        .children(
+                            data.projects
+                                .iter()
+                                .enumerate()
+                                .map(|(i, p)| self.project_row(i, p, cx)),
                         )
-                        .child(self.threads(&data.projects[self.project], cx))
+                        .when_some(self.project(), |list, project| {
+                            list.child(self.threads(project, cx))
+                        })
                     })
                     .when(self.data.is_none(), |list| {
                         list.child(row().text_color(t.t3).child("Reading conversations…"))
@@ -359,12 +355,16 @@ impl Shell {
                     .child(
                         div()
                             .size(px(18.))
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
                             .rounded_full()
                             .bg(rgb(0x5e6ad2))
                             .text_color(rgb(0xffffff))
                             .text_size(px(10.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_center()
+                            .line_height(px(10.))
                             .child(initial),
                     )
                     .child(label(&user)),

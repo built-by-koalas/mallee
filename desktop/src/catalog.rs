@@ -81,7 +81,10 @@ pub struct Project {
 
 impl Project {
     pub fn name(&self) -> &str {
-        self.root.rsplit('/').next().unwrap_or(&self.root)
+        Path::new(&self.root)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(&self.root)
     }
 }
 
@@ -105,9 +108,10 @@ struct Sources {
 impl Sources {
     fn read(cwd: &Path) -> (Vec<String>, Self) {
         let home = config_file("agent").to_string_lossy().into_owned();
-        let mut roots = vec![alone::project(cwd)];
-        for root in alone::projects(&config_file("projects")) {
-            if root != home && !roots.contains(&root) {
+        let mut roots = Vec::new();
+        let saved = alone::projects(&config_file("projects"));
+        for root in std::iter::once(alone::project(cwd)).chain(saved) {
+            if !root.is_empty() && Path::new(&root) != Path::new(&home) && !roots.contains(&root) {
                 roots.push(root);
             }
         }
