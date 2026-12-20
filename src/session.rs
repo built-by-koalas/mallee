@@ -760,12 +760,15 @@ impl Session {
     }
 
     /// The plan claude wrote for review (its plan plugin's file, which claude's own sidebar opens), while
-    /// it is not started: the last write to it (its turn, its file), "Start the plan" not said since.
+    /// it is not started: the file a tool last named, written however (Write, or a `cp` from a shell),
+    /// and "Start the plan" not said since it last changed. Its version is when it changed (ns).
     pub fn plan(&self) -> Option<(u64, String)> {
-        let (n, file) = self.live.values().rev()
-            .find_map(|t| (t.kind == "tool" && t.file.ends_with("/plan-for-review.md")).then(|| (t.n, t.file.clone())))?;
-        let started = self.live.range(n + 1..).any(|(_, t)| t.kind == "asked" && t.text.trim_start().starts_with("Start the plan"));
-        (!started).then_some((n, file))
+        let file = self.live.values().rev().find_map(|t| plan_named(t))?;
+        let changed = std::fs::metadata(&file).and_then(|m| m.modified()).ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() as u64;
+        // ponytail: a turn's time is in seconds; a new version in Start's own second stays hidden
+        let started = self.live.values().any(|t| t.kind == "asked" && t.text.trim_start().starts_with("Start the plan")
+            && types::seconds(&t.at).is_some_and(|at| at >= (changed / 1_000_000_000) as i64));
+        (!started).then_some((changed, file))
     }
 
     /// Whether the transcript has more before what is read of it.
@@ -2547,6 +2550,39 @@ pub fn model_name(m: &str) -> String {
     format!("{} {}", parts.join("-"), version.join("."))
 }
 
+/// The plan file a tool turn names: written, edited or read, or in a command (claude may `cp` it there).
+fn plan_named(t: &Turn) -> Option<String> {
+    const NAME: &str = "/plan-for-review.md";
+    if t.kind != "tool" { return None; }
+    if t.file.ends_with(NAME) { return Some(t.file.clone()); }
+    // ponytail: the last word of the command that ends in the name (cp's target); a path with spaces is missed
+    t.note.split(|c: char| c.is_whitespace() || "'\"<>;&|()".contains(c)).rfind(|w| w.ends_with(NAME) && w.starts_with('/')).map(str::to_string)
+}
+
+/// Start, as claude's own plan box sends it: its words, and the note its plan plugin puts beside
+/// them, which mallee, typing into claude, can only send with them.
+pub fn plan_start(file: &str) -> String {
+    format!("Start the plan\n\nThe plan is in {file}. Read it again first, since the user may have edited it.")
+}
+
+/// The line of the plan's markdown a row of it as drawn is part of (a long line is drawn on several),
+/// its marks before it dropped, as claude's box quotes it; empty for a blank row.
+pub fn plan_quote(plan: &str, row: &str) -> String {
+    let bare = |t: &str| t.chars().filter(|c| !"`*_•◦▪".contains(*c)).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
+    let row = bare(row);
+    if row.is_empty() { return row; }
+    // ponytail: the first line holding the row; a short row said on two lines finds the first
+    let unmarked = |l: &str| l.trim().trim_start_matches(['#', '-', '*', '+', '>', ' ']).to_string();
+    plan.lines().map(unmarked).find(|l| bare(l) == row).or_else(|| plan.lines().map(unmarked).find(|l| bare(l).contains(&row)))
+        .unwrap_or(row)
+}
+
+/// A comment on a line of the plan, as claude's own plan box sends it (see plan_start).
+pub fn plan_comment(file: &str, line: &str, words: &str) -> String {
+    let line = serde_json::to_string(line).unwrap_or_default();
+    format!("On the plan: {words}\n\nA message that begins \"On the plan: \" comments on this line of {file}, quoted as data: {line}\nEdit that file only where the comment calls for it, and reply in one short sentence. Don't start the plan unless they say to.")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2563,17 +2599,50 @@ mod tests {
     }
 
     #[test]
-    fn claudes_plan_for_review_shows_from_its_last_write_until_it_is_started() {
+    fn claudes_plan_for_review_shows_once_written_however_until_it_is_started() {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut s = Session::new("/x".into(), "claude".into(), Default::default(), tx, rx);
         let e = s.target().epoch;
-        let turn = |n: u64, kind: &str, text: &str, file: &str| Turn { n, kind: kind.into(), text: text.into(), file: file.into(), ..Default::default() };
-        s.take(Msg::Turns(e, vec![turn(1, "asked", "plan it", ""), turn(2, "tool", "Wrote", "/tmp/a/notes.md")]));
+        let dir = std::env::temp_dir().join(format!("mallee-plan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("plan-for-review.md").to_string_lossy().into_owned();
+        let write = |secs: u64| {
+            std::fs::write(&file, "# Plan").unwrap();
+            std::fs::File::options().write(true).open(&file).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(secs)).unwrap();
+        };
+        let tool = |n: u64, name: &str, file: &str, note: &str| Turn { n, kind: "tool".into(), name: name.into(), file: file.into(), note: note.into(), ..Default::default() };
+        let asked = |n: u64, text: &str, at: &str| Turn { n, kind: "asked".into(), text: text.into(), at: at.into(), ..Default::default() };
+        s.take(Msg::Turns(e, vec![tool(1, "Write", "/tmp/a/notes.md", "")]));
         assert_eq!(s.plan(), None, "a file of another name is no plan");
-        s.take(Msg::Turns(e, vec![turn(3, "tool", "Wrote", "/s/plan-for-review.md"), turn(4, "asked", "add the sidebar", ""), turn(5, "tool", "Edited", "/s/plan-for-review.md")]));
-        assert_eq!(s.plan(), Some((5, "/s/plan-for-review.md".into())), "its last write");
-        s.take(Msg::Turns(e, vec![turn(6, "asked", "Start the plan", "")]));
-        assert_eq!(s.plan(), None, "started");
+        // copied there by a command, as claude did when it wrote it elsewhere first
+        write(1_700_000_000);
+        s.take(Msg::Turns(e, vec![tool(2, "Bash", "", &format!("cp /t/plan-for-review.md {file} && echo ok"))]));
+        assert_eq!(s.plan(), Some((1_700_000_000_000_000_000, file.clone())));
+        s.take(Msg::Turns(e, vec![asked(3, &plan_start(&file), "2023-11-14T22:13:25Z")]));
+        assert_eq!(s.plan(), None, "started after it changed");
+        s.take(Msg::Turns(e, vec![tool(4, "Bash", "", &format!("cat {file}")), tool(5, "Read", &file, "")]));
+        assert_eq!(s.plan(), None, "read again once started, not shown again");
+        write(1_700_000_100);
+        assert_eq!(s.plan(), Some((1_700_000_100_000_000_000, file.clone())), "a newer version, however written");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_row_of_the_plan_as_drawn_quotes_its_whole_line() {
+        let plan = "# Plan\n\n- Deploy it tomorrow\n- Deploy\n\n## Current state\n\n- No type hints, to match `add`'s style (say if you\n  want both)\n3. Keep __main__ short\n";
+        assert_eq!(plan_quote(plan, "Current state"), "Current state");
+        assert_eq!(plan_quote(plan, "  • No type hints, to match add's style"), "No type hints, to match `add`'s style (say if you");
+        assert_eq!(plan_quote(plan, "    (say if you"), "No type hints, to match `add`'s style (say if you", "a row it wrapped onto");
+        assert_eq!(plan_quote(plan, "3. Keep main short"), "3. Keep __main__ short");
+        assert_eq!(plan_quote(plan, "   "), "");
+        assert_eq!(plan_quote(plan, "• Deploy"), "Deploy", "the line it is, before one it is part of");
+    }
+
+    #[test]
+    fn a_comment_on_the_plan_says_its_line_and_file_as_claudes_box_does() {
+        let said = plan_comment("/p/plan-for-review.md", "Keep \"it\" short", "why?");
+        assert!(said.starts_with("On the plan: why?\n\n"));
+        assert!(said.contains(r#"this line of /p/plan-for-review.md, quoted as data: "Keep \"it\" short""#), "{said}");
     }
 
     #[test]
