@@ -5275,7 +5275,7 @@ fn note_side(app: &App, frame: &mut Frame, file: &std::path::Path) {
 fn plan_side(app: &App, frame: &mut Frame, file: &str) {
     // ponytail: read and laid out at each draw (a plan is a page or two); kept if one grows long
     let text = std::fs::read_to_string(file).unwrap_or_else(|_| format!("{file} is gone"));
-    doc_side(app, frame, "plan", "for review", &text, Some(("[ Start ]", Hit::PlanStart, "or write below to comment")));
+    doc_side(app, frame, "plan", "for review", &text, Some(("[ Start ]", Hit::PlanStart, "click a line to comment on it")));
 }
 
 /// A document in the right panel: a title, a word after it, its markdown, an action at its foot.
@@ -5293,19 +5293,36 @@ fn doc_side(app: &App, frame: &mut Frame, title: &str, said: &str, text: &str, a
     hit(app, x + w - 1, 2, 1, 1, Hit::PlanClose);
     let mut lines = Vec::new();
     said_lines(Content { chat: false, thread: app.layout.thread(), copy: "" }, text, w as usize, &mut lines);
+    // the plan's lines, as said, for a click to comment on one; the one commented on lit
+    let pick = act.is_some();
+    let said: Vec<String> = if pick { lines.iter().map(|l| mallee::session::plan_quote(text, &l.spans.iter().map(|s| s.content.as_ref()).collect::<String>())).collect() } else { vec![] };
+    let tall: Vec<usize> = if pick { lines.iter().map(|l| Paragraph::new(l.clone()).wrap(Wrap { trim: false }).line_count(w).max(1)).collect() } else { vec![] };
+    if let Some(on) = app.plan_pick().filter(|_| pick) {
+        for (l, t) in lines.iter_mut().zip(&said) {
+            if t == on { *l = l.clone().bg(Color::Indexed(236)); }
+        }
+    }
     let body = Paragraph::new(lines).wrap(Wrap { trim: false });
-    let rows = bottom.saturating_sub(7);
-    let top = app.plan_scroll.get().min(body.line_count(w).saturating_sub(rows as usize));
+    let (rows, all) = (bottom.saturating_sub(7), body.line_count(w));
+    let top = app.plan_scroll.get().min(all.saturating_sub(rows as usize));
     app.plan_scroll.set(top);
-    let below = body.line_count(w).saturating_sub(top + rows as usize);
+    let below = all.saturating_sub(top + rows as usize);
     frame.render_widget(body.scroll((top as u16, 0)), Rect { x, y: 4, width: w, height: rows });
     hit(app, x0 + 1, 3, side - 1, rows + 1, Hit::PlanBody);
+    let mut row = 0;
+    for (i, h) in tall.iter().enumerate() {
+        let (from, to) = (row.max(top), (row + h).min(top + rows as usize));
+        if from < to && !said[i].is_empty() { hit(app, x, 4 + (from - top) as u16, w, (to - from) as u16, Hit::PlanLine(i)); }
+        row += h;
+    }
+    if pick { *app.plan_lines.borrow_mut() = said; }
     if below > 0 {
         put(frame, x, 4 + rows, w, Line::styled(format!("↓ {below} more"), dim()));
     }
     if let Some((label, act, hint)) = act {
+        let on = app.plan_pick().map(|l| format!("comment on “{l}” below · click it to clear"));
         actions(app, frame, x, bottom.saturating_sub(1), label.chars().count() as u16, &[(label, act)]);
-        put(frame, x + label.chars().count() as u16 + 2, bottom.saturating_sub(1), w.saturating_sub(11), Line::styled(hint, dim()));
+        put(frame, x + label.chars().count() as u16 + 2, bottom.saturating_sub(1), w.saturating_sub(11), Line::styled(cut(on.as_deref().unwrap_or(hint), w.saturating_sub(11) as usize), dim()));
     }
 }
 
