@@ -147,7 +147,7 @@ struct Entry {
 }
 
 impl Entry {
-    fn new(mut turn: Turn, agent: &'static str) -> Self {
+    fn new(mut turn: Turn, agent: &'static str, cwd: &str) -> Self {
         let mut images = Vec::new();
         if turn.kind == "asked" && handoff::is_handoff(&turn.text) {
             turn.text = turn.text.split_once(handoff::SAID).map_or(String::new(), |(_, s)| s.into());
@@ -157,9 +157,11 @@ impl Entry {
             for (i, line) in turn.text.lines().enumerate() {
                 if transcript::fence_info(line, &mut fence).is_none()
                     && fence.is_empty()
-                    && let Some(path) = transcript::reply_image(line)
+                    && let Some(path) = transcript::reply_image_path(line)
+                    && let path = Path::new(cwd).join(path)
+                    && path.is_file()
                 {
-                    images.push((i, path.into()));
+                    images.push((i, path));
                 }
             }
         }
@@ -331,7 +333,7 @@ impl Feed {
                 }
                 // Each handoff starts its own turn numbers again.
                 t.n = u64::MAX - i as u64;
-                previous.push(Arc::new(Entry::new(t, agent)));
+                previous.push(Arc::new(Entry::new(t, agent, &self.conv.cwd)));
             }
             previous.reverse();
             self.previous = Some(previous);
@@ -342,7 +344,7 @@ impl Feed {
             }
             // Take the stamp before the read so a concurrent child write is picked up next time.
             let version = if t.kind == "sub" { readers::SubFile::watch(&t) } else { None };
-            let entry = Entry::new(t, self.conv.agent);
+            let entry = Entry::new(t, self.conv.agent, &self.conv.cwd);
             let n = entry.turn.n;
             if entry.turn.kind == "sub"
                 && !entry.turn.note.is_empty()
@@ -1313,7 +1315,7 @@ impl ThreadView {
                     .all(|e| matches!(e.turn.kind.as_str(), "question" | "answer" | "took"));
                 self.question(t, entry.agent, pending, theme)
             }
-            Kind::Image => picture(t.text.clone().into(), theme).mb(px(14.)),
+            Kind::Image => picture(self.cwd.join(&t.text), theme).mb(px(14.)),
             Kind::Marker => {
                 div().pb(px(14.)).text_size(px(14.)).line_height(px(20.)).text_color(theme.t3).child(marker(t))
             }
@@ -1369,13 +1371,13 @@ mod tests {
         let mut entries =
             vec![turn(1, "tool", "Ran cargo test"), turn(2, "said", "Next"), turn(3, "said", "Reading here")]
                 .into_iter()
-                .map(|t| Arc::new(Entry::new(t, "claude")))
+                .map(|t| Arc::new(Entry::new(t, "claude", "")))
                 .collect::<Vec<_>>();
         doc.replace(Document { blocks: blocks(&entries), entries: entries.clone(), keep_through: None }, &list);
         assert!(list.is_following_tail());
         list.scroll_to(gpui::ListOffset { item_ix: 2, offset_in_item: px(12.) });
         Arc::make_mut(&mut entries[0]).turn.status = "ok".into();
-        entries.push(Arc::new(Entry::new(turn(4, "said", "Passed."), "claude")));
+        entries.push(Arc::new(Entry::new(turn(4, "said", "Passed."), "claude", "")));
         doc.replace(Document { blocks: blocks(&entries), entries, keep_through: None }, &list);
         assert_eq!(list.logical_scroll_top().item_ix, 2);
         assert_eq!(list.logical_scroll_top().offset_in_item, px(12.));
@@ -1425,6 +1427,20 @@ mod tests {
     }
 
     #[test]
+    fn relative_images_use_the_conversations_checkout() {
+        let root = std::env::temp_dir().join(format!("mallee-doc-images-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let image = root.join("preview.png");
+        std::fs::write(&image, []).unwrap();
+        let t = turn(1, "said", "![Result](preview.png)\n```\npreview.png\n```");
+        let entry = Entry::new(t.clone(), "claude", root.to_str().unwrap());
+        assert_eq!(entry.images, [(0, image)]);
+        let other = root.join("other");
+        assert!(Entry::new(t, "claude", other.to_str().unwrap()).images.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn tools_fold_until_an_edit_command_or_message() {
         let turns = [
             turn(1, "asked", "Check the save."),
@@ -1436,7 +1452,7 @@ mod tests {
             turn(7, "said", "Passed."),
             turn(8, "took", "12000"),
         ]
-        .map(|t| Arc::new(Entry::new(t, "claude")));
+        .map(|t| Arc::new(Entry::new(t, "claude", "")));
         let rows = blocks(&turns);
         assert_eq!(rows[1].range, 1..3);
         assert_eq!(
@@ -1448,9 +1464,9 @@ mod tests {
     #[test]
     fn concurrent_commands_stay_live_until_a_result_or_the_next_reply() {
         let mut first = turn(1, "tool", "Ran cargo test");
-        let second = Arc::new(Entry::new(turn(2, "tool", "Ran cargo clippy"), "claude"));
+        let second = Arc::new(Entry::new(turn(2, "tool", "Ran cargo clippy"), "claude", ""));
         assert!(running(&first, std::slice::from_ref(&second)));
-        assert!(!running(&first, &[second, Arc::new(Entry::new(turn(3, "said", "Done."), "claude"))]));
+        assert!(!running(&first, &[second, Arc::new(Entry::new(turn(3, "said", "Done."), "claude", ""))]));
         first.status = "ok".into();
         assert!(!running(&first, &[]));
     }
@@ -1580,7 +1596,7 @@ mod tests {
     fn later_child_news_replaces_only_that_helpers_question() {
         let news = |n, body| {
             let text = format!("[mallee] what your subs came to, while you were at rest:\n\n{body}");
-            Arc::new(Entry::new(turn(n, "asked", &text), "claude"))
+            Arc::new(Entry::new(turn(n, "asked", &text), "claude", ""))
         };
         let entries = [
             news(1, "s23 codex asks:\nWhat?\n  1 All\ns24 agy asks:\nWhat else?"),
@@ -1608,7 +1624,7 @@ mod tests {
             "asked",
             "[mallee] what your subs came to, while you were at rest:\n\ns312 grok replied:\nNo bugs.\n\ns313 agy asks:\nWhich suite?\n  1 Unit\n  2 All\nanswer it (about its task): mallee sub answer s313\n\ns314 codex ended: lost connection",
         );
-        let entries = [t, turn(2, "sub", "Read docs")].map(|t| Arc::new(Entry::new(t, "claude")));
+        let entries = [t, turn(2, "sub", "Read docs")].map(|t| Arc::new(Entry::new(t, "claude", "")));
         let rows = blocks(&entries);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].kind, Kind::Subs);
