@@ -3,6 +3,7 @@ from pathlib import Path
 import json
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
@@ -891,6 +892,7 @@ shift
 if test "$1" = "--"; then shift; fi
 test ! -e "$HOME/offline" || exit 255
 case "$*" in
+  *"mallee connect"*) echo $$ > "$HOME/stream" ;;
   *inbox-answer*)
     echo "$*" >> "$HOME/sent"
     if test -e "$HOME/replace"; then
@@ -903,6 +905,8 @@ export HOME="$(cd "$HOME/../lab" && pwd)"
 export XDG_CONFIG_HOME="$HOME/config" XDG_DATA_HOME="$HOME/data"
 export MALLEE_START=here MALLEE_MUX_TMUX_SOCKET="$HOME/private.sock" PATH="$HOME/bin:$PATH"
 cd "$HOME"
+# the stream exec'd, not forked, so the pid kept is its mallee's (dash forks a -c's last command)
+case "$*" in *"mallee connect"*) exec /bin/sh -c "exec $*" ;; esac
 exec /bin/sh -c "$*"
 """)
     ssh.chmod(0o700)
@@ -929,8 +933,9 @@ exec /bin/sh -c "$*"
     t.expect("web quick")
     assert (remote / "api").read_text() == "2" and not (remote / "web").exists()
     assert len((home / "sent").read_text().splitlines()) == 2
+    # the connection drops (its stream ends) and lab cannot be reached again until it is back
     (home / "offline").touch()
-    t.keys("r")
+    os.kill(int((home / "stream").read_text()), signal.SIGTERM)
     assert "web quick" not in t.expect("lab offline")
     (home / "offline").unlink()
     t.keys("r")
