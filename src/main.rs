@@ -5627,10 +5627,13 @@ fn main() {
         // `pass AGENT …`: the first pass's words handed to that agent, started as a sub
         let mut words = args.clone();
         if let Some(i) = words.iter().position(|a| a == "-t") { words.drain(i..(i + 2).min(words.len())); }
+        words.retain(|a| a != "--json");
         let handed = (words.first().map(String::as_str) == Some("pass") && words.len() > 1).then(|| words[1..].to_vec());
         match mallee_review::cli::run(&here, &args, agent, input) {
             Ok(prompt) if let Some(mut start) = handed => {
+                // a fresh reviewer here, never an idle sub of another worktree or machine that would take it
                 start.insert(0, "start".into());
+                start.insert(2, "--new".into());
                 start.push(prompt);
                 if let Err(e) = mallee::sub::run(&start) { eprintln!("mallee review pass: {e}"); std::process::exit(1) }
                 return;

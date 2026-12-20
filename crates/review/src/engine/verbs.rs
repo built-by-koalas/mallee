@@ -212,10 +212,11 @@ impl Review {
         let diff = if self.head.is_empty() { format!("git diff {base}") } else { format!("git diff {base}..{}", self.head) };
         Ok(format!("Give the change in the review `{slug}` a first pass, before the person reads it; pass `-t {slug}` to every mallee review command. \
             Read `mallee review -t {slug} brief` for what it is of and this repository's rules, `mallee review -t {slug} files` for its files, \
-            and the change itself with `{diff}` in {checkout}. \
+            and the change itself with `{diff}` in {checkout}; a new file the diff leaves out (untracked), read whole there. \
             Judge it as a careful reviewer: does it do what it says, is it the smallest change, does it reuse what is here, is it tested where it can break, edges and errors, names, safety. \
-            File each finding that holds up on its line with `mallee review -t {slug} add -f FILE -l LINE --type issue|suggestion|question --severity blocker|major|minor|nit \"what and why\"`, \
-            and nothing you are unsure of. Then sum it up in one line with `mallee review -t {slug} summary -m \"...\"`. \
+            File each finding that holds up on its line with `mallee review -t {slug} add -f FILE -l LINE --type TYPE --severity SEVERITY \"what and why\"` \
+            (TYPE one of issue, suggestion, question; SEVERITY one of blocker, major, minor, nit; on a removed line add `--side old` with its old line number), \
+            and nothing you are unsure of. If the brief shows no summary yet, write one line with `mallee review -t {slug} summary -m \"...\"`; else say it in your reply. \
             Do not change any file, resolve, commit or push: the person reviews your findings with the change.", checkout = self.checkout))
     }
 
