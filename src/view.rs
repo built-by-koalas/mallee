@@ -5599,7 +5599,8 @@ fn dashboard(app: &App, frame: &mut Frame) {
             let q = crate::Question { pick: preview.map(|n| n as usize - 1), ..Default::default() };
             let mut lines = question_body(&q, a, None, w.saturating_sub(6), crate::tui::Notes::All, full.height as usize);
             if let Some(n) = preview {
-                let label = app.keys.questions.hint(&app.keys, ratatui::crossterm::event::KeyCode::Enter, &format!("Confirm choice {n}"));
+                let to = rows.get(app.dash_pick).filter(|r| r.machine != "local").map(|r| format!(" · on {}", r.machine)).unwrap_or_default();
+                let label = app.keys.questions.hint(&app.keys, ratatui::crossterm::event::KeyCode::Enter, &format!("Confirm choice {n}{to}"));
                 lines.push((Line::styled(label, Style::new().fg(accent()).bold()), Some(Hit::InboxConfirm)));
             }
             lines

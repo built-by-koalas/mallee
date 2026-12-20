@@ -941,6 +941,7 @@ exec /bin/sh -c "$*"
     t.keys("r")
     t.expect("web quick")
     t.keys("1")
+    assert any(row.strip() == "Answered claude in peach on lab" for row in t.expect("Answered claude in").splitlines())
     t.expect("Nothing waits on you")
     assert (remote / "web").read_text() == "1"
     t.keys("C-l")
