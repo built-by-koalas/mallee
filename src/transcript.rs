@@ -230,3 +230,74 @@ pub fn sub_news(text: &str) -> Vec<SubNews<'_>> {
     }
     blocks
 }
+
+/// Words a language keeps for itself, across the languages replies show most.
+const KEYWORDS: &[&str] = &[
+    "fn", "let", "mut", "pub", "use", "mod", "impl", "struct", "enum", "trait", "match", "if", "else", "for", "while", "loop", "in",
+    "return", "break", "continue", "def", "class", "import", "from", "as", "with", "try", "except", "finally", "raise", "lambda",
+    "pass", "yield", "async", "await", "func", "package", "go", "defer", "chan", "select", "case", "switch", "default", "type",
+    "interface", "var", "const", "function", "new", "this", "self", "export", "extends", "of", "do", "true", "false", "nil",
+    "null", "None", "True", "False", "undefined", "static", "where", "dyn", "ref", "move", "unsafe", "and", "or", "not", "is",
+    "then", "fi", "done", "echo", "local", "elif", "range", "map", "struct", "throw", "catch", "void", "int", "string", "bool",
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Token { Plain, Keyword, String, Number, Call, Comment }
+
+/// One word list for every language, with no state across lines.
+pub fn code(line: &str, lang: &str, mut span: impl FnMut(String, Token)) {
+    // prose has no keywords: "from" in a .txt or .md is a word
+    if matches!(lang, "txt" | "text" | "md" | "markdown") {
+        return span(line.to_string(), Token::Plain);
+    }
+    let hash = matches!(lang, "python" | "py" | "sh" | "bash" | "zsh" | "shell" | "ruby" | "rb" | "yaml" | "yml" | "toml" | "r" | "perl");
+    let cs: Vec<char> = line.chars().collect();
+    let mut plain = String::new();
+    let mut i = 0;
+    let mut push = |plain: &mut String, s: String, token| {
+        if !plain.is_empty() {
+            span(std::mem::take(plain), Token::Plain);
+        }
+        span(s, token);
+    };
+    while i < cs.len() {
+        let c = cs[i];
+        let rest = &cs[i..];
+        // (// after a letter or a colon is a path's or an address's, not a comment's)
+        let free = i == 0 || cs[i - 1].is_whitespace();
+        if (free && rest.starts_with(&['/', '/'])) || (hash && c == '#') || rest.starts_with(&['-', '-', ' ']) && matches!(lang, "sql" | "lua" | "haskell") {
+            push(&mut plain, rest.iter().collect(), Token::Comment);
+            break;
+        }
+        if matches!(c, '"' | '\'' | '`') {
+            let end = cs[i + 1..].iter().enumerate().find(|(k, ch)| **ch == c && cs[i + k] != '\\').map_or(cs.len(), |(k, _)| i + 2 + k);
+            push(&mut plain, cs[i..end].iter().collect(), Token::String);
+            i = end;
+            continue;
+        }
+        if c.is_ascii_digit() && (i == 0 || !(cs[i - 1].is_alphanumeric() || cs[i - 1] == '_')) {
+            let end = cs[i..].iter().position(|ch| !(ch.is_ascii_alphanumeric() || *ch == '.' || *ch == '_')).map_or(cs.len(), |k| i + k);
+            push(&mut plain, cs[i..end].iter().collect(), Token::Number);
+            i = end;
+            continue;
+        }
+        if c.is_alphabetic() || c == '_' {
+            let end = cs[i..].iter().position(|ch| !(ch.is_alphanumeric() || *ch == '_')).map_or(cs.len(), |k| i + k);
+            let word: String = cs[i..end].iter().collect();
+            if KEYWORDS.contains(&word.as_str()) {
+                push(&mut plain, word, Token::Keyword);
+            } else if cs.get(end).is_some_and(|ch| *ch == '(' || *ch == '!') {
+                push(&mut plain, word, Token::Call);
+            } else {
+                plain.push_str(&word);
+            }
+            i = end;
+            continue;
+        }
+        plain.push(c);
+        i += 1;
+    }
+    if !plain.is_empty() {
+        span(plain, Token::Plain);
+    }
+}

@@ -1143,20 +1143,6 @@ fn rows_of(spans: Vec<Span<'static>>, width: usize) -> Vec<Vec<Span<'static>>> {
     rows
 }
 
-/// Words a language keeps for itself, across the languages replies show most.
-const KEYWORDS: &[&str] = &[
-    "fn", "let", "mut", "pub", "use", "mod", "impl", "struct", "enum", "trait", "match", "if", "else", "for", "while", "loop", "in",
-    "return", "break", "continue", "def", "class", "import", "from", "as", "with", "try", "except", "finally", "raise", "lambda",
-    "pass", "yield", "async", "await", "func", "package", "go", "defer", "chan", "select", "case", "switch", "default", "type",
-    "interface", "var", "const", "function", "new", "this", "self", "export", "extends", "of", "do", "true", "false", "nil",
-    "null", "None", "True", "False", "undefined", "static", "where", "dyn", "ref", "move", "unsafe", "and", "or", "not", "is",
-    "then", "fi", "done", "echo", "local", "elif", "range", "map", "struct", "throw", "catch", "void", "int", "string", "bool",
-];
-
-/// A line of code coloured as an editor would: keywords, strings, numbers,
-/// calls and comments.
-// ponytail: one word list for every language and no state across lines (a block comment
-// colours its first line only); a real grammar (syntect) when that falls short.
 pub fn highlight(line: &str, lang: &str) -> Vec<Span<'static>> {
     // Keep the sign in the copied text. Only the marker gets the change colour.
     if matches!(lang, "diff" | "patch") {
@@ -1170,68 +1156,19 @@ pub fn highlight(line: &str, lang: &str) -> Vec<Span<'static>> {
             return spans;
         }
     }
-    // prose has no keywords: "from" in a .txt or .md is a word
-    if matches!(lang, "txt" | "text" | "md" | "markdown") {
-        return vec![Span::from(line.to_string())];
-    }
-    let hash = matches!(lang, "python" | "py" | "sh" | "bash" | "zsh" | "shell" | "ruby" | "rb" | "yaml" | "yml" | "toml" | "r" | "perl");
-    let (kw, st, num, call, com) = (
-        Style::new().fg(Color::Magenta),
-        Style::new().fg(Color::Green),
-        Style::new().fg(Color::Yellow),
-        Style::new().fg(Color::Blue),
-        Style::new().fg(Color::DarkGray).add_modifier(Modifier::ITALIC),
-    );
-    let cs: Vec<char> = line.chars().collect();
-    let mut out: Vec<Span<'static>> = Vec::new();
-    let mut plain = String::new();
-    let mut i = 0;
-    let push = |out: &mut Vec<Span<'static>>, plain: &mut String, s: String, st: Style| {
-        if !plain.is_empty() {
-            out.push(Span::from(std::mem::take(plain)));
-        }
-        out.push(Span::styled(s, st));
-    };
-    while i < cs.len() {
-        let c = cs[i];
-        let rest = &cs[i..];
-        // (// after a letter or a colon is a path's or an address's, not a comment's)
-        let free = i == 0 || cs[i - 1].is_whitespace();
-        if (free && rest.starts_with(&['/', '/'])) || (hash && c == '#') || rest.starts_with(&['-', '-', ' ']) && matches!(lang, "sql" | "lua" | "haskell") {
-            push(&mut out, &mut plain, rest.iter().collect(), com);
-            break;
-        }
-        if matches!(c, '"' | '\'' | '`') {
-            let end = cs[i + 1..].iter().enumerate().find(|(k, ch)| **ch == c && cs[i + k] != '\\').map_or(cs.len(), |(k, _)| i + 2 + k);
-            push(&mut out, &mut plain, cs[i..end].iter().collect(), st);
-            i = end;
-            continue;
-        }
-        if c.is_ascii_digit() && (i == 0 || !(cs[i - 1].is_alphanumeric() || cs[i - 1] == '_')) {
-            let end = cs[i..].iter().position(|ch| !(ch.is_ascii_alphanumeric() || *ch == '.' || *ch == '_')).map_or(cs.len(), |k| i + k);
-            push(&mut out, &mut plain, cs[i..end].iter().collect(), num);
-            i = end;
-            continue;
-        }
-        if c.is_alphabetic() || c == '_' {
-            let end = cs[i..].iter().position(|ch| !(ch.is_alphanumeric() || *ch == '_')).map_or(cs.len(), |k| i + k);
-            let word: String = cs[i..end].iter().collect();
-            if KEYWORDS.contains(&word.as_str()) {
-                push(&mut out, &mut plain, word, kw);
-            } else if cs.get(end).is_some_and(|ch| *ch == '(' || *ch == '!') {
-                push(&mut out, &mut plain, word, call);
-            } else {
-                plain.push_str(&word);
-            }
-            i = end;
-            continue;
-        }
-        plain.push(c);
-        i += 1;
-    }
-    if !plain.is_empty() {
-        out.push(Span::from(plain));
-    }
+    let mut out = Vec::new();
+    transcript::code(line, lang, |s, token| {
+        use transcript::Token;
+        let style = match token {
+            Token::Plain => Style::new(),
+            Token::Keyword => Style::new().fg(Color::Magenta),
+            Token::String => Style::new().fg(Color::Green),
+            Token::Number => Style::new().fg(Color::Yellow),
+            Token::Call => Style::new().fg(Color::Blue),
+            Token::Comment => Style::new().fg(Color::DarkGray).add_modifier(Modifier::ITALIC),
+        };
+        out.push(Span::styled(s, style));
+    });
     out
 }
 
