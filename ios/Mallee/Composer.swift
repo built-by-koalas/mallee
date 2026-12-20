@@ -66,7 +66,7 @@ struct Composer: View {
                                 Text(chat.effort.rawValue.capitalized).foregroundStyle(.secondary)
                             }.fixedSize()
                             Text("Opus 5.5").fixedSize()
-                            Image(systemName: "brain")
+                            Image(systemName: "brain").font(.system(size: 22))
                         }
                         .font(.callout)
                         .padding(.horizontal, typeSize.isAccessibilitySize ? 8 : 18)

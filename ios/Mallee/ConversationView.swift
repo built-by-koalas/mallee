@@ -50,7 +50,7 @@ struct ConversationView: View {
                     .padding(.top, 60)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .clipped().padding(.top, 56)
+                .clipped()
                 .scrollDismissesKeyboard(.interactively)
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
                 .defaultScrollAnchor(atEnd ? .bottom : .top, for: .sizeChanges)

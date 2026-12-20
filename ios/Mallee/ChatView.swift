@@ -12,13 +12,11 @@ struct ChatView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ZStack(alignment: .top) {
-                if chat.empty {
-                    Welcome(chat: chat, suggestion: suggest, connect: configure)
-                } else {
-                    ConversationView(chat: chat)
-                }
-                header
+            header.padding(.bottom, 8)
+            if chat.empty {
+                Welcome(chat: chat, suggestion: suggest, connect: configure)
+            } else {
+                ConversationView(chat: chat)
             }
             if chat.notice != nil || chat.interruptedSend != nil {
                 HStack {
@@ -193,13 +191,13 @@ private struct Welcome: View {
                 }
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 20)
-                .padding(.top, typeSize.isAccessibilitySize ? 8 : max(8, area.size.height * 0.38 - 56))
+                .padding(.top, typeSize.isAccessibilitySize ? 8 : area.size.height * 0.32)
                 .frame(maxWidth: .infinity)
                 .padding(.bottom, 12)
             }
             .scrollBounceBehavior(.basedOnSize)
             .scrollDismissesKeyboard(.interactively)
-            .clipped().padding(.top, 56)
+            .clipped()
         }
     }
 
