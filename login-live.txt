@@ -1,0 +1,108 @@
+Mallee #7 Mallee accounts  |  2026-12-20T18:13:57.413790+00:00  |  8d706f7dfda07f0825d7f197b6ba0217ded80f3e
+Synthetic accounts and bytes. SSH host keys checked. Agent forwarding disabled. No installed files changed.
+Pairing each remote client via SSH with ssh -T box mallee relay serve --stdio. Credential fields omitted.
+[box] private temporary root /tmp/mallee-relay-test.TRItplsWu4wy
+[box] Linux x86_64  verified SHA256 0e17eb053a1230b15c21e5a744b49b29938ad0afd47d0eeec9a3ac814fc710cf  CLI OK
+[fedora] private temporary root /tmp/mallee-relay-test.PcJBD4S2VdCb
+[fedora] Linux x86_64  verified SHA256 0e17eb053a1230b15c21e5a744b49b29938ad0afd47d0eeec9a3ac814fc710cf  CLI OK
+PASS  anonymous read, append and cursor probe all returned unauthorized
+[box/client] mallee relay signup ada --stdio
+  replies=registered  relay=0 client=0  registered ada
+[box/client] mallee relay login ada --stdio
+  replies=session  relay=0 client=0  signed in as ada
+[box/client] mallee relay whoami --stdio
+  replies=identity  relay=0 client=0  ada
+PASS  ada signed in with echo off, session resumed from Linux keyring
+[fedora/client] mallee relay signup bo --stdio
+  replies=registered  relay=0 client=0  registered bo
+[fedora/client] mallee relay login bo --stdio
+  replies=session  relay=0 client=0  signed in as bo
+[fedora/client] mallee relay whoami --stdio
+  replies=identity  relay=0 client=0  bo
+PASS  bo signed in with echo off, session resumed from Linux keyring
+[fedora/other] mallee relay login bo --stdio
+  replies=unauthorized  relay=0 client=1  relay refused account or password
+[fedora/client] mallee relay whoami --stdio
+  replies=identity  relay=0 client=0  bo
+PASS  wrong password refused and existing session intact
+PASS  two distinct accounts, Argon2id verifiers and both token digests verified on box
+[box/client] mallee relay queue lab box-1  bytes=15
+[box/client] mallee relay sync lab --stdio
+  replies=identity,end,stored,event,end  relay=0 client=0
+  read.after=[0, 0] append=['box-1'] replay=['1:box-1']
+[fedora/client] mallee relay sync lab --stdio
+  replies=identity,event,end  relay=0 client=0
+  read.after=[0] append=[] replay=['1:box-1']
+[fedora] no relay stream, sync failed as expected. Queueing offline.
+[fedora/client] mallee relay queue lab z-offline  bytes=3
+[fedora/client] mallee relay queue lab a-offline  bytes=5
+[fedora/client] mallee relay queue lab z-offline  bytes=3
+[box/client] mallee relay queue lab box-2  bytes=13
+[box/client] mallee relay sync lab --stdio
+  replies=identity,end,stored,event,end  relay=0 client=0
+  read.after=[1, 1] append=['box-2'] replay=['2:box-2']
+[fedora/client] integrity=ok  seq=1..1  body=BLOB  pending=['z-offline', 'a-offline']
+=== Reconnect, catch up, send FIFO, deduplicate ===
+[fedora/client] mallee relay sync lab --stdio
+  replies=identity,event,end,stored,event,end,stored,event,end  relay=0 client=0
+  read.after=[1, 2, 3] append=['z-offline', 'a-offline'] replay=['2:box-2', '3:z-offline', '4:a-offline']
+[box/client] mallee relay sync lab --stdio
+  replies=identity,event,event,end  relay=0 client=0
+  read.after=[2] append=[] replay=['3:z-offline', '4:a-offline']
+PASS  box == fedora == relay after reconnect, 4 contiguous events
+=== Deliberately drop one receipt after SQLite commit ===
+[fedora/client] mallee relay queue lab lost-receipt  bytes=11
+[fedora/client] mallee relay sync lab --stdio
+  replies=identity,end,stored  relay=0 client=1  relay disconnected
+  read.after=[4] append=['lost-receipt'] replay=[]
+[fedora/client] integrity=ok  seq=1..4  body=BLOB  pending=['lost-receipt']
+[fedora/client] mallee relay sync lab --stdio
+  replies=identity,event,end  relay=0 client=0
+  read.after=[4] append=[] replay=['5:lost-receipt']
+[box/client] mallee relay sync lab --stdio
+  replies=identity,event,end  relay=0 client=0
+  read.after=[4] append=[] replay=['5:lost-receipt']
+[box/client] mallee relay sync lab --stdio
+  replies=identity,end  relay=0 client=0
+  read.after=[5] append=[] replay=[]
+[box/client] integrity=ok  seq=1..5  body=BLOB  pending=[]
+[fedora/client] mallee relay sync lab --stdio
+  replies=identity,end  relay=0 client=0
+  read.after=[5] append=[] replay=[]
+[fedora/client] integrity=ok  seq=1..5  body=BLOB  pending=[]
+[box/server] integrity=ok  seq=1..5  body=BLOB  pending=[]
+{"op":"event","log":"lab","id":"box-1","seq":1,"body":"c3ludGhldGljIGZpcnN0"}
+{"op":"event","log":"lab","id":"box-2","seq":2,"body":"ZHVyaW5nIG91dGFnZQ=="}
+{"op":"event","log":"lab","id":"z-offline","seq":3,"body":"AP8K"}
+{"op":"event","log":"lab","id":"a-offline","seq":4,"body":"bGF0ZXI="}
+{"op":"event","log":"lab","id":"lost-receipt","seq":5,"body":"c3RvcmVkIG9uY2U="}
+{"op":"end","log":"lab","seq":5}
+PASS  box == fedora == relay | 5 exact BLOBs | 0 pending | 0 duplicate appends | lost receipt recovered
+[box] scanned 2 private data files, no password or raw session token
+[fedora] scanned 1 private data files, no password or raw session token
+=== Force the disposable Bo session to its expiry at the relay ===
+[fedora/client] mallee relay sync lab --stdio
+  replies=unauthorized  relay=0 client=1  relay session refused or expired; run mallee relay login
+PASS  expired whoami, read and append refused, sync sent no post and cleared local token
+[fedora/client] mallee relay login bo --stdio
+  replies=session  relay=0 client=0  signed in as bo
+[fedora/client] mallee relay whoami --stdio
+  replies=identity  relay=0 client=0  bo
+PASS  bo signed in with echo off, session resumed from Linux keyring
+[fedora/client] mallee relay sync lab --stdio
+  replies=identity,end  relay=0 client=0
+  read.after=[5] append=[] replay=[]
+[box/client] mallee relay logout --stdio
+  replies=loggedout  relay=0 client=0  signed out
+PASS  token refused after logout and local keyring entry cleared
+[fedora/client] mallee relay sync lab --stdio
+  replies=identity,end  relay=0 client=0
+  read.after=[5] append=[] replay=[]
+[fedora/client] mallee relay logout --stdio
+  replies=loggedout  relay=0 client=0  signed out
+PASS  token refused after logout and local keyring entry cleared
+PASS  server has 0 sessions and 5 original events
+[box] removed and verified absence of /tmp/mallee-relay-test.TRItplsWu4wy
+[fedora] removed and verified absence of /tmp/mallee-relay-test.PcJBD4S2VdCb
+PASS  proof contains no synthetic passwords or raw tokens
+PASS  live SSH proof complete in 138.6s

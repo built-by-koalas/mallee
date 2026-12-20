@@ -1,0 +1,33 @@
+PASS  local store -> log -> login -> organizations, ancestry and whitespace
+PASS  6246298 -> 1477a5a -> 6b86f87, #49 and #50 original heads preserved, diffs checked, relay files formatted
+PASS  final-bottom.log 437 Rust tests including 13 relay integration tests
+PASS  final-ci.log 455 Rust tests including 31 relay integration tests
+PASS  22 Python checks
+PASS  12/12 mutants failed intended tests, baseline and restored suites passed
+PASS  first-open races, concurrent syncs, CLI examples, exits after commit, injected rollback, slow reader, Clippy warnings off changed lines
+PASS  6b86f8773a6bd9794f387eab2128cd8a4cf46e39  same Linux SHA256 on both hosts
+PASS  asciinema v2, 42 timed output frames, 60.5s, exact transcript match, both remote scratch directories removed
+PASS  58 protocol frames, 10 paired SSH sessions, 14 reads, 11 independently verified prefix checkpoints
+PASS  5 unique appends, 10 matching events across two clients, lost receipt recovered, both idle at cursor 5
+PASS  evidence links, review path, four helper rechecks and local handoff
+PASS  recording equals transcript, two matching Linux binaries, cleanup verified at 38ba7ad6e866a53b7b784aa49e4586324bc8809b
+PASS  127 redacted frames, 2 accounts, 5 appends, 5 ordered receipts, 1 dropped, 2 logouts
+PASS  448 workspace tests, the additional native test, 22 Python checks, 5 mutations, keychain races
+PASS  recording equals transcript, two matching Linux binaries, cleanup verified at 8d706f7dfda07f0825d7f197b6ba0217ded80f3e
+PASS  127 redacted frames, 2 accounts, 5 appends, 5 ordered receipts, 1 dropped, 2 logouts
+PASS  468 workspace tests, the additional native test, 22 Python checks, 5 mutations, keychain races
+PASS  v3, CLI no-create regression red then green, mutations verified individually, restored integration tests
+PASS  reviewed device and org patches exactly match the two local commits on the reviewed login head
+PASS  490 workspace tests, 2 opt-in native tests, 22 Python checks, 69-row CLI audit, keychain races, PTY and five red-to-green regressions
+PASS  15 isolated mutations killed by their named tests and both clean runs passed
+PASS  upgrades from real schema 2 and 3 binaries on box and macOS, original key continuity on box, old-build sign-out on macOS
+PASS  recording matches transcript, remote binaries match, private credentials excluded, logout and cleanup verified
+PASS  587 redacted frames across 86 paired SSH pipes, three accounts, 79 device proofs and 18 denials
+PASS  six shared events twice, one distinct same-named log at 1, lost receipt, removal before send, regrant, 18 audited changes
+README.md 31 local links, missing []
+stack.md 10 local links, missing []
+login/README.md 20 local links, missing []
+login/restacked/README.md 23 local links, missing []
+orgs/README.md 48 local links, missing []
+plan.md 20 local links, missing []
+PASS  local proof files and both saved copies of the merged note

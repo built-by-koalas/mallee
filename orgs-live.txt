@@ -1,0 +1,254 @@
+Mallee #7 organizations | stdio over SSH  |  2026-12-20T18:46:17.643820+00:00  |  0e3fff17581519b0a07ac02294bfdf534568da31
+Synthetic accounts and bytes. SSH host keys checked. Agent forwarding disabled. No installed files changed.
+Pairing each remote client via SSH with ssh -T box mallee relay serve --stdio. Credential fields omitted.
+[box] private temporary root /tmp/mallee-relay-test.M8t3gAoe9cA6
+[box] Linux x86_64  verified SHA256 28a674664d187327c60e4d98495948148742135782ccdb14d28adc1b6d3b1f46  CLI OK
+[fedora] private temporary root /tmp/mallee-relay-test.N9L0Hi7aNfeU
+[fedora] Linux x86_64  verified SHA256 28a674664d187327c60e4d98495948148742135782ccdb14d28adc1b6d3b1f46  CLI OK
+PASS  no session, no read, append or management
+[box/client] mallee relay signup ada --stdio
+  replies=registered  relay=0 client=0  registered ada
+[box/client] mallee relay login ada --stdio
+  replies=session,ready  relay=0 client=0  signed in as ada
+[box/client] mallee relay whoami --stdio
+  replies=identity,ready  relay=0 client=0  ada
+PASS  ada signed in with echo off, session resumed from Linux keyring
+[fedora/admin] mallee relay signup ben --stdio
+  replies=registered  relay=0 client=0  registered ben
+[fedora/admin] mallee relay login ben --stdio
+  replies=session,ready  relay=0 client=0  signed in as ben
+[fedora/admin] mallee relay whoami --stdio
+  replies=identity,ready  relay=0 client=0  ben
+PASS  ben signed in with echo off, session resumed from Linux keyring
+[fedora/client] mallee relay signup cam --stdio
+  replies=registered  relay=0 client=0  registered cam
+[fedora/client] mallee relay login cam --stdio
+  replies=session,ready  relay=0 client=0  signed in as cam
+[fedora/client] mallee relay whoami --stdio
+  replies=identity,ready  relay=0 client=0  cam
+PASS  cam signed in with echo off, session resumed from Linux keyring
+[box/client] mallee relay device --stdio
+  replies=identity,ready  relay=0 client=0  haSiIALK4FnWPRgNODMuGqIWBCfCAwHZB51ouXvm130
+[fedora/admin] mallee relay device --stdio
+  replies=identity,ready  relay=0 client=0  znhNGggyw4DXJA5nQOM7tAmAI2L0Ms0yMpxFo5gzMUM
+[fedora/client] mallee relay device --stdio
+  replies=identity,ready  relay=0 client=0  STnavksZHvyoYgmRsZIhe1xriIenmh0fooMIWVQXoRU
+PASS  three independent accounts, stored Argon2id verifiers, token digests and device bindings checked
+[box/client] mallee relay org create lab --stdio
+  replies=identity,ready,changed  relay=0 client=0  updated
+[box/client] mallee relay thread create lab weekly --stdio
+  replies=identity,ready,changed  relay=0 client=0  updated
+[fedora/client] mallee relay org create studio --stdio
+  replies=identity,ready,changed  relay=0 client=0  updated
+[fedora/client] mallee relay thread create studio weekly --stdio
+  replies=identity,ready,changed  relay=0 client=0  updated
+[fedora/client] mallee relay group create studio backend --stdio
+  replies=identity,ready,changed  relay=0 client=0  updated
+[fedora/client] mallee relay group add studio backend cam --stdio
+  replies=identity,ready,changed  relay=0 client=0  updated
+[box/client] mallee relay org invite lab ben --stdio
+  replies=identity,ready,changed  relay=0 client=0  updated
+[fedora/client] mallee relay org accept lab --stdio
+  replies=identity,ready,forbidden  relay=0 client=1  relay access denied or no change. Check the organization, device and thread grants
+[fedora/admin] mallee relay org accept lab --stdio
+  replies=identity,ready,changed  relay=0 client=0  updated
+[fedora/admin] mallee relay thread create lab blocked --stdio
+  replies=identity,ready,forbidden  relay=0 client=1  relay access denied or no change. Check the organization, device and thread grants
+[box/client] mallee relay org devices lab --stdio
+  replies=identity,ready,page  relay=0 client=0  2 rows checked
+[box/client] mallee relay org approve lab ben znhNGggyw4DXJA5nQOM7tAmAI2L0Ms0yMpxFo5gzMUM --stdio
+  replies=identity,ready,changed  relay=0 client=0  updated
+[box/client] mallee relay org role lab ben admin --stdio
+  replies=identity,ready,changed  relay=0 client=0  updated
+[fedora/admin] mallee relay sync lab/weekly --stdio
+  replies=identity,ready,forbidden  relay=0 client=1  relay access denied or no change. Check the organization, device and thread grants
+[fedora/admin] mallee relay org remove lab ada --stdio
+  replies=identity,ready,forbidden  relay=0 client=1  relay access denied or no change. Check the organization, device and thread grants
+[fedora/admin] mallee relay org role lab ben owner --stdio
+  replies=identity,ready,forbidden  relay=0 client=1  relay access denied or no change. Check the organization, device and thread grants
+[fedora/admin] mallee relay org unapprove lab ada haSiIALK4FnWPRgNODMuGqIWBCfCAwHZB51ouXvm130 --stdio
+  replies=identity,ready,forbidden  relay=0 client=1  relay access denied or no change. Check the organization, device and thread grants
+[fedora/admin] mallee relay group remove studio backend cam --stdio
+  replies=identity,ready,forbidden  relay=0 client=1  relay access denied or no change. Check the organization, device and thread grants
+[fedora/admin] mallee relay org audit studio --stdio
+  replies=identity,ready,forbidden  relay=0 client=1  relay access denied or no change. Check the organization, device and thread grants
+PASS  admin cannot read by role, take ownership, disable the owner or control another org
+[fedora/admin] mallee relay org invite lab cam --stdio
+  replies=identity,ready,changed  relay=0 client=0  updated
+[fedora/client] mallee relay org accept lab --stdio
+  replies=identity,ready,changed  relay=0 client=0  updated
+[fedora/client] mallee relay sync lab/weekly --stdio
+  replies=identity,ready,forbidden  relay=0 client=1  relay access denied or no change. Check the organization, device and thread grants
+[fedora/admin] mallee relay org approve lab cam STnavksZHvyoYgmRsZIhe1xriIenmh0fooMIWVQXoRU --stdio
+  replies=identity,ready,changed  relay=0 client=0  updated
+[fedora/client] mallee relay org list --stdio
+  replies=identity,ready,page  relay=0 client=0  2 rows checked
+[fedora/admin] mallee relay org members lab --stdio
+  replies=identity,ready,page  relay=0 client=0  3 rows checked
+[fedora/client] mallee relay org audit lab --stdio
+  replies=identity,ready,forbidden  relay=0 client=1  relay access denied or no change. Check the organization, device and thread grants
+[fedora/client] mallee relay group create lab blocked --stdio
+  replies=identity,ready,forbidden  relay=0 client=1  relay access denied or no change. Check the organization, device and thread grants
+[fedora/client] mallee relay thread share lab weekly account cam --stdio
+  replies=identity,ready,forbidden  relay=0 client=1  relay access denied or no change. Check the organization, device and thread grants
+[fedora/admin] mallee relay group create lab backend --stdio
+  replies=identity,ready,changed  relay=0 client=0  updated
+[fedora/admin] mallee relay group add lab backend cam --stdio
+  replies=identity,ready,changed  relay=0 client=0  updated
+[fedora/client] mallee relay sync lab/weekly --stdio
+  replies=identity,ready,forbidden  relay=0 client=1  relay access denied or no change. Check the organization, device and thread grants
+[fedora/admin] mallee relay thread share lab weekly group backend --stdio
+  replies=identity,ready,changed  relay=0 client=0  updated
+[fedora/client] mallee relay thread list lab --stdio
+  replies=identity,ready,page  relay=0 client=0  1 rows checked
+[fedora/admin] mallee relay thread list lab --stdio
+  replies=identity,ready,page  relay=0 client=0  1 rows checked
+PASS  lab/weekly shared to backend by admin Ben. Cam is a member here and owner in studio.
+[box/client] mallee relay queue lab/weekly box-1  bytes=15
+[box/client] mallee relay sync lab/weekly --stdio
+  replies=identity,ready,end,stored,event,end  relay=0 client=0
+  read.after=[0, 0] append=['box-1'] replay=['1:box-1']
+[fedora/client] mallee relay sync lab/weekly --stdio
+  replies=identity,ready,event,end  relay=0 client=0
+  read.after=[0] append=[] replay=['1:box-1']
+=== Fedora offline, two drafts plus one duplicate ===
+[fedora/client] mallee relay queue lab/weekly z-offline  bytes=3
+[fedora/client] mallee relay queue lab/weekly a-offline  bytes=5
+[fedora/client] mallee relay queue lab/weekly z-offline  bytes=3
+[box/client] mallee relay queue lab/weekly box-2  bytes=13
+[box/client] mallee relay sync lab/weekly --stdio
+  replies=identity,ready,end,stored,event,end  relay=0 client=0
+  read.after=[1, 1] append=['box-2'] replay=['2:box-2']
+[fedora/client] lab/weekly integrity=ok  foreign_keys=ok  seq=1..1  exact bytes  pending=['z-offline', 'a-offline']
+[fedora/client] mallee relay sync lab/weekly --stdio
+  replies=identity,ready,event,end,stored,event,end,stored,event,end  relay=0 client=0
+  read.after=[1, 2, 3] append=['z-offline', 'a-offline'] replay=['2:box-2', '3:z-offline', '4:a-offline']
+[box/client] mallee relay sync lab/weekly --stdio
+  replies=identity,ready,event,event,end  relay=0 client=0
+  read.after=[2] append=[] replay=['3:z-offline', '4:a-offline']
+[fedora/client] mallee relay queue lab/weekly lost-receipt  bytes=11
+[fedora/client] mallee relay sync lab/weekly --stdio
+  replies=identity,ready,end,stored  relay=0 client=1  relay disconnected
+  read.after=[4] append=['lost-receipt'] replay=[]
+[fedora/client] mallee relay sync lab/weekly --stdio
+  replies=identity,ready,event,end  relay=0 client=0
+  read.after=[4] append=[] replay=['5:lost-receipt']
+[box/client] mallee relay sync lab/weekly --stdio
+  replies=identity,ready,event,end  relay=0 client=0
+  read.after=[4] append=[] replay=['5:lost-receipt']
+PASS  five ordered events after reconnect, lost receipt recovered without a resend
+[fedora/client] mallee relay queue lab/weekly pending  bytes=22
+[fedora/admin] mallee relay group remove lab backend cam --stdio
+  replies=identity,ready,changed  relay=0 client=0  updated
+[fedora/client] mallee relay sync lab/weekly --stdio
+  replies=identity,ready,forbidden  relay=0 client=1  relay access denied or no change. Check the organization, device and thread grants
+[fedora/client] mallee relay group list lab --stdio
+  replies=identity,ready,page  relay=0 client=0  0 rows checked
+[fedora/client] mallee relay thread list lab --stdio
+  replies=identity,ready,page  relay=0 client=0  0 rows checked
+[fedora/client] mallee relay group list studio --stdio
+  replies=identity,ready,page  relay=0 client=0  1 rows checked
+[fedora/client] lab/weekly integrity=ok  foreign_keys=ok  seq=1..5  exact bytes  pending=['pending']
+[box/server] lab/weekly integrity=ok  foreign_keys=ok  seq=1..5  exact bytes  pending=[]
+[fedora/client] mallee relay queue studio/weekly box-1  bytes=23
+[fedora/client] mallee relay sync studio/weekly --stdio
+  replies=identity,ready,end,stored,event,end  relay=0 client=0
+  read.after=[0, 0] append=['box-1'] replay=['1:box-1']
+[box/client] mallee relay sync studio/weekly --stdio
+  replies=identity,ready,forbidden  relay=0 client=1  relay access denied or no change. Check the organization, device and thread grants
+[box/server] studio/weekly integrity=ok  foreign_keys=ok  seq=1..1  exact bytes  pending=[]
+PASS  removal denied the next read before sending any pending bytes. Cam still used studio/weekly.
+[fedora/admin] mallee relay thread share lab weekly account cam --stdio
+  replies=identity,ready,changed  relay=0 client=0  updated
+[fedora/client] mallee relay sync lab/weekly --stdio
+  replies=identity,ready,end,stored,event,end  relay=0 client=0
+  read.after=[5, 5] append=['pending'] replay=['6:pending']
+[box/client] mallee relay sync lab/weekly --stdio
+  replies=identity,ready,event,end  relay=0 client=0
+  read.after=[5] append=[] replay=['6:pending']
+[box/client] lab/weekly integrity=ok  foreign_keys=ok  seq=1..6  exact bytes  pending=[]
+[fedora/client] lab/weekly integrity=ok  foreign_keys=ok  seq=1..6  exact bytes  pending=[]
+[box/server] lab/weekly integrity=ok  foreign_keys=ok  seq=1..6  exact bytes  pending=[]
+PASS  explicit individual grant restored access. Box and fedora converged at seq 6, zero pending.
+[fedora/admin] mallee relay org unapprove lab cam STnavksZHvyoYgmRsZIhe1xriIenmh0fooMIWVQXoRU --stdio
+  replies=identity,ready,changed  relay=0 client=0  updated
+[fedora/client] mallee relay sync lab/weekly --stdio
+  replies=identity,ready,forbidden  relay=0 client=1  relay access denied or no change. Check the organization, device and thread grants
+[fedora/admin] mallee relay org approve lab cam STnavksZHvyoYgmRsZIhe1xriIenmh0fooMIWVQXoRU --stdio
+  replies=identity,ready,changed  relay=0 client=0  updated
+[fedora/client] mallee relay sync lab/weekly --stdio
+  replies=identity,ready,end  relay=0 client=0
+  read.after=[6] append=[] replay=[]
+[fedora/admin] mallee relay org revoke lab cam --stdio
+  replies=identity,ready,changed  relay=0 client=0  updated
+[fedora/client] mallee relay sync lab/weekly --stdio
+  replies=identity,ready,forbidden  relay=0 client=1  relay access denied or no change. Check the organization, device and thread grants
+[fedora/client] mallee relay org list --stdio
+  replies=identity,ready,page  relay=0 client=0  1 rows checked
+[fedora/client] mallee relay sync studio/weekly --stdio
+  replies=identity,ready,end  relay=0 client=0
+  read.after=[1] append=[] replay=[]
+[fedora/client] mallee relay whoami --stdio
+  replies=identity,ready  relay=0 client=0  cam
+[fedora/client] mallee relay logout --stdio
+  replies=loggedout  relay=0 client=0  signed out
+[fedora/client] mallee relay login cam --stdio
+  replies=session,ready  relay=0 client=0  signed in as cam
+[fedora/client] mallee relay whoami --stdio
+  replies=identity,ready  relay=0 client=0  cam
+PASS  cam signed in with echo off, session resumed from Linux keyring
+[fedora/client] mallee relay device --stdio
+  replies=identity,ready  relay=0 client=0  STnavksZHvyoYgmRsZIhe1xriIenmh0fooMIWVQXoRU
+[fedora/client] mallee relay sync lab/weekly --stdio
+  replies=identity,ready,end  relay=0 client=0
+  read.after=[6] append=[] replay=[]
+PASS  device removal and session revocation both enforced. Independent organization remained usable. Fresh login restored the session with the same device key.
+[fedora/admin] mallee relay org remove lab cam --stdio
+  replies=identity,ready,changed  relay=0 client=0  updated
+[fedora/client] mallee relay sync lab/weekly --stdio
+  replies=identity,ready,forbidden  relay=0 client=1  relay access denied or no change. Check the organization, device and thread grants
+[fedora/client] mallee relay sync studio/weekly --stdio
+  replies=identity,ready,end  relay=0 client=0
+  read.after=[1] append=[] replay=[]
+[fedora/admin] mallee relay org audit lab --stdio
+  replies=identity,ready,page  relay=0 client=0  18 rows checked
+[box/client] mallee relay org audit lab --stdio
+  replies=identity,ready,page  relay=0 client=0  18 rows checked
+  lab #01 t=1797792478 ada create 
+  lab #02 t=1797792479 ada thread_create thread=weekly
+  lab #03 t=1797792486 ada invite account=ben
+  lab #04 t=1797792489 ben accept 
+  lab #05 t=1797792493 ada approve account=ben
+  lab #06 t=1797792495 ada role account=ben role=admin
+  lab #07 t=1797792504 ben invite account=cam
+  lab #08 t=1797792505 cam accept 
+  lab #09 t=1797792508 ben approve account=cam
+  lab #10 t=1797792519 ben group_create group=backend
+  lab #11 t=1797792521 ben group_add group=backend account=cam
+  lab #12 t=1797792523 ben thread_share thread=weekly kind=group target=backend
+  lab #13 t=1797792544 ben group_remove group=backend account=cam
+  lab #14 t=1797792558 ben thread_share thread=weekly kind=account target=cam
+  lab #15 t=1797792567 ben unapprove account=cam
+  lab #16 t=1797792570 ben approve account=cam
+  lab #17 t=1797792573 ben revoke account=cam
+  lab #18 t=1797792597 ben remove account=cam
+PASS  18 successful changes audited in order. Denied operations added no rows. Admin and owner see the same audit.
+[box] scanned 2 private data files, no password or raw session token
+[fedora] scanned 2 private data files, no password or raw session token
+[fedora/client] mallee relay logout --forget-device --stdio
+  replies=loggedout  relay=0 client=0  signed out
+PASS  token refused after logout and local keyring entry cleared
+[fedora/admin] mallee relay logout --forget-device --stdio
+  replies=loggedout  relay=0 client=0  signed out
+PASS  token refused after logout and local keyring entry cleared
+[box/client] mallee relay logout --forget-device --stdio
+  replies=loggedout  relay=0 client=0  signed out
+PASS  token refused after logout and local keyring entry cleared
+PASS  all three logouts, no live sessions, no orphaned revocations, database intact
+[box/client] disposable session and device slots cleared
+[fedora/admin] disposable session and device slots cleared
+[fedora/client] disposable session and device slots cleared
+[box] removed and verified absence of /tmp/mallee-relay-test.M8t3gAoe9cA6
+[fedora] removed and verified absence of /tmp/mallee-relay-test.N9L0Hi7aNfeU
+PASS  proof contains no synthetic passwords or raw tokens
+PASS  live SSH proof complete in 240.8s
