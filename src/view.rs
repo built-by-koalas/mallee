@@ -2570,7 +2570,7 @@ fn prompt(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, n: u16) {
         } else if app.dash {
             "tell the main agent what to do".to_string()
         } else if app.koala_welcome() {
-            " What should Mallee work on?".to_string()
+            " What should koala work on?".to_string()
         } else if app.session.home() {
             format!("What should {} work on?", app.session.agent)
         } else if app.session.working() {
@@ -6129,18 +6129,64 @@ fn home_context(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16) -> u16 {
     row + 1
 }
 
-/// The app icon, G in design/mallee-logo-gen.py, two pixel rows per cell.
-fn grove(frame: &mut Frame, x: u16, y: u16) {
-    const MARK: [&str; 14] = [
-        "......llm.......", ".....lmmmn......", "....lmmnmmn.....", ".lm..mn.mnn..lm.",
-        "lmmn.n.Wn.n.lmmn", "mn.n...Ww...mn.n", ".n.W...Ww...W..n", "...W...Ww...W...",
-        "...W...Ww...W...", "gggggggggggggggg", "...R...RR...R...", "....R..RR..R....",
-        ".....RRRRRR.....", ".......RR.......",
-    ];
-    let paint = |c: u8| Some(Color::from_u32(match c {
-        b'l' => 0xbfdccb, b'm' => 0x86b9a3, b'n' => 0x4f8877, b'g' => 0x2c7a47,
-        b'W' => 0xe6dfd3, b'w' => 0xb3a898, b'R' => 0x7a5238, _ => return None,
-    }));
+/// The mallee mark, two pixel rows per cell: site/assets/mallee-mark.svg sampled at half size.
+const MARK: [&str; 46] = [
+    ".....................vl....qq................",
+    "...............qqq...ll..qqdq................",
+    "................qqq..m..qqdj.................",
+    "................jjqq.m..qdjj.................",
+    "..........q......jjqqm..djj..................",
+    "..........q....o..jjqm..j....o..q.....q......",
+    "......qqq.....oo....dm.l.....oo....qqq.......",
+    ".......qqq...obo.....ll......oo...qqdq.......",
+    "........jqq..oi......m...mm..obo..qdj........",
+    "........jjq..bi..qq..m..m..m..io..dj...r.....",
+    "..........jl.b.......m...mm...io.l....r.r....",
+    "...l..l....llh.......m....l...h.l.....r.r....",
+    "..l....l....ll.......m....l...hl......mr.....",
+    "...l..l......l........m...l...l......m.......",
+    ".............h...xx....m.xx...h.....m...rr...",
+    ".........sl..h..wttxxwwxxttw..h....rrrrr..r..",
+    "..q......ll..h.tuyyxwwwwwuytt.h...m.....rr...",
+    "......o...mm.h.tuzxwwwwwwwzut.h..m...o.......",
+    "o......ooo.mmh..ttwccwuwcwtn..e.m..ooo......o",
+    "ooooo..oboo.mm....uwwxggwufa..em..ooi...oooo.",
+    ".iiboo..ibo..m....twxzggxuktx.m..ooii..obii..",
+    "..iiibo..ib..h....twuxzzunkwtme..oii..biii...",
+    "......ll...l.h...twwutzznptam.h.ll...l.......",
+    ".ll....ll...lh...xwuwwxwwwxt..hll...l.....ll.",
+    ".sllllllllllll...wwwtuttttn...llllllllllllsl.",
+    ".......il...lh..twwttuzxkkf...hl...lbi.......",
+    "....iibo.....hl.tuwwwwznkfu...h......oiii....",
+    "..iiboo.......llnuwwwwunkft..le......oobii...",
+    "..oooo.........lltuwwwwwxt..le.........oooo..",
+    ".oo....ll.......ll.tuuuttf.le............oo..",
+    ".......lshhhhhhhhhl....kfale.....l..l........",
+    "............hh....ll..pkfle.....l....l.......",
+    "..........llh......pf.pfaf......l....l.......",
+    "..........ls.......kpfpkaf.......l..l........",
+    "...................kppkfpf...................",
+    "...................kppfakf...................",
+    "...................kpkfpkf...................",
+    "...................kpkpkff...................",
+    "...................kpapfaf...................",
+    "..................pkppkfaf...................",
+    ".................pkapkffakf..................",
+    "..............ppkffakfafaakfff...............",
+    "...........pkkf..pkfa..fkf.pkkff.............",
+    "..........kf....pkf..f.a.kfa.fkkff...........",
+    "...............pf....ff....ff................",
+    ".............................................",
+];
+const MARK_INK: [u32; 26] = [0x103f39, 0x114d44, 0x121520, 0x157253, 0x185f53, 0x195c4e, 0x1d202a, 0x20755e, 0x227c65, 0x22af7f, 0x258065, 0x28886e, 0x28b787, 0x30323d, 0x319b79, 0x329b7a, 0x38ce95, 0x45dcca, 0x4ee5b5, 0x54545f, 0x88858a, 0xa0ffd9, 0xadaaa8, 0xd7d6cc, 0xecd1b2, 0xfff1d7];
+const MARK_W: u16 = MARK[0].len() as u16;
+const MARK_H: u16 = MARK.len() as u16 / 2;
+
+fn mallee_mark(frame: &mut Frame, x: u16, y: u16) {
+    let paint = |c: u8| (c != b'.').then(|| {
+        let i = if c.is_ascii_lowercase() { c - b'a' } else { c - b'A' + 26 };
+        Color::from_u32(MARK_INK[i as usize])
+    });
     for (i, pair) in MARK.as_chunks::<2>().0.iter().enumerate() {
         let cells: Vec<Span> = pair[0].bytes().zip(pair[1].bytes()).map(|(t, b)| match (paint(t), paint(b)) {
             (None, None) => Span::raw(" "),
@@ -6148,7 +6194,7 @@ fn grove(frame: &mut Frame, x: u16, y: u16) {
             (Some(t), None) => Span::styled("▀", Style::new().fg(t)),
             (Some(t), Some(b)) => Span::styled("▀", Style::new().fg(t).bg(b)),
         }).collect();
-        put(frame, x, y + i as u16, 16, Line::from(cells));
+        put(frame, x, y + i as u16, MARK_W, Line::from(cells));
     }
 }
 
@@ -6178,13 +6224,16 @@ fn welcome(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, room: u16) {
     let step = if room >= n * 2 + 5 { 2 } else { 1 };
     let heading = if room >= n * step + 4 && w >= 44 { 3 } else if room >= n + 2 { 2 } else { 0 };
     let height = heading + 1 + (n - 1) * step;
-    let art = w >= 69 && height >= 7 && room >= height;
-    let group = w.min(if art { 76 } else { 56 });
-    let x = x + (w - group) / 2;
-    let mut y = y + (u32::from(room.saturating_sub(height)) * 2 / 5) as u16;
-    if art { grove(frame, x, y + u16::from(height >= 9)); }
-    let indent = if art { 19 } else { 0 };
-    let (x, w) = (x + indent, group - indent);
+    // The mark sits above the actions, only where it fits whole.
+    let art = w >= MARK_W && room >= height + MARK_H + 2;
+    let total = height + if art { MARK_H + 2 } else { 0 };
+    let group = w.min(56);
+    let (x, w) = (x + (w - group) / 2, group);
+    let mut y = y + (u32::from(room.saturating_sub(total)) * 2 / 5) as u16;
+    if art {
+        mallee_mark(frame, x + w.saturating_sub(MARK_W) / 2, y);
+        y += MARK_H + 2;
+    }
     if heading > 0 {
         put(frame, x + 2, y, w.saturating_sub(2), Line::from(vec![
             Span::styled("Mallee", HOME_TEXT.bold()), Span::styled(concat!("  ", env!("CARGO_PKG_VERSION")), HOME_META),
@@ -6295,7 +6344,7 @@ fn needs_you(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, last: u16) ->
         .filter(|(_, r)| !r.here && !r.agent.is_empty() && matches!(r.state, "asks" | "done" | "working")).collect();
     if room == 0 { return 0; }
     if app.session.root != mallee::session::config_file("agent") {
-        put(frame, x, y, w, Line::from(vec![Span::styled("Talk to Mallee", Style::new().bold()), Span::styled("   Run agents across projects", HOME_META)]));
+        put(frame, x, y, w, Line::from(vec![Span::styled("Talk to koala", Style::new().bold()), Span::styled("   Run agents across projects", HOME_META)]));
         hit(app, x, y, w, 1, Hit::MalleeAgent);
     }
     let (mut y, mut room) = (y + 2, room.saturating_sub(2));

@@ -104,7 +104,7 @@ esac
     screen = t.expect("3 of 3 responding")
     assert "Needs you" not in screen and "Projects" not in screen and "fix/tabs" in screen, screen
     assert screen.startswith("  Mallee ") and "🐨" not in screen, screen
-    assert "~/shop.linked" in screen and "What should Mallee work on?" in screen, screen
+    assert "~/shop.linked" in screen and "What should koala work on?" in screen, screen
     # Check the actual cells use the palette measured by the Rust contrast test.
     ansi = t.tmux("capture-pane", "-pe", "-t", t.target)
     for color, label in [(255, "~/shop.linked"), (250, "Review"), (117, "Ctrl+Z then L"), (117, " × ")]:
@@ -203,7 +203,7 @@ esac
     t.expect("a command, or a conversation")
     assert "next line" in back()
     t.keys("C-u", "C-u")
-    t.expect("What should Mallee work on?")
+    t.expect("What should koala work on?")
     t.click("Canvas")
     t.expect("Chat")
     t.keys("C-n")

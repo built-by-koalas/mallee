@@ -178,7 +178,7 @@ pub enum Overlay {
 /// ⌃K's commands: what each is called, and its keys as keys.toml writes them (or the command that does it).
 pub const COMMANDS: &[(&str, &str)] = &[
     ("Conversations here", "up"),
-    ("Mallee · runs your agents everywhere", ""),
+    ("koala · runs your agents everywhere", ""),
     ("Show Claude's plan", ""),
     ("Read the thread", "esc"),
     ("Switch agent and model", "tab"),
@@ -4279,7 +4279,7 @@ impl App {
             Go::Do(name, _) => match name {
                 "Conversations here" => self.open_filter(Overlay::Timeline),
                 "Popups" => self.popup(""),
-                "Mallee · runs your agents everywhere" => self.koala_agent(),
+                "koala · runs your agents everywhere" => self.koala_agent(),
                 "Show Claude's plan" if self.session.plan().is_some() => {
                     self.plan_closed = None;
                     self.plan_scroll.set(0);
