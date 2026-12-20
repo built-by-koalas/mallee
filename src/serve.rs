@@ -46,8 +46,15 @@ struct TurnEvent<'a> {
     before: Option<bool>,
 }
 
-pub fn run(args: &[String], project: Option<std::path::PathBuf>) -> Result<(), String> {
+pub fn run(args: &[String]) -> Result<(), String> {
+    run_with_project(args, None)
+}
+
+pub fn run_with_project(args: &[String], project: Option<std::path::PathBuf>) -> Result<(), String> {
     crate::mux::missing()?;
+    let machines = if project.is_some() {
+        mallee_machines::Store::mallee().all()?.into_iter().map(|m| m.name).collect()
+    } else { Vec::new() };
     // mallee's hooks say when the agent works; put in where they are not
     let _ = crate::hooks::ensure();
     let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
@@ -65,25 +72,27 @@ pub fn run(args: &[String], project: Option<std::path::PathBuf>) -> Result<(), S
     });
     let mut out = BufWriter::new(std::io::stdout().lock());
     let mut said = Said::default();
-    if let Some(dir) = project.clone() {
-        let machines: Vec<_> = mallee_machines::Store::mallee().all()?.into_iter().map(|m| m.name).collect();
+    let inbox = project.clone().map(|dir| {
         let projects = crate::alone::projects(&crate::config_file("projects"));
         say(&mut out, &json!({"connect": crate::alone::CONNECT, "koala": 1, "machines": machines, "projects": projects}));
         let tx = s.tx.clone();
-        thread::spawn(move || {
-            if let Err(e) = crate::alone::snapshots(&dir.to_string_lossy(), |line| tx.send(Msg::Snapshot(line.into())).is_ok()) {
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let reader = thread::spawn(move || {
+            let wait = |d| matches!(stopped.recv_timeout(d), Err(std::sync::mpsc::RecvTimeoutError::Timeout));
+            if let Err(e) = crate::alone::snapshots(&dir.to_string_lossy(), |line| tx.send(Msg::Snapshot(line.into())).is_ok(), wait) {
                 let _ = tx.send(Msg::Failed(e));
             }
         });
-    }
+        (stop, reader)
+    });
     say(&mut out, &json!({"event": "opened", "root": s.root, "branch": s.branch, "agent": s.agent, "model": s.model, "pane": s.pane()}));
     let mut watching = false;
     let mut next = None;
-    loop {
+    'session: loop {
         // Drain a batch up to the next request. Its answer must include all earlier events.
         while let Some(msg) = next.take().or_else(|| s.rx.try_recv().ok()) {
             if let Msg::Snapshot(line) = msg {
-                writeln!(out, "{line}").and_then(|()| out.flush()).map_err(|e| e.to_string())?;
+                if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() { break 'session; }
                 continue;
             }
             if matches!(msg, Msg::Request(_)) {
@@ -147,6 +156,10 @@ pub fn run(args: &[String], project: Option<std::path::PathBuf>) -> Result<(), S
         }
     }
     // the agent keeps running, as when mallee's screen quits; tmux's client let go of as a client asks
+    if let Some((stop, reader)) = inbox {
+        drop(stop);
+        let _ = reader.join();
+    }
     s.unfollow();
     mallee_mux::tmux::let_go();
     Ok(())

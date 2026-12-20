@@ -6019,7 +6019,7 @@ fn run() -> Result<(), String> {
     }
     // the session with no screen, in JSON lines: for any other interface to be built on
     if all.first().is_some_and(|a| a == "serve") {
-        return mallee::serve::run(&all[1..], None);
+        return mallee::serve::run(&all[1..]);
     }
     if all.first().is_some_and(|a| a == "mcp") {
         return mcp::run();
@@ -6056,7 +6056,7 @@ fn run() -> Result<(), String> {
     }
     if all.first().is_some_and(|a| a == "connect") {
         if all.get(1).is_some_and(|a| a == "--koala") {
-            return mallee::serve::run(&all[2..], Some(enter_koala()?));
+            return mallee::serve::run_with_project(&all[2..], Some(enter_koala()?));
         }
         // this repository's worktrees and agents as one stream, for another machine's mallee
         return alone::connect(&alone::home_dir(all.get(1).map_or(".", |d| d.as_str())));

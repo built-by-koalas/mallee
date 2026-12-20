@@ -198,12 +198,14 @@ pub fn connect(dir: &str) -> Result<(), String> {
     });
     let mut out = std::io::stdout().lock();
     let mut say = |line: &str| writeln!(out, "{line}").and_then(|()| out.flush()).is_ok();
-    let said = if say(&serde_json::json!({ "connect": CONNECT }).to_string()) { snapshots(dir, say) } else { Ok(()) };
+    let said = if say(&serde_json::json!({ "connect": CONNECT }).to_string()) {
+        snapshots(dir, say, |d| { std::thread::sleep(d); true })
+    } else { Ok(()) };
     mallee_mux::tmux::let_go();
     said
 }
 
-pub(crate) fn snapshots(dir: &str, mut say: impl FnMut(&str) -> bool) -> Result<(), String> {
+pub(crate) fn snapshots(dir: &str, mut say: impl FnMut(&str) -> bool, wait: impl Fn(std::time::Duration) -> bool) -> Result<(), String> {
     use std::time::{Duration, Instant};
     let (mut list, mut git_read, mut last) = (Vec::new(), None::<Instant>, String::new());
     loop {
@@ -227,7 +229,7 @@ pub(crate) fn snapshots(dir: &str, mut say: impl FnMut(&str) -> bool) -> Result<
             if !say(&now) { return Ok(()); }
             last = now;
         }
-        std::thread::sleep(Duration::from_secs(2));
+        if !wait(Duration::from_secs(2)) { return Ok(()); }
     }
 }
 

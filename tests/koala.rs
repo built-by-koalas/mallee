@@ -15,11 +15,12 @@ fn koala_stays_in_its_home_and_streams_the_opened_project() {
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(config.join("hooks-off"), "").unwrap();
     std::fs::write(config.join("runtimes.json"), r#"[{"name":"lab","ssh":"fixture"}]"#).unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_mallee"))
-        .current_dir(&repo).args(["connect", "--koala", "--new", "--agent", "claude", "--model", "opus"])
+    let mut command = Command::new(env!("CARGO_BIN_EXE_mallee"));
+    command.current_dir(&repo).args(["connect", "--koala", "--new", "--agent", "claude", "--model", "opus"])
         .env_clear().env("PATH", std::env::var_os("PATH").unwrap()).env("HOME", &home)
         .env("MALLEE_MUX_TMUX_SOCKET", home.join("private.sock"))
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        .stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut child = command.spawn().unwrap();
     let out = child.stdout.take().unwrap();
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -49,4 +50,18 @@ fn koala_stays_in_its_home_and_streams_the_opened_project() {
     }
     drop(child.stdin.take());
     assert!(child.wait().unwrap().success());
+
+    // An SSH reader can disappear before stdin closes. The first snapshot must end the session cleanly.
+    let mut child = command.spawn().unwrap();
+    drop(child.stdout.take());
+    for _ in 0..100 {
+        if let Some(exit) = child.try_wait().unwrap() {
+            assert!(exit.success());
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    panic!("connect stayed open without a reader");
 }
