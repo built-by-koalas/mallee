@@ -109,7 +109,8 @@ fn handle(stream: TcpStream, places: &Places) -> std::io::Result<()> {
         return reply(stream, 401, &json!({"error": "open the address mallee notes open printed"}));
     }
     if path == "/api/events" {
-        return events(stream, places);
+        // the designs only for the canvas, which asks: the notes page has no use for their files read every second
+        return events(stream, places, query.split('&').any(|kv| kv == "designs"));
     }
     if len > 4 * 1024 * 1024 {
         return reply(stream, 413, &json!({"error": "too large"}));
@@ -182,7 +183,7 @@ fn design(method: &str, path: &str, q: &dyn Fn(&str) -> String, places: &Places)
 
 /// A line each time either set of notes, or a design, changes (a write here, an agent's, a file edited by hand).
 // ponytail: each open page looks every second (a file walk and a query); a watcher if many pages stay open
-fn events(mut s: TcpStream, places: &Places) -> std::io::Result<()> {
+fn events(mut s: TcpStream, places: &Places, designs: bool) -> std::io::Result<()> {
     write!(s, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: keep-alive\r\n\r\n")?;
     let mut last = String::new();
     loop {
@@ -195,7 +196,7 @@ fn events(mut s: TcpStream, places: &Places) -> std::io::Result<()> {
             }
         }
         // opening the designs takes in a .mled an agent edited by hand
-        if let Some(designs) = places.designs.as_deref().filter(|d| d.join("designs.db").exists()).and_then(|d| crate::design::Designs::open(d).ok()) {
+        if let Some(designs) = places.designs.as_deref().filter(|d| designs && d.join("designs.db").exists()).and_then(|d| crate::design::Designs::open(d).ok()) {
             for d in designs.list().unwrap_or_default() { now.push_str(&format!("d{}:{};", d.slug, d.version)); }
             now.push_str(&format!("dc{}|", designs.comments(None).map(|c| c.len()).unwrap_or(0)));
         }

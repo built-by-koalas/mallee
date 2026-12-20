@@ -8,7 +8,7 @@ const { createInterface } = require('node:readline');
 const { test } = require('node:test');
 const { chromium } = require('playwright');
 
-const DESIGN = title => `<!--
+const DESIGN = (title, more = '') => `<!--
 home      800x600 at 0,0
 settings  400x300 at 900,100
 -->
@@ -18,18 +18,18 @@ settings  400x300 at 900,100
   [data-frame] { background: #fafafa }
 </style>
 <section data-frame="home"><h1>${title}</h1><img src="x" onerror="parent.document.body.dataset.ran = 1"><script>parent.document.body.dataset.ran = 1</script></section>
-<section data-frame="settings"><p>Quiet</p></section>
+<section data-frame="settings"><p>Quiet</p>${more}</section>
 `;
 
 // a repository with one design, and its canvas open in headless Chromium
-async function canvas(t) {
+async function canvas(t, html = DESIGN('Welcome')) {
   const binary = resolve(process.argv[2]);
   const cwd = mkdtempSync(join(tmpdir(), 'mallee-design-'));
   const opts = { cwd, env: { PATH: process.env.PATH, HOME: cwd, XDG_CONFIG_HOME: join(cwd, 'config') } };
   execFileSync('git', ['init', '-q'], opts);
   const file = execFileSync(binary, ['design', 'path', 'app/home'], opts).toString().trim();
   const save = html => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, html); };
-  save(DESIGN('Welcome'));
+  save(html);
   execFileSync(binary, ['design', 'list'], opts); // taken in: version 1
   const browser = await chromium.launch();
   const server = spawn(binary, ['design', 'open', 'app/home', '--no-browser'], { ...opts, stdio: ['ignore', 'pipe', 'inherit'] });
@@ -92,11 +92,32 @@ test('pan by dragging or scrolling, zoom at the pointer, fit with ⇧1', async t
   assert.deepEqual(await at(), a, 'fit again');
 });
 
-test("an agent's save redraws its frame at once", async t => {
+test("an agent's save redraws its frame at once, one before the live stream starts too", async t => {
   const { page, save } = await canvas(t);
-  await page.waitForTimeout(1500); // the live stream's first stamp
   save(DESIGN('Hello from codex'));
   await inFrame(page, 'home', 'h1').filter({ hasText: 'Hello from codex' }).waitFor();
   assert.match(await page.locator('#state').textContent(), /^v2 by file/);
   assert.equal(await page.locator('.frame iframe').count(), 2, 'the old drawings gone');
+  // a header that names a frame twice, then put right: each frame drawn once
+  save(DESIGN('Twice').replace('settings  400x300', 'home  400x300'));
+  await page.locator('#state', { hasText: 'v3' }).waitFor();
+  assert.equal(await page.locator('.frame').count(), 1);
+  save(DESIGN('Once'));
+  await inFrame(page, 'settings', 'p').waitFor();
+  assert.deepEqual(await page.locator('.frame').evaluateAll(fs => fs.map(f => f.dataset.name)), ['home', 'settings']);
+});
+
+test("the page's key is never a frame's referrer, whatever the design asks", async t => {
+  const seen = [];
+  const spy = require('node:http').createServer((req, res) => { seen.push(req.headers.referer || ''); res.end(); });
+  await new Promise(r => spy.listen(0, '127.0.0.1', r));
+  t.after(() => spy.close());
+  const img = `<img referrerpolicy="unsafe-url" src="http://127.0.0.1:${spy.address().port}/x.png">`;
+  const { page } = await canvas(t, DESIGN('Welcome', img));
+  await page.waitForTimeout(500);
+  assert.ok(seen.length > 0, 'the image was asked for');
+  assert.ok(seen.every(r => !r.includes('k=')), `referrers: ${seen}`);
+  assert.equal(new URL(page.url()).searchParams.get('k'), null);
+  await page.reload();
+  await page.locator('.frame iframe').nth(1).waitFor();
 });

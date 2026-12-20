@@ -53,7 +53,11 @@ button, select { font: inherit; color: inherit; background: none; border: 0; cur
 <div class="empty" id="empty" hidden></div>
 <script>
 const params = new URLSearchParams(location.search);
-const KEY = params.get('k') || '';
+// the key is taken out of the address at once: a design's frames are drawn here, and an image in one could
+// send this page's address on as its referrer. Kept for the tab, so a reload still works.
+const KEY = params.get('k') || sessionStorage.getItem('mallee-key') || '';
+sessionStorage.setItem('mallee-key', KEY);
+history.replaceState(null, '', location.pathname + (params.get('design') ? `?design=${encodeURIComponent(params.get('design'))}` : ''));
 const api = async path => {
   const r = await fetch(path, { headers: { 'X-Mallee-Key': KEY } });
   const j = await r.json().catch(() => ({ error: 'no answer' }));
@@ -103,8 +107,12 @@ function draw() {
   $('#state').innerHTML = `v${d.version} by <span class="who">${esc(d.by)}</span> · ${ago(d.at)}`;
   $('#empty').hidden = frames.length > 0;
   if (!frames.length) $('#empty').innerHTML = `<div>${esc(d.slug)} lists no frames in its header:<br><br><code>&lt;!--<br>home 1440x900 at 0,0<br>--&gt;</code></div>`;
-  const gone = new Map([...world.children].map(el => [el.dataset.name, el]));
+  // a name the header gives twice is drawn once
+  const gone = new Map(), drawn = new Set();
+  for (const el of [...world.children]) if (gone.has(el.dataset.name)) el.remove(); else gone.set(el.dataset.name, el);
   for (const f of frames) {
+    if (drawn.has(f.name)) continue;
+    drawn.add(f.name);
     let el = gone.get(f.name);
     gone.delete(f.name);
     if (!el) {
@@ -138,7 +146,7 @@ async function loadList() {
 }
 async function open(s) {
   slug = s; fitted = false; world.innerHTML = '';
-  history.replaceState(null, '', `?k=${encodeURIComponent(KEY)}&design=${encodeURIComponent(s)}`);
+  history.replaceState(null, '', `?design=${encodeURIComponent(s)}`);
   $('#pick').value = s;
   cur = await api(`/api/design?slug=${encodeURIComponent(s)}`);
   draw();
@@ -176,19 +184,19 @@ window.addEventListener('resize', () => { if (!fitted) fit(); });
 
 // ---- live: an agent's save, a file edited by hand, a comment, redrawn as they land ----
 function live() {
-  new EventSource(`/api/events?k=${KEY}`).onmessage = async ev => {
+  new EventSource(`/api/events?k=${KEY}&designs`).onmessage = async ev => {
+    // the first too: a save between this page's load and its stream's start is drawn
     const s = JSON.parse(ev.data).stamp;
     if (s === stamp) return;
-    const first = !stamp; stamp = s;
-    if (first) return;
+    stamp = s;
     const all = await loadList().catch(() => []);
     if (!slug && all.length) return open(all[0].slug);
     if (!slug) return;
     if (!all.some(d => d.slug === slug)) return fail(`${esc(slug)} is gone: its file was taken away`);
     $('#pick').value = slug;
     const at = slug, r = await api(`/api/design?slug=${encodeURIComponent(at)}`).catch(() => null);
-    // another design picked meanwhile: this answer is not for it
-    if (!r || slug !== at) return;
+    // another design picked meanwhile, or a newer answer drawn already: this one is not for now
+    if (!r || slug !== at || (cur && r.design.version < cur.design.version)) return;
     if (cur && r.design.version === cur.design.version && r.comments.length === cur.comments.length) return;
     cur = r; draw();
   };
