@@ -129,4 +129,11 @@ test('a newer version saved while you read shows a bar with its changes, and kee
   await page.locator('#newer').waitFor();
   assert.match(await page.locator('#newer').textContent(), /your unsaved text is kept/);
   assert.equal(await page.locator('.ql-editor').textContent(), 'Alpha. MineGamma.');
+  // saved from the older version: refused, theirs or mine offered, and a later write draws over neither
+  await page.keyboard.press('ControlOrMeta+s');
+  await page.locator('#keepMine').waitFor();
+  write('Alpha.\n\nEpsilon.\n');
+  await page.waitForTimeout(2500);
+  assert.equal(await page.locator('.ql-editor').textContent(), 'Alpha. MineGamma.');
+  assert.equal(await page.locator('#keepMine').isVisible(), true);
 });

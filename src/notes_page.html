@@ -457,9 +457,9 @@ async function save() {
 async function conflict(mine) {
   const r = await api(`/api/note?scope=${current.scope}&slug=${encodeURIComponent(current.slug)}`), theirs = r.note;
   $('#banner').innerHTML = `<div class="banner"><span>${esc(theirs.by)} changed this note while you wrote.</span><button id="takeTheirs">Take theirs</button><button id="keepMine">Keep mine</button></div>`;
-  setState('Not saved');
+  setState('Not saved'); dirty = true;
   $('#takeTheirs').onclick = () => { dirty = false; Object.assign(current, r); drawNote(); };
-  $('#keepMine').onclick = async () => { mine.base = theirs.version; current.note = await api('/api/write', mine); $('#banner').innerHTML = ''; setState('Saved'); };
+  $('#keepMine').onclick = async () => { mine.base = theirs.version; current.note = await api('/api/write', mine); dirty = false; $('#banner').innerHTML = ''; setState('Saved'); };
 }
 async function restore() {
   await api('/api/revert', { scope: current.scope, slug: current.slug, version: old.v });
@@ -566,17 +566,19 @@ function live() {
     const first = !stamp; stamp = s;
     if (first) return;
     await loadLists();
-    if (!current) return;
-    const was = current.note, comments = current.comments.length;
-    const r = await api(`/api/note?scope=${current.scope}&slug=${encodeURIComponent(current.slug)}`).catch(() => null);
-    if (!r || (r.note.version === was.version && r.comments.length === comments)) return;
+    const at = current; if (!at) return;
+    const was = at.note, comments = at.comments.length;
+    const r = await api(`/api/note?scope=${at.scope}&slug=${encodeURIComponent(at.slug)}`).catch(() => null);
+    // another note opened while this one was asked for: its answer is not for it
+    if (!r || current !== at || (r.note.version === was.version && r.comments.length === comments)) return;
     const theirs = r.note.version !== was.version && r.note.by !== 'you';
-    // text you have not saved yet is kept: the bar says what changed, and saving offers theirs or yours
-    if (dirty) { if (theirs) newer(r.note.by, was.body, r.note.body); return; }
+    // text you have not saved yet (the note's, or a comment's) is kept: the bar says what changed, and saving offers theirs or yours
+    const drafting = [...document.querySelectorAll('.thread textarea')].some(f => f.value.trim());
+    if (dirty || drafting) { if (theirs) newer(r.note.by, was.body, r.note.body); return; }
     // the note in hand redrawn only where you are not typing: in the editor, its text taken in place
     Object.assign(current, r);
     if (old) return;
-    if (quill && quill.hasFocus()) { const sel = quill.getSelection(); load(r.note.body, r.note.title); if (sel) quill.setSelection(sel, 'silent'); drawThreads(); $('.meta').innerHTML = edited(r.note.by, 'just now', r.note.version); }
+    if (quill && quill.hasFocus()) { const sel = quill.getSelection(); load(r.note.body, r.note.title); if (sel) quill.setSelection(sel, 'silent'); $('#title').value = r.note.title; $('#summary').value = r.note.summary; drawThreads(); $('.meta').innerHTML = edited(r.note.by, 'just now', r.note.version); }
     else drawNote();
     if (theirs) newer(r.note.by, was.body, r.note.body);
   };
