@@ -1,7 +1,7 @@
 // With Playwright and Chromium available, run node tests/design_page.cjs <mallee binary>
 const assert = require('node:assert/strict');
 const { execFileSync, spawn } = require('node:child_process');
-const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = require('node:fs');
+const { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { dirname, join, resolve } = require('node:path');
 const { createInterface } = require('node:readline');
@@ -43,7 +43,7 @@ async function canvas(t, html = DESIGN('Welcome')) {
   page.setDefaultTimeout(6000);
   await page.goto(value.split(' ')[2]);
   await page.locator('.frame iframe').nth(1).waitFor();
-  return { page, save, mallee: args => execFileSync(binary, args, opts).toString() };
+  return { page, save, cwd, file, mallee: args => execFileSync(binary, args, opts).toString() };
 }
 const inFrame = (page, name, sel) => page.frameLocator(`.frame[data-name="${name}"] iframe:not(.next)`).locator(sel);
 
@@ -124,6 +124,7 @@ test("the page's key is never a frame's referrer, whatever the design asks", asy
 
 test('click an element to comment: a pin on it, its thread beside the pin, Reply and Resolve', async t => {
   const { page, mallee } = await canvas(t);
+  await page.keyboard.press('c');
   const comments = () => JSON.parse(mallee(['design', 'comments', 'app/home', '--json']));
   const h1 = await inFrame(page, 'home', 'h1').boundingBox();
   await page.mouse.move(h1.x + 10, h1.y + h1.height / 2);
@@ -154,6 +155,7 @@ test('click an element to comment: a pin on it, its thread beside the pin, Reply
 test("a comment whose element an agent took away stays on its frame, detached", async t => {
   const { page, save, mallee } = await canvas(t);
   await page.waitForTimeout(1500); // the live stream's first stamp
+  await page.keyboard.press('c');
   const p = await inFrame(page, 'settings', 'p').boundingBox();
   await page.mouse.click(p.x + 5, p.y + 5);
   await page.locator('.thread textarea').fill('Louder');
@@ -174,6 +176,7 @@ test('a comment is made on the version you clicked: never on another element, an
   const { page, save, mallee } = await canvas(t, DESIGN('Welcome', table));
   const comments = () => JSON.parse(mallee(['design', 'comments', 'app/home', '--json']));
   await page.waitForTimeout(1500);
+  await page.locator('[data-tool="comment"]').click();
   // clicked, then an agent puts an element before it: refused, and the text comes along to the next click
   const p = await inFrame(page, 'settings', 'p').boundingBox();
   await page.mouse.click(p.x + 5, p.y + 5);
@@ -201,6 +204,7 @@ test('a comment is made on the version you clicked: never on another element, an
 test('threads whose elements are gone sit one under another on their frame', async t => {
   const { page, save, mallee } = await canvas(t);
   await page.waitForTimeout(1500);
+  await page.keyboard.press('c');
   for (const sel of ['h1', 'img']) {
     const v = await page.locator('#state').textContent();
     const b = await inFrame(page, 'home', sel).boundingBox();
@@ -216,4 +220,124 @@ test('threads whose elements are gone sit one under another on their frame', asy
   const [a, b] = [await page.locator('.pin.gone').nth(0).boundingBox(), await page.locator('.pin.gone').nth(1).boundingBox()];
   assert.ok(Math.abs(a.x - b.x) < 1 && b.y - a.y > 20, `apart: ${JSON.stringify([a, b])}`);
   assert.deepEqual(JSON.parse(mallee(['design', 'comments', 'app/home', '--json'])).map(c => c.detached), [true, true]);
+});
+
+test('the toolbar: a tool by its button or key; select an element, or a frame by its name, and Copy as HTML', async t => {
+  const { page } = await canvas(t, DESIGN('Welcome').replace('<p>Quiet</p>', '<p data-c="c9" class="q">Quiet</p>'));
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  const on = () => page.locator('.tools button.on').getAttribute('data-tool');
+  assert.equal(await on(), 'select');
+  for (const [key, tool] of [['h', 'pan'], ['f', 'frame'], ['t', 'text'], ['c', 'comment'], ['v', 'select']]) {
+    await page.keyboard.press(key);
+    assert.equal(await on(), tool);
+  }
+  await page.locator('[data-tool="pan"]').click();
+  assert.equal(await on(), 'pan');
+  const p = await inFrame(page, 'settings', 'p').boundingBox();
+  await page.mouse.click(p.x + 5, p.y + 5);
+  assert.equal(await page.locator('.pick').count(), 0, 'the pan tool picks nothing');
+  assert.equal(await page.locator('#copy').isDisabled(), true);
+  await page.keyboard.press('v');
+  await page.mouse.click(p.x + 5, p.y + 5);
+  const pick = await page.locator('.pick').boundingBox();
+  assert.ok(Math.abs(pick.x - p.x) < 2 && Math.abs(pick.width - p.width) < 2, 'its outline on it');
+  await page.locator('#copy').click();
+  await page.locator('.toast', { hasText: 'Copied as HTML' }).waitFor();
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  assert.match(copied, /<style>[^]*h1, \.top \{ color: rgb\(255, 0, 0\) \}[^]*<\/style>\n<p class="q">Quiet<\/p>\n$/);
+  assert.doesNotMatch(copied, /data-c|data-mallee|Content-Security/);
+  // a frame by its name; ⌘C copies it
+  await page.locator('.frame[data-name="home"] .name b').click();
+  await page.keyboard.press('ControlOrMeta+c');
+  await page.locator('.toast', { hasText: 'Copied as HTML' }).nth(1).waitFor();
+  assert.match(await page.evaluate(() => navigator.clipboard.readText()), /<section data-frame="home"><h1>Welcome<\/h1>/);
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('.pick').count(), 0);
+});
+
+test('text: click a text to edit it in place, saved as a new version; refused once the design moved on', async t => {
+  const { page, save, file } = await canvas(t);
+  await page.waitForTimeout(1500);
+  await page.keyboard.press('t');
+  const h1 = await inFrame(page, 'home', 'h1').boundingBox();
+  await page.mouse.click(h1.x + 5, h1.y + 5);
+  const ed = page.locator('.edit');
+  assert.equal(await ed.inputValue(), 'Welcome');
+  // over its element, in its own colour
+  const b = await ed.boundingBox();
+  assert.ok(Math.abs(b.x - h1.x) < 2 && Math.abs(b.y - h1.y) < 2 && Math.abs(b.width - h1.width) < 2, 'over it');
+  assert.equal(await ed.evaluate(e => getComputedStyle(e).color), 'rgb(255, 0, 0)');
+  await ed.fill('Good <morning>');
+  await page.keyboard.press('Enter');
+  await inFrame(page, 'home', 'h1').filter({ hasText: 'Good <morning>' }).waitFor();
+  assert.match(await page.locator('#state').textContent(), /^v2 by you/);
+  assert.match(readFileSync(file, 'utf8'), /<h1>Good &lt;morning&gt;<\/h1>/);
+  // an element holding elements is not edited here
+  const home = await page.locator('.frame[data-name="home"]').boundingBox();
+  await page.mouse.click(home.x + 20, home.y + home.height - 20);
+  await page.locator('.toast', { hasText: 'holding text alone' }).waitFor();
+  assert.equal(await ed.count(), 0);
+  // the design moved on while typing: refused, the file as the agent left it
+  const p = await inFrame(page, 'settings', 'p').boundingBox();
+  await page.mouse.click(p.x + 5, p.y + 5);
+  await ed.fill('Loud');
+  save(DESIGN('Moved'));
+  await page.locator('#state', { hasText: 'v3' }).waitFor();
+  await page.keyboard.press('Enter');
+  await page.locator('.toast', { hasText: 'changed while you typed' }).waitFor();
+  assert.doesNotMatch(readFileSync(file, 'utf8'), /Loud/);
+  // Esc leaves it as it was
+  await page.mouse.click(p.x + 5, p.y + 5);
+  await ed.fill('Never');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(300);
+  assert.equal(await ed.count(), 0);
+  assert.match(await page.locator('#state').textContent(), /^v3 by file/);
+});
+
+test('frame: drag a box on the canvas, name it, and it is a frame of the design', async t => {
+  const { page, file } = await canvas(t);
+  await page.keyboard.press('f');
+  const home = await page.locator('.frame[data-name="home"]').boundingBox(), z = home.width / 800;
+  await page.mouse.move(home.x, home.y + home.height + 50 * z);
+  await page.mouse.down();
+  await page.mouse.move(home.x + 200 * z, home.y + home.height + 100 * z, { steps: 4 });
+  await page.mouse.move(home.x + 400 * z, home.y + home.height + 250 * z, { steps: 4 });
+  await page.mouse.up();
+  const input = page.locator('.ask input');
+  assert.equal(await input.inputValue(), 'frame-1');
+  await input.fill('two words');
+  await page.keyboard.press('Enter');
+  await page.locator('.toast', { hasText: 'one word' }).waitFor();
+  await input.fill('card');
+  await page.keyboard.press('Enter');
+  const card = page.locator('.frame[data-name="card"]');
+  await card.waitFor();
+  const header = readFileSync(file, 'utf8').split('-->')[0];
+  const [w, h, x, y] = header.match(/^card (\d+)x(\d+) at (-?\d+),(-?\d+)$/m).slice(1).map(Number);
+  assert.ok(Math.abs(w - 400) <= 1 && Math.abs(h - 200) <= 1 && Math.abs(x) <= 1 && Math.abs(y - 650) <= 1, header);
+  assert.match(readFileSync(file, 'utf8'), /<section data-frame="card"><\/section>\n$/);
+  const c = await card.boundingBox();
+  assert.ok(Math.abs(c.x - home.x) < 2 && Math.abs(c.y - (home.y + 650 * z)) < 2, 'drawn where it was dragged');
+  assert.equal(await page.locator('.draft, .ask').count(), 0);
+});
+
+test('which agent is editing which frame, from its thread', async t => {
+  const { page, save, cwd, file } = await canvas(t);
+  // a claude conversation in this repository that edited the settings frame a moment ago
+  const real = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd }).toString().trim();
+  const dir = join(cwd, '.claude', 'projects', real.replace(/[^A-Za-z0-9]/g, '-'));
+  mkdirSync(dir, { recursive: true });
+  const at = new Date().toISOString(), edited = DESIGN('Welcome').replace('<p>Quiet</p>', '<p>Quiet</p><p>Louder now</p>');
+  writeFileSync(join(dir, 'a1b2c3d4-0000-4000-8000-000000000000.jsonl'), [
+    { type: 'user', timestamp: at, cwd: real, message: { role: 'user', content: 'make settings louder' } },
+    { type: 'assistant', timestamp: at, cwd: real, message: { id: 'm1', role: 'assistant', content: [
+      { type: 'tool_use', id: 'c1', name: 'Edit', input: { file_path: file, old_string: '<p>Quiet</p>', new_string: '<p>Quiet</p><p>Louder now</p>' } }] } },
+  ].map(l => JSON.stringify(l)).join('\n') + '\n');
+  save(edited);
+  const on = page.locator('.frame.editing');
+  await on.waitFor();
+  assert.deepEqual(await on.evaluateAll(fs => fs.map(f => f.dataset.name)), ['settings']);
+  assert.match(await page.locator('.frame[data-name="settings"] .name .ed').textContent(), /claude a1b2c3d4 · just now/);
+  assert.equal(await page.locator('.frame[data-name="home"] .name .ed').count(), 0);
 });

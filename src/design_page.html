@@ -45,18 +45,39 @@ button, select, textarea { font: inherit; color: inherit; background: none; bord
   border-radius: 50% 50% 50% 3px; background: var(--accent); color: #000; font: 700 11px/24px var(--font); text-align: center; box-shadow: var(--shadow); }
 .pin.gone { background: var(--tint2); color: var(--soft); }
 .pin.on { outline: 2px solid var(--text); }
-.thread { position: absolute; z-index: 3; width: 300px; user-select: text; -webkit-user-select: text; transform: scale(calc(1 / var(--z))); transform-origin: 0 0; cursor: auto;
+.thread, .ask { position: absolute; z-index: 3; width: 300px; user-select: text; -webkit-user-select: text; transform: scale(calc(1 / var(--z))); transform-origin: 0 0; cursor: auto;
   background: var(--raise); border: 1px solid var(--tint2); border-radius: 12px; box-shadow: var(--shadow); padding: 12px 14px; font-size: 13px; }
 .cm + .cm { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--rule); }
 .cm b { font-weight: 600; } .cm span { color: var(--faint); margin-left: 6px; font-size: 12px; }
 .cm p { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .thread .gone { color: var(--faint); font-size: 12px; margin-top: 8px; }
+.ask input { display: block; width: 100%; margin-top: 6px; padding: 6px 10px; border-radius: 8px; background: var(--tint); border: 0; outline: none; color: var(--text); font: inherit; }
+.ask .acts { display: flex; gap: 14px; margin-top: 8px; } .ask .acts button { color: var(--faint); } .ask .acts .go { color: var(--accent); font-weight: 600; }
 .thread textarea { display: block; width: 100%; min-height: 56px; resize: vertical; margin-top: 10px; padding: 8px 10px; border-radius: 8px; background: var(--tint); border: 0; outline: none; color: var(--text); }
 .thread .acts { display: flex; gap: 14px; margin-top: 8px; }
 .thread .acts button { color: var(--faint); } .thread .acts .go { color: var(--accent); font-weight: 600; }
 .empty { position: fixed; inset: 44px 0 0 0; display: grid; place-items: center; color: var(--faint); text-align: center; padding: 20px; }
 .empty code { font: 12px var(--mono); color: var(--soft); background: var(--tint); padding: 2px 6px; border-radius: 4px; }
-.toast { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); background: var(--tint2); color: var(--text); padding: 8px 16px; border-radius: 999px; font-size: 14px; box-shadow: var(--shadow); z-index: 9; }
+/* the toolbar, floating at the bottom: a tool to use the canvas with, and Copy as HTML */
+.tools { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); z-index: 5; display: flex; align-items: center; gap: 2px; padding: 4px;
+  background: var(--raise); border: 1px solid var(--tint2); border-radius: 12px; box-shadow: var(--shadow); }
+.tools button { width: 34px; height: 32px; display: grid; place-items: center; border-radius: 8px; color: var(--soft); }
+.tools button:hover { background: var(--tint); color: var(--text); }
+.tools button.on { background: var(--accent-tint); color: var(--accent); }
+.tools button svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.tools .sep { width: 1px; height: 20px; background: var(--tint2); margin: 0 4px; }
+.tools #copy { width: auto; padding: 0 10px; font-size: 13px; }
+.tools #copy:disabled { color: var(--faint); cursor: default; background: none; }
+#view[data-tool="frame"] { cursor: crosshair; } #view[data-tool="text"] { cursor: text; } #view[data-tool="select"], #view[data-tool="comment"] { cursor: default; }
+.pick { position: absolute; pointer-events: none; outline: calc(2px / var(--z)) solid var(--accent); }
+.draft { position: absolute; pointer-events: none; outline: calc(1.5px / var(--z)) dashed var(--accent); background: var(--accent-tint); }
+/* a text edited in place: over its element, in its font */
+.edit { position: absolute; z-index: 3; margin: 0; border: 0; resize: none; overflow: hidden; outline: calc(2px / var(--z)) solid var(--accent); cursor: text; user-select: text; -webkit-user-select: text; }
+/* which agent is editing a frame, by its name */
+.frame.editing iframe { box-shadow: 0 0 0 calc(2px / var(--z)) var(--accent); }
+.frame .name .ed { color: var(--accent); margin-left: 10px; }
+.top .ed { color: var(--accent); }
+.toast { position: fixed; bottom: 70px; left: 50%; transform: translateX(-50%); background: var(--tint2); color: var(--text); padding: 8px 16px; border-radius: 999px; font-size: 14px; box-shadow: var(--shadow); z-index: 9; }
 </style>
 </head>
 <body>
@@ -68,6 +89,15 @@ button, select, textarea { font: inherit; color: inherit; background: none; bord
 </div>
 <div id="view"><div id="world"></div></div>
 <div class="empty" id="empty" hidden></div>
+<div class="tools" id="tools">
+  <button data-tool="select" title="Select (V)"><svg viewBox="0 0 24 24"><path d="M5 3l14 8-6 1.5L10 19z"/></svg></button>
+  <button data-tool="pan" title="Pan (H)"><svg viewBox="0 0 24 24"><path d="M8 13V5.5a1.5 1.5 0 013 0V12m0-7.5v-1a1.5 1.5 0 013 0V12m0-6.5a1.5 1.5 0 013 0V13m0-4.5a1.5 1.5 0 013 0V15a6 6 0 01-6 6h-2a6 6 0 01-5-2.7L5 15.5a1.5 1.5 0 012.5-1.6L8 15"/></svg></button>
+  <button data-tool="frame" title="Frame (F): drag to draw one"><svg viewBox="0 0 24 24"><path d="M7 3v18M17 3v18M3 7h18M3 17h18"/></svg></button>
+  <button data-tool="text" title="Text (T): click a text to edit it"><svg viewBox="0 0 24 24"><path d="M5 6V4h14v2M12 4v16M9 20h6"/></svg></button>
+  <button data-tool="comment" title="Comment (C)"><svg viewBox="0 0 24 24"><path d="M4 20l1.5-4A8 8 0 1112 20z"/></svg></button>
+  <span class="sep"></span>
+  <button id="copy" title="Copy the selected element as HTML, with the design's styles (⌘C)" disabled>Copy as HTML</button>
+</div>
 <script>
 const params = new URLSearchParams(location.search);
 // the key is taken out of the address at once: a design's frames are drawn here, and an image in one could
@@ -116,7 +146,7 @@ function fit() {
 // and its CSS stays inside it.
 function frameDoc(html, f) {
   const name = f.name.replace(/[\\"]/g, '\\$&');
-  return `<meta http-equiv="Content-Security-Policy" content="script-src 'none'">${html}\n<style>html, body { margin: 0 !important; padding: 0 !important } [data-frame]:not([data-frame="${name}"]) { display: none !important }
+  return `<meta http-equiv="Content-Security-Policy" content="script-src 'none'">${html}\n<style data-mallee>html, body { margin: 0 !important; padding: 0 !important } [data-frame]:not([data-frame="${name}"]) { display: none !important }
 [data-frame="${name}"] { position: static !important; margin: 0 !important; box-sizing: border-box; width: ${f.width}px !important; height: ${f.height}px !important; overflow: hidden }</style>\n`;
 }
 
@@ -157,7 +187,9 @@ function draw() {
   }
   for (const el of gone.values()) el.remove();
   if (!fitted) { fitted = true; fit(); }
-  card();
+  // what was picked on another version may be another element now
+  if (picked && picked.base !== d.version) picked = null;
+  card(); showPick(); showEditors();
 }
 
 // ---- comments: click an element to comment; its thread opens beside its pin ----
@@ -251,14 +283,19 @@ function hit(e) {
   if (!t || !root.contains(t)) return null;
   const path = [], tags = [];
   for (let n = t; n !== root; n = n.parentElement) { path.unshift([...n.parentElement.children].indexOf(n)); tags.unshift(n.tagName.toLowerCase()); }
-  return { el, frame: el.dataset.name, path, tags, box: t.getBoundingClientRect() };
+  return { el, node: t, frame: el.dataset.name, path, tags, box: t.getBoundingClientRect() };
 }
 function hoverOn(h) {
   world.querySelector('.hover')?.remove();
   if (h) h.el.insertAdjacentHTML('beforeend', `<div class="hover" style="left:${h.box.left}px;top:${h.box.top}px;width:${h.box.width}px;height:${h.box.height}px"></div>`);
 }
 function clicked(e) {
-  const pin = e.target.closest('.pin');
+  const pin = e.target.closest('.pin'), label = e.target.closest('.frame .name');
+  if (tool === 'pan') return;
+  // a frame's name picks the frame
+  if (!pin && tool === 'select') return pick(label ? whole(label.closest('.frame')) : hit(e));
+  if (!pin && tool === 'text') return editText(hit(e));
+  if (!pin && tool !== 'comment') return;
   // a new comment's text goes with you when you click again (after the design changed under it)
   const carry = opened && !opened.mark && world.querySelector('.thread textarea')?.value;
   if (pin) opened = { frame: pin.closest('.frame').dataset.name, mark: pin.dataset.mark };
@@ -309,17 +346,155 @@ document.addEventListener('click', async e => {
   send(t.closest('.thread'));
 });
 
+// ---- the toolbar: select, pan, frame, text, comment; and Copy as HTML ----
+let tool = 'select', picked = null, editors = [];
+function use(t) {
+  tool = t; view.dataset.tool = t; hoverOn(null);
+  document.querySelectorAll('[data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === t));
+}
+document.querySelectorAll('[data-tool]').forEach(b => b.onclick = () => use(b.dataset.tool));
+// a design read again after a change made here, drawn unless something newer is
+async function reload(at) {
+  const r = await api(`/api/design?slug=${encodeURIComponent(at)}`).catch(() => null);
+  if (!r || slug !== at) return;
+  if (r.design.version >= cur.design.version) cur = r;
+  draw();
+}
+// a frame as a whole, picked by its name
+function whole(el) {
+  const root = rootOf(el, docOf(el));
+  return root && { el, node: root, frame: el.dataset.name, path: [], tags: [], box: root.getBoundingClientRect() };
+}
+function pick(h) {
+  picked = h && { frame: h.frame, path: h.path, base: cur.design.version };
+  showPick();
+}
+// the element picked, found again by its way from its frame's element (in the drawing shown now)
+function pickedNode() {
+  const el = picked && frameEl(picked.frame);
+  let n = el && rootOf(el, docOf(el));
+  for (const k of picked?.path || []) n = n?.children[k];
+  return n && { el, node: n };
+}
+function showPick() {
+  world.querySelectorAll('.pick').forEach(p => p.remove());
+  const p = pickedNode();
+  $('#copy').disabled = !p;
+  if (!p) return;
+  const b = p.node.getBoundingClientRect();
+  p.el.insertAdjacentHTML('beforeend', `<div class="pick" style="left:${b.left}px;top:${b.top}px;width:${b.width}px;height:${b.height}px"></div>`);
+}
+// the element as HTML to paste anywhere: the design's styles, then the element, without mallee's comment marks
+async function copy() {
+  const p = pickedNode();
+  if (!p) return;
+  const n = p.node.cloneNode(true);
+  [n, ...n.querySelectorAll('[data-c]')].forEach(e => e.removeAttribute('data-c'));
+  const styles = [...p.node.ownerDocument.querySelectorAll('style:not([data-mallee]), link[rel~="stylesheet"]')].map(s => s.outerHTML).join('\n');
+  try { await navigator.clipboard.writeText(`${styles}\n${n.outerHTML}\n`); toast('Copied as HTML'); }
+  catch { toast('The clipboard would not take it'); }
+}
+$('#copy').onclick = copy;
+
+// text: an element holding text alone, edited over itself in its own font; Enter or a click elsewhere saves, Esc leaves it
+const NO_TEXT = /^(img|input|br|hr|video|audio|iframe|canvas|svg|select|object|embed)$/;
+function editText(h) {
+  world.querySelector('.edit')?.blur();
+  if (!h) return;
+  if (h.node.children.length || NO_TEXT.test(h.tags.at(-1) || '')) return toast('Only an element holding text alone is edited here: click the text itself');
+  const cs = getComputedStyle(h.node), ta = document.createElement('textarea'), b = h.box, o = { ...h, base: cur.design.version, at: slug };
+  // what is behind it: its own background, else the first an element around it has
+  let bg = 'rgb(255, 255, 255)';
+  for (let n = h.node; n; n = n.parentElement) { const c = getComputedStyle(n).backgroundColor; if (c !== 'rgba(0, 0, 0, 0)' && c !== 'transparent') { bg = c; break; } }
+  ta.className = 'edit';
+  ta.style.cssText += `;left:${b.left}px;top:${b.top}px;width:${b.width}px;height:${b.height}px;background:${bg};color:${cs.color};font:${cs.font};line-height:${cs.lineHeight};letter-spacing:${cs.letterSpacing};text-align:${cs.textAlign};text-transform:${cs.textTransform};padding:${cs.padding}`;
+  ta.value = h.node.textContent.trim().replace(/\s+/g, ' ');
+  const was = ta.value;
+  let done = false;
+  const finish = async keep => {
+    if (done) return;
+    done = true; ta.remove();
+    const text = ta.value.trim();
+    if (!keep || text === was || slug !== o.at) return;
+    if (!text) return toast('A text cannot be empty: there is nothing left to click on');
+    try { await api('/api/design/text', { slug: o.at, frame: o.frame, path: o.path, tags: o.tags, text, base: o.base }); }
+    catch (err) { return toast(err.status === 409 ? 'The design changed while you typed: click the text again' : err.message); }
+    reload(o.at);
+  };
+  ta.onkeydown = e => {
+    if (e.key === 'Escape') { e.stopPropagation(); finish(false); }
+    else if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); finish(true); }
+  };
+  ta.onblur = () => finish(true);
+  h.el.append(ta);
+  ta.focus(); ta.select();
+}
+
+// frame: drag a box on the canvas, name it, and it is added to the design (a new version)
+const spot = e => { const r = view.getBoundingClientRect(); return [(e.clientX - r.left - px) / z, (e.clientY - r.top - py) / z]; };
+function drawn(a, b) {
+  const [x, y] = [Math.round(Math.min(a[0], b[0])), Math.round(Math.min(a[1], b[1]))];
+  return { x, y, width: Math.round(Math.abs(a[0] - b[0])), height: Math.round(Math.abs(a[1] - b[1])) };
+}
+function showDraft(f) {
+  let d = world.querySelector(':scope > .draft');
+  if (!d) { d = document.createElement('div'); d.className = 'draft'; world.append(d); }
+  Object.assign(d.style, { left: `${f.x}px`, top: `${f.y}px`, width: `${f.width}px`, height: `${f.height}px` });
+}
+function nameFrame(f) {
+  world.querySelector(':scope > .ask')?.remove();
+  const taken = new Set((cur?.frames || []).map(f => f.name));
+  let n = 1;
+  while (taken.has(`frame-${n}`)) n++;
+  const a = document.createElement('div'), o = { at: slug, base: cur.design.version };
+  a.className = 'ask';
+  a.innerHTML = `<b>New frame</b> <span style="color:var(--faint)">${f.width} × ${f.height}</span><input value="frame-${n}" spellcheck="false"><div class="acts"><button class="go" data-add>Add</button><button data-drop>Cancel</button></div>`;
+  a.style.left = `${f.x + f.width}px`; a.style.top = `${f.y}px`; a.style.marginLeft = 'calc(12px / var(--z))';
+  const close = () => { a.remove(); world.querySelector(':scope > .draft')?.remove(); };
+  const add = async () => {
+    const name = a.querySelector('input').value.trim();
+    try { await api('/api/design/frame', { slug: o.at, name, ...f, base: o.base }); }
+    catch (err) { return toast(err.status === 409 ? 'The design changed meanwhile: draw it again' : err.message); }
+    close(); reload(o.at);
+  };
+  a.querySelector('[data-add]').onclick = add;
+  a.querySelector('[data-drop]').onclick = close;
+  a.querySelector('input').onkeydown = e => { if (e.key === 'Enter') add(); if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+  world.append(a);
+  a.querySelector('input').select();
+}
+
+// which agent is editing which frame: read from their threads, every few seconds
+async function readEditors() {
+  const s = slug;
+  if (!s) return;
+  const r = await api(`/api/design/editing?slug=${encodeURIComponent(s)}`).catch(() => null);
+  if (r && s === slug) { editors = r; showEditors(); }
+}
+function showEditors() {
+  const said = e => `● ${esc(e.agent)} <span title="mallee thread show ${esc(e.thread)}">${esc(e.thread)}</span> · ${ago(e.at)}`;
+  for (const el of world.querySelectorAll('.frame')) {
+    const on = editors.filter(e => e.frames.includes(el.dataset.name));
+    el.classList.toggle('editing', on.length > 0);
+    el.querySelector('.name .ed')?.remove();
+    if (on.length) el.querySelector('.name').insertAdjacentHTML('beforeend', `<span class="ed">${on.map(said).join(', ')}</span>`);
+  }
+  // one writing only styles or the header, on no frame
+  const rest = editors.filter(e => !e.frames.length);
+  $('#state .ed')?.remove();
+  if (rest.length) $('#state').insertAdjacentHTML('beforeend', ` <span class="ed">· ${rest.map(said).join(', ')} editing</span>`);
+}
 async function loadList() {
   const all = await api('/api/designs');
   $('#pick').innerHTML = all.map(d => `<option value="${esc(d.slug)}">${esc(d.slug)}</option>`).join('');
   return all;
 }
 async function open(s) {
-  slug = s; fitted = false; world.innerHTML = ''; opened = null;
+  slug = s; fitted = false; world.innerHTML = ''; opened = null; picked = null; editors = [];
   history.replaceState(null, '', `?design=${encodeURIComponent(s)}`);
   $('#pick').value = s;
   cur = await api(`/api/design?slug=${encodeURIComponent(s)}`);
-  draw();
+  draw(); readEditors();
 }
 function fail(t) { world.innerHTML = ''; $('#empty').hidden = false; $('#empty').innerHTML = `<div>${t}</div>`; }
 
@@ -327,18 +502,26 @@ function fail(t) { world.innerHTML = ''; $('#empty').hidden = false; $('#empty')
 // a press that does not move is a click: on an element, a comment; on a pin, its thread
 let drag = null;
 view.addEventListener('pointerdown', e => {
-  if (e.button > 1 || e.target.closest('.thread')) return;
-  drag = { x: e.clientX - px, y: e.clientY - py, down: e, moved: false };
+  if (e.button > 1 || e.target.closest('.thread, .ask, .edit')) return;
+  drag = { x: e.clientX - px, y: e.clientY - py, down: e, moved: false, from: tool === 'frame' && e.button === 0 && !e.target.closest('.pin') && spot(e) };
   view.setPointerCapture(e.pointerId);
 });
 view.addEventListener('pointermove', e => {
-  if (!drag) return hoverOn(hit(e));
+  if (!drag) return hoverOn(/select|text|comment/.test(tool) ? hit(e) : null);
   if (!drag.moved && Math.hypot(e.clientX - drag.down.clientX, e.clientY - drag.down.clientY) < 4) return;
-  drag.moved = true; view.classList.add('panning'); hoverOn(null);
+  drag.moved = true; hoverOn(null);
+  if (drag.from) return showDraft(drawn(drag.from, spot(e)));
+  view.classList.add('panning');
   px = e.clientX - drag.x; py = e.clientY - drag.y; apply();
 });
 const stop = () => { drag = null; view.classList.remove('panning'); };
-view.addEventListener('pointerup', () => { const d = drag; stop(); if (d && !d.moved && d.down.button === 0) clicked(d.down); });
+view.addEventListener('pointerup', e => {
+  const d = drag;
+  stop();
+  if (!d) return;
+  if (d.from && d.moved) { const f = drawn(d.from, spot(e)); return f.width >= 8 && f.height >= 8 ? nameFrame(f) : world.querySelector(':scope > .draft')?.remove(); }
+  if (!d.moved && d.down.button === 0) clicked(d.down);
+});
 view.addEventListener('pointercancel', stop);
 view.addEventListener('wheel', e => {
   e.preventDefault();
@@ -348,10 +531,15 @@ view.addEventListener('wheel', e => {
 }, { passive: false });
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && opened) { opened = null; return card(); }
-  if (/SELECT|TEXTAREA/.test(e.target.tagName)) {
+  if (e.key === 'Escape' && picked) { picked = null; return showPick(); }
+  if (/SELECT|TEXTAREA|INPUT/.test(e.target.tagName)) {
     if (e.target.tagName === 'TEXTAREA' && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send(e.target.closest('.thread'));
     return;
   }
+  // ⌘C with an element picked and no text selected: Copy as HTML
+  if ((e.metaKey || e.ctrlKey) && e.key === 'c' && picked && !String(getSelection())) { e.preventDefault(); return copy(); }
+  const keys = { v: 'select', h: 'pan', f: 'frame', t: 'text', c: 'comment' };
+  if (keys[e.key] && !e.metaKey && !e.ctrlKey && !e.altKey) return use(keys[e.key]);
   const r = view.getBoundingClientRect(), mid = [r.width / 2, r.height / 2];
   if (e.key === '!' || (e.shiftKey && e.code === 'Digit1')) fit();
   else if (e.key === ')' || (e.shiftKey && e.code === 'Digit0')) zoomAt(1 / z, ...mid);
@@ -364,6 +552,7 @@ window.addEventListener('resize', () => { if (!fitted) fit(); });
 
 // ---- live: an agent's save, a file edited by hand, a comment, redrawn as they land ----
 function live() {
+  setInterval(readEditors, 5000);
   new EventSource(`/api/events?k=${KEY}&designs`).onmessage = async ev => {
     // the first too: a save between this page's load and its stream's start is drawn
     const s = JSON.parse(ev.data).stamp;
@@ -379,12 +568,12 @@ function live() {
     if (!r || slug !== at || (cur && r.design.version < cur.design.version)) return;
     const said = c => c.comments.map(c => `${c.id}${c.detached}`).join();
     if (cur && r.design.version === cur.design.version && said(r) === said(cur)) return;
-    cur = r; draw();
+    cur = r; draw(); readEditors();
   };
 }
 
 (async () => {
-  apply();
+  apply(); use('select');
   try {
     const all = await loadList();
     slug = slug || all[0]?.slug;

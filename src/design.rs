@@ -189,6 +189,50 @@ fn framed_marks(html: &str) -> Vec<(String, String)> {
     out
 }
 
+/// The frames lines written to a design are in: each line counted where it is in one frame alone (a
+/// `</div>` that is in every frame says nothing).
+pub fn frames_of(html: &str, lines: &[String]) -> Vec<String> {
+    let all = tags(html);
+    // each frame's element: from its start tag to the next element not inside it
+    let spans: Vec<(&str, usize, usize)> = all.iter().enumerate().filter_map(|(i, t)| {
+        let name = attr(&html[t.start..t.end], "data-frame")?;
+        Some((name, t.start, all[i + 1..].iter().find(|u| u.depth <= t.depth).map_or(html.len(), |u| u.start)))
+    }).collect();
+    let mut out: Vec<String> = vec![];
+    for l in lines {
+        let mut at: Vec<&str> = html.match_indices(l.as_str()).filter_map(|(i, _)| spans.iter().find(|s| s.1 <= i && i < s.2).map(|s| s.0)).collect();
+        at.dedup();
+        if let [one] = at[..] && !out.iter().any(|o| o == one) { out.push(one.into()); }
+    }
+    out
+}
+
+/// An agent editing a design: its thread, the frames it wrote to, when it last did.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Editor {
+    pub agent: String,
+    pub thread: String,
+    pub frames: Vec<String>,
+    pub at: i64,
+}
+
+/// Who is editing a design now, read from this repository's threads: each agent that edited its .mled in
+/// the last five minutes, and the frames what it wrote is in (none: only its styles or header).
+pub fn editing(slug: &str, html: &str) -> Vec<Editor> {
+    let (since, tail) = (now() - 300, format!("mallee-designs/{slug}.mled"));
+    let mut out = vec![];
+    for c in mallee_threads::list_all(&mallee_threads::thread::folders()).into_iter().filter(|c| c.active >= since) {
+        let turns = mallee_threads::read(&c);
+        let at = |t: &mallee_threads::Turn| mallee_threads::seconds(&t.at).unwrap_or(0);
+        let mine: Vec<_> = turns.iter().filter(|t| t.kind == "tool" && !t.name.eq_ignore_ascii_case("read") && at(t) >= since
+            && (t.file.ends_with(&tail) || t.files.iter().any(|f| f.ends_with(&tail)))).collect();
+        let Some(last) = mine.last() else { continue };
+        let lines: Vec<String> = mine.iter().flat_map(|t| t.wrote.iter().cloned()).collect();
+        out.push(Editor { agent: c.agent.into(), thread: mallee_threads::thread::id_of(&c), frames: frames_of(html, &lines), at: at(last) });
+    }
+    out
+}
+
 /// The repository's designs folder (in its git folder), else None outside git.
 pub fn repo_dir_in(dir: &Path) -> Option<PathBuf> {
     crate::notes::repo_dir_in(dir)?.parent().map(|g| g.join("mallee-designs"))
@@ -299,6 +343,58 @@ impl Designs {
 
     /// An answer to open comment `id` of `slug`: a comment on the same element, so in its thread (the
     /// comments sharing a mark). The design is not touched; a detached thread can still be answered.
+    /// An element's text set to `text`, made from version `base` (refused if the design has moved on). Only
+    /// an element that holds text alone: one holding elements, or a comment, is edited in the file. The
+    /// whitespace around its text is kept.
+    pub fn set_text(&mut self, slug: &str, frame: &str, path: &[usize], text: &str, by: &str, base: i64) -> Result<Design, String> {
+        self.take_in()?;
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+        let d = get(&tx, slug)?.ok_or_else(|| format!("{slug}: no such design"))?;
+        if d.version != base { return Err(format!("{slug} is at version {} now, not {base}: look again, then edit", d.version)); }
+        let all = tags(&d.html);
+        let el = element(&all, &d.html, frame, path).ok_or_else(|| format!("{slug} has no element at {path:?} in frame {frame}"))?;
+        let (from, name) = (el.end, &d.html[el.start + 1..el.name_end]);
+        let to = d.html[from..].find('<').map_or(d.html.len(), |k| from + k);
+        if !d.html[to..].get(..name.len() + 2).is_some_and(|s| s.eq_ignore_ascii_case(&format!("</{name}"))) {
+            return Err(format!("<{name}> holds more than text: only text alone is edited here, the rest in its .mled"));
+        }
+        let old = &d.html[from..to];
+        let new = text.trim().replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+        if old.trim() == new { return Ok(d); }
+        // its text alone replaced: start..end, inside the whitespace around it (all whitespace: kept before it)
+        let start = to - old.trim_start().len();
+        let end = (from + old.trim_end().len()).max(start);
+        let html = format!("{}{new}{}", &d.html[..start], &d.html[end..]);
+        let d = save(&tx, &self.dir, slug, html, by, Some(base))?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(d)
+    }
+
+    /// A new frame, empty, at `f`'s size and place: a line in the header (one made if there is none) and its
+    /// element at the end. Made from version `base`; its name one word, not taken.
+    pub fn add_frame(&mut self, slug: &str, f: &Frame, by: &str, base: i64) -> Result<Design, String> {
+        if f.name.is_empty() || !f.name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) {
+            return Err("a frame's name is one word: letters, digits, - and _".into());
+        }
+        if f.width == 0 || f.height == 0 { return Err("a frame is at least 1 × 1".into()); }
+        self.take_in()?;
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+        let d = get(&tx, slug)?.ok_or_else(|| format!("{slug}: no such design"))?;
+        if d.version != base { return Err(format!("{slug} is at version {} now, not {base}: look again, then add it", d.version)); }
+        if frames(&d.html)?.iter().any(|g| g.name == f.name) { return Err(format!("{slug} has a frame {} already", f.name)); }
+        let line = format!("{} {}x{} at {},{}", f.name, f.width, f.height, f.x, f.y);
+        let lead = d.html.len() - d.html.trim_start().len();
+        // as frames reads the header: the comment the text starts with
+        let html = match d.html[lead..].strip_prefix("<!--").and_then(|r| r.find("-->")).map(|k| lead + 4 + k) {
+            Some(end) => format!("{}\n{line}\n{}", &d.html[..end], &d.html[end..]),
+            None => format!("<!--\n{line}\n-->\n{}", d.html),
+        };
+        let html = format!("{}\n<section data-frame=\"{}\"></section>\n", html.trim_end(), f.name);
+        let d = save(&tx, &self.dir, slug, html, by, Some(base))?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(d)
+    }
+
     pub fn reply(&mut self, slug: &str, id: i64, text: &str, by: &str) -> Result<i64, String> {
         // one statement: a comment resolved, or a design taken away, meanwhile is not answered
         let n = self.db.execute("INSERT INTO comments(slug, frame, mark, text, by, at) SELECT slug, frame, mark, ?3, ?4, ?5 FROM comments
@@ -430,7 +526,7 @@ fn threads(comments: &[Comment]) -> Vec<Vec<&Comment>> {
 }
 
 const HELP: &str = "mallee design [list] [--json]                   the designs here
-mallee design open [<name>] [--no-browser]     the canvas in your browser: every frame drawn live, pan and zoom
+mallee design open [<name>] [--no-browser]     the canvas in your browser: every frame drawn live; pan, zoom, comment, edit a text, add a frame
 mallee design path <name>                       its .mled file, the one to edit (taken in as a new version when next opened)
 mallee design shot <name> [frame] [--out f.png] [--json]   a frame (the first when none is named) as a PNG, to look at what you made
 mallee design comments [<name>] [--json]        the open threads, on one design or all: each comment's id, who said it, on what
@@ -677,6 +773,43 @@ mod tests {
         std::fs::remove_file(s.file("home")).unwrap();
         let mut s = Designs::open(d.path()).unwrap();
         assert!(s.reply("home", br, "its design is gone", "claude").is_err());
+    }
+
+    #[test]
+    fn text_is_edited_in_place_frames_added_and_writes_found_on_their_frame() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = Designs::open(d.path()).unwrap();
+        let html = HOME.replace("<h1 class=\"title\">Welcome</h1>", "<h1 class=\"title\">\n    Welcome\n  </h1>");
+        s.write("home", html, "claude", None).unwrap();
+        // its text alone, the whitespace around it kept, what it says escaped
+        let v = s.set_text("home", "home", &[0], " Hi <you> & me ", "you", 1).unwrap();
+        assert!(v.html.contains("<h1 class=\"title\">\n    Hi &lt;you&gt; &amp; me\n  </h1>"), "{}", v.html);
+        assert_eq!((v.version, v.by.as_str()), (2, "you"));
+        assert_eq!(s.set_text("home", "home", &[0], "Hi <you> & me", "you", 2).unwrap().version, 2, "the same text: no new version");
+        assert!(s.set_text("home", "home", &[0], "x", "you", 1).unwrap_err().contains(" now, not "));
+        // an element holding elements, or none (an img), is not edited here
+        assert!(s.set_text("home", "home", &[2], "x", "you", 2).unwrap_err().contains("<ul> holds more than text"));
+        assert!(s.set_text("home", "home", &[1], "x", "you", 2).is_err());
+        assert!(s.set_text("home", "settings", &[0], "loud", "you", 2).unwrap().html.contains("<p>loud</p>"));
+
+        // a frame: a header line and an empty element, read back as a frame
+        let v = s.add_frame("home", &Frame { name: "card".into(), width: 390, height: 844, x: 2500, y: -40 }, "you", 3).unwrap();
+        assert_eq!(frames(&v.html).unwrap().last(), Some(&Frame { name: "card".into(), width: 390, height: 844, x: 2500, y: -40 }));
+        assert!(v.html.ends_with("<section data-frame=\"card\"></section>\n"));
+        let f = |n: &str| Frame { name: n.into(), width: 10, height: 10, x: 0, y: 0 };
+        assert!(s.add_frame("home", &f("card"), "you", 4).unwrap_err().contains("already"));
+        assert!(s.add_frame("home", &f("two words"), "you", 4).is_err());
+        assert!(s.add_frame("home", &f("late"), "you", 3).unwrap_err().contains(" now, not "));
+        // a design with no header is given one
+        s.write("bare", "<p>hi</p>".into(), "you", None).unwrap();
+        let v = s.add_frame("bare", &f("a"), "you", 1).unwrap();
+        assert_eq!(frames(&v.html).unwrap(), vec![f("a")]);
+
+        // lines written found where they are in one frame alone
+        let html = s.read("home").unwrap().unwrap().html;
+        let lines = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(frames_of(&html, &lines(&["<p>loud</p>", "</section>", "Hi &lt;you&gt; &amp; me"])), vec!["settings", "home"]);
+        assert!(frames_of(&html, &lines(&[".a > .b { gap: var(--gap) }"])).is_empty(), "styles are in no frame");
     }
 
     #[test]
