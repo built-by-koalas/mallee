@@ -521,6 +521,31 @@ private func stateOf(_ target: KoalaTarget, busy: Bool = false, asks: Question? 
     #expect(chat.onHome)
 }
 
+@MainActor @Test func explicitNewOnReconnectOpensThePickerAndRejectsAnOutdatedModel() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let chat = Chat(defaults: defaults) { MemoryTransport() }
+    defer { chat.suspend() }
+    chat.connect(to: Machine(host: "test.invalid", user: "tester"), newKoala: true)
+    try chat.receive(packet(#"{"connect":1,"koala":1,"sessions":true}"#))
+    try chat.receive(.opened)
+    try chat.receive(.koalas([row(live, current: true)]))
+    #expect(chat.onHome && chat.choosing)
+    let proposed = NewKoala(agent: "pi", model: "cached", effort: "high")
+    func provider(_ model: String) -> Packet {
+        .agents([Agent(name: "pi", installed: true, models: [.init(id: model, label: "Example")], efforts: ["high"])])
+    }
+    try chat.receive(provider("cached"))
+    #expect(chat.canStart(proposed))
+    try chat.receive(provider("current"))
+    #expect(!chat.canStart(proposed))
+    #expect(!chat.start(proposed))
+    #expect(chat.choosing && chat.onHome)
+    #expect(chat.start(NewKoala(agent: "pi", model: "current", effort: "high")))
+    #expect(chat.opening)
+}
+
 @MainActor @Test func currentDesktopWinsOnceAndDraftsNeverFollowASwitch() throws {
     let suite = UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))

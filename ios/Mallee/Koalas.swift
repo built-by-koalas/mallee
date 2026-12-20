@@ -87,6 +87,7 @@ struct NewKoalaPicker: View {
     @State private var effort = ""
     @State private var query = ""
 
+    private var choice: NewKoala { NewKoala(agent: name, model: model, effort: effort) }
     private var agent: Agent? { chat.agents.first { $0.name == name && $0.installed } }
 
     var body: some View {
@@ -130,7 +131,11 @@ struct NewKoalaPicker: View {
                                 }
                             }
                         } footer: {
-                            Text("Starts a separate conversation. Other koalas keep running.")
+                            if chat.canNavigate && !chat.canStart(choice) {
+                                Text("The available choices changed. Select a current model and effort.")
+                            } else {
+                                Text("Starts a separate conversation. Other koalas keep running.")
+                            }
                         }
                     }
                 }
@@ -140,14 +145,13 @@ struct NewKoalaPicker: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Start") {
-                        chat.start(NewKoala(agent: name, model: model, effort: effort))
-                        dismiss()
-                    }.disabled(agent == nil || !chat.canNavigate)
+                        if chat.start(choice) { dismiss() }
+                    }.disabled(!chat.canStart(choice))
                 }
             }
         }
         .onChange(of: chat.agents.filter(\.installed).map(\.name), initial: true) { _, installed in
-            if !installed.contains(name) {
+            if name.isEmpty {
                 let current = chat.session?.agent ?? ""
                 name = installed.contains(current) ? current : installed.first ?? ""
                 model = ""

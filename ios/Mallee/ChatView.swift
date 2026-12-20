@@ -1,8 +1,8 @@
 import SwiftUI
 
 struct ChatView: View {
-    let chat: Chat
-    @State private var choosing = false
+    @Bindable var chat: Chat
+    @State private var newAfterSetup = false
     @State private var settingUp = false
     @State private var editing = Machine()
     @State private var port = "22"
@@ -60,8 +60,7 @@ struct ChatView: View {
             }
         }
         .background(Color(uiColor: .systemBackground))
-        .sheet(isPresented: $choosing) { NewKoalaPicker(chat: chat) }
-        .onChange(of: chat.connected) { if !chat.connected { choosing = false } }
+        .sheet(isPresented: $chat.choosing) { NewKoalaPicker(chat: chat) }
         .alert("Connect over SSH", isPresented: $settingUp) {
             TextField("Host or Tailscale address", text: $editing.host).keyboardType(.URL).textInputAutocapitalization(.never)
             TextField("User", text: $editing.user).textInputAutocapitalization(.never)
@@ -69,7 +68,7 @@ struct ChatView: View {
             TextField("Project (~/src/project)", text: $editing.project).textInputAutocapitalization(.never)
             Button("Connect") {
                 editing.port = Int(port) ?? 0
-                if editing.valid { chat.connect(to: editing) }
+                if editing.valid { chat.connect(to: editing, newKoala: newAfterSetup) }
                 else { chat.notice = "Enter a host, user and valid SSH port." }
             }
             Button("Cancel", role: .cancel) {}
@@ -171,12 +170,15 @@ struct ChatView: View {
 
     private func newChat() {
         typing = false
-        if chat.connected { choosing = true }
-        else if chat.machine == nil { configure() }
-        else { chat.connect() }
+        if chat.connected { chat.choosing = true }
+        else if chat.machine == nil {
+            configure()
+            newAfterSetup = true
+        } else { chat.connect(newKoala: true) }
     }
 
     private func configure() {
+        newAfterSetup = false
         typing = false
         editing = chat.machine ?? Machine()
         port = String(editing.port)

@@ -17,6 +17,8 @@ final class Chat {
     private(set) var transcript = Transcript()
     private(set) var koalas: [Koala] = []
     private(set) var agents: [Agent] = []
+    var choosing = false
+    private var chooseOnConnect = false
     private(set) var loadingList = false
     private(set) var opening = false
     private var expected: KoalaTarget?
@@ -104,13 +106,14 @@ final class Chat {
             && !working && !answering && session?.sign_in != true
     }
 
-    func connect(to target: Machine? = nil) {
+    func connect(to target: Machine? = nil, newKoala: Bool = false) {
         guard var chosen = target ?? machine, chosen.valid else { return }
         if chosen.host == machine?.host && chosen.port == machine?.port {
             chosen.fingerprint = machine?.fingerprint
         } else {
             chosen.fingerprint = nil
         }
+        chooseOnConnect = newKoala
         open(chosen)
     }
 
@@ -171,6 +174,7 @@ final class Chat {
         write = nil
         connectingTo = nil
         connected = false
+        choosing = false
         verification = nil
         session = nil
         requests.removeAll()
@@ -251,13 +255,17 @@ final class Chat {
         request(.select, Selection(target: target))
     }
 
-    func start(_ choice: NewKoala) {
-        guard canNavigate, !opening, let agent = agents.first(where: { $0.installed && $0.name == choice.agent }),
-              choice.model.isEmpty || agent.models.contains(where: { $0.id == choice.model }),
-              choice.effort.isEmpty || agent.efforts.contains(choice.effort) else { return }
+    func canStart(_ choice: NewKoala) -> Bool {
+        guard canNavigate, !opening, let agent = agents.first(where: { $0.installed && $0.name == choice.agent }) else { return false }
+        return (choice.model.isEmpty || agent.models.contains(where: { $0.id == choice.model }))
+            && (choice.effort.isEmpty || agent.efforts.contains(choice.effort))
+    }
+
+    func start(_ choice: NewKoala) -> Bool {
+        guard canStart(choice), request(.new, choice) != nil else { return false }
         expected = nil
         opening = true
-        request(.new, choice)
+        return true
     }
 
     // Reuse the authenticated link long enough for a disconnected phone's lease to expire.
@@ -321,6 +329,12 @@ final class Chat {
             koalas = list.filter { !$0.target.pane.isEmpty && $0.target.pid > 0 && seen.insert($0.id).inserted }
             guard loadingList else { return }
             loadingList = false
+            if chooseOnConnect {
+                chooseOnConnect = false
+                moveEditor(to: nil)
+                choosing = true
+                return
+            }
             let saved = defaults.data(forKey: "conversation").flatMap { try? JSONDecoder().decode(KoalaTarget.self, from: $0) }
             if let active = koalas.first(where: \.current) ?? koalas.first(where: { $0.target == saved }) {
                 select(active.target)
