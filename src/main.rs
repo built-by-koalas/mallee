@@ -261,7 +261,7 @@ pub enum LeftRow {
     Pane(String, String),
     /// an agent on another machine: its dashboard key (what it does is looked up by it as drawn), where
     /// it runs (`worktree@machine`), its pane there and its agent
-    Remote { key: String, target: String, pane: String, agent: String },
+    Remote { key: String, target: String, pane: String, agent: String, name: String },
     /// another machine that is away: its name, and when it was last seen (seconds since 1970)
     Away(String, u64),
 }
@@ -392,6 +392,7 @@ pub struct PlaceState {
 
 impl DashRow {
     pub fn key(&self) -> &str { &self.key }
+    fn actor(&self) -> &str { if self.window.is_empty() { &self.agent } else { &self.window } }
     fn needs_you(&self) -> bool {
         !self.here && !self.agent.is_empty() && matches!(self.state, "asks" | "done")
     }
@@ -496,9 +497,12 @@ fn watch_details(watch: Arc<Mutex<(bool, String, Vec<Watched>)>>, tx: Sender<Msg
                         d = detail_of(&p.agent, &screen);
                         if d.asks.is_some() { d.asks = asks::on_pane(&p.id, &p.agent, &screen); }
                         d.pane = p.id.clone();
+                        d.about = p.task.clone();
                         d.thread = if p.agent_session.is_empty() { &p.conv } else { &p.agent_session }.clone();
                     }
-                    if let Some(c) = history.iter().find(|c| c.cwd == *path && (d.thread.is_empty() || c.id == d.thread)) {
+                    // Without a thread ID, a sibling's latest conversation cannot identify this sub.
+                    if let Some(c) = history.iter().find(|c| c.cwd == *path && c.agent == *agent
+                        && if d.thread.is_empty() { d.about.is_empty() } else { c.id == d.thread }) {
                         d.about = c.asked.clone();
                         if d.said.is_empty() { d.said = c.said.clone(); }
                     }
@@ -1426,7 +1430,7 @@ impl App {
                 if let Some(d) = self.details.get_mut(&r.key) { d.asks = None; }
                 self.dash_pick = 0;
                 self.inbox_choices.set(0);
-                format!("Answered {} in {}", r.agent, r.name)
+                format!("Answered {} in {}", r.actor(), r.name)
             }
             Err(e) => format!("could not answer: {e}"),
         };
@@ -1524,7 +1528,7 @@ impl App {
                         }
                     } else { self.send_inbox(&r, n); }
                 } else if r.state == "asks" {
-                    self.session.note = format!("{} asks in {} · {}", r.agent, r.name, self.keys.hint("enter", "open to answer"));
+                    self.session.note = format!("{} asks in {} · {}", r.actor(), r.name, self.keys.hint("enter", "open to answer"));
                 }
             }
             KeyCode::Char(c @ ('x' | 't')) => {
@@ -2362,6 +2366,22 @@ impl App {
         }
     }
 
+    fn current_sub(&self) -> Option<&sub::Tab> {
+        let tabs = self.session.tabs.get(1..)?;
+        let pane = self.session.pane();
+        tabs.iter().find(|t| t.pane == pane)
+    }
+
+    fn active_title(&self) -> Option<&str> {
+        self.current_sub().map(|s| s.name.as_str()).or_else(|| view::conversation_title(self))
+    }
+
+    fn agent_name(&self) -> &str {
+        if let Some(t) = self.current_sub() { &t.name }
+        else if self.is_koala() { "koala" }
+        else { &self.session.agent }
+    }
+
     /// Goes to a tab: the main agent, or a sub of it; its conversation shown, what you say said to it.
     pub(crate) fn to_tab(&mut self, i: usize) {
         let Some(t) = self.session.tabs.get(i).cloned() else { return };
@@ -2383,7 +2403,7 @@ impl App {
             Some(c) => self.session.found(head(c, &[])),
             None => self.session.target.lock().unwrap().since = now() - 86400,
         }
-        self.session.note = if i == 0 { format!("back with {}", t.agent) } else { format!("{} · {} · what you say goes to it", t.agent, t.task) };
+        self.session.note = if i == 0 { format!("back with {}", t.name) } else { format!("{} · {} · {}", t.name, t.agent, t.task) };
     }
 
     /// The subs: their sidebar opened or closed where there is room for it, else their
@@ -3892,7 +3912,7 @@ impl App {
                 (Some(true), _) => for w in m.worktrees.iter().filter(|w| !w.path.contains("/.claude/worktrees/")) {
                     there.extend(w.windows.iter().filter(|x| x.kind == "agent" && !x.pane.is_empty()).map(|x| LeftRow::Remote {
                         key: inbox_key(&m.name, &w.path, &x.pane), target: format!("{}@{}", w.name, m.name), pane: x.pane.clone(),
-                        agent: if x.agent.is_empty() { x.name.clone() } else { x.agent.clone() },
+                        agent: if x.agent.is_empty() { x.name.clone() } else { x.agent.clone() }, name: x.name.clone(),
                     }));
                 },
                 (Some(false), Some(seen)) => there.push(LeftRow::Away(m.name.clone(), seen)),
@@ -5810,8 +5830,7 @@ fn tab_label(app: &App, state: &str, subs: &[&str]) -> String {
     if !subs.is_empty() { label.push_str(&format!("↳{} ", subs.len())); }
     // the agent's own name for the conversation ("Mallee issue #11") over the first words it was given,
     // which a lead's task opens the same way each time ("You are the lead on ONE …")
-    let named = Some(app.session.named.trim()).filter(|n| !n.is_empty());
-    if let Some(task) = named.or_else(|| view::conversation_title(app)) {
+    if let Some(task) = app.active_title() {
         label.extend(task.chars().filter(|c| !c.is_control()).take(64));
     } else if app.is_koala() {
         label.push_str("Mallee");
@@ -6750,7 +6769,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         let mut tell = if in_herdr { herdr::status(state) } else { String::new() };
         if !in_tmux {
             // what the subs do first: the title is cut at 60
-            let asked = app.session.conv.as_ref().map_or("", |c| c.asked.as_str());
+            let asked = app.active_title().unwrap_or("");
             let said = herdr::subs(&subs);
             tell += &herdr::title(&if said.is_empty() { asked.to_string() } else { format!("{said} · {asked}") });
         }

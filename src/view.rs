@@ -545,7 +545,9 @@ fn picker(app: &App) -> Line<'static> {
     let mut spans = logo(&app.session.agent);
     let home = app.koala_welcome() || app.canvas_on();
     let agent = if home { HOME_TEXT } else { Style::new().fg(color(&app.session.agent)) };
-    spans.push(Span::styled(app.session.agent.clone(), agent.bold()));
+    let name = app.agent_name();
+    spans.push(Span::styled(name.to_owned(), agent.bold()));
+    if name.rsplit('-').next() != Some(&app.session.agent) { spans.push(Span::styled(format!(" · {}", app.session.agent), grey())); }
     if !app.session.model.is_empty() {
         spans.push(Span::styled(format!(" · {}", model_name(&app.session.model)), if home { HOME_TEXT } else { grey() }));
     }
@@ -2600,7 +2602,7 @@ fn prompt(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, n: u16) {
         } else {
             // the choices its reply ends on, each by its key; else where every command is
             let offered = app.offered();
-            if offered.is_empty() { format!("Message {}…", app.session.agent) } else { offered.iter().enumerate().map(|(i, o)| format!("⌥{} {o}", i + 1)).collect::<Vec<_>>().join("   ") }
+            if offered.is_empty() { format!("Message {}…", app.agent_name()) } else { offered.iter().enumerate().map(|(i, o)| format!("⌥{} {o}", i + 1)).collect::<Vec<_>>().join("   ") }
         };
         // the mode, the agent and its model are under the card, not in it
         if !app.koala_welcome() && !app.dash {
@@ -2937,7 +2939,7 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
             if !tab.is_empty() { spans.push(Span::styled(format!("  {tab}"), home_key())); }
         }
         if idle && width(&spans) > w {
-            spans = vec![agent_mark(&app.session.agent), Span::raw(format!(" {} ⌄", app.session.agent))];
+            spans = vec![agent_mark(&app.session.agent), Span::raw(format!(" {} ⌄", app.agent_name()))];
             mode_w = 0;
         }
         let cw = width(&spans);
@@ -4092,26 +4094,32 @@ fn left_sidebar(app: &App, frame: &mut Frame) {
                     "ended" => ("×", Color::Red),
                     _ => ("◇", Color::DarkGray),
                 };
-                let shown = tab.pane == app.session.pane();
-                vec![
+                let selected = tab.pane == app.session.pane();
+                let mut line = vec![
                     Span::styled(format!("{}{day}{}{} ", "  ".repeat(in_wt.saturating_sub(1)), rail(last_thread()), join(last)), guide),
                     Span::styled(format!("{mark} "), Style::new().fg(c).bold()),
-                    Span::styled(tab.agent.clone(), if shown { Style::new().bold() } else { Style::new() }),
-                    Span::styled(format!(" s{}", tab.pane.trim_start_matches('%')), HOME_META),
-                ]
+                ];
+                line.extend(logo(&tab.agent));
+                let free = (w as usize).saturating_sub(line.iter().map(Span::width).sum());
+                line.push(Span::styled(middle(&tab.name, free), if selected { HOME_TEXT.bold() } else { HOME_TEXT }));
+                if tab.place.starts_with('@') && free > tab.name.len() + 2 {
+                    line.push(Span::styled(format!(" {}", cut(&tab.place, free - tab.name.len() - 1)), HOME_META));
+                }
+                line
             }
             crate::LeftRow::Pane(_, what) => vec![Span::styled("  ▢ ", Style::new().fg(Color::DarkGray)), Span::styled(cut(what, (w as usize).saturating_sub(4)), grey())],
-            crate::LeftRow::Remote { key, target, agent, .. } => {
+            crate::LeftRow::Remote { key, target, agent, name, .. } => {
                 let d = app.details.get(key);
                 let (mark, c) = if d.is_some_and(|d| d.asks.is_some() || d.sign_in) { ("?", Color::Yellow) }
                     else if d.is_some_and(|d| d.working) { ("◆", Color::Blue) }
                     else if app.finished.contains(key) { ("✓", Color::Green) }
                     else { ("◇", Color::DarkGray) };
                 // the worktree's name cut, never where it runs
-                let (name, at) = target.rsplit_once('@').unwrap_or((target, ""));
-                let room = (w as usize).saturating_sub(6 + agent.chars().count() + at.chars().count() + 1);
-                vec![Span::styled(format!("  {mark} "), Style::new().fg(c).bold()), Span::raw(sidebar_field(name, room).trim_end().to_string()),
-                    Span::styled(format!("@{at}"), HOME_META), Span::styled(format!(" {agent}"), HOME_META)]
+                let (place, at) = target.rsplit_once('@').unwrap_or((target, ""));
+                let label = if name.is_empty() || name == agent { place } else { name };
+                let room = (w as usize).saturating_sub(7 + shown(at));
+                vec![Span::styled(format!("  {mark} "), Style::new().fg(c).bold()), agent_mark(agent), Span::raw(" "),
+                    Span::raw(middle(label, room)), Span::styled(format!("@{at}"), HOME_META)]
             }
             crate::LeftRow::Away(name, at) => {
                 let said = format!(" away · {}", seen(*at));
@@ -4288,7 +4296,7 @@ fn mood(app: &App) -> (String, String, Color) {
         // left waiting a minute, it bounces
         let waited = app.session.asked_at.map_or(0, |a| a.elapsed().as_secs());
         let face = if waited >= 60 { ["ʕ°ᴥ°ʔ?!", " ʕ°ᴥ°ʔ?"][(ms / 400 % 2) as usize] } else { "ʕ°ᴥ°ʔ?" };
-        return (face.into(), format!("{} asks you", app.session.agent), Color::Yellow);
+        return (face.into(), format!("{} asks you", app.agent_name()), Color::Yellow);
     }
     if app.session.working() {
         let quiet = app.session.changed.max(app.session.screen_moved).elapsed().as_secs().min(secs);
@@ -4296,7 +4304,7 @@ fn mood(app: &App) -> (String, String, Color) {
             return ("ʕ•ᴥ•ʔ".into(), format!("No new output for {} · check Terminal", took(quiet as i64)), Color::Yellow);
         }
         if app.session.pending.is_some() && !app.session.state.working && app.session.hook != "busy" {
-            return ("ʕ•ᴥ•ʔ".into(), format!("Waiting for {}{long}", app.session.agent), Color::Blue);
+            return ("ʕ•ᴥ•ʔ".into(), format!("Waiting for {}{long}", app.agent_name()), Color::Blue);
         }
         if let Some(t) = tool.filter(|t| app.session.pending.is_none() || t.n > app.session.sent_after) {
             return ("ʕ•ᴥ•ʔ┐".into(), format!("{}{long}", running(&t.text).0), Color::Blue);
@@ -4486,7 +4494,7 @@ fn places_menu(app: &App, frame: &mut Frame) {
                 Span::raw("  "),
                 Span::styled(sidebar_field(&middle(&wt.branch, bw), bw), HOME_META),
                 Span::raw("  "),
-                Span::styled(sidebar_field(&agent, 11), HOME_META),
+                Span::styled(sidebar_field(&middle(&agent, 11), 11), HOME_META),
                 Span::styled(format!("{state:<14}"), Style::new().fg(sc)),
             ];
             if wt.added + wt.deleted > 0 {
@@ -4593,7 +4601,7 @@ fn subs_panel(app: &App, frame: &mut Frame) {
     for y in 0..h {
         put(frame, cx, y, 1, Line::styled("│", dim()));
     }
-    let (x, w) = (cx + 2, cw - 3);
+    let (x, w) = (cx + 2, cw.saturating_sub(3));
     let rows = app.session.sub_rows();
     put(frame, x, 0, w, Line::from(vec![Span::styled("agents  ", Style::new().bold()), Span::styled(rows.len().to_string(), dim())]));
     let subs: Vec<&Turn> = app.session.before.iter().chain(app.session.live.values().map(|t| &**t)).filter(|t| t.kind == "sub").collect();
@@ -4626,7 +4634,14 @@ fn subs_panel(app: &App, frame: &mut Frame) {
                     y += 1;
                 }
                 let mut l = logo(&t.agent);
-                l.extend([Span::styled(t.agent.clone(), Style::new().fg(color(&t.agent)).bold()), Span::styled(format!("   {}", cut(&state, w as usize - t.agent.len() - 6)), dim())]);
+                let room = (w as usize).saturating_sub(l.iter().map(Span::width).sum());
+                l.push(Span::styled(middle(&t.name, room), Style::new().fg(color(&t.agent)).bold()));
+                let free = room.saturating_sub(t.name.len());
+                if free >= 2 {
+                    let short = match t.state { "asks" => "?", "working" => "◆", "done" => "✓", "ended" => "×", "" => "main", _ => "◇" };
+                    let text = if shown(&state) + 2 <= free { format!("  {state}") } else { format!(" {short}") };
+                    l.push(Span::styled(text, if t.state == "asks" { Style::new().fg(Color::Yellow) } else { dim() }));
+                }
                 hit(app, x, y, w, 1, Hit::Tab(*i));
                 put(frame, x, y, w, lit(Line::from(l)));
                 y += 1;
@@ -4647,7 +4662,7 @@ fn subs_panel(app: &App, frame: &mut Frame) {
                 y += 1;
                 // under it: what it does now, or the first words of what it found
                 let under = if running { own.iter().rev().find(|x| x.kind == "tool").map(|x| x.text.clone()) } else { own.iter().rev().find(|x| x.kind == "said").map(|x| x.text.lines().find(|l| l.chars().any(char::is_alphanumeric)).unwrap_or("").trim_start_matches(['#', ' ']).replace("**", "")) };
-                put(frame, x, y, w, Line::from(vec![Span::styled(if last { "    " } else { " │  " }, dim()), Span::styled(cut(&under.unwrap_or_else(|| t.text.clone()), w as usize - 5), dim())]));
+                put(frame, x, y, w, Line::from(vec![Span::styled(if last { "    " } else { " │  " }, dim()), Span::styled(cut(&under.unwrap_or_else(|| t.text.clone()), (w as usize).saturating_sub(5)), dim())]));
                 y += 1;
             }
         }
@@ -4674,13 +4689,19 @@ fn title(app: &App, frame: &mut Frame, x: u16, w: u16, toolbar_y: u16) {
     }
     let mut folders = None;
     // in a sub's chat: whose sub it is, and which, first (what it says after can run off the edge)
-    if let Some(main) = app.session.tabs.first().filter(|t| t.pane != app.session.pane()) {
-        left.push(Span::styled(format!(" {} › ", main.agent), dim()));
-        left.push(Span::styled(format!("{} s{}  ", app.session.agent, app.session.pane().trim_start_matches('%')), Style::new().bold()));
+    let sub = app.current_sub();
+    let mut keep = 0;
+    if let Some(t) = sub {
+        let parent = &app.session.tabs[0].name;
+        let lead = if w as usize >= parent.len() + t.name.len() + 32 { format!(" {parent} › ") } else { "  ".into() };
+        left.push(Span::styled(lead, dim()));
+        let used = left.iter().map(Span::width).sum::<usize>();
+        left.push(Span::styled(middle(&t.name, (w as usize).saturating_sub(used)), Style::new().bold()));
+        keep = (used + t.name.len() + 3) as u16;
     } else if let Some(checkout) = &app.opened_in {
         // The coordinator runs in its own folder. The checkout is the target of project actions.
         if !has_tabs { left.push(Span::raw("  ")); }
-        left.push(Span::styled(format!("{} in ", app.session.agent), HOME_META));
+        left.push(Span::styled(format!("{} in ", app.agent_name()), HOME_META));
         folders = Some((left.len(), checkout));
     }
     // When the strip already names the task, identify the agent beside its activity instead.
@@ -4689,14 +4710,14 @@ fn title(app: &App, frame: &mut Frame, x: u16, w: u16, toolbar_y: u16) {
             let text = if app.canvas_on() { middle(&home_path(&app.session.root), (w / 2) as usize) } else { app.session.agent.clone() };
             left.push(Span::styled(text, HOME_TEXT.bold()));
         }
-    } else if let Some(t) = conversation_title(app) {
+    } else if sub.is_none() && let Some(t) = conversation_title(app) {
         let gap = if left.is_empty() { "" } else { " " };
         // the thread in hand lit as a block (as Agent View's title), cut with … where it runs out
         left.push(Span::raw(gap));
         left.push(Span::styled(format!(" {} ", cut(t, (w as usize / 2).max(20))), Style::new().bold().fg(Color::Black).bg(accent())));
     }
     // its mood only when it has something to say: a dot in its colour, then the words
-    if !matches!(says.as_str(), "" | "at rest" | "hi") {
+    if sub.is_none() && !matches!(says.as_str(), "" | "at rest" | "hi") {
         left.push(Span::styled("   ● ", Style::new().fg(c)));
         left.push(Span::styled(says, Style::new().fg(c)));
     }
@@ -4707,6 +4728,7 @@ fn title(app: &App, frame: &mut Frame, x: u16, w: u16, toolbar_y: u16) {
     if branch && has_tabs {
         room = room.max(w.saturating_sub(3 + left.iter().map(Span::width).sum::<usize>() as u16));
     }
+    room = room.min(w.saturating_sub(keep));
     let show_subs = !side_open(app, frame.area().width);
     let mut item = |text: String, style: Style, action: Hit| {
         if room < 6 { return; }
@@ -4749,6 +4771,16 @@ fn title(app: &App, frame: &mut Frame, x: u16, w: u16, toolbar_y: u16) {
         item(format!("{} ▾", app.session.branch), grey(), Hit::Leader('w'));
     }
     let space = edge.saturating_sub(x);
+    if let Some(t) = sub {
+        let mut free = (space as usize).saturating_sub(left.iter().map(Span::width).sum());
+        if t.place.starts_with('@') && free > shown(&t.place) {
+            left.push(Span::styled(format!(" {}", t.place), home_key()));
+            free -= shown(&t.place) + 1;
+        }
+        if free >= t.agent.len() + 3 && t.name.rsplit('-').next() != Some(&t.agent) {
+            left.push(Span::styled(format!(" · {}", t.agent), dim()));
+        }
+    }
     if let Some((at, checkout)) = folders {
         // Fit the two paths after reserving the right-hand controls, before optional activity.
         let activity = left.split_off(at);
@@ -5259,8 +5291,13 @@ fn tools_menu(app: &App, frame: &mut Frame, menu: &Tools) {
     }
 }
 
-/// The conversation's title: the first thing asked in it (not mallee's handoff), its first line.
+/// A native thread title wins over the first request. Ignore handoff boilerplate.
 pub(super) fn conversation_title(app: &App) -> Option<&str> {
+    let named = app.session.named.trim();
+    if !named.is_empty() { return Some(named); }
+    if let Some(c) = &app.session.conv && !c.asked.is_empty() && !is_handoff(&c.asked) && !c.asked.starts_with('[') {
+        return Some(c.asked.trim_start_matches("/goal "));
+    }
     // a handed one is named by what was said with the handoff, as the threads list names it; the
     // conversation it carried on from only when nothing was
     app.session.live.values().map(|t| &**t).find_map(asked_words).or_else(|| app.session.before.iter().find_map(asked_words))
@@ -5271,7 +5308,7 @@ fn asked_words(t: &crate::types::Turn) -> Option<&str> {
     if t.kind != "asked" { return None; }
     let text = if is_handoff(&t.text) { t.text.split_once(crate::handoff::SAID)?.1 } else { &t.text };
     if text.starts_with('[') { return None; }
-    text.trim().lines().next()
+    text.trim().trim_start_matches("/goal ").lines().next()
 }
 
 /// The subs' sidebar's columns, its rule included.
@@ -5368,7 +5405,7 @@ pub fn cut(t: &str, n: usize) -> String {
 }
 
 /// The subs' sidebar, at the right under the title: what they come to, then the main agent
-/// and its subs as a tree, each its state, agent, id and where it works, its task, and what it does
+/// and its subs as a tree, each its state, name, agent and where it works, its task, and what it does
 /// (its question, where it asks); the one shown lit. A click goes into one, as ⌃←→ does.
 fn sidebar(app: &App, frame: &mut Frame) {
     if let Some(file) = &app.note_open {
@@ -5400,7 +5437,7 @@ fn sidebar(app: &App, frame: &mut Frame) {
     // the board, where there is one, keeps the rows it needs under the agents
     let board_rows = if board.is_empty() { 0 } else { 3 + board.len() as u16 + board.iter().filter(|b| b.done && !b.came_to.is_empty()).count() as u16 };
     // memory: its facts, those kept from this conversation's thread shown
-    let thread = app.session.tabs.first().map(|t| t.thread.clone()).unwrap_or_default();
+    let thread: String = app.session.tabs.first().map(|t| t.thread.trim_start_matches("ses_").chars().take(8).collect()).unwrap_or_default();
     let facts: Vec<crate::memory::Fact> = crate::memory::listed().into_iter().map(|(_, f)| f).collect();
     let here: Vec<&crate::memory::Fact> = facts.iter().filter(|f| !thread.is_empty() && f.from == thread).collect();
     let memory_rows = if facts.is_empty() { 0 } else { 3 + here.len().min(2) as u16 + 1 };
@@ -5409,7 +5446,7 @@ fn sidebar(app: &App, frame: &mut Frame) {
     if app.session.tabs.is_empty() {
         let mut row = vec![Span::styled("▌ ", Style::new().fg(accent()).bold())];
         row.extend(logo(&app.session.agent));
-        row.extend([Span::styled(app.session.agent.clone(), Style::new().bold()), Span::styled(format!(" {}", model_name(&app.session.model)), dim())]);
+        row.extend([Span::styled(app.agent_name().to_string(), Style::new().bold()), Span::styled(format!(" {}", model_name(&app.session.model)), dim())]);
         put(frame, x, y, w as u16, Line::from(row));
         put(frame, x, y + 1, w as u16, Line::styled("  no subs: it starts them with mallee sub", dim()));
         y += 3;
@@ -5426,7 +5463,9 @@ fn sidebar(app: &App, frame: &mut Frame) {
             let model = if shown { app.session.model.clone() } else { t.model.clone() };
             let mut row = vec![bar.clone()];
             row.extend(logo(&t.agent));
-            row.extend([Span::styled(t.agent.clone(), lit(false)), Span::styled(format!(" {model}"), dim())]);
+            row.push(Span::styled(t.name.clone(), lit(false)));
+            if t.name != t.agent { row.push(Span::styled(format!(" {}", t.agent), dim())); }
+            row.push(Span::styled(format!(" {}", model_name(&model)), dim()));
             put(frame, x, y, w as u16, Line::from(row));
             let now = if !shown { app.keys.hint("ctrl-left", "back to it") } else if app.session.working() { "working".into() } else { "at rest".into() };
             put(frame, x, y + 1, w as u16, Line::from(vec![bar.clone(), Span::styled(now, if shown && app.session.working() { Style::new().fg(Color::Blue) } else { dim() })]));
@@ -5452,9 +5491,12 @@ fn sidebar(app: &App, frame: &mut Frame) {
             }
             y += 1;
             // its thread, and how many facts were kept from it
-            if !thread.is_empty() {
+            let title = shown.then(|| conversation_title(app)).flatten()
+                .or_else(|| app.session.heads.iter().find(|h| h.id == t.thread && !h.asked.is_empty()).map(|h| h.asked.as_str()));
+            if title.is_some() || !here.is_empty() {
                 let kept = if here.is_empty() { String::new() } else { format!(" · {} fact{}", here.len(), if here.len() == 1 { "" } else { "s" }) };
-                put(frame, x, y - 1, w as u16, Line::from(vec![bar, Span::styled("thread ", dim()), Span::styled(thread.clone(), Style::new().fg(Color::Magenta)), Span::styled(kept, dim())]));
+                let title = cut(title.unwrap_or("thread"), w.saturating_sub(2 + kept.chars().count()));
+                put(frame, x, y - 1, w as u16, Line::from(vec![bar, Span::styled(title, Style::new().fg(Color::Magenta)), Span::styled(kept, dim())]));
                 y += 1;
             }
         } else {
@@ -5467,24 +5509,31 @@ fn sidebar(app: &App, frame: &mut Frame) {
                 "ended" => ("×", Color::Red),
                 _ => ("◇", Color::DarkGray),
             };
-            let place = if t.place.starts_with('@') { Span::styled(format!(" {}", t.place), Style::new().fg(accent())) } else if !t.place.is_empty() { Span::styled(format!(" on {}", t.place), dim()) } else { Span::styled(format!(" {}", t.model), dim()) };
-            let id = format!("s{}", t.pane.trim_start_matches('%'));
+            let id = crate::sub::id_of(&t.pane);
             let mut head = vec![Span::styled(fork, branch()), Span::styled(format!("{mark} "), Style::new().fg(c).bold())];
             head.extend(logo(&t.agent));
-            head.extend([Span::styled(t.agent.clone(), lit(shown)), Span::styled(format!(" {id}"), dim())]);
-            // the thread it was forked from
-            if !t.thread.is_empty() {
-                head.push(Span::styled(format!(" ⑂ {}", t.thread), Style::new().fg(Color::Magenta)));
+            let free = w.saturating_sub(head.iter().map(Span::width).sum());
+            head.push(Span::styled(middle(&t.name, free), lit(shown)));
+            let mut spare = free.saturating_sub(t.name.len());
+            if !t.place.is_empty() && spare > 2 {
+                let label = middle(&t.place, spare - 1);
+                spare = spare.saturating_sub(1 + Span::raw(&label).width());
+                head.push(Span::styled(format!(" {label}"), home_key()));
             }
-            // the board's task it has
+            let mut detail = |label: String, style| {
+                let len = Span::raw(&label).width();
+                if len <= spare { head.push(Span::styled(label, style)); spare -= len; }
+            };
             if let Some(b) = board.iter().find(|b| b.by == id && !b.done) {
-                head.push(Span::styled(format!(" board {}", b.n), Style::new().fg(Color::Magenta)));
+                detail(format!(" #{}", b.n), Style::new().fg(Color::Magenta));
             }
-            // work handed to it from another sub: whose
-            if !t.from.is_empty() {
-                head.push(Span::styled(format!(" ← {}", t.from), Style::new().fg(Color::Magenta)));
+            if !t.from.is_empty() { detail(format!(" ← {}", t.from), Style::new().fg(Color::Magenta)); }
+            if !t.thread.is_empty() {
+                let title = app.session.heads.iter().find(|h| h.id.trim_start_matches("ses_").starts_with(&t.thread)).map(|h| &h.asked);
+                detail(format!(" ⑂ {}", title.unwrap_or(&t.thread)), Style::new().fg(Color::Magenta));
             }
-            head.push(place);
+            if t.name.rsplit('-').next() != Some(&t.agent) { detail(format!(" {}", t.agent), dim()); }
+            if !t.model.is_empty() { detail(format!(" {}", model_name(&t.model)), dim()); }
             put(frame, x, y, w as u16, Line::from(head));
             let inner = w.saturating_sub(4);
             put(frame, x, y + 1, w as u16, Line::from(vec![Span::styled(stem, branch()), Span::from("  "), Span::from(cut(&t.task, inner))]));
@@ -5500,6 +5549,9 @@ fn sidebar(app: &App, frame: &mut Frame) {
                 "ended" => vec![Line::styled("ended", Style::new().fg(Color::Red))],
                 _ => vec![Line::styled("at rest", dim())],
             };
+            for child in &t.children {
+                rows.push(Line::styled(format!("↳ {}", middle(child, inner.saturating_sub(2))), grey()));
+            }
             rows.truncate((last + 1).saturating_sub(y + 2) as usize);
             let k = rows.len() as u16;
             for (j, r) in rows.into_iter().enumerate() {
@@ -5528,7 +5580,10 @@ fn sidebar(app: &App, frame: &mut Frame) {
                 break;
             }
             let (c, words) = if b.done { (Color::Green, dim()) } else if b.by.is_empty() { (Color::White, Style::new()) } else { (Color::Blue, Style::new()) };
-            let who = if b.by.is_empty() { Span::styled("to do", Style::new().fg(Color::Yellow)) } else { Span::styled(format!("{} {}", b.by, b.agent), dim()) };
+            let who = if b.by.is_empty() { Span::styled("to do", Style::new().fg(Color::Yellow)) } else {
+                let name = app.session.tabs.iter().find(|t| crate::sub::id_of(&t.pane) == b.by).map_or(b.owner(), |t| &t.name);
+                Span::styled(middle(name, w.saturating_sub(10)), dim())
+            };
             let num = format!("{} {} ", crate::board::mark(b), b.n);
             let room = w.saturating_sub(num.chars().count() + who.width() + 1);
             put(frame, x, y, w as u16, Line::from(vec![Span::styled(num, Style::new().fg(c).bold()), Span::styled(format!("{:<room$} ", cut(&b.what, room)), words), who]));
@@ -5629,6 +5684,10 @@ fn dashboard(app: &App, frame: &mut Frame) {
     let fit = (bottom.saturating_sub(5) as usize).saturating_sub(inline.as_ref().map_or(6, |body| body.len() + 4)).max(1);
     // the agents in one column, their times right-aligned in another, whatever each says
     let aw = rows.iter().map(|r| r.agent.chars().count()).max().unwrap_or(0);
+    let name_width = rows.iter().map(|r| {
+        let sub = if r.actor() != r.agent { shown(r.actor()) + 3 } else { 0 };
+        sub + shown(&r.name) + if r.here { 7 } else { 0 }
+    }).max().unwrap_or(8) + 2;
     let tw = rows.iter().map(|r| if r.since.is_empty() { 0 } else { ago(&r.since).chars().count() }).max().unwrap_or(0).max(4);
     let mut y = 5u16;
     for (i, r) in rows.iter().enumerate().skip((app.dash_pick + 1).saturating_sub(fit)) {
@@ -5648,10 +5707,11 @@ fn dashboard(app: &App, frame: &mut Frame) {
         if !r.since.is_empty() { right.push(Span::styled(format!("{:>tw$}", ago(&r.since)), dim())); }
         let rw: usize = right.iter().map(|s| s.width()).sum();
         let about = d.map(|d| d.about.clone()).filter(|a| !a.is_empty()).unwrap_or_else(|| if r.agent.is_empty() { "no agent here".into() } else { r.line.clone() });
-        let name = if r.here { format!("{} (here)", r.name) } else { r.name.clone() };
-        let nw = (rows.iter().map(|r| Span::raw(&r.name).width() + if r.here { 7 } else { 0 }).max().unwrap_or(8) + 2)
-            .min((w as usize).saturating_sub(rw + 4));
-        let name = cut(&name, nw);
+        let nw = name_width.min((w as usize).saturating_sub(rw + 4));
+        let place = if r.here { format!("{} (here)", r.name) } else { r.name.clone() };
+        let name = if r.actor() == r.agent { cut(&place, nw) }
+            else if shown(r.actor()) + 4 > nw { middle(r.actor(), nw) }
+            else { cut(&format!("{} · {place}", r.actor()), nw) };
         let line = Line::from(vec![
             Span::styled(format!("{mark}  "), Style::new().fg(c)),
             Span::styled(format!("{name}{}", " ".repeat(nw.saturating_sub(Span::raw(&name).width()))), if on { Style::new().bold() } else { Style::new() }),
@@ -5889,7 +5949,7 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     }
     let mut below = toolbar_y + u16::from(full.height >= 8) + if opened.is_empty() { u16::from(full.height >= 16) } else { opened.len() as u16 + 1 };
     // the sidebar closed (or no room for it), a sub that asks says so over the card, so it is not missed
-    let asking_sub = (!side).then(|| app.session.tabs.iter().enumerate().skip(1).find(|(_, t)| t.state == "asks")).flatten();
+    let asking_sub = (!side).then(|| app.session.tabs.iter().enumerate().skip(1).find(|(_, t)| t.state == "asks" && t.pane != app.session.pane())).flatten();
     let notice = u16::from(asking_sub.is_some());
     let editing = draft_visible(app) && asking(app).is_none();
     let inline = editing && app.canvas_on();
@@ -5925,9 +5985,11 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     let mut body = Rect::new(x, below, w, end.saturating_sub(below + notice));
     if let Some((i, t)) = asking_sub {
         let y = body.y + body.height;
-        let mut spans = vec![Span::styled("? ", Style::new().fg(Color::Yellow).bold()), Span::styled(t.agent.clone(), Style::new().bold()), Span::styled(format!(" s{} asks: ", t.pane.trim_start_matches('%')), dim())];
+        let mut spans = vec![Span::styled("? ", Style::new().fg(Color::Yellow).bold()), Span::styled(t.name.clone(), Style::new().bold()), Span::styled(" asks: ", dim())];
         let hint = if side_fits(app, full.width) { format!("   click to answer · {}", app.keys.hint("ctrl-s", "open")) } else { "   click to answer".into() };
-        let room = (w as usize).saturating_sub(spans.iter().map(|s| s.width()).sum::<usize>() + hint.chars().count());
+        let available = (w as usize).saturating_sub(spans.iter().map(Span::width).sum::<usize>());
+        let hint = if available >= shown(&hint) + 20 { hint } else { String::new() };
+        let room = available.saturating_sub(shown(&hint));
         spans.push(Span::styled(cut(&t.said.replace('\n', " "), room), Style::new().fg(Color::Yellow)));
         spans.push(Span::styled(hint, dim()));
         hit(app, x, y, w, 1, Hit::Tab(i));
@@ -6028,7 +6090,7 @@ fn composer(app: &App, frame: &mut Frame, x: u16, py: u16, w: u16, n: u16) -> u1
         // a question takes the card: its edge amber, who asks in it
         Some(_) => {
             edged(frame, x, top, w, height, Style::new().fg(Color::Yellow));
-            put(frame, x, top, w, Line::styled(format!(" {} asks ", app.session.agent), Style::new().fg(Color::Yellow).bold()));
+            put(frame, x, top, w, Line::styled(format!(" {} asks ", app.agent_name()), Style::new().fg(Color::Yellow).bold()));
         }
         // beside a review, the card's edge says who has the keys: lit on the agent, faint on the review
         None if app.review.is_some() => {
@@ -6428,7 +6490,8 @@ fn needs_you(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, last: u16) ->
     put(frame, x, y, w, Line::styled(head, Style::new().bold()));
     for (k, (i, r)) in rows.iter().take(room).enumerate() {
         let (mark, c) = match r.state { "asks" => ("? ", Color::Yellow), "done" => ("● ", Color::Green), _ => ("◌ ", accent()) };
-        let place = if r.machine == "local" { r.name.clone() } else { r.target.clone() };
+        let mut place = if r.machine == "local" { r.name.clone() } else { r.target.clone() };
+        if r.actor() != r.agent { place = format!("{} · {place}", r.actor()); }
         let row = y + 1 + k as u16;
         let n = (w as usize).saturating_sub(place.chars().count() + 8);
         put(frame, x, row, w, Line::from(vec![Span::styled(mark, Style::new().fg(c)), agent_mark(&r.agent), Span::raw(" "),

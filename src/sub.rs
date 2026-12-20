@@ -1100,6 +1100,9 @@ impl Watch {
 pub struct Tab {
     pub pane: String,
     pub agent: String,
+    pub name: String,
+    /// Direct children, shown under this sub. Only their parent receives their reports.
+    pub children: Vec<String>,
     pub task: String,
     /// "" for the main agent; else working, resting, done, asks, ended
     pub state: &'static str,
@@ -1145,14 +1148,32 @@ pub fn watch(root: String, shown: impl Fn() -> String, on: impl Fn(String, Strin
                 (_, b) if p.session != here => folder_of(p).rsplit('/').next().unwrap_or("").to_string() + if b.is_empty() { "" } else { ":" } + b,
                 (_, b) => b.clone(),
             };
-            list.push(Tab { pane: p.id.clone(), agent: p.agent.clone(), task: p.task.clone(), state: w.state, doing: w.doing.clone(), said: w.said.clone(), model: tag(&p.id, "model"), place, from: tag(&p.id, "from"), thread: tag(&p.id, "forked") });
+            let from = tag(&p.id, "from");
+            let from = if from.is_empty() { from } else {
+                panes.iter().find(|q| id_of(&q.id) == from).map(|q| q.name.clone()).unwrap_or_else(|| tag(&p.id, "from_name"))
+            };
+            list.push(Tab {
+                pane: p.id.clone(), agent: p.agent.clone(), name: p.name.clone(), task: p.task.clone(),
+                children: panes.iter().filter(|q| q.parent == p.id).map(|q| q.name.clone()).collect(),
+                state: w.state, doing: w.doing.clone(), said: w.said.clone(), model: tag(&p.id, "model"),
+                place, from, thread: tag(&p.id, "forked"),
+            });
         }
         if !list.is_empty() {
-            let agent = panes.iter().find(|p| p.id == main).map(|p| p.agent.clone()).unwrap_or_default();
+            let parent = panes.iter().find(|p| p.id == main);
+            let agent = parent.map(|p| p.agent.clone()).unwrap_or_default();
+            let name = match parent {
+                Some(p) if !p.name.is_empty() => p.name.clone(),
+                Some(p) if p.session == tmux::session(&crate::config_file("agent").to_string_lossy()) => "koala".into(),
+                Some(_) => agent.clone(),
+                None => "shell".into(),
+            };
             let model = tag(&main, "model");
-            // its thread: the session mallee's hooks say it is in, as mallee thread names it
-            let thread: String = tag(&main, "session").trim_start_matches("ses_").chars().take(8).collect();
-            list.insert(0, Tab { pane: main, agent, task: String::new(), state: "", doing: String::new(), said: String::new(), model, place: String::new(), from: String::new(), thread });
+            let thread = parent.map(|p| if p.agent_session.is_empty() { &p.conv } else { &p.agent_session }).cloned().unwrap_or_default();
+            list.insert(0, Tab {
+                pane: main, name, agent, task: String::new(), children: Vec::new(), state: "",
+                doing: String::new(), said: String::new(), model, place: String::new(), from: String::new(), thread,
+            });
         }
         tabs(list);
         std::thread::sleep(Duration::from_secs(2));
