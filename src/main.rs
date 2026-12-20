@@ -257,9 +257,9 @@ pub enum LeftRow {
     Tab(usize),
     /// a pane of tmux's beside mallee's (opened with ⌃⌥|, or yours): its id, what runs in it and where
     Pane(String, String),
-    /// an agent on another machine: where it runs (`worktree@machine`), its pane there, its agent and
-    /// what it does (asks, working, done, rest)
-    Remote { target: String, pane: String, agent: String, state: &'static str },
+    /// an agent on another machine: its dashboard key (what it does is looked up by it as drawn), where
+    /// it runs (`worktree@machine`), its pane there and its agent
+    Remote { key: String, target: String, pane: String, agent: String },
     /// another machine that is away: its name, and when it was last seen (seconds since 1970)
     Away(String, u64),
 }
@@ -1474,11 +1474,7 @@ impl App {
             }
             KeyCode::Enter => match held {
                 Some(r) if r.here => self.toggle_dash(),
-                Some(r) if !r.pane.is_empty() && r.machine != "local" && r.up => {
-                    let mut cmd = Command::new(mallee::executable().unwrap_or_else(|_| "mallee".into()));
-                    cmd.current_dir(self.checkout()).args(["go", &r.target, "--pane", &r.pane]);
-                    self.foreground = Some(cmd);
-                }
+                Some(r) if !r.pane.is_empty() && r.machine != "local" && r.up => self.go_pane(&r.target, &r.pane),
                 Some(r) if !r.pane.is_empty() && r.machine == "local" => {
                     match self.details.get(&r.key) {
                         Some(d) if !d.thread.is_empty() => self.open_checkout(r.path.into(), Some(d.thread.clone())),
@@ -2062,7 +2058,8 @@ impl App {
                                     }
                                 }
                             }
-                            if self.dash || self.session.home() { self.update_details(&before, fresh, true); }
+                            // the sidebar shows them too: kept current whatever shows
+                            self.update_details(&before, fresh, true);
                         }
                     } else if q.starts_with("projects") {
                         m.projects = serde_json::from_value(v).unwrap_or_default();
@@ -3859,13 +3856,17 @@ impl App {
         if focus.is_some() { return rows; }
         // the agents on every other machine, each where it runs; a machine away, when it was last seen
         let machines = self.world.as_ref().map(|m| m.standing.machines.as_slice()).unwrap_or_default();
-        let dash = if machines.iter().any(|m| m.answers == Some(true)) { self.dash_every() } else { vec![] };
         let mut there = vec![];
         for m in machines.iter().filter(|m| m.name != "local") {
-            match m.last_seen {
-                Some(seen) if m.answers != Some(true) => there.push(LeftRow::Away(m.name.clone(), seen)),
-                _ => there.extend(dash.iter().filter(|r| r.machine == m.name && !r.pane.is_empty() && !r.agent.is_empty())
-                    .map(|r| LeftRow::Remote { target: r.target.clone(), pane: r.pane.clone(), agent: r.agent.clone(), state: r.state })),
+            match (m.answers, m.last_seen) {
+                (Some(true), _) => for w in m.worktrees.iter().filter(|w| !w.path.contains("/.claude/worktrees/")) {
+                    there.extend(w.windows.iter().filter(|x| x.kind == "agent" && !x.pane.is_empty()).map(|x| LeftRow::Remote {
+                        key: inbox_key(&m.name, &w.path, &x.pane), target: format!("{}@{}", w.name, m.name), pane: x.pane.clone(),
+                        agent: if x.agent.is_empty() { x.name.clone() } else { x.agent.clone() },
+                    }));
+                },
+                (Some(false), Some(seen)) => there.push(LeftRow::Away(m.name.clone(), seen)),
+                _ => {}
             }
         }
         if !there.is_empty() {
@@ -3919,7 +3920,16 @@ impl App {
         }
     }
 
+    /// This terminal on an agent's pane on another machine (`mallee go`), mallee back after.
+    fn go_pane(&mut self, target: &str, pane: &str) {
+        let mut cmd = Command::new(mallee::executable().unwrap_or_else(|_| "mallee".into()));
+        cmd.current_dir(self.checkout()).args(["go", target, "--pane", pane]);
+        self.foreground = Some(cmd);
+    }
+
     fn focus_tree(&mut self) {
+        // another machine's rows have no worktree here to focus on
+        if self.only_tree.is_none() && matches!(self.left_at.and_then(|i| self.left_rows().into_iter().nth(i)), Some(LeftRow::Remote { .. } | LeftRow::Away(..))) { return; }
         let path = self.only_tree.take().unwrap_or_else(|| {
             let path = match self.left_at.and_then(|i| self.left_rows().into_iter().nth(i)) {
                 Some(LeftRow::Wt(_, p, _) | LeftRow::Layer { path: p, .. } | LeftRow::StackMore(p, _)) => Some(p),
@@ -4074,11 +4084,7 @@ impl App {
             LeftRow::Pane(id, _) => {
                 self.host(&["select-pane", "-t", &id], &[]);
             }
-            LeftRow::Remote { target, pane, .. } => {
-                let mut cmd = Command::new(mallee::executable().unwrap_or_else(|_| "mallee".into()));
-                cmd.current_dir(self.checkout()).args(["go", &target, "--pane", &pane]);
-                self.foreground = Some(cmd);
-            }
+            LeftRow::Remote { target, pane, .. } => self.go_pane(&target, &pane),
             LeftRow::Away(name, at) => self.session.note = format!("{name} is away · last {}", view::seen(at)),
         }
         self.session.dirty = true;

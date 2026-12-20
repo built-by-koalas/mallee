@@ -4101,10 +4101,17 @@ fn left_sidebar(app: &App, frame: &mut Frame) {
                 ]
             }
             crate::LeftRow::Pane(_, what) => vec![Span::styled("  ▢ ", Style::new().fg(Color::DarkGray)), Span::styled(cut(what, (w as usize).saturating_sub(4)), grey())],
-            crate::LeftRow::Remote { target, agent, state, .. } => {
-                let (mark, c) = match *state { "asks" => ("?", Color::Yellow), "done" => ("✓", Color::Green), "working" => ("◆", Color::Blue), _ => ("◇", Color::DarkGray) };
-                let room = (w as usize).saturating_sub(6 + agent.chars().count());
-                vec![Span::styled(format!("  {mark} "), Style::new().fg(c).bold()), Span::raw(sidebar_field(target, room)), Span::styled(format!(" {agent}"), HOME_META)]
+            crate::LeftRow::Remote { key, target, agent, .. } => {
+                let d = app.details.get(key);
+                let (mark, c) = if d.is_some_and(|d| d.asks.is_some() || d.sign_in) { ("?", Color::Yellow) }
+                    else if d.is_some_and(|d| d.working) { ("◆", Color::Blue) }
+                    else if app.finished.contains(key) { ("✓", Color::Green) }
+                    else { ("◇", Color::DarkGray) };
+                // the worktree's name cut, never where it runs
+                let (name, at) = target.rsplit_once('@').unwrap_or((target, ""));
+                let room = (w as usize).saturating_sub(6 + agent.chars().count() + at.chars().count() + 1);
+                vec![Span::styled(format!("  {mark} "), Style::new().fg(c).bold()), Span::raw(sidebar_field(name, room).trim_end().to_string()),
+                    Span::styled(format!("@{at}"), HOME_META), Span::styled(format!(" {agent}"), HOME_META)]
             }
             crate::LeftRow::Away(name, at) => {
                 let said = format!(" away · {}", seen(*at));
