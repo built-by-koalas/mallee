@@ -136,6 +136,7 @@ struct Transcript {
     private(set) var turns: [Turn] = []
     private var snapshot: [Turn] = []
     private var remaining = 0
+    var replaying: Bool { remaining > 0 }
 
     mutating func reset(_ count: Int) {
         snapshot = []

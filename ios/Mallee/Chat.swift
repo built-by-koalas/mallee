@@ -21,6 +21,7 @@ final class Chat {
     private(set) var projects: [String] = []
     private(set) var effort: Effort = .medium
     private(set) var sending: String?
+    private var sentAfterTurn: UInt64 = 0
     enum InterruptedSend { case unconfirmed, accepted(String) }
     var interruptedSend: InterruptedSend?
     private var answeredInbox: [Int: InboxAnswer] = [:]
@@ -227,6 +228,7 @@ final class Chat {
                 if rejoining == nil {
                     transcript = Transcript()
                     worktrees = []
+                    interruptedSend = nil
                     defaults.removeObject(forKey: "conversation")
                 }
                 defaults.set(try JSONEncoder().encode(connectingTo), forKey: "machine")
@@ -252,10 +254,11 @@ final class Chat {
                 selected = Set(ticks.indices.filter { ticks[$0] && $0 + 1 != state.asks?.write_in }.map { $0 + 1 })
             }
             if state.asks != answeredQuestion { answeredQuestion = nil }
-            if state.pending == nil && !state.starting && !requests.values.contains(.say) {
-                // Claude can take a prompt back on Stop without ever recording an asked turn.
-                if state.interrupted, let sending { interruptedSend = .accepted(sending) }
-                sending = nil
+            if let sending, state.pending == nil && !state.starting && !requests.values.contains(.say)
+                && (state.interrupted || !state.busy) {
+                // An idle agent (including Stop) need not have recorded the prompt yet.
+                interruptedSend = .accepted(sending)
+                self.sending = nil
             }
             if let selected = Effort(rawValue: state.effort) { effort = selected }
             if !state.conv.isEmpty && !state.pane.isEmpty && (state.conv != previous?.conv || state.pane != previous?.pane) {
@@ -264,9 +267,20 @@ final class Chat {
         case .reset(let count):
             transcript.reset(count)
         case .turn(let turn):
+            let replay = transcript.replaying
             transcript.update(turn)
-            if !turn.before && turn.kind == "asked" && (turn.text == sending || !requests.values.contains(.say)) {
+            guard !transcript.replaying else { return }
+            let expected: String
+            if let sending { expected = sending }
+            else if case .accepted(let text) = interruptedSend { expected = text }
+            else { return }
+            func confirms(_ t: Turn) -> Bool {
+                !t.before && t.kind == "asked" && t.n > sentAfterTurn
+                    && t.text.split(whereSeparator: \.isWhitespace) == expected.split(whereSeparator: \.isWhitespace)
+            }
+            if replay ? transcript.turns.contains(where: confirms) : confirms(turn) {
                 sending = nil
+                interruptedSend = nil
             }
         case .inbox(let worktrees):
             self.worktrees = worktrees
@@ -305,7 +319,7 @@ final class Chat {
 
     func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard connected, !text.isEmpty, !working, !answering, session?.sign_in != true else { return }
+        guard connected, !transcript.replaying, !text.isEmpty, !working, !answering, session?.sign_in != true else { return }
         if let question = session?.asks {
             guard question.custom else {
                 notice = "Choose an answer first."
@@ -316,6 +330,7 @@ final class Chat {
             request(.answer, question.written(text, selected: selected))
         } else {
             interruptedSend = nil
+            sentAfterTurn = transcript.turns.lazy.filter { !$0.before }.map(\.n).max() ?? 0
             sending = text
             draft = ""
             request(.say, Say(text: text))

@@ -325,6 +325,53 @@ func packet(_ string: String) throws -> Packet {
     #expect(chat.draft == "Keep me\nNext")
 }
 
+@MainActor @Test func onlyANewerEchoConfirmsASendAndRestoreStaysWithThatConversation() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let chat = Chat(defaults: defaults) { MemoryTransport() }
+    defer { chat.suspend() }
+    let state = try packet(#"{"event":"state","busy":false,"starting":false,"stopping":false,"interrupted":false,"sign_in":false,"writing":"","doing":"","conv":"live","pane":"%4","model":"opus","effort":"medium"}"#)
+    func join(new: Bool = false) throws {
+        chat.connect(to: Machine(host: "test.invalid", user: "tester"), new: new)
+        try chat.receive(packet(#"{"connect":1,"koala":1}"#))
+        try chat.receive(.opened)
+    }
+    func asked(_ n: UInt64, _ text: String, before: Bool = false) -> Packet {
+        .turn(Turn(n: n, kind: "asked", text: text, status: "", at: "", note: "", before: before))
+    }
+    try join()
+    try chat.receive(state)
+    try chat.receive(asked(1, "Repeat"))
+    chat.draft = "Repeat"
+    chat.send()
+    try chat.receive(.reply(2, nil))
+    try chat.receive(.reset(3))
+    try chat.receive(asked(90, "Repeat", before: true))
+    try chat.receive(asked(1, "Repeat"))
+    try chat.receive(asked(2, "Unrelated"))
+    #expect(chat.sending == "Repeat")
+    try chat.receive(asked(1, "Repeat"))
+    #expect(chat.sending == "Repeat")
+    chat.suspend()
+    #expect(chat.interruptedSend != nil && chat.draft.isEmpty)
+    try join()
+    try chat.receive(state)
+    try chat.receive(.reset(3))
+    try chat.receive(asked(1, "Repeat"))
+    try chat.receive(asked(2, "Unrelated"))
+    #expect(chat.interruptedSend != nil)
+    try chat.receive(asked(3, "Repeat"))
+    #expect(chat.interruptedSend == nil)
+    chat.draft = "Other"
+    chat.send()
+    try chat.receive(.reply(5, nil))
+    chat.suspend()
+    #expect(chat.interruptedSend != nil)
+    try join(new: true)
+    #expect(chat.interruptedSend == nil && chat.draft.isEmpty)
+}
+
 @MainActor @Test func reconnectRequiresTheSavedConversationAndPaneBeforeEnablingSend() throws {
     let suite = UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))
