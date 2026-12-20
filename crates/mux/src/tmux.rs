@@ -777,6 +777,9 @@ mod tests {
 
     #[test]
     fn said_whole_with_its_enter_in_one_call() {
+        use std::{sync::mpsc::RecvTimeoutError, time::Instant};
+
+        let timeout = std::time::Duration::from_secs(2);
         let sock = std::env::temp_dir().join(format!("mallee-mux-say-{}", std::process::id()));
         let sock = sock.to_string_lossy().to_string();
         // SAFETY: only this test names a socket; the others start no tmux
@@ -787,9 +790,9 @@ mod tests {
         let current = std::sync::Arc::new(());
         let reading = std::sync::Arc::downgrade(&current);
         let quiet = crate::Mux::Tmux.watch_while(&pane, std::time::Duration::from_millis(50), move || reading.strong_count() > 0);
-        quiet.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        quiet.recv_timeout(timeout).unwrap();
         drop(current);
-        assert_eq!(quiet.recv_timeout(std::time::Duration::from_secs(2)), Err(std::sync::mpsc::RecvTimeoutError::Disconnected));
+        assert_eq!(quiet.recv_timeout(timeout), Err(RecvTimeoutError::Disconnected));
         let screens = crate::Mux::Tmux.watch(&pane, std::time::Duration::from_millis(50));
         // past tmux's command line (which said "command too long"); the tty cuts what cat reads of it
         let long = format!("{}end;", "x".repeat(20_000));
@@ -806,9 +809,6 @@ mod tests {
         show(&pane).unwrap();
         assert_eq!(session_of(&pane), "t");
         assert!(run(&["has-session", "-t", "=_hidden"]).is_err(), "the hidden session goes with its last window");
-        // watched, the screens come as they change, and stop once the pane is gone
-        let streamed: Vec<String> = screens.try_iter().collect();
-        assert!(streamed.len() > 1 && streamed.iter().any(|s| s.contains("hello; there")), "{streamed:?}");
         // Claude can be accepting input before the Vim footer has appeared.
         let editor = run(&["new-window", "-dP", "-F", "#{pane_id}", "-t", "t:",
             r"stty raw -echo; printf '\033[?2004hready\r\n'; exec cat -vu"]).unwrap();
@@ -824,9 +824,19 @@ mod tests {
         assert!(wait_for("ready").contains("ready"));
         say(editor, "claude", "--message;").unwrap();
         let received = wait_for("^M");
-        let _ = run(&["kill-server"]);
-        assert!(screens.recv_timeout(std::time::Duration::from_secs(2)).is_err(), "the stream ends with its pane");
+        run(&["kill-server"]).unwrap();
+        // Screens queued before shutdown arrive before the watcher disconnects.
+        let until = Instant::now() + timeout;
+        let mut streamed = Vec::new();
+        loop {
+            match screens.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                Ok(screen) => streamed.push(screen),
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => panic!("the stream did not end with its pane"),
+            }
+        }
         unsafe { std::env::remove_var("MALLEE_MUX_TMUX_SOCKET") };
+        assert!(streamed.len() > 1 && streamed.iter().any(|s| s.contains("hello; there")), "{streamed:?}");
         assert_eq!(received.trim(), "ready\n^[[200~--message;^[[201~^M");
         // cat echoes each line as typed and again as it reads it at Enter (a pasted line break too)
         assert_eq!((screen.matches("hello; there").count(), screen.matches("ends;").count(), screen.matches("lines").count()), (2, 2, 2), "{screen}");
