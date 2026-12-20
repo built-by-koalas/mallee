@@ -81,6 +81,15 @@ fn keyboard_to_private_agent() {
         }
         assert_eq!(received(name), bytes);
     };
+    // A stale offline row cannot take a follower from this process or another live client.
+    for owner in [child.pid.to_string(), std::process::id().to_string()] {
+        mux::tag(&parent.id, "follower", &owner);
+        let result = delivery::deliver(thread.head.clone(), &mut None, Action::Say("wrong".into()));
+        assert!(result.unwrap_err().contains("already has a chat"));
+        assert_eq!(mux::tagged(&parent.id, "follower"), owner);
+        assert!(received("parent").is_empty());
+    }
+    mux::untag(&parent.id, "follower");
     cx.simulate_input("h🍃");
     cx.simulate_keystrokes("backspace i shift-enter a b");
     assert!(received("parent").is_empty());

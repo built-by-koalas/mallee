@@ -91,7 +91,9 @@ fn resume(head: ConversationHead, pane: &mut Option<Arc<Pane>>, words: String) -
         return Err("No conversation to resume.".into());
     }
     let mut s = session(&head, None);
-    s.take_up(head.clone(), false);
+    let mut offline = head.clone();
+    offline.pane.clear();
+    s.take_up(offline, false);
     let launched = s.starting.is_some();
     if launched {
         let msg = s.rx.recv().map_err(|_| "The agent did not start.")?;

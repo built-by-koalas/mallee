@@ -947,6 +947,7 @@ fn launch_pane(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, 
             crate::trace("agent opened");
             // Only the pane we just launched is ours to clean up on a failed resume.
             if let Err(e) = ready(&pane, &agent) {
+                mux::release(&pane);
                 if agent == "codex" && codex_locked(&mux::capture(&pane)) { mux::close(&pane); }
                 return Err(e);
             }
@@ -1277,7 +1278,15 @@ impl Session {
             self.agent = h.agent.clone();
             self.model = h.model.clone();
             self.skills = slash::skills(&self.agent, &self.root);
-            self.retarget(h.pane.clone());
+            if selected.is_empty() {
+                match mux::claim_available(&h.pane) {
+                    Ok(true) => self.retarget_with(h.pane.clone(), tmux::terminal(&h.pane)),
+                    Ok(false) => return self.note = "This agent already has a chat open.".into(),
+                    Err(why) => return self.note = why,
+                }
+            } else {
+                self.retarget(h.pane.clone());
+            }
             return self.found(h);
         }
         self.note = format!("taking it up with {}…", h.agent);
@@ -2165,6 +2174,8 @@ impl Session {
     }
 
     pub fn retarget(&mut self, pane: String) {
+        // Explicit terminal switches can also take over a watched pane.
+        if !pane.is_empty() && self.phone_lease.is_none() { mux::tag(&pane, "follower", &std::process::id().to_string()); }
         let terminal = tmux::terminal(&pane);
         self.retarget_with(pane, terminal);
     }
@@ -2174,8 +2185,6 @@ impl Session {
         if self.preview && self.koala_project.is_some() && self.pane() != pane {
             mux::release(&self.pane());
         }
-        // Explicit terminal switches can also take over a watched pane.
-        if !pane.is_empty() && self.phone_lease.is_none() { mux::tag(&pane, "follower", &std::process::id().to_string()); }
         self.dirty = true;
         self.unfollow();
         self.conv = None;
@@ -2624,7 +2633,7 @@ impl Session {
         self.effort = s.effort;
         self.skills = slash::skills(&self.agent, &self.root);
         self.note.clear();
-        self.retarget(pane);
+        self.retarget_with(pane.clone(), tmux::terminal(&pane));
         if let Some(c) = s.conv {
             // A resumed thread bypasses look(). Keep its title and turns out of other panes.
             mux::tag(&self.pane(), "conv", &c.id);

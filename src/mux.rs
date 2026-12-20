@@ -157,9 +157,20 @@ pub(crate) fn queued_input(pane: &str) -> Result<std::fs::File, String> {
 }
 
 pub(crate) fn claim(pane: &str, project: Option<&std::path::Path>) -> Result<bool, String> {
+    claim_locked(pane, project, false)
+}
+
+/// A temporary attachment may release only a follower it installed itself.
+pub(crate) fn claim_available(pane: &str) -> Result<bool, String> {
+    claim_locked(pane, None, true)
+}
+
+fn claim_locked(pane: &str, project: Option<&std::path::Path>, require_free: bool) -> Result<bool, String> {
     if project.is_none() && matches!(under(), Mux::Rex | Mux::Ghostty) { return Ok(true); }
     let _lock = follower_lock().map_err(|e| format!("Claim agent: {e}"))?;
-    if followed_elsewhere(&tagged(pane, "follower")) { return Ok(false); }
+    let owner = tagged(pane, "follower");
+    let me = std::process::id().to_string();
+    if followed_elsewhere(&owner) || (require_free && owner == me) { return Ok(false); }
     if let Some(dir) = project {
         let old = tagged(pane, "koala_project");
         if !old.is_empty() && std::path::Path::new(&old) != dir { return Ok(false); }
@@ -168,7 +179,6 @@ pub(crate) fn claim(pane: &str, project: Option<&std::path::Path>) -> Result<boo
             if std::path::Path::new(&tagged(pane, "koala_project")) != dir { return Err("Could not identify the agent's project.".into()); }
         }
     }
-    let me = std::process::id().to_string();
     tag(pane, "follower", &me);
     if tagged(pane, "follower") != me { return Err("Could not claim the agent's pane.".into()); }
     Ok(true)
