@@ -4,6 +4,9 @@
 # Writes /tmp/tui-proof/<layer>/<scene>-<size>.png and <frame>.png (the design's shot, when it has one).
 # Every capture runs in a private tmux server with a made-up home (design/screens.py).
 set -e
+# Never the person's tmux: no inherited server, and any fallback lands in a folder of its own.
+unset TMUX TMUX_PANE
+TMUX_TMPDIR=$(mktemp -d /tmp/tui-proof-tmux.XXXX); export TMUX_TMPDIR
 layer=$1 frame=$2; shift 2
 out=/tmp/tui-proof/$layer
 mkdir -p "$out"
