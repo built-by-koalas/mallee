@@ -182,11 +182,23 @@ pub(crate) fn take_in(db: &mut Connection, dir: &Path, table: &'static str, suff
                 FileType::RegularFile if name.ends_with(suffix) => {
                     let Some(slug) = path.to_str().and_then(|s| s.strip_suffix(suffix)) else { continue };
                     if checked(slug).is_err() { continue; }
+                    // A skipped file is still present. Keep its last good version.
+                    let previous = live.remove(slug);
                     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
                     let file = File::from(fs::openat(&fd, name, flags, Mode::empty()).map_err(|e| fail(e.into()))?);
-                    if !file.metadata().map_err(fail)?.is_file() { return Err(format!("{} changed during scan", dir.join(path).display())); }
-                    let text = io::read_to_string(file).map_err(fail)?;
-                    if live.remove(slug).is_none_or(|h| h != hash(text.as_bytes())) {
+                    if !file.metadata().map_err(fail)?.is_file() {
+                        eprintln!("warning: skipping {}: changed during scan", dir.join(&path).display());
+                        continue;
+                    }
+                    let text = match io::read_to_string(file) {
+                        Ok(text) => text,
+                        Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                            eprintln!("warning: skipping {}", fail(e));
+                            continue;
+                        }
+                        Err(e) => return Err(fail(e)),
+                    };
+                    if previous.is_none_or(|h| h != hash(text.as_bytes())) {
                         changed.push((slug.to_owned(), text));
                     }
                 }
@@ -836,19 +848,23 @@ mod tests {
     }
 
     #[test]
-    fn store_rejects_invalid_utf8_without_changing_the_files() {
+    fn store_skips_invalid_utf8_and_keeps_the_last_good_version() {
         let dir = tempfile::tempdir().unwrap();
-        let notes = Notes::open(dir.path()).unwrap();
-        let designs = Designs::open(dir.path()).unwrap();
-        let valid = notes.file("other");
-        fs::write(&valid, "pending").unwrap();
+        let mut notes = Notes::open(dir.path()).unwrap();
+        let mut designs = Designs::open(dir.path()).unwrap();
+        let plan = notes.write("plan", None, None, "saved".into(), None, "you", None).unwrap();
+        let home = designs.write("home", "saved".into(), "you", None).unwrap();
+        fs::write(notes.file("other"), "pending").unwrap();
+        fs::write(designs.file("other"), "pending").unwrap();
         for path in [notes.file("plan"), designs.file("home")] {
             fs::write(path, [0xff]).unwrap();
         }
-        assert!(Notes::open(dir.path()).is_err());
-        assert!(Designs::open(dir.path()).is_err());
-        assert!(notes.history("plan").unwrap().is_empty() && designs.history("home").unwrap().is_empty());
-        assert_eq!(fs::read_to_string(valid).unwrap(), "pending");
+        let notes = Notes::open(dir.path()).unwrap();
+        let designs = Designs::open(dir.path()).unwrap();
+        assert_eq!(notes.read("other").unwrap().unwrap().body, "pending");
+        assert_eq!(designs.read("other").unwrap().unwrap().html, "pending");
+        assert_eq!(notes.read("plan").unwrap(), Some(plan));
+        assert_eq!(designs.read("home").unwrap(), Some(home));
         assert_eq!(fs::read(notes.file("plan")).unwrap(), [0xff]);
         assert_eq!(fs::read(designs.file("home")).unwrap(), [0xff]);
     }
