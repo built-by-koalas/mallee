@@ -144,11 +144,12 @@ pub fn run_with_project(args: &[String], project: Option<std::path::PathBuf>) ->
     });
     let result = stream(&mut s, out, hello, fresh);
     // the agent keeps running, as when mallee's screen quits; tmux's client let go of as a client asks
+    s.unfollow();
+    crate::mux::release(&s.pane());
     if let Some((stop, reader)) = inbox {
         drop(stop);
         let _ = reader.join();
     }
-    s.unfollow();
     mallee_mux::tmux::let_go();
     match result {
         Err(e) if !matches!(e.kind(), io::ErrorKind::BrokenPipe | io::ErrorKind::TimedOut) => Err(e.to_string()),
@@ -330,7 +331,7 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 {
                     return Err("The saved agent is no longer available in that pane.".into());
                 }
-                if panes.iter().any(|p| p.id == pane && (p.followed_elsewhere() || p.watched)) {
+                if panes.iter().any(|p| p.id == pane && p.watched) || !crate::mux::claim(pane, s.koala_project.as_deref())? {
                     return Err("This chat is open on another connection. Retry after it disconnects.".into());
                 }
                 s.retarget(h.pane.clone());

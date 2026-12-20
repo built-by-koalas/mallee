@@ -466,6 +466,38 @@ exec sleep 60
     assert json.loads(output.splitlines()[1])["pane"] == pane, output
     print("PASS  an upgraded client finds the untagged koala")
 
+    def owner():
+        return subprocess.check_output([*mux, "display", "-pt", pane, "#{@mallee_follower}"], env=env, text=True).strip()
+
+    for reconnect in (True, False):
+        args = phone + (["--new"] if reconnect else [])
+        peers = [subprocess.Popen(args, cwd=blank, env=env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                 for _ in range(2)]
+        try:
+            opened = []
+            for peer in peers:
+                assert json.loads(peer.stdout.readline())["koala"] == 1
+                opened.append(json.loads(peer.stdout.readline())["pane"])
+            if reconnect:
+                for peer in peers:
+                    print(request, file=peer.stdin, flush=True)
+                replies = [next(r for r in map(json.loads, peer.stdout) if isinstance(r, dict) and r.get("id") == 1)
+                           for peer in peers]
+                assert sum("another connection" in r.get("error", "") for r in replies) == 1, replies
+                won = [r.get("result") is True for r in replies]
+            else:
+                won = [p == pane for p in opened]
+            assert won.count(True) == 1, won
+            assert owner() == str(peers[won.index(True)].pid)
+            peers[won.index(False)].communicate(timeout=5)
+            assert owner() == str(peers[won.index(True)].pid)
+        finally:
+            for peer in peers:
+                if peer.poll() is None:
+                    peer.communicate(timeout=5)
+        assert not owner(), owner()
+    print("PASS  simultaneous reconnects and initial joins have one owner until it disconnects")
+
     # Only the question changes. The pane, worktree and two numbered buttons stay identical.
     pane = (home / "direct.pane").read_text()
 

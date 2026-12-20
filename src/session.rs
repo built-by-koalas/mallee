@@ -593,17 +593,8 @@ fn poll_with_timeline(target: Arc<Mutex<Target>>, root: String, tx: Sender<Msg>,
         let (root, tx) = (root.clone(), tx.clone());
         thread::spawn(move || watch_heads(&root, &tx))
     });
-    // each mallee has agents of its own: a pane it follows is marked its own, and stays so while it runs
-    // (one it went on from, a fork's first, still runs for it), so another mallee opened here starts its own
-    let (me, mut followed) = (std::process::id().to_string(), String::new());
     for tick in 0u64.. {
         let t = target.lock().unwrap().clone();
-        if t.pane != followed {
-            if !t.pane.is_empty() {
-                mux::tag(&t.pane, "follower", &me);
-            }
-            followed = t.pane.clone();
-        }
         if !t.pane.is_empty() && let Err(e) = t.terminal() {
             let _ = tx.send(Msg::Ended(t.epoch, e));
         } else if !t.pane.is_empty() && !mux::alive(&t.pane) {
@@ -881,7 +872,7 @@ pub fn launch_as(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>
         }
         let result = mux::open(&root, &root, &agent, &argv).and_then(|pane| {
             // this mallee's from the start: no other mallee opened meanwhile takes it
-            mux::tag(&pane, "follower", &std::process::id().to_string());
+            if !mux::claim(&pane, None)? { return Err("This agent already has a chat open.".into()); }
             crate::trace("agent opened");
             // Only the pane we just launched is ours to clean up on a failed resume.
             if let Err(e) = ready(&pane, &agent) {
@@ -1160,7 +1151,7 @@ impl Session {
         let root = self.root.to_string_lossy();
         let sh = tmux::terminal(pane).filter(|sh| sh.group == group && sh.agent == self.agent && sh.wt == root)
             .ok_or("The selected agent is no longer in that terminal.")?;
-        if !mux::tagged(pane, "parent").is_empty() || mux::all_panes().iter().any(|p| p.id == pane && p.followed_elsewhere()) {
+        if !mux::tagged(pane, "parent").is_empty() {
             return Err("This agent already has a chat open.".into());
         }
         if let Some(id) = id && sh.session != id {
@@ -1169,6 +1160,7 @@ impl Session {
                 return Err("This terminal no longer matches that chat.".into());
             }
         }
+        if !mux::claim(pane, None)? { return Err("This agent already has a chat open.".into()); }
         self.retarget_with(pane.into(), Some(sh));
         Ok(())
     }
@@ -1603,6 +1595,7 @@ impl Session {
             }
             // joined only while nothing is: no pane, nothing starting (mallee's own early one either), nothing said
             Msg::Join(pane, agent) if self.pane().is_empty() && !self.disconnected() && self.starting.is_none() && self.warm.is_none() && self.pending.is_none() => {
+                if !mux::claim(&pane, None).unwrap_or(false) { return None; }
                 if agent != self.agent {
                     self.agent = agent;
                     self.model.clear();
@@ -1997,6 +1990,8 @@ impl Session {
 
     fn retarget_with(&mut self, pane: String, terminal: Option<crate::terminal_link::Shell>) {
         log(format!("retarget {} -> {pane} ({})", self.pane(), self.agent));
+        // Explicit terminal switches can also take over a watched pane.
+        if !pane.is_empty() { mux::tag(&pane, "follower", &std::process::id().to_string()); }
         self.dirty = true;
         self.unfollow();
         self.conv = None;
@@ -3061,12 +3056,13 @@ impl Session {
         }
         // the panes here, listed once: to join one, and those there before for one coming to join
         let here = if joined.is_some() || open.new { vec![] } else { Self::project_panes(&root, koala_project.as_deref()) };
-        let pane = if let Some(t) = joined { t } else { match &open.agent {
+        let mut pane = if let Some(t) = joined { t } else { match &open.agent {
             Some(a) => {
                 let mine: Vec<&mux::Pane> = here.iter().filter(|p| p.agent == *a && p.parent.is_empty() && !p.followed_elsewhere() && mux::alive(&p.id)).collect();
                 let free = mine.iter().filter(|p| !p.watched).max_by_key(|p| p.window).map(|p| p.id.clone());
                 if free.is_none() && !mine.is_empty() {
-                    said = format!("{a} is open in window {} and someone is on it: ↑ joins it anyway", mine[0].window);
+                    said = format!("{a} is open in window {} and someone is on it", mine[0].window);
+                    if pickers { said.push_str(": ↑ joins it anyway"); }
                 }
                 free.unwrap_or_default()
             }
@@ -3084,6 +3080,9 @@ impl Session {
                 }
             }
         } };
+        if !pane.is_empty() && !mux::claim(&pane, koala_project.as_deref())? {
+            pane.clear();
+        }
         crate::trace("pane chosen");
         let (tx, rx) = std::sync::mpsc::channel();
         // none to join yet: one that comes in the next few seconds is (mallee opens a moved worktree's
