@@ -1,0 +1,173 @@
+import Foundation
+
+// connect --koala interleaves full inbox snapshots with serve's incremental session events.
+struct Greeting: Decodable {
+    let connect: Int
+    let koala: Int?
+    let machines: [String]?
+    let projects: [String]?
+}
+
+struct Worktree: Decodable {
+    let name: String
+    let windows: [Window]
+
+    struct Window: Decodable {
+        let pane: String?
+        let agent: String
+        let working: Bool
+        let inbox: Inbox?
+
+        var label: String {
+            if let pane, pane.first == "%" { return "s" + pane.dropFirst() }
+            return agent
+        }
+    }
+
+    struct Inbox: Decodable {
+        let question: String?
+        let prompt: String?
+        let options: [String]
+        let notes: [String]
+        let doing: String
+        let sign_in: Bool
+    }
+}
+
+struct Question: Codable, Equatable {
+    struct Tab: Codable, Equatable {
+        let name: String
+        let done: Bool
+    }
+    let text: String
+    let options: [String]
+    let notes: [String]
+    let multi: Bool
+    let ticked: [Bool]
+    let tabs: [Tab]
+    let tab: Int
+    let custom: Bool
+    let write_in: Int?
+}
+
+struct SessionState: Decodable {
+    let busy: Bool
+    let starting: Bool
+    let stopping: Bool
+    let interrupted: Bool
+    let sign_in: Bool
+    let pending: String?
+    let writing: String
+    let doing: String
+    let asks: Question?
+    let conv: String
+    let pane: String
+    let model: String
+    let effort: String
+}
+
+struct Turn: Decodable, Identifiable, Equatable {
+    let n: UInt64
+    let kind: String
+    let text: String
+    let status: String
+    let at: String
+    let note: String
+    var before = false
+
+    private enum CodingKeys: String, CodingKey { case n, kind, text, status, at, note }
+    var id: String { (before ? "previous-" : "") + String(n) }
+}
+
+enum Packet: Decodable {
+    case greeting(Greeting), inbox([Worktree]), opened, state(SessionState), reset(Int), turn(Turn)
+    case reply(Int, String?), failed(String), note(String), other
+
+    private enum Key: CodingKey { case connect, event, id, error, turn, before, count, text }
+
+    init(from decoder: Decoder) throws {
+        if var array = try? decoder.unkeyedContainer() {
+            var trees: [Worktree] = []
+            while !array.isAtEnd { trees.append(try array.decode(Worktree.self)) }
+            self = .inbox(trees)
+            return
+        }
+        let fields = try decoder.container(keyedBy: Key.self)
+        if fields.contains(.connect) {
+            let greeting = try Greeting(from: decoder)
+            guard greeting.connect == 1, greeting.koala == 1 else { throw ConnectionError.incompatible }
+            self = .greeting(greeting)
+        } else if let id = try fields.decodeIfPresent(Int.self, forKey: .id) {
+            self = .reply(id, try fields.decodeIfPresent(String.self, forKey: .error))
+        } else {
+            switch try fields.decode(String.self, forKey: .event) {
+            case "opened": self = .opened
+            case "state": self = .state(try SessionState(from: decoder))
+            case "reset": self = .reset(try fields.decode(Int.self, forKey: .count))
+            case "turn":
+                var turn = try fields.decode(Turn.self, forKey: .turn)
+                turn.before = try fields.decodeIfPresent(Bool.self, forKey: .before) ?? false
+                self = .turn(turn)
+            case "send_failed": self = .failed(try fields.decode(String.self, forKey: .error))
+            case "note": self = .note(try fields.decode(String.self, forKey: .text))
+            default: self = .other
+            }
+        }
+    }
+}
+
+struct Transcript {
+    private(set) var turns: [Turn] = []
+    private var snapshot: [Turn] = []
+    private var remaining = 0
+
+    mutating func reset(_ count: Int) {
+        snapshot = []
+        remaining = count
+        if count == 0 { turns = [] }
+    }
+
+    mutating func update(_ turn: Turn) {
+        if remaining > 0 {
+            snapshot.append(turn)
+            remaining -= 1
+            if remaining == 0 {
+                turns = snapshot
+                snapshot = []
+            }
+        } else if let i = turns.lastIndex(where: { $0.n == turn.n && $0.before == turn.before }) {
+            turns[i] = turn
+        } else {
+            turns.append(turn)
+        }
+    }
+}
+
+enum Method: String, Encodable {
+    case say, answer, interrupt, reconnect, model
+    case inboxAnswer = "inbox-answer"
+}
+
+struct Request<Parameters: Encodable>: Encodable {
+    let id: Int
+    let method: Method
+    let params: Parameters
+}
+
+struct Say: Encodable {
+    let text: String
+    let prompt = true
+}
+
+struct Answer: Encodable {
+    let question: Question
+    var n: [Int]?
+    var text: String?
+}
+
+struct InboxAnswer: Encodable {
+    let worktree: String
+    let pane: String
+    let prompt: String
+    let n: Int
+}

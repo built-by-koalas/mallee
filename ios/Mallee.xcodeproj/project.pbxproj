@@ -1,0 +1,504 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		3BF4FDC77E844E58CA4FBE65 /* Mallee.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0D92284F627E140F18D37124 /* Mallee.framework */; };
+		44E4EC945BD17D6DEDDED657 /* NIOSSH in Frameworks */ = {isa = PBXBuildFile; productRef = 4523CB9D2059484F458820A8 /* NIOSSH */; };
+		507FAC9C62811B38DA2DFD6F /* Machine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33CCD25589B51B45CE6DB18A /* Machine.swift */; };
+		64BAFBF2C31EAE6221A861C4 /* Mallee.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 0D92284F627E140F18D37124 /* Mallee.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		7EB5C446C96B634633B49BA7 /* Protocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31E054AF4A85D6C1B9DB2E19 /* Protocol.swift */; };
+		A060F1E25FAF6195785B1584 /* SSH.swift in Sources */ = {isa = PBXBuildFile; fileRef = 081F3E340DF7BE89273EB998 /* SSH.swift */; };
+		A9DD944A432A48B2729D8489 /* Chat.swift in Sources */ = {isa = PBXBuildFile; fileRef = F913AD60898001442C9A9FD1 /* Chat.swift */; };
+		C7FC4F84A3DD9FA0871E8B64 /* NIOCore in Frameworks */ = {isa = PBXBuildFile; productRef = 778C3220DE94BD3B9F15DF75 /* NIOCore */; };
+		CE862A0EA786E1C399828CA2 /* NIOPosix in Frameworks */ = {isa = PBXBuildFile; productRef = 849C57EC020B7D5B234E42B6 /* NIOPosix */; };
+		FE07E79D852A48DDDDF86B3C /* ProtocolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87623A8EA7E3090D94852F80 /* ProtocolTests.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		26F1A3AC2994CD883B6626F5 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 2D191C6402168C78E07E2757 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = E56DED63E93E56A70913AE7F;
+			remoteInfo = Mallee;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		5DA9B8B6BB7A26DBF93B436B /* Embed Frameworks */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 10;
+			files = (
+				64BAFBF2C31EAE6221A861C4 /* Mallee.framework in Embed Frameworks */,
+			);
+			name = "Embed Frameworks";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		081F3E340DF7BE89273EB998 /* SSH.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSH.swift; sourceTree = "<group>"; };
+		0D92284F627E140F18D37124 /* Mallee.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Mallee.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+		31E054AF4A85D6C1B9DB2E19 /* Protocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Protocol.swift; sourceTree = "<group>"; };
+		33CCD25589B51B45CE6DB18A /* Machine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Machine.swift; sourceTree = "<group>"; };
+		87623A8EA7E3090D94852F80 /* ProtocolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProtocolTests.swift; sourceTree = "<group>"; };
+		B451C351C67D341AB751B158 /* MalleeTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = MalleeTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		F913AD60898001442C9A9FD1 /* Chat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Chat.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		71D9BAA1957BA6976B32F53E /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				3BF4FDC77E844E58CA4FBE65 /* Mallee.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B80F2F2240F57EE4D8408B2A /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				44E4EC945BD17D6DEDDED657 /* NIOSSH in Frameworks */,
+				C7FC4F84A3DD9FA0871E8B64 /* NIOCore in Frameworks */,
+				CE862A0EA786E1C399828CA2 /* NIOPosix in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		0B74F83880E4291379987003 /* Mallee */ = {
+			isa = PBXGroup;
+			children = (
+				F913AD60898001442C9A9FD1 /* Chat.swift */,
+				33CCD25589B51B45CE6DB18A /* Machine.swift */,
+				31E054AF4A85D6C1B9DB2E19 /* Protocol.swift */,
+				081F3E340DF7BE89273EB998 /* SSH.swift */,
+			);
+			path = Mallee;
+			sourceTree = "<group>";
+		};
+		59127281435D0C5AFB67BA66 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				0D92284F627E140F18D37124 /* Mallee.framework */,
+				B451C351C67D341AB751B158 /* MalleeTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		7E9FC8D94CDC06F56E4F2B47 = {
+			isa = PBXGroup;
+			children = (
+				0B74F83880E4291379987003 /* Mallee */,
+				7F504565B2192055A0254740 /* MalleeTests */,
+				59127281435D0C5AFB67BA66 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		7F504565B2192055A0254740 /* MalleeTests */ = {
+			isa = PBXGroup;
+			children = (
+				87623A8EA7E3090D94852F80 /* ProtocolTests.swift */,
+			);
+			path = MalleeTests;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		3263A4D75E5FA5182CE9F6DF /* MalleeTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = BFE659B7CA9E234AC725812A /* Build configuration list for PBXNativeTarget "MalleeTests" */;
+			buildPhases = (
+				3FD1B04D5855E5F08FAFC98B /* Sources */,
+				71D9BAA1957BA6976B32F53E /* Frameworks */,
+				5DA9B8B6BB7A26DBF93B436B /* Embed Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				3EB089EDDA42A2C57F5ED74B /* PBXTargetDependency */,
+			);
+			name = MalleeTests;
+			packageProductDependencies = (
+			);
+			productName = MalleeTests;
+			productReference = B451C351C67D341AB751B158 /* MalleeTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		E56DED63E93E56A70913AE7F /* Mallee */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AF6C140A0E6E959004125D68 /* Build configuration list for PBXNativeTarget "Mallee" */;
+			buildPhases = (
+				D95046E99F6E50413433AC14 /* Sources */,
+				B80F2F2240F57EE4D8408B2A /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Mallee;
+			packageProductDependencies = (
+				4523CB9D2059484F458820A8 /* NIOSSH */,
+				778C3220DE94BD3B9F15DF75 /* NIOCore */,
+				849C57EC020B7D5B234E42B6 /* NIOPosix */,
+			);
+			productName = Mallee;
+			productReference = 0D92284F627E140F18D37124 /* Mallee.framework */;
+			productType = "com.apple.product-type.framework";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		2D191C6402168C78E07E2757 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 2700;
+				TargetAttributes = {
+					3263A4D75E5FA5182CE9F6DF = {
+						ProvisioningStyle = Automatic;
+					};
+					E56DED63E93E56A70913AE7F = {
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = F73EA4BF0B15D50C0C456893 /* Build configuration list for PBXProject "Mallee" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 7E9FC8D94CDC06F56E4F2B47;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				7EA06AA1D509122B72A60115 /* XCRemoteSwiftPackageReference "swift-nio" */,
+				82CBEFC3BCB95ACC4ED6657F /* XCRemoteSwiftPackageReference "swift-nio-ssh" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 59127281435D0C5AFB67BA66 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				E56DED63E93E56A70913AE7F /* Mallee */,
+				3263A4D75E5FA5182CE9F6DF /* MalleeTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXSourcesBuildPhase section */
+		3FD1B04D5855E5F08FAFC98B /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				FE07E79D852A48DDDDF86B3C /* ProtocolTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D95046E99F6E50413433AC14 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A9DD944A432A48B2729D8489 /* Chat.swift in Sources */,
+				507FAC9C62811B38DA2DFD6F /* Machine.swift in Sources */,
+				7EB5C446C96B634633B49BA7 /* Protocol.swift in Sources */,
+				A060F1E25FAF6195785B1584 /* SSH.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		3EB089EDDA42A2C57F5ED74B /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = E56DED63E93E56A70913AE7F /* Mallee */;
+			targetProxy = 26F1A3AC2994CD883B6626F5 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		33DAF24D05EAD050E482AAFC /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "";
+				CURRENT_PROJECT_VERSION = 1;
+				DEFINES_MODULE = YES;
+				DYLIB_COMPATIBILITY_VERSION = 1;
+				DYLIB_CURRENT_VERSION = 1;
+				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.mllee.Mallee;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VERSIONING_SYSTEM = "apple-generic";
+			};
+			name = Release;
+		};
+		5C95B2E866F980E208CC6231 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.mllee.MalleeTests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		638DB50AC1BB2A81E3B42F88 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 0.1;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		C91DB9F3E2B68A475223DE08 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.mllee.MalleeTests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		F6F8E40E10B9B423F1C05F0A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 0.1;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		F71238CCAA66D937077574FC /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "";
+				CURRENT_PROJECT_VERSION = 1;
+				DEFINES_MODULE = YES;
+				DYLIB_COMPATIBILITY_VERSION = 1;
+				DYLIB_CURRENT_VERSION = 1;
+				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.mllee.Mallee;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VERSIONING_SYSTEM = "apple-generic";
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		AF6C140A0E6E959004125D68 /* Build configuration list for PBXNativeTarget "Mallee" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F71238CCAA66D937077574FC /* Debug */,
+				33DAF24D05EAD050E482AAFC /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		BFE659B7CA9E234AC725812A /* Build configuration list for PBXNativeTarget "MalleeTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C91DB9F3E2B68A475223DE08 /* Debug */,
+				5C95B2E866F980E208CC6231 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		F73EA4BF0B15D50C0C456893 /* Build configuration list for PBXProject "Mallee" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				638DB50AC1BB2A81E3B42F88 /* Debug */,
+				F6F8E40E10B9B423F1C05F0A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		7EA06AA1D509122B72A60115 /* XCRemoteSwiftPackageReference "swift-nio" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/apple/swift-nio.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 2.81.0;
+			};
+		};
+		82CBEFC3BCB95ACC4ED6657F /* XCRemoteSwiftPackageReference "swift-nio-ssh" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/apple/swift-nio-ssh.git";
+			requirement = {
+				kind = exactVersion;
+				version = 0.15.5;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		4523CB9D2059484F458820A8 /* NIOSSH */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 82CBEFC3BCB95ACC4ED6657F /* XCRemoteSwiftPackageReference "swift-nio-ssh" */;
+			productName = NIOSSH;
+		};
+		778C3220DE94BD3B9F15DF75 /* NIOCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 7EA06AA1D509122B72A60115 /* XCRemoteSwiftPackageReference "swift-nio" */;
+			productName = NIOCore;
+		};
+		849C57EC020B7D5B234E42B6 /* NIOPosix */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 7EA06AA1D509122B72A60115 /* XCRemoteSwiftPackageReference "swift-nio" */;
+			productName = NIOPosix;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 2D191C6402168C78E07E2757 /* Project object */;
+}
