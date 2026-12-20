@@ -366,10 +366,8 @@ final class Chat {
     func setEffort(_ value: Effort) {
         guard !working, session?.asks == nil else { return }
         effort = value
-        if connected && session?.pane.isEmpty == false {
+        if connected {
             request(.model, ["model": "opus", "effort": value.rawValue])
-        } else if connected {
-            connect(new: true)
         }
     }
 

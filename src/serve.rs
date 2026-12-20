@@ -320,6 +320,10 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
         "interrupt" if s.withdraw_prompt() => return Ok(json!({"withdrawn": true})),
         "interrupt" => s.interrupt(),
         "mode" => s.take_mode(text("mode").ok_or("mode: no mode")?),
+        "model" if s.koala_project.is_some() && s.home() && s.starting.is_none() && s.conv.is_none() => {
+            s.model = text("model").ok_or("model: no model")?.into();
+            if let Some(effort) = text("effort") { s.effort = effort.into(); }
+        }
         "model" => s.switch_model(text("model").ok_or("model: no model")?, text("effort")),
         "hand" => s.hand(text("agent").ok_or("hand: no agent")?, text("model"), text("effort")),
         // the thread carried on by a new conversation (another agent, or the same), all of it or its first `keep` turns
@@ -454,6 +458,18 @@ fn say(out: &mut impl Write, v: &impl serde::Serialize) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn choosing_effort_before_the_first_message_only_updates_the_launch_settings() {
+        for agent in ["opencode", "claude"] {
+            let (tx, rx) = mpsc::channel();
+            let mut s = Session::new("/agent".into(), agent.into(), Default::default(), tx, rx);
+            s.koala_project = Some("/project".into());
+            ask(&mut s, "model", &json!({"model":"opus","effort":"high"})).unwrap();
+            assert_eq!((&*s.model, &*s.effort), ("opus", "high"));
+            assert!(s.home() && s.starting.is_none() && s.note.is_empty());
+        }
+    }
 
     #[test]
     fn phone_wire_fixture() {

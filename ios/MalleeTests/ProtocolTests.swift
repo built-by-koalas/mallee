@@ -512,6 +512,8 @@ private final class TestResources {}
     try chat.receive(packet(#"{"connect":1,"koala":1}"#))
     try chat.receive(.opened)
     try chat.receive(packet(#"{"event":"state","busy":false,"starting":false,"stopping":false,"interrupted":false,"sign_in":false,"writing":"","doing":"","conv":"","pane":"","model":"opus","effort":"medium"}"#))
+    chat.setEffort(.high)
+    try #require(chat.connected && !chat.connecting)
     chat.draft = "Hello\n🐨"
     chat.send()
     chat.stop()
@@ -520,8 +522,9 @@ private final class TestResources {}
     var reader = wire.outgoing.stream.makeAsyncIterator()
     for expected in [
         #"{"id":1,"method":"ping","params":{}}"#,
-        #"{"id":2,"method":"say","params":{"prompt":true,"text":"Hello\n🐨"}}"#,
-        #"{"id":3,"method":"interrupt","params":{}}"#
+        #"{"id":2,"method":"model","params":{"effort":"high","model":"opus"}}"#,
+        #"{"id":3,"method":"say","params":{"prompt":true,"text":"Hello\n🐨"}}"#,
+        #"{"id":4,"method":"interrupt","params":{}}"#
     ] {
         let bytes = try #require(await reader.next())
         let object = try JSONSerialization.jsonObject(with: bytes)
