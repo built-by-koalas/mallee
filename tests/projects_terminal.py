@@ -3,6 +3,7 @@ from pathlib import Path
 import json
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
@@ -891,6 +892,7 @@ shift
 if test "$1" = "--"; then shift; fi
 test ! -e "$HOME/offline" || exit 255
 case "$*" in
+  *"mallee connect"*) echo $$ > "$HOME/stream" ;;
   *inbox-answer*)
     echo "$*" >> "$HOME/sent"
     if test -e "$HOME/replace"; then
@@ -929,8 +931,9 @@ exec /bin/sh -c "$*"
     t.expect("web quick")
     assert (remote / "api").read_text() == "2" and not (remote / "web").exists()
     assert len((home / "sent").read_text().splitlines()) == 2
+    # the connection drops (its stream ends) and lab cannot be reached again until it is back
     (home / "offline").touch()
-    t.keys("r")
+    os.kill(int((home / "stream").read_text()), signal.SIGTERM)
     assert "web quick" not in t.expect("lab offline")
     (home / "offline").unlink()
     t.keys("r")

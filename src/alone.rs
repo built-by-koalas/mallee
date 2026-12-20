@@ -183,41 +183,47 @@ pub const CONNECT: u64 = 1;
 /// `mallee connect <dir>`: the repository's worktrees here and mallee's agents in them, with what each
 /// shows and asks, as one stream another machine's mallee keeps open over ssh. The first line says the
 /// version (`{"connect":1}`); then the whole list, as `mallee worktrees --json --inbox` says it, a line
-/// each time it changes. It ends when its reader closes its end (stdin).
+/// each time it changes. It ends when its reader closes its end (stdin), or no longer reads it.
 pub fn connect(dir: &str) -> Result<(), String> {
     use std::io::Write;
     use std::time::{Duration, Instant};
     std::thread::spawn(|| {
         let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+        // the tmux control client kept for its many asks let go of first: one lost crashes tmux 3.7b
+        mallee_mux::tmux::let_go();
         std::process::exit(0)
     });
     let mut out = std::io::stdout().lock();
     let mut say = |line: &str| writeln!(out, "{line}").and_then(|()| out.flush()).is_ok();
-    if !say(&serde_json::json!({ "connect": CONNECT }).to_string()) { return Ok(()); }
-    let (mut list, mut git_read, mut last) = (Vec::new(), None::<Instant>, String::new());
-    loop {
-        // ponytail: git every 10s and the agents' screens every 1.5s, read here and said only when they
-        // change; the agents' hooks could wake this (tmux wait-for) if 1.5s lags
-        if git_read.is_none_or(|t| t.elapsed() >= Duration::from_secs(10)) {
-            list = worktrees(dir);
-            git_read = Some(Instant::now());
-        } else {
-            let panes = mux::all_panes();
-            for w in &mut list {
-                w.windows = windows(&w.path, &panes);
-                w.session = !w.windows.is_empty();
+    let said = (|| {
+        if !say(&serde_json::json!({ "connect": CONNECT }).to_string()) { return Ok(()); }
+        let (mut list, mut git_read, mut last) = (Vec::new(), None::<Instant>, String::new());
+        loop {
+            // ponytail: git every 10s and the agents' screens every 2s, read here and said only when they
+            // change, whether anyone looks or not; the reader saying when it looks (on stdin) if this costs
+            if git_read.is_none_or(|t| t.elapsed() >= Duration::from_secs(10)) {
+                list = worktrees(dir);
+                git_read = Some(Instant::now());
+            } else {
+                let panes = mux::all_panes();
+                for w in &mut list {
+                    w.windows = windows(&w.path, &panes);
+                    w.session = !w.windows.is_empty();
+                }
             }
+            for w in list.iter_mut().filter(|w| !w.path.contains("/.claude/worktrees/")) {
+                for win in &mut w.windows { crate::session::InboxPreview::read(win); }
+            }
+            let now = serde_json::to_string(&list).map_err(|e| e.to_string())?;
+            if now != last {
+                if !say(&now) { return Ok(()); }
+                last = now;
+            }
+            std::thread::sleep(Duration::from_secs(2));
         }
-        for w in list.iter_mut().filter(|w| !w.path.contains("/.claude/worktrees/")) {
-            for win in &mut w.windows { crate::session::InboxPreview::read(win); }
-        }
-        let now = serde_json::to_string(&list).map_err(|e| e.to_string())?;
-        if now != last {
-            if !say(&now) { return Ok(()); }
-            last = now;
-        }
-        std::thread::sleep(Duration::from_millis(1500));
-    }
+    })();
+    mallee_mux::tmux::let_go();
+    said
 }
 
 /// Every other machine's stream kept open (`mallee connect` there, over ssh, one each): `say` hears
@@ -228,24 +234,26 @@ pub fn follow_machines(root: &str, again: std::sync::mpsc::Receiver<()>, say: im
     use std::sync::{Arc, Mutex};
     let all: Arc<Mutex<Vec<places::Machine>>> = Arc::default();
     let say = Arc::new(say);
-    let guard = hosts::project_guard(root);
     // each stream says its machine when it first answers; with none to follow, that there are none
     let (mut first, mut wakes) = (true, Vec::new());
     loop {
         for m in mallee_machines::machines::Store::mallee().all().unwrap_or_default() {
             if m.name == "local" || all.lock().unwrap().iter().any(|x| x.name == m.name) { continue; }
             all.lock().unwrap().push(places::Machine { name: m.name.clone(), ssh: m.ssh.clone(), ..Default::default() });
-            let (root, guard, all, say) = (root.to_string(), guard.clone(), all.clone(), say.clone());
+            let (root, all, say) = (root.to_string(), all.clone(), say.clone());
             let (wake, woken) = std::sync::mpsc::sync_channel(1);
             wakes.push(wake);
-            std::thread::spawn(move || follow(&root, &m.name, guard, woken, |change: &dyn Fn(&mut places::Machine)| {
+            std::thread::spawn(move || follow(&root, &m.name, woken, |change: &dyn Fn(&mut places::Machine)| {
                 let mut all = all.lock().unwrap();
                 if let Some(x) = all.iter_mut().find(|x| x.name == m.name) { change(x); }
                 say(all.clone())
             }));
         }
-        let now = all.lock().unwrap().clone();
-        if (!first || now.is_empty()) && !say(now) { return; }
+        {
+            // said under the lock, so a stream's newer word is never said over by this older one
+            let all = all.lock().unwrap();
+            if (!first || all.is_empty()) && !say(all.clone()) { return; }
+        }
         first = false;
         if again.recv().is_err() { return; }
         for w in &wakes { let _ = w.try_send(()); }
@@ -253,87 +261,108 @@ pub fn follow_machines(root: &str, again: std::sync::mpsc::Receiver<()>, say: im
 }
 
 /// One machine's stream, opened again each time it ends (after a while, or once `woken`), until `tell`
-/// (a change made to the machine and said) returns false.
-fn follow(root: &str, name: &str, guard: Result<String, String>, woken: std::sync::mpsc::Receiver<()>, tell: impl Fn(&dyn Fn(&mut places::Machine)) -> bool) {
-    use std::io::BufRead;
+/// (a change made to the machine and said) returns false, or nothing wakes it any more.
+fn follow(root: &str, name: &str, woken: std::sync::mpsc::Receiver<()>, tell: impl Fn(&dyn Fn(&mut places::Machine)) -> bool) {
+    use std::io::{BufRead, Read};
     use std::process::Stdio;
-    let mut wait = std::time::Duration::from_secs(5);
+    use std::sync::mpsc::RecvTimeoutError;
+    use std::time::Duration;
+    let mut wait = Duration::from_secs(5);
     loop {
-        let request = guard.clone().and_then(|g| {
+        // the project checked each time (its history may have begun since)
+        let request = hosts::project_guard(root).and_then(|g| {
             let dir = hosts::folder(root, name)?;
             hosts::repo_command(name, &dir, &format!("{g}; exec mallee connect ."))
         });
-        let (host, command) = match request {
+        let started = request.and_then(|(host, command)| {
+            let child = mallee_machines::run::Tool::new(host.at(), "sh").command(&["-c", &command])
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+            Ok((host, child))
+        });
+        let (host, mut child) = match started {
             Ok(r) => r,
             Err(detail) => {
-                if !tell(&|m| m.detail.clone_from(&detail)) { return; }
-                let _ = woken.recv_timeout(std::time::Duration::from_secs(60));
+                if !tell(&|m| { m.answers = None; m.detail.clone_from(&detail); }) { return; }
+                if let Err(RecvTimeoutError::Disconnected) = woken.recv_timeout(Duration::from_secs(60)) { return; }
                 continue;
             }
         };
-        let started = mallee_machines::run::Tool::new(host.at(), "sh").command(&["-c", &command])
-            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
-        let mut child = match started {
-            Ok(c) => c,
-            Err(e) => {
-                if !tell(&|m| { m.answers = None; m.detail = e.to_string(); }) { return; }
-                let _ = woken.recv_timeout(std::time::Duration::from_secs(60));
-                continue;
+        // what it says on stderr read as it comes (unread, a pipe that fills stops it), its last 4 KiB kept
+        let mut err = child.stderr.take().expect("piped");
+        let stderr = std::thread::spawn(move || {
+            let (mut kept, mut buf) = (Vec::new(), [0u8; 4096]);
+            while let Ok(n @ 1..) = err.read(&mut buf) {
+                kept.extend_from_slice(&buf[..n]);
+                kept.drain(..kept.len().saturating_sub(4096));
             }
-        };
-        // held while it is read: the end of it is what ends `mallee connect` there
-        let held = child.stdin.take();
-        let mut refused = None;
-        for (i, line) in std::io::BufReader::new(child.stdout.take().expect("piped")).lines().map_while(Result::ok).enumerate() {
-            let why = std::cell::Cell::new(None);
-            if !tell(&|m| if let Err(e) = heard(m, &line, i == 0) { why.set(Some(e)) }) { let _ = child.kill(); return; }
-            refused = why.into_inner();
-            if refused.is_some() { let _ = child.kill(); break; }
-            if i > 0 { wait = std::time::Duration::from_secs(5); }
+            String::from_utf8_lossy(&kept).into_owned()
+        });
+        // (its stdin stays open, held by `child`, while it is read: the end of it ends `mallee connect` there)
+        let mut out = std::io::BufReader::new(child.stdout.take().expect("piped"));
+        let (mut refused, mut line, mut first) = (None, String::new(), true);
+        loop {
+            line.clear();
+            // a line cut off as the connection dropped is not one it said
+            if !matches!(out.read_line(&mut line), Ok(1..)) || !line.ends_with('\n') { break; }
+            let ws = if first { version(&line).map(|()| None) } else { snapshot(&line).map(Some) };
+            first = false;
+            match ws {
+                Err(e) => { refused = Some(e); let _ = child.kill(); break; }
+                Ok(None) => {}
+                Ok(Some(ws)) => {
+                    wait = Duration::from_secs(5);
+                    if !tell(&|m| heard(m, ws.clone())) { let _ = child.kill(); let _ = child.wait(); return; }
+                }
+            }
         }
-        drop(held);
-        let said = child.wait_with_output();
-        let (code, stderr) = said.map_or((None, String::new()), |o| (o.status.code(), String::from_utf8_lossy(&o.stderr).into_owned()));
-        if !tell(&|m| ended(m, refused.as_deref(), code, &stderr, &host.at().to_string())) { return; }
+        let code = child.wait_with_output().ok().and_then(|o| o.status.code());
+        let stderr = stderr.join().unwrap_or_default();
         // a wake that came while it was open is not one to open it again for
         let _ = woken.try_recv();
-        let _ = woken.recv_timeout(wait);
-        wait = (wait * 2).min(std::time::Duration::from_secs(60));
+        if !tell(&|m| ended(m, refused.as_deref(), code, &stderr, &host.at().to_string())) { return; }
+        if let Err(RecvTimeoutError::Disconnected) = woken.recv_timeout(wait) { return; }
+        wait = (wait * 2).min(Duration::from_secs(60));
     }
 }
 
-/// A machine as a line of its stream leaves it: the first says the stream's version, each after it
-/// the worktrees there. Why not, when the line is not one mallee reads.
-fn heard(m: &mut places::Machine, line: &str, first: bool) -> Result<(), String> {
-    if first {
-        return match serde_json::from_str::<serde_json::Value>(line).ok().and_then(|v| v["connect"].as_u64()) {
-            Some(CONNECT) => Ok(()),
-            Some(n) => Err(format!("its mallee speaks connect v{n}, this one v{CONNECT}: update the older one")),
-            None => Err("its mallee said nothing mallee reads".into()),
-        };
+/// The first line of a machine's stream: its version, or why it is not one this mallee reads.
+fn version(line: &str) -> Result<(), String> {
+    match serde_json::from_str::<serde_json::Value>(line).ok().and_then(|v| v["connect"].as_u64()) {
+        Some(CONNECT) => Ok(()),
+        Some(n) => Err(format!("its mallee speaks connect v{n}, this one v{CONNECT}: update the older one")),
+        None => Err("its mallee said nothing mallee reads".into()),
     }
-    let ws: Vec<places::Worktree> = serde_json::from_str(line).map_err(|_| "its mallee said nothing mallee reads".to_string())?;
+}
+
+/// A line after it: the worktrees there.
+fn snapshot(line: &str) -> Result<Vec<places::Worktree>, String> {
+    serde_json::from_str(line).map_err(|_| "its mallee said nothing mallee reads".to_string())
+}
+
+/// A machine as it said its worktrees, now.
+fn heard(m: &mut places::Machine, ws: Vec<places::Worktree>) {
     m.answers = Some(true);
     m.detail = if ws.is_empty() { "this repository is not there".into() } else { String::new() };
     m.worktrees = ws.into_iter().map(|w| places::Worktree { machine: m.name.clone(), ..w }).collect();
     m.last_seen = Some(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs());
-    Ok(())
 }
 
 /// A machine as its stream left it when it ended: why (a line it said that mallee does not read, else
-/// its exit and what it said on stderr, `at` the machine). One seen before is away, kept as it was last seen.
+/// its exit and what it said on stderr, `at` the machine). Not reached, or its stream ended, it is away,
+/// kept as it was last seen; reached and answered that it cannot (no mallee, too old), it says so.
 fn ended(m: &mut places::Machine, refused: Option<&str>, code: Option<i32>, stderr: &str, at: &str) {
     let first = mallee_machines::run::first_line(stderr.trim());
+    let older = stderr.contains("unknown argument");
     m.detail = match (refused, code) {
         (Some(why), _) => why.into(),
         (_, Some(127)) => "mallee is not installed there".into(),
-        _ if stderr.contains("unknown argument") => "its mallee is older: update it to connect".into(),
+        _ if older => "its mallee is older: update it to connect".into(),
         _ if first.is_empty() => "its stream ended".into(),
         _ => format!("{at}: {first}"),
     };
     m.answers = match code {
-        // it answered, in words this mallee does not read: nothing of what it said before holds
-        _ if refused.is_some() => { m.worktrees.clear(); Some(true) }
+        // it answered that it cannot: nothing of what it said before holds
+        _ if refused.is_some() || older || code == Some(127) => { m.worktrees.clear(); Some(true) }
         Some(255) => Some(false),
         _ if m.last_seen.is_some() => Some(false),
         c => c.map(|_| true),
@@ -759,24 +788,28 @@ mod tests {
 
     #[test]
     fn a_machines_stream_says_its_version_then_its_worktrees_and_is_kept_when_it_ends() {
+        assert_eq!(version("{\"connect\":1}\n"), Ok(()));
+        assert_eq!(version(r#"{"connect":2}"#), Err("its mallee speaks connect v2, this one v1: update the older one".into()));
+        assert!(version("[").is_err() && snapshot("nope").is_err());
         let mut m = places::Machine { name: "box".into(), ..Default::default() };
-        assert_eq!(heard(&mut m, r#"{"connect":1}"#, true), Ok(()));
-        assert_eq!(heard(&mut m, r#"{"connect":2}"#, true), Err("its mallee speaks connect v2, this one v1: update the older one".into()));
-        assert!(heard(&mut m, "[", true).is_err() && heard(&mut m, "nope", false).is_err());
-        assert_eq!(m.answers, None, "a line not read changes nothing");
-        heard(&mut m, r#"[{"name":"bondi","path":"/h/shop.bondi","windows":[{"index":1,"pane":"%3","name":"claude","kind":"agent","agent":"claude","working":true}]}]"#, false).unwrap();
+        heard(&mut m, snapshot(r#"[{"name":"bondi","path":"/h/shop.bondi","windows":[{"index":1,"pane":"%3","name":"claude","kind":"agent","agent":"claude","working":true}]}]"#).unwrap());
         assert_eq!((m.answers, m.worktrees[0].machine.as_str(), m.worktrees[0].windows[0].pane.as_str()), (Some(true), "box", "%3"));
         assert!(m.last_seen.is_some());
         // the connection drops: away, as it was last seen
         ended(&mut m, None, Some(255), "Connection reset\n", "box");
         assert_eq!((m.answers, m.worktrees.len(), m.detail.as_str()), (Some(false), 1, "box: Connection reset"));
-        // a mallee there too old to connect, never seen
-        let mut old = places::Machine::default();
-        ended(&mut old, None, Some(1), "mallee: unknown argument .", "box");
-        assert_eq!((old.answers, old.detail.as_str()), (Some(true), "its mallee is older: update it to connect"));
-        ended(&mut old, None, Some(127), "sh: mallee: not found", "box");
-        assert_eq!(old.detail, "mallee is not installed there");
-        // a version it does not read: what it said before no longer holds
+        // its stream ends otherwise (killed there): away still
+        ended(&mut m, None, None, "", "box");
+        assert_eq!((m.answers, m.worktrees.len()), (Some(false), 1));
+        // reached, and its mallee is gone or older, seen before or not: said, and nothing of before holds
+        for seen in [m.clone(), places::Machine::default()] {
+            let mut old = seen;
+            ended(&mut old, None, Some(1), "mallee: unknown argument .", "box");
+            assert_eq!((old.answers, old.detail.as_str(), old.worktrees.len()), (Some(true), "its mallee is older: update it to connect", 0));
+            ended(&mut old, None, Some(127), "sh: mallee: not found", "box");
+            assert_eq!((old.answers, old.detail.as_str()), (Some(true), "mallee is not installed there"));
+        }
+        // a version it does not read
         ended(&mut m, Some("its mallee speaks connect v2, this one v1: update the older one"), None, "", "box");
         assert_eq!((m.answers, m.worktrees.len()), (Some(true), 0));
     }

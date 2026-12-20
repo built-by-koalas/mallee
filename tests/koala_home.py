@@ -49,7 +49,7 @@ case "$*" in *"mallee connect"*) ;; *) echo '[]'; exit 0 ;; esac
 echo '{"connect":1}'
 case "$*" in *alpha.invalid*) said="$HOME/reply" ;; *gamma.invalid*) said="$HOME/destination" ;; *) said=/nonexistent ;; esac
 last=
-while :; do
+while kill -0 $PPID 2>/dev/null; do
   if test -f "$HOME/offline" && ! { case "$*" in *gamma.invalid*) test -f "$HOME/destination" ;; *) false ;; esac; }; then
     echo "Connection refused on port 22. Check the SSH host and retry." >&2; exit 255
   fi
