@@ -176,7 +176,8 @@ fn worktrees_for(root: &str, only: Option<&str>) -> Vec<places::Worktree> {
     let mut stats = vec![(0, Counts::default(), None); all.len()];
     let jobs = std::sync::Mutex::new(all.iter().zip(&mut stats));
     let panes = std::thread::scope(|s| {
-        let panes = only.is_none().then(|| s.spawn(mux::all_panes));
+        // Repeated listings open a tmux watcher. Git-only unit tests must never create one.
+        let panes = (only.is_none() && !cfg!(test)).then(|| s.spawn(mux::all_panes));
         for _ in 0..all.len().min(8) {
             s.spawn(|| loop {
                 let Some((w, (changed, counts, keep))) = jobs.lock().unwrap().next() else { break };
