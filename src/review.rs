@@ -117,6 +117,34 @@ pub fn folds(rows: &[Row], open: &HashSet<usize>, all: bool) -> Vec<(usize, usiz
     out
 }
 
+/// Side by side, the row each row faces: a change's k-th removed line and its k-th added one, both ways.
+pub fn pairs(rows: &[Row]) -> Vec<Option<usize>> {
+    let mut out = vec![None; rows.len()];
+    let mut i = 0;
+    while i < rows.len() {
+        let d = i;
+        while i < rows.len() && rows[i].kind == "del" {
+            i += 1;
+        }
+        let a = i;
+        while i < rows.len() && rows[i].kind == "add" {
+            i += 1;
+        }
+        for k in 0..(a - d).min(i - a) {
+            (out[d + k], out[a + k]) = (Some(a + k), Some(d + k));
+        }
+        if i == d {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// The row `i` faces, in pairs as `pairs` gives them (none for a row past them, so none in one stream).
+fn facing(pairs: &[Option<usize>], i: usize) -> Option<usize> {
+    pairs.get(i).copied().flatten()
+}
+
 /// Words a comment can start from: 1 to 5 on an empty one.
 pub const QUICK: [&str; 5] = ["nit: ", "question: why is this needed?", "issue: this needs a test", "suggestion: could this be simpler?", "praise: looks good"];
 
@@ -1055,6 +1083,8 @@ pub struct Review {
     pub severity: usize,
     /// findings folded to a chip at the end of their line, so the code reads unbroken
     pub chips: bool,
+    /// the old and the new side by side, in place of one stream
+    pub split: bool,
     /// the reading path (the review's, else drafted), the stop the walk is at, and its map while open
     pub path: Vec<Stop>,
     pub stop: Option<usize>,
@@ -1100,7 +1130,7 @@ impl Review {
         let (done_tx, done) = channel();
         let (r, d) = (root.clone(), done_tx.clone());
         std::thread::spawn(move || work(r, rx, d));
-        Review { root, slug: slug.into(), label: String::new(), verdict: String::new(), summary: String::new(), gates: vec![], rules: vec![], description: None, extras_of: String::new(), evidence: HashMap::new(), files: vec![], findings: vec![], file: 0, rows: vec![], at: 0, side: Side::Files, writing: None, held_comment: String::new(), picking: None, for_agent: false, note: String::new(), pending: None, dir: None, folded: Default::default(), filter: String::new(), filtering: false, page: std::cell::Cell::new(20), hits: Default::default(), x: Default::default(), jobs, done, done_tx, cache: HashMap::new(), fetching: HashSet::new(), busy: 0, land: None, unfolded: HashSet::new(), all_open: false, shown_path: String::new(), anchor: None, mode: Mode::Comment, kind: 0, severity: 0, chips: true, path: vec![], stop: None, map: None, drafted: String::new(), want: None, checks: vec![], home: false, home_at: 0, opened: None, tree_shown: std::cell::Cell::new(true), tree_width: None, rule: Default::default(), checkout: PathBuf::new(), head: String::new(), base: String::new(), images: HashMap::new(), browse: false, issues: false, issue_at: 0, agent: String::new(), to: 0, on_forge: false }
+        Review { root, slug: slug.into(), label: String::new(), verdict: String::new(), summary: String::new(), gates: vec![], rules: vec![], description: None, extras_of: String::new(), evidence: HashMap::new(), files: vec![], findings: vec![], file: 0, rows: vec![], at: 0, side: Side::Files, writing: None, held_comment: String::new(), picking: None, for_agent: false, note: String::new(), pending: None, dir: None, folded: Default::default(), filter: String::new(), filtering: false, page: std::cell::Cell::new(20), hits: Default::default(), x: Default::default(), jobs, done, done_tx, cache: HashMap::new(), fetching: HashSet::new(), busy: 0, land: None, unfolded: HashSet::new(), all_open: false, shown_path: String::new(), anchor: None, mode: Mode::Comment, kind: 0, severity: 0, chips: true, split: false, path: vec![], stop: None, map: None, drafted: String::new(), want: None, checks: vec![], home: false, home_at: 0, opened: None, tree_shown: std::cell::Cell::new(true), tree_width: None, rule: Default::default(), checkout: PathBuf::new(), head: String::new(), base: String::new(), images: HashMap::new(), browse: false, issues: false, issue_at: 0, agent: String::new(), to: 0, on_forge: false }
     }
 
     fn ask(&mut self, job: Job) {
@@ -1493,7 +1523,7 @@ impl Review {
             if let Some(&(a, _)) = folds(&self.rows, &self.unfolded, self.all_open).iter().find(|(a, b)| (*a..*b).contains(&r)) {
                 self.unfolded.insert(a);
             }
-            self.at = self.items().iter().position(|i| *i == Item::Row(r)).unwrap_or(0);
+            self.at = self.item_of(r).unwrap_or(0);
             return;
         }
         let items = self.items();
@@ -1501,7 +1531,8 @@ impl Review {
             self.at = items.len().saturating_sub(1);
             return;
         }
-        let is = |i: &Item| self.holds_finding(i);
+        let pairs = self.pairs();
+        let is = |i: &Item| self.holds_finding(i, &pairs);
         let found = if land == Land::First { items.iter().position(is) } else { items.iter().rposition(is) };
         self.at = found.unwrap_or(0);
     }
@@ -1514,6 +1545,7 @@ impl Review {
     /// The diff side's lines: each row, and under it the findings on it.
     pub fn items(&self) -> Vec<Item> {
         let folds = folds(&self.rows, &self.unfolded, self.all_open);
+        let pairs = self.pairs();
         let mut out = Vec::new();
         let mut i = 0;
         while i < self.rows.len() {
@@ -1522,13 +1554,34 @@ impl Review {
                 i = b;
                 continue;
             }
+            // side by side, an added line is drawn beside the line it replaced, on that one's line
+            if self.rows[i].kind == "add" && facing(&pairs, i).is_some() {
+                i += 1;
+                continue;
+            }
             out.push(Item::Row(i));
             if !self.chips {
-                out.extend(self.rows[i].threads.iter().map(|t| Item::Finding(t.clone())));
+                out.extend(self.threads_at(i, &pairs).map(|t| Item::Finding(t.clone())));
             }
             i += 1;
         }
         out
+    }
+
+    /// The rows that face each other while side by side; none in one stream.
+    fn pairs(&self) -> Vec<Option<usize>> {
+        if self.split { pairs(&self.rows) } else { vec![] }
+    }
+
+    /// The findings on a line of the diff: its row's, and side by side the row's it faces.
+    fn threads_at<'a>(&'a self, r: usize, pairs: &[Option<usize>]) -> impl Iterator<Item = &'a String> {
+        self.rows[r].threads.iter().chain(facing(pairs, r).into_iter().flat_map(|b| self.rows[b].threads.iter()))
+    }
+
+    /// Which of the diff's lines row `r` is on: its own, or side by side the removed line it faces.
+    fn item_of(&self, r: usize) -> Option<usize> {
+        let r = facing(&self.pairs(), r).filter(|_| self.rows[r].kind == "add").unwrap_or(r);
+        self.items().iter().position(|i| *i == Item::Row(r))
     }
 
     /// Text pasted into the words being written (on one line, as the composer is); false if none are.
@@ -1540,21 +1593,22 @@ impl Review {
     }
 
     /// Whether a line of the diff is a finding: its own line, or (folded to chips) a line with one.
-    fn holds_finding(&self, i: &Item) -> bool {
+    fn holds_finding(&self, i: &Item, pairs: &[Option<usize>]) -> bool {
         match i {
             Item::Finding(_) => true,
-            Item::Row(r) => self.chips && !self.rows[*r].threads.is_empty(),
+            Item::Row(r) => self.chips && self.threads_at(*r, pairs).next().is_some(),
             Item::Fold(..) => false,
         }
     }
 
     /// The finding in hand: the line it is on, or (folded to chips) the first on the line in hand.
     fn finding_here(&self) -> Option<String> {
+        let pairs = self.pairs();
         match self.items().get(self.at)? {
             Item::Finding(id) => Some(id.clone()),
-            Item::Row(r) if self.chips => self.rows[*r].threads.first().cloned(),
+            Item::Row(r) if self.chips => self.threads_at(*r, &pairs).next().cloned(),
             // the line a finding was opened on, as the overview lands there
-            Item::Row(r) => self.opened.clone().filter(|o| self.rows[*r].threads.contains(o)),
+            Item::Row(r) => self.opened.clone().filter(|o| self.threads_at(*r, &pairs).any(|t| t == o)),
             _ => None,
         }
     }
@@ -1627,6 +1681,7 @@ impl Review {
     /// The rows chosen: from the v anchor to the line in hand, or the line in hand.
     fn chosen(&self) -> Vec<usize> {
         let items = self.items();
+        let pairs = self.pairs();
         let (a, b) = match self.anchor {
             Some(x) => (x.min(self.at), x.max(self.at)),
             None => (self.at, self.at),
@@ -1634,7 +1689,8 @@ impl Review {
         let mut rows = Vec::new();
         for it in items.iter().take(b + 1).skip(a) {
             match it {
-                Item::Row(i) => rows.push(*i),
+                // side by side, a line removed and the one it faces
+                Item::Row(i) => rows.extend(std::iter::once(*i).chain(facing(&pairs, *i))),
                 Item::Fold(x, y) => rows.extend(*x..*y),
                 Item::Finding(_) => {}
             }
@@ -1646,8 +1702,7 @@ impl Review {
     fn passage(&self) -> Option<String> {
         let f = self.files.get(self.file)?;
         let rows = self.chosen();
-        let nums: Vec<u64> = rows.iter().filter_map(|i| self.rows[*i].new.or(self.rows[*i].old)).collect();
-        let (lo, hi) = (nums.iter().min()?, nums.iter().max()?);
+        let (lo, hi) = self.passage_lines()?;
         let at = if lo == hi { format!("{}:{lo}", f.path) } else { format!("{}:{lo}-{hi}", f.path) };
         let code: Vec<String> = rows.iter().take(40).map(|i| {
             let r = &self.rows[*i];
@@ -1668,8 +1723,11 @@ impl Review {
     }
 
     /// The lines in hand (or chosen with v), first and last, as numbered in the file.
+    /// (in the new file's numbers when any line chosen is in it, as a comment on them is said of it)
     fn passage_lines(&self) -> Option<(u64, u64)> {
-        let nums: Vec<u64> = self.chosen().iter().filter_map(|i| self.rows[*i].new.or(self.rows[*i].old)).collect();
+        let rows = self.chosen();
+        let new: Vec<u64> = rows.iter().filter_map(|i| self.rows[*i].new).collect();
+        let nums = if new.is_empty() { rows.iter().filter_map(|i| self.rows[*i].old).collect() } else { new };
         Some((*nums.iter().min()?, *nums.iter().max()?))
     }
 
@@ -1872,7 +1930,8 @@ impl Review {
             Some(Item::Fold(..)) => return self.note = "open the fold first (zo)".into(),
             Some(Item::Finding(id)) => vec!["reply".into(), id.clone(), "-m".into(), w],
             Some(Item::Row(i)) => {
-                let r = &self.rows[*i];
+                // side by side, a line removed beside one added is said of the new line
+                let r = &self.rows[facing(&self.pairs(), *i).unwrap_or(*i)];
                 match (r.kind.as_str(), r.new, r.old) {
                     ("del", _, Some(old)) => marks(vec!["add".into(), "-f".into(), f, "-l".into(), old.to_string(), "--side".into(), "old".into(), w], k, sv),
                     (_, Some(new), _) => marks(vec!["add".into(), "-f".into(), f, "-l".into(), new.to_string(), w], k, sv),
@@ -1901,7 +1960,8 @@ impl Review {
     /// The next finding after the line in hand (or before it), in this file, else the next file that has one.
     fn next_finding(&mut self, down: bool) {
         let items = self.items();
-        let is = |i: &usize| self.holds_finding(&items[*i]);
+        let pairs = self.pairs();
+        let is = |i: &usize| self.holds_finding(&items[*i], &pairs);
         let hit = if down { (self.at + 1..items.len()).find(is) } else { (0..self.at).rev().find(is) };
         if let Some(i) = hit {
             self.at = i;
@@ -2158,6 +2218,24 @@ impl Review {
             (_, _, KeyCode::Char('f')) => {
                 self.chips = !self.chips;
                 self.at = self.at.min(self.items().len().saturating_sub(1));
+            }
+            // s: the old and the new side by side, and back to one stream, on the same line
+            // (a file browsed, or a picture, has no old side)
+            (_, _, KeyCode::Char('s')) if !self.browse && self.slug != "picture" => {
+                // what is in hand stays in hand (a pair, as its new line); a choice made in one is not the other's
+                let here = match self.items().get(self.at).cloned() {
+                    Some(Item::Row(i)) => Some(Item::Row(facing(&self.pairs(), i).unwrap_or(i))),
+                    other => other,
+                };
+                self.split = !self.split;
+                self.anchor = None;
+                let items = self.items();
+                let at = match here {
+                    Some(Item::Row(r)) => self.item_of(r),
+                    Some(other) => items.iter().position(|i| *i == other),
+                    None => None,
+                };
+                self.at = at.unwrap_or(self.at).min(items.len().saturating_sub(1));
             }
             // V then a, c or m: the verdict (approve, changes, comment)
             (_, Some('V'), KeyCode::Char(c @ ('a' | 'c' | 'm'))) => {
@@ -2439,7 +2517,9 @@ impl Review {
     fn hunk(&self, down: bool) -> usize {
         let items = self.items();
         let changed = |i: usize| matches!(items.get(i), Some(Item::Row(r)) if self.rows[*r].kind != "context");
-        let starts = |i: usize| changed(i) && (i == 0 || !changed(i - 1));
+        // (a finding under a line of a change does not break it)
+        let before = |i: usize| (0..i).rev().find(|j| !matches!(items[*j], Item::Finding(_)));
+        let starts = |i: usize| changed(i) && !before(i).is_some_and(changed);
         let found = if down { (self.at + 1..items.len()).find(|i| starts(*i)) } else { (0..self.at).rev().find(|i| starts(*i)) };
         found.unwrap_or(self.at)
     }
@@ -2672,6 +2752,48 @@ fn all_new(rows: &[Row]) -> bool {
     rows.iter().all(|r| !matches!(r.kind.as_str(), "context" | "del"))
 }
 
+/// Row `i` side by side: the old side at the left, the new at the right, each numbered as it is on that side,
+/// a change's removed line facing the line added in its place, blank where there is none. The sides split `w`
+/// in two; the new one ends `room` in, to leave the rest for a finding's chip.
+fn split_line(rows: &[Row], i: usize, pairs: &[Option<usize>], w: usize, room: usize, lang: &str) -> Line<'static> {
+    let row = &rows[i];
+    let other = facing(pairs, i).map(|b| &rows[b]);
+    let (old, new) = match row.kind.as_str() {
+        "del" => (Some(row), other),
+        "add" => (other, Some(row)),
+        _ => (Some(row), Some(row)),
+    };
+    let hw = w.saturating_sub(2) / 2;
+    let mut spans = vec![Span::raw(" ")];
+    spans.extend(half(old, true, hw, lang));
+    spans.push(Span::styled("│", Style::new().fg(Color::Indexed(238))));
+    spans.extend(half(new, false, hw.saturating_sub(w.saturating_sub(room)), lang));
+    Line::from(spans)
+}
+
+/// One side of a row, `w` cells wide: the bar of its change, its number on that side, its text highlighted; a
+/// line removed washed, as the stream has it.
+fn half(row: Option<&Row>, old: bool, w: usize, lang: &str) -> Vec<Span<'static>> {
+    let Some(row) = row else { return vec![Span::raw(" ".repeat(w))] };
+    let n = if old { row.old } else { row.new }.map_or("    ".to_string(), |n| format!("{n:>4}"));
+    let bar = match row.kind.as_str() {
+        "add" => Span::styled("▎", Style::new().fg(Color::Green)),
+        "del" => Span::styled("▎", Style::new().fg(Color::Red)),
+        _ => Span::raw(" "),
+    };
+    let mut spans = vec![bar, Span::styled(format!("{n} "), Style::new().fg(Color::Indexed(240)))];
+    let room = w.saturating_sub(n.len() + 2);
+    spans.extend(crate::view::highlight(&crate::view::cut(&row.text.replace('\t', "    "), room), lang));
+    let used: usize = spans.iter().map(Span::width).sum();
+    spans.push(Span::raw(" ".repeat(w.saturating_sub(used))));
+    if row.kind == "del" {
+        for s in &mut spans {
+            s.style = s.style.bg(REMOVED);
+        }
+    }
+    spans
+}
+
 /// A finding folded to one line under its own: its type, its first words, how many answered it.
 fn finding_line(f: &Finding, w: usize) -> Line<'static> {
     let c = kind_colour(&f.kind);
@@ -2805,6 +2927,7 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
     let bar = |c: Color| Span::styled("      ▎", Style::new().fg(c));
     let mut drawn: Vec<Drawn> = Vec::new();
     let wash = !all_new(&r.rows);
+    let pairs = r.pairs();
     if r.loading() {
         push(&mut drawn, None, false, Line::styled("        fetching…", dim()), None);
     }
@@ -2827,12 +2950,13 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
                 let row = &r.rows[*i];
                 // folded to chips: the finding at the line's end, as Xcode's issue bubble (↵ opens it), the
                 // code cut short to leave it room
-                let bubble = row.threads.first().and_then(|t| r.finding(t)).filter(|_| r.chips).map(|f| {
-                    let more = if row.threads.len() > 1 { format!(" +{}", row.threads.len() - 1) } else { String::new() };
-                    (format!("◉ {}{more}", cut(&f.first.replace('\n', " "), (dw / 3).clamp(8, 48))), kind_colour(&f.kind))
+                let on: Vec<&String> = r.threads_at(*i, &pairs).collect();
+                let bubble = on.first().and_then(|t| r.finding(t)).filter(|_| r.chips).map(|f| {
+                    let more = if on.len() > 1 { format!(" +{}", on.len() - 1) } else { String::new() };
+                    (format!("◉ {}{more}", cut(&f.first.replace('\n', " "), (dw / if r.split { 6 } else { 3 }).clamp(8, 48))), kind_colour(&f.kind))
                 });
                 let room = dw.saturating_sub(bubble.as_ref().map_or(0, |b| b.0.chars().count() + 2));
-                let (mut line, bg) = code_line(row, room, &lang_of(&r.shown_path), wash);
+                let (mut line, bg) = if r.split { (split_line(&r.rows, *i, &pairs, dw, room, &lang_of(&r.shown_path)), None) } else { code_line(row, room, &lang_of(&r.shown_path), wash) };
                 if let Some((b, c)) = bubble {
                     line.spans.push(Span::raw(" ".repeat(room.saturating_sub(line.width()) + 2)));
                     line.spans.push(Span::styled(b, Style::new().fg(c)));
@@ -2962,12 +3086,19 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
         drawn.push(Drawn { item: None, lead: false, line: file_head(f), bg: Some(SHADE) });
         let wash = !all_new(rows);
         let folded = folds(rows, &HashSet::new(), r.all_open);
+        let pairs = if r.split { self::pairs(rows) } else { vec![] };
         let mut i = 0;
         while i < rows.len() && drawn.len() < (body as usize) * 3 + items.len() {
             if let Some(&(_, b)) = folded.iter().find(|(a, _)| *a == i) {
                 previews.insert(drawn.len(), Hit::Preview(file, Item::Fold(i, b)));
                 drawn.push(Drawn { item: None, lead: false, line: Line::styled(format!("        ⋯ {} lines", b - i), dim()), bg: None });
                 i = b;
+                continue;
+            }
+            // side by side, an added line is drawn on the line it faces
+            let paired = facing(&pairs, i);
+            if paired.is_some() && rows[i].kind == "add" {
+                i += 1;
                 continue;
             }
             previews.insert(drawn.len(), Hit::Preview(file, Item::Row(i)));
@@ -2979,9 +3110,9 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
                 i += 1;
                 continue;
             }
-            let (line, bg) = code_line(&rows[i], dw, &lang_of(&f.path), wash);
+            let (line, bg) = if r.split { (split_line(rows, i, &pairs, dw, dw, &lang_of(&f.path)), None) } else { code_line(&rows[i], dw, &lang_of(&f.path), wash) };
             drawn.push(Drawn { item: None, lead: false, line, bg });
-            for t in &rows[i].threads {
+            for t in rows[i].threads.iter().chain(paired.into_iter().flat_map(|b| rows[b].threads.iter())) {
                 if let Some(f) = r.finding(t) {
                     previews.insert(drawn.len(), Hit::Preview(file, Item::Finding(t.clone())));
                     drawn.push(Drawn { item: None, lead: false, line: finding_line(f, dw), bg: None });
@@ -3488,6 +3619,53 @@ mod tests {
         assert_eq!(cell.content.as_ref(), "▄");
         assert_eq!((cell.style.fg, cell.style.bg), (Some(Color::Rgb(0, 255, 0)), Some(Color::Rgb(200, 0, 0))));
         assert_eq!((quadrant(0), quadrant(15), quadrant(6)), (' ', '█', '▞'));
+    }
+
+    #[test]
+    fn side_by_side_pairs_a_removed_line_with_the_one_added_in_its_place() {
+        let row = |kind: &str, old: Option<u64>, new: Option<u64>, text: &str| Row { kind: kind.into(), old, new, text: text.into(), ..Default::default() };
+        // 1 kept, 2 and 3 removed, a and b added (b beside 3), then c added after a kept line with nothing to face
+        let mut r = Review::new(PathBuf::new(), "w");
+        r.rows = vec![
+            row("context", Some(1), Some(1), "keep"),
+            row("del", Some(2), None, "old two"),
+            row("del", Some(3), None, "old three"),
+            row("add", None, Some(2), "new a"),
+            row("add", None, Some(3), "new b"),
+            row("context", Some(4), Some(4), "keep"),
+            row("add", None, Some(5), "new c"),
+        ];
+        r.rows[4].threads = vec!["t1".into()];
+        assert_eq!(pairs(&r.rows), [None, Some(3), Some(4), Some(1), Some(2), None, None]);
+        // the stream: every row its own line
+        r.at = 4;
+        r.key(KeyEvent::from(KeyCode::Char('s')));
+        // side by side: the added rows fold into the lines they face, the cursor kept on b's (now 3's) line
+        assert!(r.split);
+        assert_eq!(r.items(), [Item::Row(0), Item::Row(1), Item::Row(2), Item::Row(5), Item::Row(6)]);
+        assert_eq!(r.at, 2);
+        // b's finding is on 3's line, and a comment there is said of b, the new line
+        assert_eq!(r.finding_here(), Some("t1".into()));
+        assert_eq!(r.chosen(), [2, 4]);
+        let p = pairs(&r.rows);
+        let text = |l: Line| l.spans.iter().map(|s| s.content.to_string()).collect::<String>();
+        let l = text(split_line(&r.rows, 2, &p, 62, 62, ""));
+        assert!(l.contains("old three") && l.contains("new b") && l.find("old three") < l.find("new b"), "{l}");
+        assert!(text(split_line(&r.rows, 6, &p, 62, 62, "")).trim_start().starts_with('│'));
+        // the divider holds its column when a chip takes room, and wide letters are cut by the cells they take
+        let at = |l: Line| { let t = text(l); Span::raw(t[..t.find('│').unwrap()].to_string()).width() };
+        assert_eq!(at(split_line(&r.rows, 2, &p, 62, 40, "")), at(split_line(&r.rows, 2, &p, 62, 62, "")));
+        r.rows[2].text = "界".repeat(40);
+        assert_eq!(split_line(&r.rows, 2, &p, 62, 62, "").width(), 62);
+        // and back: the stream again, on b's line, the new side the pair's comment went to
+        r.key(KeyEvent::from(KeyCode::Char('s')));
+        assert_eq!((r.items().len(), r.at), (7, 4));
+        // what is in hand stays in hand across the toggle, a finding too; a choice made with v does not carry over
+        r.chips = false;
+        r.at = r.items().iter().position(|i| *i == Item::Finding("t1".into())).unwrap();
+        r.anchor = Some(0);
+        r.key(KeyEvent::from(KeyCode::Char('s')));
+        assert_eq!((r.items()[r.at].clone(), r.anchor), (Item::Finding("t1".into()), None));
     }
 
     #[test]
