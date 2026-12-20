@@ -715,7 +715,8 @@ fn diff_rows(t: &Turn) -> Vec<PatchLine<'_>> {
         return t.wrote.iter().map(|body| PatchLine::Line { number: None, sign: "+", body }).collect();
     }
     let mut rows = transcript::patch_lines(&t.patch);
-    if rows.iter().filter(|r| matches!(r, PatchLine::File(_))).count() == 1 {
+    // Only a single-file card already names the file. Other markers can be beyond the preview.
+    if !t.file.is_empty() && t.files.is_empty() {
         rows.retain(|r| !matches!(r, PatchLine::File(_)));
     }
     rows
@@ -1548,6 +1549,22 @@ mod tests {
         assert_eq!(diff_rows(&edit), [Line { number: None, sign: "+", body: "new" }]);
         edit.status = "rejected".into();
         assert!(diff_rows(&edit).is_empty());
+    }
+
+    #[test]
+    fn a_clipped_multifile_diff_keeps_its_only_visible_filename() {
+        let mut edit = Turn {
+            status: "ok".into(),
+            files: vec!["a.rs".into(), "b.rs".into()],
+            patch: "*** a.rs\n@@\n+first".into(),
+            truncated_patch_totals: Some(Box::new((425, 0))),
+            ..turn(1, "tool", "Edited 2 files +425 −0")
+        };
+        assert_eq!(diff_rows(&edit)[0], PatchLine::File("a.rs"));
+        edit.file = "a.rs".into();
+        edit.files.clear();
+        assert_eq!(diff_rows(&edit).len(), 1);
+        assert!(matches!(diff_rows(&edit)[0], PatchLine::Line { .. }));
     }
 
     #[test]
