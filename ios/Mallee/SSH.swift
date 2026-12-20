@@ -28,7 +28,7 @@ private final class Login: NIOSSHClientUserAuthenticationDelegate, NIOSSHClientS
     let opened: EventLoopPromise<Channel>
     var key: NIOSSHPrivateKey?
 
-    init(_ machine: Machine, key: NIOSSHPrivateKey, opened: EventLoopPromise<Channel>) {
+    init(_ machine: Machine, key: NIOSSHPrivateKey?, opened: EventLoopPromise<Channel>) {
         self.machine = machine
         self.key = key
         self.opened = opened
@@ -104,16 +104,17 @@ private final class Output: ChannelInboundHandler {
 @MainActor
 final class SSH: ChatTransport {
     private var writer: NIOAsyncChannelOutboundWriter<SSHChannelData>?
-    private let identity: () throws -> NIOSSHPrivateKey
+    private let identity: () async throws -> NIOSSHPrivateKey
     private let startupTimeout: TimeAmount
 
-    init(startupTimeout: TimeAmount = .seconds(15), identity: @escaping () throws -> NIOSSHPrivateKey = Identity.key) {
+    init(startupTimeout: TimeAmount = .seconds(15), identity: @escaping () async throws -> NIOSSHPrivateKey = Identity.key) {
         self.identity = identity
         self.startupTimeout = startupTimeout
     }
 
     func run(_ machine: Machine, command: String, receive: (Data) throws -> Void) async throws {
-        let key = try identity()
+        let key = machine.fingerprint == nil ? nil : try await identity()
+        try Task.checkCancellation()
         // A hostname can race IPv6 and IPv4 connections. Cancel both even before one wins.
         let attempts = Mutex<[Channel]?>([])
         do {

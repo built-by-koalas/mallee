@@ -80,7 +80,7 @@ struct ChatView: View {
         .alert("SSH public key copied", isPresented: $copied) {
             Button("OK") {}
         } message: {
-            Text("Add it as a line in ~/.ssh/authorized_keys on the machine, then choose Connect over SSH.")
+            Text("Add the entire line, including restrict, to ~/.ssh/authorized_keys on the machine, then choose Connect over SSH.")
         }
     }
 
@@ -93,10 +93,13 @@ struct ChatView: View {
                 }
                 Button("Connect over SSH", systemImage: "network", action: configure)
                 Button("Copy SSH public key", systemImage: "key") {
-                    do {
-                        UIPasteboard.general.string = try Identity.publicKey()
-                        copied = true
-                    } catch { chat.notice = error.localizedDescription }
+                    Task {
+                        do {
+                            let key = try await Identity.key()
+                            UIPasteboard.general.string = Identity.authorizedKey(key.publicKey)
+                            copied = true
+                        } catch { chat.notice = error.localizedDescription }
+                    }
                 }
                 if chat.machine != nil {
                     Button("Forget connection", systemImage: "trash", role: .destructive) { forgetting = true }

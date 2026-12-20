@@ -3,14 +3,20 @@ import SwiftUI
 @main
 struct MalleeApp: App {
     @State private var chat = Chat()
+    @State private var resume = true
     @Environment(\.scenePhase) private var phase
 
     var body: some Scene {
         WindowGroup {
             ChatView(chat: chat)
                 .onChange(of: phase, initial: true) {
-                    if phase == .background { chat.suspend() }
-                    if phase == .active && !chat.connected && !chat.connecting && chat.verification == nil {
+                    if phase == .background {
+                        resume = true
+                        chat.suspend()
+                    }
+                    // Cancelling Face ID also returns to active. Reconnect only after a real background.
+                    if phase == .active && resume {
+                        resume = false
                         chat.connect()
                     }
                 }

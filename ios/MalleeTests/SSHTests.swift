@@ -1,3 +1,5 @@
+import CryptoKit
+import LocalAuthentication
 import Foundation
 import NIOCore
 import NIOPosix
@@ -117,4 +119,46 @@ private final class LoopbackSession: ChannelInboundHandler {
     listener.cancel()
     await listener.value
     await #expect(throws: ConnectionError.closed) { try await client.send(message) }
+}
+
+@Test func phoneRequiresFaceIDUsageAndOnlyTargetsIPhone() {
+    let info = Bundle.main.infoDictionary
+    #expect(info?["NSFaceIDUsageDescription"] as? String != nil)
+    #expect(info?["NSMicrophoneUsageDescription"] == nil)
+    #expect(info?["NSSpeechRecognitionUsageDescription"] == nil)
+    #expect(info?["UIDeviceFamily"] as? [Int] == [1])
+}
+
+@Test(arguments: [false, true]) func newAndUpgradedSSHKeysRequireUserPresence(upgrade: Bool) throws {
+    let service = UUID().uuidString
+    let search: [CFString: Any] = [kSecClass: kSecClassGenericPassword, kSecAttrService: service]
+    defer { SecItemDelete(search as CFDictionary) }
+    let previous = Curve25519.Signing.PrivateKey()
+    if upgrade {
+        let old = search.merging([kSecAttrAccount: "ed25519", kSecValueData: previous.rawRepresentation,
+                                  kSecAttrAccessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]) { _, value in value }
+        #expect(SecItemAdd(old as CFDictionary, nil) == errSecSuccess)
+    }
+    let context = LAContext()
+    context.interactionNotAllowed = true
+    do {
+        // Some simulators return data without presenting the system challenge. Inspect the actual stored ACL below.
+        let key = try Identity.load(service: service, context: context)
+        if upgrade { #expect(key.publicKey == NIOSSHPrivateKey(ed25519Key: previous).publicKey) }
+    } catch ConnectionError.keychain(let status) {
+        #expect(status == errSecInteractionNotAllowed || status == errSecAuthFailed)
+    }
+    let lookup = search.merging([kSecReturnAttributes: true, kSecMatchLimit: kSecMatchLimitAll]) { _, value in value }
+    var result: CFTypeRef?
+    #expect(SecItemCopyMatching(lookup as CFDictionary, &result) == errSecSuccess)
+    let entries = try #require(result as? [[CFString: Any]])
+    #expect(entries.count == 1)
+    let stored = try #require(entries.first?[kSecAttrAccessControl])
+    let required = try #require(SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, .userPresence, nil))
+    #expect(CFEqual(stored as CFTypeRef, required))
+}
+
+@Test func copiedSSHKeyRestrictsForwardingAndPTYs() {
+    let key = NIOSSHPrivateKey(ed25519Key: .init()).publicKey
+    #expect(Identity.authorizedKey(key) == "restrict " + String(openSSHPublicKey: key) + " mallee-iphone")
 }

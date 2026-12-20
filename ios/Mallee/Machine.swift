@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import LocalAuthentication
 import NIOSSH
 import Security
 
@@ -48,6 +49,8 @@ enum ConnectionError: LocalizedError, Equatable {
         switch self {
         case .verify: "Verify the SSH host key."
         case .hostChanged: "SSH host key changed. Check the machine before forgetting the saved connection."
+        case .keychain(errSecUserCanceled): "Authentication cancelled. Unlock the SSH key to connect."
+        case .keychain(errSecAuthFailed): "Set a device passcode and authenticate to use the SSH key."
         case .keychain(let status): "Can’t access the SSH key (\(status))."
         case .unauthorized: "SSH refused this key. Copy the public key from the menu and add it to ~/.ssh/authorized_keys on the machine."
         case .incompatible: "Update Mallee on the machine to a version with connect --koala."
@@ -59,26 +62,39 @@ enum ConnectionError: LocalizedError, Equatable {
 }
 
 enum Identity {
-    static func key() throws -> NIOSSHPrivateKey {
-        let query: [CFString: Any] = [
-            kSecClass: kSecClassGenericPassword, kSecAttrService: "dev.mllee.Mallee.ssh",
-            kSecAttrAccount: "ed25519"
-        ]
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query.merging([kSecReturnData: true]) { _, v in v } as CFDictionary, &item)
-        if status == errSecSuccess, let data = item as? Data {
-            return try NIOSSHPrivateKey(ed25519Key: Curve25519.Signing.PrivateKey(rawRepresentation: data))
-        }
-        guard status == errSecItemNotFound else { throw ConnectionError.keychain(status) }
-        let key = Curve25519.Signing.PrivateKey()
-        let attributes = query.merging([kSecValueData: key.rawRepresentation,
-                                        kSecAttrAccessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]) { _, v in v }
-        let saved = SecItemAdd(attributes as CFDictionary, nil)
-        guard saved == errSecSuccess else { throw ConnectionError.keychain(saved) }
-        return NIOSSHPrivateKey(ed25519Key: key)
+    @concurrent static func key() async throws -> NIOSSHPrivateKey {
+        let context = LAContext()
+        context.localizedReason = "Unlock Mallee’s SSH key to connect to your machine."
+        return try load(service: "dev.mllee.Mallee.ssh", context: context)
     }
 
-    static func publicKey() throws -> String {
-        try String(openSSHPublicKey: key().publicKey) + " mallee-iphone"
+    static func load(service: String, context: LAContext) throws -> NIOSSHPrivateKey {
+        guard let access = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
+                                                            .userPresence, nil) else { throw ConnectionError.keychain(errSecParam) }
+        var query: [CFString: Any] = [
+            kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: "ed25519"
+        ]
+        // Upgrade in place without reading the old secret or changing the authorized public key.
+        let protection: [CFString: Any] = [kSecAttrAccount: "ed25519-presence", kSecAttrAccessControl: access]
+        let upgraded = SecItemUpdate(query as CFDictionary, protection as CFDictionary)
+        guard upgraded == errSecSuccess || upgraded == errSecItemNotFound else { throw ConnectionError.keychain(upgraded) }
+        query[kSecAttrAccount] = "ed25519-presence"
+        let read = query.merging([kSecReturnData: true, kSecUseAuthenticationContext: context]) { _, v in v }
+        var item: CFTypeRef?
+        var status = SecItemCopyMatching(read as CFDictionary, &item)
+        if status == errSecItemNotFound {
+            query[kSecAttrAccessControl] = access
+            query[kSecValueData] = Curve25519.Signing.PrivateKey().rawRepresentation
+            let saved = SecItemAdd(query as CFDictionary, nil)
+            guard saved == errSecSuccess || saved == errSecDuplicateItem else { throw ConnectionError.keychain(saved) }
+            // Even the first use must pass through the Keychain access check.
+            status = SecItemCopyMatching(read as CFDictionary, &item)
+        }
+        guard status == errSecSuccess, let data = item as? Data else { throw ConnectionError.keychain(status) }
+        return try NIOSSHPrivateKey(ed25519Key: Curve25519.Signing.PrivateKey(rawRepresentation: data))
+    }
+
+    static func authorizedKey(_ key: NIOSSHPublicKey) -> String {
+        "restrict " + String(openSSHPublicKey: key) + " mallee-iphone"
     }
 }
