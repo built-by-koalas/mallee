@@ -177,6 +177,11 @@ fi
     child = dict(env, PATH=str(tools) + os.pathsep + env["PATH"], PRIVATE_TMUX=shutil.which("tmux"), TMUX_PANE=pane)
     subprocess.run([binary, "sub", "start", "claude", "--new", "fixture"], cwd=config / "agent", env=child, timeout=12, check=True)
     assert (home / "first-parent").read_text().strip() == pane
+    # These dummy subs have nothing to report. Otherwise after 15 seconds the desktop
+    # legitimately types a missing-reply notice, interleaving it with our lock test.
+    for dummy in mux("list-panes", "-a", "-F", "#{pane_id}", "-f", "#{@mallee_parent}").split():
+        sent = mux("display", "-pt", dummy, "#{@mallee_sent}")
+        mux("set", "-pt", dummy, "@mallee_reported", sent + ":replied")
     print("PASS  sub already has a parent when discovery can first identify its agent")
 
     phone = Phone(home)
@@ -371,7 +376,8 @@ fi
             fcntl.flock(held, fcntl.LOCK_EX)
             desktop.keys("desktop again", "Enter")
             time.sleep(.5)
-            assert (home / (old + ".input")).read_text() == "desktop\nphone\n"
+            recorded = (home / (old + ".input")).read_text()
+            assert recorded == "desktop\nphone\n", repr(recorded)
         desktop.expect("Reply to desktop again")
         assert (home / (old + ".input")).read_text() == "desktop\nphone\ndesktop again\n"
         print("PASS  selected the same chat twice, found a hookless transcript, stopped only the active fake, desktop input survived contention")
