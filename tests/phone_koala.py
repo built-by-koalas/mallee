@@ -357,6 +357,65 @@ for words in sys.stdin:
         assert not (home / "draft.input").read_text() and (home / "stale.input").read_text() == "next\n"
         print("PASS  draft containing a rule is protected and interrupted Codex accepts the next prompt")
 
+
+        def untagged(agent, words):
+            cmd = r"""printf '──────────\n \n──────────\n? for shortcuts\n'; cat > "$HOME/""" + agent + """.input" """
+            p = extra(space, agent, cmd)
+            mux("set", "-pt", p, "@mallee_agent", agent)
+            mux("set", "-pu", "-t", p, "@mallee_session")
+            target = dict(agent=agent, pane=p, pid=int(mux("display", "-pt", p, "#{pane_pid}")), conv="")
+            assert phone.request("select", target=target).get("result")
+            assert phone.request("say", text=words, target=target).get("result")
+            return target
+
+        agy = untagged("agy", "local request")
+        base = home / ".gemini/antigravity-cli"
+
+        def agy_file(name, text):
+            logs = base / "brain" / name / ".system_generated/logs"
+            logs.mkdir(parents=True)
+            (logs / "transcript_full.jsonl").write_text(json.dumps(
+                dict(type="USER_INPUT", source="USER_EXPLICIT", content=text)) + "\n")
+
+        agy_file("elsewhere", "a different project")
+        time.sleep(1)
+        unexpected = mux("display", "-pt", agy["pane"], "#{@mallee_conv}")
+        print("Unplaced conversation adopted", unexpected or "none")
+        agy_file("local", "local request")
+        (base / "history.jsonl").write_text(json.dumps(dict(workspace=str(config / "agent"), conversationId="local")) + "\n")
+        if not unexpected:
+            phone.until(lambda r: r.get("turn", {}).get("text") == "local request")
+        assert phone.request("home").get("result")
+
+        pi = untagged("pi", "after leaving")
+        assert phone.request("home").get("result")
+        folder = home / ".pi/agent/sessions" / ("-" + str(config / "agent").replace("/", "-") + "--")
+        folder.mkdir(parents=True, exist_ok=True)
+
+        def pi_file(name, text):
+            (folder / f"stamp_{name}.jsonl").write_text(json.dumps(
+                dict(type="message", message=dict(role="user", content=text))) + "\n")
+
+        pi_file("a", "after leaving")
+        assert phone.request("select", target=pi).get("result")
+        for _ in range(35):
+            if mux("display", "-pt", pi["pane"], "#{@mallee_conv}") == "a":
+                break
+            time.sleep(.1)
+        recovered = mux("display", "-pt", pi["pane"], "#{@mallee_conv}") == "a"
+        print("Recovered first prompt after Back", recovered)
+        if not recovered:
+            # Isolate the stale ID case even on a build without first-turn recovery.
+            assert phone.request("home").get("result")
+            mux("set", "-pt", pi["pane"], "@mallee_conv", "a")
+            assert phone.request("select", target=dict(pi, conv="a")).get("result")
+        phone.until(lambda r: r.get("turn", {}).get("text") == "after leaving")
+        pi_file("b", "new chat in Terminal")
+        stale = phone.request("say", text="misdirected", target=dict(pi, conv="a"))
+        assert "error" in stale and (home / "pi.input").read_text() == "after leaving\n", stale
+        assert not unexpected and recovered
+        print("PASS  ignored an unplaced agy, recovered a late pi transcript and refused input after a hookless switch")
+
         # A dotfiles repository enclosing the config folder is not koala's project.
         subprocess.run(["git", "init", "-q", str(config.parent)], env=env, check=True)
         enclosed = Phone(home, "--sessions")

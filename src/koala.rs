@@ -5,9 +5,60 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Command;
 
-pub(crate) fn identity(pane: &str) -> String {
-    let id = mux::tagged(pane, "session");
-    if id.is_empty() { mux::tagged(pane, "conv") } else { id }
+fn reported(agent: &str, pid: u32, hook: String) -> Option<String> {
+    if !hook.is_empty() { return Some(hook); }
+    if matches!(agent, "claude" | "grok") { session::said_session(pid, agent) } else { None }
+}
+
+pub(crate) fn identity(pane: &str, agent: &str, pid: u32) -> String {
+    reported(agent, pid, mux::tagged(pane, "session")).unwrap_or_else(|| mux::tagged(pane, "conv"))
+}
+
+fn other_owns(panes: &[mux::Pane], t: &session::Target, id: &str) -> bool {
+    panes.iter().any(|p| p.id != t.pane && p.agent == t.agent && (p.conv == id || p.agent_session == id))
+}
+
+/// Without a session hook a cached follower tag can outlive /new in Terminal. An
+/// unclaimed newer conversation in the agent directory makes the destination ambiguous.
+pub(crate) fn matches(t: &session::Target, pid: u32) -> bool {
+    if let Some(id) = reported(&t.agent, pid, mux::tagged(&t.pane, "session")) { return id == t.address(); }
+    let cached = mux::tagged(&t.pane, "conv");
+    if cached != t.address() { return false; }
+    if cached.is_empty() { return true; }
+    let Ok(dir) = crate::config_file("agent").canonicalize() else { return false };
+    let root = dir.to_string_lossy().into_owned();
+    let threads = readers::list(&t.agent, std::slice::from_ref(&root));
+    let Some(current) = threads.iter().find(|c| c.id == cached) else { return false };
+    let panes = mux::panes(&root);
+    !threads.iter().any(|c| c.id != cached && c.active >= current.active && !other_owns(&panes, t, &c.id))
+}
+
+fn fingerprint(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    crate::hex(&Sha256::digest(readers::one_line(text)))
+}
+
+/// Only a deliberate first send can authorize discovery without a session ID. Keep
+/// its timestamp and digest on the pane across Back and reconnect, never its contents.
+pub(crate) fn first_send(pane: &str, words: &str) {
+    mux::tag(pane, "phone_first", &format!("{}:{}", session::now(), fingerprint(words)));
+}
+
+pub(crate) fn first_thread(t: &session::Target, root: &str) -> Option<readers::Conversation> {
+    let marker = mux::tagged(&t.pane, "phone_first");
+    let (sent, hash) = marker.split_once(':')?;
+    let sent = sent.parse::<i64>().ok()?;
+    let panes = mux::panes(root);
+    let mut candidates = readers::list(&t.agent, &[root.to_owned()]).into_iter().filter(|c| {
+        readers::thread::begun(c) >= sent - 1 && fingerprint(&c.asked) == hash && !other_owns(&panes, t, &c.id)
+    });
+    let c = candidates.next()?;
+    if candidates.next().is_some() { return None; }
+    let _input = mux::input(&t.pane).ok()?;
+    if mux::tagged(&t.pane, "phone_first") != marker || t.check_input().is_err() { return None; }
+    mux::tag(&t.pane, "conv", &c.id);
+    mux::untag(&t.pane, "phone_first");
+    Some(c)
 }
 
 // Legacy clients publish a follower instead of holding a phone lease. Serialize that claim
@@ -72,8 +123,8 @@ pub(crate) struct Target {
 
 impl Target {
     pub fn of(p: &mux::Pane) -> Self {
-        let id = if p.agent_session.is_empty() { &p.conv } else { &p.agent_session };
-        Self { pane: p.id.clone(), pid: p.pid, agent: p.agent.clone(), conv: id.clone() }
+        let conv = reported(&p.agent, p.pid, p.agent_session.clone()).unwrap_or_else(|| p.conv.clone());
+        Self { pane: p.id.clone(), pid: p.pid, agent: p.agent.clone(), conv }
     }
 
     pub fn selected(s: &session::Session) -> Option<Self> {

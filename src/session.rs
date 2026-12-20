@@ -277,10 +277,9 @@ impl Target {
 
     pub(crate) fn check_input(&self) -> Result<(), String> {
         if let Some((pid, _)) = &self.observing {
-            let current = crate::koala::identity(&self.pane);
             if mux::pid(&self.pane) != Some(*pid) || mux::tagged(&self.pane, "agent") != self.agent
                 || mux::tagged(&self.pane, "started") != "1" || !mux::tagged(&self.pane, "parent").is_empty()
-                || self.address() != current {
+                || !crate::koala::matches(self, *pid) {
                 return Err("This koala changed. Open it again before sending.".into());
             }
             tmux::check_unattached(&self.pane)?;
@@ -390,12 +389,10 @@ pub fn children<'a>(ps: &'a str, parent: &str) -> Vec<&'a str> {
 /// mallee began following it and not another pane's; else the one it was tagged with.
 pub fn find(t: &Target, root: &str) -> Option<Conversation> {
     // An observer follows the desktop's exact transcript, never a newer sibling's.
-    if t.observing.is_some() {
-        let id = crate::koala::identity(&t.pane);
+    if let Some((pid, _)) = &t.observing {
+        let id = crate::koala::identity(&t.pane, &t.agent, *pid);
         if !id.is_empty() { return readers::find(Some(&t.agent), &[root.to_owned()], &id); }
-        // A new koala without session hooks first creates a transcript on input.
-        // Only use normal first-turn discovery after the phone actually sent one.
-        if t.hurry.is_none() || !t.conversation.is_empty() { return None; }
+        return crate::koala::first_thread(t, root);
     }
     // a sub in a worktree of its own has its conversations there; one started in a worktree's
     // folder, where its pane is
@@ -627,7 +624,7 @@ fn poll_with_timeline(target: Arc<Mutex<Target>>, root: String, tx: Sender<Msg>,
         if !t.pane.is_empty() && let Err(e) = t.terminal() {
             let _ = tx.send(Msg::Ended(t.epoch, e));
         } else if let Some((pid, _)) = &t.observing
-            && (mux::pid(&t.pane) != Some(*pid) || (!t.address().is_empty() && t.address() != crate::koala::identity(&t.pane))) {
+            && (mux::pid(&t.pane) != Some(*pid) || (!t.address().is_empty() && t.address() != crate::koala::identity(&t.pane, &t.agent, *pid))) {
             let _ = tx.send(Msg::Ended(t.epoch, "The koala changed".into()));
         } else if !t.pane.is_empty() && !mux::alive(&t.pane) {
             let said = mux::capture(&t.pane);
@@ -663,8 +660,8 @@ fn poll_with_timeline(target: Arc<Mutex<Target>>, root: String, tx: Sender<Msg>,
 fn look(t: &Target, root: &str, model: &mut String, tx: &Sender<Msg>) {
     trace("find");
     let found = find(t, root);
-    if found.is_none() && t.observing.is_some() && t.address().is_empty() {
-        let id = crate::koala::identity(&t.pane);
+    if found.is_none() && let Some((pid, _)) = &t.observing && t.address().is_empty() {
+        let id = crate::koala::identity(&t.pane, &t.agent, *pid);
         if !id.is_empty() { let _ = tx.send(Msg::Identified(t.epoch, id)); }
     }
     trace("found");
@@ -676,7 +673,7 @@ fn look(t: &Target, root: &str, model: &mut String, tx: &Sender<Msg>) {
                 return;
             }
             *model = c.model.clone();
-            if t.terminal.is_none() && (t.observing.is_none() || (t.hurry.is_some() && t.check_input().is_ok())) {
+            if t.terminal.is_none() && t.observing.is_none() {
                 mux::tag(&t.pane, "conv", &c.id);
             }
             let _ = tx.send(Msg::Found(t.epoch, head(c, &[])));
@@ -1335,7 +1332,11 @@ impl Session {
             return Err("Check the active koala and any pending question before sending.".into());
         }
         tmux::check_phone_input(&target.pane, &self.agent, &screen)?;
-        mux::under().say(&target.pane, &self.agent, words)?;
+        if target.address().is_empty() { crate::koala::first_send(&target.pane, words); }
+        if let Err(e) = mux::under().say(&target.pane, &self.agent, words) {
+            if target.address().is_empty() { mux::untag(&target.pane, "phone_first"); }
+            return Err(e);
+        }
         self.record_send(words, None, false);
         Ok(())
     }
@@ -2510,7 +2511,7 @@ impl Session {
             match (claim, mux::pid(&pane)) {
                 (Ok(Some(lock)), Some(pid)) => {
                     self.phone_lease = Some(lock);
-                    self.target.lock().unwrap().observing = Some((pid, crate::koala::identity(&pane)));
+                    self.target.lock().unwrap().observing = Some((pid, crate::koala::identity(&pane, &s.agent, pid)));
                 }
                 _ => return self.note = "Could not open the new koala. Check the koala list.".into(),
             }
