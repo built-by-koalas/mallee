@@ -1,10 +1,11 @@
 //! A live name is an exact alias for one pane, wherever the caller is.
 use crate::mux::{self, Pane};
 use std::fs::File;
+use std::sync::{Arc, Mutex};
 
 const LIMIT: usize = 16;
 
-pub(crate) fn valid(name: &str) -> bool {
+fn valid(name: &str) -> bool {
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     name.len() <= LIMIT && name.starts_with(|c: char| c.is_ascii_lowercase())
         && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
@@ -37,7 +38,7 @@ fn stem(task: &str, branch: &str, agent: &str) -> String {
     if valid(&base) { base } else if valid(agent) { agent.into() } else { "task".into() }
 }
 
-fn suffix(base: &str, tail: &str) -> String {
+pub(super) fn suffix(base: &str, tail: &str) -> String {
     let end = base.len().min(LIMIT - tail.len() - 1);
     format!("{}-{tail}", base[..end].trim_end_matches('-'))
 }
@@ -54,8 +55,10 @@ pub(crate) fn legacy(p: &Pane) -> String {
     suffix(&stem(&p.task, &p.branch, &p.agent), &tail)
 }
 
-// Cover lookup through publication, including starts from other processes and parallel compares.
-pub(super) fn lock() -> Result<File, String> {
+// The file lock excludes other processes. Members of one compare share it and open in turn.
+pub(super) type Claim = Arc<Mutex<File>>;
+
+pub(super) fn lock() -> Result<Claim, String> {
     // Clients of a named server can have different HOME and XDG settings.
     let socket = mux::under().socket().map(std::path::PathBuf::from);
     let dir = socket.as_deref().and_then(std::path::Path::parent).filter(|d| d.is_absolute())
@@ -64,7 +67,7 @@ pub(super) fn lock() -> Result<File, String> {
     std::fs::DirBuilder::new().mode(0o700).recursive(true).create(&dir).map_err(|e| e.to_string())?;
     let file = File::open(dir).map_err(|e| e.to_string())?;
     file.lock().map_err(|e| format!("cannot claim a sub name: {e}"))?;
-    Ok(file)
+    Ok(Arc::new(Mutex::new(file)))
 }
 
 fn taken(panes: &[Pane], name: &str) -> bool {

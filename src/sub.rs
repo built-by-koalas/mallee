@@ -47,7 +47,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         return Err(format!("mallee sub cannot reach mallee's tmux from here, a sandbox shuts it out ({}): run mallee sub outside your sandbox", e.trim()));
     }
     match cmd.as_str() {
-        "start" => start(&root, rest, false).map(|said| print!("{said}")),
+        "start" => start(&root, rest, None).map(|said| print!("{said}")),
         "wait" => wait(&root, rest),
         "ask" => {
             let (id, words) = rest.split_first().ok_or(HELP)?;
@@ -373,7 +373,7 @@ fn interactive_argv(mut argv: Vec<String>, task: Option<&str>, on: &str, cwd: &s
 }
 
 /// Starts a sub (or several, side by side), and says how it went: its lines, for the caller to print.
-fn start(root: &str, rest: &[String], compare: bool) -> Result<String, String> {
+fn start(root: &str, rest: &[String], group: Option<names::Claim>) -> Result<String, String> {
     use std::fmt::Write;
     let mut out = String::new();
     mux::missing()?;
@@ -384,7 +384,24 @@ fn start(root: &str, rest: &[String], compare: bool) -> Result<String, String> {
         if names.len() > 1 && rest.iter().any(|a| ["--model", "-m", "--worktree", "-w"].contains(&a.as_str())) {
             return Err("mallee sub start: with several agents, name each one's model as agent:model; --worktree takes one (one branch each would be several worktrees: start them one by one)".into());
         }
-        let compare = names.len() > 1;
+        // Refuse a conflicting set before starting any member. Hold the claim until
+        // every pane has its name, not while waiting for agents to answer.
+        let group = if names.len() > 1 {
+            let claim = names::lock()?;
+            if let Some(i) = rest.iter().position(|a| a == "--name") {
+                let base = rest.get(i + 1).ok_or("--name <name>")?;
+                names::check(base)?;
+                let panes = mux::try_all_panes()?;
+                let mut kinds = std::collections::HashSet::new();
+                for a in &names {
+                    let kind = a.split_once(':').map_or(*a, |(k, _)| k);
+                    if !mux::AGENTS.contains(&kind) { return Err(format!("mallee sub: no agent {kind}")); }
+                    if !kinds.insert(kind) { return Err(format!("--name would name two {kind} subs alike. Omit --name or start them separately.")); }
+                    names::available(&panes, &names::suffix(base, kind))?;
+                }
+            }
+            Some(claim)
+        } else { None };
         // started side by side (each waits on its own agent coming up), told in the order named
         let each: Vec<(String, Result<String, String>)> = std::thread::scope(|sc| {
             let asked: Vec<_> = names
@@ -396,9 +413,11 @@ fn start(root: &str, rest: &[String], compare: bool) -> Result<String, String> {
                         args.extend(["--model".to_string(), m.to_string()]);
                     }
                     args.extend(rest.iter().cloned());
-                    (a.to_string(), sc.spawn(move || start(root, &args, compare)))
+                    let claim = group.clone();
+                    (a.to_string(), sc.spawn(move || start(root, &args, claim)))
                 })
                 .collect();
+            drop(group);
             asked.into_iter().map(|(a, h)| (a, h.join().unwrap_or_else(|_| Err("its start panicked".into())))).collect()
         });
         let mut failed = Vec::new();
@@ -470,6 +489,7 @@ fn start(root: &str, rest: &[String], compare: bool) -> Result<String, String> {
         let _ = writeln!(out, "{agent}: {named} is {model}");
     }
     // a sub of yours of that agent (and model, where one is named) at rest, its last reply told: it takes the task
+    let compare = group.is_some();
     if !new && !compare && let Some(p) = mine(root).into_iter().find(|p| p.agent == *agent && idle(p) && (model.is_empty() || tag(&p.id, "model") == model)) {
         assign(&p, &task)?;
         tell(&p, &task)?;
@@ -477,11 +497,11 @@ fn start(root: &str, rest: &[String], compare: bool) -> Result<String, String> {
         return Ok(out);
     }
     // Claim an explicit name before creating a checkout or a headless stream.
-    let claim = if let Some(name) = explicit && (!branch.is_empty() || headless) {
+    let claim = if !compare && let Some(name) = explicit && (!branch.is_empty() || headless) {
         let claim = names::lock()?;
-        names::choose(&mux::try_all_panes()?, Some(name), &task, &branch, agent, compare)?;
+        names::available(&mux::try_all_panes()?, name)?;
         Some(claim)
-    } else { None };
+    } else { group };
     crate::trace("sub none idle");
     let mut cwd = std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_else(|_| root.to_string());
     let (mut base, mut on) = (String::new(), String::new());
@@ -571,6 +591,7 @@ fn start(root: &str, rest: &[String], compare: bool) -> Result<String, String> {
     // A sub started from a shell still has a parent marker.
     let parent = Some(me()).filter(|m| !m.is_empty()).unwrap_or_else(|| "-".into());
     let claim = match claim { Some(claim) => claim, None => names::lock()? };
+    let opening = claim.lock().map_err(|_| "another sub failed to start")?;
     let name = names::choose(&mux::try_all_panes()?, explicit, &shown, &branch, agent, compare)?;
     let pane = mux::open_with_parent(root, &local, agent, &argv, Some((&parent, &name)))?;
     crate::trace("sub opened");
@@ -594,6 +615,7 @@ fn start(root: &str, rest: &[String], compare: bool) -> Result<String, String> {
         mux::close(&pane);
         return Err(format!("could not attach {name} to its parent"));
     }
+    drop(opening);
     drop(claim);
     crate::trace("sub tagged");
     if headless || given.is_some() {

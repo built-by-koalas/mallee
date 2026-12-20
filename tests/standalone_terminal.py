@@ -43,6 +43,11 @@ def named_subs(root):
     wait_for(lambda: log.read_text().splitlines() if log.exists() else [], ["by-name", "by-id"])
     assert sub("wait", sid, "retry", "--timeout", "0").count("still") == 1
     (home / "bin/pi").write_text(agent.read_text())
+    sub("start", "pi", "--name", "search-pi", "Check retry")
+    assert "taken" in sub("start", "claude,pi", "--name", "search", "Check retry", ok=False)
+    sub("start", "claude,claude", "--name", "repeat", "Check retry", ok=False)
+    assert set(listed()) == {"retry", "search-pi"}
+    sub("stop", "search-pi")
     env["TMUX_PANE"] = pane
     started = sub("start", "claude,pi", "--name", "save", "Check retry")
     assert "save-claude claude started" in started and "save-pi pi started" in started
