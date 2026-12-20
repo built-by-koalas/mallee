@@ -2401,7 +2401,7 @@ impl App {
         let root = self.session.root.to_string_lossy().to_string();
         match readers::list(&t.agent, &[root]).into_iter().find(|c| !conv.is_empty() && c.id == conv) {
             Some(c) => self.session.found(head(c, &[])),
-            None => self.session.target.lock().unwrap().since = now() - 86400,
+            None => self.session.target.lock().unwrap().since = mux::tagged(&t.pane, "since").parse().unwrap_or_else(|_| now() - 86400),
         }
         self.session.note = if i == 0 { format!("back with {}", t.name) } else { format!("{} · {} · {}", t.name, t.agent, t.task) };
     }

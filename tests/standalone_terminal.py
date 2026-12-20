@@ -74,8 +74,11 @@ def named_tabs(root):
         "message": {"role": "user", "content": "Check search"},
     }) + "\n")
     agent.write_text(r'''#!/bin/sh
+if test "$1" = "-p"; then cat >/dev/null; echo "Carry on"; exit; fi
 if test -f "$HOME/main"; then
     printf 'Which cases?\n❯ 1. Empty queries\n  2. All filters\nEnter to select · ↑/↓ to navigate · Esc to cancel\n'
+    read choice
+    printf '\033[2J\033[H? for shortcuts\n❯ '
 else
     echo "$TMUX_PANE" > "$HOME/main"
     tmux -S "$MALLEE_MUX_TMUX_SOCKET" set-option -p -t "$TMUX_PANE" @mallee_state busy
@@ -89,6 +92,8 @@ sleep 60
     t.expect("Check search")
     wait_for(lambda: (home / "main").exists() and (home / "main").read_text().startswith("%"), True)
     env = dict(environment(home), TMUX_PANE=(home / "main").read_text().strip())
+    inspect = ["tmux", "-S", env["MALLEE_MUX_TMUX_SOCKET"], "display", "-pt", env["TMUX_PANE"], "#{@mallee_conv}"]
+    wait_for(lambda: subprocess.check_output(inspect, env=env, text=True).strip(), session)
     subprocess.run([BIN, "sub", "start", "claude", "--name", "search-tests", "Review cases"], env=env, cwd=repo, check=True, capture_output=True, timeout=15)
     t.expect("search-tests")
     t.tmux("resize-window", "-t", t.target, "-x", "46", "-y", "18")
@@ -101,9 +106,26 @@ sleep 60
     subprocess.run([BIN, "sub", "rename", "search-tests", name], env=env, cwd=repo, check=True, timeout=5)
     screen = t.expect(name + " asks", absent="search-tests")
     assert name in screen.splitlines()[0] and screen.count("Which cases?") == 1, screen
+    assert "Check search" not in screen, screen
     t.keys("C-s")
     assert name in t.expect("agents  2").splitlines()[4].split("│")[-1]
     print("PASS  live rename in the sidebar, 46-column header, question and drawer")
+    t.keys("Escape")
+    t.expect("Which cases?", absent="agents  2")
+    subprocess.run([BIN, "sub", "answer", name, "1"], env=env, cwd=repo, check=True, timeout=10)
+    t.expect(name, absent="Which cases?")
+    (home / "bin/codex").write_text('#!/bin/sh\necho "? for shortcuts"\nwhile read line; do echo "$line" >> "$HOME/codex.log"; done\n')
+    t.keys("/harness codex", "Enter")
+    t.expect("starts with what")
+    t.keys("Continue now", "Enter")
+    log = home / "codex.log"
+    wait_for(lambda: log.exists() and "Continue now" in log.read_text(), True)
+    row, = json.loads(subprocess.check_output([BIN, "sub", "list", "--json"], env=env, cwd=repo, timeout=10))
+    assert (row["name"], row["agent"], row["task"]) == (name, "codex", "Review cases"), row
+    subprocess.run([BIN, "sub", "ask", name, "Still here"], env=env, cwd=repo, check=True, timeout=10)
+    wait_for(lambda: "Still here" in log.read_text(), True)
+    t.expect(name)
+    print("PASS  /harness keeps the renamed child under its parent and routes to the new agent")
 
 
 def failed_sub(root):

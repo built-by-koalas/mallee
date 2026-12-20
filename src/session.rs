@@ -1964,6 +1964,10 @@ impl Session {
         if agent == self.agent {
             return self.note = format!("already with {agent}: /model switches its model");
         }
+        // A harness switch starts a local agent and passes it a local handoff file.
+        if !self.home() && !mux::tagged(&self.pane(), "machine").is_empty() {
+            return self.note = "Use mallee sub pass to hand work from a remote agent to another sub".into();
+        }
         if self.working() {
             return self.note = format!("{} is at work: esc stops it, then switch", self.agent);
         }
@@ -2532,9 +2536,16 @@ impl Session {
         if let Some(Warm::Ready(.., pane)) = self.warm.take() {
             mux::close(&pane);
         }
+        let result = result.and_then(|pane| {
+            if let Some((old, _)) = &s.replaces {
+                sub::replace(old, &pane, &s.model).inspect_err(|_| mux::close(&pane))?;
+            }
+            Ok(pane)
+        });
         let pane = match result {
             Ok(pane) => pane,
             Err(e) => {
+                if s.replaces.is_some() { self.agent = self.target().agent; }
                 self.pending = None;
                 self.hand_started = None;
                 self.handed.clear();
@@ -2558,12 +2569,9 @@ impl Session {
                 _ => return self.note = "Could not open the new koala. Check the koala list.".into(),
             }
         }
-        if let Some((old, note)) = &s.replaces {
-            mux::close(old);
-            if !note.is_empty() {
-                let from = std::mem::replace(&mut self.agent, s.agent.clone());
-                self.band(from, note);
-            }
+        if let Some((_, note)) = &s.replaces && !note.is_empty() {
+            let from = std::mem::replace(&mut self.agent, s.agent.clone());
+            self.band(from, note);
         }
         if s.replaces.is_some() || (s.conv.is_none() && !self.before.is_empty()) {
             self.live_from = Some(now() - 2);
@@ -2576,6 +2584,8 @@ impl Session {
         self.note.clear();
         self.retarget(pane);
         if let Some(c) = s.conv {
+            // A resumed thread bypasses look(). Keep its title and turns out of other panes.
+            mux::tag(&self.pane(), "conv", &c.id);
             let head = head(c, &[]);
             self.found(head);
         }
@@ -2650,6 +2660,7 @@ impl Session {
         self.note = format!("starting {}…", self.agent);
         self.hand_started = Some(Instant::now());
         let old = self.pane();
+        let cwd = if !h.fork && !old.is_empty() && !mux::tagged(&old, "parent").is_empty() { mux::cwd(&old) } else { String::new() };
         // the band is up already: no second one
         self.starting = Some(Starting {
             agent: self.agent.clone(),
@@ -2659,7 +2670,7 @@ impl Session {
             replaces: (!h.fork && !old.is_empty()).then(|| (old, String::new())),
             conv: None,
         });
-        launch(root, self.agent.clone(), self.in_project(agents::argv(&self.agent, &self.model, &self.effort, &[])), self.tx.clone());
+        launch(if cwd.is_empty() { root } else { cwd }, self.agent.clone(), self.in_project(agents::argv(&self.agent, &self.model, &self.effort, &[])), self.tx.clone());
     }
 }
 

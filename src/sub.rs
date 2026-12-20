@@ -236,6 +236,36 @@ fn assign(p: &mux::Pane, task: &str) -> Result<(), String> {
     Ok(())
 }
 
+// The watcher discovers a sub by its parent. Publish that label last.
+fn publish(pane: &str, name: &str, parent: &str) -> Result<(), String> {
+    names::set(pane, name)?;
+    mux::tag(pane, "parent", parent);
+    if tag(pane, "parent") == parent { Ok(()) } else { Err(format!("could not attach {name} to its parent")) }
+}
+
+/// A TUI handoff changes the agent and its pane, but keeps its place in the tree.
+pub(crate) fn replace(old: &str, new: &str, model: &str) -> Result<(), String> {
+    let _claim = names::lock()?;
+    let panes = mux::try_all_panes()?;
+    if let Some(p) = panes.iter().find(|p| p.id == old && !p.parent.is_empty()) {
+        for key in ["from", "from_name", "forked", "base"] {
+            let value = tag(old, key);
+            if !value.is_empty() { mux::tag(new, key, &value); }
+        }
+        for (k, v) in [("space", p.session.as_str()), ("worktree", &p.worktree), ("branch", &p.branch), ("task", &p.task), ("model", model)] {
+            if !v.is_empty() { mux::tag(new, k, v); }
+        }
+        mux::tag(new, "since", &now().to_string());
+        mux::tag(new, "sent", &now().to_string());
+        publish(new, &p.name, &p.parent)?;
+    }
+    for child in panes.iter().filter(|p| p.parent == old) {
+        mux::tag(&child.id, "parent", new);
+    }
+    mux::close(old);
+    Ok(())
+}
+
 /// The subs of the agent running this (every sub, run from no agent's pane).
 fn mine(root: &str) -> Vec<mux::Pane> {
     let me = me();
