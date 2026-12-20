@@ -22,8 +22,9 @@ for teams. The same list, with what shipped, is the timeline at [mllee.dev/chang
 - **mallee design.** A canvas page, like notes. A design is a light `.mled` file of plain HTML and CSS,
   kept beside the notes in the git folder. Agents edit it directly, see it with `mallee design shot`, and
   answer comments pinned to elements. Shipped: the `.mled` format and its storage (#2), the commands
-  for agents, `shot`, `comments` and `reply` (#3), and the canvas page with frames drawn live and
-  comments pinned to elements (#4); its toolbar is next.
+  for agents, `shot`, `comments` and `reply` (#3), and the canvas page: frames drawn live, comments
+  pinned to elements, and a toolbar to select, edit text, add frames and copy as HTML, with which agent is
+  editing which frame (#4).
 - **Notes, further**, in the same quiet design. Shipped: the minimal look, comments inline under their
   line, and a bar when an agent saves a newer version while you read (#1).
 - **Claude's plans in mallee.** Shipped (#33): a plan Claude puts up for review shows beside the
