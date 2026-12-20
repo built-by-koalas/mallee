@@ -220,20 +220,20 @@ struct Feed {
     unread: Option<u64>,
     previous: Option<Vec<Arc<Entry>>>,
     turns: BTreeMap<u64, Arc<Entry>>,
-    watching: HashSet<u64>,
+    watching: BTreeMap<u64, Option<readers::SubFile>>,
 }
 
 impl Feed {
     fn new(conv: Conversation, bytes: u64) -> Self {
         let (follower, unread) = Follower::from_end(conv.clone(), bytes);
-        Self { conv, follower, unread, previous: None, turns: BTreeMap::new(), watching: HashSet::new() }
+        Self { conv, follower, unread, previous: None, turns: BTreeMap::new(), watching: BTreeMap::new() }
     }
 
     fn poll(&mut self, near_top: bool) -> Option<Document> {
         let (mut fresh, keep_through) = self.follower.changes_with_truncation();
         if let Some(last) = keep_through {
             self.turns.retain(|&n, _| n <= last);
-            self.watching.retain(|&n| n <= last);
+            self.watching.retain(|&n, _| n <= last);
             if last == 0 {
                 self.previous = None;
                 self.unread = None;
@@ -247,15 +247,20 @@ impl Feed {
         }
         // A child can answer or make progress without another byte in the parent's transcript.
         let mut changed = keep_through.is_some() || !fresh.is_empty();
-        self.watching.retain(|n| {
+        self.watching.retain(|n, version| {
             let entry = self.turns.get_mut(n).unwrap();
+            let now = readers::SubFile::watch(&entry.turn);
+            if now.is_some() && now == *version {
+                return true;
+            }
+            *version = now;
             let (own, running) = readers::sub_thread(&entry.turn);
             let line = sub_line(&entry.turn, entry.agent, &own, running);
             if line != entry.subs[0] {
                 Arc::make_mut(entry).subs[0] = line;
                 changed = true;
             }
-            running
+            running || version.is_some()
         });
         if !changed {
             return None;
@@ -279,13 +284,15 @@ impl Feed {
             self.previous = Some(previous);
         }
         for t in fresh {
+            // Take the stamp before the read so a concurrent child write is picked up next time.
+            let version = if t.kind == "sub" { readers::SubFile::watch(&t) } else { None };
             let entry = Entry::new(t, self.conv.agent);
             let n = entry.turn.n;
             if entry.turn.kind == "sub"
                 && !entry.turn.note.is_empty()
-                && matches!(entry.subs[0].state, SubState::Working(_) | SubState::Asks(_))
+                && (version.is_some() || matches!(entry.subs[0].state, SubState::Working(_) | SubState::Asks(_)))
             {
-                self.watching.insert(n);
+                self.watching.insert(n, version);
             } else {
                 self.watching.remove(&n);
             }
@@ -1420,6 +1427,34 @@ mod tests {
         assert_eq!(kind(&reply), Some(Kind::Marker));
         reply.question = 1;
         assert_eq!(kind(&reply), None);
+    }
+
+    #[test]
+    fn a_quiet_child_can_reply_without_another_parent_write() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("mallee-doc-sub-{}", std::process::id()));
+        let file = root.join("parent.jsonl");
+        let dir = root.join("parent/subagents");
+        std::fs::create_dir_all(&dir).unwrap();
+        let call = r#"{"type":"tool_use","id":"quiet-child","name":"Agent","input":{"description":"Check"}}"#;
+        let message = |part: &str| format!("{{\"type\":\"assistant\",\"message\":{{\"content\":[{part}]}}}}\n");
+        std::fs::write(&file, message(call)).unwrap();
+        std::fs::write(dir.join("agent.meta.json"), r#"{"toolUseId":"quiet-child"}"#).unwrap();
+        let mut feed = Feed::new(Conversation { agent: "claude", file, ..Default::default() }, PAGE);
+        let state = |feed: &mut Feed| feed.poll(false).unwrap().entries[0].subs[0].state.clone();
+        assert_eq!(state(&mut feed), SubState::Done);
+        assert!(feed.poll(false).is_none());
+        let mut child = std::fs::File::create(dir.join("agent.jsonl")).unwrap();
+        let read = r#"{"type":"tool_use","id":"r","name":"Read","input":{"file_path":"a.rs"}}"#;
+        child.write_all(message(read).as_bytes()).unwrap();
+        assert_eq!(state(&mut feed), SubState::Working(1));
+        child.set_modified(std::time::SystemTime::now() - Duration::from_secs(121)).unwrap();
+        assert_eq!(state(&mut feed), SubState::Done);
+        let reply = r#"{"type":"tool_use","name":"SubagentHandback","input":{"message":"Passed."}}"#;
+        child.write_all(message(reply).as_bytes()).unwrap();
+        assert_eq!(state(&mut feed), SubState::Replied("Passed.".into()));
+        assert!(feed.poll(false).is_none());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
