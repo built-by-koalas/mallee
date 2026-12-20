@@ -5699,6 +5699,7 @@ mallee [agent] [--here] [--model <m>] [--effort <e>] [--say <words>]  ·  mallee
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
+    mallee::init_cli();
     // and hand freed pages back at once, not 10 ms later at its next busy moment: opening a long thread
     // left 20 MB it no longer used held. ponytail: option 15 is mi_option_purge_delay in the mimalloc v2
     // that libmimalloc-sys 0.1.49 builds; look again when it moves
@@ -5733,7 +5734,6 @@ fn main() {
             Err(e) => { eprintln!("mallee review: {e}"); std::process::exit(1) }
         }
     }
-    let _ = mallee::executable();
     trace("began");
     if let Err(e) = run() {
         eprintln!("{e}");

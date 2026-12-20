@@ -182,13 +182,13 @@ fn cli_dir() -> Option<std::path::PathBuf> {
     use sha2::{Digest, Sha256};
     use std::os::unix::fs::{DirBuilderExt, symlink};
     let home = std::path::PathBuf::from(std::env::var_os("HOME")?);
-    let exe = crate::executable().ok()?;
+    let exe = crate::CLI.get()?;
     if !home.is_absolute() { return None; }
     let id = Sha256::digest(exe.as_os_str().as_encoded_bytes());
     let dir = home.join(".cache/mallee/cli").join(crate::hex(&id));
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).ok()?;
     let link = dir.join("mallee");
-    (symlink(&exe, &link).is_ok() || link.read_link().ok()? == exe).then_some(dir)
+    (symlink(exe, &link).is_ok() || link.read_link().ok()? == *exe).then_some(dir)
 }
 
 /// Starts an agent in a new terminal of the worktree's, in `cwd`: which terminal it is in.

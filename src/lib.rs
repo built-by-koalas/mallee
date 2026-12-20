@@ -65,15 +65,16 @@ pub(crate) fn data_dir() -> std::path::PathBuf {
     data.join("mallee")
 }
 
-/// Resolve once, before a running Mallee can be replaced by an upgrade.
+static CLI: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Only the CLI can put itself on an agent's PATH. Resolve it before an upgrade replaces it.
 /// On Linux a later current_exe() would name an unlaunchable "… (deleted)".
+pub fn init_cli() {
+    if let Ok(path) = std::env::current_exe() { let _ = CLI.set(path); }
+}
+
 pub fn executable() -> std::io::Result<std::path::PathBuf> {
-    static EXE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-    if let Some(path) = EXE.get() {
-        return Ok(path.clone());
-    }
-    let path = std::env::current_exe()?;
-    Ok(EXE.get_or_init(|| path).clone())
+    CLI.get().cloned().map_or_else(std::env::current_exe, Ok)
 }
 
 /// Bytes as lowercase hex: names of files and sessions made from a hash.
