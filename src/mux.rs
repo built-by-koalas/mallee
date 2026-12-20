@@ -186,6 +186,9 @@ pub fn open(root: &str, cwd: &str, agent: &str, argv: &[String]) -> Result<Strin
 /// Starts an agent in a new terminal, in `cwd`, counted among the agents of `root`'s worktree.
 pub use open as open_in;
 
+/// A helper being replaced is neither addressable nor a top-level koala.
+pub(crate) const SWITCHING: &str = ":switching:";
+
 pub(crate) fn open_with_parent(root: &str, cwd: &str, agent: &str, argv: &[String], sub: Option<(&str, &str)>) -> Result<String, String> {
     let mux = under();
     let space = tmux::session(root);
@@ -210,7 +213,7 @@ pub(crate) fn open_with_parent(root: &str, cwd: &str, agent: &str, argv: &[Strin
     let mut labels: Vec<(&str, &str)> = vec![("mallee", "1"), (&started, "1"), (&space_key, &space)];
     // Never publish a sub as a top-level agent, even between tmux label writes.
     if let Some((parent, name)) = sub {
-        labels.push((&name_key, name));
+        if !name.is_empty() { labels.push((&name_key, name)); }
         labels.push((&parent_key, parent));
     }
     labels.push((&agent_key, agent));
@@ -273,7 +276,7 @@ fn codex_reaches(socket: &str) -> Vec<String> {
 
 /// The agents' terminals of this worktree.
 pub fn panes(root: &str) -> Vec<Pane> {
-    listed(Some(&tmux::session(root))).unwrap_or_default()
+    listed(Some(&tmux::session(root)), None).unwrap_or_default()
 }
 
 /// The agents' terminals of every worktree.
@@ -283,10 +286,10 @@ pub fn all_panes() -> Vec<Pane> {
 
 /// A failed listing cannot establish that a name is free.
 pub(crate) fn try_all_panes() -> Result<Vec<Pane>, String> {
-    listed(None)
+    listed(None, None)
 }
 
-fn listed(session: Option<&str>) -> Result<Vec<Pane>, String> {
+pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result<Vec<Pane>, String> {
     let mux = under();
     // Keep task last: a headline may itself contain a tab.
     let names = ["agent", "conv", "state", "parent", "follower", "session", "space", "worktree", "started", "machine", "since", "model", "effort", "name", "branch", "from", "task"].map(key);
@@ -304,6 +307,8 @@ fn listed(session: Option<&str>) -> Result<Vec<Pane>, String> {
             let space = l(6);
             let space = if space.is_empty() { p.place.clone() } else { space };
             if session.is_some_and(|s| s != space) { return None; }
+            let parent = l(3);
+            if parent == SWITCHING && replacement != Some(&p.id) { return None; }
             let terminal = if mux == Mux::Tmux && p.place.starts_with("mallee-") && l(8).is_empty() {
                 if p.place.starts_with("mallee-job-") { return None; }
                 Some(tmux::terminal(&p.id)?)
@@ -327,7 +332,7 @@ fn listed(session: Option<&str>) -> Result<Vec<Pane>, String> {
                 conv: if terminal.is_some() { String::new() } else { l(1) },
                 state: terminal.as_ref().map_or_else(|| l(2), |sh| sh.state.clone()),
                 watched: p.watched,
-                parent: l(3),
+                parent,
                 name: l(13),
                 branch: l(14),
                 from: l(15),

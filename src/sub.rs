@@ -260,7 +260,7 @@ pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str) -> Result<(
     let roots: Vec<String> = serde_json::from_str(&assigned).unwrap_or_else(|_| vec![root.into()]);
     let boards: Vec<_> = roots.iter().map(|r| crate::board::file(r)).collect();
     let _claim = names::lock()?;
-    let panes = mux::try_all_panes()?;
+    let panes = mux::listed(None, Some(new))?;
     let p = panes.iter().find(|p| p.id == old).ok_or("the original agent stopped during the switch")?;
     if !p.parent.is_empty() {
         let next = panes.iter().find(|p| p.id == new).ok_or("the new agent stopped during the switch")?;
@@ -275,10 +275,10 @@ pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str) -> Result<(
         mux::tag(new, "since", &now().to_string());
         mux::tag(new, "sent", &now().to_string());
         // Only one pane should answer to the name, even while the two overlap.
-        mux::untag(old, "parent");
-        if !tag(old, "parent").is_empty() { return Err(format!("could not detach {}", p.name)); }
+        mux::tag(old, "parent", mux::SWITCHING);
+        if tag(old, "parent") != mux::SWITCHING { return Err(format!("could not detach {}", p.name)); }
         if let Err(e) = publish(new, &p.name, &p.parent).and_then(|()| crate::board::handoff(&boards, p, next)) {
-            mux::untag(new, "parent");
+            mux::tag(new, "parent", mux::SWITCHING);
             mux::tag(old, "parent", &p.parent);
             return Err(e);
         }

@@ -908,13 +908,18 @@ pub fn launch(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>) {
 }
 
 pub fn launch_as(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, done: fn(Result<String, String>) -> Msg) {
+    launch_pane(root, agent, argv, tx, done, false);
+}
+
+fn launch_pane(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, done: fn(Result<String, String>) -> Msg, replacing_sub: bool) {
     thread::spawn(move || {
         // A missing command can exit before tmux labels the pane, leaving checkout switches waiting for readiness.
         if mux::under() == mallee_mux::Mux::Tmux && agents::AGENTS.contains(&agent.as_str()) && agents::found(&agent) == Ok(false) {
             let _ = tx.send(done(Err(format!("{agent} is not installed here"))));
             return;
         }
-        let result = mux::open(&root, &root, &agent, &argv).and_then(|pane| {
+        let sub = replacing_sub.then_some((mux::SWITCHING, ""));
+        let result = mux::open_with_parent(&root, &root, &agent, &argv, sub).and_then(|pane| {
             // this mallee's from the start: no other mallee opened meanwhile takes it
             if !mux::claim(&pane, None)? { return Err("This agent already has a chat open.".into()); }
             crate::trace("agent opened");
@@ -1804,11 +1809,12 @@ impl Session {
     }
     /// A replacement helper starts in the old helper's checkout, even from koala's tab.
     fn launch_next(&mut self, start: Starting, argv: Vec<String>) {
-        let cwd = start.replaces.as_ref().filter(|(p, _)| !mux::tagged(p, "parent").is_empty())
-            .map(|(p, _)| mux::cwd(p)).filter(|cwd| !cwd.is_empty()).unwrap_or_else(|| self.root.to_string_lossy().into_owned());
+        let sub = start.replaces.as_ref().filter(|(p, _)| !mux::tagged(p, "parent").is_empty());
+        let cwd = sub.map(|(p, _)| mux::cwd(p)).filter(|cwd| !cwd.is_empty()).unwrap_or_else(|| self.root.to_string_lossy().into_owned());
+        let replacing_sub = sub.is_some();
         self.starting = Some(start);
         self.hand_started = Some(Instant::now());
-        launch(cwd, self.agent.clone(), self.in_project(argv), self.tx.clone());
+        launch_pane(cwd, self.agent.clone(), self.in_project(argv), self.tx.clone(), Msg::Started, replacing_sub);
     }
 
     /// The agent started again on its conversation with argv, in place of its pane.

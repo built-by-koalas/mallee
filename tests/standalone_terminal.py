@@ -118,8 +118,11 @@ sleep 60
     def sub(*args, cwd=project, pane=env["TMUX_PANE"]):
         return subprocess.check_output([BIN, "sub", *args], env=dict(env, TMUX_PANE=pane), cwd=cwd, text=True, timeout=15)
 
-    inspect = ["tmux", "-S", env["MALLEE_MUX_TMUX_SOCKET"], "display", "-pt", env["TMUX_PANE"], "#{@mallee_conv}"]
-    wait_for(lambda: subprocess.check_output(inspect, env=env, text=True).strip(), session)
+    def tag(pane, key):
+        return subprocess.check_output(["tmux", "-S", env["MALLEE_MUX_TMUX_SOCKET"], "display", "-pt", pane,
+                                        "#{@mallee_" + key + "}"], env=env, text=True).strip()
+
+    wait_for(lambda: tag(env["TMUX_PANE"], "conv"), session)
     sub("start", "claude", "--name", "search-tests", "Review cases")
     t.expect("search-tests")
     t.tmux("resize-window", "-t", t.target, "-x", "46", "-y", "18")
@@ -145,10 +148,23 @@ sleep 60
     sub("board", "take", "1", cwd=repo, pane="%" + old["id"][1:])
     sub("board", "add", "Review cases")
     sub("board", "give", "1", name)
-    (home / "bin/codex").write_text('#!/bin/sh\necho "? for shortcuts"\nwhile read line; do echo "$line" >> "$HOME/codex.log"; done\n')
+    (home / "bin/codex").write_text(r'''#!/bin/sh
+echo "$TMUX_PANE" > "$HOME/replacement"
+while ! test -f "$HOME/ready"; do sleep .05; done
+echo "? for shortcuts"
+while read line; do echo "$line" >> "$HOME/codex.log"; done
+''')
     t.keys("/harness codex", "Enter")
     t.expect("starts with what")
     t.keys("Continue now", "Enter")
+    # A pending helper must be invisible both to phone discovery and to sub commands.
+    replacement = home / "replacement"
+    wait_for(lambda: replacement.exists() and replacement.read_text().startswith("%"), True)
+    pending = replacement.read_text().strip()
+    wait_for(lambda: tag(pending, "agent"), "codex")
+    assert tag(pending, "parent")
+    assert [p["id"] for p in json.loads(sub("list", "--all", "--json"))] == [old["id"]]
+    (home / "ready").touch()
     log = home / "codex.log"
     wait_for(lambda: log.exists() and "Continue now" in log.read_text(), True)
     row, = json.loads(sub("list", "--json"))
