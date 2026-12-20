@@ -12,7 +12,6 @@ struct Exchange: Identifiable {
         // The terminal strips the backticks around inline code in the saved reply.
         return text == writing || text.lazy.filter { $0 != "`" }.elementsEqual(writing)
     }
-
 }
 
 extension Transcript {
@@ -38,27 +37,5 @@ extension Transcript {
             }
         }
         return result
-    }
-}
-
-struct PullRequest: Equatable {
-    let url: URL
-    let number: String
-    let title: String
-    let detail: String
-    let sentence: String?
-
-    // Keep koala's surrounding sentence. Only a GitHub pull URL can become a card.
-    init?(_ line: String) {
-        guard line.utf8.count <= 2048, line.contains("https://github.com/") else { return nil }
-        let pattern = #/(?:\[([^\[\]]+)\]\()?(https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([0-9]+))\)?(?=$|[\s,.!?])(?: · (.+))?/#
-        guard let match = line.firstMatch(of: pattern), let url = URL(string: String(match.2)) else { return nil }
-        self.url = url
-        number = "#" + match.4
-        title = match.1.map(String.init) ?? "Pull request \(number)"
-        detail = String(match.5 ?? match.3)
-        let context = line.replacingCharacters(in: match.range, with: "").trimmingCharacters(in: .whitespaces)
-        sentence = ["", "-", "*", "•"].contains(context) ? nil
-            : line.replacingCharacters(in: match.range, with: match.1.map(String.init) ?? number)
     }
 }

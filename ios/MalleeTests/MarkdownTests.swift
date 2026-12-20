@@ -1,0 +1,89 @@
+import Foundation
+import Testing
+@testable import Mallee
+
+// Abbreviated koala replies. Keep the original list nesting, table syntax and CLI examples.
+@Test func formatsKoalaBlocksAndInlines() async throws {
+    let doc = await Markdown.read("""
+        ## On the phone
+
+        - **Desktop** has `two` chats
+        - **Simulator**
+          - Read `main` safely
+          - Send *only* to a fake
+        - **Next** check links
+
+        > Keep the desktop open.
+
+        1. Connect
+        2. Read
+        """)
+    #expect(!doc.shortened)
+    let rows = doc.blocks.compactMap { block -> (AttributedString, Markdown.Style)? in
+        if case .text(let text, let style) = block { return (text, style) }
+        return nil
+    }
+    try #require(rows.count == 9)
+    #expect(rows[0].1.heading == 2)
+    #expect(rows[1].1.marker == "•" && rows[3].1.depth == 2 && rows[5].1.depth == 1)
+    #expect(String(rows[1].0.characters) == "Desktop has two chats")
+    #expect(rows[1].0.runs.contains { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true })
+    #expect(rows[1].0.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true })
+    #expect(rows[4].0.runs.contains { $0.inlinePresentationIntent?.contains(.emphasized) == true })
+    #expect(rows[6].1.quote && rows[8].1.marker == "2.")
+}
+
+@Test func preservesCodeAndTableCoordinates() async throws {
+    let doc = await Markdown.read("""
+        | # | Check |
+        |---|---|
+        | 1 | **Build** |
+        |   | `tests` |
+
+        ```sh
+        mallee show <file> --why "Read this"
+        mallee sub read <id>    # *literal*
+        ```
+        """)
+    try #require(doc.blocks.count == 2)
+    guard case .table(let rows) = doc.blocks[0], case .code(let language, let code) = doc.blocks[1] else {
+        Issue.record("Missing koala table or code")
+        return
+    }
+    #expect(rows.map { $0.map { String($0.characters) } } == [["#", "Check"], ["1", "Build"], ["", "tests"]])
+    #expect(language == "sh")
+    #expect(code == "mallee show <file> --why \"Read this\"\nmallee sub read <id>    # *literal*")
+}
+
+@Test func onlyWebLinksSurviveUntrustedReplies() async throws {
+    let doc = await Markdown.read("""
+        [build](https://example.org/build) http://example.com/test
+        [local](file:///tmp/example) [call](tel:123) [relative](/example) [bad](javascript:alert)
+        [phish](https://example.com@other.example.com/) ![photo](https://example.org/photo.png)
+        `https://github.com/org/project/pull/7` ![image](https://github.com/org/project/pull/8)
+        <b>text</b>
+
+        <img src="https://example.org/image.png">
+
+        <script>fetch("https://example.org")</script>
+        """)
+    try #require(doc.blocks.count == 1)
+    guard case .text(let text, _) = doc.blocks.first else { Issue.record("Missing paragraph"); return }
+    #expect(text.runs.compactMap { $0.link?.absoluteString } == ["https://example.org/build", "http://example.com/test"])
+    #expect(text.runs.allSatisfy { $0.imageURL == nil })
+    let plain = String(text.characters)
+    #expect(plain.contains("photo") && plain.contains("text") && !plain.contains("<") && !plain.contains("fetch"))
+}
+
+@Test func boundsTextAndLayoutCost() async throws {
+    let long = await Markdown.read(String(repeating: "🐨", count: 500_000))
+    #expect(long.shortened)
+    guard case .text(let text, _) = long.blocks.first else { Issue.record("Missing bounded prefix"); return }
+    #expect(text.utf8.count == 32_768)
+    let many = await Markdown.read(String(repeating: "- x\n", count: 500))
+    #expect(many.shortened && many.blocks.count <= 160)
+    let table = await Markdown.read("| A | B |\n|---|---|\n" + String(repeating: "| x | y |\n", count: 100))
+    #expect(table.shortened)
+    guard case .table(let rows) = table.blocks.first else { Issue.record("Missing bounded table"); return }
+    #expect(rows.count == 64)
+}

@@ -97,7 +97,7 @@ private func stateOf(_ target: KoalaTarget, busy: Bool = false, asks: Question? 
     }
 }
 
-@Test func sixRealAgentReadersPreserveToolsQuestionsAndPRs() throws {
+@Test func sixRealAgentReadersPreserveToolsQuestionsAndPRs() async throws {
     struct Sample: Decodable { let agent: String; let turns: [Turn] }
     let url = try #require(Bundle(for: TestResources.self).url(forResource: "agents", withExtension: "json"))
     let samples = try JSONDecoder().decode([Sample].self, from: Data(contentsOf: url))
@@ -109,7 +109,12 @@ private func stateOf(_ target: KoalaTarget, busy: Bool = false, asks: Question? 
         let exchange = try #require(transcript.exchanges.first)
         #expect(exchange.prompt == "How is the build?")
         #expect(exchange.steps.map(\.kind) == ["tool"])
-        #expect(exchange.replies.contains { PullRequest($0.text)?.number == "#51" })
+        let reply = try #require(exchange.replies.first { $0.kind == "said" })
+        let markdown = await Markdown.read(reply.text)
+        #expect(markdown.blocks.contains { block in
+            if case .pull(let pr) = block { return pr.number == "#51" }
+            return false
+        })
         if sample.agent == "claude" {
             #expect(exchange.replies.map(\.kind) == ["said", "question", "answer"])
             #expect(exchange.replies.last?.question == exchange.replies[1].n)
@@ -247,18 +252,22 @@ private func stateOf(_ target: KoalaTarget, busy: Bool = false, asks: Question? 
 }
 
 @Test func githubPullCardsRetainTheSurroundingText() throws {
+    func card(_ line: String) -> PullRequest? {
+        guard let parsed = try? AttributedString(markdown: line) else { return nil }
+        return PullRequest(parsed)
+    }
     let url = "https://github.com/built-by-koalas/mallee/pull/50"
-    let pull = try #require(PullRequest("[Plans](\(url)) · CI passed"))
+    let pull = try #require(card("[Plans](\(url)) · CI passed"))
     #expect(pull.title == "Plans" && pull.detail == "CI passed" && pull.number == "#50")
     #expect(pull.url.absoluteString == url && pull.sentence == nil)
-    #expect(PullRequest("Review \(url) today.")?.sentence == "Review #50 today.")
-    #expect(PullRequest("See [the fix](\(url)).")?.sentence == "See the fix.")
-    #expect(PullRequest("https://github.com.invalid/a/b/pull/50") == nil)
-    #expect(PullRequest(url + "foo") == nil)
-    #expect(PullRequest("file:///tmp/review") == nil)
-    #expect(PullRequest(String(repeating: "[", count: 2048) + url) == nil)
-    #expect(PullRequest(String(repeating: "🐨", count: 512) + url) == nil)
-    #expect(PullRequest("[noise [Plans](\(url))")?.title == "Plans")
+    #expect(card("Review \(url) today.")?.sentence.map { String($0.characters) } == "Review #50 today.")
+    #expect(card("See [the fix](\(url)).")?.sentence.map { String($0.characters) } == "See the fix.")
+    #expect(card("https://github.com.invalid/a/b/pull/50") == nil)
+    #expect(card(url + "foo") == nil)
+    #expect(card("file:///tmp/review") == nil)
+    #expect(card(String(repeating: "[", count: 2048) + url) == nil)
+    #expect(card(String(repeating: "🐨", count: 512) + url) == nil)
+    #expect(card("[noise [Plans](\(url))")?.title == "Plans")
 }
 
 @Test func simultaneousQuestionsPairByNumberAndCommandsKeepTheirOutput() throws {

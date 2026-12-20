@@ -36,6 +36,8 @@ Review the full question, choose an answer, then tap **Send answer** or **Cancel
 
 The phone saves the machine, pinned fingerprint and conversation address. Drafts stay in memory per conversation. Leaving the app disconnects SSH and keeps the agents running. A second phone connection retries for up to 47 seconds. Mallee releases the previous connection’s lease 45 seconds after the last ping. If delivery is uncertain, check the chat before using **Restore**. Reconnecting never resends messages automatically.
 
+Replies support Markdown, including scrollable tables and code. Tap **Copy** to copy a code block. Web links show the destination for review before opening. Images are never fetched and HTML is not rendered. The phone limits formatting and shows a notice when a long reply is shortened. The full transcript remains on the machine.
+
 ## Check
 
 From the repository root, with the iOS 26.3.1 runtime installed, run
