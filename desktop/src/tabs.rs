@@ -1,0 +1,238 @@
+use crate::{Shell, Theme, ThreadKey, ThreadView};
+use gpui::{Context, Div, EventEmitter, ScrollHandle, div, prelude::*, px};
+use std::path::PathBuf;
+
+/// The thread is always at index zero. Only these tabs can be opened or closed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Tab {
+    File(PathBuf),
+    Diff(PathBuf),
+    Terminal(String),
+    Note(String),
+    Design(String),
+    Preview(Option<u16>),
+}
+
+impl EventEmitter<Tab> for ThreadView {}
+
+impl Tab {
+    pub fn label(&self) -> String {
+        match self {
+            Self::File(path) | Self::Diff(path) => path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            Self::Terminal(name) | Self::Note(name) | Self::Design(name) => name.clone(),
+            Self::Preview(Some(port)) => format!("localhost:{port}"),
+            Self::Preview(None) => "localhost".into(),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Tabs {
+    pub other: Vec<Tab>,
+    pub active: usize,
+    pub scroll: ScrollHandle,
+}
+
+impl Tabs {
+    fn overflow_index(&self) -> Option<usize> {
+        self.active.checked_sub(1)
+    }
+
+    fn activate(&mut self, index: usize) {
+        if index <= self.other.len() {
+            self.active = index;
+            if let Some(i) = self.overflow_index() {
+                self.scroll.scroll_to_item(i);
+            }
+        }
+    }
+
+    fn open(&mut self, tab: Tab) {
+        let i = self
+            .other
+            .iter()
+            .position(|t| t == &tab)
+            .unwrap_or_else(|| {
+                self.other.push(tab);
+                self.other.len() - 1
+            });
+        self.activate(i + 1);
+    }
+
+    fn close(&mut self) {
+        if let Some(i) = self.overflow_index() {
+            self.other.remove(i);
+            self.activate(self.active.min(self.other.len()));
+        }
+    }
+}
+
+impl Shell {
+    pub(super) fn follow_tabs(&mut self, key: Option<&ThreadKey>) {
+        // A pane selected before its first turn acquires a transcript key on refresh.
+        if let (Some(old @ ThreadKey::Pane(_)), Some(new @ ThreadKey::Transcript(..))) =
+            (&self.selected, key)
+            && self.thread().is_some()
+            && let Some(tabs) = self.tabs.remove(old)
+        {
+            self.tabs.entry(new.clone()).or_insert(tabs);
+        }
+    }
+
+    pub(super) fn current_tabs(&self) -> Option<&Tabs> {
+        self.tabs.get(self.selected.as_ref()?)
+    }
+
+    pub(super) fn active_tab(&self) -> Option<&Tab> {
+        let tabs = self.current_tabs()?;
+        tabs.other.get(tabs.overflow_index()?)
+    }
+
+    pub(super) fn open_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        if let Some(key) = self.selected.clone() {
+            self.tabs.entry(key).or_default().open(tab);
+            self.tab_changed(cx);
+        }
+    }
+
+    pub(super) fn activate_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(tabs) = self.selected.as_ref().and_then(|k| self.tabs.get_mut(k)) {
+            tabs.activate(index);
+        }
+        self.tab_changed(cx);
+    }
+
+    pub(super) fn close_tab(&mut self, cx: &mut Context<Self>) {
+        if let Some(tabs) = self.selected.as_ref().and_then(|k| self.tabs.get_mut(k)) {
+            tabs.close();
+        }
+        self.tab_changed(cx);
+    }
+
+    fn tab_changed(&mut self, cx: &mut Context<Self>) {
+        self.adding_tab = false;
+        if self.active_tab().is_none()
+            && let Some(doc) = &self.document
+        {
+            doc.update(cx, |v, cx| {
+                v.compose.focus_on_open = true;
+                cx.notify();
+            });
+        }
+        cx.notify();
+    }
+
+    pub(super) fn tab_content(&self, cx: &Context<Self>) -> Div {
+        let pane = div().flex_1().min_h_0().min_w_0();
+        if let Some(tab) = self.active_tab() {
+            return pane
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(cx.global::<Theme>().t3)
+                .child(tab.label());
+        }
+        pane.children(self.document.clone()).when(
+            self.selected.is_some() && self.document.is_none(),
+            |d| {
+                d.pt(px(36.))
+                    .text_center()
+                    .text_color(cx.global::<Theme>().t3)
+                    .child("No local transcript yet.")
+            },
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_tabs_after_the_thread_scroll_and_close() {
+        let mut tabs = Tabs::default();
+        tabs.close();
+        assert_eq!(tabs.overflow_index(), None);
+        let file = Tab::File("src/store.rs".into());
+        let diff = Tab::Diff("src/store.rs".into());
+        tabs.open(file.clone());
+        assert_eq!(tabs.overflow_index(), Some(0));
+        tabs.open(diff.clone());
+        tabs.open(Tab::File("tests/store.rs".into()));
+        assert_eq!(tabs.overflow_index(), Some(2));
+        tabs.open(file);
+        assert_eq!((tabs.active, tabs.other.len()), (1, 3));
+        tabs.activate(0);
+        tabs.close();
+        assert_eq!((tabs.overflow_index(), tabs.other.len()), (None, 3));
+        tabs.activate(1);
+        tabs.close();
+        assert_eq!(tabs.other[0], diff);
+        assert_eq!(tabs.overflow_index(), Some(0));
+        tabs.activate(2);
+        tabs.close();
+        assert_eq!(tabs.active, 1);
+        tabs.close();
+        assert_eq!(tabs.active, 0);
+    }
+
+    #[test]
+    fn resumed_threads_in_different_checkouts_keep_separate_tabs() {
+        let a = ThreadKey::Transcript("session".into(), "first.jsonl".into());
+        let b = ThreadKey::Transcript("session".into(), "copy.jsonl".into());
+        let mut shell = Shell::default();
+        let file = Tab::File("a.rs".into());
+        shell.tabs.entry(a.clone()).or_default().open(file.clone());
+        shell.selected = Some(b.clone());
+        assert_eq!(shell.active_tab(), None);
+        shell
+            .tabs
+            .entry(b)
+            .or_default()
+            .open(Tab::Preview(Some(5173)));
+        assert_eq!(shell.active_tab(), Some(&Tab::Preview(Some(5173))));
+        shell.selected = Some(a);
+        assert_eq!(shell.active_tab(), Some(&file));
+    }
+
+    #[test]
+    fn the_edited_name_and_diff_header_open_the_same_path_in_different_views() {
+        let file = std::env::temp_dir().join(format!("mallee-edits-{}.jsonl", std::process::id()));
+        std::fs::write(&file, concat!(
+            r#"{"type":"response_item","payload":{"type":"custom_tool_call","name":"apply_patch","call_id":"a","input":"*** Begin Patch\n*** Update File: src/store.rs\n@@\n-before\n+after\n*** End Patch"}}"#,
+            "\n",
+            r#"{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"a","output":"Exit code: 0"}}"#,
+        )).unwrap();
+        let mut app = gpui::TestAppContext::single();
+        app.set_global(Theme::dark());
+        let (view, cx) = app.add_window_view(|_, cx| {
+            ThreadView::new(
+                mallee::readers::Conversation {
+                    file: file.clone(),
+                    cwd: "/project/nested".into(),
+                    agent: "codex",
+                    ..Default::default()
+                },
+                cx,
+            )
+        });
+        let mut opened = cx.events::<Tab, _>(&view);
+        cx.simulate_resize(gpui::size(px(960.), px(640.)));
+        cx.run_until_parked();
+        let path = PathBuf::from("/project/nested/src/store.rs");
+        for (id, expected) in [
+            ("edit-file", Tab::File(path.clone())),
+            ("edit-diff", Tab::Diff(path)),
+        ] {
+            let bounds = cx.debug_bounds(id).unwrap();
+            cx.simulate_click(bounds.center(), Default::default());
+            cx.run_until_parked();
+            assert_eq!(opened.try_recv().unwrap(), expected);
+        }
+        std::fs::remove_file(file).unwrap();
+    }
+}

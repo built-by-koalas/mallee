@@ -1,4 +1,5 @@
 //! A conversation is one document. Only the visible blocks are laid out.
+use crate::tabs::Tab;
 use crate::{
     compose::{Compose, delivery},
     icons::agent_icon,
@@ -688,6 +689,19 @@ impl ThreadView {
             }))
     }
 
+    fn file_link(&self, i: usize, name: &str, tab: Tab, cx: &Context<Self>) -> Stateful<Div> {
+        let (id, action) = if matches!(tab, Tab::Diff(_)) { ("edit-diff", "Open diff") } else { ("edit-file", "Open file") };
+        let focus = cx.global::<Theme>().tint_s;
+        div().id(format!("{id}-{i}-{name}")).debug_selector(|| id.into())
+            .role(Role::Link).aria_label(format!("{action} {name}")).focusable().tab_stop(true)
+            .cursor_pointer().hover(|s| s.underline()).focus_visible(move |s| s.bg(focus))
+            .min_w_0().truncate()
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.stop_propagation();
+                cx.emit(tab.clone());
+            }))
+    }
+
     fn fold(&self, i: usize, theme: &Theme, cx: &Context<Self>) -> Div {
         let block = &self.doc.blocks[i];
         let turns = self.doc.entries[block.range.clone()].iter().map(|e| &e.turn).collect::<Vec<_>>();
@@ -702,7 +716,15 @@ impl ThreadView {
                 .items_center()
                 .gap(px(6.))
                 .rounded(px(4.))
-                .child(div().min_w_0().truncate().child(title.styled(theme)))
+                .child(if block.kind == Kind::Edit && !t.file.is_empty() && let [range] = title.emphasis.as_slice() {
+                    let name = &title.text[range.clone()];
+                    div().flex().min_w_0().gap(px(4.))
+                        .child(title.text[..range.start].trim_end().to_owned())
+                        .child(self.file_link(i, name, Tab::File(self.cwd.join(&t.file)), cx).child(name.to_owned())
+                            .text_color(theme.t2).font_weight(FontWeight::MEDIUM))
+                } else {
+                    div().min_w_0().truncate().child(title.styled(theme))
+                })
                 .when(failed > 0, |d| {
                     d.child(div().flex_none().text_color(theme.fail).child(format!("· {failed} failed")))
                 })
@@ -727,6 +749,9 @@ impl ThreadView {
                     };
                     detail = detail
                         .child(div().py(px(2.)).text_color(if failed { theme.fail } else { theme.t2 }).child(label));
+                    for file in &turn.files {
+                        detail = detail.child(self.file_link(i, file, Tab::File(self.cwd.join(file)), cx).child(file.clone()));
+                    }
                     if !turn.output.is_empty() {
                         detail = detail.child(
                             div().font_family(self.mono).text_size(px(13.)).pb(px(6.)).child(turn.output.clone()),
@@ -831,7 +856,7 @@ fn header(kind: Kind, title: &str, theme: &Theme) -> Div {
 }
 
 impl ThreadView {
-    fn card(&self, head: Div, body: Div, theme: &Theme) -> Div {
+    fn card(&self, head: impl IntoElement, body: Div, theme: &Theme) -> Div {
         div()
             .rounded(px(8.))
             .border(px(0.5))
@@ -855,6 +880,11 @@ impl ThreadView {
             .when(t.truncated_patch_totals.is_some(), |d| d.child("truncated"))
             .child(div().text_color(theme.addt).child(format!("+{add}")))
             .child(div().text_color(theme.delt).child(format!("−{del}")));
+        let head = if t.file.is_empty() {
+            head.into_any_element()
+        } else {
+            self.file_link(i, file, Tab::Diff(self.cwd.join(&t.file)), cx).child(head).into_any_element()
+        };
         let key = (t.n, Detail::Diff);
         let open = self.open(key);
         let mut body = div();
@@ -864,7 +894,7 @@ impl ThreadView {
             let row = match row {
                 PatchLine::File(path) => {
                     lang = path.rsplit('.').next().unwrap_or("");
-                    div().px(px(12.)).text_color(theme.t2).child(path.to_string())
+                    div().px(px(12.)).text_color(theme.t2).child(self.file_link(i, path, Tab::Diff(self.cwd.join(path)), cx).child(path.to_string()))
                 }
                 PatchLine::Gap => div().pl(px(38.)).text_color(theme.t3).child("⋮"),
                 PatchLine::Line { number, sign, body } => {

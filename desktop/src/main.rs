@@ -29,6 +29,7 @@ mod catalog;
 mod compose;
 mod icons;
 mod sidebar;
+mod tabs;
 pub mod theme;
 mod thread;
 
@@ -41,6 +42,8 @@ struct Shell {
     selected: Option<ThreadKey>,
     document: Option<gpui::Entity<ThreadView>>,
     drafts: Vec<gpui::Entity<ThreadView>>,
+    tabs: HashMap<ThreadKey, tabs::Tabs>,
+    adding_tab: bool,
     tree: Option<Worktree>,
     tree_read: Option<gpui::Task<()>>,
     folded: HashSet<ThreadKey>,
@@ -162,12 +165,19 @@ impl Shell {
                         let doc = cx.new(|cx| ThreadView::new(t.head.conv.clone(), cx));
                         cx.subscribe(&doc, |_, _, _: &compose::StatusChanged, cx| cx.notify())
                             .detach();
+                        cx.subscribe(&doc, |shell, doc, tab: &tabs::Tab, cx| {
+                            if shell.document.as_ref() == Some(&doc) {
+                                shell.open_tab(tab.clone(), cx);
+                            }
+                        })
+                        .detach();
                         doc
                     });
                 doc.update(cx, |v, cx| v.reopen(t, cx));
                 doc
             });
         self.drafts = drafts;
+        self.follow_tabs(key.as_ref());
         self.selected = key;
         if let (Some(doc), Some(thread)) = (&self.document, self.thread()) {
             doc.update(cx, |view, cx| view.set_children(&thread.subs, cx));
@@ -319,18 +329,7 @@ impl Render for Shell {
                     .flex()
                     .flex_col()
                     .child(self.title_bar(cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .children(self.document.clone())
-                            .when(self.selected.is_some() && self.document.is_none(), |d| {
-                                d.pt(px(36.))
-                                    .text_center()
-                                    .text_color(theme.t3)
-                                    .child("No local transcript yet.")
-                            }),
-                    )
+                    .child(self.tab_content(cx))
                     .child(self.status_bar(cx)),
             )
     }
@@ -364,9 +363,15 @@ fn main() {
             ]);
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.on_action(|_: &Close, cx| {
-                if let Some(window) = cx.active_window() {
+                if let Some(window) = cx.active_window().and_then(|w| w.downcast::<Shell>()) {
                     window
-                        .update(cx, |_, window, _| window.remove_window())
+                        .update(cx, |shell, window, cx| {
+                            if shell.active_tab().is_some() {
+                                shell.close_tab(cx);
+                            } else if shell.current_tabs().is_none_or(|t| t.other.is_empty()) {
+                                window.remove_window();
+                            }
+                        })
                         .ok();
                 }
             });
