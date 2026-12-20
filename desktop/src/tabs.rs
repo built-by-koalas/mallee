@@ -1,6 +1,8 @@
 use crate::{Shell, Theme, ThreadKey, ThreadView};
-use gpui::{Context, Div, EventEmitter, ScrollHandle, div, prelude::*, px};
+use gpui::{Context, Div, EventEmitter, ScrollHandle, Window, div, prelude::*, px};
 use std::path::PathBuf;
+
+mod source;
 
 /// The thread is always at index zero. Only these tabs can be opened or closed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,9 +128,24 @@ impl Shell {
         cx.notify();
     }
 
-    pub(super) fn tab_content(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn tab_content(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let pane = div().flex_1().min_h_0().min_w_0();
         if let Some(tab) = self.active_tab() {
+            if let Tab::File(path) | Tab::Diff(path) = tab {
+                let Some((_, root)) = self.checkout() else {
+                    return pane
+                        .pt(px(36.))
+                        .text_center()
+                        .text_color(cx.global::<Theme>().t3)
+                        .child("No local checkout for this thread.");
+                };
+                // Only the visible file owns a read. Switching away drops its result and returning reads afresh.
+                let key = format!("source-{:?}-{root:?}-{tab:?}", self.selected);
+                let source = window.use_keyed_state(key, cx, |_, cx| {
+                    source::Source::new(root.into(), path.clone(), matches!(tab, Tab::Diff(_)), cx)
+                });
+                return pane.child(source);
+            }
             return pane
                 .flex()
                 .items_center()
@@ -206,6 +223,7 @@ mod tests {
             r#"{"type":"response_item","payload":{"type":"custom_tool_call","name":"apply_patch","call_id":"a","input":"*** Begin Patch\n*** Update File: src/store.rs\n@@\n-before\n+after\n*** End Patch"}}"#,
             "\n",
             r#"{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"a","output":"Exit code: 0"}}"#,
+            "\n",
         )).unwrap();
         let mut app = gpui::TestAppContext::single();
         app.set_global(Theme::dark());
@@ -228,7 +246,9 @@ mod tests {
             ("edit-file", Tab::File(path.clone())),
             ("edit-diff", Tab::Diff(path)),
         ] {
-            let bounds = cx.debug_bounds(id).unwrap();
+            let bounds = cx
+                .debug_bounds(id)
+                .unwrap_or_else(|| panic!("missing {id}"));
             cx.simulate_click(bounds.center(), Default::default());
             cx.run_until_parked();
             assert_eq!(opened.try_recv().unwrap(), expected);

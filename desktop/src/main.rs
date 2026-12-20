@@ -17,7 +17,12 @@ use thread::ThreadView;
 macro_rules! icon {
     ($name:literal, $color:expr) => {
         gpui::svg()
-            .data(include_bytes!(concat!("../icons/", $name, ".svg")))
+            .data(include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/icons/",
+                $name,
+                ".svg"
+            )))
             .size(px(15.))
             .flex_none()
             .text_color($color)
@@ -310,7 +315,7 @@ impl Shell {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>();
         div()
             .size_full()
@@ -329,7 +334,7 @@ impl Render for Shell {
                     .flex()
                     .flex_col()
                     .child(self.title_bar(cx))
-                    .child(self.tab_content(cx))
+                    .child(self.tab_content(window, cx))
                     .child(self.status_bar(cx)),
             )
     }

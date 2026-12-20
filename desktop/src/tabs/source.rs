@@ -1,0 +1,216 @@
+use crate::{Theme, theme, thread};
+use gpui::{
+    Context, Div, FontWeight, ListHorizontalSizingBehavior, ScrollStrategy, Task, UniformListScrollHandle, Window, div,
+    prelude::*, px, uniform_list,
+};
+use mallee::alone::{self, Row};
+use std::{
+    io::ErrorKind,
+    path::{Component, Path, PathBuf},
+    sync::Arc,
+};
+
+struct Sheet {
+    path: PathBuf,
+    rows: Vec<Row>,
+    widest: Option<usize>,
+    changes: Option<(usize, usize)>,
+    first_change: Option<usize>,
+}
+
+impl Sheet {
+    fn read(root: &Path, path: &Path, diff: bool) -> Result<Self, String> {
+        let root = root.canonicalize().map_err(|e| e.to_string())?;
+        let full = root.join(path);
+        let target = match full.canonicalize() {
+            Ok(file) if file.is_file() => file,
+            Ok(_) => return Err("Not a regular file.".into()),
+            // Git can still show the old side of a deleted file.
+            Err(e) if diff && e.kind() == ErrorKind::NotFound => full,
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        let path = target
+            .strip_prefix(&root)
+            .ok()
+            .filter(|p| !p.starts_with(".git") && p.components().all(|c| matches!(c, Component::Normal(_))))
+            .ok_or("File is outside this checkout.")?;
+        let name = path.to_str().ok_or("The path is not UTF-8.")?;
+        let rows = if diff {
+            alone::checkout_diff(&root, name)?
+        } else {
+            alone::checkout_file(&root, name)?
+        };
+        let widest = (0..rows.len()).max_by_key(|&i| {
+            rows[i]
+                .text
+                .chars()
+                .map(|c| if c == '\t' { 4 } else { 1 })
+                .sum::<usize>()
+        });
+        let mut first_change = None;
+        let changes = diff.then(|| {
+            let (mut added, mut removed) = (0, 0);
+            for (i, row) in rows.iter().enumerate() {
+                match row.kind.as_str() {
+                    "add" => added += 1,
+                    "del" => removed += 1,
+                    _ => continue,
+                }
+                first_change.get_or_insert(i);
+            }
+            (added, removed)
+        });
+        Ok(Self {
+            path: path.to_owned(),
+            rows,
+            widest,
+            changes,
+            first_change,
+        })
+    }
+
+    fn header(&self, t: &Theme) -> Div {
+        let mut bar = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(7.))
+            .h(px(36.))
+            .pl(px(19.))
+            .pr(px(15.))
+            .border_b_1()
+            .border_color(t.line)
+            .text_size(px(12.5))
+            .text_color(t.t2)
+            .overflow_hidden();
+        let mut parts = self.path.iter().peekable();
+        while let Some(part) = parts.next() {
+            let name = div().min_w_0().truncate().child(part.to_string_lossy().into_owned());
+            bar = if parts.peek().is_none() {
+                bar.child(name.font_weight(FontWeight::MEDIUM).text_color(t.t1))
+            } else {
+                bar.child(name).child(icon!("chev", t.t3).size(px(13.)))
+            };
+        }
+        bar.child(div().flex_1()).when_some(self.changes, |d, (add, del)| {
+            d.child(div().text_color(t.addt).child(format!("+{add}")))
+                .child(div().text_color(t.delt).child(format!("−{del}")))
+        })
+    }
+}
+
+pub(super) struct Source {
+    sheet: Option<Result<Arc<Sheet>, String>>,
+    scroll: UniformListScrollHandle,
+    _read: Task<()>,
+}
+
+impl Source {
+    pub(super) fn new(root: PathBuf, path: PathBuf, diff: bool, cx: &mut Context<Self>) -> Self {
+        let read = cx.background_spawn(async move { Sheet::read(&root, &path, diff) });
+        let task = cx.spawn(async move |this, cx| {
+            let sheet = read.await;
+            this.update(cx, |view, cx| {
+                if let Ok(sheet) = &sheet
+                    && let Some(i) = sheet.first_change
+                {
+                    view.scroll
+                        .scroll_to_item_strict(i.saturating_sub(5), ScrollStrategy::Top);
+                }
+                view.sheet = Some(sheet.map(Arc::new));
+                cx.notify();
+            })
+            .ok();
+        });
+        Self {
+            sheet: None,
+            scroll: UniformListScrollHandle::default(),
+            _read: task,
+        }
+    }
+}
+
+impl Render for Source {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.global::<Theme>();
+        let pane = div().size_full().flex().flex_col().overflow_hidden();
+        let message = |text: String| div().pt(px(36.)).text_center().text_color(t.t3).child(text);
+        let sheet = match &self.sheet {
+            Some(Ok(sheet)) => sheet.clone(),
+            Some(Err(error)) => return message(error.clone()),
+            None => return message("Reading file…".into()),
+        };
+        let head = sheet.header(t);
+        let widest = sheet.widest;
+        let mono = theme::mono(cx);
+        let lines = uniform_list("source-lines", sheet.rows.len(), move |range, _, cx| {
+            let t = cx.global::<Theme>();
+            let lang = sheet.path.extension().and_then(|s| s.to_str()).unwrap_or_default();
+            sheet.rows[range]
+                .iter()
+                .map(|r| {
+                    let sign = match r.kind.as_str() {
+                        "add" => "+",
+                        "del" => "-",
+                        _ => "",
+                    };
+                    let text = div()
+                        .flex_none()
+                        .text_size(px(13.5))
+                        .child(thread::code(&r.text, lang, t));
+                    thread::code_row(r.new.or(r.old), sign, text, t)
+                        .w_full()
+                        .h(px(23.))
+                        .line_height(px(23.))
+                        .font_family(mono)
+                        .text_size(px(12.))
+                        .whitespace_nowrap()
+                })
+                .collect()
+        })
+        .track_scroll(&self.scroll)
+        .with_width_from_item(widest)
+        .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+        .flex_1()
+        .min_h_0()
+        .w_full();
+        pane.child(head.mb(px(12.))).child(lines)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_reads_stay_inside_the_checkout_and_scroll_in_both_directions() {
+        let root = std::env::temp_dir().join(format!("mallee-tab-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("long.rs");
+        let body = format!("{}\t{}\n", "fn line() {}\n".repeat(500), "x".repeat(200));
+        std::fs::write(&path, body).unwrap();
+        let outside = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        assert!(Sheet::read(&root, &outside, false).is_err());
+        assert!(Sheet::read(&root, Path::new("../secret"), true).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+            assert!(Sheet::read(&root, Path::new("link"), false).is_err());
+            assert!(Sheet::read(&root, Path::new("link"), true).is_err());
+        }
+        let mut app = gpui::TestAppContext::single();
+        app.set_global(Theme::light());
+        let (view, cx) = app.add_window_view(|_, cx| Source::new(root.clone(), path, false, cx));
+        cx.simulate_resize(gpui::size(px(600.), px(400.)));
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            let sheet = view.sheet.as_ref().unwrap().as_ref().unwrap();
+            assert_eq!(sheet.path, Path::new("long.rs"));
+            assert_eq!(sheet.widest, Some(500));
+            assert_eq!(sheet.rows[500].new, Some(501));
+            let max = view.scroll.0.borrow().base_handle.max_offset();
+            assert!(max.x > px(0.) && max.y > px(0.), "{max:?}");
+        });
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
