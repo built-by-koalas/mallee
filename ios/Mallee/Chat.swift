@@ -1,6 +1,11 @@
 import Foundation
 import Observation
 
+@MainActor protocol ChatTransport: AnyObject {
+    func run(_ machine: Machine, command: String, receive: (Data) throws -> Void) async throws
+    func send(_ bytes: Data) async throws
+}
+
 @MainActor @Observable
 final class Chat {
     private(set) var machine: Machine?
@@ -22,7 +27,9 @@ final class Chat {
     var selected: Set<Int> = []
     var notice: String?
 
-    private var link: SSH?
+    private let makeTransport: () -> any ChatTransport
+    private let pingInterval: Duration
+    private var link: (any ChatTransport)?
     private var listener: Task<Void, Never>?
     private var heartbeat: Task<Void, Never>?
     private var write: Task<Void, Never>?
@@ -34,8 +41,11 @@ final class Chat {
     private var rejoining: [String: String]?
     private let defaults: UserDefaults
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, pingInterval: Duration = .seconds(15),
+         makeTransport: @escaping () -> any ChatTransport = { SSH() }) {
         self.defaults = defaults
+        self.pingInterval = pingInterval
+        self.makeTransport = makeTransport
         if let data = defaults.data(forKey: "machine") {
             machine = try? JSONDecoder().decode(Machine.self, from: data)
         }
@@ -79,7 +89,7 @@ final class Chat {
         connectingTo = chosen
         notice = nil
         rejoining = !new && chosen == machine ? defaults.dictionary(forKey: "conversation") as? [String: String] : nil
-        let connection = SSH()
+        let connection = makeTransport()
         link = connection
         // Only first pairing may join a free pane. A saved account must resume exactly or start clean.
         let paired = chosen.host == machine?.host && chosen.port == machine?.port && chosen.user == machine?.user
@@ -166,9 +176,9 @@ final class Chat {
             greeted = true
             if let link {
                 request(.ping, [String: String]())
-                heartbeat = Task { [weak self] in
+                heartbeat = Task { [weak self, pingInterval] in
                     while !Task.isCancelled {
-                        try? await Task.sleep(for: .seconds(15))
+                        try? await Task.sleep(for: pingInterval)
                         guard !Task.isCancelled, let self, self.link === link else { return }
                         if self.requests.values.contains(.ping) {
                             self.suspend()

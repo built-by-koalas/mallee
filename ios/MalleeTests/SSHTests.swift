@@ -30,6 +30,7 @@ private final class LoopbackSession: ChannelInboundHandler {
             context.channel.parent?.close(promise: nil)
             return
         }
+        if exec.command == "silent" { return }
         guard exec.command == "test" else {
             context.triggerUserOutboundEvent(ChannelFailureEvent(), promise: nil)
             return
@@ -49,11 +50,11 @@ private final class LoopbackSession: ChannelInboundHandler {
 
 @MainActor @Test func sshAuthenticatesPinsAndExchangesLinesOnLoopback() async throws {
     let host = NIOSSHPrivateKey(ed25519Key: .init())
-    let phone = try Identity.key().publicKey
+    let phone = NIOSSHPrivateKey(ed25519Key: .init())
     let server = try await ServerBootstrap(group: .singletonMultiThreadedEventLoopGroup)
         .childChannelInitializer { channel in
             channel.eventLoop.makeCompletedFuture {
-                let role = SSHServerConfiguration(hostKeys: [host], userAuthDelegate: AcceptPhone(phone))
+                let role = SSHServerConfiguration(hostKeys: [host], userAuthDelegate: AcceptPhone(phone.publicKey))
                 try channel.pipeline.syncOperations.addHandler(NIOSSHHandler(
                     role: .server(role), allocator: channel.allocator
                 ) { child, _ in
@@ -68,7 +69,7 @@ private final class LoopbackSession: ChannelInboundHandler {
     defer { server.close(promise: nil) }
 
     var machine = Machine(host: "127.0.0.1", user: "tester", port: try #require(server.localAddress?.port))
-    let client = SSH()
+    let client = SSH(startupTimeout: .seconds(1)) { phone }
     let message = Data(#"{"method":"say","params":{"text":"Hello 🐨"}}"#.utf8)
     var lines: [Data] = []
     func run(_ command: String = "test") async throws -> ConnectionError {
@@ -98,6 +99,9 @@ private final class LoopbackSession: ChannelInboundHandler {
     machine.user = "tester"
     #expect(try await run("blocked") == .remote("SSH refused to run Mallee."))
     #expect(try await run("drop") == .closed)
+    let start = ContinuousClock.now
+    #expect(try await run("silent") == .closed)
+    #expect(ContinuousClock.now - start < .seconds(4))
     #expect(lines.isEmpty)
     #expect(try await run() == .closed)
     #expect(lines == [Data(#"{"connect":1,"koala":1}"#.utf8), message])

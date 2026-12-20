@@ -102,11 +102,18 @@ private final class Output: ChannelInboundHandler {
 }
 
 @MainActor
-final class SSH {
+final class SSH: ChatTransport {
     private var writer: NIOAsyncChannelOutboundWriter<SSHChannelData>?
+    private let identity: () throws -> NIOSSHPrivateKey
+    private let startupTimeout: TimeAmount
+
+    init(startupTimeout: TimeAmount = .seconds(15), identity: @escaping () throws -> NIOSSHPrivateKey = Identity.key) {
+        self.identity = identity
+        self.startupTimeout = startupTimeout
+    }
 
     func run(_ machine: Machine, command: String, receive: (Data) throws -> Void) async throws {
-        let key = try Identity.key()
+        let key = try identity()
         // A hostname can race IPv6 and IPv4 connections. Cancel both even before one wins.
         let attempts = Mutex<[Channel]?>([])
         do {
@@ -135,7 +142,7 @@ final class SSH {
                     writer = nil
                     root.close(promise: nil)
                 }
-                var timeout: Scheduled<Void>? = root.eventLoop.scheduleTask(in: .seconds(15)) { root.close(promise: nil) }
+                var timeout: Scheduled<Void>? = root.eventLoop.scheduleTask(in: startupTimeout) { root.close(promise: nil) }
                 defer { timeout?.cancel() }
                 // Bound buffered packets with NIO's read backpressure, even for a long history replay.
                 let session = try await opened.flatMapThrowing {

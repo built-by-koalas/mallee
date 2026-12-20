@@ -88,7 +88,7 @@ func packet(_ string: String) throws -> Packet {
     let suite = UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
-    let chat = Chat(defaults: defaults)
+    let chat = Chat(defaults: defaults) { MemoryTransport() }
     try chat.receive(packet(#"{"connect":1,"koala":1}"#))
     try chat.receive(.opened)
     let state = try packet(#"{"event":"state","busy":false,"starting":false,"stopping":false,"interrupted":false,"sign_in":false,"writing":"","doing":"","conv":"","pane":"","model":"opus","effort":"medium","asks":{"text":"Tests?","options":["Core","Bench","Other"],"notes":[],"multi":true,"ticked":[true,false,false],"tabs":[],"tab":0,"custom":true,"write_in":3}}"#)
@@ -107,7 +107,7 @@ func packet(_ string: String) throws -> Packet {
     let suite = UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
-    let chat = Chat(defaults: defaults)
+    let chat = Chat(defaults: defaults) { MemoryTransport() }
     chat.draft = "Work 🐨"
     chat.send()
     #expect(chat.draft == "Work 🐨" && chat.sending == nil)
@@ -194,8 +194,8 @@ func packet(_ string: String) throws -> Packet {
     let suite = UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
-    let chat = Chat(defaults: defaults)
-    chat.connect(to: Machine(host: "127.0.0.1", user: "tester"))
+    let chat = Chat(defaults: defaults) { MemoryTransport() }
+    chat.connect(to: Machine(host: "test.invalid", user: "tester"))
     defer { chat.suspend() }
     try chat.receive(packet(#"{"connect":1,"koala":1}"#))
     try chat.receive(.opened)
@@ -229,13 +229,13 @@ func packet(_ string: String) throws -> Packet {
     let suite = UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
-    let saved = Machine(host: "127.0.0.1", user: "tester", fingerprint: "trusted")
+    let saved = Machine(host: "test.invalid", user: "tester", fingerprint: "trusted")
     let address = ["id": "session", "pane": "%3"]
     // The host starts unpaired. Override the test launch argument in this suite only.
     defaults.setVolatileDomain(["machine": try JSONEncoder().encode(saved)], forName: UserDefaults.argumentDomain)
     defaults.set(address, forKey: "conversation")
-    let chat = Chat(defaults: defaults)
-    chat.connect(to: Machine(host: "127.0.0.1", user: "tester", port: 42424))
+    let chat = Chat(defaults: defaults) { MemoryTransport() }
+    chat.connect(to: Machine(host: "test.invalid", user: "tester", port: 42424))
     chat.suspend()
     #expect(chat.machine == saved)
     #expect(defaults.dictionary(forKey: "conversation") as? [String: String] == address)
@@ -250,8 +250,8 @@ func packet(_ string: String) throws -> Packet {
     let suite = UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
-    let chat = Chat(defaults: defaults)
-    chat.connect(to: Machine(host: "127.0.0.1", user: "tester"))
+    let chat = Chat(defaults: defaults) { MemoryTransport() }
+    chat.connect(to: Machine(host: "test.invalid", user: "tester"))
     defer { chat.suspend() }
     try chat.receive(packet(#"{"connect":1,"koala":1}"#))
     try chat.receive(.opened)
@@ -292,8 +292,8 @@ func packet(_ string: String) throws -> Packet {
     let suite = UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
-    let chat = Chat(defaults: defaults)
-    chat.connect(to: Machine(host: "127.0.0.1", user: "tester"))
+    let chat = Chat(defaults: defaults) { MemoryTransport() }
+    chat.connect(to: Machine(host: "test.invalid", user: "tester"))
     defer { chat.suspend() }
     try chat.receive(packet(#"{"connect":1,"koala":1}"#))
     try chat.receive(.opened)
@@ -319,10 +319,10 @@ func packet(_ string: String) throws -> Packet {
     let suite = UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
-    let chat = Chat(defaults: defaults)
+    let chat = Chat(defaults: defaults) { MemoryTransport() }
     defer { chat.suspend() }
     func opened() throws {
-        chat.connect(to: Machine(host: "127.0.0.1", user: "tester"))
+        chat.connect(to: Machine(host: "test.invalid", user: "tester"))
         try chat.receive(packet(#"{"connect":1,"koala":1}"#))
         try chat.receive(.opened)
     }
@@ -340,4 +340,72 @@ func packet(_ string: String) throws -> Packet {
     try opened()
     try chat.receive(state("original", "%42"))
     #expect(chat.connected && !chat.connecting)
+}
+
+@MainActor private final class MemoryTransport: ChatTransport {
+    let incoming = AsyncStream<Data>.makeStream()
+    let outgoing = AsyncStream<Data>.makeStream()
+    var holdFirstWrite = false
+    let gate = AsyncStream<Void>.makeStream()
+
+    func run(_ machine: Machine, command: String, receive: (Data) throws -> Void) async throws {
+        for await data in incoming.stream { try receive(data) }
+    }
+
+    func send(_ bytes: Data) async throws {
+        if holdFirstWrite {
+            holdFirstWrite = false
+            for await _ in gate.stream { break }
+        }
+        outgoing.continuation.yield(bytes)
+    }
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func outgoingRequestsKeepWireOrderEvenIfTheFirstWriteStalls() async throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let wire = MemoryTransport()
+    wire.holdFirstWrite = true
+    let chat = Chat(defaults: defaults) { wire }
+    defer { chat.suspend() }
+    chat.connect(to: Machine(host: "test.invalid", user: "tester"))
+    try chat.receive(packet(#"{"connect":1,"koala":1}"#))
+    try chat.receive(.opened)
+    try chat.receive(packet(#"{"event":"state","busy":false,"starting":false,"stopping":false,"interrupted":false,"sign_in":false,"writing":"","doing":"","conv":"","pane":"","model":"opus","effort":"medium"}"#))
+    chat.draft = "Hello\n🐨"
+    chat.send()
+    chat.stop()
+    await Task.yield()
+    wire.gate.continuation.finish()
+    var reader = wire.outgoing.stream.makeAsyncIterator()
+    for expected in [
+        #"{"id":1,"method":"ping","params":{}}"#,
+        #"{"id":2,"method":"say","params":{"prompt":true,"text":"Hello\n🐨"}}"#,
+        #"{"id":3,"method":"interrupt","params":{}}"#
+    ] {
+        let bytes = try #require(await reader.next())
+        let object = try JSONSerialization.jsonObject(with: bytes)
+        let sorted = try JSONSerialization.data(withJSONObject: object, options: .sortedKeys)
+        #expect(String(decoding: sorted, as: UTF8.self) == expected)
+    }
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func missingHeartbeatClosesOnlyTheUnresponsiveTransport() async throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let wire = MemoryTransport()
+    let chat = Chat(defaults: defaults, pingInterval: .milliseconds(50)) { wire }
+    defer { chat.suspend() }
+    chat.connect(to: Machine(host: "test.invalid", user: "tester"))
+    wire.incoming.continuation.yield(Data(#"{"connect":1,"koala":1}"#.utf8))
+    var reader = wire.outgoing.stream.makeAsyncIterator()
+    _ = try #require(await reader.next())
+    wire.incoming.continuation.yield(Data(#"{"id":1,"result":true}"#.utf8))
+    let next = try #require(await reader.next())
+    #expect(String(decoding: next, as: UTF8.self).contains("\"ping\""))
+    for _ in 0..<100 where chat.connecting { try await Task.sleep(for: .milliseconds(5)) }
+    #expect(!chat.connecting && !chat.connected)
+    #expect(chat.notice == ConnectionError.closed.localizedDescription)
 }
