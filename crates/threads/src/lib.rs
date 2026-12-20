@@ -174,6 +174,31 @@ pub fn read(c: &Conversation) -> Vec<Turn> {
     }
 }
 
+/// A cheap change check for a linked child, including a file that has not appeared yet.
+/// Freshness changes even without a write when a working child goes quiet.
+#[derive(Default, PartialEq, Eq)]
+pub struct SubFile {
+    written: Option<std::time::SystemTime>,
+    len: u64,
+    fresh: bool,
+}
+
+impl SubFile {
+    fn at(path: &Path) -> Self {
+        let Ok(meta) = path.metadata() else { return Self::default() };
+        let written = meta.modified().ok();
+        let fresh = written.and_then(|t| t.elapsed().ok()).is_some_and(|e| e.as_secs() < 120);
+        Self { written, len: meta.len(), fresh }
+    }
+
+    pub fn watch(sub: &Turn) -> Option<Self> {
+        let note = sub.note.as_str();
+        if note.is_empty() || note.starts_with("opencode:") || note.starts_with("agy:") { return None; }
+        let path = note.strip_prefix("codex:").or_else(|| note.strip_prefix("grok:")).unwrap_or(note);
+        Some(Self::at(Path::new(path)))
+    }
+}
+
 /// A subagent's own thread (its transcript at `path`, as its `sub` turn's note says), and whether it
 /// is at work still: not handed back, its call not answered (one sent to run on its own is answered at
 /// once), and its transcript written in the last two minutes.
@@ -197,15 +222,13 @@ pub fn sub_thread(sub: &Turn) -> (Vec<Turn>, bool) {
     // codex's: its own rollout, at work until it gives its final answer
     if let Some(file) = sub.note.strip_prefix("codex:") {
         let (turns, done) = codex::sub_turns(Path::new(file));
-        let fresh = std::fs::metadata(file).and_then(|m| m.modified()).ok().and_then(|m| m.elapsed().ok()).is_some_and(|e| e.as_secs() < 120);
-        return (turns, !done && fresh);
+        return (turns, !done && SubFile::at(Path::new(file)).fresh);
     }
     let path = Path::new(&sub.note);
     let turns = claude::sub_turns(path);
     let handed = turns.iter().any(|t| t.note == "handback");
     let answered = !sub.status.is_empty() && !sub.output.starts_with("Async agent launched");
-    let fresh = std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|m| m.elapsed().ok()).is_some_and(|e| e.as_secs() < 120);
-    (turns, !handed && !answered && fresh)
+    (turns, !handed && !answered && SubFile::at(path).fresh)
 }
 
 pub fn resume(c: &Conversation) -> Vec<String> {
@@ -1308,6 +1331,21 @@ mod tests {
         let (found, _) = read_before(&c, end - 10, end - 10 - at, 1);
         assert_eq!(found[0].text, "question 7");
         assert!(find_before(&c, end, "not there").is_none());
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn a_linked_child_can_appear_go_quiet_and_resume() {
+        let file = std::env::temp_dir().join(format!("mallee-child-watch-{}.jsonl", std::process::id()));
+        let sub = Turn { note: format!("codex:{}", file.display()), ..Default::default() };
+        let missing = SubFile::watch(&sub).unwrap();
+        let f = std::fs::File::create_new(&file).unwrap();
+        f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(121)).unwrap();
+        let quiet = SubFile::watch(&sub).unwrap();
+        assert!(quiet != missing && !quiet.fresh);
+        std::fs::write(&file, "{}\n").unwrap();
+        let resumed = SubFile::watch(&sub).unwrap();
+        assert!(resumed != quiet && resumed.fresh);
         std::fs::remove_file(file).unwrap();
     }
 
