@@ -129,13 +129,22 @@ private final class LoopbackSession: ChannelInboundHandler {
     #expect(info?["UIDeviceFamily"] as? [Int] == [1])
 }
 
-@Test(arguments: [false, true]) func newAndUpgradedSSHKeysRequireUserPresence(upgrade: Bool) throws {
+enum KeyHistory: CaseIterable { case fresh, upgrade, downgradeThenUpgrade }
+
+@Test(arguments: KeyHistory.allCases) func newAndUpgradedSSHKeysRequireUserPresence(history: KeyHistory) throws {
     let service = UUID().uuidString
     let search: [CFString: Any] = [kSecClass: kSecClassGenericPassword, kSecAttrService: service]
     defer { SecItemDelete(search as CFDictionary) }
     let previous = Curve25519.Signing.PrivateKey()
-    if upgrade {
-        let old = search.merging([kSecAttrAccount: "ed25519", kSecValueData: previous.rawRepresentation,
+    let required = try #require(SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, .userPresence, nil))
+    if history == .downgradeThenUpgrade {
+        let current = search.merging([kSecAttrAccount: "ed25519-presence", kSecValueData: previous.rawRepresentation,
+                                      kSecAttrAccessControl: required]) { _, value in value }
+        #expect(SecItemAdd(current as CFDictionary, nil) == errSecSuccess)
+    }
+    if history != .fresh {
+        let legacy = history == .upgrade ? previous : Curve25519.Signing.PrivateKey()
+        let old = search.merging([kSecAttrAccount: "ed25519", kSecValueData: legacy.rawRepresentation,
                                   kSecAttrAccessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]) { _, value in value }
         #expect(SecItemAdd(old as CFDictionary, nil) == errSecSuccess)
     }
@@ -144,7 +153,8 @@ private final class LoopbackSession: ChannelInboundHandler {
     do {
         // Some simulators return data without presenting the system challenge. Inspect the actual stored ACL below.
         let key = try Identity.load(service: service, context: context)
-        if upgrade { #expect(key.publicKey == NIOSSHPrivateKey(ed25519Key: previous).publicKey) }
+        if history != .fresh { #expect(key.publicKey == NIOSSHPrivateKey(ed25519Key: previous).publicKey) }
+        #expect(try Identity.load(service: service, context: context).publicKey == key.publicKey)
     } catch ConnectionError.keychain(let status) {
         #expect(status == errSecInteractionNotAllowed || status == errSecAuthFailed)
     }
@@ -152,10 +162,11 @@ private final class LoopbackSession: ChannelInboundHandler {
     var result: CFTypeRef?
     #expect(SecItemCopyMatching(lookup as CFDictionary, &result) == errSecSuccess)
     let entries = try #require(result as? [[CFString: Any]])
-    #expect(entries.count == 1)
-    let stored = try #require(entries.first?[kSecAttrAccessControl])
-    let required = try #require(SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, .userPresence, nil))
-    #expect(CFEqual(stored as CFTypeRef, required))
+    #expect(entries.count == (history == .downgradeThenUpgrade ? 2 : 1))
+    for entry in entries {
+        let stored = try #require(entry[kSecAttrAccessControl])
+        #expect(CFEqual(stored as CFTypeRef, required))
+    }
 }
 
 @Test func copiedSSHKeyRestrictsForwardingAndPTYs() {

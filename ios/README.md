@@ -14,6 +14,8 @@ Talk to koala in one SwiftUI chat. The phone opens an SSH session to one Mac or 
 
 The device-only Keychain requires [user presence](https://developer.apple.com/documentation/security/secaccesscontrolcreateflags/userpresence) to read the Ed25519 private key. Use Face ID, Touch ID or the device passcode. An upgrade adds this check to the existing key. Removing the device passcode [deletes the protected key](https://developer.apple.com/documentation/security/ksecattraccessiblewhenpasscodesetthisdeviceonly).
 
+If an older build created a second key after a downgrade, upgrading again protects both and uses the original protected key. Remove any unused public key from the host.
+
 Keep the [OpenSSH restrictions](https://man.openbsd.org/sshd.8#restrict) on the key. The app uses one SSH command and needs no PTY or forwarding. An example line looks like this, with your own key in place of the placeholder.
 
 ```text

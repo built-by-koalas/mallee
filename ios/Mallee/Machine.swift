@@ -78,7 +78,12 @@ enum Identity {
         ]
         // Upgrade in place without reading the old secret or changing the authorized public key.
         let protection: [CFString: Any] = [kSecAttrAccount: "ed25519-presence", kSecAttrAccessControl: access]
-        let upgraded = SecItemUpdate(query as CFDictionary, protection as CFDictionary)
+        let legacy = query.merging([kSecAttrAccessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]) { _, v in v }
+        var upgraded = SecItemUpdate(legacy as CFDictionary, protection as CFDictionary)
+        if upgraded == errSecDuplicateItem {
+            // A downgrade generated a second key. Protect it too, and keep using the original.
+            upgraded = SecItemUpdate(legacy as CFDictionary, [kSecAttrAccessControl: access] as CFDictionary)
+        }
         guard upgraded == errSecSuccess || upgraded == errSecItemNotFound else { throw ConnectionError.keychain(upgraded) }
         query[kSecAttrAccount] = "ed25519-presence"
         let read = query.merging([kSecReturnData: true, kSecUseAuthenticationContext: context]) { _, v in v }
