@@ -6,7 +6,7 @@ The everyday loop: give the bug its own worktree, let an agent fix it, read what
 
 In the project, press **Ctrl+Z** then **N**. Type a branch name, `fix-empty-search`. **From** is `main`. Leave **With** on mallee, or pick an agent and type its first task there.
 
-![The New worktree form](../site/assets/screens/new-worktree.png)
+![The New worktree form](screens/new-worktree.png)
 
 Press **Enter**. Mallee creates the checkout beside the project (here it takes the place name `sydney`) and opens it. The agent you start there can't touch your main checkout.
 
@@ -28,21 +28,21 @@ A good task says what's wrong and how you'll know it's fixed. While the agent wo
 
 Every file it reads, every edit and every command appears in the conversation as it happens. Edits show as diffs.
 
-![The finished conversation: the edits, the test run and the summary](../site/assets/screens/conversation.png)
+![The finished conversation: the edits, the test run and the summary](screens/conversation.png)
 
 **Ctrl+O** shows or hides tool calls. If you'd rather see the agent's own screen, press **Ctrl+Q** then **V**; **F12** comes back.
 
-![Claude Code's own screen](../site/assets/screens/agent-terminal.png)
+![Claude Code's own screen](screens/agent-terminal.png)
 
 ## 4. Review the change
 
 Press **Ctrl+R**. The diff opens beside the conversation: **J** and **K** move between files, **n** between findings, **Tab** between the file list and the diff.
 
-![Review beside the conversation](../site/assets/screens/review.png)
+![Review beside the conversation](screens/review.png)
 
 Select a line and press **c** to leave a comment. A finding sits on its line until it's resolved.
 
-![A finding on a line](../site/assets/screens/finding.png)
+![A finding on a line](screens/finding.png)
 
 ## 5. Send it back
 

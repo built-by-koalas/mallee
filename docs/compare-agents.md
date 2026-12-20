@@ -24,7 +24,7 @@ Then review each worktree with **Ctrl+R** and keep the better one.
 
 With an empty prompt, press **Tab**: every agent you have and its models. **←** **→** change effort where the model offers it; type to search.
 
-![The model picker](../site/assets/screens/models.png)
+![The model picker](screens/models.png)
 
 **F2** goes back to the last model you used.
 

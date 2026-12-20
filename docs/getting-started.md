@@ -11,7 +11,7 @@ mallee
 
 Mallee opens on **koala's home**: the actions you'll use most, with their keys.
 
-![koala's home](../site/assets/screens/home.png)
+![koala's home](screens/home.png)
 
 | Action | Keys | What it does |
 | --- | --- | --- |
@@ -25,7 +25,7 @@ Mallee opens on **koala's home**: the actions you'll use most, with their keys.
 
 Type what you want done and press **Enter**. To talk to one agent directly, open **New conversation**: pick the agent along the top with **←** **→** and type the task.
 
-![New conversation, with claude selected](../site/assets/screens/new-conversation.png)
+![New conversation, with claude selected](screens/new-conversation.png)
 
 While it works, **Enter** sends more and steers it, **Esc** stops its current turn, and **Shift+Enter** (or **Ctrl+J**) adds a new line. **Tab** on an empty prompt picks another agent or model.
 
@@ -33,17 +33,17 @@ While it works, **Enter** sends more and steers it, **Esc** stops its current tu
 
 So agents never edit over each other, give each task its own checkout. Press **Ctrl+Z** then **W** for **Worktrees**, then **n**. Type a branch name and press **Enter**; **Enter** again opens it.
 
-![The Worktrees list after creating feature-search](../site/assets/screens/worktrees.png)
+![The Worktrees list after creating feature-search](screens/worktrees.png)
 
 For more control, **Ctrl+Z** then **N** opens the full form: the **Branch**, which branch it starts **From**, which machine it's **On**, and what it opens **With** (mallee, an agent or a shell).
 
-![The New worktree form](../site/assets/screens/new-worktree.png)
+![The New worktree form](screens/new-worktree.png)
 
 ## 4. Watch it work
 
 **Ctrl+Q** then **V** shows the agent's own terminal: the same session, live. Type there for anything mallee doesn't show. **F12** or **Ctrl+\\** comes back.
 
-![Claude Code's own screen](../site/assets/screens/agent-terminal.png)
+![Claude Code's own screen](screens/agent-terminal.png)
 
 When it needs you, the question appears in the conversation. Pick an answer with the arrows and **Enter**. **Ctrl+L** lists everything waiting on you, across worktrees.
 
@@ -51,13 +51,13 @@ When it needs you, the question appears in the conversation. Pick an answer with
 
 Press **Ctrl+R**. Files on one side, the diff on the other; move with the arrows or vim's keys. Type `/fix` to send what the review found back to the agent.
 
-![Review beside the conversation](../site/assets/screens/review.png)
+![Review beside the conversation](screens/review.png)
 
 ## 6. Leave, and come back
 
 Press **Ctrl+C** twice or type `/quit`. Your agents keep running in tmux. Run `mallee` again and you're back where you were.
 
-![A finished conversation](../site/assets/screens/conversation.png)
+![A finished conversation](screens/conversation.png)
 
 ## Next steps
 

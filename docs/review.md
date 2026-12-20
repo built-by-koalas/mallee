@@ -6,7 +6,7 @@ Mallee has code review built in: the files, the diff and findings, next to the c
 
 Press **Ctrl+R**. It reviews the uncommitted changes in this checkout. **p** picks another review or a pull request.
 
-![Review beside the conversation](../site/assets/screens/review.png)
+![Review beside the conversation](screens/review.png)
 
 From a shell:
 

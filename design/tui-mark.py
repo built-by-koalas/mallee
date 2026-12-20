@@ -1,9 +1,9 @@
-"""Writes the terminal mark in src/view.rs from site/assets/mallee-mark.svg, pixel for pixel, two pixel rows
+"""Writes the terminal mark in src/view.rs from design/mallee-mark.svg, pixel for pixel, two pixel rows
 per cell. The mark is drawn at 48 x 48 for this. Run from the repository root: python3 design/tui-mark.py
 """
 import re, string, pathlib
 
-svg = pathlib.Path("site/assets/mallee-mark.svg").read_text()
+svg = pathlib.Path("design/mallee-mark.svg").read_text()
 px = {(int(x), int(y)): c for x, y, c in re.findall(r'<rect x="(\d+)" y="(\d+)" width="1" height="1" fill="(#\w+)"', svg)}
 N = int(re.search(r'viewBox="0 0 (\d+)', svg).group(1))
 assert N == 48, "draw the mark at 48 x 48: the terminal shows it pixel for pixel"

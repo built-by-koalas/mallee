@@ -6,7 +6,7 @@ Mallee runs your agents in tmux, so closing the terminal stops nothing. Coming b
 
 Run `mallee` in the project. koala's home has **Resume conversation** at the top: **Ctrl+Z** then **L**.
 
-![This project's conversations](../site/assets/screens/conversations.png)
+![This project's conversations](screens/conversations.png)
 
 **Enter** takes a conversation up again with its agent. **Tab** hands it to a different agent.
 
@@ -16,9 +16,9 @@ Run `mallee` in the project. koala's home has **Resume conversation** at the top
 - **Ctrl+Z** then **P** lists your projects, each with its conversations.
 - From a shell, `mallee thread search <words>` finds the turns that said them, in every agent's conversations.
 
-![Projects, and the conversations of the selected one](../site/assets/screens/projects.png)
+![Projects, and the conversations of the selected one](screens/projects.png)
 
-![Ctrl+K: commands and conversations](../site/assets/screens/find.png)
+![Ctrl+K: commands and conversations](screens/find.png)
 
 ## Ask why
 

@@ -8,7 +8,7 @@ An **agent** is a coding tool you already use: Claude Code, Codex, agy, grok, op
 
 **koala** is the main orchestrator. Run `mallee` and you talk to koala. It can start other agents as its **subs** (subagents), give each a task, answer their questions when your request settles them, and bring their results back. Its own working folder is `~/.config/mallee/agent`, so it works *across* your projects.
 
-![koala splitting one request between two agents](../site/assets/screens/koala.png)
+![koala splitting one request between two agents](screens/koala.png)
 
 To talk to one agent in this checkout instead, run `mallee --here`, `mallee claude` or `mallee codex`, or pick it from **New conversation**.
 

@@ -22,7 +22,7 @@ Your agents use the same command for servers, because mallee's hooks tell them t
 
 Press **Ctrl+Z** then **J** for **Jobs**: what's running in this checkout and its latest output. **Enter** opens a job's terminal; **Ctrl+\\** comes back with it still running.
 
-![Jobs: a passed test run and a ready web server](../site/assets/screens/jobs.png)
+![Jobs: a passed test run and a ready web server](screens/jobs.png)
 
 From a shell:
 

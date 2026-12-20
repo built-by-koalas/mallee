@@ -15,7 +15,7 @@ mallee stack new search-ui        # a layer on search-api
 
 Or press **Ctrl+Z** then **S** and **n** on the checked-out branch. Branch prefixes apply here too (see [Worktrees](worktrees.md#branch-prefix)).
 
-![A stack: main, then search-api, then search-ui](../site/assets/screens/stack.png)
+![A stack: main, then search-api, then search-ui](screens/stack.png)
 
 The stack reads base first. **●** marks the branch checked out here; **Parent** is the layer each builds on; **Ahead** counts its own commits.
 

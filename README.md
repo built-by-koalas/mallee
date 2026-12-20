@@ -1,4 +1,4 @@
-<p align="center"><img src="site/assets/mallee-mark.svg" width="144" alt="A mallee tree with a koala holding one of its stems"></p>
+<p align="center"><img src="design/mallee-mark.svg" width="144" alt="A mallee tree with a koala holding one of its stems"></p>
 
 # Mallee
 

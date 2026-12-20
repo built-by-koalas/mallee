@@ -19,7 +19,7 @@ mallee machine check lab
 
 **Ctrl+W** shows every machine and its worktrees.
 
-![Ctrl+W: worktrees on every machine; here only this computer is set up](../site/assets/screens/machines.png)
+![Ctrl+W: worktrees on every machine; here only this computer is set up](screens/machines.png)
 
 ## Take a conversation there
 

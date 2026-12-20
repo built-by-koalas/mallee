@@ -33,7 +33,7 @@ mallee review open -r main..HEAD    # the commits on this branch
 
 Ask an agent in the conversation beside the review: *"review this change for bugs; file each as a finding"*. It files findings on their lines with `mallee review add`, each with a type (issue, suggestion, question, note) and a severity.
 
-![A finding on a line](../site/assets/screens/finding.png)
+![A finding on a line](screens/finding.png)
 
 Findings are suggestions: you resolve them or reopen them. The agent can reply to a finding or mark it addressed, but resolving and the verdict are yours:
 

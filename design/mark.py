@@ -1,4 +1,4 @@
-"""Draws site/assets/mallee-mark.svg, 48 x 48 pixels: a mallee, several slender pale stems from one swollen
+"""Draws design/mallee-mark.svg, 48 x 48 pixels: a mallee, several slender pale stems from one swollen
 root (the lignotuber), an open grey-green canopy of hanging leaves, and a small koala holding one stem.
 
 Drawn at the size the terminal shows it, pixel for pixel; the site scales it up.
@@ -73,5 +73,5 @@ for r, row in enumerate(KOALA):
         if ch in INK: put(10 + c, 19 + r, INK[ch])
 
 rects = "".join(f'<rect x="{x}" y="{y}" width="1" height="1" fill="{c}"/>' for (x, y), c in sorted(g.items(), key=lambda k: (k[0][1], k[0][0])))
-pathlib.Path("site/assets/mallee-mark.svg").write_text(
+pathlib.Path("design/mallee-mark.svg").write_text(
     f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" shape-rendering="crispEdges">{rects}</svg>')

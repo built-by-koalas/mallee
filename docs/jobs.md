@@ -17,7 +17,7 @@ mallee jobs history check                      # earlier runs
 
 In mallee, **Ctrl+Z** then **J** opens **Jobs and servers**. **↑** **↓** preview recent output; **Enter** opens a job's terminal, and **Ctrl+\\** comes back with it still running.
 
-![Jobs and servers](../site/assets/screens/jobs.png)
+![Jobs and servers](screens/jobs.png)
 
 - `--cwd <dir>` runs it in a folder relative to the checkout root; `--env KEY` passes a variable through.
 - Mallee keeps up to 20 earlier runs of each job, with their status and Git revision. It doesn't keep the arguments or environment, but output can still contain secrets.
@@ -31,7 +31,7 @@ Add a button that runs a job, sends a message or does an action. See [Customize]
 
 A **popup** is a small program that floats over mallee, such as lazygit. Open the list with **Popups** on the toolbar, `/popup`, or **Ctrl+K** and its name.
 
-![The popup list](../site/assets/screens/popups.png)
+![The popup list](screens/popups.png)
 
 Mallee comes with one, a **typing game** (`/popup type`, needs Python 3), which picks a line from a file in this checkout.
 

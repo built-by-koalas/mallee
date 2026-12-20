@@ -4,7 +4,7 @@ claude writes them. Nothing of yours is read or shown.
 
   python3 design/screens.py target/debug/mallee [scene …]    # all scenes, or the ones named
 
-Writes site/assets/screens/<scene>.png. Needs tmux, git, python3 with Pillow.
+Writes docs/screens/<scene>.png. Needs tmux, git, python3 with Pillow.
 """
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 BIN = str(Path(sys.argv[1]).resolve())
 ONLY = sys.argv[2:]
-OUT = Path("site/assets/screens").resolve()
+OUT = Path("docs/screens").resolve()
 ROOT = Path("/private/tmp/mallee-screens")          # short, so nothing long shows; HOME is ROOT/home → paths read ~/…
 HOME = ROOT / "home"
 SHOP = HOME / "code/shop"

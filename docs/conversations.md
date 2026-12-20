@@ -5,7 +5,7 @@
 - **Talk to koala:** run `mallee` and type. koala runs other agents for you, across projects.
 - **One agent, here:** run `mallee --here`, `mallee claude` or `mallee codex`, or open **New conversation** and pick the agent with **←** **→**. `mallee claude --new` always starts a fresh Claude session.
 
-![New conversation: pick the agent, then say what it should do](../site/assets/screens/new-conversation.png)
+![New conversation: pick the agent, then say what it should do](screens/new-conversation.png)
 
 With an empty prompt, **Tab** opens the agent and model picker. **Tab** and **Shift+Tab** switch agents, **↑** **↓** pick a model, **←** **→** change effort where the model offers it, and typing searches across agents. **Enter** applies it; **Esc** goes back to your draft.
 
@@ -25,7 +25,7 @@ With an empty prompt, **Tab** opens the agent and model picker. **Tab** and **Sh
 
 **Ctrl+N** switches between two layouts without touching your draft: **Canvas** reads like a page, with your next line under the last reply; **Chat** labels each message with who said it and keeps the composer at the bottom.
 
-![The same conversation in Chat](../site/assets/screens/chat.png)
+![The same conversation in Chat](screens/chat.png)
 
 ## Answer questions
 
@@ -42,7 +42,7 @@ When an agent asks something, the question appears in the conversation with its 
 
 **Ctrl+Q** then **V** (or **Ctrl+\\**) shows the agent's own terminal, live; type there for anything mallee doesn't show. **F12**, **Ctrl+\\** or a click on **Back to Mallee** returns. The agent keeps running either way.
 
-![Claude Code's own screen](../site/assets/screens/agent-terminal.png)
+![Claude Code's own screen](screens/agent-terminal.png)
 
 **Ctrl+O** shows or hides tool calls and **Ctrl+T** the agent's thinking. **Ctrl+G** reads the conversation: **v** to select, **y** to copy, **c** to comment, **m** to remember.
 
@@ -50,7 +50,7 @@ When an agent asks something, the question appears in the conversation with its 
 
 - **Ctrl+Z** then **L** lists this project's conversations, across worktrees and agents.
 
-  ![This project's conversations](../site/assets/screens/conversations.png)
+  ![This project's conversations](screens/conversations.png)
 
 - **Ctrl+K** on an empty prompt searches commands and conversations together.
 - **↑** on an empty home prompt walks back through recent ones.

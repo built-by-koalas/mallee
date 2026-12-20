@@ -10,7 +10,7 @@ Run `mallee` and tell koala everything you want, in one message:
 
 koala makes a worktree per task, starts an agent in each, waits for them, and tells you what each came back with.
 
-![koala splitting one request between claude and codex, each in its own worktree](../site/assets/screens/koala.png)
+![koala splitting one request between claude and codex, each in its own worktree](screens/koala.png)
 
 ## Or do it by hand
 
@@ -18,7 +18,7 @@ koala makes a worktree per task, starts an agent in each, waits for them, and te
 2. **Ctrl+Z** then **N** again for the second.
 3. **Ctrl+Z** then **W** moves between them.
 
-![Two worktrees of one project](../site/assets/screens/worktrees.png)
+![Two worktrees of one project](screens/worktrees.png)
 
 The sidebar shows every worktree and its conversations, and which agents are working or waiting. **Ctrl+L** lists everything waiting on you, across all of them, so you can answer each agent without hunting.
 
