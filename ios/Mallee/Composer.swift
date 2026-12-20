@@ -76,12 +76,12 @@ struct Composer: View {
                     .accessibilityLabel("Opus 5.5, \(chat.effort.rawValue) effort")
                     Spacer(minLength: 0)
                     Button {
-                        if voice.recording { voice.stop() }
+                        if voice.recording { voice.finish() }
                         else { Task { await voice.start(chat: chat) } }
                     } label: {
-                        control(voice.recording ? "waveform" : "mic", size: 20, active: voice.recording)
+                        control(voice.finishing ? "xmark" : voice.recording ? "waveform" : "mic", size: 20, active: voice.recording)
                     }
-                    .accessibilityLabel(voice.recording ? "Stop dictation" : "Dictate")
+                    .accessibilityLabel(voice.finishing ? "Cancel dictation" : voice.recording ? "Stop dictation" : "Dictate message")
                     if chat.working {
                         Button { chat.stop() } label: {
                             RoundedRectangle(cornerRadius: 3).fill(surface).frame(width: 13, height: 13)
@@ -105,6 +105,8 @@ struct Composer: View {
             .padding(.horizontal, 8).padding(.bottom, typing.wrappedValue ? 8 : 0)
         }
         .onChange(of: phase) { if phase == .background { voice.stop() } }
+        .onChange(of: chat.connecting) { if chat.connecting { voice.stop() } }
+        .onChange(of: chat.machine) { voice.stop() }
         .onDisappear { voice.stop() }
     }
 

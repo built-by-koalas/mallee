@@ -4,27 +4,32 @@ import Speech
 
 @MainActor @Observable
 final class Dictation {
-    private(set) var recording = false
+    var recording: Bool { request != nil || task != nil }
+    var finishing: Bool { request == nil && task != nil }
+    private var request: SFSpeechAudioBufferRecognitionRequest?
     private var engine: AVAudioEngine?
     private var task: SFSpeechRecognitionTask?
 
     func start(chat: Chat) async {
         guard !recording else { return }
-        recording = true
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        self.request = request
         let allowed = await withCheckedContinuation { continuation in
             SFSpeechRecognizer.requestAuthorization { @Sendable status in
                 continuation.resume(returning: status == .authorized)
             }
         }
-        guard allowed, await AVAudioApplication.requestRecordPermission() else {
+        guard self.request === request else { return }
+        let microphone = allowed ? await AVAudioApplication.requestRecordPermission() : false
+        guard self.request === request else { return }
+        guard microphone else {
             chat.notice = "Allow Microphone and Speech Recognition in Settings to dictate."
-            recording = false
+            self.request = nil
             return
         }
-        guard recording else { return }
         guard let recognizer = SFSpeechRecognizer(), recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else {
             chat.notice = "On-device dictation isn’t available for this language."
-            recording = false
+            self.request = nil
             return
         }
         do {
@@ -39,7 +44,6 @@ final class Dictation {
                 stop()
                 return
             }
-            let request = SFSpeechAudioBufferRecognitionRequest()
             request.requiresOnDeviceRecognition = true
             Self.capture(input, format, request)
             self.engine = engine
@@ -67,9 +71,17 @@ final class Dictation {
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in request.append(buffer) }
     }
 
+    func finish() {
+        guard let request, let task else { stop(); return }
+        engine?.stop()
+        request.endAudio()
+        self.request = nil
+        task.finish()
+    }
+
     func stop() {
         guard recording else { return }
-        recording = false
+        request = nil
         engine?.stop()
         engine?.inputNode.removeTap(onBus: 0)
         engine = nil

@@ -14,12 +14,13 @@ final class ChatTests: XCTestCase {
         let send = app.buttons["Send"]
         XCTAssertTrue(send.waitForExistence(timeout: 8))
         XCTAssertFalse(send.isEnabled)
-        for title in ["Menu", "New chat", "Where are we?", "Connect to a machine", "Add", "Dictate", "Send"] {
+        for title in ["Menu", "New chat", "Where are we?", "Connect to a machine", "Add", "Dictate message", "Send"] {
             let frame = app.buttons[title].frame
             XCTAssertGreaterThanOrEqual(min(frame.width, frame.height).rounded(), 44, title)
         }
         app.buttons["Where are we?"].tap()
         XCTAssertTrue(send.isEnabled)
+        XCTAssertEqual(app.buttons.matching(identifier: "Dictate message").count, 1)
         XCTAssertTrue(app.textFields["Message koala"].exists || app.textViews["Message koala"].exists)
     }
 
