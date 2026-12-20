@@ -30,7 +30,7 @@ struct ConversationView: View {
                         }
                         if let writing = chat.session?.writing, !writing.isEmpty, chat.working,
                            writing != exchanges.last?.replies.last?.text {
-                            Text(writing)
+                            koalaText(writing)
                         }
                         if let question = chat.session?.asks {
                             QuestionCard(title: "koala asks", text: question.text, options: question.options,
@@ -112,11 +112,18 @@ struct ConversationView: View {
                             chat.answer(InboxAnswer(worktree: tree.name, pane: pane, prompt: prompt, n: n))
                         }
                     }
+                    .id(item.prompt)
                     .disabled(chat.answering || item.prompt == nil)
                 }
             }
         }
     }
+}
+
+private func koalaText(_ text: String) -> some View {
+    Text(text)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityLabel("koala: \(text)")
 }
 
 private struct Reply: View {
@@ -129,7 +136,7 @@ private struct Reply: View {
         if pulls.contains(where: { $0 != nil }) {
             ForEach(lines.indices, id: \.self) { i in
                 if let pull = pulls[i] {
-                    if let sentence = pull.sentence { Text(sentence) }
+                    if let sentence = pull.sentence { koalaText(sentence) }
                     Link(destination: pull.url) {
                         HStack(spacing: 12) {
                             Text(pull.number).font(.subheadline.bold()).foregroundStyle(Color.green.mix(with: .primary, by: 0.28))
@@ -147,10 +154,11 @@ private struct Reply: View {
                         .overlay(RoundedRectangle(cornerRadius: 16).stroke(.quaternary, lineWidth: 0.5))
                         .shadow(color: .black.opacity(0.04), radius: 5, y: 2)
                     }.buttonStyle(.plain)
-                } else if !lines[i].isEmpty { Text(lines[i]) }
+                    .accessibilityLabel("koala: Pull request \(pull.number), \(pull.title), \(pull.detail)")
+                } else if !lines[i].isEmpty { koalaText(lines[i]) }
             }
         } else {
-            Text(text)
+            koalaText(text)
         }
     }
 }
@@ -165,6 +173,7 @@ private struct QuestionCard: View {
     var writeIn: Int?
     var custom = false
     let answer: ([Int]) -> Void
+    @State private var proposed: [Int] = []
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -177,14 +186,17 @@ private struct QuestionCard: View {
             layout {
                 ForEach(options.indices, id: \.self) { i in
                     if writeIn != i + 1 {
-                        let primary = multi ? selected.contains(i + 1) : i == 0
+                        let checked = multi && selected.contains(i + 1)
                         Button {
-                            if !multi { answer([i + 1]) }
+                            if !multi { proposed = [i + 1] }
                             else if selected.contains(i + 1) { selected.remove(i + 1) }
                             else { selected.insert(i + 1) }
                         } label: {
                             VStack(spacing: 2) {
-                                Text(options[i]).font(.subheadline.weight(.medium))
+                                HStack {
+                                    if checked { Image(systemName: "checkmark").accessibilityHidden(true) }
+                                    Text(options[i])
+                                }.font(.subheadline.weight(.medium))
                                 if notes.indices.contains(i) && !notes[i].isEmpty {
                                     Text(notes[i]).font(.footnote)
                                 }
@@ -192,19 +204,19 @@ private struct QuestionCard: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(.vertical, 8).padding(.horizontal, 6)
                             .frame(maxWidth: .infinity, minHeight: 44)
-                            .foregroundStyle(primary ? Color(uiColor: .systemBackground) : .primary)
-                            .background(primary ? Color.primary : Color(uiColor: .systemBackground),
+                            .foregroundStyle(checked ? Color(uiColor: .systemBackground) : .primary)
+                            .background(checked ? Color.primary : Color(uiColor: .systemBackground),
                                         in: RoundedRectangle(cornerRadius: 22))
                             .overlay(RoundedRectangle(cornerRadius: 22).stroke(.quaternary, lineWidth: 0.5))
                         }
                         .buttonStyle(.plain)
-                        .accessibilityAddTraits(multi && primary ? .isSelected : [])
+                        .accessibilityAddTraits(checked ? .isSelected : [])
                     }
                 }
             }
             .padding(.top, 8)
             if multi {
-                Button { answer(selected.sorted()) } label: {
+                Button { proposed = selected.sorted() } label: {
                     Text("Submit choices").frame(minHeight: 44).contentShape(Rectangle())
                 }.disabled(selected.isEmpty)
             }
@@ -217,5 +229,18 @@ private struct QuestionCard: View {
         .padding(.horizontal, 14).padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 18))
+        // Agent labels are free text. A lasting approval can be worded in any language.
+        .alert("Send this answer?", isPresented: Binding(
+            get: { !proposed.isEmpty }, set: { if !$0 { proposed = [] } }
+        ), presenting: proposed) { choices in
+            Button("Cancel", role: .cancel) {}
+            Button("Send answer") { answer(choices) }
+        } message: { choices in
+            let labels = choices.map { n in
+                let note = notes.indices.contains(n - 1) ? notes[n - 1] : ""
+                return options[n - 1] + (note.isEmpty ? "" : "\n" + note)
+            }
+            Text(([title, text] + labels).joined(separator: "\n\n"))
+        }
     }
 }

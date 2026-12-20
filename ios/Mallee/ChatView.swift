@@ -115,18 +115,20 @@ struct ChatView: View {
             .accessibilityLabel("Menu")
             Spacer()
             if !chat.empty {
+                let count = chat.machines.count + 1
+                let status = chat.connected ? (count == 1 ? "1 machine" : "\(count) machines") : "Offline"
                 HStack(spacing: 6) {
                     Grove().frame(width: 24)
                     Text("koala").font(.callout.weight(.semibold))
                     if !typeSize.isAccessibilitySize {
-                        let count = chat.machines.count + 1
-                        Text(chat.connected ? (count == 1 ? "· 1 machine" : "· \(count) machines") : "· Offline")
+                        Text("· \(status)")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
                 .padding(.horizontal, 16).frame(minHeight: 44)
                 .glassEffect(.regular, in: .capsule)
-                .accessibilityElement(children: .combine)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("koala, \(status)")
             }
             Spacer()
             Button(action: newChat) {
