@@ -39,7 +39,7 @@ struct Block {
 #[derive(Clone, Debug, PartialEq)]
 enum SubState {
     Working(usize),
-    Asks(Box<Turn>),
+    Asks(Vec<Turn>),
     Replied(String),
     Failed(String),
     Stopped,
@@ -63,20 +63,25 @@ fn sub_line(t: &Turn, agent: &str, own: &[Turn], running: bool) -> SubLine {
     } else {
         t.from.clone()
     };
-    let last = own.iter().rev().find(|t| matches!(t.kind.as_str(), "asked" | "question" | "said"));
+    let end = own.iter().rposition(|t| matches!(t.kind.as_str(), "asked" | "question" | "said")).map_or(0, |i| i + 1);
+    let last = own[..end].last().unwrap_or(t);
     let state = if t.status == "error" {
         SubState::Failed(readers::one_line(&t.output))
-    } else if let Some(q) = last.filter(|q| q.kind == "question" && q.answer.is_empty() && running) {
-        SubState::Asks(Box::new(q.clone()))
     } else if running {
-        SubState::Working(own.iter().filter(|t| t.kind == "tool").count())
+        let start = own[..end].iter().rposition(|t| t.kind != "question").map_or(0, |i| i + 1);
+        let pending = own[start..end].iter().filter(|q| q.answer.is_empty()).cloned().collect::<Vec<_>>();
+        if pending.is_empty() {
+            SubState::Working(own.iter().filter(|t| t.kind == "tool").count())
+        } else {
+            SubState::Asks(pending)
+        }
     } else if transcript::sub_stopped(t, own) {
         SubState::Stopped
     } else {
         let words = transcript::sub_reply(t, own).trim();
         if words.is_empty() { SubState::Done } else { SubState::Replied(words.into()) }
     };
-    SubLine { name, agent: agent.to_owned(), task: t.text.clone(), at: last.unwrap_or(t).at.clone(), state }
+    SubLine { name, agent: agent.to_owned(), task: t.text.clone(), at: last.at.clone(), state }
 }
 
 fn sub_news(t: &Turn) -> Vec<SubLine> {
@@ -105,7 +110,7 @@ fn sub_news(t: &Turn) -> Vec<SubLine> {
                         q.text.push_str(line);
                     }
                 }
-                SubState::Asks(Box::new(q))
+                SubState::Asks(vec![q])
             } else if news.how.starts_with("ended") {
                 SubState::Failed(news.how.trim_start_matches("ended:").trim().into())
             } else {
@@ -1018,7 +1023,11 @@ impl ThreadView {
                     continue;
                 }
                 match &sub.state {
-                    SubState::Asks(q) => details = details.child(self.question(q, name, true, theme)),
+                    SubState::Asks(questions) => {
+                        for q in questions {
+                            details = details.child(self.question(q, name, true, theme));
+                        }
+                    }
                     SubState::Replied(words) if !words.is_empty() => {
                         let key = (entry.turn.n, Detail::Reply(j));
                         let open = self.open(key);
@@ -1492,9 +1501,13 @@ mod tests {
         assert_eq!(row.name, "relay-tests");
         assert_eq!(row.task, "relay tests");
         assert_eq!(row.state, SubState::Working(1));
-        own.push(turn(2, "question", "Which suite?"));
-        assert!(matches!(sub_line(&t, "codex", &own, true).state, SubState::Asks(_)));
-        own.push(turn(3, "said", "Passed."));
+        own.push(Turn { options: vec!["All".into(), "Unit".into()], ..turn(2, "question", "Which suite?") });
+        own.push(Turn { options: vec!["CI".into(), "Local".into()], ..turn(3, "question", "Where?") });
+        assert_eq!(sub_line(&t, "codex", &own, true).state, SubState::Asks(own[1..].to_vec()));
+        own[2].answer = "Local".into();
+        assert_eq!(sub_line(&t, "codex", &own, true).state, SubState::Asks(vec![own[1].clone()]));
+        own.push(turn(4, "said", "Passed."));
+        assert_eq!(sub_line(&t, "codex", &own, true).state, SubState::Working(1));
         assert_eq!(sub_line(&t, "codex", &own, false).state, SubState::Replied("Passed.".into()));
         t.status = "interrupted".into();
         assert_eq!(sub_line(&t, "codex", &own, false).state, SubState::Stopped);
@@ -1516,7 +1529,7 @@ mod tests {
         assert_eq!(rows[0].range, 0..2);
         let news = &entries[0].subs;
         assert_eq!(news[0].state, SubState::Replied("No bugs.".into()));
-        assert!(matches!(&news[1].state,SubState::Asks(q) if q.text=="Which suite?" && q.options==["Unit","All"]));
+        assert!(matches!(&news[1].state,SubState::Asks(q) if q[0].text=="Which suite?" && q[0].options==["Unit","All"]));
         assert_eq!(news[2].state, SubState::Failed("lost connection".into()));
     }
 }
