@@ -397,7 +397,7 @@ fn interactive_argv(mut argv: Vec<String>, task: Option<&str>, on: &str, cwd: &s
 }
 
 /// Starts a sub (or several, side by side), and says how it went: its lines, for the caller to print.
-fn start(root: &str, rest: &[String], group: Option<names::Claim>) -> Result<String, String> {
+fn start(root: &str, rest: &[String], group: Option<names::Preparing>) -> Result<String, String> {
     use std::fmt::Write;
     let mut out = String::new();
     mux::missing()?;
@@ -411,20 +411,19 @@ fn start(root: &str, rest: &[String], group: Option<names::Claim>) -> Result<Str
         // Refuse a conflicting set before starting any member. Hold the claim until
         // every pane has its name, not while waiting for agents to answer.
         let group = if names.len() > 1 {
-            let claim = names::lock()?;
+            let mut required = Vec::new();
             if let Some(i) = rest.iter().position(|a| a == "--name") {
                 let base = rest.get(i + 1).ok_or("--name <name>")?;
                 names::check(base)?;
-                let panes = mux::try_all_panes()?;
                 let mut kinds = std::collections::HashSet::new();
                 for a in &names {
                     let kind = a.split_once(':').map_or(*a, |(k, _)| k);
                     if !mux::AGENTS.contains(&kind) { return Err(format!("mallee sub: no agent {kind}")); }
                     if !kinds.insert(kind) { return Err(format!("--name would name two {kind} subs alike. Omit --name or start them separately.")); }
-                    names::available(&panes, &names::suffix(base, kind))?;
+                    required.push(names::suffix(base, kind));
                 }
             }
-            Some(claim)
+            Some(names::Compare::new(names.len(), required))
         } else { None };
         // started side by side (each waits on its own agent coming up), told in the order named
         let each: Vec<(String, Result<String, String>)> = std::thread::scope(|sc| {
@@ -437,7 +436,7 @@ fn start(root: &str, rest: &[String], group: Option<names::Claim>) -> Result<Str
                         args.extend(["--model".to_string(), m.to_string()]);
                     }
                     args.extend(rest.iter().cloned());
-                    let claim = group.clone();
+                    let claim = group.clone().map(names::Preparing);
                     (a.to_string(), sc.spawn(move || start(root, &args, claim)))
                 })
                 .collect();
@@ -520,12 +519,10 @@ fn start(root: &str, rest: &[String], group: Option<names::Claim>) -> Result<Str
         let _ = writeln!(out, "{} {} was idle and took the task (its conversation goes on; --new starts another); mallee sub wait {} for its reply", p.name, agent, p.name);
         return Ok(out);
     }
-    // Claim an explicit name before creating a checkout or a headless stream.
-    let claim = if !compare && let Some(name) = explicit && (!branch.is_empty() || headless) {
-        let claim = names::lock()?;
+    // Check before creating a checkout, then check again under the lock after git and SSH.
+    if !compare && let Some(name) = explicit && !branch.is_empty() {
         names::available(&mux::try_all_panes()?, name)?;
-        Some(claim)
-    } else { group };
+    }
     crate::trace("sub none idle");
     let mut cwd = std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_else(|_| root.to_string());
     let (mut base, mut on) = (String::new(), String::new());
@@ -582,65 +579,67 @@ fn start(root: &str, rest: &[String], group: Option<names::Claim>) -> Result<Str
     if headless && agent != "claude" {
         return Err("mallee sub start --headless: claude, for now".into());
     }
-    // headless: what it is told goes in as lines of in.jsonl (followed), what it does comes out as
-    // lines of out.jsonl, read by mallee as they are written; its pane only holds it
-    let stream = if headless { Some(stream_dir()?) } else { None };
     // Claude and pi take the task after -- and hold it through any trust question.
     let given = (!headless && matches!(agent.as_str(), "claude" | "pi")).then_some(task.as_str());
-    if let Some(dir) = &stream {
-        crate::headless::say(dir, &task)?;
-        // marked mallee's (entrypoint): mallee shows a headless run another program made (sdk-cli) as no thread
-        let mut run = format!(
-            "CLAUDE_CODE_ENTRYPOINT=mallee MALLEE_REVIEW_AGENT=1 MALLEE_REVIEW_AUTHOR={agent} {} {}",
-            argv.iter().map(|w| tmux::quote(w)).collect::<Vec<_>>().join(" "),
-            crate::headless::FLAGS.join(" "),
-        );
-        // on another machine: there, in its worktree, in a login shell (its PATH; not an interactive
-        // one, whose greetings would be in the stream)
-        if !on.is_empty() {
-            run = format!("ssh -T {} -- {}", tmux::quote(&on), tmux::quote(&format!("cd {} && exec $SHELL -lc {}", tmux::quote(&cwd), tmux::quote(&run))));
+    // Release the claim before any readiness wait or cleanup (which may need SSH).
+    let (pane, name, stream) = names::with_claim(group, || {
+        let name = names::choose(&mux::try_all_panes()?, explicit, &shown, &branch, agent, compare)?;
+        // headless: what it is told goes in as lines of in.jsonl (followed), what it does comes out as
+        // lines of out.jsonl, read by mallee as they are written; its pane only holds it
+        let stream = if headless { Some(stream_dir()?) } else { None };
+        if let Some(dir) = &stream {
+            crate::headless::say(dir, &task)?;
+            // marked mallee's (entrypoint): mallee shows a headless run another program made (sdk-cli) as no thread
+            let mut run = format!(
+                "CLAUDE_CODE_ENTRYPOINT=mallee MALLEE_REVIEW_AGENT=1 MALLEE_REVIEW_AUTHOR={agent} {} {}",
+                argv.iter().map(|w| tmux::quote(w)).collect::<Vec<_>>().join(" "),
+                crate::headless::FLAGS.join(" "),
+            );
+            // on another machine: there, in its worktree, in a login shell (its PATH; not an interactive
+            // one, whose greetings would be in the stream)
+            if !on.is_empty() {
+                run = format!("ssh -T {} -- {}", tmux::quote(&on), tmux::quote(&format!("cd {} && exec $SHELL -lc {}", tmux::quote(&cwd), tmux::quote(&run))));
+            }
+            // tail -f can keep the pane alive after the agent has exited.
+            let exit = tmux::quote(&dir.join("exit").to_string_lossy());
+            let run = format!("{{ {run}; rc=$?; echo $rc > {exit}; exit $rc; }}");
+            let line = format!("echo 'mallee: {agent} headless; its thread is in mallee'; {}", crate::headless::pipe(dir, &run));
+            argv = vec!["sh".into(), "-c".into(), line];
+        } else {
+            argv = interactive_argv(argv, given, &on, &cwd);
+            // a sub is an agent: the review takes what it says as the agent's, and keeps a person's verbs from it
+            argv.splice(0..0, ["env".to_string(), "MALLEE_REVIEW_AGENT=1".into(), format!("MALLEE_REVIEW_AUTHOR={agent}")]);
         }
-        // tail -f can keep the pane alive after the agent has exited.
-        let exit = tmux::quote(&dir.join("exit").to_string_lossy());
-        let run = format!("{{ {run}; rc=$?; echo $rc > {exit}; exit $rc; }}");
-        let line = format!("echo 'mallee: {agent} headless; its thread is in mallee'; {}", crate::headless::pipe(dir, &run));
-        argv = vec!["sh".into(), "-c".into(), line];
-    } else {
-        argv = interactive_argv(argv, given, &on, &cwd);
-        // a sub is an agent: the review takes what it says as the agent's, and keeps a person's verbs from it
-        argv.splice(0..0, ["env".to_string(), "MALLEE_REVIEW_AGENT=1".into(), format!("MALLEE_REVIEW_AUTHOR={agent}")]);
-    }
-    let local = if machine.is_empty() { cwd.clone() } else { root.to_string() };
-    crate::trace("sub opening");
-    // A sub started from a shell still has a parent marker.
-    let parent = Some(me()).filter(|m| !m.is_empty()).unwrap_or_else(|| "-".into());
-    let claim = match claim { Some(claim) => claim, None => names::lock()? };
-    let opening = claim.lock().map_err(|_| "another sub failed to start")?;
-    let name = names::choose(&mux::try_all_panes()?, explicit, &shown, &branch, agent, compare)?;
-    let pane = mux::open_with_parent(root, &local, agent, &argv, Some((&parent, &name)))?;
-    crate::trace("sub opened");
-    // its pane is still here, in mallee's session; its folder, and so its conversation, is the worktree's
-    // (one on another machine has its hooks and its transcript there: its screen says how it does)
-    if !branch.is_empty() {
-        for (k, v) in [("worktree", cwd.clone()), ("base", base), ("ssh", on), ("machine", machine.clone()), ("branch", branch.clone())] {
+        let local = if machine.is_empty() { cwd.clone() } else { root.to_string() };
+        crate::trace("sub opening");
+        // A sub started from a shell still has a parent marker.
+        let parent = Some(me()).filter(|m| !m.is_empty()).unwrap_or_else(|| "-".into());
+        let pane = mux::open_with_parent(root, &local, agent, &argv, Some((&parent, &name)))?;
+        crate::trace("sub opened");
+        // its pane is still here, in mallee's session; its folder, and so its conversation, is the worktree's
+        // (one on another machine has its hooks and its transcript there: its screen says how it does)
+        if !branch.is_empty() {
+            for (k, v) in [("worktree", &cwd), ("base", &base), ("ssh", &on), ("machine", &machine), ("branch", &branch)] {
+                mux::tag(&pane, k, v);
+            }
+        }
+        for (k, v) in [("task", shown), ("since", now().to_string()), ("model", model.clone()), ("forked", forked)] {
             mux::tag(&pane, k, &v);
         }
-    }
-    for (k, v) in [("task", shown), ("since", now().to_string()), ("model", model.clone()), ("forked", forked)] {
-        mux::tag(&pane, k, &v);
-    }
-    if let Some(dir) = &stream {
-        mux::tag(&pane, "stream", &dir.to_string_lossy());
-    } else if given.is_some() {
-        mux::tag(&pane, "sent", &now().to_string());
-    }
-    if tag(&pane, "name") != name || tag(&pane, "parent") != parent {
-        crate::check_started(&pane, agent)?;
-        mux::close(&pane);
-        return Err(format!("could not attach {name} to its parent"));
-    }
-    drop(opening);
-    drop(claim);
+        if let Some(dir) = &stream {
+            mux::tag(&pane, "stream", &dir.to_string_lossy());
+        } else if given.is_some() {
+            mux::tag(&pane, "sent", &now().to_string());
+        }
+        if tag(&pane, "name") != name || tag(&pane, "parent") != parent {
+            crate::check_started(&pane, agent)?;
+            mux::close(&pane);
+            return Err(format!("could not attach {name} to its parent"));
+        }
+        Ok((pane, name, stream))
+    }).map_err(|e| {
+        if base.is_empty() { e } else { format!("{e}{}", put_away(root, &cwd, &base, &on, &machine)) }
+    })?;
     crate::trace("sub tagged");
     if headless || given.is_some() {
         // A busy agent need never show an idle prompt. Allow time for ssh to connect first.

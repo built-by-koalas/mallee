@@ -1,7 +1,7 @@
 //! A live name is an exact alias for one pane, wherever the caller is.
 use crate::mux::{self, Pane};
 use std::fs::File;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Barrier, Mutex, OnceLock};
 
 const LIMIT: usize = 16;
 
@@ -55,19 +55,66 @@ pub(crate) fn legacy(p: &Pane) -> String {
     suffix(&stem(&p.task, &p.branch, &p.agent), &tail)
 }
 
-// The file lock excludes other processes. Members of one compare share it and open in turn.
-pub(super) type Claim = Arc<Mutex<File>>;
-
-pub(super) fn lock() -> Result<Claim, String> {
+pub(super) fn lock() -> Result<File, String> {
     // Clients of a named server can have different HOME and XDG settings.
     let socket = mux::under().socket().map(std::path::PathBuf::from);
-    let dir = socket.as_deref().and_then(std::path::Path::parent).filter(|d| d.is_absolute())
-        .map(std::path::Path::to_owned).unwrap_or_else(|| crate::config_file("sub-names"));
-    use std::os::unix::fs::DirBuilderExt;
+    let dir = match socket.filter(|p| p.is_absolute()) {
+        Some(socket) => {
+            let name = socket.file_name().ok_or("no socket name")?.to_string_lossy();
+            socket.with_file_name(format!(".{name}.mallee-names"))
+        }
+        None => crate::config_file("sub-names"),
+    };
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
     std::fs::DirBuilder::new().mode(0o700).recursive(true).create(&dir).map_err(|e| e.to_string())?;
-    let file = File::open(dir).map_err(|e| e.to_string())?;
+    let meta = dir.symlink_metadata().map_err(|e| e.to_string())?;
+    if !meta.is_dir() || meta.mode() & 0o077 != 0 { return Err(format!("expected a private directory at {}", dir.display())); }
+    let file = File::open(&dir).map_err(|e| e.to_string())?;
     file.lock().map_err(|e| format!("cannot claim a sub name: {e}"))?;
-    Ok(Arc::new(Mutex::new(file)))
+    Ok(file)
+}
+
+// Compare members prepare in parallel. Only the brief open-and-label step holds the
+// server lock, shared across the set and released before any agent readiness wait.
+pub(super) struct Compare {
+    preparing: Barrier,
+    required: Vec<String>,
+    claim: OnceLock<Result<Mutex<File>, String>>,
+}
+
+impl Compare {
+    pub fn new(count: usize, required: Vec<String>) -> Arc<Self> {
+        Arc::new(Self { preparing: Barrier::new(count), required, claim: OnceLock::new() })
+    }
+
+    fn claim(&self) -> Result<&Mutex<File>, String> {
+        self.claim.get_or_init(|| {
+            let file = lock()?;
+            if !self.required.is_empty() {
+                let panes = mux::try_all_panes()?;
+                for name in &self.required { available(&panes, name)?; }
+            }
+            Ok(Mutex::new(file))
+        }).as_ref().map_err(Clone::clone)
+    }
+}
+
+pub(super) struct Preparing(pub Arc<Compare>);
+
+// An invalid model or another early error must not strand the other members.
+impl Drop for Preparing {
+    fn drop(&mut self) { self.0.preparing.wait(); }
+}
+
+pub(super) fn with_claim<T>(member: Option<Preparing>, open: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let Some(member) = member else {
+        let _file = lock()?;
+        return open();
+    };
+    let compare = member.0.clone();
+    drop(member); // all members have finished model lookup and reading their threads
+    let _opening = compare.claim()?.lock().map_err(|_| "another sub failed to start")?;
+    open()
 }
 
 fn taken(panes: &[Pane], name: &str) -> bool {
