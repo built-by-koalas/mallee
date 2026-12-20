@@ -21,18 +21,16 @@ struct Lines {
     }
 }
 
-private typealias Output = AsyncThrowingStream<Data, Error>.Continuation
-
 private final class Login: NIOSSHClientUserAuthenticationDelegate, NIOSSHClientServerAuthenticationDelegate, ChannelInboundHandler {
     typealias InboundIn = Never
     let machine: Machine
-    let output: Output
+    let opened: EventLoopPromise<Channel>
     var key: NIOSSHPrivateKey?
 
-    init(_ machine: Machine, key: NIOSSHPrivateKey, output: Output) {
+    init(_ machine: Machine, key: NIOSSHPrivateKey, opened: EventLoopPromise<Channel>) {
         self.machine = machine
         self.key = key
-        self.output = output
+        self.opened = opened
     }
 
     func validateHostKey(hostKey: NIOSSHPublicKey, validationCompletePromise: EventLoopPromise<Void>) {
@@ -40,7 +38,7 @@ private final class Login: NIOSSHClientUserAuthenticationDelegate, NIOSSHClientS
             try machine.verify(hostKey)
             validationCompletePromise.succeed(())
         } catch {
-            output.finish(throwing: error)
+            opened.fail(error)
             validationCompletePromise.fail(error)
         }
     }
@@ -48,7 +46,7 @@ private final class Login: NIOSSHClientUserAuthenticationDelegate, NIOSSHClientS
     func nextAuthenticationType(availableMethods: NIOSSHAvailableUserAuthenticationMethods,
                                 nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>) {
         guard let key, availableMethods.contains(.publicKey) else {
-            output.finish(throwing: ConnectionError.unauthorized)
+            opened.fail(ConnectionError.unauthorized)
             nextChallengePromise.fail(ConnectionError.unauthorized)
             return
         }
@@ -57,20 +55,18 @@ private final class Login: NIOSSHClientUserAuthenticationDelegate, NIOSSHClientS
     }
 
     func errorCaught(context: ChannelHandlerContext, error: Error) {
-        output.finish(throwing: error)
+        opened.fail(error)
         context.close(promise: nil)
     }
 }
 
-private final class Exec: ChannelInboundHandler {
+// One hop to the UI per socket read. SSH may frame every turn of a history replay separately.
+private final class Output: ChannelInboundHandler {
     typealias InboundIn = SSHChannelData
-    let output: Output
-    var lines = Lines()
-    var stderr = ""
-
-    init(output: Output) {
-        self.output = output
-    }
+    typealias InboundOut = [Data]
+    private var lines = Lines()
+    private var batch: [Data] = []
+    private var stderr = ""
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         let packet = unwrapInboundIn(data)
@@ -79,72 +75,68 @@ private final class Exec: ChannelInboundHandler {
             stderr = String((stderr + String(decoding: bytes.readableBytesView, as: UTF8.self)).suffix(512))
             return
         }
-        do {
-            try lines.read(bytes) { [output] line in
-                if case .dropped = output.yield(line) { throw ConnectionError.tooLong }
-            }
-        } catch {
-            errorCaught(context: context, error: error)
-        }
+        do { try lines.read(bytes) { batch.append($0) } }
+        catch { context.fireErrorCaught(error) }
     }
 
-    func errorCaught(context: ChannelHandlerContext, error: Error) {
-        output.finish(throwing: error)
-        context.close(promise: nil)
+    func channelReadComplete(context: ChannelHandlerContext) {
+        if !batch.isEmpty {
+            context.fireChannelRead(wrapInboundOut(batch))
+            batch = []
+        }
+        context.fireChannelReadComplete()
     }
 
     func channelInactive(context: ChannelHandlerContext) {
-        output.finish(throwing: stderr.isEmpty ? ConnectionError.closed : ConnectionError.remote(stderr))
+        if !stderr.isEmpty { context.fireErrorCaught(ConnectionError.remote(stderr)) }
+        context.fireChannelInactive()
     }
 }
 
 @MainActor
 final class SSH {
-    private var channel: Channel?
+    private var writer: NIOAsyncChannelOutboundWriter<SSHChannelData>?
 
     func run(_ machine: Machine, command: String, receive: (Data) throws -> Void) async throws {
         let key = try Identity.key()
-        let (lines, output) = AsyncThrowingStream<Data, Error>.makeStream(bufferingPolicy: .bufferingOldest(4096))
-        let root = try await ClientBootstrap(group: .singletonMultiThreadedEventLoopGroup)
+        let (root, opened) = try await ClientBootstrap(group: .singletonMultiThreadedEventLoopGroup)
             .connectTimeout(.seconds(12))
-            .channelInitializer { root in
+            .connect(host: machine.host, port: machine.port) { root in
                 root.eventLoop.makeCompletedFuture {
-                    let login = Login(machine, key: key, output: output)
+                    let opened = root.eventLoop.makePromise(of: Channel.self)
+                    let login = Login(machine, key: key, opened: opened)
                     let config = SSHClientConfiguration(userAuthDelegate: login, serverAuthDelegate: login)
                     let ssh = NIOSSHHandler(role: .client(config), allocator: root.allocator, inboundChildChannelInitializer: nil)
+                    ssh.createChannel(opened, nil)
                     try root.pipeline.syncOperations.addHandler(ssh)
                     try root.pipeline.syncOperations.addHandler(login)
+                    return (root, opened.futureResult)
                 }
-            }.connect(host: machine.host, port: machine.port).get()
+            }
         defer {
-            channel = nil
+            writer = nil
             root.close(promise: nil)
         }
         try await withTaskCancellationHandler {
-            let opened = root.eventLoop.makePromise(of: Channel.self)
-            root.eventLoop.execute {
-                do {
-                    let ssh = try root.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
-                    ssh.createChannel(opened) { child, _ in
-                        child.eventLoop.makeCompletedFuture {
-                            try child.pipeline.syncOperations.addHandler(Exec(output: output))
-                        }
-                    }
-                } catch { opened.fail(error) }
-            }
-            let timeout = root.eventLoop.scheduleTask(in: .seconds(15)) { root.close(promise: nil) }
-            defer { timeout.cancel() }
-            do {
-                let session = try await opened.futureResult.get()
-                try await session.triggerUserOutboundEvent(SSHChannelRequestEvent.ExecRequest(command: command, wantReply: false)).get()
-                channel = session
-            } catch {
-                output.finish(throwing: error)
-            }
-            for try await line in lines {
-                timeout.cancel()
+            var timeout: Scheduled<Void>? = root.eventLoop.scheduleTask(in: .seconds(15)) { root.close(promise: nil) }
+            defer { timeout?.cancel() }
+            // Bound buffered packets with NIO's read backpressure, even for a long history replay.
+            let session = try await opened.flatMapThrowing {
+                try $0.pipeline.syncOperations.addHandler(Output())
+                return try NIOAsyncChannel<[Data], SSHChannelData>(wrappingChannelSynchronously: $0)
+            }.get()
+            try await session.executeThenClose { input, output in
                 try Task.checkCancellation()
-                try receive(line)
+                let exec = SSHChannelRequestEvent.ExecRequest(command: command, wantReply: false)
+                try await session.channel.triggerUserOutboundEvent(exec).get()
+                writer = output
+                for try await batch in input {
+                    try Task.checkCancellation()
+                    timeout?.cancel()
+                    timeout = nil
+                    for line in batch { try receive(line) }
+                }
+                throw ConnectionError.closed
             }
         } onCancel: {
             root.close(promise: nil)
@@ -152,10 +144,9 @@ final class SSH {
     }
 
     func send(_ bytes: Data) async throws {
-        guard let channel else { throw ConnectionError.closed }
-        var buffer = channel.allocator.buffer(capacity: bytes.count + 1)
-        buffer.writeBytes(bytes)
+        guard let writer else { throw ConnectionError.closed }
+        var buffer = ByteBuffer(bytes: bytes)
         buffer.writeInteger(UInt8(10))
-        try await channel.writeAndFlush(SSHChannelData(type: .channel, data: .byteBuffer(buffer))).get()
+        try await writer.write(SSHChannelData(type: .channel, data: .byteBuffer(buffer)))
     }
 }

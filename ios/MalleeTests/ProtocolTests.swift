@@ -105,3 +105,17 @@ func packet(_ string: String) throws -> Packet {
     chat.send()
     #expect(chat.sending == nil)
 }
+
+@Test func aLongHistoryIsLimitedPerLineNotByTurnCount() throws {
+    var lines = Lines()
+    var count = 0
+    let history = String(repeating: "{\"event\":\"turn\"}\n", count: 7_120)
+    try lines.read(.init(string: history)) { _ in count += 1 }
+    #expect(count == 7_120)
+    try lines.read(.init(string: String(repeating: "x", count: 8 * 1024 * 1024))) { _ in
+        Issue.record("Split a line without a terminator")
+    }
+    #expect(throws: ConnectionError.tooLong) {
+        try lines.read(.init(string: "x\n")) { _ in }
+    }
+}
