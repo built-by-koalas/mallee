@@ -386,6 +386,33 @@ pub fn tool(name: &str, input: &Value) -> String {
 
 const PATCH_LINES: usize = 400;
 
+#[derive(Default)]
+struct Patch {
+    lines: Vec<String>,
+    added: u64,
+    removed: u64,
+    truncated: bool,
+}
+
+impl Patch {
+    fn push(&mut self, line: &str) {
+        self.added += u64::from(line.starts_with('+'));
+        self.removed += u64::from(line.starts_with('-'));
+        if self.lines.len() == PATCH_LINES {
+            self.truncated = true;
+            return;
+        }
+        let kept: String = line.chars().take(400).collect();
+        self.truncated |= kept.len() < line.len();
+        self.lines.push(kept);
+    }
+
+    fn store(self, t: &mut Turn) {
+        t.patch = self.lines.join("\n");
+        t.truncated_patch_totals = self.truncated.then(|| Box::new((self.added, self.removed)));
+    }
+}
+
 /// A tool call's turn: what it did in a line (tool), its name, the file it read, wrote or edited, and
 /// of a command run, the whole of it (note).
 pub(crate) fn tool_turn(name: &str, input: &Value, at: &str) -> Turn {
@@ -632,7 +659,10 @@ impl Ctx {
     pub fn call(&mut self, id: &str, mut t: Turn) {
         if let Some(result) = self.unmatched.as_mut().and_then(|m| m.remove(id)) {
             t.status = result.status;
-            if !result.patch.is_empty() { t.patch = result.patch; }
+            if !result.patch.is_empty() {
+                t.patch = result.patch;
+                t.truncated_patch_totals = result.truncated_patch_totals;
+            }
         }
         let i = self.push(t);
         if !id.is_empty() {
@@ -675,14 +705,15 @@ impl Ctx {
     /// An edit's hunks, as its result says them: kept on its turn, at most PATCH_LINES lines.
     pub fn patch(&mut self, id: &str, hunks: &[Value]) {
         let Some(t) = self.result_turn(id) else { return };
-        let mut text = Vec::new();
+        let mut patch = Patch::default();
         for h in hunks {
             let n = |k: &str| h[k].as_u64().unwrap_or(0);
-            text.push(format!("@@ -{},{} +{},{} @@", n("oldStart"), n("oldLines"), n("newStart"), n("newLines")));
-            text.extend(h["lines"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|l| l.chars().take(400).collect::<String>()));
+            patch.push(&format!("@@ -{},{} +{},{} @@", n("oldStart"), n("oldLines"), n("newStart"), n("newLines")));
+            for line in h["lines"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                patch.push(line);
+            }
         }
-        text.truncate(PATCH_LINES);
-        t.patch = text.join("\n");
+        patch.store(t);
     }
 
     /// A tool call's result: ok, or error.

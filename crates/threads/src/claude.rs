@@ -691,6 +691,16 @@ mod tests {
     }
 
     #[test]
+    fn structured_patch_counts_survive_clipping() {
+        let mut ctx = Ctx::default();
+        ctx.call("e", Turn::default());
+        ctx.patch("e", &[json!({"lines":vec!["+added"; crate::PATCH_LINES - 1]})]);
+        assert!(ctx.turns[0].truncated_patch_totals.is_none());
+        ctx.patch("e", &[json!({"lines":["-was",format!("+{}", "a".repeat(400)), "+more"]})]);
+        assert_eq!(ctx.turns[0].truncated_patch_totals.as_deref(), Some(&(2, 1)));
+    }
+
+    #[test]
     fn stopping_a_tool_is_an_interruption_not_a_rejection() {
         let mut ctx = Ctx::default();
         ctx.call("c", Turn { kind: "tool".into(), ..Default::default() });

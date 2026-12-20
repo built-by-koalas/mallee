@@ -505,15 +505,14 @@ fn status(output: &str, exit: Option<i64>) -> Option<bool> {
 /// apply_patch writes the same).
 pub(super) fn patch(p: &str, at: &str) -> Turn {
     let mut files: Vec<&str> = Vec::new();
-    let (mut added, mut removed) = (0, 0);
     let mut wrote: Vec<String> = vec![];
     // its hunks as written (no line numbers in a codex patch): a *** line naming each file, @@ heads, and the lines
-    let mut hunks: Vec<String> = vec![];
+    let mut hunks = super::Patch::default();
     for l in p.split('\n') {
         if l.starts_with("*** ") {
             for verb in ["*** Update File: ", "*** Add File: ", "*** Delete File: "] {
                 if let Some(f) = l.strip_prefix(verb).map(str::trim) {
-                    hunks.push(format!("*** {f}"));
+                    hunks.push(&format!("*** {f}"));
                     if !files.contains(&f) {
                         files.push(f);
                     }
@@ -522,19 +521,15 @@ pub(super) fn patch(p: &str, at: &str) -> Turn {
             continue;
         }
         if l.starts_with("@@") || l.starts_with([' ', '-', '+']) {
-            hunks.push(l.chars().take(400).collect());
+            hunks.push(l);
         }
-        if let Some(put) = l.strip_prefix('+') {
-            added += 1;
-            if !put.trim().is_empty() {
-                wrote.push(put.trim().to_string());
-            }
-        } else if l.starts_with('-') {
-            removed += 1;
+        if let Some(put) = l.strip_prefix('+').map(str::trim).filter(|s| !s.is_empty()) {
+            wrote.push(put.to_string());
         }
     }
-    hunks.truncate(400);
-    let mut t = Turn { kind: "tool".into(), at: at.into(), name: "apply_patch".into(), wrote, patch: hunks.join("\n"), ..Default::default() };
+    let (added, removed) = (hunks.added, hunks.removed);
+    let mut t = Turn { kind: "tool".into(), at: at.into(), name: "apply_patch".into(), wrote, ..Default::default() };
+    hunks.store(&mut t);
     match files.as_slice() {
         [] => t.text = "Edited files".into(),
         [f] => {
@@ -663,6 +658,16 @@ mod tests {
     fn a_patch_keeps_its_hunks() {
         let t = super::patch("*** Begin Patch\n*** Update File: a.lua\n@@ fn\n keep\n-old\n+new\n*** End Patch", "t");
         assert_eq!(t.patch, "*** a.lua\n@@ fn\n keep\n-old\n+new");
+    }
+
+    #[test]
+    fn patch_totals_cover_files_beyond_the_preview() {
+        let patch = format!("*** Update File: a.rs\n{}*** Update File: b.rs\n-old\n+new", "+a\n".repeat(crate::PATCH_LINES - 1));
+        let t = super::patch(&patch, "");
+        assert_eq!(t.patch.lines().count(), crate::PATCH_LINES);
+        assert_eq!(t.files, ["a.rs", "b.rs"]);
+        assert!(!t.patch.contains("b.rs"));
+        assert_eq!(t.truncated_patch_totals.as_deref(), Some(&(400, 1)));
     }
 
     #[test]

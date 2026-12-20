@@ -48,6 +48,9 @@ pub struct Turn {
     /// of an edit: what it changed as the agent's own hunks say ("@@ -1,5 +1,5 @@" then " ", "-", "+" lines), where its transcript keeps them (claude)
     #[serde(skip_serializing_if = "String::is_empty")]
     pub patch: String,
+    /// Full (+, −) counts when the reader kept only part of a patch. Most turns are not edits.
+    #[serde(skip)]
+    pub truncated_patch_totals: Option<Box<(u64, u64)>>,
     /// how long a thought took, in seconds, where the agent says (opencode)
     #[serde(skip_serializing_if = "is_zero")]
     pub seconds: u64,
