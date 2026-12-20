@@ -2756,8 +2756,8 @@ fn composer_rows(app: &App, w: u16, height: u16) -> u16 {
     if app.input.text.is_empty() || app.overlay != Overlay::None {
         return 1;
     }
-    // as wide as prompt() lays the words out: after its ❯
-    let w = w.saturating_sub(2);
+    // as wide as prompt() lays the words out: inside the card's room, after its ❯
+    let w = w.saturating_sub(4);
     (app.input.layout(w.max(10) as usize).0.len() as u16).clamp(1, COMPOSER_ROWS)
 }
 
@@ -5986,7 +5986,8 @@ fn composer(app: &App, frame: &mut Frame, x: u16, py: u16, w: u16, n: u16) -> u1
         None => card(frame, x, top, w, height),
     }
     draw_chips(app, frame, Rect::new(x, top + 1, w, composer_chips(app)), 0);
-    prompt(app, frame, x, py, w, n);
+    // a column of room inside the card on each side, so the icon and Send don't touch its edges
+    prompt(app, frame, x + 1, py, w.saturating_sub(2), n);
     top
 }
 
