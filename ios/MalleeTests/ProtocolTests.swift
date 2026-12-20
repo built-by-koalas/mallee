@@ -196,7 +196,8 @@ func packet(_ string: String) throws -> Packet {
     defer { defaults.removePersistentDomain(forName: suite) }
     let saved = Machine(host: "127.0.0.1", user: "tester", fingerprint: "trusted")
     let address = ["id": "session", "pane": "%3"]
-    defaults.set(try JSONEncoder().encode(saved), forKey: "machine")
+    // The host starts unpaired. Override the test launch argument in this suite only.
+    defaults.setVolatileDomain(["machine": try JSONEncoder().encode(saved)], forName: UserDefaults.argumentDomain)
     defaults.set(address, forKey: "conversation")
     let chat = Chat(defaults: defaults)
     chat.connect(to: Machine(host: "127.0.0.1", user: "tester", port: 42424))
