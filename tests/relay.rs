@@ -455,3 +455,6 @@ fn a_receipt_does_not_skip_an_intervening_event_or_drain_another_log() {
 
 #[path = "relay/store.rs"]
 mod store;
+
+#[path = "relay/outbox.rs"]
+mod outbox;

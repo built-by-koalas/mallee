@@ -1,0 +1,89 @@
+use super::*;
+use rusqlite::Connection;
+use std::io::{BufRead, BufReader};
+
+fn local(data: &Path) -> Connection {
+    Connection::open(data.join("mallee/relay/client.db")).unwrap()
+}
+
+#[test]
+fn a_concurrent_sync_must_recheck_the_new_prefix_before_publishing_to_a_restore() {
+    let original = tempfile::tempdir().unwrap();
+    let restored = tempfile::tempdir().unwrap();
+    let client = tempfile::tempdir().unwrap();
+    let data = client.path();
+    let mut stale = relay(data).args(["sync", "l", "--stdio"]).spawn().unwrap();
+    let mut input = stale.stdin.take().unwrap();
+    let mut requests = BufReader::new(stale.stdout.take().unwrap()).lines();
+    writeln!(input, "{}", json!({"relay":2})).unwrap();
+    let request = requests.next().unwrap().unwrap();
+    let empty = serve(restored.path(), &format!("{request}\n"));
+    assert_eq!(empty, [json!({"op":"end","log":"l","seq":0})]);
+    // Hold this end(0) while the other connection commits X and the user queues Y.
+    queue(data, "x", b"original");
+    sync(data, original.path());
+    queue(data, "y", b"new draft");
+    writeln!(input, "{}", empty[0]).unwrap();
+    let next = requests.next().unwrap().unwrap();
+    let response = serve(restored.path(), &format!("{next}\n"));
+    writeln!(input, "{}", response[0]).unwrap();
+    drop(input);
+    let done = stale.wait_with_output().unwrap();
+    let next: Value = serde_json::from_str(&next).unwrap();
+    assert_eq!(next["op"], "read");
+    assert_eq!(next["after"], 1);
+    assert_eq!(next["checkpoint"].as_str().unwrap().len(), 64);
+    assert!(!done.status.success() && String::from_utf8_lossy(&done.stderr).contains("behind"));
+    assert_eq!(serve(restored.path(), &format!("{request}\n")), empty);
+    sync(data, original.path());
+    assert_eq!(read(data)[1]["id"], "y");
+}
+
+#[test]
+fn an_interior_gap_stops_sync_before_any_post_or_partial_offline_read() {
+    let s = tempfile::tempdir().unwrap();
+    let d = tempfile::tempdir().unwrap();
+    let data = d.path();
+    for key in ["a", "b", "c"] {
+        queue(data, key, b"body");
+    }
+    sync(data, s.path());
+    queue(data, "draft", b"waiting");
+    let db = local(data);
+    db.execute("DELETE FROM events WHERE seq=2", []).unwrap();
+    assert_eq!(db.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
+    let sync = run(data, &["sync", "l", "--stdio"], b"{\"relay\":2}\n{\"op\":\"end\",\"log\":\"l\",\"seq\":3}\n");
+    let read = run(data, &["read", "l"], b"");
+    for result in [sync, read] {
+        assert!(!result.status.success() && result.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("gap"));
+    }
+    assert_eq!(db.query_row("SELECT id FROM outbox", [], |r| r.get::<_, String>(0)).unwrap(), "draft");
+}
+
+#[test]
+fn reading_a_missing_copy_creates_nothing_and_a_wrong_version_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let data = d.path();
+    assert_eq!(read(data), [json!({"op":"end","log":"l","seq":0})]);
+    assert!(!data.join("mallee").exists());
+    queue(data, "draft", b"waiting");
+    let db = local(data);
+    assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0)).unwrap(), 1);
+    db.pragma_update(None, "user_version", 920).unwrap();
+    let out = run(data, &["read", "l"], b"");
+    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("relay schema"));
+}
+
+#[test]
+fn fifo_selection_uses_the_log_and_ticket_index_without_a_sort() {
+    let d = tempfile::tempdir().unwrap();
+    queue(d.path(), "z", b"first");
+    queue(d.path(), "a", b"second");
+    let db = local(d.path());
+    let mut explain =
+        db.prepare("EXPLAIN QUERY PLAN SELECT id, body FROM outbox WHERE log = ?1 ORDER BY ticket LIMIT 1").unwrap();
+    let plan =
+        explain.query_map(["l"], |r| r.get::<_, String>(3)).unwrap().collect::<Result<Vec<_>, _>>().unwrap().join(" ");
+    assert!(plan.contains("outbox_fifo") && !plan.contains("TEMP B-TREE"), "{plan}");
+}

@@ -174,8 +174,8 @@ It cannot authenticate the relay.
 
 ### Offline clients
 
-Each machine keeps a separate `client.db` beside `relay.db`. Start with a fresh data directory
-if you tested a build from before checkpoints. Use a distinct log ID for each stream across
+Each machine keeps a separate `client.db` beside `relay.db`. A first read of a missing copy
+returns an empty log without creating a database. Use a distinct log ID for each stream across
 relays. The caller supplies a stable, unique ID for each post. The CLI reserves `-h` and
 `--help` for help.
 
@@ -187,8 +187,9 @@ relays. The caller supplies a stable, unique ID for each post. The CLI reserves 
 
 Sync checks the greeting before sending. It removes a queued post in the same transaction
 that saves its matching replay. After an interruption, the next sync resumes at the last
-contiguous local sequence, checking the history there before sending. A gap, different
-history or shorter relay log stops sync. Keep the database and check the relay before retrying.
+contiguous local sequence. If a concurrent sync advances the local copy, verify its new
+checkpoint before publishing the next draft. A gap, different history or shorter relay log
+stops sync. Keep the database and check the relay before retrying.
 An ID conflict leaves the post queued and blocks later sends on that log. There is no command
 to discard pending data. Use fresh log and event IDs for the next experiment.
 

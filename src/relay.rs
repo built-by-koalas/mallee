@@ -91,7 +91,7 @@ fn require_wal(db: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-fn open(root: &std::path::Path, name: &str) -> Result<Connection, String> {
+fn open(root: &std::path::Path, name: &str, schema: &str) -> Result<Connection, String> {
     let init = directory(root)?;
     // Concurrent first opens can fail the switch to WAL without waiting for SQLite's busy timeout.
     init.lock().map_err(|e| e.to_string())?;
@@ -119,6 +119,7 @@ fn open(root: &std::path::Path, name: &str) -> Result<Connection, String> {
             );",
         )
         .map_err(|e| e.to_string())?;
+        tx.execute_batch(schema).map_err(|e| e.to_string())?;
         tx.pragma_update(None, "user_version", SCHEMA).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
     }
@@ -270,15 +271,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["serve", "--stdio"] => {
-            serve(&mut open(&crate::data_dir(), "relay.db")?, &mut io::stdin().lock(), &mut io::stdout().lock())
+            serve(&mut open(&crate::data_dir(), "relay.db", "")?, &mut io::stdin().lock(), &mut io::stdout().lock())
         }
         ["queue" | "sync" | "read", log, ..] if !valid(log) => Err(format!("invalid relay log ID\n{HELP}")),
         ["queue", _, id] if !valid(id) => Err(format!("invalid relay event ID\n{HELP}")),
         ["queue", log, id] => client::queue(log, id, io::stdin().lock()),
         ["sync", log, "--stdio"] => client::sync(log, &mut io::stdin().lock(), &mut io::stdout().lock()),
-        ["read", log] => {
-            replay(&open(&crate::data_dir(), "client.db")?, log.to_string(), 0, None, &mut io::stdout().lock())
-        }
+        ["read", log] => client::read(log, &mut io::stdout().lock()),
         _ => Err(HELP.into()),
     }
 }

@@ -6,15 +6,29 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::io::{BufRead, Read, Write};
 
-fn client() -> Result<Connection, String> {
-    let db = open(&crate::data_dir(), "client.db")?;
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS outbox(
-        ticket INTEGER PRIMARY KEY, log TEXT NOT NULL, id TEXT NOT NULL, body BLOB NOT NULL, UNIQUE(log, id)
-    );",
-    )
-    .map_err(|e| e.to_string())?;
+const OUTBOX: &str = "CREATE TABLE outbox(
+    ticket INTEGER PRIMARY KEY, log TEXT NOT NULL, id TEXT NOT NULL, body BLOB NOT NULL, UNIQUE(log, id)
+);
+CREATE INDEX outbox_fifo ON outbox(log, ticket);";
+
+fn client(log: &str) -> Result<Connection, String> {
+    let db = open(&crate::data_dir(), "client.db", OUTBOX)?;
+    // Positive unique sequences make count == max equivalent to a complete prefix.
+    let gap: bool = db
+        .query_row("SELECT count(*) <> coalesce(max(seq), 0) FROM events WHERE log=?1", [log], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    if gap {
+        return Err(format!("gap in local relay log {log}. Preserve the database and restore a complete copy"));
+    }
     Ok(db)
+}
+
+pub(super) fn read(log: &str, out: &mut impl Write) -> Result<(), String> {
+    let path = crate::data_dir().join("relay/client.db");
+    if path.is_absolute() && !path.try_exists().map_err(|e| e.to_string())? {
+        return send(out, &Reply::End { log: log.into(), seq: 0 });
+    }
+    super::replay(&client(log)?, log.into(), 0, None, out)
 }
 
 fn known(db: &Connection, log: &str, id: &str, body: &[u8]) -> Result<bool, String> {
@@ -39,7 +53,7 @@ pub(super) fn queue(log: &str, id: &str, input: impl Read) -> Result<(), String>
     if body.len() > MAX_BODY {
         return Err("relay body exceeds 64 KiB".into());
     }
-    let mut db = client()?;
+    let mut db = client(log)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
     if !known(&tx, log, id, &body)? {
         tx.execute("INSERT INTO outbox(log, id, body) VALUES (?1, ?2, ?3)", params![log, id, body])
@@ -100,18 +114,29 @@ pub(super) fn sync(log: &str, input: &mut impl BufRead, out: &mut impl Write) ->
     if relay != VERSION {
         return Err(format!("unsupported relay version {relay}"));
     }
-    let mut db = client()?;
+    let mut db = client(log)?;
     // Learn what committed before a lost receipt, then send the oldest remaining item.
     let mut after = head(&db, log).map_err(|e| e.to_string())?;
     after = catch_up(&mut db, log, after, None, input, out)?;
     loop {
-        let next: Option<(String, Vec<u8>)> = db
-            .query_row("SELECT id, body FROM outbox WHERE log = ?1 ORDER BY ticket LIMIT 1", [log], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
+        // The prefix and the next draft must come from one SQLite snapshot.
+        let next: Option<(String, Vec<u8>, i64)> = db
+            .query_row(
+                "SELECT id, body, (SELECT coalesce(max(seq),0) FROM events WHERE log=?1)
+                 FROM outbox WHERE log = ?1 ORDER BY ticket LIMIT 1",
+                [log],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
             .optional()
             .map_err(|e| e.to_string())?;
-        let Some((id, body)) = next else { return Ok(()) };
+        let Some((id, body, current)) = next else { return Ok(()) };
+        if current < after {
+            return Err("local relay history changed during sync".into());
+        }
+        if current > after {
+            after = catch_up(&mut db, log, current, None, input, out)?;
+            continue;
+        }
         send(out, &Request::Append { log: log.into(), id: id.clone(), body: STANDARD.encode(body) })?;
         let seq = match receive(input)? {
             Reply::Stored { log: name, id: stored, seq } if name == log && stored == id && seq > after => seq,
