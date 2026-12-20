@@ -109,8 +109,16 @@ private func stateOf(_ target: KoalaTarget, busy: Bool = false, asks: Question? 
     let ask = Question(text: "Which?", options: ["A","B"], notes: [], multi: false, ticked: [],
                        tabs: [], tab: 0, custom: false, write_in: nil, request: "request-7")
     try chat.receive(stateOf(live, asks: ask))
-    try chat.receive(packet(#"[{"windows":[{"name":"relay-tests","pane":"%4","agent":"claude"}]}]"#))
-    try chat.receive(packet(#"[{"windows":[{"name":"relay-tests","pane":"%5","agent":"pi"}]}]"#))
+    let first = Turn(n: 1, kind: "tool", text: "Waiting", status: "", at: "1970-01-01T00:03:20Z", note: "mallee sub wait relay-tests")
+    let next = Turn(n: 2, kind: "tool", text: "Waiting", status: "", at: "1970-01-01T00:04:20Z", note: first.note)
+    try chat.receive(.turn(first))
+    try chat.receive(packet(#"[{"windows":[{"name":"relay-tests","pane":"%4","agent":"claude","machine":"box","since":100},{"name":"other","pane":"%5","agent":"pi","machine":"fedora","since":100}]}]"#))
+    try chat.receive(packet(#"[{"windows":[{"name":"relay-qa","pane":"%4","agent":"claude","machine":"box","since":100},{"name":"relay-tests","pane":"%5","agent":"pi","machine":"fedora","since":100}]}]"#))
+    try chat.receive(.reset(2))
+    try chat.receive(.turn(first))
+    try chat.receive(.turn(next))
+    #expect(chat.transcript.detail(for: first) == "relay-tests @box")
+    #expect(chat.transcript.detail(for: next) == "relay-tests @fedora")
     #expect(chat.koalas.map(\.target) == [live, other])
     var stale = ask
     stale.request = "request-6"

@@ -16,10 +16,10 @@ struct Exchange: Identifiable {
 
 extension Turn {
     func stepDetail(in windows: [Worktree.Window]) -> String? {
-        guard note.hasPrefix("mallee sub ") else { return name }
+        guard note.hasPrefix("mallee sub ") else { return nil }
         var words = String(decoding: note.utf8.prefix(512), as: UTF8.self).split(whereSeparator: \.isWhitespace)
         if note.utf8.count > 512 { words.removeLast() } // Never match a truncated name.
-        guard words.count >= 4 else { return name }
+        guard words.count >= 4 else { return nil }
         let label: String?
         let machine: String?
         if words[2] == "start" {
@@ -32,16 +32,16 @@ extension Turn {
         } else {
             let ref = String(words[3])
             let matches = windows.filter { $0.pane == ref || $0.id == ref || $0.name == ref }
-            guard matches.count == 1, let window = matches.first else { return name }
+            guard matches.count == 1, let window = matches.first else { return nil }
             // A released name may now belong to a pane that did not exist at this step.
             if let since = window.since {
-                guard let date = try? Date.ISO8601FormatStyle().parse(at), date.timeIntervalSince1970 >= since else { return name }
+                guard let date = try? Date.ISO8601FormatStyle().parse(at), date.timeIntervalSince1970 >= since else { return nil }
             }
             label = window.label
             machine = window.machine
         }
         let parts = [label, machine.map { "@" + $0 }].compactMap { $0 }
-        return parts.isEmpty ? name : parts.joined(separator: " ")
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 }
 

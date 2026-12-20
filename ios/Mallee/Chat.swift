@@ -15,7 +15,7 @@ final class Chat {
     private(set) var connected = false
     private(set) var session: SessionState?
     private(set) var transcript = Transcript()
-    private(set) var windows: [Worktree.Window] = []
+    private var windows: [Worktree.Window] = []
     private(set) var koalas: [Koala] = []
     private(set) var agents: [Agent] = []
     var choosing = false
@@ -336,7 +336,9 @@ final class Chat {
             connectingTo = nil
             connected = true
             loadingList = true
-        case .windows(let list): windows = list
+        case .windows(let list):
+            windows = list
+            transcript.bind(list)
         case .agents(let list):
             var seen = Set<String>()
             agents = list.filter { !$0.name.isEmpty && seen.insert($0.name).inserted }
@@ -402,7 +404,7 @@ final class Chat {
             transcript.reset(count)
         case .turn(let turn):
             let replay = transcript.replaying
-            transcript.update(turn)
+            transcript.update(turn, windows: windows)
             // The host acknowledges a successful say before forwarding its turns.
             if requests.values.contains(.say) {
                 if !turn.before { sentAfterTurn = max(sentAfterTurn ?? 0, turn.n) }

@@ -38,7 +38,7 @@ struct Steps: View {
                         default: .done
                         }
                         let title = turn.text.isEmpty ? turn.subject ?? turn.name ?? turn.kind : turn.text
-                        let detail = turn.stepDetail(in: chat.windows)
+                        let detail = chat.transcript.detail(for: turn)
                         row(title, status: status, detail: detail == title ? nil : detail)
                     }
                     if live {

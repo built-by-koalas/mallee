@@ -192,6 +192,27 @@ enum Packet: Decodable {
 struct Transcript {
     private(set) var turns: [Turn] = []
     private var snapshot: [Turn] = []
+
+    // An old sub command keeps the label and machine it had when first resolved.
+    // A later packet can reuse that name for a different, already running pane.
+    private var details: [String: (at: String, note: String, label: String)] = [:]
+
+    func detail(for turn: Turn) -> String? {
+        guard let saved = details[turn.id], saved.at == turn.at, saved.note == turn.note else { return turn.name }
+        return saved.label
+    }
+
+    private mutating func remember(_ turn: Turn, in windows: [Worktree.Window]) {
+        guard turn.note.hasPrefix("mallee sub ") else { return }
+        if let saved = details[turn.id], saved.at == turn.at, saved.note == turn.note { return }
+        if let label = turn.stepDetail(in: windows) { details[turn.id] = (turn.at, turn.note, label) }
+    }
+
+    mutating func bind(_ windows: [Worktree.Window]) {
+        for turn in turns { remember(turn, in: windows) }
+        for turn in snapshot { remember(turn, in: windows) }
+    }
+
     private var remaining = 0
     var replaying: Bool { remaining > 0 }
 
@@ -201,10 +222,11 @@ struct Transcript {
         if count == 0 { turns = [] }
     }
 
-    mutating func update(_ turn: Turn) {
+    mutating func update(_ turn: Turn, windows: [Worktree.Window] = []) {
         // Earlier threads arrive in order and can each start at turn one. Only live turns update by n.
         var turn = turn
         if turn.before { turn.previousIndex = replaying ? snapshot.count : turns.count }
+        remember(turn, in: windows)
         if remaining > 0 {
             snapshot.append(turn)
             remaining -= 1
