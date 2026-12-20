@@ -47,7 +47,7 @@ Everything mallee does from a shell. `mallee --help` prints the full list, and m
 | `mallee thread why <file:line \| commit>` | The conversation that made that change |
 | `mallee memory list \| add "<fact>" \| rm <n>` | What every agent here is told |
 | `mallee notes …` | Notes kept in the repository, shared by its worktrees (`mallee notes` for more) |
-| `mallee design …` | Designs (`.mled`, plain HTML and CSS): `shot` renders a frame to a PNG (needs Chrome or Chromium); `comments`, `reply` (`mallee design` for more) |
+| `mallee design …` | Designs (`.mled`, plain HTML and CSS): `open` draws them live in your browser, to pan and zoom; `shot` renders a frame to a PNG (needs Chrome or Chromium); `comments`, `reply` (`mallee design` for more) |
 
 ## Subagents
 
