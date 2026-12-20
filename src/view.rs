@@ -524,14 +524,14 @@ fn choice_row(app: &App, frame: &mut Frame, row: Rect, choices: Vec<Line<'static
 
 /// Under the card, at the right (as Delta's bar has them): the agent's mode, then the agent and its model,
 /// each a click away from its menu. Their spans, and where the mode ends and the picker starts.
-fn controls(app: &App) -> (Vec<Span<'static>>, u16) {
+fn controls(app: &App, width: u16) -> (Vec<Span<'static>>, u16) {
     let mut spans = Vec::new();
     if !app.session.mode.is_empty() {
         spans.push(Span::styled(app.session.mode.clone(), Style::new().fg(mode_color(&app.session.mode))));
         spans.push(Span::styled("   ", dim()));
     }
     let mode_w = spans.iter().map(|s| s.width() as u16).sum();
-    spans.extend(picker(app).spans);
+    spans.extend(picker(app, width.saturating_sub(mode_w)).spans);
     (spans, mode_w)
 }
 
@@ -541,17 +541,20 @@ fn logo(agent: &str) -> Vec<Span<'static>> {
 }
 
 /// The agent and model, as a picker.
-fn picker(app: &App) -> Line<'static> {
+fn picker(app: &App, width: u16) -> Line<'static> {
     let mut spans = logo(&app.session.agent);
     let home = app.koala_welcome() || app.canvas_on();
     let agent = if home { HOME_TEXT } else { Style::new().fg(color(&app.session.agent)) };
     let name = app.agent_name();
     spans.push(Span::styled(name.to_owned(), agent.bold()));
-    if name.rsplit('-').next() != Some(&app.session.agent) { spans.push(Span::styled(format!(" · {}", app.session.agent), grey())); }
+    let kind_at = spans.len();
     if !app.session.model.is_empty() {
         spans.push(Span::styled(format!(" · {}", model_name(&app.session.model)), if home { HOME_TEXT } else { grey() }));
     }
     spans.push(if home { Span::styled(" ▾", HOME_META) } else { Span::styled("  ⌄", dim()) });
+    if name.rsplit('-').next() != Some(&app.session.agent) && spans.iter().map(Span::width).sum::<usize>() + 3 + app.session.agent.len() <= width as usize {
+        spans.insert(kind_at, Span::styled(format!(" · {}", app.session.agent), grey()));
+    }
     Line::from(spans)
 }
 
@@ -2933,7 +2936,7 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
     let idle = left.is_empty() && right.is_empty();
     if app.session.state.asks.is_none() && app.nav.is_none() && app.overlay == Overlay::None && menu.is_empty() && !app.vim {
         if idle && app.koala_welcome() { return home_footer(app, frame, x, y, w); }
-        let (mut spans, mut mode_w) = controls(app);
+        let (mut spans, mut mode_w) = controls(app, w);
         if idle && app.canvas_on() && app.input.text.is_empty() && width(&spans) + 25 <= w {
             let tab = app.keys.shortcut("tab");
             if !tab.is_empty() { spans.push(Span::styled(format!("  {tab}"), home_key())); }
@@ -4116,10 +4119,16 @@ fn left_sidebar(app: &App, frame: &mut Frame) {
                     else { ("◇", Color::DarkGray) };
                 // the worktree's name cut, never where it runs
                 let (place, at) = target.rsplit_once('@').unwrap_or((target, ""));
-                let label = if name.is_empty() || name == agent { place } else { name };
-                let room = (w as usize).saturating_sub(7 + shown(at));
-                vec![Span::styled(format!("  {mark} "), Style::new().fg(c).bold()), agent_mark(agent), Span::raw(" "),
-                    Span::raw(middle(label, room)), Span::styled(format!("@{at}"), HOME_META)]
+                let mut line = vec![Span::styled(format!("  {mark} "), Style::new().fg(c).bold())];
+                let (label, detail) = if name.is_empty() || name == agent {
+                    (place, format!("@{at} {agent}"))
+                } else {
+                    line.extend(logo(agent));
+                    (name.as_str(), format!(" @{at}"))
+                };
+                let room = (w as usize).saturating_sub(line.iter().map(Span::width).sum::<usize>() + shown(&detail));
+                line.extend([Span::raw(middle(label, room)), Span::styled(detail, HOME_META)]);
+                line
             }
             crate::LeftRow::Away(name, at) => {
                 let said = format!(" away · {}", seen(*at));
@@ -6144,7 +6153,8 @@ fn home_footer(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16) {
             start += n + 3;
         }
     };
-    let (picker, mode_w) = controls(app);
+    // Keep room for Review and Canvas before repeating the agent kind beside its mark.
+    let (picker, mode_w) = controls(app, w.saturating_sub(18));
     let model = Line::from(picker);
     let model_w = model.width() as u16;
     let wide = w >= model_w + 48;

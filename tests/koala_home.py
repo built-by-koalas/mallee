@@ -138,6 +138,7 @@ done
         assert screen.splitlines()[1] == "" and screen.splitlines()[2].startswith("  ~/shop.linked"), screen
         assert "\n  ❯" in screen and screen.splitlines()[0].count("×") == 1, screen
         assert screen.count("haiku 5.5") == 1 and "Review" in screen and "Canvas" in screen, screen
+        assert "koala" in next(row for row in screen.splitlines() if "haiku 5.5" in row), screen
         actions = ["Resume conversation", "New worktree", "Switch project", "Find commands"]
         lines = [next(line for line in screen.splitlines() if a in line) for a in actions]
         assert len(set(lines)) == 4 and len({line.index(a) for a, line in zip(actions, lines)}) == 1, lines
@@ -308,7 +309,8 @@ done
     print("PASS  anchored machine status, wrapped errors, paging and checkout selection through reflow and refresh")
     preview = dict(said="", doing="", sign_in=False, question="Ship this?", options=["Yes", "No"], notes=[], own="")
     window = dict(name="claude", kind="agent", agent="claude", pane="%7", inbox=preview)
-    (home / "reply").write_text(json.dumps([dict(name="shop", path="/shop", branch="main", windows=[window])]))
+    helper = dict(name="relay-tests", kind="agent", agent="codex", pane="%8")
+    (home / "reply").write_text(json.dumps([dict(name="shop", path="/shop", branch="main", windows=[window, helper])]))
     t.keys("C-l")
     t.expect("Ship this?")
     back()
@@ -328,6 +330,7 @@ done
     t.keys("C-z", "b")
     side = t.expect("OTHER MACHINES")
     assert any("? shop@alpha" in row and row.endswith("claude") for row in side.splitlines()), side
+    assert "relay-tests @alpha" in side, side
     t.keys("C-z", "b")
     print("PASS  real SSH exit codes from a stub, visible issue detail and a conditional inbox action")
 
@@ -433,13 +436,13 @@ exec sleep 60
     assert "~/shop" in direct.splitlines()[2] and "mallee/agent" not in direct.splitlines()[2], direct
     for layout in ("Chat", "Canvas"):
         header = other.expect(layout).splitlines()[2]
-        assert "claude in ~/config/mallee/agent" in header and "Project ~/plain" in header, header
+        assert "koala in ~/config/mallee/agent" in header and "Project ~/plain" in header, header
         other.keys("C-n")
     other.tmux("resize-window", "-t", other.target, "-x", "46", "-y", "16")
-    assert "claude in ~/config/mallee/agent" in other.expect("Chat", absent="Project ~/plain").splitlines()[2]
+    assert "koala in ~/config/mallee/agent" in other.expect("Chat", absent="Project ~/plain").splitlines()[2]
     other.tmux("resize-window", "-t", other.target, "-x", "32", "-y", "16")
     narrow = other.expect("…mallee/agent").splitlines()[2]
-    assert "claude in " in narrow and narrow.endswith("mallee/agent"), narrow
+    assert "koala in " in narrow and narrow.endswith("mallee/agent"), narrow
     print("PASS  the coordinator identifies its own folder and project, and --here runs in the checkout")
 
     pane = (home / "coordinator.pane").read_text()
