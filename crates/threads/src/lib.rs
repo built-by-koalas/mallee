@@ -430,6 +430,8 @@ fn value_text(v: Option<&Value>) -> String {
 pub(crate) struct Ctx {
     pub turns: Turns,
     pub calls: HashMap<String, usize>,
+    // A paged read can see the result before it reads the page containing the call.
+    unmatched: Option<HashMap<String, Turn>>,
     subs: Vec<usize>,
     /// each question asked, by the id the agent gave its asking, where it is among the turns
     pub asks: HashMap<String, usize>,
@@ -604,7 +606,11 @@ impl Ctx {
         self.turns.len() - 1
     }
     /// A tool call: its turn, kept under its id for its result.
-    pub fn call(&mut self, id: &str, t: Turn) {
+    pub fn call(&mut self, id: &str, mut t: Turn) {
+        if let Some(result) = self.unmatched.as_mut().and_then(|m| m.remove(id)) {
+            t.status = result.status;
+            if !result.patch.is_empty() { t.patch = result.patch; }
+        }
         let i = self.push(t);
         if !id.is_empty() {
             self.calls.insert(id.to_string(), i);
@@ -645,7 +651,7 @@ impl Ctx {
 
     /// An edit's hunks, as its result says them: kept on its turn, at most PATCH_LINES lines.
     pub fn patch(&mut self, id: &str, hunks: &[Value]) {
-        let Some(&i) = self.calls.get(id) else { return };
+        let Some(t) = self.result_turn(id) else { return };
         let mut text = Vec::new();
         for h in hunks {
             let n = |k: &str| h[k].as_u64().unwrap_or(0);
@@ -653,7 +659,7 @@ impl Ctx {
             text.extend(h["lines"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|l| l.chars().take(400).collect::<String>()));
         }
         text.truncate(PATCH_LINES);
-        self.edit(i).patch = text.join("\n");
+        t.patch = text.join("\n");
     }
 
     /// A tool call's result: ok, or error.
@@ -662,9 +668,15 @@ impl Ctx {
     }
 
     fn outcome(&mut self, id: &str, status: &str) {
-        if let Some(&i) = self.calls.get(id) {
-            self.edit(i).status = status.into();
+        if let Some(t) = self.result_turn(id) {
+            t.status = status.into();
         }
+    }
+
+    fn result_turn(&mut self, id: &str) -> Option<&mut Turn> {
+        if id.is_empty() { return None; }
+        if let Some(&i) = self.calls.get(id) { return Some(self.edit(i)); }
+        Some(self.unmatched.as_mut()?.entry(id.into()).or_default())
     }
 }
 
@@ -824,7 +836,13 @@ impl Follower {
         f.tail.offset = start;
         f.tail.scanned = start;
         f.tail.ctx.first = FROM_END;
+        f.tail.ctx.unmatched = Some(HashMap::new());
         (f, Some(start))
+    }
+
+    /// Read the preceding page with the outcomes already seen in newer pages.
+    pub fn read_before(&mut self, end: u64, bytes: u64, below: u64) -> (Vec<Turn>, Option<u64>) {
+        read_page(&self.conv, end, bytes, below, &mut self.tail.ctx.unmatched)
     }
 
     /// The name the agent gave the conversation (claude's ai-title), or you did: "" while it has none.
@@ -883,11 +901,15 @@ fn page_start(path: &Path, end: u64, bytes: u64) -> Option<u64> {
 /// The turns of a page before `end`, numbered on to just beneath `below`; and where they begin
 /// (None: at its start). A tool call's result past `end` is not found: the call shows unfinished.
 pub fn read_before(c: &Conversation, end: u64, bytes: u64, below: u64) -> (Vec<Turn>, Option<u64>) {
+    read_page(c, end, bytes, below, &mut None)
+}
+
+fn read_page(c: &Conversation, end: u64, bytes: u64, below: u64, unmatched: &mut Option<HashMap<String, Turn>>) -> (Vec<Turn>, Option<u64>) {
     let Some(line) = parser(c.agent) else { return (vec![], None) };
     let Some(start) = page_start(&c.file, end, bytes) else { return (vec![], None) };
-    let mut ctx = Ctx::default();
     // a chunk at a time, of whole lines: a search's gigabyte read at once held three
     let Ok(mut f) = std::fs::File::open(&c.file) else { return (vec![], Some(start)) };
+    let mut ctx = Ctx { unmatched: unmatched.take(), ..Ctx::default() };
     let (mut at, mut size, mut buf) = (start, CHUNK as u64, Vec::new());
     while at < end {
         buf.resize((end - at).min(size) as usize, 0);
@@ -907,6 +929,7 @@ pub fn read_before(c: &Conversation, end: u64, bytes: u64, below: u64) -> (Vec<T
         "agy" => agy::link(c, &mut ctx),
         _ => {}
     }
+    if start > 0 { *unmatched = ctx.unmatched; }
     let mut turns = ctx.turns.into_vec();
     let from = below.saturating_sub(turns.len() as u64);
     for (i, t) in turns.iter_mut().enumerate() {
@@ -1272,6 +1295,28 @@ mod tests {
         assert_eq!(found[0].text, "question 7");
         assert!(find_before(&c, end, "not there").is_none());
         std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn paged_edits_keep_their_rejection_or_recorded_hunks() {
+        let file = std::env::temp_dir().join(format!("mallee-paged-edits-{}.jsonl", std::process::id()));
+        let call = |id: &str| json!({"type":"tool_use","name":"Edit","id":id,"input":{"file_path":id,"old_string":"a","new_string":"b"}});
+        let calls = json!({"type":"assistant","message":{"content":[call("declined"),call("applied"),call("pending")]}});
+        let ok = json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"applied","content":"ok"}]},
+            "toolUseResult":{"structuredPatch":[{"oldStart":1,"oldLines":1,"newStart":1,"newLines":1,"lines":["-a","+b"]}]}});
+        let no = json!({"type":"user","toolUseResult":"User rejected tool use","message":{"content":[
+            {"type":"tool_result","tool_use_id":"declined","is_error":true,"content":"declined"}]}});
+        let tail = format!("{ok}\n{no}\n");
+        std::fs::write(&file, format!("{calls}\n{tail}")).unwrap();
+        let c = Conversation { agent: "claude", file, ..Default::default() };
+        let (mut f, start) = Follower::from_end(c.clone(), tail.len() as u64);
+        assert!(f.changes().is_empty());
+        let (older, _) = f.read_before(start.unwrap(), CHUNK as u64, FROM_END + 1);
+        assert_eq!(older[0].status, "rejected");
+        assert_eq!(older[1].status, "ok");
+        assert_eq!(older[1].patch, "@@ -1,1 +1,1 @@\n-a\n+b");
+        assert!(older[2].status.is_empty());
+        std::fs::remove_file(c.file).unwrap();
     }
 
     #[test]
