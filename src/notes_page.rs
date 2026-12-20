@@ -205,7 +205,7 @@ fn design(method: &str, path: &str, q: &dyn Fn(&str) -> String, body: &Value, pl
         }
         ("POST", "/api/design/text") => {
             let (slug, frame, path, base) = clicked(&designs)?;
-            designs.set_text(&slug, &frame, &path, &s("text"), "you", base).map(|d| json!({"version": d.version}))
+            designs.set_text(&slug, &frame, &path, &s("seen"), &text()?, "you", base).map(|d| json!({"version": d.version}))
         }
         ("POST", "/api/design/frame") => {
             let n = |k: &str| body[k].as_i64().unwrap_or(0);

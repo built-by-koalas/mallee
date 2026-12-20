@@ -22,7 +22,7 @@ settings  400x300 at 900,100
 `;
 
 // a repository with one design, and its canvas open in headless Chromium
-async function canvas(t, html = DESIGN('Welcome')) {
+async function canvas(t, html = DESIGN('Welcome'), drawn = 2) {
   const binary = resolve(process.argv[2]);
   const cwd = mkdtempSync(join(tmpdir(), 'mallee-design-'));
   const opts = { cwd, env: { PATH: process.env.PATH, HOME: cwd, XDG_CONFIG_HOME: join(cwd, 'config') } };
@@ -42,7 +42,8 @@ async function canvas(t, html = DESIGN('Welcome')) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   page.setDefaultTimeout(6000);
   await page.goto(value.split(' ')[2]);
-  await page.locator('.frame iframe').nth(1).waitFor();
+  if (drawn) await page.locator('.frame iframe').nth(drawn - 1).waitFor();
+  else await page.locator('#empty').waitFor();
   return { page, save, cwd, file, mallee: args => execFileSync(binary, args, opts).toString() };
 }
 const inFrame = (page, name, sel) => page.frameLocator(`.frame[data-name="${name}"] iframe:not(.next)`).locator(sel);
@@ -250,7 +251,10 @@ test('the toolbar: a tool by its button or key; select an element, or a frame by
   await page.locator('.frame[data-name="home"] .name b').click();
   await page.keyboard.press('ControlOrMeta+c');
   await page.locator('.toast', { hasText: 'Copied as HTML' }).nth(1).waitFor();
-  assert.match(await page.evaluate(() => navigator.clipboard.readText()), /<section data-frame="home"><h1>Welcome<\/h1>/);
+  const frame = await page.evaluate(() => navigator.clipboard.readText());
+  assert.match(frame, /<section data-frame="home"><h1>Welcome<\/h1><img src="x">/);
+  // nothing in it would run where it is pasted
+  assert.doesNotMatch(frame, /<script|onerror/);
   await page.keyboard.press('Escape');
   assert.equal(await page.locator('.pick').count(), 0);
 });
@@ -340,4 +344,41 @@ test('which agent is editing which frame, from its thread', async t => {
   assert.deepEqual(await on.evaluateAll(fs => fs.map(f => f.dataset.name)), ['settings']);
   assert.match(await page.locator('.frame[data-name="settings"] .name .ed').textContent(), /claude a1b2c3d4 · just now/);
   assert.equal(await page.locator('.frame[data-name="home"] .name .ed').count(), 0);
+});
+
+test('a click while a newer drawing loads is on the version shown: refused, never another element written', async t => {
+  // the newer drawing's image answers only when let go
+  let release;
+  const held = new Promise(r => { release = r; });
+  const slow = require('node:http').createServer(async (req, res) => { await held; res.end(); });
+  await new Promise(r => slow.listen(0, '127.0.0.1', r));
+  t.after(() => { release(); slow.close(); });
+  const { page, save, file } = await canvas(t);
+  await page.waitForTimeout(1500);
+  await page.keyboard.press('t');
+  save(DESIGN('Welcome').replace('<h1>', `<h1>Inserted</h1><img src="http://127.0.0.1:${slow.address().port}/slow.png"><h1>`));
+  await page.locator('#state', { hasText: 'v2' }).waitFor();
+  await page.locator('.frame[data-name="home"] iframe.next').waitFor({ state: 'attached' });
+  // the old drawing's heading, still on show
+  const h1 = await inFrame(page, 'home', 'h1').boundingBox();
+  await page.mouse.click(h1.x + 5, h1.y + 5);
+  assert.equal(await page.locator('.edit').inputValue(), 'Welcome');
+  await page.locator('.edit').fill('Edited');
+  await page.keyboard.press('Enter');
+  await page.locator('.toast', { hasText: 'changed while you typed' }).waitFor();
+  assert.match(readFileSync(file, 'utf8'), /<h1>Inserted<\/h1>.*<h1>Welcome<\/h1>/s);
+});
+
+test('a design with no frames yet is given its first by the frame tool', async t => {
+  const { page, file } = await canvas(t, '<p>Notes for a page</p>\n', 0);
+  await page.keyboard.press('f');
+  await page.mouse.move(300, 200);
+  await page.mouse.down();
+  await page.mouse.move(500, 400, { steps: 5 });
+  await page.mouse.up();
+  await page.locator('.ask input').fill('first');
+  await page.keyboard.press('Enter');
+  await page.locator('.frame[data-name="first"] iframe').waitFor();
+  assert.equal(await page.locator('#empty').isHidden(), true);
+  assert.match(readFileSync(file, 'utf8'), /^<!--\nfirst \d+x\d+ at -?\d+,-?\d+\n-->\n<p>Notes for a page<\/p>\n<section data-frame="first"><\/section>\n$/);
 });

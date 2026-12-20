@@ -90,8 +90,12 @@ struct Tag {
 }
 
 /// Every element's start tag, in order. Comments, doctype and the text of style and script are skipped.
-// ponytail: closes only by end tags, so an unclosed <p> or <li> nests what follows it; a real parser if agents write such HTML
+// ponytail: closes by end tags, and an open <p> or <li> as a browser does (the rest of its implied ends are not
+// read: an unclosed <td> or <option> nests what follows it); a real parser if agents write such HTML
 fn tags(html: &str) -> Vec<Tag> {
+    // a start tag of these closes an open <p>, as in a browser
+    const CLOSE_P: [&str; 31] = ["address", "article", "aside", "blockquote", "details", "dialog", "div", "dl", "fieldset", "figcaption", "figure", "footer",
+        "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "main", "menu", "nav", "ol", "p", "pre", "section", "table", "ul"];
     const VOID: [&str; 14] = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"];
     const RAW: [&str; 4] = ["script", "style", "textarea", "title"];
     let lower = html.to_ascii_lowercase();
@@ -111,6 +115,9 @@ fn tags(html: &str) -> Vec<Tag> {
         }
         let name = name_at(s + 1);
         if name.is_empty() { i = s + 1; continue; }
+        let last = |open: &[String], n: &str| open.iter().rposition(|o| o == n);
+        if let Some(p) = last(&open, "p").filter(|&p| CLOSE_P.contains(&name.as_str()) && last(&open, "button").is_none_or(|b| b < p)) { open.truncate(p); }
+        if let Some(li) = last(&open, "li").filter(|&li| name == "li" && last(&open, "ul").max(last(&open, "ol")).is_none_or(|l| l < li)) { open.truncate(li); }
         // the start tag ends at the first > outside quotes
         let (from, mut quote) = (s + 1 + name.len(), None);
         let close = lower[from..].bytes().position(|c| match (quote, c) {
@@ -189,14 +196,42 @@ fn framed_marks(html: &str) -> Vec<(String, String)> {
     out
 }
 
+/// Text as a browser reads it from HTML: its character references decoded (the usual named ones, and numbers).
+fn decoded(raw: &str) -> String {
+    let (mut out, mut rest) = (String::new(), raw);
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let end = rest[..rest.len().min(12)].find(';');
+        let c = end.and_then(|e| match &rest[1..e] {
+            "amp" => Some('&'), "lt" => Some('<'), "gt" => Some('>'), "quot" => Some('"'), "apos" => Some('\''), "nbsp" => Some('\u{a0}'),
+            n => n.strip_prefix("#x").or_else(|| n.strip_prefix("#X")).and_then(|h| u32::from_str_radix(h, 16).ok())
+                .or_else(|| n.strip_prefix('#').and_then(|d| d.parse().ok())).and_then(char::from_u32),
+        });
+        match (c, end) {
+            (Some(c), Some(e)) => { out.push(c); rest = &rest[e + 1..]; }
+            _ => { out.push('&'); rest = &rest[1..]; }
+        }
+    }
+    out + rest
+}
+
+/// Text's words, as HTML collapses its whitespace (a no-break space is no whitespace).
+fn words(text: &str) -> String {
+    text.split([' ', '\t', '\n', '\r', '\x0c']).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
 /// The frames lines written to a design are in: each line counted where it is in one frame alone (a
 /// `</div>` that is in every frame says nothing).
 pub fn frames_of(html: &str, lines: &[String]) -> Vec<String> {
     let all = tags(html);
-    // each frame's element: from its start tag to the next element not inside it
+    // each frame's element: from its start tag to its end tag (else to the next element not inside it)
+    let lower = html.to_ascii_lowercase();
     let spans: Vec<(&str, usize, usize)> = all.iter().enumerate().filter_map(|(i, t)| {
         let name = attr(&html[t.start..t.end], "data-frame")?;
-        Some((name, t.start, all[i + 1..].iter().find(|u| u.depth <= t.depth).map_or(html.len(), |u| u.start)))
+        let next = all[i + 1..].iter().find(|u| u.depth <= t.depth).map_or(html.len(), |u| u.start);
+        let close = lower[t.start..next].rfind(&format!("</{}", &lower[t.start + 1..t.name_end])).map_or(next, |k| t.start + k);
+        Some((name, t.start, close))
     }).collect();
     let mut out: Vec<String> = vec![];
     for l in lines {
@@ -224,10 +259,13 @@ pub fn editing(slug: &str, html: &str) -> Vec<Editor> {
     for c in mallee_threads::list_all(&mallee_threads::thread::folders()).into_iter().filter(|c| c.active >= since) {
         let turns = mallee_threads::read(&c);
         let at = |t: &mallee_threads::Turn| mallee_threads::seconds(&t.at).unwrap_or(0);
+        // edits that went through (not refused, failed or stopped)
         let mine: Vec<_> = turns.iter().filter(|t| t.kind == "tool" && !t.name.eq_ignore_ascii_case("read") && at(t) >= since
+            && !matches!(t.status.as_str(), "error" | "rejected" | "interrupted")
             && (t.file.ends_with(&tail) || t.files.iter().any(|f| f.ends_with(&tail)))).collect();
         let Some(last) = mine.last() else { continue };
-        let lines: Vec<String> = mine.iter().flat_map(|t| t.wrote.iter().cloned()).collect();
+        // a patch to several files: its lines may be another file's, so they place it on no frame
+        let lines: Vec<String> = mine.iter().filter(|t| t.file.ends_with(&tail)).flat_map(|t| t.wrote.iter().cloned()).collect();
         out.push(Editor { agent: c.agent.into(), thread: mallee_threads::thread::id_of(&c), frames: frames_of(html, &lines), at: at(last) });
     }
     out
@@ -346,7 +384,8 @@ impl Designs {
     /// An element's text set to `text`, made from version `base` (refused if the design has moved on). Only
     /// an element that holds text alone: one holding elements, or a comment, is edited in the file. The
     /// whitespace around its text is kept.
-    pub fn set_text(&mut self, slug: &str, frame: &str, path: &[usize], text: &str, by: &str, base: i64) -> Result<Design, String> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_text(&mut self, slug: &str, frame: &str, path: &[usize], seen: &str, text: &str, by: &str, base: i64) -> Result<Design, String> {
         self.take_in()?;
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
         let d = get(&tx, slug)?.ok_or_else(|| format!("{slug}: no such design"))?;
@@ -354,11 +393,15 @@ impl Designs {
         let all = tags(&d.html);
         let el = element(&all, &d.html, frame, path).ok_or_else(|| format!("{slug} has no element at {path:?} in frame {frame}"))?;
         let (from, name) = (el.end, &d.html[el.start + 1..el.name_end]);
-        let to = d.html[from..].find('<').map_or(d.html.len(), |k| from + k);
+        // to the first < that starts markup (a < before a space is text)
+        let b = d.html.as_bytes();
+        let to = (from..b.len()).find(|&k| b[k] == b'<' && b.get(k + 1).is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, b'/' | b'!' | b'?'))).unwrap_or(b.len());
         if !d.html[to..].get(..name.len() + 2).is_some_and(|s| s.eq_ignore_ascii_case(&format!("</{name}"))) {
             return Err(format!("<{name}> holds more than text: only text alone is edited here, the rest in its .mled"));
         }
         let old = &d.html[from..to];
+        // the element the browser showed may not be the one the .mled has there (HTML the parser here reads otherwise)
+        if words(&decoded(old)) != words(seen) { return Err(format!("<{name}> there reads differently in the .mled than on the canvas: edit it in the file")); }
         let new = text.trim().replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
         if old.trim() == new { return Ok(d); }
         // its text alone replaced: start..end, inside the whitespace around it (all whitespace: kept before it)
@@ -381,12 +424,15 @@ impl Designs {
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
         let d = get(&tx, slug)?.ok_or_else(|| format!("{slug}: no such design"))?;
         if d.version != base { return Err(format!("{slug} is at version {} now, not {base}: look again, then add it", d.version)); }
-        if frames(&d.html)?.iter().any(|g| g.name == f.name) { return Err(format!("{slug} has a frame {} already", f.name)); }
+        if frames(&d.html)?.iter().any(|g| g.name == f.name) || element(&tags(&d.html), &d.html, &f.name, &[]).is_some() {
+            return Err(format!("{slug} has a frame {} already", f.name));
+        }
         let line = format!("{} {}x{} at {},{}", f.name, f.width, f.height, f.x, f.y);
         let lead = d.html.len() - d.html.trim_start().len();
         // as frames reads the header: the comment the text starts with
         let html = match d.html[lead..].strip_prefix("<!--").and_then(|r| r.find("-->")).map(|k| lead + 4 + k) {
-            Some(end) => format!("{}\n{line}\n{}", &d.html[..end], &d.html[end..]),
+            // on a line of its own, before the comment's end
+            Some(end) => format!("{}{}{line}\n{}", &d.html[..end], if d.html[..end].ends_with('\n') { "" } else { "\n" }, &d.html[end..]),
             None => format!("<!--\n{line}\n-->\n{}", d.html),
         };
         let html = format!("{}\n<section data-frame=\"{}\"></section>\n", html.trim_end(), f.name);
@@ -621,6 +667,12 @@ fn save(tx: &Transaction<'_>, dir: &Path, slug: &str, html: String, by: &str, ba
     }
     let d = Design { slug: slug.into(), version: was.map_or(1, |v| v + 1), html, by: by.into(), at: now() };
     let h = hash(d.html.as_bytes());
+    // the file as last taken in, or as this writes it (taking it in): else someone saved it since, or it could not be read
+    // ponytail: checked just before the file is replaced, not as one step with it; a write in between is lost
+    let kept: Option<String> = tx.query_row("SELECT file_hash FROM designs WHERE slug = ?1", [slug], |r| r.get(0)).optional().map_err(|e| e.to_string())?;
+    if let Ok(bytes) = std::fs::read(dir.join(format!("{slug}.mled"))) && hash(&bytes) != h && Some(hash(&bytes)) != kept {
+        return Err(format!("{slug}.mled was changed just now, not yet taken in (or is no UTF-8 text): look again, then write"));
+    }
     (|| {
         tx.execute("INSERT INTO designs(slug, html, version, by, at, file_hash, deleted) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0)
             ON CONFLICT(slug) DO UPDATE SET html = ?2, version = ?3, by = ?4, at = ?5, file_hash = ?6, deleted = 0",
@@ -782,15 +834,17 @@ mod tests {
         let html = HOME.replace("<h1 class=\"title\">Welcome</h1>", "<h1 class=\"title\">\n    Welcome\n  </h1>");
         s.write("home", html, "claude", None).unwrap();
         // its text alone, the whitespace around it kept, what it says escaped
-        let v = s.set_text("home", "home", &[0], " Hi <you> & me ", "you", 1).unwrap();
+        assert!(s.set_text("home", "home", &[0], "Hello", "x", "you", 1).unwrap_err().contains("reads differently"), "not what was seen there");
+        let v = s.set_text("home", "home", &[0], "Welcome", " Hi <you> & me ", "you", 1).unwrap();
         assert!(v.html.contains("<h1 class=\"title\">\n    Hi &lt;you&gt; &amp; me\n  </h1>"), "{}", v.html);
         assert_eq!((v.version, v.by.as_str()), (2, "you"));
-        assert_eq!(s.set_text("home", "home", &[0], "Hi <you> & me", "you", 2).unwrap().version, 2, "the same text: no new version");
-        assert!(s.set_text("home", "home", &[0], "x", "you", 1).unwrap_err().contains(" now, not "));
+        let seen = "Hi  <you>\n& me";
+        assert_eq!(s.set_text("home", "home", &[0], seen, "Hi <you> & me", "you", 2).unwrap().version, 2, "the same text: no new version");
+        assert!(s.set_text("home", "home", &[0], seen, "x", "you", 1).unwrap_err().contains(" now, not "));
         // an element holding elements, or none (an img), is not edited here
-        assert!(s.set_text("home", "home", &[2], "x", "you", 2).unwrap_err().contains("<ul> holds more than text"));
-        assert!(s.set_text("home", "home", &[1], "x", "you", 2).is_err());
-        assert!(s.set_text("home", "settings", &[0], "loud", "you", 2).unwrap().html.contains("<p>loud</p>"));
+        assert!(s.set_text("home", "home", &[2], "", "x", "you", 2).unwrap_err().contains("<ul> holds more than text"));
+        assert!(s.set_text("home", "home", &[1], "", "x", "you", 2).is_err());
+        assert!(s.set_text("home", "settings", &[0], "quiet", "loud", "you", 2).unwrap().html.contains("<p>loud</p>"));
 
         // a frame: a header line and an empty element, read back as a frame
         let v = s.add_frame("home", &Frame { name: "card".into(), width: 390, height: 844, x: 2500, y: -40 }, "you", 3).unwrap();
@@ -805,11 +859,27 @@ mod tests {
         let v = s.add_frame("bare", &f("a"), "you", 1).unwrap();
         assert_eq!(frames(&v.html).unwrap(), vec![f("a")]);
 
+        // a body element of that name, though the header does not list it, is a frame already
+        std::fs::write(s.file("bare"), "<!--\na 10x10 at 0,0\n-->\n<p>hi</p>\n<section data-frame=\"a\"></section>\n<div data-frame=\"b\"></div>").unwrap();
+        assert!(s.add_frame("bare", &f("b"), "you", 3).unwrap_err().contains("already"));
+        // a file saved outside mallee and not yet taken in (here, as it is no UTF-8 text) is never written over
+        std::fs::write(s.file("bare"), b"<p>\xff</p>").unwrap();
+        assert!(s.add_frame("bare", &f("c"), "you", 3).unwrap_err().contains("changed just now"));
+        assert_eq!(std::fs::read(s.file("bare")).unwrap(), b"<p>\xff</p>");
+
+        // a paragraph left open is closed by a block, as a browser does; a < before a space is text; entities read as text
+        s.write("open", "<div data-frame=\"f\"><p>Lead<div>First</div><div>2 < 3 &amp; 4</div></div>".into(), "you", None).unwrap();
+        assert_eq!(element_name(&s.read("open").unwrap().unwrap().html, "f", &[1]).as_deref(), Some("div"));
+        assert!(s.set_text("open", "f", &[1], "First", "One", "you", 1).unwrap().html.contains("<div>One</div><div>2 < 3"));
+        assert!(s.set_text("open", "f", &[2], "2 < 3 & 4", "2 < 4", "you", 2).unwrap().html.contains("<div>2 &lt; 4</div>"));
+
         // lines written found where they are in one frame alone
         let html = s.read("home").unwrap().unwrap().html;
         let lines = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(frames_of(&html, &lines(&["<p>loud</p>", "</section>", "Hi &lt;you&gt; &amp; me"])), vec!["settings", "home"]);
         assert!(frames_of(&html, &lines(&[".a > .b { gap: var(--gap) }"])).is_empty(), "styles are in no frame");
+        let between = html.replace("</section>\n<section data-frame=\"settings\">", "</section>\n<!-- between them -->\n<section data-frame=\"settings\">");
+        assert!(frames_of(&between, &lines(&["<!-- between them -->"])).is_empty(), "after a frame's end tag is outside it");
     }
 
     #[test]
