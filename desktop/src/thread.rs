@@ -55,6 +55,20 @@ struct SubLine {
     state: SubState,
 }
 
+#[derive(PartialEq)]
+struct Child {
+    agent: String,
+    machine: String,
+}
+
+impl SubLine {
+    fn byline(&self, child: Option<&Child>) -> String {
+        let (agent, host) = self.agent.split_once('@').map_or((self.agent.as_str(), None), |(a, h)| (a, Some(h)));
+        let machine = child.filter(|c| c.agent == agent).map(|c| c.machine.as_str()).or(host);
+        machine.map_or_else(|| agent.to_owned(), |m| format!("{agent} on {m}"))
+    }
+}
+
 fn sub_line(t: &Turn, agent: &str, own: &[Turn], running: bool) -> SubLine {
     let name = if !t.name.is_empty() {
         t.name.clone()
@@ -111,6 +125,8 @@ fn sub_news(t: &Turn) -> Vec<SubLine> {
                     }
                 }
                 SubState::Asks(vec![q])
+            } else if news.how.contains("answered its question") {
+                SubState::Working(0)
             } else if news.how.starts_with("ended") {
                 SubState::Failed(news.how.trim_start_matches("ended:").trim().into())
             } else {
@@ -185,6 +201,29 @@ fn kind(t: &Turn) -> Option<Kind> {
         "took" => return None,
         _ => Kind::Marker,
     })
+}
+
+// Notifications are snapshots. Keep each helper's latest outcome, including within a batch.
+fn current_entries<'a>(entries: impl DoubleEndedIterator<Item = &'a Arc<Entry>>) -> Vec<Arc<Entry>> {
+    let mut seen = HashSet::new();
+    let mut current = Vec::with_capacity(entries.size_hint().0);
+    for mut entry in entries.rev().cloned() {
+        if entry.turn.kind == "switch" {
+            seen.clear();
+        } else if entry.turn.kind == "asked" && !entry.subs.is_empty() {
+            for i in (0..entry.subs.len()).rev() {
+                if !seen.insert(entry.subs[i].name.clone()) {
+                    Arc::make_mut(&mut entry).subs.remove(i);
+                }
+            }
+            if entry.subs.is_empty() {
+                continue;
+            }
+        }
+        current.push(entry);
+    }
+    current.reverse();
+    current
 }
 
 fn blocks(entries: &[Arc<Entry>]) -> Vec<Block> {
@@ -315,7 +354,7 @@ impl Feed {
             }
             self.turns.insert(n, Arc::new(entry));
         }
-        let entries = self.previous.iter().flatten().chain(self.turns.values()).cloned().collect::<Vec<_>>();
+        let entries = current_entries(self.previous.iter().flatten().chain(self.turns.values()));
         Some(Document { blocks: blocks(&entries), entries, keep_through })
     }
 }
@@ -335,6 +374,7 @@ pub struct ThreadView {
     doc: Document,
     cwd: PathBuf,
     toggled: HashSet<(u64, Detail)>,
+    children: BTreeMap<String, Child>,
     mono: &'static str,
     initial: SharedString,
     pub(crate) loaded: bool,
@@ -417,6 +457,7 @@ impl ThreadView {
             doc: Document::default(),
             cwd,
             toggled: HashSet::new(),
+            children: BTreeMap::new(),
             mono,
             initial,
             loaded: false,
@@ -952,6 +993,21 @@ fn marker(t: &Turn) -> String {
 }
 
 impl ThreadView {
+    pub(crate) fn set_children(&mut self, subs: &[crate::Thread], cx: &mut Context<Self>) {
+        let children = subs
+            .iter()
+            .filter(|s| !s.head.pane.is_empty())
+            .map(|s| {
+                let machine = s.remote.as_ref().map_or("this Mac", |r| &r.machine);
+                (s.head.pane.clone(), Child { agent: s.head.agent.clone(), machine: machine.into() })
+            })
+            .collect();
+        if self.children != children {
+            self.children = children;
+            cx.notify();
+        }
+    }
+
     fn subs(&self, i: usize, theme: &Theme, cx: &Context<Self>) -> Div {
         let block = &self.doc.blocks[i];
         let entries = &self.doc.entries[block.range.clone()];
@@ -960,7 +1016,12 @@ impl ThreadView {
         for entry in entries {
             for (j, sub) in entry.subs.iter().enumerate() {
                 let key = (entry.turn.n, Detail::Sub(j));
-                let (agent, machine) = sub.agent.split_once('@').unwrap_or((&sub.agent, "this Mac"));
+                let agent = sub.agent.split_once('@').map_or(sub.agent.as_str(), |(a, _)| a);
+                let child = if entry.turn.kind == "asked" {
+                    self.children.get(&mallee::mux::pane_of(&sub.name))
+                } else {
+                    None
+                };
                 let name = if sub.name.is_empty() { agent } else { &sub.name };
                 let (mark, color, label) = match &sub.state {
                     SubState::Working(steps) => (
@@ -989,7 +1050,7 @@ impl ThreadView {
                     .child(div().w(px(12.)).text_center().text_color(color).text_size(px(11.)).child(mark))
                     .child(agent_mark(agent, self.mono))
                     .child(div().max_w(px(150.)).truncate().text_size(px(12.)).child(name.to_owned()))
-                    .child(div().text_color(theme.t3).min_w_0().truncate().child(format!("{agent} on {machine}")))
+                    .child(div().text_color(theme.t3).min_w_0().truncate().child(sub.byline(child)))
                     .child(
                         div()
                             .flex_1()
@@ -1513,6 +1574,31 @@ mod tests {
         assert_eq!(sub_line(&t, "codex", &own, false).state, SubState::Stopped);
         t.status = "error".into();
         assert!(matches!(sub_line(&t, "codex", &own, false).state, SubState::Failed(_)));
+    }
+
+    #[test]
+    fn later_child_news_replaces_only_that_helpers_question() {
+        let news = |n, body| {
+            let text = format!("[mallee] what your subs came to, while you were at rest:\n\n{body}");
+            Arc::new(Entry::new(turn(n, "asked", &text), "claude"))
+        };
+        let entries = [
+            news(1, "s23 codex asks:\nWhat?\n  1 All\ns24 agy asks:\nWhat else?"),
+            news(2, "s23 codex: the person answered its question in its chat; it goes on"),
+            news(3, "s23 codex replied:\nDone."),
+        ];
+        let answered = current_entries(entries[..2].iter());
+        assert_eq!(answered[0].subs.len(), 1);
+        assert_eq!(answered[0].subs[0].name, "s24");
+        assert_eq!(answered[1].subs[0].state, SubState::Working(0));
+        let replied = current_entries(entries.iter());
+        assert_eq!(replied.len(), 2);
+        let sub = &replied[1].subs[0];
+        assert_eq!(sub.state, SubState::Replied("Done.".into()));
+        let child = Child { agent: "codex".into(), machine: "box".into() };
+        assert_eq!(sub.byline(None), "codex");
+        assert_eq!(sub.byline(Some(&child)), "codex on box");
+        assert_eq!(replied[0].subs[0].byline(Some(&child)), "agy");
     }
 
     #[test]

@@ -122,6 +122,9 @@ impl Shell {
             self.document = source.map(|c| cx.new(|cx| ThreadView::new(c.clone(), cx)));
         }
         self.selected = key;
+        if let (Some(doc), Some(thread)) = (&self.document, self.thread()) {
+            doc.update(cx, |view, cx| view.set_children(&thread.subs, cx));
+        }
         self.read_trees(cx);
         cx.notify();
     }
