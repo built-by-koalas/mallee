@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::io::{BufRead, Read, Write};
 
 fn client() -> Result<Connection, String> {
-    let db = open("client.db")?;
+    let db = open(&crate::data_dir(), "client.db")?;
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS outbox(
         ticket INTEGER PRIMARY KEY, log TEXT NOT NULL, id TEXT NOT NULL, body BLOB NOT NULL, UNIQUE(log, id)

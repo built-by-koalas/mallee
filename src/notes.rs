@@ -126,6 +126,12 @@ pub fn global_dir() -> PathBuf {
 }
 
 pub(crate) fn database(dir: &Path, name: &str) -> Result<Connection, String> {
+    let db = connect_database(dir, name)?;
+    db.pragma_update(None, "journal_mode", "WAL").map_err(|e| e.to_string())?;
+    Ok(db)
+}
+
+pub(crate) fn connect_database(dir: &Path, name: &str) -> Result<Connection, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     // SQLite checks every component. Resolve aliases above the store (e.g. /tmp on macOS) only.
     let root = std::path::absolute(dir).map_err(|e| e.to_string())?;
@@ -137,7 +143,6 @@ pub(crate) fn database(dir: &Path, name: &str) -> Result<Connection, String> {
         .map_err(|e| format!("{}: {e}", path.display()))?;
     // several mallees and agents at once: readers never wait on a writer, a writer waits its turn
     db.busy_timeout(std::time::Duration::from_secs(10)).map_err(|e| e.to_string())?;
-    db.pragma_update(None, "journal_mode", "WAL").map_err(|e| e.to_string())?;
     Ok(db)
 }
 

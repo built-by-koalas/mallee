@@ -3,6 +3,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use rustix::fs::{Mode, OFlags};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::io::{self, BufRead, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 
@@ -14,7 +15,8 @@ mallee relay sync <log> --stdio   exchange JSON lines with a relay until caught 
 mallee relay read <log>           read the local committed copy
 Log and event IDs must be 1–128 visible ASCII characters without spaces.
 Experimental. No authentication or encryption. Use synthetic data only.";
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
+const SCHEMA: i64 = 1;
 const MAX_BODY: usize = 64 * 1024;
 const MAX_FRAME: u64 = 96 * 1024; // base64 plus the JSON envelope, including the newline
 
@@ -35,7 +37,7 @@ enum Request {
     Read {
         log: String,
         after: i64,
-        #[serde(skip_serializing_if = "Option::is_none")]
+        #[serde(default, deserialize_with = "read_checkpoint", skip_serializing_if = "Option::is_none")]
         checkpoint: Option<String>,
     },
 }
@@ -52,29 +54,84 @@ enum Reply {
     Invalid,
 }
 
-fn open(name: &str) -> Result<Connection, String> {
-    let dir = crate::data_dir().join("relay");
-    if !dir.is_absolute() {
+fn private(metadata: &std::fs::Metadata, user: u32) -> bool {
+    metadata.uid() == user && metadata.mode() & 0o777 == 0o700
+}
+
+fn directory(root: &std::path::Path) -> Result<std::fs::File, String> {
+    if !root.is_absolute() {
         return Err("set an absolute XDG_DATA_HOME or HOME for the relay".into());
     }
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|e| e.to_string())?;
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(root).map_err(|e| e.to_string())?;
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let init = std::fs::File::from(rustix::fs::open(&dir, flags, Mode::empty()).map_err(|e| e.to_string())?);
-    if init.metadata().map_err(|e| e.to_string())?.mode() & 0o077 != 0 {
-        return Err(format!("{} must be private to the relay user (mode 0700)", dir.display()));
+    let user = rustix::process::geteuid().as_raw();
+    let parent = std::fs::File::from(rustix::fs::open(root, flags, Mode::empty()).map_err(|e| e.to_string())?);
+    let metadata = parent.metadata().map_err(|e| e.to_string())?;
+    if metadata.uid() != user || metadata.mode() & 0o022 != 0 {
+        return Err(format!("{} must be owned by the relay user and writable only by that user", root.display()));
     }
+    if let Err(e) = rustix::fs::mkdirat(&parent, "relay", Mode::from_raw_mode(0o700))
+        && e != rustix::io::Errno::EXIST
+    {
+        return Err(e.to_string());
+    }
+    let init =
+        std::fs::File::from(rustix::fs::openat(&parent, "relay", flags, Mode::empty()).map_err(|e| e.to_string())?);
+    if !private(&init.metadata().map_err(|e| e.to_string())?, user) {
+        return Err(format!("{} must be owned by the relay user with mode 0700", root.join("relay").display()));
+    }
+    Ok(init)
+}
+
+fn require_wal(db: &Connection) -> Result<(), String> {
+    let mode: String = db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+    if mode != "wal" {
+        return Err(format!("relay requires SQLite WAL, got {mode}. Use a local filesystem that supports WAL"));
+    }
+    Ok(())
+}
+
+fn open(root: &std::path::Path, name: &str) -> Result<Connection, String> {
+    let init = directory(root)?;
     // Concurrent first opens can fail the switch to WAL without waiting for SQLite's busy timeout.
     init.lock().map_err(|e| e.to_string())?;
-    let db = crate::notes::database(&dir, name)?;
-    db.execute_batch(
-        "PRAGMA synchronous = FULL;
-        CREATE TABLE IF NOT EXISTS events(
-            log TEXT NOT NULL, seq INTEGER NOT NULL, id TEXT NOT NULL, body BLOB NOT NULL, digest TEXT NOT NULL,
-            PRIMARY KEY(log, seq), UNIQUE(log, id)
-        );",
-    )
-    .map_err(|e| e.to_string())?;
+    let mut db = crate::notes::connect_database(&root.join("relay"), name)?;
+    // WAL mode persists in the file. Refuse unknown stores before changing their header.
+    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+    let fresh = version == 0
+        && db
+            .query_row("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)", [], |r| r.get::<_, bool>(0))
+            .map_err(|e| e.to_string())?;
+    if !fresh && version != SCHEMA {
+        return Err(format!(
+            "unsupported relay schema {version} in {name} (expected {SCHEMA}). Use a matching build or a fresh data directory"
+        ));
+    }
+    require_wal(&db)?;
+    db.pragma_update(None, "synchronous", "FULL").map_err(|e| e.to_string())?;
+    if fresh {
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+        tx.execute_batch(
+            "CREATE TABLE events(
+                log TEXT NOT NULL, seq INTEGER NOT NULL CHECK(seq>0), id TEXT NOT NULL,
+                body BLOB NOT NULL, digest TEXT NOT NULL CHECK(length(digest)=64),
+                PRIMARY KEY(log, seq), UNIQUE(log, id)
+            );",
+        )
+        .map_err(|e| e.to_string())?;
+        tx.pragma_update(None, "user_version", SCHEMA).map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+    }
     Ok(db)
+}
+
+// Only omission disables the check. Explicit null is not a checkpoint.
+fn read_checkpoint<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+    let value = String::deserialize(input)?;
+    if value.len() != 64 || !value.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err(serde::de::Error::custom("invalid relay checkpoint"));
+    }
+    Ok(Some(value))
 }
 
 fn head(db: &Connection, log: &str) -> rusqlite::Result<i64> {
@@ -108,7 +165,14 @@ fn record(tx: &Transaction<'_>, log: &str, id: &str, body: &[u8]) -> rusqlite::R
     let seq = head(tx, log)? + 1;
     // A restored relay can reuse a sequence, even with the same last event but a different prefix.
     let previous = checkpoint(tx, log, seq - 1)?.unwrap_or_default();
-    let digest = crate::notes::hash(&[previous.as_bytes(), b"\0", id.as_bytes(), b"\0", body].concat());
+    let mut hash = Sha256::new();
+    hash.update(b"mallee-relay-checkpoint-v1\0");
+    for field in [log, &previous, id] {
+        hash.update(field.as_bytes());
+        hash.update([0]);
+    }
+    hash.update(body);
+    let digest = crate::hex(&hash.finalize());
     tx.execute(
         "INSERT INTO events(log, seq, id, body, digest) VALUES (?1, ?2, ?3, ?4, ?5)",
         params![log, seq, id, body, digest],
@@ -205,12 +269,36 @@ pub fn run(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-        ["serve", "--stdio"] => serve(&mut open("relay.db")?, &mut io::stdin().lock(), &mut io::stdout().lock()),
+        ["serve", "--stdio"] => {
+            serve(&mut open(&crate::data_dir(), "relay.db")?, &mut io::stdin().lock(), &mut io::stdout().lock())
+        }
         ["queue" | "sync" | "read", log, ..] if !valid(log) => Err(format!("invalid relay log ID\n{HELP}")),
         ["queue", _, id] if !valid(id) => Err(format!("invalid relay event ID\n{HELP}")),
         ["queue", log, id] => client::queue(log, id, io::stdin().lock()),
         ["sync", log, "--stdio"] => client::sync(log, &mut io::stdin().lock(), &mut io::stdout().lock()),
-        ["read", log] => replay(&open("client.db")?, log.to_string(), 0, None, &mut io::stdout().lock()),
+        ["read", log] => {
+            replay(&open(&crate::data_dir(), "client.db")?, log.to_string(), 0, None, &mut io::stdout().lock())
+        }
         _ => Err(HELP.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wal_must_actually_be_active() {
+        let db = Connection::open_in_memory().unwrap();
+        db.pragma_update(None, "journal_mode", "WAL").unwrap();
+        assert!(require_wal(&db).unwrap_err().contains("requires SQLite WAL"));
+    }
+
+    #[test]
+    fn private_mode_alone_cannot_authorize_another_owners_directory() {
+        let d = tempfile::tempdir().unwrap();
+        let m = directory(d.path()).unwrap().metadata().unwrap();
+        assert!(private(&m, m.uid()));
+        assert!(!private(&m, m.uid().wrapping_add(1)));
     }
 }
