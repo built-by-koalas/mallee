@@ -524,7 +524,7 @@ pub fn kitty_sending() -> String {
 }
 
 /// "1 file", "3 files".
-fn files(n: usize) -> String {
+pub(super) fn files(n: usize) -> String {
     if n == 1 { "1 file".into() } else { format!("{n} files") }
 }
 
@@ -1070,11 +1070,11 @@ impl Review {
         r.browse = true;
         r.all_open = true;
         r.label = "files".into();
-        r.checkout = root.clone();
-        r.files = crate::alone::checkout_files(&root).unwrap_or_default().into_iter()
-            .map(|path| File { path, read: true, ..Default::default() }).collect();
-        r.files.sort_by_cached_key(|f| order(&f.path));
-        r.files.dedup_by(|a, b| a.path == b.path);
+        r.checkout = root;
+        match checkout_files(&r.checkout) {
+            Ok(files) => r.files = files,
+            Err(e) => r.note = e,
+        }
         r.open_file();
         r
     }
@@ -2500,6 +2500,14 @@ pub struct Entry {
     pub file: Option<usize>,
 }
 
+pub(super) fn checkout_files(root: &std::path::Path) -> Result<Vec<File>, String> {
+    let mut files: Vec<_> = crate::alone::checkout_files(root)?.into_iter()
+        .map(|path| File { path, read: true, ..Default::default() }).collect();
+    files.sort_by_cached_key(|f| order(&f.path));
+    files.dedup_by(|a, b| a.path == b.path);
+    Ok(files)
+}
+
 /// A path's place in the tree: each folder before the files beside it.
 fn order(path: &str) -> Vec<(u8, String)> {
     let parts: Vec<&str> = path.split('/').collect();
@@ -3308,6 +3316,17 @@ mod tests {
     #[test]
     fn kittys_escape_goes_through_tmux_wrapped_each_esc_doubled() {
         assert_eq!(for_tmux("\x1b_Gi=1;AAAA\x1b\\"), "\x1bPtmux;\x1b\x1b_Gi=1;AAAA\x1b\x1b\\\x1b\\");
+    }
+
+    #[test]
+    fn checkout_files_keeps_git_paths_literal() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert!(Command::new("git").args(["init", "-q"]).current_dir(root).status().unwrap().success());
+        std::fs::write(root.join("茶.rs"), "").unwrap();
+        std::fs::write(root.join("two\nlines"), "").unwrap();
+        let paths: Vec<_> = checkout_files(root).unwrap().into_iter().map(|f| f.path).collect();
+        assert_eq!(paths, ["two\nlines", "茶.rs"]);
     }
 
     #[test]
