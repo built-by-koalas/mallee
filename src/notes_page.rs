@@ -173,6 +173,20 @@ fn design(method: &str, path: &str, q: &dyn Fn(&str) -> String, body: &Value, pl
     let s = |k: &str| body[k].as_str().unwrap_or("").to_string();
     let text = || Some(s("text")).filter(|t| !t.trim().is_empty()).ok_or("say something");
     let mut designs = crate::design::Designs::open(places.designs.as_deref().ok_or("not in a git repository: designs are kept in one")?)?;
+    // an element clicked on the canvas, on the version drawn: its design, frame, the way to it child by child,
+    // and that version. The way is read the same in the .mled as written, step by step, as the browser parsed
+    // it (a browser adds a <tbody> the text may not have).
+    let clicked = |designs: &crate::design::Designs| -> Result<(String, String, Vec<usize>, i64), String> {
+        let (slug, frame, base) = (s("slug"), s("frame"), body["base"].as_i64().unwrap_or(0));
+        let path: Vec<usize> = body["path"].as_array().and_then(|a| a.iter().map(|i| i.as_u64().map(|i| i as usize)).collect()).ok_or("no such element")?;
+        let tags: Vec<Option<String>> = body["tags"].as_array().map(|a| a.iter().map(|t| t.as_str().map(str::to_ascii_lowercase)).collect()).unwrap_or_default();
+        let d = designs.read(&slug)?.ok_or_else(|| format!("no design {slug}"))?;
+        let ours: Vec<Option<String>> = (1..=path.len()).map(|k| crate::design::element_name(&d.html, &frame, &path[..k])).collect();
+        if d.version == base && ours != tags {
+            return Err("that element could not be found in the .mled as written (a browser adds some, as a table's <tbody>): pick the element around it".into());
+        }
+        Ok((slug, frame, path, base))
+    };
     match (method, path) {
         ("GET", "/api/designs") => Ok(json!(designs.list()?.into_iter().map(|d| json!({"slug": d.slug, "version": d.version, "by": d.by, "at": d.at})).collect::<Vec<_>>())),
         ("GET", "/api/design") => {
@@ -180,18 +194,24 @@ fn design(method: &str, path: &str, q: &dyn Fn(&str) -> String, body: &Value, pl
             let d = designs.read(&slug)?.ok_or_else(|| format!("no design {slug}"))?;
             Ok(json!({"frames": crate::design::frames(&d.html)?, "comments": designs.comments(Some(&slug))?, "design": d}))
         }
-        ("POST", "/api/design/comment") => {
-            let (slug, frame, base) = (s("slug"), s("frame"), body["base"].as_i64().unwrap_or(0));
-            let path: Vec<usize> = body["path"].as_array().and_then(|a| a.iter().map(|i| i.as_u64().map(|i| i as usize)).collect()).ok_or("no such element")?;
-            let tags: Vec<Option<String>> = body["tags"].as_array().map(|a| a.iter().map(|t| t.as_str().map(str::to_ascii_lowercase)).collect()).unwrap_or_default();
-            // the way to the element as the browser parsed it, step by step, read the same in the .mled as written
-            // (a browser adds a <tbody> the text may not have)
+        ("GET", "/api/design/editing") => {
+            let slug = q("slug");
             let d = designs.read(&slug)?.ok_or_else(|| format!("no design {slug}"))?;
-            let ours: Vec<Option<String>> = (1..=path.len()).map(|k| crate::design::element_name(&d.html, &frame, &path[..k])).collect();
-            if d.version == base && ours != tags {
-                return Err("that element could not be found in the .mled as written (a browser adds some, as a table's <tbody>): comment on the element around it".into());
-            }
+            Ok(json!(crate::design::editing(&slug, &d.html)))
+        }
+        ("POST", "/api/design/comment") => {
+            let (slug, frame, path, base) = clicked(&designs)?;
             designs.comment(&slug, &frame, &path, &text()?, "you", base).map(|id| json!({"id": id}))
+        }
+        ("POST", "/api/design/text") => {
+            let (slug, frame, path, base) = clicked(&designs)?;
+            designs.set_text(&slug, &frame, &path, &s("seen"), &text()?, "you", base).map(|d| json!({"version": d.version}))
+        }
+        ("POST", "/api/design/frame") => {
+            let n = |k: &str| body[k].as_i64().unwrap_or(0);
+            let size = |k: &str| u32::try_from(n(k)).map_err(|_| "a frame is at least 1 × 1".to_string());
+            let f = crate::design::Frame { name: s("name"), width: size("width")?, height: size("height")?, x: n("x"), y: n("y") };
+            designs.add_frame(&s("slug"), &f, "you", n("base")).map(|d| json!({"version": d.version}))
         }
         ("POST", "/api/design/reply") => designs.reply(&s("slug"), body["id"].as_i64().unwrap_or(0), &text()?, "you").map(|id| json!({"id": id})),
         ("POST", "/api/design/resolve") => designs.resolve(body["id"].as_i64().unwrap_or(0)).map(|_| json!({})),

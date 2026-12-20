@@ -417,6 +417,18 @@ fn get(db: &Connection, slug: &str) -> Result<Option<Note>, String> {
     }).optional().map_err(|e| e.to_string())
 }
 
+/// The hash of a file as it is on disk, read as take_in reads one (no link followed, nothing waited on); None
+/// when it is not there or is no plain file (which take_in passes over, and place replaces).
+pub(crate) fn placed_hash(dir: &Path, name: &str) -> Option<String> {
+    let (parent, leaf) = name.rsplit_once('/').unwrap_or(("", name));
+    let fd = folder(dir, Path::new(parent), false).ok()?;
+    let file = File::from(fs::openat(&fd, leaf, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK, Mode::empty()).ok()?);
+    if !file.metadata().ok()?.is_file() { return None; }
+    let mut bytes = Vec::new();
+    io::Read::read_to_end(&mut &file, &mut bytes).ok()?;
+    Some(hash(&bytes))
+}
+
 /// Publish under the writer lock. A failed rename aborts the transaction, including history and search.
 pub(crate) fn place(dir: &Path, name: &str, text: &str) -> Result<(), String> {
     let (parent, leaf) = name.rsplit_once('/').unwrap_or(("", name));
