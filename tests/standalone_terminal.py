@@ -111,8 +111,12 @@ sleep 60
     t.expect("Check search")
     wait_for(lambda: (home / "main").exists() and (home / "main").read_text().startswith("%"), True)
     env = dict(environment(home), TMUX_PANE=(home / "main").read_text().strip())
+    # A coordinator can assign tasks from a separate project.
+    project = root / "project"
+    project.mkdir()
+
     def sub(*args):
-        return subprocess.check_output([BIN, "sub", *args], env=env, cwd=repo, text=True, timeout=15)
+        return subprocess.check_output([BIN, "sub", *args], env=env, cwd=project, text=True, timeout=15)
 
     inspect = ["tmux", "-S", env["MALLEE_MUX_TMUX_SOCKET"], "display", "-pt", env["TMUX_PANE"], "#{@mallee_conv}"]
     wait_for(lambda: subprocess.check_output(inspect, env=env, text=True).strip(), session)
@@ -147,7 +151,7 @@ sleep 60
     wait_for(lambda: log.exists() and "Continue now" in log.read_text(), True)
     row, = json.loads(sub("list", "--json"))
     assert (row["name"], row["agent"], row["task"]) == (name, "codex", "Review cases"), row
-    task, = json.loads((repo / ".mallee-board.json").read_text())
+    task, = json.loads((project / ".mallee-board.json").read_text())
     assert old["id"] != row["id"] == task["by"] and task["pid"] and name + " codex" in sub("board"), task
     sub("ask", name, "Still here")
     wait_for(lambda: "Still here" in log.read_text(), True)

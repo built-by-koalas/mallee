@@ -49,10 +49,14 @@ pub fn read(file: &Path) -> Vec<Task> {
 }
 
 fn write(file: &Path, tasks: &[Task]) -> Result<(), String> {
+    use std::io::Write;
     let text = serde_json::to_string_pretty(tasks).map_err(|e| e.to_string())?;
-    // written whole and moved into place: the sidebar reading it never sees half a board
-    let tmp = file.with_extension("json.tmp");
-    std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, file)).map_err(|e| format!("mallee sub board: {e}"))
+    // A handoff can update another checkout. Never write through an existing temporary path.
+    tempfile::NamedTempFile::new_in(file.parent().unwrap_or(Path::new("."))).and_then(|mut tmp| {
+        tmp.write_all(text.as_bytes())?;
+        tmp.persist(file)?;
+        Ok(())
+    }).map_err(|e| format!("mallee sub board: {e}"))
 }
 
 /// How a task stands, as a mark: ◻ to do, ◆ taken, ✓ done.
@@ -150,7 +154,10 @@ mod tests {
         let done = Task { done: true, ..active.clone() };
         let stale = Task { pid: 49, ..active.clone() };
         write(&file, &[active, done.clone(), stale.clone()]).unwrap();
+        let other = dir.path().join("unrelated");
+        std::os::unix::fs::symlink(&other, file.with_extension("json.tmp")).unwrap();
         handoff(&file, &old, &new).unwrap();
+        assert!(!other.exists());
         let tasks = read(&file);
         assert!(tasks[0].held_by("%12", 51));
         assert_eq!((&*tasks[0].name, &*tasks[0].agent), ("search", "codex"));

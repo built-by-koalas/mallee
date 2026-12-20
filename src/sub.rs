@@ -247,14 +247,17 @@ fn publish(pane: &str, name: &str, parent: &str) -> Result<(), String> {
 
 /// A TUI handoff changes the agent and its pane, but keeps its place in the tree.
 pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str) -> Result<(), String> {
-    let board = crate::board::file(root);
+    // Koala, the board and a sub with its own worktree can all be in different folders.
+    let assigned = tag(old, "board");
+    let board = crate::board::file(if assigned.is_empty() { root } else { &assigned });
     let _claim = names::lock()?;
     let panes = mux::try_all_panes()?;
     let p = panes.iter().find(|p| p.id == old).ok_or("the original agent stopped during the switch")?;
     if !p.parent.is_empty() {
         let next = panes.iter().find(|p| p.id == new).ok_or("the new agent stopped during the switch")?;
-        for key in ["from", "from_name", "forked", "base"] {
+        for key in ["from", "from_name", "forked", "base", "board"] {
             let value = tag(old, key);
+            if key == "board" && value != assigned { return Err("the task board changed during the switch, try again".into()); }
             if !value.is_empty() { mux::tag(new, key, &value); }
         }
         for (k, v) in [("space", p.session.as_str()), ("worktree", &p.worktree), ("branch", &p.branch), ("task", &p.task), ("model", model)] {
@@ -357,6 +360,7 @@ fn board(root: &str, rest: &[String]) -> Result<(), String> {
             let panes = mux::try_all_panes()?;
             let p = names::resolve(&panes, id)?;
             let t = board::take(&f, Some(n), &id_of(&p.id), &panes)?;
+            mux::tag(&p.id, "board", root);
             drop(claim);
             assign(p, &t.what)?;
             tell(p, &format!("Your task, number {n} on the board mallee keeps for us: {}\n\nWhen it is done, run: mallee sub board done {n} \"<what it came to, in one line>\"", t.what))?;
@@ -366,6 +370,7 @@ fn board(root: &str, rest: &[String]) -> Result<(), String> {
             let me = me();
             let by = if me.is_empty() { "you".to_string() } else { id_of(&me) };
             let t = board::take(&f, num(words.first()), &by, &mux::try_all_panes()?)?;
+            if !me.is_empty() { mux::tag(&me, "board", root); }
             println!("task {}: {}\n{}", t.n, t.what, finish(t.n));
         }
         "done" => {
