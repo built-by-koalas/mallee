@@ -83,6 +83,8 @@ pub fn frames(html: &str) -> Result<Vec<Frame>, String> {
 /// An element's start tag: where it is in the text, and how many elements it is inside.
 struct Tag {
     start: usize,
+    /// just after its name: where a mark goes
+    name_end: usize,
     end: usize,
     depth: usize,
 }
@@ -116,21 +118,40 @@ fn tags(html: &str) -> Vec<Tag> {
             (None, b'"' | b'\'') => { quote = Some(c); false }
             (None, c) => c == b'>',
         });
-        let end = close.map_or(html.len(), |k| from + k + 1);
-        out.push(Tag { start: s, end, depth: open.len() });
+        // a start tag never closed is no element: the text ends inside it
+        let Some(k) = close else { break };
+        let end = from + k + 1;
+        out.push(Tag { start: s, name_end: from, end, depth: open.len() });
         i = end;
-        if RAW.contains(&name.as_str()) { i = after(after(end, &format!("</{name}")), ">"); }
+        if RAW.contains(&name.as_str()) {
+            // to its end tag: </style itself, not </stylesheet
+            let mut j = end;
+            while { j = after(j, &format!("</{name}")); j < html.len() && (lower.as_bytes()[j].is_ascii_alphanumeric() || lower.as_bytes()[j] == b'-') } {}
+            i = after(j, ">");
+        }
         else if !VOID.contains(&name.as_str()) && !html[..end].ends_with("/>") { open.push(name); }
     }
     out
 }
 
-/// An attribute's value in a start tag.
+/// An attribute's value in a start tag, quoted or not.
 fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
-    let at = tag.match_indices(name).map(|(k, _)| k).find(|&k| tag[..k].ends_with(char::is_whitespace) && tag[k + name.len()..].starts_with('='))?;
-    let v = &tag[at + name.len() + 1..];
-    let q = v.chars().next().filter(|c| matches!(c, '"' | '\''))?;
-    v[1..].split(q).next()
+    let mut rest = tag.trim_start_matches('<').trim_start_matches(|c: char| !c.is_whitespace() && !matches!(c, '>' | '/'));
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '/');
+        if rest.is_empty() || rest.starts_with('>') { return None; }
+        let (key, after) = rest.split_at(rest.find(|c: char| c.is_whitespace() || matches!(c, '=' | '>' | '/')).unwrap_or(rest.len()));
+        let (value, next) = match after.trim_start().strip_prefix('=').map(str::trim_start) {
+            Some(v) if v.starts_with(['"', '\'']) => {
+                let e = v[1..].find(&v[..1]).map_or(v.len(), |e| e + 1);
+                (&v[1..e], &v[(e + 1).min(v.len())..])
+            }
+            Some(v) => v.split_at(v.find(|c: char| c.is_whitespace() || c == '>').unwrap_or(v.len())),
+            None => ("", after),
+        };
+        if key.eq_ignore_ascii_case(name) { return Some(value); }
+        rest = next;
+    }
 }
 
 /// The element at `path` in a frame: the frame's element itself for none, else child by child, each its
@@ -226,6 +247,8 @@ impl Designs {
     /// since. Its header must list frames the body has.
     pub fn write(&mut self, slug: &str, html: String, by: &str, base: Option<i64>) -> Result<Design, String> {
         checked(slug)?;
+        // an edit to the file since this was opened is a version to be measured against, not overwritten
+        self.take_in()?;
         let all = tags(&html);
         for f in frames(&html)? {
             if element(&all, &html, &f.name, &[]).is_none() {
@@ -277,6 +300,7 @@ impl Designs {
     /// if the design has moved on, since the path may point elsewhere now. The element is given a mark the
     /// first time (a new version by `by`); a later comment on it shares the mark.
     pub fn comment(&mut self, slug: &str, frame: &str, path: &[usize], text: &str, by: &str, base: i64) -> Result<i64, String> {
+        self.take_in()?;
         let dir = self.dir.clone();
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
         let d = get(&tx, slug)?.ok_or_else(|| format!("no design {slug}"))?;
@@ -288,10 +312,11 @@ impl Designs {
         let id = tx.last_insert_rowid();
         let mut staged = vec![];
         if has.is_none() {
-            let mark = format!("c{id}");
+            // c<its id>, unless the file already has that mark (one written by hand, or copied)
+            let taken = marks(&d.html);
+            let mark = (id..).map(|n| format!("c{n}")).find(|m| !taken.contains(m)).unwrap_or_default();
             tx.execute("UPDATE comments SET mark = ?1 WHERE id = ?2", params![mark, id]).map_err(|e| e.to_string())?;
-            let close = if d.html[..el.end].ends_with("/>") { el.end - 2 } else { el.end - 1 };
-            let html = format!("{} data-c=\"{mark}\"{}", d.html[..close].trim_end(), &d.html[close..]);
+            let html = format!("{} data-c=\"{mark}\"{}", &d.html[..el.name_end], &d.html[el.name_end..]);
             staged.push(save(&tx, &dir, slug, html, by, Some(base))?.1);
         }
         tx.commit().map_err(|e| e.to_string())?;
@@ -406,7 +431,7 @@ mod tests {
         s.write("home", HOME.into(), "claude", None).unwrap();
         let a = s.comment("home", "home", &[0], "warmer?", "you", 1).unwrap();
         let html = std::fs::read_to_string(s.file("home")).unwrap();
-        assert!(html.contains(&format!("<h1 class=\"title\" data-c=\"c{a}\">")), "{html}");
+        assert!(html.contains(&format!("<h1 data-c=\"c{a}\" class=\"title\">")), "{html}");
         // only that element is marked; a self-closing tag keeps its />
         assert_eq!(html.matches("data-c=").count(), 1);
         assert!(s.comment("home", "home", &[0], "stale", "you", 1).unwrap_err().contains("version 2"));
@@ -427,5 +452,28 @@ mod tests {
         assert_eq!(cs.iter().map(|c| (c.frame.as_str(), c.detached)).collect::<Vec<_>>(), vec![("home", true), ("home", true), ("home", false)]);
         s.resolve(a).unwrap();
         assert_eq!(s.comments(None).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn odd_html_is_read_as_a_browser_would_and_outside_edits_are_never_overwritten() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = Designs::open(d.path()).unwrap();
+        // a value that says data-frame is no frame; unquoted values count; a mark goes before them all
+        let html = "<p title=' data-frame=\"f\"'>no</p><div data-frame=f><img src=/img/><i data-c=\"c1\"></i>\
+<style>.x:after{content:\"</stylesheet><b>\"}</style><button>Go</button></div>";
+        s.write("odd", html.into(), "you", None).unwrap();
+        s.comment("odd", "f", &[0], "src kept", "you", 1).unwrap();
+        let now = s.read("odd").unwrap().unwrap().html;
+        assert!(now.contains("<div data-frame=f><img data-c=\"c2\" src=/img/>"), "the c1 already there is not taken again: {now}");
+        s.comment("odd", "f", &[3], "the button, not the css", "you", 2).unwrap();
+        assert!(s.read("odd").unwrap().unwrap().html.contains("<button data-c=\"c3\">Go"));
+        // a tag the text ends inside of is no element
+        s.write("cut", "<div data-frame=\"f\"><b title=\"é".into(), "you", None).unwrap();
+        assert!(s.comment("cut", "f", &[0], "x", "you", 1).is_err());
+
+        // an open handle: the file edited since is taken in before a write or comment, so a stale one is refused
+        std::fs::write(s.file("odd"), "<p>by hand</p>").unwrap();
+        assert!(s.write("odd", "<p>mine</p>".into(), "you", Some(3)).unwrap_err().contains("version 4"));
+        assert_eq!(s.read("odd").unwrap().unwrap().html, "<p>by hand</p>");
     }
 }
