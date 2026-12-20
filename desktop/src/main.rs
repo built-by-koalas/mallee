@@ -320,6 +320,7 @@ fn sidebar_clicks_select_fold_and_restore() {
     writeln!(log, "{message}").unwrap();
     // Different session ids can share one file.
     let thread = |name: &str, subs| Thread {
+        pane: None,
         head: session::head(
             Conversation {
                 id: name.into(),
