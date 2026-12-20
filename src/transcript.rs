@@ -184,3 +184,49 @@ pub fn patch_lines(patch: &str) -> Vec<PatchLine<'_>> {
     }
     rows
 }
+
+/// The child's own words take precedence over a launch acknowledgement in its parent.
+pub fn sub_reply<'a>(t: &'a Turn, own: &'a [Turn]) -> &'a str {
+    own.iter().rev().find(|x| x.kind == "said").map(|x| x.text.as_str()).filter(|w| !w.trim().is_empty())
+        .unwrap_or_else(|| if t.note.contains(':') || t.output.starts_with("Async agent launched") { "" } else { &t.output })
+}
+
+pub fn sub_stopped(t: &Turn, own: &[Turn]) -> bool {
+    matches!(t.status.as_str(), "rejected" | "interrupted")
+        || (t.output.starts_with("Async agent launched") && !t.note.is_empty() && !own.iter().any(|x| x.note == "handback"))
+}
+
+pub struct SubNews<'a> {
+    pub name: &'a str,
+    pub agent: &'a str,
+    pub how: &'a str,
+    pub body: Vec<&'a str>,
+}
+
+/// Mallee delivers several helpers' replies or questions in a single [mallee] turn.
+pub fn sub_news(text: &str) -> Vec<SubNews<'_>> {
+    // "[s12] save codex replied:" carries a stable ID for the agent. Old transcripts say "s12 codex replied:".
+    fn head(line: &str) -> Option<SubNews<'_>> {
+        let (id, rest) = line.split_once(' ')?;
+        let (name, rest) = if let Some(raw) = id.strip_prefix("[s").and_then(|s| s.strip_suffix(']')) {
+            let hc = raw.strip_prefix('t').is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit()));
+            if raw.is_empty() || !(raw.bytes().all(|b| b.is_ascii_digit()) || hc || raw.contains(':')) { return None; }
+            rest.split_once(' ')?
+        } else if id.starts_with('s') && id.len() > 1 && id[1..].chars().all(|c| c.is_ascii_digit()) {
+            (id, rest)
+        } else { return None };
+        let (agent, how) = rest.split_once([' ', ':'])?;
+        let how = how.trim_start_matches(':').trim();
+        if !crate::mux::AGENTS.contains(&agent) || !["replied:", "asks:", "ended:", "the person answered"].iter().any(|s| how.starts_with(s)) { return None; }
+        Some(SubNews { name, agent, how, body: Vec::new() })
+    }
+    let mut blocks = Vec::new();
+    for line in text.lines().skip(1) {
+        if let Some(h) = head(line) {
+            blocks.push(h);
+        } else if let Some(b) = blocks.last_mut() {
+            b.body.push(line);
+        }
+    }
+    blocks
+}

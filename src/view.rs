@@ -2086,18 +2086,14 @@ fn sub_card(style: Content<'_>, t: &Turn, who: &str, width: usize, out: &mut Vec
         }
         out.push(Line::styled("╰─ Open thread", dim()));
     } else {
-        // what it found: its last words, else what came back to its caller (not that it was sent off)
-        let words = own.iter().rev().find(|x| x.kind == "said").map(|x| x.text.clone()).filter(|w| !w.trim().is_empty());
-        // claude's answer to the call is what it found; another agent's says only that it was sent
-        let words = words.unwrap_or_else(|| if t.note.contains(':') || t.output.starts_with("Async agent launched") { String::new() } else { t.output.clone() });
+        let words = transcript::sub_reply(t, &own);
         // its first line with words in it: a report's heading, without the marks
         let found = words.lines().find(|l| l.chars().any(char::is_alphanumeric)).unwrap_or("").trim_start_matches(['#', ' ']).replace("**", "").replace('`', "");
         let failed = t.status == "error";
         // the mark is a logo of 2 cells where pictures are drawn, else a glyph of 1
         let head = mark.width() + format!(" {} · {}", t.from, t.text).chars().count();
         // stopped: its call cut short, or sent off to run on its own and never handing back
-        let stopped = matches!(t.status.as_str(), "rejected" | "interrupted")
-            || (t.output.starts_with("Async agent launched") && !t.note.is_empty() && !own.iter().any(|x| x.note == "handback"));
+        let stopped = transcript::sub_stopped(t, &own);
         let tail = format!("  {} {n} step{}{}", if failed { "✕ failed ·" } else if stopped { "⏹ stopped ·" } else { "✓" }, if n == 1 { "" } else { "s" }, if found.is_empty() { "" } else { " · " });
         let room = width.saturating_sub(head + tail.chars().count() + 4);
         // one row however narrow: what it found where there is room for some of it, the task cut before the count
@@ -4422,49 +4418,23 @@ fn places_menu(app: &App, frame: &mut Frame) {
 /// What mallee told the agent its subs came to, as a card of its own: each sub, how it came out
 /// (replied, asks, ended, answered by you), and its words under it.
 fn subs_news(style: Content<'_>, text: &str, width: usize, out: &mut Vec<Line<'static>>) {
-    // "[s12] save codex replied:" carries a stable ID for the agent. Old transcripts say "s12 codex replied:".
-    let head = |l: &str| -> Option<(String, String, String)> {
-        let (id, rest) = l.split_once(' ')?;
-        let (name, rest) = if let Some(raw) = id.strip_prefix("[s").and_then(|s| s.strip_suffix(']')) {
-            let hc = raw.strip_prefix('t').is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit()));
-            if raw.is_empty() || !(raw.bytes().all(|b| b.is_ascii_digit()) || hc || raw.contains(':')) { return None; }
-            rest.split_once(' ')?
-        } else if id.starts_with('s') && id.len() > 1 && id[1..].chars().all(|c| c.is_ascii_digit()) {
-            (id, rest)
-        } else { return None };
-        let (agent, how) = rest.split_once([' ', ':'])?;
-        let how = how.trim_start_matches(':').trim();
-        if !crate::mux::AGENTS.contains(&agent) || !["replied:", "asks:", "ended:", "the person answered"].iter().any(|s| how.starts_with(s)) { return None; }
-        Some((name.to_string(), agent.to_string(), how.to_string()))
-    };
-    let mut blocks: Vec<((String, String, String), Vec<&str>)> = Vec::new();
-    for l in text.lines().skip(1) {
-        match head(l) {
-            Some(h) => blocks.push((h, Vec::new())),
-            None => {
-                if let Some(b) = blocks.last_mut() {
-                    b.1.push(l);
-                }
-            }
-        }
-    }
     out.push(Line::default());
     // mallee's own logo; ◆ is kept for "waits on you"
     let mallee = agent_mark("mallee");
     out.push(Line::from(vec![mallee, Span::raw(" "), Span::styled("mallee", Style::new().bold()), Span::styled(" told it what its subs came to", dim())]));
-    for ((name, agent, how), body) in blocks {
+    for transcript::SubNews { name, agent, how, body } in transcript::sub_news(text) {
         let (mark, c, label) = if how.starts_with("replied") {
             ("✓", Color::Green, "replied".to_string())
         } else if how.starts_with("asks") {
             ("◆", Color::Yellow, "asks".to_string())
         } else if how.starts_with("ended") {
-            ("✕", Color::Red, how.clone())
+            ("✕", Color::Red, how.to_string())
         } else {
-            ("·", Color::Gray, how.clone())
+            ("·", Color::Gray, how.to_string())
         };
         let mut row = vec![Span::raw("  ")];
-        row.extend(logo(&agent));
-        row.extend([Span::styled(name, Style::new().fg(color(&agent)).bold()), Span::styled(format!(" {agent}  "), dim()), Span::styled(format!("{mark} {label}"), Style::new().fg(c))]);
+        row.extend(logo(agent));
+        row.extend([Span::styled(name.to_string(), Style::new().fg(color(&agent)).bold()), Span::styled(format!(" {agent}  "), dim()), Span::styled(format!("{mark} {label}"), Style::new().fg(c))]);
         out.push(Line::from(row));
         // The last instruction is addressed to the parent agent, not part of the question.
         let words = if how.starts_with("asks") {
