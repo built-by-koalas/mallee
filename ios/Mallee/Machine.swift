@@ -19,13 +19,15 @@ struct Machine: Codable, Equatable {
 
     func command(new: Bool, effort: Effort) -> String {
         let home = project.hasPrefix("~/") || project == "~"
-        let path = home ? String(project.dropFirst()) : (project.isEmpty ? "." : project)
-        let quoted = "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
-        let directory = home ? #""$HOME$1""# : #""$1""#
+        // sshd first parses the command with the login shell. Only pass it base64, even for fish and csh.
+        let path = if home { project == "~" ? "/" : String(project.dropFirst()) }
+                   else { project.hasPrefix("/") ? project : "./" + project }
+        let directory = home ? #""$HOME$dir""# : #""$dir""#
         let script = #"export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; "# +
+            #"dir=$(printf %s "$1" | base64 -d) || exit 1; "# +
             "cd -- \(directory) || exit 1; exec mallee connect --koala --agent claude --model opus --effort \(effort.rawValue)" +
             (new ? " --new" : "")
-        return "exec sh -c '\(script)' mallee \(quoted)"
+        return "exec sh -c '\(script)' mallee \(Data(path.utf8).base64EncodedString())"
     }
 
     func verify(_ key: NIOSSHPublicKey) throws {

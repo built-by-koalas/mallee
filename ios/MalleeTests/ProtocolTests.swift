@@ -13,13 +13,23 @@ import Testing
     #expect(throws: ConnectionError.hostChanged) { try machine.verify(.init(openSSHPublicKey: publicKey)) }
 }
 
-@Test func shellOnlyReceivesTheQuotedProject() throws {
-    let machine = Machine(host: "100.64.0.1", user: "kim", project: "~/Kim's $(echo nope); &")
-    #expect(machine.valid)
-    let command = machine.command(new: true, effort: .medium)
-    #expect(command.hasPrefix("exec sh -c 'export PATH="))
-    #expect(command.contains(#"cd -- "$HOME$1" || exit 1"#))
-    #expect(command.hasSuffix(#"connect --koala --agent claude --model opus --effort medium --new' mallee '/Kim'\''s $(echo nope); &'"#))
+@Test func loginShellOnlyReceivesBase64ForHostileProjectPaths() throws {
+    for path in [#"~/a\'; echo bad # !:1"#, "team's !* ($HOME) \"🐨\" \\ end", "/tmp/!foo;&", "-", "~", ""] {
+        let machine = Machine(host: "100.64.0.1", user: "kim", project: path)
+        #expect(machine.valid)
+        let command = machine.command(new: true, effort: .medium)
+        let pieces = command.components(separatedBy: "' mallee ")
+        #expect(pieces.count == 2)
+        let encoded = try #require(pieces.last)
+        #expect(encoded.wholeMatch(of: #/[a-zA-Z0-9+/]+=*/#) != nil)
+        let data = try #require(Data(base64Encoded: encoded))
+        let home = path.hasPrefix("~/") || path == "~"
+        let directory = home ? String(path.dropFirst()) : path
+        let expected = directory.hasPrefix("/") ? directory : home ? "/" : "./" + directory
+        #expect(String(decoding: data, as: UTF8.self) == expected)
+        let cd = home ? #""$HOME$dir""# : #""$dir""#
+        #expect(pieces.first == #"exec sh -c 'export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; dir=$(printf %s "$1" | base64 -d) || exit 1; cd -- \#(cd) || exit 1; exec mallee connect --koala --agent claude --model opus --effort medium --new"#)
+    }
     #expect(!Machine(host: "box", user: "kim", port: 0).valid)
     #expect(!Machine(host: "box", user: "kim ").valid)
     #expect(!Machine(host: "box", user: "kim", project: "a\nb").valid)
