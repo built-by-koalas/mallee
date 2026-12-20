@@ -257,7 +257,6 @@ fi
         assert "error" in phone.request("new", agent="opencode", model="test-opencode", effort="max")
         print("PASS  only main koalas, foreground marker, driver catalog for six agents, no project or sub access")
 
-
         # A cold lookup must not choose a later request from the last 32 KiB.
         folder = next((home / ".claude/projects").iterdir())
         def record(name, **entry):
@@ -615,13 +614,48 @@ printf '\033[2J\033[HThinking high\n──────────\n \n───
         assert pi_model == "example/current", pi_model
         print("PASS  ignored an unplaced agy, recovered a late pi transcript and refused input after a hookless switch")
 
+        # The session list, index or metadata can name a thread independently of its requests.
+        cwd = str(config / "agent")
+        def write(file, *rows):
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+        write(home / ".codex/sessions/2026/12/20/rollout-2026-12-20T12-00-00-review-code.jsonl",
+              dict(type="session_meta", payload=dict(id="review-code", cwd=cwd)),
+              dict(type="response_item", payload=dict(type="message", role="user", content=[dict(type="input_text", text="First words")])))
+        write(home / ".codex/session_index.jsonl", dict(id="review-code", thread_name="Review the retry"))
+        write(base / "cache/conversation_metadata.json", dict(conversations=dict(local=dict(
+            summary=dict(Title="Run the tests", WorkspaceURIs=["file://" + cwd])))))
+        with (folder / "stamp_short.jsonl").open("a") as f:
+            print(json.dumps(dict(type="session_info", name="[iOS] Fix the build")), file=f)
+        grok = home / ".grok/agent-host"
+        project_id = "".join(c if c.isalnum() else "-" for c in cwd).lstrip("-")
+        write(grok / "projects" / project_id / "agent-transcripts/release/release.jsonl",
+              dict(role="user", message=dict(content=[dict(type="text", text="First words")])))
+        write(grok / "sessions/release/meta.json", dict(title="Prepare the release"))
+        (home / "data/opencode").mkdir(parents=True, exist_ok=True)
+        write(home / "page.json", dict(data=[dict(id="tables", title="Format tables", location=dict(directory=cwd))]))
+        write(home / "export.json", dict(info=dict(id="tables"), messages=[dict(type="user", text="First words")]))
+        (home / "bin/opencode").write_text('#!/bin/sh\ncase "$1 $2" in\n"api GET") cat "$HOME/page.json";;\n"session export") cat "$HOME/export.json";;\n*) exit 1;;\nesac\n')
+        for name, agent in [("review-code", "codex"), ("release", "grok"), ("tables", "opencode")]:
+            mux("set", "-pt", extra(space, name), "@mallee_agent", agent)
+
         # A dotfiles repository enclosing the config folder is not koala's project.
         subprocess.run(["git", "init", "-q", str(config.parent)], env=env, check=True)
         enclosed = Phone(home, "--sessions")
         try:
             print("Koala root", enclosed.opened["root"])
             assert Path(enclosed.opened["root"]) == config / "agent"
-            assert any(k["target"] == live for k in enclosed.until(lambda r: "koalas" in r)["koalas"])
+            listing = enclosed.until(lambda r: "koalas" in r)["koalas"]
+            assert any(k["target"] == live for k in listing)
+            wanted = {old: "Phone build", "review-code": "Review the retry", "local": "Run the tests",
+                      "short": "[iOS] Fix the build", "tables": "Format tables", "release": "Prepare the release"}
+            shown = {k["target"]["conv"]: k["title"] for k in listing if k["target"]["conv"] in wanted}
+            assert shown == wanted, shown
+            with (folder / "stamp_short.jsonl").open("a") as f:
+                print(json.dumps(dict(type="session_info", name="")), file=f)
+            enclosed.until(lambda r: any(k["target"] == short and k["title"] == "Hi" for k in r.get("koalas", [])))
+            print("PASS  all six provider titles win over the original request, clearing a title restores the request")
         finally:
             enclosed.close()
         assert empty == cold and first.get("result") and (home / "cold.input").read_text() == "first words\n"

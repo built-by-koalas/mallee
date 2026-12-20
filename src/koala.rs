@@ -200,7 +200,7 @@ pub(crate) fn snapshot(root: &str) -> Value {
         if !target.conv.is_empty() && let Some(mut c) = readers::find(Some(&p.agent), &[root.to_owned()], &target.conv) {
             if c.agent == "claude" { readers::claude::refresh(&mut c); }
             let request = c.asked.trim().trim_start_matches("/goal ").trim();
-            if !request.starts_with(['[', '/']) && !crate::handoff::is_handoff(request) { title = short(request); }
+            if !request.starts_with('/') && !crate::handoff::is_handoff(request) { title = short(request); }
             last = short(&c.said);
             if !c.model.is_empty() { model = c.model; }
         }

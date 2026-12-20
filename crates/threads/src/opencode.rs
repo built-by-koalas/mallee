@@ -320,7 +320,7 @@ pub fn list(cwds: &[String]) -> Vec<Conversation> {
     super::save_kept();
     heads
         .into_iter()
-        .filter_map(|(s, h)| h.map(|(asked, said, turns, model)| Conversation { agent: "opencode", file: PathBuf::from(&s.id), active: s.active(), id: s.id, cwd: s.cwd, asked, said, turns, model: if s.model.is_empty() { model } else { s.model }, ..Default::default() }))
+        .filter_map(|(s, h)| h.map(|(asked, said, turns, model)| Conversation { agent: "opencode", file: PathBuf::from(&s.id), active: s.active(), id: s.id, cwd: s.cwd, asked: super::named(&s.title, asked), said, turns, model: if s.model.is_empty() { model } else { s.model }, ..Default::default() }))
         .collect()
 }
 

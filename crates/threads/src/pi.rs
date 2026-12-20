@@ -65,6 +65,10 @@ pub(crate) fn line(e: &Value, ctx: &mut Ctx) {
                 ctx.cwd = e["cwd"].as_str().unwrap_or("").to_string();
             }
         }
+        Some("session_info") => {
+            ctx.title = super::one_line(e["name"].as_str().unwrap_or_default());
+            ctx.renamed = true;
+        }
         Some("message") => message(&e["message"], e["live"].as_bool() == Some(true), at, ctx),
         _ => {}
     }

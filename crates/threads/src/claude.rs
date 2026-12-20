@@ -528,8 +528,10 @@ mod tests {
         assert_eq!(summary(&path, line, None).0.unwrap().0, "Count README lines");
         write(&[user.clone(), json!({"type": "custom-title", "customTitle": "readme"}), ai("Count README lines")]);
         assert_eq!(summary(&path, line, None).0.unwrap().0, "readme");
-        // read on from where it was read to: the name holds
+        // A title generated after Home has cached the rename must not undo it.
         let (h, read) = summary(&path, line, None);
+        use std::io::Write;
+        writeln!(std::fs::OpenOptions::new().append(true).open(&path).unwrap(), "{}", ai("Overwrite")).unwrap();
         assert_eq!(summary(&path, line, Some((read, h.unwrap()))).0.unwrap().0, "readme");
         let _ = std::fs::remove_file(&path);
     }

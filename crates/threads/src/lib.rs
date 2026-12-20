@@ -1067,6 +1067,12 @@ fn scan_head(path: &Path, line: fn(&Value, &mut Ctx), from: Option<(u64, Head)>,
         had = true;
         include(&mut head, turn);
     }) else { return (None, 0) };
+    // The cached name hides the first request and any previous explicit rename.
+    let cleared = ctx.renamed && ctx.title.is_empty();
+    let generated = !ctx.renamed && !ctx.title.is_empty();
+    if start.is_some() && (cleared || generated) {
+        return scan_head(path, line, None, max_line, skip);
+    }
     if !ctx.title.is_empty() {
         head.0 = ctx.title;
     }
@@ -1135,6 +1141,10 @@ fn title(text: &str) -> String {
         }
     }
     one_line(rest.trim_start_matches("/goal "))
+}
+
+fn named(title: &str, request: String) -> String {
+    if title.trim().is_empty() { request } else { one_line(title) }
 }
 
 // A command names a thread only until the first real request.

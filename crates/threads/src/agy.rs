@@ -30,11 +30,17 @@ fn transcript(id: &str) -> Option<PathBuf> {
 
 const FOLDERS_READ: [&str; 3] = ["history.jsonl", "cache/last_conversations.json", "cache/conversation_metadata.json"];
 
-static FOLDERS: Mutex<Option<(Vec<i64>, HashMap<String, String>)>> = Mutex::new(None);
+#[derive(Clone, Default)]
+struct Session {
+    cwd: String,
+    title: String,
+}
+
+static FOLDERS: Mutex<Option<(Vec<i64>, HashMap<String, Session>)>> = Mutex::new(None);
 
 /// The folder each conversation was made in, by its id; read again only once
 /// one of the files it is read from has been written since.
-fn folders() -> HashMap<String, String> {
+fn folders() -> HashMap<String, Session> {
     let home = base();
     let stamp: Vec<i64> = FOLDERS_READ.iter().flat_map(|n| {
         let p = home.join(n);
@@ -55,27 +61,30 @@ fn folders() -> HashMap<String, String> {
 /// the one last begun in each folder; cache/conversation_metadata.json, each
 /// it listed when it last started, with its folders as file URIs, the first
 /// its own.
-fn folders_in(home: &Path) -> HashMap<String, String> {
+fn folders_in(home: &Path) -> HashMap<String, Session> {
     let mut folders = HashMap::new();
     let read = |n: &str| std::fs::read_to_string(home.join(n)).unwrap_or_default();
     for l in read(FOLDERS_READ[0]).lines() {
         let typed: Value = serde_json::from_str(l).unwrap_or_default();
         if let (Some(id), Some(ws)) = (typed["conversationId"].as_str(), typed["workspace"].as_str())
             && !id.is_empty() && !ws.is_empty() {
-                folders.insert(id.to_string(), ws.to_string());
+                folders.insert(id.to_string(), Session { cwd: ws.into(), ..Default::default() });
             }
     }
     let last: Value = serde_json::from_str(&read(FOLDERS_READ[1])).unwrap_or_default();
     for (folder, id) in last.as_object().into_iter().flatten() {
         if let Some(id) = id.as_str() {
-            folders.insert(id.to_string(), folder.clone());
+            folders.insert(id.to_string(), Session { cwd: folder.clone(), ..Default::default() });
         }
     }
     let listed: Value = serde_json::from_str(&read(FOLDERS_READ[2])).unwrap_or_default();
     for (id, one) in listed["conversations"].as_object().into_iter().flatten() {
         let uri = one["summary"]["WorkspaceURIs"][0].as_str().unwrap_or("");
         if let Some(path) = uri.strip_prefix("file://").map(unescape).filter(|p| !p.is_empty()) {
-            folders.insert(id.clone(), path);
+            folders.entry(id.clone()).or_default().cwd = path;
+        }
+        if let Some(entry) = folders.get_mut(id) {
+            entry.title = one["summary"]["Title"].as_str().unwrap_or_default().into();
         }
     }
     folders
@@ -229,12 +238,13 @@ pub(crate) fn line(s: &Value, ctx: &mut Ctx) {
 
 pub fn list(cwds: &[String]) -> Vec<Conversation> {
     let mut out = Vec::new();
-    for (id, cwd) in folders() {
+    for (id, Session { cwd, title }) in folders() {
         if !cwds.contains(&cwd) {
             continue;
         }
         let Some(file) = transcript(&id) else { continue };
         let Some((asked, said, turns, model)) = file_head(&file, line) else { continue };
+        let asked = super::named(&title, asked);
         out.push(Conversation { agent: "agy", id, active: mtime(&file), file, cwd, asked, said, turns, model, ..Default::default() });
     }
     super::save_kept();
