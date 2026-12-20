@@ -524,6 +524,12 @@ mod tests {
             parent: parent.into(),
             agent: "codex".into(),
             agent_session: id.into(),
+            cwd: match id {
+                "koala" => "/agent",
+                "helper" => "/other",
+                "parent" => "/project",
+                _ => "/tree",
+            }.into(),
             alive: Some(true),
             state: state.into(),
             ..Default::default()

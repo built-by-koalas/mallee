@@ -319,7 +319,9 @@ pub fn now() -> i64 {
 
 /// A conversation as the timeline lists it, with the pane of mallee's that has it open.
 pub fn head(c: Conversation, panes: &[mux::Pane]) -> ConversationHead {
-    let pane = panes.iter().find(|p| p.agent == c.agent && !c.id.is_empty() && p.conversation() == c.id);
+    let mut matching = panes.iter().filter(|p| p.agent == c.agent && !c.id.is_empty()
+        && p.conversation() == c.id && p.in_directory(&c.cwd));
+    let pane = matching.next().filter(|_| matching.next().is_none());
     ConversationHead {
         id: c.id.clone(),
         agent: c.agent.into(),
@@ -566,18 +568,7 @@ fn recent(threads: Vec<Conversation>) -> impl Iterator<Item = Conversation> {
 /// Match the timeline to one snapshot of agent panes, keeping the latest threads per checkout.
 pub fn list_heads(threads: Vec<Conversation>, mut panes: Vec<mux::Pane>) -> Vec<ConversationHead> {
     link_terminals(&mut panes, &threads);
-    // Resume in another worktree keeps the session id. Only the local copy can drive its pane.
-    let mut folders = HashMap::new();
-    let copied: HashSet<_> = threads.iter().filter(|c| {
-        folders.insert((c.agent, &c.id), &c.cwd).is_some_and(|cwd| cwd != &c.cwd)
-    }).map(|c| c.id.clone()).collect();
-    recent(threads).map(|c| {
-        if !copied.contains(&c.id) { return head(c, &panes); }
-        let space = tmux::session(&c.cwd);
-        let here: Vec<_> = panes.iter().filter(|p| p.folder() == c.cwd
-            || (p.worktree.is_empty() && p.parent.is_empty() && p.session == space)).cloned().collect();
-        head(c, &here)
-    }).collect()
+    recent(threads).map(|c| head(c, &panes)).collect()
 }
 
 /// Folders included in the project timeline, also used to read several projects in one pass.
@@ -2994,12 +2985,20 @@ mod tests {
         let heads = list_heads(vec![copy("/a"), copy("/b"), copy("/c")], vec![pane("%7", "/b"), pane("%8", "/a")]);
         assert_eq!(heads.iter().map(|h| h.pane.as_str()).collect::<Vec<_>>(), ["%8", "%7", ""]);
         assert!(!heads[2].running);
+        let wrong = mux::Pane { session: tmux::session("/a"), ..pane("%7", "/b") };
+        let sub = mux::Pane { parent: "%9".into(), worktree: "/b".into(), ..wrong.clone() };
+        for p in [wrong.clone(), sub.clone(), mux::Pane { machine: "other".into(), ..pane("%8", "/a") }] {
+            assert!(!list_heads(vec![copy("/a")], vec![p])[0].running);
+        }
+        assert!(!head(copy("/b"), &[wrong]).running);
+        assert_eq!(head(copy("/b"), &[sub]).pane, "%7");
+        assert!(!head(copy("/a"), &[pane("%7", "/a"), pane("%8", "/a")]).running);
     }
 
     #[test]
     fn a_live_session_supersedes_the_cached_conversation_on_its_own_agent() {
-        let panes = [mux::Pane { id: "%7".into(), agent: "codex".into(), conv: "old".into(), agent_session: "now".into(), ..Default::default() }];
-        let thread = |agent, id: &str| Conversation { id: id.into(), agent, ..Default::default() };
+        let panes = [mux::Pane { id: "%7".into(), cwd: "/here".into(), agent: "codex".into(), conv: "old".into(), agent_session: "now".into(), ..Default::default() }];
+        let thread = |agent, id: &str| Conversation { id: id.into(), cwd: "/here".into(), agent, ..Default::default() };
         assert_eq!(head(thread("codex", "now"), &panes).pane, "%7");
         assert!(!head(thread("codex", "old"), &panes).running);
         assert!(!head(thread("claude", "now"), &panes).running);

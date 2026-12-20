@@ -16,7 +16,7 @@ pub(crate) struct Open {
 
 impl Open {
     pub fn same(&self, other: &Self) -> bool {
-        same_agent(&self.pane, &other.pane) && self.question.same(&other.question)
+        self.pane.same_recipient(&other.pane) && self.question.same(&other.question)
     }
 
     pub fn name(&self) -> &str {
@@ -28,33 +28,6 @@ impl Open {
     }
 }
 
-pub(super) fn same_agent(a: &Pane, b: &Pane) -> bool {
-    a.id == b.id
-        && a.pid == b.pid
-        && a.agent == b.agent
-        && a.session == b.session
-        && a.parent == b.parent
-        && a.machine == b.machine
-        && a.stream == b.stream
-        && a.since == b.since
-        && a.conversation() == b.conversation()
-        && match (&a.terminal, &b.terminal) {
-            (Some(old), Some(now)) => old.same_process(now) && (!old.session.is_empty() || old.title == now.title),
-            (None, None) => true,
-            _ => false,
-        }
-}
-
-fn current<'a>(expected: &Pane, panes: &'a [Pane]) -> Result<&'a Pane, String> {
-    let Some(p) = panes.iter().find(|p| p.id == expected.id && p.alive.unwrap_or_else(|| mux::alive(&p.id))) else {
-        return Err(format!("{} is offline. Nothing was sent.", expected.agent));
-    };
-    if !same_agent(expected, p) {
-        return Err("The agent or conversation changed. Nothing was sent.".into());
-    }
-    Ok(p)
-}
-
 pub(crate) struct Live {
     pub state: State,
     pub open: Option<Open>,
@@ -63,7 +36,7 @@ pub(crate) struct Live {
 /// The first question belongs to the agent, then its direct children in start order.
 pub(crate) fn observe(pane: &Pane) -> Live {
     let mut panes = mux::all_panes();
-    let Ok(p) = current(pane, &panes) else {
+    let Ok(p) = pane.current(&panes) else {
         return Live { state: State::Failed, open: None };
     };
     let (state, ask) = sub::observe(p);
@@ -155,11 +128,11 @@ pub(super) fn deliver(head: ConversationHead, pane: &mut Option<Arc<Pane>>, acti
         };
     };
     let panes = mux::all_panes();
-    let p = current(pane, &panes)?;
+    let p = pane.current(&panes)?;
     let mut s = session(&head, Some(pane));
     match action {
         Action::Answer(open, reply, ticks) => {
-            let owner = current(&open.pane, &panes)?;
+            let owner = open.pane.current(&panes)?;
             let expected = &open.question;
             let Some(mut q) = sub::observe(owner).1.filter(|q| expected.same(q)) else {
                 return Err("The question changed or closed. Nothing was sent.".into());
@@ -220,15 +193,17 @@ mod tests {
             conv: "first".into(),
             ..Default::default()
         };
-        assert!(current(&p, std::slice::from_ref(&p)).is_ok());
+        assert!(p.current(std::slice::from_ref(&p)).is_ok());
         for other in [
+            Pane { worktree: "/other".into(), ..p.clone() },
+            Pane { machine: "other".into(), ..p.clone() },
             Pane { pid: 11, ..p.clone() },
             Pane { agent_session: "new".into(), ..p.clone() },
             Pane { parent: "%2".into(), ..p.clone() },
             Pane { alive: Some(false), ..p.clone() },
         ] {
-            assert!(current(&p, &[other]).is_err());
+            assert!(p.current(&[other]).is_err());
         }
-        assert!(current(&p, &[]).is_err());
+        assert!(p.current(&[]).is_err());
     }
 }

@@ -65,6 +65,50 @@ impl Pane {
         if self.worktree.is_empty() { &self.cwd } else { &self.worktree }
     }
 
+    /// Local transcripts never identify remote agents. A sub can live in its parent's tmux session.
+    pub fn in_directory(&self, cwd: &str) -> bool {
+        use std::path::Path;
+        if cwd.is_empty() || !self.machine.is_empty() { return false; }
+        let canonical = |s: &str| std::fs::canonicalize(s).unwrap_or_else(|_| s.into());
+        let dir = canonical(cwd);
+        if !self.worktree.is_empty() && !dir.starts_with(canonical(&self.worktree)) { return false; }
+        if self.cwd.is_empty() && self.worktree.is_empty() {
+            return self.parent.is_empty() && self.session == tmux::session(cwd);
+        }
+        if canonical(if self.cwd.is_empty() { &self.worktree } else { &self.cwd }) != dir { return false; }
+        !self.parent.is_empty() || !self.session.starts_with("mallee-")
+            || Path::new(cwd).ancestors().chain(dir.ancestors()).any(|d| self.session == tmux::session(&d.to_string_lossy()))
+    }
+
+    pub fn same_recipient(&self, b: &Self) -> bool {
+        self.id == b.id
+            && self.pid == b.pid
+            && self.agent == b.agent
+            && self.session == b.session
+            && self.parent == b.parent
+            && self.machine == b.machine
+            && self.stream == b.stream
+            && self.worktree == b.worktree
+            && self.cwd == b.cwd
+            && self.since == b.since
+            && self.conversation() == b.conversation()
+            && match (&self.terminal, &b.terminal) {
+                (Some(old), Some(now)) => old.same_process(now) && (!old.session.is_empty() || old.title == now.title),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+
+    pub fn current<'a>(&self, panes: &'a [Self]) -> Result<&'a Self, String> {
+        let Some(p) = panes.iter().find(|p| p.id == self.id && p.alive.unwrap_or_else(|| alive(&p.id))) else {
+            return Err(format!("{} is offline. Nothing was sent.", self.agent));
+        };
+        if !self.same_recipient(p) {
+            return Err("The agent or conversation changed. Nothing was sent.".into());
+        }
+        Ok(p)
+    }
+
     /// Another mallee, still running, follows it: it is that mallee's, not joined by itself.
     pub fn followed_elsewhere(&self) -> bool {
         followed_elsewhere(&self.follower)

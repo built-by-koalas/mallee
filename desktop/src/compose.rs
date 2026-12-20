@@ -94,7 +94,7 @@ impl ThreadView {
             p.alive != Some(false) || !p.parent.is_empty() || !p.machine.is_empty() || thread.conversation().is_none()
         });
         let same = match (&self.compose.pane, pane) {
-            (Some(a), Some(b)) => delivery::same_agent(a, b),
+            (Some(a), Some(b)) => a.same_recipient(b),
             // The catalog can predate a freshly resumed pane. Its live observer detects exit.
             (Some(_), None) => self.compose.state != State::Failed,
             (None, None) => true,
