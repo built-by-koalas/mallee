@@ -1,6 +1,6 @@
 //! The last row of a thread, including the staged answer to a live question.
 pub(crate) mod delivery;
-mod input;
+pub(crate) mod input;
 mod stage;
 
 use crate::{Theme, Thread, ThreadView};
