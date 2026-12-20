@@ -43,6 +43,9 @@ pub struct Pane {
     pub worktree: String,
     pub machine: String,
     pub since: Option<u64>,
+    pub cwd: String,
+    pub alive: Option<bool>,
+    pub stream: String,
 }
 
 impl Pane {
@@ -50,6 +53,11 @@ impl Pane {
         if !self.name.is_empty() { &self.name }
         else if self.session == tmux::session(&crate::config_file("agent").to_string_lossy()) { "koala" }
         else { &self.agent }
+    }
+
+    /// A sub's assigned checkout takes precedence over its terminal's current folder.
+    pub fn folder(&self) -> &str {
+        if self.worktree.is_empty() { &self.cwd } else { &self.worktree }
     }
 
     /// Another mallee, still running, follows it: it is that mallee's, not joined by itself.
@@ -292,7 +300,7 @@ pub(crate) fn try_all_panes() -> Result<Vec<Pane>, String> {
 pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result<Vec<Pane>, String> {
     let mux = under();
     // Keep task last: a headline may itself contain a tab.
-    let names = ["agent", "conv", "state", "parent", "follower", "session", "space", "worktree", "started", "machine", "since", "model", "effort", "name", "branch", "from", "task"].map(key);
+    let names = ["agent", "conv", "state", "parent", "follower", "session", "space", "worktree", "started", "machine", "since", "model", "effort", "name", "branch", "from", "stream", "task"].map(key);
     let keys: Vec<&str> = names.iter().map(String::as_str).collect();
     // mallee's are labelled mallee=1; tmux's are every pane (its panes from before, and mallee's
     // agents' windows, carry no such label), and cheap to list
@@ -336,13 +344,16 @@ pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result
                 name: l(13),
                 branch: l(14),
                 from: l(15),
-                task: l(16),
+                stream: l(16),
+                task: l(17),
                 follower: l(4),
                 agent_session: terminal.as_ref().map_or_else(|| l(5), |sh| sh.session.clone()),
                 terminal,
                 worktree: l(7),
                 machine: l(9),
                 since: l(10).parse().ok(),
+                cwd: p.cwd,
+                alive: p.alive,
                 id: p.id,
             };
             if !pane.parent.is_empty() && pane.name.is_empty() {

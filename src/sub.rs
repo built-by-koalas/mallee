@@ -319,24 +319,26 @@ fn folder_of(p: &mux::Pane) -> String {
 /// sub holds (not by time alone: one waiting to be trusted begins its thread late). Found again
 /// each time, not kept.
 pub fn place_sessions(subs: &mut [mux::Pane]) {
+    let mut folders: Vec<_> = subs.iter().filter(|p| p.agent_session.is_empty()).map(|p| p.folder().to_owned()).collect();
+    folders.sort();
+    folders.dedup();
+    if !folders.is_empty() {
+        place_sessions_with(subs, &readers::list_all(&folders));
+    }
+}
+
+/// Match against an existing timeline without starting another provider scan per sub.
+pub fn place_sessions_with(subs: &mut [mux::Pane], threads: &[readers::Conversation]) {
     let mut taken: Vec<String> = subs.iter().map(|p| p.agent_session.clone()).filter(|s| !s.is_empty()).collect();
-    let since = |p: &mux::Pane| tag(&p.id, "since").parse::<i64>().unwrap_or(0);
-    let born = |c: &crate::readers::Conversation| std::fs::metadata(&c.file).and_then(|m| m.created()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
-    let mut order: Vec<usize> = (0..subs.len()).filter(|i| subs[*i].agent_session.is_empty()).collect();
-    order.sort_by_key(|i| std::cmp::Reverse(since(&subs[*i])));
-    let threads: Vec<Vec<crate::readers::Conversation>> = order
-        .iter()
-        .map(|i| {
-            let p = &subs[*i];
-            let dir = if p.worktree.is_empty() { mux::cwd(&p.id) } else { p.worktree.clone() };
-            crate::readers::list_all(&[dir]).into_iter().filter(|c| c.agent == p.agent && born(c) >= since(p) - 5).collect()
-        })
-        .collect();
-    for (n, i) in order.iter().enumerate() {
-        let p = &mut subs[*i];
-        let task = &p.task;
-        let fits = |c: &crate::readers::Conversation| !task.is_empty() && !c.asked.is_empty() && (c.asked.starts_with(task) || task.starts_with(&c.asked));
-        if let Some(c) = threads[n].iter().filter(|c| !taken.contains(&c.id) && fits(c)).min_by_key(|c| born(c)) {
+    let born = |c: &readers::Conversation| std::fs::metadata(&c.file).and_then(|m| m.created()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+    let mut order: Vec<_> = subs.iter_mut().filter(|p| p.agent_session.is_empty()).collect();
+    order.sort_by_key(|p| std::cmp::Reverse(p.since));
+    for p in order {
+        if p.task.is_empty() { continue; }
+        let after = p.since.unwrap_or_default().saturating_sub(5);
+        let matches = threads.iter().filter(|c| c.agent == p.agent && std::path::Path::new(&c.cwd) == std::path::Path::new(p.folder())
+            && !taken.contains(&c.id) && !c.asked.is_empty() && (c.asked.starts_with(&p.task) || p.task.starts_with(&c.asked)));
+        if let Some((_, c)) = matches.map(|c| (born(c), c)).filter(|(at, _)| *at >= after).min_by_key(|(at, _)| *at) {
             taken.push(c.id.clone());
             p.agent_session = c.id.clone();
         }
@@ -1270,6 +1272,19 @@ pub fn reported(pane: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hookless_sub_uses_an_unclaimed_thread_in_its_checkout() {
+        let mut subs = [
+            mux::Pane { agent_session: "claimed".into(), ..Default::default() },
+            mux::Pane { agent: "agy".into(), cwd: "/app".into(), worktree: "/app.fix/".into(), task: "Check".into(), ..Default::default() },
+        ];
+        let thread = |id: &str, cwd: &str| readers::Conversation {
+            id: id.into(), agent: "agy", cwd: cwd.into(), asked: "Check this".into(), ..Default::default()
+        };
+        place_sessions_with(&mut subs, &[thread("wrong", "/app"), thread("claimed", "/app.fix"), thread("right", "/app.fix")]);
+        assert_eq!(subs[1].agent_session, "right");
+    }
 
     #[test]
     fn remote_task_is_one_literal_agent_argument() {
