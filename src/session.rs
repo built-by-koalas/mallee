@@ -1347,7 +1347,7 @@ impl Session {
         }
         // Local commands such as /thinking may never create a transcript.
         let first = target.address().is_empty() && !words.trim_start().starts_with('/');
-        if first { crate::koala::first_send(&target.pane, words); }
+        if first { crate::koala::first_send(&target, &self.root.to_string_lossy(), words)?; }
         // The agent can ask for approval while the paste settles. Enter must not answer it.
         let deliver = || {
             mux::under().paste(&target.pane, words)?;

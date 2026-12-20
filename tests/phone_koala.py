@@ -513,7 +513,10 @@ cat > "$HOME/note" """
 
 
         def untagged(agent, words):
-            cmd = r"""printf '──────────\n \n──────────\n? for shortcuts\n'; cat > "$HOME/""" + agent + """.input" """
+            cmd = r"""printf '──────────\n \n──────────\n? for shortcuts\n'; read -r first
+echo "$first" > "$HOME/agy.input"
+printf '\033[2J\033[H> %s\nLocal reply\n──────────\n> \n──────────\n' "$first"
+cat >> "$HOME/agy.input" """
             if agent == "pi":
                 cmd = r"""printf '──────────\n \n──────────\n'; read -r first
 echo "$first" > "$HOME/pi.input"
@@ -532,11 +535,12 @@ printf '\033[2J\033[HNew session\n──────────\n \n───�
         agy = untagged("agy", prefix + "local request")
         base = home / ".gemini/antigravity-cli"
 
-        def agy_file(name, text):
+        def agy_file(name, text, answer="Other reply"):
             logs = base / "brain" / name / ".system_generated/logs"
             logs.mkdir(parents=True)
-            (logs / "transcript_full.jsonl").write_text(json.dumps(
-                dict(type="USER_INPUT", source="USER_EXPLICIT", content=text)) + "\n")
+            with (logs / "transcript_full.jsonl").open("w") as out:
+                print(json.dumps(dict(type="USER_INPUT", source="USER_EXPLICIT", content=text)), file=out)
+                print(json.dumps(dict(type="PLANNER_RESPONSE", content=answer)), file=out)
 
         agy_file("elsewhere", "a different project")
         agy_file("sibling", prefix + "different request")
@@ -554,20 +558,39 @@ printf '\033[2J\033[HNew session\n──────────\n \n───�
             assert "error" in phone.request("say", text="second request", target=agy)
             assert marker and mux("display", "-pt", agy["pane"], "#{@mallee_phone_first}") == marker
             # A second pane can start with the same words, and write its transcript first.
-            sibling = extra(space, "sibling")
+            sibling = extra(space, "sibling", r"""printf '──────────\n> \n──────────\n'; cat > "$HOME/sibling.input" """)
             mux("set", "-pt", sibling, "@mallee_agent", "agy")
             mux("set", "-pu", "-t", sibling, "@mallee_session")
-            agy_file("identical", prefix + "local request")
+            duplicate = dict(agent="agy", pane=sibling, pid=int(mux("display", "-pt", sibling, "#{pane_pid}")), conv="")
+            assert phone.request("select", target=duplicate).get("result")
+            collision = phone.request("say", target=duplicate, text=prefix + "local request")
+            assert "distinct first message" in collision.get("error", "") and not (home / "sibling.input").read_bytes(), collision
+            assert phone.request("select", target=agy).get("result")
+            agy_file("identical", prefix + "local request", "Local reply")
             place("identical")
             time.sleep(1.6)
             unexpected = mux("display", "-pt", agy["pane"], "#{@mallee_conv}")
             print("Identical sibling adopted", unexpected or "none")
             mux("set", "-pt", sibling, "@mallee_session", "identical")
             if not unexpected:
-                agy_file("local", prefix + "local request")
+                # Another pane can leave an unclaimed transcript even before the next poll.
+                assert phone.request("home").get("result")
+                exited = extra(space, "exited")
+                mux("set", "-pt", exited, "@mallee_agent", "agy")
+                mux("set", "-pu", "-t", exited, "@mallee_session")
+                agy_file("orphan", prefix + "local request")
+                place("orphan")
+                mux("kill-pane", "-t", exited)
+                assert phone.request("select", target=agy).get("result")
+                time.sleep(1.6)
+                found = mux("display", "-pt", agy["pane"], "#{@mallee_conv}")
+                assert not found, "claimed an exited pane's transcript: " + found
+                agy_file("local", prefix + "local request", "Local reply")
                 place("local")
-                phone.until(lambda r: r.get("turn", {}).get("text") == prefix + "local request")
+                phone.until(lambda r: r.get("turn", {}).get("text") == "Local reply")
                 assert mux("display", "-pt", agy["pane"], "#{@mallee_conv}") == "local"
+                assert not any(r.get("turn", {}).get("text") == "Other reply" for r in phone.events)
+                print("PASS  an exited sibling with the same request cannot donate its transcript")
         assert phone.request("home").get("result")
 
         pi = untagged("pi", "New session")

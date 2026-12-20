@@ -48,6 +48,10 @@ fn visible_exchange(agent: &str, screen: &str, turns: &[readers::Turn]) -> bool 
     let reply = answer.map(|t| first(&t.text));
     let (mut seen, mut matched) = (false, false);
     for line in lines[..end].iter().map(|l| l.trim()).filter(|l| !l.is_empty()) {
+        if matches!(line.split_whitespace().next(), Some("/new" | "/clear" | "/reset" | "/resume" | "/fork" | "/session")) {
+            (seen, matched) = (false, false);
+            continue;
+        }
         if seen && reply == Some(line.trim_start_matches(['⏺', '•', '●']).trim()) { matched = true; }
         if let Some(text) = line.strip_prefix(['❯', '›', '>', '┃']) {
             seen = text.trim() == question;
@@ -66,6 +70,9 @@ fn a_banner_or_draft_does_not_identify_a_conversation_without_hooks() {
     assert!(!visible("New session\n────────\n \n────────"));
     assert!(!visible("New session\n────────\nHello!\n────────"));
     assert!(!visible("> New session\nHello!\n> /new\n────────\n \n────────"));
+    assert!(!visible("> New session\nHello!\n/new\n────────\n \n────────"));
+    assert!(!visible("> New session\nHello!\n/resume other\n────────\n \n────────"));
+    assert!(visible("/new\n> New session\nHello!\n────────\n \n────────"));
     assert!(!visible_exchange("pi", "New session\n────────\n \n────────", &history[..1]));
 }
 
@@ -76,8 +83,19 @@ fn fingerprint(text: &str) -> String {
 
 /// Only a deliberate first send can authorize discovery without a session ID. Keep
 /// its timestamp and digest on the pane across Back and reconnect, never its contents.
-pub(crate) fn first_send(pane: &str, words: &str) {
-    mux::tag(pane, "phone_first", &format!("{}:{}", session::now(), fingerprint(words)));
+pub(crate) fn first_send(t: &session::Target, root: &str, words: &str) -> Result<(), String> {
+    let hash = fingerprint(words);
+    let marker = format!("{}:{hash}", session::now());
+    mux::tag(&t.pane, "phone_first", &marker);
+    // Publish before looking. Two phones on different panes must not both send
+    // identical first prompts while the agent has yet to identify either thread.
+    if mux::tagged(&t.pane, "phone_first") != marker || mux::panes(root).iter().any(|p|
+        p.id != t.pane && p.agent == t.agent && p.agent_session.is_empty() && p.conv.is_empty()
+            && mux::tagged(&p.id, "phone_first").split_once(':').is_some_and(|(_, h)| h == hash)) {
+        mux::untag(&t.pane, "phone_first");
+        return Err("Choose a distinct first message or wait for the other koala to open.".into());
+    }
+    Ok(())
 }
 
 pub(crate) fn first_thread(t: &session::Target, root: &str) -> Option<readers::Conversation> {
@@ -85,9 +103,14 @@ pub(crate) fn first_thread(t: &session::Target, root: &str) -> Option<readers::C
     let (sent, hash) = marker.split_once(':')?;
     let sent = sent.parse::<i64>().ok()?;
     let panes = mux::panes(root);
+    let screen = mux::capture(&t.pane);
     let mut candidates = readers::list(&t.agent, &[root.to_owned()]).into_iter().filter(|c| {
-        c.active >= sent - 1 && readers::thread::begun(c) >= sent - 1 && !other_owns(&panes, t, &c.id)
-            && readers::read(c).iter().find(|turn| turn.kind == "asked").is_some_and(|turn| fingerprint(&turn.text) == hash)
+        if c.active < sent - 1 || readers::thread::begun(c) < sent - 1 || other_owns(&panes, t, &c.id) { return false; }
+        // An exited sibling can leave the only matching request. Wait for evidence
+        // from the agent in this pane before streaming any of that transcript.
+        let turns = readers::read(c);
+        turns.iter().find(|turn| turn.kind == "asked").is_some_and(|turn| fingerprint(&turn.text) == hash)
+            && turns.iter().any(|turn| turn.kind == "said") && visible_exchange(&t.agent, &screen, &turns)
     });
     let c = candidates.next()?;
     if candidates.next().is_some() { return None; }
