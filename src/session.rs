@@ -590,14 +590,18 @@ pub fn project_heads(root: &str) -> Vec<ConversationHead> {
     list_heads(readers::list_all(&roots), panes)
 }
 
-// A slow provider must not hold back threads from the others. Keep its last snapshot
-// during refresh, with at most one outstanding read per provider.
 fn watch_heads(root: &str, tx: &Sender<Msg>) {
+    watch_histories(|| project_sources(root), |panes, all| tx.send(Msg::Heads(list_heads(all, panes.clone()))).is_ok());
+}
+
+/// Publish fast providers first, keeping each provider's last result while a read is pending.
+/// Take the caller's pane and project snapshot once per refresh. Returning false ends the watch.
+pub fn watch_histories<S>(mut sources: impl FnMut() -> (Vec<String>, S), mut publish: impl FnMut(&S, Vec<Conversation>) -> bool) {
     let (send, results) = std::sync::mpsc::channel();
     let mut pending = HashSet::new();
     let mut latest = BTreeMap::new();
     loop {
-        let (roots, panes) = project_sources(root);
+        let (roots, snapshot) = sources();
         let next = Instant::now() + Duration::from_secs(10);
         for (i, &agent) in readers::AGENTS.iter().enumerate() {
             if !pending.insert(i) { continue; }
@@ -621,7 +625,7 @@ fn watch_heads(root: &str, tx: &Sender<Msg>) {
             if changed {
                 let mut all: Vec<_> = latest.values().flatten().filter(|c| roots.contains(&c.cwd)).cloned().collect();
                 all.sort_by(|a, b| b.active.cmp(&a.active));
-                if tx.send(Msg::Heads(list_heads(all, panes.clone()))).is_err() { return; }
+                if !publish(&snapshot, all) { return; }
                 changed = false;
             }
         }
