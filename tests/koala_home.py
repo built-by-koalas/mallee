@@ -44,14 +44,19 @@ def exercise(root):
     ssh.write_text('''#!/bin/sh
 echo "$@" >> "$HOME/calls"
 while test -f "$HOME/hold"; do sleep 0.05; done
-case "$*" in
-  *gamma.invalid*) if test -f "$HOME/destination"; then cat "$HOME/destination"; exit 0; fi ;;
-esac
-if test -f "$HOME/offline"; then echo "Connection refused on port 22. Check the SSH host and retry." >&2; exit 255; fi
-case "$*" in
-  *alpha.invalid*--inbox*) cat "$HOME/reply" ;;
-  *) echo '[]' ;;
-esac
+case "$*" in *"mallee connect"*) ;; *) echo '[]'; exit 0 ;; esac
+# a machine's stream: its version, then its worktrees each time they change, until it goes offline
+echo '{"connect":1}'
+case "$*" in *alpha.invalid*) said="$HOME/reply" ;; *gamma.invalid*) said="$HOME/destination" ;; *) said=/nonexistent ;; esac
+last=
+while :; do
+  if test -f "$HOME/offline" && ! { case "$*" in *gamma.invalid*) test -f "$HOME/destination" ;; *) false ;; esac; }; then
+    echo "Connection refused on port 22. Check the SSH host and retry." >&2; exit 255
+  fi
+  now=$(cat "$said" 2>/dev/null || echo '[]')
+  if [ "$now" != "$last" ]; then echo "$now" || exit 0; last=$now; fi
+  sleep 0.1
+done
 ''')
     ssh.chmod(0o700)
     (home / "hold").touch()
@@ -95,10 +100,8 @@ esac
     local = anchored("Checking…")
     (home / "hold").unlink()
     assert anchored("3 of 3 responding") == local
-    (home / "hold").touch()
+    # each machine's stream stays open: a refresh has them said again, not checked anew
     t.click("refresh")
-    assert anchored("Checking…") == local
-    (home / "hold").unlink()
     assert anchored("3 of 3 responding") == local
     back()
     screen = t.expect("3 of 3 responding")
@@ -292,10 +295,7 @@ esac
     resize(186, 45)
     assert "› target" in t.expect("Offline · alpha.invalid")
     (home / "offline").unlink()
-    (home / "hold").touch()
     t.click("refresh")
-    assert "› target" in t.expect("Checking…")
-    (home / "hold").unlink()
     assert "› target" in t.expect("3 of 3 responding")
     (home / "destination").unlink()
     back()

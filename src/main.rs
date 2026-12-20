@@ -5568,7 +5568,7 @@ mallee [agent] [--here] [--model <m>] [--effort <e>] [--say <words>]  ·  mallee
                      mallee sub <start|wait|ask|answer|read|list|stop> …  ·  mallee thread <list|search|show|resume|why|fork> …  ·  mallee mcp  ·  mallee memory <list|add|rm|suggest> …  ·  mallee popup [list | new <name> | open <name>]  ·  mallee notes [list|read|write|patch|search|history|revert|comment] …  ·  mallee agents [--json]  ·  mallee go <worktree>@<machine>  ·  mallee stop\n\
                      mallee context [connect [machine] | list [words…] | show machine key | open machine key | pull machine key --with-files | refresh | disconnect [machine]]\n\
                      mallee machine [list | add <name> <ssh-target> | check <name> | map <name> <folder> | unmap <name>]\n\
-                     mallee worktree rename [<worktree>] <display-name|--clear>  ·  mallee worktree new <branch> [--from <base>]  ·  mallee worktree prefix [<prefix> | --clear]  ·  mallee worktrees [--json] [<dir>]  ·  mallee stack [show|new <name>|go <branch>|restack] [--json]  ·  mallee projects [--json]  ·  mallee env <show|up|down|rm|shell|host …> [-C <worktree>]\n\
+                     mallee worktree rename [<worktree>] <display-name|--clear>  ·  mallee worktree new <branch> [--from <base>]  ·  mallee worktree prefix [<prefix> | --clear]  ·  mallee worktrees [--json] [<dir>]  ·  mallee connect [<dir>]  ·  mallee stack [show|new <name>|go <branch>|restack] [--json]  ·  mallee projects [--json]  ·  mallee env <show|up|down|rm|shell|host …> [-C <worktree>]\n\
                      mallee review <verb> [args…]  ·  code review (mallee review help)\n\n\
                      mallee keeps its own worktrees, projects, and other machines' mallee, reached over ssh.\n\
                      mallee dash is the platform: every agent in every worktree on every machine,\n\
@@ -5975,6 +5975,10 @@ fn run() -> Result<(), String> {
         println!("{}", alone::run(&all[1..])?);
         return Ok(());
     }
+    if all.first().is_some_and(|a| a == "connect") {
+        // this repository's worktrees and agents as one stream, for another machine's mallee
+        return alone::connect(&alone::home_dir(all.get(1).map_or(".", |d| d.as_str())));
+    }
     if all.first().is_some_and(|a| a == "worktrees") {
         // the repository's worktrees and mallee's agents in them, as mallee alone finds them: what another
         // machine's mallee asks this one (mallee to mallee); a folder given as ~/… is under this home
@@ -6098,17 +6102,12 @@ fn run() -> Result<(), String> {
             if let Err(mpsc::RecvTimeoutError::Disconnected) = refresh.recv_timeout(Duration::from_secs(10)) { return; }
         }
     });
-    // A single snapshot carries both reachability and the worktrees returned by that check.
-    let (mtx, mroot, watching) = (tx.clone(), project, watch.clone());
-    thread::spawn(move || loop {
-        let inbox = watching.lock().unwrap().0;
-        let machines = alone::poll_machines(&mroot, inbox, || {
-            let _ = mtx.send(Msg::Place("checking".into(), serde_json::Value::Null));
-        });
-        let query = if inbox { "machines-inbox" } else { "machines" };
-        if mtx.send(Msg::Place(query.into(), serde_json::to_value(machines).unwrap_or_default())).is_err() { return; }
-        if let Err(mpsc::RecvTimeoutError::Disconnected) = refresh_ssh.recv_timeout(Duration::from_secs(if inbox { 6 } else { 30 })) { return; }
-    });
+    // every other machine's own stream (mallee connect there), each kept open and heard as it changes
+    let (mtx, mroot) = (tx.clone(), project);
+    let _ = mtx.send(Msg::Place("checking".into(), serde_json::Value::Null));
+    thread::spawn(move || alone::follow_machines(&mroot, refresh_ssh, move |machines| {
+        mtx.send(Msg::Place("machines-inbox".into(), serde_json::to_value(machines).unwrap_or_default())).is_ok()
+    }));
     let home = std::env::var("HOME").unwrap_or_default();
     let place = match root.strip_prefix(&home) {
         _ if opened_in.is_some() => "Mallee".to_string(),

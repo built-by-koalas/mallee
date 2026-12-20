@@ -36,6 +36,9 @@ pub struct Machine {
     pub answers: Option<bool>,
     pub detail: String,
     pub worktrees: Vec<Worktree>,
+    /// When it last said its worktrees (seconds since 1970): kept while it is away.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_seen: Option<u64>,
 }
 
 /// A worktree.
