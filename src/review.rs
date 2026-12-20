@@ -1059,6 +1059,8 @@ pub struct Review {
     pub path: Vec<Stop>,
     pub stop: Option<usize>,
     pub map: Option<usize>,
+    /// the review a path was drafted for once it opened, so a refresh does not draft again
+    drafted: String,
     /// what an agent asked to be shown before the review had answered (mallee show): shown once it has
     pub want: Option<Want>,
     /// a checklist an agent judged the change by (mallee show checklist)
@@ -1098,7 +1100,7 @@ impl Review {
         let (done_tx, done) = channel();
         let (r, d) = (root.clone(), done_tx.clone());
         std::thread::spawn(move || work(r, rx, d));
-        Review { root, slug: slug.into(), label: String::new(), verdict: String::new(), summary: String::new(), gates: vec![], rules: vec![], description: None, extras_of: String::new(), evidence: HashMap::new(), files: vec![], findings: vec![], file: 0, rows: vec![], at: 0, side: Side::Files, writing: None, held_comment: String::new(), picking: None, for_agent: false, note: String::new(), pending: None, dir: None, folded: Default::default(), filter: String::new(), filtering: false, page: std::cell::Cell::new(20), hits: Default::default(), x: Default::default(), jobs, done, done_tx, cache: HashMap::new(), fetching: HashSet::new(), busy: 0, land: None, unfolded: HashSet::new(), all_open: false, shown_path: String::new(), anchor: None, mode: Mode::Comment, kind: 0, severity: 0, chips: true, path: vec![], stop: None, map: None, want: None, checks: vec![], home: false, home_at: 0, opened: None, tree_shown: std::cell::Cell::new(true), tree_width: None, rule: Default::default(), checkout: PathBuf::new(), head: String::new(), base: String::new(), images: HashMap::new(), browse: false, issues: false, issue_at: 0, agent: String::new(), to: 0, on_forge: false }
+        Review { root, slug: slug.into(), label: String::new(), verdict: String::new(), summary: String::new(), gates: vec![], rules: vec![], description: None, extras_of: String::new(), evidence: HashMap::new(), files: vec![], findings: vec![], file: 0, rows: vec![], at: 0, side: Side::Files, writing: None, held_comment: String::new(), picking: None, for_agent: false, note: String::new(), pending: None, dir: None, folded: Default::default(), filter: String::new(), filtering: false, page: std::cell::Cell::new(20), hits: Default::default(), x: Default::default(), jobs, done, done_tx, cache: HashMap::new(), fetching: HashSet::new(), busy: 0, land: None, unfolded: HashSet::new(), all_open: false, shown_path: String::new(), anchor: None, mode: Mode::Comment, kind: 0, severity: 0, chips: true, path: vec![], stop: None, map: None, drafted: String::new(), want: None, checks: vec![], home: false, home_at: 0, opened: None, tree_shown: std::cell::Cell::new(true), tree_width: None, rule: Default::default(), checkout: PathBuf::new(), head: String::new(), base: String::new(), images: HashMap::new(), browse: false, issues: false, issue_at: 0, agent: String::new(), to: 0, on_forge: false }
     }
 
     fn ask(&mut self, job: Job) {
@@ -1325,17 +1327,21 @@ impl Review {
                 }
                 Done::Path(slug, path, map) => {
                     self.busy = self.busy.saturating_sub(1);
-                    if slug != self.slug || !self.path.is_empty() {
-                    } else if path.is_empty() {
-                        if map {
-                            self.note = "no path found through this change".into();
+                    if slug == self.slug {
+                        // a stop in a file the change does not touch (one history says moves with it) cannot be gone to
+                        let path: Vec<Stop> = path.into_iter().filter(|s| self.files.iter().any(|f| f.path == s.file)).collect();
+                        if self.path.is_empty() && !path.is_empty() {
+                            self.path = path;
+                            self.lay_out();
+                            self.home_at = 0;
                         }
-                    } else {
-                        self.path = path;
-                        self.lay_out();
-                        if map {
+                        // W asked for the map: open it, even if a draft not asked for came in first
+                        if map && self.path.is_empty() {
+                            self.note = "no path found through this change".into();
+                        } else if map {
                             self.map = Some(self.stop.unwrap_or(0));
                         }
+                        self.wanted();
                     }
                 }
                 Done::Picked(all) => {
@@ -1395,7 +1401,8 @@ impl Review {
         }
         self.files.sort_by_cached_key(|f| (first_stop(&self.path, &f.path), order(&f.path)));
         // a change with no path of its own is drafted one, to be read in its order
-        if self.path.is_empty() && !self.files.is_empty() && !self.slug.is_empty() {
+        if self.path.is_empty() && !self.files.is_empty() && !self.slug.is_empty() && self.drafted != self.slug {
+            self.drafted = self.slug.clone();
             self.ask(Job::Propose(self.slug.clone(), false));
         }
         self.file = held.and_then(|p| self.files.iter().position(|f| f.path == p)).unwrap_or(0).min(self.files.len().saturating_sub(1));
@@ -1565,12 +1572,17 @@ impl Review {
         self.side = Side::Diff;
     }
 
-    /// The files in the order to read them, the file in hand held: by the path, then by folder.
+    /// The files in the order to read them, by the path, then by folder: the file in hand held, unless
+    /// the overview is up (nothing read yet), when the first to read is.
     fn lay_out(&mut self) {
-        let held = self.files.get(self.file).map(|f| f.path.clone());
+        let held = self.files.get(self.file).map(|f| f.path.clone()).filter(|_| !self.home);
         self.files.sort_by_cached_key(|f| (first_stop(&self.path, &f.path), order(&f.path)));
         self.file = held.and_then(|p| self.files.iter().position(|f| f.path == p)).unwrap_or(0);
         self.dir = None;
+        if self.files.get(self.file).is_some_and(|f| f.path != self.shown_path) {
+            self.at = 0;
+            self.open_file();
+        }
     }
 
     /// The walk's map: the review's path when it has one, else one drafted from the change (asked).
@@ -2517,7 +2529,9 @@ pub fn tree(files: &[File], folded: &std::collections::HashSet<String>, filter: 
             k += 1;
         }
     }
-    out.retain(|e| !folded.iter().any(|d| e.path.starts_with(&format!("{d}/"))));
+    if !in_order {
+        out.retain(|e| !folded.iter().any(|d| e.path.starts_with(&format!("{d}/"))));
+    }
     out
 }
 
@@ -3234,18 +3248,23 @@ mod tests {
     fn a_path_lays_the_files_out_in_its_order() {
         let mut r = Review::new(PathBuf::new(), "w");
         r.files = ["README.md", "src/a.rs", "src/ui/b.rs", "tests/c.rs"].map(|p| File { path: p.into(), ..Default::default() }).to_vec();
-        r.file = 1;
+        r.file = 0;
         let stop = |f: &str| Stop { file: f.into(), ..Default::default() };
         r.path = vec![stop("tests/c.rs"), stop("src/a.rs"), stop("tests/c.rs")];
         r.lay_out();
         // the path's files by their first stop, then the rest by folder; the file in hand held
         let names: Vec<&str> = r.files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(names, ["tests/c.rs", "src/a.rs", "src/ui/b.rs", "README.md"]);
-        assert_eq!(r.files[r.file].path, "src/a.rs");
-        // listed as they come, each by its whole path, no folders
-        let t: Vec<String> = tree(&r.files, &Default::default(), "", true).iter().map(|e| format!("{}{}", "  ".repeat(e.depth), e.name)).collect();
+        assert_eq!(r.files[r.file].path, "README.md");
+        // listed as they come, each by its whole path, no folders, a folder folded before hiding nothing
+        let shut: std::collections::HashSet<String> = ["src".to_string()].into();
+        let t: Vec<String> = tree(&r.files, &shut, "", true).iter().map(|e| format!("{}{}", "  ".repeat(e.depth), e.name)).collect();
         assert_eq!(t, names);
         assert_eq!(cut_left("src/ui/b.rs", 6), "…/b.rs");
+        // opened on the overview, nothing read: the first file to read is in hand
+        r.home = true;
+        r.lay_out();
+        assert_eq!(r.files[r.file].path, "tests/c.rs");
     }
 
     #[test]
