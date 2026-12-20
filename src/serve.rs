@@ -13,9 +13,11 @@
 //! (replace the current history with the next n turns as one batch), `{"event":"state",…}`
 //! (whether it works, what it asks, writes and does, the conversation it follows), `{"event":"note","text":…}`, `{"event":"recap",…}`.
 
-use std::io::{BufRead, BufWriter, Write};
+use std::io::{self, BufRead, Write};
+use std::os::fd::AsFd;
+use std::sync::mpsc;
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -46,6 +48,59 @@ struct TurnEvent<'a> {
     before: Option<bool>,
 }
 
+// The writer owns a separate fd, never the global stdout lock (which Rust flushes on exit).
+// The session can prepare one line while the last is writing. Waiting for space or the final
+// flush must never extend the heartbeat deadline, even if SSH leaves the pipe open forever.
+struct Output {
+    line: Vec<u8>,
+    send: mpsc::SyncSender<Vec<u8>>,
+    ready: mpsc::Receiver<Vec<u8>>,
+    timeout: Duration,
+    deadline: Option<Instant>,
+}
+
+impl Output {
+    fn new(mut sink: impl Write + Send + 'static, session: mpsc::Sender<Msg>, timeout: Duration) -> Self {
+        let (send, lines) = mpsc::sync_channel::<Vec<u8>>(1);
+        let (done, ready) = mpsc::sync_channel(1);
+        done.send(Vec::new()).unwrap();
+        thread::spawn(move || {
+            for mut line in lines {
+                if sink.write_all(&line).and_then(|()| sink.flush()).is_err() {
+                    let _ = session.send(Msg::Request(None));
+                    break;
+                }
+                line.clear();
+                if done.send(line).is_err() { break; }
+            }
+        });
+        Self { line: Vec::new(), send, ready, timeout, deadline: None }
+    }
+
+    fn completed(&self) -> io::Result<Vec<u8>> {
+        let wait = match self.deadline {
+            Some(at) => at.checked_duration_since(Instant::now()).ok_or(io::ErrorKind::TimedOut)?,
+            None => self.timeout,
+        };
+        self.ready.recv_timeout(wait).map_err(|e| match e {
+            mpsc::RecvTimeoutError::Timeout => io::ErrorKind::TimedOut.into(),
+            mpsc::RecvTimeoutError::Disconnected => io::ErrorKind::BrokenPipe.into(),
+        })
+    }
+}
+
+impl Write for Output {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.line.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let spare = self.completed()?;
+        self.send.send(std::mem::replace(&mut self.line, spare)).map_err(|_| io::ErrorKind::BrokenPipe.into())
+    }
+}
+
 pub fn run(args: &[String]) -> Result<(), String> {
     run_with_project(args, None)
 }
@@ -60,6 +115,7 @@ pub fn run_with_project(args: &[String], project: Option<std::path::PathBuf>) ->
     let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let open = Open { agent: flag("--agent"), model: flag("--model"), effort: flag("--effort"), new: args.iter().any(|a| a == "--new") };
     let fresh = open.new;
+    let stdout = std::io::stdout().as_fd().try_clone_to_owned().map_err(|e| e.to_string())?;
     let mut s = Session::open_with_pickers(open, false, project.clone())?;
     let tx = s.tx.clone();
     thread::spawn(move || {
@@ -70,11 +126,12 @@ pub fn run_with_project(args: &[String], project: Option<std::path::PathBuf>) ->
         }
         let _ = tx.send(Msg::Request(None));
     });
-    let mut out = BufWriter::new(std::io::stdout().lock());
-    let mut said = Said::default();
-    let inbox = project.clone().map(|dir| {
+    let out = Output::new(std::fs::File::from(stdout), s.tx.clone(), Duration::from_secs(45));
+    let hello = project.as_ref().map(|_| {
         let projects = crate::alone::projects(&crate::config_file("projects"));
-        say(&mut out, &json!({"connect": crate::alone::CONNECT, "koala": 1, "machines": machines, "projects": projects}));
+        json!({"connect": crate::alone::CONNECT, "koala": 1, "machines": machines, "projects": projects})
+    });
+    let inbox = project.map(|dir| {
         let tx = s.tx.clone();
         let (stop, stopped) = std::sync::mpsc::channel::<()>();
         let reader = thread::spawn(move || {
@@ -85,15 +142,33 @@ pub fn run_with_project(args: &[String], project: Option<std::path::PathBuf>) ->
         });
         (stop, reader)
     });
-    say(&mut out, &json!({"event": "opened", "root": s.root, "branch": s.branch, "agent": s.agent, "model": s.model, "pane": s.pane()}));
+    let result = stream(&mut s, out, hello, fresh);
+    // the agent keeps running, as when mallee's screen quits; tmux's client let go of as a client asks
+    if let Some((stop, reader)) = inbox {
+        drop(stop);
+        let _ = reader.join();
+    }
+    s.unfollow();
+    mallee_mux::tmux::let_go();
+    match result {
+        Err(e) if !matches!(e.kind(), io::ErrorKind::BrokenPipe | io::ErrorKind::TimedOut) => Err(e.to_string()),
+        _ => Ok(()),
+    }
+}
+
+fn stream(s: &mut Session, mut out: Output, hello: Option<Value>, fresh: bool) -> io::Result<()> {
+    let mut said = Said::default();
+    if let Some(hello) = hello { say(&mut out, &hello)?; }
+    say(&mut out, &json!({"event": "opened", "root": s.root, "branch": s.branch, "agent": s.agent, "model": s.model, "pane": s.pane()}))?;
     let mut watching = false;
     let mut next = None;
-    let mut ping_deadline = None;
     'session: loop {
         // Drain a batch up to the next request. Its answer must include all earlier events.
         while let Some(msg) = next.take().or_else(|| s.rx.try_recv().ok()) {
+            if out.deadline.is_some_and(|at| Instant::now() >= at) { break 'session; }
             if let Msg::Snapshot(line) = msg {
-                if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() { break 'session; }
+                writeln!(out, "{line}")?;
+                out.flush()?;
                 continue;
             }
             if matches!(msg, Msg::Request(_)) {
@@ -107,21 +182,21 @@ pub fn run_with_project(args: &[String], project: Option<std::path::PathBuf>) ->
             };
             if let Some(e) = failure {
                 let disconnected = e == crate::session::CODEX_LOCKED || (s.home() && matches!(msg, Msg::Started(_)));
-                say(&mut out, &json!({"event": "send_failed", "error": e, "disconnected": disconnected}));
+                say(&mut out, &json!({"event": "send_failed", "error": e, "disconnected": disconnected}))?;
             }
-            if let Some(Msg::Recap(kind, Some(text))) = said.take(&mut s, msg) {
-                say(&mut out, &json!({"event": "recap", "kind": format!("{kind:?}").to_lowercase(), "text": text}));
+            if let Some(Msg::Recap(kind, Some(text))) = said.take(s, msg) {
+                say(&mut out, &json!({"event": "recap", "kind": format!("{kind:?}").to_lowercase(), "text": text}))?;
             }
         }
         let checked = Instant::now();
-        if ping_deadline.is_some_and(|at| checked >= at) { break; }
+        if out.deadline.is_some_and(|at| checked >= at) { break; }
         s.settle();
         if std::mem::take(&mut s.dirty) {
             if !watching && !s.home() {
                 s.watch(false);
                 watching = true;
             }
-            said.tell(&s, &mut out);
+            said.tell(s, &mut out)?;
         }
         match next.take() {
             Some(Msg::Request(None)) => break,
@@ -129,46 +204,40 @@ pub fn run_with_project(args: &[String], project: Option<std::path::PathBuf>) ->
             Some(Msg::Request(Some(line))) => {
                 match serde_json::from_str::<Request>(&line) {
                     Ok(r) if r.method == "quit" => {
-                        say(&mut out, &Answer { id: r.id, result: true });
+                        say(&mut out, &Answer { id: r.id, result: true })?;
                         break;
                     }
                     // Opt in on the first ping. A phone that loses its network may never close stdin.
-                    Ok(r) if project.is_some() && r.method == "ping" => {
-                        ping_deadline = Some(Instant::now() + std::time::Duration::from_secs(45));
-                        say(&mut out, &Answer { id: r.id, result: true });
+                    Ok(r) if s.koala_project.is_some() && r.method == "ping" => {
+                        out.deadline = Some(Instant::now() + out.timeout);
+                        say(&mut out, &Answer { id: r.id, result: true })?;
                     }
                     Ok(r) if r.method == "turns" => {
                         let result: Vec<_> = s.before.iter().chain(s.live.values().map(|t| &**t)).collect();
-                        say(&mut out, &Answer { id: r.id, result });
+                        say(&mut out, &Answer { id: r.id, result })?;
                     }
                     Ok(r) => {
                         s.dirty = true;
                         let result = if matches!(r.method.as_str(), "attach" | "reconnect") && !fresh {
                             Err(format!("{} needs serve --new", r.method))
-                        } else if let Some(dir) = &project && r.method == "inbox-answer" {
+                        } else if let Some(dir) = &s.koala_project && r.method == "inbox-answer" {
                             inbox_answer(dir, &r.params)
-                        } else { ask(&mut s, &r.method, &r.params) };
+                        } else { ask(s, &r.method, &r.params) };
                         match result {
-                            Ok(result) => say(&mut out, &Answer { id: r.id, result }),
-                            Err(e) => say(&mut out, &json!({"id": r.id, "error": e})),
+                            Ok(result) => say(&mut out, &Answer { id: r.id, result })?,
+                            Err(e) => say(&mut out, &json!({"id": r.id, "error": e}))?,
                         }
                     }
-                    Err(e) => say(&mut out, &json!({"id": null, "error": format!("not a request: {e}")})),
+                    Err(e) => say(&mut out, &json!({"id": null, "error": format!("not a request: {e}")}))?,
                 }
             }
-            _ => next = match s.next_settle(checked).into_iter().chain(ping_deadline).min() {
+            _ => next = match s.next_settle(checked).into_iter().chain(out.deadline).min() {
                 Some(at) => s.rx.recv_timeout(at.saturating_duration_since(Instant::now())).ok(),
                 None => s.rx.recv().ok(),
             },
         }
     }
-    // the agent keeps running, as when mallee's screen quits; tmux's client let go of as a client asks
-    if let Some((stop, reader)) = inbox {
-        drop(stop);
-        let _ = reader.join();
-    }
-    s.unfollow();
-    mallee_mux::tmux::let_go();
+    out.completed()?;
     Ok(())
 }
 
@@ -307,7 +376,7 @@ impl Said {
         })
     }
 
-    fn tell(&mut self, s: &Session, out: &mut impl Write) {
+    fn tell(&mut self, s: &Session, out: &mut impl Write) -> io::Result<()> {
         // another conversation, or what came before it changed (a handoff, one taken up, the earlier ones
         // read): `reset`, and all of it told afresh, so an interface never keeps another's turns
         let conv = s.conv.as_ref().map_or(String::new(), |c| c.id.clone());
@@ -316,20 +385,20 @@ impl Said {
         let initial = !self.sent && !conv.is_empty() && !s.live.is_empty();
         if initial || conv != self.conv || before != self.before || (self.sent && s.live.is_empty() && s.before.is_empty()) {
             if self.sent || initial {
-                say(out, &json!({"event": "reset", "count": s.before.len() + s.live.len()}));
+                say(out, &json!({"event": "reset", "count": s.before.len() + s.live.len()}))?;
             }
             self.conv = conv;
             self.before = before;
             for t in &s.before {
-                say(out, &TurnEvent { turn: t, before: Some(true) });
+                say(out, &TurnEvent { turn: t, before: Some(true) })?;
             }
             for t in s.live.values().map(|t| &**t) {
-                say(out, &TurnEvent { turn: t, before: None });
+                say(out, &TurnEvent { turn: t, before: None })?;
             }
         } else {
             for (n, old) in &self.previous {
                 if let Some(t) = s.live.get(n) && old.as_deref() != Some(t) {
-                    say(out, &TurnEvent { turn: t, before: None });
+                    say(out, &TurnEvent { turn: t, before: None })?;
                 }
             }
         }
@@ -337,26 +406,58 @@ impl Said {
         self.sent = !s.live.is_empty() || !s.before.is_empty();
         let now = state(s);
         if now != self.state {
-            say(out, &now);
+            say(out, &now)?;
             self.state = now;
         }
         if s.note != self.note {
-            say(out, &json!({"event": "note", "text": s.note}));
+            say(out, &json!({"event": "note", "text": s.note}))?;
             self.note = s.note.clone();
         }
+        Ok(())
     }
 }
 
-fn say(out: &mut impl Write, v: &impl serde::Serialize) {
-    let _ = serde_json::to_writer(&mut *out, v);
-    let _ = writeln!(out);
-    let _ = out.flush();
+fn say(out: &mut impl Write, v: &impl serde::Serialize) -> io::Result<()> {
+    serde_json::to_writer(&mut *out, v)?;
+    writeln!(out)?;
+    out.flush()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc;
+
+    #[test]
+    fn heartbeat_expires_while_the_writer_and_next_snapshot_are_blocked() {
+        struct Stalled(mpsc::Sender<()>, mpsc::Receiver<()>);
+        impl Write for Stalled {
+            fn write(&mut self, line: &[u8]) -> io::Result<usize> {
+                let row: Value = serde_json::from_slice(line).unwrap();
+                if row == json!({"id":9,"result":true}) {
+                    self.0.send(()).unwrap();
+                    let _ = self.1.recv_timeout(Duration::from_secs(3));
+                }
+                Ok(line.len())
+            }
+            fn flush(&mut self) -> io::Result<()> { Ok(()) }
+        }
+        let (tx, rx) = mpsc::channel();
+        let mut s = Session::new("/x".into(), "claude".into(), Default::default(), tx.clone(), rx);
+        s.koala_project = Some("/x".into());
+        let (blocked, started) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let timeout = Duration::from_millis(75);
+        let out = Output::new(Stalled(blocked, wait), tx.clone(), timeout);
+        tx.send(Msg::Request(Some(json!({"id":9,"method":"ping"}).to_string()))).unwrap();
+        tx.send(Msg::Snapshot("[]".into())).unwrap();
+        tx.send(Msg::Request(None)).unwrap();
+        let start = Instant::now();
+        let result = stream(&mut s, out, None, true);
+        drop(release);
+        assert!(started.try_recv().is_ok());
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!((timeout..Duration::from_secs(2)).contains(&start.elapsed()));
+    }
 
     #[test]
     fn serve_requires_the_displayed_question_even_for_a_single_choice() {
@@ -433,10 +534,10 @@ mod tests {
         let mut s = Session::new("/x".into(), "codex".into(), Default::default(), tx, rx);
         s.conv = Some(crate::readers::Conversation { id: "restored".into(), ..Default::default() });
         let mut said = Said::default();
-        said.tell(&s, &mut Vec::new());
+        said.tell(&s, &mut Vec::new()).unwrap();
         said.take(&mut s, Msg::Turns(0, (1..=3).map(|n| Turn { n, ..Default::default() }).collect()));
         let mut out = Vec::new();
-        said.tell(&s, &mut out);
+        said.tell(&s, &mut out).unwrap();
         let rows: Vec<Value> = out.as_slice().lines().map(|line| serde_json::from_str(&line.unwrap()).unwrap()).collect();
         assert_eq!(rows[0], json!({"event":"reset","count":3}));
         for (i, row) in rows[1..4].iter().enumerate() { assert_eq!(row["turn"]["n"], i + 1); }
@@ -449,7 +550,7 @@ mod tests {
         let mut said = Said::default();
         let told = |said: &mut Said, s: &Session| {
             let mut out = Vec::new();
-            said.tell(s, &mut out);
+            said.tell(s, &mut out).unwrap();
             String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str::<Value>(l).unwrap()["event"].as_str().unwrap().to_string()).collect::<Vec<_>>()
         };
         assert_eq!(told(&mut said, &s), ["state"]);
@@ -484,7 +585,7 @@ mod tests {
         said.take(&mut s, Msg::Turns(0, vec![turn(2, "second"), turn(1, "first")]));
         said.take(&mut s, Msg::Turns(0, vec![turn(2, "edited")]));
         let mut out = Vec::new();
-        said.tell(&s, &mut out);
+        said.tell(&s, &mut out).unwrap();
         let events: Vec<Value> = out.lines().map(|l| serde_json::from_str(&l.unwrap()).unwrap()).collect();
         assert_eq!(events.len(), 3);
         assert_eq!(events[0]["turn"]["text"], "first");

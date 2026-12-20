@@ -1,7 +1,7 @@
 //! The phone speaks the existing worktree stream and session protocol over one pipe.
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -70,6 +70,29 @@ fn koala_stays_in_its_home_and_streams_the_opened_project() {
     // An SSH reader can disappear before stdin closes. The first snapshot must end the session cleanly.
     let mut child = command.current_dir(&repo).stdin(Stdio::piped()).spawn().unwrap();
     drop(child.stdout.take());
+    expect_exit(child);
+}
+
+#[test]
+fn serve_stops_after_a_reply_pipe_breaks_even_without_snapshots_or_pings() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join(".config/mallee");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("hooks-off"), "").unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_mallee"))
+        .current_dir(home.path()).args(["serve", "--new"])
+        .env_clear().env("PATH", std::env::var_os("PATH").unwrap()).env("HOME", home.path())
+        .env("MALLEE_MUX_TMUX_SOCKET", home.path().join("private.sock"))
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap()).lines();
+    assert!(reader.next().unwrap().unwrap().contains("opened"));
+    assert!(reader.next().unwrap().unwrap().contains("state"));
+    drop(reader);
+    writeln!(child.stdin.as_mut().unwrap(), "{}", json!({"method":"state","id":1})).unwrap();
+    expect_exit(child);
+}
+
+fn expect_exit(mut child: Child) {
     for _ in 0..100 {
         if let Some(exit) = child.try_wait().unwrap() {
             assert!(exit.success());
@@ -79,5 +102,5 @@ fn koala_stays_in_its_home_and_streams_the_opened_project() {
     }
     child.kill().unwrap();
     child.wait().unwrap();
-    panic!("connect stayed open without a reader");
+    panic!("session stayed open without a reader");
 }
