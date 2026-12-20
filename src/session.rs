@@ -317,10 +317,20 @@ pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
+fn matches_conversation(p: &mux::Pane, c: &Conversation) -> bool {
+    p.agent == c.agent && !c.id.is_empty() && p.conversation() == c.id && p.in_directory(&c.cwd)
+}
+
+/// An offline local thread may only rejoin its own top-level agent.
+pub fn resume_recipient(p: &mux::Pane, c: &Conversation, launched: bool) -> bool {
+    p.parent.is_empty() && p.stream.is_empty() && p.alive != Some(false)
+        && p.agent == c.agent && p.in_directory(&c.cwd)
+        && (p.conversation() == c.id || (launched && p.conversation().is_empty()))
+}
+
 /// A conversation as the timeline lists it, with the pane of mallee's that has it open.
 pub fn head(c: Conversation, panes: &[mux::Pane]) -> ConversationHead {
-    let mut matching = panes.iter().filter(|p| p.agent == c.agent && !c.id.is_empty()
-        && p.conversation() == c.id && p.in_directory(&c.cwd));
+    let mut matching = panes.iter().filter(|p| matches_conversation(p, &c));
     let pane = matching.next().filter(|_| matching.next().is_none());
     ConversationHead {
         id: c.id.clone(),
@@ -1247,11 +1257,19 @@ impl Session {
         }
         // The sidebar is a snapshot. The agent may have exited, or a shell
         // started it, since the last refresh.
-        let mut panes = mux::panes(&h.cwd);
-        if panes.iter().any(|p| p.agent == h.agent && p.terminal.is_some() && p.agent_session.is_empty()) {
-            link_terminals(&mut panes, &readers::list(&h.agent, std::slice::from_ref(&h.cwd)));
+        let mut panes = mux::all_panes();
+        panes.retain(|p| p.agent == h.agent && p.in_directory(&h.conv.cwd) && p.alive != Some(false));
+        if panes.iter().any(|p| p.terminal.is_some() && p.agent_session.is_empty()) {
+            link_terminals(&mut panes, &readers::list(&h.agent, std::slice::from_ref(&h.conv.cwd)));
         }
+        let selected = h.pane;
         let h = head(h.conv, &panes);
+        if panes.iter().filter(|p| matches_conversation(p, &h.conv)).any(|p| {
+            p.id != h.pane || (selected.is_empty() && !resume_recipient(p, &h.conv, false))
+                || (!selected.is_empty() && p.id != selected)
+        }) {
+            return self.note = "The active agent is ambiguous or changed. Select the live thread again.".into();
+        }
         self.before.clear();
         self.clear_turns();
         self.live_from = None;
@@ -1266,7 +1284,7 @@ impl Session {
         let argv = agents::argv(&h.agent, "", "", &readers::resume(&h.conv));
         // taken up with nothing said: nothing to wait for an answer to (starting covers its start)
         self.starting = Some(Starting { agent: h.agent.clone(), model: h.model.clone(), effort: String::new(), words: None, replaces: None, conv: Some(h.conv.clone()) });
-        launch(self.root.to_string_lossy().into(), h.agent.clone(), self.in_project(argv), self.tx.clone());
+        launch(h.conv.cwd, h.agent.clone(), self.in_project(argv), self.tx.clone());
     }
     /// What you say, to the agent: held for one starting, starting it where there is none yet, else sent.
     pub fn say(&mut self, text: &str) {
@@ -2991,6 +3009,9 @@ mod tests {
             assert!(!list_heads(vec![copy("/a")], vec![p])[0].running);
         }
         assert!(!head(copy("/b"), &[wrong]).running);
+        assert!(!resume_recipient(&sub, &copy("/b"), false));
+        assert!(!resume_recipient(&sub, &copy("/a"), false));
+        assert!(resume_recipient(&pane("%1", "/a"), &copy("/a"), false));
         assert_eq!(head(copy("/b"), &[sub]).pane, "%7");
         assert!(!head(copy("/a"), &[pane("%7", "/a"), pane("%8", "/a")]).running);
     }

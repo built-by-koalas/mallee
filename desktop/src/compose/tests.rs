@@ -197,6 +197,20 @@ fn keyboard_to_private_agent() {
     expect("dormant", b"go\r");
     assert_eq!(Path::new(&fs::read_to_string(repo.join("cli")).unwrap()), home.join("bin/mallee"));
 
+    // Keep the checkout for grouping, but resume in the original conversation directory.
+    let subdir = repo.join("feature");
+    fs::create_dir(&subdir).unwrap();
+    let mut nested = conv.clone();
+    nested.id = "nested".into();
+    nested.cwd = subdir.to_string_lossy().into_owned();
+    nested.file = subdir.join("nested.jsonl");
+    fs::copy(&conv.file, &nested.file).unwrap();
+    let mut head = session::head(nested, &[]);
+    head.cwd = repo.to_string_lossy().into_owned();
+    delivery::deliver(head, &mut None, Action::Say("local".into())).unwrap();
+    assert_eq!(received("feature/nested"), b"local\r");
+    assert!(!repo.join("nested").exists());
+
     // A startup question gets no text. Answering it leaves the draft for an explicit retry.
     conv.id = "guard".into();
     let mut app = TestAppContext::single();

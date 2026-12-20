@@ -2,7 +2,7 @@
 use mallee::{
     asks::Reply,
     mux::{self, Pane},
-    session::{Msg, Session, Target},
+    session::{Msg, Session, Target, resume_recipient},
     sub::{self, Question, State},
     types::{ConversationHead, WindowState},
 };
@@ -92,7 +92,8 @@ fn resume(head: ConversationHead, pane: &mut Option<Arc<Pane>>, words: String) -
     }
     let mut s = session(&head, None);
     s.take_up(head.clone(), false);
-    if s.starting.is_some() {
+    let launched = s.starting.is_some();
+    if launched {
         let msg = s.rx.recv().map_err(|_| "The agent did not start.")?;
         s.take(msg);
     }
@@ -104,9 +105,7 @@ fn resume(head: ConversationHead, pane: &mut Option<Arc<Pane>>, words: String) -
     let result = (|| {
         let p = mux::all_panes()
             .into_iter()
-            .find(|p| {
-                p.id == id && p.agent == head.agent && (p.conversation().is_empty() || p.conversation() == head.id)
-            })
+            .find(|p| p.id == id && resume_recipient(p, &head.conv, launched))
             .ok_or("The conversation changed while resuming. Nothing was sent.")?;
         // Keep following this exact pane even if the first delivery needs a retry.
         let p = pane.insert(Arc::new(p));
