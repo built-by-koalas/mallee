@@ -70,6 +70,21 @@ private func stateOf(_ target: KoalaTarget, busy: Bool = false, asks: Question? 
                         doing: "", asks: asks, conv: target.conv, pane: target.pane, model: "", effort: ""))
 }
 
+@Test func conversationTitlesArePresentationOnly() throws {
+    #expect(row(live).displayTitle == "koala")
+    func named(_ title: String, _ target: KoalaTarget) -> Koala {
+        Koala(target: target, model: "", effort: "", title: title, doing: "", busy: false, waiting: false, current: false)
+    }
+    let before = named("Fix search", live)
+    let renamed = named("Check release", live)
+    let reused = named("Fix search", other)
+    #expect(before.displayTitle == reused.displayTitle)
+    #expect(before.id == renamed.id && before.id != reused.id)
+    #expect(before.target == renamed.target && before.target != reused.target)
+    let data = try JSONEncoder().encode(Selection(target: before.target))
+    #expect(!String(decoding: data, as: UTF8.self).contains("Fix search"))
+}
+
 @Test func decodesTheRustConnectStream() throws {
     let url = try #require(Bundle(for: TestResources.self).url(forResource: "koala", withExtension: "jsonl"))
     let rows = try String(contentsOf: url, encoding: .utf8).split(separator: "\n").map { try packet(String($0)) }

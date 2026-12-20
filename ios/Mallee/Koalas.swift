@@ -61,8 +61,7 @@ private struct KoalaRow: View {
                     }
                 }
                 let name = item.target.agent
-                let title = item.title.isEmpty ? "Koala \(item.target.pane.dropFirst())" : item.title
-                Text(verbatim: title).font(.headline).lineLimit(type.isAccessibilitySize ? nil : 2)
+                Text(verbatim: item.displayTitle).font(.headline).lineLimit(type.isAccessibilitySize ? nil : 2)
                 if !item.doing.isEmpty && item.doing != item.title {
                     Text(Markdown.preview(item.doing)).font(.subheadline).lineLimit(type.isAccessibilitySize ? nil : 2)
                 }

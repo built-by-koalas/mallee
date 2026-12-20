@@ -27,6 +27,7 @@ struct Koala: Decodable, Identifiable {
     let waiting: Bool
     let current: Bool
     var id: String { target.pane }
+    var displayTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "koala" : title }
 }
 
 struct Agent: Decodable, Identifiable {

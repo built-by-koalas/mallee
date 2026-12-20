@@ -1045,10 +1045,7 @@ fn include((asked, said, n, model): &mut Head, turn: Turn) {
     match turn.kind.as_str() {
         "asked" => {
             *n += 1;
-            // A command names a thread only until something else is asked.
-            if asked.is_empty() || (asked.starts_with('/') && !turn.text.starts_with('/')) {
-                *asked = title(&turn.text);
-            }
+            take_title(asked, &turn.text);
         }
         "said" => *said = turn.text,
         _ => {}
@@ -1137,14 +1134,24 @@ fn title(text: &str) -> String {
             }
         }
     }
-    one_line(rest)
+    one_line(rest.trim_start_matches("/goal "))
+}
+
+// A command names a thread only until the first real request.
+fn take_title(asked: &mut String, text: &str) {
+    if !asked.is_empty() && !asked.starts_with('/') { return; }
+    let next = title(text);
+    if !next.is_empty() && (asked.is_empty() || !next.starts_with('/')) { *asked = next; }
 }
 
 pub(crate) fn head_of(turns: &[Turn]) -> (String, String, u64) {
-    let asks = || turns.iter().filter(|t| t.kind == "asked");
-    let asked = asks().find(|t| !t.text.starts_with('/')).or(asks().next()).map(|t| title(&t.text)).unwrap_or_default();
+    let (mut asked, mut n) = (String::new(), 0);
+    for t in turns.iter().filter(|t| t.kind == "asked") {
+        take_title(&mut asked, &t.text);
+        n += 1;
+    }
     let said = turns.iter().rev().find(|t| t.kind == "said").map(|t| one_line(&t.text)).unwrap_or_default();
-    (asked, said, turns.iter().filter(|t| t.kind == "asked").count() as u64)
+    (asked, said, n)
 }
 
 #[cfg(test)]
@@ -1416,6 +1423,12 @@ mod tests {
     fn a_carried_thread_is_named_by_its_task() {
         assert_eq!(title("This is a conversation claude had.\n\nPERSON: hi\n\nYour task now: next part"), "next part");
         assert_eq!(title("fix it"), "fix it");
+        assert_eq!(title("/goal Fix the save test"), "Fix the save test");
+        let asks = ["/model opus", "/goal ", "/goal Fix search", "More tests"].map(|text| Turn { kind: "asked".into(), text: text.into(), ..Default::default() });
+        assert_eq!(head_of(&asks), ("Fix search".into(), String::new(), 4));
+        let mut scanned = Head::default();
+        for ask in asks { include(&mut scanned, ask); }
+        assert_eq!(scanned.0, "Fix search");
         assert_eq!(title("Memory koala keeps: facts.\n\nIn this repository:\n- a\n- b\n\nbuild it\n\nthen test"), "build it then test");
     }
 

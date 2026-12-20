@@ -238,6 +238,31 @@ fi
         print("PASS  only main koalas, foreground marker, driver catalog for six agents, no project or sub access")
 
 
+        # A cold lookup must not choose a later request from the last 32 KiB.
+        folder = next((home / ".claude/projects").iterdir())
+        def record(name, **entry):
+            with (folder / (name + ".jsonl")).open("a") as log:
+                print(json.dumps(entry), file=log)
+
+        record(old, type="custom-title", customTitle="Desktop build")
+        for question in ["/model opus", "/goal Check the release", "x" * 40000, "A much later question"]:
+            record("review", type="user", message=dict(role="user", content=question))
+        titled = extra(space, "review")
+
+        def titles():
+            frame = phone.until(lambda r: any(k["target"]["pane"] == titled for k in r.get("koalas", [])))
+            return {k["target"]["pane"]: (k["title"], k["target"]) for k in frame["koalas"]}
+
+        first_titles = titles()
+        assert first_titles[pane] == ("Desktop build", live), first_titles
+        assert first_titles[titled][0] == "Check the release", first_titles
+        record(old, type="custom-title", customTitle="Phone build")
+        record("review", type="ai-title", aiTitle="Desktop build")
+        renamed = titles()
+        assert renamed[pane] == ("Phone build", live)
+        assert renamed[titled] == ("Desktop build", first_titles[titled][1])
+        print("PASS  full first request, preferred title, rename and reuse never change targets")
+
         # New hooks name sessions before a reader has seen even one line.
         empty = next(r["target"] for r in rows if r["target"]["pane"] == other)
         assert phone.request("select", target=empty).get("result") is True
