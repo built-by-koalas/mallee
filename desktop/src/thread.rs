@@ -167,6 +167,7 @@ pub struct ThreadView {
     pub(crate) list: ListState,
     doc: Document,
     cwd: PathBuf,
+    agent: &'static str,
     expanded: HashSet<(u64, usize)>,
     mono: &'static str,
     initial: SharedString,
@@ -188,9 +189,11 @@ impl ThreadView {
         let initial =
             std::env::var("USER").ok().and_then(|u| u.chars().next()).unwrap_or('Y').to_uppercase().to_string().into();
         let cwd = PathBuf::from(&conv.cwd);
+        let agent = conv.agent;
         let task = cx.spawn(async move |this, cx| {
             let mut feed = cx.background_spawn(async move { Feed::new(conv) }).await;
             let mut near_top = false;
+            let mut minute = mallee::now() / 60;
             loop {
                 let (next, doc) = cx
                     .background_spawn(async move {
@@ -200,7 +203,9 @@ impl ThreadView {
                     .await;
                 feed = next;
                 let Ok(top) = this.update(cx, |view, cx| {
-                    if !view.loaded || doc.is_some() {
+                    let now = mallee::now() / 60;
+                    if !view.loaded || doc.is_some() || now != minute {
+                        minute = now;
                         view.loaded = true;
                         if let Some(doc) = doc {
                             view.replace(doc);
@@ -219,6 +224,7 @@ impl ThreadView {
             list,
             doc: Document::default(),
             cwd,
+            agent,
             expanded: HashSet::new(),
             mono,
             initial,
@@ -643,6 +649,11 @@ fn picture(path: PathBuf, theme: &Theme) -> Div {
     )
 }
 
+fn chosen(t: &Turn, option: &str) -> bool {
+    !t.answer.is_empty()
+        && (t.answer == option || (!t.options.contains(&t.answer) && t.answer.split(", ").any(|part| part == option)))
+}
+
 fn marker(t: &Turn) -> String {
     match t.kind.as_str() {
         "commit" => format!("Committed {} {}", t.hash, if t.subject.is_empty() { &t.text } else { &t.subject }),
@@ -661,6 +672,81 @@ fn marker(t: &Turn) -> String {
 }
 
 impl ThreadView {
+    fn question(&self, t: &Turn, agent: &str, pending: bool, theme: &Theme) -> Div {
+        let answered = !t.answer.is_empty();
+        let (mark, color, status) = if answered {
+            ("✓", theme.tint_t, "answered".to_owned())
+        } else if pending {
+            let age = readers::seconds(&t.at).map(readers::cli::ago).unwrap_or_default();
+            let status = match age.as_str() {
+                "now" | "" => "waiting".into(),
+                a if a.ends_with('m') => format!("waiting {} min", a.trim_end_matches('m')),
+                a => format!("waiting {a}"),
+            };
+            ("◆", theme.wait, status)
+        } else {
+            ("○", theme.t3, "no answer recorded".to_owned())
+        };
+        let verb = if !answered && pending { "asks" } else { "asked" };
+        let mut body = div()
+            .mt(px(6.))
+            .mb(px(16.))
+            .border_t(px(0.5))
+            .border_color(theme.line)
+            .pt(px(14.))
+            .pb(px(4.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .mb(px(6.))
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .text_color(color)
+                    .child(mark)
+                    .child(format!("{agent} {verb}"))
+                    .child(div().text_color(theme.t3).child(format!("· {status}"))),
+            )
+            .child(
+                div()
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .line_height(px(24.))
+                    .mb(px(10.))
+                    .child(rich(&t.text, theme, self.mono)),
+            );
+        let mut matched = false;
+        for (i, option) in t.options.iter().enumerate() {
+            let selected = chosen(t, option);
+            matched |= selected;
+            body = body.child(
+                div()
+                    .min_h(px(38.))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .px(px(12.))
+                    .rounded(px(8.))
+                    .text_size(px(15.))
+                    .when(selected, |d| d.bg(theme.tint_s).border_1().border_color(theme.tint))
+                    .child(
+                        div()
+                            .min_w(px(10.))
+                            .text_color(if selected { theme.tint_t } else { theme.t3 })
+                            .text_size(px(12.))
+                            .child((i + 1).to_string()),
+                    )
+                    .child(div().flex_1().min_w_0().child(rich(option, theme, self.mono)))
+                    .when(selected, |d| d.child(div().text_color(theme.tint_t).child("✓"))),
+            );
+        }
+        if answered && !matched {
+            body = body.child(div().pt(px(8.)).text_color(theme.tint_t).child(format!("✓  {}", t.answer)));
+        }
+        body
+    }
+
     fn prose(&self, entry: &Entry, theme: &Theme) -> Div {
         let mut body = div().w_full();
         let mut fence = String::new();
@@ -750,6 +836,12 @@ impl ThreadView {
                 .pb_0()
                 .child(div().pt(px(14.)).text_color(theme.t1).child(self.diff(i, t, theme, cx))),
             Kind::Command => self.terminal(i, t, theme, cx),
+            Kind::Question => {
+                let pending = self.doc.entries[block.range.end..]
+                    .iter()
+                    .all(|e| matches!(e.turn.kind.as_str(), "question" | "answer" | "took"));
+                self.question(t, self.agent, pending, theme)
+            }
             Kind::Image => picture(t.text.clone().into(), theme).mb(px(14.)),
             _ => div().pb(px(14.)).text_size(px(14.)).line_height(px(20.)).text_color(theme.t3).child(marker(t)),
         };
@@ -858,5 +950,21 @@ mod tests {
         assert_eq!(diff_rows(&edit), [Line { number: None, sign: "+", body: "new" }]);
         edit.status = "rejected".into();
         assert!(diff_rows(&edit).is_empty());
+    }
+
+    #[test]
+    fn answers_belong_to_their_question_and_can_be_multiple_or_free_text() {
+        let mut q = Turn { options: vec!["Edit".into(), "Review".into()], ..turn(1, "question", "Next?") };
+        assert!(!chosen(&q, "Edit"));
+        q.answer = "Edit, Review".into();
+        assert!(chosen(&q, "Edit") && chosen(&q, "Review"));
+        q.options.push("Edit, Review".into());
+        assert!(chosen(&q, "Edit, Review") && !chosen(&q, "Edit"));
+        q.answer = "Wait".into();
+        assert!(!q.options.iter().any(|o| chosen(&q, o)));
+        let mut reply = turn(2, "answer", "Wait");
+        assert_eq!(kind(&reply), Some(Kind::Marker));
+        reply.question = 1;
+        assert_eq!(kind(&reply), None);
     }
 }
