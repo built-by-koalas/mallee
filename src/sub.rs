@@ -410,7 +410,7 @@ pub fn interrupt(p: &mux::Pane) -> Result<(), String> {
 pub fn tell(p: &mux::Pane, words: &str) -> Result<(), String> {
     match tag(&p.id, "stream") {
         s if !s.is_empty() => crate::headless::say(std::path::Path::new(&s), words)?,
-        _ => mux::say(&p.id, &p.agent, words)?,
+        _ => mux::say_to(p, words)?,
     }
     mux::tag(&p.id, "sent", &now().to_string());
     Ok(())
@@ -941,7 +941,7 @@ impl State {
     }
 }
 
-fn background_question(p: &mux::Pane, screen: &str) -> bool {
+pub(crate) fn background_question(p: &mux::Pane, screen: &str) -> bool {
     p.agent == "codex" && screen.lines().rev().take(12).any(|l| l.contains("⇧← to answer"))
 }
 

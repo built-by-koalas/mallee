@@ -450,8 +450,13 @@ pub fn keys(pane: &str, keys: &[&str]) -> Result<(), String> {
 
 /// Types a message into the agent and sends it.
 pub fn say(pane: &str, agent: &str, text: &str) -> Result<(), String> {
-    // Desktop input already runs off the UI thread. Wait through a phone paste
-    // instead of dropping a queued message or sub report on lock contention.
+    let _input = input_lock(pane, agent)?;
+    say_locked(pane, agent, text)
+}
+
+/// Desktop input already runs off the UI thread. Wait through a phone paste
+/// instead of dropping a queued message or sub report on lock contention.
+fn input_lock(pane: &str, agent: &str) -> Result<std::fs::File, String> {
     let file = pane_file(pane, "input")?;
     if let Err(e) = file.try_lock() {
         if let std::fs::TryLockError::Error(e) = e { return Err(e.to_string()); }
@@ -461,13 +466,39 @@ pub fn say(pane: &str, agent: &str, text: &str) -> Result<(), String> {
             return Err("Check the agent's question before sending.".into());
         }
     }
-    say_locked(pane, agent, text)
+    Ok(file)
 }
 
 pub(crate) fn say_locked(pane: &str, agent: &str, text: &str) -> Result<(), String> {
-    let mux = under();
-    if mux == Mux::Tmux { tmux::check_draft(pane, agent)?; }
-    mux.say(pane, agent, text)
+    if under() != Mux::Tmux { return under().say(pane, agent, text); }
+    let owner = all_panes().into_iter().find(|p| p.id == pane && p.agent == agent)
+        .ok_or("The agent changed or exited. Check Terminal.")?;
+    say_to_locked(&owner, text)
+}
+
+pub(crate) fn say_to(owner: &Pane, text: &str) -> Result<(), String> {
+    let _input = input_lock(&owner.id, &owner.agent)?;
+    say_to_locked(owner, text)
+}
+
+fn say_to_locked(owner: &Pane, text: &str) -> Result<(), String> {
+    let (pane, agent) = (&owner.id, &owner.agent);
+    if under() != Mux::Tmux {
+        owner.current(&all_panes())?;
+        return under().say(pane, agent, text);
+    }
+    tmux::check_draft(pane, agent)?;
+    mallee_mux::tmux::say_checked(pane, agent, text, || {
+        let panes = all_panes();
+        let p = owner.current(&panes)?;
+        let screen = tmux::run(&["capture-pane", "-p", "-J", "-t", pane])?;
+        if screen.trim().is_empty() || p.state == "asks" || crate::asks::on_screen(agent, &screen).is_some()
+            || crate::sub::background_question(p, &screen) || crate::live::sign_in(&screen)
+            || (agent == "codex" && crate::session::codex_locked(&screen)) {
+            return Err("The agent is no longer at a chat prompt. Check Terminal.".into());
+        }
+        Ok(())
+    })
 }
 
 /// Ends the terminal and its program.

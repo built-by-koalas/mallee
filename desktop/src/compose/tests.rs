@@ -239,4 +239,9 @@ fn keyboard_to_private_agent() {
     tick(cx);
     cx.simulate_keystrokes("enter");
     expect("guard", b"2\rrun\r");
+
+    // The agent replaces the chat field with a question as soon as it sees the paste.
+    let error = mux::say(&parent.id, "claude", "yes!").unwrap_err();
+    assert!(error.contains("already be in Terminal"), "{error}");
+    assert_eq!(received("parent"), b"hi\rab\r2\r\x033yes\r\x03next\ryes!");
 }

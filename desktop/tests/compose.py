@@ -41,6 +41,7 @@ while True:
     if not b: break
     with out.open("ab") as f:
         f.write(b)
+    if b == b"!": show(1)
     if b in (b"2", b"3"): show(int(b))
     if out.name == "guard" and b == b"\r": show(0)
 ''')

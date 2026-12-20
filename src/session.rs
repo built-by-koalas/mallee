@@ -213,6 +213,8 @@ pub struct Target {
     pub pane: String,
     /// A terminal's shell outlives the job we joined. Only that job may receive input.
     pub terminal: Option<crate::terminal_link::Shell>,
+    /// An embedded client binds a particular live pane before queuing input.
+    pub recipient: Option<Arc<mux::Pane>>,
     pub conversation: String,
     /// the agent in the pane, and when mallee began to follow it: a
     /// conversation of that agent begun since is taken for the pane's
@@ -284,6 +286,7 @@ impl Target {
             }
             tmux::check_unattached(&self.pane)?;
         }
+        if let Some(owner) = &self.recipient { owner.current(&mux::all_panes())?; }
         if !self.pane.is_empty() && !mux::alive(&self.pane) {
             return Err("Agent exited · /resume to reconnect".into());
         }
@@ -961,7 +964,7 @@ fn launch_pane(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, 
 
 pub(crate) const CODEX_LOCKED: &str = "Codex has this conversation open in another app. Close it there, then resume here.";
 
-fn codex_locked(screen: &str) -> bool {
+pub(crate) fn codex_locked(screen: &str) -> bool {
     if !screen.contains("retry") || !screen.contains("fork") { return false; }
     let mut last = screen.trim_end().lines().rev().take(10).collect::<Vec<_>>();
     last.reverse();
@@ -1350,14 +1353,18 @@ impl Session {
         let owned = answer.is_none() && !text.starts_with('/') && question.as_ref().is_some_and(|a| asks::own_key(a, &agent).is_some());
         // typed into the agent off the screen's thread: the screen answers at once
         let line = text.to_string();
+        let (tx, target) = (self.tx.clone(), self.target());
+        let owner = target.recipient.clone();
         let send = move || match (answer, question) {
             // Codex can draw its lock screen after the first prompt has settled.
             _ if agent == "codex" && codex_locked(&mux::capture(&pane)) => Err(CODEX_LOCKED.into()),
             (Some(n), Some(a)) => asks::pick(&pane, &agent, &a, n),
             (None, Some(a)) if owned => asks::reply(&pane, &agent, &a, &asks::Reply::Words(line)),
-            _ => mux::say(&pane, &agent, &line),
+            _ => match owner {
+                Some(p) => mux::say_to(&p, &line),
+                None => mux::say(&pane, &agent, &line),
+            },
         };
-        let (tx, target) = (self.tx.clone(), self.target());
         thread::spawn(move || {
             if let Err(e) = target.check_input().and_then(|_| send()) {
                 let _ = tx.send(Msg::SendFailed(target.epoch, e));
@@ -2193,6 +2200,7 @@ impl Session {
         t.epoch += 1;
         t.pane = pane;
         t.terminal = terminal;
+        t.recipient = None;
         t.conversation.clear();
         t.agent = self.agent.clone();
         t.since = now();

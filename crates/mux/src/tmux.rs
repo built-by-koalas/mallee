@@ -193,33 +193,36 @@ pub fn keys(pane: &str, keys: &[&str]) -> Result<(), String> {
 
 /// Types one message into the pane's agent and presses Enter.
 pub fn say(pane: &str, agent: &str, text: &str) -> Result<(), String> {
-    let buffer = format!("mallee-mux-{}", pane.trim_start_matches('%'));
-    let paste = |t: &str| run(&["set-buffer", "-b", &buffer, t]).and_then(|_| run(&["paste-buffer", "-p", "-d", "-b", &buffer, "-t", pane]));
-    // an image's path is attached only when it is pasted alone (claude's, codex's [Image #1]): each first, then the words
+    say_checked(pane, agent, text, || Ok(()))
+}
+
+/// Recheck the destination after each paste has settled, before any more input.
+pub fn say_checked(pane: &str, agent: &str, text: &str, check: impl Fn() -> Result<(), String>) -> Result<(), String> {
     let (images, text) = images(text);
+    let mut pasted = false;
+    let partial = |why: String| format!("Text may already be in Terminal. Check it before retrying. {why}");
+    check()?;
     for path in &images {
-        paste(path)?;
+        paste(pane, path)?;
+        pasted = true;
         std::thread::sleep(std::time::Duration::from_millis(300));
+        check().map_err(partial)?;
     }
-    // Claude accepts bracketed paste in either Vim mode, even before the footer appears.
-    // Both agents can treat an immediate Enter as a newline in the paste.
     let bracketed = matches!(agent, "claude" | "codex");
-    let wait = if bracketed { "0.4" } else { "0.08" };
-    // tmux refuses a command line over about 16 KB: a long text is loaded from stdin first
-    if text.len() > 4096 {
-        self::paste(pane, &text)?;
-        return run(&["run-shell", "-d", wait, ";", "send-keys", "-t", pane, "Enter"]).map(|_| ());
+    if !text.is_empty() {
+        if bracketed || text.contains('\n') || text.ends_with(';') || text.len() > 4096 {
+            paste(pane, &text)?;
+        } else {
+            press(pane, &text)?;
+        }
+        pasted = true;
     }
-    // tmux takes an argument's trailing ; as the end of its command: \; is a ; said
-    let text = match text.strip_suffix(';') {
-        Some(t) => format!("{t}\\;"),
-        None => text,
-    };
-    let typed: Vec<&str> = if text.contains('\n') || bracketed { vec!["set-buffer", "-b", &buffer, "--", &text, ";", "paste-buffer", "-p", "-d", "-b", &buffer, "-t", pane] } else { vec!["send-keys", "-t", pane, "-l", "--", &text] };
-    // one tmux call, the moment waited in it
-    let mut all = if text.is_empty() { vec![] } else { [typed, vec![";"]].concat() };
-    all.extend(["run-shell", "-d", wait, ";", "send-keys", "-t", pane, "Enter"]);
-    run(&all).map(|_| ())
+    // Both Claude and Codex can treat an immediate Enter as part of the paste.
+    if pasted {
+        std::thread::sleep(std::time::Duration::from_millis(if bracketed { 400 } else { 80 }));
+        check().map_err(partial)?;
+    }
+    keys(pane, &["Enter"]).map_err(partial)
 }
 
 /// The images in what you wrote (a path to an image file, as ⌃V or a drop puts
@@ -778,7 +781,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn said_whole_with_its_enter_in_one_call() {
+    fn paste_settles_before_a_guarded_enter() {
         use std::{sync::mpsc::RecvTimeoutError, time::Instant};
 
         let timeout = std::time::Duration::from_secs(2);
@@ -824,6 +827,12 @@ mod tests {
             capture(editor)
         };
         assert!(wait_for("ready").contains("ready"));
+        let error = say_checked(editor, "claude", "unconfirmed", || {
+            if capture(editor).contains("unconfirmed") { return Err("new question".into()); }
+            Ok(())
+        }).unwrap_err();
+        assert!(error.contains("new question"));
+        assert!(!capture(editor).contains("^M"));
         say(editor, "claude", "--message;").unwrap();
         let received = wait_for("^M");
         run(&["kill-server"]).unwrap();
@@ -839,7 +848,7 @@ mod tests {
         }
         unsafe { std::env::remove_var("MALLEE_MUX_TMUX_SOCKET") };
         assert!(streamed.len() > 1 && streamed.iter().any(|s| s.contains("hello; there")), "{streamed:?}");
-        assert_eq!(received.trim(), "ready\n^[[200~--message;^[[201~^M");
+        assert_eq!(received.trim(), "ready\n^[[200~unconfirmed^[[201~^[[200~--message;^[[201~^M");
         // cat echoes each line as typed and again as it reads it at Enter (a pasted line break too)
         assert_eq!((screen.matches("hello; there").count(), screen.matches("ends;").count(), screen.matches("lines").count()), (2, 2, 2), "{screen}");
     }

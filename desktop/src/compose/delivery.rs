@@ -64,6 +64,7 @@ fn session(head: &ConversationHead, pane: Option<&Pane>) -> Session {
         .map(|p| Target {
             pane: p.id.clone(),
             terminal: p.terminal.clone(),
+            recipient: Some(Arc::new(p.clone())),
             conversation: head.id.clone(),
             agent: p.agent.clone(),
             ..Default::default()
@@ -114,6 +115,7 @@ fn resume(head: ConversationHead, pane: &mut Option<Arc<Pane>>, words: String) -
         if sub::observe(p).0 == State::Waiting {
             return Err("Answer the startup question first. Your message is still in the composer.".into());
         }
+        s.target.lock().unwrap().recipient = Some(p.clone());
         s.say(&words);
         finish(s)
     })();
