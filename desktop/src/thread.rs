@@ -36,13 +36,97 @@ struct Block {
     range: Range<usize>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+enum SubState {
+    Working(usize),
+    Asks(Box<Turn>),
+    Replied(String),
+    Failed(String),
+    Stopped,
+    Done,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct SubLine {
+    name: String,
+    agent: String,
+    task: String,
+    at: String,
+    state: SubState,
+}
+
+fn sub_line(t: &Turn, agent: &str, own: &[Turn], running: bool) -> SubLine {
+    let name = if !t.name.is_empty() {
+        t.name.clone()
+    } else if agent == "codex" && !t.to.is_empty() {
+        t.to.replace('_', "-")
+    } else {
+        t.from.clone()
+    };
+    let last = own.iter().rev().find(|t| matches!(t.kind.as_str(), "asked" | "question" | "said"));
+    let state = if t.status == "error" {
+        SubState::Failed(readers::one_line(&t.output))
+    } else if let Some(q) = last.filter(|q| q.kind == "question" && q.answer.is_empty() && running) {
+        SubState::Asks(Box::new(q.clone()))
+    } else if running {
+        SubState::Working(own.iter().filter(|t| t.kind == "tool").count())
+    } else if transcript::sub_stopped(t, own) {
+        SubState::Stopped
+    } else {
+        let words = transcript::sub_reply(t, own).trim();
+        if words.is_empty() { SubState::Done } else { SubState::Replied(words.into()) }
+    };
+    SubLine { name, agent: agent.to_owned(), task: t.text.clone(), at: last.unwrap_or(t).at.clone(), state }
+}
+
+fn sub_news(t: &Turn) -> Vec<SubLine> {
+    transcript::sub_news(&t.text)
+        .into_iter()
+        .map(|news| {
+            let mut task = String::new();
+            let state = if news.how.starts_with("replied") {
+                SubState::Replied(news.body.join("\n").trim().into())
+            } else if news.how.starts_with("asks") {
+                let mut q = Turn { kind: "question".into(), at: t.at.clone(), ..Default::default() };
+                for line in news.body {
+                    if line.starts_with("answer it (") {
+                        break;
+                    }
+                    if let Some((_, option)) = line
+                        .strip_prefix("  ")
+                        .and_then(|s| s.split_once(' '))
+                        .filter(|(n, _)| n.parse::<usize>().ok() == Some(q.options.len() + 1))
+                    {
+                        q.options.push(option.into());
+                    } else {
+                        if !q.text.is_empty() {
+                            q.text.push('\n');
+                        }
+                        q.text.push_str(line);
+                    }
+                }
+                SubState::Asks(Box::new(q))
+            } else if news.how.starts_with("ended") {
+                SubState::Failed(news.how.trim_start_matches("ended:").trim().into())
+            } else {
+                task = news.how.to_owned();
+                SubState::Done
+            };
+            SubLine { name: news.id.into(), agent: news.agent.into(), at: t.at.clone(), task, state }
+        })
+        .collect()
+}
+
+#[derive(Clone)]
 struct Entry {
     turn: Turn,
+    agent: &'static str,
+    subs: Vec<SubLine>,
     images: Vec<(usize, PathBuf)>,
 }
 
 impl Entry {
-    fn new(mut turn: Turn) -> Self {
+    fn new(mut turn: Turn, agent: &'static str) -> Self {
         let mut images = Vec::new();
         if turn.kind == "asked" && handoff::is_handoff(&turn.text) {
             turn.text = turn.text.split_once(handoff::SAID).map_or(String::new(), |(_, s)| s.into());
@@ -58,7 +142,15 @@ impl Entry {
                 }
             }
         }
-        Self { turn, images }
+        let subs = if turn.kind == "sub" {
+            let (own, running) = readers::sub_thread(&turn);
+            vec![sub_line(&turn, agent, &own, running)]
+        } else if turn.kind == "asked" && turn.text.starts_with("[mallee] ") {
+            sub_news(&turn)
+        } else {
+            Vec::new()
+        };
+        Self { turn, agent, subs, images }
     }
 }
 
@@ -93,7 +185,13 @@ fn kind(t: &Turn) -> Option<Kind> {
 fn blocks(entries: &[Arc<Entry>]) -> Vec<Block> {
     let mut result: Vec<Block> = Vec::new();
     for (i, entry) in entries.iter().enumerate() {
-        let Some(kind) = kind(&entry.turn) else { continue };
+        let kind = if !entry.subs.is_empty() {
+            Kind::Subs
+        } else if let Some(kind) = kind(&entry.turn) {
+            kind
+        } else {
+            continue;
+        };
         if matches!(kind, Kind::Tools | Kind::Subs)
             && let Some(last) = result.last_mut()
             && last.kind == kind
@@ -121,12 +219,13 @@ struct Feed {
     unread: Option<u64>,
     previous: Option<Vec<Arc<Entry>>>,
     turns: BTreeMap<u64, Arc<Entry>>,
+    watching: HashSet<u64>,
 }
 
 impl Feed {
     fn new(conv: Conversation) -> Self {
         let (follower, unread) = Follower::from_end(conv.clone(), PAGE);
-        Self { conv, follower, unread, previous: None, turns: BTreeMap::new() }
+        Self { conv, follower, unread, previous: None, turns: BTreeMap::new(), watching: HashSet::new() }
     }
 
     fn poll(&mut self, near_top: bool) -> Option<Document> {
@@ -137,38 +236,70 @@ impl Feed {
             self.unread = start;
             fresh.extend(older);
         }
-        if fresh.is_empty() {
+        // A child can answer or make progress without another byte in the parent's transcript.
+        let mut changed = !fresh.is_empty();
+        self.watching.retain(|n| {
+            let entry = self.turns.get_mut(n).unwrap();
+            let (own, running) = readers::sub_thread(&entry.turn);
+            let line = sub_line(&entry.turn, entry.agent, &own, running);
+            if line != entry.subs[0] {
+                Arc::make_mut(entry).subs[0] = line;
+                changed = true;
+            }
+            running
+        });
+        if !changed {
             return None;
         }
-        if self.unread.is_none() && self.previous.is_none() {
+        if self.unread.is_none() && self.previous.is_none() && !fresh.is_empty() {
             fresh.sort_by_key(|t| t.n);
             let history = mallee::earlier(&fresh, self.conv.agent, &self.conv.cwd, 0);
-            self.previous = Some(
-                history
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, mut t)| {
-                        // Each handoff starts its own turn numbers again.
-                        t.n = u64::MAX - i as u64;
-                        Arc::new(Entry::new(t))
-                    })
-                    .collect(),
-            );
+            let mut agent = self.conv.agent;
+            let mut previous = Vec::new();
+            for (i, mut t) in history.into_iter().enumerate().rev() {
+                if t.kind == "switch"
+                    && let Some(from) = readers::AGENTS.iter().find(|&&a| a == t.from)
+                {
+                    agent = from;
+                }
+                // Each handoff starts its own turn numbers again.
+                t.n = u64::MAX - i as u64;
+                previous.push(Arc::new(Entry::new(t, agent)));
+            }
+            previous.reverse();
+            self.previous = Some(previous);
         }
         for t in fresh {
-            self.turns.insert(t.n, Arc::new(Entry::new(t)));
+            let entry = Entry::new(t, self.conv.agent);
+            let n = entry.turn.n;
+            if entry.turn.kind == "sub"
+                && !entry.turn.note.is_empty()
+                && matches!(entry.subs[0].state, SubState::Working(_) | SubState::Asks(_))
+            {
+                self.watching.insert(n);
+            } else {
+                self.watching.remove(&n);
+            }
+            self.turns.insert(n, Arc::new(entry));
         }
         let entries = self.previous.iter().flatten().chain(self.turns.values()).cloned().collect::<Vec<_>>();
         Some(Document { blocks: blocks(&entries), entries })
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum Detail {
+    Fold,
+    Diff,
+    Sub(usize),
+    Reply(usize),
+}
+
 pub struct ThreadView {
     pub(crate) list: ListState,
     doc: Document,
     cwd: PathBuf,
-    agent: &'static str,
-    expanded: HashSet<(u64, usize)>,
+    toggled: HashSet<(u64, Detail)>,
     mono: &'static str,
     initial: SharedString,
     loaded: bool,
@@ -189,7 +320,6 @@ impl ThreadView {
         let initial =
             std::env::var("USER").ok().and_then(|u| u.chars().next()).unwrap_or('Y').to_uppercase().to_string().into();
         let cwd = PathBuf::from(&conv.cwd);
-        let agent = conv.agent;
         let task = cx.spawn(async move |this, cx| {
             let mut feed = cx.background_spawn(async move { Feed::new(conv) }).await;
             let mut near_top = false;
@@ -224,8 +354,7 @@ impl ThreadView {
             list,
             doc: Document::default(),
             cwd,
-            agent,
-            expanded: HashSet::new(),
+            toggled: HashSet::new(),
             mono,
             initial,
             loaded: false,
@@ -349,21 +478,25 @@ fn summary(steps: &[&Turn], cwd: &Path) -> Summary {
 }
 
 impl ThreadView {
-    fn disclosure(&self, i: usize, key: (u64, usize), cx: &Context<Self>) -> Stateful<Div> {
+    fn open(&self, key: (u64, Detail)) -> bool {
+        self.toggled.contains(&key) != matches!(key.1, Detail::Sub(_))
+    }
+
+    fn disclosure(&self, i: usize, key: (u64, Detail), cx: &Context<Self>) -> Stateful<Div> {
         let theme = cx.global::<Theme>();
         let (hover, focus) = (theme.hov, theme.tint_s);
         div()
-            .id(format!("turn-{}-{}", key.0, key.1))
+            .id(format!("turn-{}-{:?}", key.0, key.1))
             .role(Role::Button)
-            .aria_expanded(self.expanded.contains(&key))
+            .aria_expanded(self.open(key))
             .focusable()
             .tab_index(0)
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
             .focus_visible(move |s| s.bg(focus))
             .on_click(cx.listener(move |view, _, _, cx| {
-                if !view.expanded.remove(&key) {
-                    view.expanded.insert(key);
+                if !view.toggled.remove(&key) {
+                    view.toggled.insert(key);
                 }
                 view.list.pause_following_tail();
                 view.list.remeasure_items(i..i + 1);
@@ -375,11 +508,11 @@ impl ThreadView {
         let block = &self.doc.blocks[i];
         let turns = self.doc.entries[block.range.clone()].iter().map(|e| &e.turn).collect::<Vec<_>>();
         let t = turns[0];
-        let open = self.expanded.contains(&(t.n, 0));
+        let open = self.open((t.n, Detail::Fold));
         let title = summary(&turns, &self.cwd);
         let failed = title.failed;
         let mut body = div().text_size(px(14.)).line_height(px(20.)).text_color(theme.t3).pb(px(14.)).child(
-            self.disclosure(i, (t.n, 0), cx)
+            self.disclosure(i, (t.n, Detail::Fold), cx)
                 .aria_label(title.text.clone())
                 .flex()
                 .items_center()
@@ -394,7 +527,7 @@ impl ThreadView {
         if open {
             let mut detail = div().mt(px(8.)).pl(px(16.)).border_l_1().border_color(theme.line2);
             if block.kind == Kind::Thought {
-                detail = detail.child(self.prose(&self.doc.entries[block.range.start], theme));
+                detail = detail.child(self.prose(&t.text, &[], theme));
             } else {
                 for turn in turns {
                     let failed = matches!(turn.status.as_str(), "error" | "rejected" | "interrupted");
@@ -508,8 +641,8 @@ impl ThreadView {
             .when(t.patch.is_empty(), |d| d.child("additions only"))
             .child(div().text_color(theme.addt).child(format!("+{add}")))
             .child(div().text_color(theme.delt).child(format!("−{del}")));
-        let key = (t.n, 1);
-        let open = self.expanded.contains(&key);
+        let key = (t.n, Detail::Diff);
+        let open = self.open(key);
         let mut body = div();
         let mut lang = file.rsplit('.').next().unwrap_or("");
         let mut wide = false;
@@ -579,8 +712,8 @@ impl ThreadView {
         } else if t.status.is_empty() && t.kind == "tool" && i + 1 == self.doc.blocks.len() {
             head = head.child("running");
         }
-        let key = (t.n, 0);
-        let open = self.expanded.contains(&key);
+        let key = (t.n, Detail::Fold);
+        let open = self.open(key);
         let lines = output.lines().count();
         let shown = if open { lines } else { lines.min(8) };
         let total = t.lines.max(lines as u64);
@@ -654,6 +787,33 @@ fn chosen(t: &Turn, option: &str) -> bool {
         && (t.answer == option || (!t.options.contains(&t.answer) && t.answer.split(", ").any(|part| part == option)))
 }
 
+fn agent_mark(agent: &str, mono: &'static str) -> Div {
+    let (label, bg, fg) = match agent {
+        "claude" => ("cl", 0xd97757, 0x2a0f05),
+        "codex" => ("cx", 0xf2f2f2, 0x111111),
+        "agy" => ("ag", 0x6fa3ff, 0x0b1f44),
+        "pi" => ("pi", 0xf4a2c2, 0x381025),
+        "opencode" => ("oc", 0x303337, 0xffffff),
+        "grok" => ("gr", 0x252629, 0xffffff),
+        _ => ("·", 0x717479, 0xffffff),
+    };
+    div()
+        .size(px(18.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(5.))
+        .font_family(mono)
+        .font_weight(FontWeight::BOLD)
+        .text_size(px(8.5))
+        .line_height(px(10.))
+        .bg(rgb(bg))
+        .text_color(rgb(fg))
+        .when(agent == "codex", |d| d.border(px(0.5)).border_color(rgb(0).alpha(0.25)))
+        .child(label)
+}
+
 fn marker(t: &Turn) -> String {
     match t.kind.as_str() {
         "commit" => format!("Committed {} {}", t.hash, if t.subject.is_empty() { &t.text } else { &t.subject }),
@@ -672,6 +832,131 @@ fn marker(t: &Turn) -> String {
 }
 
 impl ThreadView {
+    fn subs(&self, i: usize, theme: &Theme, cx: &Context<Self>) -> Div {
+        let block = &self.doc.blocks[i];
+        let entries = &self.doc.entries[block.range.clone()];
+        let mut rows = div().mb(px(16.)).text_size(px(14.));
+        let mut details = div();
+        for entry in entries {
+            for (j, sub) in entry.subs.iter().enumerate() {
+                let key = (entry.turn.n, Detail::Sub(j));
+                let (agent, machine) = sub.agent.split_once('@').unwrap_or((&sub.agent, "this Mac"));
+                let name = if sub.name.is_empty() { agent } else { &sub.name };
+                let (mark, color, label) = match &sub.state {
+                    SubState::Working(steps) => (
+                        "●",
+                        theme.tint,
+                        match steps {
+                            0 => "working".into(),
+                            1 => "1 step".into(),
+                            n => format!("{n} steps"),
+                        },
+                    ),
+                    SubState::Replied(_) => ("✓", theme.t3, "replied".into()),
+                    SubState::Asks(_) => ("◆", theme.wait, "asks".into()),
+                    SubState::Failed(why) => {
+                        ("✕", theme.fail, if why.is_empty() { "failed".into() } else { why.clone() })
+                    }
+                    SubState::Stopped => ("○", theme.t3, "stopped".into()),
+                    SubState::Done => ("✓", theme.t3, "done".into()),
+                };
+                let mut line = div()
+                    .h(px(32.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .whitespace_nowrap()
+                    .child(div().w(px(12.)).text_center().text_color(color).text_size(px(11.)).child(mark))
+                    .child(agent_mark(agent, self.mono))
+                    .child(div().max_w(px(150.)).truncate().text_size(px(12.)).child(name.to_owned()))
+                    .child(div().text_color(theme.t3).min_w_0().truncate().child(format!("{agent} on {machine}")))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(theme.t2)
+                            .when(!sub.task.is_empty(), |d| d.child(format!("— {}", sub.task))),
+                    );
+                if matches!(sub.state, SubState::Replied(_) | SubState::Asks(_)) {
+                    line = line.child(
+                        self.disclosure(i, key, cx)
+                            .aria_label(format!("{name} {label}"))
+                            .text_size(px(13.))
+                            .flex_none()
+                            .text_color(theme.tint_t)
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(label)
+                            .child(div().text_color(theme.t3).child("›")),
+                    );
+                } else {
+                    line = line
+                        .child(div().text_size(px(13.)).text_color(theme.t3).max_w(px(220.)).truncate().child(label));
+                    if matches!(sub.state, SubState::Failed(_)) {
+                        line = line.child(div().text_size(px(13.)).text_color(theme.tint_t).child("Retry on…"));
+                    }
+                }
+                rows = rows.child(line);
+                if !self.open(key) {
+                    continue;
+                }
+                match &sub.state {
+                    SubState::Asks(q) => details = details.child(self.question(q, name, true, theme)),
+                    SubState::Replied(words) if !words.is_empty() => {
+                        let key = (entry.turn.n, Detail::Reply(j));
+                        let open = self.open(key);
+                        let age = readers::seconds(&sub.at).map(readers::cli::ago).map_or(String::new(), |age| {
+                            if age == "now" { " · just now".into() } else { format!(" · {age} ago") }
+                        });
+                        let same_role =
+                            entries.iter().flat_map(|e| &e.subs).filter(|s| s.name == sub.name).nth(1).is_some();
+                        let title = if same_role && !sub.task.is_empty() {
+                            format!("✓  {name} replied · {}{age}", sub.task)
+                        } else {
+                            format!("✓  {name} replied{age}")
+                        };
+                        let long = words.lines().nth(3).is_some() || words.chars().nth(180).is_some();
+                        let content = if long && !open {
+                            let sample = words.split_whitespace().take(120).collect::<Vec<_>>().join(" ");
+                            div()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .line_clamp(3)
+                                .max_h(px(66.))
+                                .child(rich(&sample, theme, self.mono))
+                        } else {
+                            self.prose(words, &[], theme)
+                        };
+                        let mut quote = div()
+                            .border_l_2()
+                            .border_color(theme.line2)
+                            .pl(px(16.))
+                            .py(px(2.))
+                            .mb(px(16.))
+                            .text_size(px(15.))
+                            .line_height(px(22.))
+                            .child(div().mb(px(4.)).text_size(px(13.)).text_color(theme.t3).truncate().child(title))
+                            .child(content);
+                        if long {
+                            quote = quote.child(
+                                self.disclosure(i, key, cx)
+                                    .text_color(theme.t3)
+                                    .mt(px(4.))
+                                    .text_size(px(13.))
+                                    .child(if open { "Show less" } else { "Show all" }),
+                            );
+                        }
+                        details = details.child(quote);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        div().child(rows).child(details)
+    }
+
     fn question(&self, t: &Turn, agent: &str, pending: bool, theme: &Theme) -> Div {
         let answered = !t.answer.is_empty();
         let (mark, color, status) = if answered {
@@ -747,12 +1032,12 @@ impl ThreadView {
         body
     }
 
-    fn prose(&self, entry: &Entry, theme: &Theme) -> Div {
+    fn prose(&self, text: &str, images: &[(usize, PathBuf)], theme: &Theme) -> Div {
         let mut body = div().w_full();
         let mut fence = String::new();
         let mut lang = "";
-        let mut images = entry.images.iter().peekable();
-        for (i, line) in entry.turn.text.lines().enumerate() {
+        let mut images = images.iter().peekable();
+        for (i, line) in text.lines().enumerate() {
             if let Some((_, path)) = images.next_if(|(index, _)| *index == i) {
                 body = body.child(picture(path.clone(), theme));
                 continue;
@@ -828,22 +1113,25 @@ impl ThreadView {
                         .line_height(px(12.))
                         .child(self.initial.clone()),
                 )
-                .child(self.prose(entry, theme)),
-            Kind::Prose => self.prose(entry, theme).pb(px(16.)),
+                .child(self.prose(&t.text, &entry.images, theme)),
+            Kind::Prose => self.prose(&t.text, &entry.images, theme).pb(px(16.)),
             Kind::Tools | Kind::Thought => self.fold(i, theme, cx),
             Kind::Edit => self
                 .fold(i, theme, cx)
                 .pb_0()
                 .child(div().pt(px(14.)).text_color(theme.t1).child(self.diff(i, t, theme, cx))),
             Kind::Command => self.terminal(i, t, theme, cx),
+            Kind::Subs => self.subs(i, theme, cx),
             Kind::Question => {
                 let pending = self.doc.entries[block.range.end..]
                     .iter()
                     .all(|e| matches!(e.turn.kind.as_str(), "question" | "answer" | "took"));
-                self.question(t, self.agent, pending, theme)
+                self.question(t, entry.agent, pending, theme)
             }
             Kind::Image => picture(t.text.clone().into(), theme).mb(px(14.)),
-            _ => div().pb(px(14.)).text_size(px(14.)).line_height(px(20.)).text_color(theme.t3).child(marker(t)),
+            Kind::Marker => {
+                div().pb(px(14.)).text_size(px(14.)).line_height(px(20.)).text_color(theme.t3).child(marker(t))
+            }
         };
         div()
             .w_full()
@@ -900,7 +1188,7 @@ mod tests {
             turn(7, "said", "Passed."),
             turn(8, "took", "12000"),
         ]
-        .map(|t| Arc::new(Entry::new(t)));
+        .map(|t| Arc::new(Entry::new(t, "claude")));
         let rows = blocks(&turns);
         assert_eq!(rows[1].range, 1..3);
         assert_eq!(
@@ -966,5 +1254,47 @@ mod tests {
         assert_eq!(kind(&reply), Some(Kind::Marker));
         reply.question = 1;
         assert_eq!(kind(&reply), None);
+    }
+
+    #[test]
+    fn children_keep_their_work_and_own_reply() {
+        let mut t = Turn {
+            from: "agent".into(),
+            to: "relay_tests".into(),
+            note: "codex:child".into(),
+            output: "spawned".into(),
+            ..turn(1, "sub", "relay tests")
+        };
+        let mut own = vec![turn(1, "tool", "Ran cargo test")];
+        let row = sub_line(&t, "codex", &own, true);
+        assert_eq!(row.name, "relay-tests");
+        assert_eq!(row.task, "relay tests");
+        assert_eq!(row.state, SubState::Working(1));
+        own.push(turn(2, "question", "Which suite?"));
+        assert!(matches!(sub_line(&t, "codex", &own, true).state, SubState::Asks(_)));
+        own.push(turn(3, "said", "Passed."));
+        assert_eq!(sub_line(&t, "codex", &own, false).state, SubState::Replied("Passed.".into()));
+        t.status = "interrupted".into();
+        assert_eq!(sub_line(&t, "codex", &own, false).state, SubState::Stopped);
+        t.status = "error".into();
+        assert!(matches!(sub_line(&t, "codex", &own, false).state, SubState::Failed(_)));
+    }
+
+    #[test]
+    fn several_helpers_form_one_block_with_individual_outcomes() {
+        let t = turn(
+            1,
+            "asked",
+            "[mallee] what your subs came to, while you were at rest:\n\ns312 grok replied:\nNo bugs.\n\ns313 agy asks:\nWhich suite?\n  1 Unit\n  2 All\nanswer it (about its task): mallee sub answer s313\n\ns314 codex ended: lost connection",
+        );
+        let entries = [t, turn(2, "sub", "Read docs")].map(|t| Arc::new(Entry::new(t, "claude")));
+        let rows = blocks(&entries);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].kind, Kind::Subs);
+        assert_eq!(rows[0].range, 0..2);
+        let news = &entries[0].subs;
+        assert_eq!(news[0].state, SubState::Replied("No bugs.".into()));
+        assert!(matches!(&news[1].state,SubState::Asks(q) if q.text=="Which suite?" && q.options==["Unit","All"]));
+        assert_eq!(news[2].state, SubState::Failed("lost connection".into()));
     }
 }
