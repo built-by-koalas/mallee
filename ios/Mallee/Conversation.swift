@@ -13,22 +13,6 @@ struct Exchange: Identifiable {
         return text == writing || text.lazy.filter { $0 != "`" }.elementsEqual(writing)
     }
 
-    func checkedMachines(_ count: Int) -> String? {
-        guard steps.contains(where: { $0.status == "ok" && ($0.note.contains("mallee machine list") || $0.note.contains("mallee machine check")) })
-        else { return nil }
-        return count == 1 ? "Checked 1 machine" : "Checked \(count) machines"
-    }
-}
-
-extension Turn {
-    func machine(in windows: [Worktree.Window]) -> String? {
-        let words = note.split(whereSeparator: \.isWhitespace)
-        guard words.starts(with: ["mallee", "sub"]), words.count >= 4 else { return nil }
-        if words[2] == "start", let flag = words.firstIndex(of: "--on"), flag + 1 < words.count {
-            return String(words[flag + 1])
-        }
-        return windows.first { $0.label == words[3] }?.machine
-    }
 }
 
 extension Transcript {
@@ -39,8 +23,7 @@ extension Transcript {
             case "asked", "command":
                 let output = turn.kind == "command" && !turn.note.isEmpty ? turn.note : nil
                 result.append(Exchange(id: turn.id, prompt: turn.text, output: output))
-            case "said", "question", "answer", "tool", "sub", "did":
-                if turn.kind == "question" && turn.answer == nil { continue }
+            case "said", "question", "answer", "tool", "sub", "did", "commit":
                 if result.isEmpty { result.append(Exchange(id: turn.id)) }
                 let last = result.count - 1
                 if let question = turn.question, turn.kind == "answer",

@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		019E1CE298B44569B8B8AF37 /* koala.jsonl in Resources */ = {isa = PBXBuildFile; fileRef = 18384B7341FD443E8F26D487 /* koala.jsonl */; };
+		1D298EB0CF17463993898B50 /* agents.json in Resources */ = {isa = PBXBuildFile; fileRef = 7EB82EB378A04B4696C14600 /* agents.json */; };
 		20C6D5D18805A18739F57987 /* MalleeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA5F8F14366997020400D06D /* MalleeApp.swift */; };
 		3B3C5C1D63CF196BCECCD3AE /* Grove.png in Resources */ = {isa = PBXBuildFile; fileRef = 554BDBFDC483C44A53D61ED5 /* Grove.png */; };
 		44E4EC945BD17D6DEDDED657 /* NIOSSH in Frameworks */ = {isa = PBXBuildFile; productRef = 4523CB9D2059484F458820A8 /* NIOSSH */; };
@@ -25,6 +26,7 @@
 		CC5B410EBBB926DE4A425BA8 /* ChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10DEC0F5753BDC0DDF8FD2D5 /* ChatView.swift */; };
 		CE862A0EA786E1C399828CA2 /* NIOPosix in Frameworks */ = {isa = PBXBuildFile; productRef = 849C57EC020B7D5B234E42B6 /* NIOPosix */; };
 		FA7C9141EF69FBFA23AD67FA /* Conversation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9EDC39672F19FFD11671D2FC /* Conversation.swift */; };
+		994D59576A26440B81807823 /* Koalas.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF96BCC4422F44CEAB06F128 /* Koalas.swift */; };
 		FE07E79D852A48DDDDF86B3C /* ProtocolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87623A8EA7E3090D94852F80 /* ProtocolTests.swift */; };
 /* End PBXBuildFile section */
 
@@ -47,6 +49,7 @@
 
 /* Begin PBXFileReference section */
 		18384B7341FD443E8F26D487 /* koala.jsonl */ = {isa = PBXFileReference; lastKnownFileType = text; path = koala.jsonl; sourceTree = "<group>"; };
+		7EB82EB378A04B4696C14600 /* agents.json */ = {isa = PBXFileReference; lastKnownFileType = text; path = agents.json; sourceTree = "<group>"; };
 		03B8F3402B08DD3681EF907A /* ChatTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatTests.swift; sourceTree = "<group>"; };
 		081F3E340DF7BE89273EB998 /* SSH.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSH.swift; sourceTree = "<group>"; };
 		0A83C4F71E4DA5FA56EEB3B8 /* Composer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Composer.swift; sourceTree = "<group>"; };
@@ -61,6 +64,7 @@
 		71AED4839FB1418012C2097D /* SSHTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSHTests.swift; sourceTree = "<group>"; };
 		87623A8EA7E3090D94852F80 /* ProtocolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProtocolTests.swift; sourceTree = "<group>"; };
 		9EDC39672F19FFD11671D2FC /* Conversation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Conversation.swift; sourceTree = "<group>"; };
+		CF96BCC4422F44CEAB06F128 /* Koalas.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Koalas.swift; sourceTree = "<group>"; };
 		B451C351C67D341AB751B158 /* MalleeTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = MalleeTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		B9F94A87AB40FF8DB634C821 /* ConversationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationView.swift; sourceTree = "<group>"; };
 		CA5F8F14366997020400D06D /* MalleeApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MalleeApp.swift; sourceTree = "<group>"; };
@@ -89,6 +93,7 @@
 				10DEC0F5753BDC0DDF8FD2D5 /* ChatView.swift */,
 				0A83C4F71E4DA5FA56EEB3B8 /* Composer.swift */,
 				9EDC39672F19FFD11671D2FC /* Conversation.swift */,
+				CF96BCC4422F44CEAB06F128 /* Koalas.swift */,
 				B9F94A87AB40FF8DB634C821 /* ConversationView.swift */,
 				554BDBFDC483C44A53D61ED5 /* Grove.png */,
 				33CCD25589B51B45CE6DB18A /* Machine.swift */,
@@ -132,6 +137,7 @@
 			isa = PBXGroup;
 			children = (
 				18384B7341FD443E8F26D487 /* koala.jsonl */,
+				7EB82EB378A04B4696C14600 /* agents.json */,
 				87623A8EA7E3090D94852F80 /* ProtocolTests.swift */,
 				71AED4839FB1418012C2097D /* SSHTests.swift */,
 			);
@@ -261,6 +267,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				019E1CE298B44569B8B8AF37 /* koala.jsonl in Resources */,
+				1D298EB0CF17463993898B50 /* agents.json in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -292,6 +299,7 @@
 				CC5B410EBBB926DE4A425BA8 /* ChatView.swift in Sources */,
 				C2C6730ECCFA909B431C898A /* Composer.swift in Sources */,
 				FA7C9141EF69FBFA23AD67FA /* Conversation.swift in Sources */,
+				994D59576A26440B81807823 /* Koalas.swift in Sources */,
 				A6902BAA88B4FBF7431C6178 /* ConversationView.swift in Sources */,
 				507FAC9C62811B38DA2DFD6F /* Machine.swift in Sources */,
 				20C6D5D18805A18739F57987 /* MalleeApp.swift in Sources */,

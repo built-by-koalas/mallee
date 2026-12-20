@@ -20,6 +20,16 @@ struct ConversationView: View {
                                 }
                                 ForEach(exchange.replies) { reply in
                                     if reply.kind == "answer" { bubble(reply.text, area.size.width) }
+                                    else if reply.kind == "question" {
+                                        if reply.answer != nil || chat.session?.asks?.text != reply.text {
+                                            VStack(alignment: .leading, spacing: 6) {
+                                                Text(reply.text).fontWeight(.medium)
+                                                ForEach((reply.options ?? []).enumerated(), id: \.offset) { _, option in
+                                                    Text("• \(option)").foregroundStyle(.secondary)
+                                                }
+                                            }
+                                        }
+                                    }
                                     else { Reply(text: reply.text) }
                                 }
                             }
@@ -33,22 +43,24 @@ struct ConversationView: View {
                             koalaText(writing)
                         }
                         if let question = chat.session?.asks {
-                            QuestionCard(title: "koala asks", text: question.text, options: question.options,
-                                         notes: question.notes, multi: question.multi, selected: $chat.selected,
-                                         writeIn: question.write_in, custom: question.custom) { choices in
+                            QuestionCard(title: "koala asks", text: question.text, options: question.request == nil ? [] : question.options,
+                                         notes: question.notes, multi: question.request != nil && question.multi, selected: $chat.selected,
+                                         writeIn: question.write_in, custom: question.request != nil && question.custom) { choices in
                                 chat.answer(question, choices: choices)
-                            }.id(question).disabled(chat.answering)
+                            }.id(question).disabled(!chat.canSend)
                         }
                         if chat.session?.sign_in == true {
-                            Text("Sign in to Claude in Terminal, then reconnect.").foregroundStyle(.secondary)
+                            Text("Sign in to the agent in Terminal, then reconnect.").foregroundStyle(.secondary)
                         }
-                        if chat.connected && !chat.working { inbox }
                         Color.clear.frame(height: 1).id("bottom")
                     }
                     .textSelection(.enabled)
                     .padding(.horizontal, 16)
                     .padding(.top, 60)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .overlay {
+                    if chat.transcript.replaying && exchanges.isEmpty { ProgressView("Reading conversation…") }
                 }
                 .clipped()
                 .scrollDismissesKeyboard(.interactively)
@@ -100,24 +112,6 @@ struct ConversationView: View {
             .accessibilityLabel("You: \(text)")
     }
 
-    @ViewBuilder private var inbox: some View {
-        ForEach(chat.worktrees, id: \.name) { tree in
-            ForEach(tree.windows.enumerated(), id: \.offset) { _, window in
-                if let pane = window.pane, let item = window.inbox, let text = item.question,
-                   !chat.answered(pane: pane) {
-                    let title = "\(window.label) asks · \(window.machine ?? chat.machine?.host ?? tree.name)"
-                    QuestionCard(title: title, text: text, options: item.prompt == nil ? [] : item.options,
-                                 notes: item.notes, selected: .constant([]), writeIn: item.write_in) { choices in
-                        if let prompt = item.prompt, let n = choices.first {
-                            chat.answer(InboxAnswer(worktree: tree.name, pane: pane, prompt: prompt, n: n))
-                        }
-                    }
-                    .id(item.prompt)
-                    .disabled(chat.answering || item.prompt == nil)
-                }
-            }
-        }
-    }
 }
 
 private func koalaText(_ text: String) -> some View {

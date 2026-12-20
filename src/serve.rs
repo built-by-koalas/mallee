@@ -573,10 +573,12 @@ mod tests {
 
     #[test]
     fn phone_wire_fixture() {
-        use crate::places::{Window, Worktree};
         let (tx, rx) = mpsc::channel();
         let mut s = Session::new("/agent".into(), "claude".into(), Default::default(), tx, rx);
-        s.target.lock().unwrap().pane = "%2".into();
+        s.sessions = true;
+        *s.target.lock().unwrap() = crate::session::Target {
+            pane: "%2".into(), observing: Some((17, "chat".into())), conversation: "chat".into(), agent: s.agent.clone(), ..Default::default()
+        };
         s.conv = Some(crate::readers::Conversation { id: "chat".into(), ..Default::default() });
         s.model = "opus".into();
         s.effort = "medium".into();
@@ -585,14 +587,15 @@ mod tests {
         s.state.asks = Some(Asks { text: "Which build?".into(), options: vec!["Debug".into(), "Release".into()],
             ticked: vec![true, false], tabs: vec![("Build".into(), false)], ..Default::default() });
         s.state.live.writing = "Checking".into();
-        let window = Window { agent: "claude".into(), pane: "%7".into(), since: Some(120), working: true,
-            inbox: Some(serde_json::from_value(json!({"said":"", "doing":"Testing", "sign_in":false, "question":"Continue?",
-                "prompt":"nonce", "options":["Yes","No"], "notes":[], "own":""})).unwrap()), ..Default::default() };
         let mut out = Vec::new();
-        say(&mut out, &greeting(vec!["lab".into()], vec!["/shop".into()])).unwrap();
+        say(&mut out, &sessions_greeting()).unwrap();
         say(&mut out, &opened(&s)).unwrap();
         Said::default().tell(&s, &mut out).unwrap();
-        say(&mut out, &[Worktree { name:"shop".into(), windows:vec![window], ..Default::default() }]).unwrap();
+        let agent = agents::AgentInfo { name: s.agent.clone(), installed: true, efforts: vec!["medium".into()],
+            models: vec![agents::Model { id: s.model.clone(), label: "Opus".into() }], ..Default::default() };
+        say(&mut out, &json!({"event":"agents","agents":[agent]})).unwrap();
+        say(&mut out, &json!({"event":"koalas","koalas":[{"target":koala::Target::selected(&s), "model":s.model, "effort":s.effort,
+            "title":"Checks", "doing":"Testing", "busy":false, "waiting":true, "current":true}]})).unwrap();
         say(&mut out, &Refusal::Occupied.reply(json!(3))).unwrap();
         say(&mut out, &Refusal::Gone.reply(json!(4))).unwrap();
         let fixture = "ios/MalleeTests/koala.jsonl";

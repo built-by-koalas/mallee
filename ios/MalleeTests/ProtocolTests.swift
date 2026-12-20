@@ -17,7 +17,7 @@ import Testing
     for path in [#"~/a\'; echo bad # !:1"#, "team's !* ($HOME) \"🐨\" \\ end", "/tmp/!foo;&", "-", "~", ""] {
         let machine = Machine(host: "100.64.0.1", user: "kim", project: path)
         #expect(machine.valid)
-        let command = machine.command(new: true, effort: .medium)
+        let command = machine.command
         let pieces = command.components(separatedBy: "' mallee ")
         #expect(pieces.count == 2)
         let encoded = try #require(pieces.last)
@@ -28,13 +28,13 @@ import Testing
         let expected = directory.hasPrefix("/") ? directory : home ? "/" : "./" + directory
         #expect(String(decoding: data, as: UTF8.self) == expected)
         let cd = home ? #""$HOME$dir""# : #""$dir""#
-        #expect(pieces.first == #"exec sh -c 'export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; dir=$(printf %s "$1" | base64 -d) || exit 1; cd -- \#(cd) || exit 1; exec mallee connect --koala --agent claude --model opus --effort medium --new"#)
+        #expect(pieces.first == #"exec sh -c 'export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; dir=$(printf %s "$1" | base64 -d) || exit 1; cd -- \#(cd) || exit 1; exec mallee connect --koala --sessions"#)
     }
     #expect(!Machine(host: "box", user: "kim", port: 0).valid)
     #expect(!Machine(host: "box", user: "kim ").valid)
     #expect(!Machine(host: "box", user: "kim", project: "a\nb").valid)
     let message = "What's new?\n$HOME; 🐨"
-    let bytes = try JSONEncoder().encode(Request(id: 1, method: .say, params: Say(text: message)))
+    let bytes = try JSONEncoder().encode(Request(id: 1, method: .say, params: Say(target: live, text: message)))
     #expect(!bytes.contains(10))
     struct Read: Decodable { struct Body: Decodable { let text: String; let prompt: Bool }; let params: Body }
     let sent = try JSONDecoder().decode(Read.self, from: bytes)
@@ -57,35 +57,64 @@ func packet(_ string: String) throws -> Packet {
 
 private final class TestResources {}
 
+private let live = KoalaTarget(pane: "%4", pid: 42, agent: "claude", conv: "live")
+private let other = KoalaTarget(pane: "%5", pid: 43, agent: "pi", conv: "other")
+
+private func row(_ target: KoalaTarget, current: Bool = false) -> Koala {
+    Koala(target: target, model: "", effort: "", title: "", doing: "", busy: false, waiting: false, current: current)
+}
+
+private func stateOf(_ target: KoalaTarget, busy: Bool = false, asks: Question? = nil) -> Packet {
+    .state(SessionState(target: target, agent: target.agent, busy: busy, starting: false, stopping: false,
+                        interrupted: false, sign_in: false, pending: nil, unconfirmed: false, writing: "",
+                        doing: "", asks: asks, conv: target.conv, pane: target.pane, model: "", effort: ""))
+}
+
 @Test func decodesTheRustConnectStream() throws {
     let url = try #require(Bundle(for: TestResources.self).url(forResource: "koala", withExtension: "jsonl"))
     let rows = try String(contentsOf: url, encoding: .utf8).split(separator: "\n").map { try packet(String($0)) }
-    guard rows.count == 9, case .greeting(let hello) = rows[0], case .opened = rows[1],
-          case .reset(2) = rows[2], case .turn(let earlier) = rows[3], case .turn(let live) = rows[4],
-          case .state(let session) = rows[5], case .inbox(let trees) = rows[6],
-          case .reply(3, .some, false, .occupied) = rows[7], case .reply(4, .some, false, .gone) = rows[8] else {
-        Issue.record("Unexpected connect --koala stream")
+    guard rows.count == 10, case .greeting(let hello) = rows[0], case .opened = rows[1],
+          case .reset(2) = rows[2], case .turn(let earlier) = rows[3], case .turn(let reply) = rows[4],
+          case .state(let session) = rows[5], case .agents(let agents) = rows[6], case .koalas(let koalas) = rows[7],
+          case .reply(3, .some, false, .occupied) = rows[8], case .reply(4, .some, false, .gone) = rows[9] else {
+        Issue.record("Unexpected connect --koala --sessions stream")
         return
     }
-    #expect(hello.machines == ["lab"] && hello.projects == ["/shop"])
-    #expect(earlier.before && !live.before && live.text == "Ready 🐨")
+    #expect(hello.sessions == true)
+    #expect(earlier.before && !reply.before && reply.text == "Ready 🐨")
     #expect(session.pane == "%2" && session.conv == "chat" && session.writing == "Checking")
     #expect(session.unconfirmed == false)
     #expect(session.asks?.ticked == [true, false] && session.asks?.tabs.first?.name == "Build")
-    let window = try #require(trees.first?.windows.first)
-    #expect(window.pane == "%7" && window.since == 120 && window.working)
-    #expect(window.inbox?.prompt == "nonce" && window.inbox?.options == ["Yes", "No"])
+    #expect(agents.first?.label("opus") == "Opus" && agents.first?.efforts == ["medium"])
+    #expect(koalas.first?.target == session.target && session.target?.pid == 17)
+    #expect(koalas.first?.waiting == true && koalas.first?.current == true)
 }
 
 @Test func rejectsReadOnlyAndUnsupportedStreams() throws {
-    for line in [#"{"connect":1}"#, #"{"connect":2,"koala":1}"#, #"{"connect":1,"koala":2}"#] {
+    for line in [#"{"connect":1}"#, #"{"connect":2,"koala":1,"sessions":true}"#,
+                 #"{"connect":1,"koala":2}"#, #"{"connect":1,"koala":1}"#] {
         #expect(throws: ConnectionError.incompatible) { try packet(line) }
     }
-    guard case .greeting(let hello) = try packet(#"{"connect":1,"koala":1,"machines":["box"]}"#) else {
-        Issue.record("Missing greeting")
-        return
+}
+
+@Test func sixRealAgentReadersPreserveToolsQuestionsAndPRs() throws {
+    struct Sample: Decodable { let agent: String; let turns: [Turn] }
+    let url = try #require(Bundle(for: TestResources.self).url(forResource: "agents", withExtension: "json"))
+    let samples = try JSONDecoder().decode([Sample].self, from: Data(contentsOf: url))
+    #expect(Set(samples.map(\.agent)) == ["claude", "codex", "agy", "opencode", "pi", "grok"])
+    for sample in samples {
+        var transcript = Transcript()
+        transcript.reset(sample.turns.count)
+        for turn in sample.turns { transcript.update(turn) }
+        let exchange = try #require(transcript.exchanges.first)
+        #expect(exchange.prompt == "How is the build?")
+        #expect(exchange.steps.map(\.kind) == ["tool"])
+        #expect(exchange.replies.contains { PullRequest($0.text)?.number == "#51" })
+        if sample.agent == "claude" {
+            #expect(exchange.replies.map(\.kind) == ["said", "question", "answer"])
+            #expect(exchange.replies.last?.question == exchange.replies[1].n)
+        }
     }
-    #expect(hello.machines == ["box"])
 }
 
 @Test func updatesReplaceByNumberAndResetIsAtomic() throws {
@@ -121,13 +150,13 @@ private final class TestResources {}
 }
 
 @Test func sendsTheQuestionThatWasShown() throws {
-    let question = try JSONDecoder().decode(Question.self, from: Data(#"{"text":"Which one?","options":["iOS","Both"],"notes":["",""],"multi":false,"ticked":[],"tabs":[],"tab":0,"custom":false,"write_in":null}"#.utf8))
-    let request = Request(id: 4, method: .answer, params: Answer(question: question, n: [2]))
+    let question = try JSONDecoder().decode(Question.self, from: Data(#"{"request":"nonce","text":"Which one?","options":["iOS","Both"],"notes":["",""],"multi":false,"ticked":[],"tabs":[],"tab":0,"custom":false,"write_in":null}"#.utf8))
+    let request = Request(id: 4, method: .answer, params: Answer(target: live, question: question, n: [2]))
     struct Reply: Decodable { struct Body: Decodable { let question: Question; let n: [Int] }; let params: Body }
     let reply = try JSONDecoder().decode(Reply.self, from: JSONEncoder().encode(request))
     #expect(reply.params.question == question)
     #expect(reply.params.n == [2])
-    #expect(question.written("Other", selected: []).ticked == nil)
+    #expect(question.written("Other", selected: [], target: live).ticked == nil)
 }
 
 @MainActor @Test func aWriteInKeepsTheFinalChoicesAndEchoesTheOriginalQuestion() throws {
@@ -135,15 +164,16 @@ private final class TestResources {}
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
     let chat = Chat(defaults: defaults) { MemoryTransport() }
-    try chat.receive(packet(#"{"connect":1,"koala":1}"#))
+    try chat.receive(packet(#"{"connect":1,"koala":1,"sessions":true}"#))
     try chat.receive(.opened)
-    let state = try packet(#"{"event":"state","busy":false,"starting":false,"stopping":false,"interrupted":false,"sign_in":false,"writing":"","doing":"","conv":"","pane":"","model":"opus","effort":"medium","asks":{"text":"Tests?","options":["Core","Bench","Other"],"notes":[],"multi":true,"ticked":[true,false,false],"tabs":[],"tab":0,"custom":true,"write_in":3}}"#)
+    try chat.receive(.koalas([]))
+    let state = try packet(#"{"event":"state","busy":false,"starting":false,"stopping":false,"interrupted":false,"sign_in":false,"writing":"","doing":"","agent":"claude","target":{"pane":"%4","pid":42,"conv":"live","agent":"claude"},"conv":"live","pane":"%4","model":"opus","effort":"medium","asks":{"request":"nonce","text":"Tests?","options":["Core","Bench","Other"],"notes":[],"multi":true,"ticked":[true,false,false],"tabs":[],"tab":0,"custom":true,"write_in":3}}"#)
     try chat.receive(state)
     #expect(chat.selected == [1])
     chat.selected = [2]
     try chat.receive(state)
     let question = try #require(chat.session?.asks)
-    let reply = question.written("Also test SSH", selected: chat.selected)
+    let reply = question.written("Also test SSH", selected: chat.selected, target: live)
     #expect(reply.ticked == [false, true, false])
     #expect(reply.question.ticked == [true, false, false])
     #expect(reply.text == "Also test SSH" && reply.n == nil)
@@ -158,12 +188,10 @@ private final class TestResources {}
     chat.send()
     #expect(chat.draft == "Work 🐨" && chat.sending == nil)
     #expect(throws: ConnectionError.incompatible) { try chat.receive(.opened) }
-    try chat.receive(packet(#"{"connect":1,"koala":1,"machines":["box","fedora"],"projects":["/home/demo"]}"#))
+    try chat.receive(packet(#"{"connect":1,"koala":1,"sessions":true}"#))
     try chat.receive(.opened)
-    try chat.receive(packet(#"{"event":"state","busy":false,"starting":false,"stopping":false,"interrupted":false,"sign_in":false,"writing":"","doing":"","conv":"","pane":"","model":"opus","effort":"medium"}"#))
-    try chat.receive(packet(#"[{"name":"client","windows":[{"agent":"claude","pane":"%42","working":false,"inbox":{"question":"Ready?","prompt":"abc","options":["Yes","No"],"notes":[],"doing":"","sign_in":false}}]}]"#))
-    #expect(chat.mentions == ["box", "client", "demo", "fedora", "s42"])
-    #expect(chat.windows.first?.inbox?.prompt == "abc")
+    try chat.receive(.koalas([]))
+    try chat.receive(packet(#"{"event":"state","busy":false,"starting":false,"stopping":false,"interrupted":false,"sign_in":false,"writing":"","doing":"","agent":"claude","target":{"pane":"%4","pid":42,"conv":"live","agent":"claude"},"conv":"live","pane":"%4","model":"opus","effort":"medium"}"#))
     chat.send()
     #expect(chat.working && chat.draft.isEmpty)
     chat.draft = "Next"
@@ -207,15 +235,13 @@ private final class TestResources {}
     append(4, "thought", "Private reasoning")
     append(5, "said", "One question")
     append(6, "question", "Which platform?")
-    #expect(transcript.exchanges.first?.replies.map(\.text) == ["One question"])
+    #expect(transcript.exchanges.first?.replies.map(\.text) == ["One question", "Which platform?"])
     append(6, "question", "Which platform?", answer: "iOS")
     append(7, "answer", "iOS")
     append(8, "asked", "What’s next?")
     let exchanges = transcript.exchanges
     #expect(exchanges.map(\.prompt) == ["Where are we?", "What’s next?"])
-    #expect(exchanges[0].checkedMachines(3) == "Checked 3 machines")
     #expect(exchanges[0].steps.map(\.text) == ["Checked", "Started"])
-    #expect(exchanges[0].steps.last?.machine(in: []) == "box")
     #expect(exchanges[0].replies.map(\.text) == ["One question", "Which platform?", "iOS"])
     #expect(exchanges[1].steps.isEmpty)
 }
@@ -247,41 +273,6 @@ private final class TestResources {}
     #expect(transcript.exchanges.last?.output == "Using Opus")
 }
 
-@MainActor @Test func staleInboxChoicesAndWriteInsNeverGoToTheTerminal() throws {
-    let suite = UUID().uuidString
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
-    let chat = Chat(defaults: defaults) { MemoryTransport() }
-    chat.connect(to: Machine(host: "test.invalid", user: "tester"))
-    defer { chat.suspend() }
-    try chat.receive(packet(#"{"connect":1,"koala":1}"#))
-    try chat.receive(.opened)
-    try chat.receive(.reply(1, nil)) // ping
-    try chat.receive(packet(#"{"event":"state","busy":false,"starting":false,"stopping":false,"interrupted":false,"sign_in":false,"writing":"","doing":"","conv":"","pane":"","model":"opus","effort":"medium"}"#))
-    try chat.receive(packet(#"[{"name":"shop","windows":[{"agent":"claude","pane":"%2","machine":"lab","since":123,"working":false,"inbox":{"question":"Which?","prompt":"new","options":["iOS","Other"],"write_in":2,"notes":[],"doing":"","sign_in":false}}]}]"#))
-    func choice(_ n: Int, _ prompt: String = "new") -> InboxAnswer {
-        InboxAnswer(worktree: "shop", pane: "%2", prompt: prompt, n: n)
-    }
-    chat.answer(choice(1, "stale"))
-    chat.answer(choice(2))
-    chat.answer(choice(3))
-    #expect(!chat.answered(pane: "%2"))
-    chat.answer(choice(1))
-    #expect(chat.answered(pane: "%2"))
-    try chat.receive(.reply(2, nil))
-    #expect(chat.windows.first?.machine == "lab" && chat.windows.first?.since == 123)
-    let second = InboxAnswer(worktree: "shop", pane: "%3", prompt: "q", n: 1)
-    let window = Worktree.Window(pane: "%3", machine: nil, since: nil, agent: "claude", working: false,
-        inbox: .init(question: "OK?", prompt: "q", write_in: nil, options: ["Yes"], notes: [], doing: "", sign_in: false))
-    try chat.receive(.inbox([Worktree(name: "shop", windows: chat.windows + [window])]))
-    chat.answer(second)
-    #expect(chat.answered(pane: "%2") && chat.answered(pane: "%3"))
-    try chat.receive(.inbox([Worktree(name: "shop", windows: [window])]))
-    #expect(!chat.answered(pane: "%2") && chat.answered(pane: "%3"))
-    try chat.receive(.reply(3, "Question changed"))
-    #expect(!chat.answered(pane: "%3") && chat.notice == "Question changed")
-}
-
 @MainActor @Test func cancelledPairingKeepsThePreviousHostAndConversation() throws {
     let suite = UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))
@@ -296,9 +287,10 @@ private final class TestResources {}
     chat.suspend()
     #expect(chat.machine == saved)
     #expect(defaults.dictionary(forKey: "conversation") as? [String: String] == address)
-    chat.connect(new: true)
-    try chat.receive(packet(#"{"connect":1,"koala":1}"#))
+    chat.connect()
+    try chat.receive(packet(#"{"connect":1,"koala":1,"sessions":true}"#))
     try chat.receive(.opened)
+    try chat.receive(.koalas([]))
     #expect(defaults.object(forKey: "conversation") == nil)
     chat.suspend()
 }
@@ -310,10 +302,11 @@ private final class TestResources {}
     let chat = Chat(defaults: defaults) { MemoryTransport() }
     chat.connect(to: Machine(host: "test.invalid", user: "tester"))
     defer { chat.suspend() }
-    try chat.receive(packet(#"{"connect":1,"koala":1}"#))
+    try chat.receive(packet(#"{"connect":1,"koala":1,"sessions":true}"#))
     try chat.receive(.opened)
+    try chat.receive(.koalas([]))
     try chat.receive(.reply(1, nil)) // ping
-    let idle = try packet(#"{"event":"state","busy":false,"starting":false,"stopping":false,"interrupted":false,"sign_in":false,"writing":"","doing":"","conv":"","pane":"","model":"opus","effort":"medium"}"#)
+    let idle = try packet(#"{"event":"state","busy":false,"starting":false,"stopping":false,"interrupted":false,"sign_in":false,"writing":"","doing":"","agent":"claude","target":{"pane":"%4","pid":42,"conv":"live","agent":"claude"},"conv":"live","pane":"%4","model":"opus","effort":"medium"}"#)
     try chat.receive(idle)
     chat.draft = "Original"
     chat.send()
@@ -331,7 +324,7 @@ private final class TestResources {}
     try chat.receive(.reply(5, nil))
     try chat.receive(.turn(Turn(n: 1, kind: "asked", text: "Original Next", status: "", at: "", note: "")))
     #expect(chat.sending == nil)
-    try chat.receive(packet(#"{"event":"state","busy":true,"starting":false,"stopping":false,"interrupted":false,"sign_in":false,"writing":"","doing":"","conv":"","pane":"","model":"opus","effort":"medium"}"#))
+    try chat.receive(packet(#"{"event":"state","busy":true,"starting":false,"stopping":false,"interrupted":false,"sign_in":false,"writing":"","doing":"","agent":"claude","target":{"pane":"%4","pid":42,"conv":"live","agent":"claude"},"conv":"live","pane":"%4","model":"opus","effort":"medium"}"#))
     chat.stop()
     try chat.receive(.reply(6, nil))
     try chat.receive(idle)
@@ -352,11 +345,12 @@ private final class TestResources {}
     let chat = Chat(defaults: defaults) { MemoryTransport() }
     chat.connect(to: Machine(host: "test.invalid", user: "tester"))
     defer { chat.suspend() }
-    try chat.receive(packet(#"{"connect":1,"koala":1}"#))
+    try chat.receive(packet(#"{"connect":1,"koala":1,"sessions":true}"#))
     try chat.receive(.opened)
+    try chat.receive(.koalas([]))
     try chat.receive(.reply(1, nil))
     func state(_ stopped: Bool) throws -> Packet {
-        try packet(#"{"event":"state","busy":false,"starting":false,"stopping":false,"interrupted":\#(stopped),"sign_in":false,"writing":"","doing":"","conv":"live","pane":"%4","model":"opus","effort":"medium"}"#)
+        try packet(#"{"event":"state","busy":false,"starting":false,"stopping":false,"interrupted":\#(stopped),"sign_in":false,"writing":"","doing":"","agent":"claude","target":{"pane":"%4","pid":42,"conv":"live","agent":"claude"},"conv":"live","pane":"%4","model":"opus","effort":"medium"}"#)
     }
     try chat.receive(state(false))
     chat.draft = "Keep me"
@@ -379,11 +373,12 @@ private final class TestResources {}
     let chat = Chat(defaults: defaults) { MemoryTransport() }
     defer { chat.suspend() }
     chat.connect(to: Machine(host: "test.invalid", user: "tester"))
-    try chat.receive(packet(#"{"connect":1,"koala":1}"#))
+    try chat.receive(packet(#"{"connect":1,"koala":1,"sessions":true}"#))
     try chat.receive(.opened)
+    try chat.receive(.koalas([]))
     func state(pending: Bool, unconfirmed: Bool = false) throws -> Packet {
         let text = pending ? #""Keep me""# : "null"
-        return try packet(#"{"event":"state","busy":false,"starting":false,"stopping":false,"interrupted":false,"sign_in":false,"writing":"","doing":"","conv":"","pane":"%4","model":"opus","effort":"medium","pending":\#(text),"unconfirmed":\#(unconfirmed)}"#)
+        return try packet(#"{"event":"state","busy":false,"starting":false,"stopping":false,"interrupted":false,"sign_in":false,"writing":"","doing":"","agent":"claude","target":{"pane":"%4","pid":42,"conv":"live","agent":"claude"},"conv":"live","pane":"%4","model":"opus","effort":"medium","pending":\#(text),"unconfirmed":\#(unconfirmed)}"#)
     }
     try chat.receive(state(pending: false))
     chat.draft = "Keep me"
@@ -403,21 +398,23 @@ private final class TestResources {}
     defer { defaults.removePersistentDomain(forName: suite) }
     let chat = Chat(defaults: defaults) { MemoryTransport() }
     defer { chat.suspend() }
-    let state = try packet(#"{"event":"state","busy":false,"starting":false,"stopping":false,"interrupted":false,"sign_in":false,"writing":"","doing":"","conv":"live","pane":"%4","model":"opus","effort":"medium"}"#)
-    func join(new: Bool = false) throws {
-        chat.connect(to: Machine(host: "test.invalid", user: "tester"), new: new)
-        try chat.receive(packet(#"{"connect":1,"koala":1}"#))
+    let state = try packet(#"{"event":"state","busy":false,"starting":false,"stopping":false,"interrupted":false,"sign_in":false,"writing":"","doing":"","agent":"claude","target":{"pane":"%4","pid":42,"conv":"live","agent":"claude"},"conv":"live","pane":"%4","model":"opus","effort":"medium"}"#)
+    func join(ping: Int) throws {
+        chat.connect(to: Machine(host: "test.invalid", user: "tester"))
+        try chat.receive(packet(#"{"connect":1,"koala":1,"sessions":true}"#))
         try chat.receive(.opened)
+        try chat.receive(.koalas([row(live, current: true)]))
+        try chat.receive(.reply(ping + 1, nil))
     }
     func asked(_ n: UInt64, _ text: String, before: Bool = false) -> Packet {
         .turn(Turn(n: n, kind: "asked", text: text, status: "", at: "", note: "", before: before))
     }
-    try join()
+    try join(ping: 1)
     try chat.receive(state)
     try chat.receive(asked(1, "Repeat"))
     chat.draft = "Repeat"
     chat.send()
-    try chat.receive(.reply(2, nil))
+    try chat.receive(.reply(3, nil))
     try chat.receive(.reset(3))
     try chat.receive(asked(90, "Repeat", before: true))
     try chat.receive(asked(1, "Repeat"))
@@ -427,7 +424,7 @@ private final class TestResources {}
     #expect(chat.sending == "Repeat")
     chat.suspend()
     #expect(chat.interruptedSend != nil && chat.draft.isEmpty)
-    try join()
+    try join(ping: 4)
     try chat.receive(state)
     try chat.receive(.reset(3))
     try chat.receive(asked(1, "Repeat"))
@@ -437,91 +434,112 @@ private final class TestResources {}
     #expect(chat.interruptedSend == nil)
     chat.draft = "Other"
     chat.send()
-    try chat.receive(.reply(5, nil))
+    try chat.receive(.reply(6, nil))
     chat.suspend()
     #expect(chat.interruptedSend != nil)
-    try join(new: true)
+    chat.connect()
+    try chat.receive(packet(#"{"connect":1,"koala":1,"sessions":true}"#))
+    try chat.receive(.opened)
+    try chat.receive(.koalas([]))
     #expect(chat.interruptedSend == nil && chat.draft.isEmpty)
 }
 
-@MainActor @Test func reconnectRequiresTheSavedConversationAndPaneBeforeEnablingSend() throws {
+@MainActor @Test func currentDesktopWinsOnceAndDraftsNeverFollowASwitch() throws {
     let suite = UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
-    let chat = Chat(defaults: defaults) { MemoryTransport() }
+    let wire = MemoryTransport()
+    let chat = Chat(defaults: defaults) { wire }
     defer { chat.suspend() }
-    func opened() throws {
-        chat.connect(to: Machine(host: "test.invalid", user: "tester"))
-        try chat.receive(packet(#"{"connect":1,"koala":1}"#))
-        try chat.receive(.opened)
-    }
-    func state(_ conversation: String, _ pane: String) throws -> Packet {
-        try packet(#"{"event":"state","busy":false,"starting":false,"stopping":false,"interrupted":false,"sign_in":false,"writing":"","doing":"","conv":"\#(conversation)","pane":"\#(pane)","model":"opus","effort":"medium"}"#)
-    }
-    try opened()
-    try chat.receive(state("original", "%42"))
-    try opened()
-    try chat.receive(state("", ""))
-    #expect(!chat.connected && chat.connecting)
-    #expect(throws: ConnectionError.remote("Busy")) { try chat.receive(.reply(3, "Busy")) }
-    #expect(defaults.object(forKey: "conversation") != nil)
-    try opened()
-    try chat.receive(state("original", "%42"))
-    #expect(chat.connected && !chat.connecting)
-    try opened()
-    try chat.receive(state("other", "%42"))
-    #expect(!chat.connected && defaults.object(forKey: "conversation") == nil)
-    try opened()
-    try chat.receive(state("original", "%42"))
-    try opened()
-    try chat.receive(state("original", "%8"))
-    #expect(!chat.connected && defaults.object(forKey: "conversation") == nil)
+    defaults.set(try JSONEncoder().encode(other), forKey: "conversation")
+    chat.connect(to: Machine(host: "test.invalid", user: "tester"))
+    try chat.receive(packet(#"{"connect":1,"koala":1,"sessions":true}"#))
+    try chat.receive(.opened)
+    try chat.receive(.koalas([row(other), row(live, current: true)]))
+    #expect(chat.opening && !chat.canSend)
+    chat.draft = "Only for the desktop"
+    chat.send()
+    #expect(chat.sending == nil)
+    try chat.receive(.reply(2, nil))
+    try chat.receive(stateOf(live))
+    #expect(chat.session?.target == live && chat.canSend)
+    try chat.receive(.turn(Turn(n: 1, kind: "said", text: "First", status: "", at: "", note: "")))
+    chat.home()
+    try chat.receive(.reply(3, nil))
+    try chat.receive(.koalas([row(live, current: true), row(other)]))
+    #expect(chat.onHome && !chat.opening && chat.transcript.turns.isEmpty)
+    chat.select(other)
+    try chat.receive(.reply(4, nil))
+    try chat.receive(stateOf(other))
+    #expect(chat.session?.target == other && chat.draft.isEmpty && chat.transcript.turns.isEmpty)
+    chat.draft = "For pi"
+    chat.home()
+    try chat.receive(.reply(5, nil))
+    chat.select(live)
+    try chat.receive(.reply(6, nil))
+    try chat.receive(stateOf(live))
+    #expect(chat.draft == "Only for the desktop")
+    try chat.receive(.koalas([row(other, current: true), row(live)]))
+    #expect(chat.session?.target == live && !chat.opening)
+    chat.home()
+    try chat.receive(.reply(7, nil))
+    chat.select(live)
+    try chat.receive(.reply(8, nil))
+    #expect(throws: ConnectionError.incompatible) { try chat.receive(stateOf(other)) }
+    #expect(!chat.canSend)
 }
 
-@MainActor @Test(.timeLimit(.minutes(1))) func occupiedRetriesTheExactConversationOnOneLinkAndGoneAllowsANewChat() async throws {
+@MainActor @Test(.timeLimit(.minutes(1))) func occupiedRetriesExactTargetOnOneLinkAndGoneReturnsHome() async throws {
     let suite = UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
-    let saved = Machine(host: "test.invalid", user: "tester", fingerprint: "trusted")
-    let address = ["id": "session", "pane": "%3"]
-    defaults.setVolatileDomain(["machine": try JSONEncoder().encode(saved)], forName: UserDefaults.argumentDomain)
-    defaults.set(address, forKey: "conversation")
     let wire = MemoryTransport()
-    var connections = 0
-    let chat = Chat(defaults: defaults) { connections += 1; return wire }
+    let chat = Chat(defaults: defaults) { wire }
     defer { chat.suspend() }
-    chat.connect()
-    try chat.receive(packet(#"{"connect":1,"koala":1}"#))
+    defaults.set(try JSONEncoder().encode(live), forKey: "conversation")
+    chat.connect(to: Machine(host: "test.invalid", user: "tester"))
+    try chat.receive(packet(#"{"connect":1,"koala":1,"sessions":true}"#))
     try chat.receive(.opened)
+    try chat.receive(.koalas([row(other), row(live)]))
+    try chat.receive(.reply(2, "occupied", code: .occupied))
     var reader = wire.outgoing.stream.makeAsyncIterator()
     _ = try #require(await reader.next())
-    try chat.receive(.reply(1, nil))
-    for id in 2...3 {
-        let bytes = try #require(await reader.next())
-        let object = try JSONSerialization.jsonObject(with: bytes)
-        let sorted = try JSONSerialization.data(withJSONObject: object, options: .sortedKeys)
-        #expect(String(decoding: sorted, as: UTF8.self) == #"{"id":\#(id),"method":"reconnect","params":{"id":"session","pane":"%3"}}"#)
-        #expect(connections == 1 && chat.connecting && !chat.connected)
-        #expect(defaults.dictionary(forKey: "conversation") as? [String: String] == address)
-        if id == 2 { try chat.receive(packet(#"{"id":2,"error":"Waiting","code":"occupied"}"#)) }
+    for id in [2, 3] {
+        struct Message: Decodable { struct Body: Decodable { let target: KoalaTarget }; let id: Int; let method: String; let params: Body }
+        let data = try #require(await reader.next())
+        let request = try JSONDecoder().decode(Message.self, from: data)
+        #expect(request.id == id && request.method == "select" && request.params.target == live)
     }
-    try chat.receive(packet(#"{"id":3,"error":"Missing","code":"gone"}"#))
-    #expect(chat.conversationGone && !chat.connecting && !chat.connected && chat.notice == "Missing")
-    #expect(defaults.object(forKey: "conversation") == nil && chat.machine == saved)
-    chat.connect()
-    try chat.receive(packet(#"{"connect":1,"koala":1}"#))
-    try chat.receive(.opened)
-    try chat.receive(packet(#"{"event":"state","busy":false,"starting":false,"stopping":false,"interrupted":false,"sign_in":false,"writing":"","doing":"","conv":"","pane":"","model":"opus","effort":"medium"}"#))
-    #expect(chat.connected && !chat.conversationGone && chat.empty && chat.notice == nil)
+    try chat.receive(.reply(3, "gone", code: .gone))
+    #expect(chat.onHome && chat.canNavigate && chat.connected && !chat.canSend)
+    #expect(defaults.object(forKey: "conversation") == nil)
+    let catalog = Agent(name: "pi", installed: true, models: [.init(id: "acme/one", label: "One")], efforts: ["minimal"])
+    try chat.receive(.agents([catalog]))
+    chat.start(NewKoala(agent: "pi", model: "invented", effort: "minimal"))
+    #expect(!chat.opening)
+    chat.start(NewKoala(agent: "pi", model: "acme/one", effort: "minimal"))
+    let new = try #require(await reader.next())
+    try assertJSON(new, #"{"id":4,"method":"new","params":{"agent":"pi","effort":"minimal","model":"acme/one"}}"#)
+    try chat.receive(.reply(4, nil))
+    try chat.receive(stateOf(other))
+    #expect(chat.session?.target == other && chat.canSend)
+}
+
+private func assertJSON(_ bytes: Data, _ expected: String) throws {
+    let object = try JSONSerialization.jsonObject(with: bytes)
+    let sorted = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
+    #expect(String(decoding: sorted, as: UTF8.self) == expected)
 }
 
 @MainActor private final class MemoryTransport: ChatTransport {
     let incoming = AsyncStream<Data>.makeStream()
     let outgoing = AsyncStream<Data>.makeStream()
+    var command: String?
     var holdFirstWrite = false
     let gate = AsyncStream<Void>.makeStream()
 
     func run(_ machine: Machine, command: String, receive: (Data) throws -> Void) async throws {
+        self.command = command
         for await data in incoming.stream { try receive(data) }
     }
 
@@ -543,11 +561,11 @@ private final class TestResources {}
     let chat = Chat(defaults: defaults) { wire }
     defer { chat.suspend() }
     chat.connect(to: Machine(host: "test.invalid", user: "tester"))
-    try chat.receive(packet(#"{"connect":1,"koala":1}"#))
+    try chat.receive(packet(#"{"connect":1,"koala":1,"sessions":true}"#))
     try chat.receive(.opened)
-    try chat.receive(packet(#"{"event":"state","busy":false,"starting":false,"stopping":false,"interrupted":false,"sign_in":false,"writing":"","doing":"","conv":"","pane":"","model":"opus","effort":"medium"}"#))
-    chat.setEffort(.high)
-    try #require(chat.connected && !chat.connecting)
+    try chat.receive(.koalas([row(live, current: true)]))
+    try chat.receive(.reply(2, nil))
+    try chat.receive(stateOf(live))
     chat.draft = "Hello\n🐨"
     chat.send()
     chat.stop()
@@ -556,15 +574,15 @@ private final class TestResources {}
     var reader = wire.outgoing.stream.makeAsyncIterator()
     for expected in [
         #"{"id":1,"method":"ping","params":{}}"#,
-        #"{"id":2,"method":"model","params":{"effort":"high","model":"opus"}}"#,
-        #"{"id":3,"method":"say","params":{"prompt":true,"text":"Hello\n🐨"}}"#,
-        #"{"id":4,"method":"interrupt","params":{}}"#
+        #"{"id":2,"method":"select","params":{"target":{"agent":"claude","conv":"live","pane":"%4","pid":42}}}"#,
+        #"{"id":3,"method":"say","params":{"prompt":true,"target":{"agent":"claude","conv":"live","pane":"%4","pid":42},"text":"Hello\n🐨"}}"#,
+        #"{"id":4,"method":"interrupt","params":{"target":{"agent":"claude","conv":"live","pane":"%4","pid":42}}}"#
     ] {
         let bytes = try #require(await reader.next())
-        let object = try JSONSerialization.jsonObject(with: bytes)
-        let sorted = try JSONSerialization.data(withJSONObject: object, options: .sortedKeys)
-        #expect(String(decoding: sorted, as: UTF8.self) == expected)
+        try assertJSON(bytes, expected)
     }
+    #expect(wire.command?.contains("mallee connect --koala --sessions") == true)
+    #expect(wire.command?.contains("--new") == false)
 }
 
 @MainActor @Test(.timeLimit(.minutes(1))) func missingHeartbeatClosesOnlyTheUnresponsiveTransport() async throws {
@@ -575,7 +593,7 @@ private final class TestResources {}
     let chat = Chat(defaults: defaults, pingInterval: .milliseconds(50)) { wire }
     defer { chat.suspend() }
     chat.connect(to: Machine(host: "test.invalid", user: "tester"))
-    wire.incoming.continuation.yield(Data(#"{"connect":1,"koala":1}"#.utf8))
+    wire.incoming.continuation.yield(Data(#"{"connect":1,"koala":1,"sessions":true}"#.utf8))
     var reader = wire.outgoing.stream.makeAsyncIterator()
     _ = try #require(await reader.next())
     wire.incoming.continuation.yield(Data(#"{"id":1,"result":true}"#.utf8))

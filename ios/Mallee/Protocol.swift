@@ -1,40 +1,59 @@
 import Foundation
 
-// connect --koala interleaves full inbox snapshots with serve's incremental session events.
 struct Greeting: Decodable {
     let connect: Int
     let koala: Int?
-    let machines: [String]?
-    let projects: [String]?
+    let sessions: Bool?
 }
 
-struct Worktree: Decodable {
+struct KoalaTarget: Codable, Hashable {
+    let pane: String
+    let pid: UInt32
+    let agent: String
+    let conv: String
+
+    func samePane(as other: Self) -> Bool {
+        pane == other.pane && pid == other.pid && agent == other.agent
+    }
+}
+
+struct Koala: Decodable, Identifiable {
+    let target: KoalaTarget
+    let model: String
+    let effort: String
+    let title: String
+    let doing: String
+    let busy: Bool
+    let waiting: Bool
+    let current: Bool
+    var id: String { target.pane }
+}
+
+struct Agent: Decodable, Identifiable {
+    struct Model: Decodable, Identifiable {
+        let id: String
+        let label: String
+    }
     let name: String
-    let windows: [Window]
+    let installed: Bool
+    let models: [Model]
+    let efforts: [String]
+    var id: String { name }
 
-    struct Window: Decodable {
-        let pane: String?
-        let machine: String?
-        let since: TimeInterval?
-        let agent: String
-        let working: Bool
-        let inbox: Inbox?
-
-        var label: String {
-            if let pane, !pane.isEmpty { return "s" + pane.drop(while: { $0 == "%" }) }
-            return agent
-        }
+    func label(_ model: String) -> String {
+        let name = models.first(where: { $0.id == model })?.label ?? ""
+        return name.isEmpty ? (model.isEmpty ? "Default" : model) : name
     }
+}
 
-    struct Inbox: Decodable {
-        let question: String?
-        let prompt: String?
-        let write_in: Int?
-        let options: [String]
-        let notes: [String]
-        let doing: String
-        let sign_in: Bool
-    }
+struct NewKoala: Encodable {
+    let agent: String
+    let model: String
+    let effort: String
+}
+
+struct Selection: Encodable {
+    let target: KoalaTarget
 }
 
 struct Question: Codable, Hashable {
@@ -51,13 +70,16 @@ struct Question: Codable, Hashable {
     let tab: Int
     let custom: Bool
     let write_in: Int?
+    var request: String?
 
-    func written(_ text: String, selected: Set<Int>) -> Answer {
-        Answer(question: self, text: text, ticked: multi ? options.indices.map { selected.contains($0 + 1) } : nil)
+    func written(_ text: String, selected: Set<Int>, target: KoalaTarget) -> Answer {
+        Answer(target: target, question: self, text: text, ticked: multi ? options.indices.map { selected.contains($0 + 1) } : nil)
     }
 }
 
 struct SessionState: Decodable {
+    let target: KoalaTarget?
+    let agent: String
     let busy: Bool
     let starting: Bool
     let stopping: Bool
@@ -83,34 +105,32 @@ struct Turn: Decodable, Identifiable, Equatable {
     let status: String
     let at: String
     let note: String
+    var name: String?
+    var output: String?
+    var options: [String]?
+    var subject: String?
     var answer: String?
     var question: UInt64?
     var before = false
     var previousIndex = 0
 
-    private enum CodingKeys: String, CodingKey { case n, kind, text, status, at, note, answer, question }
+    private enum CodingKeys: String, CodingKey { case n, kind, text, status, at, note, name, output, options, subject, answer, question }
     var id: String { before ? "previous-\(previousIndex)" : String(n) }
 }
 
 enum ReconnectFailure: String { case gone, occupied }
 
 enum Packet: Decodable {
-    case greeting(Greeting), inbox([Worktree]), opened, state(SessionState), reset(Int), turn(Turn)
+    case greeting(Greeting), agents([Agent]), koalas([Koala]), opened, state(SessionState), reset(Int), turn(Turn)
     case reply(Int, String?, withdrawn: Bool = false, code: ReconnectFailure? = nil), failed(String), note(String), other
 
-    private enum Key: CodingKey { case connect, event, id, result, withdrawn, error, code, turn, before, count, text }
+    private enum Key: CodingKey { case connect, event, agents, koalas, id, result, withdrawn, error, code, turn, before, count, text }
 
     init(from decoder: Decoder) throws {
-        if var array = try? decoder.unkeyedContainer() {
-            var trees: [Worktree] = []
-            while !array.isAtEnd { trees.append(try array.decode(Worktree.self)) }
-            self = .inbox(trees)
-            return
-        }
         let fields = try decoder.container(keyedBy: Key.self)
         if fields.contains(.connect) {
             let greeting = try Greeting(from: decoder)
-            guard greeting.connect == 1, greeting.koala == 1 else { throw ConnectionError.incompatible }
+            guard greeting.connect == 1, greeting.koala == 1, greeting.sessions == true else { throw ConnectionError.incompatible }
             self = .greeting(greeting)
         } else if let id = try fields.decodeIfPresent(Int.self, forKey: .id) {
             let result = try? fields.nestedContainer(keyedBy: Key.self, forKey: .result)
@@ -121,6 +141,8 @@ enum Packet: Decodable {
             throw ConnectionError.remote(try fields.decode(String.self, forKey: .error))
         } else {
             switch try fields.decode(String.self, forKey: .event) {
+            case "agents": self = .agents(try fields.decode([Agent].self, forKey: .agents))
+            case "koalas": self = .koalas(try fields.decode([Koala].self, forKey: .koalas))
             case "opened": self = .opened
             case "state": self = .state(try SessionState(from: decoder))
             case "reset": self = .reset(try fields.decode(Int.self, forKey: .count))
@@ -168,8 +190,7 @@ struct Transcript {
 }
 
 enum Method: String, Encodable {
-    case say, answer, interrupt, reconnect, model, ping
-    case inboxAnswer = "inbox-answer"
+    case say, answer, interrupt, select, home, new, ping
 }
 
 struct Request<Parameters: Encodable>: Encodable {
@@ -179,20 +200,15 @@ struct Request<Parameters: Encodable>: Encodable {
 }
 
 struct Say: Encodable {
+    let target: KoalaTarget
     let text: String
     let prompt = true
 }
 
 struct Answer: Encodable {
+    let target: KoalaTarget
     let question: Question
     var n: [Int]?
     var text: String?
     var ticked: [Bool]?
-}
-
-struct InboxAnswer: Encodable, Equatable {
-    let worktree: String
-    let pane: String
-    let prompt: String
-    let n: Int
 }
