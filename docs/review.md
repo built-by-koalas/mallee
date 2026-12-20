@@ -28,6 +28,7 @@ Move as you would in vim:
 | **J** **K** | Next or previous file |
 | **n** **N** | Next or previous finding |
 | **]h** **[h**, **]f** **[f** | Next or previous change, file |
+| **s** | Old and new side by side, each removed line beside the one that replaced it; **s** again for one stream |
 | **F** | Send the findings to the agent to fix |
 | **q** or **Esc** | Leave the review |
 

@@ -5309,7 +5309,7 @@ fn doc_side(app: &App, frame: &mut Frame, title: &str, said: &str, text: &str, a
 }
 
 /// Words cut to n columns, an ellipsis where they were cut.
-fn cut(t: &str, n: usize) -> String {
+pub fn cut(t: &str, n: usize) -> String {
     if n == 0 { return String::new(); }
     let text = Span::raw(t);
     if text.width() > n { format!("{}…", cell_prefix(&text, n - 1)) } else { t.to_string() }
