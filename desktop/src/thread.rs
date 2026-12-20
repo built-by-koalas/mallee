@@ -8,7 +8,7 @@ use crate::{
 use gpui::{
     Animation, AnimationExt,
     Context, Div, FollowMode, FontWeight, HighlightStyle, ListAlignment, ListState, ObjectFit, Role, SharedString,
-    Stateful, StyledImage, StyledText, Task, Window, div, font, img, list, prelude::*, px, rgb,
+    Stateful, StyledImage, StyledText, Task, Window, div, img, list, prelude::*, px, rgb,
 };
 use mallee::{
     handoff,
@@ -432,13 +432,7 @@ impl ThreadView {
     pub fn new(conv: Conversation, cx: &mut Context<Self>) -> Self {
         let list = ListState::new(1, ListAlignment::Top, px(240.));
         list.set_follow_mode(FollowMode::Tail);
-        let fonts = cx.text_system();
-        let mono = if fonts.get_font_for_id(fonts.resolve_font(&font("SF Mono"))).is_some_and(|f| f.family == "SF Mono")
-        {
-            "SF Mono"
-        } else {
-            "Menlo"
-        };
+        let mono = crate::theme::mono(cx);
         let initial =
             std::env::var("USER").ok().and_then(|u| u.chars().next()).unwrap_or('Y').to_uppercase().to_string().into();
         let cwd = PathBuf::from(&conv.cwd);
@@ -765,7 +759,30 @@ impl ThreadView {
     }
 }
 
-fn code(line: &str, lang: &str, theme: &Theme) -> StyledText {
+pub(crate) fn code_row(number: Option<u64>, sign: &str, text: Div, theme: &Theme) -> Div {
+    let (bg, fg) = match sign {
+        "-" => (Some(theme.del), theme.delt),
+        "+" => (Some(theme.add), theme.addt),
+        _ => (None, theme.t3),
+    };
+    div()
+        .px(px(12.))
+        .flex()
+        .min_h(px(20.))
+        .when_some(bg, |d, color| d.bg(color))
+        .child(
+            div()
+                .min_w(px(34.))
+                .mr(px(14.))
+                .text_right()
+                .text_color(theme.t3)
+                .child(number.map(|n| n.to_string()).unwrap_or_default()),
+        )
+        .child(div().w(px(14.)).flex_none().text_color(fg).child(sign.to_string()))
+        .child(text)
+}
+
+pub(crate) fn code(line: &str, lang: &str, theme: &Theme) -> StyledText {
     let line = line.replace('\t', "    ");
     let mut styles = Vec::new();
     let mut end = 0;
@@ -898,34 +915,10 @@ impl ThreadView {
                 }
                 PatchLine::Gap => div().pl(px(38.)).text_color(theme.t3).child("⋮"),
                 PatchLine::Line { number, sign, body } => {
-                    let (bg, fg) = match *sign {
-                        "-" => (Some(theme.del), theme.delt),
-                        "+" => (Some(theme.add), theme.addt),
-                        _ => (None, theme.t3),
-                    };
                     let long = body.len() > 76 || body.contains('\t');
                     wide |= long;
-                    div()
-                        .px(px(12.))
-                        .flex()
-                        .min_h(px(20.))
-                        .when_some(bg, |d, color| d.bg(color))
-                        .child(
-                            div()
-                                .min_w(px(34.))
-                                .mr(px(14.))
-                                .text_right()
-                                .text_color(theme.t3)
-                                .child(number.map(|n| n.to_string()).unwrap_or_default()),
-                        )
-                        .child(div().w(px(14.)).flex_none().text_color(fg).child(sign.to_string()))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .when(long && !open, |d| d.truncate())
-                                .child(code(body, lang, theme)),
-                        )
+                    let text = div().flex_1().min_w_0().when(long && !open, |d| d.truncate()).child(code(body, lang, theme));
+                    code_row(*number, sign, text, theme)
                 }
             };
             body = body.child(row);
