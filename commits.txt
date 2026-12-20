@@ -1,0 +1,19 @@
+203db47 Give live subs unique task names and keep pane IDs addressable
+51f78fc Lead with names in sub commands, board assignments and thread listings
+63e4ab7 Identify helpers by task across the terminal and Inbox
+4847096 Teach koala and the command guides to use live names
+f00b83f Reject conflicting compare names before either agent starts
+a354a31 Follow board owners through renames and mark historical names
+8442ff9 Keep queued answer and read commands bound to the asking pane
+16dd08c Carry live helper names across TUI handoffs
+0521d3d Limit name claims to opening and labelling the panes
+e2ab875 Respect each backend’s IDs and keep older panes reachable
+c4ecaa7 Resolve board owners against all live helpers in the sidebar
+d9c8347 Keep real thread titles and question text visible in tight spaces
+26d7314 Show remote helpers in the Inbox under their launching checkout
+5014ec8 Cancel unprepared comparisons and isolate each headless stream
+13d0657 Move active assignments and descendants with a replacement agent
+163b32b Keep the home controls and machine labels readable beside names
+4267002 Follow a board assignment back to its checkout during handoff
+01377c8 Keep short branch names intact and fall back to the task for unusable names
+5897dc9 Carry active work on every assigned board through a switch

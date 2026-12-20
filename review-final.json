@@ -1,0 +1,233 @@
+{
+  "head": "acb0a4f7bb7b13df10c98ea458de2f671f661f80",
+  "summary": "Name helpers for the work and use titles for threads. Pane IDs stay valid for the life of the pane. Claude Opus and Gemini reviewed the fixes through acb0a4f. All 13 findings have recorded fixes and evidence. Refreshing the range detached 12 from lines that changed. Follow the reading path for the current code. The workspace passed 425 tests and the layout passed eight groups. Screens, real command checks and the two-board rollback test are in /tmp/agent-names-proof/.",
+  "counts": {
+    "read": 0,
+    "files": 21,
+    "moved": 0,
+    "open": 12,
+    "confirm": 1,
+    "seen": 0,
+    "stops": 12,
+    "blockers": 0,
+    "added": 1252,
+    "removed": 378
+  },
+  "stops": [
+    {
+      "n": 1,
+      "file": "src/sub/names.rs",
+      "line": 8,
+      "why": "Check how a branch, request or fallback kind yields a valid short name. Place labels belong to the checkout.",
+      "part": "Name the work",
+      "detached": false
+    },
+    {
+      "n": 2,
+      "file": "src/sub/names.rs",
+      "line": 71,
+      "why": "A comparison waits for every member to prepare. Only opening and publishing the names need the server lock. See t2, t5 and t9.",
+      "part": "Concurrent launches",
+      "detached": false
+    },
+    {
+      "n": 3,
+      "file": "src/sub/names.rs",
+      "line": 144,
+      "why": "Exact pane IDs resolve first. Automatic duplicates get a suffix and ambiguous names fail safely. Try a rename while waiting.",
+      "part": "Compatibility",
+      "detached": false
+    },
+    {
+      "n": 4,
+      "file": "src/sub.rs",
+      "line": 616,
+      "why": "Each pane gets its own input stream and a checked name before its parent can see it. Read t10 for the case where both agents started in the same second.",
+      "part": "Separate agents",
+      "detached": false
+    },
+    {
+      "n": 5,
+      "file": "src/sub.rs",
+      "line": 1203,
+      "why": "A parent sees the current live name. A delayed answer targets the pane that asked, even after the name is reused. See t3, t6 and t7.",
+      "part": "Parent and child",
+      "detached": false
+    },
+    {
+      "n": 6,
+      "file": "src/sub.rs",
+      "line": 248,
+      "why": "A harness or model change keeps the handle, board roots and children. The replacement gets a fresh pane ID. See t4, t8 and t12.",
+      "part": "Handoff",
+      "detached": false
+    },
+    {
+      "n": 7,
+      "file": "src/board.rs",
+      "line": 119,
+      "why": "Only active tasks belonging to the original process move. An unsuccessful update restores earlier boards. See t1 and t13.",
+      "part": "Ownership",
+      "detached": false
+    },
+    {
+      "n": 8,
+      "file": "crates/threads/src/lib.rs",
+      "line": 1140,
+      "why": "Skip setup commands once a real request arrives and keep a conversation title distinct from its live name.",
+      "part": "Thread titles",
+      "detached": false
+    },
+    {
+      "n": 9,
+      "file": "src/view.rs",
+      "line": 4610,
+      "why": "Check that the work stays legible in the agent drawer. The model picker at line 544 also preserves the home controls at 46 columns. See t11.",
+      "part": "Small terminals",
+      "detached": false
+    },
+    {
+      "n": 10,
+      "file": "src/view.rs",
+      "line": 5634,
+      "why": "Show the helper beside its worktree when space allows. The address still identifies the original pane.",
+      "part": "Inbox",
+      "detached": false
+    },
+    {
+      "n": 11,
+      "file": "tests/standalone_terminal.py",
+      "line": 12,
+      "why": "Two simultaneous claims, legacy IDs, renames, nested comparisons and isolated headless streams run against private terminals.",
+      "part": "Delivery checks",
+      "detached": false
+    },
+    {
+      "n": 12,
+      "file": "tests/standalone_terminal.py",
+      "line": 86,
+      "why": "A 46-column question follows a live rename. Switching harnesses preserves assignments on two checkouts and delivers the next message to the new pane.",
+      "part": "End-to-end handoff",
+      "detached": false
+    }
+  ],
+  "findings": [
+    {
+      "id": "t1",
+      "state": "detached",
+      "detached_from": "addressed",
+      "file": "src/board.rs",
+      "line": 89,
+      "has_evidence": true,
+      "said": "5dc815e follows live owner by ID and PID, labels historical names, and tests renamed owners and recycled pane numbers."
+    },
+    {
+      "id": "t2",
+      "state": "detached",
+      "detached_from": "addressed",
+      "file": "src/sub.rs",
+      "line": 387,
+      "has_evidence": true,
+      "said": "db5fdae checks the whole explicit set under one claim before launching. The private terminal test and cross-process probes pass."
+    },
+    {
+      "id": "t3",
+      "state": "detached",
+      "detached_from": "addressed",
+      "file": "src/sub.rs",
+      "line": 1108,
+      "has_evidence": true,
+      "said": "f6e1d59 separates names and delayed command targets. A live private TUI delivered the generated answer instruction with s2 to its parent."
+    },
+    {
+      "id": "t4",
+      "state": "detached",
+      "detached_from": "addressed",
+      "file": "src/session.rs",
+      "line": 2387,
+      "has_evidence": true,
+      "said": "476a21e preserves live sub labels and reparents children. The original private TUI failure now passes with sub ask to the replacement, along with the 46-column regression."
+    },
+    {
+      "id": "t5",
+      "state": "detached",
+      "detached_from": "addressed",
+      "file": "src/sub.rs",
+      "line": 523,
+      "has_evidence": true,
+      "said": "5f959cc claims names only at publication on a private per-server lock. Concurrent rename during a paused git hook passed for clean and dirty checkouts."
+    },
+    {
+      "id": "t6",
+      "state": "detached",
+      "detached_from": "addressed",
+      "file": "src/view.rs",
+      "line": 4536,
+      "has_evidence": true,
+      "said": "6dcf9de validates report IDs and verbs. The card test covers interleaved log lines."
+    },
+    {
+      "id": "t7",
+      "state": "detached",
+      "detached_from": "addressed",
+      "file": "src/view.rs",
+      "line": 5527,
+      "has_evidence": true,
+      "said": "8045ea7 uses all live panes. A private TUI screenshot shows a nested task beside a historical owner, without a stale badge."
+    },
+    {
+      "id": "t8",
+      "state": "detached",
+      "detached_from": "addressed",
+      "file": "src/sub.rs",
+      "line": 249,
+      "has_evidence": true,
+      "said": "Switched both harnesses and models in the private terminal. Only active assignments followed the new pane ID and process. Completed tasks and stale IDs stayed unchanged."
+    },
+    {
+      "id": "t9",
+      "state": "detached",
+      "detached_from": "addressed",
+      "file": "src/sub/names.rs",
+      "line": 110,
+      "has_evidence": true,
+      "said": "A failed preparation now marks the group claim as failed before any sibling can launch. A mixed headless comparison leaves the list unchanged."
+    },
+    {
+      "id": "t10",
+      "state": "detached",
+      "detached_from": "addressed",
+      "file": "src/sub.rs",
+      "line": 370,
+      "has_evidence": true,
+      "said": "Use a unique stream directory per headless agent. Private tests confirm different inputs reach only their named or ID-addressed recipient."
+    },
+    {
+      "id": "t11",
+      "state": "addressed",
+      "detached_from": "",
+      "file": "src/view.rs",
+      "line": 548,
+      "has_evidence": true,
+      "said": "The model picker reserves both controls and omits a redundant kind when narrow. All 16 koala home checks passed, including the 46-column and both remote rows."
+    },
+    {
+      "id": "t12",
+      "state": "detached",
+      "detached_from": "addressed",
+      "file": "src/sub.rs",
+      "line": 250,
+      "has_evidence": true,
+      "said": "The board root now travels with the assigned helper. A cross-checkout handoff, rename and subsequent board take and ask all resolved to the new pane."
+    },
+    {
+      "id": "t13",
+      "state": "detached",
+      "detached_from": "addressed",
+      "file": "src/sub.rs",
+      "line": 252,
+      "has_evidence": true,
+      "said": "Both worktree boards now retain the same helper on a successful switch. A read-only second board caused the first to be restored and the original agent to stay live and addressable."
+    }
+  ]
+}
