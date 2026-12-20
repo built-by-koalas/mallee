@@ -185,14 +185,7 @@ fn kind(t: &Turn) -> Option<Kind> {
         "said" => Kind::Prose,
         "tool" | "did" if t.text.contains("mallee/handoffs/") => return None,
         "tool" | "did" if t.shell_command().is_some() => Kind::Command,
-        "tool" | "did"
-            if !t.patch.is_empty()
-                || !t.wrote.is_empty()
-                || t.text.starts_with("Edited ")
-                || t.text.starts_with("Wrote ") =>
-        {
-            Kind::Edit
-        }
+        _ if t.is_edit() => Kind::Edit,
         "tool" | "did" => Kind::Tools,
         "command" => Kind::Command,
         "thought" => Kind::Thought,
