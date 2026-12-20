@@ -301,7 +301,9 @@ mod tests {
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].text, "two");
         std::fs::remove_file(&live).unwrap();
-        assert!(follower.changes()[0].status.is_empty());
+        let (changes, keep) = follower.changes_with_truncation();
+        assert!(changes[0].status.is_empty());
+        assert_eq!(keep, Some(2));
         show("two");
         assert_eq!(follower.changes().len(), 2);
         std::fs::write(&file, format!("{body}{result}\n{}\n", reply("done"))).unwrap();

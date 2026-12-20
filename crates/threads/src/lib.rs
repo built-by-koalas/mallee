@@ -852,8 +852,15 @@ impl Follower {
 
     /// New turns and edits to earlier ones, in their original order.
     pub fn changes(&mut self) -> Vec<Turn> {
+        self.changes_with_truncation().0
+    }
+
+    /// If a transcript shrank or lost a pending reply, also return the last turn number
+    /// to keep before applying the changes. Zero means to discard all previous turns.
+    pub fn changes_with_truncation(&mut self) -> (Vec<Turn>, Option<u64>) {
         if let Some(line) = self.line {
             let offset = self.tail.offset;
+            let sent = self.tail.ctx.sent;
             extend(&self.conv.file, line, &mut self.tail);
             let ctx = &mut self.tail.ctx;
             // Claude and Codex can create a subagent file without touching the parent.
@@ -865,16 +872,23 @@ impl Follower {
                     _ => {}
                 }
             }
-            return if self.conv.agent == "pi" {
+            let changes = if self.conv.agent == "pi" {
                 pi::changes(&self.conv.file, ctx)
             } else {
                 ctx.changes(ctx.turns.len())
             };
+            let keep = if self.tail.offset < offset {
+                Some(0)
+            } else {
+                (ctx.sent < sent).then_some(ctx.first + ctx.sent as u64)
+            };
+            return (changes, keep);
         }
         let turns = read(&self.conv);
+        let keep = (turns.len() < self.tail.ctx.turns.len()).then_some(turns.len() as u64);
         let changed = turns.iter().enumerate().filter(|(i, t)| self.tail.ctx.turns.get(*i) != Some(*t)).map(|(_, t)| t.clone()).collect();
         self.tail.ctx = Ctx { turns: Turns { kept: turns, ..Turns::default() }, ..Ctx::default() };
-        changed
+        (changed, keep)
     }
 }
 
@@ -1371,6 +1385,11 @@ mod tests {
         f.seek(SeekFrom::End(0)).unwrap();
         writeln!(f, "{next}").unwrap();
         assert_eq!(reader.changes()[0].n, 3);
+        std::fs::write(&file, format!("{next}\n")).unwrap();
+        let (turns, keep) = reader.changes_with_truncation();
+        assert_eq!(keep, Some(0));
+        assert_eq!((turns.len(), turns[0].n), (1, 1));
+        assert_eq!(reader.changes_with_truncation(), (vec![], None));
         std::fs::remove_file(file).unwrap();
     }
 
