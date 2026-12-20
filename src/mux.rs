@@ -20,6 +20,9 @@ pub struct Pane {
     pub pid: u32,
     pub title: String,
     pub agent: String,
+    pub managed: bool,
+    pub model: String,
+    pub effort: String,
     pub conv: String,
     pub state: String,
     /// someone is looking at it now
@@ -249,14 +252,17 @@ fn codex_reaches(socket: &str) -> Vec<String> {
 
 /// The agents' terminals of this worktree.
 pub fn panes(root: &str) -> Vec<Pane> {
-    let space = tmux::session(root);
-    all_panes().into_iter().filter(|p| p.session == space).collect()
+    listed(Some(&tmux::session(root)))
 }
 
 /// The agents' terminals of every worktree.
 pub fn all_panes() -> Vec<Pane> {
+    listed(None)
+}
+
+fn listed(session: Option<&str>) -> Vec<Pane> {
     let mux = under();
-    let names = ["agent", "conv", "state", "parent", "follower", "session", "space", "worktree", "started", "machine", "since"].map(key);
+    let names = ["agent", "conv", "state", "parent", "follower", "session", "space", "worktree", "started", "machine", "since", "model", "effort"].map(key);
     let keys: Vec<&str> = names.iter().map(String::as_str).collect();
     // mallee's are labelled mallee=1; tmux's are every pane (its panes from before, and mallee's
     // agents' windows, carry no such label), and cheap to list
@@ -267,6 +273,10 @@ pub fn all_panes() -> Vec<Pane> {
         .filter(|p| mux != Mux::Tmux || (p.pid != 0 && !p.place.starts_with("mallee-native-")))
         .filter_map(|p| {
             let l = |i: usize| p.labels.get(keys[i]).cloned().unwrap_or_default();
+            // Don't probe a shell in every unrelated project when opening one session.
+            let space = l(6);
+            let space = if space.is_empty() { p.place.clone() } else { space };
+            if session.is_some_and(|s| s != space) { return None; }
             let terminal = if mux == Mux::Tmux && p.place.starts_with("mallee-") && l(8).is_empty() {
                 if p.place.starts_with("mallee-job-") { return None; }
                 Some(tmux::terminal(&p.id)?)
@@ -278,9 +288,11 @@ pub fn all_panes() -> Vec<Pane> {
                 let base = p.name.rsplit_once('-').filter(|(_, n)| n.chars().all(|c| c.is_ascii_digit())).map_or(p.name.as_str(), |(b, _)| b);
                 agent = AGENTS.iter().find(|a| **a == base)?.to_string();
             }
-            let space = l(6);
             Some(Pane {
-                session: if space.is_empty() { p.place.clone() } else { space },
+                session: space,
+                managed: l(8) == "1" && !l(0).is_empty(),
+                model: l(11),
+                effort: l(12),
                 window: p.window,
                 pid: p.pid,
                 title: p.title.clone(),

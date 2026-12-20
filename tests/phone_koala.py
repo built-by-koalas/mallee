@@ -154,6 +154,8 @@ for words in sys.stdin:
     sub = extra(space, "sub")
     mux("set", "-p", "-t", sub, "@mallee_parent", pane)
     project = extra("mallee-project", "project")
+    named = extra(space, "claude-99")
+    mux("set", "-pu", "-t", named, "@mallee_agent")
     phone = Phone(home)
     try:
         assert phone.opened["pane"] == pane, (phone.opened, pane)
@@ -205,7 +207,7 @@ for words in sys.stdin:
         assert {r["target"]["pane"] for r in rows} == {pane, other}, rows
         live, = [r["target"] for r in rows if r["current"]]
         assert live["pane"] == pane and live["conv"] == old
-        for suspect in [sub, project]:
+        for suspect in [sub, project, named]:
             pid = int(mux("display", "-pt", suspect, "#{pane_pid}"))
             conv = mux("display", "-pt", suspect, "#{@mallee_session}")
             assert phone.request("select", target=dict(live, pane=suspect, pid=pid, conv=conv))["code"] == "gone"

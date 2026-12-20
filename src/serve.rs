@@ -317,8 +317,8 @@ fn session_request(s: &mut Session, method: &str, p: &Value) -> Result<Value, Re
             }
             s.phone_home();
             s.agent = pane.agent;
-            s.model = mux::tagged(&pane.id, "model");
-            s.effort = mux::tagged(&pane.id, "effort");
+            s.model = pane.model;
+            s.effort = pane.effort;
             s.phone_lease = Some(lease);
             s.target.lock().unwrap().observing = Some((pane.pid, target.conv));
             s.retarget(pane.id);

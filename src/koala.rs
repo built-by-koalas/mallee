@@ -99,15 +99,21 @@ pub(crate) fn desktops() -> HashMap<String, (bool, u64)> {
         parent.to_owned()
     };
     let Ok(files) = std::fs::read_dir(dir) else { return found };
-    for entry in files.flatten().filter(|f| f.file_name().to_string_lossy().starts_with("mallee-ui-")) {
-        use std::os::unix::fs::FileTypeExt;
-        if !entry.file_type().is_ok_and(|t| t.is_socket()) { continue; }
-        let Ok(output) = Command::new("tmux").arg("-S").arg(entry.path())
+    use std::os::unix::fs::FileTypeExt;
+    let sockets: Vec<_> = files.flatten().filter(|f| f.file_name().to_string_lossy().starts_with("mallee-ui-")
+        && f.file_type().is_ok_and(|t| t.is_socket())).collect();
+    // Separate UI servers, including sockets left by earlier desktops, can be numerous.
+    for group in sockets.chunks(4) {
+        use std::process::Stdio;
+        let scans: Vec<_> = group.iter().filter_map(|entry| Command::new("tmux").arg("-S").arg(entry.path())
             .args(["list-panes", "-a", "-F", "#{pane_pid} #{pane_current_command} #{session_attached} #{window_active} #{pane_active} #{session_activity}"])
-            .output() else { continue };
-        for row in String::from_utf8_lossy(&output.stdout).lines() {
-            if let [pid, "mallee", attached, window, pane, at] = row.split_whitespace().collect::<Vec<_>>()[..] {
-                found.insert(pid.to_owned(), (attached != "0" && window == "1" && pane == "1", at.parse().unwrap_or(0)));
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()).collect();
+        for scan in scans {
+            let Ok(output) = scan.wait_with_output() else { continue };
+            for row in String::from_utf8_lossy(&output.stdout).lines() {
+                if let [pid, "mallee", attached, window, pane, at] = row.split_whitespace().collect::<Vec<_>>()[..] {
+                    found.insert(pid.to_owned(), (attached != "0" && window == "1" && pane == "1", at.parse().unwrap_or(0)));
+                }
             }
         }
     }
@@ -115,11 +121,12 @@ pub(crate) fn desktops() -> HashMap<String, (bool, u64)> {
 }
 
 pub(crate) fn main_agent(p: &mux::Pane) -> bool {
-    p.parent.is_empty() && p.terminal.is_none() && p.pid != 0 && agents::AGENTS.contains(&p.agent.as_str())
-        && mux::alive(&p.id) && mux::tagged(&p.id, "started") == "1" && mux::tagged(&p.id, "agent") == p.agent
+    p.managed && p.parent.is_empty() && p.pid != 0 && agents::AGENTS.contains(&p.agent.as_str())
+        && mux::alive(&p.id)
 }
 
 pub(crate) fn current<'a>(panes: &'a [mux::Pane], agent: Option<&str>) -> Option<&'a mux::Pane> {
+    if !panes.iter().any(|p| !p.follower.is_empty() && p.parent.is_empty()) { return None; }
     let visible = desktops();
     panes.iter().filter(|p| agent.is_none_or(|a| a == p.agent) && visible.get(&p.follower).is_some_and(|(active, _)| *active) && main_agent(p))
         .max_by_key(|p| (visible[&p.follower].1, p.window))
@@ -158,7 +165,7 @@ pub(crate) fn snapshot(root: &str) -> Value {
     for p in panes.iter().filter(|p| main_agent(p)) {
         let target = Target::of(p);
         let detail = session::detail_of(&p.agent, &mux::capture(&p.id));
-        let mut model = mux::tagged(&p.id, "model");
+        let mut model = p.model.clone();
         let (mut title, mut last) = (String::new(), String::new());
         if !target.conv.is_empty() && let Some(c) = readers::find(Some(&p.agent), &[root.to_owned()], &target.conv) {
             title = short(&c.asked);
@@ -179,7 +186,7 @@ pub(crate) fn snapshot(root: &str) -> Value {
             else if !detail.doing.is_empty() { &detail.doing }
             else if !detail.said.is_empty() { &detail.said }
             else { &last };
-        rows.push(json!({"target": target, "model": model, "effort": mux::tagged(&p.id, "effort"),
+        rows.push(json!({"target": target, "model": model, "effort": p.effort,
             "title": title, "doing": short(doing), "busy": detail.working || p.state == "busy",
             "waiting": waiting, "current": current.is_some_and(|c| c.id == p.id)}));
     }
