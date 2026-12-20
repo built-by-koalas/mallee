@@ -8,6 +8,9 @@ use gpui::{
 };
 use mallee::readers::{Conversation, cli::ago, list_all};
 
+pub mod catalog;
+pub mod theme;
+
 struct Threads {
     /// None until the conversations are read
     rows: Option<Vec<SharedString>>,
