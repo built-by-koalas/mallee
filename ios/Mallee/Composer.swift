@@ -7,8 +7,6 @@ struct Composer: View {
     let newChat: () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.verticalSizeClass) private var height
-    @Environment(\.scenePhase) private var phase
-    @State private var voice = Dictation()
 
     private let fill = Color(uiColor: .quaternarySystemFill)
     private let surface = Color(uiColor: .systemBackground)
@@ -34,7 +32,6 @@ struct Composer: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 11).contentShape(Rectangle())
                     .onTapGesture { typing.wrappedValue = true }
-                    .disabled(voice.recording)
                 HStack(spacing: 8) {
                     Menu {
                         Button("Mention", systemImage: "at") {
@@ -48,7 +45,7 @@ struct Composer: View {
                         }
                     } label: {
                         control("plus", size: 23)
-                    }.accessibilityLabel("Add").disabled(voice.recording)
+                    }.accessibilityLabel("Add")
                     Menu {
                         Section("Opus 5.5 · Effort") {
                             ForEach(Effort.allCases, id: \.self) { value in
@@ -75,13 +72,6 @@ struct Composer: View {
                     }
                     .accessibilityLabel("Opus 5.5, \(chat.effort.rawValue) effort")
                     Spacer(minLength: 0)
-                    Button {
-                        if voice.recording { voice.finish() }
-                        else { Task { await voice.start(chat: chat) } }
-                    } label: {
-                        control(voice.finishing ? "xmark" : voice.recording ? "waveform" : "mic", size: 20, active: voice.recording)
-                    }
-                    .accessibilityLabel(voice.finishing ? "Cancel dictation" : voice.recording ? "Stop dictation" : "Dictate message")
                     if chat.working {
                         Button { chat.stop() } label: {
                             RoundedRectangle(cornerRadius: 3).fill(surface).frame(width: 13, height: 13)
@@ -92,7 +82,7 @@ struct Composer: View {
                         Button(action: submit) {
                             control("arrow.up", size: 22, active: !trimmed.isEmpty)
                         }
-                        .disabled(trimmed.isEmpty || chat.connecting || chat.answering || chat.session?.sign_in == true || voice.recording)
+                        .disabled(trimmed.isEmpty || chat.connecting || chat.answering || chat.session?.sign_in == true)
                         .accessibilityLabel("Send").keyboardShortcut(.return, modifiers: .command)
                     }
                 }
@@ -104,10 +94,6 @@ struct Composer: View {
             .shadow(color: .black.opacity(0.06), radius: 10, y: 4)
             .padding(.horizontal, 8).padding(.bottom, typing.wrappedValue ? 8 : 0)
         }
-        .onChange(of: phase) { if phase == .background { voice.stop() } }
-        .onChange(of: chat.connecting) { if chat.connecting { voice.stop() } }
-        .onChange(of: chat.machine) { voice.stop() }
-        .onDisappear { voice.stop() }
     }
 
     private func control(_ symbol: String, size: CGFloat, active: Bool = false) -> some View {

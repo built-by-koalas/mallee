@@ -19,7 +19,6 @@
 		A6902BAA88B4FBF7431C6178 /* ConversationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9F94A87AB40FF8DB634C821 /* ConversationView.swift */; };
 		A9DD944A432A48B2729D8489 /* Chat.swift in Sources */ = {isa = PBXBuildFile; fileRef = F913AD60898001442C9A9FD1 /* Chat.swift */; };
 		C2C6730ECCFA909B431C898A /* Composer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A83C4F71E4DA5FA56EEB3B8 /* Composer.swift */; };
-		C67E51931FE648C38762AB8F /* Dictation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2EB6D026AFDB120FEDE14CEF /* Dictation.swift */; };
 		C7FC4F84A3DD9FA0871E8B64 /* NIOCore in Frameworks */ = {isa = PBXBuildFile; productRef = 778C3220DE94BD3B9F15DF75 /* NIOCore */; };
 		CB94C10B017942ACF69B31AA /* ChatTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 03B8F3402B08DD3681EF907A /* ChatTests.swift */; };
 		CC5B410EBBB926DE4A425BA8 /* ChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10DEC0F5753BDC0DDF8FD2D5 /* ChatView.swift */; };
@@ -50,7 +49,6 @@
 		081F3E340DF7BE89273EB998 /* SSH.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSH.swift; sourceTree = "<group>"; };
 		0A83C4F71E4DA5FA56EEB3B8 /* Composer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Composer.swift; sourceTree = "<group>"; };
 		10DEC0F5753BDC0DDF8FD2D5 /* ChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatView.swift; sourceTree = "<group>"; };
-		2EB6D026AFDB120FEDE14CEF /* Dictation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Dictation.swift; sourceTree = "<group>"; };
 		30AE0690393BEB501F9DAF4C /* MalleeUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = MalleeUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		31E054AF4A85D6C1B9DB2E19 /* Protocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Protocol.swift; sourceTree = "<group>"; };
 		33CCD25589B51B45CE6DB18A /* Machine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Machine.swift; sourceTree = "<group>"; };
@@ -90,7 +88,6 @@
 				0A83C4F71E4DA5FA56EEB3B8 /* Composer.swift */,
 				9EDC39672F19FFD11671D2FC /* Conversation.swift */,
 				B9F94A87AB40FF8DB634C821 /* ConversationView.swift */,
-				2EB6D026AFDB120FEDE14CEF /* Dictation.swift */,
 				554BDBFDC483C44A53D61ED5 /* Grove.png */,
 				33CCD25589B51B45CE6DB18A /* Machine.swift */,
 				CA5F8F14366997020400D06D /* MalleeApp.swift */,
@@ -284,7 +281,6 @@
 				C2C6730ECCFA909B431C898A /* Composer.swift in Sources */,
 				FA7C9141EF69FBFA23AD67FA /* Conversation.swift in Sources */,
 				A6902BAA88B4FBF7431C6178 /* ConversationView.swift in Sources */,
-				C67E51931FE648C38762AB8F /* Dictation.swift in Sources */,
 				507FAC9C62811B38DA2DFD6F /* Machine.swift in Sources */,
 				20C6D5D18805A18739F57987 /* MalleeApp.swift in Sources */,
 				7EB5C446C96B634633B49BA7 /* Protocol.swift in Sources */,
@@ -316,8 +312,6 @@
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				INFOPLIST_KEY_CFBundleDisplayName = Mallee;
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to your machine over SSH to chat with koala.";
-				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Dictate messages to koala.";
-				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Transcribe your dictation into a draft you can edit before sending.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
@@ -327,7 +321,6 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = dev.mllee.Mallee;
 				SDKROOT = iphoneos;
-				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;
 		};
@@ -342,7 +335,6 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = dev.mllee.MalleeUITests;
 				SDKROOT = iphoneos;
-				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_TARGET_NAME = Mallee;
 			};
 			name = Release;
@@ -358,7 +350,6 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = dev.mllee.MalleeTests;
 				SDKROOT = iphoneos;
-				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Mallee.app/Mallee";
 			};
 			name = Release;
@@ -374,7 +365,6 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = dev.mllee.MalleeUITests;
 				SDKROOT = iphoneos;
-				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_TARGET_NAME = Mallee;
 			};
 			name = Debug;
@@ -458,7 +448,6 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = dev.mllee.MalleeTests;
 				SDKROOT = iphoneos;
-				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Mallee.app/Mallee";
 			};
 			name = Debug;
@@ -531,8 +520,6 @@
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				INFOPLIST_KEY_CFBundleDisplayName = Mallee;
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to your machine over SSH to chat with koala.";
-				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Dictate messages to koala.";
-				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Transcribe your dictation into a draft you can edit before sending.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
@@ -542,7 +529,6 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = dev.mllee.Mallee;
 				SDKROOT = iphoneos;
-				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Debug;
 		};

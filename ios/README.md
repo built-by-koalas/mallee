@@ -12,7 +12,7 @@ Talk to koala in one SwiftUI chat. The phone opens an SSH session to one Mac or 
 
 ## Chat
 
-Tap a suggestion to edit it before sending. Type `@` to mention an agent, machine or project, or `/` for shortcuts. The model chip changes Opus effort. The microphone transcribes to an editable draft when on-device recognition is available. Tap the step count to expand it. Tap a GitHub pull request card to open its URL.
+Tap a suggestion to edit it before sending. Type `@` to mention an agent, machine or project, or `/` for shortcuts. The model chip changes Opus effort. Use the iPhone keyboard for dictation. Tap the step count to expand it. Tap a GitHub pull request card to open its URL.
 
 Koala’s own questions accept the choices it offers. A project agent’s simple choices go to the specific pane and prompt shown. Open multi-step or write-in questions from other agents in Terminal.
 
@@ -20,12 +20,14 @@ The phone saves the connection, pinned fingerprint and conversation address. It 
 
 ## Check
 
-From the repository root, with an iOS 26 simulator installed, run
+From the repository root, with the iOS 26.3.1 runtime installed, run
 
 ```sh
 cargo test --workspace --locked
 xcodebuild test -project ios/Mallee.xcodeproj -scheme Mallee \
-  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -parallel-testing-enabled NO
+  -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=26.3.1' -parallel-testing-enabled NO
 ```
+
+For another iOS 26 runtime, find the iPhone in `xcrun simctl list devices available` and use `-destination 'platform=iOS Simulator,id=YOUR-UDID'`.
 
 Regenerate the 40 transparent grove frames and the opaque app icon with `node design/phone-mark.mjs` (Node 22 or newer). The script renders `design/mallee-mark.mjs` and checks the animation loop.
