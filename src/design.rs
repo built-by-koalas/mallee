@@ -170,6 +170,18 @@ fn marks(html: &str) -> Vec<String> {
     tags(html).iter().filter_map(|t| attr(&html[t.start..t.end], "data-c").map(str::to_string)).collect()
 }
 
+/// Each comment mark a design's elements carry, with the frame it is in (none outside every frame).
+fn framed_marks(html: &str) -> Vec<(String, String)> {
+    let (mut inside, mut out) = (Vec::<(usize, String)>::new(), vec![]);
+    for t in tags(html) {
+        let tag = &html[t.start..t.end];
+        inside.retain(|(d, _)| *d < t.depth);
+        if let Some(f) = attr(tag, "data-frame") { inside.push((t.depth, f.to_string())); }
+        if let Some(m) = attr(tag, "data-c") { out.push((inside.last().map(|f| f.1.clone()).unwrap_or_default(), m.to_string())); }
+    }
+    out
+}
+
 /// The repository's designs folder (in its git folder), else None outside git.
 pub fn repo_dir_in(dir: &Path) -> Option<PathBuf> {
     crate::notes::repo_dir_in(dir)?.parent().map(|g| g.join("mallee-designs"))
@@ -324,6 +336,16 @@ impl Designs {
         Ok(id)
     }
 
+    /// An answer to open comment `id` of `slug`: a comment on the same element, so in its thread (the
+    /// comments sharing a mark). The design is not touched; a detached thread can still be answered.
+    pub fn reply(&mut self, slug: &str, id: i64, text: &str, by: &str) -> Result<i64, String> {
+        // one statement: a comment resolved, or a design taken away, meanwhile is not answered
+        let n = self.db.execute("INSERT INTO comments(slug, frame, mark, text, by, at) SELECT slug, frame, mark, ?3, ?4, ?5 FROM comments
+            WHERE id = ?1 AND slug = ?2 AND resolved = 0 AND EXISTS(SELECT 1 FROM designs WHERE slug = ?2 AND deleted = 0)", params![id, slug, text, by, now()]).map_err(|e| e.to_string())?;
+        if n == 0 { return Err(format!("{slug} has no open comment {id}: mallee design comments {slug}")); }
+        Ok(self.db.last_insert_rowid())
+    }
+
     pub fn resolve(&mut self, id: i64) -> Result<(), String> {
         let n = self.db.execute("UPDATE comments SET resolved = 1 WHERE id = ?1 AND resolved = 0", [id]).map_err(|e| e.to_string())?;
         if n == 0 { Err(format!("no open comment {id}")) } else { Ok(()) }
@@ -335,12 +357,101 @@ impl Designs {
         let rows = q.query_map([slug], |r| Ok(Comment { id: r.get(0)?, slug: r.get(1)?, frame: r.get(2)?, mark: r.get(3)?, text: r.get(4)?, by: r.get(5)?, at: r.get(6)?, detached: false }))
             .map_err(|e| e.to_string())?;
         let mut out: Vec<Comment> = rows.flatten().collect();
-        let mut seen: Vec<(String, Vec<String>)> = vec![];
+        // on its frame: a mark copied to another frame does not keep it attached
+        let mut seen: Vec<(String, Vec<(String, String)>)> = vec![];
         for c in &mut out {
-            if !seen.iter().any(|(s, _)| *s == c.slug) { seen.push((c.slug.clone(), get(&self.db, &c.slug)?.map(|d| marks(&d.html)).unwrap_or_default())); }
-            c.detached = !seen.iter().any(|(s, m)| *s == c.slug && m.contains(&c.mark));
+            if !seen.iter().any(|(s, _)| *s == c.slug) { seen.push((c.slug.clone(), get(&self.db, &c.slug)?.map(|d| framed_marks(&d.html)).unwrap_or_default())); }
+            c.detached = !seen.iter().any(|(s, m)| *s == c.slug && m.iter().any(|(f, k)| *f == c.frame && *k == c.mark));
         }
         Ok(out)
+    }
+}
+
+/// What an agent is told at its start, as of notes: the repository's designs, their files and open threads.
+pub fn index_here() -> String {
+    let Some(dir) = repo_dir_in(Path::new(".")).filter(|d| d.join("designs.db").exists()) else { return String::new() };
+    let Ok(designs) = Designs::open(&dir) else { return String::new() };
+    let (Ok(all), Ok(open)) = (designs.list(), designs.comments(None)) else { return String::new() };
+    if all.is_empty() { return String::new(); }
+    let mut out = String::from("Designs in this repository (plain HTML and CSS: edit the file itself; `mallee design comments <name>` reads the open comments by thread, `mallee design reply <name> <id> \"<text>\"` answers one):\n");
+    for d in all.iter().take(30) {
+        // comments, not threads, as notes count them: an answer in a thread already open counts too
+        let said = match open.iter().filter(|c| c.slug == d.slug).count() { 0 => String::new(), 1 => ", 1 open comment".into(), n => format!(", {n} open comments") };
+        out.push_str(&format!("- {} — {} (v{}, {} by {}{said})\n", d.slug, designs.file(&d.slug).display(), d.version, crate::notes::ago(d.at), d.by));
+    }
+    out
+}
+
+/// Comments as threads: those on one element of a frame (a mark copied to another frame is another),
+/// in the order each was first said.
+fn threads(comments: &[Comment]) -> Vec<Vec<&Comment>> {
+    let mut out: Vec<Vec<&Comment>> = vec![];
+    for c in comments {
+        match out.iter_mut().find(|t| (&t[0].slug, &t[0].frame, &t[0].mark) == (&c.slug, &c.frame, &c.mark)) {
+            Some(t) => t.push(c),
+            None => out.push(vec![c]),
+        }
+    }
+    out
+}
+
+const HELP: &str = "mallee design [list] [--json]                   the designs here
+mallee design path <name>                       its .mled file, the one to edit (taken in as a new version when next opened)
+mallee design comments [<name>] [--json]        the open threads, on one design or all: each comment's id, who said it, on what
+mallee design reply <name> <comment> <text…> [--by <who>]   an answer in that comment's thread
+
+A design is a .mled file of plain HTML and CSS, kept in the repository's git folder, shared by its worktrees.";
+
+/// mallee design …
+pub fn run(args: &[String]) -> Result<(), String> {
+    use crate::notes::{ago, print, take, writer};
+    if matches!(args.first().map(String::as_str), Some("--help" | "-h" | "help")) {
+        println!("{HELP}");
+        return Ok(());
+    }
+    let mut args = args.to_vec();
+    let json = args.iter().any(|a| a == "--json");
+    args.retain(|a| a != "--json");
+    let by = take(&mut args, "--by").unwrap_or_else(writer);
+    let dir = repo_dir_in(Path::new(".")).ok_or("not in a git repository: designs are kept in one")?;
+    let mut designs = Designs::open(&dir)?;
+    match args.first().map(String::as_str) {
+        None | Some("list") => {
+            let all = designs.list()?;
+            if json { print(&all.iter().map(|d| serde_json::json!({"slug": d.slug, "version": d.version, "by": d.by, "at": d.at, "file": designs.file(&d.slug)})).collect::<Vec<_>>()); return Ok(()); }
+            if all.is_empty() { println!("no designs here yet: write one at mallee design path <name>\n\n{HELP}"); }
+            for d in all { println!("{}  v{}  {} by {}", d.slug, d.version, ago(d.at), d.by); }
+            Ok(())
+        }
+        Some("path") => {
+            let slug = checked(args.get(1).ok_or(HELP)?)?;
+            println!("{}", designs.file(slug).display());
+            Ok(())
+        }
+        Some("comments") => {
+            let slug = args.get(1).map(String::as_str);
+            if let Some(s) = slug && designs.read(s)?.is_none() { return Err(format!("no design {s}: mallee design lists them")); }
+            let mut open = designs.comments(slug)?;
+            // a design taken away keeps its comments in the database, not here
+            let live: Vec<String> = designs.list()?.into_iter().map(|d| d.slug).collect();
+            open.retain(|c| live.contains(&c.slug));
+            if json { print(&open); return Ok(()); }
+            if open.is_empty() { println!("no open comments"); }
+            for said in threads(&open) {
+                let (c, gone) = (said[0], if said[0].detached { ", its element gone" } else { "" });
+                println!("{}  frame {}  on data-c=\"{}\"{gone}", c.slug, c.frame, c.mark);
+                for c in said { println!("  [{}] {} ({}): {}", c.id, c.by, ago(c.at), c.text); }
+            }
+            Ok(())
+        }
+        Some("reply") => {
+            let (slug, id) = (args.get(1).cloned().ok_or(HELP)?, args.get(2).and_then(|i| i.parse().ok()).ok_or(HELP)?);
+            let text = args.get(3..).map(|t| t.join(" ")).unwrap_or_default();
+            if text.trim().is_empty() { return Err(HELP.into()); }
+            println!("comment {}", designs.reply(&slug, id, &text, &by)?);
+            Ok(())
+        }
+        _ => Err(HELP.into()),
     }
 }
 
@@ -443,7 +554,14 @@ mod tests {
         assert_eq!(cs.iter().map(|c| (c.id, c.mark.clone(), c.detached)).collect::<Vec<_>>(),
             vec![(a, format!("c{a}"), false), (b, format!("c{a}"), false), (br, format!("c{br}"), false)]);
 
-        // an agent rewrites the heading: its comments stay on the frame, detached
+        // the marked heading copied into the other frame: still attached on home, as it is still there
+        let html = std::fs::read_to_string(s.file("home")).unwrap();
+        let h1 = &html[html.find("<h1").unwrap()..html.find("</h1>").unwrap() + 5];
+        std::fs::write(s.file("home"), html.replace("<p>quiet</p>", &format!("<p>quiet</p>{h1}"))).unwrap();
+        let s = Designs::open(d.path()).unwrap();
+        assert!(s.comments(Some("home")).unwrap().iter().all(|c| !c.detached));
+
+        // an agent rewrites the heading on home: its comments stay on the frame, detached, though the copy keeps the mark
         let html = std::fs::read_to_string(s.file("home")).unwrap();
         let cut = html.find("<h1").unwrap()..html.find("</h1>").unwrap() + 5;
         std::fs::write(s.file("home"), format!("{}<h2>Hi</h2>{}", &html[..cut.start], &html[cut.end..])).unwrap();
@@ -452,6 +570,23 @@ mod tests {
         assert_eq!(cs.iter().map(|c| (c.frame.as_str(), c.detached)).collect::<Vec<_>>(), vec![("home", true), ("home", true), ("home", false)]);
         s.resolve(a).unwrap();
         assert_eq!(s.comments(None).unwrap().len(), 2);
+
+        // a reply joins its comment's thread, detached or not, and leaves the design alone
+        let v = s.read("home").unwrap().unwrap().version;
+        let r = s.reply("home", b, "made it bigger", "claude").unwrap();
+        let ids = |cs: &[Comment]| threads(cs).iter().map(|t| t.iter().map(|c| c.id).collect()).collect::<Vec<Vec<i64>>>();
+        assert_eq!(ids(&s.comments(Some("home")).unwrap()), vec![vec![b, r], vec![br]]);
+        // the same mark on another frame (an element copied there) is a thread of its own
+        let copied = Comment { frame: "settings".into(), ..s.comments(Some("home")).unwrap()[0].clone() };
+        assert_eq!(threads(&[s.comments(Some("home")).unwrap()[0].clone(), copied]).len(), 2);
+        let on = s.comments(Some("home")).unwrap().into_iter().find(|c| c.id == r).unwrap();
+        assert_eq!((on.frame.as_str(), on.mark, on.detached), ("home", format!("c{a}"), true));
+        assert_eq!(s.read("home").unwrap().unwrap().version, v);
+        assert!(s.reply("home", a, "resolved already", "claude").is_err());
+        assert!(s.reply("other", br, "wrong design", "claude").is_err());
+        std::fs::remove_file(s.file("home")).unwrap();
+        let mut s = Designs::open(d.path()).unwrap();
+        assert!(s.reply("home", br, "its design is gone", "claude").is_err());
     }
 
     #[test]

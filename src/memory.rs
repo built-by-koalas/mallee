@@ -128,6 +128,8 @@ pub fn here() -> String {
     let said = if facts.is_empty() { THREADS.to_string() } else { format!("{facts}\n{THREADS}") };
     let notes = crate::notes::index_here();
     let said = if notes.is_empty() { said } else { format!("{said}\n{notes}") };
+    let designs = crate::design::index_here();
+    let said = if designs.is_empty() { said } else { format!("{said}\n{designs}") };
     // an agent mallee started: the person reads code in mallee's review beside it, which it can move
     if crate::mux::here().is_empty() { said } else { format!("{said}\n{TOOLS}\n{SERVERS}\n{LAYOUT}\nWhen asked to rename a worktree in Mallee, use `mallee worktree rename [<worktree>] <display-name>` (quote spaces, omit worktree for current). This changes only its label. Check `mallee worktrees --json` for names and paths.\n{SHOW}") }
 }
