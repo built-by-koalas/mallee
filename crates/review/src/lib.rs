@@ -592,6 +592,12 @@ impl Reviews {
         repo.read(&repo.slug_for(self.review.as_deref())?)?.fix_prompt(ids)
     }
 
+    /// What an agent is told to give the change a first pass with, to hand it.
+    pub fn pass(&self) -> Result<String> {
+        let (repo, _) = self.engine()?;
+        repo.read(&repo.slug_for(self.review.as_deref())?)?.pass_prompt()
+    }
+
     /// The diff behind a claimed fix, as printed.
     pub fn evidence(&self, id: &str) -> Result<String> {
         let (repo, _) = self.engine()?;

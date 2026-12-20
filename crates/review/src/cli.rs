@@ -15,6 +15,7 @@ pub const HELP: &str = "mallee review [-t REVIEW] <verb> …   code review, kept
       [--severity blocker|major|minor|nit] [--for WHO] [--check CMD] [--suggest TEXT] WORDS
   reply ID -m WORDS · address ID -m WHAT CHANGED · wontfix ID -m WHY · retype ID TYPE
   resolve ID · reopen ID [-m WHY] · apply ID · check ID · evidence ID · fix [ID…]
+  pass [AGENT [--model M …]]      an agent's first pass: it files findings before you look (started with mallee sub)
   read FILE · summary -m WORDS · gate NAME pass|warn|fail [-m WHY] · verdict approve|changes|comment
   rules · learn RULE [--path GLOB] · pull · submit
   path                            the reading path
@@ -77,6 +78,7 @@ pub fn run(root: &Path, args: &[String], agent: bool, input: impl FnOnce() -> St
         "check" => on.check(&a.first("check needs a finding")?)?,
         "evidence" => on.evidence(&a.first("evidence needs a finding")?)?,
         "retype" => { let id = a.first("retype needs a finding")?; on.retype(&id, &a.first("retype needs a type")?)? }
+        "pass" => on.pass()?,
         "fix" => on.fix(&a.0.iter().map(String::as_str).collect::<Vec<_>>())?,
         "read" => on.read(&a.first("read needs a file")?)?,
         "summary" => on.set_summary(&a.words())?,
