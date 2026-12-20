@@ -165,6 +165,44 @@ of SHA-256 in lowercase hex over the previous checkpoint's ASCII text (empty at 
 a zero byte, the ID, a zero byte and the raw body. This catches an accidental rollback followed
 by new writes. It cannot authenticate a relay.
 
+### Offline clients
+
+Each machine keeps a separate `client.db` beside `relay.db`. Start with a fresh data directory
+if you tested a build from before checkpoints. Use a distinct log ID for each stream across
+relays. The caller supplies a stable, unique ID for each post. The CLI reserves `-h` and
+`--help` for help.
+
+| Command | Does |
+| --- | --- |
+| `mallee relay queue <log> <id>` | Read raw bytes from stdin and save them locally, even when offline. Reuse the same ID only to retry the same bytes. |
+| `mallee relay sync <log> --stdio` | Connect stdin to the relay's stdout and stdout to its stdin. Catch up, send queued events in order, then exit. Run it again on reconnect. |
+| `mallee relay read <log>` | Read the committed local copy offline as `event` and `end` lines. Pending posts have no sequence yet. |
+
+Sync checks the greeting before sending. It removes a queued post in the same transaction
+that saves its matching replay. After an interruption, the next sync resumes at the last
+contiguous local sequence, checking the history there before sending. A gap, different
+history or shorter relay log stops sync. Keep the database and check the relay before retrying.
+An ID conflict leaves the post queued and blocks later sends on that log. There is no command
+to discard pending data. Use fresh log and event IDs for the next experiment.
+
+Try both ends locally in a disposable data directory. The pipe carries replies and the
+FIFO carries requests. For SSH, replace the command before `<"$d/requests"` with
+`ssh -T host mallee relay serve --stdio` on a private test host. That host uses its own
+data directory. Set a scratch `XDG_DATA_HOME` in the remote command to isolate it too.
+
+```sh
+(
+  set -eu
+  d=$(mktemp -d)
+  trap 'rm -rf "${d:?}"' EXIT
+  export XDG_DATA_HOME="$d"
+  mkfifo "$d/requests"
+  printf demo | mallee relay queue sample first
+  mallee relay serve --stdio <"$d/requests" | mallee relay sync sample --stdio >"$d/requests"
+  mallee relay read sample
+)
+```
+
 ## Settings
 
 | Command | Does |

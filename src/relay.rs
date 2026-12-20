@@ -1,18 +1,30 @@
 //! A relay connection carries only ordered bytes. No agent session, repository or network listener.
 use base64::{Engine, engine::general_purpose::STANDARD};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use rustix::fs::{Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 
+mod client;
+
 const HELP: &str = "mallee relay serve --stdio
+mallee relay queue <log> <id>     queue raw bytes from stdin
+mallee relay sync <log> --stdio   exchange JSON lines with a relay until caught up
+mallee relay read <log>           read the local committed copy
+Log and event IDs must be 1–128 visible ASCII characters without spaces.
 Experimental. No authentication or encryption. Use synthetic data only.";
 const VERSION: u8 = 1;
 const MAX_BODY: usize = 64 * 1024;
 const MAX_FRAME: u64 = 96 * 1024; // base64 plus the JSON envelope, including the newline
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Hello {
+    relay: u8,
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 enum Request {
     Append {
@@ -28,8 +40,8 @@ enum Request {
     },
 }
 
-#[derive(Serialize)]
-#[serde(tag = "op", rename_all = "lowercase")]
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 enum Reply {
     Stored { log: String, id: String, seq: i64 },
     Event { log: String, id: String, seq: i64, body: String },
@@ -79,6 +91,12 @@ fn checkpoint(db: &Connection, log: &str, seq: i64) -> rusqlite::Result<Option<S
 /// The write lock covers lookup and sequence assignment. Only a committed event gets a receipt.
 fn append(db: &mut Connection, log: &str, id: &str, body: &[u8]) -> rusqlite::Result<Option<i64>> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let seq = record(&tx, log, id, body)?;
+    tx.commit()?;
+    Ok(seq)
+}
+
+fn record(tx: &Transaction<'_>, log: &str, id: &str, body: &[u8]) -> rusqlite::Result<Option<i64>> {
     let prior = tx
         .query_row("SELECT seq, body = ?3 FROM events WHERE log = ?1 AND id = ?2", params![log, id, body], |r| {
             Ok((r.get(0)?, r.get::<_, bool>(1)?))
@@ -87,15 +105,14 @@ fn append(db: &mut Connection, log: &str, id: &str, body: &[u8]) -> rusqlite::Re
     if let Some((seq, same)) = prior {
         return Ok(same.then_some(seq));
     }
-    let seq = head(&tx, log)? + 1;
+    let seq = head(tx, log)? + 1;
     // A restored relay can reuse a sequence, even with the same last event but a different prefix.
-    let previous = checkpoint(&tx, log, seq - 1)?.unwrap_or_default();
+    let previous = checkpoint(tx, log, seq - 1)?.unwrap_or_default();
     let digest = crate::notes::hash(&[previous.as_bytes(), b"\0", id.as_bytes(), b"\0", body].concat());
     tx.execute(
         "INSERT INTO events(log, seq, id, body, digest) VALUES (?1, ?2, ?3, ?4, ?5)",
         params![log, seq, id, body, digest],
     )?;
-    tx.commit()?;
     Ok(Some(seq))
 }
 
@@ -157,7 +174,7 @@ fn replay(
 }
 
 fn serve(db: &mut Connection, input: &mut impl BufRead, out: &mut impl Write) -> Result<(), String> {
-    send(out, &serde_json::json!({"relay": VERSION}))?;
+    send(out, &Hello { relay: VERSION })?;
     while let Some(bytes) = line(input)? {
         let reply = match frame(&bytes) {
             Some(Request::Append { log, id, body }) if valid(&log) && valid(&id) => {
@@ -189,6 +206,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["serve", "--stdio"] => serve(&mut open("relay.db")?, &mut io::stdin().lock(), &mut io::stdout().lock()),
+        ["queue" | "sync" | "read", log, ..] if !valid(log) => Err(format!("invalid relay log ID\n{HELP}")),
+        ["queue", _, id] if !valid(id) => Err(format!("invalid relay event ID\n{HELP}")),
+        ["queue", log, id] => client::queue(log, id, io::stdin().lock()),
+        ["sync", log, "--stdio"] => client::sync(log, &mut io::stdin().lock(), &mut io::stdout().lock()),
+        ["read", log] => replay(&open("client.db")?, log.to_string(), 0, None, &mut io::stdout().lock()),
         _ => Err(HELP.into()),
     }
 }
