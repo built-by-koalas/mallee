@@ -480,7 +480,7 @@ fn value_text(v: Option<&Value>) -> String {
 pub(crate) struct Ctx {
     pub turns: Turns,
     pub calls: HashMap<String, usize>,
-    // A paged read can see the result before it reads the page containing the call.
+    // Unnumbered results await an older page. Numbered edits await a result in the live tail.
     unmatched: Option<HashMap<String, Turn>>,
     subs: Vec<usize>,
     /// each question asked, by the id the agent gave its asking, where it is among the turns
@@ -926,11 +926,17 @@ impl Follower {
                     _ => {}
                 }
             }
-            let changes = if self.conv.agent == "pi" {
+            let mut changes = if self.conv.agent == "pi" {
                 pi::changes(&self.conv.file, ctx)
             } else {
                 ctx.changes(ctx.turns.len())
             };
+            if offset != self.tail.offset && let Some(pages) = &mut ctx.unmatched {
+                let completed = pages.extract_if(|_, t| t.n != 0 && !t.status.is_empty());
+                let count = changes.len();
+                changes.extend(completed.map(|(_, t)| t));
+                if changes.len() != count { changes.sort_by_key(|t| t.n); }
+            }
             let keep = if self.tail.offset < offset {
                 Some(0)
             } else {
@@ -997,11 +1003,18 @@ fn read_page(c: &Conversation, end: u64, bytes: u64, below: u64, unmatched: &mut
         "agy" => agy::link(c, &mut ctx),
         _ => {}
     }
-    if start > 0 { *unmatched = ctx.unmatched; }
     let mut turns = ctx.turns.into_vec();
     let from = below.saturating_sub(turns.len() as u64);
     for (i, t) in turns.iter_mut().enumerate() {
         t.n = from + i as u64;
+    }
+    if let Some(mut pages) = ctx.unmatched {
+        if start == 0 { pages.retain(|_, t| t.n != 0); }
+        for (id, i) in ctx.calls {
+            let t = &turns[i];
+            if t.status.is_empty() && t.is_edit() { pages.insert(id, t.clone()); }
+        }
+        if start > 0 || !pages.is_empty() { *unmatched = Some(pages); }
     }
     (turns, (start > 0).then_some(start))
 }
@@ -1382,14 +1395,15 @@ mod tests {
 
     #[test]
     fn paged_edits_keep_their_rejection_or_recorded_hunks() {
+        use std::io::Write;
         let file = std::env::temp_dir().join(format!("mallee-paged-edits-{}.jsonl", std::process::id()));
         let call = |id: &str| json!({"type":"tool_use","name":"Edit","id":id,"input":{"file_path":id,"old_string":"a","new_string":"b"}});
-        let calls = json!({"type":"assistant","message":{"content":[call("declined"),call("applied"),call("pending")]}});
-        let ok = json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"applied","content":"ok"}]},
+        let calls = json!({"type":"assistant","message":{"content":[call("declined"),call("applied"),call("late"),call("pending")]}});
+        let ok = |id: &str| json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":id,"content":"ok"}]},
             "toolUseResult":{"structuredPatch":[{"oldStart":1,"oldLines":1,"newStart":1,"newLines":1,"lines":["-a","+b"]}]}});
-        let no = json!({"type":"user","toolUseResult":"User rejected tool use","message":{"content":[
-            {"type":"tool_result","tool_use_id":"declined","is_error":true,"content":"declined"}]}});
-        let tail = format!("{ok}\n{no}\n");
+        let no = |id: &str| json!({"type":"user","toolUseResult":"User rejected tool use","message":{"content":[
+            {"type":"tool_result","tool_use_id":id,"is_error":true,"content":"declined"}]}});
+        let tail = format!("{}\n{}\n", ok("applied"), no("declined"));
         std::fs::write(&file, format!("{calls}\n{tail}")).unwrap();
         let c = Conversation { agent: "claude", file, ..Default::default() };
         let (mut f, start) = Follower::from_end(c.clone(), tail.len() as u64);
@@ -1398,7 +1412,18 @@ mod tests {
         assert_eq!(older[0].status, "rejected");
         assert_eq!(older[1].status, "ok");
         assert_eq!(older[1].patch, "@@ -1,1 +1,1 @@\n-a\n+b");
-        assert!(older[2].status.is_empty());
+        assert!(older[2..].iter().all(|t| t.status.is_empty()));
+        // A call can be paged into view before its result is appended to the live tail.
+        let mut log = std::fs::OpenOptions::new().append(true).open(&c.file).unwrap();
+        writeln!(log, "{}\n{}", no("pending"), ok("late")).unwrap();
+        let updated = f.changes();
+        assert_eq!(updated.len(), 2);
+        assert_eq!(updated[0].n, older[2].n);
+        assert_eq!(updated[0].status, "ok");
+        assert_eq!(updated[0].patch, older[1].patch);
+        assert_eq!(updated[1].n, older[3].n);
+        assert_eq!(updated[1].status, "rejected");
+        assert!(f.changes().is_empty());
         std::fs::remove_file(c.file).unwrap();
     }
 

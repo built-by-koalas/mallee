@@ -57,6 +57,11 @@ pub struct Turn {
 }
 
 impl Turn {
+    pub fn is_edit(&self) -> bool {
+        matches!(self.kind.as_str(), "tool" | "did")
+            && (!self.patch.is_empty() || !self.wrote.is_empty() || self.text.starts_with("Edited ") || self.text.starts_with("Wrote "))
+    }
+
     /// The full command where recorded, otherwise the one-line tool description.
     pub fn shell_command(&self) -> Option<&str> {
         if !matches!(self.kind.as_str(), "tool" | "did") { return None; }
