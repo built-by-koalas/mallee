@@ -817,6 +817,11 @@ impl Follower {
         (f, Some(start))
     }
 
+    /// The name the agent gave the conversation (claude's ai-title), or you did: "" while it has none.
+    pub fn title(&self) -> &str {
+        &self.tail.ctx.title
+    }
+
     /// New turns and edits to earlier ones, in their original order.
     pub fn changes(&mut self) -> Vec<Turn> {
         if let Some(line) = self.line {

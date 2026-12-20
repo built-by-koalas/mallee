@@ -29,6 +29,8 @@ pub enum Msg {
     InboxAnswered(String, Result<String, String>),
     /// turns of the conversation followed under this epoch
     Turns(u64, Vec<Turn>),
+    /// the name the agent gave the conversation followed under this epoch
+    Named(u64, String),
     /// a part of a long transcript before what is read of it (none at first), and where it begins
     Earlier(u64, Vec<Turn>, Option<u64>),
     /// words looked for in the part of a long transcript not read yet: whether they are there (read
@@ -810,11 +812,18 @@ fn follow(epoch: u64, conv: Conversation, mut earlier_of: Option<(String, String
             readers::Follower::new(conv)
         };
         let mut first = true;
+        let mut named = String::new();
         while !stopped.load(Ordering::Relaxed) {
             if first {
                 trace("reading");
             }
             let fresh = follower.changes();
+            if follower.title() != named {
+                named = follower.title().to_string();
+                if tx.send(Msg::Named(epoch, named.clone())).is_err() {
+                    return;
+                }
+            }
             if first {
                 trace(&format!("read {} turns", fresh.len()));
             }
@@ -1007,6 +1016,8 @@ pub struct Session {
     pub starting: Option<Starting>,
     pub warm: Option<Warm>,
     pub conv: Option<Conversation>,
+    /// the name its agent gave the conversation ("" none yet): what names its tab
+    pub named: String,
     /// switched to another agent: it is started with the next thing said
     pub hand_next: Option<Hand>,
     /// an agent is being started (or reads what it was handed) since then: the baton runs
@@ -1365,6 +1376,7 @@ impl Session {
             starting: None,
             warm: None,
             conv: None,
+            named: String::new(),
             hand_next: None,
             hand_started: None,
             agents: Vec::new(),
@@ -1483,6 +1495,7 @@ impl Session {
                     self.live = old.into_iter().chain(whole).collect();
                 }
             }
+            Msg::Named(e, name) if e == epoch => self.named = name,
             Msg::Earlier(e, turns, from) if e == epoch => {
                 trace(&format!("read {} turns before, more: {}", turns.len(), from.is_some()));
                 let below = turns.first().map(|t| t.n).or(self.unread.map(|u| u.1)).unwrap_or(readers::FROM_END + 1);
@@ -1794,6 +1807,7 @@ impl Session {
         // taken up afresh (mallee started again, or joined it): what came before a handoff it began with is
         // read back by the follower, after its own turns, each agent's with the band it changed hands on
         let earlier_of = self.before.is_empty().then(|| (self.agent.clone(), self.root.to_string_lossy().into_owned()));
+        self.named.clear();
         self.follower = Some(follow(epoch, head.conv.clone(), earlier_of, self.tx.clone(), self.preview));
         self.conv = Some(head.conv);
     }
@@ -1968,6 +1982,7 @@ impl Session {
         self.dirty = true;
         self.unfollow();
         self.conv = None;
+        self.named.clear();
         let mut t = self.target.lock().unwrap();
         t.epoch += 1;
         t.pane = pane;
@@ -2535,6 +2550,17 @@ pub fn model_name(m: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_agents_name_for_the_conversation_is_kept_and_a_stale_one_is_not() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new("/x".into(), "claude".into(), Default::default(), tx, rx);
+        let e = s.target().epoch;
+        s.take(Msg::Named(e + 1, "an old conversation".into()));
+        assert_eq!(s.named, "");
+        s.take(Msg::Named(e, "Mallee issue #11".into()));
+        assert_eq!(s.named, "Mallee issue #11");
+    }
 
     #[test]
     fn claudes_plan_for_review_shows_from_its_last_write_until_it_is_started() {

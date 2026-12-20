@@ -5724,7 +5724,10 @@ fn reload_shell_keys(old: &keys::Keys, next: &keys::Keys) -> Result<(), String> 
 fn tab_label(app: &App, state: &str, subs: &[&str]) -> String {
     let mut label = match state { "blocked" => "? ", "working" => "◌ ", "done" => "✓ ", _ => "" }.to_owned();
     if !subs.is_empty() { label.push_str(&format!("↳{} ", subs.len())); }
-    if let Some(task) = view::conversation_title(app) {
+    // the agent's own name for the conversation ("Mallee issue #11") over the first words it was given,
+    // which a lead's task opens the same way each time ("You are the lead on ONE …")
+    let named = Some(app.session.named.trim()).filter(|n| !n.is_empty());
+    if let Some(task) = named.or_else(|| view::conversation_title(app)) {
         label.extend(task.chars().filter(|c| !c.is_control()).take(64));
     } else if app.is_koala() {
         label.push_str("Mallee");
