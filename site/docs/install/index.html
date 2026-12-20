@@ -54,7 +54,7 @@
 </tr>
 </tbody>
 </table>
-<p>Check it with <code>shasum -a 256 -c mallee-*.sha256</code>, then <code>chmod +x</code> it and move it onto your PATH as <code>mallee</code>.</p>
+<p>Check it with <code>shasum -a 256 -c mallee-*.sha256</code>, then <code>chmod +x</code> it and move it onto your PATH as <code>mallee</code>. On macOS, a file downloaded in a browser is quarantined because the builds aren't signed by Apple yet; clear that with <code>xattr -d com.apple.quarantine mallee-macos-*</code>. The install script doesn't need this.</p>
 <p><strong>Debian, Ubuntu, Fedora.</strong> The same names with <code>.deb</code> or <code>.rpm</code> on the end. After checking the checksum:</p>
 <pre><code class="language-sh">sudo apt install ./mallee-linux-$(uname -m).deb    # Debian, Ubuntu
 sudo dnf install ./mallee-linux-$(uname -m).rpm    # Fedora

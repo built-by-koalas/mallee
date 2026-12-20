@@ -32,7 +32,7 @@ If `~/.local/bin` isn't on your PATH, the script prints the line to add to `~/.z
 | macOS | `mallee-macos-aarch64` | `mallee-macos-x86_64` |
 | Linux | `mallee-linux-aarch64` | `mallee-linux-x86_64` |
 
-Check it with `shasum -a 256 -c mallee-*.sha256`, then `chmod +x` it and move it onto your PATH as `mallee`.
+Check it with `shasum -a 256 -c mallee-*.sha256`, then `chmod +x` it and move it onto your PATH as `mallee`. On macOS, a file downloaded in a browser is quarantined because the builds aren't signed by Apple yet; clear that with `xattr -d com.apple.quarantine mallee-macos-*`. The install script doesn't need this.
 
 **Debian, Ubuntu, Fedora.** The same names with `.deb` or `.rpm` on the end. After checking the checksum:
 
