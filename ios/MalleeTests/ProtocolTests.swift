@@ -70,6 +70,62 @@ private func stateOf(_ target: KoalaTarget, busy: Bool = false, asks: Question? 
                         doing: "", asks: asks, conv: target.conv, pane: target.pane, model: "", effort: ""))
 }
 
+@Test func helperMetadataAcceptsExactNamesAndLegacyPaneIDsOnly() throws {
+    let old = #"[{"name":"repo","windows":[{"agent":"codex","machine":"box","pane":"%42","working":true,"inbox":{"prompt":"old","options":["Allow"]}}]}]"#
+    let named = #"[{"windows":[{"name":"relay-tests","agent":"codex","machine":"box","since":100,"pane":"%42"}]}]"#
+    let changed = #"[{"windows":[{"name":"relay-qa","agent":"codex","machine":"box","since":100,"pane":"%42"},{"name":"relay-tests","agent":"pi","machine":"fedora","since":300,"pane":"%84"}]}]"#
+    guard case .windows(let older) = try packet(old), case .windows(let first) = try packet(named),
+          case .windows(let later) = try packet(changed) else { Issue.record("Expected step metadata"); return }
+    func step(_ key: String, at: String = "1970-01-01T00:03:20Z") -> Turn {
+        Turn(n: 1, kind: "tool", text: "Check", status: "ok", at: at, note: "mallee sub wait " + key)
+    }
+    #expect(older.first?.label == "s42")
+    #expect(first.first?.label == "relay-tests")
+    #expect(step("s42").stepDetail(in: older) == "s42 @box")
+    for key in ["relay-tests", "s42", "%42"] {
+        #expect(step(key).stepDetail(in: first) == "relay-tests @box")
+    }
+    #expect(step("relay").stepDetail(in: first) == nil)
+    #expect(step("relay-tests").stepDetail(in: first + later) == nil)
+    #expect(step("relay-tests").stepDetail(in: later) == nil)
+    #expect(step("s42").stepDetail(in: later) == "relay-qa @box")
+    #expect(step("relay-tests", at: "1970-01-01T00:06:40.100Z").stepDetail(in: later) == "relay-tests @fedora")
+    let start = Turn(n: 1, kind: "tool", text: "Start", status: "", at: "", note: "mallee sub start codex --name relay-tests --on box task")
+    #expect(start.stepDetail(in: []) == "relay-tests @box")
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func renamingCannotRouteAnAnswerByName() async throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let wire = MemoryTransport()
+    let chat = Chat(defaults: defaults) { wire }
+    defer { chat.suspend() }
+    chat.connect(to: Machine(host: "test.invalid", user: "tester"))
+    try chat.receive(packet(#"{"connect":1,"koala":1,"sessions":true}"#))
+    try chat.receive(.opened)
+    try chat.receive(.koalas([row(live, current: true), row(other)]))
+    try chat.receive(.reply(2, nil))
+    let ask = Question(text: "Which?", options: ["A","B"], notes: [], multi: false, ticked: [],
+                       tabs: [], tab: 0, custom: false, write_in: nil, request: "request-7")
+    try chat.receive(stateOf(live, asks: ask))
+    try chat.receive(packet(#"[{"windows":[{"name":"relay-tests","pane":"%4","agent":"claude"}]}]"#))
+    try chat.receive(packet(#"[{"windows":[{"name":"relay-tests","pane":"%5","agent":"pi"}]}]"#))
+    #expect(chat.koalas.map(\.target) == [live, other])
+    var stale = ask
+    stale.request = "request-6"
+    chat.answer(stale, target: live, choices: [1])
+    chat.answer(ask, target: other, choices: [1])
+    #expect(!chat.answering)
+    chat.answer(ask, target: live, choices: [2])
+    #expect(chat.answering)
+    var reader = wire.outgoing.stream.makeAsyncIterator()
+    _ = try #require(await reader.next()) // ping
+    _ = try #require(await reader.next()) // select
+    let reply = try #require(await reader.next())
+    try assertJSON(reply, #"{"id":3,"method":"answer","params":{"n":[2],"question":{"custom":false,"multi":false,"notes":[],"options":["A","B"],"request":"request-7","tab":0,"tabs":[],"text":"Which?","ticked":[]},"target":{"agent":"claude","conv":"live","pane":"%4","pid":42}}}"#)
+}
+
 @Test func conversationTitlesArePresentationOnly() throws {
     #expect(row(live).displayTitle == "koala")
     func named(_ title: String, _ target: KoalaTarget) -> Koala {

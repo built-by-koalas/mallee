@@ -38,7 +38,8 @@ struct Steps: View {
                         default: .done
                         }
                         let title = turn.text.isEmpty ? turn.subject ?? turn.name ?? turn.kind : turn.text
-                        row(title, status: status, detail: turn.name == title ? nil : turn.name)
+                        let detail = turn.stepDetail(in: chat.windows)
+                        row(title, status: status, detail: detail == title ? nil : detail)
                     }
                     if live {
                         if let doing = chat.session?.doing, !doing.isEmpty, exchange.steps.last?.text != doing {

@@ -6,6 +6,23 @@ struct Greeting: Decodable {
     let sessions: Bool?
 }
 
+// Older streams can send window metadata for a sub command in the transcript.
+// These are never selectable chats or destinations for an answer.
+struct Worktree: Decodable {
+    let windows: [Window]
+
+    struct Window: Decodable, Equatable {
+        let name: String?
+        let agent: String
+        let pane: String?
+        let machine: String?
+        let since: TimeInterval?
+
+        var id: String? { pane.flatMap { $0.isEmpty ? nil : "s" + $0.drop(while: { $0 == "%" }) } }
+        var label: String { name.flatMap { $0.isEmpty ? nil : $0 } ?? id ?? agent }
+    }
+}
+
 struct KoalaTarget: Codable, Hashable {
     let pane: String
     let pid: UInt32
@@ -129,11 +146,18 @@ enum ReconnectFailure: String { case gone, occupied }
 
 enum Packet: Decodable {
     case greeting(Greeting), agents([Agent]), koalas([Koala]), opened, state(SessionState), reset(Int), turn(Turn)
+    case windows([Worktree.Window])
     case reply(Int, String?, withdrawn: Bool = false, code: ReconnectFailure? = nil), failed(String), note(String), other
 
     private enum Key: CodingKey { case connect, event, agents, koalas, id, result, withdrawn, error, code, turn, before, count, text }
 
     init(from decoder: Decoder) throws {
+        if var array = try? decoder.unkeyedContainer() {
+            var windows: [Worktree.Window] = []
+            while !array.isAtEnd { windows += try array.decode(Worktree.self).windows }
+            self = .windows(windows)
+            return
+        }
         let fields = try decoder.container(keyedBy: Key.self)
         if fields.contains(.connect) {
             let greeting = try Greeting(from: decoder)
