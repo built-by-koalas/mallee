@@ -26,7 +26,7 @@ button, select { font: inherit; color: inherit; background: none; border: 0; cur
 .top .state .who { color: var(--soft); }
 .zoom { color: var(--soft); padding: 4px 8px; border-radius: 6px; font-variant-numeric: tabular-nums; }
 .zoom:hover { background: var(--tint); color: var(--text); }
-#view { position: fixed; inset: 44px 0 0 0; overflow: hidden; cursor: grab; touch-action: none;
+#view { position: fixed; inset: 44px 0 0 0; overflow: hidden; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none;
   background-image: radial-gradient(circle, var(--tint2) 1px, transparent 1.2px); }
 #view.panning { cursor: grabbing; }
 #world { position: absolute; left: 0; top: 0; transform-origin: 0 0; --z: 1; }
