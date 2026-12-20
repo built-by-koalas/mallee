@@ -56,14 +56,23 @@ pub fn numbered(t: &str) -> Option<(&str, &str)> {
 
 /// The image a reply's line is, alone on it: its path bare or in backticks, or a markdown link or image to it.
 pub fn reply_image(line: &str) -> Option<String> {
+    reply_image_path(line).filter(|p| std::path::Path::new(p).is_file())
+}
+
+/// Parse without looking on disk so the viewer can resolve a relative path in its checkout.
+pub fn reply_image_path(line: &str) -> Option<String> {
     let t = line.trim().trim_matches('`');
     let t = t.strip_suffix(')').and_then(|r| r.rsplit_once("](")).map_or(t, |(text, path)| {
         if text.trim_start_matches('!').starts_with('[') { path } else { t }
     });
-    dropped_image(t)
+    image_path(t)
 }
 
 pub fn dropped_image(text: &str) -> Option<String> {
+    image_path(text).filter(|p| std::path::Path::new(p).is_file())
+}
+
+fn image_path(text: &str) -> Option<String> {
     let t = text.trim();
     let t = t.strip_prefix('\'').and_then(|t| t.strip_suffix('\'')).or_else(|| t.strip_prefix('"').and_then(|t| t.strip_suffix('"'))).unwrap_or(t);
     let path = if let Some(uri) = t.strip_prefix("file://").filter(|u| u.starts_with('/')) {
@@ -78,7 +87,7 @@ pub fn dropped_image(text: &str) -> Option<String> {
         }
         String::from_utf8(path).ok()?
     } else { t.replace("\\ ", " ") };
-    (!path.contains('\n') && crate::readers::is_image(&path) && std::path::Path::new(&path).is_file()).then_some(path)
+    (!path.contains('\n') && crate::readers::is_image(&path)).then_some(path)
 }
 
 /// Counts in order of first use. Keep failures distinct even when a summary is clipped.
