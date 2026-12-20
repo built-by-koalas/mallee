@@ -21,7 +21,26 @@ struct Counts {
 /// with mallee's agents in it as its windows, whether its work is uncommitted, and the lines its branch
 /// added and deleted since its base.
 pub fn worktrees(root: &str) -> Vec<places::Worktree> {
-    let Ok(all) = mallee_branches::Repo::open(std::path::Path::new(root)).and_then(|r| r.worktrees()) else { return vec![] };
+    worktrees_for(root, None)
+}
+
+/// Git lists canonical paths. A conversation can run below a checkout or reach it via a symlink.
+pub fn checkout_path<'a>(cwd: &str, paths: impl Iterator<Item = &'a std::path::Path>) -> Option<&'a std::path::Path> {
+    let cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.into());
+    paths.filter(|p| cwd.starts_with(p)).max_by_key(|p| p.components().count())
+}
+
+/// The same branch totals as the worktree list for just this checkout, without its agent windows.
+pub fn checkout_status(root: &str, cwd: &str) -> Option<places::Worktree> {
+    worktrees_for(root, Some(cwd)).pop()
+}
+
+fn worktrees_for(root: &str, only: Option<&str>) -> Vec<places::Worktree> {
+    let Ok(mut all) = mallee_branches::Repo::open(std::path::Path::new(root)).and_then(|r| r.worktrees()) else { return vec![] };
+    if let Some(cwd) = only {
+        let Some(path) = checkout_path(cwd, all.iter().map(|w| w.path.as_path())).map(|p| p.to_owned()) else { return vec![] };
+        all.retain(|w| w.path == path);
+    }
     let mut heads: std::collections::HashMap<_, _> = all.iter().filter_map(|w| Some((w.branch.as_deref()?, w.head.clone()))).collect();
     // A remote base such as origin/main need not have a checkout. Resolve it once per refresh.
     for w in all.iter().filter(|w| !w.main && w.branch.is_some() && !w.base.is_empty()) {
@@ -63,7 +82,7 @@ pub fn worktrees(root: &str) -> Vec<places::Worktree> {
     let mut stats = vec![(0, Counts::default(), None); all.len()];
     let jobs = std::sync::Mutex::new(all.iter().zip(&mut stats));
     let panes = std::thread::scope(|s| {
-        let panes = s.spawn(mux::all_panes);
+        let panes = only.is_none().then(|| s.spawn(mux::all_panes));
         for _ in 0..all.len().min(8) {
             s.spawn(|| loop {
                 let Some((w, (changed, counts, keep))) = jobs.lock().unwrap().next() else { break };
@@ -94,7 +113,7 @@ pub fn worktrees(root: &str) -> Vec<places::Worktree> {
                 *counts = Counts { added, deleted, ahead: ahead.unwrap_or(0) };
             });
         }
-        panes.join().unwrap_or_default()
+        panes.and_then(|p| p.join().ok()).unwrap_or_default()
     });
     LAST.set(stats.iter_mut().filter_map(|(_, counts, key)| Some((key.take()?, *counts))).collect());
     all.into_iter().zip(stats).map(|(w, (changed, Counts { added, deleted, ahead }, _))| {
@@ -963,6 +982,18 @@ mod tests {
         assert_eq!((next.ahead, next.added, next.deleted), (2, 2, 0));
         assert_eq!((w[1].dirty, w[1].added, w[1].deleted, w[1].changed, w[1].ahead), (true, 2, 0, 1, 1));
         assert!(!w[0].dirty);
+        // The desktop status and the TUI list both count committed lines, even with local edits.
+        std::fs::write(fix.join("a.txt"), "edited\n").unwrap();
+        std::fs::create_dir(fix.join("src")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&fix, top.join("link")).unwrap();
+        let folder = if cfg!(unix) { top.join("link") } else { fix.clone() };
+        let one = checkout_status(&root.to_string_lossy(), &format!("{}/src/", folder.display())).unwrap();
+        assert_eq!((one.branch.as_str(), one.added, one.deleted), ("fix", w[1].added, w[1].deleted));
+        let main = checkout_status(&root.to_string_lossy(), &root.to_string_lossy()).unwrap();
+        assert_eq!((main.branch.as_str(), main.added, main.deleted), ("main", 0, 0));
+        assert!(checkout_status(&root.to_string_lossy(), &format!("{}-sibling", fix.display())).is_none());
+        std::fs::write(fix.join("a.txt"), "one\ntwo\n").unwrap();
         std::fs::write(fix.join("c.txt"), "new\n").unwrap();
         let w = worktrees(&root.to_string_lossy());
         assert_eq!((w[1].changed, w[1].ahead, w[1].added), (2, 1, 2));
