@@ -1,11 +1,24 @@
 # Roadmap
 
-Mallee is the terminal app and its core. Other machines, the agents on them and notes sync
-all go over ssh. What comes later:
+Mallee keeps the human in the loop while agents do the work: for one person on several machines, and
+for teams. The same list, with what shipped, is the timeline at [mllee.dev/changelog](https://mllee.dev/changelog/).
 
-- **Working together over a relay.** Sharing a thread with a teammate, live: invitations,
-  approvals, each person's agent running on their own machine with the shared conversation
-  as context. For now, reach a teammate's machine over ssh.
-- **Shared threads in the sidebar.** Joined conversations listed beside your own.
-- **Desktop app.** A native window around the same core.
-- **Phone app.** Read threads and answer an agent's questions away from the desk.
+## Next, in order
+
+1. **Every machine in one place.** One stream per machine, `mallee connect`, and a home that lists the
+   agents on all your machines together. A question from any of them shows up here.
+2. **Phone app.** Talk to your agents, start work and open projects. It connects straight to your
+   machines over SSH or Tailscale, reading the same stream.
+3. **Teams, on your own relay.** The same `mallee` binary run as a relay, joined with SSH keys. No
+   accounts, no passwords.
+4. **A hosted relay**, for teams that would rather not run one.
+
+## Alongside
+
+- **Review that reads in order.** Each change laid out in the order to read it, then syntax highlighting
+  and side-by-side diffs, then an agent's first pass.
+- **mallee design.** A canvas page, like notes. A design is a light `.mled` file of plain HTML and CSS,
+  kept beside the notes in the git folder. Agents edit it directly, see it with `mallee design shot`, and
+  answer comments pinned to elements.
+- **Notes, further**, in the same quiet design.
+- **Desktop app**, in gpui, around the same core.
