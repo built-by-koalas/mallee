@@ -4478,7 +4478,7 @@ fn places_menu(app: &App, frame: &mut Frame) {
             let id = PlaceRow::Checkout(crate::place_target(&mach, wt));
             let on = id == app.place_pick;
             drawn.push(id);
-            let agent = wt.windows.iter().find(|x| x.kind == "agent").map(|x| x.name.clone()).unwrap_or_default();
+            let agent = wt.windows.iter().find(|x| x.kind == "agent").map(crate::places::Window::label).unwrap_or_default();
             let (state, sc) = match m.state(&wt.name, &mach) {
                 Some(("asks you", _)) => ("? asks you".to_string(), Color::Yellow),
                 Some(("working", _)) => (format!("{} working", spin()), Color::Blue),

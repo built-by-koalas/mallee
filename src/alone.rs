@@ -807,11 +807,12 @@ mod tests {
     fn a_remote_sub_stays_with_its_local_ssh_pane() {
         let panes = [mux::Pane {
             session: tmux::session("/src/shop"), id: "%8".into(), agent: "claude".into(),
-            worktree: "/src/shop.remote".into(), machine: "lab".into(), since: Some(123), ..Default::default()
+            name: "relay-tests".into(), worktree: "/src/shop.remote".into(), machine: "lab".into(), since: Some(123), ..Default::default()
         }];
         assert!(windows("/src/shop.remote", &panes).is_empty());
         let list = windows("/src/shop", &panes);
         assert_eq!((list[0].pane.as_str(), list[0].machine.as_str(), list[0].since), ("%8", "lab", Some(123)));
+        assert_eq!((list[0].name.as_str(), list[0].label().as_str()), ("relay-tests", "relay-tests @lab"));
     }
 
     #[test]

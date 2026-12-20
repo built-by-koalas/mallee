@@ -1219,7 +1219,7 @@ impl App {
                     here: mach == "local" && w.path.trim_end_matches('/') == root && (id.is_empty() || id == pane),
                     // (a window mallee opened for an agent has the agent's name, or name-2 for a second)
                     agent: win.map(|x| if x.agent.is_empty() { x.name.split('-').next().unwrap_or("").to_string() } else { x.agent.clone() }).unwrap_or_default(),
-                    window: win.map(|x| x.name.clone()).unwrap_or_default(),
+                    window: win.map(places::Window::label).unwrap_or_default(),
                     line: sig.map(|(_, s)| s.line.clone()).unwrap_or_default(),
                     since: sig.map(|(_, s)| s.since.clone()).unwrap_or_default(),
                     name: w.name.clone(),

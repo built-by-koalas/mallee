@@ -70,6 +70,7 @@ pub struct Window {
     pub index: u64,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub pane: String,
+    /// A locally owned pane may run its agent over SSH.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub machine: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -80,4 +81,10 @@ pub struct Window {
     pub kind: String,
     pub agent: String,
     pub working: bool,
+}
+
+impl Window {
+    pub fn label(&self) -> String {
+        if self.machine.is_empty() { self.name.clone() } else { format!("{} @{}", self.name, self.machine) }
+    }
 }
