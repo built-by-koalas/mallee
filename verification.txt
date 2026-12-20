@@ -1,0 +1,382 @@
+Mallee on iPhone · GitHub issue 6 · 20 December 2026
+issue-6-phone-app  de20f7a16f8954516fafa00786321c11af869d08
+Fixes since 08e7630    22 local commits
+Xcode 27.0 (27A266a) · iPhone 17 Pro Simulator · iOS 26.3.1
+git diff --check 08e7630..HEAD and 62462989..HEAD   PASS
+git status --porcelain   clean
+
+1. Workspace checks
+cargo test --workspace --locked
+23 suites including doc tests    434 passed, 0 failed, 0 ignored
+test result: ok. 120 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.08s
+test result: ok. 124 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.37s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.92s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.36s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.98s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.09s
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.94s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.39s
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.62s
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.08s
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.79s
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 72 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.25s
+
+Selected checks
+test alone::tests::a_remote_sub_stays_with_its_local_ssh_pane ... ok
+test asks::prompt_identity_includes_the_keys_layout_and_selection_mode ... ok
+test serve::tests::a_shared_prompt_never_falls_through_to_a_new_or_different_chat ... ok
+test serve::tests::a_write_in_includes_the_final_checkboxes_only_for_the_echoed_question ... ok
+test serve::tests::changes_in_a_batch_are_sent_once_in_turn_order ... ok
+test serve::tests::choosing_effort_before_the_first_message_only_updates_the_launch_settings ... ok
+test serve::tests::existing_history_arrives_as_one_counted_batch_even_when_the_id_arrives_first ... ok
+test serve::tests::only_a_stalled_idle_prompt_is_unconfirmed ... ok
+test serve::tests::only_what_changed_is_told_again ... ok
+test serve::tests::phone_wire_fixture ... ok
+test serve::tests::serve_requires_the_displayed_question_even_for_a_single_choice ... ok
+test serve::tests::stop_can_take_back_a_prompt_while_the_handoff_is_still_being_prepared ... ok
+test serve::tests::slow_desktop_writes_do_not_expire_like_a_phone ... ok
+test serve::tests::heartbeat_expires_while_the_writer_and_next_snapshot_are_blocked ... ok
+test hooks::tests::each_hook_labels_the_terminal_its_agent_runs_in ... ok
+test serve_stops_after_a_reply_pipe_breaks_even_without_snapshots_or_pings ... ok
+test koala_stays_in_its_home_and_streams_the_opened_project ... ok
+test tmux::tests::said_whole_with_its_enter_in_one_call ... ok
+
+cargo build --bin mallee --locked
+cargo clippy --workspace --all-targets --locked --message-format=short
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.21s
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.39s
+Clippy reported 27 warnings. None started on lines added by the fixes.
+node design/phone-mark.mjs     PASS · no changes to Grove.png or the icon
+plutil -lint ios/Mallee.xcodeproj/project.pbxproj     OK
+
+2. Integration and compatibility
+python3 -u tests/<suite>.py target/debug/mallee · private sockets only
+A first standalone_terminal.py run timed out waiting for remapped key hints at line 300. It passed on its own without code changes. A development koala_home.py run also timed out on simulated machine refresh. Its final run passed.
+SUITE serve
+Idle tab with 50 MiB of transcript text: 7 MiB RSS. Listed 32 threads on request.
+PASSED serve
+SUITE agent_terminal
+Escape reached the agent. Its banner cleared the stale hook, and the session stayed idle.
+PASSED agent_terminal
+SUITE koala_home
+PASS  machine checks use the displayed linked checkout and honor explicit project mappings
+PASS  the coordinator opens the stack of the displayed linked checkout
+PASS  186 × 45 aligned actions, focused borderless Canvas, arrow navigation and pointer targets
+PASS  80 × 24 aligned actions, focused borderless Canvas, arrow navigation and pointer targets
+PASS  46 × 16 aligned actions, focused borderless Canvas, arrow navigation and pointer targets
+PASS  narrow + New tab and Ctrl+Q then C create and focus terminal and agent tabs in the checkout
+PASS  full-width multiline draft survives Find commands, and Chat and Canvas switch both ways
+PASS  home popup picker, project precedence, spaced filename and linked checkout
+PASS  the default More menu retains Servers and opens Shell inside the linked checkout
+PASS  remapped shortcuts, resume, clickable checkout and Review with its shortcut disabled
+PASS  anchored machine status, wrapped errors, paging and checkout selection through reflow and refresh
+PASS  real SSH exit codes from a stub, visible issue detail and a conditional inbox action
+PASS  a new checkout branches from the displayed linked checkout and Escape brings it back to Mallee
+PASS  two saved tasks in one checkout stay distinct, literal and aligned
+PASS  opening a saved koala thread preserves the launching checkout
+PASS  skipped project validation never reports offline and --here still opens the folder
+PASS  the coordinator identifies its own folder and project, and --here runs in the checkout
+PASS  phone reconnect distinguishes an occupied koala from a different project
+PASS  desktop open and attach cannot steal a koala pane
+PASS  an upgraded client finds the untagged koala
+PASS  simultaneous reconnects and initial joins have one owner until it disconnects
+PASS  closed pane returns gone instead of a retryable refusal
+PASS  the phone can answer only the current question in the same project pane
+PASSED koala_home
+SUITE threads
+PASS  Full search results, large SSH reply, local and remote MCP conversation and recall.
+PASS  Commit lookup by file and line, prior request and mention fallback.
+PASSED threads
+SUITE tui_terminal
+PASS  startup and permission hooks, matching CLI and live Canvas layout
+PASS  click preview, remapped keys, redraw and multiline answer
+PASS  checklist, next question, final review and original draft
+PASS  example question, undo and original Chat configuration
+PASS  grouped Codex answers, remapped keys, saved note replacement and mismatched paste guard
+PASS  custom /command and run buttons from tui.toml
+PASS  dragging the sidebar's rule widens it
+PASSED tui_terminal
+SUITE standalone_terminal
+PASS  failed starts for command-line, headless and typed tasks
+PASS  active tab, live solid and transparent backgrounds, move, hide and restore the strip
+PASS  Shift+Enter through the host adds a line in both layouts
+PASS  popup picker, typing score, draft restoration, slash completion and command search
+PASS  status click survives release and repeat, hover highlights, Esc cancels, direct click opens one focused tab
+PASS  + new runs a tool with quotes and $ in its name, at the checkout, told which
+PASS  tab focus by click and arrow, split gutters, cancel and confirm close
+PASS  live pane and workspace bindings, shell routing and last good config
+PASS  both prefix aliases reach the shell and disabling the prefix removes both
+PASS  standalone host, shell return, tabs, splits, checkout, exit and agent isolation
+PASSED standalone_terminal
+SUITE projects_terminal
+PASS  claude native picker, input and menu routing
+PASS  codex native picker, input and menu routing
+PASS  agy native picker, input and menu routing
+PASS  managed server survives claude and TUI exit, live preview, attach, detach, stop
+PASS  managed server survives codex and TUI exit, live preview, attach, detach, stop
+PASS  shortcuts, scroll, remaps, filter and draft preservation
+PASS  commands, split directions, worktrees by label or branch, remapped prefix and drafts
+PASS  inline Canvas and pinned Chat share a multiline draft, remapped Send, wrapped editing and single delivery
+PASS  model efforts, scrolling, search, remapped commands, layout search, cancel and drafts
+PASS  Canvas modes keep completed and pending turns above the picker, including after resize
+PASS  Canvas, chat and turn stats keep a long transcript anchored and the draft intact
+PASS  narrowing Projects restores list focus and keeps the conversation draft
+PASS  unconfirmed delivery offers recovery without duplicating or resending the first message
+PASS  chat and canvas activity spacing
+PASS  Inbox distinguishes split panes and preserves the original draft 
+PASS  Inbox distinguishes split panes and preserves the original draft with confirmation
+PASS  simulated SSH inbox guards changed questions, exact panes, duplicate answers and reconnects
+PASS  Layout preview, moving sidebars and buttons, hot reload, safe cancel and narrow controls
+PASS  per-mode tools, slash commands, durations, output limits, failures, inheritance, drafts and comments
+PASS  agent updates Canvas, runs layout test from its own pane and preserves the draft and settings
+PASS  right sidebar beside Review, bottom toolbar, restored draft and mouse targets
+PASS  cancel a first pass, start the chosen agent on the displayed review and show launch failures
+PASS  side by side and back to one stream across sessions, private to each person
+PASS  remapped Enter and Esc keep draft, mouse targets and shortcut labels aligned
+PASS  long Codex prompt, wheel, narrow Chat, preview and ignored selection never confirms the wrong option
+PASS  ready providers paint early and focus follows the same thread across late arrivals
+PASS  hook status, filter, refresh, disabled marker and independent provider recovery
+PASS  stopping a layout test closes its two servers and preserves the original terminal
+PASS  header follows stack and external checkouts in the active worktree
+PASS  separate Stack page, selection vs checkout, creation, insertion, restack, review and draft
+PASS  Mallee place previews, prefixed branches, stack page, draft and sidebar
+PASS  stable toolbar, overflow menu, sidebar mouse and keyboard, return to main, narrow drawer
+PASS  set a project prefix, preview, create a checkout, clear from Projects
+PASS  narrow sidebar, concurrent private drafts, clearing one, restart and recovery of both
+PASS  bracketed paste preserves CR and CRLF line breaks and displays wide text through the end
+PASS  host shell split, separate checkout window, existing pane reuse and Ctrl-Q c in that checkout
+PASS  Ctrl-Q previous, next, last, right and lower splits, checkout and four focus arrows
+PASS  projects, filtering, switch, create, dirty/current guards, remove, forget
+PASS  recovering a prompt before launch cancels its delivery
+PASS  worktree form, draft isolation, retry, narrow terminal, chosen base, switch and cancel
+PASS  first shell command in the new checkout, separate tmux servers, original window retained
+PASS  agent task survives changing launch type and reaches only the new worktree
+PASS  native agent screen and back in both the host and nested tmux sessions
+PASS  open the same agent alongside chat, then close just its terminal view
+PASS  each tmux server has its own display requests
+PASS  remote worktree, home-relative path, shell and private tmux attachment over simulated SSH
+PASS  Inbox across two projects, one question target, keyboard and mouse answers
+PASSED projects_terminal
+
+Project path exercises with the app’s actual Machine.command
+PASS fish 7 literal project paths, argv intact
+PASS tcsh 7 literal project paths, argv intact
+PASS csh 7 literal project paths, argv intact
+PASS zsh 7 literal project paths, argv intact
+PASS sh 7 literal project paths, argv intact
+PASS bash 7 literal project paths, argv intact
+
+3. Checked-in iOS tests
+README destination verified using -showBuildSettings with name=iPhone 17 Pro,OS=26.3.1
+    IPHONEOS_DEPLOYMENT_TARGET = 26.0
+    TARGETED_DEVICE_FAMILY = 1
+    TARGET_DEVICE_OS_VERSION = 26.3.1
+The active run targets the isolated iPhone by ID.
+    /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild -project ios/Mallee.xcodeproj -scheme Mallee -derivedDataPath /tmp/mallee-phone/DerivedData -clonedSourcePackagesDirPath /tmp/mallee-phone/Packages -destination "platform=iOS Simulator,id=B86E64AB-90F9-4F77-B365-77DE89EECDB1" -disableAutomaticPackageResolution -parallel-testing-enabled NO -collect-test-diagnostics never test
+✔ Test trustsOnlyTheConfirmedHost() passed after 0.007 seconds.
+✔ Test loginShellOnlyReceivesBase64ForHostileProjectPaths() passed after 0.004 seconds.
+✔ Test splitUTF8AndPartialLastRecord() passed after 0.001 seconds.
+✔ Test decodesTheRustConnectStream() passed after 0.007 seconds.
+✔ Test rejectsReadOnlyAndUnsupportedStreams() passed after 0.001 seconds.
+✔ Test updatesReplaceByNumberAndResetIsAtomic() passed after 0.001 seconds.
+✔ Test handoffsCanReuseTurnNumbersAndSwitchBands() passed after 0.001 seconds.
+✔ Test sendsTheQuestionThatWasShown() passed after 0.005 seconds.
+✔ Test aWriteInKeepsTheFinalChoicesAndEchoesTheOriginalQuestion() passed after 0.001 seconds.
+✔ Test aDisconnectedChatNeverSendsAndRestoresAnUnconfirmedDraft() passed after 0.001 seconds.
+✔ Test aLongHistoryIsLimitedPerLineNotByTurnCount() passed after 0.186 seconds.
+✔ Test recordedReplyReplacesItsPlainTerminalPreview() passed after 0.001 seconds.
+✔ Test transcriptFoldsToolsAndKeepsTheQuestionWithItsAnswer() passed after 0.001 seconds.
+✔ Test githubPullCardsRetainTheSurroundingText() passed after 0.002 seconds.
+✔ Test simultaneousQuestionsPairByNumberAndCommandsKeepTheirOutput() passed after 0.001 seconds.
+✔ Test staleInboxChoicesAndWriteInsNeverGoToTheTerminal() passed after 0.005 seconds.
+✔ Test cancelledPairingKeepsThePreviousHostAndConversation() passed after 0.004 seconds.
+✔ Test withdrawalRestoresOnlyThePromptThatNeverReachedKoala() passed after 0.003 seconds.
+✔ Test stoppingBeforeTheTranscriptEchoOffersRestoreWithoutResending() passed after 0.003 seconds.
+✔ Test idleTerminalWithoutAReceiptOffersRecoveryWithoutSendingAgain() passed after 0.003 seconds.
+✔ Test onlyANewerEchoConfirmsASendAndRestoreStaysWithThatConversation() passed after 0.005 seconds.
+✔ Test reconnectRequiresTheSavedConversationAndPaneBeforeEnablingSend() passed after 0.008 seconds.
+✔ Test occupiedRetriesTheExactConversationOnOneLinkAndGoneAllowsANewChat() passed after 1.022 seconds.
+✔ Test outgoingRequestsKeepWireOrderEvenIfTheFirstWriteStalls() passed after 0.003 seconds.
+✔ Test missingHeartbeatClosesOnlyTheUnresponsiveTransport() passed after 0.109 seconds.
+✔ Test sshAuthenticatesPinsAndExchangesLinesOnLoopback() passed after 1.067 seconds.
+✔ Test phoneRequiresFaceIDUsageAndOnlyTargetsIPhone() passed after 0.001 seconds.
+​✔ Test newAndUpgradedSSHKeysRequireUserPresence(history:) with 3 test cases passed after 0.018 seconds.
+✔ Test copiedSSHKeyRestrictsForwardingAndPTYs() passed after 0.001 seconds.
+✔ Test run with 29 tests in 0 suites passed after 2.477 seconds.
+Test Case '-[MalleeUITests.ChatTests testConnectKeepsAnUnsentDraftAndRejectsAnEmptyHost]' passed (8.172 seconds).
+Test Case '-[MalleeUITests.ChatTests testSuggestionEditsTheSameComposer]' passed (5.931 seconds).
+Executed 2 tests, with 0 failures (0 unexpected) in 14.103 (14.106) seconds
+** TEST SUCCEEDED **
+
+4. Supplemental iPhone automation
+Temporary XCUITest target, same app sources. These are separate from the 31 checked-in Swift and UI tests.
+key12  Test Case '-[MalleeUITests.ProofTests testKey]' passed (16.618 seconds).
+setup12  Test Case '-[MalleeUITests.ProofTests testSetup]' passed (33.991 seconds).
+frames10  Test Case '-[MalleeUITests.ProofTests testFrames]' passed (30.236 seconds).
+light12  Test Case '-[MalleeUITests.ProofTests testFrames]' passed (30.368 seconds).
+dark10  Test Case '-[MalleeUITests.ProofTests testFrames]' passed (20.893 seconds).
+larger10  Test Case '-[MalleeUITests.ProofTests testLarge]' passed (16.281 seconds).
+dark-ax10  Test Case '-[MalleeUITests.ProofTests testLarge]' passed (16.330 seconds).
+ax510  Test Case '-[MalleeUITests.ProofTests testLarge]' passed (17.249 seconds).
+permission10  Test Case '-[MalleeUITests.ProofTests testPermission]' passed (16.528 seconds).
+stale10  Test Case '-[MalleeUITests.ProofTests testStalePermission]' passed (8.855 seconds).
+choice10  Test Case '-[MalleeUITests.ProofTests testChoices]' passed (12.482 seconds).
+extras10  Test Case '-[MalleeUITests.ProofTests testExtras]' passed (19.004 seconds).
+withdraw10  Test Case '-[MalleeUITests.ProofTests testWithdraw]' passed (10.888 seconds).
+interrupt10  Test Case '-[MalleeUITests.ProofTests testInterrupted]' passed (10.631 seconds).
+silent10  Test Case '-[MalleeUITests.ProofTests testSilentPeer]' passed (29.035 seconds).
+history10  Test Case '-[MalleeUITests.ProofTests testHistory]' passed (26.471 seconds).
+stress10  Test Case '-[MalleeUITests.ProofTests testStress]' passed (9.554 seconds).
+reject10  Test Case '-[MalleeUITests.ProofTests testReject]' passed (5.977 seconds).
+idless10  Test Case '-[MalleeUITests.ProofTests testIdless]' passed (7.412 seconds).
+real-send11  Test Case '-[MalleeUITests.ProofTests testLive]' passed (19.131 seconds).
+real-resume11  Test Case '-[MalleeUITests.ProofTests testResume]' passed (15.693 seconds).
+reclaim11  Test Case '-[MalleeUITests.ProofTests testLiveReclaim]' passed (46.286 seconds).
+gone11  Test Case '-[MalleeUITests.ProofTests testGone]' passed (12.674 seconds).
+live-movie12  Test Case '-[MalleeUITests.ProofTests testRecord]' passed (19.003 seconds).
+followup11  Test Case '-[MalleeUITests.ProofTests testRepeat]' passed (10.193 seconds).
+pane11  Test Case '-[MalleeUITests.ProofTests testRealPane]' passed (21.712 seconds).
+stay11  Test Case '-[MalleeUITests.ProofTests testStayConnected]' passed (61.667 seconds).
+lostreceipt11  Test Case '-[MalleeUITests.ProofTests testLostReceipt]' passed (21.030 seconds).
+cleanup10  Test Case '-[MalleeUITests.ProofTests testForget]' passed (17.325 seconds).
+persists10  Test Case '-[MalleeUITests.ProofTests testForgetPersists]' passed (30.374 seconds).
+occupied12  Test Case '-[MalleeUITests.ProofTests testOccupied]' passed (14.900 seconds).
+gone12  Test Case '-[MalleeUITests.ProofTests testGone]' passed (16.324 seconds).
+lastforget12  Test Case '-[MalleeUITests.ProofTests testForget]' passed (19.235 seconds).
+lastfresh12  Test Case '-[MalleeUITests.ProofTests testForgetPersists]' passed (24.632 seconds).
+
+Installed hooks in private tmux
+node tests/phone_hooks.mjs
+PASS codex stable through redraw, fresh on identical re-ask
+PASS opencode stable through redraw, fresh on identical re-ask
+PASS pi stable through redraw, fresh on identical re-ask
+Five earlier repetitions for each hook also passed.
+The app connected to real Mallee and a stub worker with no transcript.
+PASS restored the draft without a second terminal send
+The worker input file contained exactly one line after Restore. A cold editor left a message unsubmitted in two early runs. One showed an extra i and newline. The pre-fix terminal test captured the i. Claude now receives one bracketed paste followed by a separate Return. The phone offers recovery without sending another key.
+The quoted follow-up succeeded. The earlier unquoted prompt also returned the words No tools, failing an exact-text assertion.
+
+34 supplemental runs across 27 distinct UI tests. Repeated launches, appearance settings, text sizes and two light-mode captures account for the additional runs.
+
+Persistence check
+One earlier test reinstallation unexpectedly showed a saved host after Forget. The next tests explicitly terminated and relaunched the app and exercised two new test invocations. A new real session was then interrupted with a refused reconnect. Forget cleared the saved host and conversation. Three independent cold starts remained unpaired. The app preferences were empty before and after those starts. The final cold-launch check repeated on the commit above.
+
+Gallery verification
+PASS 1250 975 light 68 local links and media, four decoded pairs, opened review table, no horizontal overflow, video played at 8.2585
+PASS 390 844 dark 68 local links and media, four decoded pairs, opened review table, no horizontal overflow, video played at 8.2635
+
+5. Real SSH on this Mac
+The listener was bound to 127.0.0.1. It checked the app key and accepted only the expected SSH command for the isolated checkout. Live mode ran target/debug/mallee connect --koala and Claude Opus 5.5 using a private tmux socket. The four design captures, permissions and history cases instead used scripted wire responses over SSH.
+
+Simultaneous connections and blocked output
+PASS occupied chat refused a second connection
+Stalled stdout while requesting 4194304 payload bytes; leaving both pipes open
+PASS a second ping kept the chat alive beyond the first deadline
+PASS process released the pane at 45.02 seconds after last ping with stdin and stdout held open
+PASS output pipe held only 65529 of 4194304 bytes after process exit
+Scripted backoff check. The fixture returned occupied twice, then acknowledged the same id and pane. The real host then returned gone on a fresh link. Only the machine preference remained.
+{"method": "ping", "params": {}, "id": 1}
+{"id": 2, "params": {"id": "e367f9d7-bd5c-42b9-b50f-8c4a1d667dc8", "pane": "%51"}, "method": "reconnect"}
+{"method": "reconnect", "id": 3, "params": {"id": "e367f9d7-bd5c-42b9-b50f-8c4a1d667dc8", "pane": "%51"}}
+{"method": "reconnect", "id": 4, "params": {"pane": "%51", "id": "e367f9d7-bd5c-42b9-b50f-8c4a1d667dc8"}}
+In the separate live case, the iPhone saw 7 occupied responses and recovered Ready to help! on the same authenticated channel. After the pane was closed, testGone verified the new chat route.
+
+Recorded messages and follow-up, model claude-opus-5-5
+turn 1 asked Koala, how do you coordinate agents? Twelve words or fewer, no tools.
+turn 2 said I start subagents with `mallee sub start`, wait on them, then report back.
+turn 4 asked Without tools, reply with only the sentence inside the quotes. “Received on this Mac.”
+turn 5 said Received on this Mac.
+
+Project inbox · scripted worker in a real private tmux pane
+PASS entered Vim Normal mode for the follow-up on this same conversation
+PASS real project stream Which build should run? ['Device', 'Simulator']
+PASS choice 2 delivered
+PASS confirmation stayed open through repeated updates (169 total terminal title frames)
+Host response   Answered claude in project
+
+Healthy link after 47 s idle
+2026-12-20T12:47:32.170 turn 1 asked Where are we? Use no tools. Reply with just “Still online.”
+2026-12-20T12:47:32.170 turn 2 said Still online.
+
+Startup and Vim mode
+Before the fix, raw input was i--message;^M. After the fix, it was ^[[200~--message;^[[201~^M.
+2026-12-20T12:51:16.376347 %58 bracket flag, prompt, insert, input: ('0', False, False, False)
+2026-12-20T12:51:16.710522 %58 bracket flag, prompt, insert, input: ('1', True, False, False)
+2026-12-20T12:51:16.862097 %58 bracket flag, prompt, insert, input: ('1', True, True, False)
+2026-12-20T12:51:17.187833 %58 bracket flag, prompt, insert, input: ('1', True, True, True)
+PASS Claude enabled bracketed paste before input
+The follow-up was sent from Vim Normal mode. The recorded transcript had the typed sentence and the requested answer.
+
+6. Media checks
+The three pairing images came from the XCUIScreen screenshot attachments exported by Xcode. A separate simctl capture arrived after the verification prompt had closed. For the supplemental gone screenshot, the test supplied the address of the same closed pane on launch, waited for the real gone response, and held the screen for capture. The first test used the address saved by the app.
+One initial simctl capture lagged behind the Stop tap. testFrames ran again in light mode, this time holding the live checklist for 10 additional seconds and asserting Stop remained available. The gallery uses that second run.
+The four Simulator PNGs and recording match the raw simctl outputs byte for byte. The requested single-chat design (phone v14) and v16 matched pixel for pixel. The later multi-screen concepts are outside this issue.
+All 309 video packets have strictly increasing decode timestamps. A full H.264 decode passed.
+codec_name=h264
+width=1206
+height=2622
+duration=12.026667
+nb_frames=309
+
+7. Regression checks before each fix or with the protection deliberately removed
+These are excerpts from earlier attempts that demonstrated the checks could catch the targeted faults. Final results appear above.
+fix-order-red2            ✘ Test outgoingRequestsKeepWireOrderEvenIfTheFirstWriteStalls() failed after 0.007 seconds with 3 issues.
+fix-answer-red            test serve::tests::serve_requires_the_displayed_question_even_for_a_single_choice ... FAILED
+fix-mic-red               -[MalleeUITests.ChatTests testSuggestionEditsTheSameComposer] : XCTAssertFalse failed
+presence-red              ✘ Test phoneRequiresFaceIDUsageAndOnlyTargetsIPhone() failed after 0.005 seconds with 1 issue.
+presence-ungated-red      ​✘ Test newAndUpgradedSSHKeysRequireUserPresence(upgrade:) with 2 test cases failed after 0.019 seconds with 2 issues.
+fix-shell-red             ✘ Test loginShellOnlyReceivesBase64ForHostileProjectPaths() failed after 0.008 seconds with 2 issues.
+fix-broken-red            test serve_stops_after_a_reply_pipe_breaks_even_without_snapshots_or_pings ... FAILED
+fix-broken-red            serve ignored the reply write failure
+fix-stalled-red           test serve::tests::heartbeat_expires_while_the_writer_and_next_snapshot_are_blocked ... FAILED
+legacy-red                The opened event had an empty pane instead of the running untagged koala.
+race-red                  AssertionError: [{'id': 1, 'result': True}, {'id': 1, 'result': True}]
+rejoin-red                ✘ Test reconnectRequiresTheSavedConversationAndPaneBeforeEnablingSend() failed after 0.006 seconds with 1 issue.
+rejoin-red                ✘ Test occupiedRetriesTheExactConversationOnOneLinkAndGoneAllowsANewChat() failed after 0.011 seconds with 1 issue.
+rejoin-host-red           AssertionError: [{'id': 1, 'error': 'This chat is open on another connection. Retry after it disconnects.'}]
+replay-red                ✘ Test onlyANewerEchoConfirmsASendAndRestoreStaysWithThatConversation() failed after 0.011 seconds with 5 issues.
+nonce-red                 test asks::prompt_identity_includes_the_keys_layout_and_selection_mode ... FAILED
+nonce-red                 AssertionError: identical-looking questions reused the same prompt id
+contract-red              test serve::tests::phone_wire_fixture ... FAILED
+contract-red              ✘ Test decodesTheRustConnectStream() failed after 0.011 seconds with 1 issue.
+rows-red                  ✘ Test handoffsCanReuseTurnNumbersAndSwitchBands() failed after 0.003 seconds with 2 issues.
+rows-red                  ✘ Test githubPullCardsRetainTheSurroundingText() failed after 0.622 seconds with 3 issues.
+perm-red                  -[MalleeUITests.ProofTests testPermission] : failed - One tap granted a standing permission
+effort-rust-red           test serve::tests::choosing_effort_before_the_first_message_only_updates_the_launch_settings ... FAILED
+effort-swift-red          ✘ Test outgoingRequestsKeepWireOrderEvenIfTheFirstWriteStalls() failed after 0.004 seconds with 1 issue.
+preview-red               ✘ Test recordedReplyReplacesItsPlainTerminalPreview() failed after 0.012 seconds with 1 issue.
+open-red2                 AssertionError: {'id': 1, 'result': True}
+duplicate-red             ​✘ Test newAndUpgradedSSHKeysRequireUserPresence(history:) with 3 test cases failed after 0.026 seconds with 2 issues.
+serve-compat-red          test serve::tests::slow_desktop_writes_do_not_expire_like_a_phone ... FAILED
+plugin-red                AssertionError [ERR_ASSERTION]: opencode reused an earlier approval
+unconfirmed-red           test serve::tests::only_a_stalled_idle_prompt_is_unconfirmed ... FAILED
+unconfirmed-swift-red     ✘ Test idleTerminalWithoutAReceiptOffersRecoveryWithoutSendingAgain() failed after 0.005 seconds with 2 issues.
+startup-red               test tmux::tests::said_whole_with_its_enter_in_one_call ... FAILED
+
+Fresh pairing and removal
+PASS restricted Ed25519 line matches the authorized app identity
+PASS pinned key through the setup alert
+After refusal and again after a successful pair, Forget then three additional unpaired launches passed. The preferences file was empty after both runs.
+
+Permission approval check
+The first implementation failed after a single tap. The final SSH fixture logged one ping and one confirmed inbox-answer for q130 choice 2. With the token replaced it saw only a ping. See supplemental.md for the wire records and XCUITest actions.
+
+Warnings and test limits
+Xcode flagged _UIReparentingView under UIHostingController during the SwiftUI menu and setup checks. The alerts appeared, pairing succeeded and removal passed. There are no custom UIKit hosting controllers in the app. The setup Form and remaining interface polish are deferred.
+
+8. Independent review
+Claude Opus 5.5 (s331) reviewed only fixes since 08e7630. It found no blockers. The review led to fixes for identity recovery after downgrade, desktop backpressure and redrawn permission prompts. The same thread checked the lost-receipt and terminal input fixes. Both requested terminal checks passed. Claude enabled bracketed paste before input and accepted Return from Vim Normal mode.
+
+An idle hook can surface Restore before a transcript echo catches up. Check the terminal before resending. Unrecorded text does not survive a restart. Updating an installed OpenCode or pi callback requires reinstalling the hook. Without an appearance token, a redraw can cancel pending confirmation. The terminal regression test uses cat -vu and stty raw. It ran on macOS, without a separate BusyBox or hc session.
+
+9. Scope
+Temporary tests used this Mac only. No external machine was used. The Simulator inspected the actual Keychain ACL for both new and migrated keys. Physical Face ID, passcode presentation, VoiceOver speech and a Tailscale connection remain unverified. The app uses keyboard dictation.
+The dedicated simulator was left on the welcome screen of the tested app with no paired host. Temporary status-bar overrides were cleared.
+The test SSH listener and private tmux server were stopped. The temporary host key and authorized public key file were removed.
+
+Additional repeat check
+cargo test --lib --locked --quiet serve::tests::heartbeat_expires_while_the_writer_and_next_snapshot_are_blocked -- --exact
+PASS 20 consecutive runs
