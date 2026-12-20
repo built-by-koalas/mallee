@@ -544,6 +544,19 @@ private func stateOf(_ target: KoalaTarget, busy: Bool = false, asks: Question? 
     #expect(chat.choosing && chat.onHome)
     #expect(chat.start(NewKoala(agent: "pi", model: "current", effort: "high")))
     #expect(chat.opening)
+    try chat.receive(.reply(2, nil))
+    for starting in [true, false] {
+        try chat.receive(.state(SessionState(target: nil, agent: "pi", busy: false, starting: starting,
+                                            stopping: false, interrupted: false, sign_in: false, pending: nil, unconfirmed: false,
+                                            writing: "", doing: "", asks: nil, conv: "", pane: "", model: "current", effort: "high")))
+        #expect(chat.opening == starting)
+    }
+    try chat.receive(.note("Could not open the new koala."))
+    #expect(chat.onHome && chat.canNavigate && chat.notice != nil)
+    #expect(chat.start(NewKoala(agent: "pi", model: "current", effort: "high")))
+    try chat.receive(.reply(3, nil))
+    try chat.receive(.note("Could not open the new koala."))
+    #expect(chat.onHome && chat.canNavigate && chat.notice != nil)
 }
 
 @MainActor @Test func currentDesktopWinsOnceAndDraftsNeverFollowASwitch() throws {
@@ -617,9 +630,9 @@ private func stateOf(_ target: KoalaTarget, busy: Bool = false, asks: Question? 
     #expect(defaults.object(forKey: "conversation") == nil)
     let catalog = Agent(name: "pi", installed: true, models: [.init(id: "acme/one", label: "One")], efforts: ["minimal"])
     try chat.receive(.agents([catalog]))
-    chat.start(NewKoala(agent: "pi", model: "invented", effort: "minimal"))
+    #expect(!chat.start(NewKoala(agent: "pi", model: "invented", effort: "minimal")))
     #expect(!chat.opening)
-    chat.start(NewKoala(agent: "pi", model: "acme/one", effort: "minimal"))
+    #expect(chat.start(NewKoala(agent: "pi", model: "acme/one", effort: "minimal")))
     let new = try #require(await reader.next())
     try assertJSON(new, #"{"id":4,"method":"new","params":{"agent":"pi","effort":"minimal","model":"acme/one"}}"#)
     try chat.receive(.reply(4, nil))

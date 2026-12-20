@@ -33,6 +33,15 @@ struct Markdown: Sendable {
     var blocks: [Block] = []
     var shortened = false
 
+    // A Home row opens the chat. Its short preview must not contain another tap target.
+    static func preview(_ source: String) -> AttributedString {
+        let input = String(decoding: source.utf8.prefix(720), as: UTF8.self)
+        guard let doc = try? AttributedString(markdown: input) else { return AttributedString(input) }
+        var text = inline(doc[doc.startIndex..<doc.endIndex])
+        text.link = nil
+        return text
+    }
+
     // Limit the parser's work, including empty cells in very wide tables, before parsing.
     @concurrent static func read(_ source: String) async -> Markdown {
         var result = Markdown()

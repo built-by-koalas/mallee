@@ -361,6 +361,9 @@ final class Chat {
                         defaults.set(try JSONEncoder().encode(target), forKey: "conversation")
                     }
                 }
+            } else if !state.starting && previous?.starting == true {
+                // The process started but its pane could not be claimed.
+                opening = false
             } else if !state.starting && !navigating && previous?.target != nil {
                 moveEditor(to: nil)
                 defaults.removeObject(forKey: "conversation")
@@ -440,7 +443,10 @@ final class Chat {
             notice = message
         case .note(let text):
             if text == "Interrupted" && interruptedSend != nil { return }
-            if !text.isEmpty && !text.hasPrefix("starting ") { notice = text }
+            if !text.isEmpty && !text.hasPrefix("starting ") {
+                if opening && expected == nil && session == nil && !navigating { opening = false }
+                notice = text
+            }
         case .greeting, .other: break
         }
     }

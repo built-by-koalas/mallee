@@ -2,6 +2,14 @@ import Foundation
 import Testing
 @testable import Mallee
 
+@Test func homePreviewKeepsEmphasisWithoutLinksOrImages() {
+    let preview = Markdown.preview("The **phone** [build](https://example.org) ![log](https://example.org/logo.png)")
+    #expect(String(preview.characters) == "The phone build log")
+    #expect(preview.runs.contains { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true })
+    #expect(preview.runs.allSatisfy { $0.link == nil && $0.imageURL == nil })
+    #expect(Markdown.preview(String(repeating: "x", count: 10_000)).characters.count <= 720)
+}
+
 // Abbreviated koala replies. Keep the original list nesting, table syntax and CLI examples.
 @Test func formatsKoalaBlocksAndInlines() async throws {
     let doc = await Markdown.read("""

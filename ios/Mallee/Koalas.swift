@@ -64,7 +64,7 @@ private struct KoalaRow: View {
                 let title = item.title.isEmpty ? "Koala \(item.target.pane.dropFirst())" : item.title
                 Text(verbatim: title).font(.headline).lineLimit(type.isAccessibilitySize ? nil : 2)
                 if !item.doing.isEmpty && item.doing != item.title {
-                    Text(verbatim: item.doing).font(.subheadline).lineLimit(type.isAccessibilitySize ? nil : 2)
+                    Text(Markdown.preview(item.doing)).font(.subheadline).lineLimit(type.isAccessibilitySize ? nil : 2)
                 }
                 let model = agent?.label(item.model) ?? item.model
                 Text([name, model, item.effort].filter { !$0.isEmpty }.joined(separator: " · "))
