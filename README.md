@@ -1,117 +1,123 @@
+<p align="center"><img src="site/assets/mallee-mark.svg" width="144" alt="A mallee tree with a koala holding one of its stems"></p>
+
 # Mallee
 
-Run coding agents in a terminal, give each task a Git worktree, and review the changes alongside the conversation. Mallee uses tmux to keep sessions running. Reopen a thread, answer a waiting agent, or continue on a machine you reach over SSH.
+Mallee runs your coding agents in the terminal. You talk to **koala**, the main orchestrator. It runs Claude Code, Codex and the other agents for you, each task in its own Git worktree. You review what they changed without leaving the terminal.
 
-**Canvas** puts the draft on the page after the latest reply. **Chat** keeps the composer at the bottom and places your messages on the right. Switch with **Ctrl+N** without losing your draft.
+- **Nothing is lost when you close the window.** Agents keep running inside tmux. Open mallee again and you're back where you were.
+- **One task, one worktree.** Each piece of work gets its own checkout and branch, so agents never edit over each other.
+- **Review built in.** Read the diff and findings next to the conversation, then send them back to the agent.
+- **Other machines over SSH.** Carry on with the same worktrees on a server or a second computer.
 
-[Workspace guide](docs/workspaces.md) · [SSH workflow](docs/workspaces.md#working-on-another-machine) · [Releases](https://github.com/built-by-koalas/mallee/releases) · [Roadmap](ROADMAP.md)
+[Guide](https://mllee.dev/guide/) · [Changelog](https://mllee.dev/changelog/) · [Releases](https://github.com/built-by-koalas/mallee/releases) · [Full reference](docs/workspaces.md)
 
-## Get started
+## What you need
 
-You need Git, tmux and a coding agent you have installed and signed in to, such as Claude Code or Codex. Mallee runs your existing tools with your account's permissions. Use a repository you trust.
+- **macOS or Linux.**
+- **Git** and **tmux**: `brew install git tmux` on macOS, or `sudo apt install git tmux` on Debian and Ubuntu.
+- **At least one coding agent**, installed and signed in, such as [Claude Code](https://docs.anthropic.com/en/docs/claude-code) or [Codex](https://github.com/openai/codex). Mallee runs them with your account and your permissions, so use it in repositories you trust.
 
-Build from this checkout with stable Rust 1.95 or newer, or use a [release download](#release-downloads) when available.
+## Install
 
 ```sh
-cargo build --locked --release
-export PATH="$PWD/target/release:$PATH"
-mallee --version
-mallee hooks on --dry-run
+curl -fsSL https://raw.githubusercontent.com/built-by-koalas/mallee/main/install.sh | sh
 ```
 
-**Before opening the UI**, review the hook preview. On startup Mallee automatically adds integrations to supported agents' configuration to track activity, questions and sessions. Run `mallee hooks off` before first launch to opt out. It also removes integrations Mallee previously installed. See [agent hooks](docs/workspaces.md#check-agent-hooks).
+It downloads the build for your computer, checks it against its published checksum, and puts it in `~/.local/bin`. [Read the script](install.sh) first if you like; it's 30 lines. If `~/.local/bin` isn't on your PATH yet, it prints the line to add.
 
-In your project, run `mallee --here` to work directly in the current checkout. Run `mallee` for the coordinator, which has its own working directory. The **Project** label shows the checkout used for new terminals, worktrees and review.
+<details>
+<summary>Other ways to install</summary>
 
-| To do this | Default keys |
-| --- | --- |
-| Find a command or conversation | **Ctrl+K** with an empty draft |
-| Open projects, switch worktrees, or create one | **Ctrl+Z** then **P**, **W**, or **N** |
-| Show the branch stack | **Ctrl+Z** then **S** |
-| See local and remote checkouts | **Ctrl+W** |
-| Toggle the sidebar or focus it | **Ctrl+Q** then **B** or **E** |
-| Choose an agent mode | **Shift+Tab**, then **Enter** to select |
-| Review changes | **Ctrl+R** |
-| Search shortcuts | **F1** |
-
-For a first task, ask your agent to explain the current branch and list changed files without editing them. Use **Ctrl+R** to inspect the diff. If two panes feel tight, hide the sidebar or use a separate tab.
-
-## Release downloads
-
-Visit the [release page](https://github.com/built-by-koalas/mallee/releases) and choose a binary and its matching `.sha256` file. If your asset is unavailable, use the source build above.
+**Download by hand.** On the [release page](https://github.com/built-by-koalas/mallee/releases), pick the file for your system and its `.sha256`:
 
 | System | Apple Silicon or ARM64 | Intel or AMD64 |
 | --- | --- | --- |
 | macOS | `mallee-macos-aarch64` | `mallee-macos-x86_64` |
 | Linux | `mallee-linux-aarch64` | `mallee-linux-x86_64` |
 
-The following example downloads the binary and checksum into a temporary directory. It replaces `~/.local/bin/mallee` if present. Add that directory to your PATH if needed.
+**Linux packages.** The same names with `.deb` or `.rpm` on the end. After checking the checksum: `sudo apt install ./mallee-linux-$(uname -m).deb` on Debian or Ubuntu, `sudo dnf install ./mallee-linux-$(uname -m).rpm` on Fedora.
+
+**From source**, with Rust 1.95 or newer:
 
 ```sh
-(
-  set -eu
-  tmp=$(mktemp -d)
-  trap 'rm -rf "$tmp"' EXIT
-  cd "$tmp"
-  os=$(uname -s | tr '[:upper:]' '[:lower:]' | sed 's/^darwin$/macos/')
-  arch=$(uname -m | sed 's/^arm64$/aarch64/')
-  file="mallee-$os-$arch"
-  url=https://github.com/built-by-koalas/mallee/releases/latest/download
-  curl -fLO "$url/$file"
-  curl -fLO "$url/$file.sha256"
-  if command -v sha256sum >/dev/null; then
-    sha256sum -c "$file.sha256"
-  else
-    shasum -a 256 -c "$file.sha256"
-  fi
-  mkdir -p "$HOME/.local/bin"
-  install -m 755 "$file" "$HOME/.local/bin/mallee"
-  "$HOME/.local/bin/mallee" --version
-)
+cargo install --locked --git https://github.com/built-by-koalas/mallee
 ```
 
-Linux packages use the same base name with `.deb` or `.rpm` appended. After checking the matching checksum, install the local package with `sudo apt install ./mallee-linux-$(uname -m).deb` on Debian or Ubuntu, or `sudo dnf install ./mallee-linux-$(uname -m).rpm` on Fedora.
+</details>
 
-## Check and update Mallee
+## Your first five minutes
 
-`mallee version` shows the running executable and warns about other copies on your PATH. Use `mallee update --check` to look for a newer release and `mallee update` to install it. The updater checks the GitHub asset's SHA-256 digest before replacing a standalone executable. For `/usr/bin/mallee` it invokes apt or dnf with sudo. Restart the UI to use the new version.
+1. **Open a project.** `cd` into a Git repository and run `mallee`.
 
-## Worktree names
+   The first time, mallee adds small hooks to your agents' settings so it can see when they're working, waiting or done. To see them first, run `mallee hooks on --dry-run`. To say no, run `mallee hooks off` before you start; it also takes them out later.
 
-Ask an agent in Mallee to “rename this worktree to CRM UI” or run `mallee worktree rename "CRM UI"`. To label another checkout, run `mallee worktree rename sydney "CRM UI"`. Restore the original with `mallee worktree rename sydney --clear`. Labels appear in the standalone terminal sidebar and worktree picker after refresh. Git branches, paths, and command targets stay unchanged. Use `mallee worktrees --json` to see both the original name and label.
+2. **Talk to koala.** You open on koala's home. Type what you want done and press **Enter**. koala starts the work, and can start other agents as its helpers.
 
-For new worktrees, run `mallee worktree --help` to see the config path on the machine creating them. Edit the existing `names` list in `~/.config/mallee/places.toml` (or `$XDG_CONFIG_HOME/mallee/places.toml`). Create the directory and file if missing.
+3. **Give a task its own worktree.** Press **Ctrl+Z** then **N**, name the branch, and press **Enter**. The agent you start there works only in that checkout.
 
-```toml
-names = ["sydney", "perth", "canberra", "adelaide"]
+4. **Review what changed.** Press **Ctrl+R**. Move with the arrow keys or vim's keys, and type `/fix` to send what the review found back to the agent.
+
+5. **Leave and come back.** Press **Ctrl+C** twice, or type `/quit`. Your agents keep running. Run `mallee` again to pick up where you left off.
+
+Not sure where something is? **Ctrl+K** finds every command and conversation, and **F1** lists the shortcuts.
+
+## Everyday keys
+
+| To do this | Press |
+| --- | --- |
+| Find a command or conversation | **Ctrl+K** on an empty prompt |
+| Search the shortcuts | **F1** |
+| Answer an agent that's waiting | **Ctrl+L** |
+| Open a past conversation | **Ctrl+Z** then **L** |
+| Switch worktree, or make a new one | **Ctrl+Z** then **W**, or **N** |
+| Switch project | **Ctrl+Z** then **P** |
+| See your stack of branches | **Ctrl+Z** then **S** |
+| Review the changes | **Ctrl+R** |
+| See worktrees on every machine | **Ctrl+W** |
+| Pick another agent or model | **Tab** |
+| Show or hide the sidebar | **Ctrl+Q** then **B** |
+| See the agent's own terminal | **Ctrl+Q** then **V**; **F12** comes back |
+| Stop the agent's current turn | **Esc** |
+
+Every key can be changed: `mallee keys show` prints them all and where the file is.
+
+## Leaving, stopping, updating
+
+- **Ctrl+C** twice or `/quit` leaves; your agents keep running.
+- `/stop` ends this agent and its helpers, then leaves.
+- `mallee stop` ends every agent mallee is running in this repository.
+- `mallee update --check` looks for a new version; `mallee update` installs it after checking its checksum. Restart mallee afterwards.
+- `mallee version` says which copy is running, and warns if there are others on your PATH.
+
+## Uninstall
+
+```sh
+mallee stop          # in each repository where agents are still running
+mallee hooks off     # take mallee's hooks out of your agents' settings
+rm ~/.local/bin/mallee
+rm -rf ~/.config/mallee ~/.local/share/mallee ~/.cache/mallee   # settings, history and cache
 ```
 
-Append a quoted name before the closing bracket. Start with an ASCII letter or digit. Hyphens and underscores are allowed after that. Mallee lowercases names, takes the first available one, then tries suffixes like `sydney-2`. Set `names = []` to use branch-based folders. Reopen **Ctrl+Z n** to preview the next folder.
+If you installed a Linux package, use `sudo apt remove mallee` or `sudo dnf remove mallee` instead of removing the binary. Your repositories and their worktrees stay as they are.
 
-## Personalize the terminal
+## When something goes wrong
 
-Open **More → Layout** or press **Ctrl+Z** then **,**. Move the sidebar, toolbar and standalone tabs, change the buttons, and choose what appears in Canvas and Chat separately. Press **Enter** to save or **Esc** to discard the preview.
+- **"its screen needs a terminal".** Mallee was run from a script or a pipe. Run it in a terminal window. From scripts, `mallee sub`, `mallee thread` and `mallee memory` still work.
+- **An old version keeps starting.** Run `mallee version`: it lists every mallee on your PATH, and the first one wins.
+- **Keys don't reach mallee.** Mallee uses **Ctrl+Q** and **Ctrl+Z** as prefixes. If your terminal or your own tmux uses them, change `prefix` and `workspace-prefix` in `keys.toml` (`mallee keys show` prints where it is).
+- **The screen looks out of date.** **Ctrl+Z** then **R** reconnects. **Ctrl+Z** then **D** brings back a draft you lost.
+- **An agent seems stuck.** **Ctrl+L** shows what it's waiting on. **Esc** stops its current turn.
 
-Try asking your agent “Show Claude’s edits expanded in Canvas and keep Chat quiet.” You can also run `mallee layout set canvas.tool.claude:Edit expanded chat.tools folded`. See the [layout and shortcut guide](docs/workspaces.md#personalize-the-terminal) for per-tool output formats, live changes and undo. **F1** searches shortcuts. `mallee keys` prints the terminal bindings.
+Still stuck? [Open an issue](https://github.com/built-by-koalas/mallee/issues) with what you ran and what `mallee version` prints.
 
-## Agent menus and review in the terminal
+## Going further
 
-Use **More → Agent commands** or `/native` to open the live Claude, Codex or Agy picker. Use `/native model` to select the agent’s own command when Mallee also has one. Confirm in the terminal and return with **F12**, **Ctrl+\** or a click anywhere on the Back to Mallee hint. This detaches the view and leaves the agent or server running. **Answer in Terminal** opens the same running prompt. In the sidebar, click a worktree name to open it and use its triangle or Space to fold the threads.
-
-Use **Ctrl+V** to attach a clipboard image, or paste a local file path or file URL. On Linux clipboard images use `wl-paste` or `xclip`. Kitty can show full images, the bundled agent icons and your GitHub avatar when signed into `gh`. Set `MALLEE_AVATAR` to a local image to use your own picture. Other terminals can use `MALLEE_IMAGES=blocks`.
-
-Code review is built in. In a Git checkout, run `mallee review open` for uncommitted changes or `mallee review open -r main..HEAD` for a range, and press **Ctrl+R** to read it: files, diff and findings, moved about as vim does. Agents file and address findings with the same `mallee review` command (`mallee review help` lists every verb); resolving them and the verdict stay yours. Reviews are kept in the repository's git directory. Pull requests need an authenticated `gh`.
-
-## Create a worktree in the terminal
-
-Run `mallee` in a Git repository. Enter `/worktrees`, highlight the starting branch, press **n**, type the new branch name and press **Enter**. Press **Enter** again to open the new checkout.
-
-Press **p** in Projects or Worktrees to set a branch prefix for this project. With `team/` set, `mallee worktree new fix/login --from main` creates `team/fix/login` and prints the path to `<repo>.fix-login`. Omit `--from` to use the project base or check out a matching branch that already exists. See [terminal worktrees](docs/workspaces.md#terminal-projects-and-worktrees) for other launch options.
+The [full reference](docs/workspaces.md) covers branch prefixes, worktree names, the branch stack, layouts and your own buttons, popups, and working on another machine over SSH.
 
 ## Development
 
-Use `cargo test --workspace --locked` for the Rust suite. Run `python3 tests/tui_terminal.py target/release/mallee` for a scripted terminal check with a private tmux server. Maintainers can [build Linux packages](linux/README.md) or follow the [release checklist](RELEASING.md).
+`cargo test --workspace --locked` runs the Rust tests. `python3 tests/tui_terminal.py target/release/mallee` drives the real interface in a private tmux. Maintainers: [Linux packages](linux/README.md) and the [release checklist](RELEASING.md).
 
 ## License
 
-Mallee is licensed under the [MIT license](LICENSE). The bundled Notes editor and Markdown libraries have [their own notices](src/notes_vendor/LICENSES.txt).
+[MIT](LICENSE). The bundled Notes editor and Markdown libraries have [their own notices](src/notes_vendor/LICENSES.txt).

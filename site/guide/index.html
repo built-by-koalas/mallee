@@ -12,14 +12,24 @@
 <main class="doc">
 <div class="loghead">
   <h1 class="big">Guide</h1>
-  <p class="lede">A first project in mallee, step by step, as it looks on screen.</p>
+  <p class="lede">From nothing to your first reviewed change, step by step, as it looks on screen.</p>
 </div>
 
 <!-- One step per screenshot of the real app. Captions say only what the screenshot shows. -->
+<article class="log step" id="install">
+  <div class="when">Before you start<b>Install</b></div>
+  <div>
+    <p>You need macOS or Linux, <b>Git</b> and <b>tmux</b> (<code>brew install git tmux</code>, or <code>sudo apt install git tmux</code>), and at least one coding agent you've installed and signed in to, such as Claude Code or Codex.</p>
+    <p>Then install mallee. This downloads the build for your computer, checks its checksum and puts it in <code>~/.local/bin</code>:</p>
+    <div class="code"><code>curl -fsSL https://raw.githubusercontent.com/built-by-koalas/mallee/main/install.sh | sh</code></div>
+    <p>Then <code>cd</code> into a Git repository and run <code>mallee</code>. The first time, it adds small hooks to your agents' settings so it can tell when they're working, waiting or done; <code>mallee hooks off</code> takes them out. Other ways to install, updating and uninstalling are in the <a href="https://github.com/built-by-koalas/mallee#install">README</a>.</p>
+  </div>
+</article>
+
 <article class="log step" id="start">
   <div class="when">Step 1<b>Start a conversation</b></div>
   <div>
-    <p>Open mallee in a project and it starts on <b>New conversation</b>. Pick the agent along the top (claude, codex, pi, opencode, agy or grok; <kbd>←</kbd> <kbd>→</kbd> switch) and type what it should work on. <b>Talk to Mallee</b> runs agents across projects instead.</p>
+    <p>Open mallee in a project and it starts on <b>New conversation</b>. Pick the agent along the top (claude, codex, pi, opencode, agy or grok; <kbd>←</kbd> <kbd>→</kbd> switch) and type what it should work on. <b>Talk to koala</b> hands the task to koala, the main orchestrator, which runs agents for you across projects.</p>
     <p>The sidebar holds your worktrees and threads: <kbd>⌃Z</kbd> <kbd>P</kbd> projects, <kbd>⌃Z</kbd> <kbd>W</kbd> worktrees, <kbd>⌃Q</kbd> <kbd>B</kbd> hides it, <kbd>⌃Q</kbd> <kbd>E</kbd> focuses it. Tabs run along the bottom; <b>+ New tab</b> or <kbd>⌃Q</kbd> then <kbd>C</kbd> opens another.</p>
     <img src="img/01-new-conversation.png" alt="mallee's New conversation screen: an agent picker with claude selected, a prompt asking what claude should work on, the worktree sidebar on the left and a tab bar at the bottom" loading="lazy">
   </div>
