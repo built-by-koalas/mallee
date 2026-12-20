@@ -146,7 +146,7 @@ pub fn list_all(cwds: &[String]) -> Vec<Conversation> {
     all
 }
 
-/// A conversation's last turns, from no more than the last `bytes` of its transcript: to show a long
+/// A conversation's last turns, from the last `bytes` of its transcript (at least one whole record): to show a long
 /// one at once while the whole of it is read. The first turns of what is read may lack what came
 /// before them (a tool's result whose call is further back); nothing is kept for the next read.
 /// Read whole where the agent keeps no transcript file (opencode's database).
@@ -820,7 +820,7 @@ impl Follower {
         if f.line.is_none() || f.conv.agent == "pi" || len <= bytes {
             return (f, None);
         }
-        let Some(start) = line_after(&f.conv.file, len - bytes) else { return (f, None) };
+        let Some(start) = page_start(&f.conv.file, len, bytes).filter(|&s| s > 0) else { return (f, None) };
         f.tail.offset = start;
         f.tail.scanned = start;
         f.tail.ctx.first = FROM_END;
@@ -863,23 +863,28 @@ impl Follower {
 /// What a transcript followed from its end numbers its turns from: earlier parts go beneath it.
 pub const FROM_END: u64 = 1 << 40;
 
-/// Where the first whole line at or after `at` begins; None at the end.
-fn line_after(path: &Path, at: u64) -> Option<u64> {
+/// Start on a record boundary. If the last record fills the page, widen the search until
+/// we include its start. Never use the newline at `end` as the next page's own cursor.
+fn page_start(path: &Path, end: u64, bytes: u64) -> Option<u64> {
     use std::io::BufRead;
-    if at == 0 { return Some(0); }
+    let mut width = bytes.max(1);
+    if width >= end { return Some(0); }
     let mut f = std::io::BufReader::new(std::fs::File::open(path).ok()?);
-    f.seek(SeekFrom::Start(at - 1)).ok()?;
-    // from the byte before: a line starting at `at` is found whole
-    let skipped = f.skip_until(b'\n').ok()?;
-    (skipped > 0).then_some(at - 1 + skipped as u64)
+    while width < end {
+        let at = end - width - 1;
+        f.seek(SeekFrom::Start(at)).ok()?;
+        let skipped = (&mut f).take(width).skip_until(b'\n').ok()? as u64;
+        if skipped > 0 && skipped < width { return Some(at + skipped); }
+        width = width.saturating_mul(2);
+    }
+    Some(0)
 }
 
-/// The turns of up to `bytes` of a transcript before `end` (where a part read already begins), from
-/// the first whole line in them, numbered on to just beneath `below`; and where they begin (None: at
-/// its start). A tool call's result past `end` is not found: the call shows unfinished.
+/// The turns of a page before `end`, numbered on to just beneath `below`; and where they begin
+/// (None: at its start). A tool call's result past `end` is not found: the call shows unfinished.
 pub fn read_before(c: &Conversation, end: u64, bytes: u64, below: u64) -> (Vec<Turn>, Option<u64>) {
     let Some(line) = parser(c.agent) else { return (vec![], None) };
-    let Some(start) = line_after(&c.file, end.saturating_sub(bytes)).filter(|s| *s < end) else { return (vec![], None) };
+    let Some(start) = page_start(&c.file, end, bytes) else { return (vec![], None) };
     let mut ctx = Ctx::default();
     // a chunk at a time, of whole lines: a search's gigabyte read at once held three
     let Ok(mut f) = std::fs::File::open(&c.file) else { return (vec![], Some(start)) };
@@ -940,16 +945,14 @@ fn jsonl_end(path: &Path, line: fn(&Value, &mut Ctx), bytes: u64) -> Ctx {
     let mut ctx = Ctx::default();
     let Ok(mut f) = std::fs::File::open(path) else { return ctx };
     let len = f.metadata().map_or(0, |m| m.len());
-    let from = len.saturating_sub(bytes);
-    let _ = f.seek(SeekFrom::Start(from));
+    let Some(from) = page_start(path, len, bytes) else { return ctx };
+    if f.seek(SeekFrom::Start(from)).is_err() { return ctx; }
     let mut buf = Vec::new();
     if f.read_to_end(&mut buf).is_err() {
         return ctx;
     }
-    // cut in a line: it starts after the first newline
-    let start = if from == 0 { 0 } else { buf.iter().position(|b| *b == b'\n').map_or(buf.len(), |i| i + 1) };
-    let upto = buf.iter().rposition(|b| *b == b'\n').map_or(start, |i| i + 1).max(start);
-    for v in parse_lines(&buf[start..upto]).into_iter().flatten() {
+    let upto = buf.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+    for v in parse_lines(&buf[..upto]).into_iter().flatten() {
         line(&v, &mut ctx);
     }
     ctx
@@ -1269,6 +1272,28 @@ mod tests {
         assert_eq!(found[0].text, "question 7");
         assert!(find_before(&c, end, "not there").is_none());
         std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn oversized_records_survive_tail_and_backward_reads() {
+        let file = std::env::temp_dir().join(format!("mallee-long-record-{}.jsonl", std::process::id()));
+        let ask = |word: &str| format!("{}\n", json!({"type":"user","message":{"content":word},"pad":"x".repeat(CHUNK)}));
+        std::fs::write(&file, format!("{}{}{}", ask("one"), ask("two"), ask("three"))).unwrap();
+        let c = Conversation { agent: "claude", file, ..Default::default() };
+        let bytes = CHUNK as u64;
+        let (mut f, mut before) = Follower::from_end(c.clone(), bytes);
+        let mut turns = f.changes();
+        assert_eq!(turns.last().unwrap().text, "three");
+        assert_eq!(read_end(&c, bytes).last().unwrap().text, "three");
+        assert!(before.is_some());
+        while let Some(end) = before {
+            let (older, next) = read_before(&c, end, bytes, turns[0].n);
+            assert!(next.is_none_or(|n| n < end));
+            turns.splice(..0, older);
+            before = next;
+        }
+        assert_eq!(turns.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["one", "two", "three"]);
+        std::fs::remove_file(c.file).unwrap();
     }
 
     #[test]
