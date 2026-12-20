@@ -564,6 +564,17 @@ fn short_commits(label: &str) -> String {
 
 /// An image placed for kitty's graphics in `cols` × `rows` cells: sent once (as PNG, in 4096-byte pieces,
 /// a virtual placement the placeholders show), then its id.
+/// A picture's id at the terminal, from what it shows: the terminal keeps one set of ids for every program
+/// drawing in it, so two mallees counting from the same start drew each other's pictures (your avatar as
+/// codex's logo). The same picture always has the same id; in the foreground's 24 bits, never 0.
+// ponytail: two different pictures sharing 24 hashed bits is possible but rare; a terminal-wide registry if it shows
+fn picture_id(img: &image::RgbaImage, cols: usize, rows: usize) -> u32 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    (img.dimensions(), img.as_raw(), cols, rows).hash(&mut h);
+    (h.finish() as u32 & 0xff_ffff).max(1)
+}
+
 fn place(path: &str, img: &image::RgbaImage, cols: usize, rows: usize) -> u32 {
     let mut sent = sent().lock().unwrap();
     let key = (path.to_string(), cols, rows);
@@ -585,8 +596,7 @@ fn place(path: &str, img: &image::RgbaImage, cols: usize, rows: usize) -> u32 {
         Some((id, _, true)) => return *id,
         Some((id, escapes, false)) if !escapes.is_empty() => (*id, escapes.clone()),
         Some((id, _, false)) => (*id, encode(*id)),
-        // ids in the foreground's 24 bits, none of them 0
-        None => { let id = 0x4b_0000 + sent.len() as u32 + 1; (id, encode(id)) }
+        None => { let id = picture_id(img, cols, rows); (id, encode(id)) }
     };
     // a picture's PNG kept to send again is MBs: only the latest few are, the rest made again if needed
     // ponytail: the lot let go past 16, an LRU if pictures are sent again often enough to be slow
@@ -3133,6 +3143,15 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_id_comes_from_the_picture_so_two_mallees_agree() {
+        let you = image::RgbaImage::from_pixel(4, 4, image::Rgba([10, 20, 30, 255]));
+        let codex = image::RgbaImage::from_pixel(4, 4, image::Rgba([90, 80, 200, 255]));
+        assert_eq!(picture_id(&you, 2, 1), picture_id(&you.clone(), 2, 1));
+        assert_ne!(picture_id(&you, 2, 1), picture_id(&codex, 2, 1));
+        assert!((1..=0xff_ffff).contains(&picture_id(&you, 2, 1)));
+    }
 
     #[test]
     fn mallees_logo_is_a_whole_symmetric_face() {
