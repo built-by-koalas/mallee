@@ -20,16 +20,27 @@ struct ChatView: View {
                 }
                 header
             }
-            if let message = chat.notice {
+            if chat.notice != nil || chat.interruptedSend != nil {
                 HStack {
-                    Text(message).font(.footnote)
+                    if let message = chat.notice {
+                        Text(message).font(.footnote)
+                    } else if case .accepted = chat.interruptedSend {
+                        Text("Mallee accepted your message. Check the chat before restoring it.").font(.footnote)
+                        Button(action: chat.restoreAccepted) {
+                            Text("Restore").frame(minHeight: 44).contentShape(Rectangle())
+                        }
+                    } else {
+                        Text("Delivery uncertain. Check the chat before resending your draft.").font(.footnote)
+                    }
                     Spacer()
                     if !chat.connected && chat.machine != nil {
                         Button { chat.connect() } label: {
                             Text("Retry").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                         }
                     }
-                    Button { chat.notice = nil } label: {
+                    Button {
+                        if chat.notice != nil { chat.notice = nil } else { chat.interruptedSend = nil }
+                    } label: {
                         Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44).contentShape(Rectangle())
                     }.accessibilityLabel("Dismiss")
                 }

@@ -242,3 +242,44 @@ func packet(_ string: String) throws -> Packet {
     #expect(defaults.object(forKey: "conversation") == nil)
     chat.suspend()
 }
+
+@MainActor @Test func withdrawalRestoresOnlyThePromptThatNeverReachedKoala() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let chat = Chat(defaults: defaults)
+    chat.connect(to: Machine(host: "127.0.0.1", user: "tester"))
+    defer { chat.suspend() }
+    try chat.receive(packet(#"{"connect":1,"koala":1}"#))
+    try chat.receive(.opened)
+    let idle = try packet(#"{"event":"state","busy":false,"starting":false,"stopping":false,"interrupted":false,"sign_in":false,"writing":"","doing":"","conv":"","pane":"","model":"opus","effort":"medium"}"#)
+    try chat.receive(idle)
+    chat.draft = "Original"
+    chat.send()
+    chat.stop()
+    try chat.receive(packet(#"{"id":1,"result":true}"#))
+    chat.draft = "Next"
+    try chat.receive(packet(#"{"id":2,"result":{"withdrawn":true}}"#))
+    try chat.receive(idle)
+    #expect(chat.draft == "Original\nNext" && !chat.working)
+    chat.send()
+    try chat.receive(.reply(3, nil))
+    try chat.receive(.failed("Write refused"))
+    #expect(chat.draft == "Original\nNext" && chat.notice == "Write refused")
+    chat.send()
+    try chat.receive(.reply(4, nil))
+    try chat.receive(.turn(Turn(n: 1, kind: "asked", text: "Original Next", status: "", at: "", note: "")))
+    #expect(chat.sending == nil)
+    try chat.receive(packet(#"{"event":"state","busy":true,"starting":false,"stopping":false,"interrupted":false,"sign_in":false,"writing":"","doing":"","conv":"","pane":"","model":"opus","effort":"medium"}"#))
+    chat.stop()
+    try chat.receive(.reply(5, nil))
+    try chat.receive(idle)
+    #expect(chat.draft.isEmpty && !chat.working)
+    chat.draft = "Queued"
+    chat.send()
+    try chat.receive(.reply(6, nil))
+    chat.suspend()
+    #expect(chat.draft.isEmpty)
+    chat.restoreAccepted()
+    #expect(chat.draft == "Queued")
+}

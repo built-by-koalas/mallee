@@ -15,6 +15,8 @@ final class Chat {
     private(set) var projects: [String] = []
     private(set) var effort: Effort = .medium
     private(set) var sending: String?
+    enum InterruptedSend { case unconfirmed, accepted(String) }
+    var interruptedSend: InterruptedSend?
     private var answeredInbox: [Int: InboxAnswer] = [:]
     var draft = ""
     var selected: Set<Int> = []
@@ -22,6 +24,7 @@ final class Chat {
 
     private var link: SSH?
     private var listener: Task<Void, Never>?
+    private var write: Task<Void, Never>?
     private var requestID = 0
     private var requests: [Int: Method] = [:]
     private var writtenAnswer: String?
@@ -101,9 +104,21 @@ final class Chat {
     }
 
     func suspend() {
+        if let sending {
+            if link != nil && !requests.values.contains(.say) {
+                // Mallee queued the prompt, but its conversation hasn't confirmed delivery.
+                interruptedSend = .accepted(sending)
+                self.sending = nil
+            } else {
+                interruptedSend = .unconfirmed
+                recoverDraft()
+            }
+        }
         link = nil
         listener?.cancel()
         listener = nil
+        write?.cancel()
+        write = nil
         connectingTo = nil
         connected = false
         verification = nil
@@ -113,12 +128,12 @@ final class Chat {
         answeredQuestion = nil
         answeredInbox.removeAll()
         greeted = false
-        recoverDraft()
     }
 
     func forget() {
         suspend()
         machine = nil
+        interruptedSend = nil
         draft = ""
         defaults.removeObject(forKey: "machine")
         defaults.removeObject(forKey: "conversation")
@@ -129,11 +144,16 @@ final class Chat {
         notice = nil
     }
 
+    func restoreAccepted() {
+        guard case .accepted(let text) = interruptedSend else { return }
+        draft = draft.isEmpty ? text : text + "\n" + draft
+        interruptedSend = nil
+    }
+
     private func recoverDraft() {
-        if let sending {
-            draft = draft.isEmpty ? sending : sending + "\n" + draft
-            self.sending = nil
-        }
+        guard let sending else { return }
+        draft = draft.isEmpty ? sending : sending + "\n" + draft
+        self.sending = nil
     }
 
     func receive(_ packet: Packet) throws {
@@ -173,7 +193,7 @@ final class Chat {
                 selected = Set(ticks.indices.filter { ticks[$0] && $0 + 1 != state.asks?.write_in }.map { $0 + 1 })
             }
             if state.asks != answeredQuestion { answeredQuestion = nil }
-            if previous?.pending != nil && state.pending == nil { sending = nil }
+            if state.pending == nil && !state.starting && !requests.values.contains(.say) { sending = nil }
             if let selected = Effort(rawValue: state.effort) { effort = selected }
             if !state.conv.isEmpty && !state.pane.isEmpty && (state.conv != previous?.conv || state.pane != previous?.pane) {
                 defaults.set(["id": state.conv, "pane": state.pane], forKey: "conversation")
@@ -183,11 +203,13 @@ final class Chat {
             transcript.reset(count)
         case .turn(let turn):
             transcript.update(turn)
-            if turn.kind == "asked" && turn.text == sending { sending = nil }
+            if !turn.before && turn.kind == "asked" && (turn.text == sending || !requests.values.contains(.say)) {
+                sending = nil
+            }
         case .inbox(let worktrees):
             self.worktrees = worktrees
             answeredInbox = answeredInbox.filter { current($0.value) }
-        case .reply(let id, let error):
+        case .reply(let id, let error, let withdrawn):
             let method = requests.removeValue(forKey: id)
             if let error {
                 if method == .say { recoverDraft() }
@@ -195,6 +217,8 @@ final class Chat {
                 if method == .inboxAnswer { answeredInbox[id] = nil }
                 if method == .reconnect { throw ConnectionError.remote(error) }
                 notice = error
+            } else if method == .interrupt && withdrawn {
+                recoverDraft()
             } else if method == .interrupt || (method == .say && sending?.first == "/") {
                 sending = nil
             } else if method == .answer && draft == writtenAnswer {
@@ -222,6 +246,7 @@ final class Chat {
             writtenAnswer = draft
             request(.answer, question.written(text, selected: selected))
         } else {
+            interruptedSend = nil
             sending = text
             draft = ""
             request(.say, Say(text: text))
@@ -271,8 +296,10 @@ final class Chat {
         requestID += 1
         let message = Request(id: requestID, method: method, params: params)
         requests[requestID] = method
-        Task {
-            guard link === connection else { return }
+        let previous = write
+        write = Task {
+            await previous?.value
+            guard !Task.isCancelled, link === connection else { return }
             do {
                 try await connection.send(JSONEncoder().encode(message))
             } catch {
