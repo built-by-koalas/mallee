@@ -258,7 +258,7 @@ impl Render for Shell {
                                     .child("No local transcript yet.")
                             }),
                     )
-                    .child(self.status_bar(theme)),
+                    .child(self.status_bar(cx)),
             )
     }
 }

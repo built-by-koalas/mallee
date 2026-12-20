@@ -127,7 +127,8 @@ impl Shell {
             .child(tool().child(icon!("inspector", t.t2)))
     }
 
-    pub fn status_bar(&self, t: &Theme) -> Div {
+    pub fn status_bar(&self, cx: &Context<Self>) -> Div {
+        let t = cx.global::<Theme>();
         let thread = self.thread();
         let name = self.status_project().map_or("", |p| p.name());
         let remote = thread.and_then(|s| s.remote.as_ref());
@@ -147,7 +148,7 @@ impl Shell {
             .border_t_1()
             .border_color(t.line)
             .pl(px(21.))
-            .pr(px(17.))
+            .pr(px(10.))
             .gap(px(5.))
             .text_size(px(13.))
             .text_color(t.t2)
@@ -179,6 +180,46 @@ impl Shell {
             .when_some(thread, |bar, s| {
                 let agent = agent_label(&s.head.agent, &s.head.model);
                 bar.child(div().ml(px(13.)).min_w_0().truncate().child(agent))
+            })
+            .when_some(self.document.as_ref(), |bar, doc| {
+                let compose = &doc.read(cx).compose;
+                let stop = compose.working();
+                if compose.asking() && !stop {
+                    return bar;
+                }
+                let target = doc.entity_id();
+                let hover = t.line2;
+                bar.child(
+                    tool()
+                        .id("send-or-stop")
+                        .debug_selector(|| "send-or-stop".into())
+                        .role(Role::Button)
+                        .aria_label(if stop { "Stop" } else { "Send" })
+                        .cursor_pointer()
+                        .ml(px(9.))
+                        .w(px(24.))
+                        .bg(t.sel)
+                        .hover(move |s| s.bg(hover))
+                        .when(stop, |b| {
+                            b.child(div().size(px(9.)).rounded(px(2.)).bg(t.t1))
+                        })
+                        .when(!stop, |b| b.child(icon!("send", t.t1)))
+                        .on_click(cx.listener(move |shell, _, _, cx| {
+                            if let Some(doc) = shell
+                                .document
+                                .as_ref()
+                                .filter(|doc| doc.entity_id() == target)
+                            {
+                                doc.update(cx, |v, cx| {
+                                    if stop && v.compose.working() {
+                                        v.escape(cx);
+                                    } else if !stop && !v.compose.working() && !v.compose.asking() {
+                                        v.submit(cx);
+                                    }
+                                });
+                            }
+                        })),
+                )
             })
     }
 }
