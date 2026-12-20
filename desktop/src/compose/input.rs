@@ -158,6 +158,21 @@ impl ThreadView {
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
         let m = stroke.modifiers;
+        if self.compose.replaced {
+            return;
+        }
+        if !self.compose.keyboard_ready && !m.modified() {
+            if stroke.key == "tab" && !event.is_held {
+                self.compose.keyboard_ready = true;
+                self.compose.notice = None;
+                self.update_tail(true, cx);
+            } else if matches!(stroke.key.as_str(), "enter" | "escape") || stroke.key.parse::<u8>().is_ok() {
+                self.notice("The input target changed. Click it or press Tab to continue.".into(), cx);
+            } else {
+                return;
+            }
+            return cx.stop_propagation();
+        }
         if self.compose.editable() && self.compose.input().marked.is_some() {
             return;
         }
@@ -199,6 +214,7 @@ impl ThreadView {
         let layout = styled.layout().clone();
         let placed = input.layout.clone();
         let focus = self.compose.focus.clone();
+        let revision = self.compose.revision;
         let caret = input.byte(input.buf.at);
         let color = theme.tint;
         div()
@@ -209,8 +225,14 @@ impl ThreadView {
             .when(empty, |d| d.text_color(theme.t3))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, e: &gpui::MouseDownEvent, window, cx| {
+                cx.listener(move |this, e: &gpui::MouseDownEvent, window, cx| {
+                    if this.compose.revision != revision {
+                        return;
+                    }
                     window.focus(&this.compose.focus, cx);
+                    this.compose.keyboard_ready = true;
+                    this.compose.notice = None;
+                    cx.notify();
                     let input = this.compose.input_mut();
                     if let Some(at) = input.at_point(e.position) {
                         input.buf.at = at;

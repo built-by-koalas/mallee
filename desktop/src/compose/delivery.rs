@@ -15,8 +15,11 @@ pub(crate) struct Open {
 }
 
 impl Open {
-    pub fn same(&self, other: &Self) -> bool {
-        self.pane.same_recipient(&other.pane) && self.question.same(&other.question)
+    // A read-only terminal fallback should not take focus again on every poll.
+    pub fn same_display(&self, other: &Self) -> bool {
+        self.pane.same_recipient(&other.pane)
+            && self.question.request == other.question.request
+            && mallee::asks::same(&self.question.asks, &other.question.asks)
     }
 
     pub fn name(&self) -> &str {

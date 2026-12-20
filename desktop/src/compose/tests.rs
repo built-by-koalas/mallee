@@ -123,6 +123,28 @@ fn keyboard_to_private_agent() {
         }
         panic!("fake agent did not draw {state}");
     };
+    // A child appearing mid-draft may not take the next keystrokes or pass them back.
+    show(parent, "busy");
+    tick(cx);
+    cx.simulate_input("unfinished");
+    show(child, "asks");
+    tick(cx);
+    cx.simulate_keystrokes("2 enter");
+    doc.read_with(cx, |v, _| assert!(!v.compose.stage.selected(2)));
+    click(cx, "answer-3");
+    cx.simulate_input("child words");
+    cx.simulate_keystrokes("escape");
+    tick(cx);
+    doc.read_with(cx, |v, _| assert!(!v.compose.stage.writing));
+    click(cx, "answer-2");
+    show(child, "done");
+    tick(cx);
+    cx.simulate_keystrokes("enter");
+    assert!(received("tests").is_empty());
+    assert_eq!(received("parent"), b"hi\rab\r");
+    doc.read_with(cx, |v, _| assert_eq!(v.compose.draft.buf.text, "unfinished"));
+    cx.simulate_keystrokes("tab cmd-a backspace");
+
     show(parent, "asks");
     tick(cx);
     cx.simulate_keystrokes("2");
@@ -160,12 +182,15 @@ fn keyboard_to_private_agent() {
     expect("parent", b"hi\rab\r2\r\x033yes\r");
 
     show(parent, "busy");
+    show(child, "asks");
     tick(cx);
     click(cx, "send-or-stop");
     expect("parent", b"hi\rab\r2\r\x033yes\r\x03");
+    assert_eq!(received("tests"), b"2\r");
+    show(child, "done");
     show(parent, "draft");
     tick(cx);
-    cx.simulate_keystrokes("n e x t");
+    cx.simulate_keystrokes("tab n e x t");
     click(cx, "send-or-stop");
     doc.read_with(cx, |v, _| {
         assert!(v.compose.notice.as_ref().unwrap().0.contains("Unsent text"));
@@ -239,7 +264,7 @@ fn keyboard_to_private_agent() {
         assert!(v.compose.asking());
         assert_eq!(v.compose.draft.buf.text, "run");
     });
-    cx.simulate_keystrokes("2");
+    cx.simulate_keystrokes("tab 2");
     click(cx, "send-answer");
     expect("guard", b"2\r");
     tick(cx);

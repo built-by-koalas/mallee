@@ -194,7 +194,7 @@ impl Shell {
                         .id("send-or-stop")
                         .debug_selector(|| "send-or-stop".into())
                         .role(Role::Button)
-                        .aria_label(if stop { "Stop" } else { "Send" })
+                        .aria_label(if stop { "Stop agent" } else { "Send" })
                         .cursor_pointer()
                         .ml(px(9.))
                         .w(px(24.))
@@ -212,7 +212,7 @@ impl Shell {
                             {
                                 doc.update(cx, |v, cx| {
                                     if stop && v.compose.working() {
-                                        v.escape(cx);
+                                        v.stop(cx);
                                     } else if !stop && !v.compose.working() && !v.compose.asking() {
                                         v.submit(cx);
                                     }

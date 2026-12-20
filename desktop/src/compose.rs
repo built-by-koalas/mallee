@@ -20,6 +20,7 @@ pub(crate) struct Compose {
     pub state: State,
     focus: FocusHandle,
     focus_on_open: bool,
+    keyboard_ready: bool,
     draft: Input,
     words: Input,
     open: Option<Open>,
@@ -41,6 +42,7 @@ impl Compose {
             state: State::Idle,
             focus: cx.focus_handle(),
             focus_on_open: true,
+            keyboard_ready: true,
             draft: Input::default(),
             words: Input::default(),
             open: None,
@@ -64,14 +66,17 @@ impl Compose {
     }
 
     fn editable(&self) -> bool {
-        if self.replaced {
+        if self.replaced || !self.keyboard_ready {
             return false;
         }
         if self.asking() { self.stage.writing && !self.sending && !self.answered } else { self.state != State::Waiting }
     }
 
     pub(crate) fn unfinished(&self) -> bool {
-        self.sending || !self.pending.is_empty() || !self.draft.buf.text.is_empty() || !self.words.buf.text.is_empty()
+        self.sending
+            || !self.pending.is_empty()
+            || !self.draft.buf.text.is_empty()
+            || !self.words.buf.text.is_empty()
             || self.session.as_ref().is_some_and(|s| s.stopping.is_some())
     }
 
@@ -130,7 +135,7 @@ impl ThreadView {
     pub(crate) fn refresh_live(&mut self, live: Live, cx: &mut Context<Self>) {
         let c = &mut self.compose;
         let changed = match (&c.open, &live.open) {
-            (Some(a), Some(b)) => !a.same(b),
+            (Some(a), Some(b)) => !a.same_display(b),
             (None, None) => false,
             _ => true,
         };
@@ -142,6 +147,10 @@ impl ThreadView {
             s.observe_turn(live.state);
         }
         if changed {
+            let focus_changed = !c.keyboard_ready
+                || (c.asking() && !c.answered)
+                || (live.open.is_some() && !c.draft.buf.text.is_empty());
+            c.keyboard_ready = !focus_changed;
             let stale = c.asking()
                 && !c.sending
                 && !c.answered
@@ -165,6 +174,8 @@ impl ThreadView {
                     .into(),
                     cx,
                 );
+            } else if focus_changed {
+                self.notice("The input target changed. Click it or press Tab to continue.".into(), cx);
             }
         }
         cx.emit(StatusChanged);
@@ -223,16 +234,24 @@ impl ThreadView {
             return;
         }
         c.stage.choose(&q.question.asks, n);
+        c.keyboard_ready = true;
+        c.notice = None;
         window.focus(&c.focus, cx);
         self.update_tail(true, cx);
     }
 
     pub(crate) fn escape(&mut self, cx: &mut Context<Self>) {
+        if let Some(q) = &self.compose.open {
+            self.compose.stage = Stage::new(&q.question.asks, &q.pane.agent, q.question.custom);
+            self.update_tail(false, cx);
+        } else {
+            self.stop(cx);
+        }
+    }
+
+    pub(crate) fn stop(&mut self, cx: &mut Context<Self>) {
         if self.compose.working() {
             self.dispatch(Action::Stop, cx);
-        } else if self.compose.stage.writing {
-            self.compose.stage.writing = false;
-            self.update_tail(false, cx);
         }
     }
 
@@ -317,6 +336,9 @@ impl ThreadView {
                             }
                             c.draft = Input::default();
                             c.draft.replace(None, &text);
+                            if c.asking() {
+                                c.keyboard_ready = false;
+                            }
                         }
                         this.notice(why, cx);
                     }
@@ -332,7 +354,14 @@ impl ThreadView {
         let c = &self.compose;
         let mut footer = div().w_full();
         if c.replaced {
-            return footer.text_color(t.t2).child("The agent changed. Select a thread to continue. Your draft stays with the original agent.");
+            return footer
+                .text_color(t.t2)
+                .child("The agent changed. Select a thread to continue. Your draft stays with the original agent.");
+        }
+        if !c.keyboard_ready {
+            footer = footer.child(
+                div().text_color(t.t3).text_size(px(13.)).pb(px(8.)).child("Click or press Tab to continue here."),
+            );
         }
         for text in &c.pending {
             footer = footer.child(self.person().pb(px(24.)).text_color(t.t2).child(text.clone()));
