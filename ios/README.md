@@ -26,17 +26,19 @@ restrict ssh-ed25519 YOUR_PUBLIC_KEY mallee-iphone
 
 ## Koalas
 
-The phone opens the active desktop koala on connection. **Back to koalas** shows the machine’s running orchestrator sessions, what they’re doing and which need an answer. With no active desktop, the phone can resume the exact saved conversation or show the list. Switching on the desktop while the phone is connected leaves the phone’s selection alone. Sub-agents appear through koala’s reports inside the conversation.
+The phone opens the active desktop koala on connection. **Back to koalas** shows the machine’s running orchestrator sessions, what they’re doing and which need an answer. With no active desktop, the phone can resume the exact saved conversation or show the list. Switching on the desktop while the phone is connected leaves the phone’s selection alone. The list uses each conversation’s title, then its first real request, then **koala**. Titles can change or repeat. Sub-agents appear through koala’s reports inside the conversation.
 
 Use **New koala** or the model chip to choose an installed agent, model and effort. Mallee supplies the choices for Claude, Codex, agy, OpenCode, pi and Grok. **Start** creates a separate session immediately. Choosing Default lets the agent use its own settings.
 
 Tap a suggestion to edit it, or type `/` for shortcuts. Tap the step count to expand it. **Send** talks to the selected koala. **Stop** interrupts its current turn. The desktop keeps watching and the two Mallee clients serialize input. Update both Mallee binaries to get this protection. Leave a direct Terminal view and clear any draft there before sending from the phone.
 
-Review the full question, choose an answer, then tap **Send answer** or **Cancel**. A permission hook or tmux’s `pane_output_generation` identifies each appearance. A redraw can invalidate a choice. Without a stable identifier, use the desktop to answer.
+Review the full question, choose an answer, then tap **Send answer** or **Cancel**. A permission hook or tmux’s `pane_output_generation` identifies each appearance. A redraw can invalidate a choice. If the phone cannot verify the active question or the terminal buffers a line before submitting it, finish the question on the desktop.
 
-The phone saves the machine, pinned fingerprint and conversation address. Drafts stay in memory per conversation. Leaving the app disconnects SSH and keeps the agents running. A second phone connection retries for up to 47 seconds. Mallee releases the previous connection’s lease 45 seconds after the last ping. If delivery is uncertain, check the chat before using **Restore**. Reconnecting never resends messages automatically.
+Some agents report a conversation ID before their first reply. When no ID is available, the phone can wait for a matching request and reply in the agent’s terminal. Use distinct first messages for simultaneous chats. If the transcript cannot be verified after switching conversations in Terminal, open it on the desktop first.
 
-Replies support Markdown, including scrollable tables and code. Tap **Copy** to copy a code block. Web links show the destination for review before opening. Images are never fetched and HTML is not rendered. The phone limits formatting and shows a notice when a long reply is shortened. The full transcript remains on the machine.
+The phone saves the machine, pinned fingerprint and conversation address. Drafts stay in memory per conversation. If a chat had no ID, check the destination before restoring its draft. Leaving the app disconnects SSH and keeps the agents running. A second phone connection retries for up to 47 seconds. Mallee releases the previous connection’s lease 45 seconds after the last ping. If delivery is uncertain, check the chat before using **Restore**. Reconnecting never resends messages automatically.
+
+Replies support Markdown, including scrollable tables and code. Tap **Copy** to copy a code block. Web links show the destination for review before opening. Images are never fetched and HTML is not rendered. The phone formats up to 32 KiB per reply and shows a notice when a reply is shortened. The full transcript remains on the machine.
 
 ## Check
 
