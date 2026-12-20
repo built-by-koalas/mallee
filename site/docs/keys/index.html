@@ -1,0 +1,489 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keys — mallee docs</title>
+<link rel="icon" href="/assets/mallee-mark.svg">
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body class="page docs">
+<header class="top"><nav class="row menu" aria-label="Site"><a class="brand" href="/"><img src="/assets/mallee-mark.svg" alt="" class="av-k"> mallee</a><span class="gap"></span><a class="acc" aria-current="page" href="/docs/">Docs</a><a href="/changelog/">Changelog</a><a href="https://github.com/built-by-koalas/mallee">GitHub</a></nav></header>
+<div class="docs-grid">
+<aside class="docs-nav" aria-label="Docs">
+<input class="docs-search" type="search" placeholder="Search docs  /" aria-label="Search docs">
+<ol class="docs-results" hidden></ol>
+<nav><p class="nav-group">Getting started</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/install/">Install</a></li><li><a href="/docs/getting-started/">Your first change</a></li></ul><p class="nav-group">Concepts</p><ul><li><a href="/docs/concepts/">How mallee works</a></li></ul><p class="nav-group">Guides</p><ul><li><a href="/docs/conversations/">Conversations</a></li><li><a href="/docs/worktrees/">Worktrees and stacks</a></li><li><a href="/docs/review/">Review</a></li><li><a href="/docs/jobs/">Jobs and popups</a></li><li><a href="/docs/remote/">Other machines</a></li><li><a href="/docs/customize/">Customize</a></li></ul><p class="nav-group">Reference</p><ul><li><a href="/docs/keys/" aria-current=page>Keys</a></li><li><a href="/docs/commands/">Commands</a></li><li><a href="/docs/files/">Files</a></li></ul><p class="nav-group">Help</p><ul><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></nav>
+</aside>
+<main class="docs-body">
+<h1 id="keys">Keys</h1>
+<p>The defaults. <strong>F1</strong> searches them in mallee, and <code>mallee keys show</code> prints yours. To change them, see <a href="/docs/customize/#keys">Customize</a>.</p>
+<h2 id="everywhere">Everywhere</h2>
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th>Does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Ctrl+K</strong></td>
+<td>On an empty prompt: every command and conversation</td>
+</tr>
+<tr>
+<td><strong>F1</strong></td>
+<td>Search the shortcuts</td>
+</tr>
+<tr>
+<td><strong>Ctrl+L</strong></td>
+<td>Inbox: what's waiting on you</td>
+</tr>
+<tr>
+<td><strong>Ctrl+R</strong></td>
+<td>Review</td>
+</tr>
+<tr>
+<td><strong>Ctrl+W</strong></td>
+<td>Every machine and its worktrees</td>
+</tr>
+<tr>
+<td><strong>Ctrl+N</strong></td>
+<td>Switch Canvas and Chat</td>
+</tr>
+<tr>
+<td><strong>Ctrl+P</strong></td>
+<td>The / menu</td>
+</tr>
+<tr>
+<td><strong>Ctrl+C</strong></td>
+<td>Clear, stop, or twice to leave</td>
+</tr>
+<tr>
+<td><strong>PgUp</strong> <strong>PgDn</strong></td>
+<td>Scroll</td>
+</tr>
+</tbody>
+</table>
+<h2 id="writing">Writing</h2>
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th>Does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Enter</strong></td>
+<td>Send; while the agent works, steer it</td>
+</tr>
+<tr>
+<td><strong>Alt+Enter</strong></td>
+<td>Send when its turn ends</td>
+</tr>
+<tr>
+<td><strong>Alt+↑</strong></td>
+<td>Take queued messages back</td>
+</tr>
+<tr>
+<td><strong>Shift+Enter</strong> or <strong>Ctrl+J</strong></td>
+<td>New line</td>
+</tr>
+<tr>
+<td><strong>↑</strong></td>
+<td>On an empty prompt: back through the conversation (on the home: this project's conversations)</td>
+</tr>
+<tr>
+<td><strong>Tab</strong></td>
+<td>On an empty prompt: agents and models</td>
+</tr>
+<tr>
+<td><strong>Shift+Tab</strong></td>
+<td>The agent's modes</td>
+</tr>
+<tr>
+<td><strong>/</strong></td>
+<td>Commands and skills</td>
+</tr>
+<tr>
+<td><strong>@</strong></td>
+<td>Attach a file</td>
+</tr>
+<tr>
+<td><strong>Ctrl+V</strong></td>
+<td>Attach a clipboard image</td>
+</tr>
+<tr>
+<td><strong>F2</strong></td>
+<td>The next model you used</td>
+</tr>
+</tbody>
+</table>
+<h2 id="the-agent">The agent</h2>
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th>Does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Esc</strong></td>
+<td>Stop its current turn</td>
+</tr>
+<tr>
+<td><strong>Ctrl+G</strong></td>
+<td>Read the conversation: <strong>v</strong> select, <strong>y</strong> copy, <strong>c</strong> comment, <strong>m</strong> remember</td>
+</tr>
+<tr>
+<td><strong>Ctrl+O</strong></td>
+<td>Show or hide tool calls</td>
+</tr>
+<tr>
+<td><strong>Ctrl+T</strong></td>
+<td>Show or hide thinking</td>
+</tr>
+<tr>
+<td><strong>Ctrl+S</strong></td>
+<td>Its subs</td>
+</tr>
+<tr>
+<td><strong>Ctrl+F</strong></td>
+<td>Fork its thread to a sub</td>
+</tr>
+<tr>
+<td><strong>Ctrl+←</strong> <strong>Ctrl+→</strong></td>
+<td>Between it and its subs</td>
+</tr>
+<tr>
+<td><strong>Ctrl+\</strong></td>
+<td>Its own terminal, and back</td>
+</tr>
+<tr>
+<td><strong>Ctrl+Alt+H</strong> <strong>Ctrl+Alt+L</strong></td>
+<td>The conversation, the review</td>
+</tr>
+</tbody>
+</table>
+<h2 id="ctrlz-then">Ctrl+Z, then</h2>
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th>Does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>P</strong></td>
+<td>Projects</td>
+</tr>
+<tr>
+<td><strong>W</strong></td>
+<td>Worktrees</td>
+</tr>
+<tr>
+<td><strong>N</strong></td>
+<td>New worktree</td>
+</tr>
+<tr>
+<td><strong>L</strong></td>
+<td>Conversations</td>
+</tr>
+<tr>
+<td><strong>S</strong></td>
+<td>Branch stack</td>
+</tr>
+<tr>
+<td><strong>J</strong></td>
+<td>Jobs and servers</td>
+</tr>
+<tr>
+<td><strong>V</strong></td>
+<td>Review this checkout</td>
+</tr>
+<tr>
+<td><strong>A</strong> or <strong>M</strong></td>
+<td>Agent and model</td>
+</tr>
+<tr>
+<td><strong>O</strong></td>
+<td>The agent's own terminal</td>
+</tr>
+<tr>
+<td><strong>B</strong></td>
+<td>Show or hide the sidebar</td>
+</tr>
+<tr>
+<td><strong>E</strong></td>
+<td>Focus the sidebar</td>
+</tr>
+<tr>
+<td><strong>F</strong></td>
+<td>Show only this worktree</td>
+</tr>
+<tr>
+<td><strong>Q</strong></td>
+<td>The queue</td>
+</tr>
+<tr>
+<td><strong>R</strong></td>
+<td>Reconnect</td>
+</tr>
+<tr>
+<td><strong>D</strong></td>
+<td>Recover a draft</td>
+</tr>
+<tr>
+<td><strong>,</strong></td>
+<td>Layout</td>
+</tr>
+<tr>
+<td><strong>H</strong></td>
+<td>Thinking</td>
+</tr>
+<tr>
+<td><strong>T</strong></td>
+<td>Tool calls</td>
+</tr>
+<tr>
+<td><strong>?</strong></td>
+<td>This list</td>
+</tr>
+</tbody>
+</table>
+<h2 id="ctrlq-then-tabs-and-panes">Ctrl+Q, then (tabs and panes)</h2>
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th>Does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>C</strong></td>
+<td>New tab</td>
+</tr>
+<tr>
+<td><strong>P</strong> <strong>N</strong> <strong>L</strong></td>
+<td>Previous, next, last tab</td>
+</tr>
+<tr>
+<td><strong>0</strong>–<strong>9</strong></td>
+<td>Tab by number</td>
+</tr>
+<tr>
+<td><strong>|</strong> or <strong>%</strong></td>
+<td>Split right with a shell</td>
+</tr>
+<tr>
+<td><strong>-</strong> or <strong>"</strong></td>
+<td>Split below with a shell</td>
+</tr>
+<tr>
+<td><strong>←</strong> <strong>↑</strong> <strong>→</strong> <strong>↓</strong>, <strong>O</strong></td>
+<td>Move between panes</td>
+</tr>
+<tr>
+<td><strong>Z</strong></td>
+<td>Zoom a pane</td>
+</tr>
+<tr>
+<td><strong>!</strong></td>
+<td>Move a pane to its own tab</td>
+</tr>
+<tr>
+<td><strong>,</strong></td>
+<td>Rename the tab</td>
+</tr>
+<tr>
+<td><strong>B</strong></td>
+<td>Show or hide the sidebar</td>
+</tr>
+<tr>
+<td><strong>E</strong></td>
+<td>Focus the sidebar</td>
+</tr>
+<tr>
+<td><strong>F</strong></td>
+<td>Show only this worktree</td>
+</tr>
+<tr>
+<td><strong>W</strong></td>
+<td>Switch worktree</td>
+</tr>
+<tr>
+<td><strong>V</strong></td>
+<td>The agent's terminal</td>
+</tr>
+<tr>
+<td><strong>[</strong></td>
+<td>Read the thread</td>
+</tr>
+<tr>
+<td><strong>:</strong></td>
+<td>Search commands</td>
+</tr>
+<tr>
+<td><strong>?</strong></td>
+<td>Shortcuts</td>
+</tr>
+<tr>
+<td><strong>Ctrl+Q</strong></td>
+<td>A literal Ctrl+Q</td>
+</tr>
+</tbody>
+</table>
+<h2 id="sidebar-when-focused">Sidebar (when focused)</h2>
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th>Does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>j</strong> <strong>k</strong></td>
+<td>Down, up</td>
+</tr>
+<tr>
+<td><strong>Enter</strong> or <strong>l</strong></td>
+<td>Open</td>
+</tr>
+<tr>
+<td><strong>Space</strong></td>
+<td>Fold</td>
+</tr>
+<tr>
+<td><strong>g</strong> <strong>G</strong></td>
+<td>First, last</td>
+</tr>
+<tr>
+<td><strong>n</strong></td>
+<td>New worktree here</td>
+</tr>
+<tr>
+<td><strong>a</strong></td>
+<td>Archive the conversation</td>
+</tr>
+<tr>
+<td><strong>p</strong> <strong>w</strong></td>
+<td>Projects, worktrees</td>
+</tr>
+<tr>
+<td><strong>f</strong></td>
+<td>Show only this worktree</td>
+</tr>
+<tr>
+<td><strong>q</strong></td>
+<td>Close</td>
+</tr>
+<tr>
+<td><strong>Esc</strong> or <strong>Tab</strong></td>
+<td>Back to your draft</td>
+</tr>
+</tbody>
+</table>
+<h2 id="worktrees-list">Worktrees list</h2>
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th>Does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Enter</strong></td>
+<td>Open</td>
+</tr>
+<tr>
+<td><strong>n</strong></td>
+<td>New worktree from the selected branch</td>
+</tr>
+<tr>
+<td><strong>a</strong></td>
+<td>Add a folder</td>
+</tr>
+<tr>
+<td><strong>p</strong></td>
+<td>Branch prefix</td>
+</tr>
+<tr>
+<td><strong>d</strong></td>
+<td>Remove</td>
+</tr>
+<tr>
+<td><strong>r</strong></td>
+<td>Refresh</td>
+</tr>
+<tr>
+<td><strong>f</strong></td>
+<td>Forget a project</td>
+</tr>
+<tr>
+<td><strong>/</strong></td>
+<td>Filter</td>
+</tr>
+<tr>
+<td><strong>Esc</strong></td>
+<td>Back</td>
+</tr>
+</tbody>
+</table>
+<h2 id="branch-stack">Branch stack</h2>
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th>Does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>↑</strong> <strong>↓</strong>, <strong>Enter</strong></td>
+<td>Select, switch</td>
+</tr>
+<tr>
+<td><strong>n</strong></td>
+<td>New layer</td>
+</tr>
+<tr>
+<td><strong>i</strong></td>
+<td>Insert a layer</td>
+</tr>
+<tr>
+<td><strong>r</strong></td>
+<td>Restack</td>
+</tr>
+<tr>
+<td><strong>v</strong></td>
+<td>Review against its parent</td>
+</tr>
+<tr>
+<td><strong>p</strong></td>
+<td>Copy the pull request commands</td>
+</tr>
+<tr>
+<td><strong>x</strong> twice</td>
+<td>Take a layer out</td>
+</tr>
+<tr>
+<td><strong>Esc</strong></td>
+<td>Back</td>
+</tr>
+</tbody>
+</table>
+<p>For the review screen, see <a href="/docs/review/#read-it">Review</a>.</p>
+<nav class="pager" aria-label="Pages"><a class="prev" href="/docs/customize/"><small>Previous</small>Customize</a><a class="next" href="/docs/commands/"><small>Next</small>Commands</a></nav>
+<p class="fine"><a href="https://github.com/built-by-koalas/mallee/blob/main/docs/keys.md">Edit this page on GitHub</a></p>
+</main>
+<aside class="docs-toc" aria-label="On this page"><p class="nav-group">On this page</p><ul><li><a href="#everywhere">Everywhere</a></li><li><a href="#writing">Writing</a></li><li><a href="#the-agent">The agent</a></li><li><a href="#ctrlz-then">Ctrl+Z, then</a></li><li><a href="#ctrlq-then-tabs-and-panes">Ctrl+Q, then (tabs and panes)</a></li><li><a href="#sidebar-when-focused">Sidebar (when focused)</a></li><li><a href="#worktrees-list">Worktrees list</a></li><li><a href="#branch-stack">Branch stack</a></li></ul></aside>
+</div>
+<script src="/assets/docs.js" defer></script>
+</body>
+</html>

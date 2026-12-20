@@ -165,3 +165,55 @@ body.page .top { position: sticky; top: 0; background: var(--bg); border-bottom:
 .step img { display: block; width: 100%; height: auto; margin: 16px 0 4px; border: 1px solid var(--line); }
 .fine { color: var(--dim); font-size: 13px; }
 .doc-foot { max-width: 860px; margin: 0 auto; padding: 0 24px 40px; color: var(--faint); font-size: 12px; }
+
+/* The docs: a sidebar of pages, the page, and "on this page", as lazygit's and uv's docs do */
+body.docs { display: block; }
+.docs-grid { display: grid; grid-template-columns: 240px minmax(0, 760px) 200px; gap: 48px; max-width: 1340px; margin: 0 auto; padding: 0 28px; }
+.docs-nav, .docs-toc { position: sticky; top: 52px; align-self: start; max-height: calc(100vh - 60px); overflow-y: auto; padding: 22px 0 40px; font-size: 13px; }
+.docs-nav ul, .docs-toc ul { list-style: none; margin: 0 0 14px; padding: 0; }
+.docs-nav a, .docs-toc a { display: block; padding: 3px 10px; color: var(--dim); text-decoration: none; border-left: 2px solid transparent; }
+.docs-nav a:hover, .docs-toc a:hover { color: var(--fg); }
+.docs-nav a[aria-current] { color: var(--fg); background: var(--sel); border-left-color: var(--acc); }
+.docs-toc a.on { color: var(--acc); border-left-color: var(--acc); }
+.nav-group { margin: 14px 0 4px; padding-left: 12px; color: var(--faint); font-size: 11px; text-transform: uppercase; letter-spacing: .08em; }
+.docs-search { width: 100%; background: var(--panel); border: 1px solid var(--line); color: var(--fg); font: inherit; padding: 6px 10px; outline: none; }
+.docs-search:focus { border-color: var(--acc); }
+.docs-results { list-style: none; margin: 6px 0 0; padding: 0; background: var(--panel); border: 1px solid var(--line); }
+.docs-results a { border: 0; padding: 6px 10px; }
+.docs-results a:hover, .docs-results a:focus { background: var(--sel); }
+.docs-results b { display: block; color: var(--fg); font-weight: 500; }
+.docs-results small { color: var(--faint); }
+.docs-results .none { padding: 6px 10px; color: var(--dim); }
+.docs-body { padding: 26px 0 60px; min-width: 0; }
+.docs-body h1 { font-size: 30px; line-height: 1.2; margin: 6px 0 18px; font-weight: 600; }
+.docs-body h2 { font-size: 19px; margin: 38px 0 10px; padding-top: 18px; border-top: 1px solid var(--line); font-weight: 600; scroll-margin-top: 60px; }
+.docs-body h3 { font-size: 15px; margin: 26px 0 8px; color: var(--acc); font-weight: 600; scroll-margin-top: 60px; }
+.docs-body p, .docs-body li { color: var(--fg); }
+.docs-body a { color: var(--blue); text-underline-offset: 3px; }
+.docs-body code { background: var(--chip); padding: 1px 5px; font-size: 13px; }
+.docs-body pre { position: relative; background: var(--panel); border-left: 2px solid var(--acc); padding: 12px 16px; overflow-x: auto; margin: 10px 0 18px; }
+.docs-body pre code { background: none; padding: 0; font-size: 13px; line-height: 1.55; }
+.docs-body pre .copy { position: absolute; top: 6px; right: 8px; color: var(--acc); font-size: 12px; opacity: .55; }
+.docs-body pre:hover .copy { opacity: 1; }
+.docs-body table { border-collapse: collapse; width: 100%; margin: 10px 0 20px; font-size: 13px; }
+.docs-body th { text-align: left; color: var(--dim); font-weight: 500; border-bottom: 1px solid var(--line); padding: 6px 10px 6px 0; }
+.docs-body td { border-bottom: 1px solid var(--line); padding: 6px 10px 6px 0; vertical-align: top; }
+.docs-body td:first-child { white-space: nowrap; }
+.docs-body strong { color: var(--fg); font-weight: 600; }
+.docs-body img { max-width: 100%; border: 1px solid var(--line); margin: 8px 0 16px; display: block; }
+.docs-body dt { font-weight: 600; margin-top: 16px; }
+.docs-body dd { margin: 4px 0 0 0; color: var(--dim); }
+.docs-body dd code { color: var(--fg); }
+.pager { display: flex; justify-content: space-between; gap: 16px; margin-top: 48px; }
+.pager a { flex: 1; border: 1px solid var(--line); padding: 10px 14px; color: var(--fg); text-decoration: none; }
+.pager a:hover { border-color: var(--acc); }
+.pager .next { text-align: right; }
+.pager small { display: block; color: var(--faint); font-size: 11px; }
+@media (max-width: 1100px) { .docs-grid { grid-template-columns: 220px minmax(0, 1fr); } .docs-toc { display: none; } }
+@media (max-width: 760px) {
+  .docs-grid { grid-template-columns: 1fr; gap: 0; padding: 0 18px; }
+  .docs-nav { position: static; max-height: none; padding-bottom: 0; }
+  .docs-nav nav { display: flex; flex-wrap: wrap; gap: 0 14px; }
+  .docs-nav nav ul { display: contents; }
+  .docs-nav .nav-group { display: none; }
+}

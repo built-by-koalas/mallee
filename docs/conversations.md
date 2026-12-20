@@ -1,0 +1,64 @@
+# Conversations
+
+## Start one
+
+- **Talk to koala:** run `mallee` and type. koala runs other agents for you, across projects.
+- **One agent, here:** run `mallee --here`, `mallee claude` or `mallee codex`, or open **New conversation** and pick the agent with **←** **→**. `mallee claude --new` always starts a fresh Claude session.
+
+With an empty prompt, **Tab** opens the agent and model picker. **Tab** and **Shift+Tab** switch agents, **↑** **↓** pick a model, **←** **→** change effort where the model offers it, and typing searches across agents. **Enter** applies it; **Esc** goes back to your draft.
+
+## Write and send
+
+| Key | Does |
+| --- | --- |
+| **Enter** | Send. While the agent works, it steers it |
+| **Alt+Enter** | Send when its current turn ends |
+| **Alt+↑** | Take queued messages back |
+| **Shift+Enter** or **Ctrl+J** | New line |
+| **Esc** | Stop the agent's current turn |
+| **/** | Mallee's commands, the agent's own, and skills |
+| **@** | Attach a file |
+| **Ctrl+V** | Attach an image from the clipboard (on Linux, needs `wl-paste` or `xclip`) |
+| **Shift+Tab** | The agent's modes, such as plan or auto |
+
+**Ctrl+N** switches between two layouts without touching your draft: **Canvas** reads like a page, with your next line under the last reply; **Chat** keeps your messages on the right and the composer at the bottom.
+
+## Answer questions
+
+When an agent asks something, the question appears in the conversation with its choices.
+
+- **↑** **↓** and **Enter** pick a choice; a number picks it directly.
+- On a checklist, **Space** ticks options and **Enter** continues. **Backspace** resets them.
+- To write your own answer, pick the write-in field and type.
+- Codex questions that offer **Add note**: highlight a choice, press **Tab**, type the note, **Enter**.
+
+**Ctrl+L** opens the **Inbox**: every question waiting on you, across your projects and machines. Answer from there, or **Enter** to open that agent.
+
+## Read the agent's own screen
+
+**Ctrl+Q** then **V** (or **Ctrl+\\**) shows the agent's own terminal, live; type there for anything mallee doesn't show. **F12**, **Ctrl+\\** or a click on **Back to Mallee** returns. The agent keeps running either way.
+
+**Ctrl+O** shows or hides tool calls and **Ctrl+T** the agent's thinking. **Ctrl+G** reads the conversation: **v** to select, **y** to copy, **c** to comment, **m** to remember.
+
+## Find an old conversation
+
+- **Ctrl+Z** then **L** lists this project's conversations, across worktrees and agents.
+- **Ctrl+K** on an empty prompt searches commands and conversations together.
+- **↑** on an empty home prompt walks back through recent ones.
+- From a shell: `mallee thread search <words>`, then `mallee thread show <id>`.
+
+To archive one, focus the sidebar (**Ctrl+Z** then **E**), select it and press **a**. Archived conversations fold into **Archived**; **Restore** brings one back. Archiving never stops an agent.
+
+## Subagents
+
+koala, or any agent with a shell, can start other agents as its **subs** with `mallee sub start <agent> "<task>"`. **Ctrl+S** shows them, **Ctrl+F** forks the current thread to a new sub, and **Ctrl+←** **→** moves between an agent and its subs. See `mallee sub` in [Commands](commands.md#subagents).
+
+## Memory
+
+Facts that should outlast a conversation, such as a convention or a decision, can be kept with `mallee memory add "<one sentence>"`. Every agent mallee starts here is given them. Never keep secrets there.
+
+## Recover
+
+- **Ctrl+Z** then **R** reconnects to an agent that exited.
+- **Ctrl+Z** then **D** brings back a draft, for example after a crash. It never sends anything. Drafts are kept in a private file under `~/.config/mallee/terminal-drafts` until they're sent or cleared.
+- **Delivery unconfirmed** means mallee couldn't tell whether a message arrived. Check the agent's own screen before sending again.

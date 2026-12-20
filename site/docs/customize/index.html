@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Customize — mallee docs</title>
+<link rel="icon" href="/assets/mallee-mark.svg">
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body class="page docs">
+<header class="top"><nav class="row menu" aria-label="Site"><a class="brand" href="/"><img src="/assets/mallee-mark.svg" alt="" class="av-k"> mallee</a><span class="gap"></span><a class="acc" aria-current="page" href="/docs/">Docs</a><a href="/changelog/">Changelog</a><a href="https://github.com/built-by-koalas/mallee">GitHub</a></nav></header>
+<div class="docs-grid">
+<aside class="docs-nav" aria-label="Docs">
+<input class="docs-search" type="search" placeholder="Search docs  /" aria-label="Search docs">
+<ol class="docs-results" hidden></ol>
+<nav><p class="nav-group">Getting started</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/install/">Install</a></li><li><a href="/docs/getting-started/">Your first change</a></li></ul><p class="nav-group">Concepts</p><ul><li><a href="/docs/concepts/">How mallee works</a></li></ul><p class="nav-group">Guides</p><ul><li><a href="/docs/conversations/">Conversations</a></li><li><a href="/docs/worktrees/">Worktrees and stacks</a></li><li><a href="/docs/review/">Review</a></li><li><a href="/docs/jobs/">Jobs and popups</a></li><li><a href="/docs/remote/">Other machines</a></li><li><a href="/docs/customize/" aria-current=page>Customize</a></li></ul><p class="nav-group">Reference</p><ul><li><a href="/docs/keys/">Keys</a></li><li><a href="/docs/commands/">Commands</a></li><li><a href="/docs/files/">Files</a></li></ul><p class="nav-group">Help</p><ul><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></nav>
+</aside>
+<main class="docs-body">
+<h1 id="customize">Customize</h1>
+<p>Everything here is kept in <code>~/.config/mallee</code> (or <code>$XDG_CONFIG_HOME/mallee</code>) on the computer running mallee. Mallee reloads a change while running, and keeps its old settings if a file has a mistake.</p>
+<h2 id="layout">Layout</h2>
+<p>Press <strong>Ctrl+Z</strong> then <strong>,</strong> (or <code>/layout</code>, or <strong>Ctrl+K</strong> and <code>settings</code>). <strong>Tab</strong> moves between the pages: Window, Canvas, Chat, Home bar, Thread bar and Questions. <strong>↑</strong> <strong>↓</strong> pick a setting, <strong>←</strong> <strong>→</strong> change it, and you see the result as you go. <strong>/</strong> searches every page. <strong>Enter</strong> saves; <strong>Esc</strong> throws the preview away. <strong>u</strong> undoes the last save.</p>
+<p>You can also ask an agent: <em>"Put the sidebar on the right and keep Chat quiet."</em> It uses the same command you can run yourself:</p>
+<pre><code class="language-sh">mallee layout set sidebar right toolbar bottom
+mallee layout set background solid          # or transparent, the default
+mallee layout set chat.thoughts hidden chat.output-lines 6
+mallee layout show                          # the current settings and the file's path
+mallee layout undo
+</code></pre>
+<h3 id="an-example-tuitoml">An example <code>tui.toml</code></h3>
+<pre><code class="language-toml">mode = &quot;canvas&quot;              # or &quot;chat&quot;; Ctrl+N switches
+sidebar = &quot;right&quot;            # left, right
+sidebar-open = true
+sidebar-width = 32           # 24–80, or 0 for automatic
+tabs = &quot;top&quot;                 # top, bottom, hidden
+toolbar = &quot;bottom&quot;           # top, bottom, hidden
+background = &quot;transparent&quot;   # transparent or solid
+width = 100                  # conversation width; 0 for full width
+centered = true
+accent = &quot;#68b3ae&quot;
+home-buttons = [&quot;worktrees&quot;, &quot;new&quot;, &quot;inbox&quot;, &quot;layout&quot;]
+thread-buttons = [&quot;mode&quot;, &quot;terminal&quot;, &quot;review&quot;, &quot;servers&quot;]
+
+[canvas]
+tools = &quot;folded&quot;             # folded, expanded, hidden
+thoughts = &quot;hidden&quot;
+
+[chat]
+tools = &quot;expanded&quot;
+output-lines = 3             # up to 8
+
+[questions]
+confirm = true               # preview a choice before sending it
+notes = &quot;focused&quot;            # all, or focused on the selected choice
+rows = 8                     # 6–40, or 0 for automatic
+</code></pre>
+<p>Buttons can be <code>worktrees</code>, <code>new</code>, <code>terminal</code>, <code>mode</code>, <code>review</code>, <code>servers</code>, <code>inbox</code>, <code>sidebar</code>, <code>projects</code>, <code>agents</code>, <code>shell</code>, <code>nvim</code>, <code>commands</code>, <code>shortcuts</code>, <code>layout</code> and <code>popups</code>.</p>
+<h2 id="add-your-own-buttons">Add your own buttons</h2>
+<p>Each <code>[[buttons]]</code> in <code>tui.toml</code> adds a button to the toolbar, <strong>More</strong> and <strong>Ctrl+K</strong>. Give it a label and one of <code>send</code>, <code>action</code> or <code>run</code>:</p>
+<pre><code class="language-toml">[[buttons]]
+label = &quot;Compact&quot;
+send = &quot;/compact&quot;        # a message, or any /command, mallee's or the agent's
+
+[[buttons]]
+label = &quot;Tools&quot;
+action = &quot;tools&quot;         # a workspace action from keys.toml
+
+[[buttons]]
+label = &quot;Tests&quot;
+run = &quot;cargo test&quot;       # a job in this checkout; its output opens
+</code></pre>
+<h2 id="how-tool-calls-show">How tool calls show</h2>
+<p>Each tool can be shown <code>folded</code>, <code>expanded</code> or <code>hidden</code>, or its output as <code>text</code>, <code>markdown</code> or <code>diff</code>, separately in Canvas and Chat. A rule for one agent's tool wins over the tool name, which wins over the mode's <code>tools</code>:</p>
+<pre><code class="language-sh">mallee layout set canvas.tool.claude:Edit expanded
+mallee layout set canvas.tool.claude:Edit inherit     # remove the rule
+</code></pre>
+<p>To find a tool's name, look for <code>name</code> in <code>mallee thread show &lt;id&gt; --last 20 --json</code>.</p>
+<h2 id="keys">Keys</h2>
+<p><strong>F1</strong> searches the current keys. <code>mallee keys show</code> prints them all, with the file's path; copy what you want to change into <code>keys.toml</code>, then check it with <code>mallee keys check</code>.</p>
+<pre><code class="language-toml">prefix = &quot;ctrl-q&quot;             # the tabs and panes menu
+workspace-prefix = &quot;f6&quot;       # the workspace menu, Ctrl+Z by default
+
+[panes]
+sidebar = &quot;s&quot;                 # Ctrl+Q then s
+
+[workspace]
+layout = &quot;i&quot;                  # F6 then i
+
+[worktrees]
+new-worktree = &quot;c&quot;
+
+[terminal]
+ctrl-y = &quot;ctrl-r&quot;             # Ctrl+Y now opens review
+ctrl-r = &quot;none&quot;               # and Ctrl+R does nothing
+</code></pre>
+<ul>
+<li>Put <code>prefix</code> and <code>workspace-prefix</code> above every section. Choose keys your terminal passes through; <code>"none"</code> turns one off.</li>
+<li><code>[panes]</code> and <code>[workspace]</code> set the second key after each prefix. Digits after <strong>Ctrl+Q</strong> pick tabs.</li>
+<li><code>[sidebar]</code>, <code>[worktrees]</code>, <code>[layout]</code> and <code>[questions]</code> apply only while that part has focus. A list gives an action several keys.</li>
+<li><code>[terminal]</code> maps a key you press to the key mallee should receive.</li>
+</ul>
+<p>See <a href="/docs/keys/">Keys</a> for every default.</p>
+<h2 id="images-and-your-picture">Images and your picture</h2>
+<p>In Kitty, mallee shows images, the agent icons and your GitHub avatar (when <code>gh</code> is signed in). Set <code>MALLEE_AVATAR</code> to an image file to use your own picture, or <code>MALLEE_IMAGES=blocks</code> to draw images with characters in other terminals.</p>
+<nav class="pager" aria-label="Pages"><a class="prev" href="/docs/remote/"><small>Previous</small>Other machines</a><a class="next" href="/docs/keys/"><small>Next</small>Keys</a></nav>
+<p class="fine"><a href="https://github.com/built-by-koalas/mallee/blob/main/docs/customize.md">Edit this page on GitHub</a></p>
+</main>
+<aside class="docs-toc" aria-label="On this page"><p class="nav-group">On this page</p><ul><li><a href="#layout">Layout</a></li><li><a href="#add-your-own-buttons">Add your own buttons</a></li><li><a href="#how-tool-calls-show">How tool calls show</a></li><li><a href="#keys">Keys</a></li><li><a href="#images-and-your-picture">Images and your picture</a></li></ul></aside>
+</div>
+<script src="/assets/docs.js" defer></script>
+</body>
+</html>

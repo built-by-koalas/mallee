@@ -1,0 +1,111 @@
+# Customize
+
+Everything here is kept in `~/.config/mallee` (or `$XDG_CONFIG_HOME/mallee`) on the computer running mallee. Mallee reloads a change while running, and keeps its old settings if a file has a mistake.
+
+## Layout
+
+Press **Ctrl+Z** then **,** (or `/layout`, or **Ctrl+K** and `settings`). **Tab** moves between the pages: Window, Canvas, Chat, Home bar, Thread bar and Questions. **↑** **↓** pick a setting, **←** **→** change it, and you see the result as you go. **/** searches every page. **Enter** saves; **Esc** throws the preview away. **u** undoes the last save.
+
+You can also ask an agent: *"Put the sidebar on the right and keep Chat quiet."* It uses the same command you can run yourself:
+
+```sh
+mallee layout set sidebar right toolbar bottom
+mallee layout set background solid          # or transparent, the default
+mallee layout set chat.thoughts hidden chat.output-lines 6
+mallee layout show                          # the current settings and the file's path
+mallee layout undo
+```
+
+### An example `tui.toml`
+
+```toml
+mode = "canvas"              # or "chat"; Ctrl+N switches
+sidebar = "right"            # left, right
+sidebar-open = true
+sidebar-width = 32           # 24–80, or 0 for automatic
+tabs = "top"                 # top, bottom, hidden
+toolbar = "bottom"           # top, bottom, hidden
+background = "transparent"   # transparent or solid
+width = 100                  # conversation width; 0 for full width
+centered = true
+accent = "#68b3ae"
+home-buttons = ["worktrees", "new", "inbox", "layout"]
+thread-buttons = ["mode", "terminal", "review", "servers"]
+
+[canvas]
+tools = "folded"             # folded, expanded, hidden
+thoughts = "hidden"
+
+[chat]
+tools = "expanded"
+output-lines = 3             # up to 8
+
+[questions]
+confirm = true               # preview a choice before sending it
+notes = "focused"            # all, or focused on the selected choice
+rows = 8                     # 6–40, or 0 for automatic
+```
+
+Buttons can be `worktrees`, `new`, `terminal`, `mode`, `review`, `servers`, `inbox`, `sidebar`, `projects`, `agents`, `shell`, `nvim`, `commands`, `shortcuts`, `layout` and `popups`.
+
+## Add your own buttons
+
+Each `[[buttons]]` in `tui.toml` adds a button to the toolbar, **More** and **Ctrl+K**. Give it a label and one of `send`, `action` or `run`:
+
+```toml
+[[buttons]]
+label = "Compact"
+send = "/compact"        # a message, or any /command, mallee's or the agent's
+
+[[buttons]]
+label = "Tools"
+action = "tools"         # a workspace action from keys.toml
+
+[[buttons]]
+label = "Tests"
+run = "cargo test"       # a job in this checkout; its output opens
+```
+
+## How tool calls show
+
+Each tool can be shown `folded`, `expanded` or `hidden`, or its output as `text`, `markdown` or `diff`, separately in Canvas and Chat. A rule for one agent's tool wins over the tool name, which wins over the mode's `tools`:
+
+```sh
+mallee layout set canvas.tool.claude:Edit expanded
+mallee layout set canvas.tool.claude:Edit inherit     # remove the rule
+```
+
+To find a tool's name, look for `name` in `mallee thread show <id> --last 20 --json`.
+
+## Keys
+
+**F1** searches the current keys. `mallee keys show` prints them all, with the file's path; copy what you want to change into `keys.toml`, then check it with `mallee keys check`.
+
+```toml
+prefix = "ctrl-q"             # the tabs and panes menu
+workspace-prefix = "f6"       # the workspace menu, Ctrl+Z by default
+
+[panes]
+sidebar = "s"                 # Ctrl+Q then s
+
+[workspace]
+layout = "i"                  # F6 then i
+
+[worktrees]
+new-worktree = "c"
+
+[terminal]
+ctrl-y = "ctrl-r"             # Ctrl+Y now opens review
+ctrl-r = "none"               # and Ctrl+R does nothing
+```
+
+- Put `prefix` and `workspace-prefix` above every section. Choose keys your terminal passes through; `"none"` turns one off.
+- `[panes]` and `[workspace]` set the second key after each prefix. Digits after **Ctrl+Q** pick tabs.
+- `[sidebar]`, `[worktrees]`, `[layout]` and `[questions]` apply only while that part has focus. A list gives an action several keys.
+- `[terminal]` maps a key you press to the key mallee should receive.
+
+See [Keys](keys.md) for every default.
+
+## Images and your picture
+
+In Kitty, mallee shows images, the agent icons and your GitHub avatar (when `gh` is signed in). Set `MALLEE_AVATAR` to an image file to use your own picture, or `MALLEE_IMAGES=blocks` to draw images with characters in other terminals.

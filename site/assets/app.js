@@ -71,7 +71,7 @@ function drawSuggest() {
 }
 
 // Free text: the answer whose keywords match best, else say what koala knows.
-const ROUTES = { "/guide": "/guide/", "/changelog": "/changelog/", "/github": "https://github.com/built-by-koalas/mallee", "/releases": "https://github.com/built-by-koalas/mallee/releases" };
+const ROUTES = { "/docs": "/docs/", "/guide": "/docs/", "/changelog": "/changelog/", "/github": "https://github.com/built-by-koalas/mallee", "/releases": "https://github.com/built-by-koalas/mallee/releases" };
 function ask(text) {
   const q = text.trim();
   if (!q) return;
@@ -91,7 +91,7 @@ function ask(text) {
   t.className = "turn shown";
   t.innerHTML = `<div class="you"><span class="av">›</span><span class="who acc">You</span><p></p></div>
     <div class="koala"><div class="who"><img src="assets/mallee-mark.svg" alt="" class="av-k"> koala</div>
-    <p>Here I only know about mallee. Try one of the questions below, or <a href="/guide/">the guide</a>.</p></div>`;
+    <p>Here I only know about mallee. Try one of the questions below, or <a href="/docs/">the docs</a>.</p></div>`;
   $(".you p", t).textContent = q;
   convo.append(t);
   t.scrollIntoView({ block: "start" });
@@ -112,7 +112,7 @@ document.addEventListener("click", async e => {
 function showShot(b) {
   const fig = b.closest("figure"), img = $("[data-shot-out]", fig);
   $$("[data-shot]", fig).forEach(x => x.setAttribute("aria-selected", String(x === b)));
-  img.src = `/guide/img/${b.dataset.shot}.png`; img.alt = b.dataset.alt;
+  img.src = `/assets/screens/${b.dataset.shot}.png`; img.alt = b.dataset.alt;
 }
 $$("figure.shots").forEach(f => showShot($("[data-shot]", f)));
 
@@ -120,7 +120,7 @@ $$("figure.shots").forEach(f => showShot($("[data-shot]", f)));
 const dlg = $("dialog.find"), fin = $("input", dlg), list = $("ul", dlg);
 const COMMANDS = () => [
   ...turns.map(t => [t.dataset.answer, "", () => answer(t)]),
-  ["Guide", "F1", () => (location.href = "/guide/")],
+  ["Docs", "F1", () => (location.href = "/docs/")],
   ["Changelog", "/changelog", () => (location.href = "/changelog/")],
   ["Releases", "/releases", () => (location.href = ROUTES["/releases"])],
   ["GitHub", "/github", () => (location.href = ROUTES["/github"])],
@@ -153,14 +153,14 @@ fin.addEventListener("keydown", e => {
   if (e.key === "Enter") { e.preventDefault(); hits.length ? run(at) : (dlg.close(), ask(fin.value)); }
 });
 
-// Keys: ⌃K finds, / types, F1 opens the guide, ⌃Q then B hides the sidebar.
+// Keys: ⌃K finds, / types, F1 opens the docs, ⌃Q then B hides the sidebar.
 let leader = false;
 document.addEventListener("keydown", e => {
   const typing = document.activeElement === input || document.activeElement === fin;
   if (e.ctrlKey && e.key.toLowerCase() === "k") { e.preventDefault(); openFind(); return; }
   if (e.ctrlKey && e.key.toLowerCase() === "q") { e.preventDefault(); leader = true; return; }
   if (leader) { leader = false; if (e.key.toLowerCase() === "b") { e.preventDefault(); document.documentElement.classList.toggle("side-off"); } return; }
-  if (e.key === "F1") { e.preventDefault(); location.href = "/guide/"; return; }
+  if (e.key === "F1") { e.preventDefault(); location.href = "/docs/"; return; }
   if (e.key === "Escape" && document.activeElement === input) { input.blur(); return; }
   if (!typing && e.key === "/" ) { e.preventDefault(); input.focus(); }
 });

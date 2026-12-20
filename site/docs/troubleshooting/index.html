@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Troubleshooting — mallee docs</title>
+<link rel="icon" href="/assets/mallee-mark.svg">
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body class="page docs">
+<header class="top"><nav class="row menu" aria-label="Site"><a class="brand" href="/"><img src="/assets/mallee-mark.svg" alt="" class="av-k"> mallee</a><span class="gap"></span><a class="acc" aria-current="page" href="/docs/">Docs</a><a href="/changelog/">Changelog</a><a href="https://github.com/built-by-koalas/mallee">GitHub</a></nav></header>
+<div class="docs-grid">
+<aside class="docs-nav" aria-label="Docs">
+<input class="docs-search" type="search" placeholder="Search docs  /" aria-label="Search docs">
+<ol class="docs-results" hidden></ol>
+<nav><p class="nav-group">Getting started</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/install/">Install</a></li><li><a href="/docs/getting-started/">Your first change</a></li></ul><p class="nav-group">Concepts</p><ul><li><a href="/docs/concepts/">How mallee works</a></li></ul><p class="nav-group">Guides</p><ul><li><a href="/docs/conversations/">Conversations</a></li><li><a href="/docs/worktrees/">Worktrees and stacks</a></li><li><a href="/docs/review/">Review</a></li><li><a href="/docs/jobs/">Jobs and popups</a></li><li><a href="/docs/remote/">Other machines</a></li><li><a href="/docs/customize/">Customize</a></li></ul><p class="nav-group">Reference</p><ul><li><a href="/docs/keys/">Keys</a></li><li><a href="/docs/commands/">Commands</a></li><li><a href="/docs/files/">Files</a></li></ul><p class="nav-group">Help</p><ul><li><a href="/docs/troubleshooting/" aria-current=page>Troubleshooting</a></li></ul></nav>
+</aside>
+<main class="docs-body">
+<h1 id="troubleshooting">Troubleshooting</h1>
+<h2 id="common-problems">Common problems</h2>
+<dl>
+<dt><strong><code>mallee: command not found</code></strong></dt>
+<dd>The folder it's in isn't on your PATH. Add <code>export PATH="$HOME/.local/bin:$PATH"</code> to <code>~/.zshrc</code> or <code>~/.bashrc</code> and open a new terminal.</dd>
+<dt><strong>An old version keeps starting</strong></dt>
+<dd>Run <code>mallee version</code>. It lists every mallee on your PATH; the first one wins. Remove the others, or move the right folder earlier in PATH.</dd>
+<dt><strong>"its screen needs a terminal"</strong></dt>
+<dd>Mallee was started from a script or a pipe. Run it in a terminal window. From scripts, <code>mallee sub</code>, <code>mallee thread</code> and <code>mallee memory</code> still work.</dd>
+<dt><strong>"tmux: command not found"</strong>, or mallee won't start</dt>
+<dd>Install tmux: <code>brew install tmux</code> or <code>sudo apt install tmux</code>.</dd>
+<dt><strong>Keys don't reach mallee</strong></dt>
+<dd>Mallee uses <strong>Ctrl+Q</strong> and <strong>Ctrl+Z</strong> as prefixes. If your terminal or your own tmux takes them, change <code>prefix</code> and <code>workspace-prefix</code> in <code>keys.toml</code> (<a href="/docs/customize/#keys">Customize</a>). Inside a mallee shell tab, <strong>Ctrl+Q</strong> twice sends a real Ctrl+Q.</dd>
+<dt><strong>An agent doesn't show as working or waiting</strong></dt>
+<dd>Its hooks may be missing or blocked. Run <code>/mallee-hooks</code> in mallee, or <code>mallee hooks status</code>. Then <code>mallee hooks on</code> and restart that agent.</dd>
+<dt><strong>An agent seems stuck</strong></dt>
+<dd><strong>Ctrl+L</strong> shows whether it's waiting on you. <strong>Ctrl+Q</strong> then <strong>V</strong> shows its own screen. <strong>Esc</strong> stops its current turn.</dd>
+<dt><strong>The agent exited</strong></dt>
+<dd><strong>Ctrl+Z</strong> then <strong>R</strong> reconnects.</dd>
+<dt><strong>I lost what I was typing</strong></dt>
+<dd><strong>Ctrl+Z</strong> then <strong>D</strong> recovers drafts, even after a crash. It never sends them.</dd>
+<dt><strong>"Delivery unconfirmed"</strong></dt>
+<dd>Mallee couldn't tell whether your message arrived. Look at the agent's own screen (<strong>Ctrl+Q</strong> then <strong>V</strong>) before sending it again.</dd>
+<dt><strong>Another machine shows "Not checked" or an error</strong></dt>
+<dd>Run <code>mallee machine check &lt;name&gt;</code>. The SSH host must work without a password prompt, and both ends need the same version of mallee. If the folder is wrong, use <code>mallee machine map</code>.</dd>
+<dt><strong><code>mallee update</code> fails</strong></dt>
+<dd>There may be no newer release yet, or the download failed its checksum. Try again later, or <a href="/docs/install/">install again</a>.</dd>
+</dl>
+<h2 id="questions">Questions</h2>
+<dl>
+<dt><strong>Does mallee send my code anywhere?</strong></dt>
+<dd>No. Mallee runs on your computer and reaches only the machines you add over SSH, and GitHub when you run <code>mallee update</code> (and, in Kitty, <code>gh</code> for your avatar). Your agents talk to their own providers, as they do without mallee.</dd>
+<dt><strong>Does it replace Claude Code or Codex?</strong></dt>
+<dd>No. It runs them. You still need them installed and signed in.</dd>
+<dt><strong>What happens when I close the terminal?</strong></dt>
+<dd>Nothing stops. Agents and jobs keep running in tmux until you <code>/stop</code> them or run <code>mallee stop</code>.</dd>
+<dt><strong>Does it push or open pull requests?</strong></dt>
+<dd>Never. It prints <code>gh pr create</code> lines for you to run.</dd>
+<dt><strong>Can I use it inside my own tmux?</strong></dt>
+<dd>Yes. Mallee runs its own private tmux session and leaves yours, and its bindings, alone.</dd>
+<dt><strong>Windows?</strong></dt>
+<dd>Not yet. macOS and Linux only.</dd>
+</dl>
+<h2 id="getting-help">Getting help</h2>
+<p><a href="https://github.com/built-by-koalas/mallee/issues">Open an issue</a> with what you ran, what you expected, and what <code>mallee version</code> prints.</p>
+<nav class="pager" aria-label="Pages"><a class="prev" href="/docs/files/"><small>Previous</small>Files</a></nav>
+<p class="fine"><a href="https://github.com/built-by-koalas/mallee/blob/main/docs/troubleshooting.md">Edit this page on GitHub</a></p>
+</main>
+<aside class="docs-toc" aria-label="On this page"><p class="nav-group">On this page</p><ul><li><a href="#common-problems">Common problems</a></li><li><a href="#questions">Questions</a></li><li><a href="#getting-help">Getting help</a></li></ul></aside>
+</div>
+<script src="/assets/docs.js" defer></script>
+</body>
+</html>

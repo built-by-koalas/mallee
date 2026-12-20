@@ -1,0 +1,108 @@
+# Commands
+
+Everything mallee does from a shell. `mallee --help` prints the full list, and most commands take `--help` or `help`.
+
+## Start and stop
+
+| Command | Does |
+| --- | --- |
+| `mallee` | Open on koala, with this repository's work under it |
+| `mallee --here` | Open on an agent in this folder instead |
+| `mallee <agent>` | Join that agent here, such as `mallee claude` or `mallee codex` |
+| `mallee <agent> --new` | A fresh conversation with it |
+| `mallee --model <m> --effort <e> --say "<task>"` | Start with a model, effort and first message |
+| `mallee dash` | Every agent in every worktree on every machine |
+| `mallee stop` | End every agent mallee runs here |
+| `mallee version` | Which mallee is running, and any others on your PATH |
+| `mallee update [--check]` | Look for, or install, a new release |
+| `mallee hooks [status \| on \| off] [--dry-run]` | Mallee's hooks in your agents' settings |
+
+## Worktrees and stacks
+
+| Command | Does |
+| --- | --- |
+| `mallee worktrees [--json]` | This repository's worktrees and their agents |
+| `mallee worktree new <branch> [--from <base>] [--with <agent\|shell> [--say <task>]]` | Make one; prints its folder |
+| `mallee worktree rename [<worktree>] <label \| --clear>` | Label it; folder and branch stay |
+| `mallee worktree prefix [<prefix> \| --clear]` | The branch prefix for this project |
+| `mallee worktree preview . <worktree> --json` | What removing it would do |
+| `mallee worktree remove . <worktree> --confirm <stamp>` | Remove it; the branch stays |
+| `mallee projects [--json]` | Folders mallee was opened in, latest first |
+| `mallee stack [show] [--json]` | The branch stack, base first |
+| `mallee stack new <name> [--insert] [--worktree]` | A new layer |
+| `mallee stack go <branch>` | This worktree onto another layer |
+| `mallee stack restack` | Rebase each layer onto its parent |
+| `mallee stack forget <branch>` | Take a layer out; its branch stays |
+| `mallee stack pr` | Print the `gh pr create` lines, base first |
+
+## Conversations
+
+| Command | Does |
+| --- | --- |
+| `mallee thread list [--agent a]` | This repository's conversations, every agent's |
+| `mallee thread search <words> [--all]` | The turns that say them |
+| `mallee thread show <id> [--last n] [--follow]` | Read one |
+| `mallee thread resume <id> [--in <worktree>]` | Carry it on |
+| `mallee thread fork <id> [--agent a] "<task>"` | A new sub that carries on from it |
+| `mallee thread why <file:line \| commit>` | The conversation that made that change |
+| `mallee memory list \| add "<fact>" \| rm <n>` | What every agent here is told |
+| `mallee notes …` | Notes kept in the repository, shared by its worktrees (`mallee notes` for more) |
+
+## Subagents
+
+| Command | Does |
+| --- | --- |
+| `mallee sub start <agent> "<task>"` | Give a task to a sub; prints its id. `claude,codex` gives the same task to both |
+| `mallee sub wait [<id>…] [--timeout s]` | Wait until it replies or asks something |
+| `mallee sub ask <id> "<more>"` | Its next turn |
+| `mallee sub answer <id> <n \| words>` | Answer its question |
+| `mallee sub read <id>` | What it last said |
+| `mallee sub list` · `mallee sub stop <id>` | List, stop |
+| `mallee sub pass <from> <to> "<note>"` | Hand one's reply to another |
+| `mallee sub board [add \| give \| take \| done]` | Tasks shared between you and your subs |
+
+Add `--worktree <branch>` to `sub start` to give the sub its own worktree, and `--on <machine>` to run it on another machine.
+
+## Review
+
+| Command | Does |
+| --- | --- |
+| `mallee review open [-r BASE..HEAD \| --pr N]` | Open a review |
+| `mallee review state \| list \| show <id>` | Read it |
+| `mallee review add -f <file> -l <line> "<words>"` | File a finding |
+| `mallee review reply \| address \| wontfix <id> -m "<words>"` | Answer one |
+| `mallee review resolve <id>` · `reopen <id>` | Close or reopen one |
+| `mallee review verdict approve \| changes \| comment` | Your verdict |
+| `mallee review help` | Every verb |
+
+## Jobs and popups
+
+| Command | Does |
+| --- | --- |
+| `mallee run <name> [--wait \| --ready <text>] -- <command>` | Run a job in tmux |
+| `mallee jobs [--all] [--json]` | What's running |
+| `mallee logs <name> [--lines N]` | Its output |
+| `mallee wait <name> [--timeout s]` | Wait for it |
+| `mallee jobs stop \| clear \| history <name>` | Stop, discard, past runs |
+| `mallee popup list \| open <name>` | Popups |
+
+## Other machines
+
+| Command | Does |
+| --- | --- |
+| `mallee machine add <name> <ssh-target>` | Add one |
+| `mallee machine check \| list` | Check, list |
+| `mallee machine map <name> <folder>` · `unmap <name>` | Where the clone is there |
+| `mallee go <worktree>@<machine>` | This terminal on a session there |
+| `mallee context connect [machine]` | See its conversations and memory |
+| `mallee context list \| show \| open \| pull …` | Find, read, join or copy one |
+| `mallee context refresh` · `disconnect [machine]` | Refresh, forget |
+| `mallee env …` | A worktree's environment, here or on a machine (`mallee env` for more) |
+
+## Settings
+
+| Command | Does |
+| --- | --- |
+| `mallee layout show \| check \| test \| undo` | The layout |
+| `mallee layout set <key> <value> …` | Change it |
+| `mallee keys [show \| check]` | Key bindings |

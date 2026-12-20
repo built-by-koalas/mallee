@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Conversations — mallee docs</title>
+<link rel="icon" href="/assets/mallee-mark.svg">
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body class="page docs">
+<header class="top"><nav class="row menu" aria-label="Site"><a class="brand" href="/"><img src="/assets/mallee-mark.svg" alt="" class="av-k"> mallee</a><span class="gap"></span><a class="acc" aria-current="page" href="/docs/">Docs</a><a href="/changelog/">Changelog</a><a href="https://github.com/built-by-koalas/mallee">GitHub</a></nav></header>
+<div class="docs-grid">
+<aside class="docs-nav" aria-label="Docs">
+<input class="docs-search" type="search" placeholder="Search docs  /" aria-label="Search docs">
+<ol class="docs-results" hidden></ol>
+<nav><p class="nav-group">Getting started</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/install/">Install</a></li><li><a href="/docs/getting-started/">Your first change</a></li></ul><p class="nav-group">Concepts</p><ul><li><a href="/docs/concepts/">How mallee works</a></li></ul><p class="nav-group">Guides</p><ul><li><a href="/docs/conversations/" aria-current=page>Conversations</a></li><li><a href="/docs/worktrees/">Worktrees and stacks</a></li><li><a href="/docs/review/">Review</a></li><li><a href="/docs/jobs/">Jobs and popups</a></li><li><a href="/docs/remote/">Other machines</a></li><li><a href="/docs/customize/">Customize</a></li></ul><p class="nav-group">Reference</p><ul><li><a href="/docs/keys/">Keys</a></li><li><a href="/docs/commands/">Commands</a></li><li><a href="/docs/files/">Files</a></li></ul><p class="nav-group">Help</p><ul><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></nav>
+</aside>
+<main class="docs-body">
+<h1 id="conversations">Conversations</h1>
+<h2 id="start-one">Start one</h2>
+<ul>
+<li><strong>Talk to koala:</strong> run <code>mallee</code> and type. koala runs other agents for you, across projects.</li>
+<li><strong>One agent, here:</strong> run <code>mallee --here</code>, <code>mallee claude</code> or <code>mallee codex</code>, or open <strong>New conversation</strong> and pick the agent with <strong>←</strong> <strong>→</strong>. <code>mallee claude --new</code> always starts a fresh Claude session.</li>
+</ul>
+<p>With an empty prompt, <strong>Tab</strong> opens the agent and model picker. <strong>Tab</strong> and <strong>Shift+Tab</strong> switch agents, <strong>↑</strong> <strong>↓</strong> pick a model, <strong>←</strong> <strong>→</strong> change effort where the model offers it, and typing searches across agents. <strong>Enter</strong> applies it; <strong>Esc</strong> goes back to your draft.</p>
+<h2 id="write-and-send">Write and send</h2>
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th>Does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Enter</strong></td>
+<td>Send. While the agent works, it steers it</td>
+</tr>
+<tr>
+<td><strong>Alt+Enter</strong></td>
+<td>Send when its current turn ends</td>
+</tr>
+<tr>
+<td><strong>Alt+↑</strong></td>
+<td>Take queued messages back</td>
+</tr>
+<tr>
+<td><strong>Shift+Enter</strong> or <strong>Ctrl+J</strong></td>
+<td>New line</td>
+</tr>
+<tr>
+<td><strong>Esc</strong></td>
+<td>Stop the agent's current turn</td>
+</tr>
+<tr>
+<td><strong>/</strong></td>
+<td>Mallee's commands, the agent's own, and skills</td>
+</tr>
+<tr>
+<td><strong>@</strong></td>
+<td>Attach a file</td>
+</tr>
+<tr>
+<td><strong>Ctrl+V</strong></td>
+<td>Attach an image from the clipboard (on Linux, needs <code>wl-paste</code> or <code>xclip</code>)</td>
+</tr>
+<tr>
+<td><strong>Shift+Tab</strong></td>
+<td>The agent's modes, such as plan or auto</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Ctrl+N</strong> switches between two layouts without touching your draft: <strong>Canvas</strong> reads like a page, with your next line under the last reply; <strong>Chat</strong> keeps your messages on the right and the composer at the bottom.</p>
+<h2 id="answer-questions">Answer questions</h2>
+<p>When an agent asks something, the question appears in the conversation with its choices.</p>
+<ul>
+<li><strong>↑</strong> <strong>↓</strong> and <strong>Enter</strong> pick a choice; a number picks it directly.</li>
+<li>On a checklist, <strong>Space</strong> ticks options and <strong>Enter</strong> continues. <strong>Backspace</strong> resets them.</li>
+<li>To write your own answer, pick the write-in field and type.</li>
+<li>Codex questions that offer <strong>Add note</strong>: highlight a choice, press <strong>Tab</strong>, type the note, <strong>Enter</strong>.</li>
+</ul>
+<p><strong>Ctrl+L</strong> opens the <strong>Inbox</strong>: every question waiting on you, across your projects and machines. Answer from there, or <strong>Enter</strong> to open that agent.</p>
+<h2 id="read-the-agents-own-screen">Read the agent's own screen</h2>
+<p><strong>Ctrl+Q</strong> then <strong>V</strong> (or <strong>Ctrl+\</strong>) shows the agent's own terminal, live; type there for anything mallee doesn't show. <strong>F12</strong>, <strong>Ctrl+\</strong> or a click on <strong>Back to Mallee</strong> returns. The agent keeps running either way.</p>
+<p><strong>Ctrl+O</strong> shows or hides tool calls and <strong>Ctrl+T</strong> the agent's thinking. <strong>Ctrl+G</strong> reads the conversation: <strong>v</strong> to select, <strong>y</strong> to copy, <strong>c</strong> to comment, <strong>m</strong> to remember.</p>
+<h2 id="find-an-old-conversation">Find an old conversation</h2>
+<ul>
+<li><strong>Ctrl+Z</strong> then <strong>L</strong> lists this project's conversations, across worktrees and agents.</li>
+<li><strong>Ctrl+K</strong> on an empty prompt searches commands and conversations together.</li>
+<li><strong>↑</strong> on an empty home prompt walks back through recent ones.</li>
+<li>From a shell: <code>mallee thread search &lt;words&gt;</code>, then <code>mallee thread show &lt;id&gt;</code>.</li>
+</ul>
+<p>To archive one, focus the sidebar (<strong>Ctrl+Z</strong> then <strong>E</strong>), select it and press <strong>a</strong>. Archived conversations fold into <strong>Archived</strong>; <strong>Restore</strong> brings one back. Archiving never stops an agent.</p>
+<h2 id="subagents">Subagents</h2>
+<p>koala, or any agent with a shell, can start other agents as its <strong>subs</strong> with <code>mallee sub start &lt;agent&gt; "&lt;task&gt;"</code>. <strong>Ctrl+S</strong> shows them, <strong>Ctrl+F</strong> forks the current thread to a new sub, and <strong>Ctrl+←</strong> <strong>→</strong> moves between an agent and its subs. See <code>mallee sub</code> in <a href="/docs/commands/#subagents">Commands</a>.</p>
+<h2 id="memory">Memory</h2>
+<p>Facts that should outlast a conversation, such as a convention or a decision, can be kept with <code>mallee memory add "&lt;one sentence&gt;"</code>. Every agent mallee starts here is given them. Never keep secrets there.</p>
+<h2 id="recover">Recover</h2>
+<ul>
+<li><strong>Ctrl+Z</strong> then <strong>R</strong> reconnects to an agent that exited.</li>
+<li><strong>Ctrl+Z</strong> then <strong>D</strong> brings back a draft, for example after a crash. It never sends anything. Drafts are kept in a private file under <code>~/.config/mallee/terminal-drafts</code> until they're sent or cleared.</li>
+<li><strong>Delivery unconfirmed</strong> means mallee couldn't tell whether a message arrived. Check the agent's own screen before sending again.</li>
+</ul>
+<nav class="pager" aria-label="Pages"><a class="prev" href="/docs/concepts/"><small>Previous</small>How mallee works</a><a class="next" href="/docs/worktrees/"><small>Next</small>Worktrees and stacks</a></nav>
+<p class="fine"><a href="https://github.com/built-by-koalas/mallee/blob/main/docs/conversations.md">Edit this page on GitHub</a></p>
+</main>
+<aside class="docs-toc" aria-label="On this page"><p class="nav-group">On this page</p><ul><li><a href="#start-one">Start one</a></li><li><a href="#write-and-send">Write and send</a></li><li><a href="#answer-questions">Answer questions</a></li><li><a href="#read-the-agents-own-screen">Read the agent's own screen</a></li><li><a href="#find-an-old-conversation">Find an old conversation</a></li><li><a href="#subagents">Subagents</a></li><li><a href="#memory">Memory</a></li><li><a href="#recover">Recover</a></li></ul></aside>
+</div>
+<script src="/assets/docs.js" defer></script>
+</body>
+</html>

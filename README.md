@@ -9,7 +9,7 @@ Mallee runs your coding agents in the terminal. You talk to **koala**, the main 
 - **Review built in.** Read the diff and findings next to the conversation, then send them back to the agent.
 - **Other machines over SSH.** Carry on with the same worktrees on a server or a second computer.
 
-[Guide](https://mllee.dev/guide/) · [Changelog](https://mllee.dev/changelog/) · [Releases](https://github.com/built-by-koalas/mallee/releases) · [Full reference](docs/workspaces.md)
+[Docs](https://mllee.dev/docs/) · [Changelog](https://mllee.dev/changelog/) · [Releases](https://github.com/built-by-koalas/mallee/releases)
 
 ## What you need
 
@@ -112,7 +112,7 @@ Still stuck? [Open an issue](https://github.com/built-by-koalas/mallee/issues) w
 
 ## Going further
 
-The [full reference](docs/workspaces.md) covers branch prefixes, worktree names, the branch stack, layouts and your own buttons, popups, and working on another machine over SSH.
+The [docs](docs/index.md) cover [how mallee works](docs/concepts.md), [worktrees and stacks](docs/worktrees.md), [review](docs/review.md), [jobs](docs/jobs.md), [other machines](docs/remote.md), [customizing](docs/customize.md), and every [key](docs/keys.md), [command](docs/commands.md) and [file](docs/files.md). They're also at [mllee.dev/docs](https://mllee.dev/docs/).
 
 ## Development
 

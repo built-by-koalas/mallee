@@ -1,0 +1,49 @@
+# Review
+
+Mallee has code review built in: the files, the diff and findings, next to the conversation that made them.
+
+## Open a review
+
+Press **Ctrl+R**. It reviews the uncommitted changes in this checkout. **p** picks another review or a pull request.
+
+![Review beside the conversation](../site/assets/screens/05-review.png)
+
+From a shell:
+
+```sh
+mallee review open                 # uncommitted changes
+mallee review open -r main..HEAD   # a range of commits
+mallee review open --pr 42         # a pull request (needs gh signed in)
+```
+
+## Read it
+
+Move as you would in vim:
+
+| Key | Does |
+| --- | --- |
+| **j** **k** or **↑** **↓** | Down and up |
+| **l** or **Enter** | Open a file or folder; **h** goes back out |
+| **Tab** | Switch between the file list and the diff |
+| **J** **K** | Next or previous file |
+| **n** **N** | Next or previous finding |
+| **]h** **[h**, **]f** **[f** | Next or previous change, file |
+| **F** | Send the findings to the agent to fix |
+| **q** or **Esc** | Leave the review |
+
+**Ctrl+Alt+H** goes to the conversation and **Ctrl+Alt+L** back to the review. Below 96 columns the review takes the whole width.
+
+Drag the line between the conversation and the review, or between files and diff, to resize them.
+
+## Comment and send it back
+
+Select a line and press **c** to comment. Then type `/fix` in the conversation to send what the review found to the agent.
+
+Agents file and answer findings themselves with `mallee review` (`mallee review help` lists every verb): an agent can **add** a finding, **reply** to one, or mark it **addressed**. Resolving findings and giving the verdict stay yours:
+
+```sh
+mallee review resolve <id>
+mallee review verdict approve      # or: changes, comment
+```
+
+If a file changes under your comment, select the refreshed line and press **c** to get your words back. Reviews are kept in the repository's Git directory, shared by its worktrees.

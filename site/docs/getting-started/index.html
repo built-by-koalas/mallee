@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Your first change — mallee docs</title>
+<link rel="icon" href="/assets/mallee-mark.svg">
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body class="page docs">
+<header class="top"><nav class="row menu" aria-label="Site"><a class="brand" href="/"><img src="/assets/mallee-mark.svg" alt="" class="av-k"> mallee</a><span class="gap"></span><a class="acc" aria-current="page" href="/docs/">Docs</a><a href="/changelog/">Changelog</a><a href="https://github.com/built-by-koalas/mallee">GitHub</a></nav></header>
+<div class="docs-grid">
+<aside class="docs-nav" aria-label="Docs">
+<input class="docs-search" type="search" placeholder="Search docs  /" aria-label="Search docs">
+<ol class="docs-results" hidden></ol>
+<nav><p class="nav-group">Getting started</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/install/">Install</a></li><li><a href="/docs/getting-started/" aria-current=page>Your first change</a></li></ul><p class="nav-group">Concepts</p><ul><li><a href="/docs/concepts/">How mallee works</a></li></ul><p class="nav-group">Guides</p><ul><li><a href="/docs/conversations/">Conversations</a></li><li><a href="/docs/worktrees/">Worktrees and stacks</a></li><li><a href="/docs/review/">Review</a></li><li><a href="/docs/jobs/">Jobs and popups</a></li><li><a href="/docs/remote/">Other machines</a></li><li><a href="/docs/customize/">Customize</a></li></ul><p class="nav-group">Reference</p><ul><li><a href="/docs/keys/">Keys</a></li><li><a href="/docs/commands/">Commands</a></li><li><a href="/docs/files/">Files</a></li></ul><p class="nav-group">Help</p><ul><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></nav>
+</aside>
+<main class="docs-body">
+<h1 id="your-first-change">Your first change</h1>
+<p>From a fresh install to a reviewed change, in about five minutes. You need mallee <a href="/docs/install/">installed</a> and one agent signed in.</p>
+<h2 id="1-open-a-project">1. Open a project</h2>
+<pre><code class="language-sh">cd ~/code/my-project
+mallee
+</code></pre>
+<p>Mallee opens on <strong>koala's home</strong>: the actions you'll use most, with their keys.</p>
+<p><img alt="koala's home" src="/assets/screens/00-home.png" /></p>
+<table>
+<thead>
+<tr>
+<th>Action</th>
+<th>Keys</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Talk to koala</td>
+<td>type, then <strong>Enter</strong></td>
+<td>Hand the task to koala, which runs agents for you</td>
+</tr>
+<tr>
+<td>Resume conversation</td>
+<td><strong>Ctrl+Z</strong> then <strong>L</strong></td>
+<td>Pick up any earlier conversation in this project</td>
+</tr>
+<tr>
+<td>New worktree</td>
+<td><strong>Ctrl+Z</strong> then <strong>N</strong></td>
+<td>A fresh checkout and branch for one task</td>
+</tr>
+<tr>
+<td>Switch project</td>
+<td><strong>Ctrl+Z</strong> then <strong>P</strong></td>
+<td>Another repository you've opened before</td>
+</tr>
+<tr>
+<td>Find commands</td>
+<td><strong>Ctrl+K</strong></td>
+<td>Every command and conversation, searchable</td>
+</tr>
+</tbody>
+</table>
+<h2 id="2-start-a-conversation">2. Start a conversation</h2>
+<p>Type what you want done and press <strong>Enter</strong>. To talk to one agent directly, open <strong>New conversation</strong>: pick the agent along the top with <strong>←</strong> <strong>→</strong> and type the task.</p>
+<p><img alt="New conversation, with claude selected" src="/assets/screens/01-new-conversation.png" /></p>
+<p>While it works, <strong>Enter</strong> sends more and steers it, <strong>Esc</strong> stops its current turn, and <strong>Shift+Enter</strong> (or <strong>Ctrl+J</strong>) adds a new line. <strong>Tab</strong> on an empty prompt picks another agent or model.</p>
+<h2 id="3-give-the-task-a-worktree">3. Give the task a worktree</h2>
+<p>So agents never edit over each other, give each task its own checkout. Press <strong>Ctrl+Z</strong> then <strong>W</strong> for <strong>Worktrees</strong>, then <strong>n</strong>. Type a branch name and press <strong>Enter</strong>; <strong>Enter</strong> again opens it.</p>
+<p><img alt="The Worktrees list after creating feature-search" src="/assets/screens/02-worktrees.png" /></p>
+<p>For more control, <strong>Ctrl+Z</strong> then <strong>N</strong> opens the full form: the <strong>Branch</strong>, which branch it starts <strong>From</strong>, which machine it's <strong>On</strong>, and what it opens <strong>With</strong> (mallee, an agent or a shell).</p>
+<p><img alt="The New worktree form" src="/assets/screens/08-new-worktree.png" /></p>
+<h2 id="4-watch-it-work">4. Watch it work</h2>
+<p><strong>Ctrl+Q</strong> then <strong>V</strong> shows the agent's own terminal beside the conversation, the same session in both. <strong>F12</strong> or <strong>Ctrl+\</strong> comes back.</p>
+<p><img alt="The conversation beside Claude Code's own terminal" src="/assets/screens/04-open-terminal.png" /></p>
+<p>When it needs you, the question appears in the conversation. Pick an answer with the arrows and <strong>Enter</strong>. <strong>Ctrl+L</strong> lists everything waiting on you, across worktrees.</p>
+<h2 id="5-review-what-changed">5. Review what changed</h2>
+<p>Press <strong>Ctrl+R</strong>. Files on one side, the diff on the other; move with the arrows or vim's keys. Type <code>/fix</code> to send what the review found back to the agent.</p>
+<p><img alt="Review beside the conversation" src="/assets/screens/05-review.png" /></p>
+<h2 id="6-leave-and-come-back">6. Leave, and come back</h2>
+<p>Press <strong>Ctrl+C</strong> twice or type <code>/quit</code>. Your agents keep running in tmux. Run <code>mallee</code> again and you're back where you were.</p>
+<p><img alt="A finished conversation" src="/assets/screens/06-done.png" /></p>
+<h2 id="next-steps">Next steps</h2>
+<ul>
+<li><a href="/docs/concepts/">How mallee works</a>: koala, agents, worktrees and sessions.</li>
+<li><a href="/docs/worktrees/">Worktrees and stacks</a>: several branches, one on top of another.</li>
+<li><a href="/docs/keys/">Keys</a>: everything you can press.</li>
+</ul>
+<nav class="pager" aria-label="Pages"><a class="prev" href="/docs/install/"><small>Previous</small>Install</a><a class="next" href="/docs/concepts/"><small>Next</small>How mallee works</a></nav>
+<p class="fine"><a href="https://github.com/built-by-koalas/mallee/blob/main/docs/getting-started.md">Edit this page on GitHub</a></p>
+</main>
+<aside class="docs-toc" aria-label="On this page"><p class="nav-group">On this page</p><ul><li><a href="#1-open-a-project">1. Open a project</a></li><li><a href="#2-start-a-conversation">2. Start a conversation</a></li><li><a href="#3-give-the-task-a-worktree">3. Give the task a worktree</a></li><li><a href="#4-watch-it-work">4. Watch it work</a></li><li><a href="#5-review-what-changed">5. Review what changed</a></li><li><a href="#6-leave-and-come-back">6. Leave, and come back</a></li><li><a href="#next-steps">Next steps</a></li></ul></aside>
+</div>
+<script src="/assets/docs.js" defer></script>
+</body>
+</html>

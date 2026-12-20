@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How mallee works — mallee docs</title>
+<link rel="icon" href="/assets/mallee-mark.svg">
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body class="page docs">
+<header class="top"><nav class="row menu" aria-label="Site"><a class="brand" href="/"><img src="/assets/mallee-mark.svg" alt="" class="av-k"> mallee</a><span class="gap"></span><a class="acc" aria-current="page" href="/docs/">Docs</a><a href="/changelog/">Changelog</a><a href="https://github.com/built-by-koalas/mallee">GitHub</a></nav></header>
+<div class="docs-grid">
+<aside class="docs-nav" aria-label="Docs">
+<input class="docs-search" type="search" placeholder="Search docs  /" aria-label="Search docs">
+<ol class="docs-results" hidden></ol>
+<nav><p class="nav-group">Getting started</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/install/">Install</a></li><li><a href="/docs/getting-started/">Your first change</a></li></ul><p class="nav-group">Concepts</p><ul><li><a href="/docs/concepts/" aria-current=page>How mallee works</a></li></ul><p class="nav-group">Guides</p><ul><li><a href="/docs/conversations/">Conversations</a></li><li><a href="/docs/worktrees/">Worktrees and stacks</a></li><li><a href="/docs/review/">Review</a></li><li><a href="/docs/jobs/">Jobs and popups</a></li><li><a href="/docs/remote/">Other machines</a></li><li><a href="/docs/customize/">Customize</a></li></ul><p class="nav-group">Reference</p><ul><li><a href="/docs/keys/">Keys</a></li><li><a href="/docs/commands/">Commands</a></li><li><a href="/docs/files/">Files</a></li></ul><p class="nav-group">Help</p><ul><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></nav>
+</aside>
+<main class="docs-body">
+<h1 id="how-mallee-works">How mallee works</h1>
+<p>Six ideas explain all of mallee.</p>
+<h2 id="koala-and-agents">koala and agents</h2>
+<p>An <strong>agent</strong> is a coding tool you already use: Claude Code, Codex, agy, grok, opencode or pi. Mallee doesn't replace them; it runs them, with your account and your settings.</p>
+<p><strong>koala</strong> is the main orchestrator. Run <code>mallee</code> and you talk to koala. It can start other agents as its <strong>subs</strong> (subagents), give each a task, answer their questions when your request settles them, and bring their results back. Its own working folder is <code>~/.config/mallee/agent</code>, so it works <em>across</em> your projects.</p>
+<p>To talk to one agent in this checkout instead, run <code>mallee --here</code>, <code>mallee claude</code> or <code>mallee codex</code>, or pick it from <strong>New conversation</strong>.</p>
+<h2 id="projects-and-worktrees">Projects and worktrees</h2>
+<p>A <strong>project</strong> is a Git repository you've opened mallee in. A <strong>worktree</strong> is one more checkout of it, in its own folder and on its own branch, made with <code>git worktree</code>. Mallee gives each task a worktree so two agents never edit the same files.</p>
+<p>New worktrees sit beside the main checkout. Their folders can take names from a list you choose, such as <code>sydney</code> or <code>perth</code> (see <a href="/docs/worktrees/#name-folders-after-places">Worktrees</a>).</p>
+<h2 id="threads">Threads</h2>
+<p>A <strong>thread</strong> is one conversation with one agent. Mallee reads every agent's own transcripts, so all of a project's threads, from every agent, are searchable in one place: <strong>Ctrl+Z</strong> then <strong>L</strong>, or <code>mallee thread search &lt;words&gt;</code>.</p>
+<h2 id="sessions">Sessions</h2>
+<p>Mallee runs everything inside <strong>tmux</strong>, in a private session of its own, even when you're already in tmux. Closing the window or leaving mallee doesn't stop your agents; open mallee again and they're where you left them. Your own tmux, its bindings and its status bar are left alone.</p>
+<h2 id="the-stack">The stack</h2>
+<p>A <strong>stack</strong> is a chain of branches, each built on the one below: a schema change, then the API on it, then the UI on that. Small layers review better than one big change. Mallee shows the stack, makes new layers, rebases them when a lower one moves, and prints the <code>gh pr create</code> lines in order. It never pushes or opens pull requests itself.</p>
+<h2 id="machines">Machines</h2>
+<p>A <strong>machine</strong> is another computer you reach over SSH, such as a build server. With mallee on both ends, you can start a worktree there, see its agents from here, and move a conversation and its work between them. See <a href="/docs/remote/">Other machines</a>.</p>
+<nav class="pager" aria-label="Pages"><a class="prev" href="/docs/getting-started/"><small>Previous</small>Your first change</a><a class="next" href="/docs/conversations/"><small>Next</small>Conversations</a></nav>
+<p class="fine"><a href="https://github.com/built-by-koalas/mallee/blob/main/docs/concepts.md">Edit this page on GitHub</a></p>
+</main>
+<aside class="docs-toc" aria-label="On this page"><p class="nav-group">On this page</p><ul><li><a href="#koala-and-agents">koala and agents</a></li><li><a href="#projects-and-worktrees">Projects and worktrees</a></li><li><a href="#threads">Threads</a></li><li><a href="#sessions">Sessions</a></li><li><a href="#the-stack">The stack</a></li><li><a href="#machines">Machines</a></li></ul></aside>
+</div>
+<script src="/assets/docs.js" defer></script>
+</body>
+</html>

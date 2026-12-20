@@ -1,0 +1,138 @@
+# Keys
+
+The defaults. **F1** searches them in mallee, and `mallee keys show` prints yours. To change them, see [Customize](customize.md#keys).
+
+## Everywhere
+
+| Key | Does |
+| --- | --- |
+| **Ctrl+K** | On an empty prompt: every command and conversation |
+| **F1** | Search the shortcuts |
+| **Ctrl+L** | Inbox: what's waiting on you |
+| **Ctrl+R** | Review |
+| **Ctrl+W** | Every machine and its worktrees |
+| **Ctrl+N** | Switch Canvas and Chat |
+| **Ctrl+P** | The / menu |
+| **Ctrl+C** | Clear, stop, or twice to leave |
+| **PgUp** **PgDn** | Scroll |
+
+## Writing
+
+| Key | Does |
+| --- | --- |
+| **Enter** | Send; while the agent works, steer it |
+| **Alt+Enter** | Send when its turn ends |
+| **Alt+↑** | Take queued messages back |
+| **Shift+Enter** or **Ctrl+J** | New line |
+| **↑** | On an empty prompt: back through the conversation (on the home: this project's conversations) |
+| **Tab** | On an empty prompt: agents and models |
+| **Shift+Tab** | The agent's modes |
+| **/** | Commands and skills |
+| **@** | Attach a file |
+| **Ctrl+V** | Attach a clipboard image |
+| **F2** | The next model you used |
+
+## The agent
+
+| Key | Does |
+| --- | --- |
+| **Esc** | Stop its current turn |
+| **Ctrl+G** | Read the conversation: **v** select, **y** copy, **c** comment, **m** remember |
+| **Ctrl+O** | Show or hide tool calls |
+| **Ctrl+T** | Show or hide thinking |
+| **Ctrl+S** | Its subs |
+| **Ctrl+F** | Fork its thread to a sub |
+| **Ctrl+←** **Ctrl+→** | Between it and its subs |
+| **Ctrl+\\** | Its own terminal, and back |
+| **Ctrl+Alt+H** **Ctrl+Alt+L** | The conversation, the review |
+
+## Ctrl+Z, then
+
+| Key | Does |
+| --- | --- |
+| **P** | Projects |
+| **W** | Worktrees |
+| **N** | New worktree |
+| **L** | Conversations |
+| **S** | Branch stack |
+| **J** | Jobs and servers |
+| **V** | Review this checkout |
+| **A** or **M** | Agent and model |
+| **O** | The agent's own terminal |
+| **B** | Show or hide the sidebar |
+| **E** | Focus the sidebar |
+| **F** | Show only this worktree |
+| **Q** | The queue |
+| **R** | Reconnect |
+| **D** | Recover a draft |
+| **,** | Layout |
+| **H** | Thinking |
+| **T** | Tool calls |
+| **?** | This list |
+
+## Ctrl+Q, then (tabs and panes)
+
+| Key | Does |
+| --- | --- |
+| **C** | New tab |
+| **P** **N** **L** | Previous, next, last tab |
+| **0**–**9** | Tab by number |
+| **\|** or **%** | Split right with a shell |
+| **-** or **"** | Split below with a shell |
+| **←** **↑** **→** **↓**, **O** | Move between panes |
+| **Z** | Zoom a pane |
+| **!** | Move a pane to its own tab |
+| **,** | Rename the tab |
+| **B** | Show or hide the sidebar |
+| **E** | Focus the sidebar |
+| **F** | Show only this worktree |
+| **W** | Switch worktree |
+| **V** | The agent's terminal |
+| **[** | Read the thread |
+| **:** | Search commands |
+| **?** | Shortcuts |
+| **Ctrl+Q** | A literal Ctrl+Q |
+
+## Sidebar (when focused)
+
+| Key | Does |
+| --- | --- |
+| **j** **k** | Down, up |
+| **Enter** or **l** | Open |
+| **Space** | Fold |
+| **g** **G** | First, last |
+| **n** | New worktree here |
+| **a** | Archive the conversation |
+| **p** **w** | Projects, worktrees |
+| **f** | Show only this worktree |
+| **q** | Close |
+| **Esc** or **Tab** | Back to your draft |
+
+## Worktrees list
+
+| Key | Does |
+| --- | --- |
+| **Enter** | Open |
+| **n** | New worktree from the selected branch |
+| **a** | Add a folder |
+| **p** | Branch prefix |
+| **d** | Remove |
+| **r** | Refresh |
+| **f** | Forget a project |
+| **/** | Filter |
+| **Esc** | Back |
+
+## Branch stack
+
+| Key | Does |
+| --- | --- |
+| **↑** **↓**, **Enter** | Select, switch |
+| **n** | New layer |
+| **i** | Insert a layer |
+| **r** | Restack |
+| **v** | Review against its parent |
+| **p** | Copy the pull request commands |
+| **x** twice | Take a layer out |
+| **Esc** | Back |
+
+For the review screen, see [Review](review.md#read-it).

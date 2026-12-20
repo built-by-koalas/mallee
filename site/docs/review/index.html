@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Review — mallee docs</title>
+<link rel="icon" href="/assets/mallee-mark.svg">
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body class="page docs">
+<header class="top"><nav class="row menu" aria-label="Site"><a class="brand" href="/"><img src="/assets/mallee-mark.svg" alt="" class="av-k"> mallee</a><span class="gap"></span><a class="acc" aria-current="page" href="/docs/">Docs</a><a href="/changelog/">Changelog</a><a href="https://github.com/built-by-koalas/mallee">GitHub</a></nav></header>
+<div class="docs-grid">
+<aside class="docs-nav" aria-label="Docs">
+<input class="docs-search" type="search" placeholder="Search docs  /" aria-label="Search docs">
+<ol class="docs-results" hidden></ol>
+<nav><p class="nav-group">Getting started</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/install/">Install</a></li><li><a href="/docs/getting-started/">Your first change</a></li></ul><p class="nav-group">Concepts</p><ul><li><a href="/docs/concepts/">How mallee works</a></li></ul><p class="nav-group">Guides</p><ul><li><a href="/docs/conversations/">Conversations</a></li><li><a href="/docs/worktrees/">Worktrees and stacks</a></li><li><a href="/docs/review/" aria-current=page>Review</a></li><li><a href="/docs/jobs/">Jobs and popups</a></li><li><a href="/docs/remote/">Other machines</a></li><li><a href="/docs/customize/">Customize</a></li></ul><p class="nav-group">Reference</p><ul><li><a href="/docs/keys/">Keys</a></li><li><a href="/docs/commands/">Commands</a></li><li><a href="/docs/files/">Files</a></li></ul><p class="nav-group">Help</p><ul><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></nav>
+</aside>
+<main class="docs-body">
+<h1 id="review">Review</h1>
+<p>Mallee has code review built in: the files, the diff and findings, next to the conversation that made them.</p>
+<h2 id="open-a-review">Open a review</h2>
+<p>Press <strong>Ctrl+R</strong>. It reviews the uncommitted changes in this checkout. <strong>p</strong> picks another review or a pull request.</p>
+<p><img alt="Review beside the conversation" src="/assets/screens/05-review.png" /></p>
+<p>From a shell:</p>
+<pre><code class="language-sh">mallee review open                 # uncommitted changes
+mallee review open -r main..HEAD   # a range of commits
+mallee review open --pr 42         # a pull request (needs gh signed in)
+</code></pre>
+<h2 id="read-it">Read it</h2>
+<p>Move as you would in vim:</p>
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th>Does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>j</strong> <strong>k</strong> or <strong>↑</strong> <strong>↓</strong></td>
+<td>Down and up</td>
+</tr>
+<tr>
+<td><strong>l</strong> or <strong>Enter</strong></td>
+<td>Open a file or folder; <strong>h</strong> goes back out</td>
+</tr>
+<tr>
+<td><strong>Tab</strong></td>
+<td>Switch between the file list and the diff</td>
+</tr>
+<tr>
+<td><strong>J</strong> <strong>K</strong></td>
+<td>Next or previous file</td>
+</tr>
+<tr>
+<td><strong>n</strong> <strong>N</strong></td>
+<td>Next or previous finding</td>
+</tr>
+<tr>
+<td><strong>]h</strong> <strong>[h</strong>, <strong>]f</strong> <strong>[f</strong></td>
+<td>Next or previous change, file</td>
+</tr>
+<tr>
+<td><strong>F</strong></td>
+<td>Send the findings to the agent to fix</td>
+</tr>
+<tr>
+<td><strong>q</strong> or <strong>Esc</strong></td>
+<td>Leave the review</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Ctrl+Alt+H</strong> goes to the conversation and <strong>Ctrl+Alt+L</strong> back to the review. Below 96 columns the review takes the whole width.</p>
+<p>Drag the line between the conversation and the review, or between files and diff, to resize them.</p>
+<h2 id="comment-and-send-it-back">Comment and send it back</h2>
+<p>Select a line and press <strong>c</strong> to comment. Then type <code>/fix</code> in the conversation to send what the review found to the agent.</p>
+<p>Agents file and answer findings themselves with <code>mallee review</code> (<code>mallee review help</code> lists every verb): an agent can <strong>add</strong> a finding, <strong>reply</strong> to one, or mark it <strong>addressed</strong>. Resolving findings and giving the verdict stay yours:</p>
+<pre><code class="language-sh">mallee review resolve &lt;id&gt;
+mallee review verdict approve      # or: changes, comment
+</code></pre>
+<p>If a file changes under your comment, select the refreshed line and press <strong>c</strong> to get your words back. Reviews are kept in the repository's Git directory, shared by its worktrees.</p>
+<nav class="pager" aria-label="Pages"><a class="prev" href="/docs/worktrees/"><small>Previous</small>Worktrees and stacks</a><a class="next" href="/docs/jobs/"><small>Next</small>Jobs and popups</a></nav>
+<p class="fine"><a href="https://github.com/built-by-koalas/mallee/blob/main/docs/review.md">Edit this page on GitHub</a></p>
+</main>
+<aside class="docs-toc" aria-label="On this page"><p class="nav-group">On this page</p><ul><li><a href="#open-a-review">Open a review</a></li><li><a href="#read-it">Read it</a></li><li><a href="#comment-and-send-it-back">Comment and send it back</a></li></ul></aside>
+</div>
+<script src="/assets/docs.js" defer></script>
+</body>
+</html>

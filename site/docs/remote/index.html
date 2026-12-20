@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Other machines — mallee docs</title>
+<link rel="icon" href="/assets/mallee-mark.svg">
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body class="page docs">
+<header class="top"><nav class="row menu" aria-label="Site"><a class="brand" href="/"><img src="/assets/mallee-mark.svg" alt="" class="av-k"> mallee</a><span class="gap"></span><a class="acc" aria-current="page" href="/docs/">Docs</a><a href="/changelog/">Changelog</a><a href="https://github.com/built-by-koalas/mallee">GitHub</a></nav></header>
+<div class="docs-grid">
+<aside class="docs-nav" aria-label="Docs">
+<input class="docs-search" type="search" placeholder="Search docs  /" aria-label="Search docs">
+<ol class="docs-results" hidden></ol>
+<nav><p class="nav-group">Getting started</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/install/">Install</a></li><li><a href="/docs/getting-started/">Your first change</a></li></ul><p class="nav-group">Concepts</p><ul><li><a href="/docs/concepts/">How mallee works</a></li></ul><p class="nav-group">Guides</p><ul><li><a href="/docs/conversations/">Conversations</a></li><li><a href="/docs/worktrees/">Worktrees and stacks</a></li><li><a href="/docs/review/">Review</a></li><li><a href="/docs/jobs/">Jobs and popups</a></li><li><a href="/docs/remote/" aria-current=page>Other machines</a></li><li><a href="/docs/customize/">Customize</a></li></ul><p class="nav-group">Reference</p><ul><li><a href="/docs/keys/">Keys</a></li><li><a href="/docs/commands/">Commands</a></li><li><a href="/docs/files/">Files</a></li></ul><p class="nav-group">Help</p><ul><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></nav>
+</aside>
+<main class="docs-body">
+<h1 id="other-machines">Other machines</h1>
+<p>Mallee can reach another computer over SSH, such as a build server, to start worktrees there, see its agents from here, and move a conversation and its work back and forth.</p>
+<h2 id="what-you-need">What you need</h2>
+<p>On the other machine: Git, tmux, the <strong>same version of mallee</strong>, the agents you want to run, and a clone of the repository with shared history. The SSH host must already work without a password prompt (keys, or an alias in <code>~/.ssh/config</code>, including Tailscale hosts). Only add machines you trust.</p>
+<h2 id="add-a-machine">Add a machine</h2>
+<p>From your local checkout:</p>
+<pre><code class="language-sh">mallee machine add lab dev@buildbox     # a name, and the ssh target
+mallee machine check lab                # shows the remote folder and its worktrees
+mallee machine list
+</code></pre>
+<p>Mallee looks for the clone at the same path under the remote home folder. If it lives elsewhere, point it there with <code>mallee machine map lab '~/work/my app'</code>; <code>mallee machine unmap lab</code> undoes that.</p>
+<p><strong>Ctrl+W</strong> shows every machine and its worktrees. <strong>Responding</strong> means the host replied; <strong>Not checked</strong> means there's no result yet.</p>
+<h2 id="start-a-worktree-there">Start a worktree there</h2>
+<p><strong>Ctrl+Z</strong> then <strong>N</strong>, and in <strong>On</strong> choose <code>lab</code> with <strong>←</strong> <strong>→</strong>. The branch starts from the remote clone.</p>
+<h2 id="take-your-work-there-and-back">Take your work there, and back</h2>
+<p>From a local worktree on a named branch, with an empty prompt, press <strong>Ctrl+K</strong> and choose <strong>Continue on lab</strong>. Mallee copies the conversation, commits, uncommitted changes and untracked files (not ignored ones) to the same branch there, and opens the session. Check <code>git status --short</code> for secrets first, and don't keep working on both copies.</p>
+<p>To bring the result back:</p>
+<pre><code class="language-sh">mallee context connect lab
+mallee context list @lab                 # find the thread; copy its key
+mallee context pull lab KEY --with-files
+</code></pre>
+<h2 id="join-a-session-there">Join a session there</h2>
+<p><code>mallee go &lt;worktree&gt;@lab</code> puts this terminal on that worktree's session on the other machine.</p>
+<h2 id="shared-context">Shared context</h2>
+<p><code>mallee context connect lab</code> lets this project see the other machine's conversations and memory. In <strong>Ctrl+K</strong>, type <code>@lab</code> and words to search them: <strong>Open</strong> joins the original over SSH, <strong>Continue here</strong> puts an excerpt in your draft. Nothing copies files except <code>pull --with-files</code>.</p>
+<p>Mallee checks about every 30 seconds and keeps the last snapshot readable if the machine goes offline. The cache, under mallee's config folder, can hold sensitive text. <code>mallee context disconnect lab</code> clears it.</p>
+<nav class="pager" aria-label="Pages"><a class="prev" href="/docs/jobs/"><small>Previous</small>Jobs and popups</a><a class="next" href="/docs/customize/"><small>Next</small>Customize</a></nav>
+<p class="fine"><a href="https://github.com/built-by-koalas/mallee/blob/main/docs/remote.md">Edit this page on GitHub</a></p>
+</main>
+<aside class="docs-toc" aria-label="On this page"><p class="nav-group">On this page</p><ul><li><a href="#what-you-need">What you need</a></li><li><a href="#add-a-machine">Add a machine</a></li><li><a href="#start-a-worktree-there">Start a worktree there</a></li><li><a href="#take-your-work-there-and-back">Take your work there, and back</a></li><li><a href="#join-a-session-there">Join a session there</a></li><li><a href="#shared-context">Shared context</a></li></ul></aside>
+</div>
+<script src="/assets/docs.js" defer></script>
+</body>
+</html>

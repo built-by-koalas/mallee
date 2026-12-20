@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Files — mallee docs</title>
+<link rel="icon" href="/assets/mallee-mark.svg">
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body class="page docs">
+<header class="top"><nav class="row menu" aria-label="Site"><a class="brand" href="/"><img src="/assets/mallee-mark.svg" alt="" class="av-k"> mallee</a><span class="gap"></span><a class="acc" aria-current="page" href="/docs/">Docs</a><a href="/changelog/">Changelog</a><a href="https://github.com/built-by-koalas/mallee">GitHub</a></nav></header>
+<div class="docs-grid">
+<aside class="docs-nav" aria-label="Docs">
+<input class="docs-search" type="search" placeholder="Search docs  /" aria-label="Search docs">
+<ol class="docs-results" hidden></ol>
+<nav><p class="nav-group">Getting started</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/install/">Install</a></li><li><a href="/docs/getting-started/">Your first change</a></li></ul><p class="nav-group">Concepts</p><ul><li><a href="/docs/concepts/">How mallee works</a></li></ul><p class="nav-group">Guides</p><ul><li><a href="/docs/conversations/">Conversations</a></li><li><a href="/docs/worktrees/">Worktrees and stacks</a></li><li><a href="/docs/review/">Review</a></li><li><a href="/docs/jobs/">Jobs and popups</a></li><li><a href="/docs/remote/">Other machines</a></li><li><a href="/docs/customize/">Customize</a></li></ul><p class="nav-group">Reference</p><ul><li><a href="/docs/keys/">Keys</a></li><li><a href="/docs/commands/">Commands</a></li><li><a href="/docs/files/" aria-current=page>Files</a></li></ul><p class="nav-group">Help</p><ul><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></nav>
+</aside>
+<main class="docs-body">
+<h1 id="files">Files</h1>
+<p>Mallee keeps its settings in <code>~/.config/mallee</code>, or <code>$XDG_CONFIG_HOME/mallee</code> if that's set, on the computer running it.</p>
+<table>
+<thead>
+<tr>
+<th>File or folder</th>
+<th>Holds</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>tui.toml</code></td>
+<td>Layout, buttons and how tools show. See <a href="/docs/customize/#layout">Customize</a></td>
+</tr>
+<tr>
+<td><code>keys.toml</code></td>
+<td>Your key bindings. See <a href="/docs/customize/#keys">Customize</a></td>
+</tr>
+<tr>
+<td><code>places.toml</code></td>
+<td>Names for new worktree folders. See <a href="/docs/worktrees/#name-folders-after-places">Worktrees</a></td>
+</tr>
+<tr>
+<td><code>popups/</code></td>
+<td>Your popups</td>
+</tr>
+<tr>
+<td><code>memory.json</code></td>
+<td>What <a href="/docs/conversations/#memory">memory</a> holds</td>
+</tr>
+<tr>
+<td><code>agent/</code></td>
+<td>koala's own working folder</td>
+</tr>
+<tr>
+<td><code>terminal-drafts/</code></td>
+<td>Unsent drafts, private to you, until sent or cleared</td>
+</tr>
+<tr>
+<td><code>tui.undo.json</code></td>
+<td>The last layout save, for undo</td>
+</tr>
+</tbody>
+</table>
+<p>Elsewhere:</p>
+<table>
+<thead>
+<tr>
+<th>Where</th>
+<th>Holds</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>~/.local/share/mallee</code> (or <code>$XDG_DATA_HOME/mallee</code>)</td>
+<td>Mallee's own records</td>
+</tr>
+<tr>
+<td><code>~/.cache/mallee</code> (or <code>$XDG_CACHE_HOME/mallee</code>)</td>
+<td>Cache; safe to delete</td>
+</tr>
+<tr>
+<td><code>.mallee/popups/</code> in a repository</td>
+<td>That project's popups</td>
+</tr>
+<tr>
+<td>The repository's Git folder</td>
+<td>Its reviews and notes, shared by every worktree</td>
+</tr>
+<tr>
+<td>Your agents' settings, such as <code>~/.claude/settings.json</code></td>
+<td>Mallee's hooks; <code>mallee hooks off</code> takes them out</td>
+</tr>
+</tbody>
+</table>
+<p><code>mallee layout show</code> and <code>mallee keys show</code> print the exact paths on your computer.</p>
+<h2 id="environment-variables">Environment variables</h2>
+<table>
+<thead>
+<tr>
+<th>Variable</th>
+<th>Does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>XDG_CONFIG_HOME</code>, <code>XDG_DATA_HOME</code>, <code>XDG_CACHE_HOME</code></td>
+<td>Move the folders above</td>
+</tr>
+<tr>
+<td><code>MALLEE_IMAGES=blocks</code></td>
+<td>Draw images with characters, for terminals without image support</td>
+</tr>
+<tr>
+<td><code>MALLEE_AVATAR</code></td>
+<td>An image file to use as your picture</td>
+</tr>
+<tr>
+<td><code>MALLEE_BIN</code></td>
+<td>Where the install script puts mallee (default <code>~/.local/bin</code>)</td>
+</tr>
+</tbody>
+</table>
+<p>Popups are given <code>MALLEE_ROOT</code> (the checkout), <code>MALLEE_AGENT</code> and <code>MALLEE_POPUP</code>.</p>
+<nav class="pager" aria-label="Pages"><a class="prev" href="/docs/commands/"><small>Previous</small>Commands</a><a class="next" href="/docs/troubleshooting/"><small>Next</small>Troubleshooting</a></nav>
+<p class="fine"><a href="https://github.com/built-by-koalas/mallee/blob/main/docs/files.md">Edit this page on GitHub</a></p>
+</main>
+<aside class="docs-toc" aria-label="On this page"><p class="nav-group">On this page</p><ul><li><a href="#environment-variables">Environment variables</a></li></ul></aside>
+</div>
+<script src="/assets/docs.js" defer></script>
+</body>
+</html>

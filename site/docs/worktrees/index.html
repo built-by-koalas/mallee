@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Worktrees and stacks — mallee docs</title>
+<link rel="icon" href="/assets/mallee-mark.svg">
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body class="page docs">
+<header class="top"><nav class="row menu" aria-label="Site"><a class="brand" href="/"><img src="/assets/mallee-mark.svg" alt="" class="av-k"> mallee</a><span class="gap"></span><a class="acc" aria-current="page" href="/docs/">Docs</a><a href="/changelog/">Changelog</a><a href="https://github.com/built-by-koalas/mallee">GitHub</a></nav></header>
+<div class="docs-grid">
+<aside class="docs-nav" aria-label="Docs">
+<input class="docs-search" type="search" placeholder="Search docs  /" aria-label="Search docs">
+<ol class="docs-results" hidden></ol>
+<nav><p class="nav-group">Getting started</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/install/">Install</a></li><li><a href="/docs/getting-started/">Your first change</a></li></ul><p class="nav-group">Concepts</p><ul><li><a href="/docs/concepts/">How mallee works</a></li></ul><p class="nav-group">Guides</p><ul><li><a href="/docs/conversations/">Conversations</a></li><li><a href="/docs/worktrees/" aria-current=page>Worktrees and stacks</a></li><li><a href="/docs/review/">Review</a></li><li><a href="/docs/jobs/">Jobs and popups</a></li><li><a href="/docs/remote/">Other machines</a></li><li><a href="/docs/customize/">Customize</a></li></ul><p class="nav-group">Reference</p><ul><li><a href="/docs/keys/">Keys</a></li><li><a href="/docs/commands/">Commands</a></li><li><a href="/docs/files/">Files</a></li></ul><p class="nav-group">Help</p><ul><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></nav>
+</aside>
+<main class="docs-body">
+<h1 id="worktrees-and-stacks">Worktrees and stacks</h1>
+<h2 id="projects">Projects</h2>
+<p><strong>Ctrl+Z</strong> then <strong>P</strong> (or <code>/projects</code>) lists the repositories you've opened mallee in. <strong>a</strong> opens a new folder, <strong>/</strong> filters, <strong>Enter</strong> shows its checkouts, and <strong>f</strong> forgets one from the list (its files stay). On a wide screen, the selected project's conversations sit beside it: <strong>Tab</strong> moves to them, <strong>p</strong> pins one, <strong>a</strong> archives it.</p>
+<h2 id="switch-worktree">Switch worktree</h2>
+<p><strong>Ctrl+Z</strong> then <strong>W</strong> (or <code>/worktrees</code>) lists the current project's checkouts. <strong>Enter</strong> opens one; <strong>r</strong> refreshes Git status and agents; <strong>/</strong> filters; <strong>Esc</strong> goes back. Each worktree has its own agents, terminals and jobs.</p>
+<p><img alt="The Worktrees list" src="/assets/screens/02-worktrees.png" /></p>
+<h2 id="make-a-worktree">Make a worktree</h2>
+<p>In the list, highlight the branch to start from and press <strong>n</strong>. Type the new branch name, then <strong>Enter</strong> to create it and <strong>Enter</strong> again to open it.</p>
+<p><strong>Ctrl+Z</strong> then <strong>N</strong> (or <code>/worktree fix/login</code>) opens the full form. <strong>Tab</strong> or <strong>↑</strong> <strong>↓</strong> move between fields, <strong>←</strong> <strong>→</strong> change a choice:</p>
+<ul>
+<li><strong>From</strong>: the branch to start from. Defaults to the project's base.</li>
+<li><strong>On</strong>: this computer, or a <a href="/docs/remote/">machine</a> you've added.</li>
+<li><strong>With</strong>: mallee, an agent with an optional first task, or a shell with an optional command.</li>
+</ul>
+<p><img alt="The New worktree form" src="/assets/screens/08-new-worktree.png" /></p>
+<p>From a shell:</p>
+<pre><code class="language-sh">mallee worktree new fix/login --from main          # prints the new folder
+folder=$(mallee worktree new fix/login --from main) &amp;&amp; cd &quot;$folder&quot; &amp;&amp; mallee
+mallee worktree new fix/login --with codex --say &quot;fix the login redirect&quot;
+</code></pre>
+<p>Leave out <code>--from</code> to use an existing branch or start from the project's base.</p>
+<h2 id="branch-prefix">Branch prefix</h2>
+<p>To start every new branch in a project with, say, <code>team/</code>: highlight the project in <strong>Projects</strong> or <strong>Worktrees</strong> and press <strong>p</strong>, or run <code>mallee worktree prefix team/</code>. Then <code>fix/login</code> becomes <code>team/fix/login</code>. <code>mallee worktree prefix --clear</code> turns it off. Existing branches keep their names.</p>
+<h2 id="name-folders-after-places">Name folders after places</h2>
+<p>New worktree folders can take names from a list rather than the branch. Put it in <code>~/.config/mallee/places.toml</code>:</p>
+<pre><code class="language-toml">names = [&quot;sydney&quot;, &quot;perth&quot;, &quot;canberra&quot;, &quot;adelaide&quot;]
+</code></pre>
+<p>Mallee takes the first free name, then tries <code>sydney-2</code> and so on. Names use letters, digits, <code>-</code> and <code>_</code>. With no file, or <code>names = []</code>, folders use the branch name.</p>
+<p>To label a worktree without renaming anything, run <code>mallee worktree rename "CRM UI"</code> (or ask an agent to). <code>mallee worktree rename sydney --clear</code> takes the label off.</p>
+<h2 id="the-branch-stack">The branch stack</h2>
+<p><strong>Ctrl+Z</strong> then <strong>S</strong> (or <code>/stack</code>) shows the stack, base first. <strong>●</strong> marks the branch checked out here; <strong>on #2</strong> means a branch builds on branch 2.</p>
+<p><img alt="The branch stack" src="/assets/screens/09-stack.png" /></p>
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th>Does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>↑</strong> <strong>↓</strong>, <strong>Enter</strong></td>
+<td>Select, switch to it</td>
+</tr>
+<tr>
+<td><strong>n</strong></td>
+<td>New layer on the checked-out branch</td>
+</tr>
+<tr>
+<td><strong>i</strong></td>
+<td>Insert a layer between it and its children</td>
+</tr>
+<tr>
+<td><strong>r</strong></td>
+<td>Restack: rebase each layer onto its parent</td>
+</tr>
+<tr>
+<td><strong>v</strong></td>
+<td>Review the branch against its parent</td>
+</tr>
+<tr>
+<td><strong>p</strong></td>
+<td>Copy the <code>gh pr create</code> lines, base first</td>
+</tr>
+<tr>
+<td><strong>x</strong> twice</td>
+<td>Take a layer out; its branch stays, its children move onto its parent</td>
+</tr>
+</tbody>
+</table>
+<p>From a shell: <code>mallee stack</code>, <code>mallee stack new &lt;name&gt; [--insert] [--worktree]</code>, <code>mallee stack go &lt;branch&gt;</code>, <code>mallee stack restack</code>, <code>mallee stack pr</code>. Mallee prints pull request commands but never pushes or opens them.</p>
+<h2 id="remove-a-worktree">Remove a worktree</h2>
+<p>In <strong>Worktrees</strong>, select it and press <strong>d</strong>. Only a clean checkout with nothing running can be removed; type <code>remove</code> to confirm. Its branch is kept.</p>
+<p>From a shell, preview first and pass the preview's stamp:</p>
+<pre><code class="language-sh">mallee worktree preview . sydney --json
+mallee worktree remove . sydney --confirm &lt;stamp&gt;
+</code></pre>
+<p>Ignored files are deleted with the folder only with <code>--include-ignored</code>.</p>
+<nav class="pager" aria-label="Pages"><a class="prev" href="/docs/conversations/"><small>Previous</small>Conversations</a><a class="next" href="/docs/review/"><small>Next</small>Review</a></nav>
+<p class="fine"><a href="https://github.com/built-by-koalas/mallee/blob/main/docs/worktrees.md">Edit this page on GitHub</a></p>
+</main>
+<aside class="docs-toc" aria-label="On this page"><p class="nav-group">On this page</p><ul><li><a href="#projects">Projects</a></li><li><a href="#switch-worktree">Switch worktree</a></li><li><a href="#make-a-worktree">Make a worktree</a></li><li><a href="#branch-prefix">Branch prefix</a></li><li><a href="#name-folders-after-places">Name folders after places</a></li><li><a href="#the-branch-stack">The branch stack</a></li><li><a href="#remove-a-worktree">Remove a worktree</a></li></ul></aside>
+</div>
+<script src="/assets/docs.js" defer></script>
+</body>
+</html>
