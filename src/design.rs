@@ -109,7 +109,13 @@ fn tags(html: &str) -> Vec<Tag> {
         if rest.starts_with("<!") || rest.starts_with("<?") { i = after(s, ">"); continue; }
         if rest.starts_with("</") {
             let name = name_at(s + 2);
-            if let Some(k) = open.iter().rposition(|n| *n == name) { open.truncate(k); }
+            let at = open.iter().rposition(|n| *n == name);
+            // a </p> with no <p> open is an empty <p> to a browser: kept in its place as this end tag, which is
+            // named /p, so it is never taken for the element a browser shows there
+            if name == "p" && at.is_none_or(|p| open.iter().rposition(|n| n == "button").is_some_and(|b| b > p)) {
+                out.push(Tag { start: s, name_end: s + 3, end: after(s, ">"), depth: open.len() });
+            }
+            if let Some(k) = at { open.truncate(k); }
             i = after(s, ">");
             continue;
         }
@@ -117,7 +123,7 @@ fn tags(html: &str) -> Vec<Tag> {
         if name.is_empty() { i = s + 1; continue; }
         let last = |open: &[String], n: &str| open.iter().rposition(|o| o == n);
         if let Some(p) = last(&open, "p").filter(|&p| CLOSE_P.contains(&name.as_str()) && last(&open, "button").is_none_or(|b| b < p)) { open.truncate(p); }
-        if let Some(li) = last(&open, "li").filter(|&li| name == "li" && last(&open, "ul").max(last(&open, "ol")).is_none_or(|l| l < li)) { open.truncate(li); }
+        if let Some(li) = last(&open, "li").filter(|&li| name == "li" && last(&open, "ul").max(last(&open, "ol")).max(last(&open, "menu")).is_none_or(|l| l < li)) { open.truncate(li); }
         // the start tag ends at the first > outside quotes
         let (from, mut quote) = (s + 1 + name.len(), None);
         let close = lower[from..].bytes().position(|c| match (quote, c) {
@@ -196,17 +202,22 @@ fn framed_marks(html: &str) -> Vec<(String, String)> {
     out
 }
 
-/// Text as a browser reads it from HTML: its character references decoded (the usual named ones, and numbers).
+/// Stands for a named character reference not decoded here (one character, as a browser reads most).
+const ANY: char = '\u{FFFF}';
+
+/// Text as a browser reads it from HTML: its character references decoded (the usual named ones, and numbers;
+/// another name is ANY).
 fn decoded(raw: &str) -> String {
     let (mut out, mut rest) = (String::new(), raw);
     while let Some(i) = rest.find('&') {
         out.push_str(&rest[..i]);
         rest = &rest[i..];
-        let end = rest[..rest.len().min(12)].find(';');
+        let end = rest.char_indices().take(12).find(|&(_, c)| c == ';').map(|(k, _)| k);
         let c = end.and_then(|e| match &rest[1..e] {
             "amp" => Some('&'), "lt" => Some('<'), "gt" => Some('>'), "quot" => Some('"'), "apos" => Some('\''), "nbsp" => Some('\u{a0}'),
             n => n.strip_prefix("#x").or_else(|| n.strip_prefix("#X")).and_then(|h| u32::from_str_radix(h, 16).ok())
-                .or_else(|| n.strip_prefix('#').and_then(|d| d.parse().ok())).and_then(char::from_u32),
+                .or_else(|| n.strip_prefix('#').and_then(|d| d.parse().ok())).and_then(char::from_u32)
+                .or_else(|| (!n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric())).then_some(ANY)),
         });
         match (c, end) {
             (Some(c), Some(e)) => { out.push(c); rest = &rest[e + 1..]; }
@@ -364,6 +375,7 @@ impl Designs {
         if d.version != base { return Err(format!("{slug} is at version {} now, not {base}: look again, then comment", d.version)); }
         let all = tags(&d.html);
         let el = element(&all, &d.html, frame, path).ok_or_else(|| format!("{slug} has no element at {path:?} in frame {frame}"))?;
+        if d.html[el.start..].starts_with("</") { return Err(format!("{slug} has no element at {path:?} in frame {frame}")); }
         let has = attr(&d.html[el.start..el.end], "data-c").map(str::to_string);
         tx.execute("INSERT INTO comments(slug, frame, mark, text, by, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![slug, frame, has.clone().unwrap_or_default(), text, by, now()]).map_err(|e| e.to_string())?;
         let id = tx.last_insert_rowid();
@@ -401,8 +413,10 @@ impl Designs {
         }
         let old = &d.html[from..to];
         // the element the browser showed may not be the one the .mled has there (HTML the parser here reads otherwise)
-        if words(&decoded(old)) != words(seen) { return Err(format!("<{name}> there reads differently in the .mled than on the canvas: edit it in the file")); }
-        let new = text.trim().replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+        let (ours, theirs) = (words(&decoded(old)), words(seen));
+        let same = ours.chars().count() == theirs.chars().count() && ours.chars().zip(theirs.chars()).all(|(a, b)| a == b || a == ANY);
+        if !same { return Err(format!("<{name}> there reads differently in the .mled than on the canvas: edit it in the file")); }
+        let new = text.trim_matches([' ', '\t', '\n', '\r', '\x0c']).replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
         if old.trim() == new { return Ok(d); }
         // its text alone replaced: start..end, inside the whitespace around it (all whitespace: kept before it)
         let start = to - old.trim_start().len();
@@ -670,7 +684,7 @@ fn save(tx: &Transaction<'_>, dir: &Path, slug: &str, html: String, by: &str, ba
     // the file as last taken in, or as this writes it (taking it in): else someone saved it since, or it could not be read
     // ponytail: checked just before the file is replaced, not as one step with it; a write in between is lost
     let kept: Option<String> = tx.query_row("SELECT file_hash FROM designs WHERE slug = ?1", [slug], |r| r.get(0)).optional().map_err(|e| e.to_string())?;
-    if let Ok(bytes) = std::fs::read(dir.join(format!("{slug}.mled"))) && hash(&bytes) != h && Some(hash(&bytes)) != kept {
+    if let Some(now) = crate::notes::placed_hash(dir, &format!("{slug}.mled")) && now != h && Some(now) != kept {
         return Err(format!("{slug}.mled was changed just now, not yet taken in (or is no UTF-8 text): look again, then write"));
     }
     (|| {
@@ -872,6 +886,17 @@ mod tests {
         assert_eq!(element_name(&s.read("open").unwrap().unwrap().html, "f", &[1]).as_deref(), Some("div"));
         assert!(s.set_text("open", "f", &[1], "First", "One", "you", 1).unwrap().html.contains("<div>One</div><div>2 < 3"));
         assert!(s.set_text("open", "f", &[2], "2 < 3 & 4", "2 < 4", "you", 2).unwrap().html.contains("<div>2 &lt; 4</div>"));
+        assert_eq!(decoded("a &amp; b &#x41;&#66; &lt;é&amp &nbsp; &ééééééééééé; &mdash;"), "a & b AB <é&amp \u{a0} &ééééééééééé; \u{ffff}");
+        s.write("ent", "<h1 data-frame=\"f\">Cost &mdash; details</h1>".into(), "you", None).unwrap();
+        assert!(s.set_text("ent", "f", &[], "Cost — details", "Cost", "you", 1).is_ok(), "an entity not decoded here stands for what the browser showed");
+        assert!(s.set_text("ent", "f", &[], "Price", "x", "you", 2).is_err());
+        // a stray </p> is an empty <p> to a browser: what follows is where the browser has it, and it is no element to mark
+        s.write("stray", "<div data-frame=\"f\"><p>Same<div>Same</div></p><div>Same</div><menu><li>a<menu><li>b</menu></menu></div>".into(), "you", None).unwrap();
+        let html = s.read("stray").unwrap().unwrap().html;
+        assert_eq!([1, 2, 3, 4].map(|k| element_name(&html, "f", &[k])), [Some("div".into()), Some("/p".into()), Some("div".into()), Some("menu".into())]);
+        assert!(s.comment("stray", "f", &[2], "x", "you", 1).is_err());
+        assert!(s.set_text("stray", "f", &[3], "Same", "Third", "you", 1).unwrap().html.ends_with("</p><div>Third</div><menu><li>a<menu><li>b</menu></menu></div>"));
+        assert_eq!(element_name(&html, "f", &[4, 0, 0]).as_deref(), Some("menu"), "an <li> in a nested <menu> is that menu's");
 
         // lines written found where they are in one frame alone
         let html = s.read("home").unwrap().unwrap().html;

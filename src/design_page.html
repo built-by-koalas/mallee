@@ -51,6 +51,7 @@ button, select, textarea { font: inherit; color: inherit; background: none; bord
 .cm b { font-weight: 600; } .cm span { color: var(--faint); margin-left: 6px; font-size: 12px; }
 .cm p { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .thread .gone { color: var(--faint); font-size: 12px; margin-top: 8px; }
+.ask { position: fixed; transform: none; }
 .ask input { display: block; width: 100%; margin-top: 6px; padding: 6px 10px; border-radius: 8px; background: var(--tint); border: 0; outline: none; color: var(--text); font: inherit; }
 .ask .acts { display: flex; gap: 14px; margin-top: 8px; } .ask .acts button { color: var(--faint); } .ask .acts .go { color: var(--accent); font-weight: 600; }
 .thread textarea { display: block; width: 100%; min-height: 56px; resize: vertical; margin-top: 10px; padding: 8px 10px; border-radius: 8px; background: var(--tint); border: 0; outline: none; color: var(--text); }
@@ -183,7 +184,7 @@ function draw() {
     // the version it draws: a click on it is a click on that version, whatever is newer and still loading
     fr.dataset.v = d.version;
     // pins go where the elements are once it is drawn
-    fr.onload = () => { shown?.remove(); fr.className = ''; pins(el); card(); };
+    fr.onload = () => { shown?.remove(); fr.className = ''; pins(el); card(); showPick(); };
     if (shown) fr.className = 'next';
     fr.srcdoc = doc;
     el.append(fr);
@@ -195,11 +196,14 @@ function draw() {
   card(); showPick(); showEditors();
 }
 
-// a design read: the answer to the last asked, else null (another design open by then, or a later answer drawn already)
+// a design read: null when another design is open by then, a later answer is drawn already, or it is of an older
+// version than the one drawn (a request asked later can still be read sooner)
 let asked = 0, answered = 0;
-async function fetchDesign(at) {
-  const n = ++asked, r = await api(`/api/design?slug=${encodeURIComponent(at)}`).catch(() => null);
-  if (!r || slug !== at || n < answered) return null;
+async function fetchDesign(at, quiet = true) {
+  const n = ++asked, asking = api(`/api/design?slug=${encodeURIComponent(at)}`);
+  // opening a design says what went wrong; a refresh that fails waits for the next
+  const r = await (quiet ? asking.catch(() => null) : asking);
+  if (!r || slug !== at || n < answered || (cur?.design.slug === at && r.design.version < cur.design.version)) return null;
   answered = n;
   return r;
 }
@@ -329,14 +333,15 @@ async function send(c) {
   } catch (err) {
     return toast(err.status === 409 ? 'The design changed since you clicked: click the element again, your text comes with you' : err.message);
   } finally { sending = false; }
+  // said: out of the box, whatever answer comes
+  if (opened === o) world.querySelector('.thread textarea').value = '';
   const r = await fetchDesign(at);
-  if (!r) return;
-  if (opened === o) {
-    world.querySelector('.thread textarea').value = '';
-    // a new comment's thread opens on the mark it was given
-    if (id) { const n = r.comments.find(c => c.id === id); opened = n && { frame: n.frame, mark: n.mark }; }
-  }
-  cur = r; draw();
+  if (r) cur = r;
+  // no answer: another design open, or a later answer (asked after this was said, so with it) drawn already
+  else if (slug !== at) return;
+  // a new comment's thread opens on the mark it was given
+  if (opened === o && id) { const n = cur.comments.find(c => c.id === id); opened = n && { frame: n.frame, mark: n.mark }; }
+  draw();
 }
 document.addEventListener('click', async e => {
   // a pin opened from the keyboard (Enter, Space): a click with no pointer
@@ -377,9 +382,10 @@ function pick(h) {
   picked = h && { frame: h.frame, path: h.path, base: h.base };
   showPick();
 }
-// the element picked, found again by its way from its frame's element (in the drawing shown now)
+// the element picked, found again by its way from its frame's element, in the drawing of the version it was picked on
 function pickedNode() {
   const el = picked && frameEl(picked.frame);
+  if (+el?.querySelector('iframe:not(.next)')?.dataset.v !== picked?.base) return null;
   let n = el && rootOf(el, docOf(el));
   for (const k of picked?.path || []) n = n?.children[k];
   return n && { el, node: n };
@@ -398,22 +404,25 @@ async function copy() {
   if (!p) return;
   // nothing that would run where it is pasted (nothing runs here): scripts, on… handlers, javascript: addresses
   const clean = n => {
+    if (n.localName === 'script') return '';
     n.querySelectorAll('script').forEach(s => s.remove());
-    for (const e of [n, ...n.querySelectorAll('*')]) for (const a of [...e.attributes])
-      if (a.name === 'data-c' || a.name.startsWith('on') || /^\s*javascript:/i.test(a.value)) e.removeAttribute(a.name);
+    n.querySelectorAll('template').forEach(t => clean(t.content));
+    for (const e of n.nodeType === 1 ? [n, ...n.querySelectorAll('*')] : n.querySelectorAll('*')) for (const a of [...e.attributes])
+      if (a.name === 'data-c' || a.name === 'srcdoc' || a.name.startsWith('on') || /^\s*javascript:/i.test(a.value)) e.removeAttribute(a.name);
     return n.outerHTML;
   };
-  // the design's styles, but those in the element itself (copied with it)
-  const styles = [...p.node.ownerDocument.querySelectorAll('style:not([data-mallee]), link[rel~="stylesheet"]')].filter(s => !p.node.contains(s)).map(s => clean(s.cloneNode(true))).join('\n');
-  const n = clean(p.node.cloneNode(true));
-  try { await navigator.clipboard.writeText(`${styles}\n${n}\n`); toast('Copied as HTML'); }
+  // the design's styles around it, in their order (which wins in CSS), but those in the element itself (copied with it)
+  const all = [...p.node.ownerDocument.querySelectorAll('style:not([data-mallee]), link[rel~="stylesheet"]')].filter(s => !p.node.contains(s));
+  const side = after => all.filter(s => !!(p.node.compareDocumentPosition(s) & Node.DOCUMENT_POSITION_FOLLOWING) === after).map(s => clean(s.cloneNode(true)) + '\n').join('');
+  const n = `${side(false)}${clean(p.node.cloneNode(true))}\n${side(true)}`;
+  try { await navigator.clipboard.writeText(n); toast('Copied as HTML'); }
   catch { toast('The clipboard would not take it'); }
 }
 $('#copy').onclick = copy;
 
 // text: an element holding text alone, edited over itself in its own font; Enter or a click elsewhere saves, Esc leaves it
 const NO_TEXT = /^(img|input|br|hr|video|audio|iframe|canvas|svg|select|object|embed)$/;
-let textSaving = false, carried = '';
+let textSaving = false, carried = null;
 function editText(h) {
   world.querySelector('.edit')?.blur();
   if (!h) return;
@@ -426,23 +435,26 @@ function editText(h) {
   ta.className = 'edit';
   ta.style.cssText += `;left:${b.left}px;top:${b.top}px;width:${b.width}px;height:${b.height}px;background:${bg};color:${cs.color};font:${cs.font};line-height:${cs.lineHeight};letter-spacing:${cs.letterSpacing};text-align:${cs.textAlign};text-transform:${cs.textTransform};padding:${cs.padding}`;
   // as it reads: its whitespace collapsed unless the element keeps it (a <pre>); a no-break space kept
-  const was = /^pre|break-spaces/.test(cs.whiteSpace) ? h.node.textContent : h.node.textContent.replace(/[ \t\n\r\f]+/g, ' ').trim();
-  ta.value = carried || was; carried = '';
+  const was = /^pre|break-spaces/.test(cs.whiteSpace) ? h.node.textContent : h.node.textContent.replace(/[ \t\n\r\f]+/g, ' ').replace(/^ | $/g, '');
+  // a draft refused comes back on the same element of the same design alone (and is checked against what it shows)
+  const back = carried && carried.at === slug && carried.frame === h.frame && String(carried.path) === String(h.path);
+  ta.value = back ? carried.text : was; carried = null;
   let done = false;
   const finish = async keep => {
     if (done) return;
-    done = true; ta.remove(); h.node.style.visibility = '';
-    const text = ta.value.trim();
+    done = true; ta.remove(); h.node.style.visibility = shown;
+    const text = ta.value.replace(/^[ \t\n\r\f]+|[ \t\n\r\f]+$/g, '');
     if (!keep || text === was || slug !== o.at) return;
     if (!text) return toast('A text cannot be empty: there is nothing left to click on');
     textSaving = true;
     try { await api('/api/design/text', { slug: o.at, frame: o.frame, path: o.path, tags: o.tags, seen: was, text, base: o.base }); }
     catch (err) {
+      textSaving = false;
       // what was typed comes along to the next text clicked
-      if (err.status === 409) carried = text;
-      return toast(err.status === 409 ? 'The design changed while you typed: click the text again, your text comes with you' : err.message);
-    } finally { textSaving = false; }
-    reload(o.at);
+      if (err.status === 409) carried = { at: o.at, frame: o.frame, path: o.path, text };
+      return toast(err.status === 409 ? 'The design changed while you typed: click the text again, your text comes back to it' : err.message);
+    }
+    await reload(o.at).finally(() => { textSaving = false; });
   };
   ta.onkeydown = e => {
     if (e.key === 'Escape') { e.stopPropagation(); finish(false); }
@@ -451,6 +463,7 @@ function editText(h) {
   ta.onblur = () => finish(true);
   h.el.append(ta);
   // its own text out of sight while edited over (a descender reaches past its box)
+  const shown = h.node.style.visibility;
   h.node.style.visibility = 'hidden';
   ta.focus(); ta.select();
 }
@@ -467,14 +480,14 @@ function showDraft(f) {
   Object.assign(d.style, { left: `${f.x}px`, top: `${f.y}px`, width: `${f.width}px`, height: `${f.height}px` });
 }
 function nameFrame(f) {
-  world.querySelector(':scope > .ask')?.remove();
+  document.querySelector('.ask:not([inert])')?.remove();
   const taken = new Set((cur?.frames || []).map(f => f.name));
   let n = 1;
   while (taken.has(`frame-${n}`)) n++;
   const a = document.createElement('div'), o = { at: slug, base: cur.design.version };
   a.className = 'ask';
   a.innerHTML = `<b>New frame</b> <span style="color:var(--faint)">${f.width} × ${f.height}</span><input value="frame-${n}" spellcheck="false"><div class="acts"><button class="go" data-add>Add</button><button data-drop>Cancel</button></div>`;
-  a.style.left = `${f.x + f.width}px`; a.style.top = `${f.y}px`; a.style.marginLeft = 'calc(12px / var(--z))';
+
   const box = world.querySelector(':scope > .draft'), close = () => { a.remove(); box?.remove(); };
   const add = async () => {
     // once: Add or Cancel do nothing while it is sent
@@ -489,9 +502,12 @@ function nameFrame(f) {
   a.querySelector('[data-add]').onclick = add;
   a.querySelector('[data-drop]').onclick = () => a.inert || close();
   a.querySelector('input').onkeydown = e => { if (e.key === 'Enter') add(); if (e.key === 'Escape') { e.stopPropagation(); close(); } };
-  world.append(a);
-  // no room on the right: on the box's left
-  if (a.getBoundingClientRect().right > innerWidth) { a.style.left = `${f.x}px`; a.style.marginLeft = 'calc(-312px / var(--z))'; }
+  document.body.append(a);
+  // beside the box, else on its left; never out of the window
+  const r = box.getBoundingClientRect(), c = a.getBoundingClientRect();
+  const x = r.right + 12 + c.width < innerWidth ? r.right + 12 : r.left - 12 - c.width;
+  a.style.left = `${Math.max(8, Math.min(x, innerWidth - c.width - 8))}px`;
+  a.style.top = `${Math.max(52, Math.min(r.top, innerHeight - c.height - 8))}px`;
   a.querySelector('input').select();
 }
 
@@ -522,9 +538,10 @@ async function loadList() {
 }
 async function open(s) {
   slug = s; fitted = false; world.innerHTML = ''; opened = null; picked = null; editors = [];
+  document.querySelector('.ask')?.remove();
   history.replaceState(null, '', `?design=${encodeURIComponent(s)}`);
   $('#pick').value = s;
-  const r = await fetchDesign(s);
+  const r = await fetchDesign(s, false);
   if (!r) return;
   cur = r; draw(); readEditors();
 }
@@ -535,7 +552,7 @@ function fail(t) { world.innerHTML = ''; $('#empty').hidden = false; $('#empty')
 let drag = null;
 view.addEventListener('pointerdown', e => {
   if (e.button > 1 || e.target.closest('.thread, .ask, .edit')) return;
-  drag = { x: e.clientX - px, y: e.clientY - py, down: e, moved: false, from: tool === 'frame' && e.button === 0 && !e.target.closest('.pin') && spot(e) };
+  drag = { x: e.clientX - px, y: e.clientY - py, down: e, moved: false, from: tool === 'frame' && cur && e.button === 0 && !e.target.closest('.pin') && !document.querySelector('.ask[inert]') && spot(e) };
   view.setPointerCapture(e.pointerId);
 });
 view.addEventListener('pointermove', e => {
@@ -599,7 +616,7 @@ function live() {
     const r = await fetchDesign(slug);
     if (!r) return;
     const said = c => c.comments.map(c => `${c.id}${c.detached}`).join();
-    if (cur && r.design.version === cur.design.version && said(r) === said(cur)) return;
+    if (cur && r.design.slug === cur.design.slug && r.design.version === cur.design.version && said(r) === said(cur)) return;
     cur = r; draw(); readEditors();
   };
 }

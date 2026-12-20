@@ -224,7 +224,7 @@ test('threads whose elements are gone sit one under another on their frame', asy
 });
 
 test('the toolbar: a tool by its button or key; select an element, or a frame by its name, and Copy as HTML', async t => {
-  const { page } = await canvas(t, DESIGN('Welcome').replace('<p>Quiet</p>', '<p data-c="c9" class="q">Quiet</p>'));
+  const { page } = await canvas(t, DESIGN('Welcome').replace('<p>Quiet</p>', '<p data-c="c9" class="q">Quiet</p>') + '<style>.q { color: rgb(0, 0, 255) }</style>\n');
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   const on = () => page.locator('.tools button.on').getAttribute('data-tool');
   assert.equal(await on(), 'select');
@@ -245,7 +245,8 @@ test('the toolbar: a tool by its button or key; select an element, or a frame by
   await page.locator('#copy').click();
   await page.locator('.toast', { hasText: 'Copied as HTML' }).waitFor();
   const copied = await page.evaluate(() => navigator.clipboard.readText());
-  assert.match(copied, /<style>[^]*h1, \.top \{ color: rgb\(255, 0, 0\) \}[^]*<\/style>\n<p class="q">Quiet<\/p>\n$/);
+  // the styles before it and after it, where they were: what comes later wins in CSS
+  assert.match(copied, /^<style>[^]*h1, \.top \{ color: rgb\(255, 0, 0\) \}[^]*<\/style>\n<p class="q">Quiet<\/p>\n<style>\.q \{ color: rgb\(0, 0, 255\) \}<\/style>\n$/);
   assert.doesNotMatch(copied, /data-c|data-mallee|Content-Security/);
   // a frame by its name; ⌘C copies it
   await page.locator('.frame[data-name="home"] .name b').click();
