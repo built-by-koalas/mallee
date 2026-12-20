@@ -161,6 +161,8 @@ func packet(_ string: String) throws -> Packet {
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
     let chat = Chat(defaults: defaults)
+    chat.connect(to: Machine(host: "127.0.0.1", user: "tester"))
+    defer { chat.suspend() }
     try chat.receive(packet(#"{"connect":1,"koala":1}"#))
     try chat.receive(.opened)
     try chat.receive(packet(#"{"event":"state","busy":false,"starting":false,"stopping":false,"interrupted":false,"sign_in":false,"writing":"","doing":"","conv":"","pane":"","model":"opus","effort":"medium"}"#))
@@ -171,10 +173,39 @@ func packet(_ string: String) throws -> Packet {
     chat.answer(choice(1, "stale"))
     chat.answer(choice(2))
     chat.answer(choice(3))
-    #expect(chat.answeredInbox == nil)
+    #expect(!chat.answered(pane: "%2"))
     chat.answer(choice(1))
-    #expect(chat.answeredInbox == choice(1))
+    #expect(chat.answered(pane: "%2"))
+    try chat.receive(.reply(1, nil))
     #expect(chat.windows.first?.machine == "lab" && chat.windows.first?.since == 123)
-    try chat.receive(.inbox([]))
-    #expect(chat.answeredInbox == nil)
+    let second = InboxAnswer(worktree: "shop", pane: "%3", prompt: "q", n: 1)
+    let window = Worktree.Window(pane: "%3", machine: nil, since: nil, agent: "claude", working: false,
+        inbox: .init(question: "OK?", prompt: "q", write_in: nil, options: ["Yes"], notes: [], doing: "", sign_in: false))
+    try chat.receive(.inbox([Worktree(name: "shop", windows: chat.windows + [window])]))
+    chat.answer(second)
+    #expect(chat.answered(pane: "%2") && chat.answered(pane: "%3"))
+    try chat.receive(.inbox([Worktree(name: "shop", windows: [window])]))
+    #expect(!chat.answered(pane: "%2") && chat.answered(pane: "%3"))
+    try chat.receive(.reply(2, "Question changed"))
+    #expect(!chat.answered(pane: "%3") && chat.notice == "Question changed")
+}
+
+@MainActor @Test func cancelledPairingKeepsThePreviousHostAndConversation() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let saved = Machine(host: "127.0.0.1", user: "tester", fingerprint: "trusted")
+    let address = ["id": "session", "pane": "%3"]
+    defaults.set(try JSONEncoder().encode(saved), forKey: "machine")
+    defaults.set(address, forKey: "conversation")
+    let chat = Chat(defaults: defaults)
+    chat.connect(to: Machine(host: "127.0.0.1", user: "tester", port: 42424))
+    chat.suspend()
+    #expect(chat.machine == saved)
+    #expect(defaults.dictionary(forKey: "conversation") as? [String: String] == address)
+    chat.connect(new: true)
+    try chat.receive(packet(#"{"connect":1,"koala":1}"#))
+    try chat.receive(.opened)
+    #expect(defaults.object(forKey: "conversation") == nil)
+    chat.suspend()
 }

@@ -4,8 +4,9 @@ import Observation
 @MainActor @Observable
 final class Chat {
     private(set) var machine: Machine?
-    private(set) var verification: String?
-    private(set) var connecting = false
+    private(set) var verification: Machine?
+    private(set) var connectingTo: Machine?
+    var connecting: Bool { connectingTo != nil }
     private(set) var connected = false
     private(set) var session: SessionState?
     private(set) var transcript = Transcript()
@@ -14,7 +15,7 @@ final class Chat {
     private(set) var projects: [String] = []
     private(set) var effort: Effort = .medium
     private(set) var sending: String?
-    private(set) var answeredInbox: InboxAnswer?
+    private var answeredInbox: [Int: InboxAnswer] = [:]
     var draft = ""
     var notice: String?
 
@@ -26,7 +27,6 @@ final class Chat {
     private var answeredQuestion: Question?
     private var greeted = false
     private var rejoining: [String: String]?
-    private var fresh = false
     private let defaults: UserDefaults
 
     init(defaults: UserDefaults = .standard) {
@@ -61,27 +61,27 @@ final class Chat {
         } else {
             chosen.fingerprint = nil
         }
-        let changed = chosen != machine
+        open(chosen, new: new)
+    }
+
+    func confirmHost() {
+        guard let verification else { return }
+        open(verification, new: false)
+    }
+
+    private func open(_ chosen: Machine, new: Bool) {
         suspend()
-        if changed || new {
-            transcript = Transcript()
-            worktrees = []
-            machines = []
-            projects = []
-            defaults.removeObject(forKey: "conversation")
-            fresh = new
-        }
-        machine = chosen
-        connecting = true
-        greeted = false
+        connectingTo = chosen
         notice = nil
-        verification = nil
-        rejoining = defaults.dictionary(forKey: "conversation") as? [String: String]
+        rejoining = !new && chosen == machine ? defaults.dictionary(forKey: "conversation") as? [String: String] : nil
         let connection = SSH()
         link = connection
-        let command = chosen.command(new: fresh || rejoining != nil, effort: effort)
+        // Only first pairing may join a free pane. A saved account must resume exactly or start clean.
+        let paired = chosen.host == machine?.host && chosen.port == machine?.port && chosen.user == machine?.user
+        let command = chosen.command(new: new || paired, effort: effort)
         listener = Task { [weak self] in
             do {
+                try Task.checkCancellation()
                 try await connection.run(chosen, command: command) { data in
                     guard let self, self.link === connection else { throw CancellationError() }
                     try self.receive(JSONDecoder().decode(Packet.self, from: data))
@@ -90,7 +90,8 @@ final class Chat {
                 guard let self, self.link === connection else { return }
                 self.suspend()
                 if case ConnectionError.verify(let fingerprint) = error {
-                    self.verification = fingerprint
+                    self.verification = chosen
+                    self.verification?.fingerprint = fingerprint
                 } else {
                     self.notice = error.localizedDescription
                 }
@@ -98,24 +99,18 @@ final class Chat {
         }
     }
 
-    func confirmHost() {
-        guard let verification else { return }
-        machine?.fingerprint = verification
-        connect()
-    }
-
     func suspend() {
         link = nil
         listener?.cancel()
         listener = nil
-        connecting = false
+        connectingTo = nil
         connected = false
         verification = nil
         session = nil
         requests.removeAll()
         writtenAnswer = nil
         answeredQuestion = nil
-        answeredInbox = nil
+        answeredInbox.removeAll()
         greeted = false
         recoverDraft()
     }
@@ -131,7 +126,6 @@ final class Chat {
         machines = []
         projects = []
         notice = nil
-        fresh = false
     }
 
     private func recoverDraft() {
@@ -151,7 +145,15 @@ final class Chat {
         guard greeted else { throw ConnectionError.incompatible }
         switch packet {
         case .opened:
-            if let machine { defaults.set(try JSONEncoder().encode(machine), forKey: "machine") }
+            if let connectingTo {
+                if rejoining == nil {
+                    transcript = Transcript()
+                    worktrees = []
+                    defaults.removeObject(forKey: "conversation")
+                }
+                defaults.set(try JSONEncoder().encode(connectingTo), forKey: "machine")
+                machine = connectingTo
+            }
             if let rejoining { request(.reconnect, rejoining) }
         case .state(let state):
             if let rejoining {
@@ -161,7 +163,7 @@ final class Chat {
                 }
                 self.rejoining = nil
             }
-            connecting = false
+            connectingTo = nil
             connected = true
             let previous = session
             session = state
@@ -170,7 +172,6 @@ final class Chat {
             if let selected = Effort(rawValue: state.effort) { effort = selected }
             if !state.conv.isEmpty && !state.pane.isEmpty && (state.conv != previous?.conv || state.pane != previous?.pane) {
                 defaults.set(["id": state.conv, "pane": state.pane], forKey: "conversation")
-                fresh = false
             }
             if state.interrupted { sending = nil }
         case .reset(let count):
@@ -180,13 +181,13 @@ final class Chat {
             if turn.kind == "asked" && turn.text == sending { sending = nil }
         case .inbox(let worktrees):
             self.worktrees = worktrees
-            if let answeredInbox, !current(answeredInbox) { self.answeredInbox = nil }
+            answeredInbox = answeredInbox.filter { current($0.value) }
         case .reply(let id, let error):
             let method = requests.removeValue(forKey: id)
             if let error {
                 if method == .say { recoverDraft() }
                 if method == .answer { answeredQuestion = nil }
-                if method == .inboxAnswer { answeredInbox = nil }
+                if method == .inboxAnswer { answeredInbox[id] = nil }
                 if method == .reconnect { throw ConnectionError.remote(error) }
                 notice = error
             } else if method == .interrupt || (method == .say && sending?.first == "/") {
@@ -229,9 +230,12 @@ final class Chat {
     }
 
     func answer(_ choice: InboxAnswer) {
-        guard connected, !answering, answeredInbox?.pane != choice.pane, current(choice) else { return }
-        answeredInbox = choice
-        request(.inboxAnswer, choice)
+        guard connected, !answering, !answered(pane: choice.pane), current(choice) else { return }
+        if let id = request(.inboxAnswer, choice) { answeredInbox[id] = choice }
+    }
+
+    func answered(pane: String) -> Bool {
+        answeredInbox.values.contains { $0.pane == pane }
     }
 
     private func current(_ choice: InboxAnswer) -> Bool {
@@ -251,13 +255,13 @@ final class Chat {
         if connected && session?.pane.isEmpty == false {
             request(.model, ["model": "opus", "effort": value.rawValue])
         } else if connected {
-            fresh = true
-            connect()
+            connect(new: true)
         }
     }
 
-    private func request(_ method: Method, _ params: some Encodable) {
-        guard let connection = link else { return }
+    @discardableResult
+    private func request(_ method: Method, _ params: some Encodable) -> Int? {
+        guard let connection = link else { return nil }
         notice = nil
         requestID += 1
         let message = Request(id: requestID, method: method, params: params)
@@ -272,5 +276,6 @@ final class Chat {
                 notice = error.localizedDescription
             }
         }
+        return requestID
     }
 }

@@ -50,13 +50,13 @@ struct ChatView: View {
         } message: {
             Text("Add this phone’s public key to ~/.ssh/authorized_keys on your machine. Copy it from the menu.")
         }
-        .alert("Verify \(chat.machine?.host ?? "host")", isPresented: Binding(
+        .alert("Verify \(chat.verification?.host ?? "host")", isPresented: Binding(
             get: { chat.verification != nil }, set: { _ in }
         )) {
             Button("Trust and connect") { chat.confirmHost() }
             Button("Cancel", role: .cancel) { chat.suspend() }
         } message: {
-            let key = chat.verification ?? ""
+            let key = chat.verification?.fingerprint ?? ""
             Text("Check the SSH host fingerprint on the machine before trusting it.\n\n\(key.prefix(25))\n\(key.dropFirst(25))")
         }
         .alert("Forget this connection?", isPresented: $forgetting) {
@@ -155,7 +155,7 @@ private struct Welcome: View {
                 VStack(spacing: 0) {
                     Grove(size: 80, animated: true).frame(width: 96, height: 96)
                     Text(greeting).font(.title2.weight(.semibold)).padding(.top, 12)
-                    if chat.machine == nil {
+                    if chat.machine == nil && !chat.connecting {
                         Button("Connect to a machine", action: connect)
                             .font(.subheadline).frame(minHeight: 44)
                     } else {
@@ -211,7 +211,7 @@ private struct Welcome: View {
     }
 
     private var summary: String {
-        if chat.connecting { return "Connecting to \(chat.machine?.host ?? "koala")…" }
+        if let target = chat.connectingTo { return "Connecting to \(target.host)…" }
         if !chat.connected { return "Not connected" }
         let waiting = chat.windows.filter { $0.inbox?.question != nil }.count
         let running = chat.windows.filter { $0.working && $0.inbox?.question == nil }.count

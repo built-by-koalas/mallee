@@ -103,7 +103,7 @@ struct ConversationView: View {
         ForEach(chat.worktrees, id: \.name) { tree in
             ForEach(tree.windows, id: \.pane) { window in
                 if let pane = window.pane, let item = window.inbox, let text = item.question,
-                   pane != chat.answeredInbox?.pane {
+                   !chat.answered(pane: pane) {
                     let title = "\(window.label) asks · \(window.machine ?? chat.machine?.host ?? tree.name)"
                     QuestionCard(title: title, text: text, options: item.prompt == nil ? [] : item.options,
                                  notes: item.notes, writeIn: item.write_in) { choices in
