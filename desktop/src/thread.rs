@@ -229,7 +229,10 @@ impl Feed {
         Self { conv, follower, unread, previous: None, turns: BTreeMap::new(), watching: BTreeMap::new() }
     }
 
-    fn poll(&mut self, near_top: bool) -> Option<Document> {
+    fn poll(&mut self, near_top: bool, open: impl Fn() -> bool) -> Option<Document> {
+        if !open() {
+            return None;
+        }
         let (mut fresh, keep_through) = self.follower.changes_with_truncation();
         if let Some(last) = keep_through {
             self.turns.retain(|&n, _| n <= last);
@@ -248,6 +251,9 @@ impl Feed {
         // A child can answer or make progress without another byte in the parent's transcript.
         let mut changed = keep_through.is_some() || !fresh.is_empty();
         self.watching.retain(|n, version| {
+            if !open() {
+                return false;
+            }
             let entry = self.turns.get_mut(n).unwrap();
             let now = readers::SubFile::watch(&entry.turn);
             if now.is_some() && now == *version {
@@ -262,7 +268,7 @@ impl Feed {
             }
             running || version.is_some()
         });
-        if !changed {
+        if !changed || !open() {
             return None;
         }
         if self.unread.is_none() && self.previous.is_none() && !fresh.is_empty() {
@@ -276,6 +282,9 @@ impl Feed {
                 {
                     agent = from;
                 }
+                if t.kind == "sub" && !open() {
+                    return None;
+                }
                 // Each handoff starts its own turn numbers again.
                 t.n = u64::MAX - i as u64;
                 previous.push(Arc::new(Entry::new(t, agent)));
@@ -284,6 +293,9 @@ impl Feed {
             self.previous = Some(previous);
         }
         for t in fresh {
+            if t.kind == "sub" && !open() {
+                return None;
+            }
             // Take the stamp before the read so a concurrent child write is picked up next time.
             let version = if t.kind == "sub" { readers::SubFile::watch(&t) } else { None };
             let entry = Entry::new(t, self.conv.agent);
@@ -359,9 +371,10 @@ impl ThreadView {
             let mut near_top = false;
             let mut minute = mallee::now() / 60;
             loop {
+                let owner = this.clone();
                 let (next, doc) = cx
                     .background_spawn(async move {
-                        let doc = feed.poll(near_top);
+                        let doc = feed.poll(near_top, || owner.is_upgradable());
                         (feed, doc)
                     })
                     .await;
@@ -1327,12 +1340,12 @@ mod tests {
         std::fs::write(&file, format!("{ask}\n")).unwrap();
         std::fs::write(&live, format!("{{\"size\":{}}}\n{reply}\n", ask.len() + 1)).unwrap();
         let mut feed = Feed::new(Conversation { agent: "pi", file: file.clone(), ..Default::default() }, PAGE);
-        assert_eq!(feed.poll(false).unwrap().entries.len(), 2);
+        assert_eq!(feed.poll(false, || true).unwrap().entries.len(), 2);
         std::fs::remove_file(live).unwrap();
-        let doc = feed.poll(false).unwrap();
+        let doc = feed.poll(false, || true).unwrap();
         assert_eq!(doc.entries.len(), 1);
         assert_eq!(doc.entries[0].turn.text, "hello");
-        assert!(feed.poll(false).is_none());
+        assert!(feed.poll(false, || true).is_none());
         std::fs::remove_file(file).unwrap();
     }
 
@@ -1441,9 +1454,9 @@ mod tests {
         std::fs::write(&file, message(call)).unwrap();
         std::fs::write(dir.join("agent.meta.json"), r#"{"toolUseId":"quiet-child"}"#).unwrap();
         let mut feed = Feed::new(Conversation { agent: "claude", file, ..Default::default() }, PAGE);
-        let state = |feed: &mut Feed| feed.poll(false).unwrap().entries[0].subs[0].state.clone();
+        let state = |feed: &mut Feed| feed.poll(false, || true).unwrap().entries[0].subs[0].state.clone();
         assert_eq!(state(&mut feed), SubState::Done);
-        assert!(feed.poll(false).is_none());
+        assert!(feed.poll(false, || true).is_none());
         let mut child = std::fs::File::create(dir.join("agent.jsonl")).unwrap();
         let read = r#"{"type":"tool_use","id":"r","name":"Read","input":{"file_path":"a.rs"}}"#;
         child.write_all(message(read).as_bytes()).unwrap();
@@ -1453,7 +1466,7 @@ mod tests {
         let reply = r#"{"type":"tool_use","name":"SubagentHandback","input":{"message":"Passed."}}"#;
         child.write_all(message(reply).as_bytes()).unwrap();
         assert_eq!(state(&mut feed), SubState::Replied("Passed.".into()));
-        assert!(feed.poll(false).is_none());
+        assert!(feed.poll(false, || true).is_none());
         std::fs::remove_dir_all(root).unwrap();
     }
 
