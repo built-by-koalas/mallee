@@ -6,7 +6,7 @@
 //! repository's conversations, every agent's, the newest first), open {id, hand?} (one of them taken up:
 //! joined, resumed, or with hand handed to the agent in hand), reconnect {id, pane} (join only),
 //! attach {pane, group, id?} (a live terminal
-//! selected from a fresh local session), answer {question?, n: [..]} (final
+//! selected from a fresh local session), answer {question, n: [..]} (final
 //! choices) or {question, text, ticked?} (a written reply), quit. Echoing state.asks guards against stale replies.
 //! Out, one a line: an answer `{"id":1,"result":…}` or `{"id":1,"error":"…"}`, and events as the session
 //! changes: `{"event":"turn","turn":{…}}` (a turn new or changed, the earlier ones first), `{"event":"reset","count":n}`
@@ -181,10 +181,11 @@ fn inbox_answer(dir: &std::path::Path, p: &Value) -> Result<Value, String> {
 
 fn read_answer(mut question: Asks, agent: &str, p: &Value) -> Result<(Asks, crate::asks::Reply), String> {
     use crate::asks::{Reply, describe};
+    if !p["question"].is_object() { return Err("Echo the displayed question before answering.".into()); }
     let reply = Reply::read(p, &describe(&question, agent))?;
     if let Some(ticks) = p.get("ticked") {
         let ticks: Vec<bool> = serde_json::from_value(ticks.clone()).map_err(|_| "Invalid checkboxes")?;
-        if !matches!(reply, Reply::Words(_)) || p.get("question").is_none() || question.ticked.is_empty()
+        if !matches!(reply, Reply::Words(_)) || question.ticked.is_empty()
             || ticks.len() != question.ticked.len() || ticks.len() != question.options.len()
         {
             return Err("Check the question and its choices before writing in an answer.".into());
@@ -356,6 +357,16 @@ fn say(out: &mut impl Write, v: &impl serde::Serialize) {
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn serve_requires_the_displayed_question_even_for_a_single_choice() {
+        let a = Asks { text: "Allow?".into(), options: vec!["Allow".into(), "Deny".into()], ..Default::default() };
+        for p in [json!({"n":[1]}), json!({"text":"yes"}), json!({"n":[1],"question":null})] {
+            assert!(read_answer(a.clone(), "claude", &p).is_err(), "{p}");
+        }
+        let p = json!({"n":[2], "question":crate::asks::describe(&a, "claude")});
+        assert_eq!(read_answer(a, "claude", &p).unwrap().1, crate::asks::Reply::Choices(vec![2]));
+    }
 
     #[test]
     fn a_write_in_includes_the_final_checkboxes_only_for_the_echoed_question() {
