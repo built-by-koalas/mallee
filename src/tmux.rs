@@ -94,14 +94,10 @@ pub(crate) fn check_phone_input(pane: &str, agent: &str, screen: &str) -> Result
 
 fn check_phone_prompt(agent: &str, screen: &str) -> Result<(), String> {
     let mut lines = screen.trim_end().lines().rev().map(str::trim);
-    let rule = |s: &&str| s.starts_with("────") || s.starts_with("━━━━");
     let empty = match agent {
         "claude" | "codex" => draft(screen) == Some(false),
-        "pi" | "agy" => {
-            if lines.find(rule).is_none() { return Err("Check the input in Terminal.".into()); }
-            let mut box_lines = lines.by_ref().take_while(|l| !rule(l)).peekable();
-            box_lines.peek().is_some() && box_lines.all(|l| l.is_empty() || (agent == "agy" && l == ">"))
-        }
+        "pi" | "agy" => prompt_box(screen).is_some_and(|body| !body.is_empty()
+            && body.iter().all(|l| l.is_empty() || (agent == "agy" && *l == ">"))),
         "grok" => {
             let bottom = lines.find(|l| l.starts_with('╰') && l.ends_with('╯'));
             bottom.is_some() && lines.next().is_some_and(|l| l.trim_matches('│').trim() == "❯")
@@ -140,22 +136,31 @@ pub fn clear_draft(pane: &str) -> Result<(), String> {
     Err("Unsent text in Terminal · ⌃\\ to finish or clear it".into())
 }
 
+// Preserve the border column. An indented row of dashes can be part of a multiline draft.
+fn prompt_box(screen: &str) -> Option<Vec<&str>> {
+    fn plain_start(mut line: &str) -> &str {
+        while let Some((_, tail)) = line.strip_prefix("\x1b[").and_then(|s| s.split_once('m')) { line = tail; }
+        line
+    }
+    let border = |line: &str| {
+        let text = line.trim_start();
+        (text.starts_with("────") || text.starts_with("━━━━")).then_some(line.len() - text.len())
+    };
+    let mut lines = screen.lines().rev().map(plain_start);
+    let column = lines.find_map(border)?;
+    let mut body = Vec::new();
+    for line in lines {
+        if border(line) == Some(column) { return Some(body); }
+        body.push(plain_start(line.trim()).trim());
+    }
+    None
+}
+
 // Unknown screens are not empty prompts. Only the phone requires positive proof of an empty box.
 fn draft(screen: &str) -> Option<bool> {
-    fn start(line: &str) -> &str {
-        let mut s = line.trim_start();
-        while let Some((_, tail)) = s.strip_prefix("\x1b[").and_then(|t| t.split_once('m')) {
-            s = tail.trim_start();
-        }
-        s
-    }
-    let rule = |l: &&str| l.starts_with("────────") || l.starts_with("━━━━━━━━");
-    let mut lines = screen.lines().rev().map(start).filter(|l| !l.is_empty());
-    lines.find(rule)?;
-    let mut content = lines.take_while(|l| !rule(l));
-    let mut prompt = content.next()?;
-    let mut continuation = false;
-    for line in content { prompt = line; continuation = true; }
+    let body = prompt_box(screen)?;
+    let prompt = body.iter().find(|l| l.starts_with(['❯', '›']))?;
+    let continuation = body.iter().filter(|l| !l.is_empty()).count() > 1;
     let mut rest = prompt.strip_prefix(['❯', '›'])?.trim_start();
     while let Some((sgr, tail)) = rest.strip_prefix("\x1b[").and_then(|s| s.split_once('m')) {
         if matches!(sgr, "2" | "0;2") || sgr.starts_with("2;") { return Some(continuation); }
@@ -206,7 +211,11 @@ mod tests {
         assert!(occupied("› \n  second ❯ line ────────"));
         assert!(occupied("❯\u{a0}BLUE-Q16"));
         assert!(occupied("› \n  second line"));
+        assert!(occupied("› private\n  ────────\n  ›"));
+        assert!(occupied("[Image #1]\n› unfinished"));
         assert!(occupied("❯ \x1b[38;2;42;42;42mUser text"));
+        assert!(check_phone_prompt("pi", "────────\nprivate\n  ────────\n \n────────").is_err());
+        assert!(check_phone_prompt("agy", "────────\n> private\n  ────────\n>\n────────").is_err());
     }
 
     #[test]

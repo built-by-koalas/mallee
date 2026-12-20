@@ -79,13 +79,18 @@ pub fn quick_choice(a: &Asks, agent: &str, n: u64) -> bool {
 
 // A permission hook identifies the same prompt through cosmetic redraws. Otherwise use
 // the pane's output counter, which changes even if identical prompts arrive between polls.
-fn appearance(pane: &str) -> Option<String> {
+pub(crate) fn permission(pane: &str) -> Option<String> {
     use crate::mux;
     if mux::tagged(pane, "state") == "asks" {
         let request = mux::tagged(pane, "permission");
         if !request.is_empty() { return Some(request); }
     }
-    if mux::under() != mallee_mux::Mux::Tmux { return None; }
+    None
+}
+
+fn appearance(pane: &str) -> Option<String> {
+    if let Some(nonce) = permission(pane) { return Some(nonce); }
+    if crate::mux::under() != mallee_mux::Mux::Tmux { return None; }
     let stamp = crate::tmux::run(&["display", "-p", "-t", pane, "#{pid}:#{pane_pid}:#{pane_output_generation}"]).ok()?;
     let stamp = stamp.trim_end();
     let (_, generation) = stamp.rsplit_once(':')?;
@@ -101,9 +106,8 @@ pub(crate) fn pane_prompt(pane: &str, agent: &str, a: &Asks) -> Option<String> {
 
 fn prompt_id(a: &Asks, agent: &str, nonce: &str) -> String {
     use sha2::{Digest, Sha256};
-    let tabs: Vec<_> = a.tabs.iter().map(|t| &t.0).collect();
     let prompt = json!([nonce, agent, a.text, a.options, a.notes, a.numbered, a.keys, a.own, a.across,
-        a.tab, a.ticked.is_empty(), tabs]);
+        a.tab, a.ticked.is_empty(), a.tabs]);
     crate::hex(&Sha256::digest(prompt.to_string()))
 }
 
@@ -115,14 +119,22 @@ pub(crate) fn current(pane: &str, agent: &str, expected: &Asks) -> Result<Asks, 
 
 /// Re-read the pane just before sending. Never type a stale choice into the agent's next prompt.
 pub fn reply(pane: &str, agent: &str, expected: &Asks, reply: &Reply) -> Result<(), String> {
-    let _input = crate::mux::input(pane)?;
+    // The next tab can appear while the last answer still waits for its redraw.
+    let before = permission(pane);
+    let _input = crate::mux::queued_input(pane)?;
+    if permission(pane) != before { return Err("The question changed. Review it again.".into()); }
     reply_locked(pane, agent, expected, reply, None)
 }
 
 pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Reply, request: Option<&str>) -> Result<(), String> {
+    let stable = permission(pane);
+    if request.is_some() && stable.is_none() && (!expected.ticked.is_empty() || !matches!(reply, Reply::Choices(_))) {
+        return Err("Finish this question in Terminal. Its identity changes on redraw.".into());
+    }
     // A number may already have submitted this question. An identical one can appear before Enter.
     let check = || {
-        if let Some(id) = request && appearance(pane).is_none_or(|nonce| prompt_id(expected, agent, &nonce) != id) {
+        if stable.is_some() && permission(pane) != stable
+            || request.is_some_and(|id| appearance(pane).is_none_or(|nonce| prompt_id(expected, agent, &nonce) != id)) {
             return Err("The question changed. Review it again.".to_string());
         }
         Ok(())
@@ -242,6 +254,24 @@ fn prompt_identity_includes_the_keys_layout_and_selection_mode() {
         assert!(!same(&a, &changed));
         assert_ne!(id(&a), id(&changed));
     }
+}
+
+#[test]
+fn matching_questions_stay_on_the_current_tab() {
+    let mut a = Asks { text: "Which?".into(), options: vec!["All".into()],
+        tabs: vec![("Client".into(), false), ("Server".into(), false)], ..Default::default() };
+    let questions = json!([
+        {"question":"Which?", "options":[{"label":"All", "description":"Client files"}]},
+        {"question":"Which?", "options":[{"label":"All", "description":"Server files"}]}
+    ]);
+    let first = prompt_id(&a, "claude", "request");
+    a.tabs[0].1 = true;
+    let changed = prompt_id(&a, "claude", "request");
+    a.tab = 1;
+    mallee_driver::asks::as_asked(&mut a, questions.as_array().unwrap());
+    assert_eq!(a.tab, 1);
+    assert_eq!(a.notes, ["Server files"]);
+    assert_ne!(first, changed);
 }
 
 #[test]

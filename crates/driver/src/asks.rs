@@ -352,8 +352,11 @@ pub fn as_asked(a: &mut Asks, questions: &[serde_json::Value]) {
     };
     // found by its words; else, where the screen's question is muddled (a table above, a preview beside),
     // by its options
-    let Some((at, q)) = questions.iter().enumerate().find(|(_, q)| !shown.is_empty() && words(q["question"].as_str().unwrap_or("")).contains(&shown))
-        .or_else(|| questions.iter().enumerate().find(|(_, q)| by_options(q))) else { return };
+    let by_words = |q: &serde_json::Value| !shown.is_empty() && words(q["question"].as_str().unwrap_or("")).contains(&shown);
+    // Repeated questions keep the tab identified by the screen's completion marks.
+    let best = |test: &dyn Fn(&serde_json::Value) -> bool| questions.iter().enumerate()
+        .filter(|(_, q)| test(q)).max_by_key(|(i, _)| (*i == a.tab && *i < a.tabs.len(), std::cmp::Reverse(*i)));
+    let Some((at, q)) = best(&by_words).or_else(|| best(&by_options)) else { return };
     if at < a.tabs.len() {
         a.tab = at;
     }

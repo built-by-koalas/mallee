@@ -79,6 +79,12 @@ pub(crate) fn input(pane: &str) -> Result<std::fs::File, String> {
     pane_lock(pane, "input")?.ok_or_else(|| "Another input is being delivered. Check the conversation and try again.".into())
 }
 
+pub(crate) fn queued_input(pane: &str) -> Result<std::fs::File, String> {
+    let file = pane_file(pane, "input")?;
+    file.lock().map_err(|e| e.to_string())?;
+    Ok(file)
+}
+
 pub(crate) fn claim(pane: &str, project: Option<&std::path::Path>) -> Result<bool, String> {
     if project.is_none() && matches!(under(), Mux::Rex | Mux::Ghostty) { return Ok(true); }
     let _lock = follower_lock().map_err(|e| format!("Claim agent: {e}"))?;

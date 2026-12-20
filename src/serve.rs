@@ -473,8 +473,11 @@ fn state(s: &Session) -> Value {
     let asks = s.state.asks.as_ref().filter(|a| !a.options.is_empty()).map(|a| {
         let mut shown = crate::asks::describe(a, &s.agent);
         if s.phone_lease.is_some() {
-            if !a.own.is_empty() && !crate::asks::takes_note(a) { shown["custom"] = json!(false); }
-            shown["request"] = json!(crate::asks::pane_prompt(&s.pane(), &s.agent, a));
+            let stable = crate::asks::permission(&s.pane()).is_some();
+            if !stable || (!a.own.is_empty() && !crate::asks::takes_note(a)) { shown["custom"] = json!(false); }
+            if stable || a.ticked.is_empty() {
+                shown["request"] = json!(crate::asks::pane_prompt(&s.pane(), &s.agent, a));
+            }
         }
         shown
     });

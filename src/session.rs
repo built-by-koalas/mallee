@@ -1320,14 +1320,20 @@ impl Session {
         let target = self.target();
         let _input = mux::input(&target.pane)?;
         target.check_input()?;
+        let ready = |screen: &str| {
+            let hook = mux::tagged(&target.pane, "state");
+            let interrupted = self.stopped.is_some() && match self.agent.as_str() {
+                "codex" => codex_status(screen).1,
+                "claude" => claude_interrupted(screen),
+                _ => false,
+            };
+            hook != "asks" && (hook != "busy" || interrupted)
+                && !screen.trim().is_empty() && !detail_of(&self.agent, screen).working
+                && asks::on_pane(&target.pane, &self.agent, screen).is_none()
+                && !live::sign_in(screen) && (self.agent != "codex" || !codex_locked(screen))
+        };
         let screen = mux::capture(&target.pane);
-        let hook = mux::tagged(&target.pane, "state");
-        let interrupted = self.agent == "codex" && self.stopped.is_some() && codex_status(&screen).1;
-        if self.busy || self.state.asks.is_some() || self.state.sign_in || self.first.is_some()
-            || hook == "asks" || (hook == "busy" && !interrupted)
-            || detail_of(&self.agent, &screen).working
-            || screen.trim().is_empty() || asks::on_pane(&target.pane, &self.agent, &screen).is_some()
-            || live::sign_in(&screen) || (self.agent == "codex" && codex_locked(&screen))
+        if self.busy || self.state.asks.is_some() || self.state.sign_in || self.first.is_some() || !ready(&screen)
             || words.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
             return Err("Check the active koala and any pending question before sending.".into());
         }
@@ -1336,7 +1342,17 @@ impl Session {
             return Err("Wait for the first message to appear in this koala before sending again.".into());
         }
         if target.address().is_empty() { crate::koala::first_send(&target.pane, words); }
-        if let Err(e) = mux::under().say(&target.pane, &self.agent, words) {
+        // The agent can ask for approval while the paste settles. Enter must not answer it.
+        let deliver = || {
+            mux::under().paste(&target.pane, words)?;
+            thread::sleep(Duration::from_millis(if matches!(self.agent.as_str(), "claude" | "codex") { 400 } else { 80 }));
+            target.check_input()?;
+            if !ready(&mux::capture(&target.pane)) {
+                return Err("The prompt changed after paste. Check the draft in Terminal.".into());
+            }
+            mux::keys(&target.pane, &["Enter"])
+        };
+        if let Err(e) = deliver() {
             if target.address().is_empty() { mux::untag(&target.pane, "phone_first"); }
             return Err(e);
         }

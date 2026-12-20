@@ -315,6 +315,17 @@ for words in sys.stdin:
         assert (home / (old + ".input")).read_text() == "desktop\nphone\ndesktop again\n"
         print("PASS  selected the same chat twice, found a hookless transcript, stopped only the active fake, desktop input survived contention")
 
+        desktop.keys("repeated", "Enter")
+        desktop.expect("Which build?")
+        desktop.keys("Enter")
+        desktop_keys = home / (old + ".keys")
+        for _ in range(100):
+            if desktop_keys.exists() and desktop_keys.stat().st_size:
+                break
+            time.sleep(.05)
+        time.sleep(.8)
+        print("Desktop keys before replacement question", desktop_keys.read_bytes())
+
         def respond(mode, choices):
             target = new("medium", mode)
             q = phone.request("state")["result"]["asks"]
@@ -346,21 +357,50 @@ for words in sys.stdin:
         assert (home / "grok.input").stat().st_size == 0
         print("PASS  no text delivered to an unverifiable write-in field")
 
-        def codex(name, line):
-            cmd = r"""printf '■ Conversation interrupted - tell the model what to do differently.\n──────────\n› %s\n──────────\n' '""" + line + """'; cat > "$HOME/""" + name + """.input" """
+        def interrupted(name, line, agent="codex"):
+            banner = "■ Conversation interrupted - tell the model what to do differently." if agent == "codex" else "⎿ Interrupted · What should Claude do instead?"
+            cmd = r"""printf '""" + banner + r"""\n──────────\n› %s\n──────────\n' '""" + line + """'; cat > "$HOME/""" + name + """.input" """
             pid = extra(space, name, cmd)
-            for key, value in [("agent", "codex"), ("state", "busy" if not line else "done")]:
+            for key, value in [("agent", agent), ("state", "busy" if not line else "done")]:
                 mux("set", "-p", "-t", pid, "@mallee_" + key, value)
             mux("set", "-pu", "-t", pid, "@mallee_session")
-            target = dict(agent="codex", pane=pid, pid=int(mux("display", "-pt", pid, "#{pane_pid}")), conv="")
+            target = dict(agent=agent, pane=pid, pid=int(mux("display", "-pt", pid, "#{pane_pid}")), conv="")
             assert phone.request("select", target=target).get("result") is True
             phone.until(lambda r: r.get("event") == "state" and r.get("target") == target and r.get("interrupted"))
             return phone.request("say", text="next", target=target)
 
-        draft, idle = codex("draft", "keep ──────── private"), codex("stale", "")
+        draft, idle = interrupted("draft", "keep ──────── private"), interrupted("stale", "")
+        claude = interrupted("claude-stop", "", "claude")
+        print("Claude after Stop", claude)
         assert "error" in draft and idle.get("result"), (draft, idle)
         assert not (home / "draft.input").read_text() and (home / "stale.input").read_text() == "next\n"
-        print("PASS  draft containing a rule is protected and interrupted Codex accepts the next prompt")
+        # A permission may appear after paste but before an interactive agent accepts Enter.
+        cmd = r"""stty -icanon -echo; printf '──────────\n❯ \n──────────\n'
+dd bs=1 count=5 of="$HOME/pasted" 2>/dev/null
+printf '\033[2J\033[HAllow this edit?\n❯ 1. Yes\n  2. No\nEnter to select · ↑/↓ to navigate · Esc to cancel\n'
+cat > "$HOME/approval" """
+        p = extra(space, "paste-race", cmd)
+        race = dict(agent="claude", pane=p, pid=int(mux("display", "-pt", p, "#{pane_pid}")), conv="paste-race")
+        assert phone.request("select", target=race).get("result")
+        sent = phone.request("say", target=race, text="draft")
+        time.sleep(.2)
+        assert (home / "pasted").read_text() == "draft"
+        print("Approval after paste", sent, (home / "approval").read_bytes())
+
+        # A hookless Codex editor redraw would invalidate the question after Tab.
+        cmd = r"""stty -icanon -echo; printf 'Question 1/1\nChoose one?\n› 1. Red\n  2. None of the above\n\ntab to add notes | enter to submit answer\n'
+cat > "$HOME/note" """
+        p = extra(space, "hookless-note", cmd)
+        mux("set", "-pt", p, "@mallee_agent", "codex")
+        note = dict(agent="codex", pane=p, pid=int(mux("display", "-pt", p, "#{pane_pid}")), conv="hookless-note")
+        assert phone.request("select", target=note).get("result")
+        ask = phone.until(lambda r: r.get("target") == note and r.get("asks"))["asks"]
+        assert "error" in phone.request("answer", question=ask, target=note, text="Blue")
+        print("Hookless note", ask["custom"], (home / "note").read_bytes())
+        assert (home / "approval").stat().st_size == 0 and "error" in sent
+        assert (home / "note").stat().st_size == 0 and not ask["custom"]
+        assert desktop_keys.read_bytes() == b"1" and claude.get("result")
+        print("PASS  no extra desktop Enter, no permission after paste, no unsafe note, stale Stop hooks and drafts guarded")
 
 
         def untagged(agent, words):
