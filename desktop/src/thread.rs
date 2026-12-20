@@ -5,6 +5,7 @@ use crate::{
     theme::Theme,
 };
 use gpui::{
+    Animation, AnimationExt,
     Context, Div, FollowMode, FontWeight, HighlightStyle, ListAlignment, ListState, ObjectFit, Role, SharedString,
     Stateful, StyledImage, StyledText, Task, Window, div, font, img, list, prelude::*, px, rgb,
 };
@@ -61,6 +62,7 @@ struct SubLine {
 
 #[derive(PartialEq)]
 struct Child {
+    name: String,
     agent: String,
     machine: String,
 }
@@ -1035,7 +1037,7 @@ impl ThreadView {
             .filter(|s| !s.head.pane.is_empty())
             .map(|s| {
                 let machine = s.remote.as_ref().map_or("this Mac", |r| &r.machine);
-                (s.head.pane.clone(), Child { agent: s.head.agent.clone(), machine: machine.into() })
+                (s.head.pane.clone(), Child { name: s.title().into(), agent: s.head.agent.clone(), machine: machine.into() })
             })
             .collect();
         if self.children != children {
@@ -1058,62 +1060,59 @@ impl ThreadView {
                 } else {
                     None
                 };
-                let name = if sub.name.is_empty() { agent } else { &sub.name };
+                let name = crate::catalog::work_name(&sub.name)
+                    .or_else(|| child.filter(|c| c.agent == agent).map(|c| c.name.as_str()))
+                    .unwrap_or("Sub-agent");
                 let (mark, color, label) = match &sub.state {
-                    SubState::Working(steps) => (
-                        "●",
-                        theme.tint,
-                        match steps {
-                            0 => "working".into(),
-                            1 => "1 step".into(),
-                            n => format!("{n} steps"),
-                        },
-                    ),
+                    SubState::Working(1) => ("●", theme.tint, "1 step".into()),
+                    SubState::Working(steps) => ("●", theme.tint, format!("{steps} steps")),
                     SubState::Replied(_) => ("✓", theme.t3, "replied".into()),
                     SubState::Asks(_) => ("◆", theme.wait, "asks".into()),
-                    SubState::Failed(why) => {
-                        ("✕", theme.fail, if why.is_empty() { "failed".into() } else { why.clone() })
-                    }
+                    SubState::Failed(_) => ("✕", theme.fail, "ended".into()),
                     SubState::Stopped => ("○", theme.t3, "stopped".into()),
                     SubState::Done => ("✓", theme.t3, "done".into()),
                 };
+                let mut task = div().flex_1().min_w_0().truncate().text_color(theme.t2);
+                if !sub.task.is_empty() {
+                    task = task.child(format!("— {}", sub.task));
+                }
+                if let SubState::Failed(why) = &sub.state && !why.is_empty() {
+                    task = task.child(format!(" — {why}"));
+                }
                 let mut line = div()
                     .h(px(32.))
                     .flex()
                     .items_center()
                     .gap(px(8.))
                     .whitespace_nowrap()
-                    .child(div().w(px(12.)).text_center().text_color(color).text_size(px(11.)).child(mark))
                     .child(agent_icon(agent, 18.))
-                    .child(div().max_w(px(150.)).truncate().text_size(px(12.)).child(name.to_owned()))
+                    .child(div().max_w(px(150.)).truncate().child(name.to_owned()))
                     .child(div().text_color(theme.t3).min_w_0().truncate().child(sub.byline(child)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(theme.t2)
-                            .when(!sub.task.is_empty(), |d| d.child(format!("— {}", sub.task))),
-                    );
+                    .child(task);
+                let glyph = div().w(px(12.)).text_center().text_color(color).text_size(px(11.));
+                let mut status = div().flex().flex_none().items_center().gap(px(5.)).text_size(px(13.));
+                if matches!(sub.state, SubState::Working(_)) && !cx.reduce_motion() {
+                    const SPIN: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+                    status = status.child(glyph.text_size(px(15.)).with_animation(
+                        format!("spin-{}-{j}", entry.turn.n),
+                        Animation::new(Duration::from_millis(900)).repeat_synced().with_steps(SPIN.len()),
+                        |d, phase| d.child(SPIN[(phase * SPIN.len() as f32) as usize % SPIN.len()]),
+                    ));
+                } else {
+                    status = status.child(glyph.child(mark));
+                }
                 if matches!(sub.state, SubState::Replied(_) | SubState::Asks(_)) {
                     line = line.child(
                         self.disclosure(i, key, cx)
                             .aria_label(format!("{name} {label}"))
-                            .text_size(px(13.))
                             .flex_none()
-                            .text_color(theme.tint_t)
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(label)
-                            .child(div().text_color(theme.t3).child("›")),
+                            .child(status.text_color(theme.tint_t).child(label)),
                     );
                 } else {
-                    line = line
-                        .child(div().text_size(px(13.)).text_color(theme.t3).max_w(px(220.)).truncate().child(label));
                     if matches!(sub.state, SubState::Failed(_)) {
                         line = line.child(div().text_size(px(13.)).text_color(theme.tint_t).child("Retry on…"));
                     }
+                    line = line.child(status.text_color(theme.t3).child(label));
                 }
                 rows = rows.child(line);
                 if !self.open(key) {
@@ -1723,7 +1722,7 @@ mod tests {
         assert_eq!(replied.len(), 2);
         let sub = &replied[1].subs[0];
         assert_eq!(sub.state, SubState::Replied("Done.".into()));
-        let child = Child { agent: "codex".into(), machine: "box".into() };
+        let child = Child { name: "relay-tests".into(), agent: "codex".into(), machine: "box".into() };
         assert_eq!(sub.byline(None), "codex");
         assert_eq!(sub.byline(Some(&child)), "codex on box");
         assert_eq!(replied[0].subs[0].byline(Some(&child)), "agy");

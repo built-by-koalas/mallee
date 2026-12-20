@@ -56,6 +56,16 @@ impl Checkout {
     }
 }
 
+/// Old sub IDs still address panes, but are not names for the UI.
+pub(crate) fn work_name(label: &str) -> Option<&str> {
+    let label = label.trim();
+    let (first, rest) = label.split_once(" · ").unwrap_or((label, ""));
+    let pane =
+        first.len() > 1 && first.starts_with(['s', '%']) && mux::pane_of(first).starts_with('%');
+    let name = if pane { rest } else { label };
+    (!name.is_empty()).then_some(name)
+}
+
 impl Thread {
     pub fn key(&self) -> ThreadKey {
         match self.conversation() {
@@ -65,12 +75,7 @@ impl Thread {
     }
 
     pub fn title(&self) -> &str {
-        let title = self.head.title();
-        if title.is_empty() {
-            "New Thread"
-        } else {
-            title
-        }
+        work_name(self.head.title()).unwrap_or("New Thread")
     }
 
     fn matching(&self, test: impl Fn(&Thread) -> bool + Copy) -> Option<&Self> {
@@ -273,7 +278,7 @@ impl Sources {
                     heads.last_mut().unwrap()
                 }
             };
-            if (!p.parent.is_empty() || h.title().is_empty())
+            if (!p.parent.is_empty() || work_name(h.title()).is_none())
                 && let Some(name) = [&p.name, &p.task].into_iter().find(|s| !s.is_empty())
             {
                 h.asked.clone_from(name);
@@ -504,6 +509,14 @@ mod tests {
     use mallee::{mux::Pane, readers::Conversation};
 
     #[test]
+    fn pane_ids_never_replace_work_names() {
+        assert_eq!(work_name("s23"), None);
+        assert_eq!(work_name("%23"), None);
+        assert_eq!(work_name("s23 · relay-tests"), Some("relay-tests"));
+        assert_eq!(work_name("s3-checks"), Some("s3-checks"));
+    }
+
+    #[test]
     fn only_unrepresented_checkouts_are_offered_and_unread_follows_the_pane() {
         let pane = |id: &str, path: &str| Pane {
             id: id.into(),
@@ -534,6 +547,8 @@ mod tests {
                 pane("parent", "/fix"),
                 Pane {
                     parent: "parent".into(),
+                    name: "relay-tests".into(),
+                    task: "Run the relay tests".into(),
                     ..pane("child", "/tests")
                 },
                 remote("one"),
@@ -571,6 +586,7 @@ mod tests {
         assert_eq!(other, [("main", "this Mac"), ("connect-ssh", "fedora")]);
         assert_eq!(project.threads.len(), 2);
         assert_eq!(project.threads[0].subs.len(), 1);
+        assert_eq!(project.threads[0].subs[0].title(), "relay-tests");
         assert_eq!(project.threads[0].head.worktree, "save");
         assert_eq!(data.unread, [project.threads[0].key()].into());
     }
