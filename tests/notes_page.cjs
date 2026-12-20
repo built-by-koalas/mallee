@@ -41,7 +41,7 @@ test('the floating Comment action quotes the selection without editing the note'
     assert.equal(await field.isVisible(), true, key);
     assert.equal(await field.evaluate(el => el === document.activeElement), true);
     assert.equal(await button.isVisible(), false);
-    assert.equal(await page.locator('#panel q').textContent(), submit ? 'First paragraph.' : 'First');
+    assert.equal(await page.locator('#composer q').textContent(), submit ? 'First paragraph.' : 'First');
     assert.deepEqual(read(), before);
     if (!submit) await page.locator('#cancelComment').click();
   }
@@ -49,9 +49,44 @@ test('the floating Comment action quotes the selection without editing the note'
   await page.locator('#sendComment').click();
   await page.locator('[data-card]').waitFor();
   await page.reload();
-  await page.locator('#commentsBtn').click();
-  assert.equal(await page.locator('[data-card] q').textContent(), 'First paragraph.');
+  assert.equal(await page.locator('.thread q').textContent(), 'First paragraph.');
   const { note, comments } = read();
   assert.deepEqual(note, before.note);
   assert.deepEqual(comments.map(c => [c.quote, c.text]), [['First paragraph.', 'Check this']]);
+});
+
+test('a comment is a thread under its line, with Reply and Resolve', async t => {
+  const binary = resolve(process.argv[2]);
+  const cwd = mkdtempSync(join(tmpdir(), 'mallee-notes-'));
+  const opts = { cwd, env: { PATH: process.env.PATH, HOME: cwd, XDG_CONFIG_HOME: join(cwd, 'config') } };
+  const slug = 'qa/threads';
+  const read = () => JSON.parse(execFileSync(binary, ['notes', 'read', slug, '--json'], opts));
+  execFileSync('git', ['init', '-q'], opts);
+  execFileSync(binary, ['notes', 'write', slug], { ...opts, input: 'Intro.\n\n- One\n- Two\n\nLast line.\n' });
+  execFileSync(binary, ['notes', 'comment', slug, '--quote', 'Two', 'Why two?'], opts);
+  const browser = await chromium.launch();
+  const server = spawn(binary, ['notes', 'open', slug, '--no-browser'], { ...opts, stdio: ['ignore', 'pipe', 'inherit'] });
+  t.after(async () => {
+    server.kill();
+    await browser.close();
+    rmSync(cwd, { recursive: true, force: true });
+  });
+  const { value } = await createInterface({ input: server.stdout })[Symbol.asyncIterator]().next();
+  const page = await browser.newPage();
+  page.setDefaultTimeout(4000);
+  await page.goto(value.split(' ')[2]);
+  const thread = page.locator('.thread');
+  await thread.waitFor();
+  const box = async l => (await l.boundingBox());
+  const [two, th, last] = [await box(page.locator('.ql-editor li').nth(1)), await box(thread), await box(page.locator('.ql-editor p').last())];
+  assert.ok(th.y >= two.y + two.height, 'the thread is under its line');
+  assert.ok(last.y >= th.y + th.height, 'the text below makes room for it');
+  await thread.getByText('Reply', { exact: true }).click();
+  await thread.locator('textarea').fill('Because three is too many');
+  await thread.locator('[data-send]').click();
+  await page.locator('.cm').nth(1).waitFor();
+  assert.deepEqual(read().comments.map(c => [c.quote, c.text]), [['Two', 'Why two?'], ['Two', 'Because three is too many']]);
+  await page.locator('.thread [data-resolve]').click();
+  await thread.waitFor({ state: 'detached' });
+  assert.deepEqual(read().comments, []);
 });
