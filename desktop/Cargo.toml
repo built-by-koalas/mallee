@@ -1,0 +1,13 @@
+[package]
+name = "mallee-desktop"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# ponytail: its own workspace, so the main workspace's CI (`cargo test --workspace` on Linux) never builds gpui
+[workspace]
+
+[dependencies]
+gpui = "0.3.0"
+gpui_platform = "0.3.0"
+mallee = { path = ".." }
