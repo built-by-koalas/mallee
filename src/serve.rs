@@ -88,6 +88,7 @@ pub fn run_with_project(args: &[String], project: Option<std::path::PathBuf>) ->
     say(&mut out, &json!({"event": "opened", "root": s.root, "branch": s.branch, "agent": s.agent, "model": s.model, "pane": s.pane()}));
     let mut watching = false;
     let mut next = None;
+    let mut ping_deadline = None;
     'session: loop {
         // Drain a batch up to the next request. Its answer must include all earlier events.
         while let Some(msg) = next.take().or_else(|| s.rx.try_recv().ok()) {
@@ -113,6 +114,7 @@ pub fn run_with_project(args: &[String], project: Option<std::path::PathBuf>) ->
             }
         }
         let checked = Instant::now();
+        if ping_deadline.is_some_and(|at| checked >= at) { break; }
         s.settle();
         if std::mem::take(&mut s.dirty) {
             if !watching && !s.home() {
@@ -129,6 +131,11 @@ pub fn run_with_project(args: &[String], project: Option<std::path::PathBuf>) ->
                     Ok(r) if r.method == "quit" => {
                         say(&mut out, &Answer { id: r.id, result: true });
                         break;
+                    }
+                    // Opt in on the first ping. A phone that loses its network may never close stdin.
+                    Ok(r) if project.is_some() && r.method == "ping" => {
+                        ping_deadline = Some(Instant::now() + std::time::Duration::from_secs(45));
+                        say(&mut out, &Answer { id: r.id, result: true });
                     }
                     Ok(r) if r.method == "turns" => {
                         let result: Vec<_> = s.before.iter().chain(s.live.values().map(|t| &**t)).collect();
@@ -149,7 +156,7 @@ pub fn run_with_project(args: &[String], project: Option<std::path::PathBuf>) ->
                     Err(e) => say(&mut out, &json!({"id": null, "error": format!("not a request: {e}")})),
                 }
             }
-            _ => next = match s.next_settle(checked) {
+            _ => next = match s.next_settle(checked).into_iter().chain(ping_deadline).min() {
                 Some(at) => s.rx.recv_timeout(at.saturating_duration_since(Instant::now())).ok(),
                 None => s.rx.recv().ok(),
             },

@@ -41,11 +41,13 @@ fn koala_stays_in_its_home_and_streams_the_opened_project() {
     assert!(instructions.contains("MALLEE_KOALA_PROJECT"));
     assert!(!instructions.contains(repo.to_str().unwrap()));
     let input = child.stdin.as_mut().unwrap();
+    writeln!(input, "{}", json!({"id": 0, "method":"ping"})).unwrap();
     writeln!(input, "{}", json!({"id": 1, "method":"inbox-answer", "params":{"worktree":"my repo","pane":"%42","prompt":"old","n":1}})).unwrap();
     writeln!(input, "{}", json!({"id": 2, "method":"state"})).unwrap();
-    let (mut snapshot, mut refused, mut idle) = (false, false, false);
-    while !(snapshot && refused && idle) {
+    let (mut pong, mut snapshot, mut refused, mut idle) = (false, false, false, false);
+    while !(pong && snapshot && refused && idle) {
         let row = next();
+        if row["id"] == 0 { assert_eq!(row["result"], true, "{row}"); pong = true; }
         if row.is_array() { assert_eq!(row[0]["path"], json!(repo)); snapshot = true; }
         if row["id"] == 1 { assert_eq!(row["error"], "The agent's terminal changed"); refused = true; }
         if row["id"] == 2 { assert_eq!(row["result"]["busy"], false); idle = true; }
