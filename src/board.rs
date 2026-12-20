@@ -116,17 +116,28 @@ pub fn take(file: &Path, n: Option<u32>, by: &str, panes: &[Pane]) -> Result<Tas
 }
 
 /// Transfer current work only. Completed tasks still credit the original agent.
-pub(crate) fn handoff(file: &Path, old: &Pane, new: &Pane) -> Result<(), String> {
-    let mut tasks = read(file);
-    let mut changed = false;
-    for t in tasks.iter_mut().filter(|t| !t.done && t.held_by(&old.id, old.pid)) {
-        t.by = id_of(&new.id);
-        t.pid = new.pid;
-        t.name.clone_from(&old.name);
-        t.agent.clone_from(&new.agent);
-        changed = true;
+pub(crate) fn handoff(files: &[PathBuf], old: &Pane, new: &Pane) -> Result<(), String> {
+    let mut moved: Vec<(&Path, Vec<Task>)> = Vec::new();
+    for file in files {
+        let before = read(file);
+        let held = |t: &Task| !t.done && t.held_by(&old.id, old.pid);
+        if !before.iter().any(held) { continue; }
+        let mut tasks = before.clone();
+        for t in tasks.iter_mut().filter(|t| held(t)) {
+            t.by = id_of(&new.id);
+            t.pid = new.pid;
+            t.name.clone_from(&old.name);
+            t.agent.clone_from(&new.agent);
+        }
+        if let Err(e) = write(file, &tasks) {
+            // The original pane stays open when a switch fails.
+            for (path, original) in moved {
+                write(path, &original).map_err(|why| format!("{e}, could not restore {}: {why}", path.display()))?;
+            }
+            return Err(e);
+        }
+        moved.push((file, before));
     }
-    if changed { write(file, &tasks)?; }
     Ok(())
 }
 
@@ -156,7 +167,7 @@ mod tests {
         write(&file, &[active, done.clone(), stale.clone()]).unwrap();
         let other = dir.path().join("unrelated");
         std::os::unix::fs::symlink(&other, file.with_extension("json.tmp")).unwrap();
-        handoff(&file, &old, &new).unwrap();
+        handoff(std::slice::from_ref(&file), &old, &new).unwrap();
         assert!(!other.exists());
         let tasks = read(&file);
         assert!(tasks[0].held_by("%12", 51));

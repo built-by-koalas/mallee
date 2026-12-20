@@ -245,19 +245,28 @@ fn publish(pane: &str, name: &str, parent: &str) -> Result<(), String> {
     if tag(pane, "parent") == parent { Ok(()) } else { Err(format!("could not attach {name} to its parent")) }
 }
 
+// A helper may hold tasks on several worktree boards. Keep their roots on its pane.
+fn remember_board(pane: &str, root: &str) {
+    let mut roots: Vec<String> = serde_json::from_str(&tag(pane, "boards")).unwrap_or_default();
+    if !roots.iter().any(|r| r == root) {
+        roots.push(root.into());
+        mux::tag(pane, "boards", &serde_json::json!(roots).to_string());
+    }
+}
+
 /// A TUI handoff changes the agent and its pane, but keeps its place in the tree.
 pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str) -> Result<(), String> {
-    // Koala, the board and a sub with its own worktree can all be in different folders.
-    let assigned = tag(old, "board");
-    let board = crate::board::file(if assigned.is_empty() { root } else { &assigned });
+    let assigned = tag(old, "boards");
+    let roots: Vec<String> = serde_json::from_str(&assigned).unwrap_or_else(|_| vec![root.into()]);
+    let boards: Vec<_> = roots.iter().map(|r| crate::board::file(r)).collect();
     let _claim = names::lock()?;
     let panes = mux::try_all_panes()?;
     let p = panes.iter().find(|p| p.id == old).ok_or("the original agent stopped during the switch")?;
     if !p.parent.is_empty() {
         let next = panes.iter().find(|p| p.id == new).ok_or("the new agent stopped during the switch")?;
-        for key in ["from", "from_name", "forked", "base", "board"] {
+        for key in ["from", "from_name", "forked", "base", "boards"] {
             let value = tag(old, key);
-            if key == "board" && value != assigned { return Err("the task board changed during the switch, try again".into()); }
+            if key == "boards" && value != assigned { return Err("the task board changed during the switch, try again".into()); }
             if !value.is_empty() { mux::tag(new, key, &value); }
         }
         for (k, v) in [("space", p.session.as_str()), ("worktree", &p.worktree), ("branch", &p.branch), ("task", &p.task), ("model", model)] {
@@ -268,7 +277,7 @@ pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str) -> Result<(
         // Only one pane should answer to the name, even while the two overlap.
         mux::untag(old, "parent");
         if !tag(old, "parent").is_empty() { return Err(format!("could not detach {}", p.name)); }
-        if let Err(e) = publish(new, &p.name, &p.parent).and_then(|()| crate::board::handoff(&board, p, next)) {
+        if let Err(e) = publish(new, &p.name, &p.parent).and_then(|()| crate::board::handoff(&boards, p, next)) {
             mux::untag(new, "parent");
             mux::tag(old, "parent", &p.parent);
             return Err(e);
@@ -360,7 +369,7 @@ fn board(root: &str, rest: &[String]) -> Result<(), String> {
             let panes = mux::try_all_panes()?;
             let p = names::resolve(&panes, id)?;
             let t = board::take(&f, Some(n), &id_of(&p.id), &panes)?;
-            mux::tag(&p.id, "board", root);
+            remember_board(&p.id, root);
             drop(claim);
             assign(p, &t.what)?;
             tell(p, &format!("Your task, number {n} on the board mallee keeps for us: {}\n\nWhen it is done, run: mallee sub board done {n} \"<what it came to, in one line>\"", t.what))?;
@@ -370,7 +379,7 @@ fn board(root: &str, rest: &[String]) -> Result<(), String> {
             let me = me();
             let by = if me.is_empty() { "you".to_string() } else { id_of(&me) };
             let t = board::take(&f, num(words.first()), &by, &mux::try_all_panes()?)?;
-            if !me.is_empty() { mux::tag(&me, "board", root); }
+            if !me.is_empty() { remember_board(&me, root); }
             println!("task {}: {}\n{}", t.n, t.what, finish(t.n));
         }
         "done" => {

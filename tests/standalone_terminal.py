@@ -115,8 +115,8 @@ sleep 60
     project = root / "project"
     project.mkdir()
 
-    def sub(*args):
-        return subprocess.check_output([BIN, "sub", *args], env=env, cwd=project, text=True, timeout=15)
+    def sub(*args, cwd=project, pane=env["TMUX_PANE"]):
+        return subprocess.check_output([BIN, "sub", *args], env=dict(env, TMUX_PANE=pane), cwd=cwd, text=True, timeout=15)
 
     inspect = ["tmux", "-S", env["MALLEE_MUX_TMUX_SOCKET"], "display", "-pt", env["TMUX_PANE"], "#{@mallee_conv}"]
     wait_for(lambda: subprocess.check_output(inspect, env=env, text=True).strip(), session)
@@ -140,9 +140,11 @@ sleep 60
     t.expect("Which cases?", absent="agents  2")
     sub("answer", name, "1")
     t.expect(name, absent="Which cases?")
+    old, = json.loads(sub("list", "--json"))
+    sub("board", "add", "Review findings", cwd=repo)
+    sub("board", "take", "1", cwd=repo, pane="%" + old["id"][1:])
     sub("board", "add", "Review cases")
     sub("board", "give", "1", name)
-    old, = json.loads(sub("list", "--json"))
     (home / "bin/codex").write_text('#!/bin/sh\necho "? for shortcuts"\nwhile read line; do echo "$line" >> "$HOME/codex.log"; done\n')
     t.keys("/harness codex", "Enter")
     t.expect("starts with what")
@@ -151,12 +153,13 @@ sleep 60
     wait_for(lambda: log.exists() and "Continue now" in log.read_text(), True)
     row, = json.loads(sub("list", "--json"))
     assert (row["name"], row["agent"], row["task"]) == (name, "codex", "Review cases"), row
-    task, = json.loads((project / ".mallee-board.json").read_text())
-    assert old["id"] != row["id"] == task["by"] and task["pid"] and name + " codex" in sub("board"), task
+    for folder in (repo, project):
+        task, = json.loads((folder / ".mallee-board.json").read_text())
+        assert old["id"] != row["id"] == task["by"] and task["pid"] and name + " codex" in sub("board", cwd=folder), task
     sub("ask", name, "Still here")
     wait_for(lambda: "Still here" in log.read_text(), True)
     t.expect(name)
-    print("PASS  /harness keeps the renamed child, its board task and delivery under the same parent")
+    print("PASS  /harness keeps the renamed child, both boards and delivery under the same parent")
 
 
 def failed_sub(root):
