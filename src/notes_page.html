@@ -480,8 +480,12 @@ document.addEventListener('click', async e => {
     if (v === current.note.version) { old = null; return drawNote(); }
     old = { v, ...(await api(`/api/version?scope=${current.scope}&slug=${encodeURIComponent(current.slug)}&v=${v}`)) }; return drawNote();
   }
-  // resolving a thread resolves every comment in it
-  if (t.dataset.resolve) { for (const id of t.dataset.resolve.split(',')) await api('/api/resolve', { scope: current.scope, id: +id }); return openNote(current.scope, current.slug, false); }
+  // resolving a thread resolves every comment in it (one an agent resolved already is passed over)
+  if (t.dataset.resolve) {
+    const { scope: sc, slug } = current;
+    for (const id of t.dataset.resolve.split(',')) await api('/api/resolve', { scope: sc, id: +id }).catch(() => {});
+    return openNote(sc, slug, false);
+  }
   if ('reply' in t.dataset) {
     const th = t.closest('.thread'), acts = t.parentElement;
     acts.insertAdjacentHTML('beforebegin', '<textarea placeholder="Reply"></textarea>');
