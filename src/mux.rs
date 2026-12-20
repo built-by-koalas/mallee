@@ -169,11 +169,13 @@ fn cli_dir() -> Option<std::path::PathBuf> {
 
 /// Starts an agent in a new terminal of the worktree's, in `cwd`: which terminal it is in.
 pub fn open(root: &str, cwd: &str, agent: &str, argv: &[String]) -> Result<String, String> {
-    open_in(root, cwd, agent, argv)
+    open_with_parent(root, cwd, agent, argv, None)
 }
 
 /// Starts an agent in a new terminal, in `cwd`, counted among the agents of `root`'s worktree.
-pub fn open_in(root: &str, cwd: &str, agent: &str, argv: &[String]) -> Result<String, String> {
+pub use open as open_in;
+
+pub(crate) fn open_with_parent(root: &str, cwd: &str, agent: &str, argv: &[String], parent: Option<&str>) -> Result<String, String> {
     let mux = under();
     let space = tmux::session(root);
     let (place, name) = (space.clone(), agent.to_string());
@@ -193,7 +195,12 @@ pub fn open_in(root: &str, cwd: &str, agent: &str, argv: &[String]) -> Result<St
     env.extend(argv);
     let (started, space_key, agent_key) = (key("started"), key("space"), key("agent"));
     // the agent's own mallee (mallee sub, its hooks) works under the same multiplexer
-    mux.open(&place, &name, cwd, &[("mallee", "1"), (&started, "1"), (&space_key, &space), (&agent_key, agent)], &env)
+    let parent_key = key("parent");
+    let mut labels: Vec<(&str, &str)> = vec![("mallee", "1"), (&started, "1"), (&space_key, &space)];
+    // Never publish a sub as a top-level agent, even between tmux label writes.
+    if let Some(parent) = parent { labels.push((&parent_key, parent)); }
+    labels.push((&agent_key, agent));
+    mux.open(&place, &name, cwd, &labels, &env)
 }
 
 /// An agent started by hand in a terminal (not by mallee): its pane is labelled as mallee labels its

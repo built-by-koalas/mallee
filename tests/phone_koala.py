@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -156,6 +157,24 @@ for words in sys.stdin:
     project = extra("mallee-project", "project")
     named = extra(space, "claude-99")
     mux("set", "-pu", "-t", named, "@mallee_agent")
+    # At the first instant a sub has an agent label, Home must already see its parent.
+    tools = home / "probe"
+    tools.mkdir()
+    probe = tools / "tmux"
+    probe.write_text(r'''#!/bin/sh
+test "$3" = "$HOME/private.sock" || exit 1
+if test "$4" = has-session && test "$#" = 4; then exit 1; fi
+"$PRIVATE_TMUX" "$@" || exit $?
+if test "$8" = @mallee_agent; then
+  "$PRIVATE_TMUX" -S "$3" display -pt "$7" '#{@mallee_parent}' > "$HOME/first-parent"
+fi
+''')
+    probe.chmod(0o700)
+    child = dict(env, PATH=str(tools) + os.pathsep + env["PATH"], PRIVATE_TMUX=shutil.which("tmux"), TMUX_PANE=pane)
+    subprocess.run([binary, "sub", "start", "claude", "--new", "fixture"], cwd=config / "agent", env=child, timeout=12, check=True)
+    assert (home / "first-parent").read_text().strip() == pane
+    print("PASS  sub already has a parent when discovery can first identify its agent")
+
     phone = Phone(home)
     try:
         assert phone.opened["pane"] == pane, (phone.opened, pane)
