@@ -74,6 +74,15 @@ pub(crate) fn check_unattached(pane: &str) -> Result<(), String> {
     if found { Ok(()) } else { Err("The koala is no longer running.".into()) }
 }
 
+/// A canonical terminal withholds a numbered answer from the program until newline.
+pub(crate) fn reads_lines(pane: &str) -> bool {
+    use rustix::{fs::{Mode, OFlags, open}, termios::{LocalModes, tcgetattr}};
+    if crate::mux::under() != mallee_mux::Mux::Tmux || !mallee_mux::at::At::now().is_here() { return false; }
+    let Ok(tty) = run(&["display", "-p", "-t", pane, "#{pane_tty}"]) else { return false };
+    let Ok(fd) = open(tty.trim_end(), OFlags::RDONLY | OFlags::NOCTTY | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty()) else { return false };
+    tcgetattr(fd).is_ok_and(|t| t.local_modes.contains(LocalModes::ICANON))
+}
+
 /// A draft can survive detaching the terminal. Dim suggestions need the styled capture.
 pub(crate) fn check_phone_input(pane: &str, agent: &str, screen: &str) -> Result<(), String> {
     if matches!(agent, "claude" | "codex") {

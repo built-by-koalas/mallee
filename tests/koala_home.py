@@ -548,7 +548,7 @@ exec sleep 60
     output = subprocess.check_output([tui_terminal.BIN, "connect", "--koala", "--new"], cwd=repo, env=env,
                                      input="".join(json.dumps(r) + "\n" for r in requests), text=True, timeout=10)
     replies = [r for r in map(json.loads, output.splitlines()) if isinstance(r, dict) and "id" in r]
-    assert all("question changed" in r["error"] for r in replies[:2]) and "Answered claude" in replies[2]["result"], replies
+    assert all("question changed" in r["error"] for r in replies[:2]) and "Answered claude" in replies[2].get("result", ""), replies
     assert (home / "choice").read_text() == "2"
     print("PASS  the phone can answer only the current question in the same project pane")
 

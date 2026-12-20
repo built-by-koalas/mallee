@@ -174,11 +174,15 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
             }
             return Err("Claude is still waiting. Review the notice and try again.".into());
         }
+        // In line mode echoing the digit would itself invalidate a hookless output nonce.
+        if request.is_some() && a.numbered && crate::tmux::reads_lines(pane) {
+            return press(&[&n.to_string(), "Enter"]);
+        }
         // A number or arrow may be ignored, or move to a different question before Enter.
         let mux = crate::mux::under();
         return mallee_driver::asks::answer(n, || mux.capture(pane), |keys| {
             // Line-oriented pickers echo the chosen number on its own input line.
-            if keys == ["Enter"] && a.numbered
+            if request.is_none() && keys == ["Enter"] && a.numbered
                 && let Some((body, echo)) = mux.capture(pane).trim_end().rsplit_once('\n')
                 && echo == n.to_string() && on_pane(pane, agent, body).is_some_and(|q| same(&q, expected)) {
                 return press(keys);
