@@ -363,15 +363,15 @@ fn board(root: &str, rest: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Says words to a sub as its next turn, and when.
-/// A folder of its own for a headless sub's stream: ~/.cache/mallee/streams/<time>-<pid>.
+/// Compare members can start in the same process and second. Each needs its own input.
 fn stream_dir() -> Result<std::path::PathBuf, String> {
     let base = std::env::var_os("XDG_CACHE_HOME").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"));
-    let dir = base.join("mallee").join("streams").join(format!("{}-{}", now(), std::process::id()));
-    std::fs::create_dir_all(&dir).map_err(|e| format!("mallee sub: {}: {e}", dir.display()))?;
-    Ok(dir)
+    let dir = base.join("mallee").join("streams");
+    std::fs::create_dir_all(&dir).and_then(|()| tempfile::Builder::new().prefix("sub-").tempdir_in(&dir))
+        .map(tempfile::TempDir::keep).map_err(|e| format!("mallee sub: {}: {e}", dir.display()))
 }
 
+/// Says words to a sub as its next turn, and when.
 fn tell(p: &mux::Pane, words: &str) -> Result<(), String> {
     match tag(&p.id, "stream") {
         s if !s.is_empty() => crate::headless::say(std::path::Path::new(&s), words)?,
@@ -438,7 +438,7 @@ fn start(root: &str, rest: &[String], group: Option<names::Preparing>) -> Result
                         args.extend(["--model".to_string(), m.to_string()]);
                     }
                     args.extend(rest.iter().cloned());
-                    let claim = group.clone().map(names::Preparing);
+                    let claim = group.as_ref().map(names::Compare::member);
                     (a.to_string(), sc.spawn(move || start(root, &args, claim)))
                 })
                 .collect();
@@ -503,6 +503,9 @@ fn start(root: &str, rest: &[String], group: Option<names::Preparing>) -> Result
     }
     if task.trim().is_empty() {
         return Err("mallee sub start: say its task".into());
+    }
+    if headless && agent != "claude" {
+        return Err("mallee sub start --headless: claude, for now".into());
     }
     if !machine.is_empty() && branch.is_empty() {
         return Err("mallee sub start --on <machine> needs --worktree <branch>: a sub there works in a worktree of its own".into());
@@ -577,9 +580,6 @@ fn start(root: &str, rest: &[String], group: Option<names::Preparing>) -> Result
             None => move_to(root, &branch, &machine)?,
         };
         (cwd, on) = (path, ssh);
-    }
-    if headless && agent != "claude" {
-        return Err("mallee sub start --headless: claude, for now".into());
     }
     // Claude and pi take the task after -- and hold it through any trust question.
     let given = (!headless && matches!(agent.as_str(), "claude" | "pi")).then_some(task.as_str());

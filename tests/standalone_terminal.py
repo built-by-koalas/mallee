@@ -48,7 +48,8 @@ def named_subs(root):
     sub("start", "pi", "--name", "search-pi", "Check retry")
     assert "taken" in sub("start", "claude,pi", "--name", "search", "Check retry", ok=False)
     sub("start", "claude,claude", "--name", "repeat", "Check retry", ok=False)
-    assert set(listed()) == {"retry", "search-pi"}
+    sub("start", "claude,pi", "--name", "broken", "--headless", "Check retry", ok=False)
+    assert set(listed()) == {"retry", "search-pi"}, listed()
     other = listed()["search-pi"]
     assert "search-pi" in sub("pass", sid, "search-pi", "Do the review")
     sub("interrupt", other)
@@ -71,6 +72,14 @@ def named_subs(root):
     assert "coverage claude" in sub("board")
     assert json.loads((repo / ".mallee-board.json").read_text())[0]["by"] == sid
     sub("stop", sid)
+    sub("start", "claude,claude", "--headless", "Review")
+    peers = listed()
+    first, second = (home / ("%" + peers[name][1:]) for name in ("review-claude", "review-claude-2"))
+    sub("ask", "review-claude", "First only")
+    sub("ask", peers["review-claude-2"], "Second only")
+    wait_for(lambda: first.exists() and "First only" in first.read_text(), True)
+    wait_for(lambda: second.exists() and "Second only" in second.read_text(), True)
+    assert "First only" not in second.read_text() and "Second only" not in first.read_text()
     print("PASS  concurrent names, ID aliases, rename, ask, wait, nested compare, board and stop")
 
 

@@ -91,6 +91,10 @@ impl Compare {
         Arc::new(Self { preparing: Barrier::new(count), required, claim: OnceLock::new() })
     }
 
+    pub fn member(self: &Arc<Self>) -> Preparing {
+        Preparing { group: self.clone(), ready: false }
+    }
+
     fn claim(&self) -> Result<&Mutex<File>, String> {
         self.claim.get_or_init(|| {
             let file = lock()?;
@@ -103,19 +107,26 @@ impl Compare {
     }
 }
 
-pub(super) struct Preparing(pub Arc<Compare>);
+pub(super) struct Preparing {
+    group: Arc<Compare>,
+    ready: bool,
+}
 
-// An invalid model or another early error must not strand the other members.
+// Fail the whole set before releasing any peers to claim names and run the task.
 impl Drop for Preparing {
-    fn drop(&mut self) { self.0.preparing.wait(); }
+    fn drop(&mut self) {
+        if !self.ready { let _ = self.group.claim.set(Err("another sub failed to prepare".into())); }
+        self.group.preparing.wait();
+    }
 }
 
 pub(super) fn with_claim<T>(member: Option<Preparing>, open: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    let Some(member) = member else {
+    let Some(mut member) = member else {
         let _file = lock()?;
         return open();
     };
-    let compare = member.0.clone();
+    member.ready = true;
+    let compare = member.group.clone();
     drop(member); // all members have finished model lookup and reading their threads
     let _opening = compare.claim()?.lock().map_err(|_| "another sub failed to start")?;
     open()
