@@ -338,7 +338,7 @@ impl ThreadView {
                         minute = now;
                         view.loaded = true;
                         if let Some(doc) = doc {
-                            view.replace(doc);
+                            view.doc.replace(doc, &view.list);
                         }
                         cx.notify();
                     }
@@ -361,9 +361,11 @@ impl ThreadView {
             _follow: task,
         }
     }
+}
 
-    fn replace(&mut self, doc: Document) {
-        let old = &self.doc;
+impl Document {
+    fn replace(&mut self, doc: Document, list: &ListState) {
+        let old = &*self;
         let same = |a: &Block, b: &Block| {
             a.kind == b.kind
                 && a.range.len() == b.range.len()
@@ -379,8 +381,20 @@ impl ThreadView {
             .zip(doc.blocks[first..].iter().rev())
             .take_while(|(a, b)| same(a, b))
             .count();
-        self.list.splice(first..old.blocks.len() - tail, doc.blocks.len() - first - tail);
-        self.doc = doc;
+        let changed = first..old.blocks.len() - tail;
+        let mut anchor = list.logical_scroll_top();
+        let preserve = !list.is_following_tail() && changed.contains(&anchor.item_ix);
+        list.splice(changed, doc.blocks.len() - first - tail);
+        // A tool result above the viewport and a new turn below it can arrive together.
+        if preserve {
+            let n = old.entries[old.blocks[anchor.item_ix].range.start].turn.n;
+            if let Some(i) = doc.blocks.iter().position(|b| doc.entries[b.range.clone()].iter().any(|e| e.turn.n == n))
+            {
+                anchor.item_ix = i;
+                list.scroll_to(anchor);
+            }
+        }
+        *self = doc;
     }
 }
 
@@ -1174,6 +1188,27 @@ mod tests {
 
     fn turn(n: u64, kind: &str, text: &str) -> Turn {
         Turn { n, kind: kind.into(), text: text.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn a_result_above_and_a_new_turn_below_keep_the_reader_in_place() {
+        let list = ListState::new(0, ListAlignment::Top, px(240.));
+        list.set_follow_mode(FollowMode::Tail);
+        let mut doc = Document::default();
+        let mut entries =
+            vec![turn(1, "tool", "Ran cargo test"), turn(2, "said", "Next"), turn(3, "said", "Reading here")]
+                .into_iter()
+                .map(|t| Arc::new(Entry::new(t, "claude")))
+                .collect::<Vec<_>>();
+        doc.replace(Document { blocks: blocks(&entries), entries: entries.clone() }, &list);
+        assert!(list.is_following_tail());
+        list.scroll_to(gpui::ListOffset { item_ix: 2, offset_in_item: px(12.) });
+        Arc::make_mut(&mut entries[0]).turn.status = "ok".into();
+        entries.push(Arc::new(Entry::new(turn(4, "said", "Passed."), "claude")));
+        doc.replace(Document { blocks: blocks(&entries), entries }, &list);
+        assert_eq!(list.logical_scroll_top().item_ix, 2);
+        assert_eq!(list.logical_scroll_top().offset_in_item, px(12.));
+        assert!(!list.is_following_tail());
     }
 
     #[test]
