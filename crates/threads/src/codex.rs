@@ -193,11 +193,18 @@ fn item(p: &Value, at: String, ctx: &mut Ctx) {
             let id = p["call_id"].as_str().unwrap_or("");
             let body = output.strip_prefix("Script completed\nWall time ")
                 .and_then(|s| s.split_once("\nOutput:\n")).map(|(_, body)| body);
-            // exec can print the whole command result, including timing and chunk metadata.
-            let result = body.filter(|s| s.starts_with('{')).and_then(|s| serde_json::from_str::<Value>(s).ok())
-                .filter(|r| r["chunk_id"].is_string() && r["output"].is_string());
-            let text = result.as_ref().and_then(|r| r["output"].as_str()).or(body).unwrap_or(&output);
-            ctx.command_output(id, text, &at);
+            // exec can print multiple command results back to back, each with its own chunk metadata.
+            let results = body.filter(|s| s.starts_with('{')).and_then(|s| {
+                let mut text = String::new();
+                for value in serde_json::Deserializer::from_str(s).into_iter::<Value>() {
+                    let chunk = value.ok()?;
+                    chunk["chunk_id"].as_str()?;
+                    if !text.is_empty() && !text.ends_with('\n') { text.push('\n'); }
+                    text.push_str(chunk["output"].as_str()?);
+                }
+                Some(text)
+            });
+            ctx.command_output(id, results.as_deref().or(body).unwrap_or(&output), &at);
             if output.starts_with("aborted by user") {
                 ctx.outcome(id, "interrupted");
             } else if let Some(failed) = status(&output, exit) {
@@ -700,10 +707,11 @@ mod tests {
         let input = "text(await tools.exec_command({cmd:`cargo test\ngit diff --check`}))";
         let output = "Script completed\nWall time 1.2 seconds\nOutput:\n{\"chunk_id\":\"abc\",\"output\":\"passed\\nclean\"}";
         line(&json!({"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"a","input":input}}), &mut ctx);
-        line(&json!({"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"a","output":[{"type":"text","text":output}]}}), &mut ctx);
+        let next = r#"{"output":"finished","chunk_id":"def"}"#;
+        line(&json!({"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"a","output":[{"type":"text","text":output},{"type":"text","text":next}]}}), &mut ctx);
         let t = &ctx.turns[0];
         assert_eq!(t.shell_command(), Some("cargo test\ngit diff --check"));
-        assert_eq!((t.output.as_str(), t.lines, t.status.as_str()), ("passed\nclean", 2, "ok"));
+        assert_eq!((t.output.as_str(), t.lines, t.status.as_str()), ("passed\nclean\nfinished", 3, "ok"));
         assert_eq!(script("tools.exec_command({cmd:'pwd'})", "").unwrap().text, "Ran pwd");
     }
 
