@@ -125,12 +125,15 @@ impl Choices {
 fn draw_home(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
     let w = area.width as usize;
     let at = |y: u16| Rect { x: area.x, y: area.y + y, width: area.width, height: 1 };
-    let verdict = if r.verdict.is_empty() { "no verdict yet".to_string() } else { r.verdict.clone() };
-    frame.render_widget(Paragraph::new(Line::from(vec![Span::styled(format!("  {}", r.label), Style::new().bold()), Span::styled(format!("   {verdict}"), dim()), Span::styled(if r.busy > 0 { "   ⋯" } else { "" }, Style::new().fg(Color::Yellow))])), at(1));
+    let verdict = if r.verdict.is_empty() {
+        if w < 36 { String::new() } else { "   no verdict yet".into() }
+    } else { format!("   {}", r.verdict) };
+    frame.render_widget(Paragraph::new(Line::from(vec![Span::styled(format!("  {}", r.label), Style::new().bold()), Span::styled(verdict, dim()), Span::styled(if r.busy > 0 { "   ⋯" } else { "" }, Style::new().fg(Color::Yellow))])), at(1));
     let read = r.files.iter().filter(|f| f.read).count();
     let open = r.findings.iter().filter(|f| f.state == "open").count();
-    frame.render_widget(Paragraph::new(Line::styled(format!("  {} · {read} read · {open} open{}", files(r.files.len()), if r.path.is_empty() { String::new() } else { format!(" · a tour of {}", r.path.len()) }), dim())), at(2));
-    let card = w.saturating_sub(6);
+    frame.render_widget(Paragraph::new(Line::styled(format!("  {} · {read} read · {open} open{}", files(r.files.len()), if r.path.is_empty() || w < 46 { String::new() } else { format!(" · a tour of {}", r.path.len()) }), dim())), at(2));
+    let pad = if w < 60 { 1 } else { 3 };
+    let card = w.saturating_sub(2 * pad);
     let mut y = 4;
     // what it is about: the summary written for whoever reads it, and a pull request's own words (their first lines)
     let mut about: Vec<Line> = vec![];
@@ -145,43 +148,27 @@ fn draw_home(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
         }
         about.push(Line::styled("    P reads its GitHub threads in", dim()));
     }
-    for l in about {
+    for l in about.into_iter().take(area.height.saturating_sub(11) as usize) {
         frame.render_widget(Paragraph::new(l), at(y));
         y += 1;
     }
     if y > 4 {
         y += 1;
     }
-    let mut group = "";
     let mut hits = r.hits.borrow_mut();
     hits.clear();
-    for (i, (g, _, left, right)) in r.home_lines().into_iter().enumerate() {
-        if y + 3 >= area.height {
-            break;
-        }
-        if g != group {
-            if !group.is_empty() {
-                y += 1;
-            }
-            group = g;
-            frame.render_widget(Paragraph::new(Line::styled(format!("    {g}"), dim())), at(y));
-            y += 1;
-        }
-        let room = card.saturating_sub(right.chars().count() + 6);
-        let held = i == r.home_at;
-        let bg = if held { Color::Indexed(if focused { 24 } else { 239 }) } else { Color::Indexed(235) };
-        let line = Line::from(vec![
-            Span::raw("  "),
-            Span::styled(format!("{:<room$}", cut(&left, room)), if held { Style::new().bold() } else { Style::new() }),
-            // on the held row's blue, dim grey is unreadable
-            Span::styled(format!("  {right} ›"), if held && focused { Style::new().fg(Color::Gray) } else { dim() }),
-        ]);
-        frame.render_widget(Paragraph::new(line).style(Style::new().bg(bg)), Rect { x: area.x + 3, y: area.y + y, width: card as u16, height: 1 });
-        hits.push((Rect { x: 3, y: area.y + y, width: card as u16, height: 1 }, Hit::Home(i)));
-        y += 1;
-    }
-    if r.home_lines().is_empty() {
+    let page = area.height.saturating_sub(y + 2) as usize;
+    let rows = crate::right::review_rows(r.home_lines(), r.home_at, card, focused);
+    if rows.is_empty() {
         frame.render_widget(Paragraph::new(Line::styled("    nothing in this review yet", dim())), at(y));
+    }
+    let last = rows.iter().rposition(|(i, _)| *i == Some(r.home_at)).unwrap_or(0);
+    for (i, line) in rows.into_iter().skip((last + 1).saturating_sub(page)).take(page) {
+        let rect = Rect::new(area.x + pad as u16, area.y + y, card as u16, 1);
+        let style = line.style;
+        frame.render_widget(Paragraph::new(line).style(style), rect);
+        if let Some(i) = i { hits.push((rect, Hit::Home(i))); }
+        y += 1;
     }
     let hint = match (&r.mode, &r.writing) {
         // a gate being judged: what is written, on the hint's line
@@ -191,6 +178,7 @@ fn draw_home(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
             Span::styled("▍", Style::new().fg(Color::Cyan)),
             Span::styled(if wr.is_empty() { "  pass, warn or fail, then why · ↵ · esc" } else { "  ↵ · esc" }, dim()),
         ]),
+        _ if w < 60 => Line::styled("  ↑↓ choose · ↵ open · Esc back", dim()),
         _ => Line::from(vec![Span::styled("  ↑↓ ", Style::new().bold()), Span::styled("choose   ", dim()), Span::styled("↵ ", Style::new().bold()), Span::styled("open   ", dim()), Span::styled("R ", Style::new().bold()), Span::styled("first pass   ", dim()), Span::styled("tab ", Style::new().bold()), Span::styled("the files   ", dim()), Span::styled("esc", Style::new().bold())]),
     };
     frame.render_widget(Paragraph::new(hint), at(area.height.saturating_sub(1)));

@@ -24,7 +24,7 @@ const SPIN: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", 
 pub fn color(agent: &str) -> Color {
     Color::Indexed(mallee::icons::of(agent).ansi)
 }
-fn dim() -> Style {
+pub(super) fn dim() -> Style {
     Style::new().fg(Color::DarkGray)
 }
 fn grey() -> Style {
