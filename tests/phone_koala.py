@@ -208,7 +208,7 @@ fi
 
     # An installed agent's expired cache is never an acceptable startup choice.
     os.utime(cache / "models-pi.json", (1, 1))
-    (home / "bin/pi").write_text('#!/bin/sh\ntest "$1" = --list-models || exit 1\nprintf "example current\\n"\n')
+    (home / "bin/pi").write_text('#!/bin/sh\ntest "$1" = --list-models || exit 1\nwhile test -d "$HOME" && ! test -e "$HOME/let-pi-finish"; do sleep .05; done\nprintf "example current\\n"\n')
     phone = Phone(home, "--sessions")
     try:
         assert phone.hello == {"connect": 1, "koala": 1, "sessions": True}
@@ -216,12 +216,23 @@ fi
         def event(name):
             return next((r for r in phone.events if r.get("event") == name), None) or phone.until(lambda r: r.get("event") == name)
 
-        catalog = {a["name"]: a for a in event("agents")["agents"]}
+        # One slow provider must not block choosing Claude or any other ready model.
+        def ready(r):
+            return r.get("event") == "agents" and sum(bool(a["models"]) for a in r["agents"]) >= 5
+        try:
+            early = next((r for r in phone.events if ready(r)), None) or phone.until(ready)
+            by_name = {a["name"]: a for a in early["agents"]}
+            assert by_name["claude"]["installed"] and not by_name["pi"]["models"]
+            assert "error" in phone.request("new", agent="pi", model="test-pi", effort="")
+        finally:
+            (home / "let-pi-finish").touch()
+        current = phone.until(lambda r: r.get("event") == "agents" and all(a["models"] for a in r["agents"]))
+        catalog = {a["name"]: a for a in current["agents"]}
         assert set(catalog) == {"claude", "codex", "agy", "opencode", "pi", "grok"}
         assert all(a["models"] and a["installed"] for a in catalog.values())
         assert catalog["opencode"]["efforts"] == []
         pi_model = catalog["pi"]["models"][0]["id"]
-        print("First pi model offered", pi_model)
+        print("PASS  five catalogs arrived before pi finished, first pi model offered", pi_model)
         rows = event("koalas")["koalas"]
         assert {r["target"]["pane"] for r in rows} == {pane, other}, rows
         live, = [r["target"] for r in rows if r["current"]]

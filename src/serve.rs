@@ -145,8 +145,7 @@ pub fn run_with_project(args: &[String], project: Option<std::path::PathBuf>) ->
     if sessions {
         s.phone_home();
         let tx = s.tx.clone();
-        // The picker authorizes a launch. Only offer the driver's refreshed catalog.
-        thread::spawn(move || { let _ = tx.send(Msg::Agents(agents::all())); });
+        thread::spawn(move || agents::discover(|list| { let _ = tx.send(Msg::Agents(list)); }));
     } else if s.phone_lease.is_none() { let _ = crate::hooks::ensure(); }
     let tx = s.tx.clone();
     thread::spawn(move || {

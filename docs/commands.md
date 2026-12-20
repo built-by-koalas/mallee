@@ -51,7 +51,7 @@ Everything mallee does from a shell. `mallee --help` prints the full list, and m
 
 ### A chat over SSH
 
-Run `mallee connect --koala --sessions` over SSH to browse the host’s running koalas. The first line must include `"connect":1`, `"koala":1` and `"sessions":true`. The stream includes `agents` with mallee’s installed flags, model IDs, labels and efforts, and `koalas` with the current desktop marker, agent, activity and waiting state. Only top-level orchestrators in the shared koala directory appear. Each has a `target` with pane, process ID, agent and conversation ID.
+Run `mallee connect --koala --sessions` over SSH to browse the host’s running koalas. The first line must include `"connect":1`, `"koala":1` and `"sessions":true`. The stream includes `agents` with mallee’s installed flags, model IDs, labels and efforts, and `koalas` with the current desktop marker, agent, activity and waiting state. Each `agents` event replaces the catalog. Installed agents appear with their defaults while providers return their model lists independently. Only top-level orchestrators in the shared koala directory appear. Each has a `target` with pane, process ID, agent and conversation ID.
 
 - Send `{"id":2,"method":"select","params":{"target":{"pane":"%3","pid":401,"agent":"claude","conv":"example"}}}` with the exact target from the list. This observes a desktop koala without taking its follower or sending any input. The iPhone selects the foreground desktop koala on the first list only.
 - Send `{"id":3,"method":"new","params":{"agent":"claude","model":"opus","effort":"medium"}}` to start a separate koala in the default checkout supplied by the SSH command. Use the IDs the host sent. An empty model or effort uses the agent’s default.
