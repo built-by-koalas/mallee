@@ -1366,58 +1366,7 @@ pub const READING: u16 = 100;
 /// Steps counted by kind, each its sign and a word: ≡ 1 read  ✎ 2 edited +7 −3
 /// $ 3 ran  ⌕ 2 searched  ◇ claude-in-chrome ×5; a tool of no kind here by its own name.
 fn counted(steps: &[&Turn]) -> Vec<Span<'static>> {
-    let mut kinds: Vec<(String, &str, &str, usize)> = Vec::new(); // (key, one, many, how many)
-    let (mut add, mut del, mut failed, mut thought, mut edits) = (0i64, 0i64, 0, false, false);
-    let mut count = |key: String, one: &'static str, many: &'static str| match kinds.iter_mut().find(|k| k.0 == key) {
-        Some(k) => k.3 += 1,
-        None => kinds.push((key, one, many, 1)),
-    };
-    for t in steps {
-        if t.kind == "thought" {
-            thought = true;
-            continue;
-        }
-        // what a tool showed (a browser's screenshot): counted, drawn only when the fold is opened
-        if t.kind == "image" {
-            count("showed".into(), "picture", "pictures");
-            continue;
-        }
-        if matches!(t.status.as_str(), "rejected" | "interrupted") {
-            count(t.status.clone(), "", "");
-            continue;
-        }
-        failed += usize::from(t.status == "error");
-        let verb = t.text.split(' ').next().unwrap_or("");
-        for w in t.text.split(' ') {
-            if let Some(n) = w.strip_prefix('+').and_then(|n| n.parse::<i64>().ok()) {
-                add += n;
-            } else if let Some(n) = w.strip_prefix('−').and_then(|n| n.parse::<i64>().ok()) {
-                del += n;
-            }
-        }
-        match verb {
-            "Read" => count("read".into(), "file", "files"),
-            "Edited" | "Wrote" | "Updated" | "Created" => {
-                edits |= matches!(verb, "Edited" | "Updated");
-                count("edited".into(), "file", "files")
-            }
-            "Ran" => count("ran".into(), "shell command", "shell commands"),
-            "Searched" | "Grep" | "Glob" => count("searched".into(), "time", "times"),
-            "Listed" => count("listed".into(), "folder", "folders"),
-            "Fetched" => count("fetched".into(), "page", "pages"),
-            "Used" => {
-                // "Used the skill mallee-sub" is the mallee-sub skill
-                if let Some(skill) = t.text.strip_prefix("Used the skill ") {
-                    count(format!("used the {} skill", skill.trim()), "", "")
-                } else {
-                    let what = t.text.rsplit(" of ").next().filter(|_| t.text.contains(" of ")).unwrap_or_else(|| t.text.trim_start_matches("Used ").split(' ').next().unwrap_or(""));
-                    count(format!("used {what}"), "", "")
-                }
-            }
-            "" => {}
-            other => count(format!("used {other}"), "", ""),
-        }
-    }
+    let transcript::ToolCounts { kinds, add, del, failed, thought, edits } = transcript::tool_counts(steps);
     let mut parts: Vec<Span<'static>> = Vec::new();
     let said = |text: String, style: Style, parts: &mut Vec<Span<'static>>| {
         if !parts.is_empty() {
@@ -1429,7 +1378,7 @@ fn counted(steps: &[&Turn]) -> Vec<Span<'static>> {
     if failed > 0 {
         said(format!("{failed} failed"), Style::new().fg(Color::Red), &mut parts);
     }
-    for (key, _, _, n) in &kinds {
+    for (key, n) in &kinds {
         if matches!(key.as_str(), "rejected" | "interrupted") {
             said(format!("{n} {key}"), Style::new().fg(Color::Yellow), &mut parts);
         }
@@ -1437,7 +1386,7 @@ fn counted(steps: &[&Turn]) -> Vec<Span<'static>> {
     if thought {
         said("∴ thought".into(), grey(), &mut parts);
     }
-    for (key, _, _, n) in &kinds {
+    for (key, n) in &kinds {
         let text = match key.as_str() {
             "read" => format!("≡ {n} read"),
             // files only written (made whole) say so; any edited among them, edited
@@ -2223,39 +2172,33 @@ fn expanded_step(style: Content<'_>, t: &Turn, output: Option<Output>, width: us
 /// green, hunks apart by ⋮; a patch of several files (codex's) names each.
 fn said_patch(patch: &str, width: usize, out: &mut Vec<Line<'static>>) {
     const MOST: usize = 24;
-    let (mut old, mut new, mut drawn, mut left, mut hunk) = (0u64, 0u64, 0usize, 0usize, false);
+    use transcript::PatchLine;
+    let (mut drawn, mut left) = (0, 0);
     let many = patch.lines().filter(|l| l.starts_with("*** ")).count() > 1;
-    // the widest number: the last line a hunk reaches (its start and count, less one)
-    let digits = patch.lines().filter_map(|l| l.strip_prefix("@@ -")).filter_map(|h| {
-        let (o, rest) = h.split_once(' ')?;
-        let n = |x: &str| x.split(',').map(|v| v.trim_start_matches('+').parse::<u64>().unwrap_or(0)).sum::<u64>().saturating_sub(1);
-        Some(n(o).max(n(rest.split_once(' ')?.0)).to_string().len() + 1)
-    }).max().unwrap_or(0);
+    let rows = transcript::patch_lines(patch);
+    let digits = rows.iter().filter_map(|r| match r {
+        PatchLine::Line { number, .. } => *number,
+        _ => None,
+    }).max().map_or(0, |n| n.to_string().len() + 1);
     let mut push = |line: Line<'static>, out: &mut Vec<Line<'static>>| {
         if drawn == MOST { left += 1 } else { drawn += 1; out.push(line) }
     };
-    for l in patch.lines() {
-        if let Some(file) = l.strip_prefix("*** ") {
-            hunk = false;
-            if many { push(Line::styled(format!("    {file}"), grey()), out); }
-            continue;
-        }
-        if let Some(h) = l.strip_prefix("@@") {
-            if hunk { push(Line::styled(format!("    {:>w$}", "⋮", w = digits.saturating_sub(1)), dim()), out); }
-            hunk = true;
-            if let Some((o, rest)) = h.strip_prefix(" -").and_then(|h| h.split_once(' ')) {
-                let start = |x: &str| x.split(',').next().and_then(|v| v.trim_start_matches('+').parse::<u64>().ok()).unwrap_or(1);
-                (old, new) = (start(o), start(rest));
+    for row in rows {
+        let (number, sign, body) = match row {
+            PatchLine::File(file) => {
+                if many { push(Line::styled(format!("    {file}"), grey()), out); }
+                continue;
             }
-            continue;
-        }
-        hunk = true;
-        let (sign, body) = l.split_at(l.char_indices().nth(1).map_or(l.len(), |(i, _)| i));
-        let n = match sign { "-" => { old += 1; old - 1 } "+" => { new += 1; new - 1 } _ => { old += 1; new += 1; new - 1 } };
+            PatchLine::Gap => {
+                push(Line::styled(format!("    {:>w$}", "⋮", w = digits.saturating_sub(1)), dim()), out);
+                continue;
+            }
+            PatchLine::Line { number, sign, body } => (number, sign, body),
+        };
         let style = match sign { "-" => Style::new().fg(Color::Red), "+" => Style::new().fg(Color::Green), _ => Style::new() };
         let mut body = body.replace('\t', "    ");
         body.retain(|c| !c.is_control());
-        let number = if digits > 0 { format!("{n:>w$} ", w = digits - 1) } else { String::new() };
+        let number = number.map_or_else(String::new, |n| format!("{n:>w$} ", w = digits - 1));
         // a long line wrapped under itself, as claude wraps it, not cut
         let room = width.saturating_sub(digits + 6).max(8);
         let chars: Vec<char> = body.chars().collect();

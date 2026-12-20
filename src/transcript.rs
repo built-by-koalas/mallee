@@ -1,5 +1,7 @@
 //! The parts of a conversation shared by the terminal and desktop, before line wrapping or styling.
 
+use crate::types::Turn;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Inline { Text, Code, Link }
 
@@ -77,4 +79,108 @@ pub fn dropped_image(text: &str) -> Option<String> {
         String::from_utf8(path).ok()?
     } else { t.replace("\\ ", " ") };
     (!path.contains('\n') && crate::readers::is_image(&path) && std::path::Path::new(&path).is_file()).then_some(path)
+}
+
+/// Counts in order of first use. Keep failures distinct even when a summary is clipped.
+pub struct ToolCounts {
+    pub kinds: Vec<(String, usize)>,
+    pub add: u64,
+    pub del: u64,
+    pub failed: usize,
+    pub thought: bool,
+    pub edits: bool,
+}
+
+pub fn tool_counts(steps: &[&Turn]) -> ToolCounts {
+    let mut kinds: Vec<(String, usize)> = Vec::new();
+    let (mut add, mut del, mut failed, mut thought, mut edits) = (0u64, 0u64, 0, false, false);
+    let mut count = |key: String| match kinds.iter_mut().find(|k| k.0 == key) {
+        Some(k) => k.1 += 1,
+        None => kinds.push((key, 1)),
+    };
+    for t in steps {
+        if t.kind == "thought" {
+            thought = true;
+            continue;
+        }
+        // what a tool showed (a browser's screenshot): counted, drawn only when the fold is opened
+        if t.kind == "image" {
+            count("showed".into());
+            continue;
+        }
+        if matches!(t.status.as_str(), "rejected" | "interrupted") {
+            count(t.status.clone());
+            continue;
+        }
+        failed += usize::from(t.status == "error");
+        let verb = t.text.split(' ').next().unwrap_or("");
+        for w in t.text.split(' ') {
+            if let Some(n) = w.strip_prefix('+').and_then(|n| n.parse::<u64>().ok()) {
+                add = add.saturating_add(n);
+            } else if let Some(n) = w.strip_prefix('−').and_then(|n| n.parse::<u64>().ok()) {
+                del = del.saturating_add(n);
+            }
+        }
+        match verb {
+            "Read" => count("read".into()),
+            "Edited" | "Wrote" | "Updated" | "Created" => {
+                edits |= matches!(verb, "Edited" | "Updated");
+                count("edited".into())
+            }
+            "Ran" => count("ran".into()),
+            "Searched" | "Grep" | "Glob" => count("searched".into()),
+            "Listed" => count("listed".into()),
+            "Fetched" => count("fetched".into()),
+            "Used" => {
+                // "Used the skill mallee-sub" is the mallee-sub skill
+                if let Some(skill) = t.text.strip_prefix("Used the skill ") {
+                    count(format!("used the {} skill", skill.trim()))
+                } else {
+                    let what = t.text.rsplit(" of ").next().filter(|_| t.text.contains(" of ")).unwrap_or_else(|| t.text.trim_start_matches("Used ").split(' ').next().unwrap_or(""));
+                    count(format!("used {what}"))
+                }
+            }
+            "" => {}
+            other => count(format!("used {other}")),
+        }
+    }
+    ToolCounts { kinds, add, del, failed, thought, edits }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum PatchLine<'a> {
+    File(&'a str),
+    Gap,
+    Line { number: Option<u64>, sign: &'a str, body: &'a str },
+}
+
+/// Claude supplies hunk offsets. Codex supplies file names and often no offsets.
+pub fn patch_lines(patch: &str) -> Vec<PatchLine<'_>> {
+    let mut rows = Vec::new();
+    let mut offsets = None;
+    let mut hunk = false;
+    for line in patch.lines() {
+        if let Some(file) = line.strip_prefix("*** ") {
+            rows.push(PatchLine::File(file));
+            offsets = None;
+            hunk = false;
+        } else if let Some(header) = line.strip_prefix("@@") {
+            if hunk { rows.push(PatchLine::Gap); }
+            hunk = true;
+            let mut fields = header.split_whitespace();
+            let mut start = |sign| fields.next()?.strip_prefix(sign)?.split(',').next()?.parse::<u64>().ok();
+            offsets = start('-').zip(start('+'));
+        } else {
+            hunk = true;
+            let (sign, body) = if line.starts_with(['-', '+', ' ']) { line.split_at(1) } else { ("", line) };
+            let number = offsets.as_mut().map(|(old, new)| {
+                let n = if sign == "-" { *old } else { *new };
+                if sign != "+" { *old = old.saturating_add(1); }
+                if sign != "-" { *new = new.saturating_add(1); }
+                n
+            });
+            rows.push(PatchLine::Line { number, sign, body });
+        }
+    }
+    rows
 }
