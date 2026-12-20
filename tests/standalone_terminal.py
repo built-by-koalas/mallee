@@ -3,7 +3,21 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
-from tui_terminal import BIN, environment
+from tui_terminal import BIN, environment, isolated, prepare
+
+
+def failed_sub(root):
+    home, repo, _, claude = prepare(root)
+    for agent, flags in ((claude, []), (claude, ["--headless"]), (home / "bin/codex", [])):
+        # Claude fails after a banner. Codex fails while Mallee checks for a late question.
+        banner = "starting" if agent == claude else "? for shortcuts"
+        agent.write_text(f'#!/bin/sh\necho "{banner}"\nsleep 1\nexit 23\n')
+        agent.chmod(0o700)
+        result = subprocess.run([BIN, "sub", "start", agent.name, *flags, "task"], cwd=repo, env=environment(home),
+                                capture_output=True, text=True, timeout=10)
+        assert result.returncode and "ended as it started" in result.stderr, result
+        assert "started on its task" not in result.stdout, result
+    print("PASS  failed starts for command-line, headless and typed tasks")
 
 
 def wait_for(read, expected):
@@ -339,5 +353,6 @@ def exercise(root):
             subprocess.run(["tmux", "-S", str(socket), "kill-server"], env=env, capture_output=True)
 
 
+isolated(failed_sub)
 with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
     exercise(Path(tmp).resolve())
