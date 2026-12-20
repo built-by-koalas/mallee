@@ -143,7 +143,7 @@ fn logout_stops_a_slow_replay_before_the_next_unbuffered_event() {
     s.db()
         .execute_batch(
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<64)
-        INSERT INTO events SELECT 'l',i,'event-'||i,zeroblob(65536),'test' FROM n;",
+        INSERT INTO events SELECT 'l',i,'event-'||i,zeroblob(65536),lower(hex(zeroblob(32))) FROM n;",
         )
         .unwrap();
     let mut pipe = s.pipe();
@@ -247,7 +247,7 @@ fn native_keychain_cli_lifecycle() {
     let duplicate = cli(&["login", "ada", "--stdio"], b"");
     assert!(!duplicate.status.success());
     assert!(String::from_utf8_lossy(&duplicate.stderr).contains("already signed in"));
-    let wrong = cli(&["logout", "--stdio"], b"{\"relay\":2,\"origin\":\"00000000000000000000000000000000\"}\n");
+    let wrong = cli(&["logout", "--stdio"], b"{\"relay\":3,\"origin\":\"00000000000000000000000000000000\"}\n");
     assert!(!wrong.status.success() && wrong.stdout.is_empty());
     assert_eq!(whoami().stdout, b"ada\n");
     let db = Connection::open(dir.join("mallee/relay/relay.db")).unwrap();

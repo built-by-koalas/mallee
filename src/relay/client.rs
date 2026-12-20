@@ -10,6 +10,11 @@ use std::io::{self, BufRead, BufReader, IsTerminal, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+const OUTBOX: &str = "CREATE TABLE outbox(
+    ticket INTEGER PRIMARY KEY, log TEXT NOT NULL, id TEXT NOT NULL, body BLOB NOT NULL, UNIQUE(log, id)
+);
+CREATE INDEX outbox_fifo ON outbox(log, ticket);";
+
 const DENIED: &str = "relay session refused or expired; run mallee relay login";
 
 #[derive(Debug)]
@@ -109,8 +114,17 @@ impl Session {
     }
 
     pub fn read(&self, root: &Path, log: &str, out: &mut impl Write) -> Result<(), String> {
+        let name = self.copy_name(log)?;
+        match super::directory(root, false).and_then(|_| root.join("relay").join(name).symlink_metadata()) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return send(out, &Reply::End { log: log.into(), seq: 0 });
+            }
+            Err(e) => return Err(e.to_string()),
+            Ok(metadata) if !metadata.is_file() => return Err("expected a regular relay client database".into()),
+            Ok(_) => {}
+        }
         super::replay(
-            &self.client(root)?,
+            &self.client(root, log)?,
             log.into(),
             0,
             None,
@@ -121,28 +135,39 @@ impl Session {
         )
     }
 
-    fn client(&self, root: &Path) -> Result<Connection, String> {
+    fn copy_name(&self, log: &str) -> Result<String, String> {
         if !self.active() || !hex(&self.origin, 32) || !hex(&self.user.account, 32) {
             return Err(DENIED.into());
         }
+        if !valid(log) {
+            return Err("invalid relay log ID".into());
+        }
         // Never adopt pre-login client.db or another account's unsent data.
-        let db = open(root, &format!("client-{}-{}.db", self.origin, self.user.account))?;
-        db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS outbox(
-        ticket INTEGER PRIMARY KEY, log TEXT NOT NULL, id TEXT NOT NULL, body BLOB NOT NULL, UNIQUE(log, id)
-    );",
-        )
-        .map_err(|e| e.to_string())?;
+        Ok(format!("client-{}-{}.db", self.origin, self.user.account))
+    }
+
+    fn client(&self, root: &Path, log: &str) -> Result<Connection, String> {
+        let db = open(root, &self.copy_name(log)?, OUTBOX)?;
+        // Positive unique sequences make count == max equivalent to a complete prefix.
+        let gap: bool = db
+            .query_row("SELECT count(*) <> coalesce(max(seq), 0) FROM events WHERE log=?1", [log], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        if gap {
+            return Err(format!("gap in local relay log {log}. Preserve the database and restore a complete copy"));
+        }
         Ok(db)
     }
 
     pub fn queue(&self, root: &Path, log: &str, id: &str, input: impl Read) -> Result<(), String> {
+        if !valid(id) {
+            return Err("invalid relay event ID".into());
+        }
         let mut body = Vec::new();
         input.take(MAX_BODY as u64 + 1).read_to_end(&mut body).map_err(|e| e.to_string())?;
         if body.len() > MAX_BODY {
             return Err("relay body exceeds 64 KiB".into());
         }
-        let mut db = self.client(root)?;
+        let mut db = self.client(root, log)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
         if !known(&tx, log, id, &body)? {
             tx.execute("INSERT INTO outbox(log, id, body) VALUES (?1, ?2, ?3)", params![log, id, body])
@@ -159,43 +184,66 @@ impl Session {
         out: &mut impl Write,
     ) -> Result<(), SyncError> {
         self.resume(input, out)?;
-        let mut db = self.client(root)?;
+        let mut db = self.client(root, log)?;
         // Learn what committed before a lost receipt, then send the oldest remaining item.
         let mut after = head(&db, log).map_err(|e| e.to_string())?;
         after = catch_up(&mut db, log, after, None, input, out)?;
         loop {
-            let next: Option<(String, Vec<u8>)> = db
-                .query_row("SELECT id, body FROM outbox WHERE log = ?1 ORDER BY ticket LIMIT 1", [log], |r| {
-                    Ok((r.get(0)?, r.get(1)?))
-                })
+            // The prefix and the next draft must come from one SQLite snapshot.
+            let next = db
+                .query_row(
+                    "SELECT id, body, (SELECT coalesce(max(seq),0) FROM events WHERE log=?1),
+                    EXISTS(SELECT 1 FROM events WHERE log=?1 AND id=o.id)
+                 FROM outbox o WHERE log = ?1 ORDER BY ticket LIMIT 1",
+                    [log],
+                    |r| Ok(Draft { id: r.get(0)?, body: r.get(1)?, current: r.get(2)?, conflict: r.get(3)? }),
+                )
                 .optional()
                 .map_err(|e| e.to_string())?;
-            let Some((id, body)) = next else { return Ok(()) };
-            send(out, &Request::Append { log: log.into(), id: id.clone(), body: STANDARD.encode(body) })?;
+            let Some(Draft { id, body, current, conflict: blocked }) = next else { return Ok(()) };
+            if current < after {
+                return Err("local relay history changed during sync".into());
+            }
+            if current > after {
+                after = catch_up(&mut db, log, current, None, input, out)?;
+                continue;
+            }
+            if blocked {
+                return Err(conflict(log, &id).into());
+            }
+            send(out, &Request::Append { log: log.into(), id: id.clone(), body: STANDARD.encode(&body) })?;
             let seq = match receive(input)? {
                 Reply::Stored { log: name, id: stored, seq } if name == log && stored == id && seq > after => seq,
                 Reply::Unauthorized => return Err(SyncError::Refused),
-                Reply::Conflict => return Err("relay event ID already used for different bytes".into()),
+                Reply::Conflict => {
+                    catch_up(&mut db, log, after, None, input, out)?;
+                    return Err(conflict(log, &id).into());
+                }
                 _ => return Err("unexpected relay receipt".into()),
             };
             // Other clients may have appended between our read and our write.
-            after = catch_up(&mut db, log, after, Some((seq, &id)), input, out)?;
+            after = catch_up(&mut db, log, after, Some(Event { seq, id, body }), input, out)?;
         }
     }
+}
+
+fn conflict(log: &str, id: &str) -> String {
+    format!("relay log {log:?}, event {id:?} has different bytes. Any pending draft was retained")
 }
 
 fn known(db: &Connection, log: &str, id: &str, body: &[u8]) -> Result<bool, String> {
     let same: Option<bool> = db
         .query_row(
-            "SELECT body = ?3 FROM outbox WHERE log = ?1 AND id = ?2
-         UNION ALL SELECT body = ?3 FROM events WHERE log = ?1 AND id = ?2",
+            "SELECT min(same) FROM (
+                SELECT body = ?3 AS same FROM outbox WHERE log = ?1 AND id = ?2
+                UNION ALL SELECT body = ?3 FROM events WHERE log = ?1 AND id = ?2
+            )",
             params![log, id, body],
             |r| r.get(0),
         )
-        .optional()
         .map_err(|e| e.to_string())?;
     match same {
-        Some(false) => Err("different bytes for the same relay event ID".into()),
+        Some(false) => Err(conflict(log, id)),
         _ => Ok(same.is_some()),
     }
 }
@@ -205,13 +253,25 @@ fn receive<T: serde::de::DeserializeOwned>(input: &mut impl BufRead) -> Result<T
     frame(&bytes).ok_or_else(|| "invalid relay response".into())
 }
 
-fn remember(db: &mut Connection, log: &str, id: &str, seq: i64, body: &[u8]) -> Result<(), String> {
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
-    known(&tx, log, id, body)?;
-    if record(&tx, log, id, body).map_err(|e| e.to_string())? != Some(seq) {
-        return Err("inconsistent relay sequence".into());
+struct Event {
+    seq: i64,
+    id: String,
+    body: Vec<u8>,
+}
+
+fn remember(db: &mut Connection, log: &str, events: &[Event]) -> Result<(), String> {
+    if events.is_empty() {
+        return Ok(());
     }
-    tx.execute("DELETE FROM outbox WHERE log = ?1 AND id = ?2", params![log, id]).map_err(|e| e.to_string())?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+    for Event { id, seq, body } in events {
+        if record(&tx, log, id, body).map_err(|e| e.to_string())? != Some(*seq) {
+            return Err("inconsistent relay sequence".into());
+        }
+        // Another writer can claim a pending ID. Keep its log entry and preserve our different draft.
+        tx.execute("DELETE FROM outbox WHERE log = ?1 AND id = ?2 AND body = ?3", params![log, id, body])
+            .map_err(|e| e.to_string())?;
+    }
     tx.commit().map_err(|e| e.to_string())
 }
 
@@ -219,33 +279,59 @@ fn catch_up(
     db: &mut Connection,
     log: &str,
     mut after: i64,
-    receipt: Option<(i64, &str)>,
+    receipt: Option<Event>,
     input: &mut impl BufRead,
     out: &mut impl Write,
 ) -> Result<i64, SyncError> {
     let checkpoint = checkpoint(db, log, after).map_err(|e| e.to_string())?;
     send(out, &Request::Read { log: log.into(), after, checkpoint })?;
+    // Bound the buffer to 4 MiB of bodies. Never wait on a remote peer with a SQLite lock.
+    let mut batch = Vec::new();
     loop {
-        match receive(input)? {
-            Reply::Event { log: name, id, seq, body } if name == log && valid(&id) && seq == after + 1 => {
-                if let Some((at, expected)) = receipt
-                    && (seq == at) != (id == expected)
+        let incoming = line(input);
+        let Ok(Some(bytes)) = incoming else {
+            // A torn final frame must not erase the complete prefix received before it.
+            remember(db, log, &batch)?;
+            return Err(incoming.err().unwrap_or_else(|| "relay disconnected".into()).into());
+        };
+        let reply = frame(&bytes).ok_or("invalid relay response")?;
+        let Reply::Event { log: name, id, seq, body } = reply else {
+            return match reply {
+                Reply::End { log: name, seq }
+                    if name == log && seq == after && receipt.is_none_or(|e| e.seq <= seq) =>
                 {
-                    return Err("receipt does not match relay replay".into());
+                    remember(db, log, &batch)?;
+                    Ok(seq)
                 }
-                let body = decode(&body).ok_or("invalid relay body")?;
-                remember(db, log, &id, seq, &body)?;
-                after = seq;
-            }
-            Reply::End { log: name, seq } if name == log && seq == after && receipt.is_none_or(|(at, _)| at <= seq) => {
-                return Ok(seq);
-            }
-            Reply::Unauthorized => return Err(SyncError::Refused),
-            Reply::Ahead => return Err("relay is behind the local copy".into()),
-            Reply::Diverged => return Err("relay history differs from the local copy".into()),
-            _ => return Err("unexpected event or gap in relay replay".into()),
+                Reply::Unauthorized => Err(SyncError::Refused),
+                Reply::Ahead => Err("relay is behind the local copy".into()),
+                Reply::Diverged => Err("relay history differs from the local copy".into()),
+                _ => Err("unexpected event or gap in relay replay".into()),
+            };
+        };
+        if name != log || !valid(&id) || after.checked_add(1) != Some(seq) {
+            return Err("unexpected event or gap in relay replay".into());
+        }
+        let body = decode(&body).ok_or("invalid relay body")?;
+        if let Some(sent) = &receipt
+            && ((seq == sent.seq) != (id == sent.id) || seq == sent.seq && body != sent.body)
+        {
+            return Err("receipt does not match relay replay".into());
+        }
+        batch.push(Event { seq, id, body });
+        after = seq;
+        if batch.len() == 64 {
+            remember(db, log, &batch)?;
+            batch.clear();
         }
     }
+}
+
+struct Draft {
+    id: String,
+    body: Vec<u8>,
+    current: i64,
+    conflict: bool,
 }
 
 fn password(name: &str, from_stdin: bool) -> Result<String, String> {

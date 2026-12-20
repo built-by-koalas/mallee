@@ -143,7 +143,12 @@ Add `--worktree <branch>` to `sub start` to give the sub its own worktree, and `
 
 `mallee relay serve --stdio` opens an experimental event log in
 `$XDG_DATA_HOME/mallee/relay/relay.db` (default `~/.local/share/mallee/relay/relay.db`).
-The relay requires a private `relay/` directory (mode 0700) and creates it on first use.
+The relay creates a private `relay/` directory on first use. It must be owned by the
+effective user with mode 0700. Use a trusted data root on a local filesystem that supports
+SQLite WAL. Startup refuses a linked `mallee/` or `relay/` directory and verifies WAL mode.
+The parent `mallee/` must have the same owner and cannot be group- or world-writable.
+Storage schema 2 uses full SHA-256 checkpoints. A different version or an unversioned,
+nonempty database is refused. Keep the old store and use a fresh data directory for this pilot.
 **Use synthetic data only.** All signed-in accounts on a relay can access every log.
 The server stores the bytes you submit. Content encryption and thread permissions come later.
 Anyone with shell access as the service user can read its files, so use a dedicated user
@@ -178,7 +183,7 @@ of each random 256-bit token and checks expiry and revocation even on an open co
 
 ### Stdio protocol
 
-The greeting is `{"relay":2,"origin":"<32 lowercase hex digits>"}`. Send one JSON object per
+The greeting is `{"relay":3,"origin":"<32 lowercase hex digits>"}`. Send one JSON object per
 line and read its full reply before sending another. Log and event IDs are 1–128 visible ASCII
 characters without spaces. The body is standard base64 for up to 64 KiB of arbitrary bytes.
 Each line including its newline fits in 96 KiB.
@@ -198,17 +203,20 @@ A refused login also returns `unauthorized`. Wait a minute after `limited`.
 Malformed frames return `invalid` and can clear the binding. A torn or oversized line closes the connection.
 
 For a nonzero cursor, a read may include the `checkpoint` of the events through that cursor.
-A mismatch returns `{"op":"diverged"}` before replay. Each checkpoint is the first 16 bytes
-of SHA-256 in lowercase hex over the previous checkpoint's ASCII text (empty at the start),
-a zero byte, the ID, a zero byte and the raw body. This catches an accidental rollback followed
-by new writes. It cannot authenticate a relay.
+Only omission skips the check. Explicit null, a checkpoint at zero and anything other than
+64 lowercase hexadecimal digits return `invalid`. A mismatch returns `diverged` before replay.
+Compute SHA-256 over the ASCII string `mallee-relay-checkpoint-v1`, the log ID, the previous
+checkpoint as lowercase hex (empty at the start), the event ID and the raw body, in that
+order with one zero byte between fields. This detects accidental changes to the log prefix.
+It cannot authenticate the relay.
 
 ### Offline clients
 
 Each machine keeps a separate `client-<origin>-<account>.db` per identity. The old unscoped
 `client.db` stays untouched. Offline commands require an unexpired local session. A remote
 revocation takes effect locally on the next contact. Logout leaves the local copy and outbox
-in place for the same account. Use a stable, unique ID for each post. The CLI reserves
+in place for the same account. Reading a missing copy returns an empty log without creating
+a database. Use a stable, unique ID for each post. The CLI reserves
 `-h` and `--help` for help.
 
 | Command | Does |
@@ -218,11 +226,15 @@ in place for the same account. Use a stable, unique ID for each post. The CLI re
 | `mallee relay read <log>` | Read the committed local copy offline as `event` and `end` lines. Pending posts have no sequence yet. |
 
 Sync checks the greeting before sending. It removes a queued post in the same transaction
-that saves its matching replay. After an interruption, the next sync resumes at the last
-contiguous local sequence, checking the history there before sending. A gap, different
-history or shorter relay log stops sync. Keep the database and check the relay before retrying.
-An ID conflict leaves the post queued and blocks later sends on that log. There is no command
-to discard pending data. Use fresh log and event IDs for the next experiment.
+that saves its matching replay. It commits at most 64 replay events together, without
+holding a database lock while waiting for the next frame. After an interruption, resume at the last
+contiguous local sequence. If a concurrent sync advances the local copy, verify its new
+checkpoint before publishing the next draft. A gap, different history or shorter relay log
+stops sync. Keep the database and check the relay before retrying.
+If a peer has committed the same ID with different bytes, sync saves the relay's copy,
+retains the draft and reports the log and ID. Later sends stay behind that draft in FIFO
+order. Sync still fetches new events before reporting the conflict, so offline reads show
+the committed history. There is no discard command. Use fresh random event IDs.
 
 Try both ends locally with disposable credentials. To try SSH, replace just the server
 command before `<"$d/requests"` with `ssh -T host mallee relay serve --stdio` on a private

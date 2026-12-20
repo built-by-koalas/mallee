@@ -32,7 +32,7 @@ fn raw(data: &Path, input: &str) -> Vec<Value> {
     let text = String::from_utf8(result.stdout).unwrap();
     let mut lines = text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap());
     let hello = lines.next().unwrap();
-    assert_eq!(hello["relay"], 2);
+    assert_eq!(hello["relay"], 3);
     assert_eq!(hello["origin"].as_str().unwrap().len(), 32);
     lines.collect()
 }
@@ -98,10 +98,14 @@ impl Client {
         self.session.queue(self.root(), "l", id, body)
     }
 
-    // Send a scripted suffix after a matching handshake. Never include the whoami token in an assertion.
     fn scripted(&self, log: &str, tail: &[u8]) -> (bool, Vec<Value>) {
+        let (result, requests) = self.scripted_result(log, tail);
+        (result.is_ok(), requests)
+    }
+    // Send a scripted suffix after a matching handshake. Never include the whoami token in an assertion.
+    fn scripted_result(&self, log: &str, tail: &[u8]) -> (Result<(), mallee::relay::client::SyncError>, Vec<Value>) {
         let key = self.credentials();
-        let hello = json!({"relay":2,"origin":key["origin"]});
+        let hello = json!({"relay":3,"origin":key["origin"]});
         let user = json!({"op":"identity","user":key["user"]});
         let mut input = format!("{hello}\n{user}\n").into_bytes();
         input.extend_from_slice(tail);
@@ -110,7 +114,7 @@ impl Client {
         let lines = String::from_utf8(out).unwrap();
         let mut requests = lines.lines().map(|line| serde_json::from_str::<Value>(line).unwrap());
         assert_eq!(requests.next().unwrap()["op"], "whoami");
-        (result.is_ok(), requests.collect())
+        (result, requests.collect())
     }
 }
 
@@ -138,6 +142,14 @@ impl Server {
     }
     fn register(&self, name: &str) -> Client {
         Self::signup(self.path(), name)
+    }
+    fn snapshot(&self) -> Self {
+        use std::os::unix::fs::DirBuilderExt;
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("mallee/relay");
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&store).unwrap();
+        self.db().execute("VACUUM INTO ?1", [store.join("relay.db").to_str().unwrap()]).unwrap();
+        Self { ada: Client::login(dir.path(), "ada"), dir }
     }
     fn pipe(&self) -> Pipe {
         let mut pipe = Pipe::open(self.path());
@@ -192,8 +204,8 @@ fn log_orders_binary_events_and_retries_by_id_across_restarts() {
     let retry = r#"{"op":"append","log":"a","id":"z","body":"AP8K"}
 {"op":"append","log":"a","id":"z","body":"AA=="}
 {"op":"append","log":"a","id":"a","body":"AA=="}
-{"op":"read","log":"a","after":1,"checkpoint":"90919a208b1c2a9159471f3f7da82359"}
-{"op":"read","log":"a","after":1,"checkpoint":"00000000000000000000000000000000"}
+{"op":"read","log":"a","after":1,"checkpoint":"34069cedf4dd9d6e31117b04022e1f48e7146968d213c95303cade41d1c05e32"}
+{"op":"read","log":"a","after":1,"checkpoint":"0000000000000000000000000000000000000000000000000000000000000000"}
 {"op":"read","log":"b","after":1}
 {"op":"read","log":"b","after":2}
 "#;
@@ -301,7 +313,7 @@ fn malformed_requests_do_not_change_the_log() {
 {"op":"append","log":"l","id":"a","seq":2,"body":""}
 {"op":"append","log":"l","id":"a","id":"b","body":""}
 {"op":"read","log":"l","after":-1}
-{"op":"read","log":"l","after":0,"checkpoint":"00000000000000000000000000000000"}
+{"op":"read","log":"l","after":0,"checkpoint":"0000000000000000000000000000000000000000000000000000000000000000"}
 {"op":"read","log":"l","after":0}
 "#;
     for line in input.lines().take(7) {
@@ -403,7 +415,7 @@ fn two_clients_converge_after_offline_posts_and_restart() {
     assert_eq!(requests.len(), 1);
     let request = &requests[0];
     assert_eq!(request["after"], 4);
-    assert_eq!(request["checkpoint"].as_str().unwrap().len(), 32);
+    assert_eq!(request["checkpoint"].as_str().unwrap().len(), 64);
 }
 
 #[test]
@@ -441,12 +453,7 @@ fn retry_a_lost_append_then_recover_a_lost_receipt_and_a_torn_replay() {
 #[test]
 fn a_restored_relay_cannot_splice_a_different_history_onto_the_copy() {
     let original = &Server::new();
-    let dir = tempfile::tempdir().unwrap();
-    let store = dir.path().join("mallee/relay");
-    use std::os::unix::fs::DirBuilderExt;
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&store).unwrap();
-    original.db().execute("VACUUM INTO ?1", [store.join("relay.db").to_str().unwrap()]).unwrap();
-    let restored = &Server { ada: Client::login(dir.path(), "ada"), dir };
+    let restored = &original.snapshot();
     let data = &original.ada;
     queue(data, "first", b"x");
     queue(data, "same", b"s");
@@ -476,7 +483,12 @@ fn an_invalid_peer_cannot_advance_the_cursor_or_erase_the_queue() {
     let server = &Server::new();
     let data = &server.ada;
     queue(data, "mine", b"x");
-    for hello in ["{\"relay\":1}\n", "[1]\n", "{\"relay\":2,\"origin\":\"00000000000000000000000000000000\"}\n"] {
+    for hello in [
+        "{\"relay\":1}\n",
+        "[1]\n",
+        "{\"relay\":2}\n",
+        "{\"relay\":3,\"origin\":\"00000000000000000000000000000000\"}\n",
+    ] {
         let mut out = vec![];
         assert!(data.session.sync(data.root(), "l", &mut hello.as_bytes(), &mut out).is_err() && out.is_empty());
     }
@@ -486,7 +498,10 @@ fn an_invalid_peer_cannot_advance_the_cursor_or_erase_the_queue() {
         r#"{"op":"event","log":"l","seq":1,"id":"other","body":"?!"}"#,
         r#"{"op":"event","log":"l","seq":2,"id":"mine","body":"eA=="}"#,
         r#"{"op":"event","log":"else","seq":1,"id":"mine","body":"eA=="}"#,
-        r#"{"op":"event","log":"l","seq":1,"id":"mine","body":"AA=="}"#,
+        r#"{"op":"end","log":"l","seq":0}
+{"op":"stored","log":"l","seq":1,"id":"mine"}
+{"op":"event","log":"l","seq":1,"id":"mine","body":"AA=="}
+{"op":"end","log":"l","seq":1}"#,
         r#"{"op":"end","log":"l","seq":10}"#,
         r#"{"op":"end","log":"l","seq":0}
 {"op":"stored","log":"l","seq":2,"id":"mine"}
@@ -501,7 +516,6 @@ fn an_invalid_peer_cannot_advance_the_cursor_or_erase_the_queue() {
         assert_eq!(read(data), [json!({"op":"end","log":"l","seq":0})]);
     }
     for receipt in [
-        r#"{"op":"conflict"}"#,
         r#"{"op":"invalid"}"#,
         r#"{"op":"stored","log":"other","seq":1,"id":"mine"}"#,
         r#"{"op":"stored","log":"l","seq":1,"id":"other"}"#,
@@ -546,3 +560,9 @@ fn a_receipt_does_not_skip_an_intervening_event_or_drain_another_log() {
     let (_, sent) = data.scripted("other", b"{\"op\":\"end\",\"log\":\"other\",\"seq\":0}\n");
     assert_eq!(sent.last().unwrap(), &json!({"op":"append","log":"other","id":"mine","body":"eQ=="}));
 }
+
+#[path = "relay/store.rs"]
+mod store;
+
+#[path = "relay/outbox.rs"]
+mod outbox;

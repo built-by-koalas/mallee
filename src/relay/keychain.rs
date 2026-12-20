@@ -83,12 +83,12 @@ fn stored(key: &str) -> Result<Option<Session>, String> {
 }
 
 pub(super) fn load(root: &Path) -> Result<Session, String> {
-    let _dir = super::directory(root)?;
+    let _dir = super::directory(root, true).map_err(|e| e.to_string())?;
     stored(&slot(root)?)?.ok_or_else(|| MISSING.into())
 }
 
 pub(super) fn available(root: &Path) -> Result<String, String> {
-    let _dir = super::directory(root)?;
+    let _dir = super::directory(root, true).map_err(|e| e.to_string())?;
     let key = slot(root)?;
     if stored(&key)?.is_some_and(|old| old.active()) {
         return Err("already signed in. Run mallee relay logout first, or logout --local if the relay is gone".into());
@@ -97,14 +97,14 @@ pub(super) fn available(root: &Path) -> Result<String, String> {
 }
 
 pub(super) fn save(root: &Path, session: &Session) -> Result<(), String> {
-    let dir = super::directory(root)?;
+    let dir = super::directory(root, true).map_err(|e| e.to_string())?;
     dir.lock().map_err(|e| e.to_string())?;
     os::save(&available(root)?, &serde_json::to_vec(session).map_err(|_| FAILED)?)
 }
 
 // A delayed logout response must not remove a newer login.
 pub(super) fn forget(root: &Path, session: Option<&Session>) -> Result<(), String> {
-    let dir = super::directory(root)?;
+    let dir = super::directory(root, true).map_err(|e| e.to_string())?;
     dir.lock().map_err(|e| e.to_string())?;
     let key = slot(root)?;
     if session.is_none() || stored(&key)?.as_ref() == session {

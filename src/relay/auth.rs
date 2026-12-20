@@ -18,24 +18,15 @@ pub(super) struct Identity {
 
 pub(super) type Binding = Option<[u8; 32]>;
 
-pub(super) fn init(db: &mut Connection) -> rusqlite::Result<String> {
-    db.pragma_update(None, "foreign_keys", true)?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS relay(id INTEGER PRIMARY KEY CHECK(id=1), origin TEXT NOT NULL);
-         INSERT OR IGNORE INTO relay VALUES (1, lower(hex(randomblob(16))));
-         CREATE TABLE IF NOT EXISTS accounts(
+pub(super) const SCHEMA: &str = "CREATE TABLE relay(id INTEGER PRIMARY KEY CHECK(id=1), origin TEXT NOT NULL);
+         INSERT INTO relay VALUES (1, lower(hex(randomblob(16))));
+         CREATE TABLE accounts(
             id TEXT PRIMARY KEY NOT NULL, name TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL
          );
-         CREATE TABLE IF NOT EXISTS sessions(
+         CREATE TABLE sessions(
             digest BLOB PRIMARY KEY NOT NULL, account TEXT NOT NULL REFERENCES accounts(id), expires INTEGER NOT NULL
          );
-         CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY NOT NULL, until INTEGER NOT NULL, count INTEGER NOT NULL);",
-    )?;
-    let origin = tx.query_row("SELECT origin FROM relay WHERE id=1", [], |r| r.get(0))?;
-    tx.commit()?;
-    Ok(origin)
-}
+         CREATE TABLE attempts(bucket TEXT PRIMARY KEY NOT NULL, until INTEGER NOT NULL, count INTEGER NOT NULL);";
 
 pub(super) fn name_ok(name: &str) -> bool {
     (1..=32).contains(&name.len())
