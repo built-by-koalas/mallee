@@ -37,7 +37,7 @@ struct Machine: Codable, Equatable {
 }
 
 enum Effort: String, CaseIterable, Codable {
-    case low, medium, high, max
+    case low, medium, high, xhigh, max
 }
 
 enum ConnectionError: LocalizedError, Equatable {

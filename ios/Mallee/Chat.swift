@@ -14,7 +14,7 @@ final class Chat {
     private(set) var projects: [String] = []
     private(set) var effort: Effort = .medium
     private(set) var sending: String?
-    private(set) var answering = false
+    private(set) var answeredInbox: InboxAnswer?
     var draft = ""
     var notice: String?
 
@@ -23,8 +23,9 @@ final class Chat {
     private var requestID = 0
     private var requests: [Int: Method] = [:]
     private var writtenAnswer: String?
+    private var answeredQuestion: Question?
     private var greeted = false
-    private var rejoining = false
+    private var rejoining: [String: String]?
     private var fresh = false
     private let defaults: UserDefaults
 
@@ -41,7 +42,12 @@ final class Chat {
     }
 
     var pending: String? { sending ?? session?.pending }
-    var empty: Bool { transcript.turns.isEmpty && pending == nil && !working && session?.asks == nil }
+    var answering: Bool {
+        answeredQuestion != nil || requests.values.contains(.answer) || requests.values.contains(.inboxAnswer)
+    }
+    var empty: Bool {
+        transcript.turns.isEmpty && pending == nil && !working && session?.asks == nil && session?.sign_in != true
+    }
     var windows: [Worktree.Window] { worktrees.flatMap(\.windows) }
     var mentions: [String] {
         let names = windows.map(\.label) + machines + worktrees.map(\.name) + projects.map { URL(filePath: $0).lastPathComponent }
@@ -70,10 +76,10 @@ final class Chat {
         greeted = false
         notice = nil
         verification = nil
-        rejoining = defaults.dictionary(forKey: "conversation") != nil
+        rejoining = defaults.dictionary(forKey: "conversation") as? [String: String]
         let connection = SSH()
         link = connection
-        let command = chosen.command(new: fresh || rejoining, effort: effort)
+        let command = chosen.command(new: fresh || rejoining != nil, effort: effort)
         listener = Task { [weak self] in
             do {
                 try await connection.run(chosen, command: command) { data in
@@ -108,13 +114,16 @@ final class Chat {
         session = nil
         requests.removeAll()
         writtenAnswer = nil
-        answering = false
+        answeredQuestion = nil
+        answeredInbox = nil
+        greeted = false
         recoverDraft()
     }
 
     func forget() {
         suspend()
         machine = nil
+        draft = ""
         defaults.removeObject(forKey: "machine")
         defaults.removeObject(forKey: "conversation")
         transcript = Transcript()
@@ -143,16 +152,20 @@ final class Chat {
         switch packet {
         case .opened:
             if let machine { defaults.set(try JSONEncoder().encode(machine), forKey: "machine") }
-            if rejoining, let target = defaults.dictionary(forKey: "conversation") as? [String: String] {
-                request(.reconnect, target)
-            }
+            if let rejoining { request(.reconnect, rejoining) }
         case .state(let state):
-            if rejoining && state.conv.isEmpty { return }
-            rejoining = false
+            if let rejoining {
+                if state.conv.isEmpty { return }
+                guard state.conv == rejoining["id"], state.pane == rejoining["pane"] else {
+                    throw ConnectionError.remote("The saved conversation changed. Start a new chat to continue.")
+                }
+                self.rejoining = nil
+            }
             connecting = false
             connected = true
             let previous = session
             session = state
+            if state.asks != answeredQuestion { answeredQuestion = nil }
             if previous?.pending != nil && state.pending == nil { sending = nil }
             if let selected = Effort(rawValue: state.effort) { effort = selected }
             if !state.conv.isEmpty && !state.pane.isEmpty && (state.conv != previous?.conv || state.pane != previous?.pane) {
@@ -167,11 +180,13 @@ final class Chat {
             if turn.kind == "asked" && turn.text == sending { sending = nil }
         case .inbox(let worktrees):
             self.worktrees = worktrees
+            if let answeredInbox, !current(answeredInbox) { self.answeredInbox = nil }
         case .reply(let id, let error):
             let method = requests.removeValue(forKey: id)
-            if method == .answer || method == .inboxAnswer { answering = false }
             if let error {
                 if method == .say { recoverDraft() }
+                if method == .answer { answeredQuestion = nil }
+                if method == .inboxAnswer { answeredInbox = nil }
                 if method == .reconnect { throw ConnectionError.remote(error) }
                 notice = error
             } else if method == .interrupt || (method == .say && sending?.first == "/") {
@@ -197,7 +212,7 @@ final class Chat {
                 notice = "Choose an answer first."
                 return
             }
-            answering = true
+            answeredQuestion = question
             writtenAnswer = draft
             request(.answer, Answer(question: question, text: text))
         } else {
@@ -209,18 +224,24 @@ final class Chat {
 
     func answer(_ question: Question, choices: [Int]) {
         guard connected, !answering, session?.asks == question else { return }
-        answering = true
+        answeredQuestion = question
         request(.answer, Answer(question: question, n: choices))
     }
 
     func answer(_ choice: InboxAnswer) {
-        guard connected, !answering else { return }
-        answering = true
+        guard connected, !answering, answeredInbox?.pane != choice.pane, current(choice) else { return }
+        answeredInbox = choice
         request(.inboxAnswer, choice)
     }
 
+    private func current(_ choice: InboxAnswer) -> Bool {
+        let tree = worktrees.first { $0.name == choice.worktree }
+        let item = tree?.windows.first { $0.pane == choice.pane }?.inbox
+        return item?.prompt == choice.prompt && item?.write_in != choice.n && choice.n > 0 && choice.n <= (item?.options.count ?? 0)
+    }
+
     func stop() {
-        guard working, session?.stopping != true else { return }
+        guard working, session?.stopping != true, !requests.values.contains(.interrupt) else { return }
         request(.interrupt, [String: String]())
     }
 

@@ -119,3 +119,62 @@ func packet(_ string: String) throws -> Packet {
         try lines.read(.init(string: "x\n")) { _ in }
     }
 }
+
+@Test func transcriptFoldsToolsAndKeepsTheQuestionWithItsAnswer() throws {
+    var transcript = Transcript()
+    func append(_ n: UInt64, _ kind: String, _ text: String, _ note: String = "", answer: String? = nil) {
+        transcript.update(Turn(n: n, kind: kind, text: text, status: "ok", at: "", note: note, answer: answer))
+    }
+    append(1, "asked", "Where are we?")
+    append(2, "tool", "Checked", "mallee machine list")
+    append(3, "tool", "Started", "mallee sub start claude --worktree review --on box task")
+    append(4, "thought", "Private reasoning")
+    append(5, "said", "One question")
+    append(6, "question", "Which platform?")
+    #expect(transcript.exchanges.first?.replies.map(\.text) == ["One question"])
+    append(6, "question", "Which platform?", answer: "iOS")
+    append(7, "answer", "iOS")
+    append(8, "asked", "What’s next?")
+    let exchanges = transcript.exchanges
+    #expect(exchanges.map(\.prompt) == ["Where are we?", "What’s next?"])
+    #expect(exchanges[0].checkedMachines(3) == "Checked 3 machines")
+    #expect(exchanges[0].steps.map(\.text) == ["Checked", "Started"])
+    #expect(exchanges[0].steps.last?.machine(in: []) == "box")
+    #expect(exchanges[0].replies.map(\.text) == ["One question", "Which platform?", "iOS"])
+    #expect(exchanges[1].steps.isEmpty)
+}
+
+@Test func githubPullCardsRetainTheSurroundingText() throws {
+    let url = "https://github.com/built-by-koalas/mallee/pull/50"
+    let pull = try #require(PullRequest("[Plans](\(url)) · CI passed"))
+    #expect(pull.title == "Plans" && pull.detail == "CI passed" && pull.number == "#50")
+    #expect(pull.url.absoluteString == url && pull.sentence == nil)
+    #expect(PullRequest("Review \(url) today.")?.sentence == "Review #50 today.")
+    #expect(PullRequest("See [the fix](\(url)).")?.sentence == "See the fix.")
+    #expect(PullRequest("https://github.com.invalid/a/b/pull/50") == nil)
+    #expect(PullRequest(url + "foo") == nil)
+    #expect(PullRequest("file:///tmp/review") == nil)
+}
+
+@MainActor @Test func staleInboxChoicesAndWriteInsNeverGoToTheTerminal() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let chat = Chat(defaults: defaults)
+    try chat.receive(packet(#"{"connect":1,"koala":1}"#))
+    try chat.receive(.opened)
+    try chat.receive(packet(#"{"event":"state","busy":false,"starting":false,"stopping":false,"interrupted":false,"sign_in":false,"writing":"","doing":"","conv":"","pane":"","model":"opus","effort":"medium"}"#))
+    try chat.receive(packet(#"[{"name":"shop","windows":[{"agent":"claude","pane":"%2","machine":"lab","since":123,"working":false,"inbox":{"question":"Which?","prompt":"new","options":["iOS","Other"],"write_in":2,"notes":[],"doing":"","sign_in":false}}]}]"#))
+    func choice(_ n: Int, _ prompt: String = "new") -> InboxAnswer {
+        InboxAnswer(worktree: "shop", pane: "%2", prompt: prompt, n: n)
+    }
+    chat.answer(choice(1, "stale"))
+    chat.answer(choice(2))
+    chat.answer(choice(3))
+    #expect(chat.answeredInbox == nil)
+    chat.answer(choice(1))
+    #expect(chat.answeredInbox == choice(1))
+    #expect(chat.windows.first?.machine == "lab" && chat.windows.first?.since == 123)
+    try chat.receive(.inbox([]))
+    #expect(chat.answeredInbox == nil)
+}

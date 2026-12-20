@@ -14,12 +14,14 @@ struct Worktree: Decodable {
 
     struct Window: Decodable {
         let pane: String?
+        let machine: String?
+        let since: TimeInterval?
         let agent: String
         let working: Bool
         let inbox: Inbox?
 
         var label: String {
-            if let pane, pane.first == "%" { return "s" + pane.dropFirst() }
+            if let pane, !pane.isEmpty { return "s" + pane.drop(while: { $0 == "%" }) }
             return agent
         }
     }
@@ -27,6 +29,7 @@ struct Worktree: Decodable {
     struct Inbox: Decodable {
         let question: String?
         let prompt: String?
+        let write_in: Int?
         let options: [String]
         let notes: [String]
         let doing: String
@@ -34,8 +37,8 @@ struct Worktree: Decodable {
     }
 }
 
-struct Question: Codable, Equatable {
-    struct Tab: Codable, Equatable {
+struct Question: Codable, Hashable {
+    struct Tab: Codable, Hashable {
         let name: String
         let done: Bool
     }
@@ -73,9 +76,10 @@ struct Turn: Decodable, Identifiable, Equatable {
     let status: String
     let at: String
     let note: String
+    var answer: String?
     var before = false
 
-    private enum CodingKeys: String, CodingKey { case n, kind, text, status, at, note }
+    private enum CodingKeys: String, CodingKey { case n, kind, text, status, at, note, answer }
     var id: String { (before ? "previous-" : "") + String(n) }
 }
 
@@ -165,7 +169,7 @@ struct Answer: Encodable {
     var text: String?
 }
 
-struct InboxAnswer: Encodable {
+struct InboxAnswer: Encodable, Equatable {
     let worktree: String
     let pane: String
     let prompt: String
