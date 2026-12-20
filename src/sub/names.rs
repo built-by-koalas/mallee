@@ -69,7 +69,7 @@ pub(super) fn lock() -> Result<File, String> {
 
 fn taken(panes: &[Pane], name: &str) -> bool {
     let id = mux::pane_of(name);
-    panes.iter().any(|p| !p.parent.is_empty() && (p.name == name || p.id == id || super::id_of(p) == name))
+    panes.iter().any(|p| !p.parent.is_empty() && (p.name == name || p.id == id || super::id_of(&p.id) == name))
 }
 
 pub(super) fn available(panes: &[Pane], name: &str) -> Result<(), String> {
@@ -99,7 +99,7 @@ pub(super) fn set(pane: &str, name: &str) -> Result<(), String> {
 pub(super) fn resolve<'a>(panes: &'a [Pane], key: &str) -> Result<&'a Pane, String> {
     let pane = mux::pane_of(key);
     let subs = panes.iter().filter(|p| !p.parent.is_empty());
-    if let Some(p) = subs.clone().find(|p| p.id == pane || super::id_of(p) == key) { return Ok(p); }
+    if let Some(p) = subs.clone().find(|p| p.id == pane || super::id_of(&p.id) == key) { return Ok(p); }
     let mut matches = subs.filter(|p| !key.is_empty() && p.name == key);
     let p = matches.next().ok_or_else(|| format!("no sub {key}: mallee sub list --all says which there are"))?;
     if matches.next().is_some() { return Err(format!("ambiguous sub name {key}: use its id from mallee sub list --all --json")); }

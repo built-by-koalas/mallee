@@ -9,31 +9,39 @@ pub(crate) mod names;
 use crate::{asks, mux, readers, tmux, types::Asks};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const HELP: &str = "mallee sub start <agent>[,<agent>…] [--model m] [--effort e] [--mode ask|edits|plan|auto] [--new] [--worktree <branch> [--on <machine>]] <task…>
-                                       gives a task to an idle sub of that agent (its conversation goes on), else starts
-                                       one; says its id; --new always starts one; --worktree starts one in a worktree of
-                                       its own, on a new branch from here, so its edits are not yours; --on
-                                       runs it on a machine mallee reaches (the branch is taken there; one there
-                                       already is worked in as it is, and kept); several agents
-                                       (claude,codex:gpt-6-luna,agy) each take the same task, to compare
-mallee sub wait [<id>…] [--timeout s]   waits until each has replied, or one asks (back at once); all of yours with something
-                                       still to come when none named; 540 s at most
-mallee sub ask <id> <words…>            tells a sub more, as its next turn
-mallee sub list [--all] [--json]        your subs here; --all, every folder's, each with its folder; --json, with the session each holds
-mallee sub answer <id> <n | words…>     answers what a sub asks: an option's number, or words of your own
-mallee sub interrupt <id>               stops what a sub is doing (esc), and leaves it running
-mallee sub board [add <task…> | give <n> <id> | take [n] | done <n> [what it came to…]]
-                                       the tasks you and your subs share: add them, give one to a sub (it is told,
-                                       and how to mark it done), or a sub takes one; the sidebar shows the board
-mallee sub pass <from> <to> [note…]     hands one sub's last reply to another as its next turn (agy's tests → codex
-                                       to review), with your note on what to do with it
-mallee sub read <id>                    what it last said, and what it does now
-mallee sub screen <id>                  its own screen, as it is now
-mallee sub stop <id>                    ends a sub";
+const HELP: &str = "mallee sub start <agent>[,<agent>…] [--name <name>] [--model m] [--effort e] [--mode ask|edits|plan|auto] [--new] [--worktree <branch> [--on <machine>]] <task…>
+    Reuse an idle conversation or start one named from the branch or task.
+    --new and --name start fresh. Compare starts each agent on the same task,
+    e.g. claude,codex --name save gives save-claude and save-codex.
+    Specify models as claude:opus,codex:gpt-6-luna.
+    --worktree creates a separate branch and checkout. --on runs it on a
+    machine Mallee reaches, reusing and keeping a checkout already there.
+
+Names are exact across folders on this server. Use 1–16 lowercase letters,
+digits and single internal hyphens, starting with a letter. IDs and koala
+are reserved. Automatic clashes get -2, -3, etc. Explicit names must be free.
+Every name below also accepts a pane ID such as s124. Get IDs with list --json.
+
+mallee sub list [--all] [--json]           your subs here, or every folder's with --all
+mallee sub rename <name> <new-name>        change a live name, keeping its ID and thread
+mallee sub wait [<name>…] [--timeout s]    wait for replies or a question (default 540 s)
+mallee sub ask <name> <words…>             tell a sub more as its next turn
+mallee sub answer <name> <n | words…>      answer by option number or in your own words
+mallee sub interrupt <name>                stop the current turn and leave the sub running
+mallee sub board [add <task…> | give <n> <name> | take [n] | done <n> [result…]]
+                                          share tasks with your subs in the sidebar
+mallee sub pass <from> <to> [note…]        hand one sub's last reply to another
+mallee sub read <name>                     what it last said and what it does now
+mallee sub screen <name>                   its own screen as it is now
+mallee sub stop <name>                     end a sub and release the name";
 
 pub fn run(args: &[String]) -> Result<(), String> {
-    let root = root()?;
     let (cmd, rest) = args.split_first().ok_or(HELP)?;
+    if matches!(cmd.as_str(), "--help" | "-h" | "help") {
+        println!("{HELP}");
+        return Ok(());
+    }
+    let root = root()?;
     // a sandbox (agy's, codex's) can shut mallee's tmux out: say so, not "no sub here"
     if let Some(e) = mux::shut_out() {
         return Err(format!("mallee sub cannot reach mallee's tmux from here, a sandbox shuts it out ({}): run mallee sub outside your sandbox", e.trim()));
@@ -45,7 +53,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let (id, words) = rest.split_first().ok_or(HELP)?;
             let p = sub(id)?;
             tell(&p, &words.join(" "))?;
-            println!("{} {} was told; mallee sub wait {} for its reply", id_of(&p), p.agent, id_of(&p));
+            println!("{} {} was told; mallee sub wait {} for its reply", p.name, p.agent, p.name);
             Ok(())
         }
         "board" => board(&root, rest),
@@ -70,9 +78,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let said = reply(&root, a, &mux::capture(&a.id));
             let note = note.join(" ");
             let lead = if note.is_empty() { "Here is what another agent came to; carry on from it.".to_string() } else { note };
-            tell(b, &format!("{lead}\n\nFrom {} ({}), its task \"{}\":\n{said}", id_of(a), a.agent, a.task))?;
-            mux::tag(&b.id, "from", &id_of(a));
-            println!("{} {} was given what {} {} came to; mallee sub wait {} for its reply", id_of(b), b.agent, id_of(a), a.agent, id_of(b));
+            tell(b, &format!("{lead}\n\nFrom {} ({}), its task \"{}\":\n{said}", a.name, a.agent, a.task))?;
+            mux::tag(&b.id, "from", &id_of(&a.id));
+            mux::tag(&b.id, "from_name", &a.name);
+            println!("{} {} was given what {} {} came to; mallee sub wait {} for its reply", b.name, b.agent, a.name, a.agent, b.name);
             Ok(())
         }
         "answer" => answer(rest, None),
@@ -88,7 +97,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 s if !s.is_empty() => crate::headless::interrupt(std::path::Path::new(&s), &format!("mallee-{}", now()))?,
                 _ => mux::keys(&p.id, &["Escape"])?,
             }
-            println!("{} {} stopped what it was doing", id_of(&p), p.agent);
+            println!("{} {} stopped what it was doing", p.name, p.agent);
             Ok(())
         }
         "screen" => {
@@ -100,19 +109,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
         "read" => {
             let p = sub(rest.first().ok_or(HELP)?)?;
             let (phase, screen) = phase(&p);
-            println!("{} {} {}\n{}", id_of(&p), p.agent, said_phase(&phase), reply(&root, &p, &screen));
+            println!("{} {} {}\n{}", p.name, p.agent, said_phase(&phase), reply(&root, &p, &screen));
             Ok(())
         }
         "list" => {
             // --all: every folder's subs, each said with its folder
             let all = rest.iter().any(|a| a == "--all");
-            let mut mine: Vec<mux::Pane> = if all { mux::all_panes().into_iter().filter(|p| !p.parent.is_empty()).collect() } else { mine(&root) };
+            let panes = mux::try_all_panes()?;
+            let (space, me) = (tmux::session(&root), me());
+            let mut mine: Vec<_> = panes.iter().filter(|p| !p.parent.is_empty() && (all || (p.session == space && (me.is_empty() || p.parent == me)))).cloned().collect();
+            let parent = |p: &mux::Pane| panes.iter().find(|x| x.id == p.parent);
             if rest.iter().any(|a| a == "--json") {
                 // an agent that does not say its session (agy, no hook): its thread found, and kept
                 place_sessions(&mut mine);
-                // the thread each was started from: its parent pane's agent session
-                let panes = mux::all_panes();
-                let from = |p: &mux::Pane| panes.iter().find(|x| x.id == p.parent).map_or(String::new(), |x| x.agent_session.clone());
                 // the app's: which sub holds which thread (its agent's session), and what it does now
                 let subs: Vec<_> = mine
                     .iter()
@@ -123,7 +132,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
                             Phase::Asks(a, request) => describe(a, &p.agent, request.as_deref()),
                             _ => serde_json::Value::Null,
                         };
-                        serde_json::json!({"id": id_of(p), "name": p.name, "machine": p.machine, "agent": p.agent, "session": p.agent_session, "phase": said_phase(&ph), "asks": asks, "task": p.task, "folder": folder_of(p), "from": from(p), "stream": tag(&p.id, "stream"), "worktree": if p.worktree.is_empty() { mux::cwd(&p.id) } else { p.worktree.clone() }})
+                        serde_json::json!({
+                            "id": id_of(&p.id), "name": p.name, "agent": p.agent, "session": p.agent_session,
+                            "phase": said_phase(&ph), "asks": asks, "task": p.task, "folder": folder_of(p),
+                            "from": parent(p).map_or("", |x| &x.agent_session),
+                            "parent": parent(p).filter(|x| !x.parent.is_empty()).map(|x| id_of(&x.id)),
+                            "machine": p.machine, "branch": p.branch, "stream": tag(&p.id, "stream"),
+                            "worktree": if p.worktree.is_empty() { mux::cwd(&p.id) } else { p.worktree.clone() }
+                        })
                     })
                     .collect();
                 println!("{}", serde_json::Value::Array(subs));
@@ -133,17 +149,20 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 println!("{}", if all { "no subs" } else { "no subs here (mallee sub list --all: every folder's)" });
             }
             for p in mine {
-                let model = Some(tag(&p.id, "model")).filter(|m| !m.is_empty()).unwrap_or_else(|| "its default".into());
+                let model = tag(&p.id, "model");
+                let kind = if model.is_empty() { p.agent.clone() } else { format!("{}:{model}", p.agent) };
                 let task: String = p.task.chars().take(40).collect();
                 let wt = &p.worktree;
                 let machine = &p.machine;
                 let at = match (wt.is_empty(), machine.is_empty()) {
-                    (true, _) => String::new(),
+                    (true, true) => String::new(),
+                    (true, false) => format!("  @{machine}"),
                     (false, true) => format!("  (in {wt}, branch {})", git(wt, &["branch", "--show-current"])),
-                    (false, false) => format!("  (on {machine}, in {wt})"),
+                    (false, false) => format!("  @{machine} (in {wt}, branch {})", p.branch),
                 };
                 let folder = if all { format!("  [{}]", folder_of(&p)) } else { String::new() };
-                println!("{:<6} {:<9} {:<26} {:<42} {}{at}{folder}", id_of(&p), p.agent, model, task, said_phase(&phase(&p).0));
+                let under = parent(&p).filter(|q| !q.name.is_empty()).map_or(String::new(), |q| format!("  (under {})", q.name));
+                println!("{:<16}  {kind:<12}  {:<9}  {task}{under}{at}{folder}", p.name, said_phase(&phase(&p).0));
             }
             Ok(())
         }
@@ -196,8 +215,8 @@ fn me() -> String {
 }
 
 /// A sub's id, from its pane: %23 is s23.
-fn id_of(p: &mux::Pane) -> String {
-    format!("s{}", p.id.trim_start_matches('%'))
+pub fn id_of(pane: &str) -> String {
+    format!("s{}", pane.trim_start_matches('%'))
 }
 
 use mux::tagged as tag;
@@ -274,7 +293,13 @@ fn board(root: &str, rest: &[String]) -> Result<(), String> {
     let f = board::file(root);
     let num = |w: Option<&String>| w.and_then(|w| w.trim_start_matches('#').parse::<u32>().ok());
     let (cmd, words) = match rest.split_first() {
-        None => return Ok(println!("{}", board::said(&board::read(&f)))),
+        None => {
+            let mut tasks = board::read(&f);
+            for p in mux::all_panes().iter().filter(|p| !p.name.is_empty()) {
+                for t in tasks.iter_mut().filter(|t| t.by == id_of(&p.id)) { t.name.clone_from(&p.name); }
+            }
+            return Ok(println!("{}", board::said(&tasks)));
+        }
         Some((c, w)) => (c.as_str(), w),
     };
     let finish = |n: u32| format!("when it is done: mallee sub board done {n} \"<what it came to, in one line>\"");
@@ -285,20 +310,21 @@ fn board(root: &str, rest: &[String]) -> Result<(), String> {
                 return Err("mallee sub board add <task>".into());
             }
             let n = board::add(&f, what.trim())?;
-            println!("task {n} is on the board; mallee sub board give {n} <id> hands it to a sub");
+            println!("task {n} is on the board; mallee sub board give {n} <name> hands it to a sub");
         }
         "give" => {
             let (n, id) = (num(words.first()).ok_or(HELP)?, words.get(1).ok_or(HELP)?);
             let p = sub(id)?;
-            let t = board::take(&f, Some(n), &id_of(&p), &p.agent)?;
+            let t = board::take(&f, Some(n), &id_of(&p.id), &p.agent, &p.name)?;
             assign(&p, &t.what)?;
             tell(&p, &format!("Your task, number {n} on the board mallee keeps for us: {}\n\nWhen it is done, run: mallee sub board done {n} \"<what it came to, in one line>\"", t.what))?;
-            println!("{} {} has task {n} and was told; mallee sub wait {}", id_of(&p), p.agent, id_of(&p));
+            println!("{} {} has task {n} and was told; mallee sub wait {}", p.name, p.agent, p.name);
         }
         "take" => {
             let me = me();
-            let (by, agent) = if me.is_empty() { ("you".to_string(), String::new()) } else { (format!("s{}", me.trim_start_matches('%')), tag(&me, "agent")) };
-            let t = board::take(&f, num(words.first()), &by, &agent)?;
+            let (by, agent) = if me.is_empty() { ("you".to_string(), String::new()) } else { (id_of(&me), tag(&me, "agent")) };
+            let name = if me.is_empty() { String::new() } else { tag(&me, "name") };
+            let t = board::take(&f, num(words.first()), &by, &agent, &name)?;
             println!("task {}: {}\n{}", t.n, t.what, finish(t.n));
         }
         "done" => {
@@ -427,7 +453,8 @@ fn start(root: &str, rest: &[String], compare: bool) -> Result<String, String> {
         }
     }
     let mut task = words.join(" ");
-    if task.trim().is_empty() && !from.is_empty() {
+    let resume = task.trim().is_empty() && !from.is_empty();
+    if resume {
         task = "Carry on from where this thread left off: first say, in two lines, where it stands and what is next.".into();
     }
     if task.trim().is_empty() {
@@ -446,7 +473,7 @@ fn start(root: &str, rest: &[String], compare: bool) -> Result<String, String> {
     if !new && !compare && let Some(p) = mine(root).into_iter().find(|p| p.agent == *agent && idle(p) && (model.is_empty() || tag(&p.id, "model") == model)) {
         assign(&p, &task)?;
         tell(&p, &task)?;
-        let _ = writeln!(out, "{} {} was idle and took the task (its conversation goes on; --new starts another); mallee sub wait {} for its reply", id_of(&p), agent, id_of(&p));
+        let _ = writeln!(out, "{} {} was idle and took the task (its conversation goes on; --new starts another); mallee sub wait {} for its reply", p.name, agent, p.name);
         return Ok(out);
     }
     // Claim an explicit name before creating a checkout or a headless stream.
@@ -477,16 +504,17 @@ fn start(root: &str, rest: &[String], compare: bool) -> Result<String, String> {
     // a thread carried on: the agent's own fork of it where it has one (and the thread is here), else
     // the thread said to it with the task
     let (mut then, mut forked) = (Vec::new(), String::new());
-    let shown = headline(&task);
+    let mut shown = headline(&task);
     if !from.is_empty() {
         let threads = crate::threads::all();
         let c = crate::threads::find(&threads, &from)?;
+        if resume && !c.asked.is_empty() { shown = headline(&c.asked); }
         forked = crate::threads::id_of(c);
         match crate::threads::fork_argv(c, agent, &cwd).filter(|_| machine.is_empty()) {
             Some(fork) => then = fork,
             None => task = format!("{}\n\nYour task now: {task}", crate::threads::carry(c)),
         }
-        let _ = writeln!(out, "carrying on thread {} ({}){}", crate::threads::id_of(c), c.agent, if then.is_empty() { ", given as words" } else { ", its own fork" });
+        let _ = writeln!(out, "carrying on {} ({} · {forked}){}", headline(&c.asked), c.agent, if then.is_empty() { ", given as words" } else { ", its own fork" });
     }
     // memory: claude and codex take it in through mallee's hook, pi and opencode its plugins, grok as
     // --rules; agy, or one on another machine (where this repository's memory is not), has it at the
@@ -581,10 +609,9 @@ fn start(root: &str, rest: &[String], compare: bool) -> Result<String, String> {
             mux::close(&pane);
             return Err(format!("{agent} ended as it started: status {}, see {}", code.trim(), dir.join("err.log").display()));
         }
-        let id = id_of(&mux::Pane { id: pane.clone(), ..Default::default() });
         let at = if headless && !branch.is_empty() { format!(" in {cwd} (branch {branch})") } else { String::new() };
         let how = if headless { ", headless" } else { "" };
-        let _ = writeln!(out, "{id} {agent} started on its task{how}{at}; mallee sub wait {id} for its reply");
+        let _ = writeln!(out, "{name} {agent} started on its task{how}{at}; mallee sub wait {name} for its reply");
         return Ok(out);
     }
     crate::ready(&pane, agent)?;
@@ -606,7 +633,7 @@ fn start(root: &str, rest: &[String], compare: bool) -> Result<String, String> {
     };
     let held = |a: Asks| {
         mux::tag(&pane, "pending", &task);
-        format!("{} {} started, and asks before it takes the task:\n{}\n", id_of(&p), agent, said_asks(&p, &a))
+        format!("{} {} started, and asks before it takes the task:\n{}\n", p.name, agent, said_asks(&p, &a))
     };
     // ready() returns on a question already on screen: only codex's comes after its prompt
     let late = if agent == "codex" { 1 } else { 0 };
@@ -621,7 +648,7 @@ fn start(root: &str, rest: &[String], compare: bool) -> Result<String, String> {
     }
     let there = if machine.is_empty() { String::new() } else { format!(" on {machine}") };
     let at = if branch.is_empty() { String::new() } else { format!(" in {cwd}{there} (branch {branch}; mallee sub stop takes it away if the sub leaves nothing in it)") };
-    let _ = writeln!(out, "{} {} started on its task{at}; mallee sub wait {} for its reply", id_of(&p), agent, id_of(&p));
+    let _ = writeln!(out, "{} {} started on its task{at}; mallee sub wait {} for its reply", p.name, agent, p.name);
     Ok(out)
 }
 
@@ -631,7 +658,7 @@ pub fn end(root: &str, p: &mux::Pane) -> String {
     // its tags go with its pane: read first
     let (wt, base, on, machine) = (tag(&p.id, "worktree"), tag(&p.id, "base"), tag(&p.id, "ssh"), tag(&p.id, "machine"));
     mux::close(&p.id);
-    format!("{} {} stopped{}", id_of(p), p.agent, put_away(root, &wt, &base, &on, &machine))
+    format!("{} {} stopped{}", p.name, p.agent, put_away(root, &wt, &base, &on, &machine))
 }
 
 /// What git says in a folder, trimmed; "" when it fails.
@@ -740,7 +767,7 @@ fn answer(rest: &[String], params: Option<&serde_json::Value>) -> Result<(), Str
     let (id, words) = rest.split_first().ok_or(HELP)?;
     let p = sub(id)?;
     let Phase::Asks(a, request) = phase(&p).0 else {
-        return Err(format!("{} asks nothing now", id_of(&p)));
+        return Err(format!("{} asks nothing now", p.name));
     };
     let reply = match params {
         Some(params) => asks::Reply::read(params, &describe(&a, &p.agent, request.as_deref()))?,
@@ -748,9 +775,9 @@ fn answer(rest: &[String], params: Option<&serde_json::Value>) -> Result<(), Str
     };
     if let Some(request) = request {
         let dir = std::path::PathBuf::from(tag(&p.id, "stream"));
-        let said = answer_stream(&dir, &request, &a, reply).map_err(|e| format!("mallee sub answer {}: {e}", id_of(&p)))?;
+        let said = answer_stream(&dir, &request, &a, reply).map_err(|e| format!("mallee sub answer {}: {e}", p.name))?;
         mux::tag(&p.id, "sent", &now().to_string());
-        println!("{} {} answered: {said}; mallee sub wait {}", id_of(&p), p.agent, id_of(&p));
+        println!("{} {} answered: {said}; mallee sub wait {}", p.name, p.agent, p.name);
         return Ok(());
     }
     asks::reply(&p.id, &p.agent, &a, &reply)?;
@@ -760,15 +787,15 @@ fn answer(rest: &[String], params: Option<&serde_json::Value>) -> Result<(), Str
         std::thread::sleep(Duration::from_secs(1));
         crate::ready(&p.id, &p.agent)?;
         if let Some(a) = asking(&p.id, &p.agent, &mux::capture(&p.id)) {
-            println!("{} {} asks again:\n{}", id_of(&p), p.agent, said_asks(&p, &a));
+            println!("{} {} asks again:\n{}", p.name, p.agent, said_asks(&p, &a));
             return Ok(());
         }
         give_held(&p, &pending)?;
-        println!("{} {} answered, and given its task; mallee sub wait {}", id_of(&p), p.agent, id_of(&p));
+        println!("{} {} answered, and given its task; mallee sub wait {}", p.name, p.agent, p.name);
         return Ok(());
     }
     mux::tag(&p.id, "sent", &now().to_string());
-    println!("{} {} answered; mallee sub wait {}", id_of(&p), p.agent, id_of(&p));
+    println!("{} {} answered; mallee sub wait {}", p.name, p.agent, p.name);
     Ok(())
 }
 
@@ -802,7 +829,7 @@ fn said_asks(p: &mux::Pane, a: &Asks) -> String {
     // who answers: a question about its task, the agent that gave it, where what the person asked
     // settles it; a permission, only the person
     let who = if permission(a) { "a permission: leave it to the person, unless they said to allow it" } else { "about its task: answer it yourself where what the person asked settles it, else ask them" };
-    format!("{}\n{}\nanswer it ({who}): mallee sub answer {} {how}", a.text, opts.join("\n"), id_of(p))
+    format!("{}\n{}\nanswer it ({who}): mallee sub answer {} {how}", a.text, opts.join("\n"), p.name)
 }
 
 /// Whether a question asks leave to do something (run a command, trust a folder, edit a file) rather
@@ -926,9 +953,12 @@ fn wait(root: &str, rest: &[String]) -> Result<(), String> {
     while !left.is_empty() {
         let mut i = 0;
         while i < left.len() {
+            // Keep waiting on the original pane through a rename.
+            let name = tag(&left[i].id, "name");
+            if !name.is_empty() { left[i].name = name; }
             if let Some((key, out)) = watches[i].step(root, &left[i]) {
                 if key.contains(":asks:") && tag(&left[i].id, "reported") == key {
-                    known.push(format!("{} {} still asks, as told before: {}", id_of(&left[i]), left[i].agent, out.lines().nth(1).unwrap_or("")));
+                    known.push(format!("{} {} still asks, as told before: {}", left[i].name, left[i].agent, out.lines().nth(1).unwrap_or("")));
                     left.remove(i);
                     watches.remove(i);
                     continue;
@@ -940,7 +970,7 @@ fn wait(root: &str, rest: &[String]) -> Result<(), String> {
                 // a question holds its sub up until it is answered: back now, the others still at it
                 if key.contains(":asks:") {
                     for p in &left {
-                        println!("{} {} still {}: mallee sub wait {} after you answer", id_of(p), p.agent, said_phase(&phase(p).0), id_of(p));
+                        println!("{} {} still {}: mallee sub wait {} after you answer", p.name, p.agent, said_phase(&phase(p).0), p.name);
                     }
                     left.clear();
                     break;
@@ -954,7 +984,7 @@ fn wait(root: &str, rest: &[String]) -> Result<(), String> {
         }
         if began.elapsed() >= Duration::from_secs(timeout) {
             for p in &left {
-                println!("{} {} still {}; mallee sub wait {} again, or end your turn: mallee tells you when it is done", id_of(p), p.agent, said_phase(&phase(p).0), id_of(p));
+                println!("{} {} still {}; mallee sub wait {} again, or end your turn: mallee tells you when it is done", p.name, p.agent, said_phase(&phase(p).0), p.name);
             }
             break;
         }
@@ -1004,7 +1034,7 @@ impl Watch {
         // a hook that says busy over a screen still for 30 s has missed the turn's end (codex refusing its model)
         let stuck = self.moved.is_some_and(|t| t.elapsed() > Duration::from_secs(30)) && !detail.working;
         let phase = if matches!(phase, Phase::Working(_)) && stuck { Phase::Resting } else { phase };
-        let (id, agent) = (id_of(p), &p.agent);
+        let (name, agent) = (&p.name, &p.agent);
         self.doing.clear();
         if !matches!(phase, Phase::Asks(..)) {
             self.asked.clear();
@@ -1045,8 +1075,8 @@ impl Watch {
                     return None;
                 }
                 // no words found (its transcript not read yet, its screen bare): say where to look, not nothing
-                let words = if self.said.trim().is_empty() { format!("(no words of its reply found: mallee sub read {id} shows its screen)") } else { self.said.clone() };
-                done.then(|| (format!("{sent}:replied"), format!("{id} {agent} replied:\n{words}")))
+                let words = if self.said.trim().is_empty() { format!("(no words of its reply found: mallee sub read {name} shows its screen)") } else { self.said.clone() };
+                done.then(|| (format!("{sent}:replied"), format!("{name} {agent} replied:\n{words}")))
             }
             Phase::Asks(a, _) => {
                 let opts = format!("{}|{}", a.text, a.options.join("|"));
@@ -1055,11 +1085,11 @@ impl Watch {
                     return None;
                 }
                 (self.state, self.said) = ("asks", a.text.clone());
-                Some((format!("{sent}:asks:{}", a.text), format!("{id} {agent} asks:\n{}", said_asks(p, a))))
+                Some((format!("{sent}:asks:{}", a.text), format!("{name} {agent} asks:\n{}", said_asks(p, a))))
             }
             Phase::Ended(why) => {
                 self.state = "ended";
-                Some(("ended".into(), format!("{id} {agent} ended: {why}")))
+                Some(("ended".into(), format!("{name} {agent} ended: {why}")))
             }
         }
     }
@@ -1107,7 +1137,8 @@ pub fn watch(root: String, shown: impl Fn() -> String, on: impl Fn(String, Strin
             if let Some((key, words)) = w.step(&root, p)
                 && tag(&p.id, "reported") != key
             {
-                on(p.id.clone(), key, words);
+                // A delayed message carries the stable routing ID even after a rename.
+                on(p.id.clone(), key, format!("[{}] {words}", id_of(&p.id)));
             }
             let place = match (&p.machine, &p.branch) {
                 (m, _) if !m.is_empty() => format!("@{m}"),
@@ -1185,11 +1216,11 @@ mod tests {
 
     #[test]
     fn a_subs_id_is_its_pane() {
-        let p = mux::Pane { id: "%23".into(), agent: "codex".into(), parent: "%4".into(), ..Default::default() };
-        assert_eq!(id_of(&p), "s23");
+        let p = mux::Pane { id: "%23".into(), name: "test-plan".into(), agent: "codex".into(), parent: "%4".into(), ..Default::default() };
+        assert_eq!(id_of(&p.id), "s23");
         assert_eq!(said_phase(&Phase::Working("Running cargo test".into())), "working: Running cargo test");
         let a = Asks { text: "Where should the tests go?".into(), options: vec!["one file".into(), "beside each".into()], ..Default::default() };
-        assert_eq!(said_asks(&p, &a), "Where should the tests go?\n  1 one file\n  2 beside each\nanswer it (about its task: answer it yourself where what the person asked settles it, else ask them): mallee sub answer s23 <number | words of your own>");
+        assert_eq!(said_asks(&p, &a), "Where should the tests go?\n  1 one file\n  2 beside each\nanswer it (about its task: answer it yourself where what the person asked settles it, else ask them): mallee sub answer test-plan <number | words of your own>");
     }
 
     #[test]

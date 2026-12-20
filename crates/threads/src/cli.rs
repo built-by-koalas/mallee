@@ -142,7 +142,7 @@ pub fn run(name: &str, rest: &[String]) -> Result<(), String> {
                 say!("no threads here yet");
             } else {
                 for c in &threads {
-                    say!("{:<9} {:<8} {:>4}  {:<60}  {}", id_of(c), c.agent, ago(c.active), readers::one_line(&c.asked).chars().take(60).collect::<String>(), readers::one_line(&c.said).chars().take(50).collect::<String>());
+                    say!("{:<48.48}  {:<8} {:>4}  {:<9}  {:.50}", readers::one_line(&c.asked), c.agent, ago(c.active), id_of(c), readers::one_line(&c.said));
                 }
             }
         }
@@ -158,7 +158,7 @@ pub fn run(name: &str, rest: &[String]) -> Result<(), String> {
                 say!("no thread says that");
             } else {
                 for (c, m) in &found {
-                    say!("{} {} {}  {}", id_of(c), c.agent, ago(c.active), readers::one_line(&c.asked).chars().take(70).collect::<String>());
+                    say!("{:.60}  · {} {}  {}", readers::one_line(&c.asked), c.agent, ago(c.active), id_of(c));
                     for t in m.iter().take(3) {
                         say!("    {}", readers::one_line(&said(t)).chars().take(110).collect::<String>());
                     }
@@ -199,7 +199,7 @@ pub fn run(name: &str, rest: &[String]) -> Result<(), String> {
                 head["cost"] = json!(cost);
                 print(Shown { head, turns: Rows(turns) });
             } else {
-                say!("{} {} {}, in {}\n", id_of(c), c.agent, c.model, c.cwd);
+                say!("{}  · {} {}  {} in {}\n", readers::one_line(&c.asked), c.agent, c.model, id_of(c), c.cwd);
                 for t in turns.iter().filter(|t| !t.text.is_empty()) {
                     say!("{}\n", said(t));
                 }

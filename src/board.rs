@@ -12,10 +12,18 @@ pub struct Task {
     pub what: String,
     /// the sub that has it (s25), "" while it waits to be taken
     pub by: String,
+    /// Its name at assignment, for a sub that has since stopped.
+    pub name: String,
     pub agent: String,
     pub done: bool,
     /// what it came to, said as it was marked done
     pub came_to: String,
+}
+
+impl Task {
+    pub fn owner(&self) -> &str {
+        if self.name.is_empty() { &self.by } else { &self.name }
+    }
 }
 
 /// The board's file for a worktree: in its git folder (a worktree's own, not the main checkout's).
@@ -50,7 +58,7 @@ pub fn said(tasks: &[Task]) -> String {
     tasks
         .iter()
         .map(|t| {
-            let who = if t.by.is_empty() { "to do".to_string() } else { format!("{} {}", t.by, t.agent) };
+            let who = if t.by.is_empty() { "to do".to_string() } else { format!("{} {}", t.owner(), t.agent) };
             let came = if t.came_to.is_empty() { String::new() } else { format!("\n      {}", t.came_to) };
             format!("{} {:<3} {:<48} {who}{came}", mark(t), t.n, t.what)
         })
@@ -68,7 +76,7 @@ pub fn add(file: &Path, what: &str) -> Result<u32, String> {
 }
 
 /// Gives task n (the first to do, with none) to a sub; the task.
-pub fn take(file: &Path, n: Option<u32>, by: &str, agent: &str) -> Result<Task, String> {
+pub fn take(file: &Path, n: Option<u32>, by: &str, agent: &str, name: &str) -> Result<Task, String> {
     let mut tasks = read(file);
     let t = match n {
         Some(n) => tasks.iter_mut().find(|t| t.n == n).ok_or(format!("no task {n} on the board"))?,
@@ -78,9 +86,9 @@ pub fn take(file: &Path, n: Option<u32>, by: &str, agent: &str) -> Result<Task, 
         return Err(format!("task {} is done already", t.n));
     }
     if !t.by.is_empty() && t.by != by {
-        return Err(format!("task {} is {}'s already", t.n, t.by));
+        return Err(format!("task {} is {}'s already", t.n, t.owner()));
     }
-    (t.by, t.agent) = (by.to_string(), agent.to_string());
+    (t.by, t.agent, t.name) = (by.to_string(), agent.to_string(), name.to_string());
     let t = t.clone();
     write(file, &tasks)?;
     Ok(t)
@@ -105,14 +113,16 @@ mod tests {
         let f = std::env::temp_dir().join(format!("mallee-board-{}.json", std::process::id()));
         let _ = std::fs::remove_file(&f);
         assert_eq!((add(&f, "refactor Ctx").unwrap(), add(&f, "tests").unwrap()), (1, 2));
-        assert_eq!(take(&f, None, "s25", "codex").unwrap().n, 1, "the first to do");
-        assert!(take(&f, Some(1), "s26", "agy").is_err(), "another's already");
-        assert_eq!(take(&f, None, "s26", "agy").unwrap().n, 2);
-        assert!(take(&f, None, "s27", "grok").is_err(), "none waits");
+        assert_eq!(take(&f, None, "s25", "codex", "refactor").unwrap().n, 1, "the first to do");
+        assert!(take(&f, Some(1), "s26", "agy", "tests").is_err(), "another's already");
+        assert_eq!(take(&f, None, "s26", "agy", "tests").unwrap().n, 2);
+        assert!(take(&f, None, "s27", "grok", "docs").is_err(), "none waits");
         done(&f, 1, "one Ctx now").unwrap();
         let tasks = read(&f);
         assert_eq!(tasks.iter().map(mark).collect::<Vec<_>>(), ["✓", "◆"]);
         assert!(said(&tasks).contains("one Ctx now"));
+        assert!(said(&tasks).contains("refactor codex"));
+        assert_eq!(tasks[0].by, "s25");
         std::fs::remove_file(&f).unwrap();
     }
 }

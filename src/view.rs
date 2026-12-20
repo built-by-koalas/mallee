@@ -4522,14 +4522,17 @@ fn places_menu(app: &App, frame: &mut Frame) {
 /// What mallee told the agent its subs came to, as a card of its own: each sub, how it came out
 /// (replied, asks, ended, answered by you), and its words under it.
 fn subs_news(style: Content<'_>, text: &str, width: usize, out: &mut Vec<Line<'static>>) {
-    // a sub's block begins "s12 codex replied:", "s12 agy asks:", "s12 grok ended: …", "s12 agy: …"
+    // "[s12] save codex replied:" carries a stable ID for the agent. Old transcripts say "s12 codex replied:".
     let head = |l: &str| -> Option<(String, String, String)> {
         let (id, rest) = l.split_once(' ')?;
-        if !(id.starts_with('s') && id.len() > 1 && id[1..].chars().all(|c| c.is_ascii_digit())) {
-            return None;
-        }
+        let (name, rest) = if id.starts_with("[s") && id.ends_with(']') {
+            rest.split_once(' ')?
+        } else if id.starts_with('s') && id.len() > 1 && id[1..].chars().all(|c| c.is_ascii_digit()) {
+            (id, rest)
+        } else { return None };
         let (agent, how) = rest.split_once([' ', ':'])?;
-        Some((id.to_string(), agent.to_string(), how.trim_start_matches(':').trim().to_string()))
+        if !crate::mux::AGENTS.contains(&agent) { return None; }
+        Some((name.to_string(), agent.to_string(), how.trim_start_matches(':').trim().to_string()))
     };
     let mut blocks: Vec<((String, String, String), Vec<&str>)> = Vec::new();
     for l in text.lines().skip(1) {
@@ -4544,7 +4547,7 @@ fn subs_news(style: Content<'_>, text: &str, width: usize, out: &mut Vec<Line<'s
     }
     out.push(Line::default());
     out.push(Line::from(vec![Span::styled("◆ ", Style::new().fg(accent())), Span::styled("mallee", Style::new().bold()), Span::styled(" told it what its subs came to", dim())]));
-    for ((id, agent, how), body) in blocks {
+    for ((name, agent, how), body) in blocks {
         let (mark, c, label) = if how.starts_with("replied") {
             ("✓", Color::Green, "replied".to_string())
         } else if how.starts_with("asks") {
@@ -4556,7 +4559,7 @@ fn subs_news(style: Content<'_>, text: &str, width: usize, out: &mut Vec<Line<'s
         };
         let mut row = vec![Span::styled(format!("  {mark} "), Style::new().fg(c).bold())];
         row.extend(logo(&agent));
-        row.extend([Span::styled(agent.clone(), Style::new().fg(color(&agent)).bold()), Span::styled(format!(" {id}  "), dim()), Span::styled(label, Style::new().fg(c))]);
+        row.extend([Span::styled(name, Style::new().fg(color(&agent)).bold()), Span::styled(format!(" {agent}  "), dim()), Span::styled(label, Style::new().fg(c))]);
         out.push(Line::from(row));
         let words = body.join("\n");
         if words.trim().is_empty() {
@@ -7152,9 +7155,13 @@ mod tests {
         subs_news(content(), text, 80, &mut out);
         let rows: Vec<String> = out.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect();
         assert_eq!(rows[1], "◆ mallee told it what its subs came to");
-        assert_eq!(rows[2], "  ✓ ✦ grok s312  replied");
+        assert_eq!(rows[2], "  ✓ ✦ s312 grok  replied");
         assert!(rows.iter().any(|r| r == "  │ One nit: a comment."), "a reply's lines, blank ones and all, stay its own: {rows:?}");
-        assert_eq!(rows.last().unwrap(), "  · ◆ agy s313  the person answered its question in its chat; it goes on");
+        assert_eq!(rows.last().unwrap(), "  · ◆ s313 agy  the person answered its question in its chat; it goes on");
+        let mut out = Vec::new();
+        subs_news(content(), "[mallee] x\n\n[s12] save grok asks:\nShould codex review it?", 80, &mut out);
+        assert_eq!(out[2].to_string(), "  ? ✦ save grok  asks");
+        assert_eq!(out[3].to_string(), "  │ Should codex review it?");
         // a long line wraps under the gutter
         let mut out = Vec::new();
         subs_news(content(), &format!("[mallee] x\ns1 grok replied:\n{}", "word ".repeat(40)), 40, &mut out);

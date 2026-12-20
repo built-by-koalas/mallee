@@ -14,8 +14,8 @@ def named_subs(root):
     agent.chmod(0o700)
     env = dict(environment(home), TMUX_TMPDIR=str(root))
 
-    def sub(*args, ok=True):
-        run = subprocess.run([BIN, "sub", *args], cwd=repo, env=env, capture_output=True, text=True, timeout=15)
+    def sub(*args, ok=True, cwd=repo):
+        run = subprocess.run([BIN, "sub", *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=15)
         assert (run.returncode == 0) == ok, run
         return run.stdout if ok else run.stderr
 
@@ -36,16 +36,26 @@ def named_subs(root):
     sub("rename", sid, "retry")
     assert listed() == {"retry": sid}
     sub("ask", "test-relay-2", "wrong", ok=False)
-    sub("ask", "retry", "by-name")
-    sub("ask", sid, "by-id")
+    assert "mallee sub wait retry" in sub("ask", "retry", "by-name", cwd=root)
+    assert "mallee sub wait retry" in sub("ask", sid, "by-id")
     log = home / pane
     wait_for(lambda: log.read_text().splitlines() if log.exists() else [], ["by-name", "by-id"])
     assert sub("wait", sid, "retry", "--timeout", "0").count("still") == 1
     (home / "bin/pi").write_text(agent.read_text())
-    sub("start", "claude,pi", "--name", "save", "Check retry")
+    env["TMUX_PANE"] = pane
+    started = sub("start", "claude,pi", "--name", "save", "Check retry")
+    assert "save-claude claude started" in started and "save-pi pi started" in started
+    assert all(p["parent"] == sid for p in json.loads(sub("list", "--json")))
+    del env["TMUX_PANE"]
     assert set(listed()) == {"retry", "save-claude", "save-pi"}
+    assert sub("list", "--all").count("(under retry)") == 2
+    sub("board", "add", "Coverage")
+    sub("board", "give", "1", "retry")
+    sub("rename", "retry", "coverage")
+    assert "coverage claude" in sub("board")
+    assert json.loads((repo / ".mallee-board.json").read_text())[0]["by"] == sid
     sub("stop", sid)
-    print("PASS  concurrent sub names, stable pane IDs, rename, ask and stop")
+    print("PASS  concurrent names, ID aliases, rename, ask, wait, nested compare, board and stop")
 
 
 def failed_sub(root):
