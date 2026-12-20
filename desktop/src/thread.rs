@@ -545,6 +545,7 @@ fn summary(steps: &[&Turn], cwd: &Path) -> Summary {
         return out;
     }
     let counts = transcript::tool_counts(steps);
+    let counted = steps.iter().copied().filter(|t| !transcript::tool_skipped(t));
     out.failed = counts.failed;
     for (key, n) in &counts.kinds {
         let start = out.text.is_empty();
@@ -554,7 +555,7 @@ fn summary(steps: &[&Turn], cwd: &Path) -> Summary {
         match key.as_str() {
             "read" if *n <= 2 => {
                 out.text.push_str(if start { "Read " } else { "read " });
-                for (i, t) in steps.iter().filter(|t| t.text.starts_with("Read ")).take(*n).enumerate() {
+                for (i, t) in counted.clone().filter(|t| t.text.starts_with("Read ")).enumerate() {
                     if i > 0 {
                         out.text.push_str(" and ");
                     }
@@ -563,7 +564,7 @@ fn summary(steps: &[&Turn], cwd: &Path) -> Summary {
             }
             "read" => out.text.push_str(&format!("{} {n} files", if start { "Read" } else { "read" })),
             "searched" => {
-                let mut searches = steps.iter().filter_map(|t| t.text.strip_prefix("Searched for "));
+                let mut searches = counted.clone().filter_map(|t| t.text.strip_prefix("Searched for "));
                 let pattern = searches.next();
                 out.text.push_str(if start { "Searched" } else { "searched" });
                 if let Some(term) = pattern.filter(|s| !s.is_empty() && searches.filter(|q| q == s).count() + 1 == *n) {
@@ -583,9 +584,10 @@ fn summary(steps: &[&Turn], cwd: &Path) -> Summary {
                 out.name(file_label(first, cwd));
             }
             "rejected" | "interrupted" => out.text.push_str(&format!("{n} {key}")),
-            _ if steps.len() == 1 => out.text.push_str(&first.text),
+            _ if steps.len() == 1 => out.text.push_str(transcript::tool_label(first)),
             key => {
                 let mut label = match key {
+                    "ran" => format!("ran {n} command{}", if *n == 1 { "" } else { "s" }),
                     "listed" => format!("listed {n} folder{}", if *n == 1 { "" } else { "s" }),
                     "fetched" => format!("fetched {n} page{}", if *n == 1 { "" } else { "s" }),
                     _ if *n > 1 => format!("{key} ×{n}"),
@@ -658,9 +660,9 @@ impl ThreadView {
                     let label = if unconfirmed(turn) {
                         format!("Proposed change to {}", file_label(turn, &self.cwd))
                     } else if failed {
-                        format!("{} · {}", turn.text, turn.status)
+                        format!("{} · {}", transcript::tool_label(turn), turn.status)
                     } else {
-                        turn.text.clone()
+                        transcript::tool_label(turn).to_owned()
                     };
                     detail = detail
                         .child(div().py(px(2.)).text_color(if failed { theme.fail } else { theme.t2 }).child(label));
@@ -1482,6 +1484,21 @@ mod tests {
         let b = Turn { file: "/project/src/b.rs".into(), ..turn(3, "tool", "Read b.rs") };
         assert_eq!(summary(&[&read, &b], cwd).text, "Read a.rs and src/b.rs");
         assert_eq!(summary(&[&q, &turn(3, "tool", "Searched for other")], cwd).text, "Searched 2 times");
+    }
+
+    #[test]
+    fn fold_names_match_counted_steps_and_exec_is_a_command() {
+        let cwd = Path::new("/project");
+        let secret = Turn { status: "rejected".into(), ..turn(1, "tool", "Read secret.rs") };
+        let public = turn(2, "tool", "Read public.rs");
+        let stopped = Turn { status: "interrupted".into(), ..turn(3, "tool", "Searched for old") };
+        let search = turn(4, "tool", "Searched for new");
+        assert_eq!(summary(&[&secret, &public], cwd).text, "1 rejected, read public.rs");
+        assert_eq!(summary(&[&stopped, &search], cwd).text, "1 interrupted, searched for new");
+        let exec = Turn { name: "exec".into(), ..turn(5, "tool", "Used exec") };
+        assert_eq!(summary(&[&exec; 8], cwd).text, "Ran 8 commands");
+        assert_eq!(summary(&[&exec], cwd).text, "Ran a command");
+        assert_eq!(summary(&[&public, &exec], cwd).text, "Read public.rs, ran 1 command");
     }
 
     #[test]
