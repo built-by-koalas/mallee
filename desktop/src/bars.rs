@@ -1,4 +1,7 @@
-use crate::{Shell, Theme, Thread};
+use crate::{
+    Shell, Theme, Thread,
+    icons::{agent_icon, state_glyph},
+};
 use gpui::{Context, Div, Hsla, Role, div, prelude::*, px, relative};
 
 fn parent_path(parent: &Thread, selected: &Thread) -> Option<String> {
@@ -179,7 +182,17 @@ impl Shell {
             )
             .when_some(thread, |bar, s| {
                 let agent = agent_label(&s.head.agent, &s.head.model);
-                bar.child(div().ml(px(13.)).min_w_0().truncate().child(agent))
+                bar.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .ml(px(13.))
+                        .gap(px(5.))
+                        .min_w_0()
+                        .children(state_glyph(s.state, t))
+                        .child(agent_icon(&s.head.agent, 14.))
+                        .child(div().min_w_0().truncate().child(agent)),
+                )
             })
             .when_some(self.document.as_ref(), |bar, doc| {
                 let compose = &doc.read(cx).compose;

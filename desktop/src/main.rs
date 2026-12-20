@@ -27,6 +27,7 @@ macro_rules! icon {
 mod bars;
 mod catalog;
 mod compose;
+mod icons;
 mod sidebar;
 pub mod theme;
 mod thread;

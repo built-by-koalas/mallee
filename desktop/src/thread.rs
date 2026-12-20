@@ -1,6 +1,7 @@
 //! A conversation is one document. Only the visible blocks are laid out.
 use crate::{
     compose::{Compose, delivery},
+    icons::agent_icon,
     theme::Theme,
 };
 use gpui::{
@@ -1010,33 +1011,6 @@ pub(crate) fn elapsed(at: Option<i64>) -> Option<String> {
     }
 }
 
-pub(crate) fn agent_mark(agent: &str, mono: &'static str) -> Div {
-    let (label, bg, fg) = match agent {
-        "claude" => ("cl", 0xd97757, 0x2a0f05),
-        "codex" => ("cx", 0xf2f2f2, 0x111111),
-        "agy" => ("ag", 0x6fa3ff, 0x0b1f44),
-        "pi" => ("pi", 0xf4a2c2, 0x381025),
-        "opencode" => ("oc", 0x303337, 0xffffff),
-        "grok" => ("gr", 0x252629, 0xffffff),
-        _ => ("·", 0x717479, 0xffffff),
-    };
-    div()
-        .size(px(18.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(5.))
-        .font_family(mono)
-        .font_weight(FontWeight::BOLD)
-        .text_size(px(8.5))
-        .line_height(px(10.))
-        .bg(rgb(bg))
-        .text_color(rgb(fg))
-        .when(agent == "codex", |d| d.border(px(0.5)).border_color(rgb(0).alpha(0.25)))
-        .child(label)
-}
-
 fn marker(t: &Turn) -> String {
     match t.kind.as_str() {
         "commit" => format!("Committed {} {}", t.hash, if t.subject.is_empty() { &t.text } else { &t.subject }),
@@ -1110,7 +1084,7 @@ impl ThreadView {
                     .gap(px(8.))
                     .whitespace_nowrap()
                     .child(div().w(px(12.)).text_center().text_color(color).text_size(px(11.)).child(mark))
-                    .child(agent_mark(agent, self.mono))
+                    .child(agent_icon(agent, 18.))
                     .child(div().max_w(px(150.)).truncate().text_size(px(12.)).child(name.to_owned()))
                     .child(div().text_color(theme.t3).min_w_0().truncate().child(sub.byline(child)))
                     .child(

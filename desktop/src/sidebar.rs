@@ -1,14 +1,12 @@
 use crate::{
     Shell, Theme,
     catalog::{Project, State, Thread, ThreadKey},
+    icons::{agent_icon, state_glyph},
 };
 use gpui::{
-    Bounds, Context, Div, FontWeight, RenderImage, Role, ScrollHandle, Stateful, canvas, div, fill,
-    img, linear_color_stop, linear_gradient, point, prelude::*, px, rgb, size,
+    Bounds, Context, Div, FontWeight, Role, ScrollHandle, Stateful, canvas, div, fill,
+    linear_color_stop, linear_gradient, point, prelude::*, px, rgb, size,
 };
-use std::sync::{Arc, OnceLock};
-
-static MARK: OnceLock<Arc<RenderImage>> = OnceLock::new();
 
 fn row() -> Div {
     div()
@@ -113,29 +111,6 @@ fn meta(text: String, t: &Theme) -> Div {
         .child(text)
 }
 
-fn glyph(state: State, t: &Theme) -> Option<Stateful<Div>> {
-    let (sign, color, name) = match state {
-        State::Working => ("●", t.tint, "Working"),
-        State::Waiting => ("◆", t.wait, "Waiting"),
-        State::Done => ("✓", t.t3, "Done"),
-        State::Failed => ("✕", t.fail, "Failed"),
-        State::Idle => return None,
-    };
-    Some(
-        div()
-            .flex_none()
-            .w(px(12.))
-            .text_center()
-            .text_size(px(10.))
-            .line_height(px(12.))
-            .text_color(color)
-            .id("status")
-            .role(Role::Label)
-            .aria_label(name)
-            .child(sign),
-    )
-}
-
 impl Shell {
     fn project_row(&self, i: usize, project: &Project, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
@@ -147,7 +122,9 @@ impl Shell {
             .when(!expanded, |r| {
                 let state = project.activity();
                 r.child(meta(project.threads.len().to_string(), t))
-                    .when(state >= State::Working, |r| r.children(glyph(state, t)))
+                    .when(state >= State::Working, |r| {
+                        r.children(state_glyph(state, t))
+                    })
             })
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.project_folded = expanded;
@@ -237,18 +214,17 @@ impl Shell {
             t,
         )
         .children((0..depth).map(|n| guide(gutter + n as f32 * 16., t)))
-        .when(root, |r| {
-            let mark = MARK.get_or_init(|| {
-                cx.svg_renderer()
-                    .render_single_frame(include_bytes!("../../design/mallee-mark.svg"), 1.)
-                    .expect("embedded mallee mark")
-            });
-            r.child(img(mark.clone()).size(px(16.)).flex_none())
+        .map(|r| {
+            if root {
+                r.child(agent_icon("koala", 16.))
+            } else {
+                r.gap(px(5.)).child(agent_icon(&thread.head.agent, 14.))
+            }
         })
         .child(name)
         .when(folded, |r| r.child(meta(thread.subs.len().to_string(), t)))
         .when(!root || state >= State::Working, |r| {
-            r.children(glyph(state, t))
+            r.children(state_glyph(state, t))
         });
         if !thread.subs.is_empty() {
             let id = key.clone();
@@ -398,7 +374,7 @@ impl Shell {
                     .child(icon!("inbox", t.t2))
                     .child(label("Inbox"))
                     .when(self.data.as_ref().is_some_and(|d| d.waiting), |r| {
-                        r.children(glyph(State::Waiting, t))
+                        r.children(state_glyph(State::Waiting, t))
                     }),
             )
             .child(
