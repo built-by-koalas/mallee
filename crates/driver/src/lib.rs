@@ -27,7 +27,7 @@ pub use agents::{AgentInfo, Model};
 use serde::Deserialize;
 
 /// What an agent asks: the question, its options, and how it takes an answer.
-#[derive(Deserialize, Default, Debug, Clone)]
+#[derive(Deserialize, Default, Debug, Clone, PartialEq)]
 #[serde(default)]
 pub struct Asks {
     pub text: String,

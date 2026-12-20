@@ -833,16 +833,12 @@ fn answer_stream(dir: &std::path::Path, request: &str, a: &Asks, reply: asks::Re
     let words = match reply {
         asks::Reply::Choices(ns) => {
             asks::changes(a, &ns)?;
-            ns.iter().map(u64::to_string).collect::<Vec<_>>().join(" ")
+            ns.iter().map(|n| a.options[*n as usize - 1].as_str()).collect::<Vec<_>>().join(", ")
         }
-        // The stream driver splits choices on spaces and commas, then trims free text.
-        asks::Reply::Words(text) => format!("\t{text}"),
+        asks::Reply::Words(text) => text.trim().to_owned(),
         asks::Reply::Note(..) => return Err("This question does not take notes".into()),
     };
-    if crate::headless::pending(dir).is_none_or(|q| q.id != request || describe(&crate::headless::asks(&q), "claude", None) != describe(a, "claude", None)) {
-        return Err("The question changed. Check the new choices before answering.".into());
-    }
-    crate::headless::answer(dir, &words)
+    crate::headless::answer(dir, request, a, &words)
 }
 
 fn answer(rest: &[String], params: Option<&serde_json::Value>) -> Result<(), String> {
