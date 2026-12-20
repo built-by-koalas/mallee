@@ -112,7 +112,8 @@ done
     ansi = t.tmux("capture-pane", "-pe", "-t", t.target)
     for color, label in [(255, "~/shop.linked"), (250, "Review"), (117, "Ctrl+Z then L"), (117, " × ")]:
         assert f"\033[38;5;{color}m{label}" in ansi, (color, label, ansi)
-    assert str(checkout) in (config / "agent/AGENTS.md").read_text()
+    instructions = (config / "agent/AGENTS.md").read_text()
+    assert "MALLEE_KOALA_PROJECT" in instructions and str(checkout) not in instructions
     assert info("#{pane_current_path}") == str(config / "agent")
     calls = (home / "calls").read_text().splitlines()
     for host_name in ("alpha", "beta", "gamma"):
@@ -391,6 +392,8 @@ done
         record = dict(type="user", cwd=str(folder), message=dict(content=label + "\nRead folder"))
         (home / "bin/claude").write_text(f'''#!/bin/sh
 pwd > "$HOME/{label}.cwd"
+printf '%s' "$MALLEE_KOALA_PROJECT" > "$HOME/{label}.project"
+printf '%s' "$TMUX_PANE" > "$HOME/{label}.pane"
 echo "? for shortcuts"
 read -r words
 printf '%s\\n' '{json.dumps(record)}' > "{history}/{label}.jsonl"
@@ -400,6 +403,7 @@ exec sleep 60
         tab.keys(label, "Enter")
         tab.expect("Read folder")
         assert (home / f"{label}.cwd").read_text().strip() == str(folder)
+        assert (home / f"{label}.project").read_text() == (str(blank) if tab is other else "")
     direct = here.expect("~/shop")
     assert "~/shop" in direct.splitlines()[2] and "mallee/agent" not in direct.splitlines()[2], direct
     for layout in ("Chat", "Canvas"):
@@ -412,6 +416,16 @@ exec sleep 60
     narrow = other.expect("…mallee/agent").splitlines()[2]
     assert "claude in " in narrow and narrow.endswith("mallee/agent"), narrow
     print("PASS  the coordinator identifies its own folder and project, and --here runs in the checkout")
+
+    pane = (home / "coordinator.pane").read_text()
+    request = json.dumps(dict(id=1, method="reconnect", params=dict(id="coordinator", pane=pane)))
+    for folder, reason in [(blank, "another connection"), (checkout, "no longer available")]:
+        output = subprocess.run([tui_terminal.BIN, "connect", "--koala", "--new", "--agent", "claude"],
+                                input=request + "\n", cwd=folder, env=env, capture_output=True, text=True,
+                                timeout=10, check=True).stdout
+        replies = [row for row in map(json.loads, output.splitlines()) if isinstance(row, dict) and row.get("id") == 1]
+        assert len(replies) == 1 and reason in replies[0].get("error", ""), replies
+    print("PASS  phone reconnect distinguishes an occupied koala from a different project")
 
 
 with tempfile.TemporaryDirectory(prefix="mallee-koala-", dir="/tmp") as folder:

@@ -1022,6 +1022,8 @@ pub struct Starting {
 /// A mallee's session: the agent it follows, its conversation, what was said to it and what it is doing.
 pub struct Session {
     pub root: PathBuf,
+    /// The checkout on koala's home screen. Its conversation directory is shared across projects.
+    pub(crate) koala_project: Option<PathBuf>,
     pub target: Arc<Mutex<Target>>,
     pub tx: Sender<Msg>,
     pub rx: Receiver<Msg>,
@@ -1208,7 +1210,7 @@ impl Session {
         let argv = agents::argv(&h.agent, "", "", &readers::resume(&h.conv));
         // taken up with nothing said: nothing to wait for an answer to (starting covers its start)
         self.starting = Some(Starting { agent: h.agent.clone(), model: h.model.clone(), effort: String::new(), words: None, replaces: None, conv: Some(h.conv.clone()) });
-        launch(self.root.to_string_lossy().into(), h.agent.clone(), argv, self.tx.clone());
+        launch(self.root.to_string_lossy().into(), h.agent.clone(), self.in_project(argv), self.tx.clone());
     }
     /// What you say, to the agent: held for one starting, starting it where there is none yet, else sent.
     pub fn say(&mut self, text: &str) {
@@ -1357,6 +1359,7 @@ impl Session {
     pub fn new(root: PathBuf, agent: String, target: Arc<Mutex<Target>>, tx: Sender<Msg>, rx: Receiver<Msg>) -> Session {
         Session {
             root,
+            koala_project: None,
             preview: true,
             target,
             tx,
@@ -1698,7 +1701,7 @@ impl Session {
         let old = self.pane();
         mux::close(&old);
         self.hand_started = Some(Instant::now());
-        launch(self.root.to_string_lossy().into(), self.agent.clone(), argv, self.tx.clone());
+        launch(self.root.to_string_lossy().into(), self.agent.clone(), self.in_project(argv), self.tx.clone());
     }
 
     /// A recap written off the screen's thread, said by the mallee when it comes.
@@ -2037,8 +2040,15 @@ impl Session {
         launch(self.root.to_string_lossy().into(), self.agent.clone(), self.start_argv(), self.tx.clone());
     }
 
+    fn in_project(&self, mut argv: Vec<String>) -> Vec<String> {
+        if let Some(project) = &self.koala_project {
+            argv.splice(0..0, ["env".into(), format!("MALLEE_KOALA_PROJECT={}", project.display())]);
+        }
+        argv
+    }
+
     pub fn start_argv(&self) -> Vec<String> {
-        let mut argv = agents::argv(&self.agent, &self.model, &self.effort, &[]);
+        let mut argv = self.in_project(agents::argv(&self.agent, &self.model, &self.effort, &[]));
         // a platform's main agent is told what it is (claude takes it as its own instructions)
         if self.platform && self.agent == "claude" {
             argv.extend(["--append-system-prompt".into(), BRIEF.into()]);
@@ -2392,6 +2402,9 @@ impl Session {
                 return self.note = e;
             }
         };
+        if let Some(project) = &self.koala_project {
+            mux::tag(&pane, "koala_project", &project.to_string_lossy());
+        }
         if let Some((old, note)) = &s.replaces {
             mux::close(old);
             if !note.is_empty() {
@@ -2493,7 +2506,7 @@ impl Session {
             replaces: (!h.fork && !old.is_empty()).then(|| (old, String::new())),
             conv: None,
         });
-        launch(root, self.agent.clone(), agents::argv(&self.agent, &self.model, &self.effort, &[]), self.tx.clone());
+        launch(root, self.agent.clone(), self.in_project(agents::argv(&self.agent, &self.model, &self.effort, &[])), self.tx.clone());
     }
 }
 
@@ -2599,6 +2612,18 @@ pub fn plan_comment(file: &str, line: &str, words: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn koala_carries_the_project_as_a_single_argument_on_launch_and_resume() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new("/agent".into(), "claude".into(), Default::default(), tx, rx);
+        let plain = s.start_argv();
+        s.koala_project = Some("/tmp/a folder with 'quotes'".into());
+        let start = s.start_argv();
+        assert_eq!(start[..2], ["env", "MALLEE_KOALA_PROJECT=/tmp/a folder with 'quotes'"]);
+        assert_eq!(start[2..], plain);
+        assert_eq!(s.in_project(vec!["resume".into()])[..2], start[..2]);
+    }
 
     #[test]
     fn the_agents_name_for_the_conversation_is_kept_and_a_stale_one_is_not() {
@@ -2964,11 +2989,23 @@ pub struct Open {
 }
 
 impl Session {
+    pub(crate) fn project_panes(root: &str, project: Option<&Path>) -> Vec<mux::Pane> {
+        let mut panes = mux::panes(root);
+        if let Some(project) = project {
+            panes.retain(|p| Path::new(&mux::tagged(&p.id, "koala_project")) == project);
+        }
+        panes
+    }
+
     /// A session for the folder mallee is in: its agent's pane joined where one runs here (MALLEE_JOIN names
     /// a Herdr terminal to adopt), and the background that follows it started. Nothing is started in a
     /// pane before something is said.
     pub fn open(open: Open) -> Result<Session, String> {
-        let s = Self::open_with_pickers(open, true)?;
+        Self::open_in_project(open, None)
+    }
+
+    pub fn open_in_project(open: Open, project: Option<PathBuf>) -> Result<Session, String> {
+        let s = Self::open_with_pickers(open, true, project)?;
         s.watch(true);
         Ok(s)
     }
@@ -2988,7 +3025,7 @@ impl Session {
     }
 
     // Only the terminal needs the timeline and model picker.
-    pub(crate) fn open_with_pickers(open: Open, pickers: bool) -> Result<Session, String> {
+    pub(crate) fn open_with_pickers(open: Open, pickers: bool, koala_project: Option<PathBuf>) -> Result<Session, String> {
         // the worktree and its branch, in one call of git
         // (a repository with no commit yet says its folder, then fails on HEAD);
         // outside git, the folder mallee is opened in, with no branch
@@ -3021,7 +3058,7 @@ impl Session {
             agent = hc::adopt(t, &root)?;
         }
         // the panes here, listed once: to join one, and those there before for one coming to join
-        let here: Vec<mux::Pane> = if joined.is_some() || open.new { vec![] } else { mux::panes(&root) };
+        let here = if joined.is_some() || open.new { vec![] } else { Self::project_panes(&root, koala_project.as_deref()) };
         let pane = if let Some(t) = joined { t } else { match &open.agent {
             Some(a) => {
                 let mine: Vec<&mux::Pane> = here.iter().filter(|p| p.agent == *a && p.parent.is_empty() && !p.followed_elsewhere() && mux::alive(&p.id)).collect();
@@ -3049,7 +3086,7 @@ impl Session {
         let (tx, rx) = std::sync::mpsc::channel();
         // none to join yet: one that comes in the next few seconds is (mallee opens a moved worktree's
         // windows in their order, mallee's often before its agent's)
-        if pane.is_empty() && !open.new {
+        if pane.is_empty() && !open.new && koala_project.is_none() {
             let (tx, root, agent) = (tx.clone(), root.clone(), agent.clone());
             // only a pane that comes: one there already is another mallee's, even once that mallee has gone
             let there: Vec<String> = here.into_iter().map(|p| p.id).collect();
@@ -3087,6 +3124,7 @@ impl Session {
         }
         let root = PathBuf::from(root);
         let mut s = Session {
+            koala_project,
             preview: pickers,
             skills: if pickers { slash::skills(&agent, &root) } else { Vec::new() },
             model: open.model.or_else(|| last.filter(|l| l.0 == agent).map(|l| l.1)).unwrap_or_default(),

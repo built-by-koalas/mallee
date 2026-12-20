@@ -53,14 +53,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
 pub fn run_with_project(args: &[String], project: Option<std::path::PathBuf>) -> Result<(), String> {
     crate::mux::missing()?;
     let machines = if project.is_some() {
-        mallee_machines::Store::mallee().all()?.into_iter().map(|m| m.name).collect()
+        mallee_machines::Store::mallee().all().unwrap_or_default().into_iter().filter(|m| m.name != "local").map(|m| m.name).collect()
     } else { Vec::new() };
     // mallee's hooks say when the agent works; put in where they are not
     let _ = crate::hooks::ensure();
     let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let open = Open { agent: flag("--agent"), model: flag("--model"), effort: flag("--effort"), new: args.iter().any(|a| a == "--new") };
     let fresh = open.new;
-    let mut s = Session::open_with_pickers(open, false)?;
+    let mut s = Session::open_with_pickers(open, false, project.clone())?;
     let tx = s.tx.clone();
     thread::spawn(move || {
         for line in std::io::stdin().lock().lines().map_while(Result::ok) {
@@ -227,16 +227,19 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let id = text("id").ok_or("open: no id")?;
             let root = s.root.to_string_lossy().into_owned();
             let c = crate::readers::list_all(std::slice::from_ref(&root)).into_iter().find(|c| c.id == id).ok_or_else(|| format!("open: no thread {id} here (threads lists them)"))?;
-            let panes = crate::mux::panes(&root);
+            let panes = Session::project_panes(&root, s.koala_project.as_deref());
             let h = crate::session::head(c, &panes);
             if method == "reconnect" {
                 // Restoring a tab may only observe the exact existing agent. Never launch or hand off.
                 let pane = text("pane").ok_or("reconnect: no pane")?;
                 if !s.home() || s.starting.is_some() || h.agent != s.agent || h.pane != pane
-                    || !panes.iter().any(|p| p.id == pane && p.parent.is_empty() && !p.followed_elsewhere())
+                    || !panes.iter().any(|p| p.id == pane && p.parent.is_empty())
                     || !crate::mux::alive(pane)
                 {
                     return Err("The saved agent is no longer available in that pane.".into());
+                }
+                if panes.iter().any(|p| p.id == pane && (p.followed_elsewhere() || p.watched)) {
+                    return Err("This chat is open on another connection. Retry after it disconnects.".into());
                 }
                 s.retarget(h.pane.clone());
                 s.found(h);

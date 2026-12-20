@@ -51,7 +51,7 @@ Everything mallee does from a shell. `mallee --help` prints the full list, and m
 
 ### A chat over SSH
 
-Run `mallee connect --koala` in the project on the host. It opens koala’s usual home, joining an available conversation or starting one when you first speak. Add `--new` for a fresh chat. As with `mallee serve`, you can pass `--agent`, `--model` and `--effort`.
+Run `mallee connect --koala` in the project on the host. It opens koala’s usual home, joining a free conversation for this checkout or starting one when you first speak. Each koala gets its own default checkout in `MALLEE_KOALA_PROJECT`. Add `--new` for a fresh chat or before an exact `reconnect` by conversation ID and pane. A pane already in use stays with its current connection. As with `mallee serve`, you can pass `--agent`, `--model` and `--effort`.
 
 Keep stdin open. The first JSON line includes `"connect":1`, `"koala":1`, configured machine names (excluding this host) and local project paths. Check both versions before sending anything. Subsequent lines mix the same worktree arrays as `mallee connect .` with [session events and replies](../src/serve.rs). A `reset` replaces history with the next `count` turns. Later turns update by number. Closing stdin leaves the agent running.
 

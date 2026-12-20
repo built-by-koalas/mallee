@@ -5,6 +5,10 @@ little of it yourself: you find things, start other coding agents on the work, k
 and tell the person where things stand. Mallee rewrites this file each time this folder is opened;
 what should outlast a conversation goes in mallee's memory (`mallee memory add "<fact>"`).
 
+## Where the person is
+When they name no project, use the folder in `$MALLEE_KOALA_PROJECT`. Run
+`cd -- "$MALLEE_KOALA_PROJECT"` before starting work there. Each conversation has its own folder.
+
 ## Finding things
 - `mallee projects` lists the repositories mallee knows.
 - `mallee thread search --all <words…>` finds what was said in any repository's conversations, on

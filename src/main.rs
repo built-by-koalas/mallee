@@ -5865,14 +5865,18 @@ fn shell_style(host: &mut Command, layout: &tui::Layout) {
 /// koala's home, made ready: a folder of its own, its instructions there for whichever agent reads them,
 /// and the repository mallee was run in, so work said without a place is done there.
 fn enter_koala() -> Result<PathBuf, String> {
+    use std::io::Write;
     let repo = PathBuf::from(sub::root()?);
     let dir = config_file("agent");
-    let mut text = include_str!("agent/AGENTS.md").to_string();
-    text.push_str(&format!("\n## Where the person is\nThey opened Mallee in `{}`. Work they ask for without naming a place is in that repository: `cd` there before `mallee sub start`.\n", repo.display()));
-    std::fs::create_dir_all(&dir)
-        .and_then(|_| std::fs::write(dir.join("AGENTS.md"), text))
-        .and_then(|_| std::fs::write(dir.join("CLAUDE.md"), include_str!("agent/CLAUDE.md")))
-        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    // The phone and terminal share this directory. Never expose a partial file to a starting agent.
+    for (name, text) in [("AGENTS.md", include_str!("agent/AGENTS.md")), ("CLAUDE.md", include_str!("agent/CLAUDE.md"))] {
+        let file = dir.join(name);
+        if std::fs::read_to_string(&file).is_ok_and(|old| old == text) { continue; }
+        let mut tmp = tempfile::NamedTempFile::new_in(&dir).map_err(|e| e.to_string())?;
+        tmp.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+        tmp.persist(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    }
     std::env::set_current_dir(&dir).map_err(|e| format!("mallee: koala's home: {e}"))?;
     Ok(repo)
 }
@@ -6058,6 +6062,7 @@ fn run() -> Result<(), String> {
         if all.get(1).is_some_and(|a| a == "--koala") {
             return mallee::serve::run_with_project(&all[2..], Some(enter_koala()?));
         }
+        if all.len() > 2 { return Err("mallee connect [<dir> | --koala [--new]]".into()); }
         // this repository's worktrees and agents as one stream, for another machine's mallee
         return alone::connect(&alone::home_dir(all.get(1).map_or(".", |d| d.as_str())));
     }
@@ -6123,7 +6128,8 @@ fn run() -> Result<(), String> {
     };
     let mut terminal = ratatui::init();
     let open = mallee::Open { agent: args.agent.clone(), model: args.model.clone(), effort: args.effort.clone(), new: args.new || args.thread.is_some() };
-    let opening = thread::spawn(move || mallee::Session::open(open));
+    let project = opened_in.clone();
+    let opening = thread::spawn(move || mallee::Session::open_in_project(open, project));
     while !opening.is_finished() {
         let _ = terminal.draw(|f| view::loading_screen(f, "opening"));
         thread::sleep(Duration::from_millis(40));
