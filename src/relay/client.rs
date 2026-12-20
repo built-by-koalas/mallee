@@ -5,6 +5,7 @@ use super::{
 use super::{
     auth, device,
     keychain::{self, Forget},
+    org,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::SigningKey;
@@ -14,11 +15,12 @@ use std::io::{self, BufRead, BufReader, IsTerminal, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-const OUTBOX: &str = "CREATE TABLE outbox(
+const OUTBOX: &str = "CREATE TABLE thread_outbox(
     ticket INTEGER PRIMARY KEY, log TEXT NOT NULL, id TEXT NOT NULL, body BLOB NOT NULL, UNIQUE(log, id)
 );
-CREATE INDEX outbox_fifo ON outbox(log, ticket);";
+CREATE INDEX outbox_fifo ON thread_outbox(log, ticket);";
 
+const FORBIDDEN: &str = "relay access denied or no change. Check the organization, device and thread grants";
 const DENIED: &str = "relay session refused or expired; run mallee relay login";
 
 #[derive(Debug)]
@@ -168,11 +170,11 @@ impl Session {
         }
         super::replay(
             &self.client(root, log)?,
-            log.into(),
+            log,
             0,
             None,
             || {
-                if self.active() { Ok(true) } else { Err(DENIED.into()) }
+                if self.active() { Ok(None) } else { Err(DENIED.into()) }
             },
             out,
         )
@@ -182,7 +184,7 @@ impl Session {
         if self.key.is_none() || !self.active() || !hex(&self.origin, 32) || !hex(&self.user.account, 32) {
             return Err(DENIED.into());
         }
-        if !valid(log) {
+        if !org::valid_log(log) {
             return Err("invalid relay log ID".into());
         }
         // Never adopt pre-login client.db or another account's unsent data.
@@ -193,7 +195,7 @@ impl Session {
         let db = open(root, &self.copy_name(log)?, OUTBOX)?;
         // Positive unique sequences make count == max equivalent to a complete prefix.
         let gap: bool = db
-            .query_row("SELECT count(*) <> coalesce(max(seq), 0) FROM events WHERE log=?1", [log], |r| r.get(0))
+            .query_row("SELECT count(*) <> coalesce(max(seq), 0) FROM thread_events WHERE log=?1", [log], |r| r.get(0))
             .map_err(|e| e.to_string())?;
         if gap {
             return Err(format!("gap in local relay log {log}. Preserve the database and restore a complete copy"));
@@ -213,7 +215,7 @@ impl Session {
         let mut db = self.client(root, log)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
         if !known(&tx, log, id, &body)? {
-            tx.execute("INSERT INTO outbox(log, id, body) VALUES (?1, ?2, ?3)", params![log, id, body])
+            tx.execute("INSERT INTO thread_outbox(log, id, body) VALUES (?1, ?2, ?3)", params![log, id, body])
                 .map_err(|e| e.to_string())?;
         }
         tx.commit().map_err(|e| e.to_string())
@@ -235,9 +237,9 @@ impl Session {
             // The prefix and the next draft must come from one SQLite snapshot.
             let next = db
                 .query_row(
-                    "SELECT id, body, (SELECT coalesce(max(seq),0) FROM events WHERE log=?1),
-                    EXISTS(SELECT 1 FROM events WHERE log=?1 AND id=o.id)
-                 FROM outbox o WHERE log = ?1 ORDER BY ticket LIMIT 1",
+                    "SELECT id, body, (SELECT coalesce(max(seq),0) FROM thread_events WHERE log=?1),
+                    EXISTS(SELECT 1 FROM thread_events WHERE log=?1 AND id=o.id)
+                 FROM thread_outbox o WHERE log = ?1 ORDER BY ticket LIMIT 1",
                     [log],
                     |r| Ok(Draft { id: r.get(0)?, body: r.get(1)?, current: r.get(2)?, conflict: r.get(3)? }),
                 )
@@ -258,6 +260,7 @@ impl Session {
             let seq = match receive(input)? {
                 Reply::Stored { log: name, id: stored, seq } if name == log && stored == id && seq > after => seq,
                 Reply::Unauthorized => return Err(SyncError::Refused),
+                Reply::Forbidden => return Err(FORBIDDEN.into()),
                 Reply::Conflict => {
                     catch_up(&mut db, log, after, None, input, out)?;
                     return Err(conflict(log, &id).into());
@@ -278,8 +281,8 @@ fn known(db: &Connection, log: &str, id: &str, body: &[u8]) -> Result<bool, Stri
     let same: Option<bool> = db
         .query_row(
             "SELECT min(same) FROM (
-                SELECT body = ?3 AS same FROM outbox WHERE log = ?1 AND id = ?2
-                UNION ALL SELECT body = ?3 FROM events WHERE log = ?1 AND id = ?2
+                SELECT body = ?3 AS same FROM thread_outbox WHERE log = ?1 AND id = ?2
+                UNION ALL SELECT body = ?3 FROM thread_events WHERE log = ?1 AND id = ?2
             )",
             params![log, id, body],
             |r| r.get(0),
@@ -312,7 +315,7 @@ fn remember(db: &mut Connection, log: &str, events: &[Event]) -> Result<(), Stri
             return Err("inconsistent relay sequence".into());
         }
         // Another writer can claim a pending ID. Keep its log entry and preserve our different draft.
-        tx.execute("DELETE FROM outbox WHERE log = ?1 AND id = ?2 AND body = ?3", params![log, id, body])
+        tx.execute("DELETE FROM thread_outbox WHERE log = ?1 AND id = ?2 AND body = ?3", params![log, id, body])
             .map_err(|e| e.to_string())?;
     }
     tx.commit().map_err(|e| e.to_string())
@@ -347,6 +350,7 @@ fn catch_up(
                     Ok(seq)
                 }
                 Reply::Unauthorized => Err(SyncError::Refused),
+                Reply::Forbidden => Err(FORBIDDEN.into()),
                 Reply::Ahead => Err("relay is behind the local copy".into()),
                 Reply::Diverged => Err("relay history differs from the local copy".into()),
                 _ => Err("unexpected event or gap in relay replay".into()),
@@ -408,16 +412,58 @@ fn password(name: &str, from_stdin: bool) -> Result<String, String> {
         .ok_or_else(|| "choose a password of 15–128 characters without line breaks or NUL".into())
 }
 
-fn exchange(
-    root: &Path,
-    args: &[&str],
-    session: Option<Session>,
-    from_stdin: bool,
+fn manage(
+    session: &Session,
+    command: org::Command,
     input: &mut impl BufRead,
     out: &mut impl Write,
+    display: &mut impl Write,
+) -> Result<String, SyncError> {
+    let mut request = Request::Manage(command);
+    session.resume(input, out)?;
+    loop {
+        send(out, &request)?;
+        let Request::Manage(command) = &mut request else { unreachable!() };
+        match receive(input)? {
+            Reply::Changed if !command.query() => return Ok("updated".into()),
+            Reply::Page { items, more } if command.query() && items.len() <= 64 && (!more || items.len() == 64) => {
+                for item in items {
+                    send(display, &item)?;
+                }
+                if !more {
+                    return Ok(String::new());
+                }
+                command.offset = command.offset.checked_add(64).ok_or("too many relay results")?;
+            }
+            Reply::Unauthorized => return Err(SyncError::Refused),
+            Reply::Forbidden => return Err(FORBIDDEN.into()),
+            Reply::Conflict => return Err("organization name unavailable".into()),
+            Reply::Invalid => return Err("invalid organization request".into()),
+            _ => return Err("unexpected management response".into()),
+        }
+    }
+}
+
+enum Operation<'a> {
+    Signup { name: &'a str, from_stdin: bool },
+    Login { name: &'a str, from_stdin: bool },
+    Logout(Forget),
+    Device,
+    Whoami,
+    Sync(&'a str),
+    Manage(org::Command),
+}
+
+fn exchange(
+    root: &Path,
+    op: Operation<'_>,
+    session: Option<Session>,
+    input: &mut impl BufRead,
+    out: &mut impl Write,
+    display: &mut impl Write,
 ) -> Result<String, String> {
-    match (args, session) {
-        (["signup", name], None) => {
+    match (op, session) {
+        (Operation::Signup { name, from_stdin }, None) => {
             hello(input)?;
             let password = password(name, from_stdin)?;
             match sign_in(Request::Signup { name: name.to_string(), password }, input, out)? {
@@ -425,7 +471,7 @@ fn exchange(
                 _ => Err("relay registration failed".into()),
             }
         }
-        (["login", name], None) => {
+        (Operation::Login { name, from_stdin }, None) => {
             let session = Session::login(Some(root), name, || password(name, from_stdin), input, out)?;
             if let Err(e) = keychain::save(root, &session) {
                 session.revoke(input, out).map_err(|_| format!("{e}. Remote session revocation unconfirmed"))?;
@@ -433,21 +479,18 @@ fn exchange(
             }
             Ok(format!("signed in as {name}"))
         }
-        (["logout", ..], Some(session)) => {
+        (Operation::Logout(what), Some(session)) => {
             session.check_origin(input)?;
             session.revoke(input, out)?;
-            keychain::forget(
-                root,
-                Some(&session),
-                if args.ends_with(&["--forget-device"]) { Forget::Device } else { Forget::Session },
-            )?;
+            keychain::forget(root, Some(&session), what)?;
             Ok("signed out".into())
         }
-        (_, Some(session)) => {
-            let result = match args {
-                ["device"] => session.resume(input, out).and_then(|()| session.device().map_err(Into::into)),
-                ["whoami"] => session.resume(input, out).map(|()| session.user.name.clone()),
-                ["sync", log] => session.sync(root, log, input, out).map(|()| String::new()),
+        (op, Some(session)) => {
+            let result = match op {
+                Operation::Manage(command) => manage(&session, command, input, out, display),
+                Operation::Device => session.resume(input, out).and_then(|()| session.device().map_err(Into::into)),
+                Operation::Whoami => session.resume(input, out).map(|()| session.user.name.clone()),
+                Operation::Sync(log) => session.sync(root, log, input, out).map(|()| String::new()),
                 _ => Err(super::HELP.into()),
             };
             match result {
@@ -464,28 +507,33 @@ fn exchange(
 }
 
 pub(super) fn run(root: &Path, args: &[&str]) -> Result<(), String> {
-    let (args, stdio, from_stdin) = match args {
-        ["login" | "signup", _, "--password-stdin"] => (&args[..2], false, true),
-        ["login" | "signup" | "sync", _, "--stdio"] => (&args[..2], true, false),
-        ["logout", "--forget-device", "--stdio"] => (&args[..2], true, false),
-        ["whoami" | "device" | "logout", "--stdio"] => (&args[..1], true, false),
-        ["login" | "signup" | "sync", _] | ["whoami" | "device" | "logout"] | ["logout", "--forget-device"] => {
-            (args, false, false)
-        }
+    let (args, stdio) = args.strip_suffix(&["--stdio"]).map_or((args, false), |args| (args, true));
+    let op = match args {
+        ["org" | "group" | "thread", ..] => Operation::Manage(org::Command::parse(args).ok_or(super::HELP)?),
+        ["login", name] => Operation::Login { name, from_stdin: false },
+        ["signup", name] => Operation::Signup { name, from_stdin: false },
+        ["login", name, "--password-stdin"] if !stdio => Operation::Login { name, from_stdin: true },
+        ["signup", name, "--password-stdin"] if !stdio => Operation::Signup { name, from_stdin: true },
+        ["logout"] => Operation::Logout(Forget::Session),
+        ["logout", "--forget-device"] => Operation::Logout(Forget::Device),
+        ["whoami"] => Operation::Whoami,
+        ["device"] => Operation::Device,
+        ["sync", log] => Operation::Sync(log),
         _ => return Err(super::HELP.into()),
     };
     // A signed-out command must not start a local server and create an empty store.
-    let session = match args[0] {
-        "login" => {
+    let session = match op {
+        Operation::Login { .. } => {
             keychain::available(root)?;
             None
         }
-        "signup" => None,
-        "logout" => Some(keychain::load(root)?),
+        Operation::Signup { .. } => None,
+        Operation::Logout(_) => Some(keychain::load(root)?),
         _ => Some(keychain::load_with_device(root)?),
     };
     if stdio {
-        let message = exchange(root, args, session, false, &mut io::stdin().lock(), &mut io::stdout().lock())?;
+        let message =
+            exchange(root, op, session, &mut io::stdin().lock(), &mut io::stdout().lock(), &mut io::stderr())?;
         if !message.is_empty() {
             eprintln!("{message}");
         }
@@ -498,11 +546,11 @@ pub(super) fn run(root: &Path, args: &[&str]) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         let result = exchange(
             root,
-            args,
+            op,
             session,
-            from_stdin,
             &mut BufReader::new(child.stdout.take().unwrap()),
             &mut child.stdin.take().unwrap(),
+            &mut io::stdout(),
         );
         let status = child.wait().map_err(|e| e.to_string())?;
         let message = result?;

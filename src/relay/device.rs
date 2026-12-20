@@ -21,6 +21,14 @@ pub(super) fn proof(hello: &Hello, account: &str, token: &str, key: &SigningKey)
     Request::Prove { device, signature }
 }
 
+pub(super) fn public_key(device: &str) -> Option<VerifyingKey> {
+    BASE64
+        .decode(device)
+        .ok()
+        .and_then(|v| <[u8; 32]>::try_from(v).ok())
+        .and_then(|v| VerifyingKey::from_bytes(&v).ok())
+}
+
 pub(super) fn verify(
     db: &Connection,
     hello: &Hello,
@@ -28,13 +36,8 @@ pub(super) fn verify(
     device: &str,
     signature: &str,
 ) -> rusqlite::Result<bool> {
-    let auth::Pending { digest, account, new_session_expires } = pending;
-    let Some(key) = BASE64
-        .decode(device)
-        .ok()
-        .and_then(|v| <[u8; 32]>::try_from(v).ok())
-        .and_then(|v| VerifyingKey::from_bytes(&v).ok())
-    else {
+    let auth::Pending { digest, account, login } = pending;
+    let Some(key) = public_key(device) else {
         return Ok(false);
     };
     let Some(sig) = BASE64.decode(signature).ok().and_then(|v| Signature::from_slice(&v).ok()) else {
@@ -44,11 +47,12 @@ pub(super) fn verify(
     if key.verify_strict(text.as_bytes(), &sig).is_err() {
         return Ok(false);
     }
-    if let Some(expires) = new_session_expires {
+    if let Some(auth::Login { expires, generation }) = login {
         return db
             .execute(
-                "INSERT INTO sessions(digest,account,expires,device) SELECT ?1,?2,?3,?4 WHERE ?3>unixepoch()",
-                params![digest.as_slice(), account, expires, device],
+                "INSERT INTO sessions(digest,account,expires,device,generation)
+                 SELECT ?1,?2,?3,?4,?5 WHERE ?3>unixepoch()",
+                params![digest.as_slice(), account, expires, device, generation],
             )
             .map(|n| n == 1);
     }

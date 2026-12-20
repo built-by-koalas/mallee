@@ -8,16 +8,16 @@ fn call(dir: &Path, req: Value) -> Value {
     frames.into_iter().next().unwrap()
 }
 
-const READ: &str = r#"{"op":"read","log":"l","after":0}"#;
-const POST: &str = r#"{"op":"append","log":"l","id":"no","body":"AA=="}"#;
+const READ: &str = r#"{"op":"read","log":"lab/l","after":0}"#;
+const POST: &str = r#"{"op":"append","log":"lab/l","id":"no","body":"AA=="}"#;
 
 #[test]
 fn anonymous_log_operations_are_refused_without_disclosing_the_head() {
     let dir = tempfile::tempdir().unwrap();
-    let requests = format!("{READ}\n{POST}\n{{\"op\":\"read\",\"log\":\"l\",\"after\":99}}\n");
+    let requests = format!("{READ}\n{POST}\n{{\"op\":\"read\",\"log\":\"lab/l\",\"after\":99}}\n");
     assert_eq!(raw(dir.path(), &requests), vec![json!({"op":"unauthorized"}); 3]);
     let db = Connection::open(dir.path().join("mallee/relay/relay.db")).unwrap();
-    assert_eq!(db.query_row("SELECT count(*) FROM events", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    assert_eq!(db.query_row("SELECT count(*) FROM thread_events", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
 }
 
 #[test]
@@ -33,7 +33,7 @@ fn expired_sessions_cannot_identify_append_or_replay_even_on_an_open_pipe() {
     }
     assert_eq!(call(s.path(), resume), json!({"op":"unauthorized"}));
     assert!(try_sync(&s.ada, &s).is_err());
-    assert_eq!(s.db().query_row("SELECT count(*) FROM events", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+    assert_eq!(s.db().query_row("SELECT count(*) FROM thread_events", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
 }
 
 #[test]
@@ -41,6 +41,12 @@ fn logout_revokes_only_that_session_and_failed_reauthentication_clears_the_pipe(
     let s = Server::new();
     let key = s.ada.credentials();
     let other = Client::login(s.path(), "ada");
+    other.changed(s.path(), "lab", json!({"action":"request_device"}));
+    s.ada.changed(
+        s.path(),
+        "lab",
+        json!({"action":"approve","account":"ada","device":other.session.device().unwrap()}),
+    );
     let mut pipe = other.pipe(s.path());
     let second = other.credentials();
     assert!(second["token"].is_string() && second["token"] != key["token"]);
@@ -144,7 +150,7 @@ fn logout_stops_a_slow_replay_before_the_next_unbuffered_event() {
     s.db()
         .execute_batch(
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<64)
-        INSERT INTO events SELECT 'l',i,'event-'||i,zeroblob(65536),lower(hex(zeroblob(32))) FROM n;",
+        INSERT INTO thread_events SELECT 'lab/l',i,'event-'||i,zeroblob(65536),lower(hex(zeroblob(32))) FROM n;",
         )
         .unwrap();
     let mut pipe = s.pipe();
@@ -173,13 +179,13 @@ fn switching_accounts_on_one_machine_cannot_transfer_offline_posts() {
     sync(ada, &s);
     queue(ada, "waiting", b"b");
     let mut out = Vec::new();
-    bo.session.read(ada.root(), "l", &mut out).unwrap();
-    assert_eq!(serde_json::from_slice::<Value>(&out).unwrap(), json!({"op":"end","log":"l","seq":0}));
+    bo.session.read(ada.root(), "lab/l", &mut out).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&out).unwrap(), json!({"op":"end","log":"lab/l","seq":0}));
     let mut p = Pipe::open(s.path());
-    bo.session.sync(ada.root(), "l", &mut p.output, p.child.stdin.as_mut().unwrap()).unwrap();
+    bo.session.sync(ada.root(), "lab/l", &mut p.output, p.child.stdin.as_mut().unwrap()).unwrap();
     assert_eq!(s.serve(&format!("{READ}\n")).last().unwrap()["seq"], 1);
     let response = b"{\"op\":\"unauthorized\"}\n";
-    let (ok, requests) = ada.scripted("l", response);
+    let (ok, requests) = ada.scripted("lab/l", response);
     assert!(!ok && requests.len() == 1 && requests[0]["op"] == "read");
     sync(ada, &s);
     assert_eq!(read(ada)[1]["id"], "waiting");
@@ -212,8 +218,8 @@ fn expired_local_identity_cannot_read_or_queue_offline() {
     credentials["user"]["expires"] = json!(1);
     let expired: mallee::relay::client::Session = serde_json::from_value(credentials).unwrap();
     let mut out = Vec::new();
-    assert!(expired.queue(s.ada.root(), "l", "x", &b"draft"[..]).is_err());
-    assert!(expired.read(s.ada.root(), "l", &mut out).is_err());
+    assert!(expired.queue(s.ada.root(), "lab/l", "x", &b"draft"[..]).is_err());
+    assert!(expired.read(s.ada.root(), "lab/l", &mut out).is_err());
     assert!(out.is_empty());
     assert!(!s.ada.root().join("relay").exists());
 }
@@ -250,7 +256,7 @@ fn native_keychain_cli_lifecycle() {
     let duplicate = cli(&["login", "ada", "--stdio"], b"");
     assert!(!duplicate.status.success());
     assert!(String::from_utf8_lossy(&duplicate.stderr).contains("already signed in"));
-    let wrong_hello = json!({"relay":4,"origin":"0".repeat(32),"challenge":"0".repeat(64)});
+    let wrong_hello = json!({"relay":5,"origin":"0".repeat(32),"challenge":"0".repeat(64)});
     let wrong = cli(&["logout", "--stdio"], format!("{wrong_hello}\n").as_bytes());
     assert!(!wrong.status.success() && wrong.stdout.is_empty());
     assert_eq!(whoami().stdout, b"ada\n");
@@ -266,7 +272,7 @@ fn native_keychain_cli_lifecycle() {
     assert_ne!(replacement, key);
     db.execute("DELETE FROM sessions", []).unwrap();
     assert!(!whoami().status.success());
-    assert!(!cli(&["read", "l"], b"").status.success());
+    assert!(!cli(&["read", "lab/l"], b"").status.success());
     assert!(login());
     assert_eq!(replacement, cli(&["device"], b"").stdout);
     assert!(cli(&["logout", "--forget-device"], b"").status.success());
@@ -281,13 +287,17 @@ fn native_keychain_cli_lifecycle() {
 fn a_signed_out_cli_does_not_create_a_local_copy_or_relay() {
     let d = tempfile::tempdir().unwrap();
     for args in [
-        &["read", "l"][..],
-        &["queue", "l", "draft"],
+        &["read", "lab/l"][..],
+        &["queue", "lab/l", "draft"],
+        &["org", "list"],
+        &["org", "create", "lab", "--stdio"],
+        &["group", "list", "lab"],
+        &["thread", "create", "lab", "l"],
         &["whoami"],
-        &["sync", "l"],
+        &["sync", "lab/l"],
         &["logout"],
         &["whoami", "--stdio"],
-        &["sync", "l", "--stdio"],
+        &["sync", "lab/l", "--stdio"],
         &["logout", "--stdio"],
     ] {
         let result = run(d.path(), args, b"");

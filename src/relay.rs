@@ -11,6 +11,7 @@ mod auth;
 pub mod client;
 mod device;
 mod keychain;
+mod org;
 
 const HELP: &str = "mallee relay serve --stdio
 mallee relay signup <name> [--stdio]   create a Mallee account
@@ -20,15 +21,25 @@ mallee relay device [--stdio]          show the proven device public key
 mallee relay logout [--stdio]          revoke and forget the session
 mallee relay logout --forget-device [--stdio]   also erase this local device key
 mallee relay logout --local [--forget-device | --forget-all-devices]   forget without remote revocation
+mallee relay org list
+mallee relay org create|accept|members|devices|request-device|audit <org>
+mallee relay org invite|remove|revoke <org> <account>
+mallee relay org role <org> <account> <owner|admin|member>
+mallee relay org approve|unapprove <org> <account> <public-key>
+mallee relay group create <org> <group>   ·   group list <org>
+mallee relay group add|remove <org> <group> <account>
+mallee relay thread create <org> <thread>   ·   thread list <org>
+mallee relay thread share|unshare <org> <thread> <group|account> <name>
 mallee relay queue <log> <id>     queue raw bytes from stdin
 mallee relay sync <log> [--stdio] exchange JSON lines with a relay until caught up
 mallee relay read <log>           read the local committed copy
-Log and event IDs must be 1–128 visible ASCII characters without spaces.
+Use org/thread for <log>. Names start with a lowercase letter and use a-z, digits, - or _ (32 maximum).
+Event IDs use 1–128 visible ASCII characters without spaces. Add --stdio to org, group or thread for a pipe.
 Without --stdio, connect to the local relay. Passwords are prompted on the terminal.
 Local signup and login can read a single password from a pipe with --password-stdin.
-Experimental. No thread permissions or content encryption. Use synthetic data only.";
-const VERSION: u8 = 4;
-const SCHEMA: i64 = 3;
+Experimental. No content encryption. Use synthetic data only.";
+const VERSION: u8 = 5;
+const SCHEMA: i64 = 4;
 const MAX_BODY: usize = 64 * 1024;
 const MAX_FRAME: u64 = 96 * 1024; // base64 plus the JSON envelope, including the newline
 
@@ -61,6 +72,7 @@ enum Request {
         device: String,
         signature: String,
     },
+    Manage(org::Command),
     Append {
         log: String,
         id: String,
@@ -79,6 +91,9 @@ enum Request {
 enum Reply {
     Ready,
     Registered,
+    Changed,
+    Forbidden,
+    Page { items: Vec<org::Item>, more: bool },
     Session { token: String, user: auth::Identity },
     Identity { user: auth::Identity },
     LoggedOut,
@@ -158,20 +173,32 @@ fn open(root: &std::path::Path, name: &str, schema: &str) -> Result<Connection, 
     db.pragma_update(None, "synchronous", "FULL").map_err(|e| e.to_string())?;
     if version != SCHEMA {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
-        if fresh {
-            tx.execute_batch(
-                "CREATE TABLE events(
+        // The old namespace accepted any string, including "org/thread". Never adopt it as a grant.
+        let server = name == "relay.db";
+        if !fresh {
+            tx.execute_batch("ALTER TABLE events RENAME TO unscoped_events;").map_err(|e| e.to_string())?;
+            if !server {
+                tx.execute_batch("DROP INDEX outbox_fifo; ALTER TABLE outbox RENAME TO unscoped_outbox;")
+                    .map_err(|e| e.to_string())?;
+            } else if version == 2 {
+                // Passwords and the relay ID survive. Earlier tokens have no device binding.
+                tx.execute_batch("ALTER TABLE sessions ADD COLUMN device TEXT; DELETE FROM sessions;")
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        tx.execute_batch(
+            "CREATE TABLE thread_events(
                 log TEXT NOT NULL, seq INTEGER NOT NULL CHECK(seq>0), id TEXT NOT NULL,
                 body BLOB NOT NULL, digest TEXT NOT NULL CHECK(length(digest)=64),
                 PRIMARY KEY(log, seq), UNIQUE(log, id)
             );",
-            )
-            .map_err(|e| e.to_string())?;
+        )
+        .map_err(|e| e.to_string())?;
+        if fresh || !server {
             tx.execute_batch(schema).map_err(|e| e.to_string())?;
-        } else if version == 2 && name == "relay.db" {
-            // Passwords and the relay ID survive. Existing bearer tokens have no device binding.
-            tx.execute_batch("ALTER TABLE sessions ADD COLUMN device TEXT; DELETE FROM sessions;")
-                .map_err(|e| e.to_string())?;
+        }
+        if server {
+            tx.execute_batch(org::SCHEMA).map_err(|e| e.to_string())?;
         }
         tx.pragma_update(None, "user_version", SCHEMA).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
@@ -189,14 +216,15 @@ fn read_checkpoint<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<
 }
 
 fn head(db: &Connection, log: &str) -> rusqlite::Result<i64> {
-    db.query_row("SELECT coalesce(max(seq), 0) FROM events WHERE log = ?1", [log], |r| r.get(0))
+    db.query_row("SELECT coalesce(max(seq), 0) FROM thread_events WHERE log = ?1", [log], |r| r.get(0))
 }
 
 fn checkpoint(db: &Connection, log: &str, seq: i64) -> rusqlite::Result<Option<String>> {
     if seq == 0 {
         return Ok(None);
     }
-    db.query_row("SELECT digest FROM events WHERE log = ?1 AND seq = ?2", params![log, seq], |r| r.get(0)).map(Some)
+    db.query_row("SELECT digest FROM thread_events WHERE log = ?1 AND seq = ?2", params![log, seq], |r| r.get(0))
+        .map(Some)
 }
 
 /// The write lock covers lookup and sequence assignment. Only a committed event gets a receipt.
@@ -208,8 +236,8 @@ fn append(
     body: &[u8],
 ) -> rusqlite::Result<Reply> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if auth::current(&tx, binding)?.is_none() {
-        return Ok(Reply::Unauthorized);
+    if let Some(reply) = org::denied(&tx, binding, &log)? {
+        return Ok(reply);
     }
     let seq = record(&tx, &log, &id, body)?;
     tx.commit()?;
@@ -221,7 +249,7 @@ fn append(
 
 fn record(tx: &Transaction<'_>, log: &str, id: &str, body: &[u8]) -> rusqlite::Result<Option<i64>> {
     let prior = tx
-        .query_row("SELECT seq, body = ?3 FROM events WHERE log = ?1 AND id = ?2", params![log, id, body], |r| {
+        .query_row("SELECT seq, body = ?3 FROM thread_events WHERE log = ?1 AND id = ?2", params![log, id, body], |r| {
             Ok((r.get(0)?, r.get::<_, bool>(1)?))
         })
         .optional()?;
@@ -240,7 +268,7 @@ fn record(tx: &Transaction<'_>, log: &str, id: &str, body: &[u8]) -> rusqlite::R
     hash.update(body);
     let digest = crate::hex(&hash.finalize());
     tx.execute(
-        "INSERT INTO events(log, seq, id, body, digest) VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT INTO thread_events(log, seq, id, body, digest) VALUES (?1, ?2, ?3, ?4, ?5)",
         params![log, seq, id, body, digest],
     )?;
     Ok(Some(seq))
@@ -281,31 +309,35 @@ fn send(out: &mut impl Write, frame: &impl Serialize) -> Result<(), String> {
 // Freeze the end, then release each SQLite read before waiting on the pipe.
 fn replay(
     db: &Connection,
-    log: String,
+    log: &str,
     mut after: i64,
     expected: Option<String>,
-    allowed: impl Fn() -> Result<bool, String>,
+    denied: impl Fn() -> Result<Option<Reply>, String>,
     out: &mut impl Write,
 ) -> Result<(), String> {
-    let finish = |out: &mut _, reply: Reply| send(out, &if allowed()? { reply } else { Reply::Unauthorized });
-    let end = head(db, &log).map_err(|e| e.to_string())?;
+    if let Some(reply) = denied()? {
+        return send(out, &reply);
+    }
+    let finish = |out: &mut _, reply: Reply| send(out, &denied()?.unwrap_or(reply));
+    let end = head(db, log).map_err(|e| e.to_string())?;
     if after > end {
         return finish(out, Reply::Ahead);
     }
-    if expected.is_some() && checkpoint(db, &log, after).map_err(|e| e.to_string())? != expected {
+    if expected.is_some() && checkpoint(db, log, after).map_err(|e| e.to_string())? != expected {
         return finish(out, Reply::Diverged);
     }
-    let mut row = db.prepare("SELECT id, body FROM events WHERE log = ?1 AND seq = ?2").map_err(|e| e.to_string())?;
+    let mut row =
+        db.prepare("SELECT id, body FROM thread_events WHERE log = ?1 AND seq = ?2").map_err(|e| e.to_string())?;
     while after < end {
         after += 1;
         let (id, body): (String, Vec<u8>) =
             row.query_row(params![log, after], |r| Ok((r.get(0)?, r.get(1)?))).map_err(|e| e.to_string())?;
-        if !allowed()? {
-            return send(out, &Reply::Unauthorized);
+        if let Some(reply) = denied()? {
+            return send(out, &reply);
         }
-        send(out, &Reply::Event { log: log.clone(), seq: after, id, body: STANDARD.encode(body) })?;
+        send(out, &Reply::Event { log: log.into(), seq: after, id, body: STANDARD.encode(body) })?;
     }
-    finish(out, Reply::End { log, seq: end })
+    finish(out, Reply::End { log: log.into(), seq: end })
 }
 
 fn serve(db: &mut Connection, input: &mut impl BufRead, out: &mut impl Write) -> Result<(), String> {
@@ -318,7 +350,6 @@ fn serve(db: &mut Connection, input: &mut impl BufRead, out: &mut impl Write) ->
     let mut pending: Option<auth::Pending> = None;
     let mut binding = None;
     while let Some(bytes) = line(input)? {
-        let allowed = || auth::current(db, &binding).map(|id| id.is_some()).map_err(|e| e.to_string());
         let reply = match frame(&bytes) {
             None => {
                 // A malformed reauthentication must not leave the previous account bound.
@@ -337,14 +368,22 @@ fn serve(db: &mut Connection, input: &mut impl BufRead, out: &mut impl Write) ->
                     Reply::Unauthorized
                 }
             }
-            Some(Request::Append { .. } | Request::Read { .. }) if !allowed()? => Reply::Unauthorized,
-            Some(Request::Append { log, id, body }) if valid(&log) && valid(&id) => match decode(&body) {
+            Some(Request::Manage(command)) => org::handle(db, &binding, command).map_err(|e| e.to_string())?,
+            Some(Request::Append { .. } | Request::Read { .. }) if binding.is_none() => Reply::Unauthorized,
+            Some(Request::Append { log, id, body }) if org::valid_log(&log) && valid(&id) => match decode(&body) {
                 Some(body) => append(db, &binding, log, id, &body).map_err(|e| e.to_string())?,
                 None => Reply::Invalid,
             },
             Some(Request::Read { after: 0, checkpoint: Some(_), .. }) => Reply::Invalid,
-            Some(Request::Read { log, after, checkpoint }) if valid(&log) && after >= 0 => {
-                replay(db, log, after, checkpoint, allowed, out)?;
+            Some(Request::Read { log, after, checkpoint }) if org::valid_log(&log) && after >= 0 => {
+                replay(
+                    db,
+                    &log,
+                    after,
+                    checkpoint,
+                    || org::denied(db, &binding, &log).map_err(|e| e.to_string()),
+                    out,
+                )?;
                 continue;
             }
             Some(
@@ -388,7 +427,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             eprintln!("Local session cleared. A remote token may remain valid until it expires.");
             Ok(())
         }
-        ["queue" | "sync" | "read", log, ..] if !valid(log) => Err(format!("invalid relay log ID\n{HELP}")),
+        ["queue" | "sync" | "read", log, ..] if !org::valid_log(log) => Err(format!("invalid relay log ID\n{HELP}")),
         ["queue", _, id] if !valid(id) => Err(format!("invalid relay event ID\n{HELP}")),
         ["queue", log, id] => keychain::load_with_device(&root)?.queue(&root, log, id, io::stdin().lock()),
         ["read", log] => keychain::load_with_device(&root)?.read(&root, log, &mut io::stdout().lock()),

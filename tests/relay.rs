@@ -32,7 +32,7 @@ fn raw(data: &Path, input: &str) -> Vec<Value> {
     let text = String::from_utf8(result.stdout).unwrap();
     let mut lines = text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap());
     let hello = lines.next().unwrap();
-    assert_eq!(hello["relay"], 4);
+    assert_eq!(hello["relay"], 5);
     assert_eq!(hello["origin"].as_str().unwrap().len(), 32);
     lines.collect()
 }
@@ -53,6 +53,9 @@ impl Pipe {
         let mut line = String::new();
         self.output.read_line(&mut line).unwrap();
         serde_json::from_str(&line).unwrap()
+    }
+    fn manage(&mut self, org: &str, command: Value) -> Value {
+        self.request(&json!({"op":"manage","org":org,"command":command}).to_string())
     }
     fn request(&mut self, line: &str) -> Value {
         writeln!(self.child.stdin.as_mut().unwrap(), "{line}").unwrap();
@@ -95,6 +98,12 @@ impl Client {
         p
     }
 
+    fn manage(&self, dir: &Path, org: &str, command: Value) -> Value {
+        self.pipe(dir).manage(org, command)
+    }
+    fn changed(&self, dir: &Path, org: &str, command: Value) {
+        assert_eq!(self.manage(dir, org, command.clone()), json!({"op":"changed"}), "{org} {command}");
+    }
     fn credentials(&self) -> Value {
         serde_json::to_value(&self.session).unwrap()
     }
@@ -102,7 +111,7 @@ impl Client {
         self.home.path()
     }
     fn queue(&self, id: &str, body: &[u8]) -> Result<(), String> {
-        self.session.queue(self.root(), "l", id, body)
+        self.session.queue(self.root(), "lab/l", id, body)
     }
 
     fn scripted(&self, log: &str, tail: &[u8]) -> (bool, Vec<Value>) {
@@ -112,7 +121,7 @@ impl Client {
     // Send a scripted suffix after a matching handshake. Never include the whoami token in an assertion.
     fn scripted_result(&self, log: &str, tail: &[u8]) -> (Result<(), mallee::relay::client::SyncError>, Vec<Value>) {
         let key = self.credentials();
-        let hello = json!({"relay":4,"origin":key["origin"],"challenge":"0".repeat(64)});
+        let hello = json!({"relay":5,"origin":key["origin"],"challenge":"0".repeat(64)});
         let user = json!({"op":"identity","user":key["user"]});
         let ready = json!({"op":"ready"});
         let mut input = format!("{hello}\n{user}\n{ready}\n").into_bytes();
@@ -136,6 +145,11 @@ impl Server {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let ada = Self::signup(dir.path(), "ada");
+        let mut pipe = ada.pipe(dir.path());
+        assert_eq!(pipe.manage("lab", json!({"action":"create"}))["op"], "changed");
+        for thread in ["l", "a", "b", "other"] {
+            assert_eq!(pipe.manage("lab", json!({"action":"thread_create","thread":thread}))["op"], "changed");
+        }
         Self { dir, ada }
     }
     fn path(&self) -> &Path {
@@ -150,7 +164,20 @@ impl Server {
         Client::login(dir, name)
     }
     fn register(&self, name: &str) -> Client {
-        Self::signup(self.path(), name)
+        let client = Self::signup(self.path(), name);
+        self.ada.changed(self.path(), "lab", json!({"action":"invite","account":name}));
+        client.changed(self.path(), "lab", json!({"action":"accept"}));
+        self.ada.changed(
+            self.path(),
+            "lab",
+            json!({"action":"approve","account":name,"device":client.session.device().unwrap()}),
+        );
+        self.ada.changed(
+            self.path(),
+            "lab",
+            json!({"action":"thread_share","thread":"l","kind":"account","target":name}),
+        );
+        client
     }
     fn snapshot(&self) -> Self {
         use std::os::unix::fs::DirBuilderExt;
@@ -158,7 +185,14 @@ impl Server {
         let store = dir.path().join("mallee/relay");
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&store).unwrap();
         self.db().execute("VACUUM INTO ?1", [store.join("relay.db").to_str().unwrap()]).unwrap();
-        Self { ada: Client::login(dir.path(), "ada"), dir }
+        let ada = Client::login(dir.path(), "ada");
+        ada.changed(dir.path(), "lab", json!({"action":"request_device"}));
+        self.ada.changed(
+            dir.path(),
+            "lab",
+            json!({"action":"approve","account":"ada","device":ada.session.device().unwrap()}),
+        );
+        Self { ada, dir }
     }
     fn pipe(&self) -> Pipe {
         self.ada.pipe(self.path())
@@ -211,30 +245,30 @@ fn refuse_a_shared_or_linked_store_before_creating_the_db() {
 fn log_orders_binary_events_and_retries_by_id_across_restarts() {
     let dir = Server::new();
     let stored = |log, id, seq| json!({"op":"stored","log":log,"id":id,"seq":seq});
-    let first = r#"{"op":"append","log":"a","id":"z","body":"AP8K"}
-{"op":"append","log":"b","id":"z","body":""}
-{"op":"append","log":"a","id":"b","body":"AP8K"}
+    let first = r#"{"op":"append","log":"lab/a","id":"z","body":"AP8K"}
+{"op":"append","log":"lab/b","id":"z","body":""}
+{"op":"append","log":"lab/a","id":"b","body":"AP8K"}
 "#;
-    assert_eq!(dir.serve(first), [stored("a", "z", 1), stored("b", "z", 1), stored("a", "b", 2)]);
-    let retry = r#"{"op":"append","log":"a","id":"z","body":"AP8K"}
-{"op":"append","log":"a","id":"z","body":"AA=="}
-{"op":"append","log":"a","id":"a","body":"AA=="}
-{"op":"read","log":"a","after":1,"checkpoint":"34069cedf4dd9d6e31117b04022e1f48e7146968d213c95303cade41d1c05e32"}
-{"op":"read","log":"a","after":1,"checkpoint":"0000000000000000000000000000000000000000000000000000000000000000"}
-{"op":"read","log":"b","after":1}
-{"op":"read","log":"b","after":2}
+    assert_eq!(dir.serve(first), [stored("lab/a", "z", 1), stored("lab/b", "z", 1), stored("lab/a", "b", 2)]);
+    let retry = r#"{"op":"append","log":"lab/a","id":"z","body":"AP8K"}
+{"op":"append","log":"lab/a","id":"z","body":"AA=="}
+{"op":"append","log":"lab/a","id":"a","body":"AA=="}
+{"op":"read","log":"lab/a","after":1,"checkpoint":"a6920eee14e0a33cf3c8837f30d5218f7278615bb1e02d938ab19e4933f3b0e4"}
+{"op":"read","log":"lab/a","after":1,"checkpoint":"0000000000000000000000000000000000000000000000000000000000000000"}
+{"op":"read","log":"lab/b","after":1}
+{"op":"read","log":"lab/b","after":2}
 "#;
     assert_eq!(
         dir.serve(retry),
         [
-            stored("a", "z", 1),
+            stored("lab/a", "z", 1),
             json!({"op":"conflict"}),
-            stored("a", "a", 3),
-            json!({"op":"event","log":"a","seq":2,"id":"b","body":"AP8K"}),
-            json!({"op":"event","log":"a","seq":3,"id":"a","body":"AA=="}),
-            json!({"op":"end","log":"a","seq":3}),
+            stored("lab/a", "a", 3),
+            json!({"op":"event","log":"lab/a","seq":2,"id":"b","body":"AP8K"}),
+            json!({"op":"event","log":"lab/a","seq":3,"id":"a","body":"AA=="}),
+            json!({"op":"end","log":"lab/a","seq":3}),
             json!({"op":"diverged"}),
-            json!({"op":"end","log":"b","seq":1}),
+            json!({"op":"end","log":"lab/b","seq":1}),
             json!({"op":"ahead"}),
         ]
     );
@@ -245,9 +279,9 @@ fn concurrent_writers_share_one_sequence_and_one_receipt() {
     let dir = Server::new();
     let barrier = std::sync::Barrier::new(2);
     let writer = |name| {
-        let mut input = String::from("{\"op\":\"append\",\"log\":\"l\",\"id\":\"shared\",\"body\":\"\"}\n");
+        let mut input = String::from("{\"op\":\"append\",\"log\":\"lab/l\",\"id\":\"shared\",\"body\":\"\"}\n");
         for i in 0..32 {
-            input.push_str(&format!("{{\"op\":\"append\",\"log\":\"l\",\"id\":\"{name}{i}\",\"body\":\"\"}}\n"));
+            input.push_str(&format!("{{\"op\":\"append\",\"log\":\"lab/l\",\"id\":\"{name}{i}\",\"body\":\"\"}}\n"));
         }
         barrier.wait();
         let replies = dir.serve(&input);
@@ -269,7 +303,7 @@ fn racing_different_bytes_for_one_id_commits_only_the_winner() {
     let dir = Server::new();
     let barrier = std::sync::Barrier::new(2);
     let send = |body| {
-        let request = json!({"op":"append","log":"l","id":"one","body":body});
+        let request = json!({"op":"append","log":"lab/l","id":"one","body":body});
         barrier.wait();
         (body, dir.serve(&format!("{request}\n")).remove(0))
     };
@@ -278,12 +312,12 @@ fn racing_different_bytes_for_one_id_commits_only_the_winner() {
         let b = send("Yg==");
         [a.join().unwrap(), b]
     });
-    let rows = dir.serve("{\"op\":\"read\",\"log\":\"l\",\"after\":0}\n");
-    assert_eq!(rows[1], json!({"op":"end","log":"l","seq":1}));
+    let rows = dir.serve("{\"op\":\"read\",\"log\":\"lab/l\",\"after\":0}\n");
+    assert_eq!(rows[1], json!({"op":"end","log":"lab/l","seq":1}));
     assert!(replies.iter().any(|(body, _)| rows[0]["body"] == *body));
     for (body, reply) in replies {
         if rows[0]["body"] == body {
-            assert_eq!(reply, json!({"op":"stored","log":"l","id":"one","seq":1}));
+            assert_eq!(reply, json!({"op":"stored","log":"lab/l","id":"one","seq":1}));
         } else {
             assert_eq!(reply, json!({"op":"conflict"}));
         }
@@ -293,7 +327,7 @@ fn racing_different_bytes_for_one_id_commits_only_the_winner() {
 #[test]
 fn only_complete_bounded_frames_can_append() {
     let dir = Server::new();
-    let append = |body: &str| format!("{{\"op\":\"append\",\"log\":\"l\",\"id\":\"e\",\"body\":\"{body}\"}}");
+    let append = |body: &str| format!("{{\"op\":\"append\",\"log\":\"lab/l\",\"id\":\"e\",\"body\":\"{body}\"}}");
     let full = STANDARD.encode([255; 65536]);
     for input in [append("AA=="), " ".repeat(100_000) + "\n"] {
         let mut child = relay(dir.path()).args(["serve", "--stdio"]).spawn().unwrap();
@@ -302,7 +336,7 @@ fn only_complete_bounded_frames_can_append() {
     }
     let too_big = STANDARD.encode([255; 65537]);
     let input = format!(
-        "{}\n{}\n{}\n{{\"op\":\"read\",\"log\":\"l\",\"after\":0}}\n",
+        "{}\n{}\n{}\n{{\"op\":\"read\",\"log\":\"lab/l\",\"after\":0}}\n",
         append("?!"),
         append(&too_big),
         append(&full)
@@ -312,9 +346,9 @@ fn only_complete_bounded_frames_can_append() {
         [
             json!({"op":"invalid"}),
             json!({"op":"invalid"}),
-            json!({"op":"stored","log":"l","id":"e","seq":1}),
-            json!({"op":"event","log":"l","seq":1,"id":"e","body":full}),
-            json!({"op":"end","log":"l","seq":1}),
+            json!({"op":"stored","log":"lab/l","id":"e","seq":1}),
+            json!({"op":"event","log":"lab/l","seq":1,"id":"e","body":full}),
+            json!({"op":"end","log":"lab/l","seq":1}),
         ]
     );
 }
@@ -323,18 +357,18 @@ fn only_complete_bounded_frames_can_append() {
 fn malformed_requests_do_not_change_the_log() {
     let dir = Server::new();
     let input = r#"{
-["append","l","array","AA=="]
-{"op":"append","log":"l","id":"","body":""}
-{"op":"append","log":"l","id":"a","seq":2,"body":""}
-{"op":"append","log":"l","id":"a","id":"b","body":""}
-{"op":"read","log":"l","after":-1}
-{"op":"read","log":"l","after":0,"checkpoint":"0000000000000000000000000000000000000000000000000000000000000000"}
-{"op":"read","log":"l","after":0}
+["append","lab/l","array","AA=="]
+{"op":"append","log":"lab/l","id":"","body":""}
+{"op":"append","log":"lab/l","id":"a","seq":2,"body":""}
+{"op":"append","log":"lab/l","id":"a","id":"b","body":""}
+{"op":"read","log":"lab/l","after":-1}
+{"op":"read","log":"lab/l","after":0,"checkpoint":"0000000000000000000000000000000000000000000000000000000000000000"}
+{"op":"read","log":"lab/l","after":0}
 "#;
     for line in input.lines().take(7) {
         assert_eq!(dir.serve(&format!("{line}\n")), [json!({"op":"invalid"})]);
     }
-    assert_eq!(dir.serve(&format!("{}\n", input.lines().last().unwrap())), [json!({"op":"end","log":"l","seq":0})]);
+    assert_eq!(dir.serve(&format!("{}\n", input.lines().last().unwrap())), [json!({"op":"end","log":"lab/l","seq":0})]);
 }
 
 fn queue(data: &Client, id: &str, body: &[u8]) {
@@ -342,13 +376,13 @@ fn queue(data: &Client, id: &str, body: &[u8]) {
 }
 fn read(data: &Client) -> Vec<Value> {
     let mut out = vec![];
-    data.session.read(data.root(), "l", &mut out).unwrap();
+    data.session.read(data.root(), "lab/l", &mut out).unwrap();
     String::from_utf8(out).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect()
 }
 
 fn try_sync(data: &Client, server: &Server) -> Result<(), mallee::relay::client::SyncError> {
     let mut p = Pipe::open(server.path());
-    data.session.sync(data.root(), "l", &mut p.output, p.child.stdin.as_mut().unwrap())
+    data.session.sync(data.root(), "lab/l", &mut p.output, p.child.stdin.as_mut().unwrap())
 }
 fn sync(data: &Client, server: &Server) {
     try_sync(data, server).unwrap();
@@ -357,14 +391,17 @@ fn sync(data: &Client, server: &Server) {
 #[test]
 fn help_flags_do_not_open_a_database_or_read_the_pipe() {
     let dir = tempfile::tempdir().unwrap();
-    for args in
-        [&["read", "--help"][..], &["queue", "-h", "post"], &["sync", "--help", "--stdio"], &["queue", "l", "--help"]]
-    {
+    for args in [
+        &["read", "--help"][..],
+        &["queue", "-h", "post"],
+        &["sync", "--help", "--stdio"],
+        &["queue", "lab/l", "--help"],
+    ] {
         let help = run(dir.path(), args, b"");
         assert!(help.status.success() && help.stdout.starts_with(b"mallee relay serve"));
         assert!(!dir.path().join("mallee").exists());
     }
-    for (log, id, error) in [("", "ok", "log ID"), ("ok", "bad id", "event ID")] {
+    for (log, id, error) in [("", "ok", "log ID"), ("lab/ok", "bad id", "event ID")] {
         let result = run(dir.path(), &["queue", log, id], b"");
         assert!(!result.status.success() && String::from_utf8_lossy(&result.stderr).contains(error));
     }
@@ -390,8 +427,8 @@ fn simultaneous_syncs_preserve_the_queue_and_body_limit() {
     let rows = read(data);
     assert_eq!(rows[0]["body"], STANDARD.encode(body));
     assert_eq!(rows[1]["id"], "after");
-    assert_eq!(rows[2], json!({"op":"end","log":"l","seq":2}));
-    assert_eq!(rows, server.serve("{\"op\":\"read\",\"log\":\"l\",\"after\":0}\n"));
+    assert_eq!(rows[2], json!({"op":"end","log":"lab/l","seq":2}));
+    assert_eq!(rows, server.serve("{\"op\":\"read\",\"log\":\"lab/l\",\"after\":0}\n"));
 }
 
 #[test]
@@ -408,24 +445,24 @@ fn two_clients_converge_after_offline_posts_and_restart() {
     queue(b, "b", b"b");
     queue(b, "z", &[0, 255, 10]);
     assert!(b.queue("z", b"different").is_err());
-    assert!(b.session.sync(b.root(), "l", &mut &b""[..], &mut vec![]).is_err());
+    assert!(b.session.sync(b.root(), "lab/l", &mut &b""[..], &mut vec![]).is_err());
     queue(a, "second", b"s");
     sync(a, server);
     assert_eq!(read(b), before);
     sync(b, server);
     sync(a, server);
     let expected = [
-        json!({"op":"event","log":"l","seq":1,"id":"first","body":"YQ=="}),
-        json!({"op":"event","log":"l","seq":2,"id":"second","body":"cw=="}),
-        json!({"op":"event","log":"l","seq":3,"id":"z","body":"AP8K"}),
-        json!({"op":"event","log":"l","seq":4,"id":"b","body":"Yg=="}),
-        json!({"op":"end","log":"l","seq":4}),
+        json!({"op":"event","log":"lab/l","seq":1,"id":"first","body":"YQ=="}),
+        json!({"op":"event","log":"lab/l","seq":2,"id":"second","body":"cw=="}),
+        json!({"op":"event","log":"lab/l","seq":3,"id":"z","body":"AP8K"}),
+        json!({"op":"event","log":"lab/l","seq":4,"id":"b","body":"Yg=="}),
+        json!({"op":"end","log":"lab/l","seq":4}),
     ];
     assert_eq!(read(a), expected);
     assert_eq!(read(b), expected);
-    assert_eq!(server.serve("{\"op\":\"read\",\"log\":\"l\",\"after\":0}\n"), expected);
+    assert_eq!(server.serve("{\"op\":\"read\",\"log\":\"lab/l\",\"after\":0}\n"), expected);
     queue(b, "z", &[0, 255, 10]);
-    let (ok, requests) = b.scripted("l", b"{\"op\":\"end\",\"log\":\"l\",\"seq\":4}\n");
+    let (ok, requests) = b.scripted("lab/l", b"{\"op\":\"end\",\"log\":\"lab/l\",\"seq\":4}\n");
     assert!(ok);
     assert_eq!(requests.len(), 1);
     let request = &requests[0];
@@ -439,28 +476,28 @@ fn retry_a_lost_append_then_recover_a_lost_receipt_and_a_torn_replay() {
     let data = &server.ada;
     queue(data, "a", b"a");
     queue(data, "b", b"b");
-    let empty = b"{\"op\":\"end\",\"log\":\"l\",\"seq\":0}\n";
-    let (ok, first) = data.scripted("l", empty);
+    let empty = b"{\"op\":\"end\",\"log\":\"lab/l\",\"seq\":0}\n";
+    let (ok, first) = data.scripted("lab/l", empty);
     assert!(!ok);
-    let (ok, retry) = data.scripted("l", empty);
+    let (ok, retry) = data.scripted("lab/l", empty);
     assert!(!ok);
     assert_eq!(first, retry);
-    assert_eq!(retry[1], json!({"op":"append","log":"l","id":"a","body":"YQ=="}));
+    assert_eq!(retry[1], json!({"op":"append","log":"lab/l","id":"a","body":"YQ=="}));
     assert_eq!(server.serve(&format!("{}\n", retry[1]))[0]["seq"], 1);
-    let torn = b"{\"op\":\"event\",\"log\":\"l\",\"id\":\"a\",\"seq\":1,\"body\":\"YQ==\"}";
-    assert!(!data.scripted("l", torn).0);
-    assert_eq!(read(data), [json!({"op":"end","log":"l","seq":0})]);
-    let cut = b"{\"op\":\"event\",\"log\":\"l\",\"id\":\"a\",\"seq\":1,\"body\":\"YQ==\"}\n{\"op\":\"end\"";
-    assert!(!data.scripted("l", cut).0);
-    let (_, resumed) = data.scripted("l", b"");
+    let torn = b"{\"op\":\"event\",\"log\":\"lab/l\",\"id\":\"a\",\"seq\":1,\"body\":\"YQ==\"}";
+    assert!(!data.scripted("lab/l", torn).0);
+    assert_eq!(read(data), [json!({"op":"end","log":"lab/l","seq":0})]);
+    let cut = b"{\"op\":\"event\",\"log\":\"lab/l\",\"id\":\"a\",\"seq\":1,\"body\":\"YQ==\"}\n{\"op\":\"end\"";
+    assert!(!data.scripted("lab/l", cut).0);
+    let (_, resumed) = data.scripted("lab/l", b"");
     assert_eq!(resumed[0]["after"], 1);
     sync(data, server);
     assert_eq!(
         read(data),
         [
-            json!({"op":"event","log":"l","seq":1,"id":"a","body":"YQ=="}),
-            json!({"op":"event","log":"l","seq":2,"id":"b","body":"Yg=="}),
-            json!({"op":"end","log":"l","seq":2}),
+            json!({"op":"event","log":"lab/l","seq":1,"id":"a","body":"YQ=="}),
+            json!({"op":"event","log":"lab/l","seq":2,"id":"b","body":"Yg=="}),
+            json!({"op":"end","log":"lab/l","seq":2}),
         ]
     );
 }
@@ -478,16 +515,16 @@ fn a_restored_relay_cannot_splice_a_different_history_onto_the_copy() {
     assert!(try_sync(data, restored).is_err());
     // Even the last ID and bytes match. An earlier event changed while the client was away.
     restored.serve(
-        r#"{"op":"append","log":"l","id":"first","body":"eQ=="}
-{"op":"append","log":"l","id":"same","body":"cw=="}
-{"op":"append","log":"l","id":"later","body":"eg=="}
+        r#"{"op":"append","log":"lab/l","id":"first","body":"eQ=="}
+{"op":"append","log":"lab/l","id":"same","body":"cw=="}
+{"op":"append","log":"lab/l","id":"later","body":"eg=="}
 "#,
     );
     assert!(try_sync(data, restored).is_err());
     assert_eq!(read(data), before);
     assert_eq!(
-        restored.serve("{\"op\":\"read\",\"log\":\"l\",\"after\":3}\n"),
-        [json!({"op":"end","log":"l","seq":3})]
+        restored.serve("{\"op\":\"read\",\"log\":\"lab/l\",\"after\":3}\n"),
+        [json!({"op":"end","log":"lab/l","seq":3})]
     );
     sync(data, original);
     assert_eq!(read(data)[2]["id"], "pending");
@@ -506,48 +543,48 @@ fn an_invalid_peer_cannot_advance_the_cursor_or_erase_the_queue() {
         "{\"relay\":4,\"origin\":\"00000000000000000000000000000000\",\"challenge\":\"0000000000000000000000000000000000000000000000000000000000000000\"}\n",
     ] {
         let mut out = vec![];
-        assert!(data.session.sync(data.root(), "l", &mut hello.as_bytes(), &mut out).is_err() && out.is_empty());
+        assert!(data.session.sync(data.root(), "lab/l", &mut hello.as_bytes(), &mut out).is_err() && out.is_empty());
     }
     for reply in [
         r#"{"op":"invalid"}"#,
-        r#"{"op":"event","log":"l","seq":1,"id":"","body":""}"#,
-        r#"{"op":"event","log":"l","seq":1,"id":"other","body":"?!"}"#,
-        r#"{"op":"event","log":"l","seq":2,"id":"mine","body":"eA=="}"#,
+        r#"{"op":"event","log":"lab/l","seq":1,"id":"","body":""}"#,
+        r#"{"op":"event","log":"lab/l","seq":1,"id":"other","body":"?!"}"#,
+        r#"{"op":"event","log":"lab/l","seq":2,"id":"mine","body":"eA=="}"#,
         r#"{"op":"event","log":"else","seq":1,"id":"mine","body":"eA=="}"#,
-        r#"{"op":"end","log":"l","seq":0}
-{"op":"stored","log":"l","seq":1,"id":"mine"}
-{"op":"event","log":"l","seq":1,"id":"mine","body":"AA=="}
-{"op":"end","log":"l","seq":1}"#,
-        r#"{"op":"end","log":"l","seq":10}"#,
-        r#"{"op":"end","log":"l","seq":0}
-{"op":"stored","log":"l","seq":2,"id":"mine"}
-{"op":"end","log":"l","seq":0}"#,
-        r#"{"op":"end","log":"l","seq":0}
-{"op":"stored","log":"l","seq":2,"id":"mine"}
-{"op":"event","log":"l","seq":1,"id":"mine","body":"eA=="}
-{"op":"end","log":"l","seq":1}"#,
+        r#"{"op":"end","log":"lab/l","seq":0}
+{"op":"stored","log":"lab/l","seq":1,"id":"mine"}
+{"op":"event","log":"lab/l","seq":1,"id":"mine","body":"AA=="}
+{"op":"end","log":"lab/l","seq":1}"#,
+        r#"{"op":"end","log":"lab/l","seq":10}"#,
+        r#"{"op":"end","log":"lab/l","seq":0}
+{"op":"stored","log":"lab/l","seq":2,"id":"mine"}
+{"op":"end","log":"lab/l","seq":0}"#,
+        r#"{"op":"end","log":"lab/l","seq":0}
+{"op":"stored","log":"lab/l","seq":2,"id":"mine"}
+{"op":"event","log":"lab/l","seq":1,"id":"mine","body":"eA=="}
+{"op":"end","log":"lab/l","seq":1}"#,
     ] {
         let input = format!("{reply}\n");
-        assert!(!data.scripted("l", input.as_bytes()).0);
-        assert_eq!(read(data), [json!({"op":"end","log":"l","seq":0})]);
+        assert!(!data.scripted("lab/l", input.as_bytes()).0);
+        assert_eq!(read(data), [json!({"op":"end","log":"lab/l","seq":0})]);
     }
     for receipt in [
         r#"{"op":"invalid"}"#,
-        r#"{"op":"stored","log":"other","seq":1,"id":"mine"}"#,
-        r#"{"op":"stored","log":"l","seq":1,"id":"other"}"#,
-        r#"{"op":"stored","log":"l","seq":0,"id":"mine"}"#,
+        r#"{"op":"stored","log":"lab/other","seq":1,"id":"mine"}"#,
+        r#"{"op":"stored","log":"lab/l","seq":1,"id":"other"}"#,
+        r#"{"op":"stored","log":"lab/l","seq":0,"id":"mine"}"#,
     ] {
-        let input = format!("{{\"op\":\"end\",\"log\":\"l\",\"seq\":0}}\n{receipt}\n");
-        let (ok, sent) = data.scripted("l", input.as_bytes());
+        let input = format!("{{\"op\":\"end\",\"log\":\"lab/l\",\"seq\":0}}\n{receipt}\n");
+        let (ok, sent) = data.scripted("lab/l", input.as_bytes());
         assert!(!ok);
         assert_eq!(sent.len(), 2);
     }
     sync(data, server);
     assert_eq!(read(data)[0]["id"], "mine");
-    let stale = br#"{"op":"event","log":"l","seq":1,"id":"mine","body":"eA=="}
-{"op":"end","log":"l","seq":1}
+    let stale = br#"{"op":"event","log":"lab/l","seq":1,"id":"mine","body":"eA=="}
+{"op":"end","log":"lab/l","seq":1}
 "#;
-    assert!(!data.scripted("l", stale).0);
+    assert!(!data.scripted("lab/l", stale).0);
 }
 
 #[test]
@@ -555,26 +592,26 @@ fn a_receipt_does_not_skip_an_intervening_event_or_drain_another_log() {
     let server = &Server::new();
     let data = &server.ada;
     queue(data, "mine", b"x");
-    data.session.queue(data.root(), "other", "mine", &b"y"[..]).unwrap();
-    let input = br#"{"op":"end","log":"l","seq":0}
-{"op":"stored","log":"l","seq":2,"id":"mine"}
-{"op":"event","log":"l","seq":1,"id":"peer","body":"AA=="}
-{"op":"event","log":"l","seq":2,"id":"mine","body":"eA=="}
-{"op":"end","log":"l","seq":2}
+    data.session.queue(data.root(), "lab/other", "mine", &b"y"[..]).unwrap();
+    let input = br#"{"op":"end","log":"lab/l","seq":0}
+{"op":"stored","log":"lab/l","seq":2,"id":"mine"}
+{"op":"event","log":"lab/l","seq":1,"id":"peer","body":"AA=="}
+{"op":"event","log":"lab/l","seq":2,"id":"mine","body":"eA=="}
+{"op":"end","log":"lab/l","seq":2}
 "#;
-    let (ok, sent) = data.scripted("l", input);
+    let (ok, sent) = data.scripted("lab/l", input);
     assert!(ok);
-    assert_eq!(sent.last().unwrap(), &json!({"op":"read","log":"l","after":0}));
+    assert_eq!(sent.last().unwrap(), &json!({"op":"read","log":"lab/l","after":0}));
     assert_eq!(
         read(data),
         [
-            json!({"op":"event","log":"l","seq":1,"id":"peer","body":"AA=="}),
-            json!({"op":"event","log":"l","seq":2,"id":"mine","body":"eA=="}),
-            json!({"op":"end","log":"l","seq":2}),
+            json!({"op":"event","log":"lab/l","seq":1,"id":"peer","body":"AA=="}),
+            json!({"op":"event","log":"lab/l","seq":2,"id":"mine","body":"eA=="}),
+            json!({"op":"end","log":"lab/l","seq":2}),
         ]
     );
-    let (_, sent) = data.scripted("other", b"{\"op\":\"end\",\"log\":\"other\",\"seq\":0}\n");
-    assert_eq!(sent.last().unwrap(), &json!({"op":"append","log":"other","id":"mine","body":"eQ=="}));
+    let (_, sent) = data.scripted("lab/other", b"{\"op\":\"end\",\"log\":\"lab/other\",\"seq\":0}\n");
+    assert_eq!(sent.last().unwrap(), &json!({"op":"append","log":"lab/other","id":"mine","body":"eQ=="}));
 }
 
 #[path = "relay/store.rs"]
@@ -582,3 +619,6 @@ mod store;
 
 #[path = "relay/outbox.rs"]
 mod outbox;
+
+#[path = "relay/org.rs"]
+mod org;

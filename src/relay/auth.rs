@@ -22,7 +22,12 @@ pub(super) type Binding = Option<[u8; 32]>;
 pub(super) struct Pending {
     pub digest: [u8; 32],
     pub account: String,
-    pub new_session_expires: Option<i64>,
+    pub login: Option<Login>,
+}
+
+pub(super) struct Login {
+    pub expires: i64,
+    pub generation: i64,
 }
 
 pub(super) const SCHEMA: &str = "CREATE TABLE relay(id INTEGER PRIMARY KEY CHECK(id=1), origin TEXT NOT NULL);
@@ -124,13 +129,16 @@ pub(super) fn handle(db: &mut Connection, pending: &mut Option<Pending>, request
             if !admit(db, &name).map_err(sql)? {
                 return Ok(Reply::Limited);
             }
-            let row: Option<(String, String)> = db
-                .query_row("SELECT id,password_hash FROM accounts WHERE name=?1", [&name], |r| {
-                    Ok((r.get(0)?, r.get(1)?))
-                })
+            let row: Option<(String, String, i64)> = db
+                .query_row(
+                    "SELECT id,password_hash,(SELECT coalesce(max(generation),0) FROM revocations)
+                     FROM accounts WHERE name=?1",
+                    [&name],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
                 .optional()
                 .map_err(sql)?;
-            let Some((account, verifier)) = row else {
+            let Some((account, verifier, generation)) = row else {
                 hash(&password)?;
                 return Ok(Reply::Unauthorized);
             };
@@ -145,14 +153,15 @@ pub(super) fn handle(db: &mut Connection, pending: &mut Option<Pending>, request
             tx.execute("DELETE FROM attempts WHERE bucket=?1", [&name]).map_err(sql)?;
             let expires = tx.query_row("SELECT unixepoch()+?1", [LIFETIME], |row| row.get(0)).map_err(sql)?;
             tx.commit().map_err(sql)?;
-            *pending = Some(Pending { digest: key, account: account.clone(), new_session_expires: Some(expires) });
+            *pending =
+                Some(Pending { digest: key, account: account.clone(), login: Some(Login { expires, generation }) });
             Ok(Reply::Session { token, user: Identity { account, name, expires } })
         }
         Request::Whoami { token } => {
             let digest = digest(&token);
             match current(db, &Some(digest)).map_err(sql)? {
                 Some(user) => {
-                    *pending = Some(Pending { digest, account: user.account.clone(), new_session_expires: None });
+                    *pending = Some(Pending { digest, account: user.account.clone(), login: None });
                     Ok(Reply::Identity { user })
                 }
                 None => Ok(Reply::Unauthorized),
