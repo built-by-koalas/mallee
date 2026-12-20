@@ -24,6 +24,7 @@ final class Chat {
 
     private var link: SSH?
     private var listener: Task<Void, Never>?
+    private var heartbeat: Task<Void, Never>?
     private var write: Task<Void, Never>?
     private var requestID = 0
     private var requests: [Int: Method] = [:]
@@ -117,6 +118,8 @@ final class Chat {
         link = nil
         listener?.cancel()
         listener = nil
+        heartbeat?.cancel()
+        heartbeat = nil
         write?.cancel()
         write = nil
         connectingTo = nil
@@ -161,6 +164,21 @@ final class Chat {
             machines = hello.machines ?? []
             projects = hello.projects ?? []
             greeted = true
+            if let link {
+                request(.ping, [String: String]())
+                heartbeat = Task { [weak self] in
+                    while !Task.isCancelled {
+                        try? await Task.sleep(for: .seconds(15))
+                        guard !Task.isCancelled, let self, self.link === link else { return }
+                        if self.requests.values.contains(.ping) {
+                            self.suspend()
+                            self.notice = ConnectionError.closed.localizedDescription
+                            return
+                        }
+                        self.request(.ping, [String: String]())
+                    }
+                }
+            }
             return
         }
         guard greeted else { throw ConnectionError.incompatible }
@@ -292,7 +310,7 @@ final class Chat {
     @discardableResult
     private func request(_ method: Method, _ params: some Encodable) -> Int? {
         guard let connection = link else { return nil }
-        notice = nil
+        if method != .ping { notice = nil }
         requestID += 1
         let message = Request(id: requestID, method: method, params: params)
         requests[requestID] = method

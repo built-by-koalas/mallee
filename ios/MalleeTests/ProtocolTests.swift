@@ -199,6 +199,7 @@ func packet(_ string: String) throws -> Packet {
     defer { chat.suspend() }
     try chat.receive(packet(#"{"connect":1,"koala":1}"#))
     try chat.receive(.opened)
+    try chat.receive(.reply(1, nil)) // ping
     try chat.receive(packet(#"{"event":"state","busy":false,"starting":false,"stopping":false,"interrupted":false,"sign_in":false,"writing":"","doing":"","conv":"","pane":"","model":"opus","effort":"medium"}"#))
     try chat.receive(packet(#"[{"name":"shop","windows":[{"agent":"claude","pane":"%2","machine":"lab","since":123,"working":false,"inbox":{"question":"Which?","prompt":"new","options":["iOS","Other"],"write_in":2,"notes":[],"doing":"","sign_in":false}}]}]"#))
     func choice(_ n: Int, _ prompt: String = "new") -> InboxAnswer {
@@ -210,7 +211,7 @@ func packet(_ string: String) throws -> Packet {
     #expect(!chat.answered(pane: "%2"))
     chat.answer(choice(1))
     #expect(chat.answered(pane: "%2"))
-    try chat.receive(.reply(1, nil))
+    try chat.receive(.reply(2, nil))
     #expect(chat.windows.first?.machine == "lab" && chat.windows.first?.since == 123)
     let second = InboxAnswer(worktree: "shop", pane: "%3", prompt: "q", n: 1)
     let window = Worktree.Window(pane: "%3", machine: nil, since: nil, agent: "claude", working: false,
@@ -220,7 +221,7 @@ func packet(_ string: String) throws -> Packet {
     #expect(chat.answered(pane: "%2") && chat.answered(pane: "%3"))
     try chat.receive(.inbox([Worktree(name: "shop", windows: [window])]))
     #expect(!chat.answered(pane: "%2") && chat.answered(pane: "%3"))
-    try chat.receive(.reply(2, "Question changed"))
+    try chat.receive(.reply(3, "Question changed"))
     #expect(!chat.answered(pane: "%3") && chat.notice == "Question changed")
 }
 
@@ -254,32 +255,33 @@ func packet(_ string: String) throws -> Packet {
     defer { chat.suspend() }
     try chat.receive(packet(#"{"connect":1,"koala":1}"#))
     try chat.receive(.opened)
+    try chat.receive(.reply(1, nil)) // ping
     let idle = try packet(#"{"event":"state","busy":false,"starting":false,"stopping":false,"interrupted":false,"sign_in":false,"writing":"","doing":"","conv":"","pane":"","model":"opus","effort":"medium"}"#)
     try chat.receive(idle)
     chat.draft = "Original"
     chat.send()
     chat.stop()
-    try chat.receive(packet(#"{"id":1,"result":true}"#))
+    try chat.receive(packet(#"{"id":2,"result":true}"#))
     chat.draft = "Next"
-    try chat.receive(packet(#"{"id":2,"result":{"withdrawn":true}}"#))
+    try chat.receive(packet(#"{"id":3,"result":{"withdrawn":true}}"#))
     try chat.receive(idle)
     #expect(chat.draft == "Original\nNext" && !chat.working)
     chat.send()
-    try chat.receive(.reply(3, nil))
+    try chat.receive(.reply(4, nil))
     try chat.receive(.failed("Write refused"))
     #expect(chat.draft == "Original\nNext" && chat.notice == "Write refused")
     chat.send()
-    try chat.receive(.reply(4, nil))
+    try chat.receive(.reply(5, nil))
     try chat.receive(.turn(Turn(n: 1, kind: "asked", text: "Original Next", status: "", at: "", note: "")))
     #expect(chat.sending == nil)
     try chat.receive(packet(#"{"event":"state","busy":true,"starting":false,"stopping":false,"interrupted":false,"sign_in":false,"writing":"","doing":"","conv":"","pane":"","model":"opus","effort":"medium"}"#))
     chat.stop()
-    try chat.receive(.reply(5, nil))
+    try chat.receive(.reply(6, nil))
     try chat.receive(idle)
     #expect(chat.draft.isEmpty && !chat.working)
     chat.draft = "Queued"
     chat.send()
-    try chat.receive(.reply(6, nil))
+    try chat.receive(.reply(7, nil))
     chat.suspend()
     #expect(chat.draft.isEmpty)
     chat.restoreAccepted()
@@ -307,7 +309,7 @@ func packet(_ string: String) throws -> Packet {
     #expect(!chat.connected && chat.connecting)
     #expect(throws: ConnectionError.self) { try chat.receive(state("other", "%42")) }
     #expect(throws: ConnectionError.self) { try chat.receive(state("original", "%8")) }
-    #expect(throws: ConnectionError.remote("Busy")) { try chat.receive(.reply(1, "Busy")) }
+    #expect(throws: ConnectionError.remote("Busy")) { try chat.receive(.reply(3, "Busy")) }
     try opened()
     try chat.receive(state("original", "%42"))
     #expect(chat.connected && !chat.connecting)

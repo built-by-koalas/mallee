@@ -157,7 +157,7 @@ struct Transcript {
 }
 
 enum Method: String, Encodable {
-    case say, answer, interrupt, reconnect, model
+    case say, answer, interrupt, reconnect, model, ping
     case inboxAnswer = "inbox-answer"
 }
 

@@ -16,7 +16,7 @@ Tap a suggestion to edit it before sending. Type `@` to mention an agent, machin
 
 Koala’s own questions accept the choices it offers. A project agent’s simple choices go to the specific pane and prompt shown. Open multi-step or write-in questions from other agents in Terminal.
 
-The phone saves the connection, pinned fingerprint and conversation address. It reads the transcript from Mallee. First pairing can join a free koala pane for this project. Leaving the app disconnects SSH and keeps the agent running. Reopening tries the same conversation and pane. If a terminal or an old SSH connection still owns it, retry after that connection closes. **New chat** starts separately on the next message. **Stop** interrupts koala’s current turn. If a send was interrupted, check the restored transcript before resending the draft.
+The phone saves the connection, pinned fingerprint and conversation address. It reads the transcript from Mallee. First pairing can join a free koala pane for this project. Leaving the app disconnects SSH and keeps the agent running. Reopening tries the same conversation and pane. If a terminal owns it, retry after that connection closes. After a silent network loss, the host releases the pane 45 seconds after the last phone ping. **New chat** starts separately on the next message. **Stop** interrupts koala’s current turn. If a send was interrupted, check the restored transcript before resending the draft.
 
 ## Check
 
