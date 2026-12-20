@@ -4,6 +4,7 @@
 
 use crate::remote::machine as hosts;
 use crate::{places, mux, tmux};
+pub use mallee_review::Row;
 
 fn git(path: &std::path::Path, args: &[&str]) -> Option<Vec<u8>> {
     let out = std::process::Command::new("git").arg("-C").arg(path).arg("--no-optional-locks").args(args).output().ok()?;
@@ -33,6 +34,19 @@ pub fn checkout_path<'a>(cwd: &str, paths: impl Iterator<Item = &'a std::path::P
 /// The same branch totals as the worktree list for just this checkout, without its agent windows.
 pub fn checkout_status(root: &str, cwd: &str) -> Option<places::Worktree> {
     worktrees_for(root, Some(cwd)).pop()
+}
+
+/// The file browser's numbered lines, as they are on disk.
+pub fn checkout_file(root: &std::path::Path, path: &str) -> Result<Vec<Row>, String> {
+    std::fs::read(root.join(path)).map_err(|e| format!("{path}: {e}")).map(|b| {
+        String::from_utf8_lossy(&b).lines().enumerate().map(|(i, l)| Row { kind: "context".into(), new: Some(i as u64 + 1), old: Some(i as u64 + 1), text: l.to_string(), ..Default::default() }).collect()
+    })
+}
+
+/// Include uncommitted edits on top of this checkout's changes, relative to its own stack parent if any.
+pub fn checkout_diff(root: &std::path::Path, path: &str) -> Result<Vec<Row>, String> {
+    let tree = mallee_branches::Repo::open(root)?.here(root)?;
+    mallee_review::Reviews::at(tree.path).checkout_diff(&tree.base, path).map_err(|e| e.to_string())
 }
 
 fn worktrees_for(root: &str, only: Option<&str>) -> Vec<places::Worktree> {
@@ -883,6 +897,34 @@ mod tests {
         // a version it does not read
         ended(&mut m, Some("its mallee speaks connect v2, this one v1: update the older one"), None, "", "box");
         assert_eq!((m.answers, m.worktrees.len()), (Some(true), 0));
+    }
+
+    #[test]
+    fn checkout_rows_include_branch_and_local_edits_without_opening_a_review() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let run = |args: &[&str]| git(root, args).unwrap();
+        let commit = || run(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "test"]);
+        run(&["init", "-q", "-b", "main"]);
+        std::fs::write(root.join(".mallee.toml"), "base = 'main'").unwrap();
+        let path = "a[1].rs";
+        std::fs::write(root.join(path), "old\n").unwrap();
+        run(&["add", "."]);
+        commit();
+        run(&["checkout", "-qb", "feature"]);
+        std::fs::write(root.join(path), "committed\n").unwrap();
+        std::fs::write(root.join("a1.rs"), "different file\n").unwrap();
+        run(&["add", "."]);
+        commit();
+        std::fs::write(root.join(path), "committed\nlocal\n").unwrap();
+        let file = checkout_file(root, path).unwrap();
+        assert_eq!((file[1].new, file[1].text.as_str()), (Some(2), "local"));
+        let diff = checkout_diff(root, path).unwrap();
+        assert_eq!(diff.iter().map(|r| (r.kind.as_str(), r.text.as_str())).collect::<Vec<_>>(),
+            [("del", "old"), ("add", "committed"), ("add", "local")]);
+        std::fs::remove_file(root.join(path)).unwrap();
+        assert_eq!(checkout_diff(root, path).unwrap(), diff[..1]);
+        assert!(!root.join(".git/mallee-review").exists());
     }
 
     #[test]

@@ -411,14 +411,26 @@ impl Reviews {
 
     /// A file's rows; one that is not text (a control character, or bytes that were not UTF-8) is one row saying so.
     pub fn file(&self, path: &str) -> Result<Vec<Row>> {
+        let (repo, _) = self.engine()?;
+        let review = repo.read(&repo.slug_for(self.review.as_deref())?)?;
+        Self::rows(&repo, &review, path)
+    }
+
+    /// Compare the working file with the branch point, without opening or changing a saved review.
+    pub fn checkout_diff(&self, base: &str, path: &str) -> Result<Vec<Row>> {
+        let repo = engine::Repo::open(&self.root)?;
+        let (_, base, _) = repo.resolve(Some(&format!("{base}...HEAD")))?;
+        let review = engine::Review { checkout: repo.root.clone(), base, ..Default::default() };
+        Self::rows(&repo, &review, path)
+    }
+
+    fn rows(repo: &engine::Repo, review: &engine::Review, path: &str) -> Result<Vec<Row>> {
         #[derive(Deserialize)]
         struct Rows {
             #[serde(default, deserialize_with = "nullable")]
             rows: Vec<Row>,
         }
-        let (repo, _) = self.engine()?;
-        let review = repo.read(&repo.slug_for(self.review.as_deref())?)?;
-        let rows = Rows::deserialize(&review.file_rows(&repo, path)?).map_err(|e| fail(format!("file: {e}")))?.rows;
+        let rows = Rows::deserialize(&review.file_rows(repo, path)?).map_err(|e| fail(format!("file: {e}")))?.rows;
         if rows.iter().any(|r| r.text.chars().any(|c| c == '\u{FFFD}' || (c.is_control() && c != '\t'))) {
             return Ok(vec![Row { kind: "context".into(), text: "binary: not shown".into(), ..Default::default() }]);
         }

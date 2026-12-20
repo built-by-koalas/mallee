@@ -68,7 +68,7 @@ impl Repo {
     }
 
     /// What a revset (or nothing: the working tree) is of: the target, its base and head.
-    fn resolve(&self, revset: Option<&str>) -> Result<(Target, String, String)> {
+    pub(crate) fn resolve(&self, revset: Option<&str>) -> Result<(Target, String, String)> {
         let Some(revset) = revset.filter(|r| !r.is_empty()) else {
             let head = rev(&self.root, "HEAD")?;
             return Ok((Target { kind: "worktree".into(), worktree: self.root.clone(), scope: self.scope(), ..Target::default() }, head, String::new()));
