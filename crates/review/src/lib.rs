@@ -116,6 +116,7 @@ pub struct File {
 pub struct Thread {
     pub id: String,
     pub file: String,
+    #[serde(deserialize_with = "nullable")]
     pub line: u64,
     pub end_line: Option<u64>,
     /// old or new
@@ -161,6 +162,12 @@ pub struct Thread {
     pub check_passed: Option<bool>,
     /// where it is on GitHub, when it is (posted there, or pulled from it); its shape is GitHub's
     pub remote: Option<serde_json::Value>,
+}
+
+#[test]
+fn a_general_finding_does_not_hide_the_reviews_line_findings() {
+    let state: State = serde_json::from_str(r#"{"threads":[{"line":null},{"line":23}]}"#).unwrap();
+    assert_eq!((state.threads[0].line, state.threads[1].line), (0, 23));
 }
 
 impl Thread {
