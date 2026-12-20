@@ -112,7 +112,7 @@ fn sub_news(t: &Turn) -> Vec<SubLine> {
                 task = news.how.to_owned();
                 SubState::Done
             };
-            SubLine { name: news.id.into(), agent: news.agent.into(), at: t.at.clone(), task, state }
+            SubLine { name: news.name.into(), agent: news.agent.into(), at: t.at.clone(), task, state }
         })
         .collect()
 }
@@ -223,8 +223,8 @@ struct Feed {
 }
 
 impl Feed {
-    fn new(conv: Conversation) -> Self {
-        let (follower, unread) = Follower::from_end(conv.clone(), PAGE);
+    fn new(conv: Conversation, bytes: u64) -> Self {
+        let (follower, unread) = Follower::from_end(conv.clone(), bytes);
         Self { conv, follower, unread, previous: None, turns: BTreeMap::new(), watching: HashSet::new() }
     }
 
@@ -296,17 +296,24 @@ enum Detail {
 }
 
 pub struct ThreadView {
+    id: String,
+    file: PathBuf,
     pub(crate) list: ListState,
     doc: Document,
     cwd: PathBuf,
     toggled: HashSet<(u64, Detail)>,
     mono: &'static str,
     initial: SharedString,
-    loaded: bool,
+    pub(crate) loaded: bool,
     _follow: Task<()>,
 }
 
 impl ThreadView {
+    pub(crate) fn follows(&self, conv: &Conversation) -> bool {
+        // Grok can store several sessions in one prompt history.
+        self.id == conv.id && self.file == conv.file
+    }
+
     pub fn new(conv: Conversation, cx: &mut Context<Self>) -> Self {
         let list = ListState::new(0, ListAlignment::Top, px(240.));
         list.set_follow_mode(FollowMode::Tail);
@@ -320,8 +327,19 @@ impl ThreadView {
         let initial =
             std::env::var("USER").ok().and_then(|u| u.chars().next()).unwrap_or('Y').to_uppercase().to_string().into();
         let cwd = PathBuf::from(&conv.cwd);
+        let id = conv.id.clone();
+        let file = conv.file.clone();
         let task = cx.spawn(async move |this, cx| {
-            let mut feed = cx.background_spawn(async move { Feed::new(conv) }).await;
+            // A proof at an absolute block number needs the start of the transcript.
+            let at = if cfg!(all(debug_assertions, feature = "proof"))
+                && std::env::var_os("MALLEE_DESKTOP_SHOT").is_some()
+            {
+                std::env::var("MALLEE_DESKTOP_AT").ok().and_then(|n| n.parse().ok())
+            } else {
+                None
+            };
+            let bytes = if at.is_some() { u64::MAX } else { PAGE };
+            let mut feed = cx.background_spawn(async move { Feed::new(conv, bytes) }).await;
             let mut near_top = false;
             let mut minute = mallee::now() / 60;
             loop {
@@ -336,10 +354,15 @@ impl ThreadView {
                     let now = mallee::now() / 60;
                     if !view.loaded || doc.is_some() || now != minute {
                         minute = now;
-                        view.loaded = true;
                         if let Some(doc) = doc {
                             view.doc.replace(doc, &view.list);
                         }
+                        if !view.loaded
+                            && let Some(item_ix) = at
+                        {
+                            view.list.scroll_to(gpui::ListOffset { item_ix, ..Default::default() });
+                        }
+                        view.loaded = true;
                         cx.notify();
                     }
                     view.list.logical_scroll_top().item_ix < 5
@@ -351,6 +374,8 @@ impl ThreadView {
             }
         });
         Self {
+            id,
+            file,
             list,
             doc: Document::default(),
             cwd,

@@ -46,11 +46,16 @@ impl Thread {
     }
 
     pub fn find(&self, key: &str) -> Option<&Self> {
-        if self.key() == key {
+        if self.key() == key || (!key.is_empty() && self.head.pane == key) {
             Some(self)
         } else {
             self.subs.iter().find_map(|s| s.find(key))
         }
+    }
+
+    pub fn conversation(&self) -> Option<&readers::Conversation> {
+        let conv = &self.head.conv;
+        (!conv.file.as_os_str().is_empty()).then_some(conv)
     }
 
     pub fn activity(&self) -> State {
@@ -74,6 +79,10 @@ pub struct Project {
 }
 
 impl Project {
+    pub fn find(&self, key: &str) -> Option<&Thread> {
+        self.threads.iter().find_map(|t| t.find(key))
+    }
+
     pub fn name(&self) -> &str {
         Path::new(&self.root)
             .file_name()
@@ -226,6 +235,20 @@ impl Sources {
 }
 
 impl Catalog {
+    #[cfg(all(debug_assertions, feature = "proof"))]
+    pub fn proof_thread(&self, id: &str) -> Option<(usize, &Thread)> {
+        if id == "koala" {
+            return Some((0, &self.koala));
+        }
+        if let Some(t) = self.koala.find(id) {
+            return Some((0, t));
+        }
+        self.projects
+            .iter()
+            .enumerate()
+            .find_map(|(i, p)| Some((i, p.find(id)?)))
+    }
+
     pub fn read(cwd: &Path, mut publish: impl FnMut(Self) -> bool) {
         session::watch_histories(
             || Sources::read(cwd),

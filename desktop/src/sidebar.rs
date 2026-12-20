@@ -99,9 +99,8 @@ impl Shell {
                 if this.project != i {
                     this.project = i;
                     this.earlier = false;
-                    this.select_first();
-                    this.read_trees(cx);
-                    cx.notify();
+                    this.selected = None;
+                    this.open_selected(cx);
                 }
             }))
     }
