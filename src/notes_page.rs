@@ -9,6 +9,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::notes::Notes;
@@ -132,7 +133,10 @@ fn handle(stream: TcpStream, places: &Places) -> std::io::Result<()> {
             notes.seen(&n.slug, n.version)?;
             Ok(json!(n))
         }
-        ("POST", "/api/comment") => notes.comment(&s("slug"), &s("quote"), &s("text"), "you").map(|id| json!({"id": id})),
+        ("POST", "/api/comment") => {
+            let occurrence = body.get("occurrence").map_or(Ok(0), u32::deserialize).map_err(|e| e.to_string())?;
+            notes.comment_at(&s("slug"), &s("quote"), occurrence, &s("text"), "you").map(|id| json!({"id": id}))
+        }
         ("POST", "/api/resolve") => notes.resolve(body["id"].as_i64().unwrap_or(0)).map(|_| json!({})),
         ("POST", "/api/revert") => notes.revert(&s("slug"), body["version"].as_i64().unwrap_or(0), "you").map(|n| json!(n)),
         _ => Err("no such thing".into()),

@@ -32,6 +32,8 @@ pub struct Comment {
     pub id: i64,
     pub slug: String,
     pub quote: String,
+    /// Zero-based match of the quote in the editor's text.
+    pub occurrence: u32,
     pub text: String,
     pub by: String,
     pub at: i64,
@@ -44,7 +46,7 @@ CREATE TABLE IF NOT EXISTS notes(slug TEXT PRIMARY KEY, id TEXT NOT NULL, title 
 CREATE TABLE IF NOT EXISTS history(slug TEXT NOT NULL, version INTEGER NOT NULL, title TEXT NOT NULL, summary TEXT NOT NULL,
   body TEXT NOT NULL, links TEXT NOT NULL, by TEXT NOT NULL, at INTEGER NOT NULL, file_hash TEXT NOT NULL, PRIMARY KEY(slug, version));
 CREATE TABLE IF NOT EXISTS comments(id INTEGER PRIMARY KEY, slug TEXT NOT NULL, quote TEXT NOT NULL, text TEXT NOT NULL,
-  by TEXT NOT NULL, at INTEGER NOT NULL, resolved INTEGER NOT NULL DEFAULT 0);
+  by TEXT NOT NULL, at INTEGER NOT NULL, resolved INTEGER NOT NULL DEFAULT 0, occurrence INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS seen(slug TEXT PRIMARY KEY, version INTEGER NOT NULL);
 CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(slug UNINDEXED, title, summary, body);
 ";
@@ -131,11 +133,16 @@ impl Notes {
     /// The notes in `dir`, files changed outside mallee taken in first.
     pub fn open(dir: &Path) -> Result<Self, String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let db = Connection::open(dir.join("notes.db")).map_err(|e| e.to_string())?;
+        let mut db = Connection::open(dir.join("notes.db")).map_err(|e| e.to_string())?;
         // several mallees and agents at once: readers never wait on a writer, a writer waits its turn
         db.busy_timeout(std::time::Duration::from_secs(10)).map_err(|e| e.to_string())?;
         db.pragma_update(None, "journal_mode", "WAL").map_err(|e| e.to_string())?;
-        db.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+        tx.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
+        if !tx.column_exists(None, "comments", "occurrence").map_err(|e| e.to_string())? {
+            tx.execute_batch("ALTER TABLE comments ADD COLUMN occurrence INTEGER NOT NULL DEFAULT 0").map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
         let mut notes = Notes { dir: dir.to_path_buf(), db };
         notes.take_in()?;
         Ok(notes)
@@ -253,12 +260,16 @@ impl Notes {
 
     /// A comment on words of a note (they must be in it).
     pub fn comment(&mut self, slug: &str, quote: &str, text: &str, by: &str) -> Result<i64, String> {
+        self.comment_at(slug, quote, 0, text, by)
+    }
+
+    pub(crate) fn comment_at(&mut self, slug: &str, quote: &str, occurrence: u32, text: &str, by: &str) -> Result<i64, String> {
         let n = self.read(slug)?.ok_or_else(|| format!("no note {slug}"))?;
         // Quill can save nonbreaking spaces but return ordinary spaces for the same selection.
         if !n.body.contains(quote) && !n.body.replace('\u{a0}', " ").contains(&quote.replace('\u{a0}', " ")) {
             return Err(format!("{slug} does not say {quote:?}"));
         }
-        self.db.execute("INSERT INTO comments(slug, quote, text, by, at) VALUES (?1, ?2, ?3, ?4, ?5)", params![slug, quote, text, by, now()]).map_err(|e| e.to_string())?;
+        self.db.execute("INSERT INTO comments(slug, quote, occurrence, text, by, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![slug, quote, occurrence, text, by, now()]).map_err(|e| e.to_string())?;
         Ok(self.db.last_insert_rowid())
     }
 
@@ -283,8 +294,8 @@ impl Notes {
 
     /// The comments not resolved, on one note or on all.
     pub fn comments(&self, slug: Option<&str>) -> Result<Vec<Comment>, String> {
-        let mut q = self.db.prepare("SELECT id, slug, quote, text, by, at FROM comments WHERE resolved = 0 AND (?1 IS NULL OR slug = ?1) ORDER BY id").map_err(|e| e.to_string())?;
-        let rows = q.query_map([slug], |r| Ok(Comment { id: r.get(0)?, slug: r.get(1)?, quote: r.get(2)?, text: r.get(3)?, by: r.get(4)?, at: r.get(5)? })).map_err(|e| e.to_string())?;
+        let mut q = self.db.prepare("SELECT id, slug, quote, occurrence, text, by, at FROM comments WHERE resolved = 0 AND (?1 IS NULL OR slug = ?1) ORDER BY id").map_err(|e| e.to_string())?;
+        let rows = q.query_map([slug], |r| Ok(Comment { id: r.get(0)?, slug: r.get(1)?, quote: r.get(2)?, occurrence: r.get(3)?, text: r.get(4)?, by: r.get(5)?, at: r.get(6)? })).map_err(|e| e.to_string())?;
         Ok(rows.flatten().collect())
     }
 }
@@ -719,6 +730,21 @@ mod tests {
         n.resolve(id).unwrap();
         assert!(n.comments(None).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn comments_from_before_occurrences_stay_on_the_first_match() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut notes = Notes::open(dir.path()).unwrap();
+        notes.write("qa", None, None, "Two\n\nTwo".into(), None, "you", None).unwrap();
+        notes.comment("qa", "Two", "first", "you").unwrap();
+        notes.db.execute_batch("ALTER TABLE comments DROP COLUMN occurrence").unwrap();
+        drop(notes);
+
+        let mut notes = Notes::open(dir.path()).unwrap();
+        notes.comment_at("qa", "Two", 1, "second", "you").unwrap();
+        let comments = notes.comments(Some("qa")).unwrap();
+        assert_eq!(comments.iter().map(|c| (c.text.as_str(), c.occurrence)).collect::<Vec<_>>(), [("first", 0), ("second", 1)]);
     }
 
     #[test]

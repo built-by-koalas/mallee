@@ -55,14 +55,15 @@ test('the floating Comment action quotes the selection without editing the note'
   assert.deepEqual(comments.map(c => [c.quote, c.text]), [['First paragraph.', 'Check this']]);
 });
 
-test('a comment is a thread under its line, with Reply and Resolve', async t => {
+test('threads on repeated words stay under their own lines and resolve independently', async t => {
   const binary = resolve(process.argv[2]);
   const cwd = mkdtempSync(join(tmpdir(), 'mallee-notes-'));
   const opts = { cwd, env: { PATH: process.env.PATH, HOME: cwd, XDG_CONFIG_HOME: join(cwd, 'config') } };
   const slug = 'qa/threads';
   const read = () => JSON.parse(execFileSync(binary, ['notes', 'read', slug, '--json'], opts));
   execFileSync('git', ['init', '-q'], opts);
-  execFileSync(binary, ['notes', 'write', slug], { ...opts, input: 'Intro.\n\n- One\n- Two\n\nLast line.\n' });
+  const dot = '![dot](data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==)';
+  execFileSync(binary, ['notes', 'write', slug], { ...opts, input: `Intro.\n\n- One\n- Two ${dot}\n\nTwo again.\n\nLast line.\n` });
   execFileSync(binary, ['notes', 'comment', slug, '--quote', 'Two', 'Why two?'], opts);
   const browser = await chromium.launch();
   const server = spawn(binary, ['notes', 'open', slug, '--no-browser'], { ...opts, stdio: ['ignore', 'pipe', 'inherit'] });
@@ -78,20 +79,35 @@ test('a comment is a thread under its line, with Reply and Resolve', async t => 
   const thread = page.locator('.thread');
   await thread.waitFor();
   const box = async l => (await l.boundingBox());
-  const [two, th, last] = [await box(page.locator('.ql-editor li').nth(1)), await box(thread), await box(page.locator('.ql-editor p').last())];
+  const again = page.locator('.ql-editor p').nth(1);
+  const [two, th, next] = [await box(page.locator('.ql-editor li').nth(1)), await box(thread), await box(again)];
   assert.ok(th.y >= two.y + two.height, 'the thread is under its line');
-  assert.ok(last.y >= th.y + th.height, 'the text below makes room for it');
-  await thread.getByText('Reply', { exact: true }).click();
-  await thread.locator('textarea').fill('Because three is too many');
-  await thread.locator('[data-send]').click();
+  assert.ok(next.y >= th.y + th.height, 'the text below makes room for it');
+  await again.click({ clickCount: 2, position: { x: 10, y: 12 } });
+  await page.locator('.ql-comment').click();
+  await page.locator('#newComment').fill('Why again?');
+  await page.locator('#sendComment').click();
   await page.locator('.cm').nth(1).waitFor();
-  assert.deepEqual(read().comments.map(c => [c.quote, c.text]), [['Two', 'Why two?'], ['Two', 'Because three is too many']]);
-  await page.locator('.thread [data-resolve]').click();
+  await page.reload();
+  await page.locator('.cm').nth(1).waitFor();
+  assert.deepEqual(await thread.locator('q').allTextContents(), ['Two', 'Two']);
+  const second = thread.filter({ hasText: 'Why again?' });
+  const line = await box(again), card = await box(second), last = await box(page.locator('.ql-editor p').last());
+  assert.ok(card.y >= line.y + line.height && last.y >= card.y + card.height, 'the second thread fits under its own line');
+  await second.getByText('Reply', { exact: true }).click();
+  await second.locator('textarea').fill('Because three is too many');
+  await second.locator('[data-send]').click();
+  await second.locator('.cm').nth(1).waitFor();
+  assert.deepEqual(read().comments.map(c => [c.quote, c.text]), [['Two', 'Why two?'], ['Two', 'Why again?'], ['Two', 'Because three is too many']]);
+  await second.locator('[data-resolve]').click();
+  await second.waitFor({ state: 'detached' });
+  assert.deepEqual(read().comments.map(c => c.text), ['Why two?']);
+  await thread.locator('[data-resolve]').click();
   await thread.waitFor({ state: 'detached' });
   assert.deepEqual(read().comments, []);
 });
 
-test('a newer version saved while you read shows a bar with its changes, and keeps your unsaved text', async t => {
+test('the newer version bar keeps an open diff or dismissal until the next version, preserving unsaved text', async t => {
   const binary = resolve(process.argv[2]);
   const cwd = mkdtempSync(join(tmpdir(), 'mallee-notes-'));
   const opts = { cwd, env: { PATH: process.env.PATH, HOME: cwd, XDG_CONFIG_HOME: join(cwd, 'config') } };
@@ -111,7 +127,7 @@ test('a newer version saved while you read shows a bar with its changes, and kee
   page.setDefaultTimeout(6000);
   await page.goto(value.split(' ')[2]);
   await page.locator('.ql-editor').waitFor();
-  await page.waitForTimeout(1500); // the live stream's first stamp
+  await page.waitForFunction('stamp');
   // nothing unsaved: the newer text is taken in, and the bar shows what changed
   write('Alpha.\n\nGamma.\n');
   await page.locator('#newer').waitFor();
@@ -129,11 +145,26 @@ test('a newer version saved while you read shows a bar with its changes, and kee
   await page.locator('#newer').waitFor();
   assert.match(await page.locator('#newer').textContent(), /your unsaved text is kept/);
   assert.equal(await page.locator('.ql-editor').textContent(), 'Alpha. MineGamma.');
+  // A change elsewhere makes the live stream check this same version again.
+  const recheck = async body => {
+    const checked = page.waitForEvent('requestfinished', r => r.url().includes('/api/note?'));
+    execFileSync(binary, ['notes', 'write', 'qa/other'], { ...opts, input: body });
+    await checked;
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+  };
+  await page.locator('#showChanges').click();
+  await recheck('One');
+  const open = await page.locator('#newer .diff').isVisible();
+  await page.locator('#hideNewer').click();
+  await recheck('Two');
+  assert.deepEqual({ open, dismissed: !await page.locator('#newer').isVisible() }, { open: true, dismissed: true });
   // saved from the older version: refused, theirs or mine offered, and a later write draws over neither
   await page.keyboard.press('ControlOrMeta+s');
   await page.locator('#keepMine').waitFor();
   write('Alpha.\n\nEpsilon.\n');
-  await page.waitForTimeout(2500);
+  await page.locator('#newer').waitFor();
+  await page.locator('#showChanges').click();
+  assert.deepEqual(await page.locator('.diff div').allTextContents(), ['+ Epsilon.', '− Gamma.']);
   assert.equal(await page.locator('.ql-editor').textContent(), 'Alpha. MineGamma.');
   assert.equal(await page.locator('#keepMine').isVisible(), true);
 });
