@@ -22,6 +22,7 @@ pub const HELP: &str = "mallee review [-t REVIEW] <verb> …   code review, kept
   path propose [--json]           a path drafted from the change
   path set                        the path written from JSON on stdin: [{\"file\",\"line\",\"end_line\"?,\"why\",\"part\"?}]
 
+Use -t SLUG@SNAPSHOT from fix or pass to stop if the reviewed commits change.
 An agent (MALLEE_REVIEW_AGENT set) files and addresses findings; resolving, applying and the verdict are the person's.";
 
 /// The words after `mallee review`, run on the repository at `root`; `input` is read only by `path set`.
