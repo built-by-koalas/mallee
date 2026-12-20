@@ -1802,20 +1802,25 @@ impl Session {
     pub fn target(&self) -> Target {
         self.target.lock().unwrap().clone()
     }
+    /// A replacement helper starts in the old helper's checkout, even from koala's tab.
+    fn launch_next(&mut self, start: Starting, argv: Vec<String>) {
+        let cwd = start.replaces.as_ref().filter(|(p, _)| !mux::tagged(p, "parent").is_empty())
+            .map(|(p, _)| mux::cwd(p)).filter(|cwd| !cwd.is_empty()).unwrap_or_else(|| self.root.to_string_lossy().into_owned());
+        self.starting = Some(start);
+        self.hand_started = Some(Instant::now());
+        launch(cwd, self.agent.clone(), self.in_project(argv), self.tx.clone());
+    }
+
     /// The agent started again on its conversation with argv, in place of its pane.
     pub fn again(&mut self, argv: Vec<String>, model: &str, effort: &str, conv: Conversation) {
-        self.starting = Some(Starting {
+        self.launch_next(Starting {
             agent: self.agent.clone(),
             model: model.into(),
             effort: effort.into(),
             words: None,
-            replaces: None,
+            replaces: (!self.home()).then(|| (self.pane(), String::new())),
             conv: Some(conv),
-        });
-        let old = self.pane();
-        mux::close(&old);
-        self.hand_started = Some(Instant::now());
-        launch(self.root.to_string_lossy().into(), self.agent.clone(), self.in_project(argv), self.tx.clone());
+        }, argv);
     }
 
     /// A recap written off the screen's thread, said by the mallee when it comes.
@@ -2243,6 +2248,9 @@ impl Session {
                 });
             }
             None => {
+                if !self.home() && !mux::tagged(&self.pane(), "machine").is_empty() {
+                    return self.note = "A remote agent cannot restart locally to switch models".into();
+                }
                 let Some(conv) = self.conv.clone() else { return self.note = format!("say something first: {} takes a model as it starts", self.agent) };
                 let mut argv = agents::argv(&self.agent, model, &effort_now, &readers::resume(&conv));
                 // opencode keeps the agent it was in (plan) when it starts again
@@ -2536,7 +2544,7 @@ impl Session {
         }
         let result = result.and_then(|pane| {
             if let Some((old, _)) = &s.replaces {
-                sub::replace(old, &pane, &s.model).inspect_err(|_| mux::close(&pane))?;
+                sub::replace(&self.root.to_string_lossy(), old, &pane, &s.model).inspect_err(|_| mux::close(&pane))?;
             }
             Ok(pane)
         });
@@ -2571,7 +2579,7 @@ impl Session {
             let from = std::mem::replace(&mut self.agent, s.agent.clone());
             self.band(from, note);
         }
-        if s.replaces.is_some() || (s.conv.is_none() && !self.before.is_empty()) {
+        if s.conv.is_none() && (s.replaces.is_some() || !self.before.is_empty()) {
             self.live_from = Some(now() - 2);
         }
         self.agent = s.agent;
@@ -2656,19 +2664,14 @@ impl Session {
         }
         self.pending = Some(text.to_string());
         self.note = format!("starting {}…", self.agent);
-        self.hand_started = Some(Instant::now());
-        let old = self.pane();
-        let cwd = if !h.fork && !old.is_empty() && !mux::tagged(&old, "parent").is_empty() { mux::cwd(&old) } else { String::new() };
-        // the band is up already: no second one
-        self.starting = Some(Starting {
+        self.launch_next(Starting {
             agent: self.agent.clone(),
             model: self.model.clone(),
             effort: self.effort.clone(),
             words: Some(words),
-            replaces: (!h.fork && !old.is_empty()).then(|| (old, String::new())),
+            replaces: (!h.fork && !self.home()).then(|| (self.pane(), String::new())),
             conv: None,
-        });
-        launch(if cwd.is_empty() { root } else { cwd }, self.agent.clone(), self.in_project(agents::argv(&self.agent, &self.model, &self.effort, &[])), self.tx.clone());
+        }, agents::argv(&self.agent, &self.model, &self.effort, &[]));
     }
 }
 

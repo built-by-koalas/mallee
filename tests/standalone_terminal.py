@@ -111,9 +111,12 @@ sleep 60
     t.expect("Check search")
     wait_for(lambda: (home / "main").exists() and (home / "main").read_text().startswith("%"), True)
     env = dict(environment(home), TMUX_PANE=(home / "main").read_text().strip())
+    def sub(*args):
+        return subprocess.check_output([BIN, "sub", *args], env=env, cwd=repo, text=True, timeout=15)
+
     inspect = ["tmux", "-S", env["MALLEE_MUX_TMUX_SOCKET"], "display", "-pt", env["TMUX_PANE"], "#{@mallee_conv}"]
     wait_for(lambda: subprocess.check_output(inspect, env=env, text=True).strip(), session)
-    subprocess.run([BIN, "sub", "start", "claude", "--name", "search-tests", "Review cases"], env=env, cwd=repo, check=True, capture_output=True, timeout=15)
+    sub("start", "claude", "--name", "search-tests", "Review cases")
     t.expect("search-tests")
     t.tmux("resize-window", "-t", t.target, "-x", "46", "-y", "18")
     t.expect("search-tests asks")
@@ -122,7 +125,7 @@ sleep 60
     t.keys("2")
     t.expect("Empty queries", absent="agents  2")
     name = "search-audit-123"
-    subprocess.run([BIN, "sub", "rename", "search-tests", name], env=env, cwd=repo, check=True, timeout=5)
+    sub("rename", "search-tests", name)
     screen = t.expect(name + " asks", absent="search-tests")
     assert name in screen.splitlines()[0] and screen.count("Which cases?") == 1, screen
     assert "Check search" not in screen, screen
@@ -131,20 +134,25 @@ sleep 60
     print("PASS  live rename in the sidebar, 46-column header, question and drawer")
     t.keys("Escape")
     t.expect("Which cases?", absent="agents  2")
-    subprocess.run([BIN, "sub", "answer", name, "1"], env=env, cwd=repo, check=True, timeout=10)
+    sub("answer", name, "1")
     t.expect(name, absent="Which cases?")
+    sub("board", "add", "Review cases")
+    sub("board", "give", "1", name)
+    old, = json.loads(sub("list", "--json"))
     (home / "bin/codex").write_text('#!/bin/sh\necho "? for shortcuts"\nwhile read line; do echo "$line" >> "$HOME/codex.log"; done\n')
     t.keys("/harness codex", "Enter")
     t.expect("starts with what")
     t.keys("Continue now", "Enter")
     log = home / "codex.log"
     wait_for(lambda: log.exists() and "Continue now" in log.read_text(), True)
-    row, = json.loads(subprocess.check_output([BIN, "sub", "list", "--json"], env=env, cwd=repo, timeout=10))
+    row, = json.loads(sub("list", "--json"))
     assert (row["name"], row["agent"], row["task"]) == (name, "codex", "Review cases"), row
-    subprocess.run([BIN, "sub", "ask", name, "Still here"], env=env, cwd=repo, check=True, timeout=10)
+    task, = json.loads((repo / ".mallee-board.json").read_text())
+    assert old["id"] != row["id"] == task["by"] and task["pid"] and name + " codex" in sub("board"), task
+    sub("ask", name, "Still here")
     wait_for(lambda: "Still here" in log.read_text(), True)
     t.expect(name)
-    print("PASS  /harness keeps the renamed child under its parent and routes to the new agent")
+    print("PASS  /harness keeps the renamed child, its board task and delivery under the same parent")
 
 
 def failed_sub(root):

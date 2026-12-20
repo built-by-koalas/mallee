@@ -98,7 +98,7 @@ For two models of the same agent, omit `--name` or start them separately. On Her
 
 Use the full name from any checkout on the same server, including for nested subs. Automatic duplicates get `-2`, `-3` and so on. A taken explicit name is an error. A new task in a reused conversation keeps its name. Stopping or renaming releases the old name.
 
-For scripts, `mallee sub list --json` includes both `name` and `id`. Every command still accepts the pane ID, such as `mallee sub wait s124`. The ID lasts for that pane. For history use the thread's session ID or a unique prefix. Thread titles can repeat.
+For scripts, `mallee sub list --json` includes both `name` and `id`. Every command still accepts the pane ID, such as `mallee sub wait s124`. The ID lasts for that pane. A harness switch or model restart keeps the name and open board tasks. Refresh the list for the new pane ID. For history use the thread's session ID or a unique prefix. Thread titles can repeat.
 
 Add `--worktree <branch>` to `sub start` to give the sub its own worktree, and `--on <machine>` to run it on another machine.
 

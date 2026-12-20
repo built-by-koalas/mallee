@@ -32,6 +32,7 @@ pub struct Pane {
     /// Live sub metadata. The pane id remains the target for all operations.
     pub name: String,
     pub task: String,
+    pub from: String,
     pub branch: String,
     /// the mallee following it (its process id), "" for none
     pub follower: String,
@@ -288,7 +289,7 @@ pub(crate) fn try_all_panes() -> Result<Vec<Pane>, String> {
 fn listed(session: Option<&str>) -> Result<Vec<Pane>, String> {
     let mux = under();
     // Keep task last: a headline may itself contain a tab.
-    let names = ["agent", "conv", "state", "parent", "follower", "session", "space", "worktree", "started", "machine", "since", "model", "effort", "name", "branch", "task"].map(key);
+    let names = ["agent", "conv", "state", "parent", "follower", "session", "space", "worktree", "started", "machine", "since", "model", "effort", "name", "branch", "from", "task"].map(key);
     let keys: Vec<&str> = names.iter().map(String::as_str).collect();
     // mallee's are labelled mallee=1; tmux's are every pane (its panes from before, and mallee's
     // agents' windows, carry no such label), and cheap to list
@@ -329,7 +330,8 @@ fn listed(session: Option<&str>) -> Result<Vec<Pane>, String> {
                 parent: l(3),
                 name: l(13),
                 branch: l(14),
-                task: l(15),
+                from: l(15),
+                task: l(16),
                 follower: l(4),
                 agent_session: terminal.as_ref().map_or_else(|| l(5), |sh| sh.session.clone()),
                 terminal,

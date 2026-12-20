@@ -34,6 +34,7 @@ Start other agents with `mallee sub`, in the folder of the repository the work i
 Use the exact sub name from any folder. `--name relay-tests` starts fresh. Otherwise a new sub takes
 its name from the requested branch or task. Use `mallee sub rename <name> <new-name>` to change it.
 Pane IDs such as `s124` from `mallee sub list --all --json` still work after a rename.
+After a harness switch or model restart, the name stays. Check the list for the new pane ID.
 Give each task everything it needs. The sub does not see this conversation.
 Each sub runs in a tab of its own that the person sees. A command that keeps running (a server, a
 long test) goes in a named terminal tab: `mallee run <name> -- <command>`, `mallee logs <name>`.

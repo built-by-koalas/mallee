@@ -246,10 +246,13 @@ fn publish(pane: &str, name: &str, parent: &str) -> Result<(), String> {
 }
 
 /// A TUI handoff changes the agent and its pane, but keeps its place in the tree.
-pub(crate) fn replace(old: &str, new: &str, model: &str) -> Result<(), String> {
+pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str) -> Result<(), String> {
+    let board = crate::board::file(root);
     let _claim = names::lock()?;
     let panes = mux::try_all_panes()?;
-    if let Some(p) = panes.iter().find(|p| p.id == old && !p.parent.is_empty()) {
+    let p = panes.iter().find(|p| p.id == old).ok_or("the original agent stopped during the switch")?;
+    if !p.parent.is_empty() {
+        let next = panes.iter().find(|p| p.id == new).ok_or("the new agent stopped during the switch")?;
         for key in ["from", "from_name", "forked", "base"] {
             let value = tag(old, key);
             if !value.is_empty() { mux::tag(new, key, &value); }
@@ -259,10 +262,19 @@ pub(crate) fn replace(old: &str, new: &str, model: &str) -> Result<(), String> {
         }
         mux::tag(new, "since", &now().to_string());
         mux::tag(new, "sent", &now().to_string());
-        publish(new, &p.name, &p.parent)?;
+        // Only one pane should answer to the name, even while the two overlap.
+        mux::untag(old, "parent");
+        if !tag(old, "parent").is_empty() { return Err(format!("could not detach {}", p.name)); }
+        if let Err(e) = publish(new, &p.name, &p.parent).and_then(|()| crate::board::handoff(&board, p, next)) {
+            mux::untag(new, "parent");
+            mux::tag(old, "parent", &p.parent);
+            return Err(e);
+        }
     }
-    for child in panes.iter().filter(|p| p.parent == old) {
-        mux::tag(&child.id, "parent", new);
+    let from = id_of(old);
+    for pane in &panes {
+        if pane.parent == old { mux::tag(&pane.id, "parent", new); }
+        if pane.from == from { mux::tag(&pane.id, "from", &id_of(new)); }
     }
     mux::close(old);
     Ok(())
@@ -328,6 +340,8 @@ fn board(root: &str, rest: &[String]) -> Result<(), String> {
         None => return Ok(println!("{}", board::said(&board::read(&f), &mux::try_all_panes()?))),
         Some((c, w)) => (c.as_str(), w),
     };
+    // A handoff can rewrite the same board while a task is being assigned or completed.
+    let claim = names::lock()?;
     let finish = |n: u32| format!("when it is done: mallee sub board done {n} \"<what it came to, in one line>\"");
     match cmd {
         "add" => {
@@ -343,6 +357,7 @@ fn board(root: &str, rest: &[String]) -> Result<(), String> {
             let panes = mux::try_all_panes()?;
             let p = names::resolve(&panes, id)?;
             let t = board::take(&f, Some(n), &id_of(&p.id), &panes)?;
+            drop(claim);
             assign(p, &t.what)?;
             tell(p, &format!("Your task, number {n} on the board mallee keeps for us: {}\n\nWhen it is done, run: mallee sub board done {n} \"<what it came to, in one line>\"", t.what))?;
             println!("{} {} has task {n} and was told; mallee sub wait {}", p.name, p.agent, p.name);
@@ -1181,9 +1196,10 @@ pub fn watch(root: String, shown: impl Fn() -> String, on: impl Fn(String, Strin
             p => p,
         };
         // every session's: a sub started in another repository (the koala agent's are) is this one's too
-        let panes = if main.is_empty() { vec![] } else { mux::all_panes() };
+        let mut tasks = crate::board::read(&board);
+        let panes = if main.is_empty() && tasks.is_empty() { vec![] } else { mux::all_panes() };
         let here = crate::tmux::session(&root);
-        let subs: Vec<&mux::Pane> = panes.iter().filter(|p| p.parent == main).collect();
+        let subs: Vec<&mux::Pane> = panes.iter().filter(|p| !main.is_empty() && p.parent == main).collect();
         watches.retain(|id, _| subs.iter().any(|p| p.id == *id));
         let mut list = Vec::new();
         for p in &subs {
@@ -1200,7 +1216,7 @@ pub fn watch(root: String, shown: impl Fn() -> String, on: impl Fn(String, Strin
                 (_, b) if p.session != here => folder_of(p).rsplit('/').next().unwrap_or("").to_string() + if b.is_empty() { "" } else { ":" } + b,
                 (_, b) => b.clone(),
             };
-            let from = tag(&p.id, "from");
+            let from = p.from.clone();
             let from = if from.is_empty() { from } else if let Some(q) = panes.iter().find(|q| id_of(&q.id) == from) {
                 q.name.clone()
             } else {
@@ -1226,7 +1242,6 @@ pub fn watch(root: String, shown: impl Fn() -> String, on: impl Fn(String, Strin
             });
         }
         // A task can belong to a sibling or grandchild outside the visible tabs.
-        let mut tasks = crate::board::read(&board);
         for t in &mut tasks { t.name = t.who(&panes); }
         tabs(list, tasks);
         std::thread::sleep(Duration::from_secs(2));

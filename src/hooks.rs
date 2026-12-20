@@ -72,6 +72,7 @@ Pick claude, codex, agy, grok, opencode or pi. Use the exact live name from any 
 `--name save-tests` starts fresh. Otherwise the branch or task supplies the name on a new sub.
 Every command also accepts the pane ID (e.g. s124) from `mallee sub list --all --json`.
 Use the ID for delayed commands because a rename or stop releases the name.
+After a harness switch or model restart, the name stays. Check the list for the new pane ID.
 `mallee sub` talks to mallee's tmux: where your shell is sandboxed, run it outside the sandbox (ask for
 that if you must) from the first call.
 

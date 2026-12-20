@@ -111,6 +111,21 @@ pub fn take(file: &Path, n: Option<u32>, by: &str, panes: &[Pane]) -> Result<Tas
     Ok(t)
 }
 
+/// Transfer current work only. Completed tasks still credit the original agent.
+pub(crate) fn handoff(file: &Path, old: &Pane, new: &Pane) -> Result<(), String> {
+    let mut tasks = read(file);
+    let mut changed = false;
+    for t in tasks.iter_mut().filter(|t| !t.done && t.held_by(&old.id, old.pid)) {
+        t.by = id_of(&new.id);
+        t.pid = new.pid;
+        t.name.clone_from(&old.name);
+        t.agent.clone_from(&new.agent);
+        changed = true;
+    }
+    if changed { write(file, &tasks)?; }
+    Ok(())
+}
+
 /// Marks task n done, with what it came to.
 pub fn done(file: &Path, n: u32, came_to: &str) -> Result<Task, String> {
     let mut tasks = read(file);
@@ -124,6 +139,23 @@ pub fn done(file: &Path, n: u32, came_to: &str) -> Result<Task, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handoff_moves_only_the_live_panes_open_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("board.json");
+        let old = Pane { id: "%11".into(), pid: 50, name: "search".into(), agent: "claude".into(), ..Default::default() };
+        let new = Pane { id: "%12".into(), pid: 51, agent: "codex".into(), ..Default::default() };
+        let active = Task { by: "s11".into(), pid: 50, agent: "claude".into(), ..Task::default() };
+        let done = Task { done: true, ..active.clone() };
+        let stale = Task { pid: 49, ..active.clone() };
+        write(&file, &[active, done.clone(), stale.clone()]).unwrap();
+        handoff(&file, &old, &new).unwrap();
+        let tasks = read(&file);
+        assert!(tasks[0].held_by("%12", 51));
+        assert_eq!((&*tasks[0].name, &*tasks[0].agent), ("search", "codex"));
+        assert_eq!(tasks[1..], [done, stale]);
+    }
 
     #[test]
     fn a_task_is_added_taken_and_done() {
