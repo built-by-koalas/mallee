@@ -785,10 +785,13 @@ mod tests {
         use std::{sync::mpsc::RecvTimeoutError, time::Instant};
 
         let timeout = std::time::Duration::from_secs(2);
-        let sock = std::env::temp_dir().join(format!("mallee-mux-say-{}", std::process::id()));
-        let sock = sock.to_string_lossy().to_string();
+        let dir = std::env::temp_dir().join(format!("mallee-mux-say-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let sock = dir.join("sock");
+        let previous = std::env::var_os("MALLEE_MUX_TMUX_SOCKET");
         // SAFETY: only this test names a socket; the others start no tmux
         unsafe { std::env::set_var("MALLEE_MUX_TMUX_SOCKET", &sock) };
+        assert_eq!(named_socket().as_deref().unwrap(), sock.to_str().unwrap());
         run(&["new-session", "-d", "-s", "t", "-x", "80", "-y", "10", "cat"]).unwrap();
         let pane = run(&["display", "-p", "-t", "t", "#{pane_id}"]).unwrap().trim().to_string();
         // Leaving a quiet pane stops the reader without needing one last change to its screen.
@@ -835,6 +838,7 @@ mod tests {
         assert!(!capture(editor).contains("^M"));
         say(editor, "claude", "--message;").unwrap();
         let received = wait_for("^M");
+        assert_eq!(named_socket().as_deref().unwrap(), sock.to_str().unwrap());
         run(&["kill-server"]).unwrap();
         // Screens queued before shutdown arrive before the watcher disconnects.
         let until = Instant::now() + timeout;
@@ -846,7 +850,13 @@ mod tests {
                 Err(RecvTimeoutError::Timeout) => panic!("the stream did not end with its pane"),
             }
         }
-        unsafe { std::env::remove_var("MALLEE_MUX_TMUX_SOCKET") };
+        unsafe {
+            match previous {
+                Some(s) => std::env::set_var("MALLEE_MUX_TMUX_SOCKET", s),
+                None => std::env::remove_var("MALLEE_MUX_TMUX_SOCKET"),
+            }
+        }
+        let _ = std::fs::remove_dir(dir);
         assert!(streamed.len() > 1 && streamed.iter().any(|s| s.contains("hello; there")), "{streamed:?}");
         assert_eq!(received.trim(), "ready\n^[[200~unconfirmed^[[201~^[[200~--message;^[[201~^M");
         // cat echoes each line as typed and again as it reads it at Enter (a pasted line break too)

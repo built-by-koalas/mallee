@@ -13,7 +13,8 @@ BIN = str(Path(sys.argv[1]).resolve())
 
 
 def environment(home: Path):
-    return {"MALLEE_START": "here", "MALLEE_MUX_TMUX_SOCKET": str(home / "private.sock"), "PATH": str(home / "bin") + os.pathsep + os.environ["PATH"], "HOME": str(home), "TERM": "xterm-256color",
+    return {"MALLEE_START": "here", "MALLEE_MUX_TMUX_SOCKET": str(home / "private.sock"), "TMUX_TMPDIR": str(home),
+            "PATH": str(home / "bin") + os.pathsep + os.environ["PATH"], "HOME": str(home), "TERM": "xterm-256color",
             "XDG_CONFIG_HOME": str(home / "config"), "XDG_DATA_HOME": str(home / "data")}
 
 

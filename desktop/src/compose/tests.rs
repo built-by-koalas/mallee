@@ -32,6 +32,8 @@ fn keyboard_to_private_agent() {
     assert_eq!(env::current_dir().unwrap(), repo);
     let home = repo.parent().unwrap().join("home");
     assert_eq!(env::var_os("MALLEE_MUX_TMUX_SOCKET").unwrap(), home.join("private.sock"));
+    assert_eq!(env::var_os("TMUX_TMPDIR").unwrap(), repo.parent().unwrap());
+    assert!(env::var_os("TMUX").is_none() && env::var_os("TMUX_PANE").is_none());
     let panes = mux::all_panes();
     assert_eq!(panes.len(), 2);
     let parent = panes.iter().find(|p| p.conversation() == "parent").unwrap();
