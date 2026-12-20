@@ -73,8 +73,66 @@ pub fn init_cli() {
     if let Ok(path) = std::env::current_exe() { let _ = CLI.set(path); }
 }
 
+/// Executable installations in PATH order, with aliases resolved once.
+pub fn cli_paths() -> Vec<std::path::PathBuf> {
+    use rustix::fs::{Access, access};
+    let mut found = vec![];
+    let Some(path) = std::env::var_os("PATH").filter(|p| !p.is_empty()) else { return found };
+    for dir in std::env::split_paths(&path) {
+        if let Ok(file) = dir.join("mallee").canonicalize()
+            && file.is_file() && access(&file, Access::EXEC_OK).is_ok()
+            && !found.contains(&file)
+        {
+            found.push(file);
+        }
+    }
+    found
+}
+
+/// An embedded client must never launch itself to handle a CLI command.
 pub fn executable() -> std::io::Result<std::path::PathBuf> {
-    CLI.get().cloned().map_or_else(std::env::current_exe, Ok)
+    use std::os::unix::fs::MetadataExt;
+    if let Some(exe) = CLI.get() { return Ok(exe.clone()); }
+    let host = std::env::current_exe().and_then(std::fs::metadata)
+        .map_err(|e| std::io::Error::new(e.kind(), format!("Cannot verify the mallee CLI against the running app: {e}")))?;
+    cli_paths().into_iter().find(|p| {
+        p.metadata().is_ok_and(|m| m.dev() != host.dev() || m.ino() != host.ino())
+    }).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "Cannot find the mallee CLI on PATH"))
+}
+
+#[test]
+fn embedded_clients_resolve_the_cli_without_relaunching_themselves() {
+    use std::{env, fs, os::unix::fs::{PermissionsExt, symlink}, path::Path, process::Command};
+    let host = env::current_exe().unwrap();
+    if let Some(expected) = env::var_os("MALLEE_TEST_EXPECT_CLI") {
+        if expected.is_empty() {
+            let error = executable().unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+            assert!(error.to_string().contains("mallee"));
+        } else {
+            assert_eq!(executable().unwrap(), Path::new(&expected));
+        }
+        init_cli();
+        assert_eq!(executable().unwrap(), host);
+        return;
+    }
+    // Isolate both PATH and the one-time CLI registration from the other tests.
+    let temp = tempfile::tempdir().unwrap();
+    let bin = temp.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    symlink(&host, temp.path().join("mallee")).unwrap();
+    let cli = bin.join("mallee");
+    fs::write(&cli, "#!/bin/sh\nexit 0\n").unwrap();
+    let check = |expected: &Path| {
+        let output = Command::new(&host)
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env("PATH", env::join_paths([temp.path(), &bin]).unwrap())
+            .env("MALLEE_TEST_EXPECT_CLI", expected).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+    };
+    check(Path::new(""));
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+    check(&cli.canonicalize().unwrap());
 }
 
 /// Bytes as lowercase hex: names of files and sessions made from a hash.

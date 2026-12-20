@@ -1934,8 +1934,8 @@ impl Session {
         self.note = format!("forking thread {short} to a sub…");
         let tx = self.tx.clone();
         thread::spawn(move || {
-            let me = crate::executable().unwrap_or_else(|_| "mallee".into());
-            let out = Command::new(me).args(["thread", "fork", &session]).env("TMUX_PANE", &main).output();
+            let out = crate::executable().and_then(|me| Command::new(me)
+                .args(["thread", "fork", &session]).env("TMUX_PANE", &main).output());
             let said = match out {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).lines().last().unwrap_or("").to_string(),
                 Ok(o) => String::from_utf8_lossy(&o.stderr).trim().to_string(),
