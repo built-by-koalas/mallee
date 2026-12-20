@@ -565,16 +565,24 @@ fn recent(threads: Vec<Conversation>) -> impl Iterator<Item = Conversation> {
     })
 }
 
-fn list_heads(threads: Vec<Conversation>, mut panes: Vec<mux::Pane>) -> Vec<ConversationHead> {
+/// Match the timeline to one snapshot of agent panes, keeping the latest threads per checkout.
+pub fn list_heads(threads: Vec<Conversation>, mut panes: Vec<mux::Pane>) -> Vec<ConversationHead> {
     link_terminals(&mut panes, &threads);
     recent(threads).map(|c| head(c, &panes)).collect()
 }
 
-fn project_sources(root: &str) -> (Vec<String>, Vec<mux::Pane>) {
+/// Folders included in the project timeline, also used to read several projects in one pass.
+pub fn project_roots(root: &str) -> Vec<String> {
     let trees = mallee_branches::Repo::open(Path::new(root)).and_then(|r| r.worktrees()).unwrap_or_default();
     let roots: Vec<_> = trees.into_iter().map(|w| w.path.to_string_lossy().into_owned())
         .filter(|p| !p.contains("/.claude/worktrees/")).collect();
-    if roots.len() < 2 { (vec![root.to_string()], mux::panes(root)) } else { (roots, mux::all_panes()) }
+    if roots.len() < 2 { vec![root.to_string()] } else { roots }
+}
+
+fn project_sources(root: &str) -> (Vec<String>, Vec<mux::Pane>) {
+    let roots = project_roots(root);
+    let panes = if roots.len() == 1 { mux::panes(root) } else { mux::all_panes() };
+    (roots, panes)
 }
 
 pub fn project_heads(root: &str) -> Vec<ConversationHead> {

@@ -4069,7 +4069,6 @@ fn left_sidebar(app: &App, frame: &mut Frame) {
             crate::LeftRow::Thread(id) => {
                 let Some(h) = app.session.heads.iter().find(|h| h.id == *id) else { continue };
                 let this = *id == now;
-                let words = if h.asked.is_empty() { h.said.clone() } else { h.asked.clone() };
                 if this { put(frame, x - 1, y, 1, Line::styled("▌", home_key().bold())); }
                 let link = format!("{}{day}{} ", "  ".repeat(in_wt.saturating_sub(1)), join(last_thread()));
                 let mut l = vec![Span::styled(link, if this { home_key() } else { guide })];
@@ -4083,7 +4082,7 @@ fn left_sidebar(app: &App, frame: &mut Frame) {
                     _ => (age(&h.active), HOME_META),
                 };
                 let n = (w as usize).saturating_sub(l.iter().map(Span::width).sum::<usize>() + 6);
-                l.push(Span::styled(sidebar_field(&words, n), if this { HOME_TEXT.bold() } else { HOME_TEXT }));
+                l.push(Span::styled(sidebar_field(h.title(), n), if this { HOME_TEXT.bold() } else { HOME_TEXT }));
                 l.push(Span::styled(format!("  {status:>4}"), style));
                 l
             }
@@ -6473,11 +6472,10 @@ fn recent(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, last: u16) {
     hs.sort_by(|a, b| app.pinned.contains(&b.id).cmp(&app.pinned.contains(&a.id)).then(b.active.cmp(&a.active)));
     put(frame, x, y, w, Line::from(vec![Span::styled("Recent here", Style::new().bold()), Span::styled(format!("   {}", app.keys.hint("ctrl-z p", "every project")), HOME_META)]));
     for (i, h) in hs.into_iter().take(room).enumerate() {
-        let words = if h.asked.is_empty() { h.said.clone() } else { h.asked.clone() };
         let status = if h.running { "run".to_string() } else { age(&h.active) };
         let n = (w as usize).saturating_sub(10);
         let row = y + 1 + i as u16;
-        put(frame, x, row, w, Line::from(vec![agent_mark(&h.agent), Span::raw(" "), Span::styled(sidebar_field(&words, n), grey()), Span::styled(format!("  {status:>4}"), HOME_META)]));
+        put(frame, x, row, w, Line::from(vec![agent_mark(&h.agent), Span::raw(" "), Span::styled(sidebar_field(h.title(), n), grey()), Span::styled(format!("  {status:>4}"), HOME_META)]));
         app.recent.borrow_mut().push(h.id.clone());
         hit(app, x, row, w, 1, Hit::RecentThread(i));
     }

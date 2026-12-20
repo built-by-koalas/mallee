@@ -773,10 +773,15 @@ pub fn projects(file: &std::path::Path) -> Vec<String> {
     std::fs::read_to_string(file).unwrap_or_default().lines().filter(|p| !p.is_empty() && std::path::Path::new(p).is_dir()).map(String::from).collect()
 }
 
+/// The repository's main checkout, or the folder itself outside Git.
+pub fn project(path: &std::path::Path) -> String {
+    mallee_branches::Repo::open(path).map_or_else(|_| path.to_path_buf(), |r| r.root).to_string_lossy().into_owned()
+}
+
 /// mallee opened in `dir`: its project (the repository's main checkout, else the folder) put first
 /// in the list. Which project that is, said.
 pub fn opened(file: &std::path::Path, dir: &str) -> String {
-    let project = mallee_branches::Repo::open(std::path::Path::new(dir)).map_or_else(|_| dir.to_string(), |r| r.root.to_string_lossy().into_owned());
+    let project = project(std::path::Path::new(dir));
     let mut all = projects(file);
     all.retain(|p| *p != project);
     all.insert(0, project.clone());

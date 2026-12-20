@@ -65,6 +65,11 @@ pub struct ConversationHead {
     pub pane: String,
 }
 
+impl ConversationHead {
+    pub fn title(&self) -> &str {
+        if self.asked.is_empty() { &self.said } else { &self.asked }
+    }
+}
 
 #[cfg(test)]
 mod tests {

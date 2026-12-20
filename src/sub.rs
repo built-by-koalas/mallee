@@ -318,7 +318,7 @@ fn folder_of(p: &mux::Pane) -> String {
 /// agent's threads in its folder, begun since it started, that begins with its task and no other
 /// sub holds (not by time alone: one waiting to be trusted begins its thread late). Found again
 /// each time, not kept.
-fn place_sessions(subs: &mut [mux::Pane]) {
+pub fn place_sessions(subs: &mut [mux::Pane]) {
     let mut taken: Vec<String> = subs.iter().map(|p| p.agent_session.clone()).filter(|s| !s.is_empty()).collect();
     let since = |p: &mux::Pane| tag(&p.id, "since").parse::<i64>().unwrap_or(0);
     let born = |c: &crate::readers::Conversation| std::fs::metadata(&c.file).and_then(|m| m.created()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
