@@ -1,5 +1,24 @@
-use crate::{Shell, Theme};
-use gpui::{Context, Div, Hsla, Role, div, prelude::*, px};
+use crate::{Shell, Theme, Thread};
+use gpui::{Context, Div, Hsla, Role, div, prelude::*, px, relative};
+
+fn parent_path(parent: &Thread, key: &str) -> Option<String> {
+    parent.subs.iter().find_map(|sub| {
+        if sub.key() == key {
+            Some(parent.title().to_owned())
+        } else {
+            parent_path(sub, key).map(|path| format!("{}  ›  {path}", parent.title()))
+        }
+    })
+}
+
+fn agent_label(agent: &str, model: &str) -> String {
+    let model = mallee::session::model_name(model);
+    [agent, &model]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
 
 fn top_strip(line: Hsla) -> Div {
     div()
@@ -63,11 +82,27 @@ impl Shell {
         let t = cx.global::<Theme>();
         let thread = self.thread();
         let title = thread.map_or("New Thread", |thread| thread.title());
+        let parents = thread.and_then(|selected| {
+            std::iter::once(&self.data.as_ref()?.koala)
+                .chain(self.project().into_iter().flat_map(|p| &p.threads))
+                .find_map(|root| parent_path(root, selected.key()))
+        });
         top_strip(t.line)
             .pl(px(if self.hidden { 82. } else { 20. }))
             .pr(px(14.))
             .gap(px(4.))
             .when(self.hidden, |bar| bar.child(self.toggle(cx)))
+            .when_some(parents, |bar, parents| {
+                bar.child(
+                    div()
+                        .min_w_0()
+                        .max_w(relative(0.35))
+                        .truncate()
+                        .text_color(t.t3)
+                        .child(parents),
+                )
+                .child(div().flex_none().text_color(t.t3).child(" › "))
+            })
             .child(div().min_w_0().truncate().child(title.to_owned()))
             .when_some(thread.filter(|s| !s.head.agent.is_empty()), |bar, s| {
                 bar.child(
@@ -142,12 +177,19 @@ impl Shell {
                     .child(remote.map_or_else(|| "this Mac".into(), |s| s.machine.clone())),
             )
             .when_some(thread, |bar, s| {
-                let agent = if s.head.model.is_empty() {
-                    s.head.agent.clone()
-                } else {
-                    format!("{} · {}", s.head.agent, s.head.model)
-                };
+                let agent = agent_label(&s.head.agent, &s.head.model);
                 bar.child(div().ml(px(13.)).min_w_0().truncate().child(agent))
             })
     }
+}
+
+#[test]
+fn status_uses_the_tui_model_name_and_skips_empty_parts() {
+    assert_eq!(
+        agent_label("claude", "anthropic/claude-haiku-5-5"),
+        "claude · haiku 5.5"
+    );
+    assert_eq!(agent_label("", "openai/gpt-6.3"), "gpt-6.3");
+    assert_eq!(agent_label("codex", ""), "codex");
+    assert!(agent_label("", "").is_empty());
 }
