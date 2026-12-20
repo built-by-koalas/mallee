@@ -44,4 +44,6 @@ xcodebuild test -project ios/Mallee.xcodeproj -scheme Mallee \
 
 For another iOS 26 runtime, find the iPhone in `xcrun simctl list devices available` and use `-destination 'platform=iOS Simulator,id=YOUR-UDID'`.
 
+The Rust test `phone_wire_fixture` checks the wire format consumed by the Swift tests. After an intentional protocol change, regenerate `ios/MalleeTests/koala.jsonl` with `UPDATE_PHONE_FIXTURE=1 cargo test --lib phone_wire_fixture` and rerun both suites.
+
 Regenerate the 40 transparent grove frames and the opaque app icon with `node design/phone-mark.mjs` (Node 22 or newer). The script renders `design/mallee-mark.mjs` and checks the animation loop.

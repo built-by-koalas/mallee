@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		019E1CE298B44569B8B8AF37 /* koala.jsonl in Resources */ = {isa = PBXBuildFile; fileRef = 18384B7341FD443E8F26D487 /* koala.jsonl */; };
 		20C6D5D18805A18739F57987 /* MalleeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA5F8F14366997020400D06D /* MalleeApp.swift */; };
 		3B3C5C1D63CF196BCECCD3AE /* Grove.png in Resources */ = {isa = PBXBuildFile; fileRef = 554BDBFDC483C44A53D61ED5 /* Grove.png */; };
 		44E4EC945BD17D6DEDDED657 /* NIOSSH in Frameworks */ = {isa = PBXBuildFile; productRef = 4523CB9D2059484F458820A8 /* NIOSSH */; };
@@ -45,6 +46,7 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		18384B7341FD443E8F26D487 /* koala.jsonl */ = {isa = PBXFileReference; lastKnownFileType = text; path = koala.jsonl; sourceTree = "<group>"; };
 		03B8F3402B08DD3681EF907A /* ChatTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatTests.swift; sourceTree = "<group>"; };
 		081F3E340DF7BE89273EB998 /* SSH.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSH.swift; sourceTree = "<group>"; };
 		0A83C4F71E4DA5FA56EEB3B8 /* Composer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Composer.swift; sourceTree = "<group>"; };
@@ -129,6 +131,7 @@
 		7F504565B2192055A0254740 /* MalleeTests */ = {
 			isa = PBXGroup;
 			children = (
+				18384B7341FD443E8F26D487 /* koala.jsonl */,
 				87623A8EA7E3090D94852F80 /* ProtocolTests.swift */,
 				71AED4839FB1418012C2097D /* SSHTests.swift */,
 			);
@@ -143,6 +146,7 @@
 			buildConfigurationList = BFE659B7CA9E234AC725812A /* Build configuration list for PBXNativeTarget "MalleeTests" */;
 			buildPhases = (
 				3FD1B04D5855E5F08FAFC98B /* Sources */,
+				968AF612AB7A4283AC2255C1 /* Resources */,
 			);
 			buildRules = (
 			);
@@ -249,6 +253,14 @@
 			files = (
 				969462DA0BE3ADF19CDF3E1D /* Assets.xcassets in Resources */,
 				3B3C5C1D63CF196BCECCD3AE /* Grove.png in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		968AF612AB7A4283AC2255C1 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				019E1CE298B44569B8B8AF37 /* koala.jsonl in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

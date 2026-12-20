@@ -148,10 +148,7 @@ pub fn run_with_project(args: &[String], project: Option<std::path::PathBuf>) ->
         let _ = tx.send(Msg::Request(None));
     });
     let out = Output::new(std::fs::File::from(stdout), s.tx.clone(), Duration::from_secs(45));
-    let hello = project.as_ref().map(|_| {
-        let projects = crate::alone::projects(&crate::config_file("projects"));
-        json!({"connect": crate::alone::CONNECT, "koala": 1, "machines": machines, "projects": projects})
-    });
+    let hello = project.as_ref().map(|_| greeting(machines, crate::alone::projects(&crate::config_file("projects"))));
     let inbox = project.map(|dir| {
         let tx = s.tx.clone();
         let (stop, stopped) = std::sync::mpsc::channel::<()>();
@@ -178,10 +175,18 @@ pub fn run_with_project(args: &[String], project: Option<std::path::PathBuf>) ->
     }
 }
 
+fn greeting(machines: Vec<String>, projects: Vec<String>) -> Value {
+    json!({"connect": crate::alone::CONNECT, "koala": 1, "machines": machines, "projects": projects})
+}
+
+fn opened(s: &Session) -> Value {
+    json!({"event": "opened", "root": s.root, "branch": s.branch, "agent": s.agent, "model": s.model, "pane": s.pane()})
+}
+
 fn stream(s: &mut Session, mut out: Output, hello: Option<Value>, fresh: bool) -> io::Result<()> {
     let mut said = Said::default();
     if let Some(hello) = hello { say(&mut out, &hello)?; }
-    say(&mut out, &json!({"event": "opened", "root": s.root, "branch": s.branch, "agent": s.agent, "model": s.model, "pane": s.pane()}))?;
+    say(&mut out, &opened(s))?;
     let mut watching = false;
     let mut next = None;
     'session: loop {
@@ -449,6 +454,37 @@ fn say(out: &mut impl Write, v: &impl serde::Serialize) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phone_wire_fixture() {
+        use crate::places::{Window, Worktree};
+        let (tx, rx) = mpsc::channel();
+        let mut s = Session::new("/agent".into(), "claude".into(), Default::default(), tx, rx);
+        s.target.lock().unwrap().pane = "%2".into();
+        s.conv = Some(crate::readers::Conversation { id: "chat".into(), ..Default::default() });
+        s.model = "opus".into();
+        s.effort = "medium".into();
+        s.before.push(Turn { n: 1, kind: "asked".into(), text: "Earlier".into(), ..Default::default() });
+        s.live.insert(1, Box::new(Turn { n: 1, kind: "said".into(), text: "Ready 🐨".into(), ..Default::default() }));
+        s.state.asks = Some(Asks { text: "Which build?".into(), options: vec!["Debug".into(), "Release".into()],
+            ticked: vec![true, false], tabs: vec![("Build".into(), false)], ..Default::default() });
+        s.state.live.writing = "Checking".into();
+        let window = Window { agent: "claude".into(), pane: "%7".into(), since: Some(120), working: true,
+            inbox: Some(serde_json::from_value(json!({"said":"", "doing":"Testing", "sign_in":false, "question":"Continue?",
+                "prompt":"nonce", "options":["Yes","No"], "notes":[], "own":""})).unwrap()), ..Default::default() };
+        let mut out = Vec::new();
+        say(&mut out, &greeting(vec!["lab".into()], vec!["/shop".into()])).unwrap();
+        say(&mut out, &opened(&s)).unwrap();
+        Said::default().tell(&s, &mut out).unwrap();
+        say(&mut out, &[Worktree { name:"shop".into(), windows:vec![window], ..Default::default() }]).unwrap();
+        say(&mut out, &Refusal::Occupied.reply(json!(3))).unwrap();
+        say(&mut out, &Refusal::Gone.reply(json!(4))).unwrap();
+        let fixture = "ios/MalleeTests/koala.jsonl";
+        if std::env::var("UPDATE_PHONE_FIXTURE").as_deref() == Ok("1") {
+            std::fs::write(fixture, &out).unwrap();
+        }
+        assert_eq!(String::from_utf8(out).unwrap(), std::fs::read_to_string(fixture).unwrap());
+    }
 
     #[test]
     fn heartbeat_expires_while_the_writer_and_next_snapshot_are_blocked() {

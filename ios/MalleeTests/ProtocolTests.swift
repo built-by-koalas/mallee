@@ -55,6 +55,27 @@ func packet(_ string: String) throws -> Packet {
     try JSONDecoder().decode(Packet.self, from: Data(string.utf8))
 }
 
+private final class TestResources {}
+
+@Test func decodesTheRustConnectStream() throws {
+    let url = try #require(Bundle(for: TestResources.self).url(forResource: "koala", withExtension: "jsonl"))
+    let rows = try String(contentsOf: url, encoding: .utf8).split(separator: "\n").map { try packet(String($0)) }
+    guard rows.count == 9, case .greeting(let hello) = rows[0], case .opened = rows[1],
+          case .reset(2) = rows[2], case .turn(let earlier) = rows[3], case .turn(let live) = rows[4],
+          case .state(let session) = rows[5], case .inbox(let trees) = rows[6],
+          case .reply(3, .some, false, .occupied) = rows[7], case .reply(4, .some, false, .gone) = rows[8] else {
+        Issue.record("Unexpected connect --koala stream")
+        return
+    }
+    #expect(hello.machines == ["lab"] && hello.projects == ["/shop"])
+    #expect(earlier.before && !live.before && live.text == "Ready 🐨")
+    #expect(session.pane == "%2" && session.conv == "chat" && session.writing == "Checking")
+    #expect(session.asks?.ticked == [true, false] && session.asks?.tabs.first?.name == "Build")
+    let window = try #require(trees.first?.windows.first)
+    #expect(window.pane == "%7" && window.since == 120 && window.working)
+    #expect(window.inbox?.prompt == "nonce" && window.inbox?.options == ["Yes", "No"])
+}
+
 @Test func rejectsReadOnlyAndUnsupportedStreams() throws {
     for line in [#"{"connect":1}"#, #"{"connect":2,"koala":1}"#, #"{"connect":1,"koala":2}"#] {
         #expect(throws: ConnectionError.incompatible) { try packet(line) }
