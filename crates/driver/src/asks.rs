@@ -342,14 +342,26 @@ pub fn tabs(screen: &str) -> Vec<(String, bool)> {
 pub fn as_asked(a: &mut Asks, questions: &[serde_json::Value]) {
     let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     let shown = words(&a.text);
-    let Some((at, q)) = questions.iter().enumerate().find(|(_, q)| !shown.is_empty() && words(q["question"].as_str().unwrap_or("")).contains(&shown)) else { return };
+    let label = |o: &serde_json::Value| words(o["label"].as_str().unwrap_or(""));
+    // an option on the screen is the asked one's label, or begins with it: a preview drawn beside the
+    // options runs on in the same lines, past the label
+    let is = |shown: &str, label: &str| { let shown = words(shown); !label.is_empty() && (shown == label || shown.starts_with(&format!("{label} "))) };
+    let by_options = |q: &serde_json::Value| {
+        let labels: Vec<String> = q["options"].as_array().into_iter().flatten().map(label).collect();
+        !labels.is_empty() && labels.len() <= a.options.len() && labels.iter().zip(&a.options).all(|(l, o)| is(o, l))
+    };
+    // found by its words; else, where the screen's question is muddled (a table above, a preview beside),
+    // by its options
+    let Some((at, q)) = questions.iter().enumerate().find(|(_, q)| !shown.is_empty() && words(q["question"].as_str().unwrap_or("")).contains(&shown))
+        .or_else(|| questions.iter().enumerate().find(|(_, q)| by_options(q))) else { return };
     if at < a.tabs.len() {
         a.tab = at;
     }
     a.text = q["question"].as_str().unwrap_or("").to_string();
     a.notes.resize(a.options.len(), String::new());
     for (i, o) in q["options"].as_array().into_iter().flatten().enumerate() {
-        if a.options.get(i).is_some_and(|shown| words(shown) == words(o["label"].as_str().unwrap_or(""))) {
+        if a.options.get(i).is_some_and(|shown| is(shown, &label(o))) {
+            a.options[i] = o["label"].as_str().unwrap_or("").to_string();
             a.notes[i] = o["description"].as_str().unwrap_or("").to_string();
         }
     }
@@ -619,6 +631,15 @@ mod tests {
         assert_eq!(a.text, "Something else first. Which fruits do you like? Pick any.");
         assert_eq!(a.notes[0], "Crisp and sweet, the classic everyday pick.");
         assert_eq!(a.options.len(), 4, "its own options stay");
+        // a preview beside the options and a table above: the screen's question is muddled, so it is
+        // found by its options and taken whole from the transcript, each option its label alone
+        let muddled = "| PR | What it does |\n|----|----|\n| #30 | mallee connect |\nRan 1 shell command\n❯ 1. Older mallee on the other machine   │ layers in order:\n  2. A failing test                       │ 1. open a conversation\n  3. Type something.\n";
+        let mut a = on(muddled).unwrap();
+        let asked = serde_json::json!([{"question": "Which first?", "options": [{"label": "Older mallee on the other machine", "description": "The stream reports the mismatch."}, {"label": "A failing test", "description": ""}]}]);
+        as_asked(&mut a, asked.as_array().unwrap());
+        assert_eq!(a.text, "Which first?");
+        assert_eq!(a.options, ["Older mallee on the other machine", "A failing test", "Type something."]);
+        assert_eq!(a.notes[0], "The stream reports the mismatch.");
         // several asked together: the tab bar names each and says which have their answers
         let bar = "←  ☒ Approach  ☐ Won't-fix  ☐ Wording  ✔ Submit  →\nThe won't-fix with no why?\n❯ 1. Refuse it\n  2. File it\n";
         assert_eq!(tabs(bar), [("Approach".to_string(), true), ("Won't-fix".into(), false), ("Wording".into(), false)]);
