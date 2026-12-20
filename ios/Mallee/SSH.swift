@@ -2,6 +2,7 @@ import Foundation
 import NIOCore
 import NIOPosix
 import NIOSSH
+import Synchronization
 
 // Keep bytes together until LF, including a UTF-8 scalar split between SSH packets.
 struct Lines {
@@ -68,6 +69,12 @@ private final class Output: ChannelInboundHandler {
     private var batch: [Data] = []
     private var stderr = ""
 
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        if event is ChannelFailureEvent {
+            context.fireErrorCaught(ConnectionError.remote("SSH refused to run Mallee."))
+        } else { context.fireUserInboundEventTriggered(event) }
+    }
+
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         let packet = unwrapInboundIn(data)
         guard case .byteBuffer(let bytes) = packet.data else { return }
@@ -81,6 +88,7 @@ private final class Output: ChannelInboundHandler {
 
     func channelReadComplete(context: ChannelHandlerContext) {
         if !batch.isEmpty {
+            stderr = ""
             context.fireChannelRead(wrapInboundOut(batch))
             batch = []
         }
@@ -99,47 +107,64 @@ final class SSH {
 
     func run(_ machine: Machine, command: String, receive: (Data) throws -> Void) async throws {
         let key = try Identity.key()
-        let (root, opened) = try await ClientBootstrap(group: .singletonMultiThreadedEventLoopGroup)
-            .connectTimeout(.seconds(12))
-            .connect(host: machine.host, port: machine.port) { root in
-                root.eventLoop.makeCompletedFuture {
-                    let opened = root.eventLoop.makePromise(of: Channel.self)
-                    let login = Login(machine, key: key, opened: opened)
-                    let config = SSHClientConfiguration(userAuthDelegate: login, serverAuthDelegate: login)
-                    let ssh = NIOSSHHandler(role: .client(config), allocator: root.allocator, inboundChildChannelInitializer: nil)
-                    ssh.createChannel(opened, nil)
-                    try root.pipeline.syncOperations.addHandler(ssh)
-                    try root.pipeline.syncOperations.addHandler(login)
-                    return (root, opened.futureResult)
+        // A hostname can race IPv6 and IPv4 connections. Cancel both even before one wins.
+        let attempts = Mutex<[Channel]?>([])
+        do {
+            try await withTaskCancellationHandler {
+                let (root, opened) = try await ClientBootstrap(group: .singletonMultiThreadedEventLoopGroup)
+                    .connectTimeout(.seconds(12))
+                    .connect(host: machine.host, port: machine.port) { root in
+                        root.eventLoop.makeCompletedFuture {
+                            try attempts.withLock { channels in
+                                guard channels != nil else { throw CancellationError() }
+                                channels?.append(root)
+                            }
+                            let opened = root.eventLoop.makePromise(of: Channel.self)
+                            let login = Login(machine, key: key, opened: opened)
+                            let config = SSHClientConfiguration(userAuthDelegate: login, serverAuthDelegate: login)
+                            let ssh = NIOSSHHandler(role: .client(config), allocator: root.allocator, inboundChildChannelInitializer: nil)
+                            try root.pipeline.syncOperations.addHandler(ssh)
+                            try root.pipeline.syncOperations.addHandler(login)
+                            ssh.createChannel(opened) { child, _ in
+                                child.eventLoop.makeCompletedFuture { try child.pipeline.syncOperations.addHandler(Output()) }
+                            }
+                            return (root, opened.futureResult)
+                        }
+                    }
+                defer {
+                    writer = nil
+                    root.close(promise: nil)
                 }
-            }
-        defer {
-            writer = nil
-            root.close(promise: nil)
-        }
-        try await withTaskCancellationHandler {
-            var timeout: Scheduled<Void>? = root.eventLoop.scheduleTask(in: .seconds(15)) { root.close(promise: nil) }
-            defer { timeout?.cancel() }
-            // Bound buffered packets with NIO's read backpressure, even for a long history replay.
-            let session = try await opened.flatMapThrowing {
-                try $0.pipeline.syncOperations.addHandler(Output())
-                return try NIOAsyncChannel<[Data], SSHChannelData>(wrappingChannelSynchronously: $0)
-            }.get()
-            try await session.executeThenClose { input, output in
-                try Task.checkCancellation()
-                let exec = SSHChannelRequestEvent.ExecRequest(command: command, wantReply: false)
-                try await session.channel.triggerUserOutboundEvent(exec).get()
-                writer = output
-                for try await batch in input {
+                var timeout: Scheduled<Void>? = root.eventLoop.scheduleTask(in: .seconds(15)) { root.close(promise: nil) }
+                defer { timeout?.cancel() }
+                // Bound buffered packets with NIO's read backpressure, even for a long history replay.
+                let session = try await opened.flatMapThrowing {
+                    try NIOAsyncChannel<[Data], SSHChannelData>(wrappingChannelSynchronously: $0)
+                }.get()
+                try await session.executeThenClose { input, output in
                     try Task.checkCancellation()
-                    timeout?.cancel()
-                    timeout = nil
-                    for line in batch { try receive(line) }
+                    let exec = SSHChannelRequestEvent.ExecRequest(command: command, wantReply: true)
+                    try await session.channel.triggerUserOutboundEvent(exec).get()
+                    writer = output
+                    for try await batch in input {
+                        try Task.checkCancellation()
+                        timeout?.cancel()
+                        timeout = nil
+                        for line in batch { try receive(line) }
+                    }
+                    throw ConnectionError.closed
                 }
-                throw ConnectionError.closed
+            } onCancel: {
+                let channels = attempts.withLock { channels in
+                    defer { channels = nil }
+                    return channels ?? []
+                }
+                for channel in channels { channel.close(promise: nil) }
             }
-        } onCancel: {
-            root.close(promise: nil)
+        } catch ChannelError.eof {
+            throw ConnectionError.closed
+        } catch let error as NIOSSHError where error.type == .tcpShutdown {
+            throw ConnectionError.closed
         }
     }
 

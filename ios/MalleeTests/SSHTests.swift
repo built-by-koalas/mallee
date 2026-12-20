@@ -1,0 +1,116 @@
+import Foundation
+import NIOCore
+import NIOPosix
+import NIOSSH
+import Testing
+@testable import Mallee
+
+private final class AcceptPhone: NIOSSHServerUserAuthenticationDelegate {
+    let supportedAuthenticationMethods: NIOSSHAvailableUserAuthenticationMethods = .publicKey
+    let key: NIOSSHPublicKey
+
+    init(_ key: NIOSSHPublicKey) { self.key = key }
+
+    func requestReceived(request: NIOSSHUserAuthenticationRequest,
+                         responsePromise: EventLoopPromise<NIOSSHUserAuthenticationOutcome>) {
+        if case .publicKey(let offered) = request.request, request.username == "tester", offered.publicKey == key {
+            responsePromise.succeed(.success)
+        } else { responsePromise.succeed(.failure) }
+    }
+}
+
+// No shell or subprocess. A single SSH exec channel greets the app and echoes its first line.
+private final class LoopbackSession: ChannelInboundHandler {
+    typealias InboundIn = SSHChannelData
+    typealias OutboundOut = SSHChannelData
+
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        guard let exec = event as? SSHChannelRequestEvent.ExecRequest else { return }
+        if exec.command == "drop" {
+            context.channel.parent?.close(promise: nil)
+            return
+        }
+        guard exec.command == "test" else {
+            context.triggerUserOutboundEvent(ChannelFailureEvent(), promise: nil)
+            return
+        }
+        if exec.wantReply { context.triggerUserOutboundEvent(ChannelSuccessEvent(), promise: nil) }
+        let notice = SSHChannelData(type: .stdErr, data: .byteBuffer(.init(string: "startup warning")))
+        let hello = SSHChannelData(type: .channel, data: .byteBuffer(.init(string: "{\"connect\":1,\"koala\":1}\n")))
+        context.write(wrapOutboundOut(notice), promise: nil)
+        context.writeAndFlush(wrapOutboundOut(hello), promise: nil)
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        let channel = context.channel
+        context.writeAndFlush(data).whenComplete { _ in channel.close(promise: nil) }
+    }
+}
+
+@MainActor @Test func sshAuthenticatesPinsAndExchangesLinesOnLoopback() async throws {
+    let host = NIOSSHPrivateKey(ed25519Key: .init())
+    let phone = try Identity.key().publicKey
+    let server = try await ServerBootstrap(group: .singletonMultiThreadedEventLoopGroup)
+        .childChannelInitializer { channel in
+            channel.eventLoop.makeCompletedFuture {
+                let role = SSHServerConfiguration(hostKeys: [host], userAuthDelegate: AcceptPhone(phone))
+                try channel.pipeline.syncOperations.addHandler(NIOSSHHandler(
+                    role: .server(role), allocator: channel.allocator
+                ) { child, _ in
+                    child.eventLoop.makeCompletedFuture {
+                        try child.pipeline.syncOperations.addHandler(LoopbackSession())
+                    }
+                })
+                channel.eventLoop.scheduleTask(in: .seconds(5)) { channel.close(promise: nil) }
+            }
+        }
+        .bind(host: "127.0.0.1", port: 0).get()
+    defer { server.close(promise: nil) }
+
+    var machine = Machine(host: "127.0.0.1", user: "tester", port: try #require(server.localAddress?.port))
+    let client = SSH()
+    let message = Data(#"{"method":"say","params":{"text":"Hello 🐨"}}"#.utf8)
+    var lines: [Data] = []
+    func run(_ command: String = "test") async throws -> ConnectionError {
+        do {
+            try await client.run(machine, command: command) { line in
+                lines.append(line)
+                if lines.count == 1 {
+                    Task {
+                        do { try await client.send(message) }
+                        catch { Issue.record(error) }
+                    }
+                }
+            }
+        } catch let error as ConnectionError { return error }
+        throw CancellationError()
+    }
+
+    guard case .verify(let fingerprint) = try await run() else {
+        Issue.record("The first connection must ask before trusting a key")
+        return
+    }
+    machine.fingerprint = "wrong"
+    #expect(try await run() == .hostChanged)
+    machine.fingerprint = fingerprint
+    machine.user = "refused"
+    #expect(try await run() == .unauthorized)
+    machine.user = "tester"
+    #expect(try await run("blocked") == .remote("SSH refused to run Mallee."))
+    #expect(try await run("drop") == .closed)
+    #expect(lines.isEmpty)
+    #expect(try await run() == .closed)
+    #expect(lines == [Data(#"{"connect":1,"koala":1}"#.utf8), message])
+
+    let (ready, signal) = AsyncStream<Void>.makeStream()
+    let listener = Task {
+        defer { signal.finish() }
+        do { try await client.run(machine, command: "test") { _ in signal.yield(()) } }
+        catch { if !Task.isCancelled { Issue.record(error) } }
+    }
+    var iterator = ready.makeAsyncIterator()
+    #expect(await iterator.next() != nil)
+    listener.cancel()
+    await listener.value
+    await #expect(throws: ConnectionError.closed) { try await client.send(message) }
+}

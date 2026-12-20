@@ -12,18 +12,19 @@ struct Machine: Codable, Equatable {
 
     var valid: Bool {
         !host.isEmpty && !user.isEmpty && (1...65535).contains(port)
-            && !host.contains(where: \.isWhitespace)
+            && !host.contains(where: \.isWhitespace) && !user.contains(where: \.isWhitespace)
             && ![host, user, project].contains { $0.contains(where: { $0.isNewline || $0 == "\0" }) }
     }
 
     func command(new: Bool, effort: Effort) -> String {
         let home = project.hasPrefix("~/") || project == "~"
-        let path = home ? String(project.dropFirst()) : project
+        let path = home ? String(project.dropFirst()) : (project.isEmpty ? "." : project)
         let quoted = "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
-        let directory = project.isEmpty ? "." : (home ? "\"$HOME\"" : "") + quoted
-        return #"export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; "# +
+        let directory = home ? #""$HOME$1""# : #""$1""#
+        let script = #"export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; "# +
             "cd -- \(directory) || exit 1; exec mallee connect --koala --agent claude --model opus --effort \(effort.rawValue)" +
             (new ? " --new" : "")
+        return "exec sh -c '\(script)' mallee \(quoted)"
     }
 
     func verify(_ key: NIOSSHPublicKey) throws {

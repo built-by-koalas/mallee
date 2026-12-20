@@ -17,9 +17,11 @@ import Testing
     let machine = Machine(host: "100.64.0.1", user: "kim", project: "~/Kim's $(echo nope); &")
     #expect(machine.valid)
     let command = machine.command(new: true, effort: .medium)
-    #expect(command.contains(#"cd -- "$HOME"'/Kim'\''s $(echo nope); &' || exit 1"#))
-    #expect(command.hasSuffix("connect --koala --agent claude --model opus --effort medium --new"))
+    #expect(command.hasPrefix("exec sh -c 'export PATH="))
+    #expect(command.contains(#"cd -- "$HOME$1" || exit 1"#))
+    #expect(command.hasSuffix(#"connect --koala --agent claude --model opus --effort medium --new' mallee '/Kim'\''s $(echo nope); &'"#))
     #expect(!Machine(host: "box", user: "kim", port: 0).valid)
+    #expect(!Machine(host: "box", user: "kim ").valid)
     #expect(!Machine(host: "box", user: "kim", project: "a\nb").valid)
     let message = "What's new?\n$HOME; 🐨"
     let bytes = try JSONEncoder().encode(Request(id: 1, method: .say, params: Say(text: message)))
@@ -282,4 +284,31 @@ func packet(_ string: String) throws -> Packet {
     #expect(chat.draft.isEmpty)
     chat.restoreAccepted()
     #expect(chat.draft == "Queued")
+}
+
+@MainActor @Test func reconnectRequiresTheSavedConversationAndPaneBeforeEnablingSend() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let chat = Chat(defaults: defaults)
+    defer { chat.suspend() }
+    func opened() throws {
+        chat.connect(to: Machine(host: "127.0.0.1", user: "tester"))
+        try chat.receive(packet(#"{"connect":1,"koala":1}"#))
+        try chat.receive(.opened)
+    }
+    func state(_ conversation: String, _ pane: String) throws -> Packet {
+        try packet(#"{"event":"state","busy":false,"starting":false,"stopping":false,"interrupted":false,"sign_in":false,"writing":"","doing":"","conv":"\#(conversation)","pane":"\#(pane)","model":"opus","effort":"medium"}"#)
+    }
+    try opened()
+    try chat.receive(state("original", "%42"))
+    try opened()
+    try chat.receive(state("", ""))
+    #expect(!chat.connected && chat.connecting)
+    #expect(throws: ConnectionError.self) { try chat.receive(state("other", "%42")) }
+    #expect(throws: ConnectionError.self) { try chat.receive(state("original", "%8")) }
+    #expect(throws: ConnectionError.remote("Busy")) { try chat.receive(.reply(1, "Busy")) }
+    try opened()
+    try chat.receive(state("original", "%42"))
+    #expect(chat.connected && !chat.connecting)
 }

@@ -11,6 +11,7 @@
 		3B3C5C1D63CF196BCECCD3AE /* Grove.png in Resources */ = {isa = PBXBuildFile; fileRef = 554BDBFDC483C44A53D61ED5 /* Grove.png */; };
 		44E4EC945BD17D6DEDDED657 /* NIOSSH in Frameworks */ = {isa = PBXBuildFile; productRef = 4523CB9D2059484F458820A8 /* NIOSSH */; };
 		507FAC9C62811B38DA2DFD6F /* Machine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33CCD25589B51B45CE6DB18A /* Machine.swift */; };
+		5D34E360AB777A32CA822808 /* SSHTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71AED4839FB1418012C2097D /* SSHTests.swift */; };
 		683C0B533313539764BFD2A4 /* Steps.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52E9CB3731E5E002FC642432 /* Steps.swift */; };
 		7EB5C446C96B634633B49BA7 /* Protocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31E054AF4A85D6C1B9DB2E19 /* Protocol.swift */; };
 		969462DA0BE3ADF19CDF3E1D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 5D1CCD68EE2C0EBD4B698186 /* Assets.xcassets */; };
@@ -57,6 +58,7 @@
 		52E9CB3731E5E002FC642432 /* Steps.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Steps.swift; sourceTree = "<group>"; };
 		554BDBFDC483C44A53D61ED5 /* Grove.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = Grove.png; sourceTree = "<group>"; };
 		5D1CCD68EE2C0EBD4B698186 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		71AED4839FB1418012C2097D /* SSHTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSHTests.swift; sourceTree = "<group>"; };
 		87623A8EA7E3090D94852F80 /* ProtocolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProtocolTests.swift; sourceTree = "<group>"; };
 		9EDC39672F19FFD11671D2FC /* Conversation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Conversation.swift; sourceTree = "<group>"; };
 		B451C351C67D341AB751B158 /* MalleeTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = MalleeTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -131,6 +133,7 @@
 			isa = PBXGroup;
 			children = (
 				87623A8EA7E3090D94852F80 /* ProtocolTests.swift */,
+				71AED4839FB1418012C2097D /* SSHTests.swift */,
 			);
 			path = MalleeTests;
 			sourceTree = "<group>";
@@ -260,6 +263,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				FE07E79D852A48DDDDF86B3C /* ProtocolTests.swift in Sources */,
+				5D34E360AB777A32CA822808 /* SSHTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
