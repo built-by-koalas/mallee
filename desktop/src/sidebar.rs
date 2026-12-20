@@ -45,25 +45,27 @@ fn button(row: Div, id: String, name: &str, selected: bool, t: &Theme) -> Statef
         .when(!selected, |r| r.hover(move |s| s.bg(hover)))
 }
 
-fn glyph(state: State, t: &Theme) -> Stateful<Div> {
+fn glyph(state: State, t: &Theme) -> Option<Stateful<Div>> {
     let (sign, color, name) = match state {
         State::Working => ("●", t.tint, "Working"),
         State::Waiting => ("◆", t.wait, "Waiting"),
         State::Done => ("✓", t.t3, "Done"),
         State::Failed => ("✕", t.fail, "Failed"),
-        State::Idle => ("○", t.t3, "Idle"),
+        State::Idle => return None,
     };
-    div()
-        .flex_none()
-        .w(px(12.))
-        .text_center()
-        .text_size(px(10.))
-        .line_height(px(12.))
-        .text_color(color)
-        .id("status")
-        .role(Role::Label)
-        .aria_label(name)
-        .child(sign)
+    Some(
+        div()
+            .flex_none()
+            .w(px(12.))
+            .text_center()
+            .text_size(px(10.))
+            .line_height(px(12.))
+            .text_color(color)
+            .id("status")
+            .role(Role::Label)
+            .aria_label(name)
+            .child(sign),
+    )
 }
 
 impl Shell {
@@ -89,10 +91,9 @@ impl Shell {
             .when(selected, |r| {
                 r.child(div().text_color(t.t2).child("···"))
                     .child(icon!("plus", t.t2).size(px(13.)))
-                    .child(div().size(px(6.)).rounded_full().bg(t.tint))
             })
-            .when(!selected && activity >= State::Working, |r| {
-                r.child(glyph(activity, t))
+            .when(activity >= State::Working, |r| {
+                r.children(glyph(activity, t))
             })
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this.project != i {
@@ -110,7 +111,7 @@ impl Shell {
         let t = cx.global::<Theme>();
         let key = thread.key().to_owned();
         let selected = self.selected.as_deref() == Some(key.as_str());
-        let folded = self.folded.contains(&key);
+        let folded = !thread.subs.is_empty() && self.folded.contains(&key);
         let root = koala && depth == 0;
         let title = if root { "koala" } else { thread.title() };
         let left = if root {
@@ -148,11 +149,18 @@ impl Shell {
             });
             r.child(img(mark.clone()).size(px(16.)).flex_none())
         })
-        .child(
-            label(title).when(!selected && !root && state <= State::Done, |l| {
-                l.text_color(t.t2)
-            }),
-        );
+        .child(label(title).when(!root && state <= State::Done, |l| l.text_color(t.t2)))
+        .when(folded, |r| {
+            r.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(t.t3)
+                    .child(thread.subs.len().to_string()),
+            )
+        })
+        .when(!root || folded || state >= State::Working, |r| {
+            r.children(glyph(state, t))
+        });
         if !thread.subs.is_empty() {
             let id = key.clone();
             let contains_selection = self
@@ -177,10 +185,10 @@ impl Shell {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .w(px(18.))
+                    .w(px(if root { 12. } else { 18. }))
                     .h(px(28.))
                     .when(!root, |d| d.absolute().left(px(left - 19.)))
-                    .child(chevron.size(px(if root { 15. } else { 12. })))
+                    .child(chevron.size(px(12.)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         if !this.folded.remove(&id) {
@@ -193,13 +201,9 @@ impl Shell {
                     })),
             );
         }
-        line = line
-            .when(!root || state >= State::Working, |r| {
-                r.child(glyph(state, t))
-            })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.select(key.clone(), cx);
-            }));
+        line = line.on_click(cx.listener(move |this, _, _, cx| {
+            this.select(key.clone(), cx);
+        }));
         div().flex_none().child(line).when(!folded, |rows| {
             rows.children(
                 thread
@@ -302,7 +306,7 @@ impl Shell {
                     .child(icon!("inbox", t.t2))
                     .child(label("Inbox"))
                     .when(self.data.as_ref().is_some_and(|d| d.waiting), |r| {
-                        r.child(glyph(State::Waiting, t))
+                        r.children(glyph(State::Waiting, t))
                     }),
             )
             .child(
