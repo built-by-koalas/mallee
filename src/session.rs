@@ -897,6 +897,14 @@ fn codex_locked(screen: &str) -> bool {
         before.contains("This conversation is open in another app") && !after.contains('›'))
 }
 
+pub(crate) fn check_started(pane: &str, agent: &str) -> Result<(), String> {
+    if mux::alive(pane) { return Ok(()); }
+    let said = mux::capture(pane);
+    let last = said.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    mux::close(pane);
+    Err(format!("{agent} ended as it started: {last}"))
+}
+
 /// Waits until a just-started agent takes what is typed: its prompt drawn (the mode it shows under it,
 /// claude's shortcuts hint, what it asks first, a sign-in) and holding still for two looks 100 ms apart;
 /// an agent that shows none of those, its screen still for 900 ms (and 1.5 s gone), at most 30 s. An
@@ -905,12 +913,7 @@ pub fn ready(pane: &str, agent: &str) -> Result<(), String> {
     let (mut seen, mut same, began) = (String::new(), 0, Instant::now());
     while began.elapsed() < Duration::from_secs(30) {
         thread::sleep(Duration::from_millis(100));
-        if !mux::alive(pane) {
-            let said = mux::capture(pane);
-            let last = said.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
-            mux::close(pane);
-            return Err(format!("{agent} ended as it started: {last}"));
-        }
+        check_started(pane, agent)?;
         let screen = mux::capture(pane);
         if agent == "codex" && codex_locked(&screen) { return Err(CODEX_LOCKED.into()); }
         same = if screen == seen && !screen.trim().is_empty() { same + 1 } else { 0 };

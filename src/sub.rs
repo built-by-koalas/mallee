@@ -311,6 +311,17 @@ fn give_held(p: &mux::Pane, task: &str) -> Result<(), String> {
     tell(p, task)
 }
 
+fn interactive_argv(mut argv: Vec<String>, task: Option<&str>, on: &str, cwd: &str) -> Vec<String> {
+    // ssh joins its trailing arguments as shell text. The task belongs inside the agent's argv.
+    if let Some(task) = task {
+        argv.extend(["--".into(), task.into()]);
+    }
+    if on.is_empty() { return argv; }
+    // Keep the interactive PATH without oh-my-zsh's update question taking the first paste.
+    let line = format!("cd {} && exec {}", tmux::quote(cwd), mallee_machines::run::shell_join(&argv));
+    vec!["ssh".into(), "-t".into(), on.into(), "--".into(), format!(r#"exec env DISABLE_AUTO_UPDATE=true "$SHELL" -lic {}"#, tmux::quote(&line))]
+}
+
 /// Starts a sub (or several, side by side), and says how it went: its lines, for the caller to print.
 fn start(root: &str, rest: &[String]) -> Result<String, String> {
     use std::fmt::Write;
@@ -455,12 +466,6 @@ fn start(root: &str, rest: &[String]) -> Result<String, String> {
             Some(t) => t,
             None => move_to(root, &branch, &machine)?,
         };
-        // headless, it runs there over ssh from a pane here (the stream's line below), its stream
-        // read here as one of this Mac's
-        if !headless {
-            let line = format!("cd {} && exec {}", tmux::quote(&path), argv.iter().map(|w| tmux::quote(w)).collect::<Vec<_>>().join(" "));
-            argv = vec!["ssh".into(), "-t".into(), ssh.clone(), "--".into(), format!("exec $SHELL -lic {}", tmux::quote(&line))];
-        }
         (cwd, on) = (path, ssh);
     }
     if headless && agent != "claude" {
@@ -469,6 +474,8 @@ fn start(root: &str, rest: &[String]) -> Result<String, String> {
     // headless: what it is told goes in as lines of in.jsonl (followed), what it does comes out as
     // lines of out.jsonl, read by mallee as they are written; its pane only holds it
     let stream = if headless { Some(stream_dir()?) } else { None };
+    // Claude and pi take the task after -- and hold it through any trust question.
+    let given = (!headless && matches!(agent.as_str(), "claude" | "pi")).then_some(task.as_str());
     if let Some(dir) = &stream {
         crate::headless::say(dir, &task)?;
         // marked mallee's (entrypoint): mallee shows a headless run another program made (sdk-cli) as no thread
@@ -482,18 +489,15 @@ fn start(root: &str, rest: &[String]) -> Result<String, String> {
         if !on.is_empty() {
             run = format!("ssh -T {} -- {}", tmux::quote(&on), tmux::quote(&format!("cd {} && exec $SHELL -lc {}", tmux::quote(&cwd), tmux::quote(&run))));
         }
+        // tail -f can keep the pane alive after the agent has exited.
+        let exit = tmux::quote(&dir.join("exit").to_string_lossy());
+        let run = format!("{{ {run}; rc=$?; echo $rc > {exit}; exit $rc; }}");
         let line = format!("echo 'mallee: {agent} headless; its thread is in mallee'; {}", crate::headless::pipe(dir, &run));
         argv = vec!["sh".into(), "-c".into(), line];
     } else {
+        argv = interactive_argv(argv, given, &on, &cwd);
         // a sub is an agent: the review takes what it says as the agent's, and keeps a person's verbs from it
         argv.splice(0..0, ["env".to_string(), "MALLEE_REVIEW_AGENT=1".into(), format!("MALLEE_REVIEW_AUTHOR={agent}")]);
-    }
-    // claude and pi take their task as they start (after --, words not flags): not typed in once their
-    // prompt is up, which is most of a start. A question before it (a folder to trust) holds it inside
-    // the agent, and wait says so. ponytail: codex too, once its late question is seen to hold it
-    let given = stream.is_none() && matches!(agent.as_str(), "claude" | "pi");
-    if given {
-        argv.extend(["--".to_string(), task.clone()]);
     }
     let local = if machine.is_empty() { cwd.clone() } else { root.to_string() };
     crate::trace("sub opening");
@@ -513,15 +517,27 @@ fn start(root: &str, rest: &[String]) -> Result<String, String> {
     }
     if let Some(dir) = &stream {
         mux::tag(&pane, "stream", &dir.to_string_lossy());
-        let at = if branch.is_empty() { String::new() } else { format!(" in {cwd} (branch {branch})") };
-        let _ = writeln!(out, "{} {} started on its task, headless{at}; mallee sub wait {} for its reply", id_of(&mux::Pane { id: pane.clone(), ..Default::default() }), agent, id_of(&mux::Pane { id: pane.clone(), ..Default::default() }));
-        return Ok(out);
+    } else if given.is_some() {
+        mux::tag(&pane, "sent", &now().to_string());
     }
     crate::trace("sub tagged");
-    if given {
-        mux::tag(&pane, "sent", &now().to_string());
+    if headless || given.is_some() {
+        // A busy agent need never show an idle prompt. Allow time for ssh to connect first.
+        let began = Instant::now();
+        while !machine.is_empty() && !headless && began.elapsed() < Duration::from_secs(6) && mux::capture(&pane).trim().is_empty() {
+            crate::check_started(&pane, agent)?;
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::thread::sleep(Duration::from_millis(1500));
+        crate::check_started(&pane, agent)?;
+        if let Some(dir) = &stream && let Ok(code) = std::fs::read_to_string(dir.join("exit")) {
+            mux::close(&pane);
+            return Err(format!("{agent} ended as it started: status {}, see {}", code.trim(), dir.join("err.log").display()));
+        }
         let id = id_of(&mux::Pane { id: pane.clone(), ..Default::default() });
-        let _ = writeln!(out, "{id} {agent} started on its task; mallee sub wait {id} for its reply");
+        let at = if headless && !branch.is_empty() { format!(" in {cwd} (branch {branch})") } else { String::new() };
+        let how = if headless { ", headless" } else { "" };
+        let _ = writeln!(out, "{id} {agent} started on its task{how}{at}; mallee sub wait {id} for its reply");
         return Ok(out);
     }
     crate::ready(&pane, agent)?;
@@ -530,14 +546,13 @@ fn start(root: &str, rest: &[String]) -> Result<String, String> {
     // it asks before it takes anything (a folder to trust): the task waits for the answer. A question
     // can come a moment after a screen that looked settled (codex's), so it is looked for a while,
     // and again once the task is typed (taken by the question, the task is held for after it)
-    let asks_now = |wait_ms: u64| {
+    let asks_now = |wait_ms: u64| -> Result<Option<Asks>, String> {
         let began = Instant::now();
         loop {
-            if let Some(a) = asking(&pane, agent, &mux::capture(&pane)) {
-                return Some(a);
-            }
-            if began.elapsed() >= Duration::from_millis(wait_ms) {
-                return None;
+            crate::check_started(&pane, agent)?;
+            let question = asking(&pane, agent, &mux::capture(&pane));
+            if question.is_some() || began.elapsed() >= Duration::from_millis(wait_ms) {
+                return Ok(question);
             }
             std::thread::sleep(Duration::from_millis(300));
         }
@@ -548,13 +563,13 @@ fn start(root: &str, rest: &[String]) -> Result<String, String> {
     };
     // ready() returns on a question already on screen: only codex's comes after its prompt
     let late = if agent == "codex" { 1 } else { 0 };
-    if let Some(a) = asks_now(2000 * late) {
+    if let Some(a) = asks_now(2000 * late)? {
         return Ok(held(a));
     }
     crate::trace("sub listed");
     tell(&p, &task)?;
     crate::trace("sub told");
-    if let Some(a) = asks_now(1500 * late) {
+    if let Some(a) = asks_now(1500 * late)? {
         return Ok(held(a));
     }
     let there = if machine.is_empty() { String::new() } else { format!(" on {machine}") };
@@ -1063,6 +1078,21 @@ pub fn reported(pane: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_task_is_one_literal_agent_argument() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cwd = tmp.path().join("agent's worktree");
+        std::fs::create_dir(&cwd).unwrap();
+        let task = "keep `printf tick` $(printf dollar) 'single' \"double\"; : < /dev/null > /dev/null\n:";
+        let agent = ["sh", "-c", r#"printf '%s\0' "$@" > received"#, "agent", "--model", "a b"];
+        let ssh = interactive_argv(agent.map(String::from).into(), Some(task), "host", cwd.to_str().unwrap());
+        // ssh joins all words after the host and -- into one command for the remote shell.
+        let out = std::process::Command::new("sh").args(["-c", &ssh[4..].join(" ")])
+            .env("SHELL", "/bin/sh").env("HOME", tmp.path()).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(std::fs::read_to_string(cwd.join("received")).unwrap(), format!("--model\0a b\0--\0{task}\0"));
+    }
 
     #[test]
     fn stream_answer_keeps_written_numbers_separate_from_choices() {
