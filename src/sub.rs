@@ -649,7 +649,7 @@ fn start(root: &str, rest: &[String], group: Option<names::Claim>) -> Result<Str
     };
     let held = |a: Asks| {
         mux::tag(&pane, "pending", &task);
-        format!("{} {} started, and asks before it takes the task:\n{}\n", p.name, agent, said_asks(&p, &a))
+        format!("{} {} started, and asks before it takes the task:\n{}\n", p.name, agent, said_asks(&p.name, &a))
     };
     // ready() returns on a question already on screen: only codex's comes after its prompt
     let late = if agent == "codex" { 1 } else { 0 };
@@ -803,7 +803,7 @@ fn answer(rest: &[String], params: Option<&serde_json::Value>) -> Result<(), Str
         std::thread::sleep(Duration::from_secs(1));
         crate::ready(&p.id, &p.agent)?;
         if let Some(a) = asking(&p.id, &p.agent, &mux::capture(&p.id)) {
-            println!("{} {} asks again:\n{}", p.name, p.agent, said_asks(&p, &a));
+            println!("{} {} asks again:\n{}", p.name, p.agent, said_asks(&p.name, &a));
             return Ok(());
         }
         give_held(&p, &pending)?;
@@ -839,13 +839,13 @@ fn asking(pane: &str, agent: &str, screen: &str) -> Option<Asks> {
     asks::on_pane(pane, agent, screen).filter(|a| !a.options.is_empty())
 }
 
-fn said_asks(p: &mux::Pane, a: &Asks) -> String {
+fn said_asks(target: &str, a: &Asks) -> String {
     let opts: Vec<String> = a.options.iter().enumerate().map(|(i, o)| format!("  {} {o}", i + 1)).collect();
     let how = if a.ticked.is_empty() { "<number | words of your own>" } else { "<numbers…> (several taken together: each is ticked, then sent)" };
     // who answers: a question about its task, the agent that gave it, where what the person asked
     // settles it; a permission, only the person
     let who = if permission(a) { "a permission: leave it to the person, unless they said to allow it" } else { "about its task: answer it yourself where what the person asked settles it, else ask them" };
-    format!("{}\n{}\nanswer it ({who}): mallee sub answer {} {how}", a.text, opts.join("\n"), p.name)
+    format!("{}\n{}\nanswer it ({who}): mallee sub answer {target} {how}", a.text, opts.join("\n"))
 }
 
 /// Whether a question asks leave to do something (run a command, trust a folder, edit a file) rather
@@ -972,7 +972,7 @@ fn wait(root: &str, rest: &[String]) -> Result<(), String> {
             // Keep waiting on the original pane through a rename.
             let name = tag(&left[i].id, "name");
             if !name.is_empty() { left[i].name = name; }
-            if let Some((key, out)) = watches[i].step(root, &left[i]) {
+            if let Some((key, out)) = watches[i].step(root, &left[i], &left[i].name) {
                 if key.contains(":asks:") && tag(&left[i].id, "reported") == key {
                     known.push(format!("{} {} still asks, as told before: {}", left[i].name, left[i].agent, out.lines().nth(1).unwrap_or("")));
                     left.remove(i);
@@ -1034,7 +1034,7 @@ pub struct Watch {
 impl Watch {
     /// Looks at a sub once: what it came to (replied, asks, ended) and its key (the same outcome
     /// has the same key, so it is told once), or None while its turn goes on.
-    pub fn step(&mut self, root: &str, p: &mux::Pane) -> Option<(String, String)> {
+    fn step(&mut self, root: &str, p: &mux::Pane, target: &str) -> Option<(String, String)> {
         let (phase, screen) = phase(p);
         let sent = tag(&p.id, "sent");
         if sent != self.sent {
@@ -1091,7 +1091,7 @@ impl Watch {
                     return None;
                 }
                 // no words found (its transcript not read yet, its screen bare): say where to look, not nothing
-                let words = if self.said.trim().is_empty() { format!("(no words of its reply found: mallee sub read {name} shows its screen)") } else { self.said.clone() };
+                let words = if self.said.trim().is_empty() { format!("(no words of its reply found: mallee sub read {target} shows its screen)") } else { self.said.clone() };
                 done.then(|| (format!("{sent}:replied"), format!("{name} {agent} replied:\n{words}")))
             }
             Phase::Asks(a, _) => {
@@ -1101,7 +1101,7 @@ impl Watch {
                     return None;
                 }
                 (self.state, self.said) = ("asks", a.text.clone());
-                Some((format!("{sent}:asks:{}", a.text), format!("{name} {agent} asks:\n{}", said_asks(p, a))))
+                Some((format!("{sent}:asks:{}", a.text), format!("{name} {agent} asks:\n{}", said_asks(target, a))))
             }
             Phase::Ended(why) => {
                 self.state = "ended";
@@ -1154,11 +1154,12 @@ pub fn watch(root: String, shown: impl Fn() -> String, on: impl Fn(String, Strin
         let mut list = Vec::new();
         for p in &subs {
             let w = watches.entry(p.id.clone()).or_default();
-            if let Some((key, words)) = w.step(&root, p)
+            // Delayed command hints must follow this pane even if its name is reused.
+            let id = id_of(&p.id);
+            if let Some((key, words)) = w.step(&root, p, &id)
                 && tag(&p.id, "reported") != key
             {
-                // A delayed message carries the stable routing ID even after a rename.
-                on(p.id.clone(), key, format!("[{}] {words}", id_of(&p.id)));
+                on(p.id.clone(), key, format!("[{id}] {words}"));
             }
             let place = match (&p.machine, &p.branch) {
                 (m, _) if !m.is_empty() => format!("@{m}"),
@@ -1258,7 +1259,8 @@ mod tests {
         assert_eq!(id_of(&p.id), "s23");
         assert_eq!(said_phase(&Phase::Working("Running cargo test".into())), "working: Running cargo test");
         let a = Asks { text: "Where should the tests go?".into(), options: vec!["one file".into(), "beside each".into()], ..Default::default() };
-        assert_eq!(said_asks(&p, &a), "Where should the tests go?\n  1 one file\n  2 beside each\nanswer it (about its task: answer it yourself where what the person asked settles it, else ask them): mallee sub answer test-plan <number | words of your own>");
+        assert_eq!(said_asks(&p.name, &a), "Where should the tests go?\n  1 one file\n  2 beside each\nanswer it (about its task: answer it yourself where what the person asked settles it, else ask them): mallee sub answer test-plan <number | words of your own>");
+        assert!(said_asks(&id_of(&p.id), &a).contains("mallee sub answer s23 "));
     }
 
     #[test]

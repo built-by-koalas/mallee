@@ -4569,7 +4569,10 @@ fn subs_news(style: Content<'_>, text: &str, width: usize, out: &mut Vec<Line<'s
         row.extend(logo(&agent));
         row.extend([Span::styled(name, Style::new().fg(color(&agent)).bold()), Span::styled(format!(" {agent}  "), dim()), Span::styled(label, Style::new().fg(c))]);
         out.push(Line::from(row));
-        let words = body.join("\n");
+        // The last instruction is addressed to the parent agent, not part of the question.
+        let words = if how.starts_with("asks") {
+            body.into_iter().take_while(|l| !(l.starts_with("answer it (") && l.contains("): mallee sub answer "))).collect::<Vec<_>>().join("\n")
+        } else { body.join("\n") };
         if words.trim().is_empty() {
             continue;
         }
@@ -7222,9 +7225,10 @@ mod tests {
         assert!(rows.iter().any(|r| r == "  │ One nit: a comment."), "a reply's lines, blank ones and all, stay its own: {rows:?}");
         assert_eq!(rows.last().unwrap(), "  · ◆ s313 agy  the person answered its question in its chat; it goes on");
         let mut out = Vec::new();
-        subs_news(content(), "[mallee] x\n\n[s12] save grok asks:\nShould codex review it?", 80, &mut out);
+        subs_news(content(), "[mallee] x\n\n[s12] save grok asks:\nShould codex review it?\nanswer it (about its task): mallee sub answer s12 <number>", 80, &mut out);
         assert_eq!(out[2].to_string(), "  ? ✦ save grok  asks");
         assert_eq!(out[3].to_string(), "  │ Should codex review it?");
+        assert_eq!(out.len(), 4);
         // a long line wraps under the gutter
         let mut out = Vec::new();
         subs_news(content(), &format!("[mallee] x\ns1 grok replied:\n{}", "word ".repeat(40)), 40, &mut out);
