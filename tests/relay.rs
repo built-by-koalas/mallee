@@ -398,7 +398,6 @@ fn an_invalid_peer_cannot_advance_the_cursor_or_erase_the_queue() {
         assert_eq!(read(data), [json!({"op":"end","log":"l","seq":0})]);
     }
     for receipt in [
-        r#"{"op":"conflict"}"#,
         r#"{"op":"invalid"}"#,
         r#"{"op":"stored","log":"other","seq":1,"id":"mine"}"#,
         r#"{"op":"stored","log":"l","seq":1,"id":"other"}"#,

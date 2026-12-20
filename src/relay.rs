@@ -58,27 +58,35 @@ fn private(metadata: &std::fs::Metadata, user: u32) -> bool {
     metadata.uid() == user && metadata.mode() & 0o777 == 0o700
 }
 
-fn directory(root: &std::path::Path) -> Result<std::fs::File, String> {
+fn directory(root: &std::path::Path, create: bool) -> io::Result<std::fs::File> {
     if !root.is_absolute() {
-        return Err("set an absolute XDG_DATA_HOME or HOME for the relay".into());
+        return Err(io::Error::other("set an absolute XDG_DATA_HOME or HOME for the relay"));
     }
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(root).map_err(|e| e.to_string())?;
+    if create {
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(root)?;
+    }
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let user = rustix::process::geteuid().as_raw();
-    let parent = std::fs::File::from(rustix::fs::open(root, flags, Mode::empty()).map_err(|e| e.to_string())?);
-    let metadata = parent.metadata().map_err(|e| e.to_string())?;
+    let parent = std::fs::File::from(rustix::fs::open(root, flags, Mode::empty())?);
+    let metadata = parent.metadata()?;
     if metadata.uid() != user || metadata.mode() & 0o022 != 0 {
-        return Err(format!("{} must be owned by the relay user and writable only by that user", root.display()));
+        return Err(io::Error::other(format!(
+            "{} must be owned by the relay user and writable only by that user",
+            root.display()
+        )));
     }
-    if let Err(e) = rustix::fs::mkdirat(&parent, "relay", Mode::from_raw_mode(0o700))
+    if create
+        && let Err(e) = rustix::fs::mkdirat(&parent, "relay", Mode::from_raw_mode(0o700))
         && e != rustix::io::Errno::EXIST
     {
-        return Err(e.to_string());
+        return Err(e.into());
     }
-    let init =
-        std::fs::File::from(rustix::fs::openat(&parent, "relay", flags, Mode::empty()).map_err(|e| e.to_string())?);
-    if !private(&init.metadata().map_err(|e| e.to_string())?, user) {
-        return Err(format!("{} must be owned by the relay user with mode 0700", root.join("relay").display()));
+    let init = std::fs::File::from(rustix::fs::openat(&parent, "relay", flags, Mode::empty())?);
+    if !private(&init.metadata()?, user) {
+        return Err(io::Error::other(format!(
+            "{} must be owned by the relay user with mode 0700",
+            root.join("relay").display()
+        )));
     }
     Ok(init)
 }
@@ -92,7 +100,7 @@ fn require_wal(db: &Connection) -> Result<(), String> {
 }
 
 fn open(root: &std::path::Path, name: &str, schema: &str) -> Result<Connection, String> {
-    let init = directory(root)?;
+    let init = directory(root, true).map_err(|e| e.to_string())?;
     // Concurrent first opens can fail the switch to WAL without waiting for SQLite's busy timeout.
     init.lock().map_err(|e| e.to_string())?;
     let mut db = crate::notes::connect_database(&root.join("relay"), name)?;
@@ -296,7 +304,7 @@ mod tests {
     #[test]
     fn private_mode_alone_cannot_authorize_another_owners_directory() {
         let d = tempfile::tempdir().unwrap();
-        let m = directory(d.path()).unwrap().metadata().unwrap();
+        let m = directory(d.path(), true).unwrap().metadata().unwrap();
         assert!(private(&m, m.uid()));
         assert!(!private(&m, m.uid().wrapping_add(1)));
     }

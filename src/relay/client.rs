@@ -24,9 +24,14 @@ fn client(log: &str) -> Result<Connection, String> {
 }
 
 pub(super) fn read(log: &str, out: &mut impl Write) -> Result<(), String> {
-    let path = crate::data_dir().join("relay/client.db");
-    if path.is_absolute() && !path.try_exists().map_err(|e| e.to_string())? {
-        return send(out, &Reply::End { log: log.into(), seq: 0 });
+    let root = crate::data_dir();
+    match super::directory(&root, false).and_then(|_| root.join("relay/client.db").symlink_metadata()) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return send(out, &Reply::End { log: log.into(), seq: 0 });
+        }
+        Err(e) => return Err(e.to_string()),
+        Ok(metadata) if !metadata.is_file() => return Err("expected a regular relay client database".into()),
+        Ok(_) => {}
     }
     super::replay(&client(log)?, log.into(), 0, None, out)
 }
@@ -107,14 +112,19 @@ fn catch_up(
     // Bound the buffer to 4 MiB of bodies. Never wait on a remote peer with a SQLite lock.
     let mut batch = Vec::new();
     loop {
-        let reply = receive(input);
-        let Ok(Reply::Event { log: name, id, seq, body }) = reply else {
+        let incoming = line(input);
+        let Ok(Some(bytes)) = incoming else {
             // A torn final frame must not erase the complete prefix received before it.
             remember(db, log, &batch)?;
-            return match reply? {
+            return Err(incoming.err().unwrap_or_else(|| "relay disconnected".into()));
+        };
+        let reply = frame(&bytes).ok_or("invalid relay response")?;
+        let Reply::Event { log: name, id, seq, body } = reply else {
+            return match reply {
                 Reply::End { log: name, seq }
                     if name == log && seq == after && receipt.is_none_or(|e| e.seq <= seq) =>
                 {
+                    remember(db, log, &batch)?;
                     Ok(seq)
                 }
                 Reply::Ahead => Err("relay is behind the local copy".into()),
@@ -182,7 +192,10 @@ pub(super) fn sync(log: &str, input: &mut impl BufRead, out: &mut impl Write) ->
         send(out, &Request::Append { log: log.into(), id: id.clone(), body: STANDARD.encode(&body) })?;
         let seq = match receive(input)? {
             Reply::Stored { log: name, id: stored, seq } if name == log && stored == id && seq > after => seq,
-            Reply::Conflict => return Err(conflict(log, &id)),
+            Reply::Conflict => {
+                catch_up(&mut db, log, after, None, input, out)?;
+                return Err(conflict(log, &id));
+            }
             _ => return Err("unexpected relay receipt".into()),
         };
         // Other clients may have appended between our read and our write.

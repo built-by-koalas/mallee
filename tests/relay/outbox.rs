@@ -187,3 +187,59 @@ fn a_failed_replay_batch_keeps_the_last_whole_prefix_and_resumes_once() {
     assert_eq!(rows[67]["id"], "waiting");
     assert_eq!(rows[68]["seq"], 68);
 }
+
+#[test]
+fn a_conflict_after_catch_up_fetches_the_winner_before_returning() {
+    let d = tempfile::tempdir().unwrap();
+    let data = d.path();
+    queue(data, "race", b"private");
+    let input = br#"{"relay":2}
+{"op":"end","log":"l","seq":0}
+{"op":"conflict"}
+{"op":"event","log":"l","seq":1,"id":"race","body":"AA=="}
+{"op":"end","log":"l","seq":1}
+"#;
+    let result = run(data, &["sync", "l", "--stdio"], input);
+    assert!(!result.status.success() && String::from_utf8_lossy(&result.stderr).contains("race"));
+    assert_eq!(read(data)[0]["body"], "AA==");
+    assert_eq!(local(data).query_row("SELECT body FROM outbox", [], |r| r.get::<_, Vec<u8>>(0)).unwrap(), b"private");
+}
+
+#[test]
+fn missing_copy_fast_path_refuses_shared_directories_and_dangling_links() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let d = tempfile::tempdir().unwrap();
+    let store = d.path().join("mallee/relay");
+    let refuse = || {
+        let result = run(d.path(), &["read", "l"], b"");
+        assert!(!result.status.success() && result.stdout.is_empty());
+    };
+    std::fs::create_dir_all(&store).unwrap();
+    std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o755)).unwrap();
+    refuse();
+    std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o700)).unwrap();
+    symlink("missing", store.join("client.db")).unwrap();
+    refuse();
+    assert!(!store.join("missing").exists());
+    let other = tempfile::tempdir().unwrap();
+    symlink(store, other.path().join("mallee")).unwrap();
+    assert!(!run(other.path(), &["read", "l"], b"").status.success());
+}
+
+#[test]
+fn a_bad_replay_terminator_cannot_commit_the_buffered_batch() {
+    let d = tempfile::tempdir().unwrap();
+    queue(d.path(), "mine", b"draft");
+    for terminator in [r#"{"op":"end","log":"l","seq":1}"#, r#"{"op":"invalid"}"#, "bad-json"] {
+        let input = format!(
+            r#"{{"relay":2}}
+{{"op":"end","log":"l","seq":0}}
+{{"op":"stored","log":"l","seq":2,"id":"mine"}}
+{{"op":"event","log":"l","seq":1,"id":"other","body":"AA=="}}
+{terminator}
+"#
+        );
+        assert!(!run(d.path(), &["sync", "l", "--stdio"], input.as_bytes()).status.success());
+        assert_eq!(read(d.path())[0]["seq"], 0);
+    }
+}
