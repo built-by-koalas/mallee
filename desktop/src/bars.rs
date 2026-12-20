@@ -47,6 +47,7 @@ impl Shell {
         let focus = theme.tint_s;
         tool()
             .id("sidebar-toggle")
+            .debug_selector(|| "sidebar-toggle".into())
             .focusable()
             .tab_stop(true)
             .focus_visible(move |r| r.bg(focus))
@@ -73,7 +74,6 @@ impl Shell {
             .pr(px(10.))
             .gap(px(2.))
             .child(self.toggle(cx))
-            .child(tool().child(icon!("search", t.t2)))
             .child(div().flex_1())
             .child(tool().child(icon!("clock", t.t2)))
     }
