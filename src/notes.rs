@@ -122,9 +122,7 @@ pub fn repo_dir_in(dir: &Path) -> Option<PathBuf> {
 
 /// Your notes everywhere.
 pub fn global_dir() -> PathBuf {
-    let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share"));
-    data.join("mallee/notes")
+    crate::data_dir().join("notes")
 }
 
 pub(crate) fn database(dir: &Path, name: &str) -> Result<Connection, String> {
