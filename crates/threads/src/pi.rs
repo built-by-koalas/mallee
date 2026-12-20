@@ -131,8 +131,10 @@ fn message(m: &Value, live: bool, at: String, ctx: &mut Ctx) {
             }
         }
         Some("toolResult") => {
+            let id = m["toolCallId"].as_str().unwrap_or("");
+            ctx.command_output(id, &said, &at);
             if let Some(failed) = m["isError"].as_bool() {
-                ctx.result(m["toolCallId"].as_str().unwrap_or(""), failed);
+                ctx.result(id, failed);
             }
             for c in crate::commits(&said, &at) {
                 ctx.push(c);
@@ -264,6 +266,14 @@ mod tests {
         assert_eq!(find("done")[0].1[0].n, 2);
         std::fs::remove_file(live).unwrap();
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn command_results_keep_the_last_lines_and_the_total() {
+        let mut ctx = Ctx::default();
+        line(&json!({"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","name":"bash","id":"b","arguments":{"command":"cargo test"}}]}}), &mut ctx);
+        line(&json!({"type":"message","message":{"role":"toolResult","toolCallId":"b","content":"1\n2\n3\n4\n5\n6\n7\n8\n9","isError":false}}), &mut ctx);
+        assert_eq!((ctx.turns[0].lines, ctx.turns[0].output.as_str()), (9, "2\n3\n4\n5\n6\n7\n8\n9"));
     }
 
     #[test]

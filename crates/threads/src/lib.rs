@@ -277,6 +277,13 @@ pub(crate) fn home() -> PathBuf {
 /// The lines of a tool's output kept: what a thread shows of it, opened.
 pub(crate) const OUTPUT_LINES: usize = 8;
 
+/// Keep the end of the output where a command reports its result.
+fn preview(t: &mut Turn, text: &str) {
+    t.lines = text.lines().count() as u64;
+    let skip = (t.lines as usize).saturating_sub(OUTPUT_LINES);
+    t.output = text.lines().skip(skip).map(|l| l.chars().take(160).collect::<String>()).collect::<Vec<_>>().join("\n");
+}
+
 /// The ms into its day of an RFC 3339 time ("…T17:28:05.938Z"): enough for how long a tool took.
 fn day_ms(at: &str) -> Option<u64> {
     let t = at.split_once('T')?.1;
@@ -620,14 +627,17 @@ impl Ctx {
         self.push(Turn { kind: "answer".into(), at: at.into(), text: text.into(), question, ..Default::default() });
     }
 
-    /// What a tool call gave back, when it came back: its first lines and how long it took.
+    pub fn command_output(&mut self, id: &str, text: &str, at: &str) {
+        if let Some(&i) = self.calls.get(id) && self.turns[i].shell_command().is_some() {
+            self.output(id, text, at);
+        }
+    }
+
+    /// What a tool call gave back, when it came back: its last lines and how long it took.
     pub fn output(&mut self, id: &str, text: &str, at: &str) {
         let Some(&i) = self.calls.get(id) else { return };
         let t = self.edit(i);
-        t.lines = text.lines().count() as u64;
-        // its last lines, as Delta shows them: where a command ended up, not how it began
-        let skip = (t.lines as usize).saturating_sub(OUTPUT_LINES);
-        t.output = text.lines().skip(skip).map(|l| l.chars().take(160).collect::<String>()).collect::<Vec<_>>().join("\n");
+        preview(t, text);
         if let (Some(a), Some(b)) = (day_ms(&t.at), day_ms(at)) {
             t.took = (b + 86_400_000 - a) % 86_400_000;
         }

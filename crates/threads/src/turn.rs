@@ -16,7 +16,7 @@ pub struct Turn {
     pub to: String,
     /// a command run (its whole text), or what a command in the agent answered
     pub note: String,
-    /// what a tool gave back: its first lines, and how many it had in all
+    /// what a tool gave back: its last lines, and how many it had in all
     pub output: String,
     pub lines: u64,
     /// how long the tool took, in ms (0 where unknown)
@@ -51,6 +51,15 @@ pub struct Turn {
     /// how long a thought took, in seconds, where the agent says (opencode)
     #[serde(skip_serializing_if = "is_zero")]
     pub seconds: u64,
+}
+
+impl Turn {
+    /// The full command where recorded, otherwise the one-line tool description.
+    pub fn shell_command(&self) -> Option<&str> {
+        if !matches!(self.kind.as_str(), "tool" | "did") { return None; }
+        let short = self.text.strip_prefix("Ran ")?;
+        Some(if self.note.is_empty() { short } else { &self.note })
+    }
 }
 
 fn is_zero(n: &u64) -> bool {

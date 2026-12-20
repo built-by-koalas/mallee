@@ -191,6 +191,7 @@ fn item(p: &Value, at: String, ctx: &mut Ctx) {
         "function_call_output" | "custom_tool_call_output" => {
             let (output, exit) = output(&p["output"]);
             let id = p["call_id"].as_str().unwrap_or("");
+            ctx.command_output(id, &output, &at);
             if output.starts_with("aborted by user") {
                 ctx.outcome(id, "interrupted");
             } else if let Some(failed) = status(&output, exit) {
@@ -719,6 +720,8 @@ mod tests {
         assert_eq!(kinds, ["asked", "thought", "tool", "tool", "tool", "said"]);
         assert_eq!(ctx.turns[0].text, "fix it");
         assert_eq!((ctx.turns[2].text.as_str(), ctx.turns[2].status.as_str()), ("Ran go test ./...", "error"));
+        assert_eq!((ctx.turns[2].output.as_str(), ctx.turns[2].lines), ("ok", 1));
+        assert!(ctx.turns[3].output.is_empty(), "a patch acknowledgement is not command output");
         assert_eq!((ctx.turns[3].text.as_str(), ctx.turns[3].status.as_str()), ("Edited a.rs +2 −1", "ok"));
         assert_eq!((ctx.turns[4].text.as_str(), ctx.turns[4].status.as_str()), ("Ran rg -n \"x\" a.go", "error"));
         let u = ctx.turns[5].usage.as_ref().unwrap();
