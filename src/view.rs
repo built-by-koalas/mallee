@@ -4468,7 +4468,8 @@ fn places_menu(app: &App, frame: &mut Frame) {
                 Some(("asks you", _)) => ("? asks you".to_string(), Color::Yellow),
                 Some(("working", _)) => (format!("{} working", spin()), Color::Blue),
                 Some(("done", _)) => ("✓ done".to_string(), Color::Green),
-                _ if wt.windows.iter().any(|x| x.working) => (format!("{} working", spin()), Color::Blue),
+                // (a machine away: what it did when last seen, not what it does)
+                _ if up && wt.windows.iter().any(|x| x.working) => (format!("{} working", spin()), Color::Blue),
                 _ => (String::new(), Color::DarkGray),
             };
             let mut line = vec![
