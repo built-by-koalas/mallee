@@ -18,7 +18,7 @@ struct Composer: View {
     var body: some View {
         VStack(spacing: 0) {
             suggestions
-            VStack(spacing: 18) {
+            VStack(spacing: 7) {
                 let prompt = chat.working ? "Tell koala more, / for commands" : "Type / for commands"
                 TextField("", text: $chat.draft, axis: .vertical)
                     .overlay(alignment: .topLeading) {
@@ -32,6 +32,8 @@ struct Composer: View {
                     .font(.system(size: messageSize)).lineLimit(1...(height == .compact || typeSize.isAccessibilitySize ? 2 : 5))
                     .focused(typing)
                     .padding(.horizontal, 8)
+                    .padding(.vertical, 11).contentShape(Rectangle())
+                    .onTapGesture { typing.wrappedValue = true }
                     .disabled(voice.recording)
                 HStack(spacing: 8) {
                     Menu {
@@ -96,7 +98,7 @@ struct Composer: View {
                 }
                 .buttonStyle(.plain).foregroundStyle(.primary)
             }
-            .padding(.top, 16).padding([.horizontal, .bottom], 10)
+            .padding(.top, 5).padding([.horizontal, .bottom], 10)
             .background(surface, in: RoundedRectangle(cornerRadius: 30, style: .circular))
             .overlay(RoundedRectangle(cornerRadius: 30, style: .circular).stroke(Color(uiColor: .separator).opacity(0.5), lineWidth: 1))
             .shadow(color: .black.opacity(0.06), radius: 10, y: 4)
@@ -126,12 +128,15 @@ struct Composer: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack {
                     ForEach(matches, id: \.self) { item in
-                        Button(item) {
+                        Button {
                             if mention {
                                 chat.draft = String(chat.draft.dropLast(token.count)) + item + " "
                             } else { command(item) }
+                        } label: {
+                            Text(item).font(.subheadline).padding(.horizontal, 12).padding(.vertical, 7)
+                                .background(fill, in: Capsule()).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                         }
-                        .font(.subheadline).buttonStyle(.bordered).buttonBorderShape(.capsule).frame(minHeight: 44)
+                        .buttonStyle(.plain)
                     }
                 }.padding(.horizontal, 16)
             }

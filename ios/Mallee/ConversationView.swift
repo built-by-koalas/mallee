@@ -187,6 +187,7 @@ private struct QuestionCard: View {
                                     Text(notes[i]).font(.footnote)
                                 }
                             }
+                            .fixedSize(horizontal: false, vertical: true)
                             .padding(.vertical, 8).padding(.horizontal, 6)
                             .frame(maxWidth: .infinity, minHeight: 44)
                             .foregroundStyle(primary ? Color(uiColor: .systemBackground) : .primary)
@@ -201,8 +202,9 @@ private struct QuestionCard: View {
             }
             .padding(.top, 8)
             if multi {
-                Button("Submit choices") { answer(selected.sorted()) }
-                    .disabled(selected.isEmpty).frame(minHeight: 44)
+                Button { answer(selected.sorted()) } label: {
+                    Text("Submit choices").frame(minHeight: 44).contentShape(Rectangle())
+                }.disabled(selected.isEmpty)
             }
             if custom { Text("Or type your answer below.").font(.footnote) }
             if options.isEmpty { Text("Open this question in Terminal.").font(.footnote) }

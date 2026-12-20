@@ -25,10 +25,13 @@ struct ChatView: View {
                     Text(message).font(.footnote)
                     Spacer()
                     if !chat.connected && chat.machine != nil {
-                        Button("Retry") { chat.connect() }.frame(minHeight: 44)
+                        Button { chat.connect() } label: {
+                            Text("Retry").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                        }
                     }
-                    Button("Dismiss", systemImage: "xmark.circle.fill") { chat.notice = nil }
-                        .labelStyle(.iconOnly).frame(width: 44, height: 44)
+                    Button { chat.notice = nil } label: {
+                        Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44).contentShape(Rectangle())
+                    }.accessibilityLabel("Dismiss")
                 }
                 .padding(.leading, 16)
                 .foregroundStyle(.secondary)
@@ -156,8 +159,9 @@ private struct Welcome: View {
                     Grove(size: 80, animated: true).frame(width: 96, height: 96)
                     Text(greeting).font(.title2.weight(.semibold)).padding(.top, 12)
                     if chat.machine == nil && !chat.connecting {
-                        Button("Connect to a machine", action: connect)
-                            .font(.subheadline).frame(minHeight: 44)
+                        Button(action: connect) {
+                            Text("Connect to a machine").font(.subheadline).frame(minHeight: 44).contentShape(Rectangle())
+                        }
                     } else {
                         Text(summary).font(.subheadline).foregroundStyle(.secondary).padding(.top, 4)
                     }
