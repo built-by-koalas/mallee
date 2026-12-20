@@ -552,12 +552,12 @@ fn start(root: &str, rest: &[String], group: Option<names::Preparing>) -> Result
         let threads = crate::threads::all();
         let c = crate::threads::find(&threads, &from)?;
         if resume && !c.asked.is_empty() { shown = headline(&c.asked); }
-        forked = crate::threads::id_of(c);
+        forked = c.id.clone();
         match crate::threads::fork_argv(c, agent, &cwd).filter(|_| machine.is_empty()) {
             Some(fork) => then = fork,
             None => task = format!("{}\n\nYour task now: {task}", crate::threads::carry(c)),
         }
-        let _ = writeln!(out, "carrying on {} ({} · {forked}){}", headline(&c.asked), c.agent, if then.is_empty() { ", given as words" } else { ", its own fork" });
+        let _ = writeln!(out, "carrying on {} ({} · {}){}", headline(&c.asked), c.agent, crate::threads::id_of(c), if then.is_empty() { ", given as words" } else { ", its own fork" });
     }
     // memory: claude and codex take it in through mallee's hook, pi and opencode its plugins, grok as
     // --rules; agy, or one on another machine (where this repository's memory is not), has it at the

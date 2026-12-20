@@ -503,7 +503,7 @@ fn watch_details(watch: Arc<Mutex<(bool, String, Vec<Watched>)>>, tx: Sender<Msg
                     // Without a thread ID, a sibling's latest conversation cannot identify this sub.
                     if let Some(c) = history.iter().find(|c| c.cwd == *path && c.agent == *agent
                         && if d.thread.is_empty() { d.about.is_empty() } else { c.id == d.thread }) {
-                        d.about = c.asked.clone();
+                        if !c.asked.is_empty() { d.about = c.asked.clone(); }
                         if d.said.is_empty() { d.said = c.said.clone(); }
                     }
                     out.insert(target.clone(), d);

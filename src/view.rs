@@ -4533,14 +4533,17 @@ fn subs_news(style: Content<'_>, text: &str, width: usize, out: &mut Vec<Line<'s
     // "[s12] save codex replied:" carries a stable ID for the agent. Old transcripts say "s12 codex replied:".
     let head = |l: &str| -> Option<(String, String, String)> {
         let (id, rest) = l.split_once(' ')?;
-        let (name, rest) = if id.starts_with("[s") && id.ends_with(']') {
+        let (name, rest) = if let Some(raw) = id.strip_prefix("[s").and_then(|s| s.strip_suffix(']')) {
+            let hc = raw.strip_prefix('t').is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit()));
+            if raw.is_empty() || !(raw.bytes().all(|b| b.is_ascii_digit()) || hc || raw.contains(':')) { return None; }
             rest.split_once(' ')?
         } else if id.starts_with('s') && id.len() > 1 && id[1..].chars().all(|c| c.is_ascii_digit()) {
             (id, rest)
         } else { return None };
         let (agent, how) = rest.split_once([' ', ':'])?;
-        if !crate::mux::AGENTS.contains(&agent) { return None; }
-        Some((name.to_string(), agent.to_string(), how.trim_start_matches(':').trim().to_string()))
+        let how = how.trim_start_matches(':').trim();
+        if !crate::mux::AGENTS.contains(&agent) || !["replied:", "asks:", "ended:", "the person answered"].iter().any(|s| how.starts_with(s)) { return None; }
+        Some((name.to_string(), agent.to_string(), how.to_string()))
     };
     let mut blocks: Vec<((String, String, String), Vec<&str>)> = Vec::new();
     for l in text.lines().skip(1) {
@@ -4612,7 +4615,7 @@ fn subs_panel(app: &App, frame: &mut Frame) {
     // no subs of mallee's: the agent shown heads its subagents
     if app.session.tabs.is_empty() {
         let mut l = logo(&app.session.agent);
-        l.extend([Span::styled(app.session.agent.clone(), Style::new().fg(color(&app.session.agent)).bold()), Span::styled(if app.session.working() { "   working" } else { "   at rest" }, dim())]);
+        l.extend([Span::styled(app.agent_name().to_string(), Style::new().fg(color(&app.session.agent)).bold()), Span::styled(if app.session.working() { "   working" } else { "   at rest" }, dim())]);
         put(frame, x, y, w, Line::from(l));
         y += 1;
     }
@@ -4642,7 +4645,7 @@ fn subs_panel(app: &App, frame: &mut Frame) {
                 let free = room.saturating_sub(t.name.len());
                 if free >= 2 {
                     let short = match t.state { "asks" => "?", "working" => "◆", "done" => "✓", "ended" => "×", "" => "main", _ => "◇" };
-                    let text = if shown(&state) + 2 <= free { format!("  {state}") } else { format!(" {short}") };
+                    let text = if shown(&state) + 2 <= free { format!("  {state}") } else if shown(short) < free { format!(" {short}") } else { String::new() };
                     l.push(Span::styled(text, if t.state == "asks" { Style::new().fg(Color::Yellow) } else { dim() }));
                 }
                 hit(app, x, y, w, 1, Hit::Tab(*i));
@@ -4710,7 +4713,7 @@ fn title(app: &App, frame: &mut Frame, x: u16, w: u16, toolbar_y: u16) {
     // When the strip already names the task, identify the agent beside its activity instead.
     if has_tabs {
         if left.is_empty() {
-            let text = if app.canvas_on() { middle(&home_path(&app.session.root), (w / 2) as usize) } else { app.session.agent.clone() };
+            let text = if app.canvas_on() { middle(&home_path(&app.session.root), (w / 2) as usize) } else { app.agent_name().to_string() };
             left.push(Span::styled(text, HOME_TEXT.bold()));
         }
     } else if sub.is_none() && let Some(t) = conversation_title(app) {
@@ -5298,9 +5301,7 @@ fn tools_menu(app: &App, frame: &mut Frame, menu: &Tools) {
 pub(super) fn conversation_title(app: &App) -> Option<&str> {
     let named = app.session.named.trim();
     if !named.is_empty() { return Some(named); }
-    if let Some(c) = &app.session.conv && !c.asked.is_empty() && !is_handoff(&c.asked) && !c.asked.starts_with('[') {
-        return Some(c.asked.trim_start_matches("/goal "));
-    }
+    if let Some(c) = &app.session.conv && !is_handoff(&c.asked) && let Some(words) = request_title(&c.asked) { return Some(words); }
     // a handed one is named by what was said with the handoff, as the threads list names it; the
     // conversation it carried on from only when nothing was
     app.session.live.values().map(|t| &**t).find_map(asked_words).or_else(|| app.session.before.iter().find_map(asked_words))
@@ -5310,8 +5311,12 @@ pub(super) fn conversation_title(app: &App) -> Option<&str> {
 fn asked_words(t: &crate::types::Turn) -> Option<&str> {
     if t.kind != "asked" { return None; }
     let text = if is_handoff(&t.text) { t.text.split_once(crate::handoff::SAID)?.1 } else { &t.text };
-    if text.starts_with('[') { return None; }
-    text.trim().trim_start_matches("/goal ").lines().next()
+    request_title(text)
+}
+
+fn request_title(text: &str) -> Option<&str> {
+    let line = text.trim_start().trim_start_matches("/goal ").trim().lines().next()?;
+    (!line.starts_with(['[', '/'])).then_some(line)
 }
 
 /// The subs' sidebar's columns, its rule included.
@@ -5529,12 +5534,15 @@ fn sidebar(app: &App, frame: &mut Frame) {
                 detail(format!(" #{}", b.n), Style::new().fg(Color::Magenta));
             }
             if !t.from.is_empty() { detail(format!(" ← {}", t.from), Style::new().fg(Color::Magenta)); }
-            if !t.thread.is_empty() {
-                let title = app.session.heads.iter().find(|h| h.id.trim_start_matches("ses_").starts_with(&t.thread)).map(|h| &h.asked);
-                detail(format!(" ⑂ {}", title.unwrap_or(&t.thread)), Style::new().fg(Color::Magenta));
-            }
             if t.name.rsplit('-').next() != Some(&t.agent) { detail(format!(" {}", t.agent), dim()); }
-            if !t.model.is_empty() { detail(format!(" {}", model_name(&t.model)), dim()); }
+            if t.thread.is_empty() {
+                if !t.model.is_empty() { detail(format!(" {}", model_name(&t.model)), dim()); }
+            } else if spare >= 5 {
+                // Older panes recorded just the prefix. Never guess between two titles.
+                let mut matches = app.session.heads.iter().filter(|h| h.id == t.thread || h.id.trim_start_matches("ses_").starts_with(&t.thread));
+                let title = matches.next().filter(|h| !h.asked.is_empty() && matches.next().is_none()).map_or("fork", |h| h.asked.as_str());
+                head.push(Span::styled(format!(" ⑂ {}", cut(title, spare - 3)), Style::new().fg(Color::Magenta)));
+            }
             put(frame, x, y, w as u16, Line::from(head));
             let inner = w.saturating_sub(4);
             put(frame, x, y + 1, w as u16, Line::from(vec![Span::styled(stem, branch()), Span::from("  "), Span::from(cut(&t.task, inner))]));
@@ -5612,6 +5620,12 @@ fn sidebar(app: &App, frame: &mut Frame) {
         put(frame, x, bottom.saturating_sub(1), w as u16, Line::styled(format!("Click to open  {}", app.keys.shown("ctrl-left / ctrl-right")), dim()));
     }
     put(frame, x, bottom, w as u16, Line::styled(app.keys.hint("ctrl-s", "hides this"), dim()));
+}
+
+fn agent_place(r: &crate::DashRow, place: &str, cells: usize) -> String {
+    if r.actor() == r.agent { return middle(place, cells); }
+    let room = cells.saturating_sub(shown(r.actor()) + 3);
+    if room < 2 { middle(r.actor(), cells) } else { format!("{} · {}", r.actor(), middle(place, room)) }
 }
 
 /// The dashboard: what waits on you said first, then a line for each worktree's agent (what needs you
@@ -5709,9 +5723,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
         let about = d.map(|d| d.about.clone()).filter(|a| !a.is_empty()).unwrap_or_else(|| if r.agent.is_empty() { "no agent here".into() } else { r.line.clone() });
         let nw = name_width.min((w as usize).saturating_sub(rw + 4));
         let place = if r.here { format!("{} (here)", r.name) } else { r.name.clone() };
-        let name = if r.actor() == r.agent { cut(&place, nw) }
-            else if shown(r.actor()) + 4 > nw { middle(r.actor(), nw) }
-            else { cut(&format!("{} · {place}", r.actor()), nw) };
+        let name = agent_place(r, &place, nw);
         let line = Line::from(vec![
             Span::styled(format!("{mark}  "), Style::new().fg(c)),
             Span::styled(format!("{name}{}", " ".repeat(nw.saturating_sub(Span::raw(&name).width()))), if on { Style::new().bold() } else { Style::new() }),
@@ -6490,10 +6502,9 @@ fn needs_you(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, last: u16) ->
     put(frame, x, y, w, Line::styled(head, Style::new().bold()));
     for (k, (i, r)) in rows.iter().take(room).enumerate() {
         let (mark, c) = match r.state { "asks" => ("? ", Color::Yellow), "done" => ("● ", Color::Green), _ => ("◌ ", accent()) };
-        let mut place = if r.machine == "local" { r.name.clone() } else { r.target.clone() };
-        if r.actor() != r.agent { place = format!("{} · {place}", r.actor()); }
+        let place = agent_place(r, if r.machine == "local" { &r.name } else { &r.target }, (w as usize).saturating_sub(18));
         let row = y + 1 + k as u16;
-        let n = (w as usize).saturating_sub(place.chars().count() + 8);
+        let n = (w as usize).saturating_sub(shown(&place) + 8);
         put(frame, x, row, w, Line::from(vec![Span::styled(mark, Style::new().fg(c)), agent_mark(&r.agent), Span::raw(" "),
             Span::styled(format!("{place}  "), Style::new().bold()), Span::styled(sidebar_field(&needs_words(app, r), n), grey())]));
         hit(app, x, row, w, 1, Hit::Needs(*i));
@@ -6732,6 +6743,9 @@ mod tests {
         assert_eq!(super::asked_words(&asked(&handed)), Some("Add --csv too"));
         assert_eq!(super::asked_words(&asked("Read /r/.git/mallee/handoffs/pi-1.md")), None);
         assert_eq!(super::asked_words(&asked("  fix it\nmore")), Some("fix it"));
+        assert_eq!(super::asked_words(&asked("/model opus")), None);
+        assert_eq!(super::asked_words(&asked("/goal ")), None);
+        assert_eq!(super::asked_words(&asked("/goal Fix search")), Some("Fix search"));
     }
 
     #[test]
@@ -7226,6 +7240,10 @@ mod tests {
         assert_eq!(out[2].to_string(), "  ? ✦ save grok  asks");
         assert_eq!(out[3].to_string(), "  │ Should codex review it?");
         assert_eq!(out.len(), 4);
+        let mut out = Vec::new();
+        subs_news(content(), "[mallee] x\n\n[st5f] logs grok replied:\n[stderr] running claude failed\n[skip] check codex: ok", 80, &mut out);
+        assert!(out.iter().any(|l| l.to_string().contains("[stderr] running claude failed")));
+        assert!(out.iter().any(|l| l.to_string().contains("[skip] check codex: ok")));
         // a long line wraps under the gutter
         let mut out = Vec::new();
         subs_news(content(), &format!("[mallee] x\ns1 grok replied:\n{}", "word ".repeat(40)), 40, &mut out);
