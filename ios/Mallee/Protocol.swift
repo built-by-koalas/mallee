@@ -72,6 +72,12 @@ struct Question: Codable, Hashable {
     let write_in: Int?
     var request: String?
 
+    var title: String {
+        guard !tabs.isEmpty else { return "koala asks" }
+        let page = tabs.indices.contains(tab) ? tabs[tab].name : "Review"
+        return "koala asks · \(page)"
+    }
+
     func written(_ text: String, selected: Set<Int>, target: KoalaTarget) -> Answer {
         Answer(target: target, question: self, text: text, ticked: multi ? options.indices.map { selected.contains($0 + 1) } : nil)
     }

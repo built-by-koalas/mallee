@@ -453,6 +453,74 @@ private func stateOf(_ target: KoalaTarget, busy: Bool = false, asks: Question? 
     #expect(chat.interruptedSend == nil && chat.draft.isEmpty)
 }
 
+@MainActor @Test func messageDraftsAndWrittenAnswersStayWithTheirOriginalQuestion() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let chat = Chat(defaults: defaults) { MemoryTransport() }
+    defer { chat.suspend() }
+    chat.connect(to: Machine(host: "test.invalid", user: "tester"))
+    try chat.receive(packet(#"{"connect":1,"koala":1,"sessions":true}"#))
+    try chat.receive(.opened)
+    let unnamed = KoalaTarget(pane: live.pane, pid: live.pid, agent: live.agent, conv: "")
+    try chat.receive(.koalas([row(unnamed, current: true)]))
+    try chat.receive(.reply(2, nil))
+    try chat.receive(stateOf(unnamed))
+    chat.draft = "My prompt"
+    chat.home()
+    try chat.receive(.reply(3, nil))
+    try chat.receive(.koalas([row(live)]))
+    chat.select(live)
+    try chat.receive(.reply(4, nil))
+    try chat.receive(stateOf(live))
+    #expect(chat.draft == "My prompt")
+
+    func ask(_ tab: Int) -> Question {
+        Question(text: "Which tests?", options: ["All", "Other"], notes: [], multi: false, ticked: [],
+                 tabs: [.init(name: "Client", done: false), .init(name: "Server", done: false)],
+                 tab: tab, custom: true, write_in: 2, request: "request\(tab)")
+    }
+    #expect(ask(0).title == "koala asks · Client" && ask(1).title == "koala asks · Server")
+    try chat.receive(stateOf(live, asks: ask(0)))
+    #expect(chat.draft.isEmpty)
+    chat.draft = "Client only"
+    chat.home()
+    try chat.receive(.reply(5, nil))
+    chat.select(live)
+    try chat.receive(.reply(6, nil))
+    try chat.receive(stateOf(live, asks: ask(0)))
+    #expect(chat.draft == "Client only")
+    try chat.receive(stateOf(live, asks: ask(1)))
+    #expect(chat.draft.isEmpty)
+    chat.send()
+    #expect(!chat.answering)
+    try chat.receive(stateOf(live))
+    #expect(chat.draft == "My prompt")
+}
+
+@MainActor @Test func aRejectedSendNeverStopsSomeoneElsesTurn() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let chat = Chat(defaults: defaults) { MemoryTransport() }
+    defer { chat.suspend() }
+    chat.connect(to: Machine(host: "test.invalid", user: "tester"))
+    try chat.receive(packet(#"{"connect":1,"koala":1,"sessions":true}"#))
+    try chat.receive(.opened)
+    try chat.receive(.koalas([row(live, current: true)]))
+    try chat.receive(.reply(2, nil))
+    try chat.receive(stateOf(live))
+    chat.draft = "Do this"
+    chat.send()
+    chat.stop()
+    try chat.receive(stateOf(live, busy: true))
+    try chat.receive(.reply(3, "The desktop started work."))
+    #expect(chat.canNavigate && chat.draft == "Do this")
+    chat.home()
+    try chat.receive(.reply(4, nil))
+    #expect(chat.onHome)
+}
+
 @MainActor @Test func currentDesktopWinsOnceAndDraftsNeverFollowASwitch() throws {
     let suite = UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))
@@ -578,6 +646,8 @@ private func assertJSON(_ bytes: Data, _ expected: String) throws {
     chat.draft = "Hello\n🐨"
     chat.send()
     chat.stop()
+    #expect(!chat.canStop)
+    try chat.receive(.reply(3, nil))
     await Task.yield()
     wire.gate.continuation.finish()
     var reader = wire.outgoing.stream.makeAsyncIterator()

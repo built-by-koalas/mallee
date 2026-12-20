@@ -43,7 +43,7 @@ struct ConversationView: View {
                             Reply(text: writing)
                         }
                         if let question = chat.session?.asks {
-                            QuestionCard(title: "koala asks", text: question.text, options: question.request == nil ? [] : question.options,
+                            QuestionCard(title: question.title, text: question.text, options: question.request == nil ? [] : question.options,
                                          notes: question.notes, multi: question.request != nil && question.multi, selected: $chat.selected,
                                          writeIn: question.write_in, custom: question.request != nil && question.custom) { choices in
                                 chat.answer(question, choices: choices)

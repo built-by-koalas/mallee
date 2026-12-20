@@ -21,8 +21,13 @@ final class Chat {
     private(set) var opening = false
     private var expected: KoalaTarget?
     private var editor: KoalaTarget?
+    private struct WriteIn: Equatable {
+        let request: String
+        let text: String
+    }
     private struct Edit {
         let draft: String
+        let writeIn: WriteIn?
         let interrupted: InterruptedSend?
         let sentAfter: UInt64
     }
@@ -31,7 +36,21 @@ final class Chat {
     private var sentAfterTurn: UInt64 = 0
     enum InterruptedSend { case unconfirmed, accepted(String) }
     var interruptedSend: InterruptedSend?
-    var draft = ""
+    private var message = ""
+    private var writeIn: WriteIn?
+    private var stopAfterSend = false
+    var draft: String {
+        get {
+            guard let ask = session?.asks else { return message }
+            return ask.request == writeIn?.request ? writeIn?.text ?? "" : ""
+        }
+        set {
+            if let ask = session?.asks {
+                guard ask.custom, let request = ask.request else { return }
+                writeIn = newValue.isEmpty ? nil : WriteIn(request: request, text: newValue)
+            } else { message = newValue }
+        }
+    }
     var selected: Set<Int> = []
     var notice: String?
 
@@ -43,7 +62,7 @@ final class Chat {
     private var write: Task<Void, Never>?
     private var requestID = 0
     private var requests: [Int: Method] = [:]
-    private var writtenAnswer: String?
+    private var writtenAnswer: WriteIn?
     private var answeredQuestion: Question?
     private var greeted = false
     private var retry: Task<Void, Never>?
@@ -155,6 +174,7 @@ final class Chat {
         verification = nil
         session = nil
         requests.removeAll()
+        stopAfterSend = false
         writtenAnswer = nil
         answeredQuestion = nil
         koalas = []
@@ -166,7 +186,8 @@ final class Chat {
         suspend()
         machine = nil
         interruptedSend = nil
-        draft = ""
+        message = ""
+        writeIn = nil
         defaults.removeObject(forKey: "machine")
         defaults.removeObject(forKey: "conversation")
         transcript = Transcript()
@@ -177,13 +198,13 @@ final class Chat {
 
     func restoreAccepted() {
         guard case .accepted(let text) = interruptedSend else { return }
-        draft = draft.isEmpty ? text : text + "\n" + draft
+        message = message.isEmpty ? text : text + "\n" + message
         interruptedSend = nil
     }
 
     private func recoverDraft() {
         guard let sending else { return }
-        draft = draft.isEmpty ? sending : sending + "\n" + draft
+        message = message.isEmpty ? sending : sending + "\n" + message
         self.sending = nil
     }
 
@@ -195,17 +216,21 @@ final class Chat {
             return
         }
         if let editor {
-            if !draft.isEmpty || interruptedSend != nil || sending != nil {
-                edits[editor] = Edit(draft: draft, interrupted: sending.map(InterruptedSend.accepted) ?? interruptedSend,
+            if !message.isEmpty || writeIn != nil || interruptedSend != nil || sending != nil {
+                edits[editor] = Edit(draft: message, writeIn: writeIn, interrupted: sending.map(InterruptedSend.accepted) ?? interruptedSend,
                                      sentAfter: sentAfterTurn)
             }
-            draft = ""
+            message = ""
+            writeIn = nil
             interruptedSend = nil
             sending = nil
         }
         editor = target
-        if let target, let edit = edits.removeValue(forKey: target) {
-            draft = edit.draft
+        guard let target else { return }
+        let unnamed = KoalaTarget(pane: target.pane, pid: target.pid, agent: target.agent, conv: "")
+        if let edit = edits.removeValue(forKey: target) ?? edits.removeValue(forKey: unnamed) {
+            message = edit.draft
+            writeIn = edit.writeIn
             interruptedSend = edit.interrupted
             sentAfterTurn = edit.sentAfter
         }
@@ -276,7 +301,8 @@ final class Chat {
                 if let machine, machine != connectingTo {
                     edits = [:]
                     editor = nil
-                    draft = ""
+                    message = ""
+                    writeIn = nil
                     interruptedSend = nil
                     defaults.removeObject(forKey: "conversation")
                 }
@@ -385,11 +411,16 @@ final class Chat {
                 recoverDraft()
             } else if method == .say && sending?.first == "/" {
                 sending = nil
-            } else if method == .answer && draft == writtenAnswer {
-                draft = ""
+            } else if method == .answer && writeIn == writtenAnswer {
+                writeIn = nil
             }
             if method == .answer { writtenAnswer = nil }
+            if method == .say && stopAfterSend {
+                stopAfterSend = false
+                if error == nil { stop() }
+            }
         case .failed(let message):
+            stopAfterSend = false
             opening = false
             recoverDraft()
             notice = message
@@ -409,7 +440,7 @@ final class Chat {
                 return
             }
             answeredQuestion = question
-            writtenAnswer = draft
+            writtenAnswer = writeIn
             request(.answer, question.written(text, selected: selected, target: target))
         } else {
             interruptedSend = nil
@@ -426,9 +457,17 @@ final class Chat {
         request(.answer, Answer(target: target, question: question, n: choices))
     }
 
+    var canStop: Bool {
+        working && !opening && !navigating && !stopAfterSend && session?.stopping != true && !requests.values.contains(.interrupt)
+    }
+
     func stop() {
-        guard working, let target = session?.target, !opening, !navigating,
-              session?.stopping != true, !requests.values.contains(.interrupt) else { return }
+        guard canStop, let target = session?.target else { return }
+        // A rejected send must never interrupt a turn the desktop started in the meantime.
+        if requests.values.contains(.say) {
+            stopAfterSend = true
+            return
+        }
         request(.interrupt, Selection(target: target))
     }
 

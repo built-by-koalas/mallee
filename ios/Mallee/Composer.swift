@@ -17,7 +17,10 @@ struct Composer: View {
         VStack(spacing: 0) {
             suggestions
             VStack(spacing: 7) {
-                let prompt = chat.working ? "Tell koala more, / for commands" : "Type / for commands"
+                let question = chat.session?.asks
+                let canWrite = question == nil || (question?.custom == true && question?.request != nil)
+                let prompt = question != nil ? (canWrite ? "Type an answer" : "Choose an answer above")
+                    : chat.working ? "Tell koala more, / for commands" : "Type / for commands"
                 TextField("", text: $chat.draft, axis: .vertical)
                     .overlay(alignment: .topLeading) {
                         if chat.draft.isEmpty {
@@ -29,6 +32,7 @@ struct Composer: View {
                     .accessibilityHint(Text(prompt))
                     .font(.system(size: messageSize)).lineLimit(1...(height == .compact || typeSize.isAccessibilitySize ? 2 : 5))
                     .focused(typing)
+                    .disabled(!canWrite)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 11).contentShape(Rectangle())
                     .onTapGesture { typing.wrappedValue = true }
@@ -39,7 +43,7 @@ struct Composer: View {
                         }
                     } label: {
                         control("plus", size: 23)
-                    }.accessibilityLabel("Add")
+                    }.accessibilityLabel("Add").disabled(question != nil)
                     let name = chat.session?.agent ?? ""
                     let model = chat.session?.model ?? ""
                     let label = chat.agents.first { $0.name == name }?.label(model)
@@ -69,7 +73,7 @@ struct Composer: View {
                             RoundedRectangle(cornerRadius: 3).fill(surface).frame(width: 13, height: 13)
                                 .frame(width: 44, height: 44).background(Color.primary, in: Circle())
                         }
-                        .accessibilityLabel("Stop").disabled(chat.session?.stopping == true)
+                        .accessibilityLabel("Stop").disabled(!chat.canStop)
                     } else {
                         Button(action: submit) {
                             control("arrow.up", size: 22, active: !trimmed.isEmpty)
@@ -118,7 +122,7 @@ struct Composer: View {
     }
 
     private func submit() {
-        if commands.contains(trimmed) { command(trimmed); return }
+        if chat.session?.asks == nil && commands.contains(trimmed) { command(trimmed); return }
         guard chat.connected else {
             if chat.machine == nil { configure() } else { chat.connect() }
             return
