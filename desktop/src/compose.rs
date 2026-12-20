@@ -411,3 +411,6 @@ impl ThreadView {
         )
     }
 }
+
+#[cfg(test)]
+mod tests;

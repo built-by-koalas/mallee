@@ -1,0 +1,219 @@
+use super::*;
+use gpui::{TestAppContext, VisualTestContext, size};
+use mallee::{mux, readers::Conversation, session};
+use std::{env, fs, path::Path, process::Command};
+
+fn click(cx: &mut VisualTestContext, id: &'static str) {
+    let bounds = cx.debug_bounds(id).unwrap_or_else(|| panic!("missing {id}"));
+    cx.simulate_click(bounds.center(), Default::default());
+    cx.run_until_parked();
+}
+
+fn tick(cx: &mut VisualTestContext) {
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+}
+
+// Use a fresh process: HOME, the agent search path and the mux socket must be private even
+// while the rest of cargo test is running on other threads.
+#[test]
+fn keyboard_to_private_agent() {
+    let Some(root) = env::var_os("MALLEE_DESKTOP_FIXTURE") else {
+        let result = Command::new("python3")
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/compose.py"))
+            .arg(env::current_exe().unwrap())
+            .arg(std::thread::current().name().unwrap())
+            .status()
+            .unwrap();
+        assert!(result.success());
+        return;
+    };
+    let repo = Path::new(&root);
+    assert_eq!(env::current_dir().unwrap(), repo);
+    let home = repo.parent().unwrap().join("home");
+    assert_eq!(env::var_os("MALLEE_MUX_TMUX_SOCKET").unwrap(), home.join("private.sock"));
+    let panes = mux::all_panes();
+    assert_eq!(panes.len(), 2);
+    let parent = panes.iter().find(|p| p.conversation() == "parent").unwrap();
+    let child = panes.iter().find(|p| p.parent == parent.id).unwrap();
+    assert_eq!(child.name, "tests");
+    let file = repo.join("parent.jsonl");
+    let user = |text: &str| format!(r#"{{"type":"user","message":{{"role":"user","content":"{text}"}}}}"#);
+    fs::write(&file, user("Start")).unwrap();
+    let conv = Conversation {
+        id: "parent".into(),
+        agent: "claude",
+        file: file.clone(),
+        cwd: repo.to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    let head = session::head(conv.clone(), &panes);
+    let thread = Thread {
+        head,
+        pane: Some(Arc::new(parent.clone())),
+        state: State::Idle,
+        project: Some(0),
+        remote: None,
+        subs: vec![],
+        day: crate::catalog::Day::Today,
+    };
+    let mut cx = TestAppContext::single();
+    cx.set_global(Theme::dark());
+    let (shell, cx) = cx.add_window_view(|_, cx| {
+        let doc = cx.new(|cx| {
+            let mut v = ThreadView::new(conv, cx);
+            v.bind(&thread, cx);
+            v
+        });
+        cx.subscribe(&doc, |_: &mut crate::Shell, _, _: &StatusChanged, cx| cx.notify()).detach();
+        crate::Shell { document: Some(doc), hidden: true, ..Default::default() }
+    });
+    let doc = shell.read_with(cx, |s, _| s.document.clone().unwrap());
+    cx.simulate_resize(size(px(1200.), px(826.)));
+    tick(cx);
+    let received = |name: &str| fs::read(repo.join(name)).unwrap();
+    let expect = |name: &str, bytes: &[u8]| {
+        for _ in 0..100 {
+            if received(name) == bytes {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(received(name), bytes);
+    };
+    cx.simulate_input("h🍃");
+    cx.simulate_keystrokes("backspace i shift-enter a b");
+    assert!(received("parent").is_empty());
+    doc.read_with(cx, |v, _| assert_eq!(v.compose.draft.buf.text, "hi\nab"));
+    cx.simulate_keystrokes("enter");
+    expect("parent", b"hi\rab\r");
+    doc.read_with(cx, |v, _| assert_eq!(v.compose.pending.len(), 1));
+    fs::write(&file, format!("{}\n{}\n", user("Start"), user(r"hi\nab"))).unwrap();
+    tick(cx);
+    doc.read_with(cx, |v, _| assert!(v.compose.pending.is_empty()));
+    let show = |p: &Pane, state: &str| {
+        mux::tag(&p.id, "state", if state == "draft" { "done" } else { state });
+        mux::tag(&p.id, "permission", "one");
+        let path = repo.join(&p.name).with_extension("screen");
+        let (code, marker) = match state {
+            "asks" => ("1", "Which suite?"),
+            "draft" => ("4", "keep this"),
+            _ => ("0", "? for shortcuts"),
+        };
+        fs::write(path.with_extension("tmp"), code).unwrap();
+        fs::rename(path.with_extension("tmp"), &path).unwrap();
+        for _ in 0..100 {
+            if !path.exists() && mux::capture(&p.id).contains(marker) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("fake agent did not draw {state}");
+    };
+    show(parent, "asks");
+    tick(cx);
+    cx.simulate_keystrokes("2");
+    doc.read_with(cx, |v, _| assert!(v.compose.stage.selected(2)));
+    assert_eq!(received("parent"), b"hi\rab\r");
+    click(cx, "send-answer");
+    expect("parent", b"hi\rab\r2\r");
+    show(parent, "busy");
+    tick(cx);
+    cx.simulate_keystrokes("escape");
+    expect("parent", b"hi\rab\r2\r\x03");
+    show(parent, "done");
+    show(child, "asks");
+    tick(cx);
+    click(cx, "answer-2");
+    assert!(received("tests").is_empty());
+    click(cx, "send-answer");
+    expect("tests", b"2\r");
+    assert_eq!(received("parent"), b"hi\rab\r2\r\x03");
+    show(child, "done");
+    show(parent, "asks");
+    tick(cx);
+    click(cx, "answer-1");
+    mux::tag(&parent.id, "permission", "another");
+    click(cx, "send-answer");
+    doc.read_with(cx, |v, _| assert!(v.compose.notice.as_ref().unwrap().0.contains("changed")));
+    assert_eq!(received("parent"), b"hi\rab\r2\r\x03");
+    tick(cx);
+    click(cx, "answer-3");
+    cx.simulate_keystrokes("y e s");
+    assert_eq!(received("parent"), b"hi\rab\r2\r\x03");
+    click(cx, "send-answer");
+    expect("parent", b"hi\rab\r2\r\x033yes\r");
+
+    show(parent, "busy");
+    tick(cx);
+    click(cx, "send-or-stop");
+    expect("parent", b"hi\rab\r2\r\x033yes\r\x03");
+    show(parent, "draft");
+    tick(cx);
+    cx.simulate_keystrokes("n e x t");
+    click(cx, "send-or-stop");
+    doc.read_with(cx, |v, _| {
+        assert!(v.compose.notice.as_ref().unwrap().0.contains("Unsent text"));
+        assert_eq!(v.compose.draft.buf.text, "next");
+    });
+    cx.executor().advance_clock(Duration::from_secs(6));
+    cx.run_until_parked();
+    doc.read_with(cx, |v, _| assert!(v.compose.notice.is_none()));
+    show(parent, "done");
+    tick(cx);
+    click(cx, "send-or-stop");
+    expect("parent", b"hi\rab\r2\r\x033yes\r\x03next\r");
+
+    show(child, "asks");
+    tick(cx);
+    cx.simulate_keystrokes("1");
+    fs::write(repo.join("tests.tmp"), "9").unwrap();
+    fs::rename(repo.join("tests.tmp"), repo.join("tests.screen")).unwrap();
+    for _ in 0..100 {
+        if !mux::alive(&child.id) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!mux::alive(&child.id));
+    click(cx, "send-answer");
+    doc.read_with(cx, |v, _| assert!(v.compose.notice.as_ref().unwrap().0.contains("offline")));
+    assert_eq!(received("tests"), b"2\r");
+    assert_eq!(received("parent"), b"hi\rab\r2\r\x033yes\r\x03next\r");
+
+    let mut conv = thread.head.conv;
+    conv.id = "dormant".into();
+    conv.file = repo.join("dormant.jsonl");
+    fs::copy(file, &conv.file).unwrap();
+    let mut app = TestAppContext::single();
+    app.set_global(Theme::light());
+    let (doc, cx) = app.add_window_view(|_, cx| ThreadView::new(conv.clone(), cx));
+    tick(cx);
+    cx.simulate_keystrokes("g o");
+    assert!(!repo.join("dormant").exists());
+    assert_eq!(mux::all_panes().len(), 1);
+    cx.simulate_keystrokes("enter");
+    doc.read_with(cx, |v, _| assert!(v.compose.notice.as_ref().unwrap().0.contains("Taking it up")));
+    expect("dormant", b"go\r");
+    assert_eq!(Path::new(&fs::read_to_string(repo.join("cli")).unwrap()), home.join("bin/mallee"));
+
+    // A startup question gets no text. Answering it leaves the draft for an explicit retry.
+    conv.id = "guard".into();
+    let mut app = TestAppContext::single();
+    app.set_global(Theme::light());
+    let (doc, cx) = app.add_window_view(|_, cx| ThreadView::new(conv, cx));
+    tick(cx);
+    cx.simulate_keystrokes("r u n enter");
+    tick(cx);
+    assert!(received("guard").is_empty());
+    doc.read_with(cx, |v, _| {
+        assert!(v.compose.asking());
+        assert_eq!(v.compose.draft.buf.text, "run");
+    });
+    cx.simulate_keystrokes("2");
+    click(cx, "send-answer");
+    expect("guard", b"2\r");
+    tick(cx);
+    cx.simulate_keystrokes("enter");
+    expect("guard", b"2\rrun\r");
+}
