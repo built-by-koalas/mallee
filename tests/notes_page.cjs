@@ -90,3 +90,50 @@ test('a comment is a thread under its line, with Reply and Resolve', async t => 
   await thread.waitFor({ state: 'detached' });
   assert.deepEqual(read().comments, []);
 });
+
+test('a newer version saved while you read shows a bar with its changes, and keeps your unsaved text', async t => {
+  const binary = resolve(process.argv[2]);
+  const cwd = mkdtempSync(join(tmpdir(), 'mallee-notes-'));
+  const opts = { cwd, env: { PATH: process.env.PATH, HOME: cwd, XDG_CONFIG_HOME: join(cwd, 'config') } };
+  const slug = 'qa/newer';
+  const write = body => execFileSync(binary, ['notes', 'write', slug, '--by', 'codex'], { ...opts, input: body });
+  execFileSync('git', ['init', '-q'], opts);
+  write('Alpha.\n\nBeta.\n');
+  const browser = await chromium.launch();
+  const server = spawn(binary, ['notes', 'open', slug, '--no-browser'], { ...opts, stdio: ['ignore', 'pipe', 'inherit'] });
+  t.after(async () => {
+    server.kill();
+    await browser.close();
+    rmSync(cwd, { recursive: true, force: true });
+  });
+  const { value } = await createInterface({ input: server.stdout })[Symbol.asyncIterator]().next();
+  const page = await browser.newPage();
+  page.setDefaultTimeout(6000);
+  await page.goto(value.split(' ')[2]);
+  await page.locator('.ql-editor').waitFor();
+  await page.waitForTimeout(1500); // the live stream's first stamp
+  // nothing unsaved: the newer text is taken in, and the bar shows what changed
+  write('Alpha.\n\nGamma.\n');
+  await page.locator('#newer').waitFor();
+  assert.match(await page.locator('#newer').textContent(), /codex saved a newer version/);
+  assert.equal(await page.locator('.ql-editor').textContent(), 'Alpha.Gamma.');
+  await page.locator('#showChanges').click();
+  assert.deepEqual(await page.locator('.diff div').allTextContents(), ['+ Gamma.', '− Beta.']);
+  await page.locator('#hideNewer').click();
+  // text not yet saved: left as it is, and the bar says so
+  await page.locator('.ql-editor p').first().click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' Mine');
+  await page.evaluate('clearTimeout(saveTimer)');
+  write('Alpha.\n\nDelta.\n');
+  await page.locator('#newer').waitFor();
+  assert.match(await page.locator('#newer').textContent(), /your unsaved text is kept/);
+  assert.equal(await page.locator('.ql-editor').textContent(), 'Alpha. MineGamma.');
+  // saved from the older version: refused, theirs or mine offered, and a later write draws over neither
+  await page.keyboard.press('ControlOrMeta+s');
+  await page.locator('#keepMine').waitFor();
+  write('Alpha.\n\nEpsilon.\n');
+  await page.waitForTimeout(2500);
+  assert.equal(await page.locator('.ql-editor').textContent(), 'Alpha. MineGamma.');
+  assert.equal(await page.locator('#keepMine').isVisible(), true);
+});
