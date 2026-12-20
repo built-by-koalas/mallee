@@ -10,7 +10,7 @@ mkdir -p "$out"
 cargo build -q
 for size in 160x48 100x30 80x24; do
   tmp=$(mktemp -d)
-  MALLEE_SCREENS_SIZE=$size MALLEE_SCREENS_OUT=$tmp python3 design/screens.py target/debug/mallee "$@"
+  MALLEE_SCREENS_LOGOS=1 MALLEE_SCREENS_SIZE=$size MALLEE_SCREENS_OUT=$tmp python3 design/screens.py target/debug/mallee "$@"
   for f in "$tmp"/*.png; do [ -e "$f" ] && mv "$f" "$out/$(basename "$f" .png)-$size.png"; done
   rmdir "$tmp"
 done

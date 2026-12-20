@@ -10,7 +10,7 @@ MALLEE_SCREENS_SIZE to COLSxROWS (default 116x44) and MALLEE_SCREENS_OUT to anot
 """
 from __future__ import annotations
 
-import json, os, re, shutil, subprocess, sys, tempfile, time
+import json, os, re, shutil, subprocess, sys, tempfile, time, unicodedata
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
@@ -174,12 +174,34 @@ def env():
 def tmux(*args):
     return subprocess.run(["tmux", "-S", str(SOCK), "-f", "/dev/null", *args], env=env(), text=True, capture_output=True, check=True).stdout
 
+# The agents' logos: mallee draws them (kitty's graphics) only with a kitty in front of its tmux. With
+# MALLEE_SCREENS_LOGOS=1 a stand-in kitty client is attached, what mallee sends is kept (pipe-pane), and the
+# pictures are painted over their placeholder cells.
+LOGOS = os.getenv("MALLEE_SCREENS_LOGOS") == "1"
+
 class Screen:
     def __init__(self, cwd: Path, *args: str, start="here"):
         self.name = f"s{int(time.time() * 1000) % 10**8}"
-        tmux("new-session", "-d", "-s", self.name, "-x", str(COLS), "-y", str(ROWS), "-c", str(cwd),
-             "env", *(f"{k}={v}" for k, v in env().items()), f"MALLEE_START={start}", BIN, *args)
+        self.stream = ROOT / f"{self.name}.out"
+        run = ["env", *(f"{k}={v}" for k, v in env().items()), f"MALLEE_START={start}", BIN, *args]
+        # with logos, the stand-in kitty is in front before mallee starts, so its first frame draws them
+        tmux("new-session", "-d", "-s", self.name, "-x", str(COLS), "-y", str(ROWS), "-c", str(cwd), *(["sleep", "1000"] if LOGOS else run))
         tmux("set-option", "-s", "escape-time", "0")
+        self.client = None
+        if LOGOS:
+            import pty, threading
+            tmux("set-option", "-g", "allow-passthrough", "on")
+            tmux("set-option", "-g", "window-size", "manual")
+            tmux("pipe-pane", "-t", self.name, f"cat >> {self.stream}")
+            master, slave = pty.openpty()
+            self.client = subprocess.Popen(["tmux", "-S", str(SOCK), "attach", "-t", self.name], stdin=slave, stdout=slave, stderr=slave,
+                                           env={**env(), "TERM": "xterm-kitty", "TERMINFO": os.getenv("TERMINFO") or str(Path.home() / ".terminfo")}, start_new_session=True,
+                                           preexec_fn=lambda: __import__("fcntl").ioctl(0, __import__("termios").TIOCSCTTY, 0))
+            self.said = bytearray()
+            threading.Thread(target=lambda: [self.said.extend(os.read(master, 65536)) for _ in iter(int, 1)], daemon=True).start()
+            tmux("resize-window", "-t", self.name, "-x", str(COLS), "-y", str(ROWS))
+            time.sleep(.5)
+            tmux("respawn-pane", "-k", "-t", self.name, "-c", str(cwd), *run)
 
     def text(self):
         return tmux("capture-pane", "-pt", self.name)
@@ -203,11 +225,26 @@ class Screen:
     def shot(self, scene):
         # the made-up home as a person's home would read, where mallee prints a whole path
         text = tmux("capture-pane", "-e", "-pt", self.name).replace(str(HOME), "/Users/sam")
-        draw(text, OUT / f"{scene}.png")
+        draw(text, OUT / f"{scene}.png", pictures(self.stream) if LOGOS else {})
         print("  ", scene)
 
     def close(self):
+        if self.client: self.client.kill()
         tmux("kill-session", "-t", self.name)
+
+def pictures(stream: Path) -> dict:
+    """The PNGs mallee sent through tmux, by their id: kitty's escapes, each ESC doubled inside tmux's passthrough."""
+    import base64, io
+    raw = stream.read_bytes().decode("latin-1").replace("\x1b\x1b", "\x1b") if stream.exists() else ""
+    out, cur, parts = {}, None, []
+    for head, data in re.findall(r"\x1b_G([^;]*);([A-Za-z0-9+/=]*)\x1b\\", raw):
+        keys = dict(kv.split("=", 1) for kv in head.split(",") if "=" in kv)
+        if "i" in keys: cur, parts = int(keys["i"]), []
+        parts.append(data)
+        if keys.get("m") == "0" and cur is not None:
+            try: out[cur] = Image.open(io.BytesIO(base64.b64decode("".join(parts)))).convert("RGBA")
+            except Exception: pass
+    return out
 
 # ---------------------------------------------------------------- drawing a captured screen
 
@@ -229,7 +266,10 @@ def colour(n):
         n -= 16; v = [0, 95, 135, 175, 215, 255]; return (v[n // 36], v[n // 6 % 6], v[n % 6])
     g = 8 + (n - 232) * 10; return (g, g, g)
 
-def draw(text, path):
+MARKS = "\u0305\u030D\u030E\u0310\u0312\u033D\u033E\u033F"
+PLACEHOLDER = "\U0010EEEE"
+
+def draw(text, path, pics={}):
     lines = text.rstrip("\n").split("\n")[:ROWS]
     img = Image.new("RGB", (COLS * CW, ROWS * CH), BG); d = ImageDraw.Draw(img)
     for y, line in enumerate(lines):
@@ -262,7 +302,20 @@ def draw(text, path):
                         else: bg = col
                     i += 1
                 continue
-            for ch in tok:
+            chars = list(tok); k = 0
+            while k < len(chars):
+                ch = chars[k]; k += 1
+                if ch == PLACEHOLDER:
+                    marks = []
+                    while k < len(chars) and chars[k] in MARKS: marks.append(MARKS.index(chars[k])); k += 1
+                    pid = fg[0] << 16 | fg[1] << 8 | fg[2] if isinstance(fg, tuple) else -1
+                    col = marks[1] if len(marks) > 1 else 0
+                    pic = pics.get(pid)
+                    if pic:   # a 2x1-cell logo: this cell's half
+                        whole = pic.resize((2 * CW, CH)); img.paste(whole.crop((col * CW, 0, (col + 1) * CW, CH)), (x * CW, y * CH), whole.crop((col * CW, 0, (col + 1) * CW, CH)))
+                    x += 1
+                    continue
+                if unicodedata.combining(ch): continue
                 f, b = (bg or BG, fg) if rev else (fg, bg)
                 if dim: f = tuple((a + c2) // 2 for a, c2 in zip(f, b or BG))
                 X, Y = x * CW, y * CH
