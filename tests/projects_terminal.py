@@ -1419,7 +1419,7 @@ while True:
     assert "Fifth choice" in t.expect("Choose 5")
     assert not (repo / "keys").exists()
     t.click("Choose 5")
-    t.expect("The menu moved")
+    t.expect("The question redrew")
     assert (repo / "keys").read_bytes() == b"5"
     print("PASS  long Codex prompt, wheel, narrow Chat, preview and ignored selection never confirms the wrong option")
 
