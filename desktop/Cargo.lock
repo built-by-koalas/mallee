@@ -3653,6 +3653,7 @@ dependencies = [
  "image",
  "jiff",
  "mallee",
+ "serde_json",
 ]
 
 [[package]]
