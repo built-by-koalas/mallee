@@ -52,6 +52,11 @@ impl Stage {
             if let Some(n) = self.pick.filter(|_| asks::takes_note(a)) {
                 return Some(Reply::Note(n as u64, text.into()));
             }
+            // Streams accept one string per question. A terminal has its own write-in checkbox.
+            if !self.ticks.is_empty() && self.own == Some(a.options.len() + 1) {
+                let checked = a.options.iter().zip(&self.ticks).filter_map(|(label, &tick)| tick.then_some(label.as_str()));
+                return Some(Reply::Words(checked.chain([text.trim()]).collect::<Vec<_>>().join(", ")));
+            }
             return Some(Reply::Words(text.into()));
         }
         if self.ticks.is_empty() {
@@ -88,6 +93,20 @@ mod tests {
         assert_eq!(stage.reply(&a, "2"), Some(Reply::Words("2".into())));
         stage.choose(&a, 1);
         assert_eq!(stage.reply(&a, "2"), Some(Reply::Choices(vec![1])));
+    }
+
+    #[test]
+    fn stream_write_in_keeps_the_checked_labels() {
+        let a = Asks {
+            options: vec!["Unit".into(), "Integration".into()],
+            ticked: vec![false, false],
+            ..Default::default()
+        };
+        let mut stage = Stage::new(&a, "claude", true);
+        stage.choose(&a, 1);
+        stage.choose(&a, 3);
+        assert!(stage.selected(1) && stage.selected(3));
+        assert_eq!(stage.reply(&a, "Other"), Some(Reply::Words("Unit, Other".into())));
     }
 
     #[test]
