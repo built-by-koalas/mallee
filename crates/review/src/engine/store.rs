@@ -14,6 +14,11 @@ fn refuse(message: impl Into<String>, fix: &str) -> Error {
     Error { code: "refused".into(), message: message.into(), fix: fix.into() }
 }
 
+// A revset used as a label can itself contain @.
+fn pinned(name: &str) -> Option<(&str, &str)> {
+    name.split_once('@').filter(|(_, at)| at.len() == 64 && at.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 /// A repository as the review sees it: its worktree's top, the git dir shared by all its worktrees, its own git dir.
 #[derive(Debug, Clone)]
 pub struct Repo {
@@ -63,7 +68,9 @@ impl Repo {
         out
     }
 
-    pub fn read(&self, slug: &str) -> Result<Review> {
+    pub fn read(&self, name: &str) -> Result<Review> {
+        let pin = pinned(name);
+        let slug = pin.map_or(name, |(slug, _)| slug);
         let body = match std::fs::read(self.path(slug)) {
             Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -81,6 +88,9 @@ impl Repo {
         }
         let mut r: Review = serde_json::from_value(probe).map_err(|e| refuse(e.to_string(), ""))?;
         r.slug = slug.to_string();
+        if let Some((_, at)) = pin && r.snapshot() != at {
+            return Err(refuse("review changed since this task started", "stop and request a fresh pass or fix"));
+        }
         Ok(r)
     }
 
@@ -101,7 +111,7 @@ impl Repo {
     }
 
     fn by_name(&self, name: &str) -> String {
-        if self.read(name).is_ok() {
+        if pinned(name).is_some() || self.read(name).is_ok() {
             return name.to_string();
         }
         let mut found = None;

@@ -3171,14 +3171,7 @@ impl App {
         let reviews = mallee_review::Reviews::at(&self.session.root);
         let reviews = slug.as_deref().map_or(reviews.clone(), |s| reviews.on(s));
         match reviews.fix(ids) {
-            Ok(said) if !said.is_empty() => {
-                // the words name the current review's ids: the one in hand said, for its every command
-                let said = match &slug {
-                    Some(slug) => format!("{said} They are in the review `{slug}`: pass `-t {slug}` to every mallee review command."),
-                    None => said,
-                };
-                self.tell(&said)
-            }
+            Ok(said) if !said.is_empty() => self.tell(&said),
             Ok(_) => {
                 self.session.note = "review: nothing open to fix".into();
                 false

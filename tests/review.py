@@ -20,11 +20,19 @@ with tempfile.TemporaryDirectory() as temp:
     def review(*args, **kw):
         return run(mallee, "review", *args, **kw)
 
+    def commit(message: str) -> None:
+        run("git", "-c", "user.name=lab", "-c", "user.email=lab@example.org", "commit", "-qam", message)
+
+    # Replay the command from the task, including the target the agent was handed.
+    def assigned(task: str, verb: str) -> list[str]:
+        words = next(s.split() for s in task.split("`") if s.startswith("mallee review ") and f" {verb} " in s)
+        return words[2:words.index(verb) + 1]
+
     run("git", "init", "-q", "-b", "main")
     source = repo / "hello.py"
     source.write_text('print("hello")\n')
     run("git", "add", ".")
-    run("git", "-c", "user.name=lab", "-c", "user.email=lab@example.org", "commit", "-qm", "base")
+    commit("base")
     source.write_text('print("hello!")\nprint("bye")\n')
 
     assert "1 files" in review("open")
@@ -37,7 +45,9 @@ with tempfile.TemporaryDirectory() as temp:
     assert "claude (agent):" in shown and "Keep original greeting" in shown, shown
     # an agent files and addresses; resolving is the person's
     review("resolve", tid, agent=True, refused=True)
-    review("address", tid, "-m", "kept it", agent=True)
+    fix = review("fix", tid)
+    source.write_text('print("hello")\nprint("bye")\n')
+    review(*assigned(fix, "address"), tid, "-m", "kept it", agent=True)
     assert f"{tid}  addressed" in review("threads")
     review("reply", tid, "-m", "thanks")
     review("resolve", tid)
@@ -56,7 +66,30 @@ with tempfile.TemporaryDirectory() as temp:
     # a first pass: the words an agent is handed, naming this review, its diff, and that it only files
     slug = state["slug"]
     handed = review("pass")
-    assert f"-t {slug} add -f FILE" in handed and "git diff " in handed and "Do not change any file" in handed, handed
+    assert f"-t {slug}" in handed and " add -f FILE" in handed and "git diff " in handed and "Do not change any file" in handed, handed
     assert review("-t", slug, "pass") == handed
     assert "no verb" in review("nonsense", refused=True)
     print("PASS  open, file as an agent, refuse its resolve, address, reply, resolve, draft and write a path, read, state")
+
+    # A second finding on the same commit is fine. A refresh to a new commit invalidates both tasks.
+    run("git", "switch", "-qc", "topic")
+    commit("add a farewell")
+    review("open", "-r", "main..HEAD")
+    task = review("pass")
+    add = [*assigned(task, "add"), "-f", source.name, "-l", "2", "--type", "issue"]
+    assert review(*add, "Spell out goodbye", agent=True).startswith("t1 ")
+    address = [*assigned(review("fix", "t1"), "address"), "t1", "-m", "fixed"]
+    review("open", "-r", "main..HEAD")
+    assert review(*add, "Check punctuation", agent=True).startswith("t2 ")
+    source.write_text('print("hello!")\nprint("bye")\n')
+    commit("change only the greeting")
+    review("open", "-r", "main..HEAD")
+    before = review("state", "--json")
+    for cmd in ([*add, "Old finding"], [*assigned(task, "summary"), "-m", "Old summary"], address):
+        assert "review changed" in review(*cmd, agent=True, refused=True)
+    assert review("state", "--json") == before
+    assert "addressed" in review(*assigned(review("fix", "t1"), "address"), "t1", "-m", "fixed", agent=True)
+    # The working-tree fix could edit the file, but its task expires when HEAD moves.
+    review("open")
+    assert "review changed" in review(*assigned(fix, "show"), tid, agent=True, refused=True)
+    print("PASS  pass and fix stay on the assigned commit across a review refresh")

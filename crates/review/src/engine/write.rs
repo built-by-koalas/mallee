@@ -405,7 +405,7 @@ impl Repo {
         self.locked(|| {
             let mut r = self.read(&slug)?;
             let out = f(&mut r)?;
-            self.write(&slug, &r)?;
+            self.write(&r.slug, &r)?;
             Ok(out)
         })
     }

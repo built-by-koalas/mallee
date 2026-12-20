@@ -174,6 +174,10 @@ impl Review {
 
     // --- what an agent is told to fix ---
 
+    fn agent_target(&self) -> String {
+        format!("{}@{}", self.slug, self.snapshot())
+    }
+
     /// These findings (else every fixable one) as one task for an agent.
     pub fn fix_prompt(&self, ids: &[&str]) -> Result<String> {
         if !self.hosted.is_empty() {
@@ -195,10 +199,12 @@ impl Review {
         }
         let id = if ts.len() == 1 { ts[0].id.as_str() } else { "ID" };
         let named = ts.iter().map(|t| format!("{} ({})", t.id, place(t))).collect::<Vec<_>>().join(", ");
+        let target = self.agent_target();
         Ok(format!("Fix the findings of the review in this worktree, one at a time: {named}. \
-            Read each with `mallee review show {id}`, and `mallee review brief` once for the review and this repository's rules. \
+            Pass `-t {target}` to every mallee review command. If the review changed, stop and say so. \
+            Read each with `mallee review -t {target} show {id}`, and `mallee review -t {target} brief` once for the review and this repository's rules. \
             Make the smallest change that resolves it at its root, run what checks it, \
-            then claim it with `mallee review address {id} -m \"what you changed and how you checked it\"` before starting the next. \
+            then claim it with `mallee review -t {target} address {id} -m \"what you changed and how you checked it\"` before starting the next. \
             One you cannot fix, leave open and say why. \
             Do not resolve, commit or push: the reviewer confirms."))
     }
@@ -208,15 +214,16 @@ impl Review {
         if !self.hosted.is_empty() {
             return Err(refuse(format!("this review is hosted on {}: its worktree is not here to review in", self.hosted), "open it where it is hosted"));
         }
-        let (slug, base) = (&self.slug, &self.base);
+        let (slug, base, target) = (&self.slug, &self.base, self.agent_target());
         let diff = if self.head.is_empty() { format!("git diff {base}") } else { format!("git diff {base}..{}", self.head) };
-        Ok(format!("Give the change in the review `{slug}` a first pass, before the person reads it; pass `-t {slug}` to every mallee review command. \
-            Read `mallee review -t {slug} brief` for what it is of and this repository's rules, `mallee review -t {slug} files` for its files, \
+        Ok(format!("Give the change in the review `{slug}` a first pass, before the person reads it. \
+            Pass `-t {target}` to every mallee review command. If the review changed, stop and say so. \
+            Read `mallee review -t {target} brief` for what it is of and this repository's rules, `mallee review -t {target} files` for its files, \
             and the change itself with `{diff}` in {checkout}; a new file the diff leaves out (untracked), read whole there. \
             Judge it as a careful reviewer: does it do what it says, is it the smallest change, does it reuse what is here, is it tested where it can break, edges and errors, names, safety. \
-            File each finding that holds up on its line with `mallee review -t {slug} add -f FILE -l LINE --type TYPE --severity SEVERITY \"what and why\"` \
+            File each finding that holds up on its line with `mallee review -t {target} add -f FILE -l LINE --type TYPE --severity SEVERITY \"what and why\"` \
             (TYPE one of issue, suggestion, question; SEVERITY one of blocker, major, minor, nit; on a removed line add `--side old` with its old line number), \
-            and nothing you are unsure of. If the brief shows no summary yet, write one line with `mallee review -t {slug} summary -m \"...\"`; else say it in your reply. \
+            and nothing you are unsure of. If the brief shows no summary yet, write one line with `mallee review -t {target} summary -m \"...\"`; else say it in your reply. \
             Do not change any file, resolve, commit or push: the person reviews your findings with the change.", checkout = self.checkout))
     }
 
