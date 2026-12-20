@@ -49,6 +49,24 @@ Everything mallee does from a shell. `mallee --help` prints the full list, and m
 | `mallee notes …` | Notes kept in the repository, shared by its worktrees (`mallee notes` for more) |
 | `mallee design …` | Designs (`.mled`, plain HTML and CSS): `open` draws them live in your browser, to pan, zoom, comment on an element, edit a text, add a frame and copy an element as HTML, and shows which agent is editing which frame; `shot` renders a frame to a PNG (needs Chrome or Chromium); `comments`, `reply` (`mallee design` for more) |
 
+### A chat over SSH
+
+Run `mallee connect --koala` in the project on the host. It opens koala’s usual home, joining a free conversation for this checkout or starting one when you first speak. Each koala gets its own default checkout in `MALLEE_KOALA_PROJECT`. Add `--new` for a fresh chat or before an exact `reconnect` by conversation ID and pane. A pane already in use stays with its current connection. As with `mallee serve`, you can pass `--agent`, `--model` and `--effort`.
+
+Keep stdin open. The first JSON line includes `"connect":1`, `"koala":1`, configured machine names (excluding this host) and local project paths. Check both versions before sending anything. Subsequent lines mix the same worktree arrays as `mallee connect .` with [session events and replies](../src/serve.rs). A `reset` replaces history with the next `count` turns. Later turns update by number. Closing stdin leaves the agent running.
+
+The phone sends `{"id":1,"method":"ping"}` immediately and every 15 seconds with a fresh ID. The first ping opts this connection into a 45-second timeout. Missing pings release the pane even if SSH never reports a disconnect. Other clients can omit pings.
+
+After `--new`, send `{"id":2,"method":"reconnect","params":{"id":"conversation-id","pane":"%3"}}` to rejoin only that conversation. The desktop `open` and `attach` methods are unavailable on this stream. An error with `"code":"occupied"` means another connection owns the pane. Retry on the same link with backoff and keep sending pings. With `"code":"gone"`, discard the saved pair and offer a new chat. Never replay a pending message automatically.
+
+Send one JSON object per line, for example `{"id":1,"method":"say","params":{"prompt":true,"text":"Where are we?"}}`. Use `interrupt` to stop. For koala’s own questions use `answer` with the original `state.asks` as `question` and one-based choices in `n`. For a simple worktree question use `inbox-answer` with `worktree` (its name), `pane`, the original `inbox.prompt` as `prompt` and a single one-based `n`. A changed question is refused.
+
+A successful `say` means Mallee queued the message. If the terminal becomes idle without a transcript receipt, `state.unconfirmed` becomes true. Keep `state.pending` available as a draft and check the conversation before resending.
+
+A sub’s window can include `since` (Unix seconds) and `machine` (the name given to `--on`). A remote sub appears in the checkout that owns its SSH pane. Only offer quick replies when `inbox.prompt` is present and skip the `inbox.write_in` choice, which needs the terminal.
+
+For koala’s own write-in option, send `answer` with `question` and `text` instead of `n`. Include `ticked` for a multi-select write-in, one boolean per option in display order. Mallee adds the write-in option to the checked choices.
+
 ## Subagents
 
 | Command | Does |
@@ -91,6 +109,7 @@ Add `--worktree <branch>` to `sub start` to give the sub its own worktree, and `
 
 | Command | Does |
 | --- | --- |
+| `mallee connect [<dir>]` | Follow this repository’s worktrees and agent inboxes as JSON lines |
 | `mallee machine add <name> <ssh-target>` | Add one |
 | `mallee machine check \| list` | Check, list |
 | `mallee machine map <name> <folder>` · `unmap <name>` | Where the clone is there |

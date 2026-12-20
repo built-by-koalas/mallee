@@ -24,6 +24,8 @@ use crate::{agents, asks, handoff, hc, live, memory, mux, recap, slash, sub, thr
 pub enum Msg {
     /// One line for serve, or EOF when its caller closes stdin.
     Request(Option<String>),
+    /// A connect snapshot alongside the session events.
+    Snapshot(String),
     /// what the dashboard's reader read of each worktree here
     Details(HashMap<String, Detail>),
     InboxAnswered(String, Result<String, String>),
@@ -107,6 +109,7 @@ pub fn later(tx: &Sender<Msg>, f: impl FnOnce() -> Result<(), String> + Send + '
 #[derive(Default, Clone, Debug)]
 pub struct Detail {
     pub pane: String,
+    pub prompt: Option<String>,
     pub thread: String,
     pub about: String,
     pub said: String,
@@ -124,6 +127,10 @@ pub struct InboxPreview {
     doing: String,
     sign_in: bool,
     question: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    write_in: Option<usize>,
     options: Vec<String>,
     notes: Vec<String>,
     own: String,
@@ -137,12 +144,16 @@ impl InboxPreview {
         win.working = d.working;
         let mut preview = Self { said: d.said, doing: d.doing, sign_in: d.sign_in, ..Default::default() };
         if let Some(a) = asks::on_pane(&win.pane, &win.agent, &screen) {
-            preview.question = Some(a.text);
             if a.tabs.is_empty() && a.ticked.is_empty() {
+                if (1..=a.options.len()).any(|n| asks::quick_choice(&a, &win.agent, n as u64)) {
+                    preview.prompt = asks::pane_prompt(&win.pane, &win.agent, &a);
+                    preview.write_in = asks::own_key(&a, &win.agent).and_then(|k| k.parse().ok());
+                }
                 preview.options = a.options;
                 preview.notes = a.notes;
                 preview.own = a.own;
             }
+            preview.question = Some(a.text);
         }
         win.inbox = Some(preview);
     }
@@ -151,7 +162,7 @@ impl InboxPreview {
         let asks = self.question.map(|text| types::Asks {
             text, options: self.options, notes: self.notes, own: self.own, ..Default::default()
         });
-        Detail { said: self.said, doing: self.doing, sign_in: self.sign_in, working, asks, ..Default::default() }
+        Detail { said: self.said, doing: self.doing, sign_in: self.sign_in, working, asks, prompt: self.prompt, ..Default::default() }
     }
 }
 
@@ -583,17 +594,8 @@ fn poll_with_timeline(target: Arc<Mutex<Target>>, root: String, tx: Sender<Msg>,
         let (root, tx) = (root.clone(), tx.clone());
         thread::spawn(move || watch_heads(&root, &tx))
     });
-    // each mallee has agents of its own: a pane it follows is marked its own, and stays so while it runs
-    // (one it went on from, a fork's first, still runs for it), so another mallee opened here starts its own
-    let (me, mut followed) = (std::process::id().to_string(), String::new());
     for tick in 0u64.. {
         let t = target.lock().unwrap().clone();
-        if t.pane != followed {
-            if !t.pane.is_empty() {
-                mux::tag(&t.pane, "follower", &me);
-            }
-            followed = t.pane.clone();
-        }
         if !t.pane.is_empty() && let Err(e) = t.terminal() {
             let _ = tx.send(Msg::Ended(t.epoch, e));
         } else if !t.pane.is_empty() && !mux::alive(&t.pane) {
@@ -871,7 +873,7 @@ pub fn launch_as(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>
         }
         let result = mux::open(&root, &root, &agent, &argv).and_then(|pane| {
             // this mallee's from the start: no other mallee opened meanwhile takes it
-            mux::tag(&pane, "follower", &std::process::id().to_string());
+            if !mux::claim(&pane, None)? { return Err("This agent already has a chat open.".into()); }
             crate::trace("agent opened");
             // Only the pane we just launched is ours to clean up on a failed resume.
             if let Err(e) = ready(&pane, &agent) {
@@ -1012,6 +1014,8 @@ pub struct Starting {
 /// A mallee's session: the agent it follows, its conversation, what was said to it and what it is doing.
 pub struct Session {
     pub root: PathBuf,
+    /// The checkout on koala's home screen. Its conversation directory is shared across projects.
+    pub(crate) koala_project: Option<PathBuf>,
     pub target: Arc<Mutex<Target>>,
     pub tx: Sender<Msg>,
     pub rx: Receiver<Msg>,
@@ -1148,7 +1152,7 @@ impl Session {
         let root = self.root.to_string_lossy();
         let sh = tmux::terminal(pane).filter(|sh| sh.group == group && sh.agent == self.agent && sh.wt == root)
             .ok_or("The selected agent is no longer in that terminal.")?;
-        if !mux::tagged(pane, "parent").is_empty() || mux::all_panes().iter().any(|p| p.id == pane && p.followed_elsewhere()) {
+        if !mux::tagged(pane, "parent").is_empty() {
             return Err("This agent already has a chat open.".into());
         }
         if let Some(id) = id && sh.session != id {
@@ -1157,6 +1161,7 @@ impl Session {
                 return Err("This terminal no longer matches that chat.".into());
             }
         }
+        if !mux::claim(pane, None)? { return Err("This agent already has a chat open.".into()); }
         self.retarget_with(pane.into(), Some(sh));
         Ok(())
     }
@@ -1198,7 +1203,7 @@ impl Session {
         let argv = agents::argv(&h.agent, "", "", &readers::resume(&h.conv));
         // taken up with nothing said: nothing to wait for an answer to (starting covers its start)
         self.starting = Some(Starting { agent: h.agent.clone(), model: h.model.clone(), effort: String::new(), words: None, replaces: None, conv: Some(h.conv.clone()) });
-        launch(self.root.to_string_lossy().into(), h.agent.clone(), argv, self.tx.clone());
+        launch(self.root.to_string_lossy().into(), h.agent.clone(), self.in_project(argv), self.tx.clone());
     }
     /// What you say, to the agent: held for one starting, starting it where there is none yet, else sent.
     pub fn say(&mut self, text: &str) {
@@ -1268,8 +1273,7 @@ impl Session {
     }
 
     /// A client needs delivery errors before it dismisses a question.
-    pub(crate) fn reply(&mut self, reply: &asks::Reply) -> Result<(), String> {
-        let a = self.state.asks.as_ref().ok_or("The agent is no longer asking")?;
+    pub(crate) fn reply(&mut self, a: &types::Asks, reply: &asks::Reply) -> Result<(), String> {
         self.target().check_input()?;
         asks::reply(&self.pane(), &self.agent, a, reply)?;
         let choice = match reply {
@@ -1347,6 +1351,7 @@ impl Session {
     pub fn new(root: PathBuf, agent: String, target: Arc<Mutex<Target>>, tx: Sender<Msg>, rx: Receiver<Msg>) -> Session {
         Session {
             root,
+            koala_project: None,
             preview: true,
             target,
             tx,
@@ -1591,6 +1596,7 @@ impl Session {
             }
             // joined only while nothing is: no pane, nothing starting (mallee's own early one either), nothing said
             Msg::Join(pane, agent) if self.pane().is_empty() && !self.disconnected() && self.starting.is_none() && self.warm.is_none() && self.pending.is_none() => {
+                if !mux::claim(&pane, None).unwrap_or(false) { return None; }
                 if agent != self.agent {
                     self.agent = agent;
                     self.model.clear();
@@ -1688,7 +1694,7 @@ impl Session {
         let old = self.pane();
         mux::close(&old);
         self.hand_started = Some(Instant::now());
-        launch(self.root.to_string_lossy().into(), self.agent.clone(), argv, self.tx.clone());
+        launch(self.root.to_string_lossy().into(), self.agent.clone(), self.in_project(argv), self.tx.clone());
     }
 
     /// A recap written off the screen's thread, said by the mallee when it comes.
@@ -1985,6 +1991,8 @@ impl Session {
 
     fn retarget_with(&mut self, pane: String, terminal: Option<crate::terminal_link::Shell>) {
         log(format!("retarget {} -> {pane} ({})", self.pane(), self.agent));
+        // Explicit terminal switches can also take over a watched pane.
+        if !pane.is_empty() { mux::tag(&pane, "follower", &std::process::id().to_string()); }
         self.dirty = true;
         self.unfollow();
         self.conv = None;
@@ -2027,8 +2035,15 @@ impl Session {
         launch(self.root.to_string_lossy().into(), self.agent.clone(), self.start_argv(), self.tx.clone());
     }
 
+    fn in_project(&self, mut argv: Vec<String>) -> Vec<String> {
+        if let Some(project) = &self.koala_project {
+            argv.splice(0..0, ["env".into(), format!("MALLEE_KOALA_PROJECT={}", project.display())]);
+        }
+        argv
+    }
+
     pub fn start_argv(&self) -> Vec<String> {
-        let mut argv = agents::argv(&self.agent, &self.model, &self.effort, &[]);
+        let mut argv = self.in_project(agents::argv(&self.agent, &self.model, &self.effort, &[]));
         // a platform's main agent is told what it is (claude takes it as its own instructions)
         if self.platform && self.agent == "claude" {
             argv.extend(["--append-system-prompt".into(), BRIEF.into()]);
@@ -2382,6 +2397,9 @@ impl Session {
                 return self.note = e;
             }
         };
+        if let Some(project) = &self.koala_project {
+            mux::tag(&pane, "koala_project", &project.to_string_lossy());
+        }
         if let Some((old, note)) = &s.replaces {
             mux::close(old);
             if !note.is_empty() {
@@ -2483,7 +2501,7 @@ impl Session {
             replaces: (!h.fork && !old.is_empty()).then(|| (old, String::new())),
             conv: None,
         });
-        launch(root, self.agent.clone(), agents::argv(&self.agent, &self.model, &self.effort, &[]), self.tx.clone());
+        launch(root, self.agent.clone(), self.in_project(agents::argv(&self.agent, &self.model, &self.effort, &[])), self.tx.clone());
     }
 }
 
@@ -2589,6 +2607,18 @@ pub fn plan_comment(file: &str, line: &str, words: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn koala_carries_the_project_as_a_single_argument_on_launch_and_resume() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new("/agent".into(), "claude".into(), Default::default(), tx, rx);
+        let plain = s.start_argv();
+        s.koala_project = Some("/tmp/a folder with 'quotes'".into());
+        let start = s.start_argv();
+        assert_eq!(start[..2], ["env", "MALLEE_KOALA_PROJECT=/tmp/a folder with 'quotes'"]);
+        assert_eq!(start[2..], plain);
+        assert_eq!(s.in_project(vec!["resume".into()])[..2], start[..2]);
+    }
 
     #[test]
     fn the_agents_name_for_the_conversation_is_kept_and_a_stale_one_is_not() {
@@ -2954,11 +2984,26 @@ pub struct Open {
 }
 
 impl Session {
+    pub(crate) fn project_panes(root: &str, project: Option<&Path>) -> Vec<mux::Pane> {
+        let mut panes = mux::panes(root);
+        if let Some(project) = project {
+            panes.retain(|p| {
+                let tag = mux::tagged(&p.id, "koala_project");
+                tag.is_empty() || Path::new(&tag) == project
+            });
+        }
+        panes
+    }
+
     /// A session for the folder mallee is in: its agent's pane joined where one runs here (MALLEE_JOIN names
     /// a Herdr terminal to adopt), and the background that follows it started. Nothing is started in a
     /// pane before something is said.
     pub fn open(open: Open) -> Result<Session, String> {
-        let s = Self::open_with_pickers(open, true)?;
+        Self::open_in_project(open, None)
+    }
+
+    pub fn open_in_project(open: Open, project: Option<PathBuf>) -> Result<Session, String> {
+        let s = Self::open_with_pickers(open, true, project)?;
         s.watch(true);
         Ok(s)
     }
@@ -2978,7 +3023,7 @@ impl Session {
     }
 
     // Only the terminal needs the timeline and model picker.
-    pub(crate) fn open_with_pickers(open: Open, pickers: bool) -> Result<Session, String> {
+    pub(crate) fn open_with_pickers(open: Open, pickers: bool, koala_project: Option<PathBuf>) -> Result<Session, String> {
         // the worktree and its branch, in one call of git
         // (a repository with no commit yet says its folder, then fails on HEAD);
         // outside git, the folder mallee is opened in, with no branch
@@ -3011,13 +3056,14 @@ impl Session {
             agent = hc::adopt(t, &root)?;
         }
         // the panes here, listed once: to join one, and those there before for one coming to join
-        let here: Vec<mux::Pane> = if joined.is_some() || open.new { vec![] } else { mux::panes(&root) };
-        let pane = if let Some(t) = joined { t } else { match &open.agent {
+        let here = if joined.is_some() || open.new { vec![] } else { Self::project_panes(&root, koala_project.as_deref()) };
+        let mut pane = if let Some(t) = joined { t } else { match &open.agent {
             Some(a) => {
                 let mine: Vec<&mux::Pane> = here.iter().filter(|p| p.agent == *a && p.parent.is_empty() && !p.followed_elsewhere() && mux::alive(&p.id)).collect();
                 let free = mine.iter().filter(|p| !p.watched).max_by_key(|p| p.window).map(|p| p.id.clone());
                 if free.is_none() && !mine.is_empty() {
-                    said = format!("{a} is open in window {} and someone is on it: ↑ joins it anyway", mine[0].window);
+                    said = format!("{a} is open in window {} and someone is on it", mine[0].window);
+                    if pickers { said.push_str(": ↑ joins it anyway"); }
                 }
                 free.unwrap_or_default()
             }
@@ -3035,11 +3081,14 @@ impl Session {
                 }
             }
         } };
+        if !pane.is_empty() && !mux::claim(&pane, koala_project.as_deref())? {
+            pane.clear();
+        }
         crate::trace("pane chosen");
         let (tx, rx) = std::sync::mpsc::channel();
         // none to join yet: one that comes in the next few seconds is (mallee opens a moved worktree's
         // windows in their order, mallee's often before its agent's)
-        if pane.is_empty() && !open.new {
+        if pane.is_empty() && !open.new && koala_project.is_none() {
             let (tx, root, agent) = (tx.clone(), root.clone(), agent.clone());
             // only a pane that comes: one there already is another mallee's, even once that mallee has gone
             let there: Vec<String> = here.into_iter().map(|p| p.id).collect();
@@ -3077,6 +3126,7 @@ impl Session {
         }
         let root = PathBuf::from(root);
         let mut s = Session {
+            koala_project,
             preview: pickers,
             skills: if pickers { slash::skills(&agent, &root) } else { Vec::new() },
             model: open.model.or_else(|| last.filter(|l| l.0 == agent).map(|l| l.1)).unwrap_or_default(),

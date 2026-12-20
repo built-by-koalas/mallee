@@ -1,0 +1,67 @@
+// Node 22.18+, tmux and a debug build. Exercise the installed hooks in a private test home.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+
+const mallee = resolve(process.argv[2] ?? 'target/debug/mallee');
+const home = realpathSync(mkdtempSync('/tmp/mallee-hooks-'));
+const socket = join(home, 'mux');
+const env = { PATH: process.env.PATH, HOME: home, XDG_CONFIG_HOME: join(home, 'config'),
+  MALLEE_MUX_TMUX_SOCKET: socket, TERM: 'xterm-256color' };
+const run = (cmd, ...args) => execFileSync(cmd, args, { cwd: home, env, input: '', encoding: 'utf8', timeout: 5000 }).trim();
+const tmux = (...args) => run('tmux', '-S', socket, ...args);
+async function until(check, message) {
+  for (let i = 0; i < 100; i++) {
+    if (check()) return;
+    await delay(20);
+  }
+  assert.fail(message);
+}
+try {
+  run('git', 'init', '-q');
+  run('git', '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'init', '--allow-empty');
+  for (const dir of ['.codex', 'config/opencode', '.pi/agent']) mkdirSync(join(home, dir), { recursive: true });
+  run(mallee, 'hooks', 'on');
+  const pane = tmux('-f', '/dev/null', 'new-session', '-dP', '-F', '#{pane_id}', '/bin/sh', '-c',
+    String.raw`while :; do printf '\033[2J\033[HAllow?\n❯ 1. Yes\n  2. No\nEnter to select · ↑/↓ to navigate · Esc to cancel\n\033]2;%s\a' "$frame"; read -r frame; done`);
+  const display = format => tmux('display', '-p', '-t', pane, format);
+  tmux('set', '-pt', pane, '@mallee_worktree', home);
+  process.env.TMUX = env.TMUX = socket + ',0,0';
+  process.env.TMUX_PANE = env.TMUX_PANE = pane;
+  delete process.env.MALLEE_MUX;
+  const command = JSON.parse(readFileSync(join(home, '.codex/hooks.json'))).hooks.PermissionRequest[0].hooks[0].command;
+  const plugin = await (await import(join(home, 'config/opencode/plugins/mallee-state.js'))).MalleeStatePlugin();
+  const pi = {};
+  (await import(join(home, '.pi/agent/extensions/mallee-state.ts'))).default({ on: (event, f) => pi[event] = f });
+  pi.agent_start();
+  await until(() => display('#{@mallee_state}') === 'busy', 'pi did not start');
+  const requests = {
+    codex: () => run('/bin/sh', '-c', command),
+    opencode: () => plugin.event({ event: { type: 'permission.asked' } }),
+    pi: () => pi.ui_prompt_start(),
+  };
+  const prompt = () => {
+    const id = JSON.parse(run(mallee, 'worktrees', '--json', '.', '--inbox'))[0].windows[0].inbox.prompt;
+    assert.ok(id);
+    return id;
+  };
+  for (const [agent, ask] of Object.entries(requests)) {
+    tmux('set', '-pt', pane, '@mallee_agent', agent);
+    const nextPrompt = async () => {
+      const nonce = display('#{@mallee_permission}');
+      await ask();
+      await until(() => display('#{@mallee_permission}') !== nonce, agent + ' reused an earlier approval');
+      return prompt();
+    };
+    const first = await nextPrompt();
+    tmux('send-keys', '-t', pane, agent, 'Enter');
+    await until(() => display('#{pane_title}') === agent, 'expected a repaint');
+    assert.equal(prompt(), first, agent + ' lost a pending question on redraw');
+    assert.notEqual(await nextPrompt(), first, agent + ' reused an earlier approval');
+    console.log('PASS', agent, 'stable through redraw, fresh on identical re-ask');
+  }
+} finally {
+  try { tmux('kill-server'); } finally { rmSync(home, { recursive: true, force: true }); }
+}

@@ -1,0 +1,244 @@
+import SwiftUI
+
+struct ChatView: View {
+    let chat: Chat
+    @State private var settingUp = false
+    @State private var editing = Machine()
+    @State private var port = "22"
+    @State private var forgetting = false
+    @State private var copied = false
+    @FocusState private var typing: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header.padding(.bottom, 8)
+            if chat.empty {
+                Welcome(chat: chat, suggestion: suggest, connect: configure)
+            } else {
+                ConversationView(chat: chat)
+            }
+            if chat.notice != nil || chat.interruptedSend != nil {
+                HStack {
+                    if let message = chat.notice {
+                        Text(message).font(.footnote)
+                    } else if case .accepted = chat.interruptedSend {
+                        Text("Delivery unconfirmed. Check the chat and Terminal before resending.").font(.footnote)
+                    } else {
+                        Text("Delivery uncertain. Check the chat before resending your draft.").font(.footnote)
+                    }
+                    if case .accepted = chat.interruptedSend {
+                        Button(action: chat.restoreAccepted) {
+                            Text("Restore").frame(minHeight: 44).contentShape(Rectangle())
+                        }
+                    }
+                    Spacer()
+                    if !chat.connected && !chat.connecting && chat.machine != nil {
+                        Button { chat.connect(new: chat.conversationGone) } label: {
+                            Text(chat.conversationGone ? "New chat" : "Retry").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                        }
+                    }
+                    Button {
+                        if chat.notice != nil { chat.notice = nil } else { chat.interruptedSend = nil }
+                    } label: {
+                        Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44).contentShape(Rectangle())
+                    }.accessibilityLabel("Dismiss")
+                }
+                .padding(.leading, 16)
+                .foregroundStyle(.secondary)
+            }
+            Composer(chat: chat, typing: $typing, configure: configure, newChat: newChat)
+        }
+        .background(Color(uiColor: .systemBackground))
+        .alert("Connect over SSH", isPresented: $settingUp) {
+            TextField("Host or Tailscale address", text: $editing.host).keyboardType(.URL).textInputAutocapitalization(.never)
+            TextField("User", text: $editing.user).textInputAutocapitalization(.never)
+            TextField("Port", text: $port).keyboardType(.numberPad)
+            TextField("Project (~/src/project)", text: $editing.project).textInputAutocapitalization(.never)
+            Button("Connect") {
+                editing.port = Int(port) ?? 0
+                if editing.valid { chat.connect(to: editing) }
+                else { chat.notice = "Enter a host, user and valid SSH port." }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Add this phone’s public key to ~/.ssh/authorized_keys on your machine. Copy it from the menu.")
+        }
+        .alert("Verify \(chat.verification?.host ?? "host")", isPresented: Binding(
+            get: { chat.verification != nil }, set: { _ in }
+        )) {
+            Button("Trust and connect") { chat.confirmHost() }
+            Button("Cancel", role: .cancel) { chat.suspend() }
+        } message: {
+            let key = chat.verification?.fingerprint ?? ""
+            Text("Check the SSH host fingerprint on the machine before trusting it.\n\n\(key.prefix(25))\n\(key.dropFirst(25))")
+        }
+        .alert("Forget this connection?", isPresented: $forgetting) {
+            Button("Forget", role: .destructive) { chat.forget() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Removes the saved host key and conversation address from this phone. The agent keeps running.")
+        }
+        .alert("SSH public key copied", isPresented: $copied) {
+            Button("OK") {}
+        } message: {
+            Text("Add the entire line, including restrict, to ~/.ssh/authorized_keys on the machine, then choose Connect over SSH.")
+        }
+    }
+
+    private var header: some View {
+        HStack {
+            Menu {
+                if let host = chat.machine?.host {
+                    Text(chat.connected ? "Connected to \(host)" : host)
+                    Button("Reconnect", systemImage: "arrow.clockwise") { chat.connect() }
+                }
+                Button("Connect over SSH", systemImage: "network", action: configure)
+                Button("Copy SSH public key", systemImage: "key") {
+                    Task {
+                        do {
+                            let key = try await Identity.key()
+                            UIPasteboard.general.string = Identity.authorizedKey(key.publicKey)
+                            copied = true
+                        } catch { chat.notice = error.localizedDescription }
+                    }
+                }
+                if chat.machine != nil {
+                    Button("Forget connection", systemImage: "trash", role: .destructive) { forgetting = true }
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Capsule().frame(width: 18, height: 2)
+                    Capsule().frame(width: 12, height: 2)
+                }
+                .frame(width: 44, height: 44).contentShape(Circle())
+                .glassEffect(.regular.interactive(), in: .circle)
+            }
+            .accessibilityLabel("Menu")
+            Spacer()
+            if !chat.empty {
+                let count = chat.machines.count + 1
+                let status = chat.connected ? (count == 1 ? "1 machine" : "\(count) machines") : "Offline"
+                HStack(spacing: 6) {
+                    Grove().frame(width: 24)
+                    Text("koala").font(.callout.weight(.semibold))
+                    if !typeSize.isAccessibilitySize {
+                        Text("· \(status)")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, 16).frame(minHeight: 44)
+                .glassEffect(.regular, in: .capsule)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("koala, \(status)")
+            }
+            Spacer()
+            Button(action: newChat) {
+                Image(systemName: "square.and.pencil").font(.system(size: 20))
+                    .frame(width: 44, height: 44).contentShape(Circle())
+                    .glassEffect(.regular.interactive(), in: .circle)
+            }.accessibilityLabel("New chat")
+        }
+        .foregroundStyle(.primary).buttonStyle(.plain)
+        .padding(.horizontal, 16).padding(.top, 4)
+    }
+
+    private func newChat() {
+        typing = false
+        if chat.machine == nil { configure() }
+        else { chat.connect(new: true) }
+    }
+
+    private func configure() {
+        typing = false
+        editing = chat.machine ?? Machine()
+        port = String(editing.port)
+        settingUp = true
+    }
+
+    private func suggest(_ text: String) {
+        chat.draft = text
+        typing = true
+    }
+}
+
+private struct Welcome: View {
+    let chat: Chat
+    let suggestion: (String) -> Void
+    let connect: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        GeometryReader { area in
+            ScrollView {
+                VStack(spacing: 0) {
+                    Grove(size: 80, animated: true).frame(width: 96, height: 96)
+                    Text(greeting).font(.title2.weight(.semibold)).padding(.top, 12)
+                    if chat.machine == nil && !chat.connecting {
+                        Button(action: connect) {
+                            Text("Connect to a machine").font(.subheadline).frame(minHeight: 44).contentShape(Rectangle())
+                        }
+                    } else {
+                        Text(summary).font(.subheadline).foregroundStyle(.secondary).padding(.top, 4)
+                    }
+                    let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 8))
+                    layout {
+                        pill("Where are we?", "scope")
+                        pill("Start an agent", "play.fill")
+                    }
+                    .padding(.top, chat.machine == nil ? 0 : 12)
+                    pill("Review PRs", "arrow.triangle.pull")
+                    HStack(spacing: 5) {
+                        Text("@").fontWeight(.semibold).padding(.horizontal, 5).padding(.vertical, 2)
+                            .background(Color(uiColor: .systemGray6), in: RoundedRectangle(cornerRadius: 5))
+                        Text("to mention an agent, machine or project").foregroundStyle(.secondary)
+                    }
+                    .font(.footnote).padding(.top, 6)
+                    .accessibilityElement(children: .combine)
+                }
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 20)
+                .padding(.top, typeSize.isAccessibilitySize ? 8 : area.size.height * 0.32)
+                .frame(maxWidth: .infinity)
+                .padding(.bottom, 12)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollDismissesKeyboard(.interactively)
+            .clipped()
+        }
+    }
+
+    private func pill(_ title: String, _ icon: String) -> some View {
+        Button { suggestion(title) } label: {
+            HStack(spacing: 6) {
+                Image(systemName: icon).font(.caption2)
+                Text(title).font(.system(size: pillSize, weight: .medium))
+            }
+            .padding(.horizontal, 12).padding(.vertical, 7)
+            .background(Color(uiColor: .systemGray6), in: Capsule())
+            .frame(minHeight: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+
+    @ScaledMetric(relativeTo: .subheadline) private var pillSize = 14.0
+
+    private var greeting: String {
+        switch Calendar.current.component(.hour, from: .now) {
+        case 5..<12: "Good morning"
+        case 12..<18: "Good afternoon"
+        default: "Good evening"
+        }
+    }
+
+    private var summary: String {
+        if let target = chat.connectingTo { return "Connecting to \(target.host)…" }
+        if !chat.connected { return "Not connected" }
+        let waiting = chat.windows.filter { $0.inbox?.question != nil }.count
+        let running = chat.windows.filter { $0.working && $0.inbox?.question == nil }.count
+        let first = waiting == 1 ? "One agent is waiting on you." : "\(waiting) agents are waiting on you."
+        let second = running == 1 ? "One is working." : running == 2 ? "Two are working." : "\(running) are working."
+        if waiting > 0 { return running > 0 ? first + " " + second : first }
+        if running > 0 { return running == 1 ? "One agent is working." : "\(running) agents are working." }
+        return "What should koala work on?"
+    }
+}

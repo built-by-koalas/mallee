@@ -112,6 +112,8 @@ Still stuck? [Open an issue](https://github.com/built-by-koalas/mallee/issues) w
 
 ## Going further
 
+The [iPhone app](ios/README.md) gives you one chat with koala over SSH. Build it from source for iOS 26.
+
 The [docs](docs/index.md) cover [how mallee works](docs/concepts.md), [worktrees and stacks](docs/worktrees.md), [review](docs/review.md), [jobs](docs/jobs.md), [other machines](docs/remote.md), [customizing](docs/customize.md), and every [key](docs/keys.md), [command](docs/commands.md) and [file](docs/files.md). They're also at [mllee.dev/docs](https://mllee.dev/docs/).
 
 ## Development

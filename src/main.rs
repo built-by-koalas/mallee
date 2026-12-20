@@ -1360,8 +1360,8 @@ impl App {
             return asks::reply(&d.pane, &row.agent, a, &asks::Reply::Choices(vec![n]));
         }
         if row.machine == "local" || row.pane.is_empty() { return Err("Refresh to find the agent's terminal".into()); }
+        let id = d.prompt.clone().ok_or("Open this conversation to answer")?;
         if !self.sending_choice.insert(row.key.clone()) { return Err("An answer is already on its way".into()); }
-        let id = asks::prompt_id(a, &row.agent);
         let (tx, root) = (self.session.tx.clone(), self.checkout().to_string_lossy().into_owned());
         thread::spawn(move || {
             // what its machine says it did, and which machine that is
@@ -1624,9 +1624,12 @@ impl App {
                     Ok(exe) => exe,
                     Err(e) => return self.session.note = e.to_string(),
                 };
-                if thread.is_none() && path == config_file("agent") {
+                if path == config_file("agent") {
                     let checkout = self.checkout().to_string_lossy().into_owned();
-                    return self.host(&["new-window", "-c", &checkout, "env", "MALLEE_START=koala", &exe.to_string_lossy()], &[]);
+                    let exe = exe.to_string_lossy();
+                    let mut command = vec!["new-window", "-c", &checkout, "env", "MALLEE_START=koala", &exe];
+                    if let Some(id) = thread.as_deref() { command.extend(["--thread", id]); }
+                    return self.host(&command, &[]);
                 }
                 let mut command = format!("exec {} --here", tmux::quote(&exe.to_string_lossy()));
                 if let Some(id) = thread { command.push_str(&format!(" --thread {}", tmux::quote(&id))); }
@@ -5642,7 +5645,7 @@ mallee [agent] [--here] [--model <m>] [--effort <e>] [--say <words>]  ·  mallee
                      mallee sub <start|wait|ask|answer|read|list|stop> …  ·  mallee thread <list|search|show|resume|why|fork> …  ·  mallee mcp  ·  mallee memory <list|add|rm|suggest> …  ·  mallee popup [list | new <name> | open <name>]  ·  mallee notes [list|read|write|patch|search|history|revert|comment] …  ·  mallee design [list|path|shot|comments|reply] …  ·  mallee agents [--json]  ·  mallee go <worktree>@<machine>  ·  mallee stop\n\
                      mallee context [connect [machine] | list [words…] | show machine key | open machine key | pull machine key --with-files | refresh | disconnect [machine]]\n\
                      mallee machine [list | add <name> <ssh-target> | check <name> | map <name> <folder> | unmap <name>]\n\
-                     mallee worktree rename [<worktree>] <display-name|--clear>  ·  mallee worktree new <branch> [--from <base>]  ·  mallee worktree prefix [<prefix> | --clear]  ·  mallee worktrees [--json] [<dir>]  ·  mallee connect [<dir>]  ·  mallee stack [show|new <name>|go <branch>|restack] [--json]  ·  mallee projects [--json]  ·  mallee env <show|up|down|rm|shell|host …> [-C <worktree>]\n\
+                     mallee worktree rename [<worktree>] <display-name|--clear>  ·  mallee worktree new <branch> [--from <base>]  ·  mallee worktree prefix [<prefix> | --clear]  ·  mallee worktrees [--json] [<dir>]  ·  mallee connect [<dir> | --koala [--new]]  ·  mallee stack [show|new <name>|go <branch>|restack] [--json]  ·  mallee projects [--json]  ·  mallee env <show|up|down|rm|shell|host …> [-C <worktree>]\n\
                      mallee review <verb> [args…]  ·  code review (mallee review help)\n\n\
                      mallee keeps its own worktrees, projects, and other machines' mallee, reached over ssh.\n\
                      mallee dash is the platform: every agent in every worktree on every machine,\n\
@@ -5862,21 +5865,27 @@ fn shell_style(host: &mut Command, layout: &tui::Layout) {
                ";", "set", "-gwq", "pane-scrollbars", "on"]);
 }
 
-/// Give a bare terminal a host for tabs and splits. Keep the agent socket independent
-/// so closing the last UI pane doesn't take the worktree's agents with it.
 /// koala's home, made ready: a folder of its own, its instructions there for whichever agent reads them,
 /// and the repository mallee was run in, so work said without a place is done there.
-fn koala_home(repo: &Path) -> Result<PathBuf, String> {
+fn enter_koala() -> Result<PathBuf, String> {
+    use std::io::Write;
+    let repo = PathBuf::from(sub::root()?);
     let dir = config_file("agent");
-    let mut text = include_str!("agent/AGENTS.md").to_string();
-    text.push_str(&format!("\n## Where the person is\nThey opened Mallee in `{}`. Work they ask for without naming a place is in that repository: `cd` there before `mallee sub start`.\n", repo.display()));
-    std::fs::create_dir_all(&dir)
-        .and_then(|_| std::fs::write(dir.join("AGENTS.md"), text))
-        .and_then(|_| std::fs::write(dir.join("CLAUDE.md"), include_str!("agent/CLAUDE.md")))
-        .map_err(|e| format!("{}: {e}", dir.display()))?;
-    Ok(dir)
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    // The phone and terminal share this directory. Never expose a partial file to a starting agent.
+    for (name, text) in [("AGENTS.md", include_str!("agent/AGENTS.md")), ("CLAUDE.md", include_str!("agent/CLAUDE.md"))] {
+        let file = dir.join(name);
+        if std::fs::read_to_string(&file).is_ok_and(|old| old == text) { continue; }
+        let mut tmp = tempfile::NamedTempFile::new_in(&dir).map_err(|e| e.to_string())?;
+        tmp.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+        tmp.persist(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    }
+    std::env::set_current_dir(&dir).map_err(|e| format!("mallee: koala's home: {e}"))?;
+    Ok(repo)
 }
 
+/// Give a bare terminal a host for tabs and splits. Keep the agent socket independent
+/// so closing the last UI pane doesn't take the worktree's agents with it.
 fn standalone_host(args: &[String]) -> Result<bool, String> {
     // in your own tmux too: mallee's host opens inside its pane, its tabs and keys apart from yours.
     // Not inside a mallee host already, nor when told to start right here (MALLEE_START=here).
@@ -6053,6 +6062,10 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     if all.first().is_some_and(|a| a == "connect") {
+        if all.get(1).is_some_and(|a| a == "--koala") {
+            return mallee::serve::run_with_project(&all[2..], Some(enter_koala()?));
+        }
+        if all.len() > 2 { return Err("mallee connect [<dir> | --koala [--new]]".into()); }
         // this repository's worktrees and agents as one stream, for another machine's mallee
         return alone::connect(&alone::home_dir(all.get(1).map_or(".", |d| d.as_str())));
     }
@@ -6110,18 +6123,18 @@ fn run() -> Result<(), String> {
     trace("hooks");
     // the screen at once, the mallee on it while the session opens (its agent's pane found, git asked)
     // koala first: plain `mallee` opens koala's home; the folder it was run in is kept, its work shown there
-    let koala_first = std::env::var("MALLEE_START").as_deref() != Ok("here");
-    let opened_in = if koala_first && !(args.here || args.dash || args.agent.is_some() || args.thread.is_some() || args.new || args.say.is_some()) {
-        let repo = PathBuf::from(sub::root()?);
-        let home = koala_home(&repo)?;
-        std::env::set_current_dir(&home).map_err(|e| format!("mallee: koala's home: {e}"))?;
-        Some(repo)
+    let start = std::env::var("MALLEE_START");
+    let koala_first = start.as_deref() != Ok("here");
+    let local_thread = args.thread.is_some() && start.as_deref() != Ok("koala");
+    let opened_in = if koala_first && !(args.here || args.dash || args.agent.is_some() || local_thread || args.new || args.say.is_some()) {
+        Some(enter_koala()?)
     } else {
         None
     };
     let mut terminal = ratatui::init();
     let open = mallee::Open { agent: args.agent.clone(), model: args.model.clone(), effort: args.effort.clone(), new: args.new || args.thread.is_some() };
-    let opening = thread::spawn(move || mallee::Session::open(open));
+    let project = opened_in.clone();
+    let opening = thread::spawn(move || mallee::Session::open_in_project(open, project));
     while !opening.is_finished() {
         let _ = terminal.draw(|f| view::loading_screen(f, "opening"));
         thread::sleep(Duration::from_millis(40));
@@ -6416,12 +6429,13 @@ fn run() -> Result<(), String> {
         use std::os::unix::process::CommandExt;
         let exe = mallee::executable().map_err(|e| e.to_string())?;
         let mut cmd = Command::new(exe);
-        if thread.is_none() && path == config_file("agent") {
-            return Err(cmd.current_dir(app.checkout()).env("MALLEE_START", "koala").exec().to_string());
+        if path == config_file("agent") {
+            cmd.current_dir(app.checkout()).env("MALLEE_START", "koala");
+        } else {
+            cmd.current_dir(path).arg("--here");
         }
-        cmd.arg("--here");
         if let Some(id) = thread { cmd.args(["--thread", &id]); }
-        return Err(cmd.current_dir(path).exec().to_string());
+        return Err(cmd.exec().to_string());
     }
     result
 }

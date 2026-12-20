@@ -33,13 +33,51 @@ pub struct Pane {
     pub terminal: Option<crate::terminal_link::Shell>,
     /// the worktree a sub was given as its own, "" for one in its parent's
     pub worktree: String,
+    pub machine: String,
+    pub since: Option<u64>,
 }
 
 impl Pane {
     /// Another mallee, still running, follows it: it is that mallee's, not joined by itself.
     pub fn followed_elsewhere(&self) -> bool {
-        let me = std::process::id().to_string();
-        !self.follower.is_empty() && self.follower != me && std::process::Command::new("kill").args(["-0", &self.follower]).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
+        followed_elsewhere(&self.follower)
+    }
+}
+
+fn followed_elsewhere(pid: &str) -> bool {
+    !pid.is_empty() && pid != std::process::id().to_string() && std::process::Command::new("kill").args(["-0", pid]).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
+}
+
+// Serialize the read and write of the follower tag across processes, including SSH clients.
+fn follower_lock() -> std::io::Result<std::fs::File> {
+    let path = crate::config_file("followers.lock");
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    let file = std::fs::File::options().write(true).create(true).truncate(false).open(path)?;
+    file.lock()?;
+    Ok(file)
+}
+
+pub(crate) fn claim(pane: &str, project: Option<&std::path::Path>) -> Result<bool, String> {
+    if project.is_none() && matches!(under(), Mux::Rex | Mux::Ghostty) { return Ok(true); }
+    let _lock = follower_lock().map_err(|e| format!("Claim agent: {e}"))?;
+    if followed_elsewhere(&tagged(pane, "follower")) { return Ok(false); }
+    if let Some(dir) = project {
+        let old = tagged(pane, "koala_project");
+        if !old.is_empty() && std::path::Path::new(&old) != dir { return Ok(false); }
+        if old.is_empty() {
+            tag(pane, "koala_project", &dir.to_string_lossy());
+            if std::path::Path::new(&tagged(pane, "koala_project")) != dir { return Err("Could not identify the agent's project.".into()); }
+        }
+    }
+    let me = std::process::id().to_string();
+    tag(pane, "follower", &me);
+    if tagged(pane, "follower") != me { return Err("Could not claim the agent's pane.".into()); }
+    Ok(true)
+}
+
+pub(crate) fn release(pane: &str) {
+    if !pane.is_empty() && let Ok(_lock) = follower_lock() && tagged(pane, "follower") == std::process::id().to_string() {
+        untag(pane, "follower");
     }
 }
 
@@ -190,7 +228,7 @@ pub fn panes(root: &str) -> Vec<Pane> {
 /// The agents' terminals of every worktree.
 pub fn all_panes() -> Vec<Pane> {
     let mux = under();
-    let names = ["agent", "conv", "state", "parent", "follower", "session", "space", "worktree", "started"].map(key);
+    let names = ["agent", "conv", "state", "parent", "follower", "session", "space", "worktree", "started", "machine", "since"].map(key);
     let keys: Vec<&str> = names.iter().map(String::as_str).collect();
     // mallee's are labelled mallee=1; tmux's are every pane (its panes from before, and mallee's
     // agents' windows, carry no such label), and cheap to list
@@ -227,6 +265,8 @@ pub fn all_panes() -> Vec<Pane> {
                 agent_session: terminal.as_ref().map_or_else(|| l(5), |sh| sh.session.clone()),
                 terminal,
                 worktree: l(7),
+                machine: l(9),
+                since: l(10).parse().ok(),
                 id: p.id,
             })
         })

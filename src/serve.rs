@@ -6,20 +6,22 @@
 //! repository's conversations, every agent's, the newest first), open {id, hand?} (one of them taken up:
 //! joined, resumed, or with hand handed to the agent in hand), reconnect {id, pane} (join only),
 //! attach {pane, group, id?} (a live terminal
-//! selected from a fresh local session), answer {question?, n: [..]} (final
-//! choices) or {question, text} (a written reply), quit. Echoing state.asks guards against stale replies.
+//! selected from a fresh local session), answer {question, n: [..]} (final
+//! choices) or {question, text, ticked?} (a written reply), quit. Echoing state.asks guards against stale replies.
 //! Out, one a line: an answer `{"id":1,"result":…}` or `{"id":1,"error":"…"}`, and events as the session
 //! changes: `{"event":"turn","turn":{…}}` (a turn new or changed, the earlier ones first), `{"event":"reset","count":n}`
 //! (replace the current history with the next n turns as one batch), `{"event":"state",…}`
 //! (whether it works, what it asks, writes and does, the conversation it follows), `{"event":"note","text":…}`, `{"event":"recap",…}`.
 
-use std::io::{BufRead, BufWriter, Write};
+use std::io::{self, BufRead, Write};
+use std::os::fd::AsFd;
+use std::sync::mpsc;
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::types::Turn;
+use crate::types::{Asks, Turn};
 use crate::{Msg, Open, Session, recap};
 
 /// What a request asks, read off its line.
@@ -38,6 +40,27 @@ struct Answer<T> {
     result: T,
 }
 
+#[derive(Debug)]
+enum Refusal {
+    Gone,
+    Occupied,
+    Message(String),
+}
+
+impl<T: Into<String>> From<T> for Refusal {
+    fn from(message: T) -> Self { Self::Message(message.into()) }
+}
+
+impl Refusal {
+    fn reply(self, id: Value) -> Value {
+        match self {
+            Self::Gone => json!({"id": id, "code": "gone", "error": "The saved agent is no longer available in that pane."}),
+            Self::Occupied => json!({"id": id, "code": "occupied", "error": "This chat is open on another connection. Retry after it disconnects."}),
+            Self::Message(error) => json!({"id": id, "error": error}),
+        }
+    }
+}
+
 #[derive(serde::Serialize)]
 #[serde(tag = "event", rename = "turn")]
 struct TurnEvent<'a> {
@@ -46,14 +69,80 @@ struct TurnEvent<'a> {
     before: Option<bool>,
 }
 
+// The writer owns a separate fd, never the global stdout lock (which Rust flushes on exit).
+// The session can prepare one line while the last is writing. Waiting for space or the final
+// flush must never extend the heartbeat deadline, even if SSH leaves the pipe open forever.
+struct Output {
+    line: Vec<u8>,
+    send: mpsc::SyncSender<Vec<u8>>,
+    ready: mpsc::Receiver<Vec<u8>>,
+    timeout: Option<Duration>,
+    deadline: Option<Instant>,
+}
+
+impl Output {
+    fn new(mut sink: impl Write + Send + 'static, s: &Session, heartbeat: Duration) -> Self {
+        let session = s.tx.clone();
+        let timeout = s.koala_project.as_ref().map(|_| heartbeat);
+        let (send, lines) = mpsc::sync_channel::<Vec<u8>>(1);
+        let (done, ready) = mpsc::sync_channel(1);
+        done.send(Vec::new()).unwrap();
+        thread::spawn(move || {
+            for mut line in lines {
+                if sink.write_all(&line).and_then(|()| sink.flush()).is_err() {
+                    let _ = session.send(Msg::Request(None));
+                    break;
+                }
+                line.clear();
+                if done.send(line).is_err() { break; }
+            }
+        });
+        Self { line: Vec::new(), send, ready, timeout, deadline: None }
+    }
+
+    fn completed(&self) -> io::Result<Vec<u8>> {
+        let Some(timeout) = self.timeout else {
+            return self.ready.recv().map_err(|_| io::ErrorKind::BrokenPipe.into());
+        };
+        let wait = match self.deadline {
+            Some(at) => at.checked_duration_since(Instant::now()).ok_or(io::ErrorKind::TimedOut)?,
+            None => timeout,
+        };
+        self.ready.recv_timeout(wait).map_err(|e| match e {
+            mpsc::RecvTimeoutError::Timeout => io::ErrorKind::TimedOut.into(),
+            mpsc::RecvTimeoutError::Disconnected => io::ErrorKind::BrokenPipe.into(),
+        })
+    }
+}
+
+impl Write for Output {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.line.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let spare = self.completed()?;
+        self.send.send(std::mem::replace(&mut self.line, spare)).map_err(|_| io::ErrorKind::BrokenPipe.into())
+    }
+}
+
 pub fn run(args: &[String]) -> Result<(), String> {
+    run_with_project(args, None)
+}
+
+pub fn run_with_project(args: &[String], project: Option<std::path::PathBuf>) -> Result<(), String> {
     crate::mux::missing()?;
+    let machines = if project.is_some() {
+        mallee_machines::Store::mallee().all().unwrap_or_default().into_iter().filter(|m| m.name != "local").map(|m| m.name).collect()
+    } else { Vec::new() };
     // mallee's hooks say when the agent works; put in where they are not
     let _ = crate::hooks::ensure();
     let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let open = Open { agent: flag("--agent"), model: flag("--model"), effort: flag("--effort"), new: args.iter().any(|a| a == "--new") };
     let fresh = open.new;
-    let mut s = Session::open_with_pickers(open, false)?;
+    let stdout = std::io::stdout().as_fd().try_clone_to_owned().map_err(|e| e.to_string())?;
+    let mut s = Session::open_with_pickers(open, false, project.clone())?;
     let tx = s.tx.clone();
     thread::spawn(move || {
         for line in std::io::stdin().lock().lines().map_while(Result::ok) {
@@ -63,14 +152,57 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
         let _ = tx.send(Msg::Request(None));
     });
-    let mut out = BufWriter::new(std::io::stdout().lock());
+    let out = Output::new(std::fs::File::from(stdout), &s, Duration::from_secs(45));
+    let hello = project.as_ref().map(|_| greeting(machines, crate::alone::projects(&crate::config_file("projects"))));
+    let inbox = project.map(|dir| {
+        let tx = s.tx.clone();
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let reader = thread::spawn(move || {
+            let wait = |d| matches!(stopped.recv_timeout(d), Err(std::sync::mpsc::RecvTimeoutError::Timeout));
+            if let Err(e) = crate::alone::snapshots(&dir.to_string_lossy(), |line| tx.send(Msg::Snapshot(line.into())).is_ok(), wait) {
+                let _ = tx.send(Msg::Failed(e));
+            }
+        });
+        (stop, reader)
+    });
+    let result = stream(&mut s, out, hello, fresh);
+    // the agent keeps running, as when mallee's screen quits; tmux's client let go of as a client asks
+    s.unfollow();
+    crate::mux::release(&s.pane());
+    if let Some((stop, reader)) = inbox {
+        drop(stop);
+        let _ = reader.join();
+    }
+    mallee_mux::tmux::let_go();
+    match result {
+        Err(e) if !matches!(e.kind(), io::ErrorKind::BrokenPipe | io::ErrorKind::TimedOut) => Err(e.to_string()),
+        _ => Ok(()),
+    }
+}
+
+fn greeting(machines: Vec<String>, projects: Vec<String>) -> Value {
+    json!({"connect": crate::alone::CONNECT, "koala": 1, "machines": machines, "projects": projects})
+}
+
+fn opened(s: &Session) -> Value {
+    json!({"event": "opened", "root": s.root, "branch": s.branch, "agent": s.agent, "model": s.model, "pane": s.pane()})
+}
+
+fn stream(s: &mut Session, mut out: Output, hello: Option<Value>, fresh: bool) -> io::Result<()> {
     let mut said = Said::default();
-    say(&mut out, &json!({"event": "opened", "root": s.root, "branch": s.branch, "agent": s.agent, "model": s.model, "pane": s.pane()}));
+    if let Some(hello) = hello { say(&mut out, &hello)?; }
+    say(&mut out, &opened(s))?;
     let mut watching = false;
     let mut next = None;
-    loop {
+    'session: loop {
         // Drain a batch up to the next request. Its answer must include all earlier events.
         while let Some(msg) = next.take().or_else(|| s.rx.try_recv().ok()) {
+            if out.deadline.is_some_and(|at| Instant::now() >= at) { break 'session; }
+            if let Msg::Snapshot(line) = msg {
+                writeln!(out, "{line}")?;
+                out.flush()?;
+                continue;
+            }
             if matches!(msg, Msg::Request(_)) {
                 next = Some(msg);
                 break;
@@ -82,20 +214,21 @@ pub fn run(args: &[String]) -> Result<(), String> {
             };
             if let Some(e) = failure {
                 let disconnected = e == crate::session::CODEX_LOCKED || (s.home() && matches!(msg, Msg::Started(_)));
-                say(&mut out, &json!({"event": "send_failed", "error": e, "disconnected": disconnected}));
+                say(&mut out, &json!({"event": "send_failed", "error": e, "disconnected": disconnected}))?;
             }
-            if let Some(Msg::Recap(kind, Some(text))) = said.take(&mut s, msg) {
-                say(&mut out, &json!({"event": "recap", "kind": format!("{kind:?}").to_lowercase(), "text": text}));
+            if let Some(Msg::Recap(kind, Some(text))) = said.take(s, msg) {
+                say(&mut out, &json!({"event": "recap", "kind": format!("{kind:?}").to_lowercase(), "text": text}))?;
             }
         }
         let checked = Instant::now();
+        if out.deadline.is_some_and(|at| checked >= at) { break; }
         s.settle();
         if std::mem::take(&mut s.dirty) {
             if !watching && !s.home() {
                 s.watch(false);
                 watching = true;
             }
-            said.tell(&s, &mut out);
+            said.tell(s, &mut out)?;
         }
         match next.take() {
             Some(Msg::Request(None)) => break,
@@ -103,44 +236,75 @@ pub fn run(args: &[String]) -> Result<(), String> {
             Some(Msg::Request(Some(line))) => {
                 match serde_json::from_str::<Request>(&line) {
                     Ok(r) if r.method == "quit" => {
-                        say(&mut out, &Answer { id: r.id, result: true });
+                        say(&mut out, &Answer { id: r.id, result: true })?;
                         break;
+                    }
+                    // Opt in on the first ping. A phone that loses its network may never close stdin.
+                    Ok(r) if let Some(timeout) = out.timeout && r.method == "ping" => {
+                        out.deadline = Some(Instant::now() + timeout);
+                        say(&mut out, &Answer { id: r.id, result: true })?;
                     }
                     Ok(r) if r.method == "turns" => {
                         let result: Vec<_> = s.before.iter().chain(s.live.values().map(|t| &**t)).collect();
-                        say(&mut out, &Answer { id: r.id, result });
+                        say(&mut out, &Answer { id: r.id, result })?;
                     }
                     Ok(r) => {
                         s.dirty = true;
                         let result = if matches!(r.method.as_str(), "attach" | "reconnect") && !fresh {
-                            Err(format!("{} needs serve --new", r.method))
-                        } else { ask(&mut s, &r.method, &r.params) };
+                            Err(format!("{} needs serve --new", r.method).into())
+                        } else if let Some(dir) = &s.koala_project && r.method == "inbox-answer" {
+                            inbox_answer(dir, &r.params).map_err(Refusal::from)
+                        } else { ask(s, &r.method, &r.params) };
                         match result {
-                            Ok(result) => say(&mut out, &Answer { id: r.id, result }),
-                            Err(e) => say(&mut out, &json!({"id": r.id, "error": e})),
+                            Ok(result) => say(&mut out, &Answer { id: r.id, result })?,
+                            Err(e) => say(&mut out, &e.reply(r.id))?,
                         }
                     }
-                    Err(e) => say(&mut out, &json!({"id": null, "error": format!("not a request: {e}")})),
+                    Err(e) => say(&mut out, &json!({"id": null, "error": format!("not a request: {e}")}))?,
                 }
             }
-            _ => next = match s.next_settle(checked) {
+            _ => next = match s.next_settle(checked).into_iter().chain(out.deadline).min() {
                 Some(at) => s.rx.recv_timeout(at.saturating_duration_since(Instant::now())).ok(),
                 None => s.rx.recv().ok(),
             },
         }
     }
-    // the agent keeps running, as when mallee's screen quits; tmux's client let go of as a client asks
-    s.unfollow();
-    mallee_mux::tmux::let_go();
+    out.completed()?;
     Ok(())
 }
 
-fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+fn inbox_answer(dir: &std::path::Path, p: &Value) -> Result<Value, String> {
+    let field = |key: &str| p[key].as_str().map(str::to_owned).ok_or_else(|| format!("Missing {key}"));
+    let n = p["n"].as_u64().ok_or("Choose a numbered option")?;
+    crate::alone::run(&["inbox-answer".into(), dir.to_string_lossy().into_owned(), field("worktree")?,
+        field("pane")?, field("prompt")?, n.to_string()]).map(Value::String)
+}
+
+fn read_answer(mut question: Asks, agent: &str, p: &Value) -> Result<(Asks, crate::asks::Reply), String> {
+    use crate::asks::{Reply, describe};
+    if !p["question"].is_object() { return Err("Echo the displayed question before answering.".into()); }
+    let reply = Reply::read(p, &describe(&question, agent))?;
+    if let Some(ticks) = p.get("ticked") {
+        let ticks: Vec<bool> = serde_json::from_value(ticks.clone()).map_err(|_| "Invalid checkboxes")?;
+        if !matches!(reply, Reply::Words(_)) || question.ticked.is_empty()
+            || ticks.len() != question.ticked.len() || ticks.len() != question.options.len()
+        {
+            return Err("Check the question and its choices before writing in an answer.".into());
+        }
+        question.ticked = ticks;
+    }
+    Ok((question, reply))
+}
+
+fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
     let text = |k: &str| p[k].as_str().filter(|t| !t.trim().is_empty());
     if matches!(method, "say" | "shared_say" | "answer" | "interrupt" | "mode" | "model") {
         s.target().check_input()?;
     }
     match method {
+        "open" | "attach" if s.koala_project.is_some() => {
+            return Err("Use reconnect with the saved koala conversation and pane.".into());
+        }
         "attach" => {
             let group = p["group"].as_u64().and_then(|g| u32::try_from(g).ok()).ok_or("attach needs a foreground process")?;
             s.attach_terminal(text("pane").ok_or("attach needs a terminal")?, group, text("id"))?;
@@ -164,6 +328,10 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "interrupt" if s.withdraw_prompt() => return Ok(json!({"withdrawn": true})),
         "interrupt" => s.interrupt(),
         "mode" => s.take_mode(text("mode").ok_or("mode: no mode")?),
+        "model" if s.koala_project.is_some() && s.home() && s.starting.is_none() && s.conv.is_none() => {
+            s.model = text("model").ok_or("model: no model")?.into();
+            if let Some(effort) = text("effort") { s.effort = effort.into(); }
+        }
         "model" => s.switch_model(text("model").ok_or("model: no model")?, text("effort")),
         "hand" => s.hand(text("agent").ok_or("hand: no agent")?, text("model"), text("effort")),
         // the thread carried on by a new conversation (another agent, or the same), all of it or its first `keep` turns
@@ -182,24 +350,28 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             return Ok(Value::Array(heads));
         }
         "answer" => {
-            let a = s.state.asks.as_ref().ok_or("The agent is no longer asking")?;
-            let reply = crate::asks::Reply::read(p, &crate::asks::describe(a, &s.agent))?;
-            s.reply(&reply)?;
+            let a = s.state.asks.clone().ok_or("The agent is no longer asking")?;
+            let (expected, reply) = read_answer(a, &s.agent, p)?;
+            s.reply(&expected, &reply)?;
         }
         "open" | "reconnect" => {
             let id = text("id").ok_or("open: no id")?;
             let root = s.root.to_string_lossy().into_owned();
-            let c = crate::readers::list_all(std::slice::from_ref(&root)).into_iter().find(|c| c.id == id).ok_or_else(|| format!("open: no thread {id} here (threads lists them)"))?;
-            let panes = crate::mux::panes(&root);
+            let c = crate::readers::list_all(std::slice::from_ref(&root)).into_iter().find(|c| c.id == id)
+                .ok_or_else(|| if method == "reconnect" { Refusal::Gone } else { format!("open: no thread {id} here (threads lists them)").into() })?;
+            let panes = Session::project_panes(&root, s.koala_project.as_deref());
             let h = crate::session::head(c, &panes);
             if method == "reconnect" {
                 // Restoring a tab may only observe the exact existing agent. Never launch or hand off.
                 let pane = text("pane").ok_or("reconnect: no pane")?;
                 if !s.home() || s.starting.is_some() || h.agent != s.agent || h.pane != pane
-                    || !panes.iter().any(|p| p.id == pane && p.parent.is_empty() && !p.followed_elsewhere())
+                    || !panes.iter().any(|p| p.id == pane && p.parent.is_empty())
                     || !crate::mux::alive(pane)
                 {
-                    return Err("The saved agent is no longer available in that pane.".into());
+                    return Err(Refusal::Gone);
+                }
+                if panes.iter().any(|p| p.id == pane && p.watched) || !crate::mux::claim(pane, s.koala_project.as_deref())? {
+                    return Err(Refusal::Occupied);
                 }
                 s.retarget(h.pane.clone());
                 s.found(h);
@@ -207,7 +379,7 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 s.take_up(h, p["hand"].as_bool().unwrap_or(false));
             }
         }
-        other => return Err(format!("no method {other}")),
+        other => return Err(format!("no method {other}").into()),
     }
     Ok(json!(true))
 }
@@ -221,6 +393,7 @@ fn state(s: &Session) -> Value {
         "busy": s.busy, "stopping": s.stopping.is_some(), "interrupted": s.stopped.is_some(), "background": s.state.background,
         "starting": s.starting.is_some(), "recapping": s.recapping, "asks": asks, "sign_in": s.state.sign_in,
         "writing": s.state.live.writing, "doing": s.state.live.doing, "pending": s.pending,
+        "unconfirmed": !s.busy && s.unconfirmed(),
     })
 }
 
@@ -244,7 +417,7 @@ impl Said {
         })
     }
 
-    fn tell(&mut self, s: &Session, out: &mut impl Write) {
+    fn tell(&mut self, s: &Session, out: &mut impl Write) -> io::Result<()> {
         // another conversation, or what came before it changed (a handoff, one taken up, the earlier ones
         // read): `reset`, and all of it told afresh, so an interface never keeps another's turns
         let conv = s.conv.as_ref().map_or(String::new(), |c| c.id.clone());
@@ -253,20 +426,20 @@ impl Said {
         let initial = !self.sent && !conv.is_empty() && !s.live.is_empty();
         if initial || conv != self.conv || before != self.before || (self.sent && s.live.is_empty() && s.before.is_empty()) {
             if self.sent || initial {
-                say(out, &json!({"event": "reset", "count": s.before.len() + s.live.len()}));
+                say(out, &json!({"event": "reset", "count": s.before.len() + s.live.len()}))?;
             }
             self.conv = conv;
             self.before = before;
             for t in &s.before {
-                say(out, &TurnEvent { turn: t, before: Some(true) });
+                say(out, &TurnEvent { turn: t, before: Some(true) })?;
             }
             for t in s.live.values().map(|t| &**t) {
-                say(out, &TurnEvent { turn: t, before: None });
+                say(out, &TurnEvent { turn: t, before: None })?;
             }
         } else {
             for (n, old) in &self.previous {
                 if let Some(t) = s.live.get(n) && old.as_deref() != Some(t) {
-                    say(out, &TurnEvent { turn: t, before: None });
+                    say(out, &TurnEvent { turn: t, before: None })?;
                 }
             }
         }
@@ -274,26 +447,164 @@ impl Said {
         self.sent = !s.live.is_empty() || !s.before.is_empty();
         let now = state(s);
         if now != self.state {
-            say(out, &now);
+            say(out, &now)?;
             self.state = now;
         }
         if s.note != self.note {
-            say(out, &json!({"event": "note", "text": s.note}));
+            say(out, &json!({"event": "note", "text": s.note}))?;
             self.note = s.note.clone();
         }
+        Ok(())
     }
 }
 
-fn say(out: &mut impl Write, v: &impl serde::Serialize) {
-    let _ = serde_json::to_writer(&mut *out, v);
-    let _ = writeln!(out);
-    let _ = out.flush();
+fn say(out: &mut impl Write, v: &impl serde::Serialize) -> io::Result<()> {
+    serde_json::to_writer(&mut *out, v)?;
+    writeln!(out)?;
+    out.flush()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc;
+
+    #[test]
+    fn choosing_effort_before_the_first_message_only_updates_the_launch_settings() {
+        for agent in ["opencode", "claude"] {
+            let (tx, rx) = mpsc::channel();
+            let mut s = Session::new("/agent".into(), agent.into(), Default::default(), tx, rx);
+            s.koala_project = Some("/project".into());
+            ask(&mut s, "model", &json!({"model":"opus","effort":"high"})).unwrap();
+            assert_eq!((&*s.model, &*s.effort), ("opus", "high"));
+            assert!(s.home() && s.starting.is_none() && s.note.is_empty());
+        }
+    }
+
+    #[test]
+    fn phone_wire_fixture() {
+        use crate::places::{Window, Worktree};
+        let (tx, rx) = mpsc::channel();
+        let mut s = Session::new("/agent".into(), "claude".into(), Default::default(), tx, rx);
+        s.target.lock().unwrap().pane = "%2".into();
+        s.conv = Some(crate::readers::Conversation { id: "chat".into(), ..Default::default() });
+        s.model = "opus".into();
+        s.effort = "medium".into();
+        s.before.push(Turn { n: 1, kind: "asked".into(), text: "Earlier".into(), ..Default::default() });
+        s.live.insert(1, Box::new(Turn { n: 1, kind: "said".into(), text: "Ready 🐨".into(), ..Default::default() }));
+        s.state.asks = Some(Asks { text: "Which build?".into(), options: vec!["Debug".into(), "Release".into()],
+            ticked: vec![true, false], tabs: vec![("Build".into(), false)], ..Default::default() });
+        s.state.live.writing = "Checking".into();
+        let window = Window { agent: "claude".into(), pane: "%7".into(), since: Some(120), working: true,
+            inbox: Some(serde_json::from_value(json!({"said":"", "doing":"Testing", "sign_in":false, "question":"Continue?",
+                "prompt":"nonce", "options":["Yes","No"], "notes":[], "own":""})).unwrap()), ..Default::default() };
+        let mut out = Vec::new();
+        say(&mut out, &greeting(vec!["lab".into()], vec!["/shop".into()])).unwrap();
+        say(&mut out, &opened(&s)).unwrap();
+        Said::default().tell(&s, &mut out).unwrap();
+        say(&mut out, &[Worktree { name:"shop".into(), windows:vec![window], ..Default::default() }]).unwrap();
+        say(&mut out, &Refusal::Occupied.reply(json!(3))).unwrap();
+        say(&mut out, &Refusal::Gone.reply(json!(4))).unwrap();
+        let fixture = "ios/MalleeTests/koala.jsonl";
+        if std::env::var("UPDATE_PHONE_FIXTURE").as_deref() == Ok("1") {
+            std::fs::write(fixture, &out).unwrap();
+        }
+        assert_eq!(String::from_utf8(out).unwrap(), std::fs::read_to_string(fixture).unwrap());
+    }
+
+    #[test]
+    fn slow_desktop_writes_do_not_expire_like_a_phone() {
+        struct Slow;
+        impl Write for Slow {
+            fn write(&mut self, line: &[u8]) -> io::Result<usize> {
+                thread::sleep(Duration::from_millis(25));
+                Ok(line.len())
+            }
+            fn flush(&mut self) -> io::Result<()> { Ok(()) }
+        }
+        let (tx, rx) = mpsc::channel();
+        let mut s = Session::new("/x".into(), "claude".into(), Default::default(), tx.clone(), rx);
+        let out = Output::new(Slow, &s, Duration::from_millis(5));
+        tx.send(Msg::Request(None)).unwrap();
+        stream(&mut s, out, None, true).unwrap();
+    }
+
+    #[test]
+    fn heartbeat_expires_while_the_writer_and_next_snapshot_are_blocked() {
+        struct Stalled(mpsc::Sender<()>, mpsc::Receiver<()>);
+        impl Write for Stalled {
+            fn write(&mut self, line: &[u8]) -> io::Result<usize> {
+                let row: Value = serde_json::from_slice(line).unwrap();
+                if row == json!({"id":9,"result":true}) {
+                    self.0.send(()).unwrap();
+                    let _ = self.1.recv_timeout(Duration::from_secs(3));
+                }
+                Ok(line.len())
+            }
+            fn flush(&mut self) -> io::Result<()> { Ok(()) }
+        }
+        let (tx, rx) = mpsc::channel();
+        let mut s = Session::new("/x".into(), "claude".into(), Default::default(), tx.clone(), rx);
+        s.koala_project = Some("/x".into());
+        let (blocked, started) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let timeout = Duration::from_millis(75);
+        let out = Output::new(Stalled(blocked, wait), &s, timeout);
+        tx.send(Msg::Request(Some(json!({"id":9,"method":"ping"}).to_string()))).unwrap();
+        tx.send(Msg::Snapshot("[]".into())).unwrap();
+        tx.send(Msg::Request(None)).unwrap();
+        let start = Instant::now();
+        let result = stream(&mut s, out, None, true);
+        drop(release);
+        assert!(started.try_recv().is_ok());
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!((timeout..Duration::from_secs(2)).contains(&start.elapsed()));
+    }
+
+    #[test]
+    fn serve_requires_the_displayed_question_even_for_a_single_choice() {
+        let a = Asks { text: "Allow?".into(), options: vec!["Allow".into(), "Deny".into()], ..Default::default() };
+        for p in [json!({"n":[1]}), json!({"text":"yes"}), json!({"n":[1],"question":null})] {
+            assert!(read_answer(a.clone(), "claude", &p).is_err(), "{p}");
+        }
+        let p = json!({"n":[2], "question":crate::asks::describe(&a, "claude")});
+        assert_eq!(read_answer(a, "claude", &p).unwrap().1, crate::asks::Reply::Choices(vec![2]));
+    }
+
+    #[test]
+    fn a_write_in_includes_the_final_checkboxes_only_for_the_echoed_question() {
+        let a = Asks { options: vec!["Core".into(), "Bench".into(), "Type something".into()],
+            ticked: vec![true, false, false], ..Default::default() };
+        let q = crate::asks::describe(&a, "claude");
+        let mut p = json!({"question": q, "ticked": [false, true, false], "text": "Also test SSH"});
+        let (expected, reply) = read_answer(a.clone(), "claude", &p).unwrap();
+        assert_eq!(expected.ticked, [false, true, false]);
+        assert_eq!(reply, crate::asks::Reply::Words("Also test SSH".into()));
+        p["question"]["options"][0] = json!("Changed");
+        assert!(read_answer(a.clone(), "claude", &p).is_err());
+        assert!(read_answer(a.clone(), "claude", &json!({"text":"Other", "ticked":[false,true,false]})).is_err());
+        assert!(read_answer(a, "claude", &json!({"question":q, "text":"Other", "ticked":[true]})).is_err());
+    }
+
+    #[test]
+    fn only_a_stalled_idle_prompt_is_unconfirmed() {
+        let (tx, rx) = mpsc::channel();
+        let mut s = Session::new("/x".into(), "claude".into(), Default::default(), tx, rx);
+        s.koala_project = Some("/x".into());
+        s.pending = Some("Keep me".into());
+        s.first = s.pending.clone();
+        assert_eq!(state(&s)["unconfirmed"], false);
+        s.first = None;
+        s.sent = Some(Instant::now());
+        assert_eq!(state(&s)["unconfirmed"], false);
+        s.sent = None;
+        s.busy = true;
+        assert_eq!(state(&s)["unconfirmed"], false);
+        s.busy = false;
+        assert_eq!(state(&s)["unconfirmed"], true);
+        assert_eq!(state(&s)["pending"], "Keep me");
+        s.state.working = true;
+        assert_eq!(state(&s)["unconfirmed"], false);
+    }
 
     #[test]
     fn stop_can_take_back_a_prompt_while_the_handoff_is_still_being_prepared() {
@@ -345,10 +656,10 @@ mod tests {
         let mut s = Session::new("/x".into(), "codex".into(), Default::default(), tx, rx);
         s.conv = Some(crate::readers::Conversation { id: "restored".into(), ..Default::default() });
         let mut said = Said::default();
-        said.tell(&s, &mut Vec::new());
+        said.tell(&s, &mut Vec::new()).unwrap();
         said.take(&mut s, Msg::Turns(0, (1..=3).map(|n| Turn { n, ..Default::default() }).collect()));
         let mut out = Vec::new();
-        said.tell(&s, &mut out);
+        said.tell(&s, &mut out).unwrap();
         let rows: Vec<Value> = out.as_slice().lines().map(|line| serde_json::from_str(&line.unwrap()).unwrap()).collect();
         assert_eq!(rows[0], json!({"event":"reset","count":3}));
         for (i, row) in rows[1..4].iter().enumerate() { assert_eq!(row["turn"]["n"], i + 1); }
@@ -361,7 +672,7 @@ mod tests {
         let mut said = Said::default();
         let told = |said: &mut Said, s: &Session| {
             let mut out = Vec::new();
-            said.tell(s, &mut out);
+            said.tell(s, &mut out).unwrap();
             String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str::<Value>(l).unwrap()["event"].as_str().unwrap().to_string()).collect::<Vec<_>>()
         };
         assert_eq!(told(&mut said, &s), ["state"]);
@@ -396,7 +707,7 @@ mod tests {
         said.take(&mut s, Msg::Turns(0, vec![turn(2, "second"), turn(1, "first")]));
         said.take(&mut s, Msg::Turns(0, vec![turn(2, "edited")]));
         let mut out = Vec::new();
-        said.tell(&s, &mut out);
+        said.tell(&s, &mut out).unwrap();
         let events: Vec<Value> = out.lines().map(|l| serde_json::from_str(&l.unwrap()).unwrap()).collect();
         assert_eq!(events.len(), 3);
         assert_eq!(events[0]["turn"]["text"], "first");

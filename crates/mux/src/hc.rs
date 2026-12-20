@@ -139,11 +139,8 @@ pub fn keys(t: &str, keys: &[&str]) -> Result<(), String> {
     run(&args).map(|_| ())
 }
 
-/// Types a message into the terminal's agent and sends it; claude's vim prompt put in INSERT first.
-pub fn say(t: &str, agent: &str, text: &str) -> Result<(), String> {
-    if agent == "claude" && crate::tmux::claude_vim() && !capture(t).contains("-- INSERT --") {
-        keys(t, &["i"])?;
-    }
+/// hc pastes the message and presses Enter.
+pub fn say(t: &str, _agent: &str, text: &str) -> Result<(), String> {
     // ponytail: an image's path goes in with the words, where tmux pastes it alone first so claude
     // and codex attach it; hc's send always presses Enter after its paste.
     // The words are a person's, typed through this: sent as from no terminal, hc does not tag them <hc from=…>

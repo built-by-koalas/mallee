@@ -112,7 +112,8 @@ done
     ansi = t.tmux("capture-pane", "-pe", "-t", t.target)
     for color, label in [(255, "~/shop.linked"), (250, "Review"), (117, "Ctrl+Z then L"), (117, " × ")]:
         assert f"\033[38;5;{color}m{label}" in ansi, (color, label, ansi)
-    assert str(checkout) in (config / "agent/AGENTS.md").read_text()
+    instructions = (config / "agent/AGENTS.md").read_text()
+    assert "MALLEE_KOALA_PROJECT" in instructions and str(checkout) not in instructions
     assert info("#{pane_current_path}") == str(config / "agent")
     calls = (home / "calls").read_text().splitlines()
     for host_name in ("alpha", "beta", "gamma"):
@@ -350,7 +351,12 @@ done
     # Two conversations in the same checkout need different names even with the same agent.
     history = home / ".claude/projects" / re.sub("[^a-zA-Z0-9]", "-", str(checkout))
     history.mkdir(parents=True, exist_ok=True)
-    (home / "bin/claude").write_text('#!/bin/sh\ntmux set -p -t "$TMUX_PANE" @mallee_session "$2"\necho "? for shortcuts"\nexec sleep 60\n')
+    (home / "bin/claude").write_text('''#!/bin/sh
+printf '%s' "$MALLEE_KOALA_PROJECT" > "$HOME/$2.project"
+tmux set -p -t "$TMUX_PANE" @mallee_session "$2"
+echo "? for shortcuts"
+exec sleep 60
+''')
     titles = ["Review #[bg=red] #3", "Fix empty results"]
     for i, title in enumerate(titles):
         record = dict(type="user", cwd=str(checkout), message=dict(content=title + "\nMore detail"))
@@ -368,6 +374,17 @@ done
     assert all(title in strip for title in titles) and strip.count("×") == 1, strip
     assert strip.index(titles[1]) - strip.index(titles[0]) == 31, strip
     print("PASS  two saved tasks in one checkout stay distinct, literal and aligned")
+
+    folder = config / "agent"
+    history = home / ".claude/projects" / re.sub("[^a-zA-Z0-9]", "-", str(folder))
+    history.mkdir(parents=True, exist_ok=True)
+    record = dict(type="user", cwd=str(folder), message=dict(content="Continue work\nSaved koala thread"))
+    (history / "remember.jsonl").write_text(json.dumps(record) + "\n")
+    host("new-window", "-c", str(checkout), "env", "MALLEE_START=koala", tui_terminal.BIN, "--thread", "remember")
+    t.expect("Saved koala thread")
+    assert (home / "remember.project").read_text() == str(checkout)
+    assert (home / "thread-1.project").read_text() == ""
+    print("PASS  opening a saved koala thread preserves the launching checkout")
 
     before = (home / "calls").read_text()
     blank = home / "plain"
@@ -391,15 +408,27 @@ done
         record = dict(type="user", cwd=str(folder), message=dict(content=label + "\nRead folder"))
         (home / "bin/claude").write_text(f'''#!/bin/sh
 pwd > "$HOME/{label}.cwd"
+printf '%s' "$MALLEE_KOALA_PROJECT" > "$HOME/{label}.project"
+printf '%s' "$TMUX_PANE" > "$HOME/{label}.pane"
 echo "? for shortcuts"
 read -r words
 printf '%s\\n' '{json.dumps(record)}' > "{history}/{label}.jsonl"
 tmux set -p -t "$TMUX_PANE" @mallee_session {label}
+if [ "{label}" = direct ]; then
+    read -r start
+    for question in "Which build?" "Which tests?" "Which tests?"; do
+        printf '\\033[2J\\033[H%s\\n❯ 1. Basic\\n  2. All\\nEnter to select · ↑/↓ to navigate · Esc to cancel\\n' "$question"
+        echo "$question" >> "$HOME/questions"
+        read -r choice
+    done
+    printf '%s' "$choice" > "$HOME/choice"
+fi
 exec sleep 60
 ''')
         tab.keys(label, "Enter")
         tab.expect("Read folder")
         assert (home / f"{label}.cwd").read_text().strip() == str(folder)
+        assert (home / f"{label}.project").read_text() == (str(blank) if tab is other else "")
     direct = here.expect("~/shop")
     assert "~/shop" in direct.splitlines()[2] and "mallee/agent" not in direct.splitlines()[2], direct
     for layout in ("Chat", "Canvas"):
@@ -412,6 +441,109 @@ exec sleep 60
     narrow = other.expect("…mallee/agent").splitlines()[2]
     assert "claude in " in narrow and narrow.endswith("mallee/agent"), narrow
     print("PASS  the coordinator identifies its own folder and project, and --here runs in the checkout")
+
+    pane = (home / "coordinator.pane").read_text()
+    phone = [tui_terminal.BIN, "connect", "--koala", "--agent", "claude"]
+    request = json.dumps(dict(id=1, method="reconnect", params=dict(id="coordinator", pane=pane)))
+    for folder, code in [(blank, "occupied"), (checkout, "gone")]:
+        output = subprocess.check_output([*phone, "--new"], input=request + "\n", cwd=folder, env=env, text=True, timeout=10)
+        replies = [row for row in map(json.loads, output.splitlines()) if isinstance(row, dict) and row.get("id") == 1]
+        assert len(replies) == 1 and replies[0].get("error") and replies[0].get("code") == code, replies
+    print("PASS  phone reconnect distinguishes an occupied koala from a different project")
+    for method in ("open", "attach"):
+        switch = json.dumps(dict(id=1, method=method, params=dict(id="coordinator", pane=pane)))
+        output = subprocess.check_output([*phone, "--new"], input=switch + "\n", cwd=blank, env=env, text=True, timeout=10)
+        reply = next(r for r in map(json.loads, output.splitlines()) if isinstance(r, dict) and r.get("id") == 1)
+        assert "reconnect" in reply.get("error", ""), reply
+    print("PASS  desktop open and attach cannot steal a koala pane")
+
+    # A koala started before project tags existed must still be joinable on upgrade.
+    other.keys("/quit", "Enter")
+    mux = ["tmux", "-S", env["MALLEE_MUX_TMUX_SOCKET"]]
+    for _ in range(100):
+        if other.target not in other.tmux("list-sessions", "-F", "#{session_name}").splitlines():
+            break
+        time.sleep(.05)
+    else:
+        raise AssertionError("koala terminal did not close")
+    subprocess.run([*mux, "set-option", "-pu", "-t", pane, "@mallee_koala_project"], env=env, check=True)
+    output = subprocess.check_output(phone, input="", cwd=blank, env=env, text=True, timeout=10)
+    assert json.loads(output.splitlines()[1])["pane"] == pane, output
+    print("PASS  an upgraded client finds the untagged koala")
+
+    def owner():
+        return subprocess.check_output([*mux, "display", "-pt", pane, "#{@mallee_follower}"], env=env, text=True).strip()
+
+    for reconnect in (True, False):
+        args = phone + (["--new"] if reconnect else [])
+        peers = [subprocess.Popen(args, cwd=blank, env=env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                 for _ in range(2)]
+        try:
+            opened = []
+            for peer in peers:
+                assert json.loads(peer.stdout.readline())["koala"] == 1
+                opened.append(json.loads(peer.stdout.readline())["pane"])
+            if reconnect:
+                for peer in peers:
+                    print(request, file=peer.stdin, flush=True)
+                replies = [next(r for r in map(json.loads, peer.stdout) if isinstance(r, dict) and r.get("id") == 1)
+                           for peer in peers]
+                assert sum(r.get("code") == "occupied" for r in replies) == 1, replies
+                won = [r.get("result") is True for r in replies]
+            else:
+                won = [p == pane for p in opened]
+            assert won.count(True) == 1, won
+            assert owner() == str(peers[won.index(True)].pid)
+            peers[won.index(False)].communicate(timeout=5)
+            assert owner() == str(peers[won.index(True)].pid)
+        finally:
+            for peer in peers:
+                if peer.poll() is None:
+                    peer.communicate(timeout=5)
+        assert not owner(), owner()
+    print("PASS  simultaneous reconnects and initial joins have one owner until it disconnects")
+    subprocess.run([*mux, "kill-pane", "-t", pane], env=env, check=True)
+    output = subprocess.check_output([*phone, "--new"], input=request + "\n", cwd=blank, env=env, text=True, timeout=10)
+    assert any(r.get("code") == "gone" for r in map(json.loads, output.splitlines()) if isinstance(r, dict)), output
+    print("PASS  closed pane returns gone instead of a retryable refusal")
+
+    # Only the question changes. The pane, worktree and two numbered buttons stay identical.
+    pane = (home / "direct.pane").read_text()
+
+    def press(*keys):
+        subprocess.run(["tmux", "-S", env["MALLEE_MUX_TMUX_SOCKET"], "send-keys", "-t", pane, *keys],
+                       env=env, timeout=5, check=True)
+
+    def prompt(question):
+        here.expect(question)
+        with subprocess.Popen([tui_terminal.BIN, "connect"], cwd=repo, env=env, text=True,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as stream:
+            assert json.loads(stream.stdout.readline()) == {"connect": 1}
+            trees = json.loads(stream.stdout.readline())
+            stream.communicate(timeout=5)
+        return next(w["inbox"]["prompt"] for tree in trees for w in tree["windows"] if w["pane"] == pane)
+
+    press("Enter")
+    old = prompt("Which build?")
+    press("1", "Enter")
+    previous = prompt("Which tests?")
+    assert previous == prompt("Which tests?")
+    press("1", "Enter")
+    for _ in range(100):
+        if len((home / "questions").read_text().splitlines()) == 3:
+            break
+        time.sleep(.02)
+    current = prompt("Which tests?")
+    assert previous != current, "identical-looking questions reused the same prompt id"
+    requests = [dict(id=n, method="inbox-answer", params=dict(worktree="shop", pane=pane, prompt=p, n=n))
+                for n, p in enumerate([old, current], 1)]
+    requests.insert(1, dict(id=3, method="inbox-answer", params=dict(worktree="shop", pane=pane, prompt=previous, n=1)))
+    output = subprocess.check_output([tui_terminal.BIN, "connect", "--koala", "--new"], cwd=repo, env=env,
+                                     input="".join(json.dumps(r) + "\n" for r in requests), text=True, timeout=10)
+    replies = [r for r in map(json.loads, output.splitlines()) if isinstance(r, dict) and "id" in r]
+    assert all("question changed" in r["error"] for r in replies[:2]) and "Answered claude" in replies[2]["result"], replies
+    assert (home / "choice").read_text() == "2"
+    print("PASS  the phone can answer only the current question in the same project pane")
 
 
 with tempfile.TemporaryDirectory(prefix="mallee-koala-", dir="/tmp") as folder:

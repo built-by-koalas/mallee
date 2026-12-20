@@ -77,10 +77,33 @@ pub fn quick_choice(a: &Asks, agent: &str, n: u64) -> bool {
         && a.ticked.is_empty() && a.tabs.is_empty() && own_key(a, agent) != Some(n.to_string())
 }
 
-/// Bind the SSH reply to what was displayed without putting the question on the command line.
-pub fn prompt_id(a: &Asks, agent: &str) -> String {
+// A permission hook identifies the same prompt through cosmetic redraws. Otherwise use
+// the pane's output counter, which changes even if identical prompts arrive between polls.
+fn appearance(pane: &str) -> Option<String> {
+    use crate::mux;
+    if mux::tagged(pane, "state") == "asks" {
+        let request = mux::tagged(pane, "permission");
+        if !request.is_empty() { return Some(request); }
+    }
+    if mux::under() != mallee_mux::Mux::Tmux { return None; }
+    let stamp = crate::tmux::run(&["display", "-p", "-t", pane, "#{pid}:#{pane_pid}:#{pane_output_generation}"]).ok()?;
+    let stamp = stamp.trim_end();
+    let (_, generation) = stamp.rsplit_once(':')?;
+    generation.parse::<u64>().ok().map(|_| stamp.to_owned())
+}
+
+/// Never offer a remote choice if the question changed during capture or has no stable identity.
+pub(crate) fn pane_prompt(pane: &str, agent: &str, a: &Asks) -> Option<String> {
+    let nonce = appearance(pane)?;
+    current(pane, agent, a).ok()?;
+    (appearance(pane)? == nonce).then(|| prompt_id(a, agent, &nonce))
+}
+
+fn prompt_id(a: &Asks, agent: &str, nonce: &str) -> String {
     use sha2::{Digest, Sha256};
-    let prompt = json!([agent, a.text, a.options, a.notes, a.own]);
+    let tabs: Vec<_> = a.tabs.iter().map(|t| &t.0).collect();
+    let prompt = json!([nonce, agent, a.text, a.options, a.notes, a.numbered, a.keys, a.own, a.across,
+        a.tab, a.ticked.is_empty(), tabs]);
     crate::hex(&Sha256::digest(prompt.to_string()))
 }
 
@@ -180,6 +203,23 @@ pub fn reply(pane: &str, agent: &str, expected: &Asks, reply: &Reply) -> Result<
         std::thread::sleep(Duration::from_millis(300));
     }
     submit(pane)
+}
+
+#[test]
+fn prompt_identity_includes_the_keys_layout_and_selection_mode() {
+    let a = Asks { text: "Approve?".into(), options: vec!["Yes".into(), "No".into()], ..Default::default() };
+    let id = |q: &Asks| prompt_id(q, "claude", "1");
+    assert_ne!(id(&a), prompt_id(&a, "claude", "2"));
+    assert_eq!(id(&a), id(&Asks { selected: 2, ..a.clone() }));
+    for changed in [
+        Asks { numbered: true, ..a.clone() }, Asks { across: true, ..a.clone() },
+        Asks { keys: vec!["y".into(), "n".into()], ..a.clone() },
+        Asks { ticked: vec![false, true], ..a.clone() },
+        Asks { tabs: vec![("Build".into(), false)], ..a.clone() }, Asks { tab: 1, ..a.clone() },
+    ] {
+        assert!(!same(&a, &changed));
+        assert_ne!(id(&a), id(&changed));
+    }
 }
 
 #[test]

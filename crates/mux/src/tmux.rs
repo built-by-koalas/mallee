@@ -189,12 +189,8 @@ pub fn keys(pane: &str, keys: &[&str]) -> Result<(), String> {
     run(&args).map(|_| ())
 }
 
-/// Types text into the pane's agent as one message and presses Enter: pasted, so a
-/// line break in it is no Enter; claude's vim prompt put in INSERT first.
+/// Types one message into the pane's agent and presses Enter.
 pub fn say(pane: &str, agent: &str, text: &str) -> Result<(), String> {
-    if agent == "claude" && claude_vim() && !capture(pane).contains("-- INSERT --") {
-        keys(pane, &["i"])?;
-    }
     let buffer = format!("mallee-mux-{}", pane.trim_start_matches('%'));
     let paste = |t: &str| run(&["set-buffer", "-b", &buffer, t]).and_then(|_| run(&["paste-buffer", "-p", "-d", "-b", &buffer, "-t", pane]));
     // an image's path is attached only when it is pasted alone (claude's, codex's [Image #1]): each first, then the words
@@ -203,9 +199,10 @@ pub fn say(pane: &str, agent: &str, text: &str) -> Result<(), String> {
         paste(path)?;
         std::thread::sleep(std::time::Duration::from_millis(300));
     }
-    // a moment for the paste to land before Enter submits it (codex takes keys typed fast as a paste,
-    // and an Enter right after it as a new line in it)
-    let wait = if agent == "codex" { "0.4" } else { "0.08" };
+    // Claude accepts bracketed paste in either Vim mode, even before the footer appears.
+    // Both agents can treat an immediate Enter as a newline in the paste.
+    let bracketed = matches!(agent, "claude" | "codex");
+    let wait = if bracketed { "0.4" } else { "0.08" };
     // tmux refuses a command line over about 16 KB: a long text is loaded from stdin first
     if text.len() > 4096 {
         self::paste(pane, &text)?;
@@ -216,7 +213,7 @@ pub fn say(pane: &str, agent: &str, text: &str) -> Result<(), String> {
         Some(t) => format!("{t}\\;"),
         None => text,
     };
-    let typed: Vec<&str> = if text.contains('\n') || agent == "codex" { vec!["set-buffer", "-b", &buffer, &text, ";", "paste-buffer", "-p", "-d", "-b", &buffer, "-t", pane] } else { vec!["send-keys", "-t", pane, "-l", "--", &text] };
+    let typed: Vec<&str> = if text.contains('\n') || bracketed { vec!["set-buffer", "-b", &buffer, "--", &text, ";", "paste-buffer", "-p", "-d", "-b", &buffer, "-t", pane] } else { vec!["send-keys", "-t", pane, "-l", "--", &text] };
     // one tmux call, the moment waited in it
     let mut all = if text.is_empty() { vec![] } else { [typed, vec![";"]].concat() };
     all.extend(["run-shell", "-d", wait, ";", "send-keys", "-t", pane, "Enter"]);
@@ -234,19 +231,6 @@ fn images(text: &str) -> (Vec<String>, String) {
     }
     let words = text.lines().map(|l| l.split(' ').filter(|w| !is_image(w)).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join("\n");
     (images, words.trim().to_string())
-}
-
-/// Whether claude edits its prompt as vim does, as its settings say.
-pub(crate) fn claude_vim() -> bool {
-    let home = std::env::var("HOME").unwrap_or_default();
-    for f in [format!("{home}/.claude/settings.json"), format!("{home}/.claude.json")] {
-        if let Ok(t) = std::fs::read_to_string(&f)
-            && let Ok(v) = serde_json::from_str::<serde_json::Value>(&t)
-                && let Some(m) = v["editorMode"].as_str() {
-                    return m == "vim";
-                }
-    }
-    false
 }
 
 /// Ends the pane and its program.
@@ -793,6 +777,9 @@ mod tests {
 
     #[test]
     fn said_whole_with_its_enter_in_one_call() {
+        use std::{sync::mpsc::RecvTimeoutError, time::Instant};
+
+        let timeout = std::time::Duration::from_secs(2);
         let sock = std::env::temp_dir().join(format!("mallee-mux-say-{}", std::process::id()));
         let sock = sock.to_string_lossy().to_string();
         // SAFETY: only this test names a socket; the others start no tmux
@@ -803,9 +790,9 @@ mod tests {
         let current = std::sync::Arc::new(());
         let reading = std::sync::Arc::downgrade(&current);
         let quiet = crate::Mux::Tmux.watch_while(&pane, std::time::Duration::from_millis(50), move || reading.strong_count() > 0);
-        quiet.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        quiet.recv_timeout(timeout).unwrap();
         drop(current);
-        assert_eq!(quiet.recv_timeout(std::time::Duration::from_secs(2)), Err(std::sync::mpsc::RecvTimeoutError::Disconnected));
+        assert_eq!(quiet.recv_timeout(timeout), Err(RecvTimeoutError::Disconnected));
         let screens = crate::Mux::Tmux.watch(&pane, std::time::Duration::from_millis(50));
         // past tmux's command line (which said "command too long"); the tty cuts what cat reads of it
         let long = format!("{}end;", "x".repeat(20_000));
@@ -822,12 +809,35 @@ mod tests {
         show(&pane).unwrap();
         assert_eq!(session_of(&pane), "t");
         assert!(run(&["has-session", "-t", "=_hidden"]).is_err(), "the hidden session goes with its last window");
-        // watched, the screens come as they change, and stop once the pane is gone
-        let streamed: Vec<String> = screens.try_iter().collect();
-        assert!(streamed.len() > 1 && streamed.iter().any(|s| s.contains("hello; there")), "{streamed:?}");
-        let _ = run(&["kill-server"]);
-        assert!(screens.recv_timeout(std::time::Duration::from_secs(2)).is_err(), "the stream ends with its pane");
+        // Claude can be accepting input before the Vim footer has appeared.
+        let editor = run(&["new-window", "-dP", "-F", "#{pane_id}", "-t", "t:",
+            r"stty raw -echo; printf '\033[?2004hready\r\n'; exec cat -vu"]).unwrap();
+        let editor = editor.trim();
+        let wait_for = |needle: &str| {
+            for _ in 0..100 {
+                let screen = capture(editor);
+                if screen.contains(needle) { return screen; }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            capture(editor)
+        };
+        assert!(wait_for("ready").contains("ready"));
+        say(editor, "claude", "--message;").unwrap();
+        let received = wait_for("^M");
+        run(&["kill-server"]).unwrap();
+        // Screens queued before shutdown arrive before the watcher disconnects.
+        let until = Instant::now() + timeout;
+        let mut streamed = Vec::new();
+        loop {
+            match screens.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                Ok(screen) => streamed.push(screen),
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => panic!("the stream did not end with its pane"),
+            }
+        }
         unsafe { std::env::remove_var("MALLEE_MUX_TMUX_SOCKET") };
+        assert!(streamed.len() > 1 && streamed.iter().any(|s| s.contains("hello; there")), "{streamed:?}");
+        assert_eq!(received.trim(), "ready\n^[[200~--message;^[[201~^M");
         // cat echoes each line as typed and again as it reads it at Enter (a pasted line break too)
         assert_eq!((screen.matches("hello; there").count(), screen.matches("ends;").count(), screen.matches("lines").count()), (2, 2, 2), "{screen}");
     }

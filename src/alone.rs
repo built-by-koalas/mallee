@@ -111,8 +111,12 @@ fn windows(path: &str, panes: &[mux::Pane]) -> Vec<places::Window> {
     let session = tmux::session(path);
     panes
         .iter()
-        .filter(|p| if p.worktree.is_empty() { p.session == session } else { p.worktree.trim_end_matches('/') == path.trim_end_matches('/') })
-        .map(|p| places::Window { index: p.window, pane: p.id.clone(), name: p.agent.clone(), kind: "agent".into(), agent: p.agent.clone(), ..Default::default() })
+        // A remote sub's checkout is there. Its SSH terminal belongs to the session here.
+        .filter(|p| if p.worktree.is_empty() || !p.machine.is_empty() { p.session == session } else { p.worktree.trim_end_matches('/') == path.trim_end_matches('/') })
+        .map(|p| places::Window {
+            index: p.window, pane: p.id.clone(), machine: p.machine.clone(), since: p.since,
+            name: p.agent.clone(), kind: "agent".into(), agent: p.agent.clone(), ..Default::default()
+        })
         .collect()
 }
 
@@ -186,7 +190,6 @@ pub const CONNECT: u64 = 1;
 /// each time it changes. It ends when its reader closes its end (stdin), or no longer reads it.
 pub fn connect(dir: &str) -> Result<(), String> {
     use std::io::Write;
-    use std::time::{Duration, Instant};
     std::thread::spawn(|| {
         let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
         // the tmux control client kept for its many asks let go of first: one lost crashes tmux 3.7b
@@ -195,35 +198,39 @@ pub fn connect(dir: &str) -> Result<(), String> {
     });
     let mut out = std::io::stdout().lock();
     let mut say = |line: &str| writeln!(out, "{line}").and_then(|()| out.flush()).is_ok();
-    let said = (|| {
-        if !say(&serde_json::json!({ "connect": CONNECT }).to_string()) { return Ok(()); }
-        let (mut list, mut git_read, mut last) = (Vec::new(), None::<Instant>, String::new());
-        loop {
-            // ponytail: git every 10s and the agents' screens every 2s, read here and said only when they
-            // change, whether anyone looks or not; the reader saying when it looks (on stdin) if this costs
-            if git_read.is_none_or(|t| t.elapsed() >= Duration::from_secs(10)) {
-                list = worktrees(dir);
-                git_read = Some(Instant::now());
-            } else {
-                let panes = mux::all_panes();
-                for w in &mut list {
-                    w.windows = windows(&w.path, &panes);
-                    w.session = !w.windows.is_empty();
-                }
-            }
-            for w in list.iter_mut().filter(|w| !w.path.contains("/.claude/worktrees/")) {
-                for win in &mut w.windows { crate::session::InboxPreview::read(win); }
-            }
-            let now = serde_json::to_string(&list).map_err(|e| e.to_string())?;
-            if now != last {
-                if !say(&now) { return Ok(()); }
-                last = now;
-            }
-            std::thread::sleep(Duration::from_secs(2));
-        }
-    })();
+    let said = if say(&serde_json::json!({ "connect": CONNECT }).to_string()) {
+        snapshots(dir, say, |d| { std::thread::sleep(d); true })
+    } else { Ok(()) };
     mallee_mux::tmux::let_go();
     said
+}
+
+pub(crate) fn snapshots(dir: &str, mut say: impl FnMut(&str) -> bool, wait: impl Fn(std::time::Duration) -> bool) -> Result<(), String> {
+    use std::time::{Duration, Instant};
+    let (mut list, mut git_read, mut last) = (Vec::new(), None::<Instant>, String::new());
+    loop {
+        // ponytail: git every 10s and the agents' screens every 2s, read here and said only when they
+        // change, whether anyone looks or not; the reader saying when it looks (on stdin) if this costs
+        if git_read.is_none_or(|t| t.elapsed() >= Duration::from_secs(10)) {
+            list = worktrees(dir);
+            git_read = Some(Instant::now());
+        } else {
+            let panes = mux::all_panes();
+            for w in &mut list {
+                w.windows = windows(&w.path, &panes);
+                w.session = !w.windows.is_empty();
+            }
+        }
+        for w in list.iter_mut().filter(|w| !w.path.contains("/.claude/worktrees/")) {
+            for win in &mut w.windows { crate::session::InboxPreview::read(win); }
+        }
+        let now = serde_json::to_string(&list).map_err(|e| e.to_string())?;
+        if now != last {
+            if !say(&now) { return Ok(()); }
+            last = now;
+        }
+        if !wait(Duration::from_secs(2)) { return Ok(()); }
+    }
 }
 
 /// Every other machine's stream kept open (`mallee connect` there, over ssh, one each): `say` hears
@@ -622,7 +629,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
                     use crate::asks;
                     let n = n.parse().map_err(|_| "Choose a numbered option")?;
                     let a = asks::on_pane(id, &win.agent, &mux::capture(id))
-                        .filter(|a| asks::quick_choice(a, &win.agent, n) && asks::prompt_id(a, &win.agent) == *expected)
+                        .filter(|a| asks::quick_choice(a, &win.agent, n) && asks::pane_prompt(id, &win.agent, a).as_ref() == Some(expected))
                         .ok_or("The question changed. Refresh the inbox.")?;
                     asks::reply(id, &win.agent, &a, &asks::Reply::Choices(vec![n]))?;
                     Ok(format!("Answered {} in {name}", win.agent))
@@ -792,6 +799,17 @@ mod tests {
         assert_eq!(w.iter().map(|w| (w.name.as_str(), w.index)).collect::<Vec<_>>(), [("claude", 1), ("codex", 2)]);
         assert_eq!(windows("/src/shop", &panes).iter().map(|w| w.pane.as_str()).collect::<Vec<_>>(), ["%3"]);
         assert!(windows("/src/shop.manly", &panes).is_empty());
+    }
+
+    #[test]
+    fn a_remote_sub_stays_with_its_local_ssh_pane() {
+        let panes = [mux::Pane {
+            session: tmux::session("/src/shop"), id: "%8".into(), agent: "claude".into(),
+            worktree: "/src/shop.remote".into(), machine: "lab".into(), since: Some(123), ..Default::default()
+        }];
+        assert!(windows("/src/shop.remote", &panes).is_empty());
+        let list = windows("/src/shop", &panes);
+        assert_eq!((list[0].pane.as_str(), list[0].machine.as_str(), list[0].since), ("%8", "lab", Some(123)));
     }
 
     #[test]

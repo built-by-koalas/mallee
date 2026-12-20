@@ -109,6 +109,7 @@ const OPENCODE: &str = r#"// mallee-state: written by `mallee hooks on`; `mallee
 // read: busy while it works, asks while it waits on you, done or failed after.
 // Subagent sessions are left out, as they would say the root's state wrong.
 import { execFile, execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 
 const pane = process.env.TMUX_PANE;
 const children = new Set();
@@ -122,9 +123,11 @@ const remembered = (cwd) => {
 };
 const hc = process.env.MALLEE_MUX === "hc" ? process.env.HC_TERMINAL_ID : undefined;
 const say = (state) => {
-  if (hc) { try { execFile("hc", ["label", hc, `mallee_state=${state}`], { timeout: 3000 }, () => {}); } catch {} return; }
+  const prompt = state === "asks" ? randomUUID() : "";
+  if (hc) { try { execFile("hc", ["label", hc, `mallee_state=${state}`, `mallee_permission=${prompt}`], { timeout: 3000 }, () => {}); } catch {} return; }
   if (!pane) return;
   const args = state ? ["set-option", "-p", "-t", pane, "@mallee_state", state] : ["set-option", "-p", "-u", "-t", pane, "@mallee_state"];
+  if (prompt) args.unshift("set-option", "-p", "-t", pane, "@mallee_permission", prompt, ";");
   try { execFile("tmux", args, { timeout: 3000 }, () => {}); } catch {}
 };
 // the session it is in, so mallee knows the pane's conversation for certain
@@ -136,7 +139,7 @@ const session = (id) => {
 export const MalleeStatePlugin = async ({ directory } = {}) => {
   // the system prompt of each request has mallee's memory, in mallee's pane or not
   const remember = { "experimental.chat.system.transform": async (_input, output) => { const m = remembered(directory); if (m && Array.isArray(output?.system)) output.system.push(m); } };
-  if (!pane) return remember;
+  if (!pane && !hc) return remember;
   return {
     ...remember,
     "chat.message": async ({ sessionID }) => { if (!children.has(sessionID)) { session(sessionID); say("busy"); } },
@@ -199,6 +202,7 @@ const PI: &str = r#"// mallee-state: written by `mallee hooks on`; `mallee hooks
 // busy from agent_start, asks while a dialog waits on you in a run, done once
 // pi has settled (agent_settled, or agent_end on a pi without it).
 import { execFile, execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 
 interface Pi { on(event: string, handler: (event: any, ctx: any) => unknown): unknown }
 
@@ -214,9 +218,11 @@ const remembered = (): string => {
 const pane = process.env.TMUX_PANE;
 const hc = process.env.MALLEE_MUX === "hc" ? process.env.HC_TERMINAL_ID : undefined;
 const say = (state: string) => {
-  if (hc) { try { execFile("hc", ["label", hc, `mallee_state=${state}`], { timeout: 3000 }, () => {}); } catch {} return; }
+  const prompt = state === "asks" ? randomUUID() : "";
+  if (hc) { try { execFile("hc", ["label", hc, `mallee_state=${state}`, `mallee_permission=${prompt}`], { timeout: 3000 }, () => {}); } catch {} return; }
   if (!pane) return;
   const args = state ? ["set-option", "-p", "-t", pane, "@mallee_state", state] : ["set-option", "-p", "-u", "-t", pane, "@mallee_state"];
+  if (prompt) args.unshift("set-option", "-p", "-t", pane, "@mallee_permission", prompt, ";");
   try { execFile("tmux", args, { timeout: 3000 }, () => {}); } catch {}
 };
 
@@ -264,7 +270,8 @@ fn command(state: &str) -> String {
     if let Some(agent) = state.strip_prefix("end:") {
         return format!("{K}; {IN} && {{ k state \"\"; {session}; }} >/dev/null 2>&1; {}; true {MARK}", adopt(agent, " --off"));
     }
-    format!("{K}; {IN} && {{ k state \"{state}\"; {session}; }} >/dev/null 2>&1; true {MARK}")
+    let permission = if state == "asks" { r#"k permission "$$-$(date +%s)"; "# } else { "" };
+    format!("{K}; {IN} && {{ {permission}k state \"{state}\"; {session}; }} >/dev/null 2>&1; true {MARK}")
 }
 
 fn home() -> PathBuf {
@@ -672,6 +679,10 @@ mod tests {
             std::fs::read_to_string(dir.join("said")).unwrap_or_default()
         };
         assert_eq!(said("busy", &[("TMUX_PANE", "%9")]), "tmux set-option -p -t %9 @mallee_state busy\ntmux set-option -p -t %9 @mallee_session abc\n");
+        let permission = || said("asks", &[("TMUX_PANE", "%9")]);
+        let first = permission();
+        assert!(first.starts_with("tmux set-option -p -t %9 @mallee_permission "));
+        assert_ne!(first, permission());
         assert_eq!(said("", &[("TMUX_PANE", "%9")]), "tmux set-option -p -u -t %9 @mallee_state\ntmux set-option -p -t %9 @mallee_session abc\n");
         assert_eq!(said("compacted", &[("TMUX_PANE", "%9")]), "tmux set-option -p -t %9 @mallee_state done\n");
         assert_eq!(said("busy", &[("MALLEE_MUX", "hc"), ("HC_TERMINAL_ID", "t5f"), ("TMUX_PANE", "%9")]), "hc label t5f mallee_state=busy\nhc label t5f mallee_session=abc\n");
