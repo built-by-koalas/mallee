@@ -351,7 +351,12 @@ done
     # Two conversations in the same checkout need different names even with the same agent.
     history = home / ".claude/projects" / re.sub("[^a-zA-Z0-9]", "-", str(checkout))
     history.mkdir(parents=True, exist_ok=True)
-    (home / "bin/claude").write_text('#!/bin/sh\ntmux set -p -t "$TMUX_PANE" @mallee_session "$2"\necho "? for shortcuts"\nexec sleep 60\n')
+    (home / "bin/claude").write_text('''#!/bin/sh
+printf '%s' "$MALLEE_KOALA_PROJECT" > "$HOME/$2.project"
+tmux set -p -t "$TMUX_PANE" @mallee_session "$2"
+echo "? for shortcuts"
+exec sleep 60
+''')
     titles = ["Review #[bg=red] #3", "Fix empty results"]
     for i, title in enumerate(titles):
         record = dict(type="user", cwd=str(checkout), message=dict(content=title + "\nMore detail"))
@@ -369,6 +374,17 @@ done
     assert all(title in strip for title in titles) and strip.count("×") == 1, strip
     assert strip.index(titles[1]) - strip.index(titles[0]) == 31, strip
     print("PASS  two saved tasks in one checkout stay distinct, literal and aligned")
+
+    folder = config / "agent"
+    history = home / ".claude/projects" / re.sub("[^a-zA-Z0-9]", "-", str(folder))
+    history.mkdir(parents=True, exist_ok=True)
+    record = dict(type="user", cwd=str(folder), message=dict(content="Continue work\nSaved koala thread"))
+    (history / "remember.jsonl").write_text(json.dumps(record) + "\n")
+    host("new-window", "-c", str(checkout), "env", "MALLEE_START=koala", tui_terminal.BIN, "--thread", "remember")
+    t.expect("Saved koala thread")
+    assert (home / "remember.project").read_text() == str(checkout)
+    assert (home / "thread-1.project").read_text() == ""
+    print("PASS  opening a saved koala thread preserves the launching checkout")
 
     before = (home / "calls").read_text()
     blank = home / "plain"

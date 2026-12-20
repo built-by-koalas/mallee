@@ -1624,9 +1624,12 @@ impl App {
                     Ok(exe) => exe,
                     Err(e) => return self.session.note = e.to_string(),
                 };
-                if thread.is_none() && path == config_file("agent") {
+                if path == config_file("agent") {
                     let checkout = self.checkout().to_string_lossy().into_owned();
-                    return self.host(&["new-window", "-c", &checkout, "env", "MALLEE_START=koala", &exe.to_string_lossy()], &[]);
+                    let exe = exe.to_string_lossy();
+                    let mut command = vec!["new-window", "-c", &checkout, "env", "MALLEE_START=koala", &exe];
+                    if let Some(id) = thread.as_deref() { command.extend(["--thread", id]); }
+                    return self.host(&command, &[]);
                 }
                 let mut command = format!("exec {} --here", tmux::quote(&exe.to_string_lossy()));
                 if let Some(id) = thread { command.push_str(&format!(" --thread {}", tmux::quote(&id))); }
@@ -6120,8 +6123,10 @@ fn run() -> Result<(), String> {
     trace("hooks");
     // the screen at once, the mallee on it while the session opens (its agent's pane found, git asked)
     // koala first: plain `mallee` opens koala's home; the folder it was run in is kept, its work shown there
-    let koala_first = std::env::var("MALLEE_START").as_deref() != Ok("here");
-    let opened_in = if koala_first && !(args.here || args.dash || args.agent.is_some() || args.thread.is_some() || args.new || args.say.is_some()) {
+    let start = std::env::var("MALLEE_START");
+    let koala_first = start.as_deref() != Ok("here");
+    let local_thread = args.thread.is_some() && start.as_deref() != Ok("koala");
+    let opened_in = if koala_first && !(args.here || args.dash || args.agent.is_some() || local_thread || args.new || args.say.is_some()) {
         Some(enter_koala()?)
     } else {
         None
@@ -6424,12 +6429,13 @@ fn run() -> Result<(), String> {
         use std::os::unix::process::CommandExt;
         let exe = mallee::executable().map_err(|e| e.to_string())?;
         let mut cmd = Command::new(exe);
-        if thread.is_none() && path == config_file("agent") {
-            return Err(cmd.current_dir(app.checkout()).env("MALLEE_START", "koala").exec().to_string());
+        if path == config_file("agent") {
+            cmd.current_dir(app.checkout()).env("MALLEE_START", "koala");
+        } else {
+            cmd.current_dir(path).arg("--here");
         }
-        cmd.arg("--here");
         if let Some(id) = thread { cmd.args(["--thread", &id]); }
-        return Err(cmd.current_dir(path).exec().to_string());
+        return Err(cmd.exec().to_string());
     }
     result
 }
