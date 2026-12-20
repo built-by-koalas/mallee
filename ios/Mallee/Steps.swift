@@ -52,13 +52,13 @@ struct Steps: View {
                         if let doing = chat.session?.doing, !doing.isEmpty, exchange.steps.last?.text != doing {
                             row(doing, status: .running)
                         }
-                        ForEach(chat.windows.filter(\.working), id: \.pane) { window in
-                            if window.inbox?.question == nil {
+                        ForEach(chat.windows.enumerated(), id: \.offset) { _, window in
+                            if window.working && window.inbox?.question == nil {
                                 let task = window.inbox?.doing ?? ""
                                 row("\(window.label) \(task.isEmpty ? window.agent : task)", status: .running, since: window.since)
                             }
                         }
-                        ForEach(chat.windows, id: \.pane) { window in
+                        ForEach(chat.windows.enumerated(), id: \.offset) { _, window in
                             if let question = window.inbox?.question {
                                 row("\(window.label) asks \(question)", status: .waiting, detail: "now")
                             }

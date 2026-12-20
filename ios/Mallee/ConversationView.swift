@@ -102,7 +102,7 @@ struct ConversationView: View {
 
     @ViewBuilder private var inbox: some View {
         ForEach(chat.worktrees, id: \.name) { tree in
-            ForEach(tree.windows, id: \.pane) { window in
+            ForEach(tree.windows.enumerated(), id: \.offset) { _, window in
                 if let pane = window.pane, let item = window.inbox, let text = item.question,
                    !chat.answered(pane: pane) {
                     let title = "\(window.label) asks · \(window.machine ?? chat.machine?.host ?? tree.name)"
@@ -123,10 +123,12 @@ private struct Reply: View {
     let text: String
 
     var body: some View {
-        let lines = text.components(separatedBy: "\n")
-        if lines.contains(where: { PullRequest($0) != nil }) {
+        // Keep large tool dumps as one text view.
+        let lines = text.utf8.count <= 65_536 && text.contains("https://github.com/") ? text.components(separatedBy: "\n") : []
+        let pulls = lines.map(PullRequest.init)
+        if pulls.contains(where: { $0 != nil }) {
             ForEach(lines.indices, id: \.self) { i in
-                if let pull = PullRequest(lines[i]) {
+                if let pull = pulls[i] {
                     if let sentence = pull.sentence { Text(sentence) }
                     Link(destination: pull.url) {
                         HStack(spacing: 12) {

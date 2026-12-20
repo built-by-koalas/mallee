@@ -105,6 +105,20 @@ private final class TestResources {}
     #expect(transcript.turns.isEmpty)
 }
 
+@Test func handoffsCanReuseTurnNumbersAndSwitchBands() {
+    var transcript = Transcript()
+    transcript.reset(5)
+    for name in ["First", "Second"] {
+        transcript.update(Turn(n: 0, kind: "switch", text: "", status: "", at: "", note: "", before: true))
+        transcript.update(Turn(n: 1, kind: "asked", text: name, status: "", at: "", note: "", before: true))
+    }
+    transcript.update(Turn(n: 1, kind: "asked", text: "Live", status: "", at: "", note: ""))
+    transcript.update(Turn(n: 1, kind: "asked", text: "Changed", status: "", at: "", note: ""))
+    #expect(Set(transcript.turns.map(\.id)).count == 5)
+    #expect(Set(transcript.exchanges.map(\.id)).count == 3)
+    #expect(transcript.exchanges.compactMap(\.prompt) == ["First", "Second", "Changed"])
+}
+
 @Test func sendsTheQuestionThatWasShown() throws {
     let question = try JSONDecoder().decode(Question.self, from: Data(#"{"text":"Which one?","options":["iOS","Both"],"notes":["",""],"multi":false,"ticked":[],"tabs":[],"tab":0,"custom":false,"write_in":null}"#.utf8))
     let request = Request(id: 4, method: .answer, params: Answer(question: question, n: [2]))
@@ -207,6 +221,9 @@ private final class TestResources {}
     #expect(PullRequest("https://github.com.invalid/a/b/pull/50") == nil)
     #expect(PullRequest(url + "foo") == nil)
     #expect(PullRequest("file:///tmp/review") == nil)
+    #expect(PullRequest(String(repeating: "[", count: 2048) + url) == nil)
+    #expect(PullRequest(String(repeating: "🐨", count: 512) + url) == nil)
+    #expect(PullRequest("[noise [Plans](\(url))")?.title == "Plans")
 }
 
 @Test func simultaneousQuestionsPairByNumberAndCommandsKeepTheirOutput() throws {

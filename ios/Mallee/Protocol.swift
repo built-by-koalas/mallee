@@ -83,9 +83,10 @@ struct Turn: Decodable, Identifiable, Equatable {
     var answer: String?
     var question: UInt64?
     var before = false
+    var previousIndex = 0
 
     private enum CodingKeys: String, CodingKey { case n, kind, text, status, at, note, answer, question }
-    var id: String { (before ? "previous-" : "") + String(n) }
+    var id: String { before ? "previous-\(previousIndex)" : String(n) }
 }
 
 enum ReconnectFailure: String { case gone, occupied }
@@ -145,6 +146,9 @@ struct Transcript {
     }
 
     mutating func update(_ turn: Turn) {
+        // Earlier threads arrive in order and can each start at turn one. Only live turns update by n.
+        var turn = turn
+        if turn.before { turn.previousIndex = replaying ? snapshot.count : turns.count }
         if remaining > 0 {
             snapshot.append(turn)
             remaining -= 1
@@ -152,7 +156,7 @@ struct Transcript {
                 turns = snapshot
                 snapshot = []
             }
-        } else if let i = turns.lastIndex(where: { $0.n == turn.n && $0.before == turn.before }) {
+        } else if !turn.before, let i = turns.lastIndex(where: { !$0.before && $0.n == turn.n }) {
             turns[i] = turn
         } else {
             turns.append(turn)

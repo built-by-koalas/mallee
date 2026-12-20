@@ -61,8 +61,8 @@ struct PullRequest: Equatable {
 
     // Keep koala's surrounding sentence. Only a GitHub pull URL can become a card.
     init?(_ line: String) {
-        guard line.contains("https://github.com/") else { return nil }
-        let pattern = #/(?:\[([^\]]+)\]\()?(https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([0-9]+))\)?(?=$|[\s,.!?])(?: · (.+))?/#
+        guard line.utf8.count <= 2048, line.contains("https://github.com/") else { return nil }
+        let pattern = #/(?:\[([^\[\]]+)\]\()?(https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([0-9]+))\)?(?=$|[\s,.!?])(?: · (.+))?/#
         guard let match = line.firstMatch(of: pattern), let url = URL(string: String(match.2)) else { return nil }
         self.url = url
         number = "#" + match.4
