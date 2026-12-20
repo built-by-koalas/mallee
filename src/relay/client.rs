@@ -72,14 +72,25 @@ fn receive<T: serde::de::DeserializeOwned>(input: &mut impl BufRead) -> Result<T
     frame(&bytes).ok_or_else(|| "invalid relay response".into())
 }
 
-fn remember(db: &mut Connection, log: &str, id: &str, seq: i64, body: &[u8]) -> Result<(), String> {
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
-    if record(&tx, log, id, body).map_err(|e| e.to_string())? != Some(seq) {
-        return Err("inconsistent relay sequence".into());
+struct Event {
+    seq: i64,
+    id: String,
+    body: Vec<u8>,
+}
+
+fn remember(db: &mut Connection, log: &str, events: &[Event]) -> Result<(), String> {
+    if events.is_empty() {
+        return Ok(());
     }
-    // Another writer can claim a pending ID. Keep its log entry and preserve our different draft.
-    tx.execute("DELETE FROM outbox WHERE log = ?1 AND id = ?2 AND body = ?3", params![log, id, body])
-        .map_err(|e| e.to_string())?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+    for Event { id, seq, body } in events {
+        if record(&tx, log, id, body).map_err(|e| e.to_string())? != Some(*seq) {
+            return Err("inconsistent relay sequence".into());
+        }
+        // Another writer can claim a pending ID. Keep its log entry and preserve our different draft.
+        tx.execute("DELETE FROM outbox WHERE log = ?1 AND id = ?2 AND body = ?3", params![log, id, body])
+            .map_err(|e| e.to_string())?;
+    }
     tx.commit().map_err(|e| e.to_string())
 }
 
@@ -87,32 +98,44 @@ fn catch_up(
     db: &mut Connection,
     log: &str,
     mut after: i64,
-    receipt: Option<(i64, &str, &[u8])>,
+    receipt: Option<Event>,
     input: &mut impl BufRead,
     out: &mut impl Write,
 ) -> Result<i64, String> {
     let checkpoint = checkpoint(db, log, after).map_err(|e| e.to_string())?;
     send(out, &Request::Read { log: log.into(), after, checkpoint })?;
+    // Bound the buffer to 4 MiB of bodies. Never wait on a remote peer with a SQLite lock.
+    let mut batch = Vec::new();
     loop {
-        match receive(input)? {
-            Reply::Event { log: name, id, seq, body } if name == log && valid(&id) && seq == after + 1 => {
-                let body = decode(&body).ok_or("invalid relay body")?;
-                if let Some((at, expected, sent)) = receipt
-                    && ((seq == at) != (id == expected) || seq == at && body != sent)
+        let reply = receive(input);
+        let Ok(Reply::Event { log: name, id, seq, body }) = reply else {
+            // A torn final frame must not erase the complete prefix received before it.
+            remember(db, log, &batch)?;
+            return match reply? {
+                Reply::End { log: name, seq }
+                    if name == log && seq == after && receipt.is_none_or(|e| e.seq <= seq) =>
                 {
-                    return Err("receipt does not match relay replay".into());
+                    Ok(seq)
                 }
-                remember(db, log, &id, seq, &body)?;
-                after = seq;
-            }
-            Reply::End { log: name, seq }
-                if name == log && seq == after && receipt.is_none_or(|(at, ..)| at <= seq) =>
-            {
-                return Ok(seq);
-            }
-            Reply::Ahead => return Err("relay is behind the local copy".into()),
-            Reply::Diverged => return Err("relay history differs from the local copy".into()),
-            _ => return Err("unexpected event or gap in relay replay".into()),
+                Reply::Ahead => Err("relay is behind the local copy".into()),
+                Reply::Diverged => Err("relay history differs from the local copy".into()),
+                _ => Err("unexpected event or gap in relay replay".into()),
+            };
+        };
+        if name != log || !valid(&id) || after.checked_add(1) != Some(seq) {
+            return Err("unexpected event or gap in relay replay".into());
+        }
+        let body = decode(&body).ok_or("invalid relay body")?;
+        if let Some(sent) = &receipt
+            && ((seq == sent.seq) != (id == sent.id) || seq == sent.seq && body != sent.body)
+        {
+            return Err("receipt does not match relay replay".into());
+        }
+        batch.push(Event { seq, id, body });
+        after = seq;
+        if batch.len() == 64 {
+            remember(db, log, &batch)?;
+            batch.clear();
         }
     }
 }
@@ -163,6 +186,6 @@ pub(super) fn sync(log: &str, input: &mut impl BufRead, out: &mut impl Write) ->
             _ => return Err("unexpected relay receipt".into()),
         };
         // Other clients may have appended between our read and our write.
-        after = catch_up(&mut db, log, after, Some((seq, &id, &body)), input, out)?;
+        after = catch_up(&mut db, log, after, Some(Event { seq, id, body }), input, out)?;
     }
 }

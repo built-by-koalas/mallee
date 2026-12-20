@@ -164,3 +164,26 @@ fn a_failed_outbox_delete_rolls_back_the_local_event_insert() {
     assert_eq!(read(data)[1]["seq"], 1);
     assert_eq!(db.query_row("SELECT count(*) FROM outbox", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
 }
+
+#[test]
+fn a_failed_replay_batch_keeps_the_last_whole_prefix_and_resumes_once() {
+    let s = tempfile::tempdir().unwrap();
+    let d = tempfile::tempdir().unwrap();
+    let (data, server) = (d.path(), s.path());
+    let events = (1..=67)
+        .map(|i| format!("{}\n", json!({"op":"append","log":"l","id":i.to_string(),"body":"AA=="})))
+        .collect::<String>();
+    assert_eq!(serve(server, &events).last().unwrap()["seq"], 67);
+    queue(data, "waiting", b"draft");
+    let db = local(data);
+    db.execute_batch("CREATE TRIGGER stop_batch BEFORE INSERT ON events WHEN NEW.seq=66 BEGIN SELECT RAISE(ABORT,'injected batch failure'); END;").unwrap();
+    let result = try_sync(data, server);
+    assert!(!result.status.success() && String::from_utf8_lossy(&result.stderr).contains("injected batch failure"));
+    assert_eq!(read(data).last().unwrap()["seq"], 64);
+    assert_eq!(db.query_row("SELECT id FROM outbox", [], |r| r.get::<_, String>(0)).unwrap(), "waiting");
+    db.execute_batch("DROP TRIGGER stop_batch").unwrap();
+    sync(data, server);
+    let rows = read(data);
+    assert_eq!(rows[67]["id"], "waiting");
+    assert_eq!(rows[68]["seq"], 68);
+}

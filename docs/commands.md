@@ -186,7 +186,8 @@ relays. The caller supplies a stable, unique ID for each post. The CLI reserves 
 | `mallee relay read <log>` | Read the committed local copy offline as `event` and `end` lines. Pending posts have no sequence yet. |
 
 Sync checks the greeting before sending. It removes a queued post in the same transaction
-that saves its matching replay. After an interruption, the next sync resumes at the last
+that saves its matching replay. It commits at most 64 replay events together, without
+holding a database lock while waiting for the next frame. After an interruption, resume at the last
 contiguous local sequence. If a concurrent sync advances the local copy, verify its new
 checkpoint before publishing the next draft. A gap, different history or shorter relay log
 stops sync. Keep the database and check the relay before retrying.
