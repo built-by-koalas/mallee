@@ -37,9 +37,17 @@ pub(super) struct Tabs {
     pub other: Vec<Tab>,
     pub active: usize,
     pub scroll: ScrollHandle,
+    layout: Option<(gpui::Pixels, bool)>,
 }
 
 impl Tabs {
+    pub fn resize(&mut self, width: gpui::Pixels, sidebar_hidden: bool) {
+        let layout = (width, sidebar_hidden);
+        if self.layout.replace(layout) != Some(layout) {
+            self.activate(self.active);
+        }
+    }
+
     fn overflow_index(&self) -> Option<usize> {
         self.active.checked_sub(1)
     }

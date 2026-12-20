@@ -183,7 +183,7 @@ impl Shell {
             label.clone()
         };
         self.tab(i, name.clone(), cx)
-            .max_w(px(240.))
+            .max_w(relative(1.))
             .child(match icon {
                 Some(icon) => icon.size(px(13.)).into_any_element(),
                 None => div()
@@ -193,11 +193,12 @@ impl Shell {
                     .bg(t.tint)
                     .into_any_element(),
             })
-            .child(div().min_w_0().truncate().child(label))
+            .child(div().min_w_0().max_w(px(180.)).truncate().child(label))
             .when(diff, |d| {
                 d.child(
                     div()
                         .ml(px(-2.))
+                        .flex_none()
                         .text_size(px(12.))
                         .text_color(t.t3)
                         .child("· diff"),
@@ -328,8 +329,11 @@ impl Shell {
             })
     }
 
-    pub fn title_bar(&self, cx: &Context<Self>) -> Div {
+    pub fn title_bar(&mut self, width: gpui::Pixels, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
+        if let Some(tabs) = self.selected.as_ref().and_then(|k| self.tabs.get_mut(k)) {
+            tabs.resize(width, self.hidden);
+        }
         let tabs = self.current_tabs().filter(|tabs| !tabs.other.is_empty());
         top_strip(t.line)
             .pl(px(if self.hidden { 82. } else { 8. }))
@@ -561,4 +565,29 @@ fn the_thread_and_plus_stay_put_as_the_active_tab_scrolls_into_view() {
     assert_eq!(cx.debug_bounds("add-tab"), Some(plus));
     assert_eq!(cx.debug_bounds("tab-0"), Some(pin));
     assert!(cx.debug_bounds("tab-1").unwrap().left() >= pin.right());
+
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    shell.update(cx, |s, cx| s.activate_tab(9, cx));
+    cx.run_until_parked();
+    cx.simulate_resize(gpui::size(px(640.), px(400.)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("close-tab").unwrap().right() <= plus.left());
+    shell.update(cx, |s, cx| {
+        s.hidden = false;
+        s.open_tab(
+            Tab::Diff("very-long-filename-that-needs-truncation.rs".into()),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let close = cx.debug_bounds("close-tab").unwrap();
+    assert!(close.right() <= cx.debug_bounds("add-tab").unwrap().left());
+    assert!(close.left() >= cx.debug_bounds("tab-0").unwrap().right());
+
+    let scroll = shell.read_with(cx, |s, _| s.current_tabs().unwrap().scroll.clone());
+    scroll.set_offset(Default::default());
+    shell.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert_eq!(scroll.offset().x, px(0.));
+    assert!(cx.debug_bounds("tab-1").unwrap().left() >= cx.debug_bounds("tab-0").unwrap().right());
 }
