@@ -232,7 +232,7 @@ impl Feed {
         let mut fresh = self.follower.changes();
         if near_top && let Some(end) = self.unread {
             let below = self.turns.keys().next().copied().unwrap_or(readers::FROM_END + 1);
-            let (older, start) = readers::read_before(&self.conv, end, PAGE, below);
+            let (older, start) = self.follower.read_before(end, PAGE, below);
             self.unread = start;
             fresh.extend(older);
         }
@@ -459,6 +459,11 @@ fn summary(steps: &[&Turn], cwd: &Path) -> Summary {
         out.text = if first.seconds > 0 { format!("Thought for {}s", first.seconds) } else { "Thought".into() };
         return out;
     }
+    if unconfirmed(first) {
+        out.text.push_str("Unconfirmed edit · ");
+        out.name(file_label(first, cwd));
+        return out;
+    }
     let counts = transcript::tool_counts(steps);
     out.failed = counts.failed;
     for (key, n) in &counts.kinds {
@@ -570,7 +575,13 @@ impl ThreadView {
             } else {
                 for turn in turns {
                     let failed = matches!(turn.status.as_str(), "error" | "rejected" | "interrupted");
-                    let label = if failed { format!("{} · {}", turn.text, turn.status) } else { turn.text.clone() };
+                    let label = if unconfirmed(turn) {
+                        format!("Proposed change to {}", file_label(turn, &self.cwd))
+                    } else if failed {
+                        format!("{} · {}", turn.text, turn.status)
+                    } else {
+                        turn.text.clone()
+                    };
                     detail = detail
                         .child(div().py(px(2.)).text_color(if failed { theme.fail } else { theme.t2 }).child(label));
                     if !turn.output.is_empty() {
@@ -607,8 +618,12 @@ fn code(line: &str, lang: &str, theme: &Theme) -> StyledText {
     StyledText::new(line).with_highlights(styles)
 }
 
+fn unconfirmed(t: &Turn) -> bool {
+    kind(t) == Some(Kind::Edit) && !matches!(t.status.as_str(), "ok" | "error" | "rejected" | "interrupted")
+}
+
 fn diff_rows(t: &Turn) -> Vec<PatchLine<'_>> {
-    if matches!(t.status.as_str(), "error" | "rejected" | "interrupted") {
+    if t.status != "ok" {
         return Vec::new();
     }
     if t.patch.is_empty() {
@@ -1312,6 +1327,9 @@ mod tests {
             wrote: vec!["new".into()],
             ..turn(7, "tool", "Edited src/lib.rs +3 −2")
         };
+        assert!(diff_rows(&edit).is_empty());
+        assert_eq!(summary(&[&edit], Path::new("/repo")).text, "Unconfirmed edit · src/lib.rs");
+        edit.status = "ok".into();
         let rows = diff_rows(&edit);
         assert_eq!(rows[0], Line { number: Some(12), sign: "-", body: "old" });
         assert_eq!(rows[3], Line { number: Some(14), sign: " ", body: "rest" });
