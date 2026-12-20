@@ -11,6 +11,45 @@ fn git(path: &std::path::Path, args: &[&str]) -> Option<Vec<u8>> {
     out.status.success().then_some(out.stdout)
 }
 
+/// Tracked and untracked paths for @, the file browser and full-tree searches.
+pub fn checkout_files(root: &std::path::Path) -> Result<Vec<String>, String> {
+    listed(root, &[])
+}
+
+fn listed(root: &std::path::Path, args: &[&str]) -> Result<Vec<String>, String> {
+    let mut flags = vec!["--literal-pathspecs", "ls-files", "-z", "--cached", "--others", "--exclude-standard"];
+    flags.extend_from_slice(args);
+    let bytes = git(root, &flags).ok_or("Could not list checkout files.")?;
+    Ok(String::from_utf8_lossy(&bytes).split_terminator('\0').map(String::from).collect())
+}
+
+/// One level of the checkout. Git can leave whole untracked directories unopened.
+pub fn checkout_children(root: &std::path::Path, dir: &std::path::Path) -> Result<Vec<(std::path::PathBuf, bool)>, String> {
+    use std::path::Component;
+    if !dir.components().all(|p| matches!(p, Component::Normal(_))) {
+        return Err("Folder is outside this checkout.".into());
+    }
+    let folder = dir.to_str().ok_or("The path is not UTF-8.")?;
+    let path = if folder.is_empty() { "." } else { folder };
+    let mut files = listed(root, &["--directory", "--no-empty-directory", "--", path])?;
+    if files.len() == 1 && files[0].strip_suffix('/') == Some(folder) {
+        files = listed(root, &["--", path])?;
+    }
+    let names = files.iter().filter_map(|p| {
+        let mut parts = std::path::Path::new(p).strip_prefix(dir).ok()?.components();
+        let Component::Normal(name) = parts.next()? else { return None };
+        Some(dir.join(name))
+    }).collect::<std::collections::BTreeSet<_>>();
+    let mut children = Vec::new();
+    for name in names {
+        if let Ok(meta) = root.join(&name).symlink_metadata() {
+            children.push((name, meta.is_dir()));
+        }
+    }
+    children.sort_by_key(|(_, folder)| !folder);
+    Ok(children)
+}
+
 #[derive(Clone, Copy, Default)]
 struct Counts {
     added: u64,
@@ -855,6 +894,30 @@ pub fn opened(file: &std::path::Path, dir: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checkout_tree_expands_one_folder_at_a_time_and_searches_below_ignored_siblings() {
+        use std::path::Path;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "-q"]).unwrap();
+        for path in ["src/a.rs", "src/[new]/a b.rs", "src/generated/a.rs", "out/a", "new/nested/c.rs"] {
+            let file = root.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "").unwrap();
+        }
+        std::fs::write(root.join(".gitignore"), "out/\ngenerated/\n").unwrap();
+        git(root, &["add", "src/a.rs"]).unwrap();
+        let children = |path: &str| checkout_children(root, Path::new(path)).unwrap();
+        assert_eq!(children(""), [("new".into(), true), ("src".into(), true), (".gitignore".into(), false)]);
+        assert_eq!(children("src"), [("src/[new]".into(), true), ("src/a.rs".into(), false)]);
+        assert_eq!(children("src/[new]"), [("src/[new]/a b.rs".into(), false)]);
+        assert_eq!(children("new"), [("new/nested".into(), true)]);
+        let mut files = checkout_files(root).unwrap();
+        files.sort();
+        assert_eq!(files, [".gitignore", "new/nested/c.rs", "src/[new]/a b.rs", "src/a.rs"]);
+        assert!(checkout_children(root, Path::new("../")).is_err());
+    }
 
     #[test]
     fn a_worktrees_agents_are_its_sessions_and_its_subs() {
