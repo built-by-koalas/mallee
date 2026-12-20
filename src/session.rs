@@ -327,9 +327,9 @@ pub fn head(c: Conversation, panes: &[mux::Pane]) -> ConversationHead {
         agent: c.agent.into(),
         cwd: c.cwd.clone(),
         running: pane.is_some(),
-        activity: match pane.map(|p| p.state.as_str()) {
-            Some("asks") => "ask",
-            Some("busy") => "run",
+        activity: match pane.map(|p| sub::State::hook(&p.state)) {
+            Some(sub::State::Waiting) => "ask",
+            Some(sub::State::Working) => "run",
             Some(_) => "open",
             None => "",
         },
