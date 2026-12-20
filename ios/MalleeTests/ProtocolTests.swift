@@ -567,11 +567,16 @@ private func stateOf(_ target: KoalaTarget, busy: Bool = false, asks: Question? 
     try chat.receive(.reply(2, nil))
     try chat.receive(stateOf(unnamed))
     chat.draft = "My prompt"
+    try chat.receive(stateOf(unnamed, asks: ask(0)))
+    chat.draft = "Keep this answer"
     chat.home()
     try chat.receive(.reply(3, nil))
     try chat.receive(.koalas([row(live)]))
     chat.select(live)
     try chat.receive(.reply(4, nil))
+    try chat.receive(stateOf(live, asks: ask(0)))
+    #expect(chat.draft == "Keep this answer")
+    chat.draft = ""
     try chat.receive(stateOf(live))
     #expect(chat.draft.isEmpty)
     chat.restoreDraft()
@@ -598,6 +603,55 @@ private func stateOf(_ target: KoalaTarget, busy: Bool = false, asks: Question? 
     #expect(!chat.answering)
     try chat.receive(stateOf(live))
     #expect(chat.draft == "My prompt")
+}
+
+@MainActor @Test func identityArrivingWhileTypingNeverAssignsAPrivateDraftToADesktopSelection() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let chat = Chat(defaults: defaults) { MemoryTransport() }
+    defer { chat.suspend() }
+    chat.connect(to: Machine(host: "test.invalid", user: "tester"))
+    try chat.receive(packet(#"{"connect":1,"koala":1,"sessions":true}"#))
+    try chat.receive(.opened)
+    let unnamed = KoalaTarget(pane: "%7", pid: 7, agent: "opencode", conv: "")
+    let resumed = KoalaTarget(pane: "%7", pid: 7, agent: "opencode", conv: "selected")
+    try chat.receive(.koalas([row(unnamed, current: true)]))
+    try chat.receive(.reply(2, nil))
+    try chat.receive(stateOf(unnamed))
+    chat.draft = "Private"
+    try chat.receive(stateOf(resumed))
+    #expect(chat.draft.isEmpty && chat.restorableDraft == "Private")
+    chat.send()
+    #expect(chat.sending == nil)
+    chat.restoreDraft()
+    #expect(chat.draft == "Private")
+}
+
+@MainActor @Test func anInitialSnapshotIsNotAReceiptForANewMessage() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let chat = Chat(defaults: defaults) { MemoryTransport() }
+    defer { chat.suspend() }
+    chat.connect(to: Machine(host: "test.invalid", user: "tester"))
+    try chat.receive(packet(#"{"connect":1,"koala":1,"sessions":true}"#))
+    try chat.receive(.opened)
+    try chat.receive(.koalas([row(live, current: true)]))
+    try chat.receive(.reply(2, nil))
+    try chat.receive(stateOf(live))
+    chat.draft = "Repeat"
+    chat.send()
+    try chat.receive(.reply(3, nil))
+    try chat.receive(.reset(2))
+    try chat.receive(.turn(Turn(n: 8, kind: "asked", text: "Repeat", status: "", at: "", note: "")))
+    try chat.receive(.turn(Turn(n: 9, kind: "said", text: "Old reply", status: "", at: "", note: "")))
+    try chat.receive(stateOf(live))
+    #expect(chat.restorableDraft == "Repeat")
+    try chat.receive(.turn(Turn(n: 8, kind: "asked", text: "Repeat", status: "", at: "", note: "")))
+    #expect(chat.restorableDraft == "Repeat")
+    try chat.receive(.turn(Turn(n: 10, kind: "asked", text: "Repeat", status: "", at: "", note: "")))
+    #expect(chat.restorableDraft == nil)
 }
 
 @MainActor @Test func aRejectedSendNeverStopsSomeoneElsesTurn() throws {

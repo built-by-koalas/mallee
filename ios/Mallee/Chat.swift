@@ -32,11 +32,11 @@ final class Chat {
         let draft: String
         let writeIn: WriteIn?
         let interrupted: InterruptedSend?
-        let sentAfter: UInt64
+        let sentAfter: UInt64?
     }
     private var edits: [KoalaTarget: Edit] = [:]
     private(set) var sending: String?
-    private var sentAfterTurn: UInt64 = 0
+    private var sentAfterTurn: UInt64?
     enum InterruptedSend { case unconfirmed, accepted(String), unassigned(String) }
     var interruptedSend: InterruptedSend?
     private var message = ""
@@ -225,7 +225,7 @@ final class Chat {
     // Keep unsent text in memory and only offer it again in its original conversation.
     private func moveEditor(to target: KoalaTarget?) {
         guard editor != target else { return }
-        if let old = editor, let target, old.samePane(as: target) && old.conv.isEmpty {
+        if let old = editor, let target, old.samePane(as: target), old.conv.isEmpty, sending != nil, message.isEmpty {
             editor = target
             return
         }
@@ -248,7 +248,9 @@ final class Chat {
             interruptedSend = edit.interrupted
             sentAfterTurn = edit.sentAfter
         } else if let edit = edits.removeValue(forKey: unnamed) {
-            // The same process may have resumed another chat while we were away.
+            // The same process may have resumed another chat. Write-ins also check the prompt ID.
+            writeIn = edit.writeIn
+            sentAfterTurn = edit.sentAfter
             interruptedSend = edit.draft.isEmpty ? edit.interrupted : .unassigned(edit.draft)
         }
     }
@@ -403,7 +405,7 @@ final class Chat {
             transcript.update(turn)
             // The host acknowledges a successful say before forwarding its turns.
             if requests.values.contains(.say) {
-                if !turn.before { sentAfterTurn = max(sentAfterTurn, turn.n) }
+                if !turn.before { sentAfterTurn = max(sentAfterTurn ?? 0, turn.n) }
                 return
             }
             guard !transcript.replaying else { return }
@@ -411,8 +413,13 @@ final class Chat {
             if let sending { expected = sending }
             else if case .accepted(let text) = interruptedSend { expected = text }
             else { return }
+            if replay && sentAfterTurn == nil {
+                // The first batch for an existing chat can arrive after the write acknowledgement.
+                sentAfterTurn = transcript.turns.last(where: { !$0.before })?.n ?? 0
+                return
+            }
             func confirms(_ t: Turn) -> Bool {
-                !t.before && t.kind == "asked" && t.n > sentAfterTurn
+                !t.before && t.kind == "asked" && t.n > (sentAfterTurn ?? 0)
                     && t.text.split(whereSeparator: \.isWhitespace) == expected.split(whereSeparator: \.isWhitespace)
             }
             if replay ? transcript.turns.contains(where: confirms) : confirms(turn) {
@@ -483,7 +490,8 @@ final class Chat {
             request(.answer, question.written(text, selected: selected, target: target))
         } else {
             interruptedSend = nil
-            sentAfterTurn = transcript.turns.lazy.filter { !$0.before }.map(\.n).max() ?? 0
+            sentAfterTurn = transcript.turns.lazy.filter { !$0.before }.map(\.n).max()
+            if target.conv.isEmpty { sentAfterTurn = 0 }
             sending = text
             draft = ""
             request(.say, Say(target: target, text: text))
