@@ -3547,6 +3547,7 @@ dependencies = [
 name = "mallee-desktop"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "gpui",
  "gpui_platform",
  "jiff",

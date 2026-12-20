@@ -6,14 +6,7 @@ use std::{
     path::Path,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub enum State {
-    Idle,
-    Done,
-    Working,
-    Failed,
-    Waiting,
-}
+pub use mallee::sub::State;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Day {
@@ -98,8 +91,19 @@ pub struct Catalog {
     pub waiting: bool,
 }
 
-impl Catalog {
-    pub fn read(cwd: &Path) -> Self {
+#[derive(Default)]
+struct Sources {
+    roots: Vec<String>,
+    folders: HashMap<String, usize>,
+    home: String,
+    panes: Vec<mux::Pane>,
+    states: HashMap<String, State>,
+    pinned: Vec<String>,
+    archived: Vec<String>,
+}
+
+impl Sources {
+    fn read(cwd: &Path) -> (Vec<String>, Self) {
         let home = config_file("agent").to_string_lossy().into_owned();
         let mut roots = vec![alone::project(cwd)];
         for root in alone::projects(&config_file("projects")) {
@@ -115,8 +119,27 @@ impl Catalog {
         }
         let mut paths: Vec<_> = folders.keys().cloned().collect();
         paths.push(home.clone());
-        let conversations = readers::list_all(&paths);
-        let mut panes = mux::all_panes();
+        let panes = mux::all_panes();
+        let states = panes
+            .iter()
+            .map(|p| (p.id.clone(), sub::state(p)))
+            .collect();
+        (
+            paths,
+            Self {
+                roots,
+                folders,
+                home,
+                panes,
+                states,
+                pinned: kept::ids("pinned"),
+                archived: kept::ids("archived"),
+            },
+        )
+    }
+
+    fn heads(&self, conversations: Vec<readers::Conversation>, now: i64) -> Vec<ConversationHead> {
+        let mut panes = self.panes.clone();
         let mut subs: Vec<_> = panes
             .extract_if(.., |p| !p.parent.is_empty() && p.machine.is_empty())
             .collect();
@@ -125,74 +148,87 @@ impl Catalog {
                 p.agent_session.clone_from(&p.conv);
             }
         }
-        sub::place_sessions(&mut subs);
+        sub::place_sessions_with(&mut subs, &conversations);
         panes.extend(subs);
-        let mut heads = session::list_heads(conversations, panes.clone());
+        let mut heads = session::list_heads(conversations, panes);
         // A pane can have subs or be waiting before its first local transcript exists.
-        let home_session = tmux::session(&home);
-        for p in &panes {
-            if p.parent.is_empty()
-                && p.session != home_session
-                && !panes.iter().any(|s| s.parent == p.id)
-            {
-                continue;
-            }
+        let home_session = tmux::session(&self.home);
+        for p in &self.panes {
             let h = match heads.iter_mut().find(|h| h.pane == p.id) {
                 Some(h) => h,
                 None => {
-                    let cwd = if p.worktree.is_empty() {
-                        mux::cwd(&p.id)
-                    } else {
-                        p.worktree.clone()
-                    };
+                    if p.parent.is_empty()
+                        && p.session != home_session
+                        && self.states[&p.id] < State::Working
+                        && !self.panes.iter().any(|s| s.parent == p.id)
+                    {
+                        continue;
+                    }
+                    let active = p
+                        .since
+                        .and_then(|t| i64::try_from(t).ok())
+                        .filter(|t| *t > 0)
+                        .unwrap_or(now);
                     heads.push(ConversationHead {
                         pane: p.id.clone(),
-                        id: p.agent_session.clone(),
+                        id: if p.agent_session.is_empty() {
+                            p.conv.clone()
+                        } else {
+                            p.agent_session.clone()
+                        },
+                        active: readers::rfc3339(active),
+                        conv: readers::Conversation {
+                            active,
+                            ..Default::default()
+                        },
+                        running: true,
                         agent: p.agent.clone(),
-                        cwd,
+                        cwd: p.folder().into(),
                         window: Some(mallee::types::WinRef { index: p.window }),
                         ..Default::default()
                     });
                     heads.last_mut().unwrap()
                 }
             };
-            if !p.parent.is_empty() {
-                for label in ["name", "task"] {
-                    let name = mux::tagged(&p.id, label);
-                    if !name.is_empty() {
-                        h.asked = name;
-                        break;
-                    }
-                }
+            if (!p.parent.is_empty() || h.title().is_empty())
+                && let Some(name) = [&p.name, &p.task].into_iter().find(|s| !s.is_empty())
+            {
+                h.asked.clone_from(name);
             }
             if h.model.is_empty() {
-                h.model = mux::tagged(&p.id, "model");
+                h.model.clone_from(&p.model);
             }
         }
-        let archived = kept::ids("archived");
-        heads.retain(|h| !archived.contains(&h.id));
-        Self::group(
-            roots,
-            &folders,
-            &home,
-            heads,
-            &panes,
-            &kept::ids("pinned"),
-            &Zoned::now(),
-        )
+        heads.retain(|h| !self.archived.contains(&h.id));
+        heads
+    }
+}
+
+impl Catalog {
+    pub fn read(cwd: &Path, mut publish: impl FnMut(Self) -> bool) {
+        session::watch_histories(
+            || Sources::read(cwd),
+            |sources, conversations| {
+                let now = Zoned::now();
+                let heads = sources.heads(conversations, now.timestamp().as_second());
+                publish(Self::group(sources, heads, &now))
+            },
+        );
     }
 
-    fn group(
-        roots: Vec<String>,
-        folders: &HashMap<String, usize>,
-        home: &str,
-        heads: Vec<ConversationHead>,
-        panes: &[mux::Pane],
-        pinned: &[String],
-        now: &Zoned,
-    ) -> Self {
+    fn group(sources: &Sources, heads: Vec<ConversationHead>, now: &Zoned) -> Self {
+        let Sources {
+            roots,
+            folders,
+            home,
+            panes,
+            states,
+            pinned,
+            ..
+        } = sources;
         let mut projects: Vec<_> = roots
-            .into_iter()
+            .iter()
+            .cloned()
             .map(|root| Project {
                 root,
                 threads: vec![],
@@ -212,9 +248,7 @@ impl Catalog {
         };
         let home_session = tmux::session(home);
         let is_koala = |p: &mux::Pane| p.session == home_session && p.parent.is_empty();
-        let waiting = panes
-            .iter()
-            .any(|p| p.machine.is_empty() && p.state == "asks");
+        let waiting = states.values().any(|s| *s == State::Waiting);
         let parents: HashSet<_> = panes
             .iter()
             .filter(|p| is_koala(p) || heads.iter().any(|h| h.pane == p.id))
@@ -222,16 +256,13 @@ impl Catalog {
             .collect();
         for h in heads {
             let pane = panes.iter().find(|p| p.id == h.pane);
-            let state = match pane.map(|p| p.state.as_str()) {
-                Some("asks") => State::Waiting,
-                Some("busy") => State::Working,
-                Some("failed" | "error" | "ended") => State::Failed,
-                Some("done") => State::Done,
-                None if !h.said.is_empty() => State::Done,
-                _ => State::Idle,
+            let state = match states.get(&h.pane) {
+                Some(&state) => state,
+                None if h.said.is_empty() => State::Idle,
+                None => State::Done,
             };
             let parent = pane.map_or("", |p| p.parent.as_str());
-            if parent.is_empty() && (h.cwd == home || pane.is_some_and(is_koala)) {
+            if parent.is_empty() && (h.cwd == *home || pane.is_some_and(is_koala)) {
                 if koala.head.id.is_empty() || (koala.head.pane.is_empty() && pane.is_some()) {
                     koala.head = h;
                     koala.head.asked = "koala".into();
@@ -253,7 +284,7 @@ impl Catalog {
             };
             let remote = pane.filter(|p| !p.machine.is_empty()).map(|p| Remote {
                 machine: p.machine.clone(),
-                branch: mux::tagged(&p.id, "branch"),
+                branch: p.branch.clone(),
             });
             let project = folders.get(&h.cwd).copied().or_else(|| {
                 let session = &pane?.session;
@@ -306,6 +337,48 @@ mod tests {
     use mallee::{mux::Pane, readers::Conversation};
 
     #[test]
+    fn active_panes_show_up_before_their_first_transcript() {
+        let now: Zoned = "2026-03-09T12:00:00-04:00[America/New_York]"
+            .parse()
+            .unwrap();
+        let at = now.timestamp().as_second();
+        let panes = ["asks", "busy", "failed", "done"].map(|state| Pane {
+            id: state.into(),
+            cwd: "/project".into(),
+            alive: Some(true),
+            state: state.into(),
+            since: (state == "busy").then_some((at - 86_400) as u64),
+            task: format!("Test {state}"),
+            ..Default::default()
+        });
+        let sources = Sources {
+            roots: vec!["/project".into()],
+            folders: HashMap::from([("/project".into(), 0)]),
+            states: panes
+                .iter()
+                .map(|p| (p.id.clone(), sub::state(p)))
+                .collect(),
+            panes: panes.into(),
+            ..Default::default()
+        };
+        let data = Catalog::group(&sources, sources.heads(vec![], at), &now);
+        assert!(data.waiting);
+        let rows: Vec<_> = data.projects[0]
+            .threads
+            .iter()
+            .map(|t| (t.title(), t.day, t.state))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("Test asks", Day::Today, State::Waiting),
+                ("Test failed", Day::Today, State::Failed),
+                ("Test busy", Day::Yesterday, State::Working)
+            ]
+        );
+    }
+
+    #[test]
     fn only_roots_count_and_a_new_sub_does_not_change_its_parents_day() {
         let now: Zoned = "2026-03-09T00:15:00-04:00[America/New_York]"
             .parse()
@@ -316,6 +389,7 @@ mod tests {
             parent: parent.into(),
             agent: "codex".into(),
             agent_session: id.into(),
+            alive: Some(true),
             state: state.into(),
             ..Default::default()
         };
@@ -342,14 +416,24 @@ mod tests {
                 &panes,
             )
         };
-        let data = Catalog::group(
-            vec!["/project".into(), "/other".into()],
-            &HashMap::from([
+        let sources = Sources {
+            roots: vec!["/project".into(), "/other".into()],
+            folders: HashMap::from([
                 ("/project".into(), 0),
                 ("/tree".into(), 0),
                 ("/other".into(), 1),
             ]),
-            "/agent",
+            home: "/agent".into(),
+            panes: panes.to_vec(),
+            states: panes
+                .iter()
+                .map(|p| (p.id.clone(), sub::state(p)))
+                .collect(),
+            pinned: vec!["pin".into()],
+            ..Default::default()
+        };
+        let data = Catalog::group(
+            &sources,
             vec![
                 head("grandchild", "/tree", 1),
                 head("child", "/tree", 2),
@@ -361,8 +445,6 @@ mod tests {
                 head("old", "/project", 86400),
                 head("pin", "/project", 172800),
             ],
-            &panes,
-            &["pin".into()],
             &now,
         );
         let roots = &data.projects[0].threads;

@@ -6,7 +6,7 @@ use gpui::{
     WindowBounds, WindowOptions, actions, div, point, prelude::*, px, size,
 };
 use mallee::{alone, places::Worktree};
-use std::{collections::HashSet, time::Duration};
+use std::collections::HashSet;
 
 use catalog::{Catalog, Project, Thread};
 use theme::Theme;
@@ -43,13 +43,14 @@ struct Shell {
 impl Shell {
     fn new(cx: &mut Context<Self>) -> Self {
         let cwd = std::env::current_dir().unwrap_or_default();
+        let (send, updates) = async_channel::bounded(1);
+        cx.background_executor()
+            .spawn(async move {
+                Catalog::read(&cwd, |data| send.send_blocking(data).is_ok());
+            })
+            .detach();
         cx.spawn(async move |this, cx| {
-            loop {
-                let dir = cwd.clone();
-                let data = cx
-                    .background_executor()
-                    .spawn(async move { Catalog::read(&dir) })
-                    .await;
+            while let Ok(data) = updates.recv().await {
                 if this
                     .update(cx, |shell, cx| {
                         let root = shell.project().map(|p| p.root.as_str());
@@ -69,9 +70,6 @@ impl Shell {
                 {
                     break;
                 }
-                cx.background_executor()
-                    .timer(Duration::from_secs(10))
-                    .await;
             }
         })
         .detach();
