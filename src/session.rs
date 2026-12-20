@@ -1341,7 +1341,9 @@ impl Session {
         if target.address().is_empty() && !mux::tagged(&target.pane, "phone_first").is_empty() {
             return Err("Wait for the first message to appear in this koala before sending again.".into());
         }
-        if target.address().is_empty() { crate::koala::first_send(&target.pane, words); }
+        // Local commands such as /thinking may never create a transcript.
+        let first = target.address().is_empty() && !words.trim_start().starts_with('/');
+        if first { crate::koala::first_send(&target.pane, words); }
         // The agent can ask for approval while the paste settles. Enter must not answer it.
         let deliver = || {
             mux::under().paste(&target.pane, words)?;
@@ -1354,7 +1356,7 @@ impl Session {
             mux::keys(&target.pane, &["Enter"])
         };
         if let Err(e) = deliver() {
-            if target.address().is_empty() { mux::untag(&target.pane, "phone_first"); }
+            if first { mux::untag(&target.pane, "phone_first"); }
             return Err(e);
         }
         self.record_send(words, None, false);

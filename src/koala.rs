@@ -31,16 +31,42 @@ pub(crate) fn matches(t: &session::Target, pid: u32) -> bool {
     let Some(current) = threads.iter().find(|c| c.id == cached) else { return false };
     let panes = mux::panes(&root);
     if threads.iter().any(|c| c.id != cached && c.active >= current.active && !other_owns(&panes, t, &c.id)) { return false; }
-    // A hookless /new may have cleared the screen without writing a second file yet.
-    let screen = mux::capture(&t.pane);
-    let compact = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
-    let visible = compact(&screen);
-    readers::read_end(current, 32 * 1024).iter().rev().filter(|turn| matches!(turn.kind.as_str(), "asked" | "said"))
-        .take(2).any(|turn| {
-            let text = compact(&turn.text);
-            let tail = text.char_indices().rev().nth(47).map_or(text.as_str(), |(at, _)| &text[at..]);
-            tail.chars().count() >= 8 && visible.contains(tail)
-        })
+    // A hookless /new can replace the editor before there is a second file.
+    visible_exchange(&t.agent, &mux::capture(&t.pane), &readers::read_end(current, 32 * 1024))
+}
+
+fn visible_exchange(agent: &str, screen: &str, turns: &[readers::Turn]) -> bool {
+    let Some(asked) = turns.iter().rposition(|t| t.kind == "asked") else { return false };
+    let answer = turns[asked + 1..].iter().find(|t| t.kind == "said");
+    let lines: Vec<_> = screen.lines().collect();
+    let end = crate::tmux::editor(agent, &lines).map_or(lines.len(), |r| r.start.saturating_sub(1));
+    // Compare complete rows above the editor. A welcome banner or the pasted draft
+    // is not a sent message. Pi can draw the user's row without a prompt marker.
+    fn first(text: &str) -> &str { text.lines().map(str::trim).find(|s| !s.is_empty()).unwrap_or("") }
+    let question = first(&turns[asked].text);
+    if question.is_empty() { return false; }
+    let reply = answer.map(|t| first(&t.text));
+    let (mut seen, mut matched) = (false, false);
+    for line in lines[..end].iter().map(|l| l.trim()).filter(|l| !l.is_empty()) {
+        if seen && reply == Some(line.trim_start_matches(['⏺', '•', '●']).trim()) { matched = true; }
+        if let Some(text) = line.strip_prefix(['❯', '›', '>', '┃']) {
+            seen = text.trim() == question;
+            matched = seen && reply.is_none();
+        } else if line == question { seen = true; }
+    }
+    matched
+}
+
+#[test]
+fn a_banner_or_draft_does_not_identify_a_conversation_without_hooks() {
+    let turn = |kind: &str, text: &str| readers::Turn { kind: kind.into(), text: text.into(), ..Default::default() };
+    let history = [turn("asked", "New session"), turn("said", "Hello!")];
+    let visible = |screen| visible_exchange("pi", screen, &history);
+    assert!(visible("> New session\nHello!\n────────\n \n────────"));
+    assert!(!visible("New session\n────────\n \n────────"));
+    assert!(!visible("New session\n────────\nHello!\n────────"));
+    assert!(!visible("> New session\nHello!\n> /new\n────────\n \n────────"));
+    assert!(!visible_exchange("pi", "New session\n────────\n \n────────", &history[..1]));
 }
 
 fn fingerprint(text: &str) -> String {
@@ -59,8 +85,6 @@ pub(crate) fn first_thread(t: &session::Target, root: &str) -> Option<readers::C
     let (sent, hash) = marker.split_once(':')?;
     let sent = sent.parse::<i64>().ok()?;
     let panes = mux::panes(root);
-    if panes.iter().any(|p| p.id != t.pane && p.agent == t.agent && p.conv.is_empty() && p.agent_session.is_empty()
-        && mux::tagged(&p.id, "phone_first").split_once(':').is_some_and(|(_, h)| h == hash)) { return None; }
     let mut candidates = readers::list(&t.agent, &[root.to_owned()]).into_iter().filter(|c| {
         c.active >= sent - 1 && readers::thread::begun(c) >= sent - 1 && !other_owns(&panes, t, &c.id)
             && readers::read(c).iter().find(|turn| turn.kind == "asked").is_some_and(|turn| fingerprint(&turn.text) == hash)
@@ -69,6 +93,12 @@ pub(crate) fn first_thread(t: &session::Target, root: &str) -> Option<readers::C
     if candidates.next().is_some() { return None; }
     let _input = mux::input(&t.pane).ok()?;
     if mux::tagged(&t.pane, "phone_first") != marker || t.check_input().is_err() { return None; }
+    // A sibling without a hook or a distinct first message could have written this file first.
+    let panes = mux::panes(root);
+    if !panes.iter().any(|p| p.id == t.pane) || other_owns(&panes, t, &c.id) { return None; }
+    if panes.iter().any(|p| p.id != t.pane && p.agent == t.agent
+        && p.conv.is_empty() && p.agent_session.is_empty() && mux::alive(&p.id)
+        && mux::tagged(&p.id, "phone_first").split_once(':').is_none_or(|(_, h)| h == hash)) { return None; }
     mux::tag(&t.pane, "conv", &c.id);
     mux::untag(&t.pane, "phone_first");
     Some(c)

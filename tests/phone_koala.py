@@ -90,7 +90,9 @@ for words in sys.stdin:
         for role, content in [("user", words.strip()), ("assistant", "Reply to " + words.strip())]:
             print(json.dumps(dict(type=role, cwd=os.getcwd(), message=dict(role=role, model=model,
                 content=[dict(type="text", text=content)]))), file=out)
-    if words.strip() != "first koala":
+    if words.strip() == "first koala":
+        print("❯ first koala\n⏺ Reply to first koala", flush=True)
+    else:
         subprocess.run(["tmux", "set", "-p", "-t", pane, "@mallee_session", cid], check=True)
     if words.strip() == "work":
         subprocess.run(["tmux", "set", "-p", "-t", pane, "@mallee_state", "busy"], check=True)
@@ -168,6 +170,7 @@ if test "$4" = has-session && test "$#" = 4; then exit 1; fi
 "$PRIVATE_TMUX" "$@" || exit $?
 if test "$8" = @mallee_agent; then
   "$PRIVATE_TMUX" -S "$3" display -pt "$7" '#{@mallee_parent}' > "$HOME/first-parent"
+  "$PRIVATE_TMUX" -S "$3" set -pt "$7" @mallee_session fixture-sub
 fi
 ''')
     probe.chmod(0o700)
@@ -494,6 +497,7 @@ cat > "$HOME/note" """
             if agent == "pi":
                 cmd = r"""printf '──────────\n \n──────────\n'; read -r first
 echo "$first" > "$HOME/pi.input"
+printf '\033[2J\033[H> %s\nRight here\n──────────\n \n──────────\n' "$first"
 while ! test -f "$HOME/switch"; do sleep .05; done
 printf '\033[2J\033[HNew session\n──────────\n \n──────────\n'; cat >> "$HOME/pi.input" """
             p = extra(space, agent, cmd)
@@ -529,47 +533,79 @@ printf '\033[2J\033[HNew session\n──────────\n \n───�
             assert phone.request("select", target=agy).get("result")
             assert "error" in phone.request("say", text="second request", target=agy)
             assert marker and mux("display", "-pt", agy["pane"], "#{@mallee_phone_first}") == marker
-            agy_file("local", prefix + "local request")
-            place("local")
-            phone.until(lambda r: r.get("turn", {}).get("text") == prefix + "local request")
+            # A second pane can start with the same words, and write its transcript first.
+            sibling = extra(space, "sibling")
+            mux("set", "-pt", sibling, "@mallee_agent", "agy")
+            mux("set", "-pu", "-t", sibling, "@mallee_session")
+            agy_file("identical", prefix + "local request")
+            place("identical")
+            time.sleep(1.6)
+            unexpected = mux("display", "-pt", agy["pane"], "#{@mallee_conv}")
+            print("Identical sibling adopted", unexpected or "none")
+            mux("set", "-pt", sibling, "@mallee_session", "identical")
+            if not unexpected:
+                agy_file("local", prefix + "local request")
+                place("local")
+                phone.until(lambda r: r.get("turn", {}).get("text") == prefix + "local request")
+                assert mux("display", "-pt", agy["pane"], "#{@mallee_conv}") == "local"
         assert phone.request("home").get("result")
 
-        pi = untagged("pi", "after leaving")
+        pi = untagged("pi", "New session")
         assert phone.request("home").get("result")
         folder = home / ".pi/agent/sessions" / ("-" + str(config / "agent").replace("/", "-") + "--")
         folder.mkdir(parents=True, exist_ok=True)
 
-        def pi_file(name, text):
-            (folder / f"stamp_{name}.jsonl").write_text(json.dumps(
-                dict(type="message", message=dict(role="user", content=text))) + "\n")
+        def pi_file(name, text, answer=None):
+            with (folder / f"stamp_{name}.jsonl").open("w") as out:
+                for role, content in [("user", text), ("assistant", answer)]:
+                    if content:
+                        print(json.dumps(dict(type="message", message=dict(role=role, content=content))), file=out)
 
-        pi_file("a", "after leaving")
+        pi_file("a", "New session", "Right here")
         assert phone.request("select", target=pi).get("result")
-        for _ in range(35):
-            if mux("display", "-pt", pi["pane"], "#{@mallee_conv}") == "a":
-                break
-            time.sleep(.1)
-        recovered = mux("display", "-pt", pi["pane"], "#{@mallee_conv}") == "a"
-        print("Recovered first prompt after Back", recovered)
-        if not recovered:
-            # Isolate the stale ID case even on a build without first-turn recovery.
-            assert phone.request("home").get("result")
-            mux("set", "-pt", pi["pane"], "@mallee_conv", "a")
-            assert phone.request("select", target=dict(pi, conv="a")).get("result")
-        phone.until(lambda r: r.get("turn", {}).get("text") == "after leaving")
+        phone.until(lambda r: r.get("turn", {}).get("text") == "Right here")
+        assert mux("display", "-pt", pi["pane"], "#{@mallee_conv}") == "a"
         (home / "switch").touch()
         for _ in range(40):
-            if "New session" in mux("capture-pane", "-p", "-t", pi["pane"]):
+            if mux("capture-pane", "-p", "-t", pi["pane"]).startswith("New session"):
                 break
             time.sleep(.05)
         else:
             raise AssertionError("private pi did not switch")
         unnamed = phone.request("say", text="wrong chat", target=dict(pi, conv="a"))
-        print("Send after hookless switch before first reply", unnamed)
+        print("Send after hookless switch to identical banner", unnamed)
         pi_file("b", "new chat in Terminal")
         stale = phone.request("say", text="misdirected", target=dict(pi, conv="a"))
-        assert "error" in stale and (home / "pi.input").read_text() == "after leaving\n", stale
-        assert not unexpected and recovered and "error" in unnamed
+        mux("set", "-pt", pi["pane"], "@mallee_session", "b")
+
+        def plain_pi(name, cmd, conversation=""):
+            p = extra(space, name, cmd)
+            mux("set", "-pt", p, "@mallee_agent", "pi")
+            mux("set", "-pu", "-t", p, "@mallee_session")
+            if conversation:
+                mux("set", "-pt", p, "@mallee_conv", conversation)
+            target = dict(agent="pi", pane=p, pid=int(mux("display", "-pt", p, "#{pane_pid}")), conv=conversation)
+            assert phone.request("select", target=target).get("result")
+            return target
+
+        pi_file("short", "Hi", "Hello!")
+        short = plain_pi("short", r"""printf '> Hi\nHello!\n──────────\n \n──────────\n'; cat > "$HOME/short.input" """, "short")
+        phone.until(lambda r: r.get("turn", {}).get("text") == "Hello!")
+        follow = phone.request("say", target=short, text="next")
+        print("Send after short exchange", follow)
+        slash = plain_pi("slash", r"""printf '──────────\n \n──────────\n'; read -r command
+echo "$command" > "$HOME/slash.input"
+printf '\033[2J\033[HThinking high\n──────────\n \n──────────\n'; cat >> "$HOME/slash.input" """)
+        assert phone.request("say", target=slash, text="/thinking high").get("result")
+        assert phone.request("home").get("result")
+        assert phone.request("select", target=slash).get("result")
+        actual = phone.request("say", target=slash, text="First actual question")
+        print("Send after a local command", actual)
+        assert "error" in stale and (home / "pi.input").read_text() == "New session\n", stale
+        assert not unexpected and "error" in unnamed
+        assert follow.get("result") and (home / "short.input").read_text() == "next\n"
+        assert actual.get("result") and (home / "slash.input").read_text() == "/thinking high\nFirst actual question\n"
+        print("PASS  short exchanges, local commands and identical first prompts stay with their own panes")
         assert pi_model == "example/current", pi_model
         print("PASS  ignored an unplaced agy, recovered a late pi transcript and refused input after a hookless switch")
 

@@ -168,7 +168,7 @@ fn plain_start(mut line: &str) -> &str {
 }
 
 // The first visible row may already be inside a clipped editor.
-fn editor(agent: &str, lines: &[&str]) -> Option<std::ops::Range<usize>> {
+pub(crate) fn editor(agent: &str, lines: &[&str]) -> Option<std::ops::Range<usize>> {
     if agent == "opencode" {
         let end = lines.iter().rposition(|l| l.trim_start().strip_prefix('┃').is_some_and(|mode|
             matches!(mode.split_whitespace().next(), Some("Build" | "Plan"))))?;
