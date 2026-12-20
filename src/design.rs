@@ -1,0 +1,479 @@
+//! mallee design: designs kept like notes. A repository's are in its git folder
+//! (`<git-common-dir>/mallee-designs/`, shared by its worktrees, nothing new in git status).
+//!
+//! A design is a `.mled` file: plain HTML and CSS that agents read and edit. A short header comment lists
+//! its frames, each the element with `data-frame` of that name; colours and spacing are CSS variables:
+//!
+//! ```text
+//! <!--
+//! home      1440x900 at 0,0
+//! settings  1440x900 at 1540,0
+//! -->
+//! <style>:root { --ink: #eee; --gap: 16px } .card { padding: var(--gap) }</style>
+//! <section data-frame="home"><h1 class="title">Welcome</h1></section>
+//! <section data-frame="settings">…</section>
+//! ```
+//!
+//! SQLite (`designs.db`) keeps every version, comments and a search index; the file beside it is what
+//! agents edit, and one changed outside mallee is taken in as a new version by "file" when the designs are
+//! next opened. A write made from an older version than the design's is refused. A comment anchors to an
+//! element by a mark mallee adds only to commented elements (`data-c="c7"`); when that element is gone the
+//! comment stays on its frame, detached.
+use crate::notes::{Staged, checked, hash, now, place, stage};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Design {
+    pub slug: String,
+    pub html: String,
+    pub version: i64,
+    /// who wrote this version: you, an agent's name, or "file" for an edit made outside mallee
+    pub by: String,
+    pub at: i64,
+}
+
+/// A frame as the header lists it: its name, size and place on the canvas.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Frame {
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub x: i64,
+    pub y: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Comment {
+    pub id: i64,
+    pub slug: String,
+    pub frame: String,
+    /// the `data-c` mark of the element it is on
+    pub mark: String,
+    pub text: String,
+    pub by: String,
+    pub at: i64,
+    /// its element is gone from the design: it stays on its frame
+    pub detached: bool,
+}
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS designs(slug TEXT PRIMARY KEY, html TEXT NOT NULL, version INTEGER NOT NULL, by TEXT NOT NULL,
+  at INTEGER NOT NULL, file_hash TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS history(slug TEXT NOT NULL, version INTEGER NOT NULL, html TEXT NOT NULL, by TEXT NOT NULL,
+  at INTEGER NOT NULL, file_hash TEXT NOT NULL, PRIMARY KEY(slug, version));
+CREATE TABLE IF NOT EXISTS comments(id INTEGER PRIMARY KEY, slug TEXT NOT NULL, frame TEXT NOT NULL, mark TEXT NOT NULL,
+  text TEXT NOT NULL, by TEXT NOT NULL, at INTEGER NOT NULL, resolved INTEGER NOT NULL DEFAULT 0);
+CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(slug UNINDEXED, html);
+";
+
+/// The frames a design's header lists (none when it has no header).
+pub fn frames(html: &str) -> Result<Vec<Frame>, String> {
+    let Some((head, _)) = html.trim_start().strip_prefix("<!--").and_then(|r| r.split_once("-->")) else { return Ok(vec![]) };
+    head.lines().map(str::trim).filter(|l| !l.is_empty()).map(|l| {
+        let bad = || format!("{l:?} is no frame: <name> <width>x<height> at <x>,<y>");
+        let w: Vec<&str> = l.split_whitespace().collect();
+        let [name, size, "at", place] = w[..] else { return Err(bad()) };
+        let (width, height) = size.split_once('x').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))).ok_or_else(bad)?;
+        let (x, y) = place.split_once(',').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))).ok_or_else(bad)?;
+        Ok(Frame { name: name.into(), width, height, x, y })
+    }).collect()
+}
+
+/// An element's start tag: where it is in the text, and how many elements it is inside.
+struct Tag {
+    start: usize,
+    /// just after its name: where a mark goes
+    name_end: usize,
+    end: usize,
+    depth: usize,
+}
+
+/// Every element's start tag, in order. Comments, doctype and the text of style and script are skipped.
+// ponytail: closes only by end tags, so an unclosed <p> or <li> nests what follows it; a real parser if agents write such HTML
+fn tags(html: &str) -> Vec<Tag> {
+    const VOID: [&str; 14] = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"];
+    const RAW: [&str; 4] = ["script", "style", "textarea", "title"];
+    let lower = html.to_ascii_lowercase();
+    let after = |from: usize, s: &str| lower[from..].find(s).map_or(html.len(), |e| from + e + s.len());
+    let name_at = |from: usize| lower[from..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect::<String>();
+    let (mut out, mut open, mut i) = (Vec::new(), Vec::<String>::new(), 0);
+    while let Some(o) = lower[i..].find('<') {
+        let s = i + o;
+        let rest = &lower[s..];
+        if rest.starts_with("<!--") { i = after(s, "-->"); continue; }
+        if rest.starts_with("<!") || rest.starts_with("<?") { i = after(s, ">"); continue; }
+        if rest.starts_with("</") {
+            let name = name_at(s + 2);
+            if let Some(k) = open.iter().rposition(|n| *n == name) { open.truncate(k); }
+            i = after(s, ">");
+            continue;
+        }
+        let name = name_at(s + 1);
+        if name.is_empty() { i = s + 1; continue; }
+        // the start tag ends at the first > outside quotes
+        let (from, mut quote) = (s + 1 + name.len(), None);
+        let close = lower[from..].bytes().position(|c| match (quote, c) {
+            (Some(q), _) => { if c == q { quote = None; } false }
+            (None, b'"' | b'\'') => { quote = Some(c); false }
+            (None, c) => c == b'>',
+        });
+        // a start tag never closed is no element: the text ends inside it
+        let Some(k) = close else { break };
+        let end = from + k + 1;
+        out.push(Tag { start: s, name_end: from, end, depth: open.len() });
+        i = end;
+        if RAW.contains(&name.as_str()) {
+            // to its end tag: </style itself, not </stylesheet
+            let mut j = end;
+            while { j = after(j, &format!("</{name}")); j < html.len() && (lower.as_bytes()[j].is_ascii_alphanumeric() || lower.as_bytes()[j] == b'-') } {}
+            i = after(j, ">");
+        }
+        else if !VOID.contains(&name.as_str()) && !html[..end].ends_with("/>") { open.push(name); }
+    }
+    out
+}
+
+/// An attribute's value in a start tag, quoted or not.
+fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let mut rest = tag.trim_start_matches('<').trim_start_matches(|c: char| !c.is_whitespace() && !matches!(c, '>' | '/'));
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '/');
+        if rest.is_empty() || rest.starts_with('>') { return None; }
+        let (key, after) = rest.split_at(rest.find(|c: char| c.is_whitespace() || matches!(c, '=' | '>' | '/')).unwrap_or(rest.len()));
+        let (value, next) = match after.trim_start().strip_prefix('=').map(str::trim_start) {
+            Some(v) if v.starts_with(['"', '\'']) => {
+                let e = v[1..].find(&v[..1]).map_or(v.len(), |e| e + 1);
+                (&v[1..e], &v[(e + 1).min(v.len())..])
+            }
+            Some(v) => v.split_at(v.find(|c: char| c.is_whitespace() || c == '>').unwrap_or(v.len())),
+            None => ("", after),
+        };
+        if key.eq_ignore_ascii_case(name) { return Some(value); }
+        rest = next;
+    }
+}
+
+/// The element at `path` in a frame: the frame's element itself for none, else child by child, each its
+/// place among its parent's elements (0 the first).
+fn element<'t>(tags: &'t [Tag], html: &str, frame: &str, path: &[usize]) -> Option<&'t Tag> {
+    let mut at = tags.iter().position(|t| attr(&html[t.start..t.end], "data-frame") == Some(frame))?;
+    for &k in path {
+        let d = tags[at].depth;
+        at = (at + 1..tags.len()).take_while(|&j| tags[j].depth > d).filter(|&j| tags[j].depth == d + 1).nth(k)?;
+    }
+    tags.get(at)
+}
+
+/// The comment marks a design's elements carry.
+fn marks(html: &str) -> Vec<String> {
+    tags(html).iter().filter_map(|t| attr(&html[t.start..t.end], "data-c").map(str::to_string)).collect()
+}
+
+/// The repository's designs folder (in its git folder), else None outside git.
+pub fn repo_dir_in(dir: &Path) -> Option<PathBuf> {
+    crate::notes::repo_dir_in(dir)?.parent().map(|g| g.join("mallee-designs"))
+}
+
+pub struct Designs {
+    dir: PathBuf,
+    db: Connection,
+}
+
+impl Designs {
+    /// The designs in `dir`, files changed outside mallee taken in first.
+    pub fn open(dir: &Path) -> Result<Self, String> {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let db = Connection::open(dir.join("designs.db")).map_err(|e| e.to_string())?;
+        db.busy_timeout(std::time::Duration::from_secs(10)).map_err(|e| e.to_string())?;
+        db.pragma_update(None, "journal_mode", "WAL").map_err(|e| e.to_string())?;
+        db.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
+        let mut designs = Designs { dir: dir.to_path_buf(), db };
+        designs.take_in()?;
+        Ok(designs)
+    }
+
+    /// The design's .mled file, the one agents edit.
+    pub fn file(&self, slug: &str) -> PathBuf {
+        self.dir.join(format!("{slug}.mled"))
+    }
+
+    /// Each .mled here against what the database last wrote of it, as notes do: one changed outside mallee is a
+    /// new version by "file"; one put back to an older version of mallee's own is written again; one gone is
+    /// taken out, its history kept.
+    fn take_in(&mut self) -> Result<(), String> {
+        let mut files = Vec::new();
+        let mut dirs = vec![self.dir.clone()];
+        while let Some(d) = dirs.pop() {
+            for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                let p = e.path();
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.') { continue; }
+                if p.is_dir() { dirs.push(p); } else if let Some(stem) = name.strip_suffix(".mled") {
+                    let rel = p.parent().and_then(|par| par.strip_prefix(&self.dir).ok()).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
+                    let slug = if rel.is_empty() { stem.to_string() } else { format!("{rel}/{stem}") };
+                    if checked(&slug).is_ok() { files.push((slug, p)); }
+                }
+            }
+        }
+        let dir = self.dir.clone();
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+        let mut staged = Vec::new();
+        for (slug, path) in &files {
+            let Ok(bytes) = std::fs::read(path) else { continue };
+            let h = hash(&bytes);
+            let row: Option<(String, i64)> = tx.query_row("SELECT file_hash, deleted FROM designs WHERE slug = ?1", [slug], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(|e| e.to_string())?;
+            if row.as_ref().is_some_and(|(stored, deleted)| *stored == h && *deleted == 0) { continue; }
+            let mallees_own: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM history WHERE slug = ?1 AND file_hash = ?2)", params![slug, h], |r| r.get(0)).map_err(|e| e.to_string())?;
+            if mallees_own && row.as_ref().is_some_and(|(_, deleted)| *deleted == 0) {
+                if let Some(d) = get(&tx, slug)? { staged.push(stage(dir.join(format!("{slug}.mled")), &d.html)?); }
+                continue;
+            }
+            staged.push(save(&tx, &dir, slug, String::from_utf8_lossy(&bytes).into_owned(), "file", None)?.1);
+        }
+        let live: Vec<String> = {
+            let mut q = tx.prepare("SELECT slug FROM designs WHERE deleted = 0").map_err(|e| e.to_string())?;
+            q.query_map([], |r| r.get(0)).map_err(|e| e.to_string())?.flatten().collect()
+        };
+        for slug in live.iter().filter(|s| !files.iter().any(|(f, _)| f == *s)) {
+            tx.execute("UPDATE designs SET deleted = 1 WHERE slug = ?1", [slug]).map_err(|e| e.to_string())?;
+            tx.execute("DELETE FROM search WHERE slug = ?1", [slug]).map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        place(staged)
+    }
+
+    /// A design written (made, or its next version): from `base` when given, refused if it has moved on
+    /// since. Its header must list frames the body has.
+    pub fn write(&mut self, slug: &str, html: String, by: &str, base: Option<i64>) -> Result<Design, String> {
+        checked(slug)?;
+        // an edit to the file since this was opened is a version to be measured against, not overwritten
+        self.take_in()?;
+        let all = tags(&html);
+        for f in frames(&html)? {
+            if element(&all, &html, &f.name, &[]).is_none() {
+                return Err(format!("frame {} is in the header but no element has data-frame=\"{}\"", f.name, f.name));
+            }
+        }
+        let dir = self.dir.clone();
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+        let (d, staged) = save(&tx, &dir, slug, html, by, base)?;
+        tx.commit().map_err(|e| e.to_string())?;
+        place(vec![staged])?;
+        Ok(d)
+    }
+
+    pub fn read(&self, slug: &str) -> Result<Option<Design>, String> {
+        get(&self.db, slug)
+    }
+
+    /// The designs, the last written first.
+    pub fn list(&self) -> Result<Vec<Design>, String> {
+        let mut q = self.db.prepare("SELECT slug FROM designs WHERE deleted = 0 ORDER BY at DESC, slug").map_err(|e| e.to_string())?;
+        let slugs: Vec<String> = q.query_map([], |r| r.get(0)).map_err(|e| e.to_string())?.flatten().collect();
+        slugs.iter().filter_map(|s| get(&self.db, s).transpose()).collect()
+    }
+
+    /// The designs whose text says every word (any case, a word's start), the best first.
+    pub fn search(&self, words: &[String]) -> Result<Vec<Design>, String> {
+        let q: Vec<String> = words.iter().map(|w| format!("\"{}\"*", w.replace('"', "\"\""))).collect();
+        if q.is_empty() { return Ok(vec![]); }
+        let mut st = self.db.prepare("SELECT slug FROM search WHERE search MATCH ?1 ORDER BY rank LIMIT 50").map_err(|e| e.to_string())?;
+        let slugs: Vec<String> = st.query_map([q.join(" ")], |r| r.get(0)).map_err(|e| e.to_string())?.flatten().collect();
+        slugs.iter().filter_map(|s| get(&self.db, s).transpose()).collect()
+    }
+
+    /// Each version of a design: its number, who wrote it and when. The last first.
+    pub fn history(&self, slug: &str) -> Result<Vec<(i64, String, i64)>, String> {
+        let mut q = self.db.prepare("SELECT version, by, at FROM history WHERE slug = ?1 ORDER BY version DESC").map_err(|e| e.to_string())?;
+        let rows = q.query_map([slug], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(|e| e.to_string())?;
+        Ok(rows.flatten().collect())
+    }
+
+    /// One version as it was.
+    pub fn version(&self, slug: &str, version: i64) -> Result<Option<Design>, String> {
+        self.db.query_row("SELECT slug, html, version, by, at FROM history WHERE slug = ?1 AND version = ?2", params![slug, version],
+            |r| Ok(Design { slug: r.get(0)?, html: r.get(1)?, version: r.get(2)?, by: r.get(3)?, at: r.get(4)? })).optional().map_err(|e| e.to_string())
+    }
+
+    /// A comment on an element of a frame (`path` as `element` reads it), made from version `base`: refused
+    /// if the design has moved on, since the path may point elsewhere now. The element is given a mark the
+    /// first time (a new version by `by`); a later comment on it shares the mark.
+    pub fn comment(&mut self, slug: &str, frame: &str, path: &[usize], text: &str, by: &str, base: i64) -> Result<i64, String> {
+        self.take_in()?;
+        let dir = self.dir.clone();
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+        let d = get(&tx, slug)?.ok_or_else(|| format!("no design {slug}"))?;
+        if d.version != base { return Err(format!("{slug} is at version {} now, not {base}: look again, then comment", d.version)); }
+        let all = tags(&d.html);
+        let el = element(&all, &d.html, frame, path).ok_or_else(|| format!("{slug} has no element at {path:?} in frame {frame}"))?;
+        let has = attr(&d.html[el.start..el.end], "data-c").map(str::to_string);
+        tx.execute("INSERT INTO comments(slug, frame, mark, text, by, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![slug, frame, has.clone().unwrap_or_default(), text, by, now()]).map_err(|e| e.to_string())?;
+        let id = tx.last_insert_rowid();
+        let mut staged = vec![];
+        if has.is_none() {
+            // c<its id>, unless the file already has that mark (one written by hand, or copied)
+            let taken = marks(&d.html);
+            let mark = (id..).map(|n| format!("c{n}")).find(|m| !taken.contains(m)).unwrap_or_default();
+            tx.execute("UPDATE comments SET mark = ?1 WHERE id = ?2", params![mark, id]).map_err(|e| e.to_string())?;
+            let html = format!("{} data-c=\"{mark}\"{}", &d.html[..el.name_end], &d.html[el.name_end..]);
+            staged.push(save(&tx, &dir, slug, html, by, Some(base))?.1);
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        place(staged)?;
+        Ok(id)
+    }
+
+    pub fn resolve(&mut self, id: i64) -> Result<(), String> {
+        let n = self.db.execute("UPDATE comments SET resolved = 1 WHERE id = ?1 AND resolved = 0", [id]).map_err(|e| e.to_string())?;
+        if n == 0 { Err(format!("no open comment {id}")) } else { Ok(()) }
+    }
+
+    /// The comments not resolved, on one design or on all; each detached when its element is gone.
+    pub fn comments(&self, slug: Option<&str>) -> Result<Vec<Comment>, String> {
+        let mut q = self.db.prepare("SELECT id, slug, frame, mark, text, by, at FROM comments WHERE resolved = 0 AND (?1 IS NULL OR slug = ?1) ORDER BY id").map_err(|e| e.to_string())?;
+        let rows = q.query_map([slug], |r| Ok(Comment { id: r.get(0)?, slug: r.get(1)?, frame: r.get(2)?, mark: r.get(3)?, text: r.get(4)?, by: r.get(5)?, at: r.get(6)?, detached: false }))
+            .map_err(|e| e.to_string())?;
+        let mut out: Vec<Comment> = rows.flatten().collect();
+        let mut seen: Vec<(String, Vec<String>)> = vec![];
+        for c in &mut out {
+            if !seen.iter().any(|(s, _)| *s == c.slug) { seen.push((c.slug.clone(), get(&self.db, &c.slug)?.map(|d| marks(&d.html)).unwrap_or_default())); }
+            c.detached = !seen.iter().any(|(s, m)| *s == c.slug && m.contains(&c.mark));
+        }
+        Ok(out)
+    }
+}
+
+fn get(db: &Connection, slug: &str) -> Result<Option<Design>, String> {
+    db.query_row("SELECT slug, html, version, by, at FROM designs WHERE slug = ?1 AND deleted = 0", [slug],
+        |r| Ok(Design { slug: r.get(0)?, html: r.get(1)?, version: r.get(2)?, by: r.get(3)?, at: r.get(4)? })).optional().map_err(|e| e.to_string())
+}
+
+/// The next version of a design, in the database (not yet committed) and staged as its file.
+fn save(tx: &Connection, dir: &Path, slug: &str, html: String, by: &str, base: Option<i64>) -> Result<(Design, Staged), String> {
+    let was: Option<i64> = tx.query_row("SELECT version FROM designs WHERE slug = ?1", [slug], |r| r.get(0)).optional().map_err(|e| e.to_string())?;
+    if let (Some(base), Some(v)) = (base, was) && base != v {
+        return Err(format!("{slug} is at version {v} now, not {base}: read it again, then write"));
+    }
+    let d = Design { slug: slug.into(), version: was.map_or(1, |v| v + 1), html, by: by.into(), at: now() };
+    let h = hash(d.html.as_bytes());
+    (|| {
+        tx.execute("INSERT INTO designs(slug, html, version, by, at, file_hash, deleted) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0)
+            ON CONFLICT(slug) DO UPDATE SET html = ?2, version = ?3, by = ?4, at = ?5, file_hash = ?6, deleted = 0",
+            params![slug, d.html, d.version, d.by, d.at, h])?;
+        tx.execute("INSERT INTO history(slug, version, html, by, at, file_hash) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![slug, d.version, d.html, d.by, d.at, h])?;
+        tx.execute("DELETE FROM search WHERE slug = ?1", [slug])?;
+        tx.execute("INSERT INTO search(slug, html) VALUES (?1, ?2)", params![slug, d.html])?;
+        Ok::<_, rusqlite::Error>(())
+    })().map_err(|e| e.to_string())?;
+    let staged = stage(dir.join(format!("{slug}.mled")), &d.html)?;
+    Ok((d, staged))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HOME: &str = "<!--\nhome 1440x900 at 0,0\nsettings 800x600 at 1540,-20\n-->\n<style>:root { --gap: 16px } .a > .b { gap: var(--gap) }</style>\n\
+<section data-frame=\"home\">\n  <!-- <div> not an element -->\n  <h1 class=\"title\">Welcome</h1>\n  <img src=\"x.png\">\n  <ul class=\"list\"><li>one</li><li class='two'>two<br/></li></ul>\n</section>\n\
+<section data-frame=\"settings\"><p>quiet</p></section>\n";
+
+    #[test]
+    fn the_header_lists_frames_and_elements_are_found_by_their_place() {
+        let f = frames(HOME).unwrap();
+        assert_eq!(f[1], Frame { name: "settings".into(), width: 800, height: 600, x: 1540, y: -20 });
+        assert!(frames("<!--\nhome big at 0,0\n-->").is_err());
+        assert!(frames("<p>no header</p>").unwrap().is_empty());
+        let all = tags(HOME);
+        let at = |frame: &str, path: &[usize]| element(&all, HOME, frame, path).map(|t| &HOME[t.start..t.end]);
+        assert_eq!(at("home", &[]), Some("<section data-frame=\"home\">"));
+        // the commented <div>, the style's text and the void <img> are no elements to count or nest in
+        assert_eq!(at("home", &[1]), Some("<img src=\"x.png\">"));
+        assert_eq!(at("home", &[2, 1]), Some("<li class='two'>"));
+        assert_eq!(at("home", &[2, 1, 0]), Some("<br/>"));
+        assert_eq!(at("settings", &[0]), Some("<p>"));
+        assert_eq!(at("home", &[9]), None);
+        assert_eq!(at("nowhere", &[]), None);
+    }
+
+    #[test]
+    fn the_database_and_the_files_stay_one() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = Designs::open(d.path()).unwrap();
+        assert_eq!(s.write("app/home", HOME.into(), "claude", None).unwrap().version, 1);
+        assert_eq!(std::fs::read_to_string(d.path().join("app/home.mled")).unwrap(), HOME);
+        assert!(s.write("bad", "<!--\nhome 1x1 at 0,0\n-->\n<p>no frame</p>".into(), "claude", None).is_err());
+
+        // a save made from an older version is refused
+        s.write("app/home", HOME.replace("Welcome", "Hello"), "codex", Some(1)).unwrap();
+        assert!(s.write("app/home", HOME.into(), "agy", Some(1)).unwrap_err().contains("version 2"));
+
+        // the file edited outside mallee: a new version by "file"; opened again unchanged: none
+        std::fs::write(d.path().join("app/home.mled"), HOME.replace("Welcome", "Hi there")).unwrap();
+        let s = Designs::open(d.path()).unwrap();
+        let now = s.read("app/home").unwrap().unwrap();
+        assert_eq!((now.version, now.by.as_str()), (3, "file"));
+        assert_eq!(Designs::open(d.path()).unwrap().read("app/home").unwrap().unwrap().version, 3);
+        assert_eq!(s.search(&["THERE".into()]).unwrap().len(), 1);
+        assert_eq!(s.version("app/home", 2).unwrap().unwrap().html, HOME.replace("Welcome", "Hello"));
+        assert_eq!(s.history("app/home").unwrap().len(), 3);
+
+        // its file taken away: gone from the list, its history kept
+        std::fs::remove_file(d.path().join("app/home.mled")).unwrap();
+        let s = Designs::open(d.path()).unwrap();
+        assert!(s.list().unwrap().is_empty() && s.history("app/home").unwrap().len() == 3);
+    }
+
+    #[test]
+    fn comments_mark_their_element_and_stay_on_the_frame_when_it_goes() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = Designs::open(d.path()).unwrap();
+        s.write("home", HOME.into(), "claude", None).unwrap();
+        let a = s.comment("home", "home", &[0], "warmer?", "you", 1).unwrap();
+        let html = std::fs::read_to_string(s.file("home")).unwrap();
+        assert!(html.contains(&format!("<h1 data-c=\"c{a}\" class=\"title\">")), "{html}");
+        // only that element is marked; a self-closing tag keeps its />
+        assert_eq!(html.matches("data-c=").count(), 1);
+        assert!(s.comment("home", "home", &[0], "stale", "you", 1).unwrap_err().contains("version 2"));
+        let b = s.comment("home", "home", &[0], "and bigger", "codex", 2).unwrap();
+        assert_eq!(s.read("home").unwrap().unwrap().version, 2, "a mark there already: no new version");
+        let br = s.comment("home", "home", &[2, 1, 0], "drop it", "you", 2).unwrap();
+        assert!(std::fs::read_to_string(s.file("home")).unwrap().contains(&format!("<br data-c=\"c{br}\"/>")));
+        let cs = s.comments(Some("home")).unwrap();
+        assert_eq!(cs.iter().map(|c| (c.id, c.mark.clone(), c.detached)).collect::<Vec<_>>(),
+            vec![(a, format!("c{a}"), false), (b, format!("c{a}"), false), (br, format!("c{br}"), false)]);
+
+        // an agent rewrites the heading: its comments stay on the frame, detached
+        let html = std::fs::read_to_string(s.file("home")).unwrap();
+        let cut = html.find("<h1").unwrap()..html.find("</h1>").unwrap() + 5;
+        std::fs::write(s.file("home"), format!("{}<h2>Hi</h2>{}", &html[..cut.start], &html[cut.end..])).unwrap();
+        let mut s = Designs::open(d.path()).unwrap();
+        let cs = s.comments(Some("home")).unwrap();
+        assert_eq!(cs.iter().map(|c| (c.frame.as_str(), c.detached)).collect::<Vec<_>>(), vec![("home", true), ("home", true), ("home", false)]);
+        s.resolve(a).unwrap();
+        assert_eq!(s.comments(None).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn odd_html_is_read_as_a_browser_would_and_outside_edits_are_never_overwritten() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = Designs::open(d.path()).unwrap();
+        // a value that says data-frame is no frame; unquoted values count; a mark goes before them all
+        let html = "<p title=' data-frame=\"f\"'>no</p><div data-frame=f><img src=/img/><i data-c=\"c1\"></i>\
+<style>.x:after{content:\"</stylesheet><b>\"}</style><button>Go</button></div>";
+        s.write("odd", html.into(), "you", None).unwrap();
+        s.comment("odd", "f", &[0], "src kept", "you", 1).unwrap();
+        let now = s.read("odd").unwrap().unwrap().html;
+        assert!(now.contains("<div data-frame=f><img data-c=\"c2\" src=/img/>"), "the c1 already there is not taken again: {now}");
+        s.comment("odd", "f", &[3], "the button, not the css", "you", 2).unwrap();
+        assert!(s.read("odd").unwrap().unwrap().html.contains("<button data-c=\"c3\">Go"));
+        // a tag the text ends inside of is no element
+        s.write("cut", "<div data-frame=\"f\"><b title=\"é".into(), "you", None).unwrap();
+        assert!(s.comment("cut", "f", &[0], "x", "you", 1).is_err());
+
+        // an open handle: the file edited since is taken in before a write or comment, so a stale one is refused
+        std::fs::write(s.file("odd"), "<p>by hand</p>").unwrap();
+        assert!(s.write("odd", "<p>mine</p>".into(), "you", Some(3)).unwrap_err().contains("version 4"));
+        assert_eq!(s.read("odd").unwrap().unwrap().html, "<p>by hand</p>");
+    }
+}

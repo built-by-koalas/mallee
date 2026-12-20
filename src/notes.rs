@@ -55,21 +55,21 @@ pub struct Notes {
 }
 
 /// A file to put in place once the database has what it says.
-struct Staged {
+pub(crate) struct Staged {
     tmp: PathBuf,
     to: PathBuf,
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
-fn hash(bytes: &[u8]) -> String {
+pub(crate) fn hash(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().take(16).map(|b| format!("{b:02x}")).collect()
 }
 
 /// A slug names a note and its file: words, numbers, - and _, folders by /.
-fn checked(slug: &str) -> Result<&str, String> {
+pub(crate) fn checked(slug: &str) -> Result<&str, String> {
     let ok = !slug.is_empty() && !slug.starts_with('/') && !slug.ends_with('/')
         && slug.split('/').all(|p| !p.is_empty() && !p.starts_with('.') && p.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_')));
     if ok { Ok(slug) } else { Err(format!("{slug:?} is no note name: words, numbers, - and _, folders by /")) }
@@ -173,7 +173,7 @@ impl Notes {
             if row.as_ref().is_some_and(|(stored, deleted)| *stored == h && *deleted == 0) { continue; }
             let mallees_own: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM history WHERE slug = ?1 AND file_hash = ?2)", params![slug, h], |r| r.get(0)).map_err(|e| e.to_string())?;
             if mallees_own && row.as_ref().is_some_and(|(_, deleted)| *deleted == 0) {
-                if let Some(n) = get(&tx, slug)? { staged.push(stage(&dir, slug, &render(&n))?); }
+                if let Some(n) = get(&tx, slug)? { staged.push(stage(dir.join(format!("{slug}.md")), &render(&n))?); }
                 continue;
             }
             let (title, summary, links, body) = parse(&String::from_utf8_lossy(&bytes));
@@ -366,15 +366,15 @@ fn get(db: &Connection, slug: &str) -> Result<Option<Note>, String> {
 }
 
 /// The file written beside its place, to be put there once the database has it.
-fn stage(dir: &Path, slug: &str, text: &str) -> Result<Staged, String> {
-    let to = dir.join(format!("{slug}.md"));
+pub(crate) fn stage(to: PathBuf, text: &str) -> Result<Staged, String> {
     if let Some(p) = to.parent() { std::fs::create_dir_all(p).map_err(|e| e.to_string())?; }
-    let tmp = to.with_extension(format!("md.{}.tmp", std::process::id()));
+    let ext = to.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = to.with_extension(format!("{ext}.{}.tmp", std::process::id()));
     std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
     Ok(Staged { tmp, to })
 }
 
-fn place(staged: Vec<Staged>) -> Result<(), String> {
+pub(crate) fn place(staged: Vec<Staged>) -> Result<(), String> {
     for s in staged {
         std::fs::rename(&s.tmp, &s.to).map_err(|e| format!("{}: {e}", s.to.display()))?;
     }
@@ -393,7 +393,7 @@ fn save(tx: &Connection, dir: &Path, slug: &str, title: String, summary: String,
     let note = Note { slug: slug.into(), id, title, summary, body, links, version, by: by.into(), at: now() };
     let text = render(&note);
     let h = hash(text.as_bytes());
-    let staged = stage(dir, slug, &text)?;
+    let staged = stage(dir.join(format!("{slug}.md")), &text)?;
     let links = note.links.join("\n");
     let done = (|| {
         tx.execute("INSERT INTO notes(slug, id, title, summary, body, links, version, by, at, file_hash, deleted) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0)

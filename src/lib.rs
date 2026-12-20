@@ -40,6 +40,7 @@ pub mod session;
 pub mod removal;
 pub mod remote;
 pub mod context;
+pub mod design;
 pub mod show;
 pub mod slash;
 pub mod stack;
