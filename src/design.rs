@@ -367,13 +367,86 @@ impl Designs {
     }
 }
 
+/// The design with every frame but `f` hidden, and `f` at its header's size pinned to the top left (where
+/// nothing that stayed in view can push it).
+fn frame_page(html: &str, f: &Frame) -> String {
+    // a CSS string: its quote, backslash and < (which would end the <style>) escaped
+    let name = f.name.replace('\\', "\\\\").replace('"', "\\\"").replace('<', "\\3c ");
+    format!("{html}\n<style>[data-frame]:not([data-frame=\"{name}\"]) {{ display: none !important }}
+[data-frame=\"{name}\"] {{ position: fixed !important; inset: 0 auto auto 0 !important; margin: 0 !important; z-index: 2147483647 !important;
+  box-sizing: border-box; width: {}px !important; height: {}px !important; overflow: hidden }}</style>\n", f.width, f.height)
+}
+
+/// Chrome or Chromium, where it is installed.
+fn chrome() -> Option<PathBuf> {
+    let apps = ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Chromium.app/Contents/MacOS/Chromium"];
+    let names = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"];
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    apps.iter().map(PathBuf::from).chain(std::env::split_paths(&path).flat_map(|d| names.map(|n| d.join(n)))).find(|p| p.is_file())
+}
+
+/// A frame of a design (the first when none is named) rendered to the PNG `out` by headless Chrome, at the
+/// size its header gives. `dir` is where the design's file is, for its relative URLs. `out` is written only
+/// when Chrome made the picture.
+pub fn shot(html: &str, dir: &Path, frame: Option<&str>, out: &Path) -> Result<Frame, String> {
+    if out.extension().is_none_or(|e| !e.eq_ignore_ascii_case("png")) { return Err(format!("{}: a shot is a .png", out.display())); }
+    let all = frames(html)?;
+    let f = match frame {
+        Some(n) => all.into_iter().find(|f| f.name == n).ok_or_else(|| format!("no frame {n} in its header"))?,
+        None => all.into_iter().next().ok_or("its header lists no frames: <!--\\nname 1440x900 at 0,0\\n-->")?,
+    };
+    if f.width == 0 || f.height == 0 { return Err(format!("frame {} is {}x{}: nothing to show", f.name, f.width, f.height)); }
+    if element(&tags(html), html, &f.name, &[]).is_none() { return Err(format!("frame {} is in the header but no element has data-frame=\"{}\"", f.name, f.name)); }
+    let chrome = chrome().ok_or("mallee design shot needs Chrome or Chromium installed")?;
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    // beside its file, so its relative URLs (and any <base> of its own) read as they do there; a dot file, which designs skip
+    let beside = || tempfile::Builder::new().prefix(".shot-").suffix(".html").tempfile_in(dir).map_err(|e| format!("{}: {e}", dir.display()));
+    let (page, inner) = (beside()?, beside()?);
+    std::fs::write(inner.path(), frame_page(html, &f)).map_err(|e| e.to_string())?;
+    // in an iframe of the frame's size: Chrome lays a window's page out at least 500px wide, an iframe's at its own
+    // size, so media queries and vw/vh read the frame's
+    let name = inner.path().file_name().unwrap_or_default().to_string_lossy();
+    std::fs::write(page.path(), format!("<style>html, body {{ margin: 0; overflow: hidden }} iframe {{ border: 0; display: block }}</style>\
+<iframe src=\"{name}\" width=\"{}\" height=\"{}\"></iframe>", f.width, f.height)).map_err(|e| e.to_string())?;
+    let (png, log) = (tmp.path().join("shot.png"), tmp.path().join("chrome.log"));
+    // its own process group, so a Chrome given up on is stopped with every helper it started
+    let mut run = std::os::unix::process::CommandExt::process_group(&mut std::process::Command::new(&chrome), 0)
+        .args(["--headless", "--disable-gpu", "--hide-scrollbars", "--no-first-run", "--no-default-browser-check", "--force-device-scale-factor=1"])
+        // a page of the design's own, read from disk: nothing of Chrome's to fetch or update meanwhile
+        .args(["--disable-background-networking", "--disable-component-update", "--disable-sync", "--disable-extensions"])
+        .arg(format!("--user-data-dir={}", tmp.path().join("profile").display()))
+        // Chrome hangs now and then in a short window: one at least 500px a side, cropped to the frame
+        .arg(format!("--window-size={},{}", f.width.max(500), f.height.max(500)))
+        .arg(format!("--screenshot={}", png.display()))
+        .arg(page.path())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::fs::File::create(&log).map_err(|e| e.to_string())?)
+        .spawn().map_err(|e| format!("{}: {e}", chrome.display()))?;
+    // a page that never settles is given up on, not waited on for ever
+    let started = std::time::Instant::now();
+    while run.try_wait().map_err(|e| e.to_string())?.is_none() {
+        if started.elapsed() > std::time::Duration::from_secs(60) {
+            let _ = std::process::Command::new("kill").args(["-KILL", "--", &format!("-{}", run.id())]).status();
+            let _ = run.wait();
+            return Err("Chrome had not made the picture after a minute: gave up".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    // its exit status says nothing: Chrome exits 2 now and then having made the picture
+    if !png.is_file() { return Err(format!("Chrome made no picture: {}", std::fs::read_to_string(&log).unwrap_or_default().trim())); }
+    if let Some(p) = out.parent().filter(|p| !p.as_os_str().is_empty()) { std::fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?; }
+    let picture = image::open(&png).map_err(|e| format!("Chrome's picture: {e}"))?;
+    picture.crop_imm(0, 0, f.width, f.height).save_with_format(out, image::ImageFormat::Png).map_err(|e| format!("{}: {e}", out.display()))?;
+    Ok(f)
+}
+
 /// What an agent is told at its start, as of notes: the repository's designs, their files and open threads.
 pub fn index_here() -> String {
     let Some(dir) = repo_dir_in(Path::new(".")).filter(|d| d.join("designs.db").exists()) else { return String::new() };
     let Ok(designs) = Designs::open(&dir) else { return String::new() };
     let (Ok(all), Ok(open)) = (designs.list(), designs.comments(None)) else { return String::new() };
     if all.is_empty() { return String::new(); }
-    let mut out = String::from("Designs in this repository (plain HTML and CSS: edit the file itself; `mallee design comments <name>` reads the open comments by thread, `mallee design reply <name> <id> \"<text>\"` answers one):\n");
+    let mut out = String::from("Designs in this repository (plain HTML and CSS: edit the file itself; `mallee design shot <name> [frame]` shows you a frame as a PNG; `mallee design comments <name>` reads the open comments by thread, `mallee design reply <name> <id> \"<text>\"` answers one):\n");
     for d in all.iter().take(30) {
         // comments, not threads, as notes count them: an answer in a thread already open counts too
         let said = match open.iter().filter(|c| c.slug == d.slug).count() { 0 => String::new(), 1 => ", 1 open comment".into(), n => format!(", {n} open comments") };
@@ -397,10 +470,11 @@ fn threads(comments: &[Comment]) -> Vec<Vec<&Comment>> {
 
 const HELP: &str = "mallee design [list] [--json]                   the designs here
 mallee design path <name>                       its .mled file, the one to edit (taken in as a new version when next opened)
+mallee design shot <name> [frame] [--out f.png] [--json]   a frame (the first when none is named) as a PNG, to look at what you made
 mallee design comments [<name>] [--json]        the open threads, on one design or all: each comment's id, who said it, on what
 mallee design reply <name> <comment> <text…> [--by <who>]   an answer in that comment's thread
 
-A design is a .mled file of plain HTML and CSS, kept in the repository's git folder, shared by its worktrees.";
+shot needs Chrome or Chromium installed. A design is a .mled file of plain HTML and CSS, kept in the repository's git folder, shared by its worktrees.";
 
 /// mallee design …
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -426,6 +500,22 @@ pub fn run(args: &[String]) -> Result<(), String> {
         Some("path") => {
             let slug = checked(args.get(1).ok_or(HELP)?)?;
             println!("{}", designs.file(slug).display());
+            Ok(())
+        }
+        Some("shot") => {
+            let out = take(&mut args, "--out").map(PathBuf::from);
+            let slug = args.get(1).ok_or(HELP)?;
+            let d = designs.read(slug)?.ok_or_else(|| format!("no design {slug}: mallee design lists them"))?;
+            let file = designs.file(slug);
+            // none named: a new file in the temporary folder, never another shot's
+            let fresh = out.is_none().then(|| tempfile::Builder::new().prefix(&format!("{}-v{}-", slug.replace('/', "-"), d.version)).suffix(".png").tempfile())
+                .transpose().map_err(|e| e.to_string())?;
+            let out = out.or_else(|| fresh.as_ref().map(|t| t.path().to_path_buf())).ok_or(HELP)?;
+            let f = shot(&d.html, file.parent().unwrap_or(&dir), args.get(2).map(String::as_str), &out)?;
+            if let Some(t) = fresh { t.keep().map_err(|e| e.to_string())?; }
+            let png = out.canonicalize().map_err(|e| format!("{}: {e}", out.display()))?;
+            if json { print(&serde_json::json!({"slug": slug, "version": d.version, "frame": f, "png": png})); return Ok(()); }
+            println!("{slug} v{} frame {} ({}x{}): {}", d.version, f.name, f.width, f.height, png.display());
             Ok(())
         }
         Some("comments") => {
@@ -505,6 +595,38 @@ mod tests {
         assert_eq!(at("settings", &[0]), Some("<p>"));
         assert_eq!(at("home", &[9]), None);
         assert_eq!(at("nowhere", &[]), None);
+    }
+
+    #[test]
+    fn a_shot_is_one_frame_alone_at_its_size() {
+        let settings = &frames(HOME).unwrap()[1];
+        let page = frame_page(HOME, settings);
+        assert!(page.starts_with(HOME) && page.contains("[data-frame]:not([data-frame=\"settings\"]) { display: none !important }"));
+        assert!(page.contains("width: 800px !important; height: 600px !important"));
+        // a name that would end the <style> is kept inside its string
+        assert!(!frame_page(HOME, &Frame { name: "</style>".into(), ..settings.clone() }).contains("\"</style>"));
+        let t = tempfile::tempdir().unwrap();
+        // a folder whose name a file:// URL would have to escape
+        let d = t.path().join("de #signs?");
+        std::fs::create_dir(&d).unwrap();
+        let png = d.join("s.png");
+        assert!(shot(HOME, &d, Some("nowhere"), &png).unwrap_err().contains("no frame nowhere"));
+        assert!(shot(HOME, &d, None, &d.join("s.jpg")).unwrap_err().contains("a shot is a .png"));
+        assert!(shot(&HOME.replace("1440x900", "0x900"), &d, None, &png).unwrap_err().contains("nothing to show"));
+        // the header naming a frame the body no longer has: refused, not a blank picture
+        assert!(shot(&HOME.replace("data-frame=\"settings\"", ""), &d, Some("settings"), &png).unwrap_err().contains("no element"));
+        if chrome().is_none() { eprintln!("no Chrome here: the shot itself is not tried"); return; }
+
+        // the first frame forced to stay in view and the body padded: the second is still the whole picture, and the
+        // page as wide as it (its media query blue)
+        let two = "<!--\na 200x100 at 0,0\nb 120x80 at 300,0\n-->\n<style>body { padding: 30px } [data-frame=b] { background: rgb(255, 0, 0) }\n\
+@media (max-width: 120px) { [data-frame=b] { background: rgb(0, 0, 255) } }</style>\n\
+<section data-frame=\"a\" style=\"display: block !important; height: 100px; background: rgb(255, 0, 0)\"></section><section data-frame=\"b\"></section>";
+        assert_eq!(shot(two, &d, Some("b"), &png).unwrap().name, "b");
+        let img = image::open(&png).unwrap().to_rgb8();
+        assert_eq!(img.dimensions(), (120, 80));
+        assert!([(0, 0), (60, 40), (119, 79)].iter().all(|&(x, y)| img.get_pixel(x, y).0 == [0, 0, 255]), "the frame fills the picture");
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1, "the page it rendered is gone, the PNG kept");
     }
 
     #[test]
