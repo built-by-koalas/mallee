@@ -7,6 +7,12 @@ struct Exchange: Identifiable {
     var steps: [Turn] = []
     var replies: [Turn] = []
 
+    func showsPreview(_ writing: String) -> Bool {
+        guard let text = replies.last?.text else { return false }
+        // The terminal strips the backticks around inline code in the saved reply.
+        return text == writing || text.lazy.filter { $0 != "`" }.elementsEqual(writing)
+    }
+
     func checkedMachines(_ count: Int) -> String? {
         guard steps.contains(where: { $0.status == "ok" && ($0.note.contains("mallee machine list") || $0.note.contains("mallee machine check")) })
         else { return nil }

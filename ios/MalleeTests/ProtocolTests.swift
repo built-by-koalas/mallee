@@ -187,6 +187,14 @@ private final class TestResources {}
     }
 }
 
+@Test func recordedReplyReplacesItsPlainTerminalPreview() {
+    let reply = Turn(n: 2, kind: "said", text: "I start agents with `mallee sub`.", status: "", at: "", note: "")
+    let exchange = Exchange(id: "1", replies: [reply])
+    #expect(exchange.showsPreview("I start agents with mallee sub."))
+    #expect(exchange.showsPreview(reply.text))
+    #expect(!exchange.showsPreview("I start agents with more context."))
+}
+
 @Test func transcriptFoldsToolsAndKeepsTheQuestionWithItsAnswer() throws {
     var transcript = Transcript()
     func append(_ n: UInt64, _ kind: String, _ text: String, _ note: String = "", answer: String? = nil) {

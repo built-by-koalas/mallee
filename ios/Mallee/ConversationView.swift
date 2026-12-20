@@ -29,7 +29,7 @@ struct ConversationView: View {
                             Steps(exchange: Exchange(id: "sending"), chat: chat, live: true)
                         }
                         if let writing = chat.session?.writing, !writing.isEmpty, chat.working,
-                           writing != exchanges.last?.replies.last?.text {
+                           exchanges.last?.showsPreview(writing) != true {
                             koalaText(writing)
                         }
                         if let question = chat.session?.asks {
