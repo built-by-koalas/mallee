@@ -209,6 +209,7 @@ fn blocks(entries: &[Arc<Entry>]) -> Vec<Block> {
 struct Document {
     entries: Vec<Arc<Entry>>,
     blocks: Vec<Block>,
+    keep_through: Option<u64>,
 }
 
 // Match the terminal's first read. The follower owns the parser, including outstanding calls.
@@ -229,7 +230,15 @@ impl Feed {
     }
 
     fn poll(&mut self, near_top: bool) -> Option<Document> {
-        let mut fresh = self.follower.changes();
+        let (mut fresh, keep_through) = self.follower.changes_with_truncation();
+        if let Some(last) = keep_through {
+            self.turns.retain(|&n, _| n <= last);
+            self.watching.retain(|&n| n <= last);
+            if last == 0 {
+                self.previous = None;
+                self.unread = None;
+            }
+        }
         if near_top && let Some(end) = self.unread {
             let below = self.turns.keys().next().copied().unwrap_or(readers::FROM_END + 1);
             let (older, start) = self.follower.read_before(end, PAGE, below);
@@ -237,7 +246,7 @@ impl Feed {
             fresh.extend(older);
         }
         // A child can answer or make progress without another byte in the parent's transcript.
-        let mut changed = !fresh.is_empty();
+        let mut changed = keep_through.is_some() || !fresh.is_empty();
         self.watching.retain(|n| {
             let entry = self.turns.get_mut(n).unwrap();
             let (own, running) = readers::sub_thread(&entry.turn);
@@ -283,7 +292,7 @@ impl Feed {
             self.turns.insert(n, Arc::new(entry));
         }
         let entries = self.previous.iter().flatten().chain(self.turns.values()).cloned().collect::<Vec<_>>();
-        Some(Document { blocks: blocks(&entries), entries })
+        Some(Document { blocks: blocks(&entries), entries, keep_through })
     }
 }
 
@@ -353,6 +362,9 @@ impl ThreadView {
                 let Ok(top) = this.update(cx, |view, cx| {
                     let now = mallee::now() / 60;
                     if !view.loaded || doc.is_some() || now != minute {
+                        if let Some(last) = doc.as_ref().and_then(|d| d.keep_through) {
+                            view.toggled.retain(|&(n, _)| n <= last);
+                        }
                         minute = now;
                         if let Some(doc) = doc {
                             view.doc.replace(doc, &view.list);
@@ -1264,15 +1276,57 @@ mod tests {
                 .into_iter()
                 .map(|t| Arc::new(Entry::new(t, "claude")))
                 .collect::<Vec<_>>();
-        doc.replace(Document { blocks: blocks(&entries), entries: entries.clone() }, &list);
+        doc.replace(Document { blocks: blocks(&entries), entries: entries.clone(), keep_through: None }, &list);
         assert!(list.is_following_tail());
         list.scroll_to(gpui::ListOffset { item_ix: 2, offset_in_item: px(12.) });
         Arc::make_mut(&mut entries[0]).turn.status = "ok".into();
         entries.push(Arc::new(Entry::new(turn(4, "said", "Passed."), "claude")));
-        doc.replace(Document { blocks: blocks(&entries), entries }, &list);
+        doc.replace(Document { blocks: blocks(&entries), entries, keep_through: None }, &list);
         assert_eq!(list.logical_scroll_top().item_ix, 2);
         assert_eq!(list.logical_scroll_top().offset_in_item, px(12.));
         assert!(!list.is_following_tail());
+    }
+
+    #[test]
+    fn truncation_replaces_the_document_and_drops_old_folds() {
+        let file = std::env::temp_dir().join(format!("mallee-doc-reset-{}.jsonl", std::process::id()));
+        let line = r#"{"type":"user","message":{"content":"hello"}}"#;
+        std::fs::write(&file, format!("{line}\n{line}\n{line}\n")).unwrap();
+        let conv = Conversation { agent: "claude", file: file.clone(), ..Default::default() };
+        let mut cx = gpui::TestAppContext::single();
+        cx.set_global(Theme::dark());
+        let (view, cx) = cx.add_window_view(|_, cx| ThreadView::new(conv, cx));
+        cx.run_until_parked();
+        view.update(cx, |v, _| {
+            assert_eq!(v.doc.entries.len(), 3);
+            v.toggled.insert((1, Detail::Fold));
+        });
+        std::fs::write(&file, format!("{line}\n")).unwrap();
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.doc.entries.len(), 1);
+            assert!(v.toggled.is_empty());
+        });
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn a_withdrawn_pi_reply_needs_no_replacement_turn() {
+        let file = std::env::temp_dir().join(format!("mallee-doc-pi-{}.jsonl", std::process::id()));
+        let live = file.with_extension("jsonl.live");
+        let ask = r#"{"type":"message","message":{"role":"user","content":"hello"}}"#;
+        let reply = r#"{"type":"message","message":{"role":"assistant","content":"writing"}}"#;
+        std::fs::write(&file, format!("{ask}\n")).unwrap();
+        std::fs::write(&live, format!("{{\"size\":{}}}\n{reply}\n", ask.len() + 1)).unwrap();
+        let mut feed = Feed::new(Conversation { agent: "pi", file: file.clone(), ..Default::default() }, PAGE);
+        assert_eq!(feed.poll(false).unwrap().entries.len(), 2);
+        std::fs::remove_file(live).unwrap();
+        let doc = feed.poll(false).unwrap();
+        assert_eq!(doc.entries.len(), 1);
+        assert_eq!(doc.entries[0].turn.text, "hello");
+        assert!(feed.poll(false).is_none());
+        std::fs::remove_file(file).unwrap();
     }
 
     #[test]
