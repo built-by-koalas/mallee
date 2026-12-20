@@ -40,6 +40,27 @@ struct Answer<T> {
     result: T,
 }
 
+#[derive(Debug)]
+enum Refusal {
+    Gone,
+    Occupied,
+    Message(String),
+}
+
+impl<T: Into<String>> From<T> for Refusal {
+    fn from(message: T) -> Self { Self::Message(message.into()) }
+}
+
+impl Refusal {
+    fn reply(self, id: Value) -> Value {
+        match self {
+            Self::Gone => json!({"id": id, "code": "gone", "error": "The saved agent is no longer available in that pane."}),
+            Self::Occupied => json!({"id": id, "code": "occupied", "error": "This chat is open on another connection. Retry after it disconnects."}),
+            Self::Message(error) => json!({"id": id, "error": error}),
+        }
+    }
+}
+
 #[derive(serde::Serialize)]
 #[serde(tag = "event", rename = "turn")]
 struct TurnEvent<'a> {
@@ -220,13 +241,13 @@ fn stream(s: &mut Session, mut out: Output, hello: Option<Value>, fresh: bool) -
                     Ok(r) => {
                         s.dirty = true;
                         let result = if matches!(r.method.as_str(), "attach" | "reconnect") && !fresh {
-                            Err(format!("{} needs serve --new", r.method))
+                            Err(format!("{} needs serve --new", r.method).into())
                         } else if let Some(dir) = &s.koala_project && r.method == "inbox-answer" {
-                            inbox_answer(dir, &r.params)
+                            inbox_answer(dir, &r.params).map_err(Refusal::from)
                         } else { ask(s, &r.method, &r.params) };
                         match result {
                             Ok(result) => say(&mut out, &Answer { id: r.id, result })?,
-                            Err(e) => say(&mut out, &json!({"id": r.id, "error": e}))?,
+                            Err(e) => say(&mut out, &e.reply(r.id))?,
                         }
                     }
                     Err(e) => say(&mut out, &json!({"id": null, "error": format!("not a request: {e}")}))?,
@@ -265,7 +286,7 @@ fn read_answer(mut question: Asks, agent: &str, p: &Value) -> Result<(Asks, crat
     Ok((question, reply))
 }
 
-fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
     let text = |k: &str| p[k].as_str().filter(|t| !t.trim().is_empty());
     if matches!(method, "say" | "shared_say" | "answer" | "interrupt" | "mode" | "model") {
         s.target().check_input()?;
@@ -319,7 +340,8 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "open" | "reconnect" => {
             let id = text("id").ok_or("open: no id")?;
             let root = s.root.to_string_lossy().into_owned();
-            let c = crate::readers::list_all(std::slice::from_ref(&root)).into_iter().find(|c| c.id == id).ok_or_else(|| format!("open: no thread {id} here (threads lists them)"))?;
+            let c = crate::readers::list_all(std::slice::from_ref(&root)).into_iter().find(|c| c.id == id)
+                .ok_or_else(|| if method == "reconnect" { Refusal::Gone } else { format!("open: no thread {id} here (threads lists them)").into() })?;
             let panes = Session::project_panes(&root, s.koala_project.as_deref());
             let h = crate::session::head(c, &panes);
             if method == "reconnect" {
@@ -329,10 +351,10 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                     || !panes.iter().any(|p| p.id == pane && p.parent.is_empty())
                     || !crate::mux::alive(pane)
                 {
-                    return Err("The saved agent is no longer available in that pane.".into());
+                    return Err(Refusal::Gone);
                 }
                 if panes.iter().any(|p| p.id == pane && p.watched) || !crate::mux::claim(pane, s.koala_project.as_deref())? {
-                    return Err("This chat is open on another connection. Retry after it disconnects.".into());
+                    return Err(Refusal::Occupied);
                 }
                 s.retarget(h.pane.clone());
                 s.found(h);
@@ -340,7 +362,7 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 s.take_up(h, p["hand"].as_bool().unwrap_or(false));
             }
         }
-        other => return Err(format!("no method {other}")),
+        other => return Err(format!("no method {other}").into()),
     }
     Ok(json!(true))
 }

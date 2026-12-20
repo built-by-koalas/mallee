@@ -88,11 +88,13 @@ struct Turn: Decodable, Identifiable, Equatable {
     var id: String { (before ? "previous-" : "") + String(n) }
 }
 
+enum ReconnectFailure: String { case gone, occupied }
+
 enum Packet: Decodable {
     case greeting(Greeting), inbox([Worktree]), opened, state(SessionState), reset(Int), turn(Turn)
-    case reply(Int, String?, withdrawn: Bool = false), failed(String), note(String), other
+    case reply(Int, String?, withdrawn: Bool = false, code: ReconnectFailure? = nil), failed(String), note(String), other
 
-    private enum Key: CodingKey { case connect, event, id, result, withdrawn, error, turn, before, count, text }
+    private enum Key: CodingKey { case connect, event, id, result, withdrawn, error, code, turn, before, count, text }
 
     init(from decoder: Decoder) throws {
         if var array = try? decoder.unkeyedContainer() {
@@ -109,7 +111,8 @@ enum Packet: Decodable {
         } else if let id = try fields.decodeIfPresent(Int.self, forKey: .id) {
             let result = try? fields.nestedContainer(keyedBy: Key.self, forKey: .result)
             self = .reply(id, try fields.decodeIfPresent(String.self, forKey: .error),
-                          withdrawn: try result?.decodeIfPresent(Bool.self, forKey: .withdrawn) ?? false)
+                          withdrawn: try result?.decodeIfPresent(Bool.self, forKey: .withdrawn) ?? false,
+                          code: try fields.decodeIfPresent(String.self, forKey: .code).flatMap(ReconnectFailure.init))
         } else if fields.contains(.error) && !fields.contains(.event) {
             throw ConnectionError.remote(try fields.decode(String.self, forKey: .error))
         } else {

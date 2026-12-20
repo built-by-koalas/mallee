@@ -13,6 +13,7 @@ final class Chat {
     private(set) var connectingTo: Machine?
     var connecting: Bool { connectingTo != nil }
     private(set) var connected = false
+    private(set) var conversationGone = false
     private(set) var session: SessionState?
     private(set) var transcript = Transcript()
     private(set) var worktrees: [Worktree] = []
@@ -39,6 +40,8 @@ final class Chat {
     private var answeredQuestion: Question?
     private var greeted = false
     private var rejoining: [String: String]?
+    private var retry: Task<Void, Never>?
+    private var retries = 0
     private let defaults: UserDefaults
 
     init(defaults: UserDefaults = .standard, pingInterval: Duration = .seconds(15),
@@ -87,6 +90,7 @@ final class Chat {
     private func open(_ chosen: Machine, new: Bool) {
         suspend()
         connectingTo = chosen
+        conversationGone = false
         notice = nil
         rejoining = !new && chosen == machine ? defaults.dictionary(forKey: "conversation") as? [String: String] : nil
         let connection = makeTransport()
@@ -130,6 +134,10 @@ final class Chat {
         listener = nil
         heartbeat?.cancel()
         heartbeat = nil
+        retry?.cancel()
+        retry = nil
+        retries = 0
+        rejoining = nil
         write?.cancel()
         write = nil
         connectingTo = nil
@@ -145,6 +153,7 @@ final class Chat {
 
     func forget() {
         suspend()
+        conversationGone = false
         machine = nil
         interruptedSend = nil
         draft = ""
@@ -167,6 +176,26 @@ final class Chat {
         guard let sending else { return }
         draft = draft.isEmpty ? sending : sending + "\n" + draft
         self.sending = nil
+    }
+
+    private func gone(_ message: String) {
+        suspend()
+        defaults.removeObject(forKey: "conversation")
+        conversationGone = true
+        notice = message
+    }
+
+    // Reuse the authenticated link for 47 seconds, long enough for the old follower to expire.
+    private func retryOccupied(_ message: String) throws {
+        guard let link, let rejoining, retries < 8 else { throw ConnectionError.remote(message) }
+        let delay = 1 << min(retries, 3)
+        retries += 1
+        notice = "Waiting for the other connection to close…"
+        retry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self, self.link === link, self.rejoining == rejoining else { return }
+            self.request(.reconnect, rejoining)
+        }
     }
 
     func receive(_ packet: Packet) throws {
@@ -208,8 +237,10 @@ final class Chat {
             if let rejoining {
                 if state.conv.isEmpty { return }
                 guard state.conv == rejoining["id"], state.pane == rejoining["pane"] else {
-                    throw ConnectionError.remote("The saved conversation changed. Start a new chat to continue.")
+                    return gone("The saved conversation changed.")
                 }
+                retry?.cancel()
+                notice = nil
                 self.rejoining = nil
             }
             connectingTo = nil
@@ -240,13 +271,19 @@ final class Chat {
         case .inbox(let worktrees):
             self.worktrees = worktrees
             answeredInbox = answeredInbox.filter { current($0.value) }
-        case .reply(let id, let error, let withdrawn):
+        case .reply(let id, let error, let withdrawn, let code):
             let method = requests.removeValue(forKey: id)
             if let error {
                 if method == .say { recoverDraft() }
                 if method == .answer { answeredQuestion = nil }
                 if method == .inboxAnswer { answeredInbox[id] = nil }
-                if method == .reconnect { throw ConnectionError.remote(error) }
+                if method == .reconnect {
+                    switch code {
+                    case .gone: return gone(error)
+                    case .occupied: return try retryOccupied(error)
+                    case nil: throw ConnectionError.remote(error)
+                    }
+                }
                 notice = error
             } else if method == .interrupt && withdrawn {
                 recoverDraft()
@@ -324,7 +361,7 @@ final class Chat {
     @discardableResult
     private func request(_ method: Method, _ params: some Encodable) -> Int? {
         guard let connection = link else { return nil }
-        if method != .ping { notice = nil }
+        if method != .ping && method != .reconnect { notice = nil }
         requestID += 1
         let message = Request(id: requestID, method: method, params: params)
         requests[requestID] = method

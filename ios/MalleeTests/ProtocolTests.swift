@@ -344,12 +344,56 @@ func packet(_ string: String) throws -> Packet {
     try opened()
     try chat.receive(state("", ""))
     #expect(!chat.connected && chat.connecting)
-    #expect(throws: ConnectionError.self) { try chat.receive(state("other", "%42")) }
-    #expect(throws: ConnectionError.self) { try chat.receive(state("original", "%8")) }
     #expect(throws: ConnectionError.remote("Busy")) { try chat.receive(.reply(3, "Busy")) }
+    #expect(defaults.object(forKey: "conversation") != nil)
     try opened()
     try chat.receive(state("original", "%42"))
     #expect(chat.connected && !chat.connecting)
+    try opened()
+    try chat.receive(state("other", "%42"))
+    #expect(!chat.connected && defaults.object(forKey: "conversation") == nil)
+    try opened()
+    try chat.receive(state("original", "%42"))
+    try opened()
+    try chat.receive(state("original", "%8"))
+    #expect(!chat.connected && defaults.object(forKey: "conversation") == nil)
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func occupiedRetriesTheExactConversationOnOneLinkAndGoneAllowsANewChat() async throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let saved = Machine(host: "test.invalid", user: "tester", fingerprint: "trusted")
+    let address = ["id": "session", "pane": "%3"]
+    defaults.setVolatileDomain(["machine": try JSONEncoder().encode(saved)], forName: UserDefaults.argumentDomain)
+    defaults.set(address, forKey: "conversation")
+    let wire = MemoryTransport()
+    var connections = 0
+    let chat = Chat(defaults: defaults) { connections += 1; return wire }
+    defer { chat.suspend() }
+    chat.connect()
+    try chat.receive(packet(#"{"connect":1,"koala":1}"#))
+    try chat.receive(.opened)
+    var reader = wire.outgoing.stream.makeAsyncIterator()
+    _ = try #require(await reader.next())
+    try chat.receive(.reply(1, nil))
+    for id in 2...3 {
+        let bytes = try #require(await reader.next())
+        let object = try JSONSerialization.jsonObject(with: bytes)
+        let sorted = try JSONSerialization.data(withJSONObject: object, options: .sortedKeys)
+        #expect(String(decoding: sorted, as: UTF8.self) == #"{"id":\#(id),"method":"reconnect","params":{"id":"session","pane":"%3"}}"#)
+        #expect(connections == 1 && chat.connecting && !chat.connected)
+        #expect(defaults.dictionary(forKey: "conversation") as? [String: String] == address)
+        if id == 2 { try chat.receive(packet(#"{"id":2,"error":"Waiting","code":"occupied"}"#)) }
+    }
+    try chat.receive(packet(#"{"id":3,"error":"Missing","code":"gone"}"#))
+    #expect(chat.conversationGone && !chat.connecting && !chat.connected && chat.notice == "Missing")
+    #expect(defaults.object(forKey: "conversation") == nil && chat.machine == saved)
+    chat.connect()
+    try chat.receive(packet(#"{"connect":1,"koala":1}"#))
+    try chat.receive(.opened)
+    try chat.receive(packet(#"{"event":"state","busy":false,"starting":false,"stopping":false,"interrupted":false,"sign_in":false,"writing":"","doing":"","conv":"","pane":"","model":"opus","effort":"medium"}"#))
+    #expect(chat.connected && !chat.conversationGone && chat.empty && chat.notice == nil)
 }
 
 @MainActor private final class MemoryTransport: ChatTransport {

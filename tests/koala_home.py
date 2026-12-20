@@ -443,12 +443,12 @@ exec sleep 60
 
     pane = (home / "coordinator.pane").read_text()
     request = json.dumps(dict(id=1, method="reconnect", params=dict(id="coordinator", pane=pane)))
-    for folder, reason in [(blank, "another connection"), (checkout, "no longer available")]:
+    for folder, code in [(blank, "occupied"), (checkout, "gone")]:
         output = subprocess.run([tui_terminal.BIN, "connect", "--koala", "--new", "--agent", "claude"],
                                 input=request + "\n", cwd=folder, env=env, capture_output=True, text=True,
                                 timeout=10, check=True).stdout
         replies = [row for row in map(json.loads, output.splitlines()) if isinstance(row, dict) and row.get("id") == 1]
-        assert len(replies) == 1 and reason in replies[0].get("error", ""), replies
+        assert len(replies) == 1 and replies[0].get("error") and replies[0].get("code") == code, replies
     print("PASS  phone reconnect distinguishes an occupied koala from a different project")
 
     # A koala started before project tags existed must still be joinable on upgrade.
@@ -483,7 +483,7 @@ exec sleep 60
                     print(request, file=peer.stdin, flush=True)
                 replies = [next(r for r in map(json.loads, peer.stdout) if isinstance(r, dict) and r.get("id") == 1)
                            for peer in peers]
-                assert sum("another connection" in r.get("error", "") for r in replies) == 1, replies
+                assert sum(r.get("code") == "occupied" for r in replies) == 1, replies
                 won = [r.get("result") is True for r in replies]
             else:
                 won = [p == pane for p in opened]
@@ -497,6 +497,10 @@ exec sleep 60
                     peer.communicate(timeout=5)
         assert not owner(), owner()
     print("PASS  simultaneous reconnects and initial joins have one owner until it disconnects")
+    subprocess.run([*mux, "kill-pane", "-t", pane], env=env, check=True)
+    output = subprocess.check_output([*phone, "--new"], input=request + "\n", cwd=blank, env=env, text=True, timeout=10)
+    assert any(r.get("code") == "gone" for r in map(json.loads, output.splitlines()) if isinstance(r, dict)), output
+    print("PASS  closed pane returns gone instead of a retryable refusal")
 
     # Only the question changes. The pane, worktree and two numbered buttons stay identical.
     pane = (home / "direct.pane").read_text()

@@ -31,9 +31,9 @@ struct ChatView: View {
                         Text("Delivery uncertain. Check the chat before resending your draft.").font(.footnote)
                     }
                     Spacer()
-                    if !chat.connected && chat.machine != nil {
-                        Button { chat.connect() } label: {
-                            Text("Retry").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    if !chat.connected && !chat.connecting && chat.machine != nil {
+                        Button { chat.connect(new: chat.conversationGone) } label: {
+                            Text(chat.conversationGone ? "New chat" : "Retry").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                         }
                     }
                     Button {

@@ -57,6 +57,8 @@ Keep stdin open. The first JSON line includes `"connect":1`, `"koala":1`, config
 
 The phone sends `{"id":1,"method":"ping"}` immediately and every 15 seconds with a fresh ID. The first ping opts this connection into a 45-second timeout. Missing pings release the pane even if SSH never reports a disconnect. Other clients can omit pings.
 
+After `--new`, send `{"id":2,"method":"reconnect","params":{"id":"conversation-id","pane":"%3"}}` to rejoin only that conversation. An error with `"code":"occupied"` means another connection owns the pane. Retry on the same link with backoff and keep sending pings. With `"code":"gone"`, discard the saved pair and offer a new chat. Never replay a pending message automatically.
+
 Send one JSON object per line, for example `{"id":1,"method":"say","params":{"prompt":true,"text":"Where are we?"}}`. Use `interrupt` to stop. For koala’s own questions use `answer` with the original `state.asks` as `question` and one-based choices in `n`. For a simple worktree question use `inbox-answer` with `worktree` (its name), `pane`, the original `inbox.prompt` as `prompt` and a single one-based `n`. A changed question is refused.
 
 A sub’s window can include `since` (Unix seconds) and `machine` (the name given to `--on`). A remote sub appears in the checkout that owns its SSH pane. Only offer quick replies when `inbox.prompt` is present and skip the `inbox.write_in` choice, which needs the terminal.
