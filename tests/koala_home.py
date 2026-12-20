@@ -274,8 +274,13 @@ done
     t.expect("offline")
     back()
     t.expect("0 of 3 responding")
+    # a machine seen before and now away: in the sidebar with when it was last seen
+    t.keys("C-z", "b")
+    side = t.expect("OTHER MACHINES")
+    assert any("○ alpha" in row and row.endswith("away · seen just now") for row in side.splitlines()), side
+    t.keys("C-z", "b")
     t.click("Remote machines")
-    t.expect("Offline · alpha.invalid: Connection refused")
+    t.expect("Away · seen just now · alpha.invalid: Connection refused")
     resize(46, 16)
     narrow = t.expect("retry.")
     assert "alpha.invalid: Connection refused on port 22. Check the SSH host and retry." in " ".join(narrow.split()), narrow
@@ -293,7 +298,7 @@ done
     t.keys("End")
     t.expect("› target")
     resize(186, 45)
-    assert "› target" in t.expect("Offline · alpha.invalid")
+    assert "› target" in t.expect("Away · seen just now · alpha.invalid")
     (home / "offline").unlink()
     t.click("refresh")
     assert "› target" in t.expect("3 of 3 responding")
@@ -318,6 +323,11 @@ done
     t.click("Needs you")
     t.expect("Ship this?")
     back()
+    # the sidebar lists the agents on the other machines, each where it runs
+    t.keys("C-z", "b")
+    side = t.expect("OTHER MACHINES")
+    assert any("? shop@alpha" in row and row.endswith("claude") for row in side.splitlines()), side
+    t.keys("C-z", "b")
     print("PASS  real SSH exit codes from a stub, visible issue detail and a conditional inbox action")
 
     t.keys("C-y", "n")

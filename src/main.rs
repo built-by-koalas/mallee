@@ -257,6 +257,11 @@ pub enum LeftRow {
     Tab(usize),
     /// a pane of tmux's beside mallee's (opened with ⌃⌥|, or yours): its id, what runs in it and where
     Pane(String, String),
+    /// an agent on another machine: where it runs (`worktree@machine`), its pane there, its agent and
+    /// what it does (asks, working, done, rest)
+    Remote { target: String, pane: String, agent: String, state: &'static str },
+    /// another machine that is away: its name, and when it was last seen (seconds since 1970)
+    Away(String, u64),
 }
 
 /// The new-worktree card: what is typed and chosen on each row.
@@ -3852,6 +3857,21 @@ impl App {
             rows.extend((0..self.session.tabs.len()).map(LeftRow::Tab));
         }
         if focus.is_some() { return rows; }
+        // the agents on every other machine, each where it runs; a machine away, when it was last seen
+        let machines = self.world.as_ref().map(|m| m.standing.machines.as_slice()).unwrap_or_default();
+        let dash = if machines.iter().any(|m| m.answers == Some(true)) { self.dash_every() } else { vec![] };
+        let mut there = vec![];
+        for m in machines.iter().filter(|m| m.name != "local") {
+            match m.last_seen {
+                Some(seen) if m.answers != Some(true) => there.push(LeftRow::Away(m.name.clone(), seen)),
+                _ => there.extend(dash.iter().filter(|r| r.machine == m.name && !r.pane.is_empty() && !r.agent.is_empty())
+                    .map(|r| LeftRow::Remote { target: r.target.clone(), pane: r.pane.clone(), agent: r.agent.clone(), state: r.state })),
+            }
+        }
+        if !there.is_empty() {
+            rows.push(LeftRow::Head("other machines"));
+            rows.extend(there);
+        }
         let panes = self.host_panes();
         if !panes.is_empty() {
             rows.push(LeftRow::Head("panes"));
@@ -4054,6 +4074,12 @@ impl App {
             LeftRow::Pane(id, _) => {
                 self.host(&["select-pane", "-t", &id], &[]);
             }
+            LeftRow::Remote { target, pane, .. } => {
+                let mut cmd = Command::new(mallee::executable().unwrap_or_else(|_| "mallee".into()));
+                cmd.current_dir(self.checkout()).args(["go", &target, "--pane", &pane]);
+                self.foreground = Some(cmd);
+            }
+            LeftRow::Away(name, at) => self.session.note = format!("{name} is away · last {}", view::seen(at)),
         }
         self.session.dirty = true;
     }
