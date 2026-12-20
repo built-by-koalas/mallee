@@ -43,6 +43,7 @@ struct Shell {
     tree: Option<Worktree>,
     tree_read: Option<gpui::Task<()>>,
     folded: HashSet<ThreadKey>,
+    sidebar_scroll: gpui::ScrollHandle,
     project_folded: bool,
     earlier: bool,
     other_checkouts: bool,
@@ -504,6 +505,21 @@ fn sidebar_clicks_select_fold_and_restore() {
     click(cx, "1 other checkout");
     assert!(cx.debug_bounds("checkout-main").is_some());
     selected(cx, "old");
+    // The project list scrolls independently of the fixed utility rows.
+    cx.simulate_resize(size(px(800.), px(400.)));
+    let notes = cx.debug_bounds("sidebar-notes").unwrap();
+    let scroll = view.read_with(cx, |s, _| s.sidebar_scroll.clone());
+    assert!(scroll.max_offset().y > px(0.));
+    cx.simulate_event(gpui::ScrollEvent {
+        position: scroll.bounds().center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-2000.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    assert_eq!(-scroll.offset().y, scroll.max_offset().y);
+    assert!(cx.debug_bounds("other").unwrap().bottom() <= notes.top());
+    assert_eq!(cx.debug_bounds("sidebar-notes").unwrap(), notes);
+    cx.simulate_resize(size(px(1440.), px(900.)));
     click(cx, "mallee");
     assert!(cx.debug_bounds("parent").is_none());
     selected(cx, "old");

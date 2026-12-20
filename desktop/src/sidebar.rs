@@ -2,7 +2,10 @@ use crate::{
     Shell, Theme,
     catalog::{Project, State, Thread, ThreadKey},
 };
-use gpui::{Context, Div, FontWeight, RenderImage, Role, Stateful, div, img, prelude::*, px, rgb};
+use gpui::{
+    Bounds, Context, Div, FontWeight, RenderImage, Role, ScrollHandle, Stateful, canvas, div, fill,
+    img, linear_color_stop, linear_gradient, point, prelude::*, px, rgb, size,
+};
 use std::sync::{Arc, OnceLock};
 
 static MARK: OnceLock<Arc<RenderImage>> = OnceLock::new();
@@ -67,6 +70,39 @@ fn guide(x: f32, t: &Theme) -> Div {
         .bottom_0()
         .w(px(1.))
         .bg(t.line2)
+}
+
+fn scroll_hint(scroll: ScrollHandle) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |_, _, window, cx| {
+            let max = scroll.max_offset().y;
+            if max <= px(0.) {
+                return;
+            }
+            let t = cx.global::<Theme>();
+            let bounds = scroll.bounds();
+            let top = -scroll.offset().y;
+            if top < max {
+                let fade = linear_gradient(
+                    180.,
+                    linear_color_stop(t.side.opacity(0.), 0.),
+                    linear_color_stop(t.side, 0.7),
+                );
+                let origin = point(bounds.left(), bounds.bottom() - px(28.));
+                window.paint_quad(fill(
+                    Bounds::new(origin, size(bounds.size.width, px(28.))),
+                    fade,
+                ));
+            }
+            let height = px(64.).min(bounds.size.height);
+            let y = bounds.top() + (bounds.size.height - height) * (top / max);
+            let thumb = Bounds::new(point(bounds.right() - px(3.), y), size(px(2.), height));
+            window.paint_quad(fill(thumb, t.line2));
+        },
+    )
+    .absolute()
+    .size_full()
 }
 
 fn meta(text: String, t: &Theme) -> Div {
@@ -368,6 +404,7 @@ impl Shell {
             .child(
                 div()
                     .id("sidebar")
+                    .track_scroll(&self.sidebar_scroll)
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -397,7 +434,12 @@ impl Shell {
                     .border_t_1()
                     .border_color(t.line)
                     .py(px(4.))
-                    .child(row().child(icon!("note", t.t2)).child("Notes"))
+                    .child(
+                        row()
+                            .debug_selector(|| "sidebar-notes".into())
+                            .child(icon!("note", t.t2))
+                            .child("Notes"),
+                    )
                     .child(row().child(icon!("design", t.t2)).child("Designs"))
                     .child(row().child(icon!("server", t.t2)).child("Machines")),
             )
@@ -423,5 +465,6 @@ impl Shell {
                     )
                     .child(label("Mallee account")),
             )
+            .child(scroll_hint(self.sidebar_scroll.clone()))
     }
 }
