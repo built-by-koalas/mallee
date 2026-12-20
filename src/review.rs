@@ -355,8 +355,8 @@ enum Job {
     Pick,
     /// the review looks at the worktree again (an agent is changing it), then its state
     Refresh(String, bool),
-    /// a reading path drafted from the change, kept nowhere
-    Propose(String),
+    /// a reading path drafted from the change, kept nowhere (the review's slug, is its map to open once here)
+    Propose(String, bool),
     /// the repository's rules, and the pull request's description when it is one (the review's slug, is it a pr)
     Extras(String, bool),
     /// the diff behind a claimed fix (the review, the finding)
@@ -374,7 +374,7 @@ enum Done {
     /// a file's rows (review, path), fetched on a thread of its own
     File(String, String, Result<Vec<Row>, String>),
     /// a reading path drafted from the change (not kept: the review's own is drawn when there is one)
-    Path(Vec<Stop>),
+    Path(String, Vec<Stop>, bool),
     Extras(String, Vec<mallee_review::Rule>, Option<mallee_review::Description>),
     Evidence(String, String),
     /// an image the review changes (review, path), read and made small enough to draw
@@ -880,7 +880,7 @@ fn work(root: PathBuf, jobs: Receiver<Job>, done: Sender<Done>) {
             }
             Job::Open(what) => vec![Done::Opened(reviews.open(&what).map_err(|e| e.to_string()))],
             Job::Pick => vec![Done::Picked(targets(&reviews))],
-            Job::Propose(slug) => vec![Done::Path(reviews.on(&slug).propose_path().map(|p| stops(&p)).unwrap_or_default())],
+            Job::Propose(slug, map) => vec![Done::Path(slug.clone(), reviews.on(&slug).propose_path().map(|p| stops(&p)).unwrap_or_default(), map)],
             Job::Refresh(slug, force) => {
                 let stamp = worktree_stamp(&root).map(|s| (slug.clone(), s));
                 if !force && stamp.is_some() && checked == stamp {
@@ -1282,6 +1282,9 @@ impl Review {
                     self.busy = self.busy.saturating_sub(1);
                     match r {
                         Ok(v) => {
+                            if v.slug != self.slug {
+                                (self.path, self.stop) = (vec![], None);
+                            }
                             self.slug = v.slug.clone();
                             self.note.clear();
                             self.file = 0;
@@ -1320,13 +1323,19 @@ impl Review {
                     self.busy = self.busy.saturating_sub(1);
                     self.evidence.insert(id, diff);
                 }
-                Done::Path(path) => {
+                Done::Path(slug, path, map) => {
                     self.busy = self.busy.saturating_sub(1);
-                    if path.is_empty() {
-                        self.note = "no path found through this change".into();
+                    if slug != self.slug || !self.path.is_empty() {
+                    } else if path.is_empty() {
+                        if map {
+                            self.note = "no path found through this change".into();
+                        }
                     } else {
                         self.path = path;
-                        self.map = Some(self.stop.unwrap_or(0));
+                        self.lay_out();
+                        if map {
+                            self.map = Some(self.stop.unwrap_or(0));
+                        }
                     }
                 }
                 Done::Picked(all) => {
@@ -1365,7 +1374,6 @@ impl Review {
         self.head = state.head.clone();
         self.base = state.base.clone();
         self.files = state.files.clone();
-        self.files.sort_by_cached_key(|f| order(&f.path));
         self.on_forge = state.target.kind == "pr";
         self.findings = state.threads.iter().map(Finding::from).collect();
         self.verdict = state.verdict.label.clone();
@@ -1384,6 +1392,11 @@ impl Review {
         let kept = stops(&state.path);
         if !kept.is_empty() {
             self.path = kept;
+        }
+        self.files.sort_by_cached_key(|f| (first_stop(&self.path, &f.path), order(&f.path)));
+        // a change with no path of its own is drafted one, to be read in its order
+        if self.path.is_empty() && !self.files.is_empty() && !self.slug.is_empty() {
+            self.ask(Job::Propose(self.slug.clone(), false));
         }
         self.file = held.and_then(|p| self.files.iter().position(|f| f.path == p)).unwrap_or(0).min(self.files.len().saturating_sub(1));
         for c in self.cache.values_mut() {
@@ -1552,12 +1565,20 @@ impl Review {
         self.side = Side::Diff;
     }
 
+    /// The files in the order to read them, the file in hand held: by the path, then by folder.
+    fn lay_out(&mut self) {
+        let held = self.files.get(self.file).map(|f| f.path.clone());
+        self.files.sort_by_cached_key(|f| (first_stop(&self.path, &f.path), order(&f.path)));
+        self.file = held.and_then(|p| self.files.iter().position(|f| f.path == p)).unwrap_or(0);
+        self.dir = None;
+    }
+
     /// The walk's map: the review's path when it has one, else one drafted from the change (asked).
     fn walk(&mut self) {
         if self.path.is_empty() {
             self.note = "drafting a path through the change…".into();
             let slug = self.slug.clone();
-            return self.ask(Job::Propose(slug));
+            return self.ask(Job::Propose(slug, true));
         }
         self.map = Some(self.stop.unwrap_or(0));
     }
@@ -1752,6 +1773,10 @@ impl Review {
             // not reviewed yet: the review opens it (a pull request's checkout beside the repository), and it is the review's current review
             self.note = format!("opening {}…", t.label);
             return self.ask(Job::Open(t.open.unwrap_or(mallee_review::Open::Worktree)));
+        }
+        if t.slug != self.slug {
+            // another review's path is not this one's
+            (self.path, self.stop) = (vec![], None);
         }
         self.slug = t.slug;
         self.cache.clear();
@@ -1964,7 +1989,7 @@ impl Review {
                 _ => {}
             }
             // the cursor kept on what is still shown: else the first file that is
-            let shown = tree(&self.files, &self.folded, &self.filter);
+            let shown = tree(&self.files, &self.folded, &self.filter, !self.path.is_empty());
             let kept = match &self.dir {
                 Some(d) => shown.iter().any(|e| e.file.is_none() && &e.path == d),
                 None => shown.iter().any(|e| e.file == Some(self.file)),
@@ -2184,14 +2209,14 @@ impl Review {
                     self.folded.insert(d);
                 }
                 Some(d) => {
-                    let shown = tree(&self.files, &self.folded, &self.filter);
+                    let shown = tree(&self.files, &self.folded, &self.filter, !self.path.is_empty());
                     let up = shown.iter().filter(|e| e.file.is_none() && d.starts_with(&format!("{}/", e.path))).max_by_key(|e| e.path.len());
                     if let Some(up) = up {
                         self.dir = Some(up.path.clone());
                     }
                 }
                 None => {
-                    let shown = tree(&self.files, &self.folded, &self.filter);
+                    let shown = tree(&self.files, &self.folded, &self.filter, !self.path.is_empty());
                     let path = self.files.get(self.file).map(|f| f.path.clone()).unwrap_or_default();
                     if let Some(up) = shown.iter().filter(|e| e.file.is_none() && path.starts_with(&format!("{}/", e.path))).max_by_key(|e| e.path.len()) {
                         self.dir = Some(up.path.clone());
@@ -2302,7 +2327,7 @@ impl Review {
 
     /// The tree's cursor moved by rows shown: onto a folder, or onto a file, which is then read at the right.
     fn tree_move(&mut self, by: isize) {
-        let shown = tree(&self.files, &self.folded, &self.filter);
+        let shown = tree(&self.files, &self.folded, &self.filter, !self.path.is_empty());
         let at = here(&shown, self);
         let to = (at as isize).saturating_add(by).clamp(0, shown.len() as isize - 1) as usize;
         match shown.get(to) {
@@ -2338,7 +2363,7 @@ impl Review {
             }
             Some(Hit::Tree(k)) => {
                 self.side = Side::Files;
-                match tree(&self.files, &self.folded, &self.filter).get(k) {
+                match tree(&self.files, &self.folded, &self.filter, !self.path.is_empty()).get(k) {
                     Some(Entry { file: Some(i), .. }) => {
                         self.file = *i;
                         self.at = 0;
@@ -2426,6 +2451,12 @@ fn cut(t: &str, w: usize) -> String {
     if n <= w { t.to_string() } else { t.chars().take(w.saturating_sub(1)).chain(std::iter::once('…')).collect() }
 }
 
+/// `cut`, from the left: its end kept, as a path's file name is.
+fn cut_left(t: &str, w: usize) -> String {
+    let n = t.chars().count();
+    if n <= w { t.to_string() } else { std::iter::once('…').chain(t.chars().skip(n + 1 - w.max(1))).collect() }
+}
+
 /// A line of the file tree: a folder (its path), or a file (its index), at its depth.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
@@ -2441,14 +2472,24 @@ fn order(path: &str) -> Vec<(u8, String)> {
     parts.iter().enumerate().map(|(k, p)| (u8::from(k + 1 == parts.len()), p.to_string())).collect()
 }
 
+/// The first stop of the path in a file: where it comes in reading order (a file off the path, after all).
+fn first_stop(path: &[Stop], file: &str) -> usize {
+    path.iter().position(|s| s.file == file).unwrap_or(usize::MAX)
+}
+
 /// The files as a tree (in `order`), a folder once above what is in it. A folder holding only one folder
 /// is one line with it (src/ui/). What is in a folded folder is not shown, nor a file without the filter's words.
-pub fn tree(files: &[File], folded: &std::collections::HashSet<String>, filter: &str) -> Vec<Entry> {
+/// `in_order`: the files are in the order to read them, so listed as they come, each by its whole path.
+pub fn tree(files: &[File], folded: &std::collections::HashSet<String>, filter: &str, in_order: bool) -> Vec<Entry> {
     let words = filter.to_lowercase();
     let mut out: Vec<Entry> = Vec::new();
     let mut open: Vec<&str> = Vec::new();
     for (i, f) in files.iter().enumerate() {
         if !f.path.to_lowercase().contains(&words) {
+            continue;
+        }
+        if in_order {
+            out.push(Entry { depth: 0, name: f.path.clone(), path: f.path.clone(), file: Some(i) });
             continue;
         }
         let parts: Vec<&str> = f.path.split('/').collect();
@@ -3054,7 +3095,7 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
                 y += 2;
             }
         }
-        let rows = if r.issues { vec![] } else { tree(&r.files, &r.folded, &r.filter) };
+        let rows = if r.issues { vec![] } else { tree(&r.files, &r.folded, &r.filter, !r.path.is_empty()) };
         let held = here(&rows, r);
         let tb = h.saturating_sub(3) as usize;
         let ttop = held.saturating_sub(tb / 2).min(rows.len().saturating_sub(tb));
@@ -3070,7 +3111,7 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
                     let status = Style::new().fg(match f.status.as_str() { "A" => Color::Green, "D" => Color::Red, _ => Color::Yellow });
                     let right = format!("+{} −{} {}", f.added, f.removed, f.status);
                     let name_w = inner.saturating_sub(right.chars().count() + 3 + 2 * e.depth);
-                    let name = cut(&e.name, name_w);
+                    let name = cut_left(&e.name, name_w);
                     let gap = inner.saturating_sub(2 + 2 * e.depth + name.chars().count() + right.chars().count());
                     let mut spans = vec![Span::raw(format!("{indent}  ")), Span::styled(name, if f.read { dim() } else { Style::new() })];
                     if f.threads > 0 {
@@ -3176,17 +3217,35 @@ mod tests {
         let mut files = vec![f("README.md"), f("src/a.rs"), f("src/ui/b.rs"), f("tests/c.rs")];
         files.sort_by_cached_key(|f| order(&f.path));
         let line = |e: &Entry| format!("{}{}", "  ".repeat(e.depth), e.name);
-        let t: Vec<String> = tree(&files, &Default::default(), "").iter().map(line).collect();
+        let t: Vec<String> = tree(&files, &Default::default(), "", false).iter().map(line).collect();
         assert_eq!(t, ["src", "  ui", "    b.rs", "  a.rs", "tests", "  c.rs", "README.md"]);
         let shut: std::collections::HashSet<String> = ["src".to_string()].into();
-        let t: Vec<String> = tree(&files, &shut, "").iter().map(line).collect();
+        let t: Vec<String> = tree(&files, &shut, "", false).iter().map(line).collect();
         assert_eq!(t, ["src", "tests", "  c.rs", "README.md"]);
         // a folder holding one folder is one line; the filter keeps the files with its words
-        let t: Vec<String> = tree(&files, &Default::default(), "B.RS").iter().map(line).collect();
+        let t: Vec<String> = tree(&files, &Default::default(), "B.RS", false).iter().map(line).collect();
         assert_eq!(t, ["src/ui", "  b.rs"]);
         let deep = [f("testdata/mallee/a.go"), f("testdata/mallee/b.go")];
-        let t: Vec<String> = tree(&deep, &Default::default(), "").iter().map(line).collect();
+        let t: Vec<String> = tree(&deep, &Default::default(), "", false).iter().map(line).collect();
         assert_eq!(t, ["testdata/mallee", "  a.go", "  b.go"]);
+    }
+
+    #[test]
+    fn a_path_lays_the_files_out_in_its_order() {
+        let mut r = Review::new(PathBuf::new(), "w");
+        r.files = ["README.md", "src/a.rs", "src/ui/b.rs", "tests/c.rs"].map(|p| File { path: p.into(), ..Default::default() }).to_vec();
+        r.file = 1;
+        let stop = |f: &str| Stop { file: f.into(), ..Default::default() };
+        r.path = vec![stop("tests/c.rs"), stop("src/a.rs"), stop("tests/c.rs")];
+        r.lay_out();
+        // the path's files by their first stop, then the rest by folder; the file in hand held
+        let names: Vec<&str> = r.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(names, ["tests/c.rs", "src/a.rs", "src/ui/b.rs", "README.md"]);
+        assert_eq!(r.files[r.file].path, "src/a.rs");
+        // listed as they come, each by its whole path, no folders
+        let t: Vec<String> = tree(&r.files, &Default::default(), "", true).iter().map(|e| format!("{}{}", "  ".repeat(e.depth), e.name)).collect();
+        assert_eq!(t, names);
+        assert_eq!(cut_left("src/ui/b.rs", 6), "…/b.rs");
     }
 
     #[test]
