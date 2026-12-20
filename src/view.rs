@@ -5728,6 +5728,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
 }
 
 pub fn draw(app: &mut App, frame: &mut Frame) {
+    app.logo_visible.set(false);
     app.hits.borrow_mut().clear();
     app.rows.borrow_mut().clear();
     if app.overlay == Overlay::Stack { return stack_page(app, frame); }
@@ -6139,70 +6140,70 @@ fn home_context(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16) -> u16 {
     row + 1
 }
 
-/// The mallee mark, two pixel rows per cell: site/assets/mallee-mark.svg sampled at half size.
-const MARK: [&str; 44] = [
-    "....................ii...................",
-    ".....................n.n.................",
-    "................nnnnnnnnn................",
-    "................hhhhhhhhhh...............",
-    "...............hhhhhhhhhh..nnn...........",
-    ".........n.nnnn.eeeeeeeeeennnnnnnn.......",
-    "........nnnnnnnneeeeeee.hhhhhhhhhh.......",
-    ".......hhhhhhhhhh..cqc.hhhhhhhhhhh.......",
-    "......hhhhhhhhheh...ql.eneeeeeeee........",
-    ".........eeeeeecee..ql.hhhheeeeeennnn....",
-    "...n.nn.eeeeeeene...qlhhhhhccccn.nnnnn.n.",
-    "nnnnnnnnnccccl.hhhh.ql.eeeeqqlhhhhhhhhhh.",
-    ".hhhhhhhhhh..ehhhhh.ql...ccql.hhhhhhhhhhh",
-    "hhhhhhhhhhh..ceeee..qle..e.ql..eeeeeeeeee",
-    "eeeeeeeeee...qlccc..qlc..c.ql..eeeeeeeee.",
-    "..eeeeeeee....el.e..ql....qql.....ccl....",
-    "...ccqcfff....cfff..ql....ql..e...ql.....",
-    "......frssfooofssrf.ql....ql..c..ql......",
-    "......frrsooooosrrf.ql....ql....qql......",
-    ".......ffoooooooff..ql....ql....ql.......",
-    "........ooaoooaoo...ql...ql....qql.......",
-    "........ooobbbooo...ql...ql....ql........",
-    "........ooobbboool..ql...ql...qql........",
-    ".........ooobooomm..ql...ql...ql.........",
-    "........jottttojjm..ql..qql..ql..........",
-    "........jottttooqm..ql..ql...ql..........",
-    "........joooooooml..ql..ql..ql...........",
-    ".........jooooojqll.ql..ql..ql...........",
-    ".........jj..qjj.ql.ql..ql.ql............",
-    ".............ql..ql.ql..ql.ql............",
-    ".............qll.ql.ql.ql.ql.............",
-    "..............ql.ql.ql.ql.ql.............",
-    "..............qllql.ql.qlpql.............",
-    "...............qlqllql.qlql..............",
-    "...............ql.qlql.qlql..............",
-    "................qlqlqlqqql...............",
-    "................qlplplplql...............",
-    "................gqqlqlqql................",
-    "...............gkqqlqlqql................",
-    "..............gkkgkkkkgkkg...............",
-    "..............ggkkkkgkkkkg...............",
-    "............g..gggggggggg..g.............",
-    ".........dddddddddddddddddddddd..........",
-    ".........................................",
-];
-const MARK_INK: [u32; 20] = [0x121418, 0x1c1e24, 0x2f5648, 0x34403b, 0x467a63, 0x5e636b, 0x5f5246, 0x6fa886, 0x6fe6cf, 0x7d8189, 0x86745f, 0x968b78, 0x9da0a6, 0xa3cfa9, 0xa8abb0, 0xb07d62, 0xcfc5b2, 0xd4d6d8, 0xe7c3b0, 0xecebe6];
-const MARK_W: u16 = MARK[0].len() as u16;
-const MARK_H: u16 = MARK.len() as u16 / 2;
+/// Pre-rendered from design/mallee-mark.mjs. Loading once keeps projection and particle
+/// work out of the input loop. Index zero leaves the terminal background untouched.
+#[derive(serde::Deserialize)]
+struct Logo {
+    interval: u64,
+    palette: Vec<(char, u32)>,
+    sizes: Vec<LogoSize>,
+}
 
-fn mallee_mark(frame: &mut Frame, x: u16, y: u16) {
-    let paint = |c: u8| (c != b'.').then(|| {
-        let i = if c.is_ascii_lowercase() { c - b'a' } else { c - b'A' + 26 };
-        Color::from_u32(MARK_INK[i as usize])
-    });
-    for (i, pair) in MARK.as_chunks::<2>().0.iter().enumerate() {
-        let cells: Vec<Span> = pair[0].bytes().zip(pair[1].bytes()).map(|(t, b)| match (paint(t), paint(b)) {
-            (None, None) => Span::raw(" "),
-            (None, Some(b)) => Span::styled("▄", Style::new().fg(b)),
-            (Some(t), None) => Span::styled("▀", Style::new().fg(t)),
-            (Some(t), Some(b)) => Span::styled("▀", Style::new().fg(t).bg(b)),
-        }).collect();
-        put(frame, x, y + i as u16, MARK_W, Line::from(cells));
+#[derive(serde::Deserialize)]
+struct LogoSize {
+    width: u16,
+    height: u16,
+    frames: Vec<Vec<u16>>,
+}
+
+static LOGO: std::sync::LazyLock<Logo> = std::sync::LazyLock::new(|| {
+    let bytes = include_bytes!("icons/mallee.json.gz");
+    serde_json::from_reader(flate2::read::GzDecoder::new(&bytes[..])).expect("bundled Mallee logo")
+});
+
+impl Logo {
+    fn fitting(&self, width: u16, height: u16) -> Option<&LogoSize> {
+        self.sizes.iter().find(|s| s.width <= width && s.height <= height)
+    }
+
+    fn draw(&self, size: &LogoSize, frame: &mut Frame, x: u16, y: u16, elapsed: Duration) {
+        let tick = elapsed.as_millis() as u64 / self.interval;
+        let cells = &size.frames[(tick % size.frames.len() as u64) as usize];
+        let buf = frame.buffer_mut();
+        for (row, line) in cells.chunks_exact(size.width as usize).enumerate() {
+            for (col, &id) in line.iter().enumerate() {
+                if id == 0 { continue; }
+                let (ch, rgb) = self.palette[id as usize];
+                buf[(x + col as u16, y + row as u16)].set_char(ch).set_fg(Color::from_u32(rgb));
+            }
+        }
+    }
+}
+
+#[test]
+fn logo_loops_inside_its_slot_and_gives_way_to_home_actions() {
+    use ratatui::{Terminal, backend::TestBackend};
+    assert!(LOGO.fitting(31, 40).is_none() && LOGO.fitting(80, 9).is_none());
+    for size in &LOGO.sizes {
+        let (w, h) = (size.width, size.height);
+        assert_eq!(LOGO.fitting(w, h).unwrap().width, w);
+        assert_eq!(size.frames.len() as u64 * LOGO.interval, 10_200);
+        for pixels in &size.frames {
+            assert_eq!(pixels.len(), usize::from(w) * usize::from(h));
+            assert!(pixels.iter().all(|&i| usize::from(i) < LOGO.palette.len()));
+            assert!(pixels.iter().any(|&i| i != 0));
+        }
+        let mut terminal = Terminal::new(TestBackend::new(w + 2, h + 2)).unwrap();
+        let mut render = |ms| {
+            terminal.draw(|f| LOGO.draw(size, f, 1, 1, Duration::from_millis(ms))).unwrap();
+            let buf = terminal.backend().buffer();
+            assert!((0..w + 2).all(|x| buf[(x, h + 1)].symbol() == " "));
+            buf.clone()
+        };
+        let grove = render(0);
+        assert_ne!(grove, render(4900));
+        assert_ne!(grove, render(6200));
+        assert_eq!(grove, render(10_200));
     }
 }
 
@@ -6233,14 +6234,15 @@ fn welcome(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, room: u16) {
     let heading = if room >= n * step + 4 && w >= 44 { 3 } else if room >= n + 2 { 2 } else { 0 };
     let height = heading + 1 + (n - 1) * step;
     // The mark sits above the actions, only where it fits whole.
-    let art = w >= MARK_W && room >= height + MARK_H + 2;
-    let total = height + if art { MARK_H + 2 } else { 0 };
     let group = w.min(56);
+    let art = LOGO.fitting(group, room.saturating_sub(height + 2));
+    let total = height + art.map_or(0, |s| s.height + 2);
     let (x, w) = (x + (w - group) / 2, group);
     let mut y = y + (u32::from(room.saturating_sub(total)) * 2 / 5) as u16;
-    if art {
-        mallee_mark(frame, x + w.saturating_sub(MARK_W) / 2, y);
-        y += MARK_H + 2;
+    if let Some(size) = art {
+        LOGO.draw(size, frame, x + (w - size.width) / 2, y, app.opened.elapsed());
+        app.logo_visible.set(true);
+        y += size.height + 2;
     }
     if heading > 0 {
         put(frame, x + 2, y, w.saturating_sub(2), Line::from(vec![

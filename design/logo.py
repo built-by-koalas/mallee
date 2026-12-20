@@ -1,4 +1,4 @@
-# Mallee logo: a circuit tree. Every branch is a trace at 0/45/90 degrees.
+# Historical circuit-tree study. Run node design/mark.mjs to regenerate Mallee's current logos.
 import pathlib
 
 # Three cells per favicon pixel. Keep fine details on the middle cell of each group.
@@ -209,8 +209,6 @@ for ch in "mallee":
 out = pathlib.Path(__file__).parent
 mark = svg(g, W, H)
 word = svg(wm, cursor - 2, 18)
-(out / "mallee-mark.svg").write_text(mark)
-(out / "mallee-word.svg").write_text(word)
 (out / "logo.html").write_text(f'''<body style="margin:0;background:#0d1117;display:flex;gap:56px;align-items:center;justify-content:center;height:100vh;font-family:monospace">
 <div style="text-align:center"><div style="width:384px">{mark}</div><div style="width:346px;margin:12px auto 10px">{word}</div>
 </div>

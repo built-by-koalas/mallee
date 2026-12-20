@@ -749,50 +749,10 @@ fn avatar() -> Option<image::RgbaImage> {
     Some(img)
 }
 
-/// koala's face, the agent who lives in mallee: its pixels, # fur, o inside the ears, e eyes, N nose.
-pub const MALLEE: [&str; 10] = [
-    ".###......###.",
-    "#ooo#....#ooo#",
-    "#ooo######ooo#",
-    "#oo########oo#",
-    ".############.",
-    ".###e####e###.",
-    ".#####NN#####.",
-    "..####NN####..",
-    "...###NN###...",
-    "....######....",
-];
-
-/// A pixel's colour in mallee's logo, as RGB; None where it is see-through.
-pub fn mallee_rgb(c: char) -> Option<[u8; 3]> {
-    match c {
-        '#' => Some([0xA9, 0xB4, 0xC0]),
-        'o' => Some([0xE9, 0xD6, 0xCC]),
-        'e' => Some([0x1E, 0x22, 0x27]),
-        'N' => Some([0x2E, 0x33, 0x3A]),
-        _ => None,
-    }
-}
-
-/// mallee's logo as a picture, each pixel 4×4 (kept sharp when drawn small).
-fn mallee_logo() -> image::RgbaImage {
-    image::RgbaImage::from_fn(14 * 4, 14 * 4, |x, y| {
-        // the 14×10 face in a 14×14 square, centred down
-        let (gx, gy) = ((x / 4) as usize, (y / 4) as i64 - 2);
-        let c = (0..10).contains(&gy).then(|| MALLEE[gy as usize].as_bytes()[gx] as char).and_then(mallee_rgb);
-        c.map_or(image::Rgba([0, 0, 0, 0]), |[r, g, b]| image::Rgba([r, g, b, 255]))
-    })
-}
-
 /// Icons ship with the binary, including on clean installations.
 fn logo(agent: &str) -> Option<image::RgbaImage> {
-    if agent == "mallee" { return Some(mallee_logo()); }
-    bundled_icon(agent)
-}
-
-// 64px renders of each agent's mark, monochrome in light ink.
-fn bundled_icon(agent: &str) -> Option<image::RgbaImage> {
     let png: &[u8] = match agent {
+        "mallee" => include_bytes!("icons/mallee.png"),
         "claude" => include_bytes!("icons/claude.png"),
         "codex" => include_bytes!("icons/codex.png"),
         "agy" => include_bytes!("icons/agy.png"),
@@ -807,7 +767,7 @@ fn bundled_icon(agent: &str) -> Option<image::RgbaImage> {
 #[test]
 fn all_agent_icons_ship_with_the_terminal() {
     for name in crate::mux::AGENTS {
-        let img = bundled_icon(name).unwrap();
+        let img = logo(name).unwrap();
         assert_eq!(img.dimensions(), (64, 64));
         assert!(img.pixels().any(|pixel| pixel[3] != 0));
     }
@@ -3340,15 +3300,12 @@ mod tests {
     }
 
     #[test]
-    fn mallees_logo_is_a_whole_symmetric_face() {
-        for row in MALLEE {
-            assert_eq!(row.len(), 14);
-            assert_eq!(row, row.chars().rev().collect::<String>(), "mirrored");
-            assert!(row.chars().all(|c| c == '.' || mallee_rgb(c).is_some()));
-        }
-        let img = mallee_logo();
-        assert_eq!(img.get_pixel(0, 0)[3], 0, "see-through around it");
-        assert_eq!(img.get_pixel(6 * 4, 8 * 4 + 2)[3], 255, "a pixel of the head");
+    fn mallee_badge_has_a_transparent_ground_and_shared_roots() {
+        let img = logo("mallee").unwrap();
+        assert_eq!(img.dimensions(), (64, 64));
+        assert_eq!(img.get_pixel(0, 0)[3], 0);
+        assert!(img.rows().take(25).flatten().any(|p| p[3] > 0 && p[1] > p[0]));
+        assert!(img.rows().skip(48).flatten().any(|p| p[3] > 0 && p[0] > p[1]));
     }
 
     #[test]

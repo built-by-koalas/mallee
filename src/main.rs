@@ -879,6 +879,7 @@ struct App {
     pub koala_first: bool,
     /// Keep the same action selected when an inbox row appears or disappears.
     pub home_pick: Option<HomeAction>,
+    logo_visible: std::cell::Cell<bool>,
     /// the left sidebar open (⌃Z B), and its picked row while it has the keys
     pub left: bool,
     pub left_at: Option<usize>,
@@ -6255,6 +6256,7 @@ fn run() -> Result<(), String> {
         opened_in: opened_in.clone(),
         koala_first,
         home_pick: None,
+        logo_visible: Default::default(),
         right: None,
         // the sidebar: open at the start unless tui.toml says otherwise
         left: layout.sidebar_open,
@@ -6695,7 +6697,8 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         // frame, and one a frame left them queued, the thread still scrolling after the fingers stopped
         // at rest (nothing typed or moved for 2 s, nothing coming): 4 frames a second, not 10; a key still
         // wakes it at once, and what changes meanwhile shows within a quarter second
-        let rest = if touched.elapsed() > Duration::from_secs(2) { 250 } else { 100 };
+        // Keep the home logo moving at 10 fps only while it fits on screen.
+        let rest = if !app.logo_visible.get() && touched.elapsed() > Duration::from_secs(2) { 250 } else { 100 };
         let mut waiting = event::poll(Duration::from_millis(if quick { 12 } else { rest })).map_err(|e| e.to_string())?;
         if waiting {
             touched = Instant::now();
