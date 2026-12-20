@@ -48,10 +48,10 @@ struct Markdown: Sendable {
         let bytes = source.utf8.prefix(32_768)
         let input = String(decoding: bytes, as: UTF8.self)
         result.shortened = bytes.endIndex != source.utf8.endIndex
-        let lines = input.utf8.split(separator: 10)
+        let lines = input.utf8.split(separator: 10, omittingEmptySubsequences: false)
         guard lines.count <= 512, lines.allSatisfy({ line in
             line.count(where: { $0 == 124 || $0 == 62 }) <= 48
-        }), let doc = try? AttributedString(markdown: input) else {
+        }), let doc = try? AttributedString(markdown: input, options: .init(appliesSourcePositionAttributes: true)) else {
             result.blocks = [.text(AttributedString(input), Style())]
             return result
         }
@@ -97,8 +97,18 @@ struct Markdown: Sendable {
             switch parts.first?.kind {
             case .codeBlock(let language):
                 var code = String(part.characters)
+                // Foundation includes the fences in the source span, and one newline per code line.
+                let cut = result.shortened && range.upperBound == doc.endIndex
+                var partial = cut
+                if let span = part.markdownSourcePosition, lines.indices.contains(span.startLine - 1) {
+                    let start = lines[span.startLine - 1].dropFirst(max(0, span.startColumn - 1))
+                    if start.starts(with: "```".utf8) || start.starts(with: "~~~".utf8) {
+                        let cutLine = cut && span.endLine == lines.count && ![10, 13].contains(source.utf8[bytes.endIndex])
+                        partial = span.endLine - span.startLine <= code.utf8.count(where: { $0 == 10 }) || cutLine
+                    }
+                }
                 if code.last == "\n" { code.removeLast() }
-                result.blocks.append(.code(language, code, partial: result.shortened && range.upperBound == doc.endIndex))
+                result.blocks.append(.code(language, code, partial: partial))
             case .thematicBreak: result.blocks.append(.rule)
             default:
                 let text = inline(part)

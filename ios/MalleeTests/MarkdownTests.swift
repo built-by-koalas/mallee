@@ -125,3 +125,23 @@ import Testing
     guard case .code(_, _, true) = doc.blocks.last else { Issue.record("An incomplete script needs a warning"); return }
     #expect(doc.shortened)
 }
+
+@Test func copyNeedsAClosedFenceEvenBelowTheByteLimit() async throws {
+    let fence = "```"
+    for input in [fence + "sh\necho x", fence + "sh\nls\n\n", "~~~~sh\necho x\n~~~", fence + "\nls\n    " + fence, "> ~~~\n> echo x"] {
+        let doc = await Markdown.read(input)
+        guard case .code(_, _, true) = doc.blocks.last else { Issue.record("Unclosed fence in \(input)"); continue }
+        #expect(!doc.shortened)
+    }
+    let indented = await Markdown.read("    ls\n\n")
+    guard case .code(_, _, false) = indented.blocks.first else { Issue.record("Indented code needs no fence"); return }
+    for marker in [fence, "~~~~"] {
+        let prefix = marker + "sh\n", suffix = "\n" + marker
+        let whole = prefix + String(repeating: "x", count: 32_768 - prefix.utf8.count - suffix.utf8.count) + suffix
+        let doc = await Markdown.read(whole + "\n\nMore")
+        guard case .code(_, _, false) = doc.blocks.first else { Issue.record("Closed code was disabled"); continue }
+        #expect(doc.shortened)
+        let cut = await Markdown.read(whole + "still code")
+        guard case .code(_, _, true) = cut.blocks.first else { Issue.record("Fake closing fence at the byte limit"); continue }
+    }
+}
