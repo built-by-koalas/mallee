@@ -434,7 +434,7 @@ pub fn shown(file: &Path) -> Option<(String, String, String)> {
     Some((title, format!("v{} by {}", field("version:"), field("updated_by:")), body))
 }
 
-fn ago(at: i64) -> String {
+pub(crate) fn ago(at: i64) -> String {
     let s = (now() - at).max(0);
     match s {
         0..60 => "just now".into(),
@@ -445,7 +445,7 @@ fn ago(at: i64) -> String {
 }
 
 /// Who is writing: the agent whose shell this is (each says so in its environment), else you.
-fn writer() -> String {
+pub(crate) fn writer() -> String {
     if let Some(a) = std::env::var("MALLEE_AGENT").ok().filter(|a| !a.is_empty()) { return a; }
     let set = |k: &str| std::env::var_os(k).is_some();
     if set("CLAUDECODE") { return "claude".into(); }
@@ -492,7 +492,7 @@ mallee notes path <name>                        its .md file, to edit as it is (
 A repository's notes are kept in its git folder, shared by its worktrees; --mine anywhere means yours.
 Names are words, numbers, - and _, folders by / (spec/rollout).";
 
-fn take(args: &mut Vec<String>, flag: &str) -> Option<String> {
+pub(crate) fn take(args: &mut Vec<String>, flag: &str) -> Option<String> {
     let i = args.iter().position(|a| a == flag)?;
     if i + 1 >= args.len() { return None; }
     let v = args.remove(i + 1);
@@ -666,7 +666,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
 }
 
-fn print(v: &impl serde::Serialize) {
+pub(crate) fn print(v: &impl serde::Serialize) {
     println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
 }
 
