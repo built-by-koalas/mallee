@@ -22,6 +22,28 @@ fn base() -> PathBuf {
     home().join(".gemini").join("antigravity-cli")
 }
 
+/// agy keeps its current conversation's presence lock open. Old lock files
+/// survive exit, and even a whole exchange can be identical across two panes.
+pub(crate) fn session(pid: &str) -> Option<String> {
+    let presence = base().join("presence");
+    let pid = pid.parse::<u32>().ok()?;
+    if pid == 0 || !presence.is_dir() { return None; }
+    #[cfg(target_os = "macos")]
+    let files = {
+        use std::os::unix::ffi::OsStrExt;
+        let out = std::process::Command::new("/usr/sbin/lsof")
+            .args(["-nP", "-a", "-p", &pid.to_string(), "-Fn0"]).output().ok()?;
+        out.stdout.split(|b| *b == 0).filter_map(|f| f.strip_prefix(b"n"))
+            .map(|name| PathBuf::from(std::ffi::OsStr::from_bytes(name))).collect::<Vec<_>>()
+    };
+    #[cfg(not(target_os = "macos"))]
+    let files = std::fs::read_dir(format!("/proc/{pid}/fd")).ok()?.flatten()
+        .filter_map(|e| std::fs::read_link(e.path()).ok());
+    let mut held = files.into_iter().filter(|p| p.parent() == Some(&presence) && p.extension().is_some_and(|x| x == "lock"));
+    let id = held.next()?.file_stem()?.to_str()?.to_string();
+    held.all(|p| p.file_stem() == Some(id.as_ref())).then_some(id)
+}
+
 /// A conversation's transcript, the full one where there is one.
 fn transcript(id: &str) -> Option<PathBuf> {
     let logs = base().join("brain").join(id).join(".system_generated").join("logs");
@@ -249,6 +271,14 @@ pub fn list(cwds: &[String]) -> Vec<Conversation> {
     }
     super::save_kept();
     out
+}
+
+/// Only the agent's own ID can identify a transcript before its folder is known.
+pub fn pending(id: &str) -> Option<Conversation> {
+    if id.is_empty() || id.contains(['/', '.']) || folders().contains_key(id) { return None; }
+    let file = transcript(id)?;
+    let (asked, said, turns, model) = file_head(&file, line).unwrap_or_default();
+    Some(Conversation { agent: "agy", id: id.into(), active: mtime(&file), file, asked, said, turns, model, ..Default::default() })
 }
 
 /// Conversations agy has not yet said the folder of (it writes that down

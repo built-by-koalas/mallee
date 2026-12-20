@@ -34,7 +34,7 @@ Tap a suggestion to edit it, or type `/` for shortcuts. Tap the step count to ex
 
 Review the full question, choose an answer, then tap **Send answer** or **Cancel**. A permission hook or tmux’s `pane_output_generation` identifies each appearance. A redraw can invalidate a choice. If the phone cannot verify the active question or the terminal buffers a line before submitting it, finish the question on the desktop.
 
-Some agents report a conversation ID before their first reply. When no ID is available, the phone can wait for a matching request and reply in the agent’s terminal. Use distinct first messages for simultaneous chats. If the transcript cannot be verified after switching conversations in Terminal, open it on the desktop first.
+The phone waits for the pane’s conversation ID before showing a new transcript. Claude, agy and Grok can identify it through the running process. For Codex, Pi and OpenCode, keep mallee’s session hooks enabled. If the agent cannot report a session, open the chat on the desktop first. Matching words alone never select a transcript.
 
 The phone saves the machine, pinned fingerprint and conversation address. Drafts stay in memory per conversation. If a chat had no ID, check the destination before restoring its draft. Leaving the app disconnects SSH and keeps the agents running. A second phone connection retries for up to 47 seconds. Mallee releases the previous connection’s lease 45 seconds after the last ping. If delivery is uncertain, check the chat before using **Restore**. Reconnecting never resends messages automatically.
 

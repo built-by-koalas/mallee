@@ -7,7 +7,7 @@ use std::process::Command;
 
 fn reported(agent: &str, pid: u32, hook: String) -> Option<String> {
     if !hook.is_empty() { return Some(hook); }
-    if matches!(agent, "claude" | "grok") { session::said_session(pid, agent) } else { None }
+    if matches!(agent, "claude" | "grok" | "agy") { session::said_session(pid, agent) } else { None }
 }
 
 pub(crate) fn identity(pane: &str, agent: &str, pid: u32) -> String {
@@ -74,57 +74,6 @@ fn a_banner_or_draft_does_not_identify_a_conversation_without_hooks() {
     assert!(!visible("> New session\nHello!\n/resume other\n────────\n \n────────"));
     assert!(visible("/new\n> New session\nHello!\n────────\n \n────────"));
     assert!(!visible_exchange("pi", "New session\n────────\n \n────────", &history[..1]));
-}
-
-fn fingerprint(text: &str) -> String {
-    use sha2::{Digest, Sha256};
-    crate::hex(&Sha256::digest(text.trim()))
-}
-
-/// Only a deliberate first send can authorize discovery without a session ID. Keep
-/// its timestamp and digest on the pane across Back and reconnect, never its contents.
-pub(crate) fn first_send(t: &session::Target, root: &str, words: &str) -> Result<(), String> {
-    let hash = fingerprint(words);
-    let marker = format!("{}:{hash}", session::now());
-    mux::tag(&t.pane, "phone_first", &marker);
-    // Publish before looking. Two phones on different panes must not both send
-    // identical first prompts while the agent has yet to identify either thread.
-    if mux::tagged(&t.pane, "phone_first") != marker || mux::panes(root).iter().any(|p|
-        p.id != t.pane && p.agent == t.agent && p.agent_session.is_empty() && p.conv.is_empty()
-            && mux::tagged(&p.id, "phone_first").split_once(':').is_some_and(|(_, h)| h == hash)) {
-        mux::untag(&t.pane, "phone_first");
-        return Err("Choose a distinct first message or wait for the other koala to open.".into());
-    }
-    Ok(())
-}
-
-pub(crate) fn first_thread(t: &session::Target, root: &str) -> Option<readers::Conversation> {
-    let marker = mux::tagged(&t.pane, "phone_first");
-    let (sent, hash) = marker.split_once(':')?;
-    let sent = sent.parse::<i64>().ok()?;
-    let panes = mux::panes(root);
-    let screen = mux::capture(&t.pane);
-    let mut candidates = readers::list(&t.agent, &[root.to_owned()]).into_iter().filter(|c| {
-        if c.active < sent - 1 || readers::thread::begun(c) < sent - 1 || other_owns(&panes, t, &c.id) { return false; }
-        // An exited sibling can leave the only matching request. Wait for evidence
-        // from the agent in this pane before streaming any of that transcript.
-        let turns = readers::read(c);
-        turns.iter().find(|turn| turn.kind == "asked").is_some_and(|turn| fingerprint(&turn.text) == hash)
-            && turns.iter().any(|turn| turn.kind == "said") && visible_exchange(&t.agent, &screen, &turns)
-    });
-    let c = candidates.next()?;
-    if candidates.next().is_some() { return None; }
-    let _input = mux::input(&t.pane).ok()?;
-    if mux::tagged(&t.pane, "phone_first") != marker || t.check_input().is_err() { return None; }
-    // A sibling without a hook or a distinct first message could have written this file first.
-    let panes = mux::panes(root);
-    if !panes.iter().any(|p| p.id == t.pane) || other_owns(&panes, t, &c.id) { return None; }
-    if panes.iter().any(|p| p.id != t.pane && p.agent == t.agent
-        && p.conv.is_empty() && p.agent_session.is_empty() && mux::alive(&p.id)
-        && mux::tagged(&p.id, "phone_first").split_once(':').is_none_or(|(_, h)| h == hash)) { return None; }
-    mux::tag(&t.pane, "conv", &c.id);
-    mux::untag(&t.pane, "phone_first");
-    Some(c)
 }
 
 // Legacy clients publish a follower instead of holding a phone lease. Serialize that claim

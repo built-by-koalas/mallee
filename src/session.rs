@@ -391,8 +391,14 @@ pub fn find(t: &Target, root: &str) -> Option<Conversation> {
     // An observer follows the desktop's exact transcript, never a newer sibling's.
     if let Some((pid, _)) = &t.observing {
         let id = crate::koala::identity(&t.pane, &t.agent, *pid);
-        if !id.is_empty() { return readers::find(Some(&t.agent), &[root.to_owned()], &id); }
-        return crate::koala::first_thread(t, root);
+        if id.is_empty() { return None; }
+        return readers::find(Some(&t.agent), &[root.to_owned()], &id).or_else(|| {
+            // agy can hold the transcript open before recording its workspace.
+            if t.agent == "agy" && said_session(*pid, "agy").as_ref() == Some(&id) {
+                return readers::agy::pending(&id);
+            }
+            None
+        });
     }
     // a sub in a worktree of its own has its conversations there; one started in a worktree's
     // folder, where its pane is
@@ -410,11 +416,13 @@ pub fn find(t: &Target, root: &str) -> Option<Conversation> {
     // /clear of its, and the thread shown was another agent's. Both asked of its pane alone, at once.
     let session = Some(mux::tagged(&t.pane, "session")).filter(|s| !s.is_empty()).or_else(|| match t.agent.as_str() {
         // Only these agents identify a session through the pane's process.
-        "claude" | "claude-code" | "grok" => said_session(mux::pid(&t.pane)?, &t.agent),
+        "claude" | "claude-code" | "grok" | "agy" => said_session(mux::pid(&t.pane)?, &t.agent),
         _ => None,
     });
     if let Some(id) = session {
-        return all.into_iter().find(|c| c.id == id);
+        return all.into_iter().find(|c| c.id == id).or_else(|| {
+            if t.agent == "agy" { readers::agy::pending(&id) } else { None }
+        });
     }
     // the guess needs every pane: one in a worktree's folder is not among the repository's
     let panes = mux::all_panes();
@@ -1347,7 +1355,10 @@ impl Session {
         }
         // Local commands such as /thinking may never create a transcript.
         let first = target.address().is_empty() && !words.trim_start().starts_with('/');
-        if first { crate::koala::first_send(&target, &self.root.to_string_lossy(), words)?; }
+        if first {
+            mux::tag(&target.pane, "phone_first", "1");
+            if mux::tagged(&target.pane, "phone_first") != "1" { return Err("The koala changed.".into()); }
+        }
         // The agent can ask for approval while the paste settles. Enter must not answer it.
         let deliver = || {
             mux::under().paste(&target.pane, words)?;

@@ -310,11 +310,7 @@ pub fn begun(c: &Conversation) -> i64 {
         .map_or(c.active, |d| d.as_secs() as i64)
 }
 
-/// The thread an agent's process has open: claude says which session each of its processes holds
-/// (~/.claude/sessions/<pid>.json); another agent's is its newest in that folder. `agent` as the
-/// agent reports itself to a terminal (claude-code) or as mallee names it.
-/// The conversation a running claude has open, as its session file says: known before its thread
-/// has a line (a claude just started).
+/// The conversation an agent process identifies, even before its first message.
 pub fn session(pid: &str, agent: &str) -> Option<String> {
     let home = std::env::var("HOME").unwrap_or_default();
     match agent {
@@ -322,6 +318,7 @@ pub fn session(pid: &str, agent: &str) -> Option<String> {
             .ok()
             .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
             .and_then(|v| v["sessionId"].as_str().map(str::to_string)),
+        "agy" => crate::agy::session(pid),
         // grok leases the session it has open, the lease's first line its pid: the newest of its leases
         "grok" => std::fs::read_dir(format!("{home}/.grok/agent-host/session-leases"))
             .ok()?

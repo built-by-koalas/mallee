@@ -91,6 +91,8 @@ for words in sys.stdin:
             print(json.dumps(dict(type=role, cwd=os.getcwd(), message=dict(role=role, model=model,
                 content=[dict(type="text", text=content)]))), file=out)
     if words.strip() == "first koala":
+        (home / ".claude/sessions").mkdir(exist_ok=True)
+        (home / f".claude/sessions/{os.getpid()}.json").write_text(json.dumps(dict(sessionId=cid)))
         print("❯ first koala\n⏺ Reply to first koala", flush=True)
     else:
         subprocess.run(["tmux", "set", "-p", "-t", pane, "@mallee_session", cid], check=True)
@@ -319,7 +321,7 @@ fi
         assert phone.request("home").get("result") is True
         a = new("medium", "first koala")
         assert mux("display", "-pt", a["pane"], "#{@mallee_session}") == ""
-        assert mux("display", "-pt", a["pane"], "#{@mallee_conv}") == a["conv"]
+        assert not mux("display", "-pt", a["pane"], "#{@mallee_conv}")
         b = new("high", "ask")
         assert a != b and b != live
         assert phone.request("say", text="late", target=a)["code"] == "gone"
@@ -524,7 +526,10 @@ cat > "$HOME/note" """
             cmd = r"""printf '──────────\n \n──────────\n? for shortcuts\n'; read -r first
 echo "$first" > "$HOME/agy.input"
 printf '\033[2J\033[H> %s\nLocal reply\n──────────\n> \n──────────\n' "$first"
-cat >> "$HOME/agy.input" """
+lease="$HOME/.gemini/antigravity-cli/presence/local.lock"
+while ! test -f "$lease"; do sleep .05; done
+exec 8<"$lease"
+exec cat >> "$HOME/agy.input" """
             if agent == "pi":
                 cmd = r"""printf '──────────\n \n──────────\n'; read -r first
 echo "$first" > "$HOME/pi.input"
@@ -561,45 +566,48 @@ printf '\033[2J\033[HNew session\n──────────\n \n───�
         print("Unrelated conversation adopted", unexpected or "none")
         marker = mux("display", "-pt", agy["pane"], "#{@mallee_phone_first}")
         assert phone.request("home").get("result")
-        if not unexpected:
-            assert phone.request("select", target=agy).get("result")
-            assert "error" in phone.request("say", text="second request", target=agy)
-            assert marker and mux("display", "-pt", agy["pane"], "#{@mallee_phone_first}") == marker
-            # A second pane can start with the same words, and write its transcript first.
-            sibling = extra(space, "sibling", r"""printf '──────────\n> \n──────────\n'; cat > "$HOME/sibling.input" """)
-            mux("set", "-pt", sibling, "@mallee_agent", "agy")
-            mux("set", "-pu", "-t", sibling, "@mallee_session")
-            duplicate = dict(agent="agy", pane=sibling, pid=int(mux("display", "-pt", sibling, "#{pane_pid}")), conv="")
-            assert phone.request("select", target=duplicate).get("result")
-            collision = phone.request("say", target=duplicate, text=prefix + "local request")
-            assert "distinct first message" in collision.get("error", "") and not (home / "sibling.input").read_bytes(), collision
-            assert phone.request("select", target=agy).get("result")
-            agy_file("identical", prefix + "local request", "Local reply")
-            place("identical")
-            time.sleep(1.6)
-            unexpected = mux("display", "-pt", agy["pane"], "#{@mallee_conv}")
-            print("Identical sibling adopted", unexpected or "none")
-            mux("set", "-pt", sibling, "@mallee_session", "identical")
-            if not unexpected:
-                # Another pane can leave an unclaimed transcript even before the next poll.
-                assert phone.request("home").get("result")
-                exited = extra(space, "exited")
-                mux("set", "-pt", exited, "@mallee_agent", "agy")
-                mux("set", "-pu", "-t", exited, "@mallee_session")
-                agy_file("orphan", prefix + "local request")
-                place("orphan")
-                mux("kill-pane", "-t", exited)
-                assert phone.request("select", target=agy).get("result")
-                time.sleep(1.6)
-                found = mux("display", "-pt", agy["pane"], "#{@mallee_conv}")
-                assert not found, "claimed an exited pane's transcript: " + found
-                agy_file("local", prefix + "local request", "Local reply")
-                place("local")
-                phone.until(lambda r: r.get("turn", {}).get("text") == "Local reply")
-                assert mux("display", "-pt", agy["pane"], "#{@mallee_conv}") == "local"
-                assert not any(r.get("turn", {}).get("text") == "Other reply" for r in phone.events)
-                print("PASS  an exited sibling with the same request cannot donate its transcript")
+        assert not unexpected and phone.request("select", target=agy).get("result")
+        assert "error" in phone.request("say", text="second request", target=agy)
+        assert marker and mux("display", "-pt", agy["pane"], "#{@mallee_phone_first}") == marker
+        # Two phones may start with identical words, and the other pane may reply first.
+        sibling = extra(space, "sibling", r"""printf '──────────\n> \n──────────\n'; cat > "$HOME/sibling.input" """)
+        mux("set", "-pt", sibling, "@mallee_agent", "agy")
+        mux("set", "-pu", "-t", sibling, "@mallee_session")
+        duplicate = dict(agent="agy", pane=sibling, pid=int(mux("display", "-pt", sibling, "#{pane_pid}")), conv="")
+        assert phone.request("select", target=duplicate).get("result")
+        assert phone.request("say", target=duplicate, text=prefix + "local request").get("result")
+        assert phone.request("select", target=agy).get("result")
+        agy_file("identical", prefix + "local request", "Local reply")
+        place("identical")
+        time.sleep(1.6)
+        assert phone.request("state")["result"]["target"] == agy
+        assert (home / "sibling.input").read_text() == prefix + "local request\n"
+        mux("set", "-pt", sibling, "@mallee_session", "identical")
+        # Even an identical exchange and a leftover presence file cannot identify the pane.
         assert phone.request("home").get("result")
+        exited = extra(space, "exited")
+        mux("set", "-pt", exited, "@mallee_agent", "agy")
+        mux("set", "-pu", "-t", exited, "@mallee_session")
+        agy_file("orphan", prefix + "local request", "Local reply")
+        place("orphan")
+        mux("kill-pane", "-t", exited)
+        presence = base / "presence"
+        presence.mkdir()
+        (presence / "orphan.lock").touch()
+        assert phone.request("select", target=agy).get("result")
+        time.sleep(1.6)
+        assert phone.request("state")["result"]["target"] == agy
+        assert not any(r.get("turn", {}).get("text") in ("Other reply", "Local reply") for r in phone.events)
+        agy_file("local", prefix + "local request", "Local reply")
+        (presence / "local.lock").touch()
+        phone.until(lambda r: r.get("turn", {}).get("text") == "Local reply")
+        assert phone.request("state")["result"]["target"] == dict(agy, conv="local")
+        assert not mux("display", "-pt", agy["pane"], "#{@mallee_conv}")
+        place("local")
+        assert phone.request("home").get("result")
+        select(dict(duplicate, conv="identical"), "Local reply")
+        assert phone.request("home").get("result")
+        print("PASS  only the open agy lock identifies an unplaced thread beside identical live and exited siblings")
 
         pi = untagged("pi", "New session")
         assert phone.request("home").get("result")
@@ -614,8 +622,11 @@ printf '\033[2J\033[HNew session\n──────────\n \n───�
 
         pi_file("a", "New session", "Right here")
         assert phone.request("select", target=pi).get("result")
+        # A delayed desktop association, not the matching words, identifies this conversation.
+        time.sleep(1.2)
+        assert phone.request("state")["result"]["target"] == pi
+        mux("set", "-pt", pi["pane"], "@mallee_conv", "a")
         phone.until(lambda r: r.get("turn", {}).get("text") == "Right here")
-        assert mux("display", "-pt", pi["pane"], "#{@mallee_conv}") == "a"
         (home / "switch").touch()
         for _ in range(40):
             if mux("capture-pane", "-p", "-t", pi["pane"]).startswith("New session"):
@@ -653,7 +664,7 @@ printf '\033[2J\033[HThinking high\n──────────\n \n───
         actual = phone.request("say", target=slash, text="First actual question")
         print("Send after a local command", actual)
         assert "error" in stale and (home / "pi.input").read_text() == "New session\n", stale
-        assert not unexpected and "error" in unnamed
+        assert "error" in unnamed
         assert follow.get("result") and (home / "short.input").read_text() == "next\n"
         assert actual.get("result") and (home / "slash.input").read_text() == "/thinking high\nFirst actual question\n"
         print("PASS  short exchanges, local commands and identical first prompts stay with their own panes")
