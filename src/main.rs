@@ -1359,7 +1359,9 @@ impl App {
         let id = asks::prompt_id(a, &row.agent);
         let (tx, root) = (self.session.tx.clone(), self.checkout().to_string_lossy().into_owned());
         thread::spawn(move || {
-            let sent = alone::ask(&row.target, &root, "inbox-answer", &[&row.pane, &id, &n.to_string()]);
+            // what its machine says it did, and which machine that is
+            let sent = alone::ask(&row.target, &root, "inbox-answer", &[&row.pane, &id, &n.to_string()])
+                .map(|said| format!("{} on {}", said.trim(), row.machine));
             let _ = tx.send(Msg::InboxAnswered(row.key, sent));
         });
         Ok(())

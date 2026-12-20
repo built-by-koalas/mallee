@@ -941,6 +941,7 @@ exec /bin/sh -c "$*"
     t.keys("r")
     t.expect("web quick")
     t.keys("1")
+    assert " on lab" in t.expect("Answered claude in")
     t.expect("Nothing waits on you")
     assert (remote / "web").read_text() == "1"
     t.keys("C-l")
