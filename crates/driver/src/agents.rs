@@ -145,6 +145,27 @@ pub fn all() -> Vec<AgentInfo> {
     listed(|name| Ok(installed(name)), models_for).unwrap_or_default()
 }
 
+/// Report usable defaults first, then replace the catalog as each installed provider responds.
+/// A slow model command must not hold up the other agents or authorize an expired cache entry.
+pub fn discover(mut report: impl FnMut(Vec<AgentInfo>)) {
+    let mut list = listed(|name| Ok(installed(name)), |name| match name {
+        "claude" | "codex" => models_for(name),
+        _ => Vec::new(),
+    }).unwrap_or_default();
+    report(list.clone());
+    let (tx, rx) = std::sync::mpsc::channel();
+    for (index, agent) in list.iter().enumerate().filter(|(_, a)| a.installed && a.models.is_empty()) {
+        let (tx, name) = (tx.clone(), agent.name.clone());
+        std::thread::spawn(move || { let _ = tx.send((index, models_for(&name))); });
+    }
+    drop(tx);
+    for (index, models) in rx {
+        if models.is_empty() { continue; }
+        list[index].models = models;
+        report(list.clone());
+    }
+}
+
 /// Every agent at once, none asked: the models known without running one (claude's, codex's, pi's,
 /// and those kept on disk from the last asking here, however old), each taken for installed. `all`
 /// says what is so, a second or more later.

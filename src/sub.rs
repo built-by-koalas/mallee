@@ -501,7 +501,9 @@ fn start(root: &str, rest: &[String]) -> Result<String, String> {
     }
     let local = if machine.is_empty() { cwd.clone() } else { root.to_string() };
     crate::trace("sub opening");
-    let pane = mux::open(root, &local, agent, &argv)?;
+    // A sub started from a shell still has a parent marker.
+    let parent = Some(me()).filter(|m| !m.is_empty()).unwrap_or_else(|| "-".into());
+    let pane = mux::open_with_parent(root, &local, agent, &argv, Some(&parent))?;
     crate::trace("sub opened");
     // its pane is still here, in mallee's session; its folder, and so its conversation, is the worktree's
     // (one on another machine has its hooks and its transcript there: its screen says how it does)
@@ -510,9 +512,7 @@ fn start(root: &str, rest: &[String]) -> Result<String, String> {
             mux::tag(&pane, k, &v);
         }
     }
-    // started from no agent's pane (a shell of yours): still a sub, of no one
-    let parent = Some(me()).filter(|m| !m.is_empty()).unwrap_or_else(|| "-".into());
-    for (k, v) in [("parent", parent), ("task", shown), ("since", now().to_string()), ("model", model.clone()), ("forked", forked)] {
+    for (k, v) in [("task", shown), ("since", now().to_string()), ("model", model.clone()), ("forked", forked)] {
         mux::tag(&pane, k, &v);
     }
     if let Some(dir) = &stream {

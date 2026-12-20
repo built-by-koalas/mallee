@@ -12,22 +12,36 @@ struct Exchange: Identifiable {
         // The terminal strips the backticks around inline code in the saved reply.
         return text == writing || text.lazy.filter { $0 != "`" }.elementsEqual(writing)
     }
-
-    func checkedMachines(_ count: Int) -> String? {
-        guard steps.contains(where: { $0.status == "ok" && ($0.note.contains("mallee machine list") || $0.note.contains("mallee machine check")) })
-        else { return nil }
-        return count == 1 ? "Checked 1 machine" : "Checked \(count) machines"
-    }
 }
 
 extension Turn {
-    func machine(in windows: [Worktree.Window]) -> String? {
-        let words = note.split(whereSeparator: \.isWhitespace)
-        guard words.starts(with: ["mallee", "sub"]), words.count >= 4 else { return nil }
-        if words[2] == "start", let flag = words.firstIndex(of: "--on"), flag + 1 < words.count {
-            return String(words[flag + 1])
+    func stepDetail(in windows: [Worktree.Window]) -> String? {
+        guard note.hasPrefix("mallee sub ") else { return nil }
+        var words = String(decoding: note.utf8.prefix(512), as: UTF8.self).split(whereSeparator: \.isWhitespace)
+        if note.utf8.count > 512 { words.removeLast() } // Never match a truncated name.
+        guard words.count >= 4 else { return nil }
+        let label: String?
+        let machine: String?
+        if words[2] == "start" {
+            func flag(_ key: Substring) -> String? {
+                guard let i = words.firstIndex(of: key), i + 1 < words.count else { return nil }
+                return String(words[i + 1])
+            }
+            label = flag("--name")
+            machine = flag("--on")
+        } else {
+            let ref = String(words[3])
+            let matches = windows.filter { $0.pane == ref || $0.id == ref || $0.name == ref }
+            guard matches.count == 1, let window = matches.first else { return nil }
+            // A released name may now belong to a pane that did not exist at this step.
+            if let since = window.since {
+                guard let date = try? Date.ISO8601FormatStyle().parse(at), date.timeIntervalSince1970 >= since else { return nil }
+            }
+            label = window.label
+            machine = window.machine
         }
-        return windows.first { $0.label == words[3] }?.machine
+        let parts = [label, machine.map { "@" + $0 }].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 }
 
@@ -39,8 +53,7 @@ extension Transcript {
             case "asked", "command":
                 let output = turn.kind == "command" && !turn.note.isEmpty ? turn.note : nil
                 result.append(Exchange(id: turn.id, prompt: turn.text, output: output))
-            case "said", "question", "answer", "tool", "sub", "did":
-                if turn.kind == "question" && turn.answer == nil { continue }
+            case "said", "question", "answer", "tool", "sub", "did", "commit":
                 if result.isEmpty { result.append(Exchange(id: turn.id)) }
                 let last = result.count - 1
                 if let question = turn.question, turn.kind == "answer",
@@ -55,27 +68,5 @@ extension Transcript {
             }
         }
         return result
-    }
-}
-
-struct PullRequest: Equatable {
-    let url: URL
-    let number: String
-    let title: String
-    let detail: String
-    let sentence: String?
-
-    // Keep koala's surrounding sentence. Only a GitHub pull URL can become a card.
-    init?(_ line: String) {
-        guard line.utf8.count <= 2048, line.contains("https://github.com/") else { return nil }
-        let pattern = #/(?:\[([^\[\]]+)\]\()?(https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([0-9]+))\)?(?=$|[\s,.!?])(?: · (.+))?/#
-        guard let match = line.firstMatch(of: pattern), let url = URL(string: String(match.2)) else { return nil }
-        self.url = url
-        number = "#" + match.4
-        title = match.1.map(String.init) ?? "Pull request \(number)"
-        detail = String(match.5 ?? match.3)
-        let context = line.replacingCharacters(in: match.range, with: "").trimmingCharacters(in: .whitespaces)
-        sentence = ["", "-", "*", "•"].contains(context) ? nil
-            : line.replacingCharacters(in: match.range, with: match.1.map(String.init) ?? number)
     }
 }

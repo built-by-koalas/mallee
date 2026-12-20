@@ -388,6 +388,24 @@ fn entry(e: &Value, ctx: &mut Ctx) {
     }
 }
 
+fn fresh_head(path: &std::path::Path, at: i64, len: u64) -> Option<super::Head> {
+    let key = path.to_string_lossy().into_owned();
+    let before = super::kept_before(&key).and_then(|(read, h)| Some((read, h?))).filter(|(read, _)| *read < len);
+    let (head, read) = summary(path, line, before);
+    super::keep(key, if read == len { at } else { 0 }, read, head.clone());
+    head
+}
+
+/// Refresh just the selected transcript's title and last reply, including a recent /rename.
+pub fn refresh(c: &mut Conversation) {
+    let Ok(meta) = c.file.metadata() else { return };
+    let len = meta.len();
+    if let Some(head) = super::kept(&c.file.to_string_lossy(), c.active, len)
+        .unwrap_or_else(|| fresh_head(&c.file, c.active, len)) {
+        (c.asked, c.said, c.turns, c.model) = head;
+    }
+}
+
 pub fn list(cwds: &[String]) -> Vec<Conversation> {
     // each transcript: as it was read while unchanged (this run or one before), else read again, those side by side
     let mut todo = Vec::new();
@@ -414,11 +432,7 @@ pub fn list(cwds: &[String]) -> Vec<Conversation> {
         let each = todo.len().div_ceil(8).max(1);
         let reads: Vec<_> = todo.chunks(each).map(|files| s.spawn(move || {
             files.iter().filter_map(|(path, name, cwd, at, len)| {
-                let key = path.to_string_lossy().into_owned();
-                let before = super::kept_before(&key).and_then(|(read, h)| Some((read, h?))).filter(|(read, _)| read < len);
-                let (h, read) = summary(path, line, before);
-                super::keep(key, if read == *len { *at } else { 0 }, read, h.clone());
-                h.map(|h| conv(path, name.clone(), cwd.clone(), *at, h))
+                fresh_head(path, *at, *len).map(|h| conv(path, name.clone(), cwd.clone(), *at, h))
             }).collect::<Vec<_>>()
         })).collect();
         out.extend(reads.into_iter().flat_map(|r| r.join().unwrap_or_default()));
@@ -514,8 +528,10 @@ mod tests {
         assert_eq!(summary(&path, line, None).0.unwrap().0, "Count README lines");
         write(&[user.clone(), json!({"type": "custom-title", "customTitle": "readme"}), ai("Count README lines")]);
         assert_eq!(summary(&path, line, None).0.unwrap().0, "readme");
-        // read on from where it was read to: the name holds
+        // A title generated after Home has cached the rename must not undo it.
         let (h, read) = summary(&path, line, None);
+        use std::io::Write;
+        writeln!(std::fs::OpenOptions::new().append(true).open(&path).unwrap(), "{}", ai("Overwrite")).unwrap();
         assert_eq!(summary(&path, line, Some((read, h.unwrap()))).0.unwrap().0, "readme");
         let _ = std::fs::remove_file(&path);
     }

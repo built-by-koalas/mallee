@@ -13,19 +13,47 @@ final class Chat {
     private(set) var connectingTo: Machine?
     var connecting: Bool { connectingTo != nil }
     private(set) var connected = false
-    private(set) var conversationGone = false
     private(set) var session: SessionState?
     private(set) var transcript = Transcript()
-    private(set) var worktrees: [Worktree] = []
-    private(set) var machines: [String] = []
-    private(set) var projects: [String] = []
-    private(set) var effort: Effort = .medium
+    private var windows: [Worktree.Window] = []
+    private(set) var koalas: [Koala] = []
+    private(set) var agents: [Agent] = []
+    var choosing = false
+    private var chooseOnConnect = false
+    private(set) var loadingList = false
+    private(set) var opening = false
+    private var expected: KoalaTarget?
+    private var editor: KoalaTarget?
+    private struct WriteIn: Equatable {
+        let request: String
+        let text: String
+    }
+    private struct Edit {
+        let draft: String
+        let writeIn: WriteIn?
+        let interrupted: InterruptedSend?
+        let sentAfter: UInt64?
+    }
+    private var edits: [KoalaTarget: Edit] = [:]
     private(set) var sending: String?
-    private var sentAfterTurn: UInt64 = 0
-    enum InterruptedSend { case unconfirmed, accepted(String) }
+    private var sentAfterTurn: UInt64?
+    enum InterruptedSend { case unconfirmed, accepted(String), unassigned(String) }
     var interruptedSend: InterruptedSend?
-    private var answeredInbox: [Int: InboxAnswer] = [:]
-    var draft = ""
+    private var message = ""
+    private var writeIn: WriteIn?
+    private var stopAfterSend = false
+    var draft: String {
+        get {
+            guard let ask = session?.asks else { return message }
+            return ask.request == writeIn?.request ? writeIn?.text ?? "" : ""
+        }
+        set {
+            if let ask = session?.asks {
+                guard ask.custom, let request = ask.request else { return }
+                writeIn = newValue.isEmpty ? nil : WriteIn(request: request, text: newValue)
+            } else { message = newValue }
+        }
+    }
     var selected: Set<Int> = []
     var notice: String?
 
@@ -37,10 +65,9 @@ final class Chat {
     private var write: Task<Void, Never>?
     private var requestID = 0
     private var requests: [Int: Method] = [:]
-    private var writtenAnswer: String?
+    private var writtenAnswer: WriteIn?
     private var answeredQuestion: Question?
     private var greeted = false
-    private var rejoining: [String: String]?
     private var retry: Task<Void, Never>?
     private var retries = 0
     private let defaults: UserDefaults
@@ -62,47 +89,50 @@ final class Chat {
 
     var pending: String? { sending ?? session?.activePrompt }
     var answering: Bool {
-        answeredQuestion != nil || requests.values.contains(.answer) || requests.values.contains(.inboxAnswer)
+        answeredQuestion != nil || requests.values.contains(.answer)
     }
     var empty: Bool {
         transcript.turns.isEmpty && pending == nil && !working && session?.asks == nil && session?.sign_in != true
     }
-    var windows: [Worktree.Window] { worktrees.flatMap(\.windows) }
-    var mentions: [String] {
-        let names = windows.map(\.label) + machines + worktrees.map(\.name) + projects.map { URL(filePath: $0).lastPathComponent }
-        return Set(names).sorted()
+    var onHome: Bool { connected && !opening && !loadingList && session?.target == nil }
+    var navigating: Bool {
+        requests.values.contains { $0 == .new || $0 == .select || $0 == .home } || session?.starting == true
+    }
+    var canNavigate: Bool {
+        connected && !loadingList && !navigating && !requests.values.contains(.say)
+            && !requests.values.contains(.answer) && !requests.values.contains(.interrupt)
+    }
+    var canSend: Bool {
+        connected && !loadingList && session?.target != nil && !opening && !navigating && !transcript.replaying
+            && !working && !answering && session?.sign_in != true
     }
 
-    func connect(to target: Machine? = nil, new: Bool = false) {
+    func connect(to target: Machine? = nil, newKoala: Bool = false) {
         guard var chosen = target ?? machine, chosen.valid else { return }
         if chosen.host == machine?.host && chosen.port == machine?.port {
             chosen.fingerprint = machine?.fingerprint
         } else {
             chosen.fingerprint = nil
         }
-        open(chosen, new: new)
+        if target != nil || newKoala { chooseOnConnect = newKoala }
+        open(chosen)
     }
 
     func confirmHost() {
         guard let verification else { return }
-        open(verification, new: false)
+        open(verification)
     }
 
-    private func open(_ chosen: Machine, new: Bool) {
+    private func open(_ chosen: Machine) {
         suspend()
         connectingTo = chosen
-        conversationGone = false
         notice = nil
-        rejoining = !new && chosen == machine ? defaults.dictionary(forKey: "conversation") as? [String: String] : nil
         let connection = makeTransport()
         link = connection
-        // Only first pairing may join a free pane. A saved account must resume exactly or start clean.
-        let paired = chosen.host == machine?.host && chosen.port == machine?.port && chosen.user == machine?.user
-        let command = chosen.command(new: new || paired, effort: effort)
         listener = Task { [weak self] in
             do {
                 try Task.checkCancellation()
-                try await connection.run(chosen, command: command) { data in
+                try await connection.run(chosen, command: chosen.command) { data in
                     guard let self, self.link === connection else { throw CancellationError() }
                     try self.receive(JSONDecoder().decode(Packet.self, from: data))
                 }
@@ -138,71 +168,137 @@ final class Chat {
         retry?.cancel()
         retry = nil
         retries = 0
-        rejoining = nil
+        expected = nil
+        opening = false
+        loadingList = false
         write?.cancel()
         write = nil
         connectingTo = nil
         connected = false
+        choosing = false
         verification = nil
         session = nil
         requests.removeAll()
+        stopAfterSend = false
         writtenAnswer = nil
         answeredQuestion = nil
-        answeredInbox.removeAll()
+        windows = []
+        koalas = []
+        agents = []
         greeted = false
     }
 
     func forget() {
         suspend()
-        conversationGone = false
         machine = nil
+        chooseOnConnect = false
         interruptedSend = nil
-        draft = ""
+        message = ""
+        writeIn = nil
         defaults.removeObject(forKey: "machine")
         defaults.removeObject(forKey: "conversation")
         transcript = Transcript()
-        worktrees = []
-        machines = []
-        projects = []
+        editor = nil
+        edits = [:]
         notice = nil
     }
 
-    func restoreAccepted() {
-        guard case .accepted(let text) = interruptedSend else { return }
-        draft = draft.isEmpty ? text : text + "\n" + draft
+    var restorableDraft: String? {
+        switch interruptedSend {
+        case .accepted(let text), .unassigned(let text): text
+        default: nil
+        }
+    }
+
+    func restoreDraft() {
+        guard let text = restorableDraft else { return }
+        message = message.isEmpty ? text : text + "\n" + message
         interruptedSend = nil
     }
 
     private func recoverDraft() {
         guard let sending else { return }
-        draft = draft.isEmpty ? sending : sending + "\n" + draft
+        message = message.isEmpty ? sending : sending + "\n" + message
         self.sending = nil
     }
 
-    private func gone(_ message: String) {
-        suspend()
-        defaults.removeObject(forKey: "conversation")
-        conversationGone = true
-        notice = message
-    }
-
-    // Reuse the authenticated link for 47 seconds, long enough for the old follower to expire.
-    private func retryOccupied(_ message: String) throws {
-        guard let link, let rejoining, retries < 8 else { throw ConnectionError.remote(message) }
-        let delay = 1 << min(retries, 3)
-        retries += 1
-        notice = "Waiting for the other connection to close…"
-        retry = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(delay))
-            guard !Task.isCancelled, let self, self.link === link, self.rejoining == rejoining else { return }
-            self.request(.reconnect, rejoining)
+    // Keep unsent text in memory and only offer it again in its original conversation.
+    private func moveEditor(to target: KoalaTarget?) {
+        guard editor != target else { return }
+        if let old = editor, let target, old.samePane(as: target), old.conv.isEmpty, sending != nil, message.isEmpty {
+            editor = target
+            return
+        }
+        if let editor {
+            if !message.isEmpty || writeIn != nil || interruptedSend != nil || sending != nil {
+                edits[editor] = Edit(draft: message, writeIn: writeIn, interrupted: sending.map(InterruptedSend.accepted) ?? interruptedSend,
+                                     sentAfter: sentAfterTurn)
+            }
+            message = ""
+            writeIn = nil
+            interruptedSend = nil
+            sending = nil
+        }
+        editor = target
+        guard let target else { return }
+        let unnamed = KoalaTarget(pane: target.pane, pid: target.pid, agent: target.agent, conv: "")
+        if !target.conv.isEmpty, let edit = edits.removeValue(forKey: target) {
+            message = edit.draft
+            writeIn = edit.writeIn
+            interruptedSend = edit.interrupted
+            sentAfterTurn = edit.sentAfter
+        } else if let edit = edits.removeValue(forKey: unnamed) {
+            // The same process may have resumed another chat. Write-ins also check the prompt ID.
+            writeIn = edit.writeIn
+            sentAfterTurn = edit.sentAfter
+            interruptedSend = edit.draft.isEmpty ? edit.interrupted : .unassigned(edit.draft)
         }
     }
 
+    func home() {
+        guard canNavigate else { return }
+        retry?.cancel()
+        expected = nil
+        request(.home, [String: String]())
+    }
+
+    func select(_ target: KoalaTarget) {
+        guard canNavigate, target != session?.target, koalas.contains(where: { $0.target == target }) else { return }
+        retries = 0
+        expected = target
+        opening = true
+        request(.select, Selection(target: target))
+    }
+
+    func canStart(_ choice: NewKoala) -> Bool {
+        guard canNavigate, !opening, let agent = agents.first(where: { $0.installed && $0.name == choice.agent }) else { return false }
+        return (choice.model.isEmpty || agent.models.contains(where: { $0.id == choice.model }))
+            && (choice.effort.isEmpty || agent.efforts.contains(choice.effort))
+    }
+
+    func start(_ choice: NewKoala) -> Bool {
+        guard canStart(choice), request(.new, choice) != nil else { return false }
+        expected = nil
+        opening = true
+        return true
+    }
+
+    // Reuse the authenticated link long enough for a disconnected phone's lease to expire.
+    private func retryOccupied() -> Bool {
+        guard let link, let expected, retries < 8 else { return false }
+        let delay = 1 << min(retries, 3)
+        retries += 1
+        notice = "Waiting for the other phone connection to close…"
+        retry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self, self.link === link, self.expected == expected else { return }
+            self.request(.select, Selection(target: expected))
+        }
+        return true
+    }
+
     func receive(_ packet: Packet) throws {
-        if case .greeting(let hello) = packet, !greeted {
-            machines = hello.machines ?? []
-            projects = hello.projects ?? []
+        if case .greeting = packet, !greeted {
             greeted = true
             if let link {
                 request(.ping, [String: String]())
@@ -225,29 +321,73 @@ final class Chat {
         switch packet {
         case .opened:
             if let connectingTo {
-                if rejoining == nil {
-                    transcript = Transcript()
-                    worktrees = []
+                if let machine, machine != connectingTo {
+                    edits = [:]
+                    editor = nil
+                    message = ""
+                    writeIn = nil
                     interruptedSend = nil
                     defaults.removeObject(forKey: "conversation")
                 }
                 defaults.set(try JSONEncoder().encode(connectingTo), forKey: "machine")
                 machine = connectingTo
             }
-            if let rejoining { request(.reconnect, rejoining) }
-        case .state(let state):
-            if let rejoining {
-                if state.conv.isEmpty { return }
-                guard state.conv == rejoining["id"], state.pane == rejoining["pane"] else {
-                    return gone("The saved conversation changed.")
-                }
-                retry?.cancel()
-                notice = nil
-                self.rejoining = nil
-            }
+            transcript = Transcript()
             connectingTo = nil
             connected = true
+            loadingList = true
+        case .windows(let list):
+            windows = list
+            transcript.bind(list)
+        case .agents(let list):
+            var seen = Set<String>()
+            agents = list.filter { !$0.name.isEmpty && seen.insert($0.name).inserted }
+        case .koalas(let list):
+            var seen = Set<String>()
+            koalas = list.filter { !$0.target.pane.isEmpty && $0.target.pid > 0 && seen.insert($0.id).inserted }
+            guard loadingList else { return }
+            loadingList = false
+            if chooseOnConnect {
+                chooseOnConnect = false
+                moveEditor(to: nil)
+                choosing = true
+                return
+            }
+            let saved = defaults.data(forKey: "conversation").flatMap { try? JSONDecoder().decode(KoalaTarget.self, from: $0) }
+            if let active = koalas.first(where: \.current) ?? koalas.first(where: { $0.target == saved }) {
+                select(active.target)
+            } else {
+                moveEditor(to: nil)
+                defaults.removeObject(forKey: "conversation")
+            }
+        case .state(let state):
             let previous = session
+            if let target = state.target {
+                guard target.pane == state.pane, target.agent == state.agent, target.conv == state.conv,
+                      target.pid > 0, !target.pane.isEmpty else { throw ConnectionError.incompatible }
+                if let expected, !requests.values.contains(.select) {
+                    guard expected.samePane(as: target) else { throw ConnectionError.incompatible }
+                    if target.conv.isEmpty && !expected.conv.isEmpty { return }
+                    guard expected.conv.isEmpty || target.conv == expected.conv else { throw ConnectionError.incompatible }
+                }
+                if !navigating || previous?.starting == true {
+                    if opening { notice = nil }
+                    opening = false
+                    expected = nil
+                    moveEditor(to: target)
+                    if target != previous?.target {
+                        defaults.set(try JSONEncoder().encode(target), forKey: "conversation")
+                    }
+                }
+            } else if !state.starting && previous?.starting == true {
+                // The process started but its pane could not be claimed.
+                opening = false
+            } else if !state.starting && !navigating && previous?.target != nil {
+                moveEditor(to: nil)
+                defaults.removeObject(forKey: "conversation")
+                transcript = Transcript()
+                notice = "This koala has ended. Choose another or start a new one."
+            }
             session = state
             if previous?.asks != state.asks {
                 let ticks = state.asks?.ticked ?? []
@@ -260,121 +400,131 @@ final class Chat {
                 interruptedSend = .accepted(sending)
                 self.sending = nil
             }
-            if let selected = Effort(rawValue: state.effort) { effort = selected }
-            if !state.conv.isEmpty && !state.pane.isEmpty && (state.conv != previous?.conv || state.pane != previous?.pane) {
-                defaults.set(["id": state.conv, "pane": state.pane], forKey: "conversation")
-            }
         case .reset(let count):
             transcript.reset(count)
         case .turn(let turn):
             let replay = transcript.replaying
-            transcript.update(turn)
+            transcript.update(turn, windows: windows)
+            // The host acknowledges a successful say before forwarding its turns.
+            if requests.values.contains(.say) {
+                if !turn.before { sentAfterTurn = max(sentAfterTurn ?? 0, turn.n) }
+                return
+            }
             guard !transcript.replaying else { return }
             let expected: String
             if let sending { expected = sending }
             else if case .accepted(let text) = interruptedSend { expected = text }
             else { return }
+            if replay && sentAfterTurn == nil {
+                // The first batch for an existing chat can arrive after the write acknowledgement.
+                sentAfterTurn = transcript.turns.last(where: { !$0.before })?.n ?? 0
+                return
+            }
             func confirms(_ t: Turn) -> Bool {
-                !t.before && t.kind == "asked" && t.n > sentAfterTurn
+                !t.before && t.kind == "asked" && t.n > (sentAfterTurn ?? 0)
                     && t.text.split(whereSeparator: \.isWhitespace) == expected.split(whereSeparator: \.isWhitespace)
             }
             if replay ? transcript.turns.contains(where: confirms) : confirms(turn) {
                 sending = nil
                 interruptedSend = nil
             }
-        case .inbox(let worktrees):
-            self.worktrees = worktrees
-            answeredInbox = answeredInbox.filter { current($0.value) }
-        case .reply(let id, let error, let withdrawn, let code):
-            let method = requests.removeValue(forKey: id)
+        case .reply(let id, let error, let withdrawn, let code, let through):
+            guard let method = requests.removeValue(forKey: id) else { return }
             if let error {
                 if method == .say { recoverDraft() }
                 if method == .answer { answeredQuestion = nil }
-                if method == .inboxAnswer { answeredInbox[id] = nil }
-                if method == .reconnect {
-                    switch code {
-                    case .gone: return gone(error)
-                    case .occupied: return try retryOccupied(error)
-                    case nil: throw ConnectionError.remote(error)
-                    }
+                if method == .select && code == .occupied && retryOccupied() { return }
+                if method == .select || method == .new {
+                    expected = nil
+                    opening = false
+                }
+                if code == .gone {
+                    defaults.removeObject(forKey: "conversation")
+                    if method != .select { home() }
                 }
                 notice = error
+            } else if method == .home || method == .select || method == .new {
+                if method != .select || editor != expected || editor?.conv.isEmpty == true { moveEditor(to: nil) }
+                session = nil
+                selected = []
+                answeredQuestion = nil
+                transcript = Transcript()
+                opening = method != .home
+                notice = nil
+                if method != .select { defaults.removeObject(forKey: "conversation") }
             } else if method == .interrupt && withdrawn {
                 recoverDraft()
-            } else if method == .say && sending?.first == "/" {
-                sending = nil
-            } else if method == .answer && draft == writtenAnswer {
-                draft = ""
+            } else if method == .say {
+                if sending?.first == "/" { sending = nil }
+                if let through { sentAfterTurn = max(sentAfterTurn ?? 0, through) }
+            } else if method == .answer && writeIn == writtenAnswer {
+                writeIn = nil
             }
             if method == .answer { writtenAnswer = nil }
+            if method == .say && stopAfterSend {
+                stopAfterSend = false
+                if error == nil { stop() }
+            }
         case .failed(let message):
+            stopAfterSend = false
+            opening = false
             recoverDraft()
             notice = message
         case .note(let text):
             if text == "Interrupted" && interruptedSend != nil { return }
-            if !text.isEmpty && !text.hasPrefix("starting ") { notice = text }
+            if !text.isEmpty && !text.hasPrefix("starting ") {
+                if opening && expected == nil && session == nil && !navigating { opening = false }
+                notice = text
+            }
         case .greeting, .other: break
         }
     }
 
     func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard connected, !transcript.replaying, !text.isEmpty, !working, !answering, session?.sign_in != true else { return }
+        guard canSend, !text.isEmpty, let target = session?.target else { return }
         if let question = session?.asks {
-            guard question.custom else {
+            guard question.request != nil, question.custom else {
                 notice = "Choose an answer first."
                 return
             }
             answeredQuestion = question
-            writtenAnswer = draft
-            request(.answer, question.written(text, selected: selected))
+            writtenAnswer = writeIn
+            request(.answer, question.written(text, selected: selected, target: target))
         } else {
             interruptedSend = nil
-            sentAfterTurn = transcript.turns.lazy.filter { !$0.before }.map(\.n).max() ?? 0
+            sentAfterTurn = transcript.turns.lazy.filter { !$0.before }.map(\.n).max()
+            if target.conv.isEmpty { sentAfterTurn = 0 }
             sending = text
             draft = ""
-            request(.say, Say(text: text))
+            request(.say, Say(target: target, text: text))
         }
     }
 
-    func answer(_ question: Question, choices: [Int]) {
-        guard connected, !answering, session?.asks == question else { return }
+    func answer(_ question: Question, target: KoalaTarget, choices: [Int]) {
+        guard canSend, target == session?.target, question.request != nil, session?.asks == question else { return }
         answeredQuestion = question
-        request(.answer, Answer(question: question, n: choices))
+        request(.answer, Answer(target: target, question: question, n: choices))
     }
 
-    func answer(_ choice: InboxAnswer) {
-        guard connected, !answering, !answered(pane: choice.pane), current(choice) else { return }
-        if let id = request(.inboxAnswer, choice) { answeredInbox[id] = choice }
-    }
-
-    func answered(pane: String) -> Bool {
-        answeredInbox.values.contains { $0.pane == pane }
-    }
-
-    private func current(_ choice: InboxAnswer) -> Bool {
-        let tree = worktrees.first { $0.name == choice.worktree }
-        let item = tree?.windows.first { $0.pane == choice.pane }?.inbox
-        return item?.prompt == choice.prompt && item?.write_in != choice.n && choice.n > 0 && choice.n <= (item?.options.count ?? 0)
+    var canStop: Bool {
+        working && !opening && !navigating && !stopAfterSend && session?.stopping != true && !requests.values.contains(.interrupt)
     }
 
     func stop() {
-        guard working, session?.stopping != true, !requests.values.contains(.interrupt) else { return }
-        request(.interrupt, [String: String]())
-    }
-
-    func setEffort(_ value: Effort) {
-        guard !working, session?.asks == nil else { return }
-        effort = value
-        if connected {
-            request(.model, ["model": "opus", "effort": value.rawValue])
+        guard canStop, let target = session?.target else { return }
+        // A rejected send must never interrupt a turn the desktop started in the meantime.
+        if requests.values.contains(.say) {
+            stopAfterSend = true
+            return
         }
+        request(.interrupt, Selection(target: target))
     }
 
     @discardableResult
     private func request(_ method: Method, _ params: some Encodable) -> Int? {
         guard let connection = link else { return nil }
-        if method != .ping && method != .reconnect { notice = nil }
+        if method != .ping && method != .select { notice = nil }
         requestID += 1
         let message = Request(id: requestID, method: method, params: params)
         requests[requestID] = method

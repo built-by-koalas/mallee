@@ -82,6 +82,10 @@ fn host_session(id: &str) -> PathBuf {
     grok_home().join("agent-host").join("sessions").join(id)
 }
 
+fn metadata(id: &str) -> Option<Value> {
+    serde_json::from_slice(&std::fs::read(host_session(id).join("meta.json")).ok()?).ok()
+}
+
 fn usage(id: &str) -> Option<Value> {
     serde_json::from_slice(&std::fs::read(host_session(id).join("usage.json")).ok()?).ok()
 }
@@ -259,8 +263,7 @@ fn prompted(cwd: &str) -> Vec<Conversation> {
 pub fn begun(c: &Conversation) -> Option<i64> {
     if c.file.file_name().is_some_and(|n| n != "prompt_history.jsonl") {
         // an agent host transcript: its session's meta says when it began
-        let meta: Value = std::fs::read_to_string(host_session(&c.id).join("meta.json")).ok().and_then(|t| serde_json::from_str(&t).ok())?;
-        return meta["createdAtMs"].as_i64().map(|ms| ms / 1000);
+        return metadata(&c.id)?["createdAtMs"].as_i64().map(|ms| ms / 1000);
     }
     std::fs::read_to_string(&c.file).ok()?.lines().find_map(|l| {
         let v: Value = serde_json::from_str(l).ok()?;
@@ -276,6 +279,8 @@ pub fn list(cwds: &[String]) -> Vec<Conversation> {
             let id = d.file_name().to_string_lossy().into_owned();
             let file = d.path().join(format!("{id}.jsonl"));
             let Some((asked, said, turns, _)) = super::file_head(&file, host_line) else { continue };
+            let meta = metadata(&id).unwrap_or_default();
+            let asked = super::named(meta["title"].as_str().unwrap_or_default(), asked);
             let mut model = std::fs::read_to_string(host_session(&id).join("grok-session-model")).unwrap_or_default().trim().to_string();
             if model.is_empty() && let Some(u) = usage(&id) {
                 model = u["turns"].as_array().into_iter().flatten()

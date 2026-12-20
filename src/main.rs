@@ -5645,7 +5645,7 @@ mallee [agent] [--here] [--model <m>] [--effort <e>] [--say <words>]  ·  mallee
                      mallee sub <start|wait|ask|answer|read|list|stop> …  ·  mallee thread <list|search|show|resume|why|fork> …  ·  mallee mcp  ·  mallee memory <list|add|rm|suggest> …  ·  mallee popup [list | new <name> | open <name>]  ·  mallee notes [list|read|write|patch|search|history|revert|comment] …  ·  mallee design [list|path|shot|comments|reply] …  ·  mallee agents [--json]  ·  mallee go <worktree>@<machine>  ·  mallee stop\n\
                      mallee context [connect [machine] | list [words…] | show machine key | open machine key | pull machine key --with-files | refresh | disconnect [machine]]\n\
                      mallee machine [list | add <name> <ssh-target> | check <name> | map <name> <folder> | unmap <name>]\n\
-                     mallee worktree rename [<worktree>] <display-name|--clear>  ·  mallee worktree new <branch> [--from <base>]  ·  mallee worktree prefix [<prefix> | --clear]  ·  mallee worktrees [--json] [<dir>]  ·  mallee connect [<dir> | --koala [--new]]  ·  mallee stack [show|new <name>|go <branch>|restack] [--json]  ·  mallee projects [--json]  ·  mallee env <show|up|down|rm|shell|host …> [-C <worktree>]\n\
+                     mallee worktree rename [<worktree>] <display-name|--clear>  ·  mallee worktree new <branch> [--from <base>]  ·  mallee worktree prefix [<prefix> | --clear]  ·  mallee worktrees [--json] [<dir>]  ·  mallee connect [<dir> | --koala [--new | --sessions]]  ·  mallee stack [show|new <name>|go <branch>|restack] [--json]  ·  mallee projects [--json]  ·  mallee env <show|up|down|rm|shell|host …> [-C <worktree>]\n\
                      mallee review <verb> [args…]  ·  code review (mallee review help)\n\n\
                      mallee keeps its own worktrees, projects, and other machines' mallee, reached over ssh.\n\
                      mallee dash is the platform: every agent in every worktree on every machine,\n\
@@ -6065,7 +6065,7 @@ fn run() -> Result<(), String> {
         if all.get(1).is_some_and(|a| a == "--koala") {
             return mallee::serve::run_with_project(&all[2..], Some(enter_koala()?));
         }
-        if all.len() > 2 { return Err("mallee connect [<dir> | --koala [--new]]".into()); }
+        if all.len() > 2 { return Err("mallee connect [<dir> | --koala [--new | --sessions]]".into()); }
         // this repository's worktrees and agents as one stream, for another machine's mallee
         return alone::connect(&alone::home_dir(all.get(1).map_or(".", |d| d.as_str())));
     }

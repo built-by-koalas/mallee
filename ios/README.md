@@ -1,13 +1,13 @@
 # Mallee on iPhone
 
-Talk to koala in one SwiftUI chat. The phone opens an SSH session to one Mac or Linux machine. Koala can use the other machines configured there. A Tailscale name or address works as the SSH host when your phone can reach it.
+Read and send messages in the same koala conversations you use on the desktop. The phone opens an SSH session to one Mac or Linux machine. Koala can use the other machines configured there. A Tailscale name or address works as the SSH host when your phone can reach it.
 
 ## Connect
 
-1. On the host, have Git, tmux, Claude Code signed in, and a Mallee build with [`connect --koala`](../docs/commands.md#a-chat-over-ssh). To install this checkout, run `cargo install --locked --path .` at the repository root. The app looks in `~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and the SSH account’s PATH, in that order.
+1. On the host, have Git, tmux, a signed-in coding agent, and a Mallee build with [`connect --koala --sessions`](../docs/commands.md#a-chat-over-ssh). To install this checkout, run `cargo install --locked --path .` at the repository root. The app looks in `~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and the SSH account’s PATH, in that order.
 2. In Xcode 27, open `ios/Mallee.xcodeproj`, select **Mallee** and run on an iOS 26 iPhone or simulator. Xcode resolves SwiftNIO and SwiftNIO SSH. For a physical phone, select your signing team.
 3. Set an iPhone passcode. In the top-left menu choose **Copy SSH public key** and authenticate. Add the entire line to the SSH account’s `~/.ssh/authorized_keys` on the host. It starts with `restrict ssh-ed25519`. Replace any older unrestricted line for this same key.
-4. Choose **Connect over SSH** and enter the host, username, port and project folder. Use a path such as `~/src/shop` for that project’s agent inbox. Leaving it blank uses the SSH account’s starting directory. On a simulator, `127.0.0.1` can reach the Mac’s SSH server if it’s enabled.
+4. Choose **Connect over SSH** and enter the host, username, port and project folder. A path such as `~/src/shop` sets the default checkout for new koalas. Leaving it blank uses the SSH account’s starting directory. On a simulator, `127.0.0.1` can reach the Mac’s SSH server if it’s enabled.
 5. Compare the displayed SHA256 fingerprint with the matching host key on the machine before tapping **Trust and connect**. For example, run `ssh-keygen -E sha256 -lf /etc/ssh/ssh_host_ed25519_key.pub` on the host for Ed25519. A changed host key blocks the connection. Verify any rotation independently before using **Forget connection** to pair again.
 
 ### Access to your machine
@@ -24,17 +24,21 @@ restrict ssh-ed25519 YOUR_PUBLIC_KEY mallee-iphone
 
 `restrict` still permits remote commands. Use an account with only the access koala needs. A connected chat stays usable until it disconnects or the app goes into the background. To revoke access, remove the line on the host and close any active session. **Forget connection** only clears the saved host and conversation on the phone.
 
-## Chat
+## Koalas
 
-Tap a suggestion to edit it before sending. Type `@` to mention an agent, machine or project, or `/` for shortcuts. The model chip changes Opus effort. Use the iPhone keyboard for dictation. Tap the step count to expand it. Tap a GitHub pull request card to open its URL.
+The phone opens the active desktop koala on connection. **Back to koalas** shows the machine’s running orchestrator sessions, what they’re doing and which need an answer. With no active desktop, the phone can resume the exact saved conversation or show the list. Switching on the desktop while the phone is connected leaves the phone’s selection alone. The list uses each conversation’s title, then its first real request, then **koala**. Titles can change or repeat. Sub-agents appear through koala’s reports inside the conversation.
 
-Koala’s own questions accept the choices it offers. Review a button answer and tap **Send answer** to confirm it or **Cancel** to go back. A project agent’s simple choices go to the specific pane and prompt shown.
+Use **New koala** or the model chip to choose an installed agent, model and effort. Mallee supplies the choices for Claude, Codex, agy, OpenCode, pi and Grok. **Start** creates a separate session immediately. Choosing Default lets the agent use its own settings.
 
-Mallee’s Claude, Codex, OpenCode and pi hooks identify each new prompt when the agent reports it. Without a hook event, the host uses tmux’s `pane_output_generation`. A redraw can then cancel a pending answer. If that happens repeatedly, the host has neither identifier, or the question needs multiple steps or text, open it in Terminal.
+Tap a suggestion to edit it, or type `/` for shortcuts. Tap the step count to expand it. **Send** talks to the selected koala. **Stop** interrupts its current turn. The desktop keeps watching and the two Mallee clients serialize input. Update both Mallee binaries to get this protection. Leave a direct Terminal view and clear any draft there before sending from the phone.
 
-The phone saves the connection, pinned fingerprint and conversation address. It reads the transcript from Mallee. First pairing can join a free koala pane for this project. Leaving the app disconnects SSH and keeps the agent running. Reopening tries the same conversation and pane. If another connection owns it, the phone retries for 47 seconds on the same SSH connection. After a silent network loss the host releases the pane 45 seconds after the last phone ping. If the pane has closed, the app forgets that conversation address and offers **New chat**.
+Review the full question, choose an answer, then tap **Send answer** or **Cancel**. A permission hook or tmux’s `pane_output_generation` identifies each appearance. A redraw can invalidate a choice. If the phone cannot verify the active question or the terminal buffers a line before submitting it, finish the question on the desktop.
 
-**New chat** starts separately on the next message. **Stop** interrupts koala’s current turn. If delivery is unconfirmed, **Restore** copies the message back into the composer. Check the chat and the host’s terminal before sending again.
+The phone waits for the pane’s conversation ID before showing a new transcript. Claude, agy and Grok can identify it through the running process. For Codex, Pi and OpenCode, keep mallee’s session hooks enabled. If the agent cannot report a session, open the chat on the desktop first. Matching words alone never select a transcript.
+
+The phone saves the machine, pinned fingerprint and conversation address. Drafts stay in memory per conversation. If a chat had no ID, check the destination before restoring its draft. Leaving the app disconnects SSH and keeps the agents running. A second phone connection retries for up to 47 seconds. Mallee releases the previous connection’s lease 45 seconds after the last ping. If delivery is uncertain, check the chat before using **Restore**. Reconnecting never resends messages automatically.
+
+Replies support Markdown, including scrollable tables and code. Tap **Copy** to copy a code block. Web links show the destination for review before opening. Images are never fetched and HTML is not rendered. The phone formats up to 32 KiB per reply and shows a notice when a reply is shortened. The full transcript remains on the machine.
 
 ## Check
 
@@ -43,6 +47,7 @@ From the repository root, with the iOS 26.3.1 runtime installed, run
 ```sh
 cargo test --workspace --locked
 cargo build --bin mallee --locked
+python3 tests/phone_koala.py target/debug/mallee
 node tests/phone_hooks.mjs  # Node 22.18+ and tmux
 xcodebuild test -project ios/Mallee.xcodeproj -scheme Mallee \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=26.3.1' -parallel-testing-enabled NO
@@ -51,5 +56,7 @@ xcodebuild test -project ios/Mallee.xcodeproj -scheme Mallee \
 For another iOS 26 runtime, find the iPhone in `xcrun simctl list devices available` and use `-destination 'platform=iOS Simulator,id=YOUR-UDID'`.
 
 The Rust test `phone_wire_fixture` checks the wire format consumed by the Swift tests. After an intentional protocol change, regenerate `ios/MalleeTests/koala.jsonl` with `UPDATE_PHONE_FIXTURE=1 cargo test --lib phone_wire_fixture` and rerun both suites.
+
+`agents.json` contains abbreviated normalized turns from local `mallee thread show --json` captures, including the earlier koala trial for pi. The fixtures preserve tool names, statuses, turn ordering and question associations. Text, paths, output, timestamps and URLs have been replaced with examples.
 
 Regenerate the 40 transparent grove frames and the opaque app icon with `node design/phone-mark.mjs` (Node 22 or newer). The script renders `design/mallee-mark.mjs` and checks the animation loop.

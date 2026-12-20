@@ -20,6 +20,9 @@ pub struct Pane {
     pub pid: u32,
     pub title: String,
     pub agent: String,
+    pub managed: bool,
+    pub model: String,
+    pub effort: String,
     pub conv: String,
     pub state: String,
     /// someone is looking at it now
@@ -54,6 +57,34 @@ fn follower_lock() -> std::io::Result<std::fs::File> {
     std::fs::create_dir_all(path.parent().unwrap())?;
     let file = std::fs::File::options().write(true).create(true).truncate(false).open(path)?;
     file.lock()?;
+    Ok(file)
+}
+
+// Keep a complete input sequence (including its draft check and delayed Enter) indivisible.
+// The independent phone lease never replaces a desktop follower. Both die with their process.
+fn pane_file(pane: &str, purpose: &str) -> Result<std::fs::File, String> {
+    let dir = crate::config_file("locks");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::File::options().write(true).create(true).truncate(false)
+        .open(dir.join(format!("{purpose}-{}", crate::hex(pane.as_bytes())))).map_err(|e| e.to_string())
+}
+
+pub(crate) fn pane_lock(pane: &str, purpose: &str) -> Result<Option<std::fs::File>, String> {
+    let file = pane_file(pane, purpose)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+pub(crate) fn input(pane: &str) -> Result<std::fs::File, String> {
+    pane_lock(pane, "input")?.ok_or_else(|| "Another input is being delivered. Check the conversation and try again.".into())
+}
+
+pub(crate) fn queued_input(pane: &str) -> Result<std::fs::File, String> {
+    let file = pane_file(pane, "input")?;
+    file.lock().map_err(|e| e.to_string())?;
     Ok(file)
 }
 
@@ -138,11 +169,13 @@ fn cli_dir() -> Option<std::path::PathBuf> {
 
 /// Starts an agent in a new terminal of the worktree's, in `cwd`: which terminal it is in.
 pub fn open(root: &str, cwd: &str, agent: &str, argv: &[String]) -> Result<String, String> {
-    open_in(root, cwd, agent, argv)
+    open_with_parent(root, cwd, agent, argv, None)
 }
 
 /// Starts an agent in a new terminal, in `cwd`, counted among the agents of `root`'s worktree.
-pub fn open_in(root: &str, cwd: &str, agent: &str, argv: &[String]) -> Result<String, String> {
+pub use open as open_in;
+
+pub(crate) fn open_with_parent(root: &str, cwd: &str, agent: &str, argv: &[String], parent: Option<&str>) -> Result<String, String> {
     let mux = under();
     let space = tmux::session(root);
     let (place, name) = (space.clone(), agent.to_string());
@@ -162,7 +195,12 @@ pub fn open_in(root: &str, cwd: &str, agent: &str, argv: &[String]) -> Result<St
     env.extend(argv);
     let (started, space_key, agent_key) = (key("started"), key("space"), key("agent"));
     // the agent's own mallee (mallee sub, its hooks) works under the same multiplexer
-    mux.open(&place, &name, cwd, &[("mallee", "1"), (&started, "1"), (&space_key, &space), (&agent_key, agent)], &env)
+    let parent_key = key("parent");
+    let mut labels: Vec<(&str, &str)> = vec![("mallee", "1"), (&started, "1"), (&space_key, &space)];
+    // Never publish a sub as a top-level agent, even between tmux label writes.
+    if let Some(parent) = parent { labels.push((&parent_key, parent)); }
+    labels.push((&agent_key, agent));
+    mux.open(&place, &name, cwd, &labels, &env)
 }
 
 /// An agent started by hand in a terminal (not by mallee): its pane is labelled as mallee labels its
@@ -221,14 +259,17 @@ fn codex_reaches(socket: &str) -> Vec<String> {
 
 /// The agents' terminals of this worktree.
 pub fn panes(root: &str) -> Vec<Pane> {
-    let space = tmux::session(root);
-    all_panes().into_iter().filter(|p| p.session == space).collect()
+    listed(Some(&tmux::session(root)))
 }
 
 /// The agents' terminals of every worktree.
 pub fn all_panes() -> Vec<Pane> {
+    listed(None)
+}
+
+fn listed(session: Option<&str>) -> Vec<Pane> {
     let mux = under();
-    let names = ["agent", "conv", "state", "parent", "follower", "session", "space", "worktree", "started", "machine", "since"].map(key);
+    let names = ["agent", "conv", "state", "parent", "follower", "session", "space", "worktree", "started", "machine", "since", "model", "effort"].map(key);
     let keys: Vec<&str> = names.iter().map(String::as_str).collect();
     // mallee's are labelled mallee=1; tmux's are every pane (its panes from before, and mallee's
     // agents' windows, carry no such label), and cheap to list
@@ -239,6 +280,10 @@ pub fn all_panes() -> Vec<Pane> {
         .filter(|p| mux != Mux::Tmux || (p.pid != 0 && !p.place.starts_with("mallee-native-")))
         .filter_map(|p| {
             let l = |i: usize| p.labels.get(keys[i]).cloned().unwrap_or_default();
+            // Don't probe a shell in every unrelated project when opening one session.
+            let space = l(6);
+            let space = if space.is_empty() { p.place.clone() } else { space };
+            if session.is_some_and(|s| s != space) { return None; }
             let terminal = if mux == Mux::Tmux && p.place.starts_with("mallee-") && l(8).is_empty() {
                 if p.place.starts_with("mallee-job-") { return None; }
                 Some(tmux::terminal(&p.id)?)
@@ -250,9 +295,11 @@ pub fn all_panes() -> Vec<Pane> {
                 let base = p.name.rsplit_once('-').filter(|(_, n)| n.chars().all(|c| c.is_ascii_digit())).map_or(p.name.as_str(), |(b, _)| b);
                 agent = AGENTS.iter().find(|a| **a == base)?.to_string();
             }
-            let space = l(6);
             Some(Pane {
-                session: if space.is_empty() { p.place.clone() } else { space },
+                session: space,
+                managed: l(8) == "1" && !l(0).is_empty(),
+                model: l(11),
+                effort: l(12),
                 window: p.window,
                 pid: p.pid,
                 title: p.title.clone(),
@@ -300,6 +347,21 @@ pub fn keys(pane: &str, keys: &[&str]) -> Result<(), String> {
 
 /// Types a message into the agent and sends it.
 pub fn say(pane: &str, agent: &str, text: &str) -> Result<(), String> {
+    // Desktop input already runs off the UI thread. Wait through a phone paste
+    // instead of dropping a queued message or sub report on lock contention.
+    let file = pane_file(pane, "input")?;
+    if let Err(e) = file.try_lock() {
+        if let std::fs::TryLockError::Error(e) = e { return Err(e.to_string()); }
+        file.lock().map_err(|e| e.to_string())?;
+        let screen = capture(pane);
+        if crate::asks::on_pane(pane, agent, &screen).is_some() || crate::live::sign_in(&screen) {
+            return Err("Check the agent's question before sending.".into());
+        }
+    }
+    say_locked(pane, agent, text)
+}
+
+pub(crate) fn say_locked(pane: &str, agent: &str, text: &str) -> Result<(), String> {
     let mux = under();
     if mux == Mux::Tmux { tmux::check_draft(pane, agent)?; }
     mux.say(pane, agent, text)

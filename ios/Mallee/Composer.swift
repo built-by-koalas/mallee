@@ -17,7 +17,10 @@ struct Composer: View {
         VStack(spacing: 0) {
             suggestions
             VStack(spacing: 7) {
-                let prompt = chat.working ? "Tell koala more, / for commands" : "Type / for commands"
+                let question = chat.session?.asks
+                let canWrite = question == nil || (question?.custom == true && question?.request != nil)
+                let prompt = question != nil ? (canWrite ? "Type an answer" : "Choose an answer above")
+                    : chat.working ? "Tell koala more, / for commands" : "Type / for commands"
                 TextField("", text: $chat.draft, axis: .vertical)
                     .overlay(alignment: .topLeading) {
                         if chat.draft.isEmpty {
@@ -29,60 +32,53 @@ struct Composer: View {
                     .accessibilityHint(Text(prompt))
                     .font(.system(size: messageSize)).lineLimit(1...(height == .compact || typeSize.isAccessibilitySize ? 2 : 5))
                     .focused(typing)
+                    .disabled(!canWrite)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 11).contentShape(Rectangle())
                     .onTapGesture { typing.wrappedValue = true }
                 HStack(spacing: 8) {
                     Menu {
-                        Button("Mention", systemImage: "at") {
-                            chat.draft += chat.draft.isEmpty || chat.draft.hasSuffix(" ") ? "@" : " @"
-                            typing.wrappedValue = true
-                        }
-                        Menu("Commands", systemImage: "command") {
-                            ForEach(commands, id: \.self) { name in
-                                Button(name) { command(name) }
-                            }
+                        ForEach(commands, id: \.self) { name in
+                            Button(name) { command(name) }
                         }
                     } label: {
                         control("plus", size: 23)
-                    }.accessibilityLabel("Add")
-                    Menu {
-                        Section("Opus 5.5 · Effort") {
-                            ForEach(Effort.allCases, id: \.self) { value in
-                                Button { chat.setEffort(value) } label: {
-                                    if chat.effort == value {
-                                        Label(value.rawValue.capitalized, systemImage: "checkmark")
-                                    } else { Text(value.rawValue.capitalized) }
-                                }
-                            }
-                        }.disabled(chat.working || chat.connecting || chat.session?.asks != nil)
-                    } label: {
+                    }.accessibilityLabel("Add").disabled(question != nil)
+                    let name = chat.session?.agent ?? ""
+                    let model = chat.session?.model ?? ""
+                    let label = chat.agents.first { $0.name == name }?.label(model)
+                        ?? (model.isEmpty ? "Agent & model" : model)
+                    let effort = chat.session?.effort.capitalized ?? ""
+                    Button(action: newChat) {
                         ViewThatFits(in: .horizontal) {
                             HStack(spacing: 6) {
-                                Text("Opus 5.5").fontWeight(.medium)
-                                Text(chat.effort.rawValue.capitalized).foregroundStyle(.secondary)
+                                Text(label).fontWeight(.medium)
+                                if !effort.isEmpty { Text(effort).foregroundStyle(.secondary) }
                             }.fixedSize()
-                            Text("Opus 5.5").fixedSize()
+                            Text(label).fixedSize()
+                            if !name.isEmpty { Text(name).fixedSize() }
                             Image(systemName: "brain").font(.system(size: 22))
                         }
                         .font(.callout)
-                        .padding(.horizontal, typeSize.isAccessibilitySize ? 8 : 18)
+                        .padding(.horizontal, typeSize.isAccessibilitySize ? 8 : 16)
                         .frame(minWidth: 44, minHeight: 44)
                         .background(fill, in: Capsule())
                     }
-                    .accessibilityLabel("Opus 5.5, \(chat.effort.rawValue) effort")
+                    .disabled(chat.connected && !chat.canNavigate)
+                    .accessibilityLabel([name, label, effort].filter { !$0.isEmpty }.joined(separator: ", "))
+                    .accessibilityHint("Choose an agent, model and effort for a new koala")
                     Spacer(minLength: 0)
                     if chat.working {
                         Button { chat.stop() } label: {
                             RoundedRectangle(cornerRadius: 3).fill(surface).frame(width: 13, height: 13)
                                 .frame(width: 44, height: 44).background(Color.primary, in: Circle())
                         }
-                        .accessibilityLabel("Stop").disabled(chat.session?.stopping == true)
+                        .accessibilityLabel("Stop").disabled(!chat.canStop)
                     } else {
                         Button(action: submit) {
                             control("arrow.up", size: 22, active: !trimmed.isEmpty)
                         }
-                        .disabled(trimmed.isEmpty || chat.connecting || chat.answering || chat.session?.sign_in == true)
+                        .disabled(trimmed.isEmpty || chat.connecting || (chat.connected && !chat.canSend))
                         .accessibilityLabel("Send").keyboardShortcut(.return, modifiers: .command)
                     }
                 }
@@ -109,18 +105,12 @@ struct Composer: View {
 
     @ViewBuilder private var suggestions: some View {
         let token = chat.draft.split(whereSeparator: \.isWhitespace).last.map(String.init) ?? ""
-        let mention = token.first == "@" && chat.draft.hasSuffix(token)
-        let items = mention ? chat.mentions.map { "@" + $0 } : commands
-        let matches = items.filter { $0.lowercased().hasPrefix(token.lowercased()) }
-        if typing.wrappedValue && !token.isEmpty && (mention || token == chat.draft) && !matches.isEmpty {
+        let matches = commands.filter { $0.lowercased().hasPrefix(token.lowercased()) }
+        if typing.wrappedValue && !token.isEmpty && token == chat.draft && !matches.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack {
                     ForEach(matches, id: \.self) { item in
-                        Button {
-                            if mention {
-                                chat.draft = String(chat.draft.dropLast(token.count)) + item + " "
-                            } else { command(item) }
-                        } label: {
+                        Button { command(item) } label: {
                             Text(item).font(.subheadline).padding(.horizontal, 12).padding(.vertical, 7)
                                 .background(fill, in: Capsule()).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                         }
@@ -132,7 +122,7 @@ struct Composer: View {
     }
 
     private func submit() {
-        if commands.contains(trimmed) { command(trimmed); return }
+        if chat.session?.asks == nil && commands.contains(trimmed) { command(trimmed); return }
         guard chat.connected else {
             if chat.machine == nil { configure() } else { chat.connect() }
             return

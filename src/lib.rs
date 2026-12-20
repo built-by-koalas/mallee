@@ -26,6 +26,7 @@ pub mod mcp;
 pub mod impact;
 pub mod job;
 pub mod jobs;
+mod koala;
 pub mod kept;
 pub mod look;
 pub mod memory;

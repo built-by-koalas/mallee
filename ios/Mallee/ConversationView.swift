@@ -20,6 +20,16 @@ struct ConversationView: View {
                                 }
                                 ForEach(exchange.replies) { reply in
                                     if reply.kind == "answer" { bubble(reply.text, area.size.width) }
+                                    else if reply.kind == "question" {
+                                        if reply.answer != nil || chat.session?.asks?.text != reply.text {
+                                            VStack(alignment: .leading, spacing: 6) {
+                                                Text(reply.text).fontWeight(.medium)
+                                                ForEach((reply.options ?? []).enumerated(), id: \.offset) { _, option in
+                                                    Text("• \(option)").foregroundStyle(.secondary)
+                                                }
+                                            }
+                                        }
+                                    }
                                     else { Reply(text: reply.text) }
                                 }
                             }
@@ -30,19 +40,18 @@ struct ConversationView: View {
                         }
                         if let writing = chat.session?.writing, !writing.isEmpty, chat.working,
                            exchanges.last?.showsPreview(writing) != true {
-                            koalaText(writing)
+                            Reply(text: writing)
                         }
-                        if let question = chat.session?.asks {
-                            QuestionCard(title: "koala asks", text: question.text, options: question.options,
-                                         notes: question.notes, multi: question.multi, selected: $chat.selected,
-                                         writeIn: question.write_in, custom: question.custom) { choices in
-                                chat.answer(question, choices: choices)
-                            }.id(question).disabled(chat.answering)
+                        if let question = chat.session?.asks, let target = chat.session?.target {
+                            QuestionCard(title: question.title, text: question.text, options: question.request == nil ? [] : question.options,
+                                         notes: question.notes, multi: question.request != nil && question.multi, selected: $chat.selected,
+                                         writeIn: question.write_in, custom: question.request != nil && question.custom) { choices in
+                                chat.answer(question, target: target, choices: choices)
+                            }.id(question).id(target).disabled(!chat.canSend)
                         }
                         if chat.session?.sign_in == true {
-                            Text("Sign in to Claude in Terminal, then reconnect.").foregroundStyle(.secondary)
+                            Text("Sign in to the agent in Terminal, then reconnect.").foregroundStyle(.secondary)
                         }
-                        if chat.connected && !chat.working { inbox }
                         Color.clear.frame(height: 1).id("bottom")
                     }
                     .textSelection(.enabled)
@@ -50,12 +59,16 @@ struct ConversationView: View {
                     .padding(.top, 60)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .overlay {
+                    if chat.transcript.replaying && exchanges.isEmpty { ProgressView("Reading conversation…") }
+                }
                 .clipped()
                 .scrollDismissesKeyboard(.interactively)
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
                 .defaultScrollAnchor(atEnd ? .bottom : .top, for: .sizeChanges)
                 .defaultScrollAnchor(.top, for: .alignment)
-                .onChange(of: chat.transcript.turns.count, initial: true) {
+                // Markdown finishes off the main actor. Its final height can change after replay.
+                .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, _ in
                     if atEnd { proxy.scrollTo("bottom", anchor: .bottom) }
                 }
                 .onChange(of: area.size.height) {
@@ -63,7 +76,7 @@ struct ConversationView: View {
                 }
                 .onScrollPhaseChange { _, phase, context in
                     if phase == .interacting { atEnd = false }
-                    if phase == .idle {
+                    if phase == .idle && !atEnd {
                         atEnd = context.geometry.contentSize.height - context.geometry.visibleRect.maxY < 60
                     }
                 }
@@ -100,66 +113,145 @@ struct ConversationView: View {
             .accessibilityLabel("You: \(text)")
     }
 
-    @ViewBuilder private var inbox: some View {
-        ForEach(chat.worktrees, id: \.name) { tree in
-            ForEach(tree.windows.enumerated(), id: \.offset) { _, window in
-                if let pane = window.pane, let item = window.inbox, let text = item.question,
-                   !chat.answered(pane: pane) {
-                    let title = "\(window.label) asks · \(window.machine ?? chat.machine?.host ?? tree.name)"
-                    QuestionCard(title: title, text: text, options: item.prompt == nil ? [] : item.options,
-                                 notes: item.notes, selected: .constant([]), writeIn: item.write_in) { choices in
-                        if let prompt = item.prompt, let n = choices.first {
-                            chat.answer(InboxAnswer(worktree: tree.name, pane: pane, prompt: prompt, n: n))
-                        }
-                    }
-                    .id(item.prompt)
-                    .disabled(chat.answering || item.prompt == nil)
-                }
-            }
-        }
-    }
-}
-
-private func koalaText(_ text: String) -> some View {
-    Text(text)
-        .fixedSize(horizontal: false, vertical: true)
-        .accessibilityLabel("koala: \(text)")
 }
 
 private struct Reply: View {
     let text: String
+    @State private var markdown = Markdown()
+    @State private var destination: Destination?
+    @Environment(\.openURL) private var openURL
+
+    private struct Destination: Identifiable {
+        let url: URL
+        var id: URL { url }
+    }
 
     var body: some View {
-        // Keep large tool dumps as one text view.
-        let lines = text.utf8.count <= 65_536 && text.contains("https://github.com/") ? text.components(separatedBy: "\n") : []
-        let pulls = lines.map(PullRequest.init)
-        if pulls.contains(where: { $0 != nil }) {
-            ForEach(lines.indices, id: \.self) { i in
-                if let pull = pulls[i] {
-                    if let sentence = pull.sentence { koalaText(sentence) }
-                    Link(destination: pull.url) {
-                        HStack(spacing: 12) {
-                            Text(pull.number).font(.subheadline.bold()).foregroundStyle(Color.green.mix(with: .primary, by: 0.28))
-                                .padding(.horizontal, 4).frame(minWidth: 40, minHeight: 40)
-                                .background(Color.green.opacity(0.11), in: RoundedRectangle(cornerRadius: 10))
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(pull.title)
-                                Text(pull.detail).font(.footnote).foregroundStyle(.secondary)
-                            }
-                            Spacer(minLength: 0)
-                            Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.tertiary)
-                        }
-                        .padding(.horizontal, 14).padding(.vertical, 12)
-                        .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 16))
-                        .overlay(RoundedRectangle(cornerRadius: 16).stroke(.quaternary, lineWidth: 0.5))
-                        .shadow(color: .black.opacity(0.04), radius: 5, y: 2)
-                    }.buttonStyle(.plain)
-                    .accessibilityLabel("koala: Pull request \(pull.number), \(pull.title), \(pull.detail)")
-                } else if !lines[i].isEmpty { koalaText(lines[i]) }
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(markdown.blocks.indices, id: \.self) { i in
+                block(markdown.blocks[i])
             }
-        } else {
-            koalaText(text)
+            if markdown.shortened {
+                Text("Long reply shortened. Read the full reply in Terminal.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
         }
+        .task(id: text) {
+            let parsed = await Markdown.read(text)
+            if !Task.isCancelled { markdown = parsed }
+        }
+        .environment(\.openURL, OpenURLAction { url in
+            guard Markdown.webLink(url) else { return .discarded }
+            destination = Destination(url: url)
+            return .handled
+        })
+        .sheet(item: $destination) { link in
+            NavigationStack {
+                ScrollView {
+                    Text(verbatim: link.url.absoluteString)
+                        .font(.system(.body, design: .monospaced)).textSelection(.enabled).padding()
+                }
+                .navigationTitle("Open this link?").navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { destination = nil } }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Open") {
+                            destination = nil
+                            openURL(link.url)
+                        }
+                    }
+                }
+            }.presentationDetents([.medium, .large])
+        }
+    }
+
+    @ViewBuilder private func block(_ block: Markdown.Block) -> some View {
+        switch block {
+        case .text(let text, let style):
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                if let marker = style.marker { Text(marker).foregroundStyle(.secondary) }
+                Text(text)
+                    .font(style.heading == 0 ? .body : style.heading == 1 ? .title2.bold() : style.heading == 2 ? .title3.bold() : .headline)
+                    .accessibilityAddTraits(style.heading == 0 ? [] : .isHeader)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.leading, CGFloat(min(4, max(0, style.depth - 1))) * 18)
+            .padding(.leading, style.quote ? 12 : 0)
+            .overlay(alignment: .leading) { if style.quote { Capsule().fill(.tertiary).frame(width: 3) } }
+        case .code(let language, let code, let partial):
+            CodeBlock(language: language, code: code, partial: partial)
+        case .table(let rows):
+            ScrollView(.horizontal) {
+                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
+                    ForEach(rows.indices, id: \.self) { i in
+                        if i > 0 { Divider().gridCellUnsizedAxes(.horizontal) }
+                        GridRow {
+                            ForEach(rows[i].indices, id: \.self) { column in
+                                Text(rows[i][column])
+                                    .font(i == 0 ? .subheadline.bold() : .subheadline)
+                                    .accessibilityAddTraits(i == 0 ? .isHeader : [])
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .frame(maxWidth: 310, alignment: .leading)
+                            }
+                        }
+                    }
+                }.padding(12)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        case .rule: Divider()
+        case .pull(let pull):
+            Button { destination = Destination(url: pull.url) } label: {
+                HStack(spacing: 12) {
+                    Text(pull.number).font(.subheadline.bold()).foregroundStyle(Color.green.mix(with: .primary, by: 0.28))
+                        .padding(.horizontal, 4).frame(minWidth: 40, minHeight: 40)
+                        .background(Color.green.opacity(0.11), in: RoundedRectangle(cornerRadius: 10))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(pull.title)
+                        Text(pull.detail).font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.tertiary)
+                }
+                .padding(.horizontal, 14).padding(.vertical, 12)
+                .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 16))
+                .overlay(RoundedRectangle(cornerRadius: 16).stroke(.quaternary, lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.04), radius: 5, y: 2)
+            }.buttonStyle(.plain)
+            .accessibilityLabel("koala: Pull request \(pull.number), \(pull.title), \(pull.detail)")
+        }
+    }
+}
+
+private struct CodeBlock: View {
+    let language: String?
+    let code: String
+    let partial: Bool
+    @State private var copied: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(language ?? "Code").foregroundStyle(.secondary).lineLimit(1)
+                Spacer()
+                if partial {
+                    Text("Incomplete code").frame(minHeight: 44)
+                } else {
+                    Button {
+                        UIPasteboard.general.string = code
+                        copied = code
+                    } label: {
+                        Label(copied == code ? "Copied" : "Copy", systemImage: copied == code ? "checkmark" : "doc.on.doc")
+                            .frame(minWidth: 44, minHeight: 44)
+                    }.accessibilityLabel(copied == code ? "Code copied" : "Copy code")
+                }
+            }.font(.footnote.weight(.medium)).padding(.horizontal, 12)
+            ScrollView(.horizontal) {
+                Text(verbatim: code).font(.system(.subheadline, design: .monospaced))
+                    .fixedSize().padding(.horizontal, 12).padding(.bottom, 12)
+            }.scrollBounceBehavior(.basedOnSize)
+        }
+        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
     }
 }
 

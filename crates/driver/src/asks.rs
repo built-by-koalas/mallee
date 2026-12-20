@@ -352,8 +352,17 @@ pub fn as_asked(a: &mut Asks, questions: &[serde_json::Value]) {
     };
     // found by its words; else, where the screen's question is muddled (a table above, a preview beside),
     // by its options
-    let Some((at, q)) = questions.iter().enumerate().find(|(_, q)| !shown.is_empty() && words(q["question"].as_str().unwrap_or("")).contains(&shown))
-        .or_else(|| questions.iter().enumerate().find(|(_, q)| by_options(q))) else { return };
+    let by_words = |q: &serde_json::Value| !shown.is_empty() && words(q["question"].as_str().unwrap_or("")).contains(&shown);
+    let mut candidates: Vec<_> = questions.iter().enumerate().filter(|(_, q)| by_words(q)).collect();
+    if candidates.is_empty() {
+        candidates.extend(questions.iter().enumerate().filter(|(_, q)| by_options(q)));
+    } else if candidates.len() > 1 && candidates.iter().any(|(_, q)| by_options(q)) {
+        candidates.retain(|(_, q)| by_options(q));
+    }
+    // A completed tab can be revisited without changing its check mark.
+    a.ambiguous_tab = a.tabs.len() > 1 && candidates.len() != 1;
+    if a.ambiguous_tab { return; }
+    let Some((at, q)) = candidates.first().copied() else { return };
     if at < a.tabs.len() {
         a.tab = at;
     }

@@ -1,7 +1,8 @@
 import SwiftUI
 
 struct ChatView: View {
-    let chat: Chat
+    @Bindable var chat: Chat
+    @State private var newAfterSetup = false
     @State private var settingUp = false
     @State private var editing = Machine()
     @State private var port = "22"
@@ -13,7 +14,14 @@ struct ChatView: View {
     var body: some View {
         VStack(spacing: 0) {
             header.padding(.bottom, 8)
-            if chat.empty {
+            if chat.loadingList || chat.opening || chat.connecting {
+                VStack(spacing: 12) {
+                    Grove(size: 54, animated: true)
+                    Text(chat.opening ? "Opening koala…" : "Connecting…").foregroundStyle(.secondary)
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if chat.onHome {
+                KoalaList(chat: chat, newKoala: newChat)
+            } else if chat.empty && chat.session?.conv.isEmpty != false {
                 Welcome(chat: chat, suggestion: suggest, connect: configure)
             } else {
                 ConversationView(chat: chat)
@@ -22,20 +30,22 @@ struct ChatView: View {
                 HStack {
                     if let message = chat.notice {
                         Text(message).font(.footnote)
+                    } else if case .unassigned = chat.interruptedSend {
+                        Text("A draft was left before this conversation opened. Check that it belongs here.").font(.footnote)
                     } else if case .accepted = chat.interruptedSend {
                         Text("Delivery unconfirmed. Check the chat and Terminal before resending.").font(.footnote)
                     } else {
                         Text("Delivery uncertain. Check the chat before resending your draft.").font(.footnote)
                     }
-                    if case .accepted = chat.interruptedSend {
-                        Button(action: chat.restoreAccepted) {
+                    if chat.restorableDraft != nil && chat.notice == nil && chat.session?.asks == nil {
+                        Button(action: chat.restoreDraft) {
                             Text("Restore").frame(minHeight: 44).contentShape(Rectangle())
                         }
                     }
                     Spacer()
                     if !chat.connected && !chat.connecting && chat.machine != nil {
-                        Button { chat.connect(new: chat.conversationGone) } label: {
-                            Text(chat.conversationGone ? "New chat" : "Retry").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                        Button { chat.connect() } label: {
+                            Text("Retry").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                         }
                     }
                     Button {
@@ -47,9 +57,12 @@ struct ChatView: View {
                 .padding(.leading, 16)
                 .foregroundStyle(.secondary)
             }
-            Composer(chat: chat, typing: $typing, configure: configure, newChat: newChat)
+            if !chat.onHome && !chat.opening && !chat.loadingList && !chat.connecting {
+                Composer(chat: chat, typing: $typing, configure: configure, newChat: newChat)
+            }
         }
         .background(Color(uiColor: .systemBackground))
+        .sheet(isPresented: $chat.choosing) { NewKoalaPicker(chat: chat) }
         .alert("Connect over SSH", isPresented: $settingUp) {
             TextField("Host or Tailscale address", text: $editing.host).keyboardType(.URL).textInputAutocapitalization(.never)
             TextField("User", text: $editing.user).textInputAutocapitalization(.never)
@@ -57,7 +70,7 @@ struct ChatView: View {
             TextField("Project (~/src/project)", text: $editing.project).textInputAutocapitalization(.never)
             Button("Connect") {
                 editing.port = Int(port) ?? 0
-                if editing.valid { chat.connect(to: editing) }
+                if editing.valid { chat.connect(to: editing, newKoala: newAfterSetup) }
                 else { chat.notice = "Enter a host, user and valid SSH port." }
             }
             Button("Cancel", role: .cancel) {}
@@ -88,68 +101,86 @@ struct ChatView: View {
 
     private var header: some View {
         HStack {
-            Menu {
-                if let host = chat.machine?.host {
-                    Text(chat.connected ? "Connected to \(host)" : host)
-                    Button("Reconnect", systemImage: "arrow.clockwise") { chat.connect() }
+            if chat.connected && !chat.onHome && !chat.loadingList {
+                Button {
+                    typing = false
+                    chat.home()
+                } label: {
+                    Image(systemName: "chevron.left").font(.headline)
+                        .frame(width: 44, height: 44).contentShape(Circle())
+                        .glassEffect(.regular.interactive(), in: .circle)
                 }
-                Button("Connect over SSH", systemImage: "network", action: configure)
-                Button("Copy SSH public key", systemImage: "key") {
-                    Task {
-                        do {
-                            let key = try await Identity.key()
-                            UIPasteboard.general.string = Identity.authorizedKey(key.publicKey)
-                            copied = true
-                        } catch { chat.notice = error.localizedDescription }
-                    }
-                }
-                if chat.machine != nil {
-                    Button("Forget connection", systemImage: "trash", role: .destructive) { forgetting = true }
-                }
-            } label: {
-                VStack(alignment: .leading, spacing: 4) {
-                    Capsule().frame(width: 18, height: 2)
-                    Capsule().frame(width: 12, height: 2)
-                }
-                .frame(width: 44, height: 44).contentShape(Circle())
-                .glassEffect(.regular.interactive(), in: .circle)
+                .accessibilityLabel("Back to koalas").disabled(!chat.canNavigate)
+            } else {
+                connectionMenu
             }
-            .accessibilityLabel("Menu")
             Spacer()
-            if !chat.empty {
-                let count = chat.machines.count + 1
-                let status = chat.connected ? (count == 1 ? "1 machine" : "\(count) machines") : "Offline"
+            if chat.connected && !chat.onHome {
                 HStack(spacing: 6) {
                     Grove().frame(width: 24)
                     Text("koala").font(.callout.weight(.semibold))
-                    if !typeSize.isAccessibilitySize {
-                        Text("· \(status)")
-                            .font(.footnote).foregroundStyle(.secondary)
+                    if let agent = chat.session?.agent, !agent.isEmpty && !typeSize.isAccessibilitySize {
+                        Text("· \(agent)").font(.footnote).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
                 .padding(.horizontal, 16).frame(minHeight: 44)
                 .glassEffect(.regular, in: .capsule)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("koala, \(status)")
+                .accessibilityElement(children: .combine)
             }
             Spacer()
             Button(action: newChat) {
                 Image(systemName: "square.and.pencil").font(.system(size: 20))
                     .frame(width: 44, height: 44).contentShape(Circle())
                     .glassEffect(.regular.interactive(), in: .circle)
-            }.accessibilityLabel("New chat")
+            }
+            .accessibilityLabel("New koala")
+            .disabled(chat.connecting || chat.opening || (chat.connected && !chat.canNavigate))
         }
         .foregroundStyle(.primary).buttonStyle(.plain)
         .padding(.horizontal, 16).padding(.top, 4)
     }
 
+    private var connectionMenu: some View {
+        Menu {
+            if let host = chat.machine?.host {
+                Text(chat.connected ? "Connected to \(host)" : host)
+                Button("Reconnect", systemImage: "arrow.clockwise") { chat.connect() }
+            }
+            Button("Connect over SSH", systemImage: "network", action: configure)
+            Button("Copy SSH public key", systemImage: "key") {
+                Task {
+                    do {
+                        let key = try await Identity.key()
+                        UIPasteboard.general.string = Identity.authorizedKey(key.publicKey)
+                        copied = true
+                    } catch { chat.notice = error.localizedDescription }
+                }
+            }
+            if chat.machine != nil {
+                Button("Forget connection", systemImage: "trash", role: .destructive) { forgetting = true }
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                Capsule().frame(width: 18, height: 2)
+                Capsule().frame(width: 12, height: 2)
+            }
+            .frame(width: 44, height: 44).contentShape(Circle())
+            .glassEffect(.regular.interactive(), in: .circle)
+        }
+        .accessibilityLabel("Menu")
+    }
+
     private func newChat() {
         typing = false
-        if chat.machine == nil { configure() }
-        else { chat.connect(new: true) }
+        if chat.connected { chat.choosing = true }
+        else if chat.machine == nil {
+            configure()
+            newAfterSetup = true
+        } else { chat.connect(newKoala: true) }
     }
 
     private func configure() {
+        newAfterSetup = false
         typing = false
         editing = chat.machine ?? Machine()
         port = String(editing.port)
@@ -188,13 +219,6 @@ private struct Welcome: View {
                     }
                     .padding(.top, chat.machine == nil ? 0 : 12)
                     pill("Review PRs", "arrow.triangle.pull")
-                    HStack(spacing: 5) {
-                        Text("@").fontWeight(.semibold).padding(.horizontal, 5).padding(.vertical, 2)
-                            .background(Color(uiColor: .systemGray6), in: RoundedRectangle(cornerRadius: 5))
-                        Text("to mention an agent, machine or project").foregroundStyle(.secondary)
-                    }
-                    .font(.footnote).padding(.top, 6)
-                    .accessibilityElement(children: .combine)
                 }
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 20)
@@ -233,12 +257,6 @@ private struct Welcome: View {
     private var summary: String {
         if let target = chat.connectingTo { return "Connecting to \(target.host)…" }
         if !chat.connected { return "Not connected" }
-        let waiting = chat.windows.filter { $0.inbox?.question != nil }.count
-        let running = chat.windows.filter { $0.working && $0.inbox?.question == nil }.count
-        let first = waiting == 1 ? "One agent is waiting on you." : "\(waiting) agents are waiting on you."
-        let second = running == 1 ? "One is working." : running == 2 ? "Two are working." : "\(running) are working."
-        if waiting > 0 { return running > 0 ? first + " " + second : first }
-        if running > 0 { return running == 1 ? "One agent is working." : "\(running) agents are working." }
         return "What should koala work on?"
     }
 }

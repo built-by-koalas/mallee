@@ -1,9 +1,11 @@
-{"connect":1,"koala":1,"machines":["lab"],"projects":["/shop"]}
+{"connect":1,"koala":1,"sessions":true}
 {"event":"opened","root":"/agent","branch":"","agent":"claude","model":"opus","pane":"%2"}
 {"event":"reset","count":2}
 {"event":"turn","turn":{"n":1,"kind":"asked","at":"","text":"Earlier","status":"","options":[],"from":"","to":"","note":"","output":"","lines":0,"took":0,"usage":null},"before":true}
 {"event":"turn","turn":{"n":1,"kind":"said","at":"","text":"Ready 🐨","status":"","options":[],"from":"","to":"","note":"","output":"","lines":0,"took":0,"usage":null}}
-{"event":"state","agent":"claude","model":"opus","effort":"medium","pane":"%2","mode":"","conv":"chat","busy":false,"stopping":false,"interrupted":false,"background":0,"starting":false,"recapping":false,"asks":{"text":"Which build?","options":["Debug","Release"],"notes":[],"selected":0,"multi":true,"ticked":[true,false],"tabs":[{"name":"Build","done":false}],"tab":0,"custom":false,"write_in":null},"sign_in":false,"writing":"Checking","doing":"","pending":null,"unconfirmed":false}
-[{"name":"shop","path":"","branch":"","main":false,"dirty":false,"session":false,"machine":"","unreachable":false,"added":0,"deleted":0,"changed":0,"ahead":0,"windows":[{"index":0,"pane":"%7","since":120,"inbox":{"said":"","doing":"Testing","sign_in":false,"question":"Continue?","prompt":"nonce","options":["Yes","No"],"notes":[],"own":""},"name":"","kind":"","agent":"claude","working":true}]}]
+{"event":"state","agent":"claude","model":"opus","effort":"medium","pane":"%2","mode":"","conv":"chat","busy":false,"stopping":false,"interrupted":false,"background":0,"starting":false,"recapping":false,"asks":{"text":"Which build?","options":["Debug","Release"],"notes":[],"selected":0,"multi":true,"ticked":[true,false],"tabs":[{"name":"Build","done":false}],"tab":0,"custom":false,"write_in":null},"sign_in":false,"writing":"Checking","doing":"","pending":null,"unconfirmed":false,"target":{"pane":"%2","pid":17,"agent":"claude","conv":"chat"}}
+{"event":"agents","agents":[{"name":"claude","models":[{"id":"opus","label":"Opus"}],"efforts":["medium"],"model":"","installed":true}]}
+{"event":"koalas","koalas":[{"target":{"pane":"%2","pid":17,"agent":"claude","conv":"chat"},"model":"opus","effort":"medium","title":"Checks","doing":"Testing","busy":false,"waiting":true,"current":true}]}
 {"id":3,"code":"occupied","error":"This chat is open on another connection. Retry after it disconnects."}
 {"id":4,"code":"gone","error":"The saved agent is no longer available in that pane."}
+{"id":5,"result":{"through":1}}

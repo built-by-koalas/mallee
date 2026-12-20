@@ -17,7 +17,7 @@ struct Machine: Codable, Equatable {
             && ![host, user, project].contains { $0.contains(where: { $0.isNewline || $0 == "\0" }) }
     }
 
-    func command(new: Bool, effort: Effort) -> String {
+    var command: String {
         let home = project.hasPrefix("~/") || project == "~"
         // sshd first parses the command with the login shell. Only pass it base64, even for fish and csh.
         let path = if home { project == "~" ? "/" : String(project.dropFirst()) }
@@ -25,8 +25,7 @@ struct Machine: Codable, Equatable {
         let directory = home ? #""$HOME$dir""# : #""$dir""#
         let script = #"export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; "# +
             #"dir=$(printf %s "$1" | base64 -d) || exit 1; "# +
-            "cd -- \(directory) || exit 1; exec mallee connect --koala --agent claude --model opus --effort \(effort.rawValue)" +
-            (new ? " --new" : "")
+            "cd -- \(directory) || exit 1; exec mallee connect --koala --sessions"
         return "exec sh -c '\(script)' mallee \(Data(path.utf8).base64EncodedString())"
     }
 
@@ -40,10 +39,6 @@ struct Machine: Codable, Equatable {
     }
 }
 
-enum Effort: String, CaseIterable, Codable {
-    case low, medium, high, xhigh, max
-}
-
 enum ConnectionError: LocalizedError, Equatable {
     case verify(String), hostChanged, keychain(OSStatus), unauthorized, incompatible, tooLong, closed, remote(String)
 
@@ -55,7 +50,7 @@ enum ConnectionError: LocalizedError, Equatable {
         case .keychain(errSecAuthFailed): "Set a device passcode and authenticate to use the SSH key."
         case .keychain(let status): "Can’t access the SSH key (\(status))."
         case .unauthorized: "SSH refused this key. Copy the public key from the menu and add it to ~/.ssh/authorized_keys on the machine."
-        case .incompatible: "Update Mallee on the machine to a version with connect --koala."
+        case .incompatible: "Update Mallee on the machine to a version with connect --koala --sessions."
         case .tooLong: "Mallee sent a line too large to read."
         case .closed: "Connection closed. Check the machine and reconnect."
         case .remote(let message): message

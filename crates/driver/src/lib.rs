@@ -59,6 +59,9 @@ pub struct Asks {
     /// which of them is open
     #[serde(skip)]
     pub tab: usize,
+    /// The screen and transcript cannot distinguish multiple unfinished tabs.
+    #[serde(skip)]
+    pub ambiguous_tab: bool,
 }
 
 /// A word as a shell takes it: as it is where nothing in it is special, else in single quotes.

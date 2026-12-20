@@ -149,6 +149,9 @@ export const MalleeStatePlugin = async ({ directory } = {}) => {
       const asking = event?.type === "permission.asked" || event?.type === "question.asked";
       if (children.has(p.sessionID) && !asking) return;
       switch (event?.type) {
+        case "tui.session.select":
+          session(p.sessionID);
+          break;
         case "session.status": {
           const kind = typeof p.status === "string" ? p.status : p.status?.type;
           if (kind === "idle") say("done");
@@ -230,6 +233,15 @@ export default function (pi: Pi): void {
   let running = false;
   let settles = false;
   let ending: ReturnType<typeof setTimeout> | undefined;
+  // pi fires this on startup, new, resume and fork, before the transcript exists.
+  pi.on("session_start", (_, ctx: { sessionManager: { getSessionId(): string } }) => {
+    const id = ctx.sessionManager.getSessionId();
+    if (!id) return;
+    try {
+      if (hc) execFileSync("hc", ["label", hc, "mallee_session=" + id], { timeout: 3000 });
+      else if (pane) execFileSync("tmux", ["set-option", "-p", "-t", pane, "@mallee_session", id], { timeout: 3000 });
+    } catch {}
+  });
   pi.on("agent_start", () => { clearTimeout(ending); running = true; say("busy"); });
   pi.on("agent_end", () => {
     if (settles) return;
