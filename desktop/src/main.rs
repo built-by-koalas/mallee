@@ -33,7 +33,7 @@ struct Shell {
     data: Option<Catalog>,
     project: usize,
     selected: Option<String>,
-    trees: Vec<Worktree>,
+    tree: Option<Worktree>,
     tree_read: Option<gpui::Task<()>>,
     folded: HashSet<String>,
     earlier: bool,
@@ -111,51 +111,67 @@ impl Shell {
     }
 
     fn select(&mut self, key: String, cx: &mut Context<Self>) {
-        let old = self.checkout_project();
         self.selected = Some(key);
-        if self.checkout_project() != old {
-            self.trees.clear();
-            self.read_trees(cx);
-        }
+        self.read_trees(cx);
         cx.notify();
     }
 
+    fn checkout(&self) -> Option<(&str, &str)> {
+        let root = self.status_project()?.root.as_str();
+        let cwd = match self.thread() {
+            Some(t) if t.remote.is_some() || t.project.is_none() => return None,
+            Some(t) => t.head.cwd.as_str(),
+            None => root,
+        };
+        Some((root, cwd))
+    }
+
     fn read_trees(&mut self, cx: &mut Context<Self>) {
-        let Some(project) = self.status_project() else {
+        let Some((root, cwd)) = self.checkout().map(|(r, c)| (r.to_owned(), c.to_owned())) else {
+            self.tree_read = None;
+            self.set_tree(None, cx);
             return;
         };
-        let root = project.root.clone();
-        let read = cx
-            .background_executor()
-            .spawn(async move { alone::worktrees(&root) });
-        // Replacing the task cancels delivery for the previously selected project.
+        if self.tree.as_ref().is_some_and(|tree| tree.path != cwd) {
+            self.tree = None;
+        }
+        let read = cx.background_executor().spawn(async move {
+            let tree = alone::checkout_status(&root, &cwd);
+            (root, cwd, tree)
+        });
         self.tree_read = Some(cx.spawn(async move |this, cx| {
-            let trees = read.await;
+            let (root, cwd, tree) = read.await;
             this.update(cx, |shell, cx| {
-                shell.trees = trees;
-                #[cfg(all(debug_assertions, feature = "proof"))]
-                if let Some(path) = std::env::var_os("MALLEE_DESKTOP_SHOT") {
-                    cx.defer(move |cx| {
-                        let Some(window) = cx.windows().first().copied() else {
-                            return;
-                        };
-                        window
-                            .update(cx, |_, window, cx| {
-                                window.draw(cx).clear(cx);
-                                window
-                                    .render_to_image()
-                                    .expect("render shell")
-                                    .save(path)
-                                    .expect("save screenshot");
-                                cx.quit();
-                            })
-                            .expect("open window");
-                    });
+                if shell.checkout() == Some((&root, &cwd)) {
+                    shell.set_tree(tree, cx);
                 }
-                cx.notify();
             })
             .ok();
         }));
+    }
+
+    fn set_tree(&mut self, tree: Option<Worktree>, cx: &mut Context<Self>) {
+        self.tree = tree;
+        #[cfg(all(debug_assertions, feature = "proof"))]
+        if let Some(path) = std::env::var_os("MALLEE_DESKTOP_SHOT") {
+            cx.defer(move |cx| {
+                let Some(window) = cx.windows().first().copied() else {
+                    return;
+                };
+                window
+                    .update(cx, |_, window, cx| {
+                        window.draw(cx).clear(cx);
+                        window
+                            .render_to_image()
+                            .expect("render shell")
+                            .save(path)
+                            .expect("save screenshot");
+                        cx.quit();
+                    })
+                    .expect("open window");
+            });
+        }
+        cx.notify();
     }
 }
 

@@ -100,7 +100,6 @@ impl Shell {
                     this.project = i;
                     this.earlier = false;
                     this.select_first();
-                    this.trees.clear();
                     this.read_trees(cx);
                     cx.notify();
                 }

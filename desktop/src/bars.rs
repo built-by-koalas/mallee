@@ -96,10 +96,7 @@ impl Shell {
         let thread = self.thread();
         let name = self.status_project().map_or("", |p| p.name());
         let remote = thread.and_then(|s| s.remote.as_ref());
-        let tree = self
-            .trees
-            .iter()
-            .find(|w| remote.is_none() && thread.map_or(w.main, |s| w.path == s.head.cwd));
+        let tree = self.tree.as_ref();
         let branch = remote
             .map(|s| s.branch.as_str())
             .or_else(|| tree.map(|w| w.branch.as_str()));
