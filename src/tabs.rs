@@ -20,7 +20,7 @@ pub enum Tab {
     Diff { path: String, slug: String },
     Note { title: String, slug: String, mine: bool },
     Design(String),
-    Terminal(usize),
+    Terminal(u32),
     Job(String),
     Preview(String),
 }
@@ -171,10 +171,6 @@ impl Label {
     }
 }
 
-fn shell(n: usize) -> String {
-    if n == 1 { "shell".into() } else { format!("shell {n}") }
-}
-
 // A job has no port field. Only take an explicit local address from its visible output.
 fn port(text: &str) -> Option<u16> {
     text.split_whitespace().find_map(|word| {
@@ -201,7 +197,7 @@ impl Tabs {
 
     fn label(&self, tab: &Tab, title: &str, agent: &str, state: Option<Span<'static>>) -> Label {
         let icon = |s| vec![Span::styled(s, DIM)];
-        let file = |s: &str| s.rsplit('/').next().unwrap_or(s).to_owned();
+        let file = |s: &str| mallee::tab::file_word(Path::new(s));
         match tab {
             Tab::Thread => Label {
                 prefix: std::iter::once(view::agent_mark(agent)).chain(state).collect(),
@@ -211,7 +207,7 @@ impl Tabs {
             Tab::Diff { path, .. } => Label { prefix: icon("±"), name: file(path), detail: Some(" · diff".into()) },
             Tab::Note { title, .. } => Label { prefix: icon("▤"), name: title.clone(), ..Default::default() },
             Tab::Design(name) => Label { prefix: icon("◫"), name: name.clone(), ..Default::default() },
-            Tab::Terminal(n) => Label { prefix: icon("$"), name: shell(*n), ..Default::default() },
+            Tab::Terminal(n) => Label { prefix: icon("$"), name: mallee::tab::shell_word(*n), ..Default::default() },
             Tab::Preview(url) => Label {
                 prefix: icon("↗"),
                 name: url.split_once("://").map_or(url.as_str(), |(_, s)| s).trim_end_matches('/').to_owned(),
@@ -309,6 +305,10 @@ impl App {
 
     pub(super) fn show_tab(&mut self, tab: Tab) {
         if self.writing_review() { return; }
+        let tab = match tab {
+            Tab::File(path) => Tab::File(mallee::tab::normalize(Path::new(&path)).to_string_lossy().into_owned()),
+            tab => tab,
+        };
         let i = self.tabs.strip.open(tab);
         self.select_tab(i);
     }
@@ -407,7 +407,7 @@ impl App {
             if fits(&label) { rows.push(crate::Go::Document(label, tab)); }
         };
         let n = (1..).find(|i| !self.tabs.strip.open.contains(&Tab::Terminal(*i))).unwrap();
-        add(format!("New terminal tab · {}", shell(n)), Tab::Terminal(n));
+        add(format!("New terminal tab · {}", mallee::tab::shell_word(n)), Tab::Terminal(n));
         for name in &self.tabs.designs {
             add(format!("Design · {name}"), Tab::Design(name.clone()));
         }
