@@ -5,14 +5,14 @@ use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use mallee_review::engine;
+use mallee::alone::{self, Change, ChangedFile};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
 
-use crate::{App, Edge, Hit, Overlay, mux, review, view};
+use crate::{App, Edge, Hit, Overlay, mux, review, tabs, view};
 use view::{accent, branch, cut, dim, hit, put};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,9 +45,31 @@ fn section_key(key: KeyEvent) -> Option<Section> {
     }
 }
 
+/// Changes' two groups, as the desktop has them: what is not committed yet, then the branch's
+/// commits since its base.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Group { Uncommitted, Branch }
+
+impl Group {
+    /// The diffs a row of the group opens.
+    fn slug(self) -> &'static str {
+        match self {
+            Self::Uncommitted => review::UNCOMMITTED,
+            Self::Branch => review::CHANGES,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Uncommitted => "Uncommitted",
+            Self::Branch => "Committed",
+        }
+    }
+}
+
 enum Row {
     File(review::Entry),
-    Change(String, engine::model::File),
+    Change(ChangedFile, Group),
     Note { slug: String, title: String, file: PathBuf },
 }
 
@@ -55,24 +77,29 @@ impl Row {
     fn name(&self) -> &str {
         match self {
             Self::File(e) => &e.path,
-            Self::Change(path, _) => path,
+            Self::Change(f, _) => f.path.to_str().unwrap_or_default(),
             Self::Note { slug, .. } => slug,
         }
     }
 }
 
-fn changes_base(root: &Path) -> Result<String, String> {
-    let has_head = std::process::Command::new("git")
-        .args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
-        .current_dir(root).stdin(std::process::Stdio::null()).output()
-        .map_err(|e| e.to_string())?.status.success();
-    if has_head { return Ok("HEAD".into()); }
-    let out = std::process::Command::new("git")
-        .args(["hash-object", "-t", "tree", "/dev/null"])
-        .current_dir(root).stdin(std::process::Stdio::null()).output()
-        .map_err(|e| e.to_string())?;
-    if !out.status.success() { return Err(String::from_utf8_lossy(&out.stderr).trim().to_string()); }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+/// The checkout's uncommitted edits, then its branch's files since its base, as mallee's core
+/// lists them for the desktop's Changes and the status bar's totals.
+pub(super) fn changes(root: &Path) -> Result<(Vec<ChangedFile>, Vec<ChangedFile>), String> {
+    let here = root.to_string_lossy();
+    let branch = match alone::checkout_status(&here, &here) {
+        Some(tree) => alone::checkout_changes(&tree)?,
+        None => vec![],
+    };
+    Ok((alone::checkout_edits(root)?, branch))
+}
+
+pub(super) fn letter(kind: Change) -> &'static str {
+    match kind {
+        Change::Added => "A",
+        Change::Modified => "M",
+        Change::Deleted => "D",
+    }
 }
 
 fn load(root: &Path, section: Section) -> Result<Vec<Row>, String> {
@@ -82,13 +109,9 @@ fn load(root: &Path, section: Section) -> Result<Vec<Row>, String> {
             Ok(review::tree(&files, &HashSet::new(), "", false).into_iter().map(Row::File).collect())
         }
         Section::Changes => {
-            // Opening a review would change the current target and wake the review watcher.
-            let repo = engine::Repo::open(root).map_err(|e| e.to_string())?;
-            let tree = engine::Review { base: changes_base(root)?, checkout: repo.root.clone(), ..Default::default() };
-            let changes = tree.scan(&repo).map_err(|e| e.to_string())?;
-            let mut rows: Vec<_> = changes.into_iter().map(|(path, file)| Row::Change(path, file)).collect();
-            rows.sort_by(|a, b| a.name().cmp(b.name()));
-            Ok(rows)
+            let (edits, branch) = changes(root)?;
+            let edits = edits.into_iter().map(|f| Row::Change(f, Group::Uncommitted));
+            Ok(edits.chain(branch.into_iter().map(|f| Row::Change(f, Group::Branch))).collect())
         }
         Section::Notes => {
             let Some(dir) = mallee::notes::repo_dir_in(root).filter(|p| p.is_dir()) else { return Ok(vec![]) };
@@ -112,12 +135,14 @@ pub(super) struct Sidebar {
     filtering: bool,
     loading: Option<JoinHandle<Result<Vec<Row>, String>>>,
     error: Option<String>,
+    /// Drawn beside the thread, not over it: a click in the thread gives it the keys.
+    docked: std::cell::Cell<bool>,
 }
 
 impl Sidebar {
     fn new(root: PathBuf, section: Section) -> Self {
         let mut panel = Self { root, section, rows: vec![], visible: vec![], at: 0, folded: HashSet::new(),
-            filter: String::new(), filtering: false, loading: None, error: None };
+            filter: String::new(), filtering: false, loading: None, error: None, docked: Default::default() };
         if section != Section::Review { panel.reload(); }
         panel
     }
@@ -193,7 +218,7 @@ impl Sidebar {
     }
 }
 
-fn counts(added: i64, removed: i64) -> Vec<Span<'static>> {
+fn counts(added: u64, removed: u64) -> Vec<Span<'static>> {
     let mut out = Vec::new();
     if added > 0 { out.push(Span::raw(format!("+{added}")).green()); }
     if removed > 0 {
@@ -203,39 +228,40 @@ fn counts(added: i64, removed: i64) -> Vec<Span<'static>> {
     out
 }
 
-fn summary(rows: &[Row]) -> Line<'static> {
-    let (mut added, mut removed) = (0, 0);
+/// A Changes group's count line from its own rows, a zero count left out. The first group is the
+/// frame's one count line when it is the branch's; with edits above it, each says which it is.
+fn count(rows: &[Row], group: Group, first: bool) -> Line<'static> {
+    let (mut files, mut added, mut removed) = (0, 0, 0);
     for row in rows {
-        if let Row::Change(_, f) = row { added += f.added; removed += f.removed; }
+        if let Row::Change(f, g) = row && *g == group { (files, added, removed) = (files + 1, added + f.added, removed + f.deleted); }
     }
+    let label = if first && group == Group::Branch { String::new() } else { format!("{} · ", group.label()) };
     let tally = counts(added, removed);
-    if tally.is_empty() {
-        return Line::styled(review::files(rows.len()), dim());
-    }
-    let mut line = Line::styled(format!("{} · ", review::files(rows.len())), dim());
+    let dot = if tally.is_empty() { "" } else { " · " };
+    let mut line = Line::styled(format!("{label}{}{dot}", review::files(files)), dim());
     line.spans.extend(tally);
     line
 }
 
-fn change(path: &str, file: &engine::model::File, width: usize) -> Line<'static> {
-    let (status, colour) = match file.status.as_str() {
-        "A" => ("A", Color::Green),
-        "D" => ("D", Color::Red),
-        _ => ("M", Color::Yellow),
+/// A changed file's row: its name and folder, then its counts and letter at the right edge.
+fn change(file: &ChangedFile, width: usize) -> Line<'static> {
+    let colour = match file.kind {
+        Change::Added => Color::Green,
+        Change::Deleted => Color::Red,
+        Change::Modified => Color::Yellow,
     };
-    let tally = counts(file.added, file.removed);
-    let tally_w: usize = tally.iter().map(Span::width).sum();
-    let room = width.saturating_sub(if tally.is_empty() { 3 } else { tally_w + 5 });
-    let (name, folder) = path.rsplit_once('/').map_or((path, None), |(dir, name)| (name, Some(dir)));
+    let tally = counts(file.added, file.deleted);
+    let tail = tally.iter().map(Span::width).sum::<usize>() + 3;
+    let room = width.saturating_sub(tail + if tally.is_empty() { 0 } else { 2 });
+    let path = file.path.to_string_lossy();
+    let (name, folder) = path.rsplit_once('/').map_or((path.as_ref(), None), |(dir, name)| (name, Some(dir)));
     let mut line = Line::raw(cut(name, room));
     if let Some(folder) = folder && room > line.width() + 1 {
         line.spans.push(Span::styled(format!(" {}", cut(folder, room - line.width() - 1)), dim()));
     }
-    if !tally.is_empty() {
-        line.spans.push(Span::raw("  "));
-        line.spans.extend(tally);
-    }
-    line.spans.push(Span::styled(format!("  {status}"), Style::new().fg(colour).bold()));
+    line.spans.push(Span::raw(" ".repeat(width.saturating_sub(line.width() + tail))));
+    line.spans.extend(tally);
+    line.spans.push(Span::styled(format!("  {}", letter(file.kind)), Style::new().fg(colour).bold()));
     line
 }
 
@@ -338,19 +364,20 @@ impl App {
         self.left_at = None;
         self.on_agent = false;
         // A file viewer can still be sliding out when the sidebar is requested.
-        if matches!(self.review_slide, Some((_, false))) || self.review.as_ref().is_some_and(|r| r.browse || r.root != root) {
+        if matches!(self.review_slide, Some((_, false))) || self.split_review() && self.review.as_ref().is_some_and(|r| r.browse || r.root != root) {
             park_review(&mut self.parked, self.review.take());
             self.reviews_rebase = true;
         }
         self.review_slide = None;
-        let section = if self.review.is_some() { Section::Review } else { Section::Changes };
+        // A review in a document tab stays there: its sidebar section would be empty.
+        let section = if self.split_review() { Section::Review } else { Section::Changes };
         self.right = Some(Sidebar::new(root, section));
     }
 
     pub(super) fn close_right(&mut self) {
         if let Some(panel) = self.right.take() {
             if panel.section == Section::Notes { self.note_open = None; }
-            park_review(&mut self.parked, self.review.take());
+            if self.split_review() { park_review(&mut self.parked, self.review.take()); }
             self.on_agent = false;
         }
     }
@@ -360,8 +387,9 @@ impl App {
         self.on_agent = false;
         if panel.section == section { return; }
         let root = panel.root.clone();
+        // The review section is the review beside the thread, not one in a document tab.
+        if section == Section::Review && !self.split_review() { self.show_tab(tabs::Tab::Thread); }
         self.close_right();
-        if section == Section::Notes { self.note_open = None; }
         if section == Section::Review {
             let mut r = if let Some(mut review) = self.parked.take_if(|r| !r.browse && r.root == root) {
                 review.refresh();
@@ -386,24 +414,21 @@ impl App {
             }
             Some(Row::File(e)) => {
                 let path = e.path.clone();
-                if panel.root.join(&path).symlink_metadata().is_err() {
-                    panel.error = Some(format!("{path} is no longer here"));
-                    return;
-                }
-                let listed = panel.rows.iter().filter_map(|row| match row {
-                    Row::File(entry) if entry.file.is_some() => Some(review::File { path: entry.path.clone(), read: true, ..Default::default() }),
+                self.show_tab(tabs::Tab::File(path));
+            }
+            Some(Row::Change(f, group)) => {
+                // The file's diff in a tab, read from mallee's core: the checkout's current review is left alone.
+                let (path, group) = (f.path.to_string_lossy().into_owned(), *group);
+                let files = panel.rows.iter().filter_map(|row| match row {
+                    Row::Change(f, g) if *g == group => Some(f.clone()),
                     _ => None,
                 }).collect();
-                let mut files = review::Review::files_from(panel.root.clone(), listed);
-                if files.go_to(&path, 1) {
-                    self.show_review(files, true);
-                } else {
-                    panel.error = Some(format!("{path} is no longer here"));
-                }
-            }
-            Some(Row::Change(path, _)) => {
-                let r = review::Review::changed(panel.root.clone(), path.clone());
-                self.show_review(r, true);
+                let slug = group.slug();
+                let r = review::Review::changes(panel.root.clone(), slug, Ok(files));
+                let (parked, shown) = (self.parked.take(), self.review.replace(r));
+                self.show_tab(tabs::Tab::Diff { path, slug: slug.into() });
+                park_review(&mut self.parked, parked);
+                park_review(&mut self.parked, shown);
             }
             Some(Row::Note { file, .. }) => {
                 let file = file.clone();
@@ -416,7 +441,7 @@ impl App {
     pub(super) fn poll_right(&mut self) {
         let Some(panel) = &mut self.right else { return };
         panel.poll();
-        if panel.section == Section::Changes && panel.loading.is_none() && self.refreshed_at.elapsed() >= Duration::from_secs(3) {
+        if matches!(panel.section, Section::Files | Section::Changes) && panel.loading.is_none() && self.refreshed_at.elapsed() >= Duration::from_secs(3) {
             self.refreshed_at = std::time::Instant::now();
             panel.reload();
         }
@@ -425,20 +450,29 @@ impl App {
     pub(super) fn paste_right(&mut self, text: &str) -> bool {
         let Some(panel) = &mut self.right else { return false };
         if self.overlay != Overlay::None || self.on_agent || text.is_empty() { return false; }
-        if let Some(r) = &mut self.review {
+        if panel.section == Section::Review && let Some(r) = &mut self.review {
             if r.filtering {
                 r.filter.push_str(text.lines().next().unwrap_or_default());
                 return true;
             }
             return r.paste(text);
         }
-        panel.paste(text)
+        // The sidebar has the keys: a paste never lands in the composer it hides.
+        panel.paste(text);
+        true
     }
 
     pub(super) fn right_key(&mut self, key: KeyEvent) -> bool {
         use KeyCode::*;
         let Some(panel) = &mut self.right else { return false };
-        if self.overlay != Overlay::None || self.on_agent { return false; }
+        if self.overlay != Overlay::None { return false; }
+        // Docked beside the thread, ⌃H and ⌃L move the keys between the two, as they do beside a review.
+        let docked = panel.docked.get() && self.review.is_none();
+        if docked && key.modifiers == KeyModifiers::CONTROL && key.code == Char(if self.on_agent { 'l' } else { 'h' }) {
+            self.on_agent = !self.on_agent;
+            return true;
+        }
+        if self.on_agent { return false; }
         if self.review.as_ref().is_some_and(|r| r.writing.is_some() || r.filtering) { return false; }
         if panel.filtering {
             match key.code {
@@ -455,10 +489,11 @@ impl App {
         } else if key.code == Char('r') && key.modifiers == KeyModifiers::CONTROL {
             self.select_right(Section::Review);
             self.right = None;
-        } else if self.review.is_some() {
+        } else if panel.section == Section::Review && self.review.is_some() {
             return false;
         } else if !(key.modifiers - KeyModifiers::SHIFT).is_empty() {
-            self.close_right();
+            // Over the thread a chord means the thread; beside it, the sidebar can stay.
+            if !docked { self.close_right(); }
             return false;
         } else if panel.section == Section::Notes && self.note_open.is_some() {
             let at = self.plan_scroll.get();
@@ -510,6 +545,7 @@ impl App {
                     return true;
                 }
                 Some(Hit::RightBody) => { self.on_agent = false; return true; }
+                _ if self.review.is_none() && self.right.as_ref().is_some_and(|p| p.docked.get()) => self.on_agent = true,
                 _ if self.review.is_none() && !matches!(target, Some(Hit::PlanClose | Hit::PlanBody)) => self.close_right(),
                 _ => {}
             }
@@ -545,6 +581,7 @@ fn pane(frame: &mut Frame, area: Rect, cols: u16, cursor: bool, draw: impl FnOnc
 
 pub(super) fn draw(app: &mut App, frame: &mut Frame) {
     let full = frame.area();
+    if let Some(panel) = &app.right { panel.docked.set(full.width >= DOCKED); }
     if app.right.is_some() && app.on_agent && full.width < DOCKED {
         if let Some(r) = &app.review { r.x.set(full.width); }
         return view::screen(app, frame);
@@ -614,7 +651,9 @@ impl Sidebar {
         put(frame, x, 2, w, self.section.heading(checkout, host, w as usize));
         if self.section == Section::Review { return; }
         let bottom = area.height - 1;
-        let hint = if w >= 36 {
+        let hint = if w >= 48 && self.docked.get() {
+            format!("1–4 section · {} · {} · ⌃H thread", app.keys.hint("enter", "open"), app.keys.hint("esc", "back"))
+        } else if w >= 36 {
             format!("1–4 section · {} · {}", app.keys.hint("enter", "open"), app.keys.hint("esc", "back"))
         } else {
             format!("1–4 section · {}", app.keys.hint("esc", "back"))
@@ -627,10 +666,6 @@ impl Sidebar {
         let mut y = 5;
         if let Some(error) = &self.error { return put(frame, x, y, w, Line::styled(error.as_str(), Style::new().yellow())); }
         if self.rows.is_empty() && self.loading.is_some() { return put(frame, x, y, w, Line::styled("Loading…", dim())); }
-        if self.section == Section::Changes {
-            put(frame, x, y, w, summary(&self.rows));
-            y += 2;
-        }
         if self.visible.is_empty() {
             let empty = match self.section {
                 _ if !self.filter.is_empty() => "No matches",
@@ -640,9 +675,10 @@ impl Sidebar {
             };
             return put(frame, x, y, w, Line::styled(empty, dim()));
         }
-        let n = bottom.saturating_sub(y) as usize;
-        let start = self.at.saturating_sub(n / 2).min(self.visible.len().saturating_sub(n));
-        for (i, &index) in self.visible.iter().enumerate().skip(start).take(n) {
+        // Each row, with Changes' count line over each of its groups.
+        let mut lines = vec![];
+        let mut group = None;
+        for (i, &index) in self.visible.iter().enumerate() {
             let line = match &self.rows[index] {
                 Row::File(e) => {
                     let indent = "  ".repeat(e.depth);
@@ -650,8 +686,27 @@ impl Sidebar {
                     let label = cut(&e.name, (w as usize).saturating_sub(indent.len() + 2));
                     Line::styled(format!("{indent}{arrow}{label}"), if e.file.is_none() && i != self.at { dim() } else { Style::new() })
                 }
-                Row::Change(path, file) => change(path, file, w as usize),
+                Row::Change(file, g) => {
+                    if group != Some(*g) {
+                        if group.is_some() { lines.push((None, Line::default())); }
+                        lines.push((None, count(&self.rows, *g, group.is_none())));
+                        lines.push((None, Line::default()));
+                        group = Some(*g);
+                    }
+                    change(file, w as usize)
+                }
                 Row::Note { slug, title, .. } => Line::from(vec![Span::raw(slug.as_str()), Span::styled(format!("  {title}"), dim())]),
+            };
+            lines.push((Some(i), line));
+        }
+        let n = bottom.saturating_sub(y) as usize;
+        let held = lines.iter().position(|(i, _)| *i == Some(self.at)).unwrap_or(0);
+        let start = held.saturating_sub(n / 2).min(lines.len().saturating_sub(n));
+        for (i, line) in lines.into_iter().skip(start).take(n) {
+            let Some(i) = i else {
+                put(frame, x, y, w, line);
+                y += 1;
+                continue;
             };
             let rect = Rect::new(x - 1, y, w + 1, 1);
             if i == self.at {
@@ -683,29 +738,32 @@ mod tests {
     }
 
     #[test]
-    fn changes_show_the_checkout_totals_and_file_status() {
-        let file = |status: &str, added, removed| engine::model::File { status: status.into(), added, removed, ..Default::default() };
-        let rows = [
-            Row::Change("src/store.rs".into(), file("M", 38, 9)),
-            Row::Change("tests/store_atomic.rs".into(), file("A", 52, 0)),
-            Row::Change("src/notes.rs".into(), file("M", 6, 3)),
+    fn changes_show_each_groups_totals_and_right_aligned_rows() {
+        let file = |path: &str, kind, added, deleted| ChangedFile { path: path.into(), kind, added, deleted };
+        let branch = [
+            Row::Change(file("src/store.rs", Change::Modified, 38, 9), Group::Branch),
+            Row::Change(file("tests/store_atomic.rs", Change::Added, 52, 0), Group::Branch),
+            Row::Change(file("src/notes.rs", Change::Modified, 6, 3), Group::Branch),
         ];
         let local = if cfg!(target_os = "macos") { "this Mac" } else { "this computer" };
         assert_eq!(Section::Changes.heading("atomic-save", "box", 30).to_string(), "Changes  atomic-save · box");
         assert_eq!(Section::Changes.heading("sydney", "local", 30).to_string(), format!("Changes  sydney · {local}"));
         assert_eq!(Section::Files.heading("sydney", "", 30).to_string(), format!("Files  sydney · {local}"));
         assert_eq!(Section::Review.heading("sydney", "local", 30).to_string(), format!("Review  sydney · {local}"));
-        let all = summary(&rows).to_string();
+        let all = count(&branch, Group::Branch, true).to_string();
         assert_eq!(all, "3 files · +96 \u{2212}12");
         assert!(!all.contains('-'));
-        assert_eq!(change("src/store.rs", &file("M", 38, 9), 30).to_string(), "store.rs src  +38 \u{2212}9  M");
-        assert_eq!(change("tests/store_atomic.rs", &file("A", 52, 0), 40).to_string(), "store_atomic.rs tests  +52  A");
-        assert_eq!(change("src/cart.js", &file("D", 0, 7), 30).to_string(), "cart.js src  \u{2212}7  D");
-        assert_eq!(change("empty", &file("A", 0, 0), 30).to_string(), "empty  A");
-        assert_eq!(summary(&[]).to_string(), "0 files");
-        assert_eq!(summary(&rows[..1]).to_string(), "1 file · +38 \u{2212}9");
-        assert_eq!(summary(&rows[1..2]).to_string(), "1 file · +52");
-        assert_eq!(summary(&[Row::Change("src/cart.js".into(), file("D", 0, 7))]).to_string(), "1 file · \u{2212}7");
+        assert_eq!(count(&branch[1..2], Group::Branch, true).to_string(), "1 file · +52");
+        // With edits above it, each group says which it is.
+        let edits = [Row::Change(file("src/cart.js", Change::Deleted, 0, 7), Group::Uncommitted)];
+        assert_eq!(count(&edits, Group::Uncommitted, true).to_string(), "Uncommitted · 1 file · \u{2212}7");
+        assert_eq!(count(&branch, Group::Branch, false).to_string(), "Committed · 3 files · +96 \u{2212}12");
+        let row = |f: ChangedFile, w| change(&f, w).to_string();
+        assert_eq!(row(file("src/store.rs", Change::Modified, 38, 9), 30), "store.rs src         +38 \u{2212}9  M");
+        assert_eq!(row(file("tests/store_atomic.rs", Change::Added, 52, 0), 30), "store_atomic.rs tests   +52  A");
+        assert_eq!(row(file("src/cart.js", Change::Deleted, 0, 7), 30), "cart.js src              \u{2212}7  D");
+        assert_eq!(row(file("empty", Change::Added, 0, 0), 30), format!("empty{}A", " ".repeat(24)));
+        for w in [30, 12] { assert_eq!(change(&file("src/store.rs", Change::Modified, 38, 9), w).width(), w); }
     }
 
     #[test]
@@ -730,7 +788,7 @@ mod tests {
         let rows: Vec<_> = review::tree(&files, &HashSet::new(), "", false).into_iter().map(Row::File).collect();
         let mut panel = Sidebar {
             root: PathBuf::new(), section: Section::Files, visible: (0..rows.len()).collect(), rows, at: 2,
-            folded: HashSet::new(), filter: String::new(), filtering: false, loading: None, error: None,
+            folded: HashSet::new(), filter: String::new(), filtering: false, loading: None, error: None, docked: Default::default(),
         };
         assert_eq!(panel.selected().map(Row::name), Some("src/sub/deep/a.rs"));
         panel.fold_or_parent();
@@ -751,10 +809,53 @@ mod tests {
         assert!(std::process::Command::new("git").args(["add", "staged.rs"]).current_dir(root).status().unwrap().success());
         std::fs::write(root.join("fresh.rs"), "fn b() {}\nfn c() {}\n").unwrap();
         let rows = load(root, Section::Changes).unwrap();
-        let summary_line = summary(&rows).to_string();
-        assert_eq!(summary_line, "2 files · +3");
+        assert_eq!(count(&rows, Group::Uncommitted, true).to_string(), "Uncommitted · 2 files · +3");
         let names: Vec<_> = rows.iter().map(Row::name).collect();
-        assert_eq!(names, ["fresh.rs", "staged.rs"]);
+        assert_eq!(names, ["staged.rs", "fresh.rs"]);
+        // Opening one lists its group from the core without opening a review: no current review is written.
+        let r = review::Review::kept(root.to_path_buf(), review::UNCOMMITTED);
+        assert_eq!(r.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["fresh.rs", "staged.rs"]);
+        assert!(!root.join(".git/mallee-review").exists());
+    }
+
+    #[test]
+    fn changes_set_uncommitted_edits_apart_from_the_branch_and_add_up_to_the_checkouts_totals() {
+        let dir = tempfile::tempdir().unwrap();
+        let top = dir.path().canonicalize().unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).current_dir(&top).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&["init", "-qb", "main", "repo"]);
+        let (repo, save) = (top.join("repo"), top.join("save"));
+        std::fs::write(repo.join("store.rs"), "old\n").unwrap();
+        std::fs::write(repo.join("notes.rs"), "a\nb\n").unwrap();
+        git(&["-C", "repo", "add", "."]);
+        git(&["-C", "repo", "commit", "-qm", "first"]);
+        git(&["-C", "repo", "worktree", "add", "-qb", "save", "../save"]);
+        std::fs::write(save.join("store.rs"), "one\ntwo\n").unwrap();
+        git(&["-C", "save", "commit", "-qam", "save"]);
+        std::fs::write(save.join("notes.rs"), "a\nB\nc\n").unwrap();
+        let rows = load(&save, Section::Changes).unwrap();
+        let shown: Vec<_> = rows.iter().map(|r| match r {
+            Row::Change(f, g) => format!("{g:?} {} +{} -{}", f.path.display(), f.added, f.deleted),
+            _ => unreachable!(),
+        }).collect();
+        assert_eq!(shown, ["Uncommitted notes.rs +2 -1", "Branch store.rs +2 -1"]);
+        assert_eq!(count(&rows, Group::Uncommitted, true).to_string(), "Uncommitted · 1 file · +2 \u{2212}1");
+        assert_eq!(count(&rows, Group::Branch, false).to_string(), "Committed · 1 file · +2 \u{2212}1");
+        // The branch's group is what the checkout's totals count, from the same core function.
+        let here = save.to_string_lossy();
+        let tree = alone::checkout_status(&here, &here).unwrap();
+        assert_eq!((tree.added, tree.deleted), (2, 1));
+        assert!(tree.dirty);
+        // An uncommitted row opens the edit alone, against HEAD, read from the core.
+        let mut r = review::Review::kept(save.clone(), review::UNCOMMITTED);
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while r.rows.is_empty() && std::time::Instant::now() < until { r.poll(); std::thread::sleep(Duration::from_millis(20)); }
+        let edited: Vec<_> = r.rows.iter().filter(|row| row.kind != "context").map(|row| (row.kind.as_str(), row.text.as_str())).collect();
+        assert_eq!(edited, [("del", "b"), ("add", "B"), ("add", "c")], "{}", r.note);
+        assert!(!top.join("repo/.git/mallee-review/current").exists());
     }
 
     #[test]
@@ -762,7 +863,7 @@ mod tests {
         let mut kept = review::Review::kept(PathBuf::from("."), "worktree");
         kept.writing = Some("keep this draft".into());
         let mut parked = Some(kept);
-        let browser = review::Review::files_from(PathBuf::from("."), vec![]);
+        let browser = review::Review::picture(PathBuf::from("."), "a.png", "a picture");
         park_review(&mut parked, Some(browser));
         assert_eq!(parked.as_ref().map(|r| (r.browse, r.writing.as_deref())), Some((false, Some("keep this draft"))));
     }
@@ -771,7 +872,7 @@ mod tests {
     fn paste_only_claims_text_while_filtering() {
         let mut panel = Sidebar {
             root: PathBuf::new(), section: Section::Files, rows: vec![], visible: vec![], at: 0,
-            folded: HashSet::new(), filter: String::new(), filtering: false, loading: None, error: None,
+            folded: HashSet::new(), filter: String::new(), filtering: false, loading: None, error: None, docked: Default::default(),
         };
         assert!(!panel.paste("hello"));
         assert!(!panel.paste(""));
@@ -793,5 +894,20 @@ mod tests {
         assert_eq!(rows[start].1.to_string().trim(), "2  second stop");
         let tight = review_page(&rows, 2, 1);
         assert_eq!(rows[tight].1.to_string().trim(), "3  third stop");
+    }
+
+    #[test]
+    fn a_click_on_a_review_row_under_the_sidebars_tabs_lands_on_that_row() {
+        let panel = Sidebar {
+            root: PathBuf::new(), section: Section::Review, rows: vec![], visible: vec![], at: 0,
+            folded: HashSet::new(), filter: String::new(), filtering: false, loading: None, error: None, docked: Default::default(),
+        };
+        let top = review_top(Some(&panel));
+        assert_eq!(top, REVIEW_TOP);
+        let click = |row| MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: 110, row, modifiers: KeyModifiers::NONE };
+        let tabs = crate::tabs::Tabs::default();
+        assert_eq!(tabs.review_point(click(REVIEW_TOP + 4), 107, top), Some((3, 4)));
+        assert_eq!(tabs.review_point(click(1), 107, top), None, "a click on the sidebar's tabs is not the review's");
+        assert_eq!(tabs.review_point(click(4), 107, review_top(None)), Some((3, 4)));
     }
 }

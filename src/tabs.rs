@@ -221,7 +221,10 @@ impl Tabs {
                 name: title.into(), detail: Some(format!(" · {agent}")),
             },
             Tab::File(path) => Label { prefix: icon("≡"), name: file(path), ..Default::default() },
-            Tab::Diff { path, .. } => Label { prefix: icon("±"), name: file(path), detail: Some(" · diff".into()) },
+            Tab::Diff { path, slug } => Label {
+                prefix: icon("±"), name: file(path),
+                detail: Some(if slug == review::UNCOMMITTED { " · uncommitted" } else { " · diff" }.into()),
+            },
             Tab::Note { title, .. } => Label { prefix: icon("▤"), name: title.clone(), ..Default::default() },
             Tab::Design(name) => Label { prefix: icon("◫"), name: name.clone(), ..Default::default() },
             Tab::Terminal(n) => Label { prefix: icon("$"), name: mallee::tab::shell_word(*n), ..Default::default() },

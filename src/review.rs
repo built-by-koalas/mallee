@@ -329,8 +329,6 @@ enum Job {
     Open(mallee_review::Open),
     /// The checkout's current review if kept, otherwise open the worktree review.
     Current,
-    /// An uncommitted file selected in Changes, even when reviews default to a branch.
-    Changes,
     /// what there is to review
     Pick,
     /// the review looks at the worktree again (an agent is changing it), then its state
@@ -514,6 +512,10 @@ pub fn send_again() {
 pub fn kitty_sending() -> String {
     std::mem::take(&mut *SENDING.lock().unwrap())
 }
+
+/// Changes' diffs, read without a review: the branch since its base with edits on top, or the edits alone.
+pub(super) const CHANGES: &str = "changes";
+pub(super) const UNCOMMITTED: &str = "uncommitted";
 
 /// "1 file", "3 files".
 pub(super) fn files(n: usize) -> String {
@@ -819,8 +821,6 @@ fn work(root: PathBuf, jobs: Receiver<Job>, done: Sender<Done>) {
                 };
                 vec![Done::Opened(opened)]
             }
-            Job::Changes => vec![Done::Opened(mallee_review::engine::Repo::open(&root)
-                .and_then(|repo| repo.open_review(None)).map_err(|e| e.to_string()).and_then(|slug| state(&slug)))],
             Job::Pick => vec![Done::Picked(targets(&reviews))],
             Job::Propose(slug, map) => vec![Done::Path(slug.clone(), reviews.on(&slug).propose_path().map(|p| stops(&p)).unwrap_or_default(), map)],
             Job::Refresh(slug, force) => {
@@ -1059,6 +1059,10 @@ impl Review {
 
     /// A review kept here, as it stands (one an agent opened).
     pub fn kept(root: PathBuf, slug: &str) -> Self {
+        if matches!(slug, CHANGES | UNCOMMITTED) {
+            let files = crate::right::changes(&root).map(|(edits, branch)| if slug == UNCOMMITTED { edits } else { branch });
+            return Self::changes(root, slug, files);
+        }
         let mut r = Review::new(root, slug);
         r.load_target();
         r
@@ -1075,22 +1079,38 @@ impl Review {
     /// The repository's files to look through as nvim does (no review): every file git
     /// has or would take, in the tree; the file in hand read whole.
     pub fn files(root: PathBuf) -> Self {
-        let (files, note) = match checkout_files(&root) {
-            Ok(files) => (files, String::new()),
-            Err(e) => (vec![], e),
-        };
-        let mut r = Self::files_from(root, files);
-        r.note = note;
-        r
-    }
-
-    pub(super) fn files_from(root: PathBuf, files: Vec<File>) -> Self {
         let mut r = Review::new(root.clone(), "files");
         r.browse = true;
         r.all_open = true;
         r.label = "files".into();
+        (r.files, r.note) = match checkout_files(&root) {
+            Ok(files) => (files, String::new()),
+            Err(e) => (vec![], e),
+        };
         r.checkout = root;
-        r.files = files;
+        r.open_file();
+        r
+    }
+
+    /// One of the right sidebar's Changes groups to read as diffs, from mallee's core and not a
+    /// review opened: the checkout's current review stays as it is.
+    pub(super) fn changes(root: PathBuf, slug: &str, files: Result<Vec<crate::alone::ChangedFile>, String>) -> Self {
+        let mut r = Review::new(root.clone(), slug);
+        r.label = slug.into();
+        match files {
+            Ok(files) => {
+                r.files = files.into_iter().map(|f| File {
+                    path: f.path.to_string_lossy().into_owned(),
+                    status: crate::right::letter(f.kind).into(),
+                    added: f.added,
+                    removed: f.deleted,
+                    ..Default::default()
+                }).collect();
+                r.files.sort_by_cached_key(|f| order(&f.path));
+            }
+            Err(e) => r.note = e,
+        }
+        r.checkout = root;
         r.open_file();
         r
     }
@@ -1197,12 +1217,6 @@ impl Review {
 
     pub(super) fn current(root: PathBuf) -> Self {
         Self::opening_job(root, Job::Current)
-    }
-
-    pub(super) fn changed(root: PathBuf, path: String) -> Self {
-        let mut r = Self::opening_job(root, Job::Changes);
-        r.want = Some(Want::File(path));
-        r
     }
 
     fn opening_job(root: PathBuf, job: Job) -> Self {
@@ -1406,6 +1420,13 @@ impl Review {
                 };
                 let _ = tx.send(Done::Image(slug.clone(), path.clone(), img));
                 let _ = tx.send(Done::File(slug, path, Ok(vec![Row { kind: "image".into(), new: Some(1), text: note, ..Default::default() }])));
+            });
+            return;
+        }
+        if matches!(slug.as_str(), CHANGES | UNCOMMITTED) {
+            std::thread::spawn(move || {
+                let rows = if slug == CHANGES { crate::alone::checkout_diff(&root, &path) } else { crate::alone::uncommitted_diff(&root, &path) };
+                let _ = tx.send(Done::File(slug, path, rows));
             });
             return;
         }

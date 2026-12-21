@@ -2,6 +2,7 @@
 from pathlib import Path
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -1312,9 +1313,23 @@ def right_sidebar(root: Path):
     t.keys("C-z", "i")
     header = "Files  Changes  Review  Notes"
     host = "this Mac" if sys.platform == "darwin" else "this computer"
-    screen = t.expect("2 files · +2 −1")
-    assert header in screen and f"Changes  garden · {host}" in screen and "basket.rs src  +1  A" in screen and "fruit  +1 −1  M" in screen, screen
+    screen = t.expect("Uncommitted · 2 files · +2 −1")
+    assert header in screen and f"Changes  garden · {host}" in screen, screen
+    assert re.search(r"basket\.rs src +\+1  A", screen) and re.search(r"fruit +\+1 −1  M", screen), screen
     assert not (repo / ".git/mallee-review/current").exists()
+    # Docked beside the thread: a click in the thread types to the agent; ⌃L gives the keys back.
+    t.click("New conversation")
+    t.keys(" too")
+    screen = t.expect("draft stays too")
+    assert header in screen, screen
+    t.keys("C-l", "Enter")
+    t.expect("apples", absent=header)
+    assert "fruit · uncommitted" in t.expect("pears")
+    assert not (repo / ".git/mallee-review/current").exists(), "a Changes row opens no review"
+    t.keys("q")
+    t.expect("draft stays too", absent="apples")
+    t.keys("C-z", "i")
+    t.expect(header)
     t.keys("1")
     t.expect("▾ src")
     t.keys("Enter")
@@ -1322,7 +1337,7 @@ def right_sidebar(root: Path):
     t.keys("Enter", "Down", "Enter")
     t.expect("count_pears", absent=header)
     t.keys("q")
-    t.expect("draft stays", absent="count_pears")
+    t.expect("draft stays too", absent="count_pears")
     t.tmux("resize-window", "-t", t.target, "-x", "100", "-y", "30")
     t.expect("⌃Z W trees")
     t.keys("C-z", "i", "3")
@@ -1354,7 +1369,7 @@ def right_sidebar(root: Path):
     for args in [("switch", "-qc", "shop"), ("config", "mallee.review-default", "branch")]:
         subprocess.run(["git", *args], cwd=repo, env=environment(home), check=True)
     t.keys("C-z", "i")
-    t.expect("fruit  +1 −1  M")
+    t.expect("Uncommitted · 2 files")
     t.keys("Enter")
     t.expect("apples", absent=header)
     print("PASS  right sidebar opens files, review and notes across widths without changing the draft")
