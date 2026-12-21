@@ -3,7 +3,8 @@
 //! and quits. Use `MALLEE_DESKTOP_THEME` (light or dark) and `MALLEE_DESKTOP_THREAD`
 //! (a full sidebar thread id or koala) to choose the frame. `MALLEE_DESKTOP_AT`
 //! optionally scrolls to a zero-based block index instead of the end. `MALLEE_DESKTOP_PANEL`
-//! (Files, Changes, Review or Notes) opens the right sidebar on that section.
+//! (Files, Changes, Review or Notes) opens the right sidebar on that section. `MALLEE_DESKTOP_PALETTE`
+//! opens ⌘K and types its value.
 use gpui::{
     App, Bounds, Context, KeyBinding, QuitMode, TitlebarOptions, Window, WindowAppearance,
     WindowBounds, WindowOptions, actions, div, point, prelude::*, px, size,
@@ -34,6 +35,7 @@ mod bars;
 mod catalog;
 mod compose;
 mod icons;
+mod palette;
 mod panel;
 mod jobs;
 mod terminal;
@@ -42,7 +44,10 @@ mod tabs;
 pub mod theme;
 mod thread;
 
-actions!(desktop, [Next, Previous, Close, Quit, TogglePanel, ToggleShell]);
+actions!(desktop, [Next, Previous, Close, Quit, TogglePanel, ToggleShell, OpenPalette]);
+
+/// gpui's `secondary-`: ⌘K on macOS, Ctrl-K on Linux.
+const PALETTE_KEY: &str = if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" };
 
 #[derive(Default)]
 struct Shell {
@@ -68,8 +73,9 @@ struct Shell {
     finished: HashSet<ThreadKey>,
     hidden: bool,
     job_list: Option<gpui::Entity<jobs::Jobs>>,
+    palette: Option<gpui::Entity<palette::Palette>>,
     #[cfg(all(debug_assertions, feature = "proof"))]
-    proof_terminal_started: bool,
+    proof_started: bool,
 }
 
 impl Shell {
@@ -325,7 +331,7 @@ impl Shell {
                     panel.update(cx, |p, cx| p.proof_section(&section, cx));
                 }
             }
-            if self.proof_terminal(cx) {
+            if self.proof_terminal(cx) || self.proof_palette(cx) {
                 return cx.notify();
             }
             // ponytail: polls until the thread and the panel have read, fine for a one-shot proof.
@@ -352,6 +358,7 @@ impl Render for Shell {
         let theme = cx.global::<Theme>();
         div()
             .size_full()
+            .relative()
             .flex()
             .bg(theme.bg)
             .text_color(theme.t1)
@@ -376,6 +383,7 @@ impl Render for Shell {
                     )
                     .child(self.status_bar(cx)),
             )
+            .children(self.palette.clone())
     }
 }
 
@@ -423,8 +431,10 @@ fn main() {
                 KeyBinding::new("cmd-q", Quit, None),
                 KeyBinding::new("cmd-alt-b", TogglePanel, None),
                 KeyBinding::new("ctrl-`", ToggleShell, None),
+                KeyBinding::new(PALETTE_KEY, OpenPalette, None),
             ]);
             cx.on_action(|_: &Quit, cx| cx.quit());
+            cx.on_action(palette::open);
             cx.on_action(|_: &Close, cx| close(cx));
             let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
             cx.open_window(

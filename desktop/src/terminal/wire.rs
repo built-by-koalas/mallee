@@ -182,7 +182,7 @@ impl Shell {
     /// With `MALLEE_DESKTOP_FRAMES=<dir>` it types `ls` and `cargo --version` into the shell and saves a frame every 100 ms.
     pub(crate) fn proof_terminal(&mut self, cx: &mut Context<Self>) -> bool {
         let Ok(open) = std::env::var("MALLEE_DESKTOP_OPEN") else { return false };
-        if std::mem::replace(&mut self.proof_terminal_started, true) {
+        if std::mem::replace(&mut self.proof_started, true) {
             return true;
         }
         let shot = std::env::var_os("MALLEE_DESKTOP_SHOT").unwrap();

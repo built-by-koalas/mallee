@@ -72,14 +72,7 @@ pub(super) struct Listing {
 }
 
 pub(super) fn filter(entries: &[Entry], query: &str) -> Vec<usize> {
-    let query = query.trim().to_lowercase();
-    if query.is_empty() {
-        return (0..entries.len()).collect();
-    }
-    entries.iter().enumerate().filter_map(|(i, entry)| {
-        let text = entry.description().to_lowercase();
-        query.split_whitespace().all(|part| text.contains(part)).then_some(i)
-    }).collect()
+    (0..entries.len()).filter(|&i| mallee::fits(query, &entries[i].description())).collect()
 }
 
 /// The Changes header from its own rows: the file count and line totals, a zero count left out.
