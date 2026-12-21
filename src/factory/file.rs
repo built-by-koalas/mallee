@@ -3,6 +3,7 @@ use super::{Check, Choice, FILE, Gate, Limits, MAX, Mode, Origin, Problem, REVIE
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
+use std::path::Path;
 use toml::Spanned;
 
 #[derive(Deserialize)]
@@ -79,13 +80,15 @@ struct RawGate {
 struct Problems<'a> {
     text: &'a str,
     file: &'a str,
+    /// the step being read
+    step: Option<String>,
     found: Vec<Problem>,
 }
 
 impl Problems<'_> {
     fn add(&mut self, at: Range<usize>, what: impl Into<String>, fix: impl Into<String>) {
         let line = self.text.bytes().take(at.start).filter(|b| *b == b'\n').count() + 1;
-        self.found.push(Problem { file: self.file.into(), line: Some(line), what: what.into(), fix: fix.into() });
+        self.found.push(Problem { file: self.file.into(), line: Some(line), step: self.step.clone(), what: what.into(), fix: fix.into() });
     }
 
     fn name(&mut self, s: &Spanned<String>, what: &str) {
@@ -112,7 +115,7 @@ impl Problems<'_> {
 
 /// The workflows a project's factory file holds, or everything wrong with it. `file` is how to name it.
 pub fn parse(text: &str, file: &str, origin: Origin) -> Result<Vec<Workflow>, Vec<Problem>> {
-    let mut p = Problems { text, file, found: vec![] };
+    let mut p = Problems { text, file, step: None, found: vec![] };
     let raw: RawFile = match toml::from_str(text) {
         Ok(raw) => raw,
         Err(e) => {
@@ -201,7 +204,7 @@ fn role(p: &mut Problems, name: &Spanned<String>, r: &RawRole) -> Role {
         }
         Choice { agent: a.get_ref().clone(), model: said(&r.model), effort: said(&r.effort) }
     });
-    Role { mode, choice }
+    Role { mode, choice, machine: said(&r.machine) }
 }
 
 fn steps(p: &mut Problems, w: &RawWorkflow, roles: &BTreeMap<String, Role>, checks: &BTreeMap<String, Check>) -> Vec<Step> {
@@ -211,6 +214,7 @@ fn steps(p: &mut Problems, w: &RawWorkflow, roles: &BTreeMap<String, Role>, chec
     for s in &w.steps {
         let s = s.get_ref();
         let (id, owner) = (s.id.get_ref().as_str(), s.owner.get_ref().as_str());
+        p.step = Some(id.into());
         p.name(&s.id, "step");
         p.words(&s.done, "done");
         if out.iter().any(|o| o.id == id) {
@@ -251,6 +255,7 @@ fn steps(p: &mut Problems, w: &RawWorkflow, roles: &BTreeMap<String, Role>, chec
     // Nothing edited may leave by a way that skips the fresh review and the person.
     if let Some(last) = out.iter().rposition(|s| edits(&s.owner)) {
         let at = w.steps[last].get_ref().id.span();
+        p.step = Some(out[last].id.clone());
         if !out[last + 1..].iter().any(|s| s.gate == Some(Gate::Review)) {
             p.add(at.clone(), format!("nothing reviews what {} edits", out[last].id), "Add a later step with gate = { kind = \"review\" }");
         }
@@ -258,6 +263,7 @@ fn steps(p: &mut Problems, w: &RawWorkflow, roles: &BTreeMap<String, Role>, chec
             p.add(at, format!("no one accepts what {} edits", out[last].id), "End with a step with gate = { kind = \"person\", who = \"starter\" }");
         }
     }
+    p.step = None;
     out
 }
 
@@ -345,6 +351,127 @@ fn machine(p: &mut Problems, w: &RawWorkflow, raw: &RawFile) -> String {
     first.get_ref().clone()
 }
 
+/// The project's file for these workflows. What ships with Mallee as built in is left out.
+pub fn to_text(workflows: &[Workflow]) -> String {
+    use std::fmt::Write;
+    let q = |s: &str| toml::Value::String(s.into()).to_string();
+    let list = |all: &[String]| all.iter().map(|s| q(s)).collect::<Vec<_>>().join(", ");
+    let all: Vec<&Workflow> = workflows.iter().filter(|w| w.origin != Origin::BuiltIn).collect();
+    let Some(first) = all.first() else { return "schema = 1\n".into() };
+    let mut out = String::from("schema = 1\n");
+    // Workflows on different machines are told apart by their roles' pins alone.
+    if all.iter().all(|w| w.machine == first.machine) { let _ = writeln!(out, "machine = {}", q(&first.machine)); }
+    let _ = writeln!(out, "active_minutes = {}\nautomatic_returns = {}", first.limits.active_minutes, first.limits.automatic_returns);
+    let roles: BTreeMap<&String, &Role> = all.iter().flat_map(|w| &w.roles).collect();
+    if !roles.is_empty() { out += "\n[roles]\n"; }
+    for (name, r) in roles {
+        let mode = match r.mode { Mode::Ask => "ask", Mode::Edits => "edits", Mode::Plan => "plan" };
+        let c = r.choice.as_ref();
+        let keys = [("agent", c.map(|c| c.agent.as_str())), ("model", c.and_then(|c| c.model.as_deref())), ("effort", c.and_then(|c| c.effort.as_deref())), ("mode", Some(mode)), ("machine", r.machine.as_deref())];
+        let keys: Vec<String> = keys.into_iter().filter_map(|(k, v)| Some(format!("{k} = {}", q(v?)))).collect();
+        let _ = writeln!(out, "{name} = {{ {} }}", keys.join(", "));
+    }
+    let checks: BTreeMap<&String, &Check> = all.iter().flat_map(|w| &w.checks).collect();
+    if !checks.is_empty() { out += "\n[checks]\n"; }
+    for (name, c) in checks { let _ = writeln!(out, "{name} = {{ argv = [{}], timeout_s = {} }}", list(&c.argv), c.timeout_s); }
+    for w in all {
+        if let Some(s) = &w.start {
+            let _ = writeln!(out, "\n[workflows.{}]\nstart = {{ if_provided = {}, then = {}, otherwise = {} }}", w.id, q(&s.if_provided), q(&s.then), q(&s.otherwise));
+        }
+        for s in &w.steps {
+            let _ = writeln!(out, "\n[[workflows.{}.steps]]\nid = {}\nowner = {}\ndone = {}", w.id, q(&s.id), q(&s.owner), q(&s.done));
+            if s.optional { out += "optional = true\n"; }
+            let gate = s.gate.as_ref().map(|g| match g {
+                Gate::Person => format!("kind = \"person\", who = {}", q(STARTER)),
+                Gate::Review => "kind = \"review\"".into(),
+                Gate::Judgment { question } => format!("kind = \"judgment\", question = {}", q(question)),
+                Gate::Tests { regression, checks } => {
+                    let regression = regression.as_ref().map_or(String::new(), |r| format!(", regression = {}", q(r)));
+                    let checks = if checks.is_empty() { String::new() } else { format!(", checks = [{}]", list(checks)) };
+                    format!("kind = \"tests\"{regression}{checks}")
+                }
+            });
+            if let Some(g) = gate { let _ = writeln!(out, "gate = {{ {g} }}"); }
+            if let Some(to) = &s.on_fail { let _ = writeln!(out, "on_fail = {}", q(to)); }
+        }
+    }
+    out
+}
+
+/// A file's text with an edit made to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Edited {
+    pub text: String,
+    /// some of the person's comments are not in `text`: say so before saving it
+    pub comments_lost: bool,
+}
+
+/// `was`, changed to hold `workflows`. A changed value keeps every comment. Steps added, removed or moved
+/// write the file afresh.
+pub fn edit(was: &str, workflows: &[Workflow]) -> Edited {
+    let fresh = to_text(workflows);
+    let text = patched(was, &fresh).unwrap_or(fresh);
+    let comments_lost = comments(was).iter().any(|c| !text.contains(c));
+    Edited { text, comments_lost }
+}
+
+fn patched(was: &str, fresh: &str) -> Option<String> {
+    let read = |text: &str| parse(text, FILE, Origin::Draft).ok();
+    let (before, after) = (read(was)?, read(fresh)?);
+    // The same steps in another order would leave each comment on the wrong one.
+    let moved = after.iter().any(|w| before.iter().find(|b| b.id == w.id).is_some_and(|b| {
+        let ids = |w: &Workflow| w.steps.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
+        let (one, two) = (ids(b), ids(w));
+        one != two && (one.len() != two.len() || one.iter().collect::<BTreeSet<_>>() == two.iter().collect())
+    }));
+    if moved { return None; }
+    let mut doc = was.parse::<toml_edit::DocumentMut>().ok()?;
+    crate::patch::patch(doc.as_table_mut(), &to_text(&before).parse().ok()?, &fresh.parse().ok()?).ok()?;
+    let text = doc.to_string();
+    (read(&text)? == after).then_some(text)
+}
+
+/// The words after each `#` outside a string.
+fn comments(text: &str) -> Vec<&str> {
+    text.lines().filter_map(|line| {
+        let (mut quote, mut escaped) = (None, false);
+        for (i, c) in line.char_indices() {
+            match quote {
+                None if c == '#' => return Some(line[i..].trim_end()),
+                None if c == '"' || c == '\'' => quote = Some(c),
+                Some('"') if c == '\\' && !escaped => { escaped = true; continue; }
+                Some(q) if c == q && !escaped => quote = None,
+                _ => {}
+            }
+            escaped = false;
+        }
+        None
+    }).collect()
+}
+
+/// The checkout's file written. `was` is its text as the app read it, None when there was none:
+/// a file changed since is left alone.
+pub fn save(dir: &Path, text: &str, was: Option<&str>) -> Result<(), String> {
+    let repo = mallee_branches::Repo::open(dir)?;
+    let file = repo.here(dir)?.path.join(FILE);
+    let fail = |e: std::io::Error| format!("{FILE}: {e}");
+    if file.is_symlink() { return Err(format!("{FILE} is a link. Edit the file it names")); }
+    let now = match std::fs::read_to_string(&file) {
+        Ok(now) => Some(now),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(fail(e)),
+    };
+    if now.as_deref() != was { return Err(format!("{FILE} changed since you opened it. Open it again. Nothing was saved")); }
+    let folder = file.parent().ok_or("No folder to save in")?;
+    std::fs::create_dir_all(folder).map_err(fail)?;
+    let mut next = tempfile::NamedTempFile::new_in(folder).map_err(fail)?;
+    std::io::Write::write_all(&mut next, text.as_bytes()).map_err(fail)?;
+    // a file git shares: readable as any other, not a temp file's private mode
+    std::fs::set_permissions(next.path(), std::os::unix::fs::PermissionsExt::from_mode(0o644)).map_err(fail)?;
+    if now.is_none() { next.persist_noclobber(&file).map_err(|e| fail(e.error))?; } else { next.persist(&file).map_err(|e| fail(e.error))?; }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -413,5 +540,35 @@ mod tests {
         assert_eq!(two.iter().map(|p| p.0).collect::<Vec<_>>(), [3, 6, 7], "every problem at once: {two:?}");
         assert_eq!(problems("schema = 1\n[[workflows.review_only.steps]]\nid = \"a\"\nowner = \"starter\"\ndone = \"d\"\ngate = { kind = \"person\", who = \"starter\" }\n"), [(2, "review_only is built in".into())]);
         assert_eq!(problems("schema = 1\n"), [(1, "no workflow in this file".into())]);
+    }
+
+    #[test]
+    fn a_row_says_its_own_problems() {
+        let bad = BUG_FIX.replace("checks = [\"suite\"]", "checks = [\"all\"]").replace("then = \"reproduce\"", "then = \"fix\"");
+        let found = parse(&bad, FILE, Origin::Draft).unwrap_err();
+        assert_eq!(found.iter().map(|p| p.step.as_deref()).collect::<Vec<_>>(), [None, Some("test")]);
+    }
+
+    #[test]
+    fn an_edited_row_keeps_the_files_comments() {
+        let mut all = parse(BUG_FIX, FILE, Origin::Draft).unwrap();
+        assert_eq!(parse(&to_text(&all), FILE, Origin::Draft).unwrap(), all, "written and read back");
+        assert_eq!(edit(BUG_FIX, &all), Edited { text: BUG_FIX.into(), comments_lost: false });
+
+        let was = BUG_FIX.replace("id = \"plan\"", "id = \"plan\" # ours # \"quoted\"");
+        all[0].steps[2].done = "Write it # down.".into();
+        all[0].checks.get_mut("suite").unwrap().argv = vec!["./check".into(), "all".into()];
+        all[0].roles.get_mut("builder").unwrap().choice = Some(Choice { agent: "claude".into(), model: None, effort: None });
+        all[0].roles.insert("writer".into(), Role { mode: Mode::Ask, choice: None, machine: None });
+        let now = edit(&was, &all);
+        assert!(!now.comments_lost && now.text.contains("# ours # \"quoted\"") && now.text.contains("# A role with no agent"));
+        assert_eq!(parse(&now.text, FILE, Origin::Draft).unwrap(), all);
+
+        let gone = all[0].steps.remove(0);
+        all[0].start = None;
+        assert!(edit(&was, &all).comments_lost, "a removed step writes the file afresh");
+        assert!(!edit(&to_text(&all), &all).comments_lost);
+        all[0].steps.insert(1, gone);
+        assert_eq!(parse(&edit(&was, &all).text, FILE, Origin::Draft).unwrap(), all);
     }
 }

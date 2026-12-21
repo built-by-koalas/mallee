@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 mod file;
-pub use file::parse;
+pub use file::{Edited, edit, parse, save, to_text};
 
 /// Where a project keeps its workflows, from the checkout's root.
 pub const FILE: &str = ".mallee/factory.toml";
@@ -111,6 +111,8 @@ pub struct Role {
     pub mode: Mode,
     /// None uses the agent chosen at Start
     pub choice: Option<Choice>,
+    /// where the role pins the run to, when it does
+    pub machine: Option<String>,
 }
 
 /// What an agent may do without asking. Nothing here approves a tool for the person.
@@ -140,6 +142,8 @@ pub struct Problem {
     pub file: String,
     /// None when the file could not be read
     pub line: Option<usize>,
+    /// the step it is about, by the id the file gives it
+    pub step: Option<String>,
     pub what: String,
     /// what to change
     pub fix: String,
@@ -318,7 +322,7 @@ pub fn list(dir: &Path) -> Result<Listing, String> {
     if let Some(text) = &reviewed { take(parse(text, &format!("{}:{FILE}", base.name), Origin::Reviewed)); }
     match std::fs::read_to_string(root.join(FILE)) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => take(Err(vec![Problem { file: FILE.into(), line: None, what: e.to_string(), fix: "Make it a readable text file".into() }])),
+        Err(e) => take(Err(vec![Problem { file: FILE.into(), line: None, step: None, what: e.to_string(), fix: "Make it a readable text file".into() }])),
         Ok(text) if reviewed.as_ref() == Some(&text) => {}
         Ok(text) => {
             // A checkout that is only behind the base has the file as it was, not a draft.
@@ -621,5 +625,18 @@ mod tests {
         assert!(!asks(&see(Open::Range("HEAD~1..HEAD".into()))) && !asks(&see(Open::Range("HEAD~1".into()))));
         assert!(asks(&see(Open::Range("HEAD..HEAD".into()))) && asks(&see(Open::Range("gone..HEAD".into()))) && asks(&see(Open::Range("--output=x".into()))));
         assert!(see(Open::Pr(12)).leaves.iter().any(|l| l.by == Way::GitHub && l.what.contains("#12")));
+    }
+
+    #[test]
+    fn a_save_never_overwrites_a_file_changed_since_it_was_read() {
+        let p = Project::new();
+        let read = || fs::read_to_string(p.dir().join(FILE)).unwrap();
+        save(&p.dir(), BUG_FIX, None).unwrap();
+        assert!(save(&p.dir(), "x", None).unwrap_err().contains("changed since"));
+        save(&p.dir(), &filled(), Some(BUG_FIX)).unwrap();
+        assert!(save(&p.dir(), "x", Some(BUG_FIX)).is_err());
+        assert_eq!(read(), filled());
+        fs::remove_file(p.dir().join(FILE)).unwrap();
+        assert!(save(&p.dir(), "x", Some(BUG_FIX)).is_err() && !p.dir().join(FILE).exists());
     }
 }

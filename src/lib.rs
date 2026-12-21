@@ -40,6 +40,7 @@ pub mod places;
 pub mod plan;
 pub mod mux;
 pub mod offered;
+pub mod patch;
 pub mod recap;
 pub mod relay;
 pub mod session;
