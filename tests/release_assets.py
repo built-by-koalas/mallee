@@ -16,13 +16,15 @@ platforms = {
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("directory", type=Path)
 parser.add_argument("--platform", choices=platforms)
+parser.add_argument("--without-desktop", action="store_true", help="expect no mallee-desktop packages")
 args = parser.parse_args()
 assets = {}
 for platform in [args.platform] if args.platform else platforms:
     name = f"mallee-{platform}"
     assets[name] = platforms[platform]
     if platform.startswith("linux-"):
-        for package in (name, f"mallee-desktop-{platform}"):
+        packages = [name] if args.without_desktop else [name, f"mallee-desktop-{platform}"]
+        for package in packages:
             assets[package + ".deb"] = (b"!<arch>\n", 0, b"")
             assets[package + ".rpm"] = (b"\xed\xab\xee\xdb", 0, b"")
 

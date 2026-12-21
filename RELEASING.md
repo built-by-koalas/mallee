@@ -8,9 +8,13 @@ Review the diff and author identity before sharing the source. Match the root Ca
 
 **Check and package** runs the locked workspace, updater, review, thread and terminal checks on pull requests and pushes to main. A manual run without a version also runs just the checks. The updater test uses a local stand-in for GitHub.
 
+The desktop job (clippy, tests and `--version` for `desktop/`) runs its steps on a pull request or push only when something it builds from changed: `desktop/`, `src/`, `crates/`, the root `Cargo.toml` or `Cargo.lock`, `linux/package-desktop.sh`, `linux/desktop-build-deps`, `linux/mallee-desktop.*` or the workflow itself. Otherwise it passes without building, so required checks still report. Manual runs always build it. Every run checks that `desktop/Cargo.lock` is up to date; when it fails, run `(cd desktop && cargo metadata --format-version 1 >/dev/null)` and commit the lock file.
+
 ## 2. Build review artifacts
 
 After the reviewed commit reaches main, open **Actions → Check and package → Run workflow**. Select **main** and enter the exact numeric version without `v`. Confirm the run SHA matches the commit you reviewed. A version mismatch, missing notes or a different branch stops packaging.
+
+Packaging waits only for the CLI checks, not the desktop job. If `mallee-desktop` fails to build or package on either Linux platform, the CLI still ships: the draft leaves out the desktop packages for both platforms and its notes end with a line saying so. Check the desktop job and the package logs, then decide whether to publish without the app or fix it and package again.
 
 The [workflow](.github/workflows/check.yml) uses [GitHub-hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners), [checkout](https://github.com/actions/checkout/releases/tag/v7.0.1) and [upload-artifact](https://github.com/actions/upload-artifact/releases/tag/v7.0.2). Cargo uses the crates.io dependencies pinned in `Cargo.lock`. Checks use Ubuntu's `tmux` and `lsof`. Linux builds use the target standard library from Rust via rustup and Ubuntu's `musl-tools binutils dpkg-dev rpm rpm2cpio cpio`, and the desktop app's glibc build uses the packages in `linux/desktop-build-deps`. macOS builds use the runners' native toolchains. No signing secrets are required.
 
@@ -22,7 +26,7 @@ Extract the contents of all four job archives into one empty directory. Keep the
 python3 tests/release_assets.py /path/to/extracted-assets
 ```
 
-Expect **twelve files plus twelve matching `.sha256` files**.
+Expect **twelve files plus twelve matching `.sha256` files**. If the draft left the desktop app out, expect eight plus eight and add `--without-desktop`.
 
 | Platform | Standalone executable | Extra packages |
 | --- | --- | --- |
@@ -38,6 +42,6 @@ Expect **twelve files plus twelve matching `.sha256` files**.
 
 ## 4. Publish only after approval
 
-In GitHub Releases, draft **Mallee 0.1.0** with tag `v0.1.0` targeting the exact tested SHA. Paste [the release notes](docs/releases/v0.1.0.md) and attach all 24 individual files with their original names. Check the draft and publish as the latest stable release only when approved. Keep published versions immutable.
+In GitHub Releases, draft **Mallee 0.1.0** with tag `v0.1.0` targeting the exact tested SHA. Paste [the release notes](docs/releases/v0.1.0.md) and attach all 24 individual files (16 without the desktop app) with their original names. Check the draft and publish as the latest stable release only when approved. Keep published versions immutable.
 
 From a fresh download, verify the checksums and compare the GitHub asset digests with the reviewed files. Run `mallee update --check` and confirm it reports the intended tag. The updater reads the latest stable release and requires GitHub's SHA-256 digest for the chosen asset. If a published build is wrong, prepare a higher patch version and repeat the checks.
