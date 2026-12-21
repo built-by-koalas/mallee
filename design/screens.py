@@ -5,22 +5,23 @@ claude writes them. Nothing of yours is read or shown.
   python3 design/screens.py target/debug/mallee [scene …]    # all scenes, or the ones named
 
 Writes docs/screens/<scene>.png. Needs tmux, git, python3 with Pillow.
-Set MALLEE_SCREENS_DIR to a short parent path for each run's temporary folder (default /tmp).
+Set MALLEE_SCREENS_DIR to a short parent path for each run's temporary folder (default /tmp),
+MALLEE_SCREENS_SIZE to COLSxROWS (default 116x44) and MALLEE_SCREENS_OUT to another folder for the PNGs.
 """
 from __future__ import annotations
 
-import json, os, re, shutil, subprocess, sys, tempfile, time
+import json, os, re, shlex, shutil, subprocess, sys, tempfile, time, unicodedata
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 BIN = str(Path(sys.argv[1]).resolve())
 ONLY = sys.argv[2:]
-OUT = Path("docs/screens").resolve()
+OUT = Path(os.getenv("MALLEE_SCREENS_OUT") or "docs/screens").resolve()
 TEMP = tempfile.TemporaryDirectory(prefix="mallee-screens-", dir=os.getenv("MALLEE_SCREENS_DIR") or "/tmp")
 ROOT = Path(TEMP.name).resolve()
 HOME = ROOT / "home"
 SHOP = HOME / "code/shop"
-COLS, ROWS = 116, 44
+COLS, ROWS = map(int, (os.getenv("MALLEE_SCREENS_SIZE") or "116x44").split("x"))
 
 # ---------------------------------------------------------------- the made-up home
 
@@ -154,6 +155,9 @@ exec sleep 100000
         .tool("Bash", {"command": "mallee worktree new fix-empty-search --with claude --say 'make an empty search return nothing, and test it'", "description": "A worktree for the fix"}, str(HOME / "code/sydney"))
         .tool("Bash", {"command": "mallee sub start codex --worktree results-page 'add src/results.js that renders search results as text, with a test'", "description": "Codex drafts the results page"}, "s2 · codex · ~/code/perth")
         .tool("Bash", {"command": "mallee sub wait s2 --timeout 540", "description": "Wait for codex"}, "s2 codex replied: Added src/results.js and test/results.test.js; npm test passes (3 tests).")
+        .tool("Agent", {"description": "Check how the cart counts items", "subagent_type": "Explore", "prompt": "Read src/cart.js and say how items are counted."},
+              "count() sums each item's qty; total() multiplies price by qty. Neither checks for a negative qty.")
+        .you("[mallee] what your subs came to, while you were at rest:\n\n[s2] results-page codex replied:\nAdded src/results.js and test/results.test.js; npm test passes (3 tests).\n\n[s3] search-docs agy asks:\nShould the README show the empty-query rule?\nanswer it (about its task): mallee sub answer s3 <number>\n\n[s4] cart-check grok ended: it stopped before finishing")
         .says("Both are done:\n\n- **sydney** (`fix-empty-search`): claude made an empty query return nothing and added a test. 2 tests pass.\n- **perth** (`results-page`): codex added `src/results.js` and its test. 3 tests pass.\n\nReview each with **Ctrl+Z W**, open the worktree, then **Ctrl+R**. Nothing is pushed.")
         .took(212000).write())
 
@@ -170,12 +174,40 @@ def env():
 def tmux(*args):
     return subprocess.run(["tmux", "-S", str(SOCK), "-f", "/dev/null", *args], env=env(), text=True, capture_output=True, check=True).stdout
 
+# The agents' logos: mallee draws them (kitty's graphics) only with a kitty in front of its tmux. With
+# MALLEE_SCREENS_LOGOS=1 a stand-in kitty client is attached, what mallee sends is kept (pipe-pane), and the
+# pictures are painted over their placeholder cells.
+LOGOS = os.getenv("MALLEE_SCREENS_LOGOS") == "1"
+
 class Screen:
     def __init__(self, cwd: Path, *args: str, start="here"):
         self.name = f"s{int(time.time() * 1000) % 10**8}"
-        tmux("new-session", "-d", "-s", self.name, "-x", str(COLS), "-y", str(ROWS), "-c", str(cwd),
-             "env", *(f"{k}={v}" for k, v in env().items()), f"MALLEE_START={start}", BIN, *args)
+        self.stream = ROOT / f"{self.name}.out"
+        run = ["env", *(f"{k}={v}" for k, v in env().items()), f"MALLEE_START={start}", BIN, *args]
+        # with logos, the stand-in kitty is in front before mallee starts, so its first frame draws them
+        tmux("new-session", "-d", "-s", self.name, "-x", str(COLS), "-y", str(ROWS), "-c", str(cwd), *(["sleep", "1000"] if LOGOS else run))
         tmux("set-option", "-s", "escape-time", "0")
+        self.client = None
+        if LOGOS:
+            import pty, threading
+            tmux("set-option", "-g", "allow-passthrough", "on")
+            tmux("set-option", "-g", "window-size", "manual")
+            tmux("pipe-pane", "-t", self.name, f"cat >> {shlex.quote(str(self.stream))}")
+            master, slave = pty.openpty()
+            self.client = subprocess.Popen(["tmux", "-S", str(SOCK), "attach", "-t", self.name], stdin=slave, stdout=slave, stderr=slave,
+                                           env={**env(), "TERM": "xterm-kitty",
+                                                "TERMINFO_DIRS": ":".join(filter(None, [os.getenv("TERMINFO"), str(Path.home() / ".terminfo"), os.getenv("TERMINFO_DIRS", "")]))}, start_new_session=True,
+                                           preexec_fn=lambda: __import__("fcntl").ioctl(0, __import__("termios").TIOCSCTTY, 0))
+            os.close(slave)
+            self.master = master
+            def drain():
+                try:
+                    while os.read(master, 65536): pass
+                except OSError: pass
+            threading.Thread(target=drain, daemon=True).start()
+            tmux("resize-window", "-t", self.name, "-x", str(COLS), "-y", str(ROWS))
+            time.sleep(.5)
+            tmux("respawn-pane", "-k", "-t", self.name, "-c", str(cwd), *run)
 
     def text(self):
         return tmux("capture-pane", "-pt", self.name)
@@ -199,11 +231,28 @@ class Screen:
     def shot(self, scene):
         # the made-up home as a person's home would read, where mallee prints a whole path
         text = tmux("capture-pane", "-e", "-pt", self.name).replace(str(HOME), "/Users/sam")
-        draw(text, OUT / f"{scene}.png")
+        draw(text, OUT / f"{scene}.png", pictures(self.stream) if LOGOS else {})
         print("  ", scene)
 
     def close(self):
+        if self.client:
+            self.client.kill(); self.client.wait(); os.close(self.master)
         tmux("kill-session", "-t", self.name)
+
+def pictures(stream: Path) -> dict:
+    """The PNGs mallee sent through tmux, by their id: kitty's escapes, each ESC doubled inside tmux's passthrough."""
+    import base64, io
+    raw = stream.read_bytes().decode("latin-1").replace("\x1b\x1b", "\x1b") if stream.exists() else ""
+    out, cur, parts = {}, None, []
+    for head, data in re.findall(r"\x1b_G([^;]*);([A-Za-z0-9+/=]*)\x1b\\", raw):
+        keys = dict(kv.split("=", 1) for kv in head.split(",") if "=" in kv)
+        if keys.get("i", "").isdigit(): cur, parts = int(keys["i"]), []
+        parts.append(data)
+        if keys.get("m", "0") == "0" and cur is not None:
+            try: out[cur] = Image.open(io.BytesIO(base64.b64decode("".join(parts)))).convert("RGBA")
+            except Exception: pass
+            cur, parts = None, []
+    return out
 
 # ---------------------------------------------------------------- drawing a captured screen
 
@@ -225,7 +274,11 @@ def colour(n):
         n -= 16; v = [0, 95, 135, 175, 215, 255]; return (v[n // 36], v[n // 6 % 6], v[n % 6])
     g = 8 + (n - 232) * 10; return (g, g, g)
 
-def draw(text, path):
+MARKS = "\u0305\u030D\u030E\u0310\u0312\u033D\u033E\u033F"
+PLACEHOLDER = "\U0010EEEE"
+
+def draw(text, path, pics=None):
+    pics = pics or {}
     lines = text.rstrip("\n").split("\n")[:ROWS]
     img = Image.new("RGB", (COLS * CW, ROWS * CH), BG); d = ImageDraw.Draw(img)
     for y, line in enumerate(lines):
@@ -258,7 +311,24 @@ def draw(text, path):
                         else: bg = col
                     i += 1
                 continue
-            for ch in tok:
+            chars = list(tok); k = 0
+            while k < len(chars):
+                ch = chars[k]; k += 1
+                if ch == PLACEHOLDER:
+                    marks = []
+                    while k < len(chars) and chars[k] in MARKS: marks.append(MARKS.index(chars[k])); k += 1
+                    pid = fg[0] << 16 | fg[1] << 8 | fg[2] if isinstance(fg, tuple) else -1
+                    col = marks[1] if len(marks) > 1 else 0
+                    pic = pics.get(pid)
+                    if bg: d.rectangle((x * CW, y * CH, x * CW + CW - 1, y * CH + CH - 1), fill=bg)
+                    # ponytail: agent logos only (2x1 cells, the first 8 columns' marks); a picture of more
+                    # rows or columns (a review's screenshot) is left blank, as is a placeholder past col 1
+                    if pic and col < 2:
+                        half = pic.resize((2 * CW, CH)).crop((col * CW, 0, (col + 1) * CW, CH))
+                        img.paste(half, (x * CW, y * CH), half)
+                    x += 1
+                    continue
+                if unicodedata.combining(ch): continue
                 f, b = (bg or BG, fg) if rev else (fg, bg)
                 if dim: f = tuple((a + c2) // 2 for a, c2 in zip(f, b or BG))
                 X, Y = x * CW, y * CH
@@ -324,7 +394,7 @@ def review():
 
 @scene
 def koala():
-    s = Screen(HOME / "config/mallee/agent", "claude", "--thread", "k0a1a000-orchestrate"); s.wait("Nothing is pushed"); s.shot("koala"); return s
+    s = Screen(HOME / "config/mallee/agent", "claude", "--thread", "k0a1a000-orchestrate"); s.wait("Both are done"); s.shot("koala"); return s
 
 @scene
 def chat():

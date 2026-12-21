@@ -23,6 +23,7 @@ pub mod hc;
 pub mod herdr;
 pub mod hooks;
 pub mod mcp;
+pub mod icons;
 pub mod impact;
 pub mod job;
 pub mod jobs;
