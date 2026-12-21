@@ -6,7 +6,8 @@ use mallee::{
     notes,
     review::{Add, Open, Reviews},
 };
-use std::{fs, process::Command};
+use std::{collections::HashSet, fs, process::Command};
+use crate::review::tests::{fixture, heading, open};
 
 fn click(cx: &mut VisualTestContext, id: &'static str) {
     let bounds = cx.debug_bounds(id).unwrap_or_else(|| panic!("missing {id}"));
@@ -115,3 +116,41 @@ fn open_filter_browse_and_switch_checkout() {
     assert!(cx.debug_bounds("checkout-panel").is_none());
     fs::remove_dir_all(top).unwrap();
 }
+
+#[test]
+fn a_stop_clicked_in_the_panel_opens_the_review_there() {
+    let f = fixture("panel");
+    let mut app = TestAppContext::single();
+    let (shell, view, cx) = open(&f, &mut app);
+    click(cx, "panel-toggle");
+    click(cx, "panel-Review");
+    let panel = shell.read_with(cx, |s, _| s.panel.clone().unwrap());
+    panel.read_with(cx, |p, _| {
+        assert_eq!(p.stops, 3);
+        assert_eq!(p.walk, Some((0, HashSet::new())));
+        assert!(matches!(&p.entries[3], Entry::Heading { text, by } if text == "First pass" && by == "claude"));
+    });
+    // Another tab in front: the click brings the review back, at that stop.
+    shell.update(cx, |s, cx| s.open_tab(Tab::Note("plan".into()), cx));
+    click(cx, "panel-row-2");
+    assert_eq!(shell.read_with(cx, |s, _| s.active_tab().cloned()), Some(Tab::Review));
+    assert_eq!(heading(&view, cx), (2, "Replay a plan switch".into()));
+    panel.read_with(cx, |p, _| assert_eq!(p.walk, Some((2, HashSet::from([0])))));
+    // Another review picked in the tab is not the panel's path; closing the tab leaves no place on it.
+    view.update(cx, |v, cx| {
+        v.slug = Some(f.slug.clone());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    panel.read_with(cx, |p, _| assert_eq!(p.walk, None));
+    view.update(cx, |v, cx| {
+        v.slug = None;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    panel.read_with(cx, |p, _| assert!(p.walk.is_some()));
+    shell.update(cx, |s, cx| s.close_tab(cx));
+    cx.run_until_parked();
+    panel.read_with(cx, |p, _| assert_eq!(p.walk, None));
+}
+

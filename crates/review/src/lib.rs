@@ -326,6 +326,61 @@ pub fn binary(line: &str) -> bool {
     line.chars().any(|c| c == '\u{FFFD}' || (c.is_control() && c != '\t'))
 }
 
+/// Unchanged rows kept beside a change; a longer run of them is folded.
+const CONTEXT: usize = 3;
+/// The fewest rows worth folding.
+const FOLD_MIN: usize = 4;
+
+/// The runs of a file's rows that fold: unchanged rows with nothing said of them, beyond the CONTEXT
+/// rows next to a change, unless opened (by the row they start at) or all are.
+pub fn folds(rows: &[Row], open: &std::collections::HashSet<usize>, all: bool) -> Vec<(usize, usize)> {
+    if all {
+        return vec![];
+    }
+    let quiet = |r: &Row| r.kind == "context" && r.threads.is_empty();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < rows.len() {
+        if !quiet(&rows[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < rows.len() && quiet(&rows[i]) {
+            i += 1;
+        }
+        let a = if start == 0 { 0 } else { start + CONTEXT };
+        let b = if i == rows.len() { i } else { i.saturating_sub(CONTEXT) };
+        if b >= a + FOLD_MIN && !open.contains(&a) {
+            out.push((a, b));
+        }
+    }
+    out
+}
+
+/// Side by side, the row each row faces: a change's k-th removed line and its k-th added one, both ways.
+pub fn pairs(rows: &[Row]) -> Vec<Option<usize>> {
+    let mut out = vec![None; rows.len()];
+    let mut i = 0;
+    while i < rows.len() {
+        let d = i;
+        while i < rows.len() && rows[i].kind == "del" {
+            i += 1;
+        }
+        let a = i;
+        while i < rows.len() && rows[i].kind == "add" {
+            i += 1;
+        }
+        for k in 0..(a - d).min(i - a) {
+            (out[d + k], out[a + k]) = (Some(a + k), Some(d + k));
+        }
+        if i == d {
+            i += 1;
+        }
+    }
+    out
+}
+
 /// A review kept in this repository, as `mallee review list` gives it.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
@@ -736,4 +791,17 @@ impl Reviews {
         })
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_changes_removed_lines_face_its_added_ones_in_order() {
+        let row = |kind: &str| Row { kind: kind.into(), ..Default::default() };
+        // context, two removed for three added, context, one removed alone
+        let rows: Vec<Row> = ["context", "del", "del", "add", "add", "add", "context", "del"].map(row).to_vec();
+        assert_eq!(pairs(&rows), [None, Some(3), Some(4), Some(1), Some(2), None, None, None]);
+    }
 }

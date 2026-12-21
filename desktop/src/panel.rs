@@ -28,6 +28,9 @@ pub(super) struct Panel {
     entries: Vec<Entry>,
     marks: HashMap<PathBuf, Change>,
     open: u64,
+    stops: usize,
+    /// The Review tab's stop and the stops passed, when it is open.
+    walk: Option<(usize, HashSet<usize>)>,
     visible: Vec<usize>,
     selected: Option<Entry>,
     scroll: UniformListScrollHandle,
@@ -39,6 +42,10 @@ pub(super) struct Panel {
 }
 
 impl EventEmitter<Tab> for Panel {}
+
+/// A stop on the reading path was clicked: the Review tab goes to it.
+pub(crate) struct Step(pub usize);
+impl EventEmitter<Step> for Panel {}
 
 impl Panel {
     pub(super) fn new(cx: &Context<Self>) -> Self {
@@ -54,6 +61,8 @@ impl Panel {
             entries: vec![],
             marks: HashMap::new(),
             open: 0,
+            stops: 0,
+            walk: None,
             visible: vec![],
             selected: None,
             scroll: UniformListScrollHandle::default(),
@@ -110,7 +119,7 @@ impl Panel {
             this.update(cx, |panel, cx| {
                 (panel.read, panel.loaded, panel.error) = (None, true, None);
                 let listing = result.map_err(|error| panel.error = Some(error)).unwrap_or_default();
-                (panel.entries, panel.marks, panel.open) = (listing.entries, listing.marks, listing.open);
+                (panel.entries, panel.marks, panel.open, panel.stops) = (listing.entries, listing.marks, listing.open, listing.stops);
                 panel.visible = model::filter(&panel.entries, &panel.query);
                 cx.notify();
             }).ok();
@@ -120,6 +129,9 @@ impl Panel {
     fn open(&mut self, entry: Entry, cx: &mut Context<Self>) {
         if let Entry::Folder(path, _) = entry {
             return self.toggle(path, cx);
+        }
+        if let Entry::Stop { n, .. } = entry {
+            return cx.emit(Step(n));
         }
         let Some(tab) = self.tree.as_ref().and_then(|t| entry.tab(Path::new(&t.path))) else { return };
         self.selected = Some(entry);
@@ -155,6 +167,13 @@ impl Panel {
                 cx.notify();
             }).ok();
         }).detach();
+    }
+
+    fn set_walk(&mut self, walk: Option<(usize, HashSet<usize>)>, cx: &mut Context<Self>) {
+        if self.walk != walk {
+            self.walk = walk;
+            cx.notify();
+        }
     }
 
     #[cfg(all(debug_assertions, feature = "proof"))]
@@ -315,12 +334,32 @@ impl Shell {
             String::new()
         };
         panel.update(cx, |panel, cx| panel.sync(tree, checkout, cx));
+        self.sync_walk(cx);
+    }
+
+    /// The panel's reading path follows the Review tab's stop.
+    pub(super) fn sync_walk(&self, cx: &mut Context<Self>) {
+        let Some(panel) = &self.panel else { return };
+        let walk = self.current_tabs().and_then(|t| t.review.as_ref()).and_then(|(_, view)| view.read(cx).walk());
+        panel.update(cx, |panel, cx| panel.set_walk(walk, cx));
+    }
+
+    /// The review changed here: Review reads it again.
+    pub(super) fn reread_panel(&self, cx: &mut Context<Self>) {
+        if let Some(panel) = &self.panel {
+            panel.update(cx, |panel, cx| {
+                if panel.section == Section::Review {
+                    panel.refresh(cx);
+                }
+            });
+        }
     }
 
     pub(super) fn toggle_panel(&mut self, cx: &mut Context<Self>) {
         if self.panel.take().is_none() {
             let panel = cx.new(|cx| Panel::new(cx));
             cx.subscribe(&panel, |shell, _, tab: &Tab, cx| shell.open_tab(tab.clone(), cx)).detach();
+            cx.subscribe(&panel, |shell, _, step: &Step, cx| shell.open_review(Some(step.0), cx)).detach();
             self.panel = Some(panel);
             self.sync_panel(cx);
         }

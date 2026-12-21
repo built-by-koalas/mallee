@@ -127,6 +127,17 @@ fn keyboard_to_private_agent() {
     fs::write(&file, format!("{}\n{}\n", user("Start"), user(r"hi\nab"))).unwrap();
     tick(cx);
     doc.read_with(cx, |v, _| assert!(v.compose.pending.is_empty()));
+    // A review's reply goes out through this composer, hears that it went, and leaves this draft alone.
+    cx.simulate_input("mine");
+    let outcome = doc.update(cx, |v, cx| v.say("review".into(), cx)).unwrap();
+    tick(cx);
+    expect("parent", b"hi\rab\rreview\r");
+    assert_eq!(outcome.try_recv(), Ok(Ok(())));
+    doc.read_with(cx, |v, _| assert_eq!(v.compose.draft.buf.text, "mine"));
+    fs::write(&file, format!("{}\n{}\n{}\n", user("Start"), user(r"hi\nab"), user("review"))).unwrap();
+    tick(cx);
+    doc.read_with(cx, |v, _| assert!(v.compose.pending.is_empty()));
+    cx.simulate_keystrokes("cmd-a backspace");
     let show = |p: &Pane, state: &str| {
         mux::tag(&p.id, "state", if state == "draft" { "done" } else { state });
         mux::tag(&p.id, "permission", "one");
@@ -164,7 +175,7 @@ fn keyboard_to_private_agent() {
     tick(cx);
     cx.simulate_keystrokes("enter");
     assert!(received("tests").is_empty());
-    assert_eq!(received("parent"), b"hi\rab\r");
+    assert_eq!(received("parent"), b"hi\rab\rreview\r");
     doc.read_with(cx, |v, _| assert_eq!(v.compose.draft.buf.text, "unfinished"));
     cx.simulate_keystrokes("tab cmd-a backspace");
 
@@ -172,9 +183,9 @@ fn keyboard_to_private_agent() {
     tick(cx);
     cx.simulate_keystrokes("2");
     doc.read_with(cx, |v, _| assert!(v.compose.stage.selected(2)));
-    assert_eq!(received("parent"), b"hi\rab\r");
+    assert_eq!(received("parent"), b"hi\rab\rreview\r");
     click(cx, "send-answer");
-    expect("parent", b"hi\rab\r2\r");
+    expect("parent", b"hi\rab\rreview\r2\r");
     assert!(cx.debug_bounds("working").is_none());
     show(parent, "busy");
     tick(cx);
@@ -184,7 +195,7 @@ fn keyboard_to_private_agent() {
     cx.simulate_keystrokes("escape");
     tick(cx);
     cx.simulate_keystrokes("escape");
-    expect("parent", b"hi\rab\r2\r\x03");
+    expect("parent", b"hi\rab\rreview\r2\r\x03");
     show(parent, "done");
     show(child, "asks");
     tick(cx);
@@ -205,7 +216,7 @@ fn keyboard_to_private_agent() {
     assert_eq!(received("tests"), b"2\r");
     click(cx, "send-answer");
     expect("tests", b"2\r2\r");
-    assert_eq!(received("parent"), b"hi\rab\r2\r\x03");
+    assert_eq!(received("parent"), b"hi\rab\rreview\r2\r\x03");
     show(child, "done");
     show(parent, "asks");
     tick(cx);
@@ -213,19 +224,19 @@ fn keyboard_to_private_agent() {
     mux::tag(&parent.id, "permission", "another");
     click(cx, "send-answer");
     doc.read_with(cx, |v, _| assert!(v.compose.notice.as_ref().unwrap().0.contains("changed")));
-    assert_eq!(received("parent"), b"hi\rab\r2\r\x03");
+    assert_eq!(received("parent"), b"hi\rab\rreview\r2\r\x03");
     tick(cx);
     click(cx, "answer-3");
     cx.simulate_keystrokes("y e s");
-    assert_eq!(received("parent"), b"hi\rab\r2\r\x03");
+    assert_eq!(received("parent"), b"hi\rab\rreview\r2\r\x03");
     click(cx, "send-answer");
-    expect("parent", b"hi\rab\r2\r\x033yes\r");
+    expect("parent", b"hi\rab\rreview\r2\r\x033yes\r");
 
     show(parent, "busy");
     show(child, "asks");
     tick(cx);
     click(cx, "send-or-stop");
-    expect("parent", b"hi\rab\r2\r\x033yes\r\x03");
+    expect("parent", b"hi\rab\rreview\r2\r\x033yes\r\x03");
     assert_eq!(received("tests"), b"2\r2\r");
     show(child, "done");
     show(parent, "draft");
@@ -242,7 +253,7 @@ fn keyboard_to_private_agent() {
     show(parent, "done");
     tick(cx);
     click(cx, "send-or-stop");
-    expect("parent", b"hi\rab\r2\r\x033yes\r\x03next\r");
+    expect("parent", b"hi\rab\rreview\r2\r\x033yes\r\x03next\r");
 
     show(child, "asks");
     tick(cx);
@@ -259,7 +270,7 @@ fn keyboard_to_private_agent() {
     click(cx, "send-answer");
     doc.read_with(cx, |v, _| assert!(v.compose.notice.as_ref().unwrap().0.contains("offline")));
     assert_eq!(received("tests"), b"2\r2\r");
-    assert_eq!(received("parent"), b"hi\rab\r2\r\x033yes\r\x03next\r");
+    assert_eq!(received("parent"), b"hi\rab\rreview\r2\r\x033yes\r\x03next\r");
 
     let mut conv = thread.head.conv;
     conv.id = "dormant".into();
@@ -344,7 +355,7 @@ fn keyboard_to_private_agent() {
     // The agent replaces the chat field with a question as soon as it sees the paste.
     let error = mux::say(&parent.id, "claude", "yes!").unwrap_err();
     assert!(error.contains("already be in Terminal"), "{error}");
-    let paste_only = b"hi\rab\r2\r\x033yes\r\x03next\ryes!";
+    let paste_only = b"hi\rab\rreview\r2\r\x033yes\r\x03next\ryes!";
     assert_eq!(received("parent"), paste_only);
 
     // A new request can reuse every word and even highlight the requested option.

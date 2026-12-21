@@ -16,6 +16,8 @@ pub(crate) enum Tab {
     Job(String),
     /// A note by its name. The right sidebar's Notes opens these.
     Note(String),
+    /// The checkout's review, read along its path.
+    Review,
 }
 
 impl EventEmitter<Tab> for ThreadView {}
@@ -46,6 +48,7 @@ impl Tab {
             Self::Shell(1) => "shell".into(),
             Self::Shell(n) => format!("shell {n}"),
             Self::Job(name) | Self::Note(name) => name.clone(),
+            Self::Review => "Review".into(),
         }
     }
 }
@@ -58,6 +61,8 @@ pub(super) struct Tabs {
     layout: Option<(gpui::Pixels, bool)>,
     /// Open file and diff tabs keep reading their file, and their place, while another tab is shown.
     sources: HashMap<Tab, (String, Entity<source::Source>)>,
+    /// The Review tab's view and the checkout it reads.
+    pub review: Option<(String, Entity<crate::review::ReviewView>)>,
     /// Open shells and job screens; a shell lives until its tab closes.
     pub terminals: HashMap<Tab, Entity<TerminalView>>,
     /// While `.1`, a terminal, is the active tab, `.0` is shown beside it (None is the thread).
@@ -115,6 +120,9 @@ impl Tabs {
             let tab = self.other.remove(i);
             self.sources.remove(&tab);
             self.terminals.remove(&tab);
+            if tab == Tab::Review {
+                self.review = None;
+            }
             if self.split.as_ref().is_some_and(|(with, of)| of == &tab || with.as_ref() == Some(&tab)) {
                 self.split = None;
             }
@@ -211,6 +219,13 @@ impl Shell {
             self.terminal(&tab, cx);
         }
         self.sync_terminals(cx);
+        // The Review tab shown again reads the review again: it may have changed outside.
+        if self.active_tab() == Some(&Tab::Review)
+            && let Some((_, view)) = self.current_tabs().and_then(|t| t.review.clone())
+        {
+            view.update(cx, |v, cx| v.refresh(cx));
+        }
+        self.sync_walk(cx);
         if self.active_tab().is_none()
             && let Some(doc) = &self.document
         {
@@ -275,6 +290,10 @@ impl Shell {
                 Some(view) => pane.flex().child(view),
                 None if matches!(tab, Tab::Job(_)) => message(pane, "This job has no run in this checkout.", cx),
                 None => message(pane, "No checkout to open a shell in.", cx),
+            },
+            Tab::Review => match self.review_view(None, cx) {
+                Some(view) => pane.flex().child(view),
+                None => message(pane, "No local checkout for this thread.", cx),
             },
             Tab::Note(_) => pane
                 .flex()

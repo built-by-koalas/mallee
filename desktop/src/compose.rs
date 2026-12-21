@@ -63,6 +63,13 @@ impl Compose {
         }
     }
 
+    /// Who a message from here reaches, as "claude on fedora".
+    pub fn recipient(&self) -> String {
+        let machine = self.pane.as_ref().map_or("", |p| p.machine.as_str());
+        let machine = if machine.is_empty() { crate::bars::this_host() } else { machine };
+        format!("{} on {machine}", self.head.agent)
+    }
+
     pub fn asking(&self) -> bool {
         self.open.is_some()
     }
@@ -277,7 +284,7 @@ impl ThreadView {
 
     pub(crate) fn stop(&mut self, cx: &mut Context<Self>) {
         if self.compose.working() {
-            self.dispatch(Action::Stop, cx);
+            self.dispatch(Action::Stop, None, cx);
         }
     }
 
@@ -305,10 +312,27 @@ impl ThreadView {
             }
             Action::Say(text.clone())
         };
-        self.dispatch(action, cx);
+        if matches!(action, Action::Say(_)) {
+            self.compose.draft = Input::default();
+        }
+        self.dispatch(action, None, cx);
     }
 
-    fn dispatch(&mut self, action: Action, cx: &mut Context<Self>) {
+    /// Words written elsewhere (a review's reply) sent to this thread's agent, as the composer sends its own.
+    /// The delivery's outcome arrives on the channel; a failure stays with the sender, never in this draft.
+    /// None while it can take none: it is sending, asking, waiting or replaced.
+    pub(crate) fn say(&mut self, text: String, cx: &mut Context<Self>) -> Option<async_channel::Receiver<Result<(), String>>> {
+        let c = &self.compose;
+        if c.replaced || c.sending || c.awaiting_advance.is_some() || c.asking() || c.state == State::Waiting {
+            return None;
+        }
+        let (tell, outcome) = async_channel::bounded(1);
+        self.dispatch(Action::Say(text), Some(tell), cx);
+        Some(outcome)
+    }
+
+    /// `tell`, when given, hears how the delivery ended, and a failed message is its sender's to keep.
+    fn dispatch(&mut self, action: Action, tell: Option<async_channel::Sender<Result<(), String>>>, cx: &mut Context<Self>) {
         if self.compose.replaced || self.compose.sending {
             return;
         }
@@ -321,7 +345,6 @@ impl ThreadView {
             let words = gpui::SharedString::from(text.clone());
             self.compose.pending.push(words.clone());
             sent = Some(words);
-            self.compose.draft = Input::default();
             if pane.is_none() {
                 self.notice(format!("Taking it up with {}…", head.agent), cx);
             }
@@ -335,6 +358,9 @@ impl ThreadView {
         });
         cx.spawn(async move |this, cx| {
             let (pane, session, result) = task.await;
+            if let Some(tell) = &tell {
+                tell.try_send(result.clone()).ok();
+            }
             this.update(cx, |this, cx| {
                 let c = &mut this.compose;
                 c.sending = false;
@@ -369,6 +395,13 @@ impl ThreadView {
                                 })
                                 .ok();
                             }));
+                        }
+                    }
+                    Err(_) if tell.is_some() => {
+                        if let Some(sent) = sent
+                            && let Some(i) = c.pending.iter().rposition(|text| text == &sent)
+                        {
+                            c.pending.remove(i);
                         }
                     }
                     Err(why) => {

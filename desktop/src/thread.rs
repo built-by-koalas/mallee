@@ -388,7 +388,7 @@ pub struct ThreadView {
     toggled: HashSet<(u64, Detail)>,
     children: BTreeMap<String, Child>,
     pub(crate) mono: &'static str,
-    initial: SharedString,
+    pub(crate) initial: SharedString,
     pub(crate) loaded: bool,
     follow: Option<Task<()>>,
 }
