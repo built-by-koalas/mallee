@@ -1138,8 +1138,9 @@ impl ThreadView {
                 }
                 match &sub.state {
                     SubState::Asks(questions) => {
-                        for q in questions.iter().filter(|q| !self.compose.matches_question(&q.text)) {
-                            details = details.child(self.question(q, name, true, theme));
+                        for q in questions.iter().filter(|q| !self.compose.shows_question(Some(&sub.name), &q.text)) {
+                            // The sub line says it still asks; the parent's state says nothing about it.
+                            details = details.child(self.question(q, name, Some(true), theme));
                         }
                     }
                     SubState::Replied(words) if !words.is_empty() => {
@@ -1234,9 +1235,11 @@ impl ThreadView {
             )
     }
 
-    fn question(&self, t: &Turn, agent: &str, pending: bool, theme: &Theme) -> Div {
+    /// `waiting`: None once later turns follow the question, else whether its owner still waits on it.
+    fn question(&self, t: &Turn, agent: &str, waiting: Option<bool>, theme: &Theme) -> Div {
         let answered = !t.answer.is_empty();
-        let waiting = pending && self.compose.state == mallee::sub::State::Waiting && !self.compose.asking();
+        let pending = waiting.is_some();
+        let waiting = waiting == Some(true);
         let (mark, color, status) = if answered {
             ("✓", theme.tint_t, "answered".to_owned())
         } else if waiting {
@@ -1389,10 +1392,12 @@ impl ThreadView {
                 let pending = self.doc.entries[block.range.end..]
                     .iter()
                     .all(|e| matches!(e.turn.kind.as_str(), "question" | "answer" | "took"));
-                if pending && t.answer.is_empty() && self.compose.matches_question(&t.text) {
+                if pending && t.answer.is_empty() && self.compose.shows_question(None, &t.text) {
                     div()
                 } else {
-                    self.question(t, entry.agent, pending, theme)
+                    let c = &self.compose;
+                    let waiting = c.state == mallee::sub::State::Waiting && !c.asking();
+                    self.question(t, entry.agent, pending.then_some(waiting), theme)
                 }
             }
             Kind::Image => picture(self.cwd.join(&t.text), theme).mb(px(14.)),

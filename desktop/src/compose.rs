@@ -106,8 +106,18 @@ impl Compose {
         if self.stage.writing { &mut self.words } else { &mut self.draft }
     }
 
-    pub fn matches_question(&self, text: &str) -> bool {
-        self.open.as_ref().is_some_and(|q| q.question.asks.text.trim() == text.trim())
+    /// The composer shows this question: same owner (the thread's agent, or the named sub) and text.
+    pub fn shows_question(&self, sub: Option<&str>, text: &str) -> bool {
+        self.open.as_ref().is_some_and(|q| {
+            let owner = match sub {
+                None => q.pane.parent.is_empty(),
+                Some(name) => {
+                    !q.pane.parent.is_empty()
+                        && (q.pane.id == mallee::mux::pane_of(name) || (!q.pane.name.is_empty() && q.pane.name == name))
+                }
+            };
+            owner && q.question.asks.text.trim() == text.trim()
+        })
     }
 
     pub fn received<'a>(&mut self, turns: impl Iterator<Item = &'a mallee::readers::Turn>) {

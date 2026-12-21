@@ -400,3 +400,31 @@ fn check_draft_owner(thread: &Thread, parent: &Pane, child: &Pane) {
     tick(cx);
     assert_eq!(draft(cx), "for original");
 }
+
+#[test]
+fn the_composer_hides_only_the_question_it_shows() {
+    let mut app = TestAppContext::single();
+    app.set_global(Theme::dark());
+    let (doc, cx) = app.add_window_view(|_, cx| ThreadView::new(Conversation::default(), cx));
+    let open = |pane: Pane| Open {
+        pane: Arc::new(pane),
+        question: mallee::sub::Question {
+            asks: mallee::types::Asks { text: "Which suite?".into(), ..Default::default() },
+            request: None,
+            custom: false,
+        },
+    };
+    let sub = Pane { id: "%5".into(), parent: "%1".into(), name: "relay-tests".into(), ..Default::default() };
+    doc.update(cx, |v, _| {
+        v.compose.open = Some(open(sub));
+        let c = &v.compose;
+        assert!(c.shows_question(Some("relay-tests"), "Which suite?"));
+        assert!(c.shows_question(Some("s5"), "Which suite?"));
+        assert!(!c.shows_question(Some("docs-tests"), "Which suite?"));
+        assert!(!c.shows_question(None, "Which suite?"));
+        assert!(!c.shows_question(Some("relay-tests"), "Which branch?"));
+        v.compose.open = Some(open(Pane { id: "%1".into(), ..Default::default() }));
+        assert!(v.compose.shows_question(None, "Which suite?"));
+        assert!(!v.compose.shows_question(Some("relay-tests"), "Which suite?"));
+    });
+}
