@@ -198,3 +198,40 @@ fn a_click_on_the_scrim_over_a_sidebar_row_only_dismisses() {
         assert_eq!(s.selected, Some(ThreadKey::Pane("%1".into())));
     });
 }
+
+#[test]
+fn tab_moves_the_pick_and_window_keys_stay_behind_an_open_palette() {
+    let mut app = TestAppContext::single();
+    app.update(|cx| {
+        cx.bind_keys([
+            KeyBinding::new("tab", crate::Next, None),
+            KeyBinding::new("shift-tab", crate::Previous, None),
+            KeyBinding::new("cmd-w", crate::Close, None),
+            KeyBinding::new("cmd-alt-b", crate::TogglePanel, None),
+            KeyBinding::new("ctrl-`", crate::ToggleShell, None),
+        ]);
+        cx.on_action(|_: &crate::Close, cx| crate::close(cx));
+    });
+    let (view, cx) = shell(&mut app, None);
+    let note = Tab::Note("plan".into());
+    view.update(cx, |s, cx| s.open_tab(note.clone(), cx));
+    cx.simulate_keystrokes(crate::PALETTE_KEY);
+    cx.simulate_keystrokes("tab tab shift-tab");
+    view.read_with(cx, |s, cx| {
+        let p = s.palette.as_ref().unwrap().read(cx);
+        assert_eq!(p.picked, 1);
+    });
+    assert!(cx.update(|window, cx| view.read(cx).palette.as_ref().unwrap().read(cx).focus.is_focused(window)));
+    cx.simulate_keystrokes("cmd-alt-b ctrl-`");
+    cx.run_until_parked();
+    view.read_with(cx, |s, _| {
+        assert!(s.palette.is_some() && s.panel.is_none());
+        assert_eq!(s.active_tab(), Some(&note));
+    });
+    cx.simulate_keystrokes("cmd-w");
+    cx.run_until_parked();
+    view.read_with(cx, |s, _| {
+        assert!(s.palette.is_none());
+        assert_eq!(s.active_tab(), Some(&note));
+    });
+}

@@ -409,6 +409,13 @@ impl Render for Palette {
             .pt(px(114.))
             .bg(gpui::black().opacity(if dark { 0.46 } else { 0.2 }))
             .occlude()
+            .key_context("Palette")
+            // Window keys bound before key_down stay behind the palette: Tab moves the pick, ⌘W closes it.
+            .on_action(cx.listener(|p, _: &crate::Next, _, cx| p.pick(1, cx)))
+            .on_action(cx.listener(|p, _: &crate::Previous, _, cx| p.pick(-1, cx)))
+            .on_action(cx.listener(|_, _: &crate::Close, _, cx| cx.emit(Event::Dismiss)))
+            .on_action(|_: &TogglePanel, _, _| {})
+            .on_action(|_: &ToggleShell, _, _| {})
             .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(Event::Dismiss)))
             .child(
                 div()
