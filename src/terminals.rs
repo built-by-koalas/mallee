@@ -377,9 +377,12 @@ pub(super) fn jobs_popup(app: &App, frame: &mut Frame, rect: Rect) {
     let Some(menu) = &app.jobs else { return };
     let (x, w) = (rect.x + 2, rect.width.saturating_sub(4));
     let mut y = rect.y + 1;
+    // the keys' row, above the border: nothing drawn on or past it when the popup is cut short
+    let last = rect.bottom().saturating_sub(2);
     let mut hits = app.hits.borrow_mut();
-    let put = |frame: &mut Frame, y: u16, line: Line| frame.render_widget(line, Rect::new(x, y, w, 1));
+    let put = |frame: &mut Frame, y: u16, line: Line| if y < last { frame.render_widget(line, Rect::new(x, y, w, 1)) };
     let buttons = |frame: &mut Frame, hits: &mut Vec<(Rect, Hit)>, y: u16, items: &[(&str, Hit)]| {
+        if y >= last { return; }
         let mut at = x + w;
         for (text, hit) in items.iter().rev() {
             let n = Span::raw(*text).width() as u16;
@@ -393,7 +396,7 @@ pub(super) fn jobs_popup(app: &App, frame: &mut Frame, rect: Rect) {
         put(frame, y, Line::styled("No jobs here. Start one with mallee run web -- npm run dev", DIM));
         y += 2;
     }
-    let count = menu.rows.len().min(6);
+    let count = menu.rows.len().min(6).min((last.saturating_sub(y) / 2).max(1) as usize);
     let start = (menu.selected + 1).saturating_sub(count);
     for (i, job) in menu.rows.iter().enumerate().skip(start).take(count) {
         let mut l = vec![];
@@ -403,7 +406,7 @@ pub(super) fn jobs_popup(app: &App, frame: &mut Frame, rect: Rect) {
         let port = app.tabs.ports.get(&job.run.id).filter(|_| job.status.live()).map_or(String::new(), |p| format!(" :{p}"));
         l.push(Span::styled(format!(" · {}{port}", host_label("")), DIM));
         put(frame, y, Line::from(l));
-        hits.push((Rect::new(x, y, w, 2), Hit::Job(i)));
+        if y < last { hits.push((Rect::new(x, y, w, (last - y).min(2)), Hit::Job(i))); }
         let mut acts = vec![("Open", Hit::Job(i))];
         if job.status.live() { acts.push(("Stop", Hit::Term(Act::StopRow(i)))); }
         buttons(frame, &mut hits, y, &acts);
@@ -416,7 +419,7 @@ pub(super) fn jobs_popup(app: &App, frame: &mut Frame, rect: Rect) {
     if !ports.is_empty() {
         y += 1;
         put(frame, y, Line::styled("Forwarded ports", view::HOME_META));
-        frame.render_widget(Line::styled(host_label(""), DIM).right_aligned(), Rect::new(x, y, w, 1));
+        if y < last { frame.render_widget(Line::styled(host_label(""), DIM).right_aligned(), Rect::new(x, y, w, 1)); }
         // ponytail: jobs run here, so each port is already this machine's; Stop forwarding comes with remote jobs.
         for (name, p) in ports {
             y += 1;
@@ -426,7 +429,7 @@ pub(super) fn jobs_popup(app: &App, frame: &mut Frame, rect: Rect) {
         y += 1;
     }
     let keys = format!("{} · {} · {} · {}", app.keys.hint("enter", "open"), app.keys.hint("s", "stop"), app.keys.shown("up / down"), app.keys.hint("esc", "close"));
-    put(frame, (y + 1).min(rect.bottom().saturating_sub(2)), Line::styled(view::cut(&keys, w as usize), DIM));
+    frame.render_widget(Line::styled(view::cut(&keys, w as usize), DIM), Rect::new(x, (y + 1).min(last), w, 1));
 }
 
 #[cfg(test)]
