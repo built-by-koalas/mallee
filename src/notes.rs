@@ -69,10 +69,151 @@ pub(crate) fn hash(bytes: &[u8]) -> String {
 }
 
 /// A slug names a note and its file: words, numbers, - and _, folders by /.
-pub(crate) fn checked(slug: &str) -> Result<&str, String> {
+pub fn checked(slug: &str) -> Result<&str, String> {
     let ok = !slug.is_empty() && !slug.starts_with('/') && !slug.ends_with('/')
         && slug.split('/').all(|p| !p.is_empty() && !p.starts_with('.') && p.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_')));
     if ok { Ok(slug) } else { Err(format!("{slug:?} is no note name: words, numbers, - and _, folders by /")) }
+}
+
+/// A valid note slug made from a human title (lowercase words joined by -).
+pub fn slugify(title: &str) -> String {
+    let mut slug = String::new();
+    let mut sep = false;
+    for c in title.chars() {
+        if c.is_alphanumeric() {
+            if sep && !slug.is_empty() {
+                slug.push('-');
+            }
+            for lc in c.to_lowercase() {
+                slug.push(lc);
+            }
+            sep = false;
+        } else {
+            sep = true;
+        }
+    }
+    if slug.is_empty() { "note".into() } else { slug }
+}
+
+/// The body without a repeated leading `# <title>` heading.
+pub fn body_without_title<'a>(body: &'a str, title: &str) -> &'a str {
+    if title.is_empty() {
+        return body;
+    }
+    let Some(rest) = body.strip_prefix("# ").and_then(|s| s.strip_prefix(title)) else {
+        return body;
+    };
+    match rest.strip_prefix('\r').unwrap_or(rest) {
+        "" => "",
+        s if s.starts_with('\n') => s.trim_start_matches(['\r', '\n']),
+        _ => body,
+    }
+}
+
+/// One changed passage between two versions of a note, under its section heading.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PassageChange {
+    pub heading: String,
+    pub old: Option<String>,
+    pub new: Option<String>,
+}
+
+fn passages(body: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut heading = String::new();
+    let mut buf = Vec::<&str>::new();
+    let mut fence = "";
+    let flush = |buf: &mut Vec<&str>, heading: &str, out: &mut Vec<(String, String)>| {
+        if !buf.is_empty() {
+            let text = buf.join("\n").trim().to_string();
+            if !text.is_empty() {
+                out.push((heading.to_owned(), text));
+            }
+            buf.clear();
+        }
+    };
+    for line in body.lines() {
+        let trimmed = line.trim_start();
+        if fence.is_empty() {
+            if let Some(mark) = ["```", "~~~"].into_iter().find(|m| trimmed.starts_with(m)) {
+                fence = mark;
+                buf.push(line);
+                continue;
+            }
+            if trimmed.is_empty() {
+                flush(&mut buf, &heading, &mut out);
+                continue;
+            }
+            if let Some(h) = ["# ", "## ", "### ", "#### "].into_iter().find_map(|p| trimmed.strip_prefix(p)) {
+                flush(&mut buf, &heading, &mut out);
+                heading = h.trim().to_owned();
+                continue;
+            }
+            buf.push(line);
+        } else {
+            buf.push(line);
+            if trimmed.starts_with(fence) {
+                fence = "";
+            }
+        }
+    }
+    flush(&mut buf, &heading, &mut out);
+    out
+}
+
+/// The passages that changed between `old` and `new`, grouped by section heading.
+pub fn diff_passages(old: &str, new: &str) -> Vec<PassageChange> {
+    let a = passages(old);
+    let b = passages(new);
+    let (n, m) = (a.len(), b.len());
+    let mut dp = vec![vec![0usize; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            dp[i][j] = if a[i] == b[j] {
+                dp[i + 1][j + 1] + 1
+            } else {
+                dp[i + 1][j].max(dp[i][j + 1])
+            };
+        }
+    }
+    let mut matches = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < n && j < m {
+        if a[i] == b[j] {
+            matches.push((i, j));
+            i += 1;
+            j += 1;
+        } else if dp[i + 1][j] >= dp[i][j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    matches.push((n, m));
+    let mut changes = Vec::new();
+    let (mut ai, mut bi) = (0, 0);
+    for (ma, mb) in matches {
+        let removed = &a[ai..ma];
+        let added = &b[bi..mb];
+        let mut aj = 0;
+        for (rh, rt) in removed {
+            if let Some(rel) = added[aj..].iter().position(|(ah, _)| ah == rh) {
+                for (ah, at) in &added[aj..aj + rel] {
+                    changes.push(PassageChange { heading: ah.clone(), old: None, new: Some(at.clone()) });
+                }
+                changes.push(PassageChange { heading: rh.clone(), old: Some(rt.clone()), new: Some(added[aj + rel].1.clone()) });
+                aj += rel + 1;
+            } else {
+                changes.push(PassageChange { heading: rh.clone(), old: Some(rt.clone()), new: None });
+            }
+        }
+        for (ah, at) in &added[aj..] {
+            changes.push(PassageChange { heading: ah.clone(), old: None, new: Some(at.clone()) });
+        }
+        ai = ma + 1;
+        bi = mb + 1;
+    }
+    changes
 }
 
 /// The note as its file says it.
@@ -331,7 +472,7 @@ impl Notes {
         self.comment_at(slug, quote, 0, text, by)
     }
 
-    pub(crate) fn comment_at(&mut self, slug: &str, quote: &str, occurrence: u32, text: &str, by: &str) -> Result<i64, String> {
+    pub fn comment_at(&mut self, slug: &str, quote: &str, occurrence: u32, text: &str, by: &str) -> Result<i64, String> {
         let n = self.read(slug)?.ok_or_else(|| format!("no note {slug}"))?;
         // Quill can save nonbreaking spaces but return ordinary spaces for the same selection.
         if !n.body.contains(quote) && !n.body.replace('\u{a0}', " ").contains(&quote.replace('\u{a0}', " ")) {
@@ -504,7 +645,7 @@ pub fn shown(file: &Path) -> Option<(String, String, String)> {
     let head = text.strip_prefix("---\n").and_then(|r| r.split_once("\n---\n")).map_or("", |(h, _)| h);
     let field = |k: &str| head.lines().find_map(|l| l.strip_prefix(k)).map(|v| v.trim().to_string()).unwrap_or_default();
     // the title is the panel's: a heading at the top saying it again is left out
-    let body = body.strip_prefix(&format!("# {title}")).map_or(body.as_str(), |b| b.trim_start_matches('\n')).to_string();
+    let body = body_without_title(&body, &title).to_string();
     Some((title, format!("v{} by {}", field("version:"), field("updated_by:")), body))
 }
 
@@ -995,5 +1136,47 @@ mod tests {
         assert_eq!(b.read("plan-conflict-box").unwrap().unwrap().body, "four here");
         assert!(sync(&mut a, &mut b).is_empty());
         let _ = (std::fs::remove_dir_all(da), std::fs::remove_dir_all(db));
+    }
+
+    #[test]
+    fn slugify_and_body_without_title_produce_clean_names_and_text() {
+        assert_eq!(slugify("Sharing a thread"), "sharing-a-thread");
+        assert_eq!(slugify("  Plan / v2: Notes! "), "plan-v2-notes");
+        assert_eq!(slugify("..."), "note");
+        assert!(checked(&slugify("Sharing a thread")).is_ok());
+        assert_eq!(body_without_title("# Sharing a thread\n\nMaya has a fix.", "Sharing a thread"), "Maya has a fix.");
+        assert_eq!(body_without_title("# Sharing a thread more\n\nMaya.", "Sharing a thread"), "# Sharing a thread more\n\nMaya.");
+        assert_eq!(body_without_title("Maya has a fix.", "Sharing a thread"), "Maya has a fix.");
+    }
+
+    #[test]
+    fn diff_passages_pairs_changed_sections_and_keeps_additions_and_removals() {
+        let old = "Maya has a fix.\n\n## When someone joins\n\nA new member sees future posts by default.\n\n## Offline drafts\n\nThe reply goes out when the connection returns.";
+        let new = "Maya has a fix.\n\n## When someone joins\n\nNew members see future posts. An owner or admin can share earlier posts separately.\n\n## Offline drafts\n\nDevon writes a reply offline.";
+        let diff = diff_passages(old, new);
+        assert_eq!(diff, vec![
+            PassageChange {
+                heading: "When someone joins".into(),
+                old: Some("A new member sees future posts by default.".into()),
+                new: Some("New members see future posts. An owner or admin can share earlier posts separately.".into()),
+            },
+            PassageChange {
+                heading: "Offline drafts".into(),
+                old: Some("The reply goes out when the connection returns.".into()),
+                new: Some("Devon writes a reply offline.".into()),
+            },
+        ]);
+        // Added section and removed section across headings stay separate.
+        let added_removed = diff_passages(
+            "## Gone\n\nOld text.\n\n## Kept\n\nBefore.",
+            "## Added\n\nFresh text.\n\n## Kept\n\nAfter.",
+        );
+        assert_eq!(added_removed, vec![
+            PassageChange { heading: "Gone".into(), old: Some("Old text.".into()), new: None },
+            PassageChange { heading: "Added".into(), old: None, new: Some("Fresh text.".into()) },
+            PassageChange { heading: "Kept".into(), old: Some("Before.".into()), new: Some("After.".into()) },
+        ]);
+        // Identical bodies have no passage changes.
+        assert!(diff_passages(old, old).is_empty());
     }
 }
