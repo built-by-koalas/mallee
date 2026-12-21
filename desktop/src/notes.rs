@@ -5,12 +5,12 @@ mod text;
 
 use crate::{Shell, Theme, icons::agent_icon, review::menu, tabs::Tab, thread};
 use gpui::{
-    Context, Div, ElementId, Entity, FontWeight, ListAlignment, ListState, Pixels, Role, ScrollHandle, Stateful, Task,
-    Window, canvas, div, linear_color_stop, linear_gradient, list, prelude::*, px,
+    Context, Div, ElementId, Entity, FocusHandle, FontWeight, ListAlignment, ListState, MouseButton, Pixels, Role,
+    ScrollHandle, Stateful, Task, TextLayout, Window, canvas, div, linear_color_stop, linear_gradient, list, prelude::*, px,
 };
 use jiff::Zoned;
 use mallee::notes::{self, Comment, Note, Notes, PassageChange};
-use page::{Kind, Talk};
+use page::{Kind, Picked, Talk};
 use std::{
     cell::Cell,
     ops::Range,
@@ -160,6 +160,13 @@ enum Menu {
     Sort,
 }
 
+/// What a comment being written is on: another's words, as a reply, or the words selected.
+#[derive(Clone)]
+enum On {
+    Comment(Comment),
+    Picked,
+}
+
 pub(crate) struct NotesView {
     place: Place,
     /// The project the sidebar's Notes was last opened from.
@@ -177,8 +184,13 @@ pub(crate) struct NotesView {
     picked: usize,
     by_title: bool,
     draft: Option<Draft>,
-    /// The reply being written, and the comment it answers.
-    reply: Option<(Comment, Entity<Text>)>,
+    /// The comment being written, and what it is on.
+    writing: Option<(On, Entity<Text>)>,
+    /// The words selected, and those being selected with the mouse down.
+    selected: Option<Picked>,
+    drag: Option<Picked>,
+    /// The note's page, for its keys.
+    focus: FocusHandle,
     all_versions: bool,
     menu: Option<Menu>,
     /// A write is under way.
@@ -290,7 +302,10 @@ impl NotesView {
             picked: 0,
             by_title: false,
             draft: None,
-            reply: None,
+            writing: None,
+            selected: None,
+            drag: None,
+            focus: cx.focus_handle(),
             all_versions: false,
             menu: None,
             busy: false,
@@ -371,10 +386,12 @@ impl NotesView {
         .detach();
     }
 
-    /// Whether the page can be left: an edit not saved stays, and says so.
+    /// Whether the page can be left: an edit not saved or a comment not sent stays, and says so.
     pub(crate) fn settled(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.draft.as_ref().is_some_and(|d| d.words(cx) != d.was) {
-            self.problem = Some("Save or cancel this edit first.".into());
+        let edited = self.draft.as_ref().is_some_and(|d| d.words(cx) != d.was);
+        if edited || self.writing.as_ref().is_some_and(|(_, field)| !field.read(cx).text().trim().is_empty()) {
+            let what = if edited { "Save or cancel this edit first." } else { "Send your comment with Enter, or drop it with Escape, first." };
+            self.problem = Some(what.into());
             cx.notify();
             return false;
         }
@@ -387,7 +404,7 @@ impl NotesView {
             return;
         }
         if self.page.slug() != page.slug() {
-            (self.reply, self.all_versions) = (None, false);
+            (self.writing, self.selected, self.drag, self.all_versions) = (None, None, None, false);
         }
         if std::mem::discriminant(&self.page) != std::mem::discriminant(&page) {
             self.scroll = ScrollHandle::new();
@@ -462,6 +479,9 @@ impl NotesView {
     /// Edits the note as it is now, or a new one.
     fn edit(&mut self, cx: &mut Context<Self>) {
         let Some(slug) = self.page.slug().map(str::to_owned) else { return self.draft(None, cx) };
+        if !self.settled(cx) {
+            return;
+        }
         let turn = self.turn;
         self.act(
             move |notes| notes.read(&slug)?.ok_or_else(|| format!("There is no note {slug} any more.")),
@@ -506,7 +526,7 @@ impl NotesView {
             cx.observe(field, |_, _, cx| cx.notify()).detach();
         }
         let heading = body.len() != note.body.len();
-        (self.reply, self.problem) = (None, None);
+        (self.writing, self.selected, self.problem) = (None, None, None);
         self.turn += 1;
         self.draft = Some(Draft { note: at, title, summary, body: text, was, heading, moved: None, list });
         cx.notify();
@@ -597,29 +617,59 @@ impl NotesView {
         );
     }
 
-    fn start_reply(&mut self, to: Comment, cx: &mut Context<Self>) {
-        let field = cx.new(|cx| Text::new("", "Reply", 20., cx).focused());
+    /// A comment on the words selected, or a reply to another. One at a time: what is typed in one is not dropped for it.
+    fn write(&mut self, on: On, cx: &mut Context<Self>) {
+        if !self.settled(cx) {
+            return;
+        }
+        let hint = if matches!(on, On::Picked) { "Comment" } else { "Reply" };
+        let field = cx.new(|cx| Text::new("", hint, 20., cx).focused());
         cx.subscribe(&field, |view, field, key: &Key, cx| match key {
             Key::Enter => {
                 let text = field.read(cx).text().trim().to_owned();
-                let Some((to, _)) = view.reply.as_ref().filter(|_| !text.is_empty()) else { return };
-                let to = to.clone();
+                let Some((on, _)) = view.writing.as_ref().filter(|_| !text.is_empty()) else { return };
+                let (on, picked, slug) = (on.clone(), view.selected.clone(), view.page.slug().unwrap_or_default().to_owned());
                 view.act(
-                    move |notes| notes.comment_at(&to.slug, &to.quote, to.occurrence, &text, "you"),
+                    move |notes| {
+                        let (quote, occurrence) = match on {
+                            On::Comment(to) => (to.quote, to.occurrence),
+                            On::Picked => {
+                                // Found again in the note as it is now: it may have changed since it was read.
+                                let note = notes.read(&slug)?.ok_or_else(|| format!("There is no note {slug} any more."))?;
+                                let texts = page::shown(&page::blocks(notes::body_without_title(&note.body, &note.title)));
+                                picked.ok_or(page::CHANGED)?.quote(&texts)?
+                            }
+                        };
+                        notes.comment_at(&slug, &quote, occurrence, &text, "you")
+                    },
                     move |view, _, _| {
-                        view.reply.take_if(|(_, open)| *open == field);
+                        if let Some((On::Picked, _)) = view.writing.take_if(|(_, open)| *open == field) {
+                            view.selected = None;
+                        }
                     },
                     cx,
                 );
             }
             Key::Escape => {
-                view.reply = None;
+                (view.writing, view.selected, view.problem) = (None, None, None);
                 cx.notify();
             }
             _ => {}
         })
         .detach();
-        self.reply = Some((to, field));
+        self.writing = Some((on, field));
+        self.problem = None;
+        cx.notify();
+    }
+
+    /// The mouse let go: words are selected, or a click takes the selection back unless a comment is being written on it.
+    fn drop_drag(&mut self, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag.take() else { return };
+        if !drag.is_empty() {
+            self.selected = Some(drag);
+        } else if !matches!(self.writing, Some((On::Picked, _))) {
+            self.selected = None;
+        }
         cx.notify();
     }
 
@@ -890,7 +940,7 @@ impl NotesView {
                     )
                     .child(c.text.clone())
             }));
-        if let Some((_, field)) = self.reply.as_ref().filter(|(to, _)| to.id == id) {
+        if let Some((_, field)) = self.writing.as_ref().filter(|(on, _)| matches!(on, On::Comment(to) if to.id == id)) {
             return card.child(div().relative().py(px(4.)).border_b_1().border_color(t.line2).child(field.clone()));
         }
         let ids: Vec<i64> = talk.comments.iter().map(|c| c.id).collect();
@@ -905,7 +955,7 @@ impl NotesView {
                     link(("reply", id as usize), "reply", t)
                         .px(px(4.))
                         .child("Reply…")
-                        .on_click(cx.listener(move |view, _, _, cx| view.start_reply(to.clone(), cx))),
+                        .on_click(cx.listener(move |view, _, _, cx| view.write(On::Comment(to.clone()), cx))),
                 )
                 .child(link(("resolve", id as usize), "resolve", t).px(px(4.)).child("Resolve").on_click(cx.listener(
                     move |view, _, _, cx| {
@@ -921,9 +971,68 @@ impl NotesView {
         )
     }
 
-    fn block(&self, block: &page::Block, marks: &[Range<usize>], t: &Theme) -> Div {
-        let words = || thread::marked(&block.text, marks, t, self.mono);
-        match &block.kind {
+    /// Beside the words selected, as the comments are: Comment, its field, or why they can't have one.
+    fn new_card(&self, picked: &Picked, texts: &[String], t: &Theme, cx: &Context<Self>) -> Div {
+        let card = div()
+            .debug_selector(|| "notes-new-comment".into())
+            .border_l_2()
+            .border_color(t.tint)
+            .pl(px(15.))
+            .py(px(1.))
+            .mb(px(12.))
+            .text_size(px(14.))
+            .line_height(px(20.));
+        let why = picked.place(texts).err();
+        let card = card.children(why.map(|why| div().debug_selector(|| "notes-why-not".into()).text_color(t.t2).child(why)));
+        match &self.writing {
+            Some((On::Picked, field)) => card.child(div().relative().py(px(4.)).border_b_1().border_color(t.line2).child(field.clone())),
+            _ if why.is_some() => card,
+            _ => card.child(
+                div().flex().ml(px(-4.)).text_size(px(13.)).child(
+                    link("comment", "comment", t)
+                        .px(px(4.))
+                        .child(icon!("comment", t.t2).size(px(13.)))
+                        .child("Comment")
+                        .child(div().text_color(t.t3).child("C"))
+                        .on_click(cx.listener(|view, _, _, cx| view.write(On::Picked, cx))),
+                ),
+            ),
+        }
+    }
+
+    /// A block whose words can be selected with the mouse, by where they are laid out; code and tables only say they can't.
+    fn selectable(&self, i: usize, block: Div, layout: Option<TextLayout>, texts: &[String], cx: &Context<Self>) -> Div {
+        let said = layout.is_some().then(|| texts[i].clone());
+        let (start, text) = (layout.clone(), texts[i].clone());
+        let at = |layout: &Option<TextLayout>, text: &str, e| {
+            layout.as_ref().map_or(0, |l| text.floor_char_boundary(l.index_for_position(e).unwrap_or_else(|i| i)))
+        };
+        block
+            .debug_selector(move || format!("notes-block-{i}"))
+            .when(layout.is_some(), |d| d.cursor_text())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |view, e: &gpui::MouseDownEvent, _, cx| {
+                    let from = (i, at(&start, said.as_deref().unwrap_or_default(), e.position));
+                    view.drag = Some(Picked { from, to: from, said: said.clone() });
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(move |view, e: &gpui::MouseMoveEvent, _, cx| {
+                if let Some(drag) = view.drag.as_mut().filter(|_| e.pressed_button == Some(MouseButton::Left)) {
+                    // Any drag in code is one to answer.
+                    drag.to = (i, if layout.is_some() { at(&layout, &text, e.position) } else { 1 });
+                    cx.notify();
+                }
+            }))
+    }
+
+    /// The block as drawn, and where its words are when they can be selected.
+    fn block(&self, block: &page::Block, marks: &[Range<usize>], t: &Theme) -> (Div, Option<TextLayout>) {
+        let styled = thread::marked(&block.text, marks, t, self.mono);
+        let layout = (!matches!(block.kind, Kind::Code(_) | Kind::Table | Kind::Rule)).then(|| styled.layout().clone());
+        let words = || styled;
+        let block = match &block.kind {
             Kind::Heading => div()
                 .mt(px(31.))
                 .mb(px(8.))
@@ -973,11 +1082,13 @@ impl NotesView {
                 }),
             ),
             Kind::Rule => div().my(px(16.)).h(px(1.)).bg(t.line2),
-        }
+        };
+        (block, layout)
     }
 
     fn article(&self, note: &Note, comments: &[Comment], t: &Theme, cx: &Context<Self>) -> Div {
         let blocks = page::blocks(notes::body_without_title(&note.body, &note.title));
+        let texts = page::shown(&blocks);
         let own = comments.iter().filter(|c| c.slug == note.slug).cloned().collect();
         let (placed, loose): (Vec<Talk>, Vec<Talk>) = page::talks(&blocks, own).into_iter().partition(|t| t.at.is_some());
         let versions = Page::Versions(note.slug.clone(), None);
@@ -1002,8 +1113,12 @@ impl NotesView {
             });
         let mut article = self.column(t).child(self.heading(note)).child(meta);
         // Cards beside neighbouring blocks would run into each other: they stack from the first.
-        let mut beside: Vec<(usize, Vec<&Talk>)> = vec![];
-        let mut on: Vec<(usize, &Talk)> = placed.iter().filter_map(|talk| Some((talk.at.as_ref()?.0, talk))).collect();
+        let mut beside: Vec<(usize, Vec<Option<&Talk>>)> = vec![];
+        let mut on: Vec<(usize, Option<&Talk>)> = placed.iter().filter_map(|talk| Some((talk.at.as_ref()?.0, Some(talk)))).collect();
+        // The words selected have a card too (None), once the mouse is let go.
+        let picked = self.selected.as_ref().filter(|_| self.drag.is_none());
+        on.extend(picked.map(|p| (p.place(&texts).map_or(p.from.0.min(blocks.len().saturating_sub(1)), |at| at.0), None)));
+        let selected = self.drag.as_ref().or(self.selected.as_ref());
         on.sort_by_key(|(i, _)| *i);
         let mut last = 0;
         for (i, talk) in on {
@@ -1015,10 +1130,14 @@ impl NotesView {
         }
         for (i, block) in blocks.iter().enumerate() {
             let mut marks: Vec<_> = placed.iter().filter_map(|t| t.at.clone()).filter(|at| at.0 == i).map(|at| at.1).collect();
-            marks.sort_by_key(|r| r.start);
-            let mut row = div().relative().child(self.block(block, &marks, t));
+            marks.extend(selected.and_then(|p| p.within(i, &texts)));
+            let (block, layout) = self.block(block, &marks, t);
+            let mut row = div().relative().child(self.selectable(i, block, layout, &texts, cx));
             if let Some((_, talks)) = beside.iter().find(|(at, _)| *at == i) {
-                let cards = div().children(talks.iter().map(|talk| self.card(talk, t, cx)));
+                let cards = div().children(talks.iter().filter_map(|talk| match talk {
+                    Some(talk) => Some(self.card(talk, t, cx)),
+                    None => picked.map(|picked| self.new_card(picked, &texts, t, cx)),
+                }));
                 row = row.child(if self.wide() {
                     cards.absolute().top_0().left(px(666. + 55.)).w(px(205.))
                 } else {
@@ -1185,6 +1304,24 @@ impl NotesView {
             return page.size_full().into_any_element();
         }
         let page = div().id("notes-page").size_full().px(px(36.)).overflow_y_scroll().track_scroll(&self.scroll);
+        let page = page.when(matches!(self.page, Page::Note(_)), |page| {
+            page.track_focus(&self.focus)
+                .on_mouse_up(MouseButton::Left, cx.listener(|view, _, _, cx| view.drop_drag(cx)))
+                .on_mouse_up_out(MouseButton::Left, cx.listener(|view, _, _, cx| view.drop_drag(cx)))
+                .on_key_down(cx.listener(|view, e: &gpui::KeyDownEvent, window, cx| {
+                    // Not what is typed in a comment on the page.
+                    if view.selected.is_none() || e.keystroke.modifiers.modified() || !view.focus.is_focused(window) {
+                        return;
+                    }
+                    match e.keystroke.key.as_str() {
+                        "c" => view.write(On::Picked, cx),
+                        "escape" if view.writing.is_none() => view.selected = None,
+                        _ => return,
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                }))
+        });
         let body = match (&self.shelf, &self.page) {
             (_, Page::List) => self.library(&t, cx),
             (None, _) => message("Reading the note…", &t),
@@ -1339,7 +1476,7 @@ impl Shell {
 #[cfg(all(debug_assertions, feature = "proof"))]
 impl Shell {
     /// `MALLEE_DESKTOP_OPEN=notes`: opens Notes and does what `MALLEE_DESKTOP_KEYS` says, one step a second:
-    /// "edit", "save", "versions", "list", "type:words" or "key:down". Then saves `MALLEE_DESKTOP_SHOT`
+    /// "edit", "save", "versions", "list", "pick:words" (selects them), "comment", "type:words" or "key:down". Then saves `MALLEE_DESKTOP_SHOT`
     /// where gpui can render to an image, or waits to be grabbed, and quits.
     pub(crate) fn proof_notes(&mut self, cx: &mut Context<Self>) -> bool {
         if std::env::var("MALLEE_DESKTOP_OPEN").as_deref() != Ok("notes") {
@@ -1370,10 +1507,18 @@ impl Shell {
                         }
                     }
                     Some(("key", key)) => press(cx, key),
+                    Some(("pick", words)) => view.update(cx, |v, cx| {
+                        let note = v.note().expect("a note");
+                        let texts = page::shown(&page::blocks(notes::body_without_title(&note.body, &note.title)));
+                        let (i, at) = texts.iter().enumerate().find_map(|(i, t)| Some((i, t.find(words)?))).expect("its words");
+                        v.selected = Some(Picked { from: (i, at), to: (i, at + words.len()), said: Some(texts[i].clone()) });
+                        cx.notify();
+                    }),
                     _ => view.update(cx, |v, cx| match step {
                         "versions" => v.go(Page::Versions(v.page.slug().unwrap_or_default().to_owned(), None), cx),
                         "edit" => v.edit(cx),
                         "save" => v.save(cx),
+                        "comment" => v.write(On::Picked, cx),
                         "list" => v.go(Page::List, cx),
                         step => eprintln!("no step {step}"),
                     }),

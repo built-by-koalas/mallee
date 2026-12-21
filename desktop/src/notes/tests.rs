@@ -278,6 +278,21 @@ fn notes_follow_the_project_and_never_mix_two() {
     cx.run_until_parked();
     assert_eq!(read(&f.dir, "early").title, "Early");
 
+    // Cancelled while it saved, and another begun: the first's name and version are not given to it.
+    view.update(cx, |v, cx| v.go(Page::Note("early".into()), cx));
+    cx.run_until_parked();
+    click(cx, "notes-Edit");
+    write_text(cx, "More.");
+    view.update(cx, |v, cx| {
+        v.save(cx);
+        v.draft = None;
+        v.draft(None, cx);
+    });
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.draft.as_ref().unwrap().note.is_none()));
+    assert!(read(&f.dir, "early").body.contains("More."));
+    view.update(cx, |v, _| v.draft = None);
+
     // A folder that keeps no notes says so and offers no new one.
     let plain = std::env::temp_dir().join(format!("mallee-notes-plain-{}", std::process::id()));
     std::fs::create_dir(&plain).unwrap();
@@ -341,4 +356,82 @@ fn files_alone_are_read_without_making_a_database_and_a_summary_is_a_change() {
     let now = Note { title: "A".into(), summary: "New".into(), body: "Same.".into(), ..Default::default() };
     let change = PassageChange { heading: "Summary".into(), old: Some("Old".into()), new: Some("New".into()) };
     assert_eq!(changes("A", "Old", "Same.", &now), [change]);
+}
+
+/// Selects with the mouse from one place to another.
+fn drag(cx: &mut VisualTestContext, from: gpui::Point<Pixels>, to: gpui::Point<Pixels>) {
+    cx.simulate_mouse_down(from, gpui::MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(to, gpui::MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(to, gpui::MouseButton::Left, Default::default());
+    cx.run_until_parked();
+}
+
+#[test]
+fn a_comment_goes_on_the_words_selected_or_says_why_not_and_keeps_what_was_typed() {
+    let f = fixture("comment");
+    let mut app = TestAppContext::single();
+    let (shell, cx) = open(&f, &mut app);
+    let slug = "plan/relay";
+    let comments = || Notes::open(&f.dir).unwrap().comments(Some(slug)).unwrap();
+    shell.update(cx, |s, cx| s.open_tab(Tab::Note(slug.into()), cx));
+    cx.run_until_parked();
+    let view = shell.read_with(cx, |s, _| s.current_tabs().unwrap().notes[&Tab::Note(slug.into())].clone());
+    // The blocks: "First.", "Joining" (a heading), "See future posts."
+    let block = |cx: &mut VisualTestContext, id| cx.debug_bounds(id).unwrap();
+    let line = |b: gpui::Bounds<Pixels>| (gpui::point(b.left() + px(1.), b.center().y), gpui::point(b.right() - px(1.), b.center().y));
+
+    // Part of a line, by the mouse, then the key: on those words, beside them, and over another comment's.
+    let (left, _) = line(block(cx, "notes-block-2"));
+    drag(cx, left, left + gpui::point(px(80.), px(0.)));
+    let texts = ["First.", "Joining", "See future posts."].map(str::to_owned);
+    let (quote, _) = view.read_with(cx, |v, _| v.selected.clone().unwrap().quote(&texts)).unwrap();
+    assert!(texts[2].starts_with(&quote) && quote.len() > 4 && quote.len() < texts[2].len(), "{quote}");
+    assert!(cx.debug_bounds("notes-comment").is_some());
+    keys(cx, "c");
+    write_text(cx, "Says cc who?");
+    keys(cx, "enter");
+    let said = comments().pop().unwrap();
+    assert_eq!((said.quote.as_str(), said.occurrence, said.text.as_str(), said.by.as_str()), (quote.as_str(), 0, "Says cc who?", "you"));
+    let card = cx.debug_bounds("notes-talk-2").unwrap();
+    assert!(card.left() > block(cx, "notes-block-2").right());
+    assert!(cx.debug_bounds("notes-new-comment").is_none());
+
+    // Over a heading and a paragraph: said plainly, nothing to press.
+    let (heading, _) = line(block(cx, "notes-block-1"));
+    let (_, end) = line(block(cx, "notes-block-2"));
+    drag(cx, heading, end);
+    assert!(cx.debug_bounds("notes-why-not").is_some() && cx.debug_bounds("notes-comment").is_none());
+    // A click takes the selection back.
+    drag(cx, heading, heading);
+    assert!(cx.debug_bounds("notes-new-comment").is_none());
+
+    // The words change while the comment is written: refused, the text kept, then sent on the words selected next.
+    let (left, right) = line(block(cx, "notes-block-0"));
+    drag(cx, left, right);
+    click(cx, "notes-comment");
+    write_text(cx, "Which?");
+    write(&f.dir, slug, "Second.\n\nSecond.", "codex");
+    keys(cx, "enter");
+    assert_eq!(comments().len(), 2);
+    assert!(cx.debug_bounds("notes-why-not").is_some());
+    // Not dropped for an edit, a reply or a closed tab either.
+    click(cx, "notes-Edit");
+    shell.update(cx, |s, cx| s.close_tab(cx));
+    cx.run_until_parked();
+    let (left, right) = line(block(cx, "notes-block-1"));
+    drag(cx, left, right);
+    click(cx, "field-Comment");
+    keys(cx, "enter");
+    let said = comments().pop().unwrap();
+    assert_eq!((said.quote.as_str(), said.occurrence, said.text.as_str()), ("Second.", 1, "Which?"));
+    assert!(view.read_with(cx, |v, _| v.writing.is_none() && v.selected.is_none() && v.problem.is_none()));
+
+    // Code says it can't be marked.
+    write(&f.dir, slug, "```\nlet a = 1;\n```", "codex");
+    cx.executor().advance_clock(RECHECK);
+    cx.run_until_parked();
+    let (left, right) = line(block(cx, "notes-block-0"));
+    drag(cx, left, right);
+    assert!(cx.debug_bounds("notes-why-not").is_some() && cx.debug_bounds("notes-comment").is_none());
+    std::fs::remove_dir_all(&f.top).unwrap();
 }

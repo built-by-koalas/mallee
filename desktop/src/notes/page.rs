@@ -113,17 +113,89 @@ pub(super) struct Talk {
     pub comments: Vec<Comment>,
 }
 
+fn same(s: &str) -> String {
+    s.replace(['\u{a0}', '\n'], " ")
+}
+
+/// Each block's words, to look for a comment's in.
+pub(super) fn shown(blocks: &[Block]) -> Vec<String> {
+    blocks.iter().map(|b| same(&words(&b.text))).collect()
+}
+
+/// Everywhere the quote is said, counted as the browser page counts: from each character on.
+fn hits(texts: &[String], quote: &str) -> Vec<(usize, Range<usize>)> {
+    let says = |text: &String| {
+        let at: Vec<usize> = text.char_indices().map(|(at, _)| at).filter(|&at| text[at..].starts_with(quote)).collect();
+        at
+    };
+    let said = texts.iter().enumerate().filter(|_| !quote.is_empty());
+    said.flat_map(|(i, text)| says(text).into_iter().map(move |at| (i, at..at + quote.len()))).collect()
+}
+
+pub(super) const SEVERAL: &str = "A comment goes on words in one paragraph, heading or list item. Select less.";
+pub(super) const CODE: &str = "Words in code and tables can’t be marked.";
+pub(super) const CHANGED: &str = "These words changed since you selected them. Select them again; what you typed is kept.";
+
+/// Words selected to comment on: where the drag began and where it is, each a block and a place in its words.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Picked {
+    pub from: (usize, usize),
+    pub to: (usize, usize),
+    /// What the first block said then, to know it again when the note changes. None in code or a table.
+    pub said: Option<String>,
+}
+
+impl Picked {
+    /// The words in the note as it is now, or why a comment can't mark them.
+    pub fn place(&self, texts: &[String]) -> Result<(usize, Range<usize>), &'static str> {
+        let said = self.said.as_ref().ok_or(CODE)?;
+        let mut same = texts.iter().enumerate().filter(|(_, text)| *text == said).map(|(i, _)| i);
+        let block = match (same.next(), same.next()) {
+            _ if texts.get(self.from.0) == Some(said) => self.from.0,
+            (Some(only), None) => only,
+            _ => return Err(CHANGED),
+        };
+        if self.from.0 != self.to.0 {
+            return Err(SEVERAL);
+        }
+        let (start, end) = (self.from.1.min(self.to.1), self.from.1.max(self.to.1));
+        let words = &said[start..end];
+        let start = start + words.len() - words.trim_start().len();
+        Ok((block, start..start + words.trim().len()))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.from == self.to || self.said.as_ref().is_some_and(|said| matches!(self.place(std::slice::from_ref(said)), Ok((_, r)) if r.is_empty()))
+    }
+
+    /// The words to draw as selected in a block.
+    pub fn within(&self, block: usize, texts: &[String]) -> Option<Range<usize>> {
+        match self.place(texts) {
+            Ok((at, words)) => (at == block).then_some(words),
+            Err(SEVERAL) => {
+                let (first, last) = (self.from.min(self.to), self.from.max(self.to));
+                let end = if block == last.0 { texts[block].floor_char_boundary(last.1) } else { texts[block].len() };
+                let start = if block == first.0 { texts[block].floor_char_boundary(first.1) } else { 0 };
+                ((first.0..=last.0).contains(&block) && start < end).then_some(start..end)
+            }
+            Err(_) => None,
+        }
+    }
+
+    /// The words and which of their occurrences they are, as a comment keeps them.
+    pub fn quote(&self, texts: &[String]) -> Result<(String, u32), &'static str> {
+        let (block, words) = self.place(texts)?;
+        let quote = texts[block][words.clone()].to_owned();
+        let nth = hits(texts, &quote).iter().position(|hit| *hit == (block, words.clone())).ok_or(CHANGED)?;
+        Ok((quote, nth as u32))
+    }
+}
+
 pub(super) fn talks(blocks: &[Block], comments: Vec<Comment>) -> Vec<Talk> {
-    let same = |s: &str| s.replace(['\u{a0}', '\n'], " ");
-    let texts: Vec<String> = blocks.iter().map(|b| same(&words(&b.text))).collect();
-    // The page counts a quote's occurrences over its whole text; one edited away falls back to the first.
+    let texts = shown(blocks);
+    // One edited away falls back to the first.
     let find = |quote: &str, occurrence: usize| {
-        let hits: Vec<_> = texts
-            .iter()
-            .enumerate()
-            .filter(|_| !quote.is_empty())
-            .flat_map(|(i, text)| text.match_indices(quote).map(move |(at, _)| (i, at..at + quote.len())))
-            .collect();
+        let hits = hits(&texts, quote);
         hits.get(occurrence).or(hits.first()).cloned()
     };
     let mut out: Vec<Talk> = vec![];
@@ -135,9 +207,10 @@ pub(super) fn talks(blocks: &[Block], comments: Vec<Comment>) -> Vec<Talk> {
         }
         // Words over several blocks are marked in the first.
         let first = c.quote.lines().map(|l| l.trim_start_matches(['#', '>', '-', '*', ' '])).find(|l| !l.is_empty());
-        let at = first.and_then(|first| {
-            find(same(&words(&c.quote)).trim(), c.occurrence as usize).or_else(|| find(same(&words(first)).trim(), 0))
-        });
+        let nth = c.occurrence as usize;
+        let at = find(same(&c.quote).trim(), nth)
+            .or_else(|| find(same(&words(&c.quote)).trim(), nth))
+            .or_else(|| find(same(&words(first?)).trim(), 0));
         out.push(Talk { at, comments: vec![c] });
     }
     out
@@ -211,6 +284,38 @@ mod tests {
         ]);
         let got: Vec<_> = talks.iter().map(|t| (t.at.clone(), t.comments.iter().map(|c| c.id).collect::<Vec<_>>())).collect();
         assert_eq!(got, [(Some((1, 4..15)), vec![1, 3]), (Some((0, 4..15)), vec![2]), (None, vec![4]), (Some((0, 0..22)), vec![5]), (None, vec![6])]);
+    }
+
+    #[test]
+    fn a_comment_on_any_words_of_a_block_lands_on_them_and_no_others() {
+        let body = "Aaa **aaa** and `**`.\n\n> aaa\n> and\n\nLast [aaa](x) é.";
+        let blocks = blocks(body);
+        let texts = shown(&blocks);
+        let picked = |from: (usize, usize), to| Picked { from, to, said: Some(texts[from.0].clone()) };
+        for (i, text) in texts.iter().enumerate() {
+            let ends: Vec<usize> = text.char_indices().map(|(at, _)| at).chain([text.len()]).collect();
+            for (n, &a) in ends.iter().enumerate() {
+                for &b in &ends[n + 1..] {
+                    // Dragged either way.
+                    let picked = if n % 2 == 0 { picked((i, a), (i, b)) } else { picked((i, b), (i, a)) };
+                    if picked.is_empty() {
+                        continue;
+                    }
+                    let (quote, occurrence) = picked.quote(&texts).unwrap();
+                    assert_eq!(quote, text[a..b].trim());
+                    let comment = Comment { id: 1, slug: "a".into(), quote, occurrence, text: "t".into(), by: "you".into(), at: 1 };
+                    assert_eq!(talks(&blocks, vec![comment])[0].at, Some(picked.place(&texts).unwrap()), "{a}..{b} of {text:?}");
+                }
+            }
+        }
+        assert_eq!(picked((0, 1), (1, 2)).quote(&texts), Err(SEVERAL));
+        assert_eq!(Picked { said: None, ..picked((0, 0), (0, 1)) }.quote(&texts), Err(CODE));
+        // The block moved, went, or is there twice.
+        let last = picked((2, 0), (2, 4));
+        let moved = [texts.clone(), vec!["New".into()], texts[..2].to_vec()].concat();
+        assert_eq!(last.quote(&moved[1..5]), Ok(("Last".into(), 0)));
+        assert_eq!(last.quote(&moved[..2]), Err(CHANGED));
+        assert_eq!(last.quote(&[vec!["New".into()], vec![texts[2].clone(); 2]].concat()[..1]), Err(CHANGED));
     }
 
     #[test]
