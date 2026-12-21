@@ -21,6 +21,7 @@ fn maps_control_keys_navigation_and_unicode() {
     assert_eq!(keys(&utf8).unwrap(), "é".as_bytes());
 }
 
+#[track_caller]
 fn until(mut ready: impl FnMut() -> bool) {
     let start = Instant::now();
     while !ready() {
@@ -48,6 +49,10 @@ fn input_and_resize_only_reach_the_original_shell() {
     assert!(env::var_os("TMUX").is_none() && env::var_os("TMUX_PANE").is_none());
     let here = Checkout { cwd: root.clone(), machine: None };
     let mut app = TestAppContext::single();
+    // The shell is read on a thread of its own, which wakes the view. gpui's test scheduler takes that
+    // for non-determinism and records a symbolized backtrace under its lock on every wake, which on
+    // Linux stalls the test thread for tens of seconds. This test is about real I/O: allow it.
+    app.executor().allow_parking();
     app.set_global(Theme::dark());
     let (view, cx) = app.add_window_view(|_, cx| TerminalView::new(here.clone(), None, cx));
     cx.simulate_resize(size(px(840.), px(470.)));
