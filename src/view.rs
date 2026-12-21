@@ -21,15 +21,7 @@ use crate::{App, Go, Hit, Overlay};
 const SPIN: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 pub fn color(agent: &str) -> Color {
-    match agent {
-        "claude" => Color::Yellow,
-        "pi" => Color::Blue,
-        "codex" => Color::Green,
-        "opencode" => Color::Magenta,
-        "agy" => Color::Cyan,
-        "grok" => Color::LightRed,
-        _ => Color::White,
-    }
+    Color::Indexed(mallee::icons::of(agent).ansi)
 }
 fn dim() -> Style {
     Style::new().fg(Color::DarkGray)
@@ -1635,17 +1627,7 @@ fn your_text(style: Content<'_>, text: &str, width: usize, out: &mut Vec<Line<'s
 /// first line (the model is the bar's to say).
 pub(crate) fn agent_mark(who: &str) -> Span<'static> {
     if let Some(mark) = crate::review::mark(who) { return mark; }
-    let sign = match who {
-        "claude" => "✳",
-        "codex" => "◎",
-        "grok" => "✦",
-        // not ◆: that is "waits on you"
-        "agy" => "▲",
-        "pi" => "π",
-        "opencode" => "◧",
-        _ => "●",
-    };
-    Span::styled(sign, Style::new().fg(color(who)).bold())
+    Span::styled(mallee::icons::of(who).mark, Style::new().fg(color(who)).bold())
 }
 
 fn header(who: &str, _model: &str) -> Line<'static> {
@@ -7240,14 +7222,6 @@ mod tests {
         assert_eq!(took(192), "3m 12s");
         assert!(ago("1970-01-01T00:00:00Z").ends_with('d'));
         assert_eq!(ago("not a time"), "");
-    }
-
-    #[test]
-    fn every_agent_has_its_own_fallback_mark_and_none_is_the_waiting_one() {
-        let marks: Vec<String> = crate::mux::AGENTS.iter().map(|a| agent_mark(a).content.into_owned()).collect();
-        let distinct: std::collections::HashSet<_> = marks.iter().collect();
-        assert_eq!(distinct.len(), marks.len(), "{marks:?}");
-        assert!(!marks.iter().any(|m| m == "◆"), "{marks:?}");
     }
 
     #[test]

@@ -767,17 +767,7 @@ fn avatar() -> Option<image::RgbaImage> {
 
 /// Icons ship with the binary, including on clean installations.
 fn logo(agent: &str) -> Option<image::RgbaImage> {
-    let png: &[u8] = match agent {
-        "mallee" => include_bytes!("icons/mallee.png"),
-        "claude" => include_bytes!("icons/claude.png"),
-        "codex" => include_bytes!("icons/codex.png"),
-        "agy" => include_bytes!("icons/agy.png"),
-        "pi" => include_bytes!("icons/pi.png"),
-        "grok" => include_bytes!("icons/grok.png"),
-        "opencode" => include_bytes!("icons/opencode.png"),
-        _ => return None,
-    };
-    image::load_from_memory(png).ok().map(|i| i.to_rgba8())
+    image::load_from_memory(mallee::icons::of(agent).png?).ok().map(|i| i.to_rgba8())
 }
 
 #[test]
