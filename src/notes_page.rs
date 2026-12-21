@@ -181,10 +181,7 @@ fn design(method: &str, path: &str, q: &dyn Fn(&str) -> String, body: &Value, pl
         let path: Vec<usize> = body["path"].as_array().and_then(|a| a.iter().map(|i| i.as_u64().map(|i| i as usize)).collect()).ok_or("no such element")?;
         let tags: Vec<Option<String>> = body["tags"].as_array().map(|a| a.iter().map(|t| t.as_str().map(str::to_ascii_lowercase)).collect()).unwrap_or_default();
         let d = designs.read(&slug)?.ok_or_else(|| format!("no design {slug}"))?;
-        let ours: Vec<Option<String>> = (1..=path.len()).map(|k| crate::design::element_name(&d.html, &frame, &path[..k])).collect();
-        if d.version == base && ours != tags {
-            return Err("that element could not be found in the .mled as written (a browser adds some, as a table's <tbody>): pick the element around it".into());
-        }
+        if d.version == base { crate::design::same_way(&d.html, &frame, &path, &tags)?; }
         Ok((slug, frame, path, base))
     };
     match (method, path) {
@@ -197,7 +194,7 @@ fn design(method: &str, path: &str, q: &dyn Fn(&str) -> String, body: &Value, pl
         ("GET", "/api/design/editing") => {
             let slug = q("slug");
             let d = designs.read(&slug)?.ok_or_else(|| format!("no design {slug}"))?;
-            Ok(json!(crate::design::editing(&slug, &d.html)))
+            Ok(json!(crate::design::editing(&slug, &d.html, &mallee_threads::thread::folders())))
         }
         ("POST", "/api/design/comment") => {
             let (slug, frame, path, base) = clicked(&designs)?;

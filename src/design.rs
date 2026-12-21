@@ -19,6 +19,9 @@
 //! next opened. A write made from an older version than the design's is refused. A comment anchors to an
 //! element by a mark mallee adds only to commented elements (`data-c="c7"`); when that element is gone the
 //! comment stays on its frame, detached.
+//!
+//! A design named `systems/…` or `databases/…` is a diagram: a system's parts, or a database's tables, drawn as
+//! any design. It may carry its source, `<script type="text/mermaid">` or `<script type="text/sql">`, to copy.
 use crate::notes::{checked, database, hash, now, place, take_in};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::path::{Path, PathBuf};
@@ -55,6 +58,38 @@ pub struct Comment {
     pub at: i64,
     /// its element is gone from the design: it stays on its frame
     pub detached: bool,
+}
+
+/// What a design draws, as its name says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Canvas,
+    System,
+    Database,
+}
+
+/// A design's kind, and its name without the folder that says so.
+pub fn kind(slug: &str) -> (Kind, &str) {
+    match slug.split_once('/') {
+        Some(("systems", name)) => (Kind::System, name),
+        Some(("databases", name)) => (Kind::Database, name),
+        _ => (Kind::Canvas, slug),
+    }
+}
+
+/// The source a diagram carries: what it is written in (Mermaid, SQL), and its text.
+pub fn source(html: &str) -> Option<(&'static str, String)> {
+    tags(html).iter().find_map(|t| {
+        let tag = &html[t.start..t.end];
+        let what = match attr(tag, "type")?.to_ascii_lowercase().as_str() {
+            "text/mermaid" => "Mermaid",
+            "text/sql" => "SQL",
+            _ => return None,
+        };
+        let text = &html[t.end..];
+        let end = text.to_ascii_lowercase().find("</script").unwrap_or(text.len());
+        tag[1..].get(..6).filter(|n| n.eq_ignore_ascii_case("script")).map(|_| (what, format!("{}\n", text[..end].trim())))
+    })
 }
 
 const SCHEMA: &str = "
@@ -148,12 +183,13 @@ fn tags(html: &str) -> Vec<Tag> {
     out
 }
 
-/// An attribute's value in a start tag, quoted or not.
-fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+/// A start tag's attributes in order: each one's name, its value (quoted or not), and the two as written.
+fn attrs(tag: &str) -> impl Iterator<Item = (&str, &str, &str)> {
     let mut rest = tag.trim_start_matches('<').trim_start_matches(|c: char| !c.is_whitespace() && !matches!(c, '>' | '/'));
-    loop {
+    std::iter::from_fn(move || {
         rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '/');
         if rest.is_empty() || rest.starts_with('>') { return None; }
+        let from = rest;
         let (key, after) = rest.split_at(rest.find(|c: char| c.is_whitespace() || matches!(c, '=' | '>' | '/')).unwrap_or(rest.len()));
         let (value, next) = match after.trim_start().strip_prefix('=').map(str::trim_start) {
             Some(v) if v.starts_with(['"', '\'']) => {
@@ -163,9 +199,15 @@ fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
             Some(v) => v.split_at(v.find(|c: char| c.is_whitespace() || c == '>').unwrap_or(v.len())),
             None => ("", after),
         };
-        if key.eq_ignore_ascii_case(name) { return Some(value); }
-        rest = next;
-    }
+        // a = with no name before it is no attribute's: passed over
+        rest = if next.len() == from.len() { &from[from.chars().next().map_or(0, char::len_utf8)..] } else { next };
+        Some((key, value, &from[..from.len() - next.len()]))
+    })
+}
+
+/// An attribute's value in a start tag, quoted or not.
+fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    attrs(tag).find(|(key, ..)| key.eq_ignore_ascii_case(name)).map(|(_, value, _)| value)
 }
 
 /// The element at `path` in a frame: the frame's element itself for none, else child by child, each its
@@ -184,6 +226,58 @@ pub fn element_name(html: &str, frame: &str, path: &[usize]) -> Option<String> {
     let all = tags(html);
     let t = element(&all, html, frame, path)?;
     Some(html[t.start + 1..t.name_end].to_ascii_lowercase())
+}
+
+/// Whether the .mled reads the elements on the way to `path` as a browser did (`names`, step by step, lower
+/// case): a browser adds some the text may not have, as a table's <tbody>, and the way then leads elsewhere.
+pub fn same_way(html: &str, frame: &str, path: &[usize], names: &[Option<String>]) -> Result<(), String> {
+    let ours: Vec<Option<String>> = (1..=path.len()).map(|k| element_name(html, frame, &path[..k])).collect();
+    if ours == names { return Ok(()); }
+    Err("that element could not be found in the .mled as written (a browser adds some, as a table's <tbody>): pick the element around it".into())
+}
+
+/// Where the element `all[i]` ends: after its end tag, else where the next element not inside it starts.
+fn end_of(all: &[Tag], html: &str, lower: &str, i: usize) -> usize {
+    let t = &all[i];
+    let next = all[i + 1..].iter().find(|u| u.depth <= t.depth).map_or(html.len(), |u| u.start);
+    let name = format!("</{}", &lower[t.start + 1..t.name_end]);
+    lower[t.end..next].rfind(&name).and_then(|k| lower[t.end + k..next].find('>').map(|e| t.end + k + e + 1)).unwrap_or(next)
+}
+
+/// The element at `path` in a frame as HTML to paste anywhere: with the design's styles around it, in their
+/// order, and nothing that would run there (scripts, templates, on… handlers, javascript: addresses), nor
+/// mallee's comment marks. As the canvas in the browser copies it.
+pub fn element_html(html: &str, frame: &str, path: &[usize]) -> Option<String> {
+    let (all, lower) = (tags(html), html.to_ascii_lowercase());
+    let start = element(&all, html, frame, path)?.start;
+    let i = all.iter().position(|t| t.start == start)?;
+    let end = end_of(&all, html, &lower, i);
+    let name = |t: &Tag| &lower[t.start + 1..t.name_end];
+    let clean = |from: usize, to: usize| {
+        let (mut out, mut at) = (String::new(), from);
+        for (k, t) in all.iter().enumerate().filter(|(_, t)| t.start >= from && t.start < to) {
+            // inside something left out
+            if t.start < at { continue; }
+            out.push_str(&html[at..t.start]);
+            if matches!(name(t), "script" | "template") { at = end_of(&all, html, &lower, k).min(to); continue; }
+            let tag = &html[t.start..t.end];
+            out.push_str(&html[t.start..t.name_end]);
+            for (key, value, written) in attrs(tag) {
+                let key = key.to_ascii_lowercase();
+                let to: String = decoded(value).chars().filter(|c| !c.is_whitespace() && !c.is_control()).take(11).collect();
+                if matches!(key.as_str(), "data-c" | "srcdoc") || key.starts_with("on") || to.eq_ignore_ascii_case("javascript:") { continue; }
+                out.push(' ');
+                out.push_str(written);
+            }
+            out.push_str(if tag.ends_with("/>") { "/>" } else { ">" });
+            at = t.end;
+        }
+        out + &html[at.min(to)..to]
+    };
+    let styles = |after: bool| all.iter().enumerate().filter(|(_, t)| if after { t.start >= end } else { t.start < start })
+        .filter(|(_, t)| name(t) == "style" || name(t) == "link" && attr(&html[t.start..t.end], "rel").is_some_and(|r| r.split_whitespace().any(|w| w.eq_ignore_ascii_case("stylesheet"))))
+        .map(|(k, t)| clean(t.start, if name(t) == "link" { t.end } else { end_of(&all, html, &lower, k) }) + "\n").collect::<String>();
+    Some(format!("{}{}\n{}", styles(false), clean(start, end), styles(true)))
 }
 
 /// The comment marks a design's elements carry.
@@ -284,12 +378,12 @@ pub struct Editor {
     pub at: i64,
 }
 
-/// Who is editing a design now, read from this repository's threads: each agent that edited its .mled in
+/// Who is editing a design now, read from the threads had in `folders` (the repository's): each agent that edited its .mled in
 /// the last five minutes, and the frames what it wrote is in (none: only its styles or header).
-pub fn editing(slug: &str, html: &str) -> Vec<Editor> {
+pub fn editing(slug: &str, html: &str, folders: &[String]) -> Vec<Editor> {
     let (since, tail) = (now() - 300, format!("mallee-designs/{slug}.mled"));
     let mut out = vec![];
-    for c in mallee_threads::list_all(&mallee_threads::thread::folders()).into_iter().filter(|c| c.active >= since) {
+    for c in mallee_threads::list_all(folders).into_iter().filter(|c| c.active >= since) {
         let turns = mallee_threads::read(&c);
         let at = |t: &mallee_threads::Turn| mallee_threads::seconds(&t.at).unwrap_or(0);
         // edits that went through (not refused, failed or stopped)
@@ -529,6 +623,15 @@ fn chrome() -> Option<PathBuf> {
 /// when Chrome made the picture.
 pub fn shot(html: &str, dir: &Path, frame: Option<&str>, out: &Path) -> Result<Frame, String> {
     if out.extension().is_none_or(|e| !e.eq_ignore_ascii_case("png")) { return Err(format!("{}: a shot is a .png", out.display())); }
+    let f = drawable(html, frame)?;
+    let (picture, _) = render(&frame_page(html, &f), dir, &f, 1, None)?;
+    if let Some(p) = out.parent().filter(|p| !p.as_os_str().is_empty()) { std::fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?; }
+    picture.save_with_format(out, image::ImageFormat::Png).map_err(|e| format!("{}: {e}", out.display()))?;
+    Ok(f)
+}
+
+/// A frame there is something to draw of: the named one, else the first.
+fn drawable(html: &str, frame: Option<&str>) -> Result<Frame, String> {
     let all = frames(html)?;
     let f = match frame {
         Some(n) => all.into_iter().find(|f| f.name == n).ok_or_else(|| format!("no frame {n} in its header"))?,
@@ -536,29 +639,164 @@ pub fn shot(html: &str, dir: &Path, frame: Option<&str>, out: &Path) -> Result<F
     };
     if f.width == 0 || f.height == 0 { return Err(format!("frame {} is {}x{}: nothing to show", f.name, f.width, f.height)); }
     if element(&tags(html), html, &f.name, &[]).is_none() { return Err(format!("frame {} is in the header but no element has data-frame=\"{}\"", f.name, f.name)); }
-    let chrome = chrome().ok_or("mallee design shot needs Chrome or Chromium installed")?;
+    Ok(f)
+}
+
+/// An element as Chrome laid it out in its frame, for a canvas that shows the frame as a picture.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Element {
+    /// The way to it from the frame's element, child by child (none: that element itself).
+    pub path: Vec<usize>,
+    pub name: String,
+    /// Its place in the frame: left, top, width, height.
+    pub at: [f32; 4],
+    pub radius: f32,
+    /// The mark comments on it are kept by (`data-c`).
+    pub mark: Option<String>,
+    /// Its text when it holds text alone, so can be edited in place.
+    pub text: Option<Text>,
+}
+
+/// An element's text and how it looks.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Text {
+    pub words: String,
+    /// The text's own place in the frame, without the room around it.
+    pub at: [f32; 4],
+    pub size: f32,
+    pub line: f32,
+    pub weight: f32,
+    pub family: String,
+    /// Red, green, blue and alpha.
+    pub color: [u8; 4],
+    /// What is behind it: its own background, else the nearest around it (alpha 0: none has one).
+    pub behind: [u8; 4],
+}
+
+/// Says to the page around it where every element of the frame is, once all of it is loaded. An <svg> is one element.
+const LAYOUT: &str = r#"addEventListener('load', () => {
+  const root = document.querySelector(`[data-frame="${CSS.escape(FRAME)}"]`), out = [];
+  const ink = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+  const rgba = c => { ink.clearRect(0, 0, 1, 1); ink.fillStyle = c; ink.fillRect(0, 0, 1, 1); return [...ink.getImageData(0, 0, 1, 1).data]; };
+  const box = b => [b.left, b.top, b.width, b.height];
+  const NO_TEXT = /^(img|input|br|hr|video|audio|iframe|canvas|svg|select|object|embed|style|script|template)$/;
+  const say = (e, path) => {
+    const cs = getComputedStyle(e), name = e.tagName.toLowerCase(), size = parseFloat(cs.fontSize);
+    const one = { path, name, at: box(e.getBoundingClientRect()), radius: parseFloat(cs.borderTopLeftRadius) || 0, mark: e.dataset.c ?? null, text: null };
+    if (!e.children.length && !NO_TEXT.test(name) && e.textContent.trim()) {
+      const r = document.createRange(); r.selectNodeContents(e);
+      let behind = [0, 0, 0, 0];
+      for (let n = e; n && !behind[3]; n = n.parentElement) behind = rgba(getComputedStyle(n).backgroundColor);
+      const words = /^pre|break-spaces/.test(cs.whiteSpace) ? e.textContent : e.textContent.replace(/[ \t\n\r\f]+/g, ' ').replace(/^ | $/g, '');
+      one.text = { words, at: box(r.getBoundingClientRect()), size, line: parseFloat(cs.lineHeight) || size * 1.2, weight: parseFloat(cs.fontWeight) || 400, family: cs.fontFamily, color: rgba(cs.color), behind };
+    }
+    // nothing shown of it, nor to click on
+    if (cs.visibility !== 'hidden' && cs.display !== 'none') out.push(one);
+    if (name !== 'svg') [...e.children].forEach((c, k) => say(c, [...path, k]));
+  };
+  if (root) say(root, []);
+  parent.postMessage(JSON.stringify(out), '*');
+});"#;
+
+/// How many pixels a side a drawn frame has for each of its own, so it is sharp on a dense screen.
+pub const DRAWN: u32 = 2;
+
+/// Where drawn frames are kept.
+fn drawn_dir() -> PathBuf {
+    std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache")).join("mallee/designs")
+}
+
+/// A frame drawn for an app's canvas: its picture, DRAWN pixels to one of the frame's and see-through where the
+/// design paints nothing, and where its elements are. `dark` is the scheme it is asked for
+/// (prefers-color-scheme). None of the design's scripts run, as on the browser's canvas. Kept until the frame, a
+/// style or its size changes; `again` draws it anew (an image it shows may have changed).
+pub fn drawn(html: &str, dir: &Path, frame: &str, dark: bool, again: bool) -> Result<(PathBuf, Vec<Element>), String> {
+    drawn_in(&drawn_dir(), html, dir, frame, dark, again)
+}
+
+fn drawn_in(kept: &Path, html: &str, dir: &Path, frame: &str, dark: bool, again: bool) -> Result<(PathBuf, Vec<Element>), String> {
+    let f = drawable(html, Some(frame))?;
+    // ponytail: the other frames left out of the key, so an edit to one draws one; a style that reads a frame's
+    // neighbours (:nth-child, +) is drawn anew only with the frame itself or `again`
+    let key = hash(format!("1 {dark} {} {} {} {}\n{}", dir.display(), f.name, f.width, f.height, alone(html, frame)).as_bytes());
+    let (png, places) = (kept.join(format!("{key}.png")), kept.join(format!("{key}.json")));
+    if !again && png.is_file() && let Some(e) = std::fs::read(&places).ok().and_then(|b| serde_json::from_slice(&b).ok()) { return Ok((png, e)); }
+    let (picture, said) = render(&frame_page(html, &f), dir, &f, DRAWN, Some(dark))?;
+    let elements: Vec<Element> = serde_json::from_str(&said).map_err(|e| format!("Chrome did not say where the elements of {frame} are: {e}"))?;
+    let io = |e: std::io::Error| format!("{}: {e}", kept.display());
+    std::fs::create_dir_all(kept).map_err(io)?;
+    // two weeks unchanged: likely an old version's
+    let old = |p: &Path| p.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e.as_secs() > 14 * 86400));
+    for e in std::fs::read_dir(kept).map_err(io)?.flatten().filter(|e| old(&e.path())) { let _ = std::fs::remove_file(e.path()); }
+    // each put in its place whole: another app may be reading it
+    let tmp = tempfile::Builder::new().suffix(".png").tempfile_in(kept).map_err(io)?;
+    picture.save_with_format(tmp.path(), image::ImageFormat::Png).map_err(|e| e.to_string())?;
+    let list = tempfile::NamedTempFile::new_in(kept).map_err(io)?;
+    std::fs::write(list.path(), &said).map_err(io)?;
+    list.persist(&places).map_err(|e| e.to_string())?;
+    tmp.persist(&png).map_err(|e| e.to_string())?;
+    Ok((png, elements))
+}
+
+/// The design without its other frames.
+fn alone(html: &str, frame: &str) -> String {
+    let (all, lower) = (tags(html), html.to_ascii_lowercase());
+    // the header names every frame's place: this one's size is all that matters here
+    let mut at = html.find("-->").filter(|_| html.trim_start().starts_with("<!--")).map_or(0, |k| k + 3);
+    let mut out = String::new();
+    for (i, t) in all.iter().enumerate() {
+        if t.start < at || attr(&html[t.start..t.end], "data-frame").is_none_or(|n| n == frame) { continue; }
+        let end = end_of(&all, html, &lower, i);
+        // one around this frame stays
+        if all[i..].iter().take_while(|u| u.start < end).any(|u| attr(&html[u.start..u.end], "data-frame") == Some(frame)) { continue; }
+        out.push_str(&html[at..t.start]);
+        at = end;
+    }
+    out + &html[at..]
+}
+
+/// A page drawn by headless Chrome in an iframe of frame `f`'s size, `scale` pixels to one. With `places` (dark or
+/// not) it is drawn for a canvas: see-through, in that scheme, the page's own scripts not run; and what LAYOUT says
+/// comes with the picture.
+fn render(html: &str, dir: &Path, f: &Frame, scale: u32, places: Option<bool>) -> Result<(image::DynamicImage, String), String> {
+    let chrome = chrome().ok_or("drawing a design needs Chrome or Chromium installed")?;
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     // beside its file, so its relative URLs (and any <base> of its own) read as they do there; a dot file, which designs skip
     let beside = || tempfile::Builder::new().prefix(".shot-").suffix(".html").tempfile_in(dir).map_err(|e| format!("{}: {e}", dir.display()));
     let (page, inner) = (beside()?, beside()?);
-    std::fs::write(inner.path(), frame_page(html, &f)).map_err(|e| e.to_string())?;
+    let name = inner.path().file_name().unwrap_or_default().to_string_lossy();
+    // only a script that says this runs: a name made just now, which the design cannot know
+    let nonce = hash(name.as_bytes());
+    let (scheme, listen) = match places {
+        Some(dark) => (if dark { "color-scheme: dark" } else { "color-scheme: light" }, "<body><script>addEventListener('message', e => { \
+const p = document.createElement('pre'); p.id = 'places'; p.hidden = true; p.textContent = e.data; document.body.append(p) })</script>"),
+        None => ("", ""),
+    };
+    let html = match places {
+        Some(_) => format!("<meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'nonce-{nonce}'\">{html}\n<script nonce=\"{nonce}\">const FRAME = {};\n{LAYOUT}</script>",
+            serde_json::to_string(&f.name).unwrap_or_default().replace('<', "\\u003c")),
+        None => html.to_string(),
+    };
+    std::fs::write(inner.path(), html).map_err(|e| e.to_string())?;
     // in an iframe of the frame's size: Chrome lays a window's page out at least 500px wide, an iframe's at its own
     // size, so media queries and vw/vh read the frame's
-    let name = inner.path().file_name().unwrap_or_default().to_string_lossy();
-    std::fs::write(page.path(), format!("<style>html, body {{ margin: 0; overflow: hidden }} iframe {{ border: 0; display: block }}</style>\
-<iframe src=\"{name}\" width=\"{}\" height=\"{}\"></iframe>", f.width, f.height)).map_err(|e| e.to_string())?;
-    let (png, log) = (tmp.path().join("shot.png"), tmp.path().join("chrome.log"));
+    std::fs::write(page.path(), format!("<style>html, body {{ margin: 0; overflow: hidden }} iframe {{ border: 0; display: block; {scheme} }}</style>\
+{listen}<iframe src=\"{name}\" width=\"{}\" height=\"{}\"></iframe>", f.width, f.height)).map_err(|e| e.to_string())?;
+    let (png, log, dump) = (tmp.path().join("shot.png"), tmp.path().join("chrome.log"), tmp.path().join("page.html"));
     // its own process group, so a Chrome given up on is stopped with every helper it started
     let mut run = std::os::unix::process::CommandExt::process_group(&mut std::process::Command::new(&chrome), 0)
-        .args(["--headless", "--disable-gpu", "--hide-scrollbars", "--no-first-run", "--no-default-browser-check", "--force-device-scale-factor=1"])
+        .args(["--headless", "--disable-gpu", "--hide-scrollbars", "--no-first-run", "--no-default-browser-check"])
+        .arg(format!("--force-device-scale-factor={scale}"))
         // a page of the design's own, read from disk: nothing of Chrome's to fetch or update meanwhile
         .args(["--disable-background-networking", "--disable-component-update", "--disable-sync", "--disable-extensions"])
+        .args(places.map(|_| ["--default-background-color=00000000", "--dump-dom"]).into_iter().flatten())
         .arg(format!("--user-data-dir={}", tmp.path().join("profile").display()))
         // Chrome hangs now and then in a short window: one at least 500px a side, cropped to the frame
         .arg(format!("--window-size={},{}", f.width.max(500), f.height.max(500)))
         .arg(format!("--screenshot={}", png.display()))
         .arg(page.path())
-        .stdout(std::process::Stdio::null())
+        .stdout(std::fs::File::create(&dump).map_err(|e| e.to_string())?)
         .stderr(std::fs::File::create(&log).map_err(|e| e.to_string())?)
         .spawn().map_err(|e| format!("{}: {e}", chrome.display()))?;
     // a page that never settles is given up on, not waited on for ever
@@ -573,10 +811,11 @@ pub fn shot(html: &str, dir: &Path, frame: Option<&str>, out: &Path) -> Result<F
     }
     // its exit status says nothing: Chrome exits 2 now and then having made the picture
     if !png.is_file() { return Err(format!("Chrome made no picture: {}", std::fs::read_to_string(&log).unwrap_or_default().trim())); }
-    if let Some(p) = out.parent().filter(|p| !p.as_os_str().is_empty()) { std::fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?; }
-    let picture = image::open(&png).map_err(|e| format!("Chrome's picture: {e}"))?;
-    picture.crop_imm(0, 0, f.width, f.height).save_with_format(out, image::ImageFormat::Png).map_err(|e| format!("{}: {e}", out.display()))?;
-    Ok(f)
+    let picture = image::open(&png).map_err(|e| format!("Chrome's picture: {e}"))?.crop_imm(0, 0, f.width * scale, f.height * scale);
+    let dump = std::fs::read_to_string(&dump).unwrap_or_default();
+    let said = dump.split_once("<pre id=\"places\"").and_then(|(_, r)| r.split_once('>')).and_then(|(_, r)| r.split_once("</pre>")).map_or("", |(t, _)| t);
+    // a page's text as Chrome writes it out: these alone are escaped
+    Ok((picture, said.replace("&nbsp;", "\u{a0}").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")))
 }
 
 /// What an agent is told at its start, as of notes: the repository's designs, their files and open threads.
@@ -614,7 +853,8 @@ mallee design shot <name> [frame] [--out f.png] [--json]   a frame (the first wh
 mallee design comments [<name>] [--json]        the open threads, on one design or all: each comment's id, who said it, on what
 mallee design reply <name> <comment> <text…> [--by <who>]   an answer in that comment's thread
 
-shot needs Chrome or Chromium installed. A design is a .mled file of plain HTML and CSS, kept in the repository's git folder, shared by its worktrees.";
+shot needs Chrome or Chromium installed. A design is a .mled file of plain HTML and CSS, kept in the repository's git folder, shared by its worktrees.
+One named systems/<name> or databases/<name> is a diagram of a system or a database's tables; its source, if it has one, goes in <script type=\"text/mermaid\"> or <script type=\"text/sql\">.";
 
 /// mallee design …
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -779,6 +1019,57 @@ mod tests {
         assert_eq!(img.dimensions(), (120, 80));
         assert!([(0, 0), (60, 40), (119, 79)].iter().all(|&(x, y)| img.get_pixel(x, y).0 == [0, 0, 255]), "the frame fills the picture");
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1, "the page it rendered is gone, the PNG kept");
+    }
+
+    #[test]
+    fn a_frame_is_drawn_with_where_its_elements_are_and_none_of_its_scripts() {
+        if chrome().is_none() { eprintln!("no Chrome here: drawing is not tried"); return; }
+        let d = tempfile::tempdir().unwrap();
+        let (dir, kept) = (d.path().join("designs"), d.path().join("kept"));
+        std::fs::create_dir(&dir).unwrap();
+        let html = "<!--\na 200x100 at 0,0\nb 50x50 at 300,0\n-->\n<style>:root { color-scheme: light dark } body { margin: 0 } h1 { margin: 0; font: 600 20px/30px serif; color: light-dark(rgb(255, 0, 0), rgb(0, 0, 255)) }\n\
+div { position: absolute; left: 100px; top: 40px; width: 60px; height: 20px; border-radius: 6px; background: rgb(0, 255, 0) }</style>\n\
+<section data-frame=\"a\"><h1>  Fish &amp;\n chips </h1><div data-c=\"c4\">ok</div></section><section data-frame=\"b\"><p>other</p></section>\n\
+<script>document.querySelector('h1').textContent = 'RAN'</script>";
+        let (png, all) = drawn_in(&kept, html, &dir, "a", false, false).unwrap();
+        assert_eq!(all.iter().map(|e| (e.path.as_slice(), e.name.as_str())).collect::<Vec<_>>(), [(&[][..], "section"), (&[0][..], "h1"), (&[1][..], "div")]);
+        let text = all[1].text.as_ref().unwrap();
+        assert_eq!((text.words.as_str(), text.size, text.line, text.weight, text.color, text.behind), ("Fish & chips", 20., 30., 600., [255, 0, 0, 255], [0; 4]));
+        assert!(text.at[2] < all[1].at[2], "the text's own place is narrower than its element's");
+        assert_eq!(all.iter().map(|e| e.mark.as_deref()).collect::<Vec<_>>(), [None, None, Some("c4")]);
+        assert_eq!((all[2].at, all[2].radius, all[2].text.as_ref().unwrap().behind), ([100., 40., 60., 20.], 6., [0, 255, 0, 255]));
+        let img = image::open(&png).unwrap().to_rgba8();
+        assert_eq!((img.dimensions(), img.get_pixel(399, 199).0[3], img.get_pixel(210, 100).0), ((400, 200), 0, [0, 255, 0, 255]), "twice its size, see-through where nothing is painted");
+        // the other frame edited or moved: the same picture; this one, its style or its scheme: another
+        let same = |h: &str| drawn_in(&kept, h, &dir, "a", false, false).unwrap().0 == png;
+        assert!(same(&html.replace("other", "another").replace("at 300,0", "at 400,0")));
+        assert!(!same(&html.replace(">ok<", ">no<")) && !same(&html.replace("600 20px", "500 20px")));
+        let dark = drawn_in(&kept, html, &dir, "a", true, false).unwrap();
+        assert_eq!(dark.1[1].text.as_ref().unwrap().color, [0, 0, 255, 255]);
+        // kept: not drawn again until asked to
+        std::fs::write(&png, "kept").unwrap();
+        assert!(same(html) && std::fs::read(&png).unwrap() == b"kept");
+        drawn_in(&kept, html, &dir, "a", false, true).unwrap();
+        assert!(image::open(&png).is_ok());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "nothing left beside the designs");
+    }
+
+    #[test]
+    fn an_element_is_copied_with_its_styles_and_nothing_that_runs() {
+        let html = "<style>p { color: red }</style><script>x()</script><section data-frame=\"f\"><p>a</p>\
+<DIV class=card onclick=\"go()\" data-c=\"c1\"><a href=\" java&#x73;cript:x\" title='ok'>b</a><script>y()</script><template><i onload=z></template><img src=x.png /></DIV><p>c</p></section>\
+<link rel=\"stylesheet\" href=\"s.css\"><style>b {}</style>";
+        assert_eq!(element_html(html, "f", &[1]).unwrap(),
+            "<style>p { color: red }</style>\n<DIV class=card><a title='ok'>b</a><img src=x.png/></DIV>\n<link rel=\"stylesheet\" href=\"s.css\">\n<style>b {}</style>\n");
+        assert_eq!(element_html(html, "f", &[9]), None);
+    }
+
+    #[test]
+    fn a_diagram_is_named_by_its_folder_and_carries_its_source() {
+        assert_eq!([kind("systems/relay"), kind("databases/relay"), kind("phone/notes")],
+            [(Kind::System, "relay"), (Kind::Database, "relay"), (Kind::Canvas, "phone/notes")]);
+        assert_eq!(source("<p>a</p><script type=\"text/sql\">\nCREATE TABLE a(b < 3);\n</script>"), Some(("SQL", "CREATE TABLE a(b < 3);\n".into())));
+        assert_eq!(source("<script>x()</script><style type=\"text/sql\"></style>"), None);
     }
 
     #[test]
