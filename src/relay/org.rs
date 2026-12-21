@@ -277,7 +277,7 @@ pub(super) fn handle(db: &mut Connection, binding: &auth::Binding, request: Comm
         )?,
         _ => {
             let Some(role) = role else { return Ok(Reply::Forbidden) };
-            change(&tx, &org, account, role, &command)?
+            change(&tx, &org, account, role, restricted, &command)?
         }
     };
     if changed == 0 {
@@ -375,7 +375,14 @@ fn list(
     }
 }
 
-fn change(db: &Connection, org: &str, actor: &str, role: Role, command: &Action) -> rusqlite::Result<usize> {
+fn change(
+    db: &Connection,
+    org: &str,
+    actor: &str,
+    role: Role,
+    restricted: bool,
+    command: &Action,
+) -> rusqlite::Result<usize> {
     if let Action::ThreadCreate { thread } = command {
         if !auth::name_ok(thread)
             || db.execute("INSERT INTO threads VALUES (?1,?2) ON CONFLICT DO NOTHING", [org, thread])? == 0
@@ -443,6 +450,9 @@ fn change(db: &Connection, org: &str, actor: &str, role: Role, command: &Action)
                 };
             };
             if role != Role::Owner && current != Role::Member {
+                return Ok(0);
+            }
+            if restricted && current == Role::Owner {
                 return Ok(0);
             }
             // A co-owner may contain a stolen device, never remove or demote its owner.

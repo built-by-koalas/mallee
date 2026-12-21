@@ -295,6 +295,9 @@ fn commit(
         {
             return Ok(Reply::Forbidden);
         }
+        // Newly cross-signed devices must obtain fresh org approval rather than inheriting pre-upgrade rows.
+        tx.execute("DELETE FROM devices WHERE account=?1 AND device=?2", [account, &claim.device.signing])
+            .map_err(sql)?;
     }
     if let Action::Add { claim }
     | Action::Init { claim, .. }

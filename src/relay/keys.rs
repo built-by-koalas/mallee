@@ -32,7 +32,13 @@ pub(super) fn verify(key: &str, domain: &str, data: &impl Serialize, signature: 
 }
 
 pub(super) fn valid_wrapping(key: &str) -> bool {
-    B64.decode(key).is_ok_and(|data| data != [0; 32] && <Suite as Kem>::PublicKey::from_bytes(&data).is_ok())
+    B64.decode(key).is_ok_and(|data| {
+        data.len() == 32
+            && data != [0; 32]
+            && data[31] < 0x80
+            && !(data[31] == 0x7f && data[1..31] == [0xff; 30] && data[0] >= 0xed)
+            && <Suite as Kem>::PublicKey::from_bytes(&data).is_ok()
+    })
 }
 
 pub(super) fn public(seed: &Secret) -> String {
@@ -93,5 +99,15 @@ mod tests {
         assert!(envelope.open(&b, b"enrollment").is_none());
         envelope.data.pop();
         assert!(envelope.open(&a, b"enrollment").is_none());
+        let valid = public(&a);
+        assert!(valid_wrapping(&valid));
+        let mut high_bit: [u8; 32] = B64.decode(&valid).unwrap().try_into().unwrap();
+        high_bit[31] |= 0x80;
+        assert!(!valid_wrapping(&B64.encode(high_bit)));
+        let mut non_canonical = [0xff; 32];
+        non_canonical[31] = 0x7f;
+        non_canonical[0] = 0xed;
+        assert!(!valid_wrapping(&B64.encode(non_canonical)));
+        assert!(!valid_wrapping(&B64.encode([0; 32])));
     }
 }

@@ -413,6 +413,14 @@ fn an_emergency_owner_cannot_manufacture_a_second_approver_or_self_approve_from_
         assert_eq!(recovered.manage(s.path(), "lab", cmd)["op"], "forbidden");
     }
     assert!(recovered.roster(s.path(), Roster::Retire(&spare.fingerprint()), "", PASSWORD).is_err());
+    assert_eq!(
+        recovered.manage(
+            s.path(),
+            "lab",
+            json!({"action":"unapprove","account":"ada","device":spare.session.device().unwrap()})
+        )["op"],
+        "forbidden"
+    );
     assert_eq!(spare.pipe(s.path()).request(READ)["op"], "end");
     assert_eq!(spare.manage(s.path(), "lab", approve.clone())["op"], "forbidden");
     spare.changed(
@@ -463,4 +471,11 @@ fn replacing_a_lost_owner_from_a_preupgrade_spare_device_preserves_recovery_rest
     let studio_row = studio_dev["items"].as_array().unwrap().iter().find(|r| r["device"] == spare_key).unwrap();
     assert_eq!(studio_row["approved"], false);
     assert_eq!(studio_row["requires_owner"], true);
+    // A second pre-upgrade approved spare enrolled via Action::Add must also lose stale pre-upgrade org approval.
+    let pre = Client::login(s.path(), "ada");
+    let pre_key = pre.session.device().unwrap();
+    db.execute("INSERT INTO devices VALUES('lab',?1,?2,1)", [&ada_id, &pre_key]).unwrap();
+    recovered.enroll(s.path(), &pre);
+    assert_eq!(pre.pipe(s.path()).request(READ)["op"], "forbidden");
+    assert_eq!(pre.manage(s.path(), "lab", json!({"action":"members"}))["op"], "forbidden");
 }
