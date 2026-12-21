@@ -58,6 +58,7 @@ fn keyboard_to_private_agent() {
         remote: None,
         subs: vec![],
         day: crate::catalog::Day::Today,
+        started: 0,
     };
     let mut cx = TestAppContext::single();
     cx.set_global(Theme::dark());
@@ -302,6 +303,7 @@ fn keyboard_to_private_agent() {
             remote: None,
             subs: vec![],
             day: crate::catalog::Day::Today,
+            started: 0,
         };
         v.bind(&row, cx);
         v
@@ -329,7 +331,7 @@ fn keyboard_to_private_agent() {
     let mut head = session::head(nested, &[]);
     head.cwd = repo.to_string_lossy().into_owned();
     delivery::deliver(&head, &mut None, &mut None, Action::Say("local".into())).unwrap();
-    assert_eq!(received("feature/nested"), b"local\r");
+    expect("feature/nested", b"local\r");
     assert!(!repo.join("nested").exists());
 
     // A startup question gets no text. Answering it leaves the draft for an explicit retry.
@@ -384,6 +386,7 @@ fn check_draft_owner(thread: &Thread, parent: &Pane, child: &Pane) {
         remote: None,
         subs: vec![],
         day: crate::catalog::Day::Today,
+        started: 0,
     };
     let mut koala = row(parent);
     koala.subs.push(row(child));

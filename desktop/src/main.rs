@@ -6,6 +6,7 @@
 //! (Files, Changes, Review or Notes) opens the right sidebar on that section. `MALLEE_DESKTOP_PALETTE`
 //! opens ⌘K and types its value. `MALLEE_DESKTOP_OPEN=review` walks the checkout's review (see `proof_review`).
 //! `MALLEE_DESKTOP_INBOX=1` opens the Inbox (see `proof_inbox`).
+//! `MALLEE_DESKTOP_SIDEBAR` (sections, options, ungrouped or record) opens the sidebar's menus (see `proof_sidebar`).
 use gpui::{
     App, Bounds, Context, KeyBinding, QuitMode, TitlebarOptions, Window, WindowAppearance,
     WindowBounds, WindowOptions, actions, div, point, prelude::*, px, size,
@@ -39,6 +40,7 @@ mod icons;
 mod inbox;
 mod palette;
 mod panel;
+mod plan;
 mod jobs;
 mod review;
 mod terminal;
@@ -93,6 +95,13 @@ struct Shell {
     sidebar_scroll: gpui::ScrollHandle,
     project_folded: bool,
     earlier: bool,
+    /// Hidden ›, threads hidden until they reply, unfolded.
+    hidden_open: bool,
+    folded_sections: HashSet<String>,
+    marks: sidebar::Marks,
+    menu: Option<sidebar::Menu>,
+    list_options: Option<sidebar::OptionsMenu>,
+    prompt: Option<sidebar::Prompt>,
     other_checkouts: bool,
     opened_at: i64,
     read: HashMap<ThreadKey, i64>,
@@ -103,8 +112,13 @@ struct Shell {
     palette: Option<gpui::Entity<palette::Palette>>,
     inbox: Option<gpui::Entity<inbox::Inbox>>,
     found: palette::Found,
+    /// The plan closed last, kept closed over a change of thread as the TUI does.
+    plan_closed: Option<(u64, String)>,
     #[cfg(all(debug_assertions, feature = "proof"))]
     proof_started: bool,
+    /// Where the sidebar's rows were last drawn, by title, for a proof run's right-clicks.
+    #[cfg(all(debug_assertions, feature = "proof"))]
+    proof_spots: std::rc::Rc<std::cell::RefCell<HashMap<String, Bounds<gpui::Pixels>>>>,
 }
 
 impl Shell {
@@ -148,6 +162,8 @@ impl Shell {
                             shell.selected = Some(thread.key());
                         }
                         shell.finished_since(&data);
+                        shell.marks = sidebar::Marks::read();
+                        shell.marks.take_back(&data);
                         shell.data = Some(data);
                         shell.sync_inbox(cx);
                         shell.open_selected(cx);
@@ -162,6 +178,7 @@ impl Shell {
         .detach();
         Self {
             opened_at: mallee::session::now(),
+            marks: sidebar::Marks::read(),
             ..Default::default()
         }
     }
@@ -195,6 +212,9 @@ impl Shell {
         let mut drafts = std::mem::take(&mut self.drafts);
         drafts.retain(|doc| doc.read(cx).compose.unfinished());
         let current = self.document.take();
+        if let Some(doc) = &current {
+            self.plan_closed = doc.read(cx).plan.closed.clone();
+        }
         let thread = self.thread().or_else(|| self.project()?.threads.first());
         let mut current = current.filter(|doc| {
             let same = thread.is_some_and(|t| doc.read(cx).belongs_to(t));
@@ -224,7 +244,12 @@ impl Shell {
                         .detach();
                         doc
                     });
-                doc.update(cx, |v, cx| v.reopen(t, cx));
+                doc.update(cx, |v, cx| {
+                    if v.plan.closed.is_none() {
+                        v.plan.closed = self.plan_closed.clone();
+                    }
+                    v.reopen(t, cx);
+                });
                 doc
             });
         self.drafts = drafts;
@@ -234,7 +259,7 @@ impl Shell {
         }
         self.selected = key;
         if let (Some(doc), Some(thread)) = (&self.document, self.thread()) {
-            doc.update(cx, |view, cx| view.set_children(&thread.subs, cx));
+            doc.update(cx, |view, cx| view.set_children(&thread.subs, &self.marks, cx));
         }
         self.read_trees(cx);
         self.read.extend(self.selected.clone().zip(active));
@@ -268,15 +293,7 @@ impl Shell {
             return;
         };
         cx.background_executor()
-            .spawn(async move {
-                let file = mallee::config_file("unread");
-                for (root, target) in lines {
-                    let mut now = alone::unread(&file, &root);
-                    if now.remove(&target) {
-                        alone::keep_unread(&file, &root, &now);
-                    }
-                }
-            })
+            .spawn(async move { keep_read(&mallee::config_file("unread"), lines) })
             .detach();
     }
 
@@ -291,6 +308,10 @@ impl Shell {
     }
 
     fn select(&mut self, key: ThreadKey, cx: &mut Context<Self>) {
+        // The ungrouped list holds other projects' threads too.
+        if let Some(i) = self.data.as_ref().and_then(|d| d.projects.iter().position(|p| p.find(&key).is_some())) {
+            self.project = i;
+        }
         self.selected = Some(key);
         self.show_selected(cx);
     }
@@ -362,7 +383,7 @@ impl Shell {
                     panel.update(cx, |p, cx| p.proof_section(&section, cx));
                 }
             }
-            if self.proof_review(cx) || self.proof_terminal(cx) || self.proof_palette(cx) || self.proof_inbox(cx) {
+            if self.proof_review(cx) || self.proof_terminal(cx) || self.proof_palette(cx) || self.proof_inbox(cx) || self.proof_sidebar(cx) || self.proof_plan(cx) {
                 return cx.notify();
             }
             // ponytail: polls until the thread and the panel have read, fine for a one-shot proof.
@@ -380,6 +401,36 @@ impl Shell {
         }
         cx.notify();
     }
+}
+
+/// Lines taken off the unread file, one caller at a time: Mark all read reads many threads at once.
+fn keep_read(file: &std::path::Path, lines: Vec<(String, String)>) {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    for (root, target) in lines {
+        let mut now = alone::unread(file, &root);
+        if now.remove(&target) {
+            alone::keep_unread(file, &root, &now);
+        }
+    }
+}
+
+#[test]
+fn threads_read_at_once_all_come_off_the_unread_file() {
+    let file = std::env::temp_dir().join(format!("mallee-desktop-unread-{}", std::process::id()));
+    let targets: Vec<String> = (0..64).map(|i| format!("local:/shop#%{i}")).collect();
+    alone::keep_unread(&file, "/shop", &targets.iter().cloned().collect());
+    let start = std::sync::Barrier::new(targets.len());
+    std::thread::scope(|s| {
+        for t in &targets {
+            s.spawn(|| {
+                start.wait();
+                keep_read(&file, vec![("/shop".into(), t.clone())]);
+            });
+        }
+    });
+    assert!(alone::unread(&file, "/shop").is_empty());
+    std::fs::remove_file(&file).unwrap();
 }
 
 impl Render for Shell {
@@ -415,6 +466,7 @@ impl Render for Shell {
                     .child(self.status_bar(cx)),
             )
             .children(self.inbox.clone())
+            .children(self.sidebar_menus(cx))
             .children(self.palette.clone())
             .children(bars::resize_edges(window))
     }
@@ -587,6 +639,7 @@ fn sidebar_clicks_select_fold_and_restore() {
         project: None,
         remote: None,
         day: Day::Today,
+        started: 0,
         subs,
     };
     // A resumed transcript in a second worktree keeps its original session id.
@@ -819,6 +872,7 @@ fn a_thread_that_finishes_unopened_stays_unread_until_opened() {
                     remote: None,
                     subs: vec![],
                     day: Day::Today,
+                    started: 0,
                 }],
             }],
             koala: Thread {
@@ -829,6 +883,7 @@ fn a_thread_that_finishes_unopened_stays_unread_until_opened() {
                 remote: None,
                 subs: vec![],
                 day: Day::Today,
+                started: 0,
             },
             waiting: false,
             unread: HashMap::new(),

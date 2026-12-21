@@ -583,19 +583,20 @@ impl Shell {
                 key,
             });
         };
-        fn walk(t: &Thread, list: Option<usize>, place: &str, add: &mut impl FnMut(&Thread, Option<usize>, String, &str)) {
+        fn walk(marks: &crate::sidebar::Marks, t: &Thread, list: Option<usize>, place: &str, add: &mut impl FnMut(&Thread, Option<usize>, String, &str)) {
             for sub in &t.subs {
-                let place = format!("{place} › {}", sub.title());
+                let place = format!("{place} › {}", marks.name(sub));
                 add(sub, list, place.clone(), &sub.head.agent);
-                walk(sub, list, &place, add);
+                walk(marks, sub, list, &place, add);
             }
         }
         add(&data.koala, None, "koala".into(), "koala");
-        walk(&data.koala, None, "koala", &mut add);
+        walk(&self.marks, &data.koala, None, "koala", &mut add);
         for (i, project) in data.projects.iter().enumerate() {
             for t in &project.threads {
-                add(t, Some(i), t.title().to_owned(), &t.head.agent);
-                walk(t, Some(i), t.title(), &mut add);
+                let name = self.marks.name(t);
+                add(t, Some(i), name.to_owned(), &t.head.agent);
+                walk(&self.marks, t, Some(i), name, &mut add);
             }
         }
         items.sort_by_key(|i| (i.state != State::Waiting, std::cmp::Reverse(i.at)));

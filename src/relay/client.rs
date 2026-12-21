@@ -278,17 +278,22 @@ impl Session {
     }
 
     pub(in crate::relay) fn copy_name(&self, log: &str) -> Result<String, String> {
-        if self.key.is_none() || !self.active() || !hex(&self.origin, 32) || !hex(&self.user.account, 32) {
-            return Err(DENIED.into());
-        }
+        let name = self.store_name()?;
         if !org::valid_log(log) {
             return Err("invalid relay log ID".into());
+        }
+        Ok(name)
+    }
+
+    pub(in crate::relay) fn store_name(&self) -> Result<String, String> {
+        if self.key.is_none() || !self.active() || !hex(&self.origin, 32) || !hex(&self.user.account, 32) {
+            return Err(DENIED.into());
         }
         // Never adopt pre-login client.db or another account's unsent data.
         Ok(database(&self.origin, &self.user.account, &self.device()?))
     }
 
-    fn client(&self, root: &Path, log: &str) -> Result<Connection, String> {
+    pub(super) fn client(&self, root: &Path, log: &str) -> Result<Connection, String> {
         let db = open(root, &self.copy_name(log)?, OUTBOX)?;
         if db
             .query_row(
@@ -339,6 +344,17 @@ impl Session {
     }
 
     pub fn queue(&self, root: &Path, log: &str, id: &str, input: impl Read) -> Result<(), String> {
+        self.enqueue(root, log, id, input, None)
+    }
+
+    /// Queue `input` with a fresh ID only if its text and the signed audience still match `review`'s code.
+    pub fn post_reviewed(&self, root: &Path, log: &str, review: &str, input: impl Read) -> Result<String, String> {
+        let id = envelope::new_id()?;
+        self.enqueue(root, log, &id, input, Some(review))?;
+        Ok(id)
+    }
+
+    fn enqueue(&self, root: &Path, log: &str, id: &str, input: impl Read, review: Option<&str>) -> Result<(), String> {
         if !valid(id) {
             return Err("invalid relay event ID".into());
         }
@@ -361,6 +377,9 @@ impl Session {
             return Err(format!(
                 "thread {log} is quarantined after a rollback or split view. Preserve the database and inspect before resuming"
             ));
+        }
+        if review.is_some_and(|code| super::ui::review_code(log, history.head(), &plaintext) != code) {
+            return Err("the text or the thread audience changed since the review. Run mallee relay review again".into());
         }
         if !known_plaintext(&tx, &self.origin, org, thread, log, id, &plaintext, &history, &me, wrap)? {
             let epoch = history.epoch();

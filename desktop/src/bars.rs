@@ -9,12 +9,12 @@ use gpui::{
 use crate::tabs::Tab;
 use gpui::{MouseButton, Stateful, anchored, deferred};
 
-fn parent_path(parent: &Thread, selected: &Thread) -> Option<String> {
+fn parent_path(parent: &Thread, selected: &Thread, marks: &crate::sidebar::Marks) -> Option<String> {
     parent.subs.iter().find_map(|sub| {
         if std::ptr::eq(sub, selected) {
-            Some(parent.title().to_owned())
+            Some(marks.name(parent).to_owned())
         } else {
-            parent_path(sub, selected).map(|path| format!("{}  ›  {path}", parent.title()))
+            parent_path(sub, selected, marks).map(|path| format!("{}  ›  {path}", marks.name(parent)))
         }
     })
 }
@@ -215,11 +215,11 @@ impl Shell {
     fn thread_tab(&self, cx: &Context<Self>) -> Stateful<Div> {
         let t = cx.global::<Theme>();
         let thread = self.thread();
-        let title = thread.map_or("New Thread", |thread| thread.title());
+        let title = thread.map_or("New Thread", |thread| self.marks.name(thread));
         let parents = thread.and_then(|selected| {
             std::iter::once(&self.data.as_ref()?.koala)
                 .chain(self.project().into_iter().flat_map(|p| &p.threads))
-                .find_map(|root| parent_path(root, selected))
+                .find_map(|root| parent_path(root, selected, &self.marks))
         });
         self.tab(0, title.to_owned(), cx)
             .pr(px(14.))
@@ -238,7 +238,7 @@ impl Shell {
             .when_some(thread.filter(|s| !s.head.agent.is_empty()), |bar, s| {
                 bar.child(div().mr(px(3.)).child(agent_icon(&s.head.agent, 14., t)))
             })
-            .child(div().min_w_0().truncate().child(title.to_owned()))
+            .child(div().debug_selector(|| format!("tab-{title}")).min_w_0().truncate().child(title.to_owned()))
             .when_some(thread.filter(|s| !s.head.agent.is_empty()), |bar, s| {
                 bar.child(
                     div()
