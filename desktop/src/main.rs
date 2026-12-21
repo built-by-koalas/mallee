@@ -40,6 +40,7 @@ mod icons;
 mod inbox;
 mod palette;
 mod panel;
+mod plan;
 mod jobs;
 mod review;
 mod terminal;
@@ -372,7 +373,7 @@ impl Shell {
                     panel.update(cx, |p, cx| p.proof_section(&section, cx));
                 }
             }
-            if self.proof_review(cx) || self.proof_terminal(cx) || self.proof_palette(cx) || self.proof_inbox(cx) || self.proof_sidebar(cx) {
+            if self.proof_review(cx) || self.proof_terminal(cx) || self.proof_palette(cx) || self.proof_inbox(cx) || self.proof_sidebar(cx) || self.proof_plan(cx) {
                 return cx.notify();
             }
             // ponytail: polls until the thread and the panel have read, fine for a one-shot proof.

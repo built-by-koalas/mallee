@@ -1,0 +1,350 @@
+use super::*;
+use crate::{Catalog, Project, Shell, Thread, ThreadKey, catalog::Day, tabs::Tab};
+use gpui::{TestAppContext, VisualTestContext, size};
+use mallee::{mux, readers::Conversation, session};
+use std::{env, fs, io::Write, path::Path, process::Command, sync::Arc, time::{Duration, UNIX_EPOCH}};
+
+fn click(cx: &mut VisualTestContext, id: &'static str) {
+    let bounds = cx.debug_bounds(id).unwrap_or_else(|| panic!("missing {id}"));
+    cx.simulate_click(bounds.center(), Default::default());
+    cx.run_until_parked();
+}
+
+fn tick(cx: &mut VisualTestContext) {
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+}
+
+fn write_plan(path: &Path, body: &str, secs: u64) {
+    fs::write(path, body).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(UNIX_EPOCH + Duration::from_secs(secs))
+        .unwrap();
+}
+
+fn write_tool_turn(plan_file: &str) -> String {
+    serde_json::json!({
+        "type": "assistant",
+        "timestamp": "2023-11-14T22:13:20Z",
+        "message": {
+            "role": "assistant",
+            "model": "claude-opus-5-5",
+            "content": [{
+                "type": "tool_use",
+                "id": "call_plan",
+                "name": "Write",
+                "input": { "file_path": plan_file, "content": "# Plan" }
+            }]
+        }
+    })
+    .to_string()
+}
+
+fn user_turn(text: &str, at: &str) -> String {
+    serde_json::json!({
+        "type": "user",
+        "timestamp": at,
+        "message": { "role": "user", "content": text }
+    })
+    .to_string()
+}
+
+#[test]
+fn plan_state_clears_stale_pick_on_new_version_or_different_file_and_reopens_on_update() {
+    let mut state = PlanState::default();
+    let p1 = Plan { version: 10, file: "/a/plan-for-review.md".into(), text: "# One\n- Step".into() };
+    assert!(state.set(Some(p1.clone())));
+    assert!(!state.set(Some(p1.clone())));
+    assert_eq!(state.shown(), Some(&p1));
+
+    state.toggle_line(1, "Step".into());
+    assert_eq!(state.picked_line(), Some("Step"));
+    assert_eq!(state.comment_target(), Some(("/a/plan-for-review.md".into(), "Step".into())));
+
+    // Same version on a different file must never reuse the old plan's pick.
+    state.current = Some(Plan { version: 10, file: "/b/plan-for-review.md".into(), text: "# Two".into() });
+    assert_eq!(state.picked_line(), None);
+    assert_eq!(state.comment_target(), None);
+
+    state.current = Some(p1.clone());
+    state.close();
+    assert_eq!(state.shown(), None);
+    assert_eq!(state.picked_line(), None);
+
+    // Same version stays closed; a newer version reopens automatically.
+    assert!(!state.set(Some(p1.clone())));
+    assert_eq!(state.shown(), None);
+    let p2 = Plan { version: 20, ..p1 };
+    assert!(state.set(Some(p2.clone())));
+    assert_eq!(state.shown(), Some(&p2));
+}
+
+#[test]
+fn a_plan_appears_beside_the_thread_follows_disk_edits_and_closes_when_started() {
+    let dir = env::temp_dir().join(format!("mallee-desktop-plan-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let plan_path = dir.join("plan-for-review.md");
+    let plan_str = plan_path.to_string_lossy().into_owned();
+    write_plan(&plan_path, "# Atomic saves\n\n- Write to temp file\n- Rename over target\n", 1_700_000_000);
+
+    let log_path = dir.join("thread.jsonl");
+    {
+        let mut f = fs::File::create(&log_path).unwrap();
+        writeln!(f, "{}", user_turn("Plan atomic saves", "2023-11-14T22:13:18Z")).unwrap();
+        writeln!(f, "{}", write_tool_turn(&plan_str)).unwrap();
+    }
+
+    let conv = Conversation {
+        id: "plan-test".into(),
+        agent: "claude",
+        file: log_path.clone(),
+        cwd: dir.to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    let mut app = TestAppContext::single();
+    app.set_global(Theme::dark());
+    let (view, cx) = app.add_window_view(|_, cx| ThreadView::new(conv, cx));
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    tick(cx);
+
+    assert!(cx.debug_bounds("plan-panel").is_some(), "plan panel should open automatically");
+    assert!(cx.debug_bounds("plan-start").is_some());
+    assert!(cx.debug_bounds("plan-reopen").is_none());
+
+    // Live edit on disk with no new transcript turns updates the shown plan.
+    write_plan(
+        &plan_path,
+        "# Atomic saves\n\n- Write to temp file\n- Fsync before rename\n- Rename over target\n",
+        1_700_000_010,
+    );
+    tick(cx);
+    view.read_with(cx, |v, _| {
+        assert!(v.plan.shown().unwrap().text.contains("Fsync before rename"));
+    });
+
+    // Clicking a line picks it and shows the comment bar; clicking again clears it.
+    click(cx, "plan-line-3");
+    assert!(cx.debug_bounds("plan-comment-bar").is_some());
+    view.read_with(cx, |v, _| assert_eq!(v.plan.picked_line(), Some("Fsync before rename")));
+    click(cx, "plan-line-3");
+    assert!(cx.debug_bounds("plan-comment-bar").is_none());
+
+    // Escape clears a picked line.
+    click(cx, "plan-line-3");
+    assert!(cx.debug_bounds("plan-comment-bar").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("plan-comment-bar").is_none());
+
+    // A newer disk revision clears a stale pick.
+    click(cx, "plan-line-3");
+    assert!(cx.debug_bounds("plan-comment-bar").is_some());
+    write_plan(&plan_path, "# Atomic saves v3\n\n- Updated step\n", 1_700_000_020);
+    tick(cx);
+    assert!(cx.debug_bounds("plan-comment-bar").is_none());
+    view.read_with(cx, |v, _| assert!(v.plan.shown().unwrap().text.contains("Updated step")));
+
+    // Closing hides the panel and reveals the reopen chip; clicking reopen restores it.
+    click(cx, "plan-close");
+    assert!(cx.debug_bounds("plan-panel").is_none());
+    assert!(cx.debug_bounds("plan-reopen").is_some());
+    click(cx, "plan-reopen");
+    assert!(cx.debug_bounds("plan-panel").is_some());
+    assert!(cx.debug_bounds("plan-reopen").is_none());
+
+    // Closing stays closed until a newer version arrives, which reopens automatically.
+    click(cx, "plan-close");
+    tick(cx);
+    assert!(cx.debug_bounds("plan-panel").is_none());
+    write_plan(&plan_path, "# Atomic saves v4\n\n- Final step\n", 1_700_000_030);
+    tick(cx);
+    assert!(cx.debug_bounds("plan-panel").is_some());
+
+    // Starting the plan hides it completely once the turn lands after its mtime.
+    {
+        let mut f = fs::OpenOptions::new().append(true).open(&log_path).unwrap();
+        writeln!(f, "{}", user_turn(&plan_start(&plan_str), "2023-11-14T22:14:00Z")).unwrap();
+    }
+    tick(cx);
+    assert!(cx.debug_bounds("plan-panel").is_none());
+    assert!(cx.debug_bounds("plan-reopen").is_none());
+    view.read_with(cx, |v, _| assert!(!v.has_plan()));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn palette_show_plan_reopens_closed_plan_and_returns_to_thread_tab() {
+    let dir = env::temp_dir().join(format!("mallee-desktop-plan-pal-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let plan_path = dir.join("plan-for-review.md");
+    let plan_str = plan_path.to_string_lossy().into_owned();
+    write_plan(&plan_path, "# Plan\n\n- First step\n", 1_700_000_000);
+    let log_path = dir.join("thread.jsonl");
+    {
+        let mut f = fs::File::create(&log_path).unwrap();
+        writeln!(f, "{}", write_tool_turn(&plan_str)).unwrap();
+    }
+    let conv = Conversation {
+        id: "pal-plan".into(),
+        agent: "claude",
+        file: log_path,
+        cwd: dir.to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    let head = session::head(conv.clone(), &[]);
+    let thread = Thread {
+        head,
+        pane: None,
+        state: State::Idle,
+        project: Some(0),
+        remote: None,
+        subs: vec![],
+        day: Day::Today,
+    };
+    let key = thread.key();
+    let mut app = TestAppContext::single();
+    app.set_global(Theme::dark());
+    app.update(|cx| {
+        cx.bind_keys(crate::bindings(cfg!(target_os = "macos")));
+        cx.on_action(crate::palette::open);
+    });
+    let (shell, cx) = app.add_window_view(|_, cx| {
+        let doc = cx.new(|cx| ThreadView::new(conv, cx));
+        Shell {
+            data: Some(Catalog {
+                projects: vec![Project {
+                    root: dir.to_string_lossy().into_owned(),
+                    other_checkouts: vec![],
+                    threads: vec![thread],
+                }],
+                koala: Thread {
+                    head: Default::default(),
+                    pane: None,
+                    state: State::Idle,
+                    project: None,
+                    remote: None,
+                    subs: vec![],
+                    day: Day::Today,
+                },
+                waiting: false,
+                unread: Default::default(),
+            }),
+            selected: Some(key),
+            document: Some(doc),
+            ..Default::default()
+        }
+    });
+    cx.update(|window, _| window.activate_window());
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    tick(cx);
+    assert!(cx.debug_bounds("plan-panel").is_some());
+
+    // Close the plan and switch to another tab; ⌘K "Show Claude's plan" returns to tab 0 and reopens it.
+    click(cx, "plan-close");
+    assert!(cx.debug_bounds("plan-panel").is_none());
+    shell.update(cx, |s, cx| s.open_tab(Tab::Note("notes".into()), cx));
+    cx.run_until_parked();
+    assert!(shell.read_with(cx, |s, _| s.active_tab().is_some()));
+
+    cx.simulate_keystrokes(crate::PALETTE_KEY);
+    cx.run_until_parked();
+    cx.simulate_input("Show Claude");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    assert!(shell.read_with(cx, |s, _| s.active_tab().is_none()));
+    assert!(cx.debug_bounds("plan-panel").is_some());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn start_and_line_comment_deliver_to_private_agent_and_keep_draft_on_start() {
+    let Some(root) = env::var_os("MALLEE_DESKTOP_FIXTURE") else {
+        let result = Command::new("python3")
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/compose.py"))
+            .arg(env::current_exe().unwrap())
+            .arg(std::thread::current().name().unwrap())
+            .status()
+            .unwrap();
+        assert!(result.success());
+        return;
+    };
+    let repo = Path::new(&root);
+    let panes = mux::all_panes();
+    let parent = panes.iter().find(|p| p.conversation() == "parent").unwrap();
+    let plan_path = repo.join("plan-for-review.md");
+    let plan_str = plan_path.to_string_lossy().into_owned();
+    write_plan(&plan_path, "# Save plan\n\n- Keep the lock brief\n", 1_700_000_000);
+
+    let file = repo.join("parent.jsonl");
+    {
+        let mut f = fs::File::create(&file).unwrap();
+        writeln!(f, "{}", user_turn("Write a plan", "2023-11-14T22:13:18Z")).unwrap();
+        writeln!(f, "{}", write_tool_turn(&plan_str)).unwrap();
+    }
+    let conv = Conversation {
+        id: "parent".into(),
+        agent: "claude",
+        file: file.clone(),
+        cwd: repo.to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    let thread = Thread {
+        head: session::head(conv.clone(), &panes),
+        pane: Some(Arc::new(parent.clone())),
+        state: State::Idle,
+        project: Some(0),
+        remote: None,
+        subs: vec![],
+        day: Day::Today,
+    };
+    let mut app = TestAppContext::single();
+    app.set_global(Theme::dark());
+    let (shell, cx) = app.add_window_view(|_, cx| {
+        let doc = cx.new(|cx| {
+            let mut v = ThreadView::new(conv, cx);
+            v.bind(&thread, cx);
+            v
+        });
+        Shell { document: Some(doc), selected: Some(thread.key()), hidden: true, ..Default::default() }
+    });
+    let doc = shell.read_with(cx, |s, _| s.document.clone().unwrap());
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    tick(cx);
+
+    let wait_received = |needle: &str| {
+        for _ in 0..100 {
+            let got = fs::read_to_string(repo.join("parent")).unwrap_or_default();
+            if got.contains(needle) {
+                return got;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        fs::read_to_string(repo.join("parent")).unwrap_or_default()
+    };
+
+    // Clicking a plan line and typing sends a quoted plan comment, then clears the pick.
+    click(cx, "plan-line-2");
+    cx.simulate_input("Why brief?");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let got = wait_received("On the plan: Why brief?");
+    assert!(got.contains("quoted as data: \"Keep the lock brief\""), "got: {got}");
+    assert!(got.contains(&plan_str), "got: {got}");
+    doc.read_with(cx, |v, _| assert_eq!(v.plan.picked_line(), None));
+
+    // Clicking Start sends plan_start while keeping any unsent composer draft intact.
+    cx.simulate_input("unsent draft");
+    cx.run_until_parked();
+    click(cx, "plan-start");
+    let got = wait_received("Start the plan");
+    assert!(got.contains(&format!("The plan is in {plan_str}")), "got: {got}");
+    doc.read_with(cx, |v, _| assert_eq!(v.compose.draft.buf.text, "unsent draft"));
+}

@@ -198,7 +198,12 @@ impl ThreadView {
     }
 
     pub(super) fn editor(&self, agent: &str, theme: &Theme, cx: &Context<Self>) -> Div {
-        self.field(format!(" Tell {agent} more…"), 23., theme, cx)
+        let placeholder = if !self.compose.asking() && self.plan.picked_line().is_some() {
+            " Comment on this line…".into()
+        } else {
+            format!(" Tell {agent} more…")
+        };
+        self.field(placeholder, 23., theme, cx)
     }
 }
 

@@ -276,12 +276,34 @@ struct Feed {
     previous: Option<Vec<Arc<Entry>>>,
     turns: BTreeMap<u64, Arc<Entry>>,
     watching: BTreeMap<u64, Option<readers::SubFile>>,
+    plan_key: Option<(u64, String)>,
 }
 
 impl Feed {
     fn new(conv: Conversation, bytes: u64) -> Self {
         let (follower, unread) = Follower::from_end(conv.clone(), bytes);
-        Self { conv, follower, unread, previous: None, turns: BTreeMap::new(), watching: BTreeMap::new() }
+        Self {
+            conv,
+            follower,
+            unread,
+            previous: None,
+            turns: BTreeMap::new(),
+            watching: BTreeMap::new(),
+            plan_key: None,
+        }
+    }
+
+    /// Reads Claude's active plan off the main thread whenever its file or mtime changes.
+    fn poll_plan(&mut self) -> Option<Option<crate::plan::Plan>> {
+        let now = mallee::session::plan_in(self.turns.values().map(|e| &e.turn));
+        if now == self.plan_key {
+            return None;
+        }
+        self.plan_key = now.clone();
+        Some(now.map(|(version, file)| {
+            let text = std::fs::read_to_string(&file).unwrap_or_else(|_| format!("{file} is gone"));
+            crate::plan::Plan { version, file, text }
+        }))
     }
 
     fn poll(&mut self, near_top: bool, open: impl Fn() -> bool) -> Option<Document> {
@@ -380,6 +402,7 @@ enum Detail {
 
 pub struct ThreadView {
     pub(crate) compose: Compose,
+    pub(crate) plan: crate::plan::PlanState,
     id: String,
     pub(crate) file: PathBuf,
     pub(crate) list: ListState,
@@ -416,7 +439,9 @@ impl ThreadView {
 
     pub(crate) fn reopen(&mut self, thread: &crate::Thread, cx: &mut Context<Self>) {
         if self.follow.is_none() || !self.follows(&thread.head.conv) {
+            let closed = self.plan.closed.clone();
             let mut fresh = Self::new(thread.head.conv.clone(), cx);
+            fresh.plan.closed = closed;
             std::mem::swap(&mut fresh.compose, &mut self.compose);
             *self = fresh;
             self.compose.refocus();
@@ -459,11 +484,12 @@ impl ThreadView {
                     break;
                 };
                 let owner = this.clone();
-                let (next, doc, live) = cx
+                let (next, doc, plan, live) = cx
                     .background_spawn(async move {
                         let doc = feed.as_mut().and_then(|feed| feed.poll(near_top, || owner.is_upgradable()));
+                        let plan = feed.as_mut().and_then(Feed::poll_plan);
                         let live = pane.as_deref().map(delivery::observe);
-                        (feed, doc, pane.zip(live))
+                        (feed, doc, plan, pane.zip(live))
                     })
                     .await;
                 feed = next;
@@ -473,8 +499,9 @@ impl ThreadView {
                     {
                         view.refresh_live(live, cx);
                     }
+                    let plan_changed = plan.is_some_and(|next| view.plan.set(next));
                     let now = mallee::now() / 60;
-                    if !view.loaded || doc.is_some() || now != minute {
+                    if !view.loaded || doc.is_some() || plan_changed || now != minute {
                         if let Some(last) = doc.as_ref().and_then(|d| d.keep_through) {
                             view.toggled.retain(|&(n, _)| n <= last);
                         }
@@ -487,6 +514,10 @@ impl ThreadView {
                                 view.compose.received(turns.take_while(|t| t.n > after && t.n <= last.turn.n));
                             }
                             view.doc.replace(doc, &view.list);
+                        }
+                        if plan_changed {
+                            let n = view.list.item_count();
+                            view.list.remeasure_items(n.saturating_sub(1)..n);
                         }
                         if !view.loaded
                             && let Some(item_ix) = at
@@ -506,6 +537,7 @@ impl ThreadView {
         });
         Self {
             compose,
+            plan: crate::plan::PlanState::default(),
             id,
             file,
             list,
@@ -989,7 +1021,7 @@ impl ThreadView {
     }
 }
 
-fn rich(text: &str, theme: &Theme, mono: &'static str) -> StyledText {
+pub(crate) fn rich(text: &str, theme: &Theme, mono: &'static str) -> StyledText {
     let mut words = String::new();
     let mut styles = Vec::new();
     let mut fonts = Vec::new();
@@ -1323,7 +1355,7 @@ impl ThreadView {
         body
     }
 
-    fn prose(&self, text: &str, images: &[(usize, PathBuf)], theme: &Theme) -> Div {
+    pub(crate) fn prose(&self, text: &str, images: &[(usize, PathBuf)], theme: &Theme) -> Div {
         let mut body = div().w_full();
         let mut fence = String::new();
         let mut lang = "";
@@ -1413,7 +1445,7 @@ impl ThreadView {
         let entry = &self.doc.entries[block.range.start];
         let t = &entry.turn;
         match block.kind {
-            Kind::Person => self.person().pb(px(24.)).child(self.prose(&t.text, &entry.images, theme)),
+            Kind::Person => self.person().pb(px(24.)).child(self.plan_person_body(&t.text, &entry.images, theme)),
             Kind::Prose => self.prose(&t.text, &entry.images, theme).pb(px(16.)),
             Kind::Tools | Kind::Thought => self.fold(i, theme, cx),
             Kind::Edit => self
@@ -1455,14 +1487,24 @@ impl Render for ThreadView {
         if !self.loaded {
             return page.flex().justify_center().pt(px(36.)).text_color(theme.t3).child("Reading thread…");
         }
-        self.bind_input(page.relative(), window, cx)
+        let theme_ref = cx.global::<Theme>();
+        let doc_pane = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
             .child(
                 list(self.list.clone(), cx.processor(move |this, i, _, cx| this.row(i, &theme, cx).into_any()))
                     .size_full()
                     .pt(px(30.))
                     .pb(px(23.)),
             )
-            .children(self.floating_notice(cx.global::<Theme>()))
+            .children(self.plan_reopen_chip(theme_ref, cx))
+            .children(self.floating_notice(theme_ref));
+        let plan_pane = self.plan.shown().map(|p| self.plan_panel(p, theme_ref, cx));
+        self.bind_input(page.flex().min_w_0(), window, cx)
+            .child(doc_pane)
+            .children(plan_pane)
     }
 }
 

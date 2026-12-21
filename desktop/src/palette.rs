@@ -59,6 +59,7 @@ enum Command {
     Panel,
     Shell,
     NewShell,
+    ShowPlan,
 }
 
 /// What Enter on a row does.
@@ -553,6 +554,9 @@ impl Shell {
         if self.selected.is_some() {
             commands.extend([("Open shell", svg!("term"), Command::Shell), ("New shell", svg!("term"), Command::NewShell)]);
         }
+        if self.document.as_ref().is_some_and(|d| d.read(cx).has_plan()) {
+            commands.push(("Show Claude's plan", svg!("note"), Command::ShowPlan));
+        }
         for (title, icon, command) in commands {
             let shell = matches!(command, Command::Shell | Command::NewShell);
             let meta = if shell { place.clone() } else { String::new() };
@@ -673,6 +677,12 @@ impl Shell {
             Go::Do(Command::NewShell) => {
                 let shell = self.current_tabs().map_or(Tab::Shell(1), |t| t.next_shell());
                 self.open_tab(shell, cx);
+            }
+            Go::Do(Command::ShowPlan) => {
+                self.activate_tab(0, cx);
+                if let Some(doc) = &self.document {
+                    doc.update(cx, |v, cx| v.reopen_plan(cx));
+                }
             }
         }
     }

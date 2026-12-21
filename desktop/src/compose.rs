@@ -18,24 +18,24 @@ pub(crate) struct Compose {
     pub head: ConversationHead,
     pub pane: Option<Arc<Pane>>,
     pub state: State,
-    focus: FocusHandle,
+    pub(crate) focus: FocusHandle,
     pub(crate) focus_on_open: bool,
-    keyboard_ready: bool,
-    draft: Input,
+    pub(crate) keyboard_ready: bool,
+    pub(crate) draft: Input,
     words: Input,
     open: Option<Open>,
     stage: Stage,
     revision: u64,
-    sending: bool,
+    pub(crate) sending: bool,
     session: Option<Box<mallee::session::Session>>,
     pub(crate) replaced: bool,
-    awaiting_advance: Option<Task<()>>,
+    pub(crate) awaiting_advance: Option<Task<()>>,
     pending: Vec<gpui::SharedString>,
     /// Without a transcript nothing retires a delivered message: only the latest stays in view.
     sent: Option<gpui::SharedString>,
     /// When this view first saw the current question or state, for agents without a transcript time.
     pub(crate) since: Option<i64>,
-    notice: Option<(String, Task<()>)>,
+    pub(crate) notice: Option<(String, Task<()>)>,
 }
 
 impl Compose {
@@ -215,7 +215,7 @@ impl ThreadView {
         self.update_tail(false, cx);
     }
 
-    fn update_tail(&self, follow: bool, cx: &mut Context<Self>) {
+    pub(crate) fn update_tail(&self, follow: bool, cx: &mut Context<Self>) {
         let n = self.list.item_count();
         self.list.remeasure_items(n.saturating_sub(1)..n);
         if follow {
@@ -224,7 +224,7 @@ impl ThreadView {
         cx.notify();
     }
 
-    fn notice(&mut self, text: String, cx: &mut Context<Self>) {
+    pub(crate) fn notice(&mut self, text: String, cx: &mut Context<Self>) {
         let timeout = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(5)).await;
             this.update(cx, |this, cx| {
@@ -277,6 +277,9 @@ impl ThreadView {
         if self.compose.asking() {
             self.compose.reset_stage();
             self.update_tail(false, cx);
+        } else if self.plan.picked_line().is_some() {
+            self.plan.picked = None;
+            self.update_tail(false, cx);
         } else {
             self.stop(cx);
         }
@@ -310,7 +313,15 @@ impl ThreadView {
             if !c.editable() || text.trim().is_empty() {
                 return;
             }
-            Action::Say(text.clone())
+            if !text.trim_start().starts_with('/')
+                && let Some((file, line)) = self.plan.comment_target()
+            {
+                let words = text.clone();
+                self.plan.picked = None;
+                Action::Say(mallee::session::plan_comment(&file, &line, &words))
+            } else {
+                Action::Say(text.clone())
+            }
         };
         if matches!(action, Action::Say(_)) {
             self.compose.draft = Input::default();
@@ -408,7 +419,11 @@ impl ThreadView {
                         if let Some(sent) = sent
                             && let Some(i) = c.pending.iter().rposition(|text| text == &sent)
                         {
-                            let mut text = c.pending.remove(i).to_string();
+                            let raw = c.pending.remove(i).to_string();
+                            let mut text = match mallee::session::plan_said(&raw) {
+                                Some(mallee::session::PlanSaid::Comment { words, .. }) => words.to_owned(),
+                                _ => raw,
+                            };
                             if !c.draft.buf.text.is_empty() {
                                 text.push('\n');
                                 text.push_str(&c.draft.buf.text);
@@ -443,7 +458,7 @@ impl ThreadView {
             );
         }
         for text in c.sent.iter().chain(&c.pending) {
-            footer = footer.child(self.person().pb(px(24.)).text_color(t.t2).child(text.clone()));
+            footer = footer.child(self.person().pb(px(24.)).text_color(t.t2).child(self.plan_person_body(text, &[], t)));
         }
         if let Some(q) = &c.open {
             return footer.child(self.ask(q, t, cx));
@@ -472,7 +487,9 @@ impl ThreadView {
                 div().text_color(t.t2).text_size(px(14.)).child("Check the pending question in the agent’s terminal."),
             );
         }
-        footer.child(self.person().child(self.editor(&c.head.agent, t, cx)))
+        footer
+            .children(self.plan_comment_bar(t, cx))
+            .child(self.person().child(self.editor(&c.head.agent, t, cx)))
     }
 
     fn ask(&self, q: &Open, t: &Theme, cx: &Context<Self>) -> Div {
