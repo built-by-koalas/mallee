@@ -8,16 +8,14 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+/// An agent's logo as the desktop draws it; the picture and mark come from `mallee::icons`.
 struct Logo {
     image: Option<Arc<RenderImage>>,
     /// The same picture darkened, for a light-grey logo on the light theme.
     on_light: Option<Arc<RenderImage>>,
-    fallback: &'static str,
-    color: Rgba,
+    mark: &'static str,
+    ansi: u8,
 }
-
-/// Marks an agent mallee has no logo for; never a status glyph or another agent's mark.
-const UNKNOWN: &str = "◌";
 
 fn darkened(image: &RenderImage) -> Option<Arc<RenderImage>> {
     let size = image.size(0);
@@ -31,42 +29,35 @@ fn darkened(image: &RenderImage) -> Option<Arc<RenderImage>> {
     Some(Arc::new(RenderImage::new([image::Frame::new(buffer)])))
 }
 
+/// The terminal colour of an agent's mark, as the desktop draws it.
+fn colour(ansi: u8) -> Rgba {
+    rgb(match ansi {
+        2 => 0x34b759,
+        3 => 0xd4af20,
+        4 => 0x4585f5,
+        5 => 0xd451cf,
+        6 => 0x22b8cf,
+        9 => 0xff7676,
+        _ => 0xb0b0b5,
+    })
+}
+
 static ICONS: LazyLock<HashMap<&str, Logo>> = LazyLock::new(|| {
     let renderer = SvgRenderer::new(Arc::new(()));
-    macro_rules! png {
-        ($name:literal, $mark:literal, $color:literal) => {
-            png!($name, $mark, $color, false)
-        };
-        ($name:literal, $mark:literal, $color:literal, $pale:literal) => {{
-            let bytes = include_bytes!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../src/icons/",
-                $name,
-                ".png"
-            ));
-            let png = Image::from_bytes(ImageFormat::Png, bytes.to_vec());
-            let image = png.to_image_data(renderer.clone()).ok();
-            let on_light = image.as_deref().filter(|_| $pale).and_then(darkened);
-            (
-                $name,
-                Logo {
-                    image,
-                    on_light,
-                    fallback: $mark,
-                    color: rgb($color),
-                },
-            )
-        }};
-    }
-    HashMap::from([
-        png!("claude", "✳", 0xd4af20),
-        png!("codex", "◎", 0x34b759),
-        png!("agy", "▲", 0x22b8cf),
-        png!("pi", "π", 0x4585f5, true),
-        png!("grok", "✦", 0xff7676, true),
-        png!("opencode", "◧", 0xd451cf, true),
-        png!("mallee", "◇", 0xb0b0b5),
-    ])
+    mallee::mux::AGENTS
+        .iter()
+        .chain(&["mallee"])
+        .map(|&name| {
+            let icon = mallee::icons::of(name);
+            let image = icon
+                .png
+                .and_then(|png| Image::from_bytes(ImageFormat::Png, png.to_vec()).to_image_data(renderer.clone()).ok());
+            // ponytail: the three pale logos by name; measure luminance if more arrive.
+            let pale = matches!(name, "pi" | "grok" | "opencode");
+            let on_light = image.as_deref().filter(|_| pale).and_then(darkened);
+            (name, Logo { image, on_light, mark: icon.mark, ansi: icon.ansi })
+        })
+        .collect()
 });
 
 pub(crate) fn agent_icon(agent: &str, size: f32, t: &Theme) -> Div {
@@ -87,7 +78,7 @@ pub(crate) fn agent_icon(agent: &str, size: f32, t: &Theme) -> Div {
             .child(sign)
     };
     let Some(icon) = ICONS.get(name) else {
-        return mark(slot, UNKNOWN, t.t3);
+        return mark(slot, mallee::icons::of(name).mark, t.t3);
     };
     let image = match &icon.on_light {
         Some(dark) if t.bg.l >= 0.5 => Some(dark),
@@ -95,7 +86,7 @@ pub(crate) fn agent_icon(agent: &str, size: f32, t: &Theme) -> Div {
     };
     match image {
         Some(image) => slot.child(img(image.clone()).size_full()),
-        None => mark(slot, icon.fallback, icon.color.into()),
+        None => mark(slot, icon.mark, colour(icon.ansi).into()),
     }
 }
 
@@ -130,16 +121,6 @@ fn every_agent_has_a_distinct_icon() {
         assert!(pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0));
         assert!(seen.insert(pixels), "duplicate agent icon for {name}");
     }
-}
-
-#[test]
-fn agent_fallbacks_are_unique_and_never_status_glyphs() {
-    let mut seen = std::collections::HashSet::from(["●", "◆", "✓", "✕", "○", UNKNOWN]);
-    for (name, icon) in ICONS.iter() {
-        assert!(seen.insert(icon.fallback), "ambiguous symbol for {name}");
-    }
-    assert_eq!(ICONS["mallee"].fallback, "◇");
-    assert_eq!(ICONS["agy"].fallback, "▲");
 }
 
 #[test]
