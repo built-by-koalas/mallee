@@ -117,6 +117,8 @@ struct Shell {
     plan_closed: Option<(u64, String)>,
     /// New thread or New koala, shown in place of the thread until its agent is in the sidebar.
     new_thread: Option<gpui::Entity<new_thread::NewThread>>,
+    /// A new thread left with words on it, back when New thread is opened there again.
+    kept_new: Option<gpui::Entity<new_thread::NewThread>>,
     /// The new thread's pane, selected once the sidebar lists it.
     pending: Option<ThreadKey>,
     /// Every agent mallee knows, read once for the new thread's picker.
@@ -219,7 +221,7 @@ impl Shell {
     }
 
     fn show_selected(&mut self, cx: &mut Context<Self>) {
-        self.new_thread = None;
+        self.leave_new_thread(cx);
         let mut drafts = std::mem::take(&mut self.drafts);
         drafts.retain(|doc| doc.read(cx).compose.unfinished());
         let current = self.document.take();
@@ -230,7 +232,10 @@ impl Shell {
         let mut current = current.filter(|doc| {
             let same = thread.is_some_and(|t| doc.read(cx).belongs_to(t));
             if !same && doc.read(cx).compose.unfinished() {
-                doc.update(cx, |v, _| v.suspend());
+                // One with a queue keeps watching its agent, to send as each turn ends.
+                if doc.read(cx).compose.queue.is_empty() {
+                    doc.update(cx, |v, _| v.suspend());
+                }
                 drafts.push(doc.clone());
             }
             same
@@ -278,6 +283,7 @@ impl Shell {
             self.mark_read(&key, cx);
         }
         self.bind_jobs(cx);
+        self.offer_new_thread(cx);
         cx.notify();
     }
 

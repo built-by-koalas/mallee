@@ -344,9 +344,10 @@ impl Shell {
         let t = cx.global::<Theme>();
         let options = self.marks.options;
         let key = thread.key();
-        let selected = self.selected.as_ref() == Some(&key);
-        let folded = !thread.subs.is_empty() && self.folded.contains(&key);
         let root = look.koala && depth == 0;
+        let selected = self.selected.as_ref() == Some(&key)
+            || root && self.new_thread_view().is_some_and(|n| n.read(cx).koala);
+        let folded = !thread.subs.is_empty() && self.folded.contains(&key);
         let title = if root { "koala" } else { self.marks.name(thread) };
         let unread = self.unread(thread, &key);
         let gutter = if look.koala {
@@ -645,7 +646,7 @@ impl Shell {
             button(row().pl(px(inset)), "new-thread".into(), "New thread", new, t)
                 .text_color(if new { t.t1 } else { t.t2 })
                 .child(label("New thread"))
-                .on_click(cx.listener(|this, _, window, cx| this.open_new_thread(false, "", window, cx))),
+                .on_click(cx.listener(|this, _, _, cx| this.open_new_thread(false, "", cx))),
         );
         let Some(project) = project else { return list };
         let count = project.other_checkouts.len();

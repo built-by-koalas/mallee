@@ -627,7 +627,7 @@ impl Shell {
             }
             Event::New { koala, words } => {
                 shell.close_palette(window, cx);
-                shell.open_new_thread(*koala, words, window, cx);
+                shell.open_new_thread(*koala, words, cx);
             }
         })
         .detach();

@@ -412,7 +412,9 @@ impl Catalog {
             };
             let parent = pane.map_or("", |p| p.parent.as_str());
             if parent.is_empty() && (h.cwd == *home || pane.is_some_and(is_koala)) {
-                if koala.head.id.is_empty() || (koala.head.pane.is_empty() && pane.is_some()) {
+                // The one running, the newest of several: a new koala takes the row as it starts.
+                let newest = koala.head.pane.is_empty() || h.conv.active > koala.head.conv.active;
+                if koala.head.id.is_empty() && koala.head.pane.is_empty() || pane.is_some() && newest {
                     koala.head = h;
                     koala.pane = pane.cloned().map(Arc::new);
                     koala.head.asked = "koala".into();
@@ -755,7 +757,7 @@ mod tests {
             agent: "codex".into(),
             agent_session: id.into(),
             cwd: match id {
-                "koala" => "/agent",
+                "koala" | "koala-2" => "/agent",
                 "helper" => "/other",
                 "parent" => "/project",
                 _ => "/tree",
@@ -818,6 +820,9 @@ mod tests {
                 // The spring daylight-saving transition made yesterday 23 hours long.
                 head("old", "/project", 86400),
                 head("pin", "/project", 172800),
+                head("koala", "/agent", 7),
+                // Just started: listed last, before its first transcript.
+                head("koala-2", "/agent", 0),
             ],
             &now,
         );
@@ -837,6 +842,7 @@ mod tests {
         );
         // With no pane and no file, a thread began when it was last active.
         assert_eq!(roots[1].started, at - 5);
+        assert_eq!(data.koala.head.id, "koala-2");
         assert_eq!(data.koala.subs[0].head.id, "helper");
         assert_eq!(data.koala.state, State::Waiting);
         assert_eq!(data.koala.subs[0].project, Some(1));

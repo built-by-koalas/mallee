@@ -159,10 +159,12 @@ pub(crate) fn start(new: Start) -> (Option<String>, Result<(), String>) {
         return (None, Err(s.note.clone()));
     }
     let id = s.pane();
+    let Some(p) = mux::all_panes().into_iter().find(|p| p.id == id) else {
+        return (None, Err("The agent closed as it started.".into()));
+    };
     let result = (|| {
-        let p = mux::all_panes().into_iter().find(|p| p.id == id).ok_or("The agent closed as it started.")?;
         if sub::observe(&p).0 == State::Waiting {
-            return Err(format!("{} asks something first. Answer it in its thread, then send again.", p.agent));
+            return Err(format!("{} asks something first. Answer it, then send your message.", p.agent));
         }
         s.target.lock().unwrap().recipient = Some(Arc::new(p));
         s.say(&new.words);

@@ -187,7 +187,8 @@ impl ThreadView {
         if !changed && live.state == c.state {
             return;
         }
-        let ended = c.state == State::Working && live.state != State::Working;
+        // A turn that asked can end without being seen working again.
+        let ended = matches!(c.state, State::Working | State::Waiting) && live.state != State::Working;
         c.state = live.state;
         c.since = Some(mallee::now());
         if let Some(s) = c.session.as_mut() {

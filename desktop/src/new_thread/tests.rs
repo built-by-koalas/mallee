@@ -105,9 +105,14 @@ fn the_palette_and_the_sidebar_open_a_new_thread_and_the_picker_sets_agent_model
     click(cx, "chip-effort");
     click(cx, "option-High");
     n.read_with(cx, |v, _| assert_eq!(v.effort, "high"));
-    // Selecting a thread leaves it; the sidebar's New thread row comes back to an empty one.
+    // Selecting a thread leaves it; the sidebar's New thread row comes back to what was written, once.
     click(cx, "Make saving atomic");
     view.read_with(cx, |s, _| assert!(s.new_thread.is_none() && s.selected.is_some()));
+    click(cx, "New thread");
+    let n = new(&view, cx);
+    n.read_with(cx, |v, _| assert_eq!((&*v.draft.buf.text, &*v.effort), ("save it", "high")));
+    cx.simulate_keystrokes("secondary-a backspace");
+    click(cx, "Make saving atomic");
     click(cx, "New thread");
     let n = new(&view, cx);
     n.read_with(cx, |v, _| assert!(v.draft.buf.text.is_empty() && !v.koala));
@@ -154,6 +159,39 @@ fn at_opens_a_picker_under_the_composer_and_the_attachment_rides_on_the_message(
     n.read_with(cx, |v, _| {
         assert_eq!(v.draft.buf.attached, [Attachment::Pr { number: 68, title: "Release 0.3.0".into() }]);
         assert_eq!(v.draft.buf.clone().sent(), "Match @plan\n\nAttached pull request #68: read it with `gh pr view 68`.");
+    });
+}
+
+#[test]
+fn an_empty_project_and_a_koala_never_started_open_a_composer_until_there_is_a_thread() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(&mut app, "/dev/null/mallee");
+    view.update(cx, |s, cx| {
+        let data = s.data.as_mut().unwrap();
+        data.projects.push(Project { root: "/dev/null/empty".into(), other_checkouts: vec![], threads: vec![] });
+        data.koala = thread("", "koala", "");
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click(cx, "koala");
+    let n = new(&view, cx);
+    n.read_with(cx, |v, _| assert!(v.koala && v.project == "/dev/null/mallee"));
+    cx.simulate_input("hello");
+    n.read_with(cx, |v, _| assert_eq!(v.draft.buf.text, "hello"));
+    click(cx, "empty");
+    let n = new(&view, cx);
+    n.read_with(cx, |v, _| assert!(!v.koala && v.project == "/dev/null/empty" && v.blank()));
+    // A later read finds a thread: written words hold the page, a blank one gives way.
+    cx.simulate_input("x");
+    view.update(cx, |s, cx| {
+        s.data.as_mut().unwrap().projects[1].threads.push(thread("%3", "Found late", "/dev/null/empty"));
+        assert!(s.follow_new_thread(cx));
+    });
+    cx.simulate_keystrokes("backspace");
+    view.update(cx, |s, cx| {
+        assert!(!s.follow_new_thread(cx));
+        assert_eq!(s.thread().unwrap().title(), "Found late");
+        assert!(s.new_thread.is_none());
     });
 }
 
@@ -219,4 +257,36 @@ fn new_thread_starts_a_private_agent_with_the_picked_model_and_effort() {
         assert_eq!(s.selected, Some(ThreadKey::Pane(started.id.clone())));
     });
     mux::close(&started.id);
+
+    // An agent that asks something first keeps its pane: its thread opens with the message unsent in it.
+    let before: Vec<String> = mux::all_panes().into_iter().map(|p| p.id).collect();
+    click(cx, "New thread");
+    let n = new(&view, cx);
+    cx.simulate_input("not yet");
+    n.update(cx, |v, _| (v.agent, v.model, v.effort) = ("claude".into(), "opus".into(), "guard".into()));
+    cx.simulate_keystrokes("enter");
+    for _ in 0..300 {
+        if view.read_with(cx, |s, _| s.pending.is_some()) {
+            break;
+        }
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let asking = mux::all_panes().into_iter().find(|p| !before.contains(&p.id)).expect("a new pane");
+    n.update(cx, |v, cx| {
+        assert!(v.notice.as_ref().is_some_and(|w| w.contains("asks something first")), "{:?}", v.notice);
+        v.send(cx);
+    });
+    assert_eq!(mux::all_panes().len(), before.len() + 1, "sending again starts no second agent");
+    view.update(cx, |s, cx| {
+        let mut t = thread(&asking.id, "", &repo.to_string_lossy());
+        t.pane = Some(Arc::new(asking.clone()));
+        s.data.as_mut().unwrap().projects[0].threads.push(t);
+        assert!(!s.follow_new_thread(cx));
+        let doc = s.document.as_ref().unwrap().read(cx);
+        assert_eq!(doc.compose.draft.buf.text, "not yet");
+    });
+    assert_eq!(fs::read(repo.join("guard")).unwrap(), b"");
+    mux::close(&asking.id);
 }

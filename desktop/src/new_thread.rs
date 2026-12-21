@@ -39,8 +39,12 @@ pub(crate) struct NewThread {
     draft: Input,
     focus: FocusHandle,
     attach: Attach,
+    /// Set from the send until it fails; an agent that started leaves the page to the shell.
     starting: Option<Task<()>>,
     notice: Option<String>,
+    focus_on_open: bool,
+    /// Opened because there was nothing else to show.
+    offered: bool,
     _read: Task<()>,
 }
 
@@ -86,6 +90,8 @@ impl NewThread {
             attach: Attach::default(),
             starting: None,
             notice: None,
+            focus_on_open: true,
+            offered: false,
             _read,
         }
     }
@@ -95,10 +101,10 @@ impl NewThread {
         &self.draft.buf.text
     }
 
-    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus, cx);
+    /// Nothing written or attached.
+    fn blank(&self) -> bool {
+        self.draft.buf.text.trim().is_empty() && self.draft.buf.attached.is_empty()
     }
-
 
     /// The agents to pick from; the one in hand stays if it is there, else the first installed.
     pub fn set_agents(&mut self, agents: Arc<Vec<AgentInfo>>, cx: &mut Context<Self>) {
@@ -169,11 +175,10 @@ impl NewThread {
 
     /// Starts the agent with the first message; the draft stays here when that fails.
     pub fn send(&mut self, cx: &mut Context<Self>) {
-        let buf = &self.draft.buf;
         if self.starting.is_some() || self.draft.marked.is_some() {
             return;
         }
-        if buf.text.trim().is_empty() && buf.attached.is_empty() {
+        if self.blank() {
             self.notice = Some("Say what to do first.".into());
             return cx.notify();
         }
@@ -183,21 +188,19 @@ impl NewThread {
             agent: self.agent.clone(),
             model: self.model.clone(),
             effort: self.effort.clone(),
-            words: buf.clone().sent(),
+            words: self.draft.buf.clone().sent(),
         };
         let task = cx.background_spawn(async move { delivery::start(start) });
         self.starting = Some(cx.spawn(async move |this, cx| {
             let (pane, result) = task.await;
             this.update(cx, |v, cx| {
-                v.starting = None;
-                match &result {
+                match result {
                     Ok(()) => v.draft = Input::default(),
-                    Err(why) => v.notice = Some(why.clone()),
+                    Err(why) => v.notice = Some(why),
                 }
-                if let Some(pane) = pane
-                    && result.is_ok()
-                {
-                    cx.emit(Event::Started(pane));
+                match pane {
+                    Some(pane) => cx.emit(Event::Started(pane)),
+                    None => v.starting = None,
                 }
                 cx.notify();
             })
@@ -261,7 +264,7 @@ impl NewThread {
             .gap(px(4.))
             .child(name)
             .when_some(branch.filter(|_| !self.koala), |d, b| d.child(div().text_color(t.t3).child("/")).child(b));
-        let ready = !self.draft.buf.text.trim().is_empty() || !self.draft.buf.attached.is_empty();
+        let ready = !self.blank();
         div()
             .flex()
             .flex_none()
@@ -418,7 +421,10 @@ impl Attaching for NewThread {
 }
 
 impl Render for NewThread {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.focus_on_open) {
+            window.focus(&self.focus, cx);
+        }
         let t = cx.global::<Theme>().clone();
         let initial = std::env::var("USER").ok().and_then(|u| u.chars().next()).unwrap_or('Y').to_uppercase().to_string();
         let who = if self.koala { "koala".to_owned() } else { self.agent.clone() };
@@ -497,19 +503,34 @@ impl Render for NewThread {
 impl Shell {
     /// Opens a new thread in the sidebar's project (koala's, on that project), at the selected thread's
     /// checkout when it is there, with `words` already written.
-    pub(crate) fn open_new_thread(&mut self, koala: bool, words: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_new_thread(&mut self, koala: bool, words: &str, cx: &mut Context<Self>) {
         let Some(project) = self.project() else { return };
         let root = project.root.clone();
         let cwd = self
             .thread()
             .filter(|t| t.project == Some(self.project) && t.remote.is_none())
             .map_or(root.clone(), |t| t.head.cwd.clone());
-        let view = cx.new(|cx| NewThread::new(koala, &root, &cwd, words, cx));
-        cx.subscribe(&view, |shell, _, Event::Started(pane): &Event, cx| {
-            shell.pending = Some(ThreadKey::Pane(pane.clone()));
-            shell.follow_new_thread(cx);
-        })
-        .detach();
+        self.leave_new_thread(cx);
+        let kept = self.kept_new.take_if(|page| {
+            let page = page.read(cx);
+            words.is_empty() && page.koala == koala && page.project == root
+        });
+        let view = kept.unwrap_or_else(|| {
+            let view = cx.new(|cx| NewThread::new(koala, &root, &cwd, words, cx));
+            cx.subscribe(&view, |shell, view, Event::Started(pane): &Event, cx| {
+                if shell.new_thread.as_ref() == Some(&view) {
+                    shell.pending = Some(ThreadKey::Pane(pane.clone()));
+                    shell.follow_new_thread(cx);
+                } else if view.read(cx).blank() {
+                    shell.kept_new.take_if(|kept| *kept == view);
+                } else {
+                    view.update(cx, |v, _| v.starting = None);
+                }
+            })
+            .detach();
+            view
+        });
+        view.update(cx, |v, _| v.focus_on_open = true);
         if let Some(agents) = self.agents.clone() {
             view.update(cx, |v, cx| v.set_agents(agents, cx));
         } else if self.agents_read.is_none() {
@@ -531,31 +552,71 @@ impl Shell {
                 }
             }));
         }
-        view.update(cx, |v, cx| v.focus(window, cx));
         self.new_thread = Some(view);
         self.selected = None;
         cx.notify();
     }
 
-    /// The new thread's agent once the sidebar lists it: selected, and the new thread page closed.
-    /// True while the page stays up.
-    pub(crate) fn follow_new_thread(&mut self, cx: &mut Context<Self>) -> bool {
-        if let Some(key) = self.pending.clone()
-            && let Some(data) = &self.data
+    /// Closes the new thread page, keeping one with words on it.
+    pub(crate) fn leave_new_thread(&mut self, cx: &mut Context<Self>) {
+        self.pending = None;
+        if let Some(page) = self.new_thread.take()
+            && !page.read(cx).blank()
         {
-            let project = data.projects.iter().position(|p| p.find(&key).is_some());
-            if project.is_some() || data.koala.find(&key).is_some() {
-                self.project = project.unwrap_or(self.project);
-                self.pending = None;
-                self.new_thread = None;
+            self.kept_new = Some(page);
+        }
+    }
+
+    /// Where there is nothing to open, a project with no threads or koala before its first, a composer to start it.
+    pub(crate) fn offer_new_thread(&mut self, cx: &mut Context<Self>) {
+        let Some(data) = &self.data else { return };
+        let koala = self.selected == Some(data.koala.key());
+        if self.document.is_none() && (koala || self.selected.is_none()) {
+            self.open_new_thread(koala, "", cx);
+            if let Some(page) = &self.new_thread {
+                page.update(cx, |v, _| v.offered = true);
+            }
+        }
+    }
+
+    /// The new thread's agent once the sidebar lists it: selected, and the new thread page closed, with what
+    /// could not be sent in its composer. An offered page also gives way to a thread that turns up, while
+    /// nothing is written on it. True while the page stays up.
+    pub(crate) fn follow_new_thread(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(page) = self.new_thread.clone() else { return false };
+        let Some(data) = &self.data else { return true };
+        if let Some(key) = self.pending.clone() {
+            // Its row goes by its transcript once it has one.
+            let listed = |t: &crate::Thread| matches!(&key, ThreadKey::Pane(id) if t.head.pane == *id);
+            let found = data.projects.iter().enumerate().find_map(|(i, p)| Some((i, p.threads.iter().find(|t| listed(t))?.key())));
+            let found = found.or_else(|| listed(&data.koala).then(|| (self.project, data.koala.key())));
+            let Some((project, key)) = found else { return true };
+            let (draft, notice) = page.update(cx, |v, _| (std::mem::take(&mut v.draft), v.notice.take()));
+            self.project = project;
+            self.select(key, cx);
+            if let Some(doc) = &self.document {
+                doc.update(cx, |v, cx| {
+                    v.compose.focus_on_open = true;
+                    if !draft.buf.text.is_empty() || !draft.buf.attached.is_empty() {
+                        v.compose.draft = draft;
+                    }
+                    if let Some(why) = notice {
+                        v.notice(why, cx);
+                    }
+                });
+            }
+            return false;
+        }
+        let v = page.read(cx);
+        if v.offered && v.blank() {
+            let koala = Some(&data.koala).filter(|k| k.conversation().is_some() || k.pane.is_some());
+            let there = if v.koala { koala } else { self.project().and_then(|p| p.threads.first()) };
+            if let Some(key) = there.map(crate::Thread::key) {
                 self.select(key, cx);
-                if let Some(doc) = &self.document {
-                    doc.update(cx, |v, _| v.compose.focus_on_open = true);
-                }
                 return false;
             }
         }
-        self.new_thread.is_some()
+        true
     }
 
     pub(crate) fn new_thread_view(&self) -> Option<&Entity<NewThread>> {
@@ -565,8 +626,8 @@ impl Shell {
 
 #[cfg(all(debug_assertions, feature = "proof"))]
 impl Shell {
-    /// `MALLEE_DESKTOP_NEW=new|picker|checkout|attach|record`: opens New thread with the frame's words and the
-    /// named menu, then saves `MALLEE_DESKTOP_SHOT`. `record` (with `MALLEE_DESKTOP_FRAMES=<dir>`, a frame every
+    /// `MALLEE_DESKTOP_NEW=new|picker|checkout|attach|koala|empty|record`: opens New thread with the frame's
+    /// words and the named menu, or koala or the first project with no threads as a click does, then saves `MALLEE_DESKTOP_SHOT`. `record` (with `MALLEE_DESKTOP_FRAMES=<dir>`, a frame every
     /// 100 ms) goes ⌘K → ⌘⏎ → agent, model and effort → more words → ⏎, then on the new thread queues two
     /// messages with ⌥⏎ while it works and takes one back.
     pub(crate) fn proof_new(&mut self, cx: &mut Context<Self>) -> bool {
@@ -601,8 +662,26 @@ impl Shell {
             };
             let new = |cx: &mut gpui::AsyncApp| shell.read_with(cx, |s, _| s.new_thread.clone()).ok().flatten();
             wait(2500).await;
+            if step == "koala" || step == "empty" {
+                shell
+                    .update(cx, |s, _, cx| {
+                        let data = s.data.as_ref().expect("read");
+                        let koala = data.koala.key();
+                        let empty = data.projects.iter().position(|p| p.threads.is_empty());
+                        if step == "koala" {
+                            return s.select(koala, cx);
+                        }
+                        s.project = empty.expect("a project with no threads");
+                        s.selected = None;
+                        s.open_selected(cx);
+                    })
+                    .ok();
+                wait(9000).await;
+                save(cx, Some(PathBuf::from(shot)));
+                return cx.update(|cx| cx.quit());
+            }
             if step != "record" {
-                shell.update(cx, |s, w, cx| s.open_new_thread(false, WORDS, w, cx)).ok();
+                shell.update(cx, |s, _, cx| s.open_new_thread(false, WORDS, cx)).ok();
                 wait(1500).await;
                 let view = new(cx).expect("new thread");
                 view.update(cx, |v, cx| v.choose(Menu::Effort, "high".into(), cx));

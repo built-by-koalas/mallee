@@ -273,12 +273,17 @@ fn keyboard_to_private_agent() {
     tick(cx);
     expect("parent", b"hi\rab\rreview\r2\r\x033yes\r\x03next\rlater\r");
     doc.read_with(cx, |v, _| assert_eq!(v.compose.queue, ["last"]));
+    // A turn that asks holds the queue, and its end sends it.
     show(parent, "busy");
     tick(cx);
+    show(parent, "asks");
+    tick(cx);
+    doc.read_with(cx, |v, _| assert_eq!((v.compose.state, v.compose.queue.len()), (State::Waiting, 1)));
     show(parent, "done");
     tick(cx);
     expect("parent", b"hi\rab\rreview\r2\r\x033yes\r\x03next\rlater\rlast\r");
     doc.read_with(cx, |v, _| assert!(v.compose.queue.is_empty()));
+    cx.simulate_keystrokes("tab");
 
     show(child, "asks");
     tick(cx);
@@ -479,6 +484,17 @@ fn check_draft_owner(thread: &Thread, parent: &Pane, child: &Pane) {
     shell.update(cx, |s, cx| s.select(original, cx));
     tick(cx);
     assert_eq!(draft(cx), "for original");
+
+    // With a queue it watches its agent from behind another thread, to send as the turn ends.
+    let hidden = shell.read_with(cx, |s, _| s.document.clone().unwrap());
+    hidden.update(cx, |v, _| v.compose.queue.push("later".into()));
+    let other = shell.read_with(cx, |s, _| s.data.as_ref().unwrap().koala.subs[0].key());
+    shell.update(cx, |s, cx| s.select(other, cx));
+    mux::tag(&parent.id, "state", "asks");
+    tick(cx);
+    hidden.read_with(cx, |v, _| assert_eq!((v.compose.state, v.compose.queue.len()), (State::Waiting, 1)));
+    hidden.update(cx, |v, _| v.compose.queue.clear());
+    mux::untag(&parent.id, "state");
 }
 
 #[test]
