@@ -2,7 +2,9 @@ use crate::{
     Shell, Theme, Thread,
     icons::{agent_icon, state_glyph},
 };
-use gpui::{Context, Div, Hsla, Role, div, prelude::*, px, relative};
+use gpui::{
+    AnyElement, Context, CursorStyle, Decorations, Div, Hsla, ResizeEdge, Role, Window, div, prelude::*, px, relative,
+};
 
 use crate::tabs::Tab;
 use gpui::{MouseButton, Stateful, anchored, deferred};
@@ -36,13 +38,85 @@ fn top_strip(line: Hsla) -> Div {
         .border_color(line)
 }
 
-/// Empty title-bar space that moves the window. macOS moves it under its own transparent title bar.
+/// Room for the traffic lights on macOS. Elsewhere the bars start near the edge.
+const LIGHTS: f32 = if cfg!(target_os = "macos") { 82. } else { 10. };
+
+/// Empty title-bar space. Off macOS it moves the window, maximises it on a double click and opens the
+/// window menu on a right click; macOS does all that under its own transparent title bar.
 fn drag() -> Div {
     let space = div().flex_1().h_full();
     if cfg!(target_os = "macos") {
         return space;
     }
-    space.on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.start_window_move())
+    space
+        .on_mouse_down(MouseButton::Left, |event, window, _| {
+            if event.click_count == 2 { window.zoom_window() } else { window.start_window_move() }
+        })
+        .on_mouse_down(MouseButton::Right, |event, window, _| window.show_window_menu(event.position))
+}
+
+/// Minimise, maximise and close, drawn only when the window draws its own frame (GNOME on Wayland).
+fn window_controls(window: &Window, t: &Theme) -> Option<Div> {
+    if !matches!(window.window_decorations(), Decorations::Client { .. }) {
+        return None;
+    }
+    let hover = t.hov;
+    let button = |id: &'static str, label: &'static str, glyph: AnyElement, act: fn(&mut Window)| {
+        div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .role(Role::Button)
+            .aria_label(label)
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(24.))
+            .rounded_full()
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .child(glyph)
+            .on_click(move |_, window, _| act(window))
+    };
+    let glyph = |text: &'static str| div().text_size(px(14.)).text_color(t.t2).child(text).into_any_element();
+    Some(
+        div()
+            .flex()
+            .flex_none()
+            .gap(px(6.))
+            .ml(px(8.))
+            .child(button("window-minimize", "Minimise", glyph("–"), |w| w.minimize_window()))
+            .child(button("window-maximize", "Maximise", glyph("□"), |w| w.zoom_window()))
+            .child(button("window-close", "Close window", icon!("x", t.t2).size(px(10.)).into_any_element(), |w| {
+                w.remove_window()
+            })),
+    )
+}
+
+/// Edges and corners that resize a window drawing its own frame.
+pub(crate) fn resize_edges(window: &Window) -> Vec<Div> {
+    if !matches!(window.window_decorations(), Decorations::Client { .. }) {
+        return vec![];
+    }
+    let edge = px(5.);
+    let corner = px(10.);
+    [
+        (ResizeEdge::Top, CursorStyle::ResizeUpDown, div().top_0().left(corner).right(corner).h(edge)),
+        (ResizeEdge::Bottom, CursorStyle::ResizeUpDown, div().bottom_0().left(corner).right(corner).h(edge)),
+        (ResizeEdge::Left, CursorStyle::ResizeLeftRight, div().left_0().top(corner).bottom(corner).w(edge)),
+        (ResizeEdge::Right, CursorStyle::ResizeLeftRight, div().right_0().top(corner).bottom(corner).w(edge)),
+        (ResizeEdge::TopLeft, CursorStyle::ResizeUpLeftDownRight, div().top_0().left_0().size(corner)),
+        (ResizeEdge::BottomRight, CursorStyle::ResizeUpLeftDownRight, div().bottom_0().right_0().size(corner)),
+        (ResizeEdge::TopRight, CursorStyle::ResizeUpRightDownLeft, div().top_0().right_0().size(corner)),
+        (ResizeEdge::BottomLeft, CursorStyle::ResizeUpRightDownLeft, div().bottom_0().left_0().size(corner)),
+    ]
+    .into_iter()
+    .map(|(at, cursor, d)| {
+        d.absolute().cursor(cursor).on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            cx.stop_propagation();
+            window.start_window_resize(at);
+        })
+    })
+    .collect()
 }
 
 fn tool() -> Div {
@@ -90,7 +164,7 @@ impl Shell {
     pub fn sidebar_top(&self, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
         top_strip(t.line)
-            .pl(px(82.))
+            .pl(px(LIGHTS))
             .pr(px(10.))
             .gap(px(2.))
             .child(self.toggle(cx))
@@ -342,14 +416,14 @@ impl Shell {
             })
     }
 
-    pub fn title_bar(&mut self, width: gpui::Pixels, cx: &Context<Self>) -> Div {
+    pub fn title_bar(&mut self, window: &Window, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
         if let Some(tabs) = self.selected.as_ref().and_then(|k| self.tabs.get_mut(k)) {
-            tabs.resize(width, self.hidden);
+            tabs.resize(window.viewport_size().width, self.hidden);
         }
         let tabs = self.current_tabs().filter(|tabs| !tabs.other.is_empty());
         top_strip(t.line)
-            .pl(px(if self.hidden { 82. } else { 8. }))
+            .pl(px(if self.hidden { LIGHTS } else { 8. }))
             .pr(px(14.))
             .when(self.hidden, |bar| bar.child(self.toggle(cx)))
             .child(
@@ -399,6 +473,7 @@ impl Shell {
                     .child("Share"),
             )
             .child(self.panel_toggle(cx))
+            .children(window_controls(window, t))
     }
 
     fn panel_toggle(&self, cx: &Context<Self>) -> impl IntoElement {

@@ -398,7 +398,7 @@ impl Render for Shell {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(self.title_bar(window.viewport_size().width, cx))
+                    .child(self.title_bar(window, cx))
                     .child(
                         div().flex().flex_1().min_h_0()
                             .child(content)
@@ -407,6 +407,7 @@ impl Render for Shell {
                     .child(self.status_bar(cx)),
             )
             .children(self.palette.clone())
+            .children(bars::resize_edges(window))
     }
 }
 
