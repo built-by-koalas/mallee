@@ -136,5 +136,21 @@ fn a_stop_clicked_in_the_panel_opens_the_review_there() {
     assert_eq!(shell.read_with(cx, |s, _| s.active_tab().cloned()), Some(Tab::Review));
     assert_eq!(heading(&view, cx), (2, "Replay a plan switch".into()));
     panel.read_with(cx, |p, _| assert_eq!(p.walk, Some((2, HashSet::from([0])))));
+    // Another review picked in the tab is not the panel's path; closing the tab leaves no place on it.
+    view.update(cx, |v, cx| {
+        v.slug = Some(f.slug.clone());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    panel.read_with(cx, |p, _| assert_eq!(p.walk, None));
+    view.update(cx, |v, cx| {
+        v.slug = None;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    panel.read_with(cx, |p, _| assert!(p.walk.is_some()));
+    shell.update(cx, |s, cx| s.close_tab(cx));
+    cx.run_until_parked();
+    panel.read_with(cx, |p, _| assert_eq!(p.walk, None));
 }
 

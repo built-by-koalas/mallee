@@ -284,7 +284,7 @@ impl ThreadView {
 
     pub(crate) fn stop(&mut self, cx: &mut Context<Self>) {
         if self.compose.working() {
-            self.dispatch(Action::Stop, cx);
+            self.dispatch(Action::Stop, None, cx);
         }
     }
 
@@ -315,21 +315,24 @@ impl ThreadView {
         if matches!(action, Action::Say(_)) {
             self.compose.draft = Input::default();
         }
-        self.dispatch(action, cx);
+        self.dispatch(action, None, cx);
     }
 
     /// Words written elsewhere (a review's reply) sent to this thread's agent, as the composer sends its own.
-    /// False while it can take none: it is sending, asking, waiting or replaced.
-    pub(crate) fn say(&mut self, text: String, cx: &mut Context<Self>) -> bool {
+    /// The delivery's outcome arrives on the channel; a failure stays with the sender, never in this draft.
+    /// None while it can take none: it is sending, asking, waiting or replaced.
+    pub(crate) fn say(&mut self, text: String, cx: &mut Context<Self>) -> Option<async_channel::Receiver<Result<(), String>>> {
         let c = &self.compose;
         if c.replaced || c.sending || c.awaiting_advance.is_some() || c.asking() || c.state == State::Waiting {
-            return false;
+            return None;
         }
-        self.dispatch(Action::Say(text), cx);
-        true
+        let (tell, outcome) = async_channel::bounded(1);
+        self.dispatch(Action::Say(text), Some(tell), cx);
+        Some(outcome)
     }
 
-    fn dispatch(&mut self, action: Action, cx: &mut Context<Self>) {
+    /// `tell`, when given, hears how the delivery ended, and a failed message is its sender's to keep.
+    fn dispatch(&mut self, action: Action, tell: Option<async_channel::Sender<Result<(), String>>>, cx: &mut Context<Self>) {
         if self.compose.replaced || self.compose.sending {
             return;
         }
@@ -355,6 +358,9 @@ impl ThreadView {
         });
         cx.spawn(async move |this, cx| {
             let (pane, session, result) = task.await;
+            if let Some(tell) = &tell {
+                tell.try_send(result.clone()).ok();
+            }
             this.update(cx, |this, cx| {
                 let c = &mut this.compose;
                 c.sending = false;
@@ -389,6 +395,13 @@ impl ThreadView {
                                 })
                                 .ok();
                             }));
+                        }
+                    }
+                    Err(_) if tell.is_some() => {
+                        if let Some(sent) = sent
+                            && let Some(i) = c.pending.iter().rposition(|text| text == &sent)
+                        {
+                            c.pending.remove(i);
                         }
                     }
                     Err(why) => {

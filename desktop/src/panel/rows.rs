@@ -38,7 +38,7 @@ impl Panel {
                     Some((step, _)) => format!("{} of {}", step + 1, self.stops),
                     None => format!("{} stops", self.stops),
                 };
-                Some(row.child(format!("Reading path · {at}")))
+                Some(row.child(format!("Reading path · {at} · {} open", self.open)))
             }
             Section::Review if !self.entries.is_empty() => {
                 let count = self.entries.iter().filter(|e| matches!(e, Entry::Finding { .. })).count();

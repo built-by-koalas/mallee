@@ -22,6 +22,14 @@ impl EventEmitter<Reply> for ReviewView {}
 impl EventEmitter<Wrote> for ReviewView {}
 impl EventEmitter<Tab> for ReviewView {}
 
+/// Which numbers a row shows: both sides in one stream, or one half of a split.
+#[derive(Clone, Copy, PartialEq)]
+enum Half {
+    Both,
+    Old,
+    New,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Menu {
     Base,
@@ -31,7 +39,7 @@ enum Menu {
 pub(crate) struct ReviewView {
     root: PathBuf,
     /// The review chosen under "Against …"; none is the checkout's own.
-    slug: Option<String>,
+    pub(crate) slug: Option<String>,
     state: Option<Result<State, String>>,
     /// The reviews kept here, which the base picker offers.
     kept: Vec<Listed>,
@@ -48,11 +56,18 @@ pub(crate) struct ReviewView {
     quoting: bool,
     reply: Input,
     focus: FocusHandle,
-    /// Who the reply reaches ("claude on fedora") and the person's initial, as the thread's composer has them.
-    pub to: String,
+    /// Who the reply reaches ("claude on fedora") and the person's initial, as the thread's composer has them;
+    /// none when no thread here can take it.
+    pub to: Option<String>,
     pub initial: SharedString,
     menu: Option<Menu>,
-    note: Option<String>,
+    /// Why the last write failed (Resolve), and why the reply was not sent.
+    write_note: Option<String>,
+    reply_note: Option<String>,
+    /// Findings being resolved, whose Resolve is gone until the write lands.
+    resolving: HashSet<String>,
+    /// The reply is on its way to the agent.
+    replying: bool,
     mono: &'static str,
     read: Option<Task<()>>,
     rows_read: Option<Task<()>>,
@@ -65,11 +80,13 @@ pub(crate) fn severity(word: &str) -> String {
 }
 
 /// A stop's why as its title and what follows: "Check the plan before sending. A draft can outlive…"
-/// splits after its first sentence.
+/// splits after its first sentence, one at least 12 characters long (so "e.g. " is no end).
 pub(crate) fn title(why: &str) -> (&str, &str) {
-    match why.split_once(". ") {
-        Some((title, rest)) => (title, rest.trim()),
-        None => (why.trim().trim_end_matches('.'), ""),
+    let why = why.trim();
+    match why.match_indices(". ").map(|(i, _)| i).find(|&i| why[..i].chars().count() >= 12) {
+        Some(i) => (&why[..i], why[i + 2..].trim()),
+        None if why.ends_with("...") => (why, ""),
+        None => (why.strip_suffix('.').unwrap_or(why), ""),
     }
 }
 
@@ -78,11 +95,13 @@ pub(crate) fn by_agent(f: &Finding) -> bool {
     !matches!(f.sender.as_str(), "" | "you" | "github")
 }
 
-/// The row of a stop's line, on its side.
-fn stop_row(rows: &[Row], line: u64, old: bool) -> usize {
-    rows.iter()
-        .position(|r| if old { r.old == Some(line) && r.kind != "add" } else { r.new == Some(line) && r.kind != "del" })
-        .unwrap_or(0)
+/// The row of a stop's line, on its side; none for a detached stop or a line the rows don't have.
+fn stop_row(rows: &[Row], stop: &mallee::review::Stop) -> Option<usize> {
+    let (line, old) = (stop.line, stop.side == "old");
+    if stop.detached || line == 0 {
+        return None;
+    }
+    rows.iter().position(|r| if old { r.old == Some(line) && r.kind != "add" } else { r.new == Some(line) && r.kind != "del" })
 }
 
 /// The rows shown for a stop: the change around its row as the TUI leaves it unfolded, at most 20 rows each way.
@@ -109,10 +128,13 @@ impl ReviewView {
             quoting: true,
             reply: Input::default(),
             focus: cx.focus_handle(),
-            to: String::new(),
+            to: None,
             initial: SharedString::default(),
             menu: None,
-            note: None,
+            write_note: None,
+            reply_note: None,
+            resolving: HashSet::new(),
+            replying: false,
             mono: crate::theme::mono(cx),
             read: None,
             rows_read: None,
@@ -152,24 +174,38 @@ impl ReviewView {
             let (state, kept, base) = task.await;
             this.update(cx, |view, cx| {
                 view.read = None;
-                view.rows.clear();
                 (view.kept, view.base) = (kept, base);
                 if let Ok(s) = &state {
                     view.step = view.step.min(s.path.len().saturating_sub(1));
                 }
                 view.state = Some(state);
-                view.read_rows(cx);
+                // The stop's file shows as it was until it is read again; the others are read when shown.
+                let file = view.state().and_then(|s| Some(s.path.get(view.step)?.file.clone()));
+                view.rows.retain(|f, _| Some(f) == file.as_ref());
+                view.read_rows(true, cx);
                 cx.notify();
             })
             .ok();
         }));
     }
 
-    /// The stop's file read, once.
-    fn read_rows(&mut self, cx: &mut Context<Self>) {
+    /// The review read again unless a read is under way: the tab shown again, or another view wrote to it.
+    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.read.is_none() {
+            self.read(cx);
+        }
+    }
+
+    /// Where the panel's reading path is: none while another review than the checkout's is picked.
+    pub(crate) fn walk(&self) -> Option<(usize, HashSet<usize>)> {
+        self.slug.is_none().then(|| (self.step, self.seen.clone()))
+    }
+
+    /// The stop's file read: once, or `again`.
+    fn read_rows(&mut self, again: bool, cx: &mut Context<Self>) {
         let Some(state) = self.state() else { return };
         let Some(stop) = state.path.get(self.step) else { return };
-        if self.rows.contains_key(&stop.file) {
+        if !again && self.rows.contains_key(&stop.file) {
             return;
         }
         let (root, slug, file) = (self.root.clone(), state.slug.clone(), stop.file.clone());
@@ -182,7 +218,7 @@ impl ReviewView {
             this.update(cx, |view, cx| {
                 view.rows_read = None;
                 view.rows.insert(file, rows);
-                view.read_rows(cx);
+                view.read_rows(false, cx);
                 cx.notify();
             })
             .ok();
@@ -197,45 +233,62 @@ impl ReviewView {
         self.seen.insert(self.step);
         self.step = step;
         (self.line, self.quoting, self.menu) = (None, true, None);
-        self.read_rows(cx);
+        self.read_rows(false, cx);
         cx.notify();
     }
 
     fn resolve(&mut self, id: String, cx: &mut Context<Self>) {
-        let Some(state) = self.state() else { return };
-        let (root, slug) = (self.root.clone(), state.slug.clone());
-        let task = cx.background_spawn(async move { Reviews::at(&root).on(&slug).resolve(&id) });
+        let Some(slug) = self.state().map(|s| s.slug.clone()) else { return };
+        if !self.resolving.insert(id.clone()) {
+            return;
+        }
+        let root = self.root.clone();
+        let task = cx.background_spawn(async move { Reviews::at(&root).on(&slug).resolve(&id).map(|_| id) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |view, cx| {
-                view.note = result.err().map(|e| e.to_string());
+                view.write_note = result.as_ref().err().map(|e| e.to_string());
                 view.read(cx);
                 cx.emit(Wrote);
+            })
+            .ok();
+            // Resolve comes back, if it failed, once the review has been read again.
+            this.update(cx, |view, cx| {
+                match result {
+                    Ok(id) => view.resolving.remove(&id),
+                    Err(_) => std::mem::take(&mut view.resolving).is_empty(),
+                };
+                cx.notify();
             })
             .ok();
         })
         .detach();
     }
 
-    /// The stop's rows, and the one its line is on.
-    fn stop_rows(&self) -> Option<(&[Row], usize)> {
+    /// The stop's rows, and the one its line is on when they have it.
+    fn stop_rows(&self) -> Option<(&[Row], Option<usize>)> {
         let stop = self.state()?.path.get(self.step)?;
         let rows = self.rows.get(&stop.file)?.as_ref().ok()?;
-        Some((rows, stop_row(rows, stop.line, stop.side == "old")))
+        Some((rows, stop_row(rows, stop)))
+    }
+
+    /// The row a reply quotes: the one clicked, else the stop's own.
+    fn quoted(&self) -> Option<usize> {
+        self.line.or(self.stop_rows()?.1)
     }
 
     /// The line a reply quotes: where it is, and its text.
     fn quote(&self) -> Option<(String, String)> {
         let stop = self.state()?.path.get(self.step)?;
-        let (rows, at) = self.stop_rows()?;
-        let row = rows.get(self.line.unwrap_or(at))?;
+        let (rows, _) = self.stop_rows()?;
+        let row = rows.get(self.quoted()?)?;
         let number = if row.kind == "del" { row.old } else { row.new };
         Some((format!("{}:{}", stop.file, number?), row.text.trim().to_owned()))
     }
 
     fn send(&mut self, cx: &mut Context<Self>) {
         let text = self.reply.buf.text.trim();
-        if text.is_empty() {
+        if text.is_empty() || self.replying || self.to.is_none() {
             return;
         }
         let words = match self.quote().filter(|_| self.quoting) {
@@ -245,16 +298,19 @@ impl ReviewView {
         cx.emit(Reply(words));
     }
 
-    /// The thread took the reply.
-    pub(crate) fn sent(&mut self, cx: &mut Context<Self>) {
-        self.reply = Input::default();
-        self.note = None;
+    /// The thread is delivering the reply.
+    pub(crate) fn replying(&mut self, cx: &mut Context<Self>) {
+        (self.replying, self.reply_note) = (true, None);
         cx.notify();
     }
 
-    /// The thread could not take it: it stays here.
-    pub(crate) fn refused(&mut self, cx: &mut Context<Self>) {
-        self.note = Some("The agent can't take a message now. Your reply is still here.".into());
+    /// How the delivery ended: the reply goes once the agent has it, else it stays here, saying why.
+    pub(crate) fn delivered(&mut self, outcome: Result<(), String>, cx: &mut Context<Self>) {
+        self.replying = false;
+        match outcome {
+            Ok(()) => (self.reply, self.reply_note) = (Input::default(), None),
+            Err(why) => self.reply_note = Some(format!("Not sent: {why}")),
+        }
         cx.notify();
     }
 
@@ -364,21 +420,24 @@ impl ReviewView {
                     }
                 }))
         };
-        let against = self.against(state);
+        // The picker swaps the review shown: it names the one shown, by its label once the list is read.
+        let against = self.kept.iter().find(|r| r.slug == state.slug).map_or_else(|| format!("against {}", self.against(state)), |r| r.label.clone());
+        let base_open = self.menu == Some(Menu::Base);
         let base = self
             .button("review-base", t)
             .debug_selector(|| "review-base".into())
             .relative()
             .px(px(4.))
-            .aria_label(format!("Against {against}"))
-            .aria_expanded(self.menu == Some(Menu::Base))
-            .child(format!("Against {against}"))
+            .aria_label(format!("Switch review, showing {against}"))
+            .aria_expanded(base_open)
+            .child(format!("Review: {against}"))
             .child(icon!("down", t.t3).size(px(11.)))
-            .on_click(cx.listener(|view, _, _, cx| {
-                view.menu = if view.menu == Some(Menu::Base) { None } else { Some(Menu::Base) };
+            .on_click(cx.listener(move |view, _, _, cx| {
+                // A click on the open menu's button has already closed it (a click outside the menu).
+                view.menu = if base_open { None } else { Some(Menu::Base) };
                 cx.notify();
             }))
-            .when(self.menu == Some(Menu::Base), |d| {
+            .when(base_open, |d| {
                 let items = self
                     .kept
                     .iter()
@@ -422,6 +481,7 @@ impl ReviewView {
         let (head, rest) = body.split_once('\n').unwrap_or((body, ""));
         let agent = by_agent(f);
         let who = if agent { format!("{} · First pass", f.sender) } else { f.sender.clone() };
+        let busy = self.resolving.contains(&f.id);
         let selector = format!("resolve-{id}");
         let resolve = self
             .button(SharedString::from(selector.clone()), t)
@@ -452,7 +512,8 @@ impl ReviewView {
                     .when(agent, |d| d.child(crate::icons::agent_icon(&f.sender, 14., t)))
                     .child(div().min_w_0().truncate().child(who))
                     .child(div().flex_1())
-                    .child(resolve.on_click(cx.listener(move |view, _, _, cx| view.resolve(id.clone(), cx)))),
+                    .when(busy, |d| d.child("Resolving…"))
+                    .when(!busy, |d| d.child(resolve.on_click(cx.listener(move |view, _, _, cx| view.resolve(id.clone(), cx))))),
             )
             .child(
                 div()
@@ -470,14 +531,16 @@ impl ReviewView {
     }
 
     /// One side of a row: its number, sign and text, the quoted line lit.
-    fn side(&self, row: Option<&Row>, i: usize, lang: &str, t: &Theme) -> Div {
+    fn side(&self, row: Option<&Row>, i: usize, half: Half, lang: &str, t: &Theme) -> Div {
         let Some(row) = row else { return div().flex_1().min_w_0().h(px(20.)) };
-        let (sign, number) = match row.kind.as_str() {
-            "add" => ("+", row.new),
-            "del" => ("-", row.old),
-            _ => (" ", row.new.or(row.old)),
+        let (sign, number) = match (row.kind.as_str(), half) {
+            ("add", _) => ("+", row.new),
+            ("del", _) => ("-", row.old),
+            (_, Half::Old) => (" ", row.old),
+            (_, Half::New) => (" ", row.new),
+            (_, Half::Both) => (" ", row.new.or(row.old)),
         };
-        let quoted = self.quoting && self.line.or(self.stop_rows().map(|r| r.1)) == Some(i);
+        let quoted = self.quoting && self.quoted() == Some(i);
         let text = div()
             .flex_none()
             .when(quoted, |d| d.bg(t.tint_s).border_b_1().border_color(t.tint))
@@ -490,6 +553,7 @@ impl ReviewView {
         let file = state.files.iter().find(|f| f.path == stop.file);
         let (folder, name) = stop.file.rsplit_once('/').map_or(("", stop.file.as_str()), |(d, n)| (d, n));
         let layout = if self.split { "Split" } else { "Unified" };
+        let more_open = self.menu == Some(Menu::More);
         let header = div()
             .flex()
             .items_center()
@@ -528,11 +592,11 @@ impl ReviewView {
                     .justify_center()
                     .aria_label("More")
                     .child("⋯")
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.menu = if view.menu == Some(Menu::More) { None } else { Some(Menu::More) };
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                        view.menu = if more_open { None } else { Some(Menu::More) };
                         cx.notify();
                     }))
-                    .when(self.menu == Some(Menu::More), |d| {
+                    .when(more_open, |d| {
                         let path = self.root.join(&stop.file);
                         let open = |id: &'static str, tab: Tab| {
                             div().id(id).debug_selector(move || id.into()).on_click(cx.listener(move |view, _, _, cx| {
@@ -553,11 +617,32 @@ impl ReviewView {
             Some(Err(error)) => return card.child(div().p(px(14.)).text_color(t.t3).child(error.clone())),
             None => return card.child(div().p(px(14.)).text_color(t.t3).child("Reading…")),
         };
-        let at = stop_row(rows, stop.line, stop.side == "old");
+        let Some(at) = stop_row(rows, stop) else {
+            let why = if stop.detached { "This stop's line is gone from the change." } else { "This stop's line is not in the change." };
+            return card.child(div().p(px(14.)).text_color(t.t3).debug_selector(|| "review-no-line".into()).child(why));
+        };
         let lang = stop.file.rsplit('.').next().unwrap_or_default();
         let pairs = if self.split { mallee::review::pairs(rows) } else { vec![] };
+        let mut range = hunk(rows, at);
+        // Split from the start of a change the hunk starts inside, so no line loses the one it faces.
+        while self.split && range.start > 0 && rows[range.start].kind != "context" && rows[range.start - 1].kind != "context" {
+            range.start -= 1;
+        }
+        // A row (or half of one) that quotes its line when clicked.
+        let pick = |line: Div, i: usize| {
+            div()
+                .id(("review-row", i))
+                .debug_selector(move || format!("review-row-{i}"))
+                .cursor_pointer()
+                .child(line)
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    (view.line, view.quoting) = (Some(i), true);
+                    window.focus(&view.focus, cx);
+                    cx.notify();
+                }))
+        };
         let mut code = div().py(px(7.)).font_family(self.mono).text_size(px(13.)).line_height(px(20.)).whitespace_nowrap();
-        for i in hunk(rows, at) {
+        for i in range {
             let row = &rows[i];
             let facing = pairs.get(i).copied().flatten();
             let line = if self.split {
@@ -566,31 +651,25 @@ impl ReviewView {
                     continue;
                 }
                 let (left, right) = match row.kind.as_str() {
-                    "del" => (Some((row, i)), facing.map(|j| (&rows[j], j))),
-                    "add" => (None, Some((row, i))),
-                    _ => (Some((row, i)), Some((row, i))),
+                    "del" => (Some(i), facing),
+                    "add" => (None, Some(i)),
+                    _ => (Some(i), Some(i)),
                 };
-                // Each half is half the card, whatever its line holds.
-                let side = |s: Option<(&Row, usize)>| {
-                    let (row, j) = s.map_or((None, i), |(r, j)| (Some(r), j));
-                    div().w_1_2().flex_none().overflow_hidden().flex().child(self.side(row, j, lang, t))
+                // Each half is half the card, whatever its line holds; a changed half quotes its own line.
+                let half = |j: Option<usize>, h: Half| {
+                    let side = self.side(j.map(|j| &rows[j]), j.unwrap_or(i), h, lang, t);
+                    let side = match j.filter(|_| left != right) {
+                        Some(j) => pick(side, j).into_any_element(),
+                        None => side.into_any_element(),
+                    };
+                    div().w_1_2().flex_none().overflow_hidden().flex().child(side)
                 };
-                div().flex().child(side(left)).child(div().w(px(1.)).bg(t.line)).child(side(right))
+                let both = div().flex().child(half(left, Half::Old)).child(div().w(px(1.)).bg(t.line)).child(half(right, Half::New));
+                if left == right { pick(both, i).into_any_element() } else { both.into_any_element() }
             } else {
-                self.side(Some(row), i, lang, t)
+                pick(self.side(Some(row), i, Half::Both, lang, t), i).into_any_element()
             };
-            code = code.child(
-                div()
-                    .id(("review-row", i))
-                    .debug_selector(move || format!("review-row-{i}"))
-                    .cursor_pointer()
-                    .child(line)
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        (view.line, view.quoting) = (Some(i), true);
-                        window.focus(&view.focus, cx);
-                        cx.notify();
-                    })),
-            );
+            code = code.child(line);
             let ids = row.threads.iter().chain(facing.filter(|_| self.split).into_iter().flat_map(|j| &rows[j].threads));
             for id in ids {
                 if let Some(f) = state.threads.iter().find(|f| f.id == *id && matches!(f.state.as_str(), "open" | "addressed")) {
@@ -631,7 +710,7 @@ impl ReviewView {
                 d.child(div().flex_none().child(place)).child(div().min_w_0().truncate().font_family(self.mono).text_color(t.t1).child(line))
             })
             .child(div().flex_1())
-            .child(div().flex_none().debug_selector(|| "review-to".into()).child(format!("To {}", self.to)))
+            .when_some(self.to.clone(), |d, to| d.child(div().flex_none().debug_selector(|| "review-to".into()).child(format!("To {to}"))))
             .when(self.quoting, |d| d.child(close));
         let avatar = div()
             .absolute()
@@ -652,15 +731,14 @@ impl ReviewView {
             .line_height(px(23.))
             .on_key_down(cx.listener(Self::key_down))
             .child(self.field("Reply about this line…".into(), 23., t, cx));
-        div()
-            .relative()
-            .mt(px(22.))
-            .ml(px(40.))
-            .mb(px(36.))
-            .child(avatar)
-            .child(head)
-            .child(self.bind_field(field, cx).id("review-reply").debug_selector(|| "review-reply".into()).role(Role::TextInput).aria_label(format!("Reply to {}", self.to)))
-            .when_some(self.note.clone(), |d, note| d.child(div().mt(px(6.)).text_size(px(12.5)).text_color(t.t3).child(note)))
+        let bar = div().relative().mt(px(22.)).ml(px(40.)).mb(px(36.)).child(avatar).child(head);
+        let Some(to) = self.to.clone() else {
+            return bar.child(div().text_size(px(13.)).text_color(t.t3).debug_selector(|| "review-no-agent".into())
+                .child("No agent here to reply to: open this checkout's thread to reply."));
+        };
+        bar.child(self.bind_field(field, cx).id("review-reply").debug_selector(|| "review-reply".into()).role(Role::TextInput).aria_label(format!("Reply to {to}")))
+            .when(self.replying, |d| d.child(div().mt(px(6.)).text_size(px(12.5)).text_color(t.t3).child(format!("Sending to {to}…"))))
+            .when_some(self.reply_note.clone(), |d, note| d.child(div().mt(px(6.)).text_size(px(12.5)).text_color(t.t3).debug_selector(|| "review-reply-note".into()).child(note)))
     }
 }
 
@@ -690,7 +768,16 @@ impl Render for ReviewView {
             .overflow_y_scroll()
             .px(px(36.))
             .font_family(".SystemUIFont")
-            .text_color(t.t1);
+            .text_color(t.t1)
+            .when(self.menu.is_some(), |p| {
+                p.capture_key_down(cx.listener(|view, e: &KeyDownEvent, _, cx| {
+                    if e.keystroke.key == "escape" {
+                        cx.stop_propagation();
+                        view.menu = None;
+                        cx.notify();
+                    }
+                }))
+            });
         let message = |text: String| page_message(text, t);
         let state = match &self.state {
             Some(Ok(state)) => state,
@@ -717,6 +804,7 @@ impl Render for ReviewView {
         } else {
             why.to_owned()
         }))
+        .when_some(self.write_note.clone(), |d, note| d.child(div().mb(px(10.)).text_size(px(12.5)).text_color(t.fail).child(note)))
         .child(self.card(state, t, cx))
         .child(self.reply_bar(t, cx))
     }
@@ -726,25 +814,41 @@ impl crate::Shell {
     /// The selected thread's Review view, made for its checkout on first use; `step` goes to that stop.
     pub(crate) fn review_view(&mut self, step: Option<usize>, cx: &mut Context<Self>) -> Option<gpui::Entity<ReviewView>> {
         let root = self.tree.as_ref()?.path.clone();
+        // A thread being switched away from (its composer replaced) takes no reply.
         let (to, initial) = self
             .document
             .as_ref()
-            .map(|doc| {
-                let doc = doc.read(cx);
-                (doc.compose.recipient(), doc.initial.clone())
-            })
-            .unwrap_or_default();
+            .map(|doc| doc.read(cx))
+            .filter(|doc| !doc.compose.replaced)
+            .map_or((None, SharedString::default()), |doc| (Some(doc.compose.recipient()), doc.initial.clone()));
         let tabs = self.tabs.get_mut(self.selected.as_ref()?)?;
         let view = match &tabs.review {
             Some((read, view)) if *read == root => view.clone(),
             _ => {
                 let view = cx.new(|cx| ReviewView::new(root.clone().into(), step.unwrap_or(0), cx));
                 cx.subscribe(&view, |shell, view, Reply(words): &Reply, cx| {
-                    let took = shell.document.as_ref().is_some_and(|doc| doc.update(cx, |d, cx| d.say(words.clone(), cx)));
-                    view.update(cx, |v, cx| if took { v.sent(cx) } else { v.refused(cx) });
+                    let Some(outcome) = shell.document.as_ref().and_then(|doc| doc.update(cx, |d, cx| d.say(words.clone(), cx))) else {
+                        let why = "the agent can't take a message now".to_owned();
+                        return view.update(cx, |v, cx| v.delivered(Err(why), cx));
+                    };
+                    view.update(cx, |v, cx| v.replying(cx));
+                    cx.spawn(async move |_, cx| {
+                        let outcome = outcome.recv().await.unwrap_or_else(|_| Err("the thread closed".into()));
+                        view.update(cx, |v, cx| v.delivered(outcome, cx));
+                    })
+                    .detach();
                 })
                 .detach();
-                cx.subscribe(&view, |shell, _, _: &Wrote, cx| shell.reread_panel(cx)).detach();
+                cx.subscribe(&view, |shell, view, _: &Wrote, cx| {
+                    shell.reread_panel(cx);
+                    // Other threads' tabs on this checkout show the same review.
+                    let root = view.read(cx).root.clone();
+                    let others: Vec<_> = shell.tabs.values().filter_map(|t| t.review.as_ref()).map(|(_, v)| v.clone()).filter(|v| *v != view && v.read(cx).root == root).collect();
+                    for other in others {
+                        other.update(cx, |v, cx| v.refresh(cx));
+                    }
+                })
+                .detach();
                 cx.subscribe(&view, |shell, _, tab: &Tab, cx| shell.open_tab(tab.clone(), cx)).detach();
                 cx.observe(&view, |shell, _, cx| shell.sync_walk(cx)).detach();
                 tabs.review = Some((root, view.clone()));
@@ -855,7 +959,7 @@ impl crate::Shell {
             }
             }
             act(cx, &|v, w, cx| {
-                v.line = v.stop_rows().map(|r| r.1);
+                v.line = v.quoted();
                 w.focus(&v.focus, cx);
                 cx.notify();
             });

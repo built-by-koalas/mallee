@@ -141,6 +141,19 @@ fn the_arrows_step_through_the_path_and_count_the_stops_passed() {
     click(cx, "review-previous");
     assert_eq!(heading(&view, cx).0, 1);
     view.read_with(cx, |v, _| assert_eq!(v.seen, HashSet::from([0, 1, 2])));
+    // The review picker opens, closes on its own button and on Escape.
+    let menu = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.menu);
+    click(cx, "review-base");
+    assert!(menu(cx) == Some(Menu::Base));
+    click(cx, "review-base");
+    assert!(menu(cx).is_none());
+    click(cx, "review-base");
+    cx.simulate_keystrokes("escape");
+    assert!(menu(cx).is_none());
+    click(cx, "review-more");
+    assert!(menu(cx) == Some(Menu::More));
+    click(cx, "review-more");
+    assert!(menu(cx).is_none());
 }
 
 #[test]
@@ -151,7 +164,19 @@ fn resolving_a_finding_writes_the_review_and_takes_it_off_its_line() {
     let id = Reviews::at(&f.repo).on(&f.slug).state().unwrap().threads[0].id.clone();
     let resolve = selector(format!("resolve-{id}"));
     assert!(cx.debug_bounds(resolve).is_some());
-    click(cx, resolve);
+    let writes = std::rc::Rc::new(std::cell::Cell::new(0));
+    let wrote = writes.clone();
+    cx.update(|_, cx| cx.subscribe(&view, move |_, _: &Wrote, _| wrote.set(wrote.get() + 1)).detach());
+    // While it writes, its Resolve is gone, and a second one does nothing.
+    view.update(cx, |v, cx| {
+        v.resolve(id.clone(), cx);
+        v.resolve(id.clone(), cx);
+    });
+    cx.update(|w, cx| w.draw(cx).clear(cx));
+    assert!(cx.debug_bounds(resolve).is_none());
+    cx.run_until_parked();
+    assert_eq!(writes.get(), 1);
+    view.read_with(cx, |v, _| assert!(v.resolving.is_empty() && v.write_note.is_none()));
     let state = Reviews::at(&f.repo).on(&f.slug).state().unwrap();
     assert_eq!(state.threads[0].state, "resolved");
     view.read_with(cx, |v, _| assert_eq!(v.state().unwrap().threads[0].state, "resolved"));
@@ -168,25 +193,66 @@ fn split_shows_a_removed_line_beside_the_line_that_replaced_it() {
         let at = |kind: &str| rows.iter().position(|r| r.kind == kind && r.old.or(r.new) == Some(4)).unwrap();
         (at("del"), at("add"))
     });
-    let (del, add) = (selector(format!("review-row-{del}")), selector(format!("review-row-{add}")));
+    let (del_id, add_id) = (selector(format!("review-row-{del}")), selector(format!("review-row-{add}")));
     let top = |cx: &mut VisualTestContext, id: &'static str| cx.debug_bounds(id).map(|b| b.top());
-    assert!(top(cx, del) < top(cx, add));
+    assert!(top(cx, del_id) < top(cx, add_id));
     click(cx, "review-layout");
     assert!(view.read_with(cx, |v, _| v.split));
     // The added line is drawn in the removed line's row, on its right.
-    assert!(top(cx, del).is_some() && top(cx, add).is_none());
+    let (left, right) = (cx.debug_bounds(del_id).unwrap(), cx.debug_bounds(add_id).unwrap());
+    assert_eq!(left.top(), right.top());
+    assert!(right.left() >= left.right());
+    // Each half quotes its own line.
+    click(cx, add_id);
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.line, Some(add));
+        assert_eq!(v.quote().unwrap().1, "let active = self.session.plan()?;");
+    });
+    click(cx, del_id);
+    view.read_with(cx, |v, _| assert_eq!((v.line, v.quote().unwrap().1), (Some(del), "line(4);".into())));
     click(cx, "review-layout");
     assert!(!view.read_with(cx, |v, _| v.split));
-    assert!(top(cx, add).is_some());
+    assert!(top(cx, del_id) < top(cx, add_id));
 }
 
 #[test]
-fn a_reply_quotes_its_line_and_goes_to_the_threads_agent() {
+fn a_stop_whose_line_is_not_in_the_change_lights_and_quotes_nothing() {
+    let f = fixture("outside");
+    let mut app = TestAppContext::single();
+    let (_, view, cx) = open(&f, &mut app);
+    // The first stop's line, once its code is gone: the review keeps it, detached.
+    view.update(cx, |v, cx| {
+        let Some(Ok(state)) = &mut v.state else { panic!("no review") };
+        state.path[0].detached = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("review-no-line").is_some());
+    assert!(cx.debug_bounds("review-row-0").is_none());
+    view.read_with(cx, |v, _| assert_eq!((v.quoted(), v.quote()), (None, None)));
+}
+
+#[test]
+fn a_title_ends_at_a_sentence_not_an_abbreviation() {
+    assert_eq!(title("Use e.g. a map. Then more"), ("Use e.g. a map", "Then more"));
+    assert_eq!(title("Check the plan before sending. A draft can outlive the plan."), ("Check the plan before sending", "A draft can outlive the plan."));
+    assert_eq!(title("Send the text."), ("Send the text", ""));
+    assert_eq!(title("And then..."), ("And then...", ""));
+}
+
+#[test]
+fn a_reply_quotes_its_line_and_stays_here_when_it_cannot_be_sent() {
     let f = fixture("reply");
     let mut app = TestAppContext::single();
     let (shell, view, cx) = open(&f, &mut app);
     let host = crate::bars::this_host();
-    view.read_with(cx, |v, _| assert_eq!(v.to, format!("claude on {host}")));
+    view.read_with(cx, |v, _| assert_eq!(v.to, Some(format!("claude on {host}"))));
+    let words = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let heard = words.clone();
+    cx.update(|_, cx| cx.subscribe(&view, move |_, Reply(w): &Reply, _| heard.borrow_mut().push(w.clone())).detach());
+    // The thread's composer has words of its own.
+    let doc = shell.read_with(cx, |s, _| s.document.clone().unwrap());
+    doc.update(cx, |d, _| d.input_mut().buf.set("mine"));
     let line = view.read_with(cx, |v, _| {
         v.rows["src/plan.rs"].as_ref().unwrap().iter().position(|r| r.kind == "add" && r.new == Some(4)).unwrap()
     });
@@ -196,15 +262,53 @@ fn a_reply_quotes_its_line_and_goes_to_the_threads_agent() {
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     let sent = "src/plan.rs:4 `let active = self.session.plan()?;`\n\nCompare the plan ID too.";
-    // The thread's composer sent it; with no conversation to resume, it waits in that composer's draft.
-    let doc = shell.read_with(cx, |s, _| s.document.clone().unwrap());
-    doc.read_with(cx, |d, _| assert_eq!(d.input().buf.text, sent));
-    view.read_with(cx, |v, _| assert!(v.reply.buf.text.is_empty()));
+    assert_eq!(*words.borrow(), [sent]);
+    // With no conversation to resume it fails: the reply stays here, saying why, and the composer keeps its own.
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.reply.buf.text, "Compare the plan ID too.");
+        assert!(v.reply_note.as_ref().unwrap().contains("No conversation to resume."));
+        assert!(v.write_note.is_none() && !v.replying);
+    });
+    assert!(cx.debug_bounds("review-reply-note").is_some());
+    doc.read_with(cx, |d, _| assert_eq!(d.input().buf.text, "mine"));
     // × drops the quote: the words go as they are.
     click(cx, "review-unquote");
     click(cx, "review-reply");
-    cx.simulate_input("Thanks");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
-    doc.read_with(cx, |d, _| assert_eq!(d.input().buf.text, format!("Thanks\n{sent}")));
+    assert_eq!(words.borrow()[1], "Compare the plan ID too.");
+    doc.read_with(cx, |d, _| assert_eq!(d.input().buf.text, "mine"));
+    // A thread delivering takes nothing more until it is done.
+    doc.update(cx, |d, cx| {
+        assert!(d.say("one".into(), cx).is_some());
+        assert!(d.say("two".into(), cx).is_none());
+    });
+    cx.run_until_parked();
+}
+
+#[test]
+fn with_no_thread_to_send_to_the_reply_says_so() {
+    let f = fixture("alone");
+    let mut app = TestAppContext::single();
+    let (shell, view, cx) = open(&f, &mut app);
+    shell.update(cx, |s, cx| {
+        s.document = None;
+        s.review_view(None, cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |v, _| assert_eq!(v.to, None));
+    assert!(cx.debug_bounds("review-no-agent").is_some() && cx.debug_bounds("review-reply").is_none());
+}
+
+#[test]
+fn the_review_tab_shown_again_reads_what_changed_outside() {
+    let f = fixture("outside-write");
+    let mut app = TestAppContext::single();
+    let (shell, view, cx) = open(&f, &mut app);
+    let id = Reviews::at(&f.repo).on(&f.slug).state().unwrap().threads[0].id.clone();
+    shell.update(cx, |s, cx| s.open_tab(crate::tabs::Tab::Note("plan".into()), cx));
+    Reviews::at(&f.repo).on(&f.slug).resolve(&id).unwrap();
+    shell.update(cx, |s, cx| s.open_tab(crate::tabs::Tab::Review, cx));
+    cx.run_until_parked();
+    view.read_with(cx, |v, _| assert_eq!(v.state().unwrap().threads[0].state, "resolved"));
 }

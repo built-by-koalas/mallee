@@ -340,10 +340,7 @@ impl Shell {
     /// The panel's reading path follows the Review tab's stop.
     pub(super) fn sync_walk(&self, cx: &mut Context<Self>) {
         let Some(panel) = &self.panel else { return };
-        let walk = self.current_tabs().and_then(|t| t.review.as_ref()).map(|(_, view)| {
-            let view = view.read(cx);
-            (view.step, view.seen.clone())
-        });
+        let walk = self.current_tabs().and_then(|t| t.review.as_ref()).and_then(|(_, view)| view.read(cx).walk());
         panel.update(cx, |panel, cx| panel.set_walk(walk, cx));
     }
 

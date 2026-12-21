@@ -219,6 +219,13 @@ impl Shell {
             self.terminal(&tab, cx);
         }
         self.sync_terminals(cx);
+        // The Review tab shown again reads the review again: it may have changed outside.
+        if self.active_tab() == Some(&Tab::Review)
+            && let Some((_, view)) = self.current_tabs().and_then(|t| t.review.clone())
+        {
+            view.update(cx, |v, cx| v.refresh(cx));
+        }
+        self.sync_walk(cx);
         if self.active_tab().is_none()
             && let Some(doc) = &self.document
         {
