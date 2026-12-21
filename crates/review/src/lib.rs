@@ -381,14 +381,6 @@ pub fn pairs(rows: &[Row]) -> Vec<Option<usize>> {
     out
 }
 
-#[test]
-fn a_changes_removed_lines_face_its_added_ones_in_order() {
-    let row = |kind: &str| Row { kind: kind.into(), ..Default::default() };
-    // context, two removed for three added, context, one removed alone
-    let rows: Vec<Row> = ["context", "del", "del", "add", "add", "add", "context", "del"].map(row).to_vec();
-    assert_eq!(pairs(&rows), [None, Some(3), Some(4), Some(1), Some(2), None, None, None]);
-}
-
 /// A review kept in this repository, as `mallee review list` gives it.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
@@ -799,4 +791,17 @@ impl Reviews {
         })
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_changes_removed_lines_face_its_added_ones_in_order() {
+        let row = |kind: &str| Row { kind: kind.into(), ..Default::default() };
+        // context, two removed for three added, context, one removed alone
+        let rows: Vec<Row> = ["context", "del", "del", "add", "add", "add", "context", "del"].map(row).to_vec();
+        assert_eq!(pairs(&rows), [None, Some(3), Some(4), Some(1), Some(2), None, None, None]);
+    }
 }
