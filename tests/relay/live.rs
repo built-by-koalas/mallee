@@ -467,3 +467,54 @@ fn a_live_stream_cannot_inject_a_removed_members_old_epoch_post() {
     p.child.kill().unwrap();
     assert!(matches!(&err, mallee::relay::client::SyncError::Other(e) if e.contains("older epoch")), "{err:?}");
 }
+
+#[test]
+fn presence_hides_expired_devices_and_revoked_sessions_and_lists_a_member_once() {
+    let s = Server::new();
+    let bo = s.register("bo");
+    let cy = s.register("cy");
+    // Two routes to the thread must not list bo twice.
+    s.ada.changed(s.path(), "lab", json!({"action":"group_create","group":"design"}));
+    s.ada.changed(s.path(), "lab", json!({"action":"group_add","group":"design","account":"bo"}));
+    s.ada.changed(s.path(), "lab", json!({"action":"thread_share","thread":"l","kind":"group","target":"design"}));
+    let here = |client: &Client| {
+        let reply = client.pipe(s.path()).request(r#"{"op":"presence","log":"lab/l","ttl":300}"#);
+        let mut devices: Vec<String> =
+            reply["here"].as_array().unwrap().iter().map(|h| h["device"].as_str().unwrap().to_owned()).collect();
+        devices.sort();
+        devices
+    };
+    let sorted = |clients: &[&Client]| {
+        let mut devices: Vec<String> = clients.iter().map(|c| c.session.device().unwrap()).collect();
+        devices.sort();
+        devices
+    };
+    here(&bo);
+    here(&cy);
+    assert_eq!(here(&s.ada), sorted(&[&s.ada, &bo, &cy]));
+    s.ada.changed(s.path(), "lab", json!({"action":"revoke","account":"bo"}));
+    assert_eq!(here(&s.ada), sorted(&[&s.ada, &cy]), "a revoked session is gone");
+    s.db()
+        .execute("UPDATE device_keys SET expires=unixepoch() WHERE signing=?1", [cy.session.device().unwrap()])
+        .unwrap();
+    assert_eq!(here(&s.ada), sorted(&[&s.ada]), "an expired device is gone");
+}
+
+#[test]
+fn bad_names_and_unknown_remotes_are_refused_before_the_keychain_or_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let fails = |args: &[&str], expected: &str| {
+        let result = run(dir.path(), args, b"");
+        let error = String::from_utf8_lossy(&result.stderr).into_owned();
+        assert!(!result.status.success() && error.contains(expected), "{args:?}: {error}");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "{args:?} touched the data directory");
+    };
+    for command in [&["whoami"][..], &["login", "ada"], &["logout"], &["watch", "lab/l"], &["roster", "fingerprint"]] {
+        fails(&[command, &["--remote", "nope"]].concat(), "no relay remote named nope");
+        fails(&[command, &["--remote", "--stdio"]].concat(), "invalid relay remote name");
+    }
+    fails(&["whoami", "--stdio", "--remote", "lab"], "mallee relay serve --stdio");
+    fails(&["login", "Ada"], "account names start with");
+    fails(&["signup", "Ada", "--password-stdin"], "account names start with");
+    fails(&["remote", "remove", "nope"], "no relay remote named nope");
+}

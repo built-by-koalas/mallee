@@ -703,46 +703,40 @@ impl Backoff {
     }
 }
 
+/// Only a lost connection or a new epoch is worth another attempt. Everything else, including a refusal,
+/// rollback, tampered post or full quota, is an answer and must stop the client.
+fn retryable(error: &str) -> bool {
+    error == DROPPED || error == super::TORN || error == NEW_EPOCH
+}
+
 /// Follow a log across connection drops, network changes and relay restarts.
-fn follow(root: &Path, session: &Session, log: &str, remote: Option<&str>) -> Result<(), String> {
+fn follow(
+    root: &Path,
+    session: &Session,
+    log: &str,
+    mut open: impl FnMut() -> Result<super::remote::Link, String>,
+) -> Result<(), String> {
     let mut backoff = Backoff::new();
     let mut shown = None;
     loop {
         let mut caught_up = false;
-        let error = match super::remote::open(root, remote) {
-            Err(e) if e == DROPPED => e,
-            Err(e) => return Err(e),
-            Ok(mut link) => {
-                let (input, out) = (&mut link.input, &mut link.output);
-                let result = session.watch(root, log, input, out, &mut io::stdout(), &mut shown, &mut caught_up);
-                drop(link.output);
-                // A transport failure ends the process by itself. A client-side refusal leaves it running.
-                let mut exited = None;
-                for _ in 0..20 {
-                    if let Ok(Some(status)) = link.child.try_wait() {
-                        exited = Some(status);
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(25));
-                }
-                if exited.is_none() {
-                    let _ = link.child.kill();
-                    let _ = link.child.wait();
-                }
-                match result {
-                    Ok(()) => return Ok(()),
-                    Err(SyncError::Refused) => {
-                        keychain::forget(root, Some(session), Forget::Session)?;
-                        return Err(DENIED.into());
-                    }
-                    Err(SyncError::Other(e))
-                        if e == DROPPED || e == NEW_EPOCH || exited.is_some_and(|s| !s.success()) =>
-                    {
-                        e
-                    }
-                    Err(SyncError::Other(e)) => return Err(e),
-                }
+        let result = open().map_err(SyncError::Other).and_then(|mut link| {
+            let (input, out) = (&mut link.input, &mut link.output);
+            let result = session.watch(root, log, input, out, &mut io::stdout(), &mut shown, &mut caught_up);
+            // The relay may still be streaming, and a watch never reads its input again.
+            drop((link.input, link.output));
+            let _ = link.child.kill();
+            let _ = link.child.wait();
+            result
+        });
+        let error = match result {
+            Ok(()) => return Ok(()),
+            Err(SyncError::Refused) => {
+                keychain::forget(root, Some(session), Forget::Session)?;
+                return Err(DENIED.into());
             }
+            Err(SyncError::Other(e)) if retryable(&e) => e,
+            Err(SyncError::Other(e)) => return Err(e),
         };
         if caught_up {
             backoff.reset();
@@ -1001,12 +995,7 @@ struct Draft {
     conflict: bool,
 }
 
-fn password(name: &str, from_stdin: bool) -> Result<String, String> {
-    if !auth::name_ok(name) {
-        return Err(
-            "account names start with a lowercase ASCII letter, then letters, digits, - or _ (32 maximum)".into()
-        );
-    }
+fn password(from_stdin: bool) -> Result<String, String> {
     let secret = if from_stdin {
         if io::stdin().is_terminal() {
             return Err("use the hidden password prompt on a terminal".into());
@@ -1096,7 +1085,7 @@ fn exchange(
         }
         (Operation::Signup { name, from_stdin }, None) => {
             hello(input)?;
-            let password = password(name, from_stdin)?;
+            let password = password(from_stdin)?;
             match sign_in(Request::Signup { name: name.to_string(), password }, input, out)? {
                 Reply::Registered => Ok(format!("registered {name}")),
                 _ => Err("relay registration failed".into()),
@@ -1104,7 +1093,7 @@ fn exchange(
         }
         (Operation::Login { name, from_stdin }, None) => {
             let session =
-                Session::login(DeviceSource::Keychain(root), name, || password(name, from_stdin), input, out)?;
+                Session::login(DeviceSource::Keychain(root), name, || password(from_stdin), input, out)?;
             if let Err(e) = keychain::save(root, &session) {
                 session.revoke(input, out).map_err(|_| format!("{e}. Remote session revocation unconfirmed"))?;
                 return Err(e);
@@ -1179,6 +1168,15 @@ pub(super) fn run(root: &Path, args: &[&str]) -> Result<(), String> {
         ["presence", log] if org::valid_log(log) => Operation::Presence(log),
         _ => return Err(super::HELP.into()),
     };
+    // Refuse bad names before the keychain, the disk or the network is touched.
+    if let Operation::Login { name, .. } | Operation::Signup { name, .. } = op
+        && !auth::name_ok(name)
+    {
+        return Err(
+            "account names start with a lowercase ASCII letter, then letters, digits, - or _ (32 maximum)".into()
+        );
+    }
+    let remote = remote.map(|name| super::remote::find(root, name)).transpose()?;
     // A signed-out command must not start a local server and create an empty store.
     let session = match op {
         Operation::Login { .. } | Operation::Recover(_) => {
@@ -1201,9 +1199,9 @@ pub(super) fn run(root: &Path, args: &[&str]) -> Result<(), String> {
             eprintln!("{message}");
         }
     } else if let (Operation::Watch(log), Some(session)) = (&op, &session) {
-        follow(root, session, log, remote)?;
+        follow(root, session, log, || super::remote::open(remote.as_ref()))?;
     } else {
-        let mut link = super::remote::open(root, remote)?;
+        let mut link = super::remote::open(remote.as_ref())?;
         let result = exchange(root, op, session, &mut link.input, &mut link.output, &mut io::stdout());
         // Close both ends, or a relay still replaying after a client error would block on its output.
         drop((link.input, link.output));
@@ -1234,5 +1232,70 @@ mod tests {
         // Reaching the replay boundary starts a fresh horizon at one second.
         b.reset();
         assert_eq!(b.next(start + Backoff::HORIZON * 2), Some(Backoff::FIRST));
+    }
+
+    fn session(root: &Path) -> Session {
+        let key = SigningKey::from_bytes(&[7; 32]);
+        Session {
+            origin: "a".repeat(32),
+            user: auth::Identity {
+                account: "b".repeat(32),
+                name: "ada".into(),
+                expires: crate::notes::now() + 3600,
+            },
+            token: "c".repeat(64),
+            key: Some(key),
+            new_key: false,
+            root: Some(root.to_owned()),
+            wrap: Some(Zeroizing::new([9; 32])),
+        }
+    }
+
+    /// Follow scripted relays in turn. Returns the final error and how many connections were opened.
+    fn followed(scripts: &[&str]) -> (String, usize) {
+        let home = tempfile::tempdir().unwrap();
+        let hello = format!(r#"{{"relay":{VERSION},"origin":"{}","challenge":"{}"}}"#, "a".repeat(32), "d".repeat(64));
+        let mut opened = 0;
+        let error = follow(home.path(), &session(home.path()), "lab/l", || {
+            let script = scripts.get(opened).ok_or("no more relays")?;
+            opened += 1;
+            let mut cmd = std::process::Command::new("/bin/sh");
+            cmd.args(["-c", &format!("echo '{hello}'; read -r _; {script}")]);
+            super::super::remote::connect(cmd, None)
+        })
+        .unwrap_err();
+        (error, opened)
+    }
+
+    #[test]
+    fn an_answer_from_the_relay_stops_a_watch_even_if_the_relay_then_fails() {
+        // Only the transport may be retried, whatever status the process ends with.
+        for script in [r#"echo '{"op":"forbidden"}'; exit 1"#, "echo garbage; exit 255"] {
+            let (error, opened) = followed(&[script, "exit 0"]);
+            assert_eq!(opened, 1, "{script}: {error}");
+            assert_ne!(error, "no more relays");
+        }
+        // A lost connection and a torn frame are retried, even if the process exits cleanly.
+        for script in ["exit 0", "exit 255", r#"printf '{"op":'"#] {
+            assert_eq!(followed(&[script]), ("no more relays".into(), 1), "{script}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_or_damaged_history_is_never_retryable() {
+        for fatal in [
+            FORBIDDEN,
+            "relay is behind the local copy; thread quarantined",
+            "relay history differs from the local copy; thread quarantined",
+            "relay replayed an older epoch post after a newer epoch",
+            "relay quota reached for lab/l; draft \"x\" is still queued",
+            "oversized relay frame",
+            "invalid relay response",
+        ] {
+            assert!(!retryable(fatal), "{fatal}");
+        }
+        for lost in [DROPPED, NEW_EPOCH, super::super::TORN] {
+            assert!(retryable(lost), "{lost}");
+        }
     }
 }

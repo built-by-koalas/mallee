@@ -1,8 +1,10 @@
 //! Pinned SSH routes to a relay. The file holds a host and the relay origin, never a secret.
 //! SSH authenticates the host. The pinned origin stops a re-pointed host from receiving a session.
 use super::client::hello;
+use rustix::fs::{AtFlags, Mode, OFlags};
 use std::collections::BTreeMap;
-use std::io::{BufReader, Cursor, Read, Write};
+use std::fs::File;
+use std::io::{self, BufReader, Cursor, Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
@@ -24,8 +26,40 @@ type Remotes = BTreeMap<String, Remote>;
 /// A spawned relay whose greeting has been checked. `input` replays the greeting first.
 pub(super) struct Link {
     pub child: Child,
-    pub input: BufReader<std::io::Chain<Cursor<Vec<u8>>, ChildStdout>>,
-    pub output: ChildStdin,
+    pub input: BufReader<io::Chain<Cursor<Vec<u8>>, Wire<ChildStdout>>>,
+    pub output: Wire<ChildStdin>,
+}
+
+/// A pipe to the relay. Any failure on it is a dropped connection, unlike a failure on local output.
+pub(super) struct Wire<T>(T);
+
+fn dropped(_: io::Error) -> io::Error {
+    io::Error::other(super::client::DROPPED)
+}
+
+impl<T: Read> Read for Wire<T> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            match self.0.read(buf) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                result => return result.map_err(dropped),
+            }
+        }
+    }
+}
+
+impl<T: Write> Write for Wire<T> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        loop {
+            match self.0.write(buf) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                result => return result.map_err(dropped),
+            }
+        }
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush().map_err(dropped)
+    }
 }
 
 fn target_ok(target: &str) -> bool {
@@ -49,6 +83,15 @@ fn ssh(remote: &Remote) -> Command {
         "ForwardAgent=no",
         "-o",
         "ClearAllForwardings=yes",
+        // Settings in ~/.ssh/config must not share a connection, open a display or run a local command.
+        "-o",
+        "ControlMaster=no",
+        "-o",
+        "ControlPath=none",
+        "-o",
+        "ForwardX11=no",
+        "-o",
+        "PermitLocalCommand=no",
         // A dead network ends ssh, so a watching client sees the drop and reconnects.
         "-o",
         "ServerAliveInterval=15",
@@ -64,7 +107,7 @@ fn ssh(remote: &Remote) -> Command {
 /// Start a relay and check its greeting before any credential is sent.
 pub(super) fn connect(mut cmd: Command, pinned: Option<&str>) -> Result<Link, String> {
     let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
-    let mut stdout = BufReader::new(child.stdout.take().ok_or("relay pipe missing")?);
+    let mut stdout = BufReader::new(Wire(child.stdout.take().ok_or("relay pipe missing")?));
     let mut greeting = Vec::new();
     let checked = super::line(&mut stdout).and_then(|line| {
         let line = line.ok_or(super::client::DROPPED)?;
@@ -84,52 +127,91 @@ pub(super) fn connect(mut cmd: Command, pinned: Option<&str>) -> Result<Link, St
     let buffered = stdout.buffer().to_vec();
     greeting.extend(buffered);
     let input = BufReader::new(Cursor::new(greeting).chain(stdout.into_inner()));
-    let output = child.stdin.take().ok_or("relay pipe missing")?;
+    let output = Wire(child.stdin.take().ok_or("relay pipe missing")?);
     Ok(Link { child, input, output })
 }
 
-/// The process for `--remote <name>`, or the local relay.
-pub(super) fn open(root: &Path, name: Option<&str>) -> Result<Link, String> {
-    match name {
+/// Look up a pinned remote without contacting it.
+pub(super) fn find(root: &Path, name: &str) -> Result<Remote, String> {
+    if !super::auth::name_ok(name) {
+        return Err(format!("invalid relay remote name {name:?}"));
+    }
+    load(root)?.remove(name).ok_or_else(|| missing(name))
+}
+
+fn missing(name: &str) -> String {
+    format!("no relay remote named {name}")
+}
+
+/// The process for a pinned remote, or the local relay.
+pub(super) fn open(remote: Option<&Remote>) -> Result<Link, String> {
+    match remote {
         None => {
             let mut cmd = Command::new(crate::executable().map_err(|e| e.to_string())?);
             cmd.args(["relay", "serve", "--stdio"]);
             connect(cmd, None)
         }
-        Some(name) => {
-            let remotes = load(root)?;
-            let remote = remotes.get(name).ok_or_else(|| format!("no relay remote named {name}"))?;
-            connect(ssh(remote), Some(&remote.origin))
-        }
+        Some(remote) => connect(ssh(remote), Some(&remote.origin)),
     }
 }
 
 fn load(root: &Path) -> Result<Remotes, String> {
-    let path = root.join("relay").join(FILE);
-    if !path.exists() {
-        return Ok(Remotes::new());
+    match super::directory(root, false) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Remotes::new()),
+        Err(e) => Err(e.to_string()),
+        Ok(dir) => read(&dir),
     }
-    // Trust pins only from the private relay directory.
-    super::directory(root, false).map_err(|e| e.to_string())?;
-    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-    serde_json::from_slice(&bytes).map_err(|e| format!("invalid {}: {e}", path.display()))
 }
 
-fn save(root: &Path, remotes: &Remotes) -> Result<(), String> {
-    use std::os::unix::fs::OpenOptionsExt;
-    super::directory(root, true).map_err(|e| e.to_string())?;
-    let dir = root.join("relay");
-    let temp = dir.join(format!("{FILE}.{}", std::process::id()));
-    let mut file =
-        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temp).map_err(|e| e.to_string())?;
-    let written = serde_json::to_vec_pretty(remotes)
-        .map_err(|e| e.to_string())
-        .and_then(|bytes| file.write_all(&bytes).and_then(|()| file.sync_all()).map_err(|e| e.to_string()))
-        .and_then(|()| std::fs::rename(&temp, dir.join(FILE)).map_err(|e| e.to_string()));
-    if written.is_err() {
-        let _ = std::fs::remove_file(&temp);
+/// Trust pins only from a private regular file in the private relay directory, and check every field again.
+fn read(dir: &File) -> Result<Remotes, String> {
+    use std::os::unix::fs::MetadataExt;
+    // NONBLOCK keeps a planted FIFO from hanging the open.
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let mut file = match rustix::fs::openat(dir, FILE, flags, Mode::empty()) {
+        Err(rustix::io::Errno::NOENT) => return Ok(Remotes::new()),
+        Err(rustix::io::Errno::LOOP) => return Err(format!("{FILE} must not be a symbolic link")),
+        opened => File::from(opened.map_err(|e| e.to_string())?),
+    };
+    let metadata = file.metadata().map_err(|e| e.to_string())?;
+    let user = rustix::process::geteuid().as_raw();
+    if !metadata.is_file() || metadata.uid() != user || metadata.mode() & 0o077 != 0 {
+        return Err(format!("{FILE} must be a regular file owned by you with mode 0600"));
     }
-    written
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    let remotes: Remotes = serde_json::from_slice(&bytes).map_err(|e| format!("invalid {FILE}: {e}"))?;
+    for (name, r) in &remotes {
+        if !super::auth::name_ok(name)
+            || !target_ok(&r.target)
+            || !super::client::hex(&r.origin, 32)
+            || r.command.as_deref().is_some_and(|c| !command_ok(c))
+        {
+            return Err(format!("invalid {FILE}: check the entry {name:?}"));
+        }
+    }
+    Ok(remotes)
+}
+
+/// Read, change and replace the file under one lock, so concurrent edits cannot lose a pin.
+fn update(root: &Path, change: impl FnOnce(&mut Remotes) -> Result<(), String>) -> Result<(), String> {
+    let dir = super::directory(root, true).map_err(|e| e.to_string())?;
+    dir.lock().map_err(|e| e.to_string())?;
+    let mut remotes = read(&dir)?;
+    change(&mut remotes)?;
+    let bytes = serde_json::to_vec_pretty(&remotes).map_err(|e| e.to_string())?;
+    let temp = format!("{FILE}.{}", crate::hex(&super::auth::random::<16>()?));
+    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut file =
+        File::from(rustix::fs::openat(&dir, &temp, flags, Mode::from_raw_mode(0o600)).map_err(|e| e.to_string())?);
+    let written = file
+        .write_all(&bytes)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| Ok(rustix::fs::renameat(&dir, &temp, &dir, FILE)?));
+    if written.is_err() {
+        let _ = rustix::fs::unlinkat(&dir, &temp, AtFlags::empty());
+    }
+    written.and_then(|()| dir.sync_all()).map_err(|e| e.to_string())
 }
 
 /// Learn the origin over SSH. SSH has already checked the host key against known_hosts.
@@ -151,15 +233,21 @@ fn add(
     if !super::auth::name_ok(name) || !target_ok(target) || command.is_some_and(|c| !command_ok(c)) {
         return Err(super::HELP.into());
     }
-    let mut remotes = load(root)?;
-    if remotes.contains_key(name) {
-        return Err(format!("relay remote {name} exists. Remove it before pinning a new origin"));
+    let exists = || format!("relay remote {name} exists. Remove it before pinning a new origin");
+    if load(root)?.contains_key(name) {
+        return Err(exists());
     }
     let mut remote = Remote { target: target.into(), origin: String::new(), command: command.map(Into::into) };
     remote.origin = pin(cmd(&remote))?;
     let message = format!("pinned {name} at {target} to relay origin {}", remote.origin);
-    remotes.insert(name.into(), remote);
-    save(root, &remotes)?;
+    // No lock is held across the network, so another process may have pinned this name meanwhile.
+    update(root, |remotes| {
+        if remotes.contains_key(name) {
+            return Err(exists());
+        }
+        remotes.insert(name.into(), remote);
+        Ok(())
+    })?;
     Ok(message)
 }
 
@@ -173,9 +261,9 @@ pub(super) fn run(root: &Path, args: &[&str]) -> Result<(), String> {
             }
         }
         ["remove", name] => {
-            let mut remotes = load(root)?;
-            remotes.remove(*name).ok_or_else(|| format!("no relay remote named {name}"))?;
-            save(root, &remotes)?;
+            // Check first, so a mistyped name creates nothing.
+            find(root, name)?;
+            update(root, |remotes| remotes.remove(*name).map(|_| ()).ok_or_else(|| missing(name)))?;
         }
         _ => return Err(super::HELP.into()),
     }
@@ -203,8 +291,17 @@ mod tests {
         let cmd = ssh(&remote);
         assert_eq!(cmd.get_program(), "/usr/bin/ssh");
         let args: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
-        for option in ["BatchMode=yes", "StrictHostKeyChecking=yes", "ForwardAgent=no", "ClearAllForwardings=yes"] {
-            assert!(args.contains(&option), "{option}");
+        for option in [
+            "BatchMode=yes",
+            "StrictHostKeyChecking=yes",
+            "ForwardAgent=no",
+            "ClearAllForwardings=yes",
+            "ControlMaster=no",
+            "ControlPath=none",
+            "ForwardX11=no",
+            "PermitLocalCommand=no",
+        ] {
+            assert!(args.windows(2).any(|w| w == ["-o", option]), "{option}");
         }
         assert_eq!(args[0], "-T");
         assert_eq!(&args[args.len() - 3..], ["--", "box", DEFAULT_COMMAND]);
@@ -253,5 +350,74 @@ mod tests {
         run(&root, &["remove", "lab"]).unwrap();
         assert!(load(&root).unwrap().is_empty());
         assert!(run(&root, &["remove", "lab"]).is_err());
+    }
+
+    fn home() -> (tempfile::TempDir, std::path::PathBuf) {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("mallee");
+        (home, root)
+    }
+
+    #[test]
+    fn a_linked_exposed_or_edited_pin_file_is_refused() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let (_home, root) = home();
+        let origin = "d".repeat(32);
+        add(&root, "lab", "box", None, |_| fake(&greeting(&origin))).unwrap();
+        let path = root.join("relay").join(FILE);
+        let good = std::fs::read_to_string(&path).unwrap();
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(load(&root).err().unwrap().contains("0600"));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        for (from, to) in [
+            ("\"box\"", "\"-oProxyCommand=x\""),
+            (origin.as_str(), "short"),
+            ("\"lab\"", "\"--stdio\""),
+            ("\"target\"", "\"command\": \"a\\nb\", \"target\""),
+        ] {
+            std::fs::write(&path, good.replace(from, to)).unwrap();
+            assert!(load(&root).err().unwrap().contains("check the entry"), "{to}");
+        }
+
+        // Neither a link to a valid file nor a dangling one is followed, read as empty or replaced.
+        let elsewhere = root.join("elsewhere.json");
+        std::fs::remove_file(&path).unwrap();
+        symlink(&elsewhere, &path).unwrap();
+        for _ in 0..2 {
+            assert!(load(&root).err().unwrap().contains("symbolic link"));
+            assert!(add(&root, "new", "box", None, |_| unreachable!()).is_err());
+            std::fs::write(&elsewhere, &good).unwrap();
+            std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+
+        // The directory is checked even when it holds no file at all.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::set_permissions(root.join("relay"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(load(&root).err().unwrap().contains("0700"));
+    }
+
+    #[test]
+    fn concurrent_adds_keep_every_pin_and_only_one_wins_a_name() {
+        let (_home, root) = home();
+        let origin = "d".repeat(32);
+        std::thread::scope(|scope| {
+            for i in 0..12 {
+                let (root, origin) = (&root, &origin);
+                scope.spawn(move || add(root, &format!("r{i}"), "box", None, |_| fake(&greeting(origin))).unwrap());
+            }
+        });
+        assert_eq!(load(&root).unwrap().len(), 12);
+        // Another process pins the same name while this one is still connecting.
+        let error = add(&root, "same", "slow", None, |_| {
+            add(&root, "same", "fast", None, |_| fake(&greeting(&origin))).unwrap();
+            fake(&greeting(&origin))
+        })
+        .unwrap_err();
+        assert!(error.contains("exists"), "{error}");
+        assert_eq!(load(&root).unwrap()["same"].target, "fast");
+        let left = std::fs::read_dir(root.join("relay")).unwrap().count();
+        assert_eq!(left, 1, "no temporary file may remain");
     }
 }

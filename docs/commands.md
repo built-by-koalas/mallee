@@ -368,7 +368,7 @@ Each line including its newline fits in 96 KiB.
 | `{"op":"append","log":"lab/demo","id":"z","body":"AP8K","epoch":1}` | `{"op":"stored","log":"lab/demo","id":"z","seq":1}` after commit. Retrying the same bytes returns the same sequence. Different bytes under that ID return `{"op":"conflict"}`. |
 | `{"op":"read","log":"lab/demo","after":0}` | One `{"op":"event","log":"lab/demo","id":"z","seq":1,"body":"AP8K"}` per event strictly after the cursor, then `{"op":"end","log":"lab/demo","seq":1}`. A page holds at most 256 events: `"more":true` on `end` means read again from its `seq`. A cursor past the end returns `{"op":"ahead"}`. |
 | `{"op":"watch","log":"lab/demo","after":0}` | The same replay through the current head, ending in `end` (the boundary), then each later commit as an `event` followed by `end`. A quiet stream repeats `end` every 15 seconds. Access is checked again after every commit, on every heartbeat and before every event. A removal, revocation or expiry ends the stream with `forbidden` or `unauthorized`, normally within a fraction of a second. Frames already queued for a slow reader cannot be recalled. A watch is the last request on a pipe. |
-| `{"op":"presence","log":"lab/demo","ttl":60}` | `present` with `here`, the `account`, `device` and Unix `expires` of each current member seen within its own TTL. `ttl` is 1–300 seconds, or 0 to leave. Presence never enters the log, and members who lose access disappear from it immediately. |
+| `{"op":"presence","log":"lab/demo","ttl":60}` | `present` with `here`, the `account`, `device` and Unix `expires` of each current member seen within its own TTL. `ttl` is 1–300 seconds, or 0 to leave. Presence never enters the log, and members who lose access, sign out, are revoked or hold an expired device disappear from it immediately. |
 
 Use one proof per pipe. Sign the ASCII strings `mallee-device-v1`, origin, challenge,
 account ID, SHA-256 of the token as lowercase hex, and public key, in that order with
@@ -437,7 +437,8 @@ are verified and committed locally before they print. When the connection drops,
 changes or the relay restarts, `watch` reconnects after 1, 2, 4… seconds up to one minute and
 resumes from the last local sequence. Reaching the boundary resets the delay. After 15 minutes
 without reaching it, `watch` exits and keeps the local copy and drafts. A rollback or divergence
-quarantines the thread and stops instead of retrying, as does a refusal. A new membership epoch
+quarantines the thread and stops instead of retrying. A refusal, a full quota or a post that
+fails verification also stops at once. Only a lost connection is retried. A new membership epoch
 reconnects to fetch its keys. Drafts are sent when `watch` connects or reconnects; run `sync`
 to send one queued while it is running. Under `--stdio`, `watch` runs once and exits on a drop.
 
@@ -457,10 +458,13 @@ mallee relay watch lab/demo --remote lab
 
 `--remote <name>` works on every command that talks to a relay and replaces `--stdio`.
 It runs `/usr/bin/ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ForwardAgent=no
--o ClearAllForwardings=yes` with keepalives, so the host key must already be in
-`known_hosts`, nothing is prompted, and no agent or port is forwarded. A greeting from any
+-o ClearAllForwardings=yes -o ControlMaster=no -o ControlPath=none -o ForwardX11=no
+-o PermitLocalCommand=no` with keepalives, so the host key must already be in `known_hosts`,
+nothing is prompted, and no agent, port or display is forwarded. Settings in `~/.ssh/config`
+cannot turn on a shared connection or a local command. Host aliases there still work. A greeting from any
 other origin ends the connection before a credential is sent. `remotes.json` in the private
 relay directory holds names, SSH targets, commands and origins, never a password, token or key.
+It must be a regular file with mode 0600, and a link or an invalid entry is refused.
 On the relay host, restrict the service user's keys to the relay command, for example
 `restrict,command="mallee relay serve --stdio" ssh-ed25519 …` in `authorized_keys`.
 
