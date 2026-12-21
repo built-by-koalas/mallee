@@ -1389,6 +1389,8 @@ def review_layout(root: Path):
 def document_tabs(root: Path):
     home, repo = review_change(root)
     (home / "config/mallee/keys.toml").write_text("prefix='ctrl-b'\n[panes]\nclose-document='x'\n")
+    (repo / ".git/mallee-designs").mkdir()
+    (repo / ".git/mallee-designs/phone.mled").write_text("<p>phone</p>\n")
     t = Terminal(home, cwd=repo)
     t.expect("More ▾")
     t.keys("draft for later")
@@ -1431,22 +1433,31 @@ def document_tabs(root: Path):
     t.expect("1 in")
     assert "≡ fruit" not in t.expect("draft for later").splitlines()[0]
     t.keys("Escape")
-    t.keys("C-b", ":", "terminal tab", "Enter")
-    t.expect("shell ×")
+    # terminal tabs come with their terminal (layer 4): until then the palette offers none
+    t.keys("C-b", ":", "terminal tab")
+    time.sleep(.5)
+    assert "New terminal tab" not in t.expect("terminal tab")
+    t.keys("C-u", "phone")
+    t.expect("Design · phone")
+    t.keys("Enter")
+    t.expect("◫ phone ×")
     # Ctrl-R over a tab the review is not: the review beside the thread, never hidden behind the tab
     t.keys("C-r")
     t.expect("READ NEXT")
     assert "draft for later" in t.expect("READ NEXT")
     t.keys("Escape")
     t.expect("draft for later", absent="READ NEXT")
-    t.click("shell")
-    t.expect("terminal tabs land in layer 4")
+    t.click("phone")
+    t.expect("mallee design open phone")
     t.paste("do not add this")
-    t.keys("C-b", ":", "terminal tab", "Enter")
-    t.expect("shell 2 ×")
-    t.keys("C-b", "x", "C-b", "x")
+    # Ctrl and Alt keys over a design tab are the screen's, as over the thread
+    t.keys("C-w")
+    t.expect("Esc back")
+    t.keys("Escape")
+    t.expect("mallee design open phone")
+    t.keys("C-b", "x")
     t.expect("draft for later", absent="do not add this")
-    print("PASS  pinned thread, palette, file and diff tabs, remaps, mouse, hover close and draft")
+    print("PASS  pinned thread, palette, file, diff and design tabs, remaps, mouse, hover close and draft")
 
 
 def thread_tabs(root: Path):
@@ -1461,16 +1472,19 @@ def thread_tabs(root: Path):
     for name in ("First", "Second"):
         row = dict(type="user", cwd=str(repo), message=dict(content=f"{name} thread\n{name} message"))
         (history / f"{name}.jsonl").write_text(json.dumps(row) + "\n")
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    (repo / ".git/mallee-designs").mkdir()
+    (repo / ".git/mallee-designs/phone.mled").write_text("<p>phone</p>\n")
     t = Terminal(home, cwd=repo, args=("claude", "--thread", "First"))
     t.expect("First message")
-    t.keys("C-q", ":", "terminal tab", "Enter")
-    t.expect("shell ×")
+    t.keys("C-q", ":", "design phone", "Enter")
+    t.expect("◫ phone ×")
     t.click("Second thread")
-    t.expect("Second message", absent="shell ×")
+    t.expect("Second message", absent="◫ phone")
     t.click("First thread")
-    t.expect("shell ×")
+    t.expect("◫ phone ×")
     t.keys("C-q", "X")
-    t.expect("First message", absent="shell ×")
+    t.expect("First message", absent="◫ phone")
     print("PASS  each thread keeps its own tabs and selection")
 
 

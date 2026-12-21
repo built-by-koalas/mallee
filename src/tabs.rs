@@ -94,6 +94,9 @@ pub struct Tabs {
     designs: Vec<String>,
 }
 
+/// Terminal, job and preview tabs show their terminal from layer 4 on: until then none can be opened.
+const TERMINAL_TABS: bool = false;
+
 // Reserve the two counters before fitting neighbours. The pinned title yields to the active name.
 #[derive(Debug, PartialEq)]
 struct Layout {
@@ -184,15 +187,24 @@ fn port(text: &str) -> Option<u16> {
 
 impl Tabs {
     pub(super) fn update_jobs(&mut self, mut jobs: Vec<Job>) -> Vec<Job> {
+        // a live job's port from what it printed, until it prints one; a job that ended has none
+        self.ports.retain(|id, _| jobs.iter().any(|j| j.run.id == *id && j.status.live()));
+        for j in jobs.iter().filter(|j| j.status.live()) {
+            if !self.ports.contains_key(&j.run.id) && let Ok(text) = mallee::jobs::preview(j) && let Some(p) = port(&text) {
+                self.ports.insert(j.run.id.clone(), p);
+            }
+        }
         self.jobs = jobs.clone();
         jobs.retain(|j| j.status.live());
         jobs
     }
 
     pub(super) fn read_designs(&mut self, common: &Path) {
-        self.designs = crate::files_under(&common.join("mallee-designs")).into_iter()
-            .filter_map(|p| p.strip_suffix(".mled").map(String::from)).collect();
-        self.designs.sort();
+        let dir = common.join("mallee-designs");
+        // opening the designs makes their folder: only where there is one
+        self.designs = if !dir.is_dir() { vec![] } else {
+            mallee::design::Designs::open(&dir).and_then(|d| d.list()).unwrap_or_default().into_iter().map(|d| d.slug).collect()
+        };
     }
 
     fn label(&self, tab: &Tab, title: &str, agent: &str, state: Option<Span<'static>>) -> Label {
@@ -349,13 +361,6 @@ impl App {
                 r.tab_file(path);
                 self.show_review(r, true);
             }
-            Tab::Job(id) => {
-                if let Some(j) = self.tabs.jobs.iter().find(|j| j.run.id == id)
-                    && let Ok(text) = mallee::jobs::preview(j)
-                    && let Some(p) = port(&text) {
-                    self.tabs.ports.insert(id, p);
-                }
-            }
             _ => {}
         }
         self.session.dirty = true;
@@ -421,14 +426,15 @@ impl App {
         let mut add = |label: String, tab| {
             if fits(&label) { rows.push(crate::Go::Document(label, tab)); }
         };
-        let n = (1..).find(|i| !self.tabs.strip.open.contains(&Tab::Terminal(*i))).unwrap();
-        add(format!("New terminal tab · {}", mallee::tab::shell_word(n)), Tab::Terminal(n));
         for name in &self.tabs.designs {
             add(format!("Design · {name}"), Tab::Design(name.clone()));
         }
-        for j in self.tabs.jobs.iter().filter(|j| Path::new(&j.run.wt) == self.checkout()) {
+        if !TERMINAL_TABS { return; }
+        let n = (1..).find(|i| !self.tabs.strip.open.contains(&Tab::Terminal(*i))).unwrap();
+        add(format!("New terminal tab · {}", mallee::tab::shell_word(n)), Tab::Terminal(n));
+        for j in self.tabs.jobs.iter().filter(|j| j.status.live() && Path::new(&j.run.wt) == self.checkout()) {
             add(format!("Job · {}  {}", j.run.name, j.status.label()), Tab::Job(j.run.id.clone()));
-            if let Some(p) = self.tabs.ports.get(&j.run.id) && j.status.live() {
+            if let Some(p) = self.tabs.ports.get(&j.run.id) {
                 add(format!("Preview · localhost:{p}"), Tab::Preview(format!("http://localhost:{p}")));
             }
         }
