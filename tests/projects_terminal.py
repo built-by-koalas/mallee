@@ -2263,7 +2263,10 @@ while True:
         t.expect("Answer in Terminal")
         t.keys("Escape")
         t.expect("More ▾")
-        time.sleep(.4)
+        # pressed while "Reconnect extension" may still be on its way: held, then sent
+        for _ in range(60):
+            if (repo / "keys").read_bytes().endswith(b"\x1b"): break
+            time.sleep(.1)
         assert (repo / "keys").read_bytes().endswith(b"\x1b"), (repo / "keys").read_bytes()
     else:
         t.click("Back to Mallee")
