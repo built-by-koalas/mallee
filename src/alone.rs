@@ -20,6 +20,10 @@ pub fn checkout_changes(status: &places::Worktree) -> Result<Vec<ChangedFile>, S
     }
     let path = std::path::Path::new(&status.path);
     let tree = mallee_branches::Repo::open(path)?.here(path)?;
+    // As the worktree list: a branch with no base it can find has no branch changes.
+    if tree.base.is_empty() || tree.head.is_empty() {
+        return Ok(vec![]);
+    }
     mallee_branches::changed_files(path, &tree.base, &tree.head)
 }
 
@@ -73,7 +77,7 @@ struct Counts {
 /// with mallee's agents in it as its windows, whether its work is uncommitted, and the lines its branch
 /// added and deleted since its base.
 pub fn worktrees(root: &str) -> Vec<places::Worktree> {
-    worktrees_for(root, None)
+    worktrees_for(root, None, true)
 }
 
 /// Git lists canonical paths. A conversation can run below a checkout or reach it via a symlink.
@@ -84,7 +88,7 @@ pub fn checkout_path<'a>(cwd: &str, paths: impl Iterator<Item = &'a std::path::P
 
 /// The same branch totals as the worktree list for just this checkout, without its agent windows.
 pub fn checkout_status(root: &str, cwd: &str) -> Option<places::Worktree> {
-    worktrees_for(root, Some(cwd)).pop()
+    worktrees_for(root, Some(cwd), false).pop()
 }
 
 /// Files larger than this show a notice instead of their lines.
@@ -129,7 +133,8 @@ pub fn checkout_diff(root: &std::path::Path, path: &str) -> Result<Vec<Row>, Str
     mallee_review::Reviews::at(&tree.path).checkout_diff(base, path).map_err(|e| e.to_string())
 }
 
-fn worktrees_for(root: &str, only: Option<&str>) -> Vec<places::Worktree> {
+/// `panes` reads mallee's agent windows too, which opens a tmux watcher.
+fn worktrees_for(root: &str, only: Option<&str>, panes: bool) -> Vec<places::Worktree> {
     let Ok(mut all) = mallee_branches::Repo::open(std::path::Path::new(root)).and_then(|r| r.worktrees()) else { return vec![] };
     if let Some(cwd) = only {
         let Some(path) = checkout_path(cwd, all.iter().map(|w| w.path.as_path())).map(|p| p.to_owned()) else { return vec![] };
@@ -176,8 +181,7 @@ fn worktrees_for(root: &str, only: Option<&str>) -> Vec<places::Worktree> {
     let mut stats = vec![(0, Counts::default(), None); all.len()];
     let jobs = std::sync::Mutex::new(all.iter().zip(&mut stats));
     let panes = std::thread::scope(|s| {
-        // Repeated listings open a tmux watcher. Git-only unit tests must never create one.
-        let panes = (only.is_none() && !cfg!(test)).then(|| s.spawn(mux::all_panes));
+        let panes = panes.then(|| s.spawn(mux::all_panes));
         for _ in 0..all.len().min(8) {
             s.spawn(|| loop {
                 let Some((w, (changed, counts, keep))) = jobs.lock().unwrap().next() else { break };
@@ -909,6 +913,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_branch_without_a_base_has_no_branch_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, fix) = (dir.path().join("r"), dir.path().join("fix"));
+        std::fs::create_dir(&root).unwrap();
+        git(&root, &["init", "-qb", "trunk"]).unwrap();
+        git(&root, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one"]).unwrap();
+        git(&root, &["worktree", "add", "-qb", "fix", fix.to_str().unwrap()]).unwrap();
+        let status = checkout_status(root.to_str().unwrap(), fix.to_str().unwrap()).unwrap();
+        assert_eq!((status.branch.as_str(), status.main), ("fix", false));
+        assert_eq!(checkout_changes(&status), Ok(vec![]));
+    }
+
+    #[test]
     fn checkout_tree_expands_one_folder_at_a_time_and_searches_below_ignored_siblings() {
         use std::path::Path;
         let dir = tempfile::tempdir().unwrap();
@@ -1161,7 +1178,7 @@ mod tests {
         git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one"]);
         // made with a mallee config folder of the test's own; listed (read only) as mallee reads it
         mallee_branches::Repo::at(&root, top.join("mallee")).unwrap().create("fix", None, None).unwrap();
-        let w = worktrees(&root.to_string_lossy());
+        let w = worktrees_for(&root.to_string_lossy(), None, false);
         let said: Vec<_> = w.iter().map(|w| (w.name.as_str(), w.branch.as_str(), w.main, w.machine.as_str())).collect();
         assert_eq!(said, [("shop", "main", true, "local"), ("bondi", "fix", false, "local")]);
         assert_eq!(crate::session::project_checkouts(&root.to_string_lossy()), [(w[0].path.clone(), "main".into()), (w[1].path.clone(), "fix".into())]);
@@ -1170,14 +1187,14 @@ mod tests {
         let fix = top.join("shop.bondi");
         std::fs::write(fix.join("a.txt"), "one\ntwo\n").unwrap();
         let git_in = |args: &[&str]| assert!(std::process::Command::new("git").current_dir(&fix).args(args).output().unwrap().status.success());
-        let w = worktrees(&root.to_string_lossy());
+        let w = worktrees_for(&root.to_string_lossy(), None, false);
         assert_eq!((w[1].dirty, w[1].changed, w[1].ahead, w[1].added), (true, 1, 0, 0));
         git_in(&["add", "."]);
         git_in(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "two"]);
         std::fs::write(fix.join("b.txt"), "new\n").unwrap();
         git(&["worktree", "add", "-q", "-b", "next", "../shop.zz", "fix"]);
         git(&["-C", "../shop.zz", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "next"]);
-        let w = worktrees(&root.to_string_lossy());
+        let w = worktrees_for(&root.to_string_lossy(), None, false);
         let next = w.iter().find(|w| w.branch == "next").unwrap();
         assert_eq!((next.ahead, next.added, next.deleted), (2, 2, 0));
         assert_eq!((w[1].dirty, w[1].added, w[1].deleted, w[1].changed, w[1].ahead), (true, 2, 0, 1, 1));
@@ -1198,17 +1215,17 @@ mod tests {
         assert!(checkout_status(&root.to_string_lossy(), &format!("{}-sibling", fix.display())).is_none());
         std::fs::write(fix.join("a.txt"), "one\ntwo\n").unwrap();
         std::fs::write(fix.join("c.txt"), "new\n").unwrap();
-        let w = worktrees(&root.to_string_lossy());
+        let w = worktrees_for(&root.to_string_lossy(), None, false);
         assert_eq!((w[1].changed, w[1].ahead, w[1].added), (2, 1, 2));
         git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
         git(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
         git(&["update-ref", "refs/remotes/origin/main", "fix"]);
-        let w = worktrees(&root.to_string_lossy());
+        let w = worktrees_for(&root.to_string_lossy(), None, false);
         assert_eq!((w[1].changed, w[1].ahead, w[1].added), (2, 0, 0));
         git(&["symbolic-ref", "-d", "refs/remotes/origin/HEAD"]);
         git(&["merge", "--ff-only", "fix"]);
         git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "ahead of fix"]);
-        let w = worktrees(&root.to_string_lossy());
+        let w = worktrees_for(&root.to_string_lossy(), None, false);
         assert_eq!((w[1].dirty, w[1].ahead, w[1].added, w[1].deleted), (true, 0, 0, 0));
         let _ = std::fs::remove_dir_all(&top);
     }
