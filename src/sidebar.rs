@@ -242,6 +242,12 @@ fn owner(projects: &[Project], dirs: [&str; 2]) -> usize {
     }).unwrap_or(0)
 }
 
+/// Another machine's checkout belongs to the project of the same repository name, if one is listed.
+fn remote_home(projects: &[Project], path: &str) -> Option<usize> {
+    let repo = path.rsplit('/').next()?.split('.').next()?;
+    projects.iter().position(|p| p.path.rsplit('/').next() == Some(repo))
+}
+
 pub fn rows(koala: Thread, projects: Vec<Project>, here: &str, now: i64, folds: &Folds) -> Vec<Row> {
     let mut inbox = Row::new(Item::Inbox, "Inbox");
     if koala.urgency() == Some(sub::State::Waiting)
@@ -471,17 +477,19 @@ impl App {
             project.extra.push(Row::new(Item::AllTrees, format!("‹ All worktrees · {name}")));
         } else {
             if archived > 0 { project.extra.push(Row::new(Item::Archived, format!("Archived {archived}"))); }
-            self.remote_threads(project);
             project.extra.extend(self.host_panes().into_iter().map(|(id, name)| Row::new(Item::Pane(id), name)));
+            self.remote_threads(&mut projects);
         }
         rows(koala, projects, focus.unwrap_or(&here), now(), &state.folds)
     }
 
-    fn remote_threads(&self, project: &mut Project) {
+    fn remote_threads(&self, projects: &mut [Project]) {
         let Some(world) = &self.world else { return };
         for m in world.standing.machines.iter().filter(|m| m.name != "local" && m.answers == Some(true)) {
             let mut agents = vec![];
+            let mut homes = HashMap::new();
             for w in m.worktrees.iter().filter(|w| !w.path.contains("/.claude/worktrees/")) {
+                let Some(i) = remote_home(projects, &w.path) else { continue };
                 for win in w.windows.iter().filter(|x| x.kind == "agent" && !x.pane.is_empty()) {
                     let key = inbox_key(&m.name, &w.path, &win.pane);
                     let detail = self.details.get(&key);
@@ -498,10 +506,15 @@ impl App {
                     let mut t = Thread::new(row);
                     t.running = true;
                     t.active = win.since.map(|at| at as i64);
+                    homes.insert(win.pane.as_str(), i);
                     agents.push((win.pane.as_str(), win.parent.as_deref(), t));
                 }
             }
-            project.threads.extend(nest(agents));
+            for t in nest(agents) {
+                if let Item::Remote { pane, .. } = &t.row.item && let Some(&i) = homes.get(pane.as_str()) {
+                    projects[i].threads.push(t);
+                }
+            }
         }
     }
 }
@@ -942,6 +955,15 @@ mod tests {
         assert_eq!(owner(&projects, ["", "/src/wazo/site/docs"]), 2);
         assert_eq!(owner(&projects, ["/src/wazo.pemba", "/elsewhere"]), 0);
         assert_eq!(owner(&projects, ["", ""]), 0);
+    }
+
+    #[test]
+    fn another_machines_checkout_belongs_to_its_repositorys_project() {
+        let at = |path: &str| Project { path: path.into(), ..Default::default() };
+        let projects = [at("/Users/k/src/mallee"), at("/Users/k/src/wazo")];
+        assert_eq!(remote_home(&projects, "/home/k/src/wazo"), Some(1));
+        assert_eq!(remote_home(&projects, "/home/k/code/mallee.relay-tests"), Some(0));
+        assert_eq!(remote_home(&projects, "/home/k/src/notes"), None);
     }
 
     #[test]
