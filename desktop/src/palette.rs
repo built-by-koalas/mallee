@@ -10,8 +10,17 @@ use gpui::{
     Context, Div, EventEmitter, FocusHandle, KeyDownEvent, MouseButton, Role, ScrollHandle, Stateful, Window,
     div, prelude::*, px,
 };
-use mallee::{alone, notes};
-use std::path::{Path, PathBuf};
+use mallee::{alone, notes, places::Worktree};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+macro_rules! svg {
+    ($name:literal) => {
+        Some(&include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/", $name, ".svg"))[..])
+    };
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Group {
@@ -45,7 +54,7 @@ impl Group {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Command {
+enum Command {
     Sidebar,
     Panel,
     Shell,
@@ -54,21 +63,11 @@ pub(crate) enum Command {
 
 /// What Enter on a row does.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Go {
-    /// A thread, with the project whose list holds it (None for koala's).
-    Thread(Option<usize>, ThreadKey),
+enum Go {
+    /// A thread, with the root of the project whose list holds it (None for koala's).
+    Thread(Option<String>, ThreadKey),
     Tab(Tab),
     Do(Command),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Mark {
-    File,
-    Diff,
-    Term,
-    Note,
-    Sidebar,
-    Panel,
 }
 
 #[derive(Clone, Debug)]
@@ -77,38 +76,45 @@ struct Row {
     title: String,
     /// The second line of a thread or tab; beside the title on the others.
     meta: String,
-    /// What the row is matched against besides its title and meta.
-    words: String,
+    /// Title, meta and any other words it is found by, in lower case.
+    hay: String,
     agent: Option<String>,
     state: State,
-    mark: Option<Mark>,
+    icon: Option<&'static [u8]>,
     hint: String,
     go: Go,
 }
 
 impl Row {
-    fn new(group: Group, title: String, meta: String, go: Go) -> Self {
-        Self { group, title, meta, words: String::new(), agent: None, state: State::Idle, mark: None, hint: String::new(), go }
-    }
-
-    fn two_lines(&self) -> bool {
-        matches!(self.group, Group::Threads | Group::Tabs)
+    fn new(group: Group, title: String, meta: String, words: &str, go: Go) -> Self {
+        let hay = format!("{title} {meta} {words}").to_lowercase();
+        Self { group, title, meta, hay, agent: None, state: State::Idle, icon: None, hint: String::new(), go }
     }
 }
 
-pub(crate) enum Event {
+enum Event {
     Go(Go),
     Dismiss,
+}
+
+/// The checkout's files and notes, read once per checkout status and kept between opens.
+#[derive(Default)]
+pub(crate) struct Found {
+    tree: Option<Worktree>,
+    rows: Arc<Vec<Row>>,
+    read: Option<(Worktree, gpui::Task<()>)>,
 }
 
 pub(crate) struct Palette {
     query: Input,
     focus: FocusHandle,
+    /// Threads, tabs and commands; the files and notes in `found` go before the commands.
     rows: Vec<Row>,
+    found: Arc<Vec<Row>>,
+    reading: bool,
     shown: Vec<usize>,
     picked: usize,
     scroll: ScrollHandle,
-    pub(crate) read: Option<gpui::Task<()>>,
     /// What had focus when it opened, focused again when it closes.
     back: Option<FocusHandle>,
 }
@@ -116,47 +122,71 @@ pub(crate) struct Palette {
 impl EventEmitter<Event> for Palette {}
 
 impl Palette {
-    fn new(rows: Vec<Row>, checkout: Option<PathBuf>, back: Option<FocusHandle>, cx: &mut Context<Self>) -> Self {
-        let read = checkout.map(|root| {
-            let found = cx.background_spawn(async move { found(&root) });
-            cx.spawn(async move |this, cx| {
-                let found = found.await;
-                this.update(cx, |p, cx| {
-                    p.rows.extend(found);
-                    p.rows.sort_by_key(|r| r.group);
-                    p.read = None;
-                    p.filter();
-                    cx.notify();
-                })
-                .ok();
-            })
-        });
-        let mut palette =
-            Self { query: Input::default(), focus: cx.focus_handle(), rows, shown: vec![], picked: 0, scroll: ScrollHandle::new(), read, back };
+    fn new(rows: Vec<Row>, back: Option<FocusHandle>, cx: &mut Context<Self>) -> Self {
+        let mut palette = Self {
+            query: Input::default(),
+            focus: cx.focus_handle(),
+            rows,
+            found: Arc::default(),
+            reading: false,
+            shown: vec![],
+            picked: 0,
+            scroll: ScrollHandle::new(),
+            back,
+        };
         palette.filter();
         palette
     }
 
-    /// The rows that fit what is typed, each group capped. Files and notes wait for a word.
+    /// The `i`th row of threads, tabs, files, notes, then commands.
+    fn get(&self, i: usize) -> &Row {
+        let split = self.rows.iter().position(|r| r.group == Group::Commands).unwrap_or(self.rows.len());
+        if i < split {
+            &self.rows[i]
+        } else if i < split + self.found.len() {
+            &self.found[i - split]
+        } else {
+            &self.rows[i - self.found.len()]
+        }
+    }
+
+    /// The rows that fit what is typed, each group capped. Files and notes wait for two letters, as in the TUI.
     fn filter(&mut self) {
-        let q = self.query.buf.text.trim();
-        let picked = self.shown.get(self.picked).map(|&i| self.rows[i].go.clone());
-        let mut taken = (Group::Threads, 0);
-        self.shown = (0..self.rows.len())
-            .filter(|&i| {
-                let r = &self.rows[i];
-                if q.is_empty() && matches!(r.group, Group::Files | Group::Notes) {
-                    return false;
+        let q = self.query.buf.text.trim().to_lowercase();
+        let words: Vec<&str> = q.split_whitespace().collect();
+        let wide = q.chars().count() >= 2;
+        let picked = self.shown.get(self.picked).map(|&i| self.get(i).go.clone());
+        let (total, mut shown, mut taken) = (self.rows.len() + self.found.len(), vec![], (Group::Threads, 0));
+        let mut i = 0;
+        while i < total {
+            let r = self.get(i);
+            let n = if taken.0 == r.group { taken.1 } else { 0 };
+            if n >= r.group.cap() || !wide && matches!(r.group, Group::Files | Group::Notes) {
+                // The rest of this group is not scanned.
+                let group = r.group;
+                while i < total && self.get(i).group == group {
+                    i += 1;
                 }
-                if !mallee::fits(q, &format!("{} {} {}", r.title, r.meta, r.words)) {
-                    return false;
-                }
-                taken = if taken.0 == r.group { (r.group, taken.1 + 1) } else { (r.group, 1) };
-                taken.1 <= r.group.cap()
-            })
-            .collect();
+                continue;
+            }
+            if words.iter().all(|w| r.hay.contains(w)) {
+                taken = (r.group, n + 1);
+                shown.push(i);
+            }
+            i += 1;
+        }
+        self.shown = shown;
         // The pick stays on its row while it still fits, else goes to the best match.
-        self.picked = picked.and_then(|go| self.shown.iter().position(|&i| self.rows[i].go == go)).unwrap_or(0);
+        self.picked = picked.and_then(|go| self.shown.iter().position(|&i| self.get(i).go == go)).unwrap_or(0);
+        if !self.shown.is_empty() {
+            self.scroll.scroll_to_item(self.child_of(self.picked));
+        }
+    }
+
+    fn set_found(&mut self, found: Arc<Vec<Row>>, cx: &mut Context<Self>) {
+        (self.found, self.reading) = (found, false);
+        self.filter();
+        cx.notify();
     }
 
     fn pick(&mut self, by: isize, cx: &mut Context<Self>) {
@@ -170,14 +200,14 @@ impl Palette {
 
     /// A row's place among the list's children, after the headings and rules before it.
     fn child_of(&self, at: usize) -> usize {
-        let mut groups = self.shown[..=at].iter().map(|&i| self.rows[i].group).collect::<Vec<_>>();
+        let mut groups = self.shown[..=at].iter().map(|&i| self.get(i).group).collect::<Vec<_>>();
         groups.dedup();
         at + groups.len() * 2 - 1
     }
 
     fn go(&mut self, at: usize, cx: &mut Context<Self>) {
         if let Some(&i) = self.shown.get(at) {
-            cx.emit(Event::Go(self.rows[i].go.clone()));
+            cx.emit(Event::Go(self.get(i).go.clone()));
         }
     }
 
@@ -209,18 +239,11 @@ impl Palette {
         let t = cx.global::<Theme>();
         let on = at == self.picked;
         let hover = t.hov;
-        let two = row.two_lines();
+        let two = matches!(row.group, Group::Threads | Group::Tabs);
         let badge = div().flex().flex_none().w(px(27.)).items_center().justify_center().gap(px(2.));
-        let badge = match (&row.agent, row.mark) {
+        let badge = match (&row.agent, row.icon) {
             (Some(agent), _) => badge.child(agent_icon(agent, 14., t)).children(state_glyph(row.state, t)),
-            (None, Some(mark)) => badge.child(match mark {
-                Mark::File => icon!("file", t.t2).size(px(14.)),
-                Mark::Diff => icon!("split", t.t2).size(px(14.)),
-                Mark::Term => icon!("term", t.t2).size(px(14.)),
-                Mark::Note => icon!("note", t.t2).size(px(14.)),
-                Mark::Sidebar => icon!("sidebar", t.t2).size(px(14.)),
-                Mark::Panel => icon!("inspector", t.t2).size(px(14.)),
-            }),
+            (None, Some(icon)) => badge.child(gpui::svg().data(icon).size(px(14.)).flex_none().text_color(t.t2)),
             (None, None) => badge.children(state_glyph(row.state, t)),
         };
         let text = if two {
@@ -281,15 +304,15 @@ fn found(root: &Path) -> Vec<Row> {
         .into_iter()
         .map(|path| {
             let (dir, name) = path.rsplit_once('/').map_or(("", path.as_str()), |(d, n)| (d, n));
-            let mut row = Row::new(Group::Files, name.to_owned(), dir.to_owned(), Go::Tab(Tab::File(root.join(&path))));
-            row.mark = Some(Mark::File);
+            let mut row = Row::new(Group::Files, name.to_owned(), dir.to_owned(), "", Go::Tab(Tab::File(root.join(&path))));
+            row.icon = svg!("file");
             row
         })
         .collect();
     let notes = notes::repo_dir_in(root).and_then(|dir| notes::read_files(&dir).ok()).unwrap_or_default();
     rows.extend(notes.into_iter().map(|n| {
-        let mut row = Row::new(Group::Notes, n.title, n.slug.clone(), Go::Tab(Tab::Note(n.slug)));
-        row.mark = Some(Mark::Note);
+        let mut row = Row::new(Group::Notes, n.title, n.slug.clone(), "", Go::Tab(Tab::Note(n.slug)));
+        row.icon = svg!("note");
         row
     }));
     rows
@@ -313,7 +336,6 @@ impl Field for Palette {
         }
         window.notify_text_input_changed(&self.focus);
         self.filter();
-        self.scroll.scroll_to_item(0);
         cx.notify();
     }
 }
@@ -334,7 +356,7 @@ impl Render for Palette {
             .flex_col();
         let mut group = None;
         for (at, &i) in self.shown.iter().enumerate() {
-            let row = &self.rows[i];
+            let row = self.get(i);
             if group != Some(row.group) {
                 if group.is_some() {
                     list = list.child(div().flex_none().h(px(1.)).mx(px(4.)).my(px(6.)).bg(t.line));
@@ -356,7 +378,7 @@ impl Render for Palette {
             list = list.child(self.row(at, row, window, cx));
         }
         if self.shown.is_empty() {
-            let note = if self.read.is_some() { "Reading files and notes…" } else { "No matches." };
+            let note = if self.reading { "Reading files and notes…" } else { "No matches." };
             list = list.child(div().px(px(10.)).py(px(8.)).text_color(t.t3).child(note));
         }
         let field = div()
@@ -449,9 +471,7 @@ impl Render for Palette {
 /// ⌘K from anywhere in the window, a focused field or none.
 pub(crate) fn open(_: &crate::OpenPalette, cx: &mut gpui::App) {
     // The window is still dispatching the key; open it once that is done.
-    // ponytail: the one window when none is active (a run in the background); pick by focus if there are more.
-    let window = cx.active_window().or_else(|| cx.windows().first().copied());
-    if let Some(window) = window.and_then(|w| w.downcast::<Shell>()) {
+    if let Some(window) = cx.active_window().and_then(|w| w.downcast::<Shell>()) {
         cx.defer(move |cx| {
             window.update(cx, |shell, window, cx| shell.toggle_palette(window, cx)).ok();
         });
@@ -467,8 +487,9 @@ impl Shell {
             let mut add = |t: &Thread, list: Option<usize>, root: bool| {
                 let title = if root { "koala" } else { t.title() };
                 let meta = name(t.project.or(list)).into_iter().map(str::to_owned).chain([t.place()]).collect::<Vec<_>>();
-                let mut row = Row::new(Group::Threads, title.to_owned(), meta.join(" · "), Go::Thread(list, t.key()));
-                row.words = format!("{} {}", t.head.agent, t.head.asked);
+                let words = format!("{} {}", t.head.agent, t.head.asked);
+                let list_root = list.map(|i| data.projects[i].root.clone());
+                let mut row = Row::new(Group::Threads, title.to_owned(), meta.join(" · "), &words, Go::Thread(list_root, t.key()));
                 row.agent = Some(if root { "koala".into() } else { t.head.agent.clone() });
                 row.state = t.state;
                 rows.push(row);
@@ -496,20 +517,20 @@ impl Shell {
         let open = self.current_tabs().map(|t| t.other.clone()).unwrap_or_default();
         let jobs = self.job_list.as_ref().map(|j| j.read(cx).rows.clone()).unwrap_or_default();
         for tab in &open {
-            let (kind, mark, hint) = match tab {
-                Tab::File(_) => ("file", Mark::File, "Tab"),
-                Tab::Diff(_) => ("diff", Mark::Diff, "Tab"),
-                Tab::Note(_) => ("note", Mark::Note, "Tab"),
-                Tab::Shell(_) => ("shell", Mark::Term, "Terminal"),
-                Tab::Job(_) => ("job", Mark::Term, "Terminal"),
+            let (kind, icon, hint) = match tab {
+                Tab::File(_) => ("file", svg!("file"), "Tab"),
+                Tab::Diff(_) => ("diff", svg!("split"), "Tab"),
+                Tab::Note(_) => ("note", svg!("note"), "Tab"),
+                Tab::Shell(_) => ("shell", svg!("term"), "Terminal"),
+                Tab::Job(_) => ("job", svg!("term"), "Terminal"),
             };
             let job = jobs.iter().rev().find(|j| matches!(tab, Tab::Job(n) if *n == j.job.run.name));
-            let mut row = Row::new(Group::Tabs, format!("{} · {kind}", tab.label()), place.clone(), Go::Tab(tab.clone()));
-            row.mark = Some(mark);
+            let title = format!("{} · {kind}{}", tab.label(), job.map_or("", job_word));
+            let mut row = Row::new(Group::Tabs, title, place.clone(), "", Go::Tab(tab.clone()));
             row.hint = hint.into();
-            if let Some(job) = job {
-                row.title.push_str(job_word(job));
-                (row.mark, row.state) = (None, job_state(job));
+            match job {
+                Some(job) => row.state = job_state(job),
+                None => row.icon = icon,
             }
             rows.push(row);
         }
@@ -520,22 +541,21 @@ impl Shell {
                 continue;
             }
             named.push(name.clone());
-            let mut row = Row::new(Group::Tabs, format!("{name} · job{}", job_word(job)), place.clone(), Go::Tab(Tab::Job(name.clone())));
+            let mut row = Row::new(Group::Tabs, format!("{name} · job{}", job_word(job)), place.clone(), "", Go::Tab(Tab::Job(name.clone())));
             (row.state, row.hint) = (job_state(job), "Terminal".into());
             rows.push(row);
         }
         let side = if self.hidden { "Show sidebar" } else { "Hide sidebar" };
         let panel = if self.panel.is_some() { "Hide right sidebar" } else { "Show right sidebar" };
-        let mut commands = vec![(side, Mark::Sidebar, Command::Sidebar), (panel, Mark::Panel, Command::Panel)];
+        let mut commands = vec![(side, svg!("sidebar"), Command::Sidebar), (panel, svg!("inspector"), Command::Panel)];
         if self.selected.is_some() {
-            commands.extend([("Open shell", Mark::Term, Command::Shell), ("New shell", Mark::Term, Command::NewShell)]);
+            commands.extend([("Open shell", svg!("term"), Command::Shell), ("New shell", svg!("term"), Command::NewShell)]);
         }
-        for (title, mark, command) in commands {
-            let mut row = Row::new(Group::Commands, title.into(), String::new(), Go::Do(command));
-            row.mark = Some(mark);
-            if matches!(command, Command::Shell | Command::NewShell) {
-                row.meta.clone_from(&place);
-            }
+        for (title, icon, command) in commands {
+            let shell = matches!(command, Command::Shell | Command::NewShell);
+            let meta = if shell { place.clone() } else { String::new() };
+            let mut row = Row::new(Group::Commands, title.into(), meta, "", Go::Do(command));
+            row.icon = icon;
             rows.push(row);
         }
         rows
@@ -546,9 +566,8 @@ impl Shell {
             return self.close_palette(window, cx);
         }
         let rows = self.palette_rows(cx);
-        let checkout = self.tree.as_ref().filter(|_| self.selected.is_some()).map(|t| PathBuf::from(&t.path));
         let back = window.focused(cx);
-        let palette = cx.new(|cx| Palette::new(rows, checkout, back, cx));
+        let palette = cx.new(|cx| Palette::new(rows, back, cx));
         cx.subscribe_in(&palette, window, |shell, _, event: &Event, window, cx| match event {
             Event::Dismiss => shell.close_palette(window, cx),
             Event::Go(go) => {
@@ -560,7 +579,43 @@ impl Shell {
         let focus = palette.read(cx).focus.clone();
         window.focus(&focus, cx);
         self.palette = Some(palette);
+        self.read_found(cx);
         cx.notify();
+    }
+
+    fn found_tree(&self) -> Option<&Worktree> {
+        self.tree.as_ref().filter(|_| self.selected.is_some())
+    }
+
+    /// The open palette gets this checkout's files and notes: kept from the last read while the tree is the same,
+    /// else read once in the background. Called again when the tree arrives or changes.
+    pub(crate) fn read_found(&mut self, cx: &mut Context<Self>) {
+        let Some(palette) = self.palette.clone() else { return };
+        let Some(tree) = self.found_tree().cloned() else { return };
+        if self.found.tree.as_ref() == Some(&tree) {
+            let rows = self.found.rows.clone();
+            return palette.update(cx, |p, cx| p.set_found(rows, cx));
+        }
+        palette.update(cx, |p, cx| {
+            p.set_found(Arc::default(), cx);
+            p.reading = true;
+        });
+        if self.found.read.as_ref().is_some_and(|(t, _)| *t == tree) {
+            return;
+        }
+        let root = PathBuf::from(&tree.path);
+        let read = cx.background_spawn(async move { found(&root) });
+        let task = cx.spawn(async move |this, cx| {
+            let rows = Arc::new(read.await);
+            this.update(cx, |shell, cx| {
+                if let Some((tree, _)) = shell.found.read.take() {
+                    (shell.found.tree, shell.found.rows) = (Some(tree), rows);
+                    shell.read_found(cx);
+                }
+            })
+            .ok();
+        });
+        self.found.read = Some((tree, task));
     }
 
     /// Focus goes back where it was; a target that takes focus (a thread's composer, a shell) takes it after.
@@ -580,6 +635,7 @@ impl Shell {
     fn palette_go(&mut self, go: Go, cx: &mut Context<Self>) {
         match go {
             Go::Thread(list, key) => {
+                let list = list.and_then(|root| self.data.as_ref()?.projects.iter().position(|p| p.root == root));
                 if let Some(i) = list.filter(|&i| i != self.project) {
                     (self.project, self.earlier, self.other_checkouts) = (i, false, false);
                 }
@@ -595,7 +651,11 @@ impl Shell {
                 cx.notify();
             }
             Go::Do(Command::Panel) => self.toggle_panel(cx),
-            Go::Do(Command::Shell) => self.toggle_shell(cx),
+            Go::Do(Command::Shell) => {
+                // Opens or shows a shell; unlike ⌃` it never hides one.
+                let open = self.current_tabs().and_then(|t| t.other.iter().find(|t| matches!(t, Tab::Shell(_))).cloned());
+                self.open_tab(open.unwrap_or(Tab::Shell(1)), cx);
+            }
             Go::Do(Command::NewShell) => {
                 let shell = self.current_tabs().map_or(Tab::Shell(1), |t| t.next_shell());
                 self.open_tab(shell, cx);
@@ -641,7 +701,9 @@ impl Shell {
                 save(cx, None);
                 wait(100).await;
             }
-            key(cx, crate::PALETTE_KEY);
+            if let Some(shell) = window.downcast::<Shell>() {
+                shell.update(cx, |s, window, cx| s.toggle_palette(window, cx)).ok();
+            }
             for c in query.chars() {
                 wait(150).await;
                 save(cx, None);

@@ -66,7 +66,7 @@ fn shell(app: &mut TestAppContext, tree: Option<mallee::places::Worktree>) -> (g
 fn titles(view: &gpui::Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
     view.read_with(cx, |s, cx| {
         let p = s.palette.as_ref().expect("palette open").read(cx);
-        p.shown.iter().map(|&i| p.rows[i].title.clone()).collect()
+        p.shown.iter().map(|&i| p.get(i).title.clone()).collect()
     })
 }
 
@@ -159,6 +159,8 @@ fn files_and_notes_are_read_in_the_background_and_open_as_tabs() {
     // Files and notes wait for a word.
     assert!(!titles(&view, cx).iter().any(|t| t == "store.rs" || t == "Saving notes"));
     cx.simulate_input("s");
+    assert!(!titles(&view, cx).iter().any(|t| t == "store.rs"), "files wait for two letters");
+    cx.simulate_input(" e");
     let found = titles(&view, cx);
     assert!(found.contains(&"Make saving atomic".to_string()));
     let file = found.iter().position(|t| t == "store.rs").unwrap();
@@ -169,9 +171,14 @@ fn files_and_notes_are_read_in_the_background_and_open_as_tabs() {
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     let store = repo.canonicalize().unwrap().join("src/store.rs");
+    // The read is kept: opening again shows the files at once, with no second read.
+    view.read_with(cx, |s, _| assert!(s.found.read.is_none() && s.found.tree.is_some()));
     assert_eq!(view.read_with(cx, |s, _| s.active_tab().cloned()), Some(Tab::File(store)));
     cx.simulate_keystrokes(crate::PALETTE_KEY);
-    cx.run_until_parked();
+    view.read_with(cx, |s, cx| {
+        assert!(s.found.read.is_none());
+        assert!(!s.palette.as_ref().unwrap().read(cx).found.is_empty());
+    });
     cx.simulate_input("saving notes");
     assert_eq!(titles(&view, cx), ["Saving notes"]);
     cx.simulate_keystrokes("enter");
@@ -283,4 +290,17 @@ fn ctrl_k_on_linux_opens_the_palette_but_stays_a_terminals_key() {
     };
     assert!(opens(&["Palette"], cx));
     assert!(!opens(&["Terminal"], cx));
+}
+
+#[test]
+fn open_shell_shows_a_shell_and_never_hides_it() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(&mut app, None);
+    for _ in 0..2 {
+        cx.simulate_keystrokes(crate::PALETTE_KEY);
+        cx.simulate_input("open shell");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |s, _| s.active_tab().cloned()), Some(Tab::Shell(1)));
+    }
 }

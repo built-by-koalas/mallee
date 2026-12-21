@@ -46,7 +46,8 @@ mod thread;
 
 actions!(desktop, [Next, Previous, Close, Quit, TogglePanel, ToggleShell, OpenPalette]);
 
-/// gpui's `secondary-`: ⌘K on macOS, Ctrl-K on Linux.
+/// The palette's key in tests: ⌘K on macOS, Ctrl-K elsewhere.
+#[cfg(test)]
 const PALETTE_KEY: &str = if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" };
 
 /// Off macOS, Ctrl-K inside a terminal stays readline's (kill to the end of the line).
@@ -83,6 +84,7 @@ struct Shell {
     hidden: bool,
     job_list: Option<gpui::Entity<jobs::Jobs>>,
     palette: Option<gpui::Entity<palette::Palette>>,
+    found: palette::Found,
     #[cfg(all(debug_assertions, feature = "proof"))]
     proof_started: bool,
 }
@@ -312,6 +314,7 @@ impl Shell {
 
     fn set_tree(&mut self, tree: Option<Worktree>, cx: &mut Context<Self>) {
         self.tree = tree;
+        self.read_found(cx);
         self.bind_jobs(cx);
         self.sync_panel(cx);
         #[cfg(all(debug_assertions, feature = "proof"))]
