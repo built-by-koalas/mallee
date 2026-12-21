@@ -1,7 +1,7 @@
 use crate::{Shell, Theme, ThreadKey, ThreadView, terminal::TerminalView};
 use gpui::{Context, Div, Entity, EventEmitter, ScrollHandle, div, prelude::*, px};
 use std::collections::HashMap;
-use std::path::{Component, Path, PathBuf};
+use std::path::PathBuf;
 
 mod source;
 
@@ -24,31 +24,13 @@ pub(crate) enum Tab {
 
 impl EventEmitter<Tab> for ThreadView {}
 
-/// The path with `.` and `..` resolved by name, so one file opens one tab.
-pub(crate) fn normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::CurDir => {}
-            Component::ParentDir if matches!(out.components().next_back(), Some(Component::Normal(_))) => {
-                out.pop();
-            }
-            part => out.push(part),
-        }
-    }
-    out
-}
+pub(crate) use mallee::tab::normalize;
 
 impl Tab {
     pub fn label(&self) -> String {
         match self {
-            Self::File(path) | Self::Diff(path) | Self::Uncommitted(path) => path
-                .file_name()
-                .unwrap_or(path.as_os_str())
-                .to_string_lossy()
-                .into_owned(),
-            Self::Shell(1) => "shell".into(),
-            Self::Shell(n) => format!("shell {n}"),
+            Self::File(path) | Self::Diff(path) | Self::Uncommitted(path) => mallee::tab::file_word(path),
+            Self::Shell(n) => mallee::tab::shell_word(*n),
             Self::Job(name) | Self::Note(name) => name.clone(),
             Self::Review => "Review".into(),
         }
@@ -314,6 +296,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     #[test]
     fn only_the_tabs_after_the_thread_scroll_and_close() {

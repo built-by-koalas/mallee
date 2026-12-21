@@ -77,7 +77,11 @@ The defaults. **F1** searches them in mallee, and `mallee keys show` prints your
 | Key | Does |
 | --- | --- |
 | **C** | New tab |
-| **P** **N** **L** | Previous, next, last tab |
+| **P** **N** | Previous, next tab of the thread (a file, diff or design); with none open, previous or next tab |
+| **L** | Last tab |
+| **Enter** | Every tab of the thread: Enter goes to one, X closes it |
+| **G** | Browse files |
+| **Shift+X** | Close the thread's tab |
 | **0**–**9** | Tab by number |
 | **\|** or **%** | Split right with a shell |
 | **-** or **"** | Split below with a shell |

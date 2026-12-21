@@ -131,6 +131,10 @@ printf ' \033[38;5;173m●\033[0m Update(src/search.js)\n   └  Updated src/sea
 printf ' \033[38;5;173m●\033[0m Bash(npm test)\n   └  ✔ finds by name\n      ✔ an empty query finds nothing\n\n'
 printf ' \033[38;5;173m●\033[0m Done: an empty or blank query now returns no results.\n\n'
 printf '\033[38;5;240m╭──────────────────────────────────────────────────╮\033[0m\n\033[38;5;240m│\033[0m > \033[38;5;240m                                               │\033[0m\n\033[38;5;240m╰──────────────────────────────────────────────────╯\033[0m\n  ? for shortcuts\n'
+if [ -e "$HOME/tab-questions" ]; then
+    read -r line
+    printf '\033[2J\033[HWhich cases?\n❯ 1. Blank queries\n  2. All filters\nEnter to select · ↑/↓ to navigate · Esc to cancel\n'
+fi
 exec sleep 100000
 ''')
     (HOME / "bin/claude").chmod(0o755)
@@ -381,6 +385,31 @@ def stack():
 @scene
 def conversation():
     s = Screen(HOME / "code/sydney", "claude", "--thread", "a1b2c3d4-fix-empty"); s.wait("Both tests pass"); s.shot("conversation"); return s
+
+@scene
+def tabs():
+    cwd = HOME / "code/sydney"
+    (HOME / "tab-questions").touch()
+    # a design, as mallee design keeps one: in the repository's git folder, shared by its worktrees
+    (SHOP / ".git/mallee-designs").mkdir(exist_ok=True)
+    (SHOP / ".git/mallee-designs/search-page.mled").write_text("<p>Search</p>\n")
+    s = Screen(cwd, "claude", "--thread", "a1b2c3d4-fix-empty")
+    s.wait("Both tests pass")
+    def choose(words, shows):
+        s.keys("C-q", ":", "lit:" + words); s.wait(shows); s.keys("Enter")
+    s.keys("C-r"); s.wait("FILES"); s.keys("Tab", "j", "k", "Enter"); s.wait(" · diff")
+    for path in ("src/search.js", "src/products.js", "src/cart.js", "README.md"):
+        choose(path, path)
+        s.wait("≡ " + path.rsplit("/", 1)[-1])
+    choose("design search", "Design · search-page"); s.wait("◫ search-page")
+    s.keys("C-q", "p", "C-q", "p", "C-q", "p"); s.wait("≡ products.js ×"); s.shot("tabs")
+    s.keys("C-q", "Enter"); s.wait("x close tab"); s.shot("tabs-list")
+    s.keys("Up", "Up", "Enter"); s.wait(" · diff ×", gone="x close tab"); s.shot("tabs-diff")
+    s.keys("q"); s.wait("Both tests pass")
+    s.keys("lit:Which edge cases should I test?", "Enter")
+    s.wait("Blank queries"); s.shot("tabs-waiting")
+    (HOME / "tab-questions").unlink()
+    return s
 
 @scene
 def agent_terminal():
