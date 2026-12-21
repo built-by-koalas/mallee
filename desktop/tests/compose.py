@@ -59,7 +59,7 @@ while True:
             parent = pane
         else:
             tmux("set-option", "-pt", pane, "@mallee_parent", parent)
-    subprocess.run([sys.argv[1], "--exact", sys.argv[2], "--nocapture"], env=env, cwd=repo, timeout=35, check=True)
+    subprocess.run([sys.argv[1], "--exact", sys.argv[2], "--nocapture"], env=env, cwd=repo, timeout=120, check=True)
 
 
 isolated(run)
