@@ -94,6 +94,21 @@ fn keyboard_to_private_agent() {
         assert!(received("parent").is_empty());
     }
     mux::untag(&parent.id, "follower");
+    // A copy resumed in another worktree keeps the session id, and its sub can sit in this
+    // checkout's tmux session. Sending to the offline local copy starts it here instead.
+    mux::tag(&child.id, "session", "copied");
+    mux::tag(&child.id, "worktree", &repo.parent().unwrap().join("other").to_string_lossy());
+    let copied = Conversation { id: "copied".into(), file: repo.join("copied.jsonl"), ..thread.head.conv.clone() };
+    fs::write(&copied.file, user("Start")).unwrap();
+    let mut resumed = None;
+    delivery::deliver(&session::head(copied, &[]), &mut resumed, &mut None, Action::Say("local only".into())).unwrap();
+    expect("copied", b"local only\r");
+    assert!(received("tests").is_empty());
+    mux::tag(&child.id, "session", "tests");
+    mux::untag(&child.id, "worktree");
+    let resumed = resumed.unwrap();
+    assert!(resumed.parent.is_empty() && resumed.id != child.id && resumed.id != parent.id);
+    mux::close(&resumed.id);
     cx.simulate_input("h🍃");
     cx.simulate_keystrokes("backspace i shift-enter a b");
     assert!(received("parent").is_empty());
