@@ -5,7 +5,7 @@ use super::{
 use super::{
     auth, device,
     keychain::{self, Forget},
-    org, roster,
+    membership, org, roster,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::SigningKey;
@@ -16,7 +16,8 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 pub(super) const OUTBOX: &str = "CREATE TABLE thread_outbox(
-    ticket INTEGER PRIMARY KEY, log TEXT NOT NULL, id TEXT NOT NULL, body BLOB NOT NULL, UNIQUE(log, id)
+    ticket INTEGER PRIMARY KEY, log TEXT NOT NULL, id TEXT NOT NULL, body BLOB NOT NULL,
+    epoch INTEGER NOT NULL, UNIQUE(log, id)
 );
 CREATE INDEX outbox_fifo ON thread_outbox(log, ticket);";
 
@@ -219,7 +220,7 @@ impl Session {
         )
     }
 
-    fn copy_name(&self, log: &str) -> Result<String, String> {
+    pub(in crate::relay) fn copy_name(&self, log: &str) -> Result<String, String> {
         if self.key.is_none() || !self.active() || !hex(&self.origin, 32) || !hex(&self.user.account, 32) {
             return Err(DENIED.into());
         }
@@ -263,9 +264,13 @@ impl Session {
         }
         let mut db = self.client(root, log)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+        let epoch = membership::pin_epoch(&tx, log)?;
         if !known(&tx, log, id, &body)? {
-            tx.execute("INSERT INTO thread_outbox(log, id, body) VALUES (?1, ?2, ?3)", params![log, id, body])
-                .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO thread_outbox(log, id, body, epoch) VALUES (?1, ?2, ?3, ?4)",
+                params![log, id, body, epoch],
+            )
+            .map_err(|e| e.to_string())?;
         }
         tx.commit().map_err(|e| e.to_string())
     }
@@ -279,6 +284,7 @@ impl Session {
     ) -> Result<(), SyncError> {
         self.resume(input, out)?;
         self.warn_legacy(root);
+        let epoch = membership::sync_pin(self, root, log, input, out)?;
         let mut db = self.client(root, log)?;
         // Learn what committed before a lost receipt, then send the oldest remaining item.
         let mut after = head(&db, log).map_err(|e| e.to_string())?;
@@ -287,15 +293,23 @@ impl Session {
             // The prefix and the next draft must come from one SQLite snapshot.
             let next = db
                 .query_row(
-                    "SELECT id, body, (SELECT coalesce(max(seq),0) FROM thread_events WHERE log=?1),
+                    "SELECT id, body, epoch, (SELECT coalesce(max(seq),0) FROM thread_events WHERE log=?1),
                     EXISTS(SELECT 1 FROM thread_events WHERE log=?1 AND id=o.id)
                  FROM thread_outbox o WHERE log = ?1 ORDER BY ticket LIMIT 1",
                     [log],
-                    |r| Ok(Draft { id: r.get(0)?, body: r.get(1)?, current: r.get(2)?, conflict: r.get(3)? }),
+                    |r| {
+                        Ok(Draft {
+                            id: r.get(0)?,
+                            body: r.get(1)?,
+                            epoch: r.get(2)?,
+                            current: r.get(3)?,
+                            conflict: r.get(4)?,
+                        })
+                    },
                 )
                 .optional()
                 .map_err(|e| e.to_string())?;
-            let Some(Draft { id, body, current, conflict: blocked }) = next else { return Ok(()) };
+            let Some(Draft { id, body, epoch: draft_epoch, current, conflict: blocked }) = next else { return Ok(()) };
             if current < after {
                 return Err("local relay history changed during sync".into());
             }
@@ -306,7 +320,13 @@ impl Session {
             if blocked {
                 return Err(conflict(log, &id).into());
             }
-            send(out, &Request::Append { log: log.into(), id: id.clone(), body: STANDARD.encode(&body) })?;
+            if draft_epoch != epoch {
+                return Err(format!(
+                    "thread audience changed since draft {id:?} was queued (epoch {draft_epoch} -> {epoch}). Inspect with mallee relay membership list and confirm with mallee relay membership confirm"
+                )
+                .into());
+            }
+            send(out, &Request::Append { log: log.into(), id: id.clone(), body: STANDARD.encode(&body), epoch })?;
             let seq = match receive(input)? {
                 Reply::Stored { log: name, id: stored, seq } if name == log && stored == id && seq > after => seq,
                 Reply::Unauthorized => return Err(SyncError::Refused),
@@ -427,6 +447,7 @@ fn catch_up(
 struct Draft {
     id: String,
     body: Vec<u8>,
+    epoch: u32,
     current: i64,
     conflict: bool,
 }
@@ -503,6 +524,7 @@ enum Operation<'a> {
     Sync(&'a str),
     Manage(org::Command),
     Roster(roster::Roster<'a>),
+    Membership(membership::Membership<'a>),
     Recover(&'a str),
 }
 
@@ -549,6 +571,9 @@ fn exchange(
                 Operation::Roster(command) => session
                     .resume(input, out)
                     .and_then(|()| session.roster(command, input, out, display, roster::prompt)),
+                Operation::Membership(command) => {
+                    session.resume(input, out).and_then(|()| session.membership(root, command, input, out, display))
+                }
                 Operation::Manage(command) => manage(&session, command, input, out, display),
                 Operation::Device => session.resume(input, out).and_then(|()| session.device().map_err(Into::into)),
                 Operation::Whoami => session.resume(input, out).map(|()| session.user.name.clone()),
@@ -572,6 +597,7 @@ pub(super) fn run(root: &Path, args: &[&str]) -> Result<(), String> {
     let (args, stdio) = args.strip_suffix(&["--stdio"]).map_or((args, false), |args| (args, true));
     let op = match args {
         ["roster", rest @ ..] => Operation::Roster(roster::Roster::parse(rest).ok_or(super::HELP)?),
+        ["membership", rest @ ..] => Operation::Membership(membership::Membership::parse(rest).ok_or(super::HELP)?),
         ["recover", name] if auth::name_ok(name) => Operation::Recover(name),
         ["org" | "group" | "thread", ..] => Operation::Manage(org::Command::parse(args).ok_or(super::HELP)?),
         ["login", name] => Operation::Login { name, from_stdin: false },

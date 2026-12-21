@@ -12,8 +12,10 @@ pub mod client;
 mod device;
 mod keychain;
 mod keys;
+mod membership;
 mod org;
 mod roster;
+pub use membership::Membership;
 pub use roster::{Prompt, Roster, recover};
 
 const HELP: &str = "mallee relay serve --stdio
@@ -36,16 +38,19 @@ mallee relay group create <org> <group>   ·   group list <org>
 mallee relay group add|remove <org> <group> <account>
 mallee relay thread create <org> <thread>   ·   thread list <org>
 mallee relay thread share|unshare <org> <thread> <group|account> <name>
+mallee relay membership init|list|rotate|confirm <org> <thread>
+mallee relay membership invite <org> <thread> <account> <fingerprint>
+mallee relay membership accept <org> <thread> <issuer-fingerprint>
 mallee relay queue <log> <id>     queue raw bytes from stdin
 mallee relay sync <log> [--stdio] exchange JSON lines with a relay until caught up
 mallee relay read <log>           read the local committed copy
 Use org/thread for <log>. Names start with a lowercase letter and use a-z, digits, - or _ (32 maximum).
-Event IDs use 1–128 visible ASCII characters without spaces. Add --stdio to org, group or thread for a pipe.
+Event IDs use 1–128 visible ASCII characters without spaces. Add --stdio to org, group, thread or membership for a pipe.
 Without --stdio, connect to the local relay. Passwords are prompted on the terminal.
 Local signup and login can read a single password from a pipe with --password-stdin.
 Experimental. No content encryption. Use synthetic data only.";
-const VERSION: u8 = 6;
-const SCHEMA: i64 = 5;
+const VERSION: u8 = 7;
+const SCHEMA: i64 = 6;
 const MAX_BODY: usize = 64 * 1024;
 const MAX_FRAME: u64 = 96 * 1024; // base64 plus the JSON envelope, including the newline
 
@@ -80,10 +85,12 @@ enum Request {
     },
     Manage(org::Command),
     Roster(roster::Command),
+    Membership(membership::Command),
     Append {
         log: String,
         id: String,
         body: String,
+        epoch: u32,
     },
     Read {
         log: String,
@@ -98,21 +105,64 @@ enum Request {
 enum Reply {
     Ready,
     Registered,
-    Roster { entry: Option<Box<roster::Entry>> },
-    Challenge { sealed: keys::Envelope },
-    Candidate { claim: roster::Claim },
-    Recovery { previous: String },
+    Roster {
+        entry: Option<Box<roster::Entry>>,
+    },
+    Membership {
+        entry: Option<Box<membership::Entry>>,
+    },
+    MemberDevice {
+        device: roster::Device,
+    },
+    Invite {
+        invite: Box<membership::SignedInvite>,
+    },
+    ThreadState {
+        frozen: bool,
+        surviving: Vec<(String, String)>,
+        accepted: Vec<membership::SignedAcceptance>,
+        pending: Vec<membership::PendingSummary>,
+    },
+    Challenge {
+        sealed: keys::Envelope,
+    },
+    Candidate {
+        claim: roster::Claim,
+    },
+    Recovery {
+        previous: String,
+    },
     Changed,
     Forbidden,
-    Page { items: Vec<org::Item>, more: bool },
-    Session { token: String, user: auth::Identity },
-    Identity { user: auth::Identity },
+    Page {
+        items: Vec<org::Item>,
+        more: bool,
+    },
+    Session {
+        token: String,
+        user: auth::Identity,
+    },
+    Identity {
+        user: auth::Identity,
+    },
     LoggedOut,
     Unauthorized,
     Limited,
-    Stored { log: String, id: String, seq: i64 },
-    Event { log: String, id: String, seq: i64, body: String },
-    End { log: String, seq: i64 },
+    Stored {
+        log: String,
+        id: String,
+        seq: i64,
+    },
+    Event {
+        log: String,
+        id: String,
+        seq: i64,
+        body: String,
+    },
+    End {
+        log: String,
+        seq: i64,
+    },
     Conflict,
     Ahead,
     Diverged,
@@ -213,11 +263,39 @@ fn open(root: &std::path::Path, name: &str, schema: &str) -> Result<Connection, 
                 tx.execute_batch(org::SCHEMA).map_err(|e| e.to_string())?;
             }
         }
-        if server {
-            tx.execute_batch(include_str!("relay/roster.sql")).map_err(|e| e.to_string())?;
-        } else {
-            tx.execute_batch("CREATE TABLE roster_pin(id INTEGER PRIMARY KEY CHECK(id=1),seq INTEGER NOT NULL,digest TEXT NOT NULL,expires INTEGER);")
+        if version < 5 {
+            if server {
+                tx.execute_batch(include_str!("relay/roster.sql")).map_err(|e| e.to_string())?;
+            } else {
+                tx.execute_batch("CREATE TABLE roster_pin(id INTEGER PRIMARY KEY CHECK(id=1),seq INTEGER NOT NULL,digest TEXT NOT NULL,expires INTEGER);")
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        if version < 6 {
+            if !fresh && version >= 4 {
+                tx.execute_batch(
+                    "ALTER TABLE thread_events RENAME TO unsigned_thread_events;
+                     CREATE TABLE thread_events(
+                        log TEXT NOT NULL, seq INTEGER NOT NULL CHECK(seq>0), id TEXT NOT NULL,
+                        body BLOB NOT NULL, digest TEXT NOT NULL CHECK(length(digest)=64),
+                        PRIMARY KEY(log, seq), UNIQUE(log, id)
+                    );",
+                )
                 .map_err(|e| e.to_string())?;
+                if !server {
+                    tx.execute_batch(
+                        "DROP INDEX outbox_fifo; ALTER TABLE thread_outbox RENAME TO unsigned_thread_outbox;",
+                    )
+                    .map_err(|e| e.to_string())?;
+                    tx.execute_batch(schema).map_err(|e| e.to_string())?;
+                }
+            }
+            if server {
+                tx.execute_batch(include_str!("relay/membership.sql")).map_err(|e| e.to_string())?;
+            } else {
+                tx.execute_batch("CREATE TABLE thread_pin(log TEXT PRIMARY KEY NOT NULL,epoch INTEGER NOT NULL,digest TEXT NOT NULL);")
+                    .map_err(|e| e.to_string())?;
+            }
         }
         tx.pragma_update(None, "user_version", SCHEMA).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
@@ -253,9 +331,10 @@ fn append(
     log: String,
     id: String,
     body: &[u8],
+    epoch: u32,
 ) -> rusqlite::Result<Reply> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if let Some(reply) = org::denied(&tx, binding, &log)? {
+    if let Some(reply) = membership::denied(&tx, binding, &log, Some(epoch))? {
         return Ok(reply);
     }
     let seq = record(&tx, &log, &id, body)?;
@@ -367,12 +446,16 @@ fn serve(db: &mut Connection, input: &mut impl BufRead, out: &mut impl Write) ->
     send(out, &hello)?;
     let mut challenge = Some(&hello);
     let mut roster_pending = None;
+    let mut membership_pending = None;
     let mut pending: Option<auth::Pending> = None;
     let mut binding = None;
     while let Some(bytes) = line(input)? {
         let request = frame(&bytes);
         if !matches!(request, Some(Request::Roster(_))) {
             roster_pending = None;
+        }
+        if !matches!(request, Some(Request::Membership(_))) {
+            membership_pending = None;
         }
         let reply = match request {
             None => {
@@ -404,12 +487,18 @@ fn serve(db: &mut Connection, input: &mut impl BufRead, out: &mut impl Write) ->
                 }
                 roster::handle(db, &hello.origin, &hello.challenge, &binding, &mut roster_pending, command)?
             }
+            Some(Request::Membership(command)) => {
+                pending = None;
+                membership::handle(db, &hello.origin, &binding, &mut membership_pending, command)?
+            }
             Some(Request::Manage(command)) => org::handle(db, &binding, command).map_err(|e| e.to_string())?,
             Some(Request::Append { .. } | Request::Read { .. }) if binding.is_none() => Reply::Unauthorized,
-            Some(Request::Append { log, id, body }) if org::valid_log(&log) && valid(&id) => match decode(&body) {
-                Some(body) => append(db, &binding, log, id, &body).map_err(|e| e.to_string())?,
-                None => Reply::Invalid,
-            },
+            Some(Request::Append { log, id, body, epoch }) if org::valid_log(&log) && valid(&id) && epoch > 0 => {
+                match decode(&body) {
+                    Some(body) => append(db, &binding, log, id, &body, epoch).map_err(|e| e.to_string())?,
+                    None => Reply::Invalid,
+                }
+            }
             Some(Request::Read { after: 0, checkpoint: Some(_), .. }) => Reply::Invalid,
             Some(Request::Read { log, after, checkpoint }) if org::valid_log(&log) && after >= 0 => {
                 replay(
@@ -417,7 +506,7 @@ fn serve(db: &mut Connection, input: &mut impl BufRead, out: &mut impl Write) ->
                     &log,
                     after,
                     checkpoint,
-                    || org::denied(db, &binding, &log).map_err(|e| e.to_string()),
+                    || membership::denied(db, &binding, &log, None).map_err(|e| e.to_string()),
                     out,
                 )?;
                 continue;

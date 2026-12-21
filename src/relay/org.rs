@@ -93,6 +93,11 @@ pub(super) enum Action {
     ThreadShare { thread: String, kind: Target, target: String },
     ThreadUnshare { thread: String, kind: Target, target: String },
     ThreadList {},
+    MembershipInit { thread: String, epoch: u32 },
+    MembershipInvite { thread: String, account: String, device: String },
+    MembershipAccept { thread: String, account: String, device: String },
+    MembershipRotate { thread: String, epoch: u32, members: usize, joins: usize },
+    MembershipSevered { thread: String, account: String, device: String },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -277,7 +282,7 @@ pub(super) fn handle(db: &mut Connection, binding: &auth::Binding, request: Comm
         )?,
         _ => {
             let Some(role) = role else { return Ok(Reply::Forbidden) };
-            change(&tx, &org, account, role, restricted, &command)?
+            change(&tx, &org, account, &device, role, restricted, &command)?
         }
     };
     if changed == 0 {
@@ -379,13 +384,17 @@ fn change(
     db: &Connection,
     org: &str,
     actor: &str,
+    actor_device: &str,
     role: Role,
     restricted: bool,
     command: &Action,
 ) -> rusqlite::Result<usize> {
     if let Action::ThreadCreate { thread } = command {
         if !auth::name_ok(thread)
-            || db.execute("INSERT INTO threads VALUES (?1,?2) ON CONFLICT DO NOTHING", [org, thread])? == 0
+            || db.execute(
+                "INSERT INTO threads(org,name,creator) VALUES (?1,?2,?3) ON CONFLICT DO NOTHING",
+                [org, thread, actor],
+            )? == 0
         {
             return Ok(0);
         }
@@ -406,30 +415,51 @@ fn change(
         Action::GroupAdd { group, account } => db.execute(
             "INSERT INTO group_members SELECT m.org,g.name,m.account FROM members m
              JOIN accounts a ON a.id=m.account JOIN groups g ON g.org=m.org
-             WHERE m.org=?1 AND g.name=?2 AND a.name=?3 ON CONFLICT DO NOTHING",
-            [org, group, account],
+             WHERE m.org=?1 AND g.name=?2 AND a.name=?3
+             AND (a.id <> ?4 OR NOT EXISTS(SELECT 1 FROM group_grants gg WHERE gg.org=?1 AND gg.team=?2))
+             ON CONFLICT DO NOTHING",
+            [org, group, account, actor],
         ),
-        Action::GroupRemove { group, account } => db.execute(
-            "DELETE FROM group_members WHERE org=?1 AND team=?2 AND account=(SELECT id FROM accounts WHERE name=?3)",
-            [org, group, account],
-        ),
+        Action::GroupRemove { group, account } => {
+            let n = db.execute(
+                "DELETE FROM group_members WHERE org=?1 AND team=?2 AND account=(SELECT id FROM accounts WHERE name=?3)",
+                [org, group, account],
+            )?;
+            if n > 0 {
+                super::membership::prune(db, Some(org), actor, actor_device)?;
+            }
+            Ok(n)
+        }
         Action::ThreadShare { thread, kind: Target::Account, target } => db.execute(
             "INSERT INTO account_grants SELECT m.org,t.name,m.account FROM members m
              JOIN accounts a ON a.id=m.account JOIN threads t ON t.org=m.org
-             WHERE m.org=?1 AND t.name=?2 AND a.name=?3 ON CONFLICT DO NOTHING",
-            [org, thread, target],
+             WHERE m.org=?1 AND t.name=?2 AND a.name=?3 AND a.id <> ?4 ON CONFLICT DO NOTHING",
+            [org, thread, target, actor],
         ),
         Action::ThreadShare { thread, kind: Target::Group, target } => db.execute(
             "INSERT INTO group_grants SELECT t.org,t.name,g.name FROM threads t JOIN groups g ON g.org=t.org
-             WHERE t.org=?1 AND t.name=?2 AND g.name=?3 ON CONFLICT DO NOTHING",
-            [org, thread, target],
+             WHERE t.org=?1 AND t.name=?2 AND g.name=?3
+             AND NOT EXISTS(SELECT 1 FROM group_members WHERE org=?1 AND team=?3 AND account=?4)
+             ON CONFLICT DO NOTHING",
+            [org, thread, target, actor],
         ),
-        Action::ThreadUnshare { thread, kind: Target::Account, target } => db.execute(
-            "DELETE FROM account_grants WHERE org=?1 AND thread=?2 AND account=(SELECT id FROM accounts WHERE name=?3)",
-            [org, thread, target],
-        ),
+        Action::ThreadUnshare { thread, kind: Target::Account, target } => {
+            let n = db.execute(
+                "DELETE FROM account_grants WHERE org=?1 AND thread=?2 AND account=(SELECT id FROM accounts WHERE name=?3)",
+                [org, thread, target],
+            )?;
+            if n > 0 {
+                super::membership::prune(db, Some(org), actor, actor_device)?;
+            }
+            Ok(n)
+        }
         Action::ThreadUnshare { thread, kind: Target::Group, target } => {
-            db.execute("DELETE FROM group_grants WHERE org=?1 AND thread=?2 AND team=?3", [org, thread, target])
+            let n =
+                db.execute("DELETE FROM group_grants WHERE org=?1 AND thread=?2 AND team=?3", [org, thread, target])?;
+            if n > 0 {
+                super::membership::prune(db, Some(org), actor, actor_device)?;
+            }
+            Ok(n)
         }
         Action::Remove { account }
         | Action::Role { account, .. }
@@ -468,7 +498,13 @@ fn change(
                 return Ok(0);
             }
             match command {
-                Action::Remove { .. } => db.execute("DELETE FROM members WHERE org=?1 AND account=?2", [org, &id]),
+                Action::Remove { .. } => {
+                    let n = db.execute("DELETE FROM members WHERE org=?1 AND account=?2", [org, &id])?;
+                    if n > 0 {
+                        super::membership::prune(db, Some(org), actor, actor_device)?;
+                    }
+                    Ok(n)
+                }
                 Action::Role { role: new_role, .. } if role == Role::Owner => db.execute(
                     "UPDATE members SET role=?3 WHERE org=?1 AND account=?2 AND role<>?3 AND
                      (?3='member' OR EXISTS(SELECT 1 FROM devices d JOIN trusted k ON k.account=d.account AND k.signing=d.device WHERE org=?1 AND d.account=?2 AND approved=1))",
@@ -483,13 +519,19 @@ fn change(
                 ),
                 // A stale approval is not proof that the owner still holds a second key.
                 // For a co-owner require a fresh login after revocation, within the recovery window.
-                Action::Unapprove { device, .. } => db.execute(
-                    "UPDATE devices SET approved=0 WHERE org=?1 AND account=?2 AND device=?3 AND approved=1 AND
-                     (?4 OR EXISTS(SELECT 1 FROM full_eligible e
-                      LEFT JOIN revocations r ON r.org=e.org AND r.account=e.account
-                      WHERE e.org=?1 AND e.account=?2 AND e.device<>?3 AND (?5 OR r.at>unixepoch()-?6)))",
-                    params![org, id, device, current != Role::Owner, id == actor, OWNER_RECOVERY_SECONDS],
-                ),
+                Action::Unapprove { device, .. } => {
+                    let n = db.execute(
+                        "UPDATE devices SET approved=0 WHERE org=?1 AND account=?2 AND device=?3 AND approved=1 AND
+                         (?4 OR EXISTS(SELECT 1 FROM full_eligible e
+                          LEFT JOIN revocations r ON r.org=e.org AND r.account=e.account
+                          WHERE e.org=?1 AND e.account=?2 AND e.device<>?3 AND (?5 OR r.at>unixepoch()-?6)))",
+                        params![org, id, device, current != Role::Owner, id == actor, OWNER_RECOVERY_SECONDS],
+                    )?;
+                    if n > 0 {
+                        super::membership::prune(db, Some(org), actor, actor_device)?;
+                    }
+                    Ok(n)
+                }
                 Action::Revoke { .. } => db.execute(
                     "INSERT OR REPLACE INTO revocations(org,account,at) SELECT ?1,?2,unixepoch()
                      WHERE ?3 OR NOT EXISTS(SELECT 1 FROM revocations

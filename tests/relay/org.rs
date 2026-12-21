@@ -1,7 +1,7 @@
 use super::*;
 
 const READ: &str = r#"{"op":"read","log":"lab/l","after":0}"#;
-const APPEND: &str = r#"{"op":"append","log":"lab/l","id":"no","body":"AA=="}"#;
+const APPEND: &str = r#"{"op":"append","log":"lab/l","id":"no","body":"AA==","epoch":1}"#;
 const LIST: &str = r#"{"op":"manage","command":{"action":"list"}}"#;
 
 fn denied(reply: Value) {
@@ -31,6 +31,7 @@ fn two_orgs_and_group_removal_cut_off_an_open_pipe_and_keep_the_offline_draft() 
     let cam = Server::signup(s.path(), "cam");
     cam.changed(s.path(), "other", json!({"action":"create"}));
     cam.changed(s.path(), "other", json!({"action":"thread_create","thread":"l"}));
+    cam.membership_init(s.path(), "other", "l");
     join(&s, &ben, &cam, "cam");
     let mut member = cam.pipe(s.path());
     let mut manager = ben.pipe(s.path());
@@ -50,6 +51,7 @@ fn two_orgs_and_group_removal_cut_off_an_open_pipe_and_keep_the_offline_draft() 
     denied(manager.manage("other", json!({"action":"audit"})));
     denied(member.request(READ));
     ben.changed(s.path(), "lab", json!({"action":"thread_share","thread":"l","kind":"group","target":"backend"}));
+    s.ada.membership_add(s.path(), "lab", "l", "cam", &cam);
     queue(&s.ada, "first", b"synthetic");
     sync(&s.ada, &s);
     sync(&cam, &s);
@@ -67,14 +69,22 @@ fn two_orgs_and_group_removal_cut_off_an_open_pipe_and_keep_the_offline_draft() 
     }
     assert_eq!(member.manage("lab", json!({"action":"thread_list"}))["items"], json!([]));
     assert_eq!(member.manage("lab", json!({"action":"group_list"}))["items"], json!([]));
-    assert!(matches!(try_sync(&cam,&s),Err(mallee::relay::client::SyncError::Other(e)) if e.contains("access denied")));
+    assert!(matches!(try_sync(&cam,&s),Err(mallee::relay::client::SyncError::Other(e)) if e.contains("refused")));
     assert_eq!(read(&cam), read(&s.ada)); // A cached copy cannot be recalled.
     let (ok, requests) = cam.scripted("lab/l", b"{\"op\":\"forbidden\"}\n");
     assert!(!ok && requests.len() == 1 && requests[0]["op"] == "read");
-    assert_eq!(member.request(r#"{"op":"append","log":"other/l","id":"first","body":"AA=="}"#)["seq"], 1);
+    assert_eq!(member.request(r#"{"op":"append","log":"other/l","id":"first","body":"AA==","epoch":1}"#)["seq"], 1);
     assert_eq!(member.manage("other", json!({"action":"group_list"}))["items"][0]["account"], "cam");
     assert_eq!(s.serve(&format!("{READ}\n")).last().unwrap()["seq"], 1);
+    // Re-adding to the group does not revive cam's severed thread membership.
     ben.changed(s.path(), "lab", json!({"action":"group_add","group":"backend","account":"cam"}));
+    denied(member.request(READ));
+    s.ada.membership(s.path(), Membership::Rotate { org: "lab", thread: "l" }).unwrap();
+    s.ada.membership_add(s.path(), "lab", "l", "cam", &cam);
+    assert!(
+        matches!(try_sync(&cam, &s), Err(mallee::relay::client::SyncError::Other(e)) if e.contains("audience changed"))
+    );
+    cam.membership(s.path(), Membership::Confirm { org: "lab", thread: "l" }).unwrap();
     sync(&cam, &s);
     assert_eq!(read(&cam)[1]["id"], "offline");
     let log = manager.manage("lab", json!({"action":"audit"}));
@@ -90,6 +100,7 @@ fn members_cannot_administer_or_share_even_their_own_threads() {
     let bo = s.register("bo");
     let mut p = bo.pipe(s.path());
     assert_eq!(p.manage("lab", json!({"action":"thread_create","thread":"private"}))["op"], "changed");
+    bo.membership_init(s.path(), "lab", "private");
     let private = r#"{"op":"read","log":"lab/private","after":0}"#;
     assert_eq!(p.request(private)["op"], "end");
     denied(s.pipe().request(private));
@@ -166,6 +177,7 @@ fn invitations_and_approvals_use_the_target_account_and_proven_key() {
     denied(b.request(READ));
     assert_eq!(b.request(LIST)["items"][0]["approved"], false);
     s.ada.changed(s.path(), "lab", json!({"action":"approve","account":"bo","device":key}));
+    s.ada.membership_add(s.path(), "lab", "l", "bo", &bo);
     assert_eq!(b.request(READ)["op"], "end");
     let second = Client::login(s.path(), "bo");
     bo.enroll(s.path(), &second);
@@ -177,6 +189,7 @@ fn invitations_and_approvals_use_the_target_account_and_proven_key() {
         "lab",
         json!({"action":"approve","account":"bo","device":second.session.device().unwrap()}),
     );
+    bo.membership_add(s.path(), "lab", "l", "bo", &second);
     s.ada.changed(s.path(), "lab", json!({"action":"unapprove","account":"bo","device":key}));
     denied(b.request(READ));
     denied(b.manage("lab", json!({"action":"group_list"})));
@@ -254,10 +267,12 @@ fn revocation_is_limited_to_one_organization_and_all_current_sessions_of_the_mem
     let cam = s.register("cam");
     cam.changed(s.path(), "other", json!({"action":"create"}));
     cam.changed(s.path(), "other", json!({"action":"thread_create","thread":"l"}));
+    cam.membership_init(s.path(), "other", "l");
     let second = Client::login(s.path(), "cam");
     cam.enroll(s.path(), &second);
     second.changed(s.path(), "lab", json!({"action":"request_device"}));
     ben.changed(s.path(), "lab", json!({"action":"approve","account":"cam","device":second.session.device().unwrap()}));
+    cam.membership_add(s.path(), "lab", "l", "cam", &second);
     let mut old = cam.pipe(s.path());
     let mut other = second.pipe(s.path());
     assert_eq!(old.request(READ)["op"], "end");
@@ -280,6 +295,7 @@ fn revocation_is_limited_to_one_organization_and_all_current_sessions_of_the_mem
     cam.enroll(s.path(), &new);
     new.changed(s.path(), "lab", json!({"action":"request_device"}));
     ben.changed(s.path(), "lab", json!({"action":"approve","account":"cam","device":new.session.device().unwrap()}));
+    s.ada.membership_add(s.path(), "lab", "l", "cam", &new);
     assert_eq!(new.pipe(s.path()).request(READ)["op"], "end");
     denied(old.request(READ));
     assert_eq!(
@@ -331,6 +347,7 @@ fn losing_the_last_group_grant_interrupts_an_in_progress_replay() {
     s.ada.changed(s.path(), "lab", json!({"action":"group_create","group":"design"}));
     s.ada.changed(s.path(), "lab", json!({"action":"group_add","group":"design","account":"bo"}));
     s.ada.changed(s.path(), "lab", json!({"action":"thread_share","thread":"l","kind":"group","target":"design"}));
+    s.ada.membership_add(s.path(), "lab", "l", "bo", &bo);
     s.db()
         .execute_batch(
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<64)
@@ -396,7 +413,7 @@ fn an_audit_failure_rolls_back_the_change_and_successes_page_in_sequence() {
 fn path_aliases_and_forged_management_fields_are_rejected() {
     let s = Server::new();
     for bad in ["lab", "/l", "lab/", "lab/./l", "lab/l/x", "lab/L", "lab/a b", "../l", "lab/l\0"] {
-        let req = json!({"op":"append","log":bad,"id":"a","body":"AA=="});
+        let req = json!({"op":"append","log":bad,"id":"a","body":"AA==","epoch":1});
         assert_eq!(s.pipe().request(&req.to_string())["op"], "invalid");
         assert!(s.ada.session.queue(s.ada.root(), bad, "a", &b"ignored"[..]).is_err());
     }
@@ -433,6 +450,7 @@ fn a_coowner_can_contain_a_lost_device_without_stripping_ownership() {
     bo.enroll(s.path(), &fresh);
     fresh.changed(s.path(), "lab", json!({"action":"request_device"}));
     s.ada.changed(s.path(), "lab", json!({"action":"approve","account":"bo","device":fresh.session.device().unwrap()}));
+    s.ada.membership_add(s.path(), "lab", "l", "bo", &fresh);
     s.db().execute("UPDATE revocations SET at=unixepoch()-900", []).unwrap();
     denied(s.pipe().manage("lab", disable.clone()));
     s.db().execute("UPDATE revocations SET at=unixepoch()", []).unwrap();

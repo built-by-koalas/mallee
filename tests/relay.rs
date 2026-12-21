@@ -1,5 +1,5 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
-use mallee::relay::{Prompt, Roster, client::DeviceSource};
+use mallee::relay::{Membership, Prompt, Roster, client::DeviceSource};
 use serde_json::{Value, json};
 use sha2::Digest as _;
 use std::io::Write;
@@ -34,7 +34,7 @@ fn raw(data: &Path, input: &str) -> Vec<Value> {
     let text = String::from_utf8(result.stdout).unwrap();
     let mut lines = text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap());
     let hello = lines.next().unwrap();
-    assert_eq!(hello["relay"], 6);
+    assert_eq!(hello["relay"], 7);
     assert_eq!(hello["origin"].as_str().unwrap().len(), 32);
     lines.collect()
 }
@@ -78,6 +78,7 @@ impl Drop for Pipe {
 // The real client protocol, with synthetic sessions held in memory instead of touching the user's OS keychain.
 struct Client {
     home: tempfile::TempDir,
+    server: std::path::PathBuf,
     seed: [u8; 32],
     kit: String,
     session: mallee::relay::client::Session,
@@ -99,7 +100,34 @@ impl Client {
             &mut p.output,
             p.child.stdin.as_mut().unwrap(),
         )?;
-        Ok(Self { home: tempfile::tempdir().unwrap(), session, seed, kit: String::new() })
+        Ok(Self { home: tempfile::tempdir().unwrap(), server: dir.to_path_buf(), session, seed, kit: String::new() })
+    }
+    fn membership(&self, dir: &Path, op: Membership<'_>) -> Result<String, mallee::relay::client::SyncError> {
+        let mut p = self.pipe(dir);
+        self.session.membership(self.root(), op, &mut p.output, p.child.stdin.as_mut().unwrap(), &mut Vec::new())
+    }
+    fn membership_list(&self, dir: &Path, org: &str, thread: &str) -> Vec<Value> {
+        let mut p = self.pipe(dir);
+        let mut out = Vec::new();
+        self.session
+            .membership(
+                self.root(),
+                Membership::List { org, thread },
+                &mut p.output,
+                p.child.stdin.as_mut().unwrap(),
+                &mut out,
+            )
+            .unwrap();
+        String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+    fn membership_init(&self, dir: &Path, org: &str, thread: &str) {
+        self.membership(dir, Membership::Init { org, thread }).unwrap();
+    }
+    fn membership_add(&self, dir: &Path, org: &str, thread: &str, name: &str, target: &Client) {
+        self.membership(dir, Membership::Invite { org, thread, account: name, fingerprint: &target.fingerprint() })
+            .unwrap();
+        target.membership(dir, Membership::Accept { org, thread, issuer_fingerprint: &self.fingerprint() }).unwrap();
+        self.membership(dir, Membership::Rotate { org, thread }).unwrap();
     }
     fn fingerprint(&self) -> String {
         self.session.fingerprint().unwrap()
@@ -159,13 +187,25 @@ impl Client {
         let (result, requests) = self.scripted_result(log, tail);
         (result.is_ok(), requests)
     }
-    // Send a scripted suffix after a matching handshake. Never include the whoami token in an assertion.
+    // Send a scripted suffix after a matching handshake and signed membership history.
     fn scripted_result(&self, log: &str, tail: &[u8]) -> (Result<(), mallee::relay::client::SyncError>, Vec<Value>) {
         let key = self.credentials();
-        let hello = json!({"relay":6,"origin":key["origin"],"challenge":"0".repeat(64)});
+        let hello = json!({"relay":7,"origin":key["origin"],"challenge":"0".repeat(64)});
         let user = json!({"op":"identity","user":key["user"]});
         let ready = json!({"op":"ready"});
         let mut input = format!("{hello}\n{user}\n{ready}\n").into_bytes();
+        let (org, thread) = log.split_once('/').unwrap();
+        let db = rusqlite::Connection::open(self.server.join("mallee/relay/relay.db")).unwrap();
+        let mut stmt =
+            db.prepare("SELECT entry FROM thread_membership_events WHERE org=?1 AND thread=?2 ORDER BY epoch").unwrap();
+        let entries: Vec<String> =
+            stmt.query_map([org, thread], |r| r.get(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+        let m_count = entries.len() + 1;
+        for raw in entries {
+            let entry: Value = serde_json::from_str(&raw).unwrap();
+            input.extend_from_slice(format!("{}\n", json!({"op":"membership","entry":entry})).as_bytes());
+        }
+        input.extend_from_slice(b"{\"op\":\"membership\",\"entry\":null}\n");
         input.extend_from_slice(tail);
         let mut out = vec![];
         let result = self.session.sync(self.root(), log, &mut &input[..], &mut out);
@@ -173,7 +213,11 @@ impl Client {
         let mut requests = lines.lines().map(|line| serde_json::from_str::<Value>(line).unwrap());
         assert_eq!(requests.next().unwrap()["op"], "whoami");
         assert_eq!(requests.next().unwrap()["op"], "prove");
-        (result, requests.collect())
+        let mut rest: Vec<Value> = requests.collect();
+        if rest.len() >= m_count && rest[..m_count].iter().all(|r| r["op"] == "membership") {
+            rest.drain(..m_count);
+        }
+        (result, rest)
     }
 }
 
@@ -190,6 +234,7 @@ impl Server {
         assert_eq!(pipe.manage("lab", json!({"action":"create"}))["op"], "changed");
         for thread in ["l", "a", "b", "other"] {
             assert_eq!(pipe.manage("lab", json!({"action":"thread_create","thread":thread}))["op"], "changed");
+            ada.membership_init(dir.path(), "lab", thread);
         }
         Self { dir, ada }
     }
@@ -220,6 +265,8 @@ impl Server {
             "lab",
             json!({"action":"thread_share","thread":"l","kind":"account","target":name}),
         );
+        self.ada.membership_add(self.path(), "lab", "l", name, &client);
+        client.membership_list(self.path(), "lab", "l");
         client
     }
     fn snapshot(&self) -> Self {
@@ -228,14 +275,7 @@ impl Server {
         let store = dir.path().join("mallee/relay");
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&store).unwrap();
         self.db().execute("VACUUM INTO ?1", [store.join("relay.db").to_str().unwrap()]).unwrap();
-        let ada = Client::login(dir.path(), "ada");
-        self.ada.enroll(dir.path(), &ada);
-        ada.changed(dir.path(), "lab", json!({"action":"request_device"}));
-        self.ada.changed(
-            dir.path(),
-            "lab",
-            json!({"action":"approve","account":"ada","device":ada.session.device().unwrap()}),
-        );
+        let ada = Client::login_as(dir.path(), "ada", PASSWORD, self.ada.seed).unwrap();
         Self { ada, dir }
     }
     fn pipe(&self) -> Pipe {
@@ -253,6 +293,9 @@ impl Server {
         rows
     }
 }
+
+#[path = "relay/membership.rs"]
+mod membership;
 
 #[path = "relay/roster.rs"]
 mod roster;
@@ -292,14 +335,14 @@ fn refuse_a_shared_or_linked_store_before_creating_the_db() {
 fn log_orders_binary_events_and_retries_by_id_across_restarts() {
     let dir = Server::new();
     let stored = |log, id, seq| json!({"op":"stored","log":log,"id":id,"seq":seq});
-    let first = r#"{"op":"append","log":"lab/a","id":"z","body":"AP8K"}
-{"op":"append","log":"lab/b","id":"z","body":""}
-{"op":"append","log":"lab/a","id":"b","body":"AP8K"}
+    let first = r#"{"op":"append","log":"lab/a","id":"z","body":"AP8K","epoch":1}
+{"op":"append","log":"lab/b","id":"z","body":"","epoch":1}
+{"op":"append","log":"lab/a","id":"b","body":"AP8K","epoch":1}
 "#;
     assert_eq!(dir.serve(first), [stored("lab/a", "z", 1), stored("lab/b", "z", 1), stored("lab/a", "b", 2)]);
-    let retry = r#"{"op":"append","log":"lab/a","id":"z","body":"AP8K"}
-{"op":"append","log":"lab/a","id":"z","body":"AA=="}
-{"op":"append","log":"lab/a","id":"a","body":"AA=="}
+    let retry = r#"{"op":"append","log":"lab/a","id":"z","body":"AP8K","epoch":1}
+{"op":"append","log":"lab/a","id":"z","body":"AA==","epoch":1}
+{"op":"append","log":"lab/a","id":"a","body":"AA==","epoch":1}
 {"op":"read","log":"lab/a","after":1,"checkpoint":"a6920eee14e0a33cf3c8837f30d5218f7278615bb1e02d938ab19e4933f3b0e4"}
 {"op":"read","log":"lab/a","after":1,"checkpoint":"0000000000000000000000000000000000000000000000000000000000000000"}
 {"op":"read","log":"lab/b","after":1}
@@ -326,9 +369,12 @@ fn concurrent_writers_share_one_sequence_and_one_receipt() {
     let dir = Server::new();
     let barrier = std::sync::Barrier::new(2);
     let writer = |name| {
-        let mut input = String::from("{\"op\":\"append\",\"log\":\"lab/l\",\"id\":\"shared\",\"body\":\"\"}\n");
+        let mut input =
+            String::from("{\"op\":\"append\",\"log\":\"lab/l\",\"id\":\"shared\",\"body\":\"\",\"epoch\":1}\n");
         for i in 0..32 {
-            input.push_str(&format!("{{\"op\":\"append\",\"log\":\"lab/l\",\"id\":\"{name}{i}\",\"body\":\"\"}}\n"));
+            input.push_str(&format!(
+                "{{\"op\":\"append\",\"log\":\"lab/l\",\"id\":\"{name}{i}\",\"body\":\"\",\"epoch\":1}}\n"
+            ));
         }
         barrier.wait();
         let replies = dir.serve(&input);
@@ -350,7 +396,7 @@ fn racing_different_bytes_for_one_id_commits_only_the_winner() {
     let dir = Server::new();
     let barrier = std::sync::Barrier::new(2);
     let send = |body| {
-        let request = json!({"op":"append","log":"lab/l","id":"one","body":body});
+        let request = json!({"op":"append","log":"lab/l","id":"one","body":body,"epoch":1});
         barrier.wait();
         (body, dir.serve(&format!("{request}\n")).remove(0))
     };
@@ -374,7 +420,8 @@ fn racing_different_bytes_for_one_id_commits_only_the_winner() {
 #[test]
 fn only_complete_bounded_frames_can_append() {
     let dir = Server::new();
-    let append = |body: &str| format!("{{\"op\":\"append\",\"log\":\"lab/l\",\"id\":\"e\",\"body\":\"{body}\"}}");
+    let append =
+        |body: &str| format!("{{\"op\":\"append\",\"log\":\"lab/l\",\"id\":\"e\",\"body\":\"{body}\",\"epoch\":1}}");
     let full = STANDARD.encode([255; 65536]);
     for input in [append("AA=="), " ".repeat(100_000) + "\n"] {
         let mut child = relay(dir.path()).args(["serve", "--stdio"]).spawn().unwrap();
@@ -404,10 +451,10 @@ fn only_complete_bounded_frames_can_append() {
 fn malformed_requests_do_not_change_the_log() {
     let dir = Server::new();
     let input = r#"{
-["append","lab/l","array","AA=="]
-{"op":"append","log":"lab/l","id":"","body":""}
-{"op":"append","log":"lab/l","id":"a","seq":2,"body":""}
-{"op":"append","log":"lab/l","id":"a","id":"b","body":""}
+["append","lab/l","array","AA==",1]
+{"op":"append","log":"lab/l","id":"","body":"","epoch":1}
+{"op":"append","log":"lab/l","id":"a","seq":2,"body":"","epoch":1}
+{"op":"append","log":"lab/l","id":"a","id":"b","body":"","epoch":1}
 {"op":"read","log":"lab/l","after":-1}
 {"op":"read","log":"lab/l","after":0,"checkpoint":"0000000000000000000000000000000000000000000000000000000000000000"}
 {"op":"read","log":"lab/l","after":0}
@@ -529,7 +576,7 @@ fn retry_a_lost_append_then_recover_a_lost_receipt_and_a_torn_replay() {
     let (ok, retry) = data.scripted("lab/l", empty);
     assert!(!ok);
     assert_eq!(first, retry);
-    assert_eq!(retry[1], json!({"op":"append","log":"lab/l","id":"a","body":"YQ=="}));
+    assert_eq!(retry[1], json!({"op":"append","log":"lab/l","id":"a","body":"YQ==","epoch":1}));
     assert_eq!(server.serve(&format!("{}\n", retry[1]))[0]["seq"], 1);
     let torn = b"{\"op\":\"event\",\"log\":\"lab/l\",\"id\":\"a\",\"seq\":1,\"body\":\"YQ==\"}";
     assert!(!data.scripted("lab/l", torn).0);
@@ -562,9 +609,9 @@ fn a_restored_relay_cannot_splice_a_different_history_onto_the_copy() {
     assert!(try_sync(data, restored).is_err());
     // Even the last ID and bytes match. An earlier event changed while the client was away.
     restored.serve(
-        r#"{"op":"append","log":"lab/l","id":"first","body":"eQ=="}
-{"op":"append","log":"lab/l","id":"same","body":"cw=="}
-{"op":"append","log":"lab/l","id":"later","body":"eg=="}
+        r#"{"op":"append","log":"lab/l","id":"first","body":"eQ==","epoch":1}
+{"op":"append","log":"lab/l","id":"same","body":"cw==","epoch":1}
+{"op":"append","log":"lab/l","id":"later","body":"eg==","epoch":1}
 "#,
     );
     assert!(try_sync(data, restored).is_err());
@@ -658,7 +705,7 @@ fn a_receipt_does_not_skip_an_intervening_event_or_drain_another_log() {
         ]
     );
     let (_, sent) = data.scripted("lab/other", b"{\"op\":\"end\",\"log\":\"lab/other\",\"seq\":0}\n");
-    assert_eq!(sent.last().unwrap(), &json!({"op":"append","log":"lab/other","id":"mine","body":"eQ=="}));
+    assert_eq!(sent.last().unwrap(), &json!({"op":"append","log":"lab/other","id":"mine","body":"eQ==","epoch":1}));
 }
 
 #[path = "relay/store.rs"]

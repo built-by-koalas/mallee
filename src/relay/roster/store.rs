@@ -400,6 +400,11 @@ fn retire(
     }
     db.execute("DELETE FROM devices WHERE account=?1 AND device=?2", [account, lost])?;
     db.execute("DELETE FROM sessions WHERE account=?1 AND device=?2", [account, lost])?;
-    Ok(db.execute("UPDATE device_keys SET retired=1 WHERE account=?1 AND signing=?2 AND retired=0", [account, lost])?
-        == 1)
+    let retired = db
+        .execute("UPDATE device_keys SET retired=1 WHERE account=?1 AND signing=?2 AND retired=0", [account, lost])?
+        == 1;
+    if retired {
+        crate::relay::membership::prune(db, None, account, signer)?;
+    }
+    Ok(retired)
 }

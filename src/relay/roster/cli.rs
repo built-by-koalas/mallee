@@ -153,7 +153,7 @@ fn pin(root: &Path, origin: &str, account: &str, signing: &str, history: &Histor
 }
 
 impl Session {
-    fn device_record(&self) -> Result<Device, String> {
+    pub(in crate::relay) fn device_record(&self) -> Result<Device, String> {
         Ok(Device {
             origin: self.origin.clone(),
             account: self.user.account.clone(),
