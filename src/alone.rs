@@ -64,7 +64,10 @@ pub fn checkout_diff(root: &std::path::Path, path: &str) -> Result<Vec<Row>, Str
         return Ok(vec![notice]);
     }
     let tree = mallee_branches::Repo::open(root)?.here(root)?;
-    mallee_review::Reviews::at(tree.path).checkout_diff(&tree.base, path).map_err(|e| e.to_string())
+    // The checkout can be a folder inside the worktree. Git names paths from the worktree's top.
+    let full = root.canonicalize().map_err(|e| e.to_string())?.join(path);
+    let path = full.strip_prefix(&tree.path).ok().and_then(|p| p.to_str()).ok_or(format!("{path} is outside this worktree"))?;
+    mallee_review::Reviews::at(&tree.path).checkout_diff(&tree.base, path).map_err(|e| e.to_string())
 }
 
 fn worktrees_for(root: &str, only: Option<&str>) -> Vec<places::Worktree> {
@@ -940,6 +943,9 @@ mod tests {
         let diff = checkout_diff(root, path).unwrap();
         assert_eq!(diff.iter().map(|r| (r.kind.as_str(), r.text.as_str())).collect::<Vec<_>>(),
             [("del", "old"), ("add", "committed"), ("add", "local")]);
+        std::fs::create_dir(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/b.rs"), "new\n").unwrap();
+        assert_eq!(checkout_diff(&root.join("sub"), "b.rs").unwrap().iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), ["new"]);
         std::fs::remove_file(root.join(path)).unwrap();
         assert_eq!(checkout_diff(root, path).unwrap(), diff[..1]);
         assert!(!root.join(".git/mallee-review").exists());

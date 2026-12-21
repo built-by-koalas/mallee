@@ -1,6 +1,6 @@
 use crate::{Shell, Theme, ThreadKey, ThreadView};
 use gpui::{Context, Div, EventEmitter, ScrollHandle, Window, div, prelude::*, px};
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 mod source;
 
@@ -16,6 +16,21 @@ pub(crate) enum Tab {
 }
 
 impl EventEmitter<Tab> for ThreadView {}
+
+/// The path with `.` and `..` resolved by name, so one file opens one tab.
+pub(crate) fn normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir if matches!(out.components().next_back(), Some(Component::Normal(_))) => {
+                out.pop();
+            }
+            part => out.push(part),
+        }
+    }
+    out
+}
 
 impl Tab {
     pub fn label(&self) -> String {

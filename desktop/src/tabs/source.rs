@@ -12,6 +12,30 @@ use std::{
 
 const LONGEST_COLOURED: usize = 2000;
 
+/// The canonical checkout and the path inside it. A deleted file, which a diff can still show,
+/// is checked through its nearest existing folder.
+fn inside(root: &Path, path: &Path, diff: bool) -> Result<(PathBuf, PathBuf), String> {
+    let root = root.canonicalize().map_err(|e| e.to_string())?;
+    let full = super::normalize(&root.join(path));
+    let target = match full.canonicalize() {
+        Ok(file) if file.is_file() => file,
+        Ok(_) => return Err("Not a regular file.".into()),
+        Err(e) if diff && e.kind() == ErrorKind::NotFound => full
+            .ancestors()
+            .skip(1)
+            .find_map(|dir| Some(dir.canonicalize().ok()?.join(full.strip_prefix(dir).ok()?)))
+            .ok_or_else(|| format!("{}: {e}", path.display()))?,
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let path = target
+        .strip_prefix(&root)
+        .ok()
+        .filter(|p| !p.starts_with(".git") && p.components().all(|c| matches!(c, Component::Normal(_))))
+        .ok_or("File is outside this checkout.")?
+        .to_owned();
+    Ok((root, path))
+}
+
 /// A binary or very large file is one unnumbered row saying so.
 fn notice(rows: &[Row]) -> Option<&Row> {
     match rows {
@@ -30,20 +54,7 @@ struct Sheet {
 
 impl Sheet {
     fn read(root: &Path, path: &Path, diff: bool) -> Result<Self, String> {
-        let root = root.canonicalize().map_err(|e| e.to_string())?;
-        let full = root.join(path);
-        let target = match full.canonicalize() {
-            Ok(file) if file.is_file() => file,
-            Ok(_) => return Err("Not a regular file.".into()),
-            // Git can still show the old side of a deleted file.
-            Err(e) if diff && e.kind() == ErrorKind::NotFound => full,
-            Err(e) => return Err(format!("{}: {e}", path.display())),
-        };
-        let path = target
-            .strip_prefix(&root)
-            .ok()
-            .filter(|p| !p.starts_with(".git") && p.components().all(|c| matches!(c, Component::Normal(_))))
-            .ok_or("File is outside this checkout.")?;
+        let (root, path) = inside(root, path, diff)?;
         let name = path.to_str().ok_or("The path is not UTF-8.")?;
         let rows = if diff {
             alone::checkout_diff(&root, name)?
@@ -71,7 +82,7 @@ impl Sheet {
             (added, removed)
         });
         Ok(Self {
-            path: path.to_owned(),
+            path,
             rows,
             widest,
             changes,
@@ -213,6 +224,19 @@ mod tests {
             std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
             assert!(Sheet::read(&root, Path::new("link"), false).is_err());
             assert!(Sheet::read(&root, Path::new("link"), true).is_err());
+        }
+        // A deleted file named through a symlinked root (macOS's /var is /private/var) or with ./ in it.
+        let real = root.canonicalize().unwrap();
+        let gone = (real.clone(), PathBuf::from("src/gone.rs"));
+        std::fs::create_dir(root.join("src")).unwrap();
+        assert_eq!(inside(&root, &root.join("src/./gone.rs"), true), Ok(gone.clone()));
+        assert_eq!(inside(&real, &root.join("src/../src/gone.rs"), true), Ok(gone));
+        assert!(inside(&root, Path::new("src/gone.rs"), false).is_err());
+        assert!(inside(&root, Path::new(".git/HEAD"), true).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(std::env::temp_dir(), root.join("out")).unwrap();
+            assert!(inside(&root, Path::new("out/missing.rs"), true).is_err());
         }
         let mut app = gpui::TestAppContext::single();
         app.set_global(Theme::light());
