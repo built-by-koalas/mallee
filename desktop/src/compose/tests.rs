@@ -137,7 +137,7 @@ fn keyboard_to_private_agent() {
     fs::write(&file, format!("{}\n{}\n{}\n", user("Start"), user(r"hi\nab"), user("review"))).unwrap();
     tick(cx);
     doc.read_with(cx, |v, _| assert!(v.compose.pending.is_empty()));
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     let show = |p: &Pane, state: &str| {
         mux::tag(&p.id, "state", if state == "draft" { "done" } else { state });
         mux::tag(&p.id, "permission", "one");
