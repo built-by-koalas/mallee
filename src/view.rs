@@ -1183,7 +1183,7 @@ fn shown(text: &str) -> usize {
 }
 
 /// Words wrapped to `w` columns as they show, a word longer than that cut where it must.
-fn wrap(text: &str, w: usize) -> Vec<String> {
+pub(super) fn wrap(text: &str, w: usize) -> Vec<String> {
     wrap_by(text, w, shown)
 }
 

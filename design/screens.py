@@ -577,6 +577,26 @@ def sidebar():
     s.keys("Escape", "C-l")
     s.wait("Inbox")
     s.shot("sidebar-inbox")
+    # v4, set as the thread menu sets it: the selected thread pinned, the cart in a section, the old one
+    # hidden until it replies. Then the thread menu with Add to section › open, and the list options.
+    kept = HOME / "config/mallee"
+    (kept / "pinned").write_text("a1b2c3d4-fix-empty\n")
+    (kept / "sections").write_text("c2345678-cart\tRelease 0.3\n")
+    (kept / "hidden").write_text("b1234567-old\t9999999999\n")
+    s.keys("Escape")
+    if COLS < 100:
+        s.keys("C-z", "e")
+    s.wait("Pinned")
+    s.shot("sidebar-v4")
+    if COLS >= 100:
+        s.keys("C-z", "e")
+    s.keys("j", "j", "j", "j", ".", "s")
+    s.wait("New section")
+    s.shot("sidebar-menu")
+    s.keys("Escape", "Escape", "o")
+    s.wait("Mark all read")
+    s.shot("sidebar-options")
+    s.keys("o")
     k.close()
     return s
 

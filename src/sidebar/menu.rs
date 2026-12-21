@@ -1,0 +1,562 @@
+//! The sidebar's menus: a thread's or a sub's (`.`, a right-click), and the list options (`o`, ≡).
+
+use super::*;
+
+/// What a menu row does.
+#[derive(Clone, Debug, PartialEq)]
+enum Act {
+    Rename,
+    Pin,
+    Sections,
+    /// Into this section (out of it, when it is in it already), or New section… with None.
+    Section(Option<String>),
+    Mute,
+    Hide,
+    HideUntil,
+    Unhide,
+    Archive,
+    Copy,
+    CopyText(String),
+    Stop,
+    Delete,
+    Sort(Sort),
+    Group(bool),
+    Logo,
+    Place,
+    Time,
+    SubCount,
+    MarkRead,
+    /// A grey heading, or with no words a rule.
+    Header,
+}
+
+struct Entry {
+    label: String,
+    key: Option<char>,
+    right: String,
+    /// A check column, as the list options and sections have.
+    check: Option<bool>,
+    act: Act,
+}
+
+fn entry(label: &str, key: Option<char>, right: &str, act: Act) -> Entry {
+    Entry { label: label.into(), key, right: right.into(), check: None, act }
+}
+
+fn check(label: &str, on: bool, act: Act) -> Entry {
+    Entry { check: Some(on), ..entry(label, None, "", act) }
+}
+
+/// A menu over the sidebar: a thread's (`.`, a right-click) or the list options (`o`, ≡).
+pub(crate) struct Menu {
+    pub(super) item: Item,
+    at: usize,
+    /// An open submenu, and its cursor.
+    sub: Option<(Act, usize)>,
+    /// Rename… or New section…, as typed so far.
+    typing: Option<(Act, String)>,
+    /// Delete… asks first.
+    asking: Option<Asking>,
+}
+
+/// What Delete… asks, and what it named: yes stops these and no others.
+struct Asking {
+    label: String,
+    said: String,
+    subs: Vec<mux::Pane>,
+    own: Option<mux::Pane>,
+}
+
+impl Asking {
+    fn stops(&self) -> HashSet<&str> {
+        self.subs.iter().chain(&self.own).map(|p| p.id.as_str()).collect()
+    }
+}
+
+impl Menu {
+    pub(super) fn new(item: Item) -> Self {
+        // The list options begin with a heading.
+        Self { at: usize::from(item == Item::Projects), item, sub: None, typing: None, asking: None }
+    }
+}
+
+impl App {
+    pub(super) fn head(&self, id: &str) -> Option<ConversationHead> {
+        // Threads of other projects are not in this session's timeline: find them in theirs.
+        self.session.heads.iter().chain(self.sidebar.history.values().flatten()).find(|h| h.id == id).cloned()
+    }
+
+    fn pane(&self, id: &str) -> Option<mux::Pane> {
+        self.sidebar.panes.iter().find(|p| p.id == id).cloned()
+    }
+
+    /// `.` or a right-click: the menu of a thread or a sub; `o` or ≡: the list options.
+    pub(crate) fn open_menu(&mut self, item: Item) {
+        if matches!(item, Item::Thread { .. } | Item::Agent(_) | Item::Projects) {
+            if item != Item::Projects { self.left_at = Some(item.clone()); }
+            self.sidebar.menu = Some(Menu::new(item));
+            self.session.dirty = true;
+        }
+    }
+
+    fn entries(&self, item: &Item, level: Option<&Act>) -> Vec<Entry> {
+        let marks = &self.sidebar.marks;
+        let o = &marks.options;
+        let rule = || entry("", None, "", Act::Header);
+        let heading = |label: &str| entry(label, None, "", Act::Header);
+        let rows = self.left_rows();
+        let at = rows.iter().position(|r| r.item == *item);
+        let row = at.map(|i| rows[i].clone());
+        let shown = |c| self.keys.sidebar.hint(&self.keys, KeyCode::Char(c), "");
+        match (item, level) {
+            (Item::Projects, _) => {
+                let place = match o.place { Place::Selected => "selected", Place::Every => "every row", Place::Never => "never" };
+                vec![
+                    heading("Sort"),
+                    check("Last activity", o.sort == Sort::Activity, Act::Sort(Sort::Activity)),
+                    check("Started", o.sort == Sort::Started, Act::Sort(Sort::Started)),
+                    Entry { right: format!("{} {}", shown('J'), shown('K')).trim().into(), ..check("Manual", o.sort == Sort::Manual, Act::Sort(Sort::Manual)) },
+                    rule(), heading("Group"),
+                    check("By project", o.by_project, Act::Group(true)),
+                    check("None", !o.by_project, Act::Group(false)),
+                    rule(), heading("Show"),
+                    check("Agent logo", o.logo, Act::Logo),
+                    Entry { right: format!("{place} ›"), ..check("Worktree · machine", o.place == Place::Every, Act::Place) },
+                    check("Last activity time", o.time, Act::Time),
+                    check("Sub count when folded", o.sub_count, Act::SubCount),
+                    rule(),
+                    check("Mark all read", false, Act::MarkRead),
+                ]
+            }
+            (Item::Thread { id, .. }, None) => vec![
+                entry("Rename…", Some('r'), "", Act::Rename),
+                entry(if self.pinned.contains(id) { "Unpin" } else { "Pin" }, Some('p'), "", Act::Pin),
+                entry("Add to section", Some('s'), "›", Act::Sections),
+                entry(if marks.muted.contains(id) { "Unmute" } else { "Mute" }, Some('m'), "", Act::Mute),
+                if row.is_some_and(|r| r.quiet) { entry("Unhide", Some('h'), "", Act::Unhide) } else { entry("Hide", Some('h'), "›", Act::Hide) },
+                entry("Copy", Some('c'), "›", Act::Copy),
+                rule(),
+                entry("Delete…", Some('d'), "", Act::Delete),
+            ],
+            // A sub lives under its parent: it isn't pinned, sectioned or hidden.
+            (_, None) => {
+                let mut list = vec![
+                    entry("Copy", Some('c'), "›", Act::Copy),
+                    entry("Stop", None, "", Act::Stop),
+                    rule(),
+                    entry("Delete…", Some('d'), "", Act::Delete),
+                ];
+                // Only a sub's name is mallee's: an agent on its own is named by its thread, once it has one.
+                if matches!(item, Item::Agent(p) if self.pane(p).is_some_and(|p| !p.parent.is_empty())) {
+                    list.insert(0, entry("Rename…", Some('r'), "", Act::Rename));
+                }
+                list
+            }
+            (Item::Thread { id, .. }, Some(Act::Sections)) => {
+                // The project's sections, as drawn between its row and the next.
+                let at = at.unwrap_or(0);
+                let from = rows[..at].iter().rposition(|r| matches!(r.item, Item::Project(_) | Item::Projects)).unwrap_or(0);
+                let to = rows[at..].iter().position(|r| matches!(r.item, Item::Project(_) | Item::Notes)).map_or(rows.len(), |n| at + n);
+                let current = Marks::value(&marks.sections, id);
+                let mut list: Vec<_> = rows[from..to].iter().filter_map(|r| match &r.item {
+                    Item::Section { name, .. } => Some(check(&cut(name, 32), current == Some(name.as_str()), Act::Section(Some(name.clone())))),
+                    _ => None,
+                }).collect();
+                if !list.is_empty() { list.push(rule()); }
+                list.push(entry("New section…", None, "", Act::Section(None)));
+                list
+            }
+            (_, Some(Act::Hide)) => vec![entry("Until it replies", None, "", Act::HideUntil), entry("For good", Some('a'), "", Act::Archive)],
+            (_, Some(Act::Copy)) => {
+                let Some(row) = row else { return vec![] };
+                let pane = match item { Item::Agent(p) => self.pane(p), _ => None };
+                let parent = at.and_then(|i| rows[..i].iter().rev().find(|r| r.depth < row.depth))
+                    .filter(|r| matches!(r.item, Item::Koala | Item::Thread { .. } | Item::Agent(_)));
+                let name = parent.map_or(row.label.clone(), |p| format!("{} › {}", p.label, row.label));
+                let title = pane.as_ref().filter(|p| !p.task.is_empty()).map_or(row.label.clone(), |p| p.task.clone());
+                let (path, id) = match item {
+                    Item::Thread { id, path } => (path.clone(), id.clone()),
+                    _ => pane.map(|p| (if p.worktree.is_empty() { p.cwd } else { p.worktree }, p.agent_session)).unwrap_or_default(),
+                };
+                let resume = if id.is_empty() { String::new() } else { format!("mallee thread resume {id}") };
+                [("Title", title), ("Name", name), ("Checkout path", path), ("Resume command", resume)].into_iter()
+                    .filter(|(_, text)| !text.is_empty())
+                    .map(|(label, text)| entry(label, None, "", Act::CopyText(text))).collect()
+            }
+            _ => vec![],
+        }
+    }
+
+    /// Keys while a sidebar menu is open: they never reach the thread.
+    pub(crate) fn menu_key(&mut self, key: KeyEvent) {
+        let Some(menu) = self.sidebar.menu.as_mut() else { return };
+        self.session.dirty = true;
+        if let Some((_, text)) = menu.typing.as_mut() {
+            match key.code {
+                KeyCode::Char(c) if (key.modifiers - KeyModifiers::SHIFT).is_empty() => text.push(c),
+                KeyCode::Backspace => { text.pop(); }
+                KeyCode::Esc => menu.typing = None,
+                KeyCode::Enter => {
+                    let (act, text) = menu.typing.take().unwrap_or((Act::Header, String::new()));
+                    let item = menu.item.clone();
+                    self.sidebar.menu = None;
+                    self.named(&item, act, text.trim());
+                }
+                _ => {}
+            }
+            return;
+        }
+        if let Some(asked) = menu.asking.take() {
+            let item = menu.item.clone();
+            self.sidebar.menu = None;
+            if matches!(key.code, KeyCode::Enter | KeyCode::Char('d' | 'y')) { self.delete_row(item, asked); }
+            return;
+        }
+        let item = menu.item.clone();
+        let level = menu.sub.as_ref().map(|(act, _)| act.clone());
+        let entries = self.entries(&item, level.as_ref());
+        let Some(menu) = self.sidebar.menu.as_mut() else { return };
+        let at = match menu.sub.as_mut() { Some((_, at)) => at, None => &mut menu.at };
+        let step = |from: usize, down: bool| {
+            let mut i = from;
+            loop {
+                i = if down { i + 1 } else { i.wrapping_sub(1) };
+                match entries.get(i) {
+                    Some(e) if e.act == Act::Header => continue,
+                    Some(_) => return i,
+                    None => return from,
+                }
+            }
+        };
+        let options = item == Item::Projects;
+        let in_sub = level.is_some();
+        // The letter an entry shows is its own; any other key does what it does in the sidebar.
+        if let KeyCode::Char(c) = key.code && let Some(e) = entries.iter().find(|e| e.key == Some(c)) {
+            return self.menu_do(e.act.clone());
+        }
+        let code = match (self.keys.sidebar.action(key.code), key.code) {
+            (Some(action), _) => action,
+            (None, KeyCode::Char(_)) => return,
+            (None, code) => code,
+        };
+        match code {
+            KeyCode::Down => *at = step(*at, true),
+            KeyCode::Up => *at = step(*at, false),
+            KeyCode::Esc | KeyCode::Left if in_sub => menu.sub = None,
+            KeyCode::Esc | KeyCode::Char('q') => self.sidebar.menu = None,
+            KeyCode::Char('o') if options => self.sidebar.menu = None,
+            KeyCode::Char('.') if !options => self.sidebar.menu = None,
+            // → only goes where › points: it never runs Stop or Delete….
+            KeyCode::Right => if let Some(e) = entries.get(*at).filter(|e| e.right.ends_with('›')) { self.menu_do(e.act.clone()); }
+            KeyCode::Enter | KeyCode::Char(' ') => if let Some(e) = entries.get(*at) { self.menu_do(e.act.clone()); }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn sidebar_row(&self, i: usize) -> Option<Item> {
+        self.sidebar.drawn.get(i).map(|r| r.item.clone())
+    }
+
+    pub(crate) fn click_menu(&mut self, sub: bool, i: usize) {
+        let Some(menu) = self.sidebar.menu.as_mut() else { return };
+        // A name being typed and a question asked are answered by keys.
+        if menu.typing.is_some() || menu.asking.is_some() { return; }
+        if !sub { menu.sub = None; }
+        let level = menu.sub.as_ref().map(|(act, _)| act.clone());
+        let item = menu.item.clone();
+        let Some(e) = self.entries(&item, level.as_ref()).into_iter().nth(i).filter(|e| e.act != Act::Header) else { return };
+        if let Some(menu) = self.sidebar.menu.as_mut() {
+            match menu.sub.as_mut() { Some((_, at)) => *at = i, None => menu.at = i }
+        }
+        self.menu_do(e.act);
+    }
+
+    fn menu_do(&mut self, act: Act) {
+        let Some(menu) = self.sidebar.menu.as_ref() else { return };
+        let item = menu.item.clone();
+        let in_sub = menu.sub.is_some();
+        let id = match &item { Item::Thread { id, .. } => id.clone(), _ => String::new() };
+        let rows = self.left_rows();
+        let row = rows.iter().find(|r| r.item == item).cloned();
+        // As they are kept now: another mallee may have changed one since.
+        let mut options = ListOptions::read();
+        let mut close = true;
+        let done: Result<String, String> = match act {
+            Act::Header => return,
+            Act::Sections | Act::Copy | Act::Hide if !in_sub => {
+                if act == Act::Hide && self.waits(&id) {
+                    Err(kept::WAITING_ON_YOU.into())
+                } else {
+                    let at = self.entries(&item, None).iter().position(|e| e.act == act).unwrap_or(0);
+                    return self.set_menu(|m| (m.at, m.sub) = (at, Some((act, 0))));
+                }
+            }
+            Act::Sections | Act::Copy | Act::Hide => return,
+            Act::Rename => {
+                let name = row.map(|r| r.label).unwrap_or_default();
+                return self.set_menu(|m| m.typing = Some((Act::Rename, name)));
+            }
+            Act::Section(None) => return self.set_menu(|m| m.typing = Some((Act::Section(None), String::new()))),
+            Act::Section(Some(name)) => {
+                let leave = Marks::value(&self.sidebar.marks.sections, &id) == Some(name.as_str());
+                if leave { kept::set_value("sections", &id, None).map(|_| format!("out of {name}")) } else { self.into_section(&id, &name) }
+            }
+            Act::Pin | Act::Archive => {
+                if let Some(h) = self.head(&id) { self.set_apart_head(if act == Act::Pin { 'p' } else { 'a' }, h); }
+                let said = self.session.note.clone();
+                if act == Act::Pin && self.pinned.contains(&id) { self.unhide(&id).map(|()| said) } else { Ok(said) }
+            }
+            Act::Unhide => self.unhide(&id).map(|()| "back in the list".into()),
+            Act::Mute => {
+                let muted = self.sidebar.marks.muted.contains(&id);
+                kept::set("muted", &id, !muted).map(|_| (if muted { "unmuted" } else { "muted: no unread mark" }).into())
+            }
+            Act::HideUntil => {
+                let active = self.head(&id).map_or(0, |h| h.conv.active);
+                kept::hide(&id, active, self.waits(&id)).map(|()| "hidden until it replies".into())
+            }
+            Act::CopyText(text) => mallee::compose::copy(&text).map(|()| format!("copied {}", cut(&text, 40))),
+            Act::Stop => match &item {
+                Item::Agent(pane) => self.pane(pane).map(|p| sub::end(&sub::folder_of(&p), &p)).ok_or_else(|| "it has stopped already".into()),
+                _ => return,
+            },
+            Act::Delete => {
+                let Some(row) = row else { return };
+                match self.question(&item, row.label) {
+                    Ok(asking) => return self.set_menu(|m| m.asking = Some(asking)),
+                    Err(e) => Err(e),
+                }
+            }
+            Act::Sort(sort) => { options.sort = sort; close = false; options.keep().map(|()| String::new()) }
+            Act::Group(by) => { options.by_project = by; close = false; options.keep().map(|()| String::new()) }
+            Act::Logo => { options.logo = !options.logo; close = false; options.keep().map(|()| String::new()) }
+            Act::Time => { options.time = !options.time; close = false; options.keep().map(|()| String::new()) }
+            Act::SubCount => { options.sub_count = !options.sub_count; close = false; options.keep().map(|()| String::new()) }
+            Act::Place => {
+                options.place = match options.place { Place::Selected => Place::Every, Place::Every => Place::Never, Place::Never => Place::Selected };
+                close = false;
+                options.keep().map(|()| String::new())
+            }
+            Act::MarkRead => {
+                self.finished.clear();
+                self.keep_unread();
+                self.sidebar.returned.clear();
+                Ok("all read".into())
+            }
+        };
+        if close { self.sidebar.menu = None; }
+        self.session.note = match done { Ok(said) | Err(said) => said };
+        self.sidebar.marks = Marks::read();
+        self.session.dirty = true;
+    }
+
+    fn set_menu(&mut self, change: impl FnOnce(&mut Menu)) {
+        if let Some(m) = self.sidebar.menu.as_mut() { change(m); }
+        self.session.dirty = true;
+    }
+
+    /// Rename… or New section…, typed and ⏎.
+    fn named(&mut self, item: &Item, act: Act, text: &str) {
+        let done = match (&act, item) {
+            (Act::Rename, Item::Thread { id, .. }) => kept::set_value("names", id, Some(text)).map(|_| format!("renamed {text}")),
+            (Act::Rename, Item::Agent(pane)) => sub::rename(pane, text),
+            (Act::Section(None), Item::Thread { id, .. }) if !text.is_empty() => self.into_section(id, text),
+            _ => return,
+        };
+        self.session.note = match done { Ok(said) | Err(said) => said };
+        self.sidebar.marks = Marks::read();
+        self.session.dirty = true;
+    }
+
+    /// Back from For good or Until it replies.
+    fn unhide(&mut self, id: &str) -> Result<(), String> {
+        self.archived = kept::set("archived", id, false)?;
+        kept::set_value("hidden", id, None).map(drop)
+    }
+
+    /// Into a section, which a thread leaves Pinned or Hidden for.
+    fn into_section(&mut self, id: &str, name: &str) -> Result<String, String> {
+        kept::set_value("sections", id, Some(name))?;
+        self.unhide(id)?;
+        if self.pinned.iter().any(|p| p == id) { self.pinned = kept::set("pinned", id, false)?; }
+        Ok(format!("in {name}"))
+    }
+
+    /// Delete…'s question as things stand now, naming what it stops.
+    fn question(&mut self, item: &Item, label: String) -> Result<Asking, String> {
+        // Not the last poll's: a sub may have started since.
+        self.sidebar.panes = mux::try_all_panes()?;
+        let (subs, own) = running_under(&self.sidebar.panes, &self.session.target(), item);
+        // An agent that exited leaves its pane, with its subs still under it.
+        if own.as_ref().is_some_and(|p| p.alive.unwrap_or_else(|| mux::alive(&p.id))) {
+            return Err("its agent is running: stop it first".into());
+        }
+        if own.is_none() && self.transcript(item, None).is_none() { return Err("nothing to delete".into()); }
+        let names = subs.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ");
+        let stops = match subs.len() {
+            0 => String::new(),
+            1 => format!("\nStops 1 running sub ({names})"),
+            n => format!("\nStops {n} running subs ({names})"),
+        };
+        let said = format!("Delete “{}”?{stops}", cut(&label, 32));
+        Ok(Asking { label, said, subs, own })
+    }
+
+    /// The transcript of a thread, or of the agent in a pane.
+    fn transcript(&self, item: &Item, own: Option<&mux::Pane>) -> Option<ConversationHead> {
+        match item {
+            Item::Thread { id, .. } => self.head(id),
+            _ => own.and_then(|p| self.head(thread_in(p, &self.session.target()))),
+        }
+    }
+
+    /// Delete…, answered yes: its transcript kept aside, and only then what the question named stopped, so a
+    /// refused delete stops nothing.
+    fn delete_row(&mut self, item: Item, asked: Asking) {
+        let now = match self.question(&item, asked.label.clone()) {
+            Ok(now) => now,
+            Err(e) => return self.session.note = e,
+        };
+        if now.stops() != asked.stops() {
+            self.session.note = "what it runs has changed: look again".into();
+            self.sidebar.menu = Some(Menu { asking: Some(now), ..Menu::new(item) });
+            return;
+        }
+        let Asking { subs, own, .. } = now;
+        match self.transcript(&item, own.as_ref()) {
+            Some(h) => if let Err(e) = self.delete_thread(&h) { return self.session.note = e; }
+            None => self.session.note = "stopped".into(),
+        }
+        for p in &subs { sub::end(&sub::folder_of(p), p); }
+        if let Some(p) = &own {
+            if matches!(item, Item::Agent(_)) { sub::end(&sub::folder_of(p), p); } else { mux::close(&p.id); }
+        }
+        self.sidebar.panes.retain(|p| own.as_ref().is_none_or(|o| o.id != p.id) && !subs.iter().any(|s| s.id == p.id));
+    }
+
+    /// J or K: the thread (or section) under the cursor moved by hand, and the sort made Manual.
+    pub(super) fn move_by_hand(&mut self, rows: &[Row], at: usize, down: bool) {
+        let row = &rows[at];
+        // The next row at its depth, if it is one of its kind: a move never leaves its group.
+        let next = |want: fn(&Item) -> bool| {
+            let found = if down { (at + 1..rows.len()).find(|&i| rows[i].depth <= row.depth) } else { (0..at).rev().find(|&i| rows[i].depth <= row.depth) };
+            found.filter(|&i| rows[i].depth == row.depth && want(&rows[i].item)).map(|i| &rows[i].item)
+        };
+        // A section passes the threads between it and the next, within its project.
+        let section = |r: &&Row| matches!(r.item, Item::Section { .. });
+        let beside = if down { rows[at + 1..].iter().take_while(|r| r.depth > 0).find(section) }
+            else { rows[..at].iter().rev().take_while(|r| r.depth > 0).find(section) };
+        let done = match &row.item {
+            Item::Section { name, .. } => match beside.map(|r| &r.item) {
+                Some(Item::Section { name: other, .. }) => {
+                    let (a, b) = if down { (other, name) } else { (name, other) };
+                    kept::move_before("sections", a, b).map(drop)
+                }
+                _ => return,
+            },
+            Item::Thread { id, .. } if row.depth == 1 => {
+                let Some(Item::Thread { id: other, .. }) = next(|i| matches!(i, Item::Thread { .. })) else { return };
+                // The order as drawn, the two swapped, then the rest as they were kept.
+                let mut order: Vec<String> = rows.iter().filter(|r| r.depth == 1).filter_map(|r| match &r.item {
+                    Item::Thread { id, .. } => Some(id.clone()),
+                    _ => None,
+                }).collect();
+                let (i, j) = (order.iter().position(|x| x == id), order.iter().position(|x| x == other));
+                if let (Some(i), Some(j)) = (i, j) { order.swap(i, j); }
+                // Those folded away too, or they would lead as new threads do.
+                let mut rest: Vec<_> = self.session.heads.iter().chain(self.sidebar.history.values().flatten()).collect();
+                rest.sort_by_key(|h| Reverse(h.conv.active));
+                let mut seen: HashSet<String> = order.iter().cloned().collect();
+                order.extend(kept::ids("order").into_iter().chain(rest.into_iter().map(|h| h.id.clone())).filter(|x| seen.insert(x.clone())));
+                let mut options = ListOptions::read();
+                options.sort = Sort::Manual;
+                kept::keep_ids("order", &order).and_then(|()| options.keep())
+            }
+            _ => return,
+        };
+        if let Err(e) = done { self.session.note = e; }
+        self.sidebar.marks = Marks::read();
+    }
+}
+
+/// A sidebar menu, and its open submenu to the right of it, at row `y` beside the sidebar's edge
+/// (`side`: the edge's column, and whether the menu opens rightwards of it).
+pub(super) fn draw_menu(app: &App, frame: &mut Frame, side: (u16, bool), y: u16) {
+    let Some(menu) = &app.sidebar.menu else { return };
+    let area = frame.area();
+    let grey = Style::new().fg(Color::Indexed(245));
+    let bg = Style::new().bg(view::MENU_BG);
+    let options = menu.item == Item::Projects;
+    let lines = |entries: &[Entry], at: usize| -> Vec<Line<'static>> {
+        let checks = entries.iter().any(|e| e.check.is_some());
+        let label = entries.iter().map(|e| e.label.chars().count()).max().unwrap_or(0);
+        let right = entries.iter().map(|e| e.right.chars().count() + e.key.map_or(0, |_| 2)).max().unwrap_or(0);
+        let width = 2 + usize::from(checks) * 2 + label + 3 + right + 1;
+        entries.iter().enumerate().map(|(i, e)| {
+            if e.act == Act::Header && e.label.is_empty() { return Line::styled("─".repeat(width), grey); }
+            if e.act == Act::Header { return Line::styled(format!(" {}", e.label), grey.bold()); }
+            let mut l = Line::raw(" ");
+            if checks { l.push_span(Span::styled(if e.check == Some(true) { "✓ " } else { "  " }, home_key())); }
+            let style = if matches!(e.act, Act::Delete) { Style::new().fg(Color::Red) } else { HOME_TEXT };
+            l.push_span(Span::styled(e.label.clone(), if i == at { style.bold() } else { style }));
+            let tail = [e.key.map(String::from).unwrap_or_default(), e.right.clone()].into_iter()
+                .filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ");
+            l.push_span(Span::raw(" ".repeat(width.saturating_sub(l.width() + tail.chars().count() + 1))));
+            l.push_span(Span::styled(tail, grey));
+            if i == at { l = l.style(Style::new().bg(view::HOME_SELECTED)); }
+            l
+        }).collect()
+    };
+    let level = menu.sub.as_ref().map(|(act, _)| act);
+    let main = app.entries(&menu.item, None);
+    let mut first = lines(&main, menu.at);
+    if options {
+        let key = app.keys.sidebar.hint(&app.keys, KeyCode::Char('o'), "");
+        let or = if key.is_empty() { "esc closes" } else { " or esc closes" };
+        first.push(Line::from(vec![Span::raw(" "), Span::styled(key, home_key()), Span::styled(or, grey)]));
+    }
+    let mut boxes = vec![(false, first, menu.at)];
+    // A name being typed takes the submenu's place.
+    if let Some(act) = level.filter(|_| menu.typing.is_none()) {
+        let at = menu.sub.as_ref().map_or(0, |(_, at)| *at);
+        boxes.push((true, lines(&app.entries(&menu.item, Some(act)), at), at));
+    }
+    if let Some((act, text)) = &menu.typing {
+        let ask = if *act == Act::Rename { "Name" } else { "New section" };
+        boxes.push((true, vec![Line::from(vec![Span::styled(format!(" {ask}: "), grey), Span::styled(format!("{text}▏"), HOME_TEXT),
+            Span::styled("  ⏎ keep · esc", grey)])], 0));
+    }
+    if let Some(ask) = &menu.asking {
+        let mut said: Vec<_> = ask.said.lines().flat_map(|l| view::wrap(l, area.width.saturating_sub(4) as usize)).map(|l| Line::styled(format!(" {l} "), HOME_TEXT)).collect();
+        said.push(Line::from(vec![Span::raw(" "), Span::styled("⏎", home_key()), Span::styled(" delete · ", grey), Span::styled("esc", home_key()), Span::styled(" keep it", grey)]));
+        boxes = vec![(false, said, 0)];
+    }
+    let (edge, rightwards) = side;
+    let wide = |lines: &[Line]| (lines.iter().map(Line::width).max().unwrap_or(0) as u16 + 2).min(area.width);
+    // Room for the submenu too, so on a narrow screen it never covers its menu.
+    let all: u16 = boxes.iter().map(|(_, lines, _)| wide(lines)).sum();
+    let mut x = if rightwards { edge.min(area.width.saturating_sub(all)) } else { edge.max(all.min(area.width)) };
+    let mut top = y;
+    for (sub, lines, at) in boxes {
+        let w = wide(&lines);
+        let h = (lines.len() as u16 + 2).min(area.height);
+        // On a short screen the menu scrolls to its cursor.
+        let room = h.saturating_sub(2) as usize;
+        let skip = (at + 1).saturating_sub(room);
+        let left = if rightwards { x.min(area.width.saturating_sub(w)) } else { x.saturating_sub(w) };
+        let at_y = top.min(area.height.saturating_sub(h));
+        let rect = Rect { x: left, y: at_y, width: w.min(area.width), height: h };
+        app.hits.borrow_mut().retain(|(r, _)| !rect.intersects(*r));
+        frame.render_widget(ratatui::widgets::Clear, rect);
+        frame.render_widget(ratatui::widgets::Block::bordered().border_type(ratatui::widgets::BorderType::Rounded).border_style(grey).style(bg), rect);
+        for (i, line) in lines.into_iter().enumerate().skip(skip).take(room) {
+            let ly = at_y + 1 + (i - skip) as u16;
+            put(frame, left + 1, ly, w - 2, line);
+            hit(app, left + 1, ly, w - 2, 1, Hit::SideMenu(sub, i));
+        }
+        // The submenu opens beside its entry.
+        let open = if menu.sub.is_some() { menu.at } else { 0 };
+        top = at_y + 1 + open.saturating_sub(skip) as u16;
+        x = if rightwards { left + w } else { left };
+    }
+}

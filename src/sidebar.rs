@@ -1,8 +1,12 @@
 //! One tree of conversations. A checkout is a destination, never a thread's parent.
 use crate::{mux, types::ConversationHead};
+use mallee::kept::{self, ListOptions, Place, Sort};
 use mallee::sub;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
+
+mod menu;
+use menu::{Menu, draw_menu};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Item {
@@ -16,6 +20,12 @@ pub enum Item {
     Remote { target: String, pane: String },
     Earlier(String),
     Other(String),
+    /// A grey label over a group: Pinned, Today, Yesterday.
+    Label,
+    /// One of your sections, in a project ("" when the list holds every project's).
+    Section { project: String, name: String },
+    /// The threads hidden until they reply, in a project.
+    Hidden(String),
     Checkout(String),
     AllTrees,
     Archived,
@@ -40,12 +50,18 @@ pub struct Row {
     pub subtitle: Option<String>,
     pub open: Option<bool>,
     pub count: Option<usize>,
+    /// No unread bold; the selected row's place says so.
+    pub muted: bool,
+    /// Grey words at the row's right: `until reply`, its project, how long ago.
+    pub aside: Option<String>,
+    /// Hidden until it replies: drawn dim.
+    pub quiet: bool,
 }
 
 impl Row {
     pub fn new(item: Item, label: impl Into<String>) -> Self {
         Self { item, label: label.into(), depth: 0, sub: false, agent: None, glyph: None, unread: false,
-            selected: false, subtitle: None, open: None, count: None }
+            selected: false, subtitle: None, open: None, count: None, muted: false, aside: None, quiet: false }
     }
 
     fn urgency(&self) -> Option<sub::State> {
@@ -76,11 +92,17 @@ pub struct Thread {
     pub pinned: bool,
     pub running: bool,
     pub children: Vec<Thread>,
+    /// Your section: where it comes in the sections' hand order, and its name.
+    pub section: Option<(usize, String)>,
+    /// Hidden until it replies.
+    pub hidden: bool,
+    /// Where the list options put it among its siblings, higher first; else by last activity.
+    pub order: Option<i64>,
 }
 
 impl Thread {
     pub fn new(row: Row) -> Self {
-        Self { row, active: None, pinned: false, running: false, children: vec![] }
+        Self { row, active: None, pinned: false, running: false, children: vec![], section: None, hidden: false, order: None }
     }
 
     pub fn history(h: &ConversationHead, pinned: bool) -> Self {
@@ -88,7 +110,7 @@ impl Thread {
         let mut row = Row::new(Item::Thread { id: h.id.clone(), path: h.cwd.clone() }, title);
         row.agent = Some(h.agent.clone());
         row.glyph = Some(sub::State::word(h.activity).unwrap_or(sub::State::Done));
-        Self { row, active: Some(h.conv.active), pinned, running: h.running, children: vec![] }
+        Self { active: Some(h.conv.active), pinned, running: h.running, ..Self::new(row) }
     }
 
     /// A live sub can have a transcript of its own. It still belongs under its parent.
@@ -110,10 +132,21 @@ impl Thread {
         thread
     }
 
+    fn id(&self) -> Option<&str> {
+        match &self.row.item { Item::Thread { id, .. } => Some(id), _ => None }
+    }
+
     fn keep(&self) -> bool {
         self.pinned || self.running || self.row.selected
             || matches!(self.row.glyph, Some(sub::State::Waiting | sub::State::Working))
             || self.children.iter().any(Self::keep)
+    }
+
+    fn find(&mut self, id: &str) -> Option<&mut Thread> {
+        if matches!(&self.row.item, Item::Thread { id: key, .. } if key == id) {
+            return Some(self);
+        }
+        self.children.iter_mut().find_map(|t| t.find(id))
     }
 
     fn urgency(&self) -> Option<sub::State> {
@@ -164,36 +197,88 @@ pub struct Project {
 }
 
 impl Project {
-    fn emit(mut self, rows: &mut Vec<Row>, selected: bool, here: &str, now: i64, folds: &Folds) {
-        let name = self.path.rsplit('/').next().unwrap_or(&self.path);
-        let mut row = Row::new(Item::Project(self.path.clone()), name);
-        let open = folds.open(&row.item, selected);
-        row.open = Some(open);
-        if !selected || !open {
-            row.count = Some(self.threads.len());
-            row.glyph = self.threads.iter().filter_map(Thread::urgency)
-                .chain(self.extra.iter().filter_map(Row::urgency)).max();
+    /// Pinned, your sections, the days, Earlier ›, other checkouts, Hidden ›, then New thread. `grouped`
+    /// is false for the one list of every project's threads: no project row, no other checkouts.
+    fn emit(mut self, rows: &mut Vec<Row>, selected: bool, here: &str, now: i64, folds: &Folds, grouped: bool) {
+        if grouped {
+            let name = self.path.rsplit('/').next().unwrap_or(&self.path);
+            let mut row = Row::new(Item::Project(self.path.clone()), name);
+            let open = folds.open(&row.item, selected);
+            row.open = Some(open);
+            if !selected || !open {
+                row.count = Some(self.threads.len());
+                row.glyph = self.threads.iter().filter_map(Thread::urgency)
+                    .chain(self.extra.iter().filter_map(Row::urgency)).max();
+            }
+            rows.push(row);
+            if !open { return; }
         }
-        rows.push(row);
-        if !open { return; }
 
-        self.threads.sort_by_key(|t| (!t.pinned, Reverse(t.active)));
-        let mut earlier = Vec::new();
-        let mut other = Vec::new();
+        self.threads.sort_by_key(|t| Reverse(t.order.or(t.active)));
+        let (mut pinned, mut days, mut earlier, mut other, mut hidden) = (vec![], vec![], vec![], vec![], vec![]);
+        let mut sections: Vec<((usize, String), Vec<Thread>)> = vec![];
         // The first two days fit inline, up to eight quiet roots. Live branches don't use that budget.
         let mut quiet = 0;
-        for thread in self.threads {
+        for mut thread in self.threads {
+            if thread.hidden {
+                if thread.urgency() != Some(sub::State::Waiting) { hidden.push(thread); continue; }
+                // A sub that asks brings its hidden parent back too, unread as when it replies itself.
+                thread.row.unread |= !thread.row.selected && !thread.row.muted;
+            }
+            if thread.pinned { pinned.push(thread); continue; }
+            if let Some(section) = &thread.section {
+                match sections.iter_mut().find(|(s, _)| s == section) {
+                    Some((_, threads)) => threads.push(thread),
+                    None => sections.push((section.clone(), vec![thread])),
+                }
+                continue;
+            }
             if !thread.keep() {
-                if let Item::Thread { path, .. } = &thread.row.item && path != &self.path && path != here {
+                if let Item::Thread { path, .. } = &thread.row.item && grouped && path != &self.path && path != here {
                     other.push(thread);
                     continue;
                 }
-                quiet += 1;
-                if quiet > 8 || thread.active.is_none_or(|at| at <= now - 2 * 86400) {
+                // Only a thread the days would show takes one of their places.
+                let recent = thread.active.is_some_and(|at| at > now - 2 * 86400);
+                quiet += usize::from(recent);
+                if !recent || quiet > 8 {
                     earlier.push(thread);
                     continue;
                 }
             }
+            days.push(thread);
+        }
+        sections.sort_by_key(|((at, _), _)| *at);
+        let label = |rows: &mut Vec<Row>, name: &str| {
+            let mut row = Row::new(Item::Label, name);
+            row.depth = 1;
+            rows.push(row);
+        };
+        // Day labels only part the days from what leads them.
+        let labelled = !pinned.is_empty() || !sections.is_empty();
+        if !pinned.is_empty() { label(rows, "Pinned"); }
+        for thread in pinned { thread.emit(rows, 1, folds); }
+        let project = if grouped { self.path.clone() } else { String::new() };
+        for ((_, name), threads) in sections {
+            let mut row = Row::new(Item::Section { project: project.clone(), name: name.clone() }, name);
+            let open = folds.open(&row.item, true);
+            row.open = Some(open);
+            row.depth = 1;
+            if !open {
+                row.count = Some(threads.len());
+                row.glyph = threads.iter().filter_map(Thread::urgency).max();
+            }
+            rows.push(row);
+            if open { for thread in threads { thread.emit(rows, 1, folds); } }
+        }
+        let today = |t: &Thread| t.keep() || t.active.is_some_and(|at| at > now - 86400);
+        // Each day once, whatever the sort; within it, the sort's order.
+        if labelled { days.sort_by_key(|t| !today(t)); }
+        let mut day = "";
+        for thread in days {
+            let this = if today(&thread) { "Today" } else { "Yesterday" };
+            if labelled && this != day { label(rows, this); }
+            day = this;
             thread.emit(rows, 1, folds);
         }
         let mut group = |item, label: String, threads: Vec<Thread>, links: Vec<Row>| {
@@ -214,13 +299,25 @@ impl Project {
             .chain(other.iter().filter_map(|t| match &t.row.item { Item::Thread { path, .. } => Some(path), _ => None }))
             .collect::<HashSet<_>>().len();
         let suffix = if n == 1 { "" } else { "s" };
-        group(Item::Other(self.path), format!("{n} other checkout{suffix}"), other, self.checkouts);
+        group(Item::Other(self.path.clone()), format!("{n} other checkout{suffix}"), other, self.checkouts);
+        for t in &mut hidden {
+            t.row.quiet = true;
+            t.row.aside = Some("until reply".into());
+        }
+        group(Item::Hidden(self.path), "Hidden".into(), hidden, vec![]);
         if selected { self.extra.push(Row::new(Item::New, "New thread")); }
         for mut row in self.extra {
             row.depth = 1;
             rows.push(row);
         }
     }
+}
+
+/// When a thread began: its transcript's birth, else its last activity.
+fn born(h: &ConversationHead) -> Option<i64> {
+    let at = std::fs::metadata(&h.conv.file).and_then(|m| m.created()).ok()
+        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64);
+    at.or(Some(h.conv.active))
 }
 
 /// An agent without a transcript yet belongs to the project its folder is in, else the first.
@@ -237,7 +334,17 @@ fn remote_home(projects: &[Project], path: &str) -> Option<usize> {
     projects.iter().position(|p| p.path.rsplit('/').next() == Some(repo))
 }
 
-pub fn rows(koala: Thread, projects: Vec<Project>, here: &str, now: i64, folds: &Folds) -> Vec<Row> {
+/// How long ago, in a few cells: "now", "8m", "5h", "2d".
+fn ago(at: i64, now: i64) -> String {
+    match (now - at).max(0) {
+        s if s < 60 => "now".into(),
+        s if s < 3600 => format!("{}m", s / 60),
+        s if s < 86_400 => format!("{}h", s / 3600),
+        s => format!("{}d", s / 86_400),
+    }
+}
+
+pub fn rows(koala: Thread, mut projects: Vec<Project>, here: &str, now: i64, folds: &Folds, options: &ListOptions) -> Vec<Row> {
     let mut inbox = Row::new(Item::Inbox, "Inbox");
     if koala.urgency() == Some(sub::State::Waiting)
         || projects.iter().flat_map(|p| &p.threads).any(|t| t.urgency() == Some(sub::State::Waiting))
@@ -246,9 +353,31 @@ pub fn rows(koala: Thread, projects: Vec<Project>, here: &str, now: i64, folds: 
     }
     let mut rows = vec![Row::new(Item::Search, "Search"), inbox];
     koala.emit(&mut rows, 0, folds);
-    rows.push(Row::new(Item::Projects, "Projects"));
-    for (i, project) in projects.into_iter().enumerate() {
-        project.emit(&mut rows, i == 0, here, now, folds);
+    for p in &mut projects {
+        let name = p.path.rsplit('/').next().unwrap_or(&p.path).to_owned();
+        for t in &mut p.threads {
+            let words = [(!options.by_project).then(|| name.clone()), t.active.filter(|_| options.time).map(|at| ago(at, now))];
+            let words: Vec<_> = words.into_iter().flatten().collect();
+            t.row.aside = (!words.is_empty()).then(|| words.join(" · "));
+        }
+    }
+    if options.by_project {
+        rows.push(Row::new(Item::Projects, "Projects"));
+        for (i, project) in projects.into_iter().enumerate() {
+            project.emit(&mut rows, i == 0, here, now, folds, true);
+        }
+    } else {
+        rows.push(Row::new(Item::Projects, "Threads"));
+        let mut all = projects.into_iter();
+        let mut one = all.next().unwrap_or_default();
+        for p in all { one.threads.extend(p.threads); }
+        one.checkouts.clear();
+        one.emit(&mut rows, true, here, now, folds, false);
+    }
+    for row in &mut rows {
+        let thread = matches!(row.item, Item::Koala | Item::Thread { .. } | Item::Agent(_) | Item::Remote { .. });
+        if thread && !options.logo { row.agent = None; }
+        if thread && !options.sub_count { row.count = None; }
     }
     rows.extend([Row::new(Item::Notes, "Notes"), Row::new(Item::Designs, "Designs"), Row::new(Item::Machines, "Machines")]);
     rows
@@ -258,8 +387,90 @@ use crate::{App, config_file, grid, inbox_key, now, places, projects, tmux, view
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+/// What this machine keeps about threads beside pinned and archived (the app holds those), as
+/// `mallee::kept` reads it: read again on each poll and after each change.
+#[derive(Default, PartialEq)]
+pub(super) struct Marks {
+    muted: Vec<String>,
+    sections: Vec<(String, String)>,
+    hidden: Vec<(String, String)>,
+    names: Vec<(String, String)>,
+    /// Manual order, first on top.
+    order: Vec<String>,
+    pub(super) options: ListOptions,
+}
+
+impl Marks {
+    pub(super) fn read() -> Self {
+        Self {
+            muted: kept::ids("muted"),
+            sections: kept::values("sections"),
+            hidden: kept::values("hidden"),
+            names: kept::values("names"),
+            order: kept::ids("order"),
+            options: ListOptions::read(),
+        }
+    }
+
+    fn value<'a>(list: &'a [(String, String)], id: &str) -> Option<&'a str> {
+        list.iter().find(|(i, _)| i == id).map(|(_, v)| v.as_str())
+    }
+
+    /// A root thread as you set it apart: its name, mute, section, hidden until it replies, its
+    /// place in the list options' sort. `started` is asked only when that sort wants it.
+    fn mark(&self, t: &mut Thread, returned: &HashSet<String>, started: impl FnOnce() -> Option<i64>) {
+        let Item::Thread { id, .. } = &t.row.item else { return };
+        let id = id.clone();
+        if let Some(name) = Self::value(&self.names, &id) { t.row.label = name.into(); }
+        t.row.muted = self.muted.contains(&id);
+        let is = |state| t.row.glyph == Some(state);
+        t.hidden = kept::still_hidden(&self.hidden, &id, t.active.unwrap_or(0), is(sub::State::Working), is(sub::State::Waiting));
+        // Back from Hidden by itself: unread until it is opened.
+        t.row.unread |= !t.hidden && !t.row.selected && (Self::value(&self.hidden, &id).is_some() || returned.contains(&id));
+        t.row.unread &= !t.row.muted;
+        t.section = Self::value(&self.sections, &id)
+            .and_then(|name| self.sections.iter().position(|(_, n)| n == name).map(|at| (at, name.to_owned())));
+        t.order = match self.options.sort {
+            Sort::Activity => None,
+            Sort::Started => started(),
+            // ponytail: threads not yet ordered by hand lead, newest first, as a new thread would.
+            Sort::Manual => self.order.iter().position(|i| *i == id).map(|at| -(at as i64)),
+        };
+    }
+}
+
+/// The thread a pane runs: the one in hand as this session knows it, even before the agent says so.
+fn thread_in<'a>(p: &'a mux::Pane, target: &'a mallee::session::Target) -> &'a str {
+    if p.id == target.pane && !target.conversation.is_empty() { &target.conversation }
+    else if p.agent_session.is_empty() { &p.conv } else { &p.agent_session }
+}
+
+/// The live subs under a thread or a sub (and the pane it runs in, if it does).
+fn running_under(panes: &[mux::Pane], target: &mallee::session::Target, item: &Item) -> (Vec<mux::Pane>, Option<mux::Pane>) {
+    let own = panes.iter().find(|p| match item {
+        Item::Thread { id, .. } => thread_in(p, target) == id,
+        Item::Agent(pane) => p.id == *pane,
+        _ => false,
+    });
+    let mut subs: Vec<mux::Pane> = vec![];
+    let mut parents: Vec<&str> = own.iter().map(|p| p.id.as_str()).collect();
+    while let Some(parent) = parents.pop() {
+        for p in panes.iter().filter(|p| p.parent == parent) {
+            // A pane labelled its own ancestor is no reason to go round.
+            if own.is_some_and(|o| o.id == p.id) || subs.iter().any(|s| s.id == p.id) { continue; }
+            subs.push(p.clone());
+            parents.push(&p.id);
+        }
+    }
+    (subs, own.cloned())
+}
+
 #[derive(Default)]
 pub(super) struct State {
+    pub(super) marks: Marks,
+    pub(super) menu: Option<Menu>,
+    /// Back from Hidden by themselves, and not opened since.
+    returned: HashSet<String>,
     folds: Folds,
     drawn: Vec<Row>,
     start: usize,
@@ -295,8 +506,17 @@ impl App {
         }
         if state.reading.is_none() && state.polled.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
             state.polled = Some(Instant::now());
+            // Another mallee, or the desktop, may have set a thread apart since.
+            let marks = Marks::read();
+            let (pinned, archived) = (kept::ids("pinned"), kept::ids("archived"));
+            if marks != state.marks || pinned != self.pinned || archived != self.archived {
+                (state.marks, self.pinned, self.archived) = (marks, pinned, archived);
+                self.session.dirty = true;
+            }
             state.reading = Some(std::thread::spawn(mux::all_panes));
+            self.take_back_hidden();
         }
+        let state = &mut self.sidebar;
         if let Some(rx) = &state.loading {
             loop {
                 match rx.try_recv() {
@@ -323,6 +543,29 @@ impl App {
         }
     }
 
+    /// Hidden threads that replied or asked come off the list kept, so their next turn doesn't hide them again.
+    fn take_back_hidden(&mut self) {
+        if self.sidebar.marks.hidden.is_empty() { return; }
+        let (_, projects) = self.left_tree();
+        let back: Vec<_> = projects.iter().flat_map(|p| &p.threads).filter(|t| !t.hidden || t.urgency() == Some(sub::State::Waiting))
+            .filter_map(|t| Some((t.id()?.to_owned(), t.row.selected)))
+            .filter(|(id, _)| Marks::value(&self.sidebar.marks.hidden, id).is_some()).collect();
+        for (id, selected) in back {
+            match kept::set_value("hidden", &id, None) {
+                Ok(left) => self.sidebar.marks.hidden = left,
+                Err(e) => { self.session.note = e; continue; }
+            }
+            if !selected { self.sidebar.returned.insert(id); }
+            self.session.dirty = true;
+        }
+    }
+
+    /// Whether a thread, or anything under it, waits on you.
+    fn waits(&self, id: &str) -> bool {
+        self.left_tree().1.iter_mut().flat_map(|p| &mut p.threads).find_map(|t| t.find(id))
+            .is_some_and(|t| t.urgency() == Some(sub::State::Waiting))
+    }
+
     fn selected_agent(&self, row: &mut Row, path: &str, pane: Option<&mux::Pane>) {
         let session = &self.session;
         row.selected = true;
@@ -344,7 +587,8 @@ impl App {
         row.subtitle = Some(format!("{name} · {host}"));
     }
 
-    fn left_rows(&self) -> Vec<Row> {
+    /// koala, and each project's threads with their subs under them.
+    fn left_tree(&self) -> (Thread, Vec<Project>) {
         let here = self.checkout().to_string_lossy();
         let target = self.session.target();
         let state = &self.sidebar;
@@ -394,9 +638,7 @@ impl App {
         let mut selected = false;
         for p in &state.panes {
             let current = p.id == target.pane;
-            let id = if current && !target.conversation.is_empty() { &target.conversation }
-                else if p.agent_session.is_empty() { &p.conv } else { &p.agent_session };
-            let history = heads.remove(&(p.agent.as_str(), id.as_str()));
+            let history = heads.remove(&(p.agent.as_str(), thread_in(p, &target)));
             let source = history.map(|(i, h)| (i, h.cwd.as_str())).or_else(|| spaces.get(&p.session).copied());
             let mut t = Thread::live(p, history.map(|(_, h)| Thread::history(h, self.pinned.contains(&h.id))));
             let path = if !p.worktree.is_empty() { &p.worktree } else { source.map_or(&*here, |(_, path)| path) };
@@ -412,6 +654,7 @@ impl App {
                 self.selected_agent(&mut t.row, path, Some(p));
                 selected = true;
             }
+            state.marks.mark(&mut t, &state.returned, || p.since.map(|at| at as i64).or_else(|| history.and_then(|(_, h)| born(h))));
             if p.parent.is_empty() && p.session == koala_space {
                 t.row.item = Item::Koala;
                 t.row.label = "koala".into();
@@ -437,6 +680,7 @@ impl App {
                 self.selected_agent(&mut t.row, &h.cwd, None);
                 selected = true;
             }
+            state.marks.mark(&mut t, &state.returned, || born(h));
             projects[i].threads.push(t);
         }
         let project = &mut projects[0];
@@ -447,7 +691,7 @@ impl App {
                 koala.row.label = "koala".into();
                 koala.row.subtitle = None;
             } else {
-                let mut row = Row::new(Item::Agent(target.pane), &self.session.agent);
+                let mut row = Row::new(Item::Agent(target.pane.clone()), &self.session.agent);
                 row.agent = Some(self.session.agent.clone());
                 self.selected_agent(&mut row, &here, None);
                 let mut t = Thread::new(row);
@@ -464,7 +708,24 @@ impl App {
             project.extra.extend(self.host_panes().into_iter().map(|(id, name)| Row::new(Item::Pane(id), name)));
             self.remote_threads(&mut projects);
         }
-        rows(koala, projects, focus.unwrap_or(&here), now(), &state.folds)
+        (koala, projects)
+    }
+
+    fn left_rows(&self) -> Vec<Row> {
+        let (koala, projects) = self.left_tree();
+        let here = self.checkout().to_string_lossy();
+        let options = &self.sidebar.marks.options;
+        let mut rows = rows(koala, projects, self.only_tree.as_deref().unwrap_or(&here), now(), &self.sidebar.folds, options);
+        for row in &mut rows {
+            match (options.place, &row.item) {
+                (Place::Never, _) => row.subtitle = None,
+                (Place::Every, Item::Thread { path, .. }) if row.subtitle.is_none() => {
+                    row.subtitle = Some(format!("{} · {}", path.rsplit('/').next().unwrap_or(path), places::this_host()));
+                }
+                _ => {}
+            }
+        }
+        rows
     }
 
     fn remote_threads(&self, projects: &mut [Project]) {
@@ -534,11 +795,14 @@ impl App {
         let _ = self.refresh_projects.send(());
         let rows = self.left_rows();
         self.left_at = rows.iter().find(|r| r.selected).or_else(|| rows.iter().find(|r| matches!(r.item, Item::Project(_))))
+            .or_else(|| rows.iter().find(|r| r.item == Item::Koala))
             .map(|r| r.item.clone());
         self.session.dirty = true;
     }
 
     pub(super) fn scroll_left(&mut self, i: usize, key: KeyCode) {
+        // An open menu is about the row it was opened on.
+        if self.sidebar.menu.is_some() { return; }
         if self.left_at.is_none() { self.left_at = self.sidebar.drawn.get(i).map(|r| r.item.clone()); }
         self.left_key(key.into());
     }
@@ -567,7 +831,7 @@ impl App {
         let row = &rows[at];
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let plain = key.modifiers.is_empty();
-        let pickable = |r: &&Row| r.item != Item::Projects;
+        let pickable = |r: &&Row| !matches!(r.item, Item::Projects | Item::Label);
         // Plain keys arrive as their keys.toml action (j as Down); only modified keys arrive as typed.
         match key.code {
             KeyCode::Char('f') if plain => self.focus_tree(),
@@ -603,13 +867,13 @@ impl App {
             KeyCode::Enter if plain => self.left_do(row.clone()),
             KeyCode::Char('q') if plain => self.toggle_left(),
             KeyCode::Esc if plain => self.left_at = None,
+            KeyCode::Char('.') if plain => self.open_menu(row.item.clone()),
+            KeyCode::Char('o') if plain => self.open_menu(Item::Projects),
+            KeyCode::Char(c @ ('J' | 'K')) if plain => self.move_by_hand(&rows, at, c == 'J'),
             KeyCode::Char('h') if key.modifiers.contains(KeyModifiers::ALT) => self.open_archived(),
             KeyCode::Char(c @ ('p' | 'a' | 'x')) if key.modifiers.contains(KeyModifiers::ALT) || c == 'a' && plain => {
                 if let Item::Thread { id, .. } = &row.item {
-                    // Threads of other projects are not in this session's timeline: find them in theirs.
-                    let head = self.session.heads.iter().chain(self.sidebar.history.values().flatten())
-                        .find(|h| &h.id == id).cloned();
-                    if let Some(h) = head { self.set_apart_head(c, h); }
+                    if let Some(h) = self.head(id) { self.set_apart_head(c, h); }
                     let next = self.left_rows();
                     if !next.iter().any(|r| r.item == row.item) {
                         self.left_at = next.get(at).or_else(|| next.last()).map(|r| r.item.clone());
@@ -630,14 +894,16 @@ impl App {
 
     fn left_do(&mut self, row: Row) {
         let focused = self.left_at.take().is_some();
+        if let Item::Thread { id, .. } = &row.item { self.sidebar.returned.remove(id); }
         match row.item {
             Item::Search => self.open_palette(),
             Item::Inbox => self.toggle_dash(),
             Item::Koala if self.is_koala() => self.to_tab(0),
             Item::Koala => self.koala_agent(),
-            Item::Projects => {}
+            Item::Projects => self.open_menu(Item::Projects),
+            Item::Label => {}
             Item::Project(ref path) if *path != self.sidebar_root() || self.is_koala() => self.switch_checkout(path.into()),
-            Item::Project(_) | Item::Earlier(_) | Item::Other(_) => {
+            Item::Project(_) | Item::Earlier(_) | Item::Other(_) | Item::Section { .. } | Item::Hidden(_) => {
                 self.sidebar.folds.set(row.item.clone(), row.open != Some(true));
                 if focused { self.left_at = Some(row.item); }
             }
@@ -683,6 +949,7 @@ impl App {
         self.session.dirty = true;
     }
 }
+
 
 use crate::Hit;
 use ratatui::{Frame, layout::Rect, style::{Color, Style}, text::{Line, Span}};
@@ -738,7 +1005,8 @@ impl Row {
         match self.item {
             Item::Thread { .. } | Item::Agent(_) | Item::Remote { .. } => grid::TITLE + self.deeper(),
             Item::Checkout(_) => grid::LOGO + self.deeper() + 2,
-            Item::Earlier(_) | Item::Other(_) | Item::New | Item::Archived | Item::AllTrees | Item::Pane(_) => grid::LOGO,
+            Item::Earlier(_) | Item::Other(_) | Item::Hidden(_) | Item::Label | Item::Section { .. }
+                | Item::New | Item::Archived | Item::AllTrees | Item::Pane(_) => grid::LOGO,
             _ => grid::NAME,
         }
     }
@@ -751,15 +1019,21 @@ impl Row {
 
     fn line(&self, width: usize, cursor: bool, search: &str) -> Line<'static> {
         let dim = Style::new().fg(Color::Indexed(245));
-        let group = matches!(self.item, Item::Earlier(_) | Item::Other(_));
+        let group = matches!(self.item, Item::Earlier(_) | Item::Other(_) | Item::Hidden(_));
+        let section = matches!(self.item, Item::Section { .. });
         let thread = matches!(self.item, Item::Thread { .. } | Item::Agent(_) | Item::Remote { .. });
         let name_at = self.name_in(width);
         let shift = (self.name_at() as usize).saturating_sub(name_at);
 
         let mut right = Line::default();
-        if let Some(n) = self.count { right.push_span(Span::styled(format!(" {n}"), dim)); }
+        if let Some(aside) = &self.aside { right.push_span(Span::styled(format!(" {aside}"), dim)); }
+        if let Some(n) = self.count.filter(|_| !section) { right.push_span(Span::styled(format!(" {n}"), dim)); }
         if !thread && let Some(glyph) = self.glyph { right.extend([Span::raw(" "), state_mark(glyph)]); }
         if group { right.push_span(Span::styled(if self.open == Some(true) { " ▾" } else { " ›" }, dim)); }
+        if section {
+            let fold = if self.open == Some(false) { format!(" ▸ {}", self.count.unwrap_or(0)) } else { " ▾".into() };
+            right.push_span(Span::styled(fold, dim));
+        }
         if self.item == Item::Search { right.push_span(Span::styled(format!(" {search}"), dim)); }
         // every checkout listed is on this machine: its name has the room first ("this computer" is long)
         let host = Span::styled(format!(" {}", places::this_host()), dim);
@@ -801,7 +1075,7 @@ impl Row {
             _ => {}
         }
         let style = if self.selected || self.unread { HOME_TEXT.bold() }
-            else if group || matches!(self.item, Item::New | Item::Checkout(_) | Item::Archived) { dim }
+            else if group || section || self.quiet || matches!(self.item, Item::New | Item::Checkout(_) | Item::Archived | Item::Label) { dim }
             else if matches!(self.item, Item::Project(_)) { HOME_TEXT.bold() }
             else if matches!(self.glyph, Some(sub::State::Done | sub::State::Idle)) { HOME_META } else { HOME_TEXT };
         let cells = width.saturating_sub(name_at + right.width());
@@ -862,6 +1136,8 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
         put(frame, x, end, w, rule());
     }
     let mut y = top;
+    // Where each drawn row landed, for a menu to open beside it.
+    let mut ys = vec![];
     for (i, row) in rows.iter().enumerate().skip(start) {
         if i >= footer {
             y = bottom - (rows.len() - i) as u16;
@@ -869,7 +1145,15 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
         if row.item == Item::Projects {
             if i > start { y += gap as u16; }
             if y >= end { continue; }
-            put(frame, x, y, w, Line::styled(format!("{}PROJECTS", " ".repeat(grid::ICON as usize)), Style::new().fg(Color::Indexed(245)).bold()));
+            let grey = Style::new().fg(Color::Indexed(245));
+            // ≡ the list options: teal when one isn't the default, or while they are open.
+            let set = app.sidebar.marks.options != ListOptions::default() || app.sidebar.menu.as_ref().is_some_and(|m| m.item == Item::Projects);
+            let title = format!("{}{}", " ".repeat(grid::ICON as usize), row.label.to_uppercase());
+            let pad = (w as usize).saturating_sub(title.chars().count() + 2);
+            put(frame, x, y, w, Line::from(vec![Span::styled(title, grey.bold()), Span::raw(" ".repeat(pad)),
+                Span::styled("≡", if set { home_key() } else { grey })]));
+            hit(app, x, y, w, 1, Hit::Left(i));
+            ys.push((i, y));
             y += 1;
             continue;
         }
@@ -885,13 +1169,16 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
             let name_at = row.name_in(w as usize);
             let cells = (w as usize).saturating_sub(name_at + 1);
             // no room for both: the branch, without the machine
-            let place = if Span::raw(place).width() > cells { place.rsplit_once(" · ").map_or(place.as_str(), |(name, _)| name) } else { place };
+            let muted = if row.muted { " · muted" } else { "" };
+            let place = if Span::raw(place).width() + Span::raw(muted).width() > cells { place.rsplit_once(" · ").map_or(place.as_str(), |(name, _)| name) } else { place };
+            let place = format!("{place}{muted}");
             put(frame, x, y + 1, w, Line::from(vec![
                 Span::styled("▌", home_key()), Span::raw(" ".repeat(name_at - 1)),
-                Span::styled(view::middle(place, cells), HOME_META),
+                Span::styled(view::middle(&place, cells), HOME_META),
             ]));
         }
         hit(app, x, y, w, h, Hit::Left(i));
+        ys.push((i, y));
         y += h;
     }
     app.sidebar.drawn = rows;
@@ -907,18 +1194,27 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
     let focus = local('f', "focus");
     let close = local('q', "hide");
     let archive = local('a', "Archive");
+    let menu = local('.', "menu");
+    let options = local('o', "options");
     let hide = app.keys.hint("prefix b", "hide");
     let nav = app.keys.hint("prefix e", "focus");
     let buttons: &[(&str, Hit)] = if drawer {
-        &[(&back, Hit::ToggleLeft), (&new, Hit::Leader('n')), (&focus, Hit::Leader('f'))]
-    } else if matches!(app.left_at, Some(Item::Thread { .. })) {
-        &[(&archive, Hit::Archive), (&close, Hit::ToggleLeft)]
+        &[(&back, Hit::ToggleLeft), (&menu, Hit::SideKey(KeyCode::Char('.'))), (&options, Hit::SideKey(KeyCode::Char('o'))), (&new, Hit::Leader('n')), (&focus, Hit::Leader('f'))]
+    } else if matches!(app.left_at, Some(Item::Thread { .. } | Item::Agent(_))) {
+        &[(&menu, Hit::SideKey(KeyCode::Char('.'))), (&archive, Hit::Archive), (&close, Hit::ToggleLeft), (&options, Hit::SideKey(KeyCode::Char('o')))]
     } else if focused {
         &[(&new, Hit::Leader('n')), (&focus, Hit::Leader('f')), (&close, Hit::ToggleLeft)]
     } else {
         &[(&hide, Hit::ToggleLeft), (&nav, Hit::Leader('e'))]
     };
     controls(frame, bottom, buttons);
+    if let Some(menu) = &app.sidebar.menu {
+        let y = app.sidebar.drawn.iter().position(|r| r.item == menu.item)
+            .and_then(|i| ys.iter().find(|(at, _)| *at == i)).map_or(top, |(_, y)| *y);
+        // Beside the sidebar, never over the rows it changes; inside the screen when the sidebar is the screen.
+        let side = if right { (origin, false) } else { (x + w + 1, true) };
+        draw_menu(app, frame, side, y);
+    }
 }
 
 #[cfg(test)]
@@ -962,10 +1258,119 @@ mod tests {
         let mut other = project(vec![root("One", "/wazo", 1)]);
         other.path = "/wazo".into();
         let projects = vec![project(vec![old, pin, root("Save", "/mallee", 10)]), other];
-        let tree = rows(koala(), projects, "/mallee", NOW, &Folds::default());
-        assert_eq!(labels(&tree), ["Search", "Inbox", "koala", "Projects", "mallee", "Review",
+        let tree = rows(koala(), projects, "/mallee", NOW, &Folds::default(), &ListOptions::default());
+        assert_eq!(labels(&tree), ["Search", "Inbox", "koala", "Projects", "mallee", "Pinned", "Review", "Today",
             "Save", "Relay plan", "relay-tests", "New thread", "wazo", "Notes", "Designs", "Machines"]);
-        assert_eq!(tree[10].count, Some(1));
+        assert_eq!(tree[12].count, Some(1));
+    }
+
+    #[test]
+    fn pinned_then_sections_in_hand_order_then_days_and_hidden_last_or_one_list_of_every_project() {
+        let marked = |name: &str, age: i64, set: fn(&mut Thread)| { let mut t = root(name, "/mallee", age); set(&mut t); t };
+        let threads = || vec![
+            marked("Ship notes", 20, |t| t.section = Some((1, "Release 0.3".into()))),
+            marked("Rotate keys", 5, |t| t.section = Some((1, "Release 0.3".into()))),
+            marked("Phone", 30, |t| t.section = Some((0, "Phone app".into()))),
+            marked("Quiet", 40, |t| t.hidden = true),
+            marked("Match", 900_000, |t| t.pinned = true),
+            root("Save", "/mallee", 10),
+            root("Docs", "/mallee", 100_000),
+        ];
+        let mut folds = Folds::default();
+        let tree = rows(koala(), vec![project(threads())], "/mallee", NOW, &folds, &ListOptions::default());
+        assert_eq!(&labels(&tree)[4..], ["mallee", "Pinned", "Match", "Phone app", "Phone", "Release 0.3", "Rotate keys",
+            "Ship notes", "Today", "Save", "Yesterday", "Docs", "Hidden", "New thread", "Notes", "Designs", "Machines"]);
+        // A section folds to its count; Hidden opens dim, each row saying it waits for a reply.
+        folds.set(Item::Section { project: "/mallee".into(), name: "Release 0.3".into() }, false);
+        folds.set(Item::Hidden("/mallee".into()), true);
+        let tree = rows(koala(), vec![project(threads())], "/mallee", NOW, &folds, &ListOptions::default());
+        assert_eq!(&labels(&tree)[9..17], ["Release 0.3", "Today", "Save", "Yesterday", "Docs", "Hidden", "Quiet", "New thread"]);
+        assert_eq!((tree[9].open, tree[9].count), (Some(false), Some(2)));
+        let mut asked = marked("Quiet", 40, |t| t.hidden = true);
+        asked.children.push(sub("relay-tests", "codex", sub::State::Waiting));
+        let back = rows(koala(), vec![project(vec![asked])], "/mallee", NOW, &Folds::default(), &ListOptions::default());
+        assert_eq!(&labels(&back)[4..8], ["mallee", "Quiet", "relay-tests", "New thread"]);
+        assert!(back[5].unread);
+        assert!(tree[15].quiet && tree[15].aside.as_deref() == Some("until reply"));
+        // Group None: one Threads list of every project's, each row ending with its project.
+        let mut wazo = project(vec![root("Gpui", "/wazo", 1)]);
+        wazo.path = "/wazo".into();
+        let none = ListOptions { by_project: false, time: true, ..Default::default() };
+        let tree = rows(koala(), vec![project(threads()), wazo], "/mallee", NOW, &Folds::default(), &none);
+        assert_eq!(&labels(&tree)[3..15], ["Threads", "Pinned", "Match", "Phone app", "Phone", "Release 0.3", "Rotate keys",
+            "Ship notes", "Today", "Gpui", "Save", "Yesterday"]);
+        assert_eq!(tree[12].aside.as_deref(), Some("wazo · now"));
+        assert_eq!(tree[13].aside.as_deref(), Some("mallee · now"));
+        assert!(!tree.iter().any(|r| matches!(r.item, Item::Project(_))));
+    }
+
+    #[test]
+    fn marks_name_mute_section_and_order_a_thread_and_a_hidden_one_comes_back_unread_when_it_replies() {
+        let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        let mut marks = Marks {
+            muted: vec!["m".into()],
+            sections: vec![pair("x", "Release"), pair("s", "Phone"), pair("y", "Release")],
+            hidden: vec![pair("h", &(NOW - 5).to_string())],
+            names: vec![pair("s", "Phone app")],
+            order: vec!["b".into(), "a".into()],
+            options: ListOptions { sort: Sort::Manual, ..Default::default() },
+        };
+        let marked = |marks: &Marks, id: &str, age: i64| {
+            let mut t = root(id, "/mallee", age);
+            t.row.unread = id == "m";
+            marks.mark(&mut t, &HashSet::from(["r".to_owned()]), || None);
+            t
+        };
+        let s = marked(&marks, "s", 1);
+        assert_eq!((s.row.label.as_str(), s.section.clone()), ("Phone app", Some((1, "Phone".into()))));
+        assert!(marked(&marks, "m", 1).row.muted && !marked(&marks, "m", 1).row.unread);
+        assert!(marked(&marks, "h", 5).hidden);
+        let back = marked(&marks, "h", 1);
+        assert!(!back.hidden && back.row.unread);
+        assert!(marked(&marks, "r", 1).row.unread);
+        // What it writes while it works is not its reply yet.
+        let mut busy = root("h", "/mallee", 1);
+        busy.row.glyph = Some(sub::State::Working);
+        marks.mark(&mut busy, &HashSet::new(), || None);
+        assert!(busy.hidden && !busy.row.unread);
+        assert_eq!([marked(&marks, "a", 1).order, marked(&marks, "b", 1).order, marked(&marks, "c", 1).order], [Some(-1), Some(0), None]);
+        marks.options.sort = Sort::Started;
+        assert_eq!(marked(&marks, "a", 1).order, None);
+    }
+
+    #[test]
+    fn old_threads_ordered_first_leave_the_days_their_places() {
+        let ordered = |name: &str, age: i64, at: i64| { let mut t = root(name, "/mallee", age); t.order = Some(at); t };
+        let mut threads: Vec<_> = (0..9).map(|i| ordered("Old", 300_000, 100 - i)).collect();
+        threads.push(ordered("Fresh", 10, 1));
+        let tree = rows(koala(), vec![project(threads)], "/mallee", NOW, &Folds::default(), &ListOptions::default());
+        assert_eq!(&labels(&tree)[5..8], ["Fresh", "Earlier", "New thread"]);
+    }
+
+    #[test]
+    fn each_day_comes_once_in_any_sort_and_one_list_has_no_checkouts() {
+        let ordered = |name: &str, age: i64, at: i64| { let mut t = root(name, "/mallee", age); t.order = Some(at); t };
+        let mut pin = root("Pin", "/mallee", 1);
+        pin.pinned = true;
+        let mut p = project(vec![pin, ordered("A", 10, 4), ordered("B", 100_000, 3), ordered("C", 20, 2), ordered("D", 110_000, 1)]);
+        p.checkouts.push(Row::new(Item::Checkout("/topic".into()), "topic"));
+        let none = ListOptions { by_project: false, ..Default::default() };
+        let tree = rows(koala(), vec![p], "/mallee", NOW, &Folds::default(), &none);
+        assert_eq!(&labels(&tree)[4..13], ["Pinned", "Pin", "Today", "A", "C", "Yesterday", "B", "D", "New thread"]);
+    }
+
+    #[test]
+    fn a_thread_in_hand_runs_in_its_pane_before_the_agent_says_so() {
+        let pane = |id: &str, parent: &str, session: &str| mux::Pane { id: id.into(), parent: parent.into(), agent_session: session.into(), ..Default::default() };
+        let panes = [pane("%1", "", ""), pane("%2", "%1", ""), pane("%3", "", "other"), pane("%4", "%3", ""), pane("%5", "%2", "")];
+        let target = mallee::session::Target { pane: "%1".into(), conversation: "here".into(), ..Default::default() };
+        let under = |id: &str| {
+            let (subs, own) = running_under(&panes, &target, &Item::Thread { id: id.into(), path: "/mallee".into() });
+            (own.map(|p| p.id), subs.into_iter().map(|p| p.id).collect::<Vec<_>>())
+        };
+        assert_eq!(under("here"), (Some("%1".into()), vec!["%2".into(), "%5".into()]));
+        assert_eq!(under("other"), (Some("%3".into()), vec!["%4".into()]));
+        assert_eq!(under("gone"), (None, vec![]));
     }
 
     #[test]
@@ -1023,7 +1428,7 @@ mod tests {
             t.children.push(a);
             let mut folds = Folds::default();
             folds.set(t.row.item.clone(), false);
-            let tree = rows(koala(), vec![project(vec![t])], "/mallee", NOW, &folds);
+            let tree = rows(koala(), vec![project(vec![t])], "/mallee", NOW, &folds, &ListOptions::default());
             // An unread sub is bold, not at work: nothing running rolls up nothing.
             assert_eq!(tree[5].glyph, (glyph != sub::State::Done).then_some(glyph));
             assert_eq!(tree[5].count, Some(1));
@@ -1031,7 +1436,7 @@ mod tests {
             let mut k = koala();
             k.children.push(sub("check", "agy", glyph));
             folds.set(Item::Koala, false);
-            let tree = rows(k, vec![], "/mallee", NOW, &folds);
+            let tree = rows(k, vec![], "/mallee", NOW, &folds, &ListOptions::default());
             assert_eq!(tree[2].glyph, (glyph != sub::State::Done).then_some(glyph));
             assert_eq!(tree[1].glyph, (glyph == sub::State::Waiting).then_some(glyph));
         }
@@ -1042,7 +1447,7 @@ mod tests {
         let render = |folds: &Folds| {
             let p = project(vec![root("Old", "/mallee", 200_000), root("Recent", "/mallee", 1),
                 root("Other", "/topic", 2), root("Older", "/topic", 300_000), root("Here", "/current", 3)]);
-            rows(koala(), vec![p], "/current", NOW, folds)
+            rows(koala(), vec![p], "/current", NOW, folds, &ListOptions::default())
         };
         let mut folds = Folds::default();
         let tree = render(&folds);
@@ -1070,7 +1475,7 @@ mod tests {
         running.running = true;
         work.push(running);
         let p = project(work);
-        let tree = rows(koala(), vec![p], "/mallee", NOW, &Folds::default());
+        let tree = rows(koala(), vec![p], "/mallee", NOW, &Folds::default(), &ListOptions::default());
         assert_eq!(&labels(&tree)[5..15], ["Waiting","relay","relay-tests","Busy","relay","relay-tests",
             "Selected","relay","relay-tests","Run"]);
         assert!(tree[13].selected);
@@ -1091,11 +1496,11 @@ mod tests {
         ]);
         let mut folds = Folds::default();
         folds.set(Item::Project("/mallee".into()), false);
-        let folded = rows(koala(), vec![project(children.clone())], "/mallee", NOW, &folds);
+        let folded = rows(koala(), vec![project(children.clone())], "/mallee", NOW, &folds, &ListOptions::default());
         assert_eq!(folded[4].count, Some(1));
         assert_eq!(folded[4].glyph, Some(sub::State::Waiting));
         assert_eq!(folded[5].item, Item::Notes);
-        let tree = rows(koala(), vec![project(children)], "/mallee", NOW, &Folds::default());
+        let tree = rows(koala(), vec![project(children)], "/mallee", NOW, &Folds::default(), &ListOptions::default());
         assert_eq!(&labels(&tree)[5..8], ["Review the relay", "relay-tests", "fix-auth"]);
         assert_eq!(tree[5..8].iter().map(|r| r.depth).collect::<Vec<_>>(), [1,2,3]);
         assert_eq!(tree[7].agent.as_deref(), Some("agy"));
