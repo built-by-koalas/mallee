@@ -1738,7 +1738,8 @@ impl Session {
             Msg::InterruptFailed(at, sent, why) => {
                 if at == epoch && self.stopping == Some(sent) {
                     self.stopping = None;
-                    self.note = format!("Couldn't stop {} · {why}", self.agent);
+                    // no reason given: it was a menu, and it is closed
+                    if !why.is_empty() { self.note = format!("Couldn't stop {} · {why}", self.agent); }
                 }
             }
             Msg::SendFailed(at, e) if at == epoch => {
@@ -2124,6 +2125,12 @@ impl Session {
         let (tx, sent) = (self.tx.clone(), Instant::now());
         thread::spawn(move || {
             let stop = || {
+                // a menu or question the last look missed: Esc closes a menu, and nothing interrupts a question
+                if t.observing.is_none() && t.recipient.is_none()
+                    && let Some(a) = asks::on_pane(&t.pane, &t.agent, &mux::capture(&t.pane)) {
+                    t.close_menu(&a)?;
+                    return Err(String::new());
+                }
                 let _input = mux::input(&t.pane)?;
                 t.check_input()?;
                 if t.observing.is_some() {
