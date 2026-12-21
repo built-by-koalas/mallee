@@ -2191,12 +2191,13 @@ fn sub_card(style: Content<'_>, t: &Turn, who: &str, width: usize, out: &mut Vec
         // its first line with words in it: a report's heading, without the marks
         let found = words.lines().find(|l| l.chars().any(char::is_alphanumeric)).unwrap_or("").trim_start_matches(['#', ' ']).replace("**", "").replace('`', "");
         let failed = t.status == "error";
-        let head = format!("◇ {} · {}", t.from, t.text);
+        // the mark is a logo of 2 cells where pictures are drawn, else a glyph of 1
+        let head = mark.width() + format!(" {} · {}", t.from, t.text).chars().count();
         // stopped: its call cut short, or sent off to run on its own and never handing back
         let stopped = matches!(t.status.as_str(), "rejected" | "interrupted")
             || (t.output.starts_with("Async agent launched") && !t.note.is_empty() && !own.iter().any(|x| x.note == "handback"));
         let tail = format!("  {} {n} step{}{}", if failed { "✕ failed ·" } else if stopped { "⏹ stopped ·" } else { "✓" }, if n == 1 { "" } else { "s" }, if found.is_empty() { "" } else { " · " });
-        let room = width.saturating_sub(head.chars().count() + tail.chars().count() + 4);
+        let room = width.saturating_sub(head + tail.chars().count() + 4);
         // one row however narrow: what it found where there is room for some of it, the task cut before the count
         let found = if room >= 8 { cut(&found, room) } else { String::new() };
         let tail = if found.is_empty() { tail.trim_end_matches(" · ").to_string() } else { tail };
@@ -4554,7 +4555,7 @@ fn subs_news(style: Content<'_>, text: &str, width: usize, out: &mut Vec<Line<'s
     }
     out.push(Line::default());
     // mallee's own logo; ◆ is kept for "waits on you"
-    let mallee = crate::review::mark("mallee").unwrap_or_else(|| Span::styled("◇", Style::new().fg(accent())));
+    let mallee = agent_mark("mallee");
     out.push(Line::from(vec![mallee, Span::raw(" "), Span::styled("mallee", Style::new().bold()), Span::styled(" told it what its subs came to", dim())]));
     for ((name, agent, how), body) in blocks {
         let (mark, c, label) = if how.starts_with("replied") {

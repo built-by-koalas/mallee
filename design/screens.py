@@ -10,7 +10,7 @@ MALLEE_SCREENS_SIZE to COLSxROWS (default 116x44) and MALLEE_SCREENS_OUT to anot
 """
 from __future__ import annotations
 
-import json, os, re, shutil, subprocess, sys, tempfile, time, unicodedata
+import json, os, re, shlex, shutil, subprocess, sys, tempfile, time, unicodedata
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
@@ -192,13 +192,19 @@ class Screen:
             import pty, threading
             tmux("set-option", "-g", "allow-passthrough", "on")
             tmux("set-option", "-g", "window-size", "manual")
-            tmux("pipe-pane", "-t", self.name, f"cat >> {self.stream}")
+            tmux("pipe-pane", "-t", self.name, f"cat >> {shlex.quote(str(self.stream))}")
             master, slave = pty.openpty()
             self.client = subprocess.Popen(["tmux", "-S", str(SOCK), "attach", "-t", self.name], stdin=slave, stdout=slave, stderr=slave,
-                                           env={**env(), "TERM": "xterm-kitty", "TERMINFO": os.getenv("TERMINFO") or str(Path.home() / ".terminfo")}, start_new_session=True,
+                                           env={**env(), "TERM": "xterm-kitty",
+                                                "TERMINFO_DIRS": ":".join(filter(None, [os.getenv("TERMINFO"), str(Path.home() / ".terminfo"), os.getenv("TERMINFO_DIRS", "")]))}, start_new_session=True,
                                            preexec_fn=lambda: __import__("fcntl").ioctl(0, __import__("termios").TIOCSCTTY, 0))
-            self.said = bytearray()
-            threading.Thread(target=lambda: [self.said.extend(os.read(master, 65536)) for _ in iter(int, 1)], daemon=True).start()
+            os.close(slave)
+            self.master = master
+            def drain():
+                try:
+                    while os.read(master, 65536): pass
+                except OSError: pass
+            threading.Thread(target=drain, daemon=True).start()
             tmux("resize-window", "-t", self.name, "-x", str(COLS), "-y", str(ROWS))
             time.sleep(.5)
             tmux("respawn-pane", "-k", "-t", self.name, "-c", str(cwd), *run)
@@ -229,7 +235,8 @@ class Screen:
         print("  ", scene)
 
     def close(self):
-        if self.client: self.client.kill()
+        if self.client:
+            self.client.kill(); self.client.wait(); os.close(self.master)
         tmux("kill-session", "-t", self.name)
 
 def pictures(stream: Path) -> dict:
@@ -239,11 +246,12 @@ def pictures(stream: Path) -> dict:
     out, cur, parts = {}, None, []
     for head, data in re.findall(r"\x1b_G([^;]*);([A-Za-z0-9+/=]*)\x1b\\", raw):
         keys = dict(kv.split("=", 1) for kv in head.split(",") if "=" in kv)
-        if "i" in keys: cur, parts = int(keys["i"]), []
+        if keys.get("i", "").isdigit(): cur, parts = int(keys["i"]), []
         parts.append(data)
-        if keys.get("m") == "0" and cur is not None:
+        if keys.get("m", "0") == "0" and cur is not None:
             try: out[cur] = Image.open(io.BytesIO(base64.b64decode("".join(parts)))).convert("RGBA")
             except Exception: pass
+            cur, parts = None, []
     return out
 
 # ---------------------------------------------------------------- drawing a captured screen
@@ -269,7 +277,8 @@ def colour(n):
 MARKS = "\u0305\u030D\u030E\u0310\u0312\u033D\u033E\u033F"
 PLACEHOLDER = "\U0010EEEE"
 
-def draw(text, path, pics={}):
+def draw(text, path, pics=None):
+    pics = pics or {}
     lines = text.rstrip("\n").split("\n")[:ROWS]
     img = Image.new("RGB", (COLS * CW, ROWS * CH), BG); d = ImageDraw.Draw(img)
     for y, line in enumerate(lines):
@@ -311,8 +320,12 @@ def draw(text, path, pics={}):
                     pid = fg[0] << 16 | fg[1] << 8 | fg[2] if isinstance(fg, tuple) else -1
                     col = marks[1] if len(marks) > 1 else 0
                     pic = pics.get(pid)
-                    if pic:   # a 2x1-cell logo: this cell's half
-                        whole = pic.resize((2 * CW, CH)); img.paste(whole.crop((col * CW, 0, (col + 1) * CW, CH)), (x * CW, y * CH), whole.crop((col * CW, 0, (col + 1) * CW, CH)))
+                    if bg: d.rectangle((x * CW, y * CH, x * CW + CW - 1, y * CH + CH - 1), fill=bg)
+                    # ponytail: agent logos only (2x1 cells, the first 8 columns' marks); a picture of more
+                    # rows or columns (a review's screenshot) is left blank, as is a placeholder past col 1
+                    if pic and col < 2:
+                        half = pic.resize((2 * CW, CH)).crop((col * CW, 0, (col + 1) * CW, CH))
+                        img.paste(half, (x * CW, y * CH), half)
                     x += 1
                     continue
                 if unicodedata.combining(ch): continue

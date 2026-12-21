@@ -7,6 +7,7 @@ set -e
 # Never the person's tmux: no inherited server, and any fallback lands in a folder of its own.
 unset TMUX TMUX_PANE
 TMUX_TMPDIR=$(mktemp -d /tmp/tui-proof-tmux.XXXX); export TMUX_TMPDIR
+trap 'rm -rf "$TMUX_TMPDIR"' EXIT
 layer=$1 frame=$2; shift 2
 out=/tmp/tui-proof/$layer
 mkdir -p "$out"
@@ -18,7 +19,7 @@ for size in 160x48 100x30 80x24; do
   rmdir "$tmp"
 done
 case $frame in
-  tui-*) mallee design shot tui "$frame" --out "$out/$frame.png" || echo "no frame $frame in design tui yet" ;;
+  tui-*) target/debug/mallee design shot tui "$frame" --out "$out/$frame.png" || echo "no frame $frame in design tui yet" ;;
   *) cp "/tmp/mac-design/mac-simple/$frame.png" "$out/" 2>/dev/null || echo "no shot $frame" ;;
 esac
 echo "$out"
