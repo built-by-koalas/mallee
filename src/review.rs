@@ -918,6 +918,7 @@ pub enum Out {
 /// What an agent asked to be shown, waiting on the review's answer.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Want {
+    File(String),
     Finding(String),
     Stop(usize),
     Path,
@@ -1695,6 +1696,7 @@ impl Review {
     /// What an agent asked to be shown before the review had answered, now that it has.
     fn wanted(&mut self) {
         match self.want.take() {
+            Some(Want::File(path)) => self.tab_file(path),
             Some(Want::Finding(id)) => self.note = self.show_finding(&id).err().unwrap_or_default(),
             Some(Want::Stop(k)) => self.note = self.show_stop(k).err().unwrap_or_default(),
             Some(Want::Path) => self.show_path(),

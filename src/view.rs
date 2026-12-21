@@ -3274,7 +3274,7 @@ fn palette_card(app: &App, frame: &mut Frame, x: u16, bottom: u16, w: u16) -> u1
                 lines.push(Line::from(l));
             }
             Go::Machine(label, _, _) | Go::Draft(label, _) | Go::Link(label, _) | Go::Worktree(label, _) | Go::Button(label, _)
-                | Go::Found(label, _, _) | Go::Fact(label, _) | Go::Note(label, _) => {
+                | Go::Found(label, _, _) | Go::Fact(label, _) | Go::Note(label, _) | Go::Document(label, _) => {
                 let label = cut(label, (w as usize).saturating_sub(3));
                 let mut l = vec![lead];
                 l.extend(lit_words(&label, &q, text_style));
@@ -4147,64 +4147,11 @@ fn subs_panel(app: &App, frame: &mut Frame) {
     put(frame, x, h.saturating_sub(1), w, Line::styled(hint, dim()));
 }
 
-/// The title line: the mallee at the left, saying what goes on; how full the
-/// agent's memory is at the right; a rule under it.
+/// Thread and documents over the main pane, with checkout controls in the space left.
 fn title(app: &App, frame: &mut Frame, x: u16, w: u16, toolbar_y: u16) {
-    let (_, says, c) = mallee(app);
-    // while it works or starts, that is said at the bottom: up top only its face moves
-    let says = if loading(app) && app.session.state.asks.is_none() { String::new() } else { says };
-    // what the mallee says of a recap opens it, or folds it again
-    if app.session.recap.is_some() {
-        hit(app, x, 0, w.saturating_sub(16), 1, Hit::Recap);
-    }
-    let has_tabs = app.host_socket.is_some() && app.layout.tabs != Bar::Hidden;
-    let mut left = Vec::new();
-    if !has_tabs {
-        hit(app, x, 0, 6, 1, Hit::Mallee);
-        left.push(Span::styled("Mallee", HOME_TEXT.bold()));
-    }
-    let mut folders = None;
-    // in a sub's chat: whose sub it is, and which, first (what it says after can run off the edge)
-    let sub = app.current_sub();
-    let mut keep = 0;
-    if let Some(t) = sub {
-        let parent = &app.session.tabs[0].name;
-        let lead = if w as usize >= parent.len() + t.name.len() + 32 { format!(" {parent} › ") } else { "  ".into() };
-        left.push(Span::styled(lead, dim()));
-        let used = left.iter().map(Span::width).sum::<usize>();
-        left.push(Span::styled(middle(&t.name, (w as usize).saturating_sub(used)), Style::new().bold()));
-        keep = (used + t.name.len() + 3) as u16;
-    } else if let Some(checkout) = &app.opened_in {
-        // The coordinator runs in its own folder. The checkout is the target of project actions.
-        if !has_tabs { left.push(Span::raw("  ")); }
-        left.push(Span::styled(format!("{} in ", app.agent_name()), HOME_META));
-        folders = Some((left.len(), checkout));
-    }
-    // When the strip already names the task, identify the agent beside its activity instead.
-    if has_tabs {
-        if left.is_empty() {
-            let text = if app.canvas_on() { middle(&home_path(&app.session.root), (w / 2) as usize) } else { app.agent_name().to_string() };
-            left.push(Span::styled(text, HOME_TEXT.bold()));
-        }
-    } else if sub.is_none() && let Some(t) = conversation_title(app) {
-        let gap = if left.is_empty() { "" } else { " " };
-        // the thread in hand lit as a block (as Agent View's title), cut with … where it runs out
-        left.push(Span::raw(gap));
-        left.push(Span::styled(format!(" {} ", cut(t, (w as usize / 2).max(20))), Style::new().bold().fg(Color::Black).bg(accent())));
-    }
-    // its mood only when it has something to say: a dot in its colour, then the words
-    if sub.is_none() && !matches!(says.as_str(), "" | "at rest" | "hi") {
-        left.push(Span::styled("   ● ", Style::new().fg(c)));
-        left.push(Span::styled(says, Style::new().fg(c)));
-    }
-    // Short checkout names can leave more than half the header for the branch and machines.
     let mut edge = x + w;
-    let mut room = w / 2;
+    let mut room = app.tab_action_space(w);
     let branch = app.canvas_on() && !app.session.branch.is_empty();
-    if branch && has_tabs {
-        room = room.max(w.saturating_sub(3 + left.iter().map(Span::width).sum::<usize>() as u16));
-    }
-    room = room.min(w.saturating_sub(keep));
     let show_subs = !side_open(app, frame.area().width);
     let mut item = |text: String, style: Style, action: Hit| {
         if room < 6 { return; }
@@ -4246,34 +4193,7 @@ fn title(app: &App, frame: &mut Frame, x: u16, w: u16, toolbar_y: u16) {
     } else if !app.session.branch.is_empty() {
         item(format!("{} ▾", app.session.branch), grey(), Hit::Leader('w'));
     }
-    let space = edge.saturating_sub(x);
-    if let Some(t) = sub {
-        let mut free = (space as usize).saturating_sub(left.iter().map(Span::width).sum());
-        if t.place.starts_with('@') && free > shown(&t.place) {
-            left.push(Span::styled(format!(" {}", t.place), home_key()));
-            free -= shown(&t.place) + 1;
-        }
-        if free >= t.agent.len() + 3 && t.name.rsplit('-').next() != Some(&t.agent) {
-            left.push(Span::styled(format!(" · {}", t.agent), dim()));
-        }
-    }
-    if let Some((at, checkout)) = folders {
-        // Fit the two paths after reserving the right-hand controls, before optional activity.
-        let activity = left.split_off(at);
-        let mut room = (space as usize).saturating_sub(left.iter().map(Span::width).sum());
-        let folder = Span::styled(middle(&home_path(&app.session.root), room), HOME_TEXT.bold());
-        room = room.saturating_sub(folder.width());
-        left.push(folder);
-        let label = "   Project ";
-        if room >= label.len() + 6 {
-            let path = middle(&home_path(checkout), room - label.len());
-            let project = Span::styled(format!("{label}{path}"), HOME_META);
-            room -= project.width();
-            left.push(project);
-        }
-        if room >= 8 { left.extend(activity); }
-    }
-    put(frame, x, 0, space, one_row(left, space as usize));
+    app.tab_line(frame, x, edge.saturating_sub(x));
     if bar(app, frame.area().height) == Bar::Top {
         toolbar_row(app, frame, x, toolbar_y, w);
     }
@@ -4634,7 +4554,7 @@ pub(super) fn workspace_popup(app: &App, frame: &mut Frame) {
     let pane_title;
     let (title, width, height) = if app.prefix {
         pane_title = format!(" Tabs and panes · {} ", sidebar_prefix(app));
-        (pane_title.as_str(), 46, 11)
+        (pane_title.as_str(), 46, 13)
     } else if let Some(menu) = &app.jobs {
         (" Jobs · this checkout ", 66, 8 + menu.rows.len().min(6) as u16)
     } else {
@@ -4658,6 +4578,8 @@ pub(super) fn workspace_popup(app: &App, frame: &mut Frame) {
             [('l', "Last tab"), ('v', "Agent terminal")],
             [(',', "Rename tab"), ('[', "Read thread")],
             [(':', "Commands"), ('w', "Worktrees")],
+            [('P', "Prev thread tab"), ('N', "Next thread tab")],
+            [('g', "Open file tab"), ('X', "Close thread tab")],
         ];
         for (i, pair) in pairs.iter().take((h - 2) as usize).enumerate() {
             for (j, &(key, label)) in pair.iter().enumerate() {
@@ -5323,12 +5245,13 @@ pub fn draw(app: &mut App, frame: &mut Frame) {
     app.logo_visible.set(false);
     app.hits.borrow_mut().clear();
     app.rows.borrow_mut().clear();
+    app.tabs.clear_body();
     if app.overlay == Overlay::Stack { return stack_page(app, frame); }
     if app.overlay == Overlay::NewWorktree { return new_wt_card(app, frame); }
     if let Some(says) = opening(app) {
         return loading_screen(frame, &says);
     }
-    let Some(r) = &app.review else { return screen(app, frame) };
+    let Some(r) = app.review.as_ref().filter(|_| app.split_review()) else { return screen(app, frame) };
     // mallee (the thread and its card) at the left, drawn at its own width and put there; the review at the
     // right, sliding in from the screen's edge as it opens and out as it closes
     let full = frame.area();
@@ -5412,7 +5335,7 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     let (gap, margin) = footer_spacing(full.height);
     let footer = full.height.saturating_sub(1 + margin);
     let (x, w) = column(app, full.width);
-    if app.koala_welcome() {
+    if app.koala_welcome() && app.thread_visible() {
         koala_home(app, frame, x, w, footer, gap, &menu);
         if side_open(app, full.width) { sidebar(app, frame); }
         return;
@@ -5421,6 +5344,10 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     let side = side_open(app, full.width);
     let toolbar_y = u16::from(position == Bar::Top);
     if full.height >= 8 { title(app, frame, px, pw, toolbar_y); }
+    if app.draw_tab(frame, Rect::new(px, toolbar_y + 1, pw, full.height.saturating_sub(toolbar_y + 1))) {
+        if side { sidebar(app, frame); }
+        return;
+    }
     // the recap, opened under the mallee's line
     let opened = recap_panel(app, w);
     for (i, l) in opened.iter().enumerate() {
@@ -5869,6 +5796,7 @@ fn welcome(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, room: u16) {
 }
 
 fn koala_home(app: &App, frame: &mut Frame, x: u16, w: u16, footer: u16, gap: u16, menu: &[Item]) {
+    if !app.only_thread() { app.tab_line(frame, x, w); }
     let gap = gap.max(u16::from(!app.session.note.is_empty()));
     let quiet = app.overlay == Overlay::None && menu.is_empty();
     let top = if app.canvas_on() {
@@ -5884,7 +5812,7 @@ fn koala_home(app: &App, frame: &mut Frame, x: u16, w: u16, footer: u16, gap: u1
         composer(app, frame, x, footer.saturating_sub(1 + n + gap), w, n)
     };
     if quiet && asking(app).is_none() {
-        let margin = u16::from(app.host_socket.is_none() && footer >= 17);
+        let margin = u16::from(!app.only_thread() || app.host_socket.is_none() && footer >= 17);
         let mut first = home_context(app, frame, x, margin, w);
         if bar(app, frame.area().height) == Bar::Top && !compact_toolbar(app) {
             toolbar_row(app, frame, x, first, w);

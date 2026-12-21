@@ -17,6 +17,7 @@ mod popups;
 mod projects;
 mod review;
 mod sidebar;
+mod tabs;
 mod tui;
 mod update;
 mod view;
@@ -89,6 +90,8 @@ pub enum Hit {
     LayoutRow(usize, KeyCode),
     LayoutKey(KeyCode),
     Palette,
+    Document(usize),
+    CloseDocument(usize),
     Popups,
     More,
     Tool(usize),
@@ -322,6 +325,7 @@ pub enum Go {
     File(String),
     /// a note: what is shown, its .md file
     Note(String, PathBuf),
+    Document(String, tabs::Tab),
 }
 
 /// A checkout keeps its identity when the diagnostics above it reflow or refresh.
@@ -690,6 +694,7 @@ struct App {
     opened: Instant,
     /// the agent followed and its conversation: mallee's core, which the screen shows
     session: mallee::Session,
+    tabs: tabs::Tabs,
     /// Only the private tmux host reserves space around its panes.
     host_socket: Option<String>,
     /// ⌃O and ⌃T: tool calls and thinking shown whole
@@ -1000,7 +1005,10 @@ impl App {
             while !root.join("notes.db").exists() && root.pop() {}
             let slug = file.strip_prefix(&root).ok().map(|p| p.with_extension("").to_string_lossy().into_owned()).unwrap_or_else(|| slug.to_string_lossy().into_owned());
             if let Ok(mut notes) = mallee::notes::Notes::open(&root)
-                && let Ok(Some(n)) = notes.read(&slug) { let _ = notes.seen(&slug, n.version); }
+                && let Ok(Some(n)) = notes.read(&slug) {
+                let _ = notes.seen(&slug, n.version);
+                self.show_tab(tabs::Tab::Note { title: n.title, slug, mine: root == mallee::notes::global_dir() });
+            }
         }
         self.notes_new.retain(|(_, f)| *f != file);
         self.note_open = Some(file);
@@ -1968,7 +1976,7 @@ impl App {
                         }
                     }
                 }
-                Msg::LiveJobs(jobs) => self.live_jobs = jobs,
+                Msg::LiveJobs(jobs) => self.live_jobs = self.tabs.update_jobs(jobs),
                 Msg::Sought(e, q, found) if e == self.session.target().epoch => {
                     if !found {
                         self.session.note = format!("{q} is not in the conversation");
@@ -2977,6 +2985,7 @@ impl App {
         self.review = Some(r);
         self.on_agent = !keys;
         self.review_slide = Some((Instant::now(), true));
+        self.sync_review_tab();
         self.session.dirty = true;
     }
 
@@ -3856,7 +3865,8 @@ impl App {
     }
 
     fn open_palette(&mut self) {
-        if self.overlay != Overlay::None || self.dash { return; }
+        if self.overlay != Overlay::None || self.dash || self.writing_review() { return; }
+        self.tabs.read_designs(&self.session.common);
         self.left_at = None;
         self.draft_choices.clear();
         self.links = None;
@@ -3881,6 +3891,7 @@ impl App {
             return links.iter().filter(|(label, _)| fits(label)).map(|(label, link)| Go::Link(label.clone(), link.clone())).collect();
         }
         let mut rows: Vec<Go> = COMMANDS.iter().filter(|(n, k)| fits(&format!("{n} {k} {}", self.keys.shown(k)))).map(|(n, k)| Go::Do(n, k)).collect();
+        self.tab_choices(&mut rows, &fits);
         if !self.session.home() {
             rows.extend(self.layout.buttons.iter().enumerate().filter(|(_, b)| fits(&b.label)).map(|(i, b)| Go::Button(b.label.clone(), i)));
         }
@@ -3907,9 +3918,7 @@ impl App {
             let shown: Vec<String> = rows.iter().filter_map(|r| if let Go::Thread(id) = r { Some(id.clone()) } else { None }).collect();
             rows.extend(self.found.iter().filter(|(_, _, id)| !shown.iter().any(|s| id.trim_start_matches("ses_").starts_with(s.trim_start_matches("ses_")))).map(|(l, cwd, id)| Go::Found(l.clone(), cwd.clone(), id.clone())));
             rows.extend(mallee::memory::listed().into_iter().filter(|(_, f)| fits(&f.fact)).map(|(_, f)| Go::Fact(format!("Memory · {}", f.fact), f.from)));
-            let files = self.files.lock().unwrap();
-            // ponytail: the first 20 paths that have every word; ranked by fuzzy match if it misses
-            rows.extend(files.iter().filter(|f| fits(f)).take(20).map(|f| Go::File(f.clone())));
+            self.file_choices(&mut rows, &fits);
         }
         for name in &self.reach {
             if fits(&format!("connect machine context {name}")) {
@@ -3991,8 +4000,9 @@ impl App {
             Go::Found(_, cwd, id) => self.open_checkout(cwd.into(), Some(id)),
             Go::Fact(fact, from) if from.is_empty() => self.session.note = fact,
             Go::Fact(_, from) => self.take_up(&from, false),
-            Go::File(path) => self.terminal(Some(&format!("nvim {}", tmux::quote(&path)))),
+            Go::File(path) => self.open_link(view::Link::File(path, 1)),
             Go::Note(_, file) => self.open_note(file),
+            Go::Document(_, tab) => self.show_tab(tab),
             Go::Do(name, _) => match name {
                 "Conversations here" => self.open_filter(Overlay::Timeline),
                 "Popups" => self.popup(""),
@@ -4102,7 +4112,7 @@ impl App {
             (Overlay::Palette, KeyCode::Down | KeyCode::Tab) => self.pick = (self.pick + 1) % self.palette().len().max(1),
             (Overlay::Palette, KeyCode::Enter) => {
                 if let Some(row) = self.palette().get(self.pick).cloned() {
-                    self.go(row);
+                    self.open_choice(row, key.modifiers);
                 }
             }
             (Overlay::Palette, KeyCode::Char('k')) if key.modifiers.contains(KeyModifiers::CONTROL) => self.close_filter(),
@@ -4453,7 +4463,7 @@ impl App {
         }
         let point = (m.row, m.column);
         match m.kind {
-            MouseEventKind::Moved => return,
+            MouseEventKind::Moved => return self.document_hover(m),
             MouseEventKind::Down(_) | MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => self.selection = None,
             MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
                 if let Some(sel) = &mut self.selection && matches!(sel.state, SelectionState::Dragging) =>
@@ -4543,10 +4553,11 @@ impl App {
             }
             return;
         }
+        if self.document_click(m, hit) { return; }
         // beside a review: what lands on it is the review's (and gives it the keys); on mallee, mallee's
-        if let Some(r) = self.review.as_mut().filter(|_| self.review_slide.is_none() && self.overlay != Overlay::Stack) {
+        if let Some(r) = self.review.as_mut().filter(|_| self.review_slide.is_none() && self.overlay == Overlay::None) {
             let rx = r.x.get();
-            if m.column >= rx {
+            if let Some((x, y)) = self.tabs.review_point(m, rx) {
                 let out = match m.kind {
                     MouseEventKind::ScrollUp => {
                         r.wheel(false);
@@ -4558,7 +4569,7 @@ impl App {
                     }
                     MouseEventKind::Down(MouseButton::Left) => {
                         self.on_agent = false;
-                        r.click(m.column - rx, m.row)
+                        r.click(x, y)
                     }
                     _ => review::Out::Stay,
                 };
@@ -4569,7 +4580,7 @@ impl App {
                 }
                 return;
             }
-            if matches!(m.kind, MouseEventKind::Down(MouseButton::Left)) {
+            if self.split_review() && matches!(m.kind, MouseEventKind::Down(MouseButton::Left)) {
                 self.on_agent = true;
             }
         }
@@ -4761,6 +4772,7 @@ impl App {
         let dir = self.checkout().to_string_lossy().into_owned();
         match key {
             Char(c @ ('b' | 'e' | 'f' | 'w')) => self.leader_key(c),
+            Char(c @ ('g' | 'P' | 'N' | 'X')) => self.document_key(c),
             Char(':') => self.open_palette(),
             Char('c') if std::env::var_os("TMUX").is_none() => self.terminal(None),
             // in mallee's own host, the + menu: an agent, a terminal or a tool of yours in the new tab
@@ -4876,6 +4888,7 @@ impl App {
                 (KeyCode::Char(';'), true) => KeyCode::Char(':'),
                 (KeyCode::Char('\\'), true) => KeyCode::Char('|'),
                 (KeyCode::Char('\''), true) => KeyCode::Char('"'),
+                (KeyCode::Char(c), true) if c.is_ascii_lowercase() => KeyCode::Char(c.to_ascii_uppercase()),
                 _ => key.code,
             };
             if let Some(action) = self.keys.panes.action(code) { return self.pane_key(action); }
@@ -4910,6 +4923,8 @@ impl App {
             self.leader = false;
             return;
         }
+        if self.overlay == Overlay::Palette { return self.overlay_key(key); }
+        if self.document_input(key) { return; }
         // a thread not begun, nothing written: ⌥← ⌥→ the agent it starts with, as the dock over the card shows
         // ← → alone too: a terminal often sends ⌥← as a word's move, and with nothing written there is none
         if !ctrl && !key.modifiers.contains(KeyModifiers::SHIFT) && self.input.text.is_empty() && self.overlay == Overlay::None && self.session.home() && matches!(key.code, KeyCode::Left | KeyCode::Right) {
@@ -5019,8 +5034,7 @@ impl App {
                     let open = r.open_count();
                     let key = self.keys.hint("ctrl-r", "reopen review");
                     self.session.note = if open > 0 { format!("{open} open · {key} · /fix sends them to {}", self.session.agent) } else { key };
-                    self.on_agent = true;
-                    self.review_slide = Some((Instant::now(), false));
+                    self.leave_review();
                 }
                 review::Out::Fix => {
                     self.on_agent = true;
@@ -5813,7 +5827,6 @@ fn run() -> Result<(), String> {
         let mut last = vec![];
         loop {
             if let Ok(mut jobs) = mallee::jobs::list() {
-                jobs.retain(|j| j.status.live());
                 jobs.sort_by_key(|j| j.run.started);
                 if jobs != last {
                     last = jobs.clone();
@@ -5886,6 +5899,7 @@ fn run() -> Result<(), String> {
     view::use_accent(&layout.accent);
     let mut app = App {
         session: opened,
+        tabs: Default::default(),
         host_socket: own_host(),
         opened: Instant::now(),
         repo,
@@ -6213,6 +6227,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             app.session.dirty = true;
         }
         app.drain();
+        app.follow_thread_tabs();
         if let Some((path, _)) = &app.switch_to {
             if !path.is_dir() || !mallee::executable().is_ok_and(|exe| exe.is_file()) {
                 app.session.note = format!("Cannot switch to {} · check the folder and Mallee installation", path.display());
@@ -6245,6 +6260,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                 r.refresh();
             }
         }
+        app.sync_review_tab();
         if let Some((at, opening)) = app.review_slide
             && at.elapsed() >= view::SLIDE
         {
@@ -6313,7 +6329,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         }
         // Measure after a layout reload so the thread and its hit targets change together.
         let size = terminal.size().unwrap_or_default();
-        let width = if app.review.is_some() && size.width >= view::SPLIT_MIN { view::split_side(app, size.width) } else { size.width };
+        let width = if app.split_review() && size.width >= view::SPLIT_MIN { view::split_side(app, size.width) } else { size.width };
         app.cols = width;
         let reading = view::column(app, width).1;
         let short = size.height < 14;
@@ -6500,6 +6516,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                 Term::Paste(_) if app.dash && !app.dash_card && app.overlay == Overlay::None => {
                     app.session.note = "Open a conversation before pasting".into();
                 }
+                Term::Paste(_) if !app.thread_visible() && !app.writing_review() => {}
                 Term::Paste(text) if app.overlay == Overlay::None && (app.review.is_none() || app.on_agent) && app.session.state.asks.is_some() => {
                     if app.question.sending { continue; }
                     if text.is_empty() || dropped_image(&text).is_some() {
