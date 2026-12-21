@@ -77,7 +77,7 @@ fn summary(heads: Option<&Vec<mallee::types::ConversationHead>>, archived: &[Str
 }
 
 /// Each project's threads, read off the keys: sent back as they come.
-fn load_heads(folders: Vec<String>, tx: std::sync::mpsc::Sender<(String, Vec<mallee::types::ConversationHead>)>) {
+pub(super) fn load_heads(folders: Vec<String>, tx: std::sync::mpsc::Sender<(String, Vec<mallee::types::ConversationHead>)>) {
     std::thread::spawn(move || for f in folders {
         let heads = mallee::session::project_heads(&f);
         if tx.send((f, heads)).is_err() { return; }

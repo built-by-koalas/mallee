@@ -105,7 +105,7 @@ impl Jobs {
         let label = if self.checkout.machine.is_none() {
             format!("Local listener for {}", row.job.run.name)
         } else if accessible {
-            format!("Forwarded to {} for {}", crate::bars::this_host(), row.job.run.name)
+            format!("Forwarded to {} for {}", mallee::places::this_host(), row.job.run.name)
         } else if forward.is_some() {
             "Connecting…".into()
         } else {
@@ -230,7 +230,7 @@ impl Jobs {
                         .border_t_1()
                         .border_color(t.line)
                         .child(if remote { "Forwarded ports" } else { "Local ports" })
-                        .when(remote, |d| d.child(format!("SSH · {host} → {}", crate::bars::this_host()))),
+                        .when(remote, |d| d.child(format!("SSH · {host} → {}", mallee::places::this_host()))),
                 )
                 .children(listeners)
             })
@@ -301,7 +301,7 @@ impl Render for Jobs {
                         let ready = self.checkout.machine.is_none() || self.forwards.get(&p).is_some_and(|f| f.ready);
                         d.child(icon!("globe", t.t3).ml(px(10.)).size(px(13.)))
                             .child(div().font_family(mono(cx)).text_size(px(12.)).child(format!(":{p}")))
-                            .when(ready, |d| d.child(format!("→ {}", crate::bars::this_host())))
+                            .when(ready, |d| d.child(format!("→ {}", mallee::places::this_host())))
                     }),
             )
             .when(open, |d| {

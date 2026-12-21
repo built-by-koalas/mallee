@@ -218,7 +218,7 @@ impl Default for Layout {
             sidebar: Side::Left,
             sidebar_open: true,
             sidebar_width: 0,
-            projects: false,
+            projects: true,
             branches: true,
             tabs: Bar::Top,
             background: Background::Black,
