@@ -165,6 +165,36 @@ pub struct Thread {
 }
 
 #[test]
+fn a_checkouts_review_is_its_own_through_links_and_stale_pointers() {
+    let top = std::env::temp_dir().join(format!("mallee-review-checkout-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&top);
+    std::fs::create_dir_all(&top).unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).current_dir(&top).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "-qb", "main", "r"]);
+    for n in ["one", "two"] {
+        std::fs::write(top.join("r/a.txt"), n).unwrap();
+        git(&["-C", "r", "add", "."]);
+        git(&["-C", "r", "commit", "-qm", n]);
+    }
+    git(&["-C", "r", "worktree", "add", "-qb", "fix", "../w"]);
+    Reviews::at(top.join("r")).open(&Open::Range("HEAD~1..HEAD".into())).unwrap();
+    assert!(Reviews::at(top.join("w")).checkout_state().unwrap().is_none(), "the main checkout's review is not this one's");
+    std::fs::write(top.join("w/a.txt"), "three").unwrap();
+    git(&["-C", "w", "commit", "-qam", "three"]);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(top.join("w"), top.join("link")).unwrap();
+    let opened = if cfg!(unix) { top.join("link") } else { top.join("w") };
+    let slug = Reviews::at(&opened).open(&Open::Range("main..HEAD".into())).unwrap().slug;
+    let gitdir = String::from_utf8(std::process::Command::new("git").args(["rev-parse", "--absolute-git-dir"]).current_dir(top.join("w")).output().unwrap().stdout).unwrap();
+    std::fs::write(Path::new(gitdir.trim()).join("mallee-review/current"), "gone").unwrap();
+    assert_eq!(Reviews::at(top.join("w")).checkout_state().unwrap().map(|s| s.slug), Some(slug));
+    let _ = std::fs::remove_dir_all(top);
+}
+
+#[test]
 fn a_general_finding_does_not_hide_the_reviews_line_findings() {
     let state: State = serde_json::from_str(r#"{"threads":[{"line":null},{"line":23}]}"#).unwrap();
     assert_eq!((state.threads[0].line, state.threads[1].line), (0, 23));
@@ -402,6 +432,12 @@ impl Reviews {
     pub fn state(&self) -> Result<State> {
         let v = engine::state(&self.root, self.review.as_deref())?;
         State::deserialize(&v).map_err(|e| fail(format!("state: {e}")))
+    }
+
+    /// The review of this checkout for a reader beside it, None when it has none: its current one, else the first
+    /// opened in it. Unlike `state`, never `MALLEE_REVIEW`'s and never one opened in another checkout.
+    pub fn checkout_state(&self) -> Result<Option<State>> {
+        engine::checkout_state(&self.root)?.map(|v| State::deserialize(&v).map_err(|e| fail(format!("state: {e}")))).transpose()
     }
 
     /// The engine on this review: the repository, and who writes (a person unless `as_agent`).

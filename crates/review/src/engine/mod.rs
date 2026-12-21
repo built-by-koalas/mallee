@@ -23,3 +23,9 @@ pub fn state(dir: &Path, named: Option<&str>) -> Result<serde_json::Value> {
     let r = repo.read(&slug)?;
     Ok(state::state(&repo, &r, false))
 }
+
+/// The same for the checkout at `dir`'s own review (`Repo::checkout_review`), None when it has none.
+pub fn checkout_state(dir: &Path) -> Result<Option<serde_json::Value>> {
+    let repo = Repo::open(dir)?;
+    Ok(repo.checkout_review()?.map(|r| state::state(&repo, &r, false)))
+}

@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::model::Review;
+use super::model::{Review, same_path};
 use crate::{Error, Result};
 
 /// The review file format this engine reads and writes; a newer one is refused.
@@ -108,6 +108,19 @@ impl Repo {
             return Ok(current.trim().to_string());
         }
         self.slugs().into_iter().find(|s| self.read(s).is_ok_and(|r| r.here(&self.root))).ok_or_else(|| refuse("no review open here", "`mallee review open` starts one"))
+    }
+
+    /// This worktree's own review for a reader beside it: its current one, else the first opened in it. Never
+    /// `MALLEE_REVIEW`'s, nor one opened in another checkout. None when it has none.
+    pub fn checkout_review(&self) -> Result<Option<Review>> {
+        let current = std::fs::read_to_string(Path::new(&self.git_dir).join("mallee-review").join("current")).unwrap_or_default();
+        if !current.trim().is_empty() {
+            match self.read(current.trim()) {
+                Err(e) if e.code == "not_found" => {}
+                read => return read.map(Some),
+            }
+        }
+        Ok(self.slugs().into_iter().filter_map(|s| self.read(&s).ok()).find(|r| same_path(&r.checkout, &self.root)))
     }
 
     fn by_name(&self, name: &str) -> String {
