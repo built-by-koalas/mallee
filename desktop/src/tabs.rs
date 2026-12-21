@@ -218,14 +218,7 @@ impl Shell {
             view.update(cx, |v, cx| v.refresh(cx));
         }
         self.sync_walk(cx);
-        if let Some(&Tab::Preview(port)) = self.active_tab()
-            && let Some(view) = self.current_tabs().and_then(|t| t.previews.get(&port)).cloned()
-        {
-            view.update(cx, |v, cx| {
-                v.focus_on_show = true;
-                cx.notify();
-            });
-        }
+        self.focus_preview(cx);
         if self.active_tab().is_none()
             && let Some(doc) = &self.document
         {
@@ -235,6 +228,18 @@ impl Shell {
             });
         }
         cx.notify();
+    }
+
+    /// The page takes the keyboard when its tab, or the thread it is in front of, is shown.
+    pub(super) fn focus_preview(&mut self, cx: &mut Context<Self>) {
+        if let Some(&Tab::Preview(port)) = self.active_tab()
+            && let Some(view) = self.current_tabs().and_then(|t| t.previews.get(&port)).cloned()
+        {
+            view.update(cx, |v, cx| {
+                v.focus_on_show = true;
+                cx.notify();
+            });
+        }
     }
 
     /// The active tab, beside the tab shown before it while split.

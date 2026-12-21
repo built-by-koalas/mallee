@@ -340,6 +340,7 @@ impl Shell {
         }
         self.selected = Some(key);
         self.show_selected(cx);
+        self.focus_preview(cx);
     }
 
     fn checkout(&self) -> Option<(&str, &str)> {

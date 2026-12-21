@@ -152,3 +152,34 @@ fn a_new_window_opens_in_place_for_the_port_and_in_the_browser_for_the_web() {
     }
     assert_eq!(FAKE.with_borrow(|f| f.0.len()), 1, "only the port's own page loaded in the tab");
 }
+
+#[test]
+fn coming_back_to_a_thread_on_its_preview_gives_the_page_the_keyboard() {
+    let thread = |pane: &str, subs| crate::Thread {
+        head: mallee::types::ConversationHead { pane: pane.into(), ..Default::default() },
+        pane: None,
+        state: crate::State::Idle,
+        project: None,
+        remote: None,
+        subs,
+        day: crate::catalog::Day::Today,
+    };
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(&mut app, true);
+    let koala = thread("%1", vec![thread("%2", vec![])]);
+    view.update(cx, |s, _| {
+        s.data = Some(crate::Catalog { projects: vec![], koala, waiting: false, unread: Default::default() });
+    });
+    for (pane, on_page) in [("%2", false), ("%1", true)] {
+        cx.update(|window, cx| window.blur(cx));
+        view.update(cx, |s, cx| s.select(ThreadKey::Pane(pane.into()), cx));
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("preview").is_some(), on_page);
+    }
+    assert!(focused(&view, cx));
+    // Reading the threads again leaves the keyboard where it is.
+    cx.update(|window, cx| window.blur(cx));
+    view.update(cx, |s, cx| s.open_selected(cx));
+    cx.run_until_parked();
+    assert!(!focused(&view, cx));
+}

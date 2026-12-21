@@ -312,6 +312,7 @@ impl Shell {
                     this.other_checkouts = false;
                     this.selected = None;
                     this.open_selected(cx);
+                    this.focus_preview(cx);
                 }
             }));
         div().child(folder).when(expanded, |d| {
