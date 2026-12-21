@@ -426,8 +426,13 @@ def terminals():
     s = Screen(cwd, "claude", "--thread", "a1b2c3d4-fix-empty")
     s.wait("Both tests pass"); time.sleep(2)
     s.keys("C-q", ":", "lit:job web", "Enter"); s.wait("web · job · ready"); s.shot("terminal-job")
-    s.keys("C-q", "T"); s.wait("Both tests pass"); time.sleep(1.5); s.shot("terminal-split")
-    s.keys("C-q", "T"); s.keys("C-q", "C"); s.wait("shell · "); time.sleep(1); s.shot("terminal-tab")
+    if COLS >= 96:
+        s.keys("C-q", "T"); s.wait("Both tests pass"); time.sleep(1.5); s.shot("terminal-split")
+        s.keys("C-q", "T")
+    else:
+        # the fallback: too narrow to have it beside the thread, the tab says so and stays a tab
+        s.keys("C-q", "T"); s.wait("needs 96 columns"); s.shot("terminal-split-fallback")
+    s.keys("C-q", "C"); s.wait("shell · "); time.sleep(1); s.shot("terminal-tab")
     s.keys("Escape"); s.wait("Both tests pass")
     s.keys("C-z", "j"); s.wait("Forwarded ports"); s.shot("statusbar-jobs")
     return s
