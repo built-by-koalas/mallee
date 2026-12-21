@@ -147,20 +147,25 @@ The relay creates a private `relay/` directory on first use. It must be owned by
 effective user with mode 0700. Use a trusted data root on a local filesystem that supports
 SQLite WAL. Startup refuses a linked `mallee/` or `relay/` directory and verifies WAL mode.
 The parent `mallee/` must have the same owner and cannot be group- or world-writable.
-Stop older workers and back up both ends before upgrading. Schema 6 keeps schema 2–5
+Stop older workers and back up both ends before upgrading. Schema 7 keeps schema 2–6
 accounts. Schema 2 sessions lack device keys and are revoked. Clear the earlier credential
 with `mallee relay logout` (or `logout --local` if unreachable) and sign in again.
-The upgrade preserves schema 4–5 organizations, device rosters and thread definitions,
-archives schema 4–5 events and drafts in `unsigned_thread_events` and `unsigned_thread_outbox`,
-and archives schema 2–3 events and drafts in `unscoped_events` and `unscoped_outbox`
-in their respective databases. It never imports them into a signed thread, even if the old log
-name matches. Earlier schema 1 and unversioned stores need a separate data directory.
+The upgrade preserves schema 4–6 organizations, device rosters, thread definitions and signed
+membership epochs, archives schema 6 unencrypted events and drafts in `plaintext_thread_events`
+and `plaintext_thread_outbox`, archives schema 4–5 events and drafts in `unsigned_thread_events`
+and `unsigned_thread_outbox`, and archives schema 2–3 events and drafts in `unscoped_events`
+and `unscoped_outbox` in their respective databases. It never imports them into an encrypted thread,
+even if the old log name matches. Earlier schema 1 and unversioned stores need a separate data directory.
 
-**Use synthetic data only.** This layer prepares signed membership and per-epoch HPKE thread keys,
-but post payloads are not yet encrypted. The server still sees submitted bytes, routing metadata
-and timing. Removal cannot erase already-delivered bytes, previously unwrapped epoch keys,
-screenshots, local copies, backups or in-flight data. A compromised authorized reader can copy
-its own keys or content. Post encryption must ship before real posts.
+**Security boundary.** Post payloads are end-to-end encrypted per epoch with HKDF-SHA256 +
+ChaCha20-Poly1305 AEAD and signed with the author device's Ed25519 key (binding relay origin,
+organization, thread, epoch, event ID, author account, and device key). Clients keep only
+ciphertext and HPKE-wrapped epoch keys in SQLite and WAL; plaintext is never written to the
+relay, local databases, or outbox. The relay still sees routing metadata, event sizes, member
+rosters and timing, and could delay, withhold or split views (compare signed checkpoints out of
+band to detect split views). Removal prevents future writes and key access on the relay, but
+cannot erase already-delivered bytes, previously unwrapped epoch keys, screenshots, local copies,
+backups or in-flight data. A compromised authorized reader can copy its own keys or content.
 Anyone with shell access as the service user can read its files, so use a dedicated user
 and restrict its SSH keys to the relay command before admitting other people.
 
@@ -327,9 +332,8 @@ and `membership_severed`) are recorded in `org audit`. Overlapping valid routes 
 Regranting or re-approving never revives severed membership or unfreezes the thread; a surviving
 participant must rotate to a new epoch first, and a returning device needs a fresh invitation,
 acceptance and rotation. Rotation can only drop devices that have already been severed, never
-evict a surviving eligible member, and invitations from a severed issuer are dropped. Additions
-also rotate the key; prior epoch keys remain unavailable to new devices (note that until post
-encryption lands, the relay still replays earlier synthetic plaintext posts to a new member). If
+evict a surviving eligible member, and invitations from a severed issuer are dropped. Additions also rotate the key; prior epoch keys remain unavailable to new devices, so late
+joiners verify signatures on earlier posts but cannot decrypt pre-join history (`"locked":true`). If
 the last participant is lost, the thread stays permanently frozen rather than letting the relay or
 an administrator invent a new reader. When the audience changes while drafts sit in `thread_outbox`,
 `sync` catches up incoming events and stops before sending held drafts until you inspect the
@@ -340,9 +344,10 @@ bytes, previously unwrapped keys, screenshots, local copies, backups or in-fligh
 
 ### Stdio protocol
 
-The greeting is `{"relay":7,"origin":"<32 lowercase hex digits>","challenge":"<64 lowercase hex digits>"}`.
+The greeting is `{"relay":8,"origin":"<32 lowercase hex digits>","challenge":"<64 lowercase hex digits>"}`.
 Send one JSON object per line and read its full reply before sending another. Event IDs are 1–128 visible ASCII
-characters without spaces. The body is standard base64 for up to 64 KiB of arbitrary bytes.
+characters without spaces. The body is standard base64 for up to 64 KiB containing a signed,
+encrypted post envelope (up to 44 KiB plaintext per post).
 Each line including its newline fits in 96 KiB.
 
 | Request | Reply |
@@ -393,9 +398,12 @@ a database. Use a stable, unique ID for each post. The CLI reserves
 
 | Command | Does |
 | --- | --- |
-| `mallee relay queue <log> <id>` | Read raw bytes from stdin and save them locally, even when offline. Reuse the same ID only to retry the same bytes. |
-| `mallee relay sync <log> [--stdio]` | Authenticate with the relay. Catch up, send queued events in order, then exit. Run it again on reconnect. |
-| `mallee relay read <log>` | Read the committed local copy offline as `event` and `end` lines. Pending posts have no sequence yet. |
+| `mallee relay post <log>` | Encrypt and sign up to 44 KiB of plaintext from stdin for the pinned epoch with a fresh 128-bit random hex ID, save only ciphertext locally, and print the ID. |
+| `mallee relay queue <log> [<id>]` | Encrypt, sign and save stdin locally, even when offline (generates a fresh 128-bit ID if omitted). Reuse an explicit ID only to retry the exact same plaintext. |
+| `mallee relay sync <log> [--stdio]` | Authenticate with the relay, refresh signed membership, verify and store incoming envelopes, send queued encrypted envelopes in order, then exit. Quarantines the thread on rollback or divergence. |
+| `mallee relay read <log>` | Verify the local membership chain and every committed envelope offline, decrypting readable epochs with the OS keychain and marking verified pre-join epochs `"locked":true`. |
+| `mallee relay checkpoint <log>` | Emit an Ed25519-signed checkpoint of the local membership head and log digest for out-of-band peer comparison. |
+| `mallee relay checkpoint verify <log>` | Verify a peer's signed checkpoint JSON on stdin against the verified thread roster; quarantines the local thread if a split view or fork is detected. |
 
 Sync checks the greeting before sending. It removes a queued post in the same transaction
 that saves its matching replay. It commits at most 64 replay events together, without
@@ -435,9 +443,9 @@ Client status goes to stderr in this mode.
   relay_exchange org create lab
   relay_exchange thread create lab demo
   relay_exchange membership init lab demo
-  printf demo | mallee relay queue lab/demo first
+  printf demo | mallee relay post lab/demo
   relay_exchange sync lab/demo
-  mallee relay read lab/demo
+  relay_exchange read lab/demo
   relay_exchange logout --forget-device
 )
 ```

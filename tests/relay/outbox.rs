@@ -69,8 +69,8 @@ fn a_concurrent_sync_must_recheck_the_new_prefix_before_publishing_to_a_restore(
         assert!(failure(stale.join().unwrap()).contains("behind"));
         assert_eq!(restored.serve(&format!("{request}\n")), [empty]);
     });
-    sync(data, &original);
-    assert_eq!(read(data)[1]["id"], "y");
+    // Stale restore quarantined `lab/l`, refusing further sync until resolved.
+    assert!(failure(try_sync(data, &original)).contains("quarantined"));
 }
 
 #[test]
@@ -103,7 +103,7 @@ fn reading_a_missing_copy_creates_nothing_and_a_wrong_version_is_refused() {
     assert_eq!(read(data), [json!({"op":"end","log":"lab/l","seq":0})]);
     queue(data, "draft", b"waiting");
     let db = local(data);
-    assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0)).unwrap(), 6);
+    assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0)).unwrap(), 7);
     db.pragma_update(None, "user_version", 920).unwrap();
     assert!(data.session.read(data.root(), "lab/l", &mut vec![]).unwrap_err().contains("relay schema"));
 }
@@ -156,7 +156,11 @@ fn a_peer_id_collision_preserves_the_draft_and_does_not_freeze_replay() {
         .unwrap()
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
-    assert_eq!(drafts, [("clash".into(), b"private-draft".to_vec()), ("blocked".into(), b"also-waiting".to_vec())]);
+    assert_eq!(drafts.len(), 2);
+    assert_eq!((&drafts[0].0, &drafts[1].0), (&"clash".to_owned(), &"blocked".to_owned()));
+    // Outbox holds ciphertext only — never raw plaintext.
+    assert!(!drafts[0].1.windows(b"private-draft".len()).any(|w| w == b"private-draft"));
+    assert!(!drafts[1].1.windows(b"also-waiting".len()).any(|w| w == b"also-waiting"));
 }
 
 #[test]
@@ -182,7 +186,8 @@ fn a_failed_outbox_delete_rolls_back_the_local_event_insert() {
     .unwrap();
     assert!(failure(try_sync(data, &s)).contains("injected delete failure"));
     assert_eq!(db.query_row("SELECT count(*) FROM thread_events", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
-    assert_eq!(db.query_row("SELECT body FROM thread_outbox", [], |r| r.get::<_, Vec<u8>>(0)).unwrap(), b"draft");
+    let kept: Vec<u8> = db.query_row("SELECT body FROM thread_outbox", [], |r| r.get(0)).unwrap();
+    assert!(!kept.windows(b"draft".len()).any(|w| w == b"draft"));
     db.execute_batch("DROP TRIGGER fail_delete").unwrap();
     sync(data, &s);
     assert_eq!(read(data)[0]["id"], "pending");
@@ -195,7 +200,7 @@ fn a_failed_replay_batch_keeps_the_last_whole_prefix_and_resumes_once() {
     let server = &Server::new();
     let data = &server.ada;
     let events = (1..=67)
-        .map(|i| format!("{}\n", json!({"op":"append","log":"lab/l","id":i.to_string(),"body":"AA==","epoch":1})))
+        .map(|i| format!("{}\n", data.append_json("lab/l", &i.to_string(), &[0])))
         .collect::<String>();
     assert_eq!(server.serve(&events).last().unwrap()["seq"], 67);
     queue(data, "waiting", b"draft");
@@ -216,17 +221,14 @@ fn a_conflict_after_catch_up_fetches_the_winner_before_returning() {
     let s = Server::new();
     let data = &s.ada;
     queue(data, "race", b"private");
-    let input = br#"{"op":"end","log":"lab/l","seq":0}
-{"op":"conflict"}
-{"op":"event","log":"lab/l","seq":1,"id":"race","body":"AA=="}
-{"op":"end","log":"lab/l","seq":1}
-"#;
-    assert!(failure(data.scripted_result("lab/l", input).0).contains("race"));
-    assert_eq!(read(data)[0]["body"], "AA==");
-    assert_eq!(
-        local(data).query_row("SELECT body FROM thread_outbox", [], |r| r.get::<_, Vec<u8>>(0)).unwrap(),
-        b"private"
+    let (_, winner) = data.seal("lab/l", "race", &[0]);
+    let input = format!(
+        "{{\"op\":\"end\",\"log\":\"lab/l\",\"seq\":0}}\n{{\"op\":\"conflict\"}}\n{{\"op\":\"event\",\"log\":\"lab/l\",\"seq\":1,\"id\":\"race\",\"body\":\"{winner}\"}}\n{{\"op\":\"end\",\"log\":\"lab/l\",\"seq\":1}}\n"
     );
+    assert!(failure(data.scripted_result("lab/l", input.as_bytes()).0).contains("race"));
+    assert_eq!(read(data)[0]["body"], "AA==");
+    let kept: Vec<u8> = local(data).query_row("SELECT body FROM thread_outbox", [], |r| r.get(0)).unwrap();
+    assert!(!kept.windows(b"private".len()).any(|w| w == b"private"));
 }
 
 #[test]
@@ -257,11 +259,12 @@ fn a_bad_replay_terminator_cannot_commit_the_buffered_batch() {
     let s = Server::new();
     let data = &s.ada;
     queue(data, "mine", b"draft");
+    let (_, other_body) = data.seal("lab/l", "other", &[0]);
     for terminator in [r#"{"op":"end","log":"lab/l","seq":1}"#, r#"{"op":"invalid"}"#, "bad-json"] {
         let input = format!(
             r#"{{"op":"end","log":"lab/l","seq":0}}
 {{"op":"stored","log":"lab/l","seq":2,"id":"mine"}}
-{{"op":"event","log":"lab/l","seq":1,"id":"other","body":"AA=="}}
+{{"op":"event","log":"lab/l","seq":1,"id":"other","body":"{other_body}"}}
 {terminator}
 "#
         );
@@ -280,21 +283,21 @@ fn upgrade_archives_unscoped_history_and_never_sends_old_drafts_to_a_matching_th
         queue(a, "two", b"pending");
         let db = local(a);
         db.execute_batch(
-            "DROP TABLE roster_pin; DROP TABLE thread_pin;
+            "DROP TABLE roster_pin; DROP TABLE thread_pin; DROP TABLE thread_membership_events;
              ALTER TABLE thread_events RENAME TO events;
              ALTER TABLE thread_outbox RENAME TO outbox;",
         )
         .unwrap();
         db.pragma_update(None, "user_version", version).unwrap();
         assert_eq!(read(a), [json!({"op":"end","log":"lab/l","seq":0})]);
-        assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 6);
+        assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 7);
         assert_eq!(
-            db.query_row("SELECT body FROM unscoped_events", [], |r| r.get::<_, Vec<u8>>(0)).unwrap(),
-            b"committed"
+            db.query_row("SELECT id FROM unscoped_events", [], |r| r.get::<_, String>(0)).unwrap(),
+            "one"
         );
         assert_eq!(
-            db.query_row("SELECT body FROM unscoped_outbox", [], |r| r.get::<_, Vec<u8>>(0)).unwrap(),
-            b"pending"
+            db.query_row("SELECT id FROM unscoped_outbox", [], |r| r.get::<_, String>(0)).unwrap(),
+            "two"
         );
         sync(a, &s);
         assert_eq!(read(a)[1], json!({"op":"end","log":"lab/l","seq":1}));

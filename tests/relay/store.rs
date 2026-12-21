@@ -4,13 +4,23 @@ use rusqlite::Connection;
 #[test]
 fn checkpoints_bind_the_log_and_require_exact_lowercase_hex() {
     let d = Server::new();
-    let checkpoint = "a6920eee14e0a33cf3c8837f30d5218f7278615bb1e02d938ab19e4933f3b0e4";
+    let (_, body_a) = d.ada.seal("lab/a", "z", &[0, 255, 10]);
+    let (_, body_b) = d.ada.seal("lab/b", "z", &[0, 255, 10]);
     let request = |log, value| json!({"op":"read","log":log,"after":1,"checkpoint":value});
-    let mut input = String::new();
-    for log in ["lab/a", "lab/b"] {
-        let append = json!({"op":"append","log":log,"id":"z","body":"AP8K","epoch":1});
-        input.push_str(&format!("{append}\n{}\n", request(log, json!(checkpoint))));
-    }
+    assert_eq!(
+        d.serve(&format!("{}\n", json!({"op":"append","log":"lab/a","id":"z","body":body_a,"epoch":1})))[0]["op"],
+        "stored"
+    );
+    let checkpoint: String = d
+        .db()
+        .query_row("SELECT digest FROM thread_events WHERE log='lab/a' AND seq=1", [], |r| r.get(0))
+        .unwrap();
+    let mut input = format!("{}\n", request("lab/a", json!(checkpoint)));
+    input.push_str(&format!(
+        "{}\n{}\n",
+        json!({"op":"append","log":"lab/b","id":"z","body":body_b,"epoch":1}),
+        request("lab/b", json!(checkpoint))
+    ));
     for bad in [
         Value::Null,
         json!(""),
@@ -22,9 +32,9 @@ fn checkpoints_bind_the_log_and_require_exact_lowercase_hex() {
         input.push_str(&format!("{}\n", request("lab/a", bad)));
     }
     let replies = d.serve(&input);
-    assert_eq!(replies[1], json!({"op":"end","log":"lab/a","seq":1}));
-    assert_eq!(replies[3], json!({"op":"diverged"}));
-    assert_eq!(replies[4..], vec![json!({"op":"invalid"}); 6]);
+    assert_eq!(replies[0], json!({"op":"end","log":"lab/a","seq":1}));
+    assert_eq!(replies[2], json!({"op":"diverged"}));
+    assert_eq!(replies[3..], vec![json!({"op":"invalid"}); 6]);
 }
 
 #[test]
@@ -33,7 +43,7 @@ fn incompatible_databases_are_refused_before_the_greeting() {
     assert!(raw(d.path(), "").is_empty());
     let db = Connection::open(d.path().join("mallee/relay/relay.db")).unwrap();
     let version = || db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap();
-    assert_eq!(version(), 6);
+    assert_eq!(version(), 7);
     for bad in [0, 1, 591] {
         db.pragma_update(None, "user_version", bad).unwrap();
         let result = run(d.path(), &["serve", "--stdio"], b"");
@@ -83,7 +93,7 @@ fn worst_case_escaped_ids_fit_with_a_full_body_and_bad_ids_are_refused() {
     d.ada.membership_init(d.path(), &org, &thread);
     let log = format!("{org}/{thread}");
     let id = "\\".repeat(128);
-    let body = STANDARD.encode([0xff; 65536]);
+    let (_, body) = d.ada.seal(&log, &id, &[0xff; 44 * 1024]);
     let append = json!({"op":"append","log":log,"id":id,"body":body,"epoch":1});
     let read = json!({"op":"read","log":log,"after":0});
     let rows = d.serve(&format!("{append}\n{read}\n"));

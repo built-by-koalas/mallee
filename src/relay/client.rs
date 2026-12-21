@@ -1,9 +1,7 @@
 //! The local cursor is the last committed row. A receipt alone cannot advance it.
+use super::{Hello, Reply, Request, VERSION, checkpoint, decode, frame, head, line, open, record, send, valid};
 use super::{
-    Hello, MAX_BODY, Reply, Request, VERSION, checkpoint, decode, frame, head, line, open, record, send, valid,
-};
-use super::{
-    auth, device,
+    auth, device, envelope,
     keychain::{self, Forget},
     membership, org, roster,
 };
@@ -14,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, BufReader, IsTerminal, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use zeroize::Zeroizing;
 
 pub(super) const OUTBOX: &str = "CREATE TABLE thread_outbox(
     ticket INTEGER PRIMARY KEY, log TEXT NOT NULL, id TEXT NOT NULL, body BLOB NOT NULL,
@@ -208,16 +207,66 @@ impl Session {
             Ok(metadata) if !metadata.is_file() => return Err("expected a regular relay client database".into()),
             Ok(_) => {}
         }
-        super::replay(
-            &self.client(root, log)?,
-            log,
-            0,
-            None,
-            || {
-                if self.active() { Ok(None) } else { Err(DENIED.into()) }
-            },
-            out,
-        )
+        let db = self.client(root, log)?;
+        if !self.active() {
+            return Err(DENIED.into());
+        }
+        let me = self.device_record()?;
+        let wrap = self.wrap.as_ref().ok_or("missing relay wrapping key. Unlock the OS keychain and retry")?;
+        let Some((org, thread)) = log.split_once('/') else { return Err("invalid relay log ID".into()) };
+        let last = head(&db, log).map_err(|e| e.to_string())?;
+        if last == 0 {
+            return send(out, &Reply::End { log: log.into(), seq: 0 });
+        }
+        let (history, _quarantined) = membership::load_local_history(&db, &self.origin, log, &me, wrap)?;
+        let mut stmt = db
+            .prepare("SELECT seq, id, body FROM thread_events WHERE log = ?1 ORDER BY seq")
+            .map_err(|e| e.to_string())?;
+        let mut rows = stmt.query([log]).map_err(|e| e.to_string())?;
+        let mut seq = 0i64;
+        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+            if !self.active() {
+                return Err(DENIED.into());
+            }
+            let row_seq: i64 = row.get(0).map_err(|e| e.to_string())?;
+            let id: String = row.get(1).map_err(|e| e.to_string())?;
+            let body: Vec<u8> = row.get(2).map_err(|e| e.to_string())?;
+            if seq.checked_add(1) != Some(row_seq) {
+                return Err(format!("gap in local relay log {log}. Preserve the database and restore a complete copy"));
+            }
+            let opened = envelope::open(&body, &self.origin, org, thread, &id, &history, &me, wrap)?;
+            let h = &opened.header;
+            match opened.plaintext {
+                Some(pt) => send(
+                    out,
+                    &serde_json::json!({
+                        "op": "event",
+                        "log": log,
+                        "id": id,
+                        "seq": row_seq,
+                        "epoch": h.epoch,
+                        "author": h.author,
+                        "device": h.device,
+                        "body": STANDARD.encode(&*pt),
+                    }),
+                )?,
+                None => send(
+                    out,
+                    &serde_json::json!({
+                        "op": "event",
+                        "log": log,
+                        "id": id,
+                        "seq": row_seq,
+                        "epoch": h.epoch,
+                        "author": h.author,
+                        "device": h.device,
+                        "locked": true,
+                    }),
+                )?,
+            }
+            seq = row_seq;
+        }
+        send(out, &Reply::End { log: log.into(), seq })
     }
 
     pub(in crate::relay) fn copy_name(&self, log: &str) -> Result<String, String> {
@@ -253,26 +302,145 @@ impl Session {
         Ok(db)
     }
 
+    pub fn seal_post(&self, root: &Path, log: &str, id: &str, plaintext: &[u8]) -> Result<(u32, Vec<u8>), String> {
+        if !valid(id) {
+            return Err("invalid relay event ID".into());
+        }
+        let Some((org, thread)) = log.split_once('/') else { return Err("invalid relay log ID".into()) };
+        let key = self.key.as_ref().ok_or("missing device key")?;
+        let wrap = self.wrap.as_ref().ok_or("missing relay wrapping key. Unlock the OS keychain and retry")?;
+        let me = self.device_record()?;
+        let db = self.client(root, log)?;
+        let (history, quarantined) = membership::load_local_history(&db, &self.origin, log, &me, wrap)?;
+        if quarantined {
+            return Err(format!(
+                "thread {log} is quarantined after a rollback or split view. Preserve the database and inspect before resuming"
+            ));
+        }
+        let epoch = history.epoch();
+        let entry = history.entries.last().ok_or("missing signed thread membership")?;
+        let epoch_key = membership::unwrap_epoch_key(entry, &me, wrap)?;
+        let sealed = envelope::seal(&self.origin, org, thread, epoch, id, &me, &epoch_key, key, plaintext)?;
+        Ok((epoch, sealed))
+    }
+
+    pub fn post(&self, root: &Path, log: &str, input: impl Read) -> Result<String, String> {
+        let id = envelope::new_id()?;
+        self.queue(root, log, &id, input)?;
+        Ok(id)
+    }
+
     pub fn queue(&self, root: &Path, log: &str, id: &str, input: impl Read) -> Result<(), String> {
         if !valid(id) {
             return Err("invalid relay event ID".into());
         }
-        let mut body = Vec::new();
-        input.take(MAX_BODY as u64 + 1).read_to_end(&mut body).map_err(|e| e.to_string())?;
-        if body.len() > MAX_BODY {
-            return Err("relay body exceeds 64 KiB".into());
+        let Some((org, thread)) = log.split_once('/') else { return Err("invalid relay log ID".into()) };
+        let key = self.key.as_ref().ok_or("missing device key")?;
+        let wrap = self.wrap.as_ref().ok_or("missing relay wrapping key. Unlock the OS keychain and retry")?;
+        let me = self.device_record()?;
+        let mut plaintext = Zeroizing::new(Vec::new());
+        input
+            .take(envelope::MAX_PLAINTEXT as u64 + 1)
+            .read_to_end(&mut plaintext)
+            .map_err(|e| e.to_string())?;
+        if plaintext.len() > envelope::MAX_PLAINTEXT {
+            return Err(format!("relay post exceeds {} bytes", envelope::MAX_PLAINTEXT));
         }
         let mut db = self.client(root, log)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
-        let epoch = membership::pin_epoch(&tx, log)?;
-        if !known(&tx, log, id, &body)? {
+        let (history, quarantined) = membership::load_local_history(&tx, &self.origin, log, &me, wrap)?;
+        if quarantined {
+            return Err(format!(
+                "thread {log} is quarantined after a rollback or split view. Preserve the database and inspect before resuming"
+            ));
+        }
+        if !known_plaintext(&tx, &self.origin, org, thread, log, id, &plaintext, &history, &me, wrap)? {
+            let epoch = history.epoch();
+            let entry = history.entries.last().ok_or("missing signed thread membership")?;
+            let epoch_key = membership::unwrap_epoch_key(entry, &me, wrap)?;
+            let sealed = envelope::seal(&self.origin, org, thread, epoch, id, &me, &epoch_key, key, &plaintext)?;
             tx.execute(
                 "INSERT INTO thread_outbox(log, id, body, epoch) VALUES (?1, ?2, ?3, ?4)",
-                params![log, id, body, epoch],
+                params![log, id, sealed, epoch],
             )
             .map_err(|e| e.to_string())?;
         }
         tx.commit().map_err(|e| e.to_string())
+    }
+
+    pub fn checkpoint(&self, root: &Path, log: &str) -> Result<envelope::SignedCheckpoint, String> {
+        let Some((org, thread)) = log.split_once('/') else { return Err("invalid relay log ID".into()) };
+        let key = self.key.as_ref().ok_or("missing device key")?;
+        let wrap = self.wrap.as_ref().ok_or("missing relay wrapping key. Unlock the OS keychain and retry")?;
+        let me = self.device_record()?;
+        let db = self.client(root, log)?;
+        let (history, quarantined) = membership::load_local_history(&db, &self.origin, log, &me, wrap)?;
+        if quarantined {
+            return Err(format!(
+                "thread {log} is quarantined after a rollback or split view. Preserve the database and inspect before resuming"
+            ));
+        }
+        let seq = head(&db, log).map_err(|e| e.to_string())?;
+        let log_checkpoint = checkpoint(&db, log, seq).map_err(|e| e.to_string())?.unwrap_or_default();
+        Ok(envelope::SignedCheckpoint::sign(
+            &self.origin,
+            org,
+            thread,
+            seq,
+            log_checkpoint,
+            history.epoch(),
+            history.head().to_owned(),
+            key,
+        ))
+    }
+
+    pub fn verify_checkpoint(&self, root: &Path, log: &str, input: impl Read) -> Result<String, String> {
+        let Some((org, thread)) = log.split_once('/') else { return Err("invalid relay log ID".into()) };
+        let wrap = self.wrap.as_ref().ok_or("missing relay wrapping key. Unlock the OS keychain and retry")?;
+        let me = self.device_record()?;
+        let mut raw = Vec::new();
+        input.take(4096).read_to_end(&mut raw).map_err(|e| e.to_string())?;
+        let cp: envelope::SignedCheckpoint =
+            serde_json::from_slice(&raw).map_err(|_| "invalid signed checkpoint JSON".to_owned())?;
+        if !cp.valid(&self.origin, org, thread) {
+            return Err("invalid checkpoint signature or thread identity".into());
+        }
+        let mut db = self.client(root, log)?;
+        let (history, _) = membership::load_local_history(&db, &self.origin, log, &me, wrap)?;
+        // Signer must be a verified member device in our signed membership history.
+        let known_signer = if (cp.epoch as usize) <= history.entries.len() {
+            history.entries[cp.epoch as usize - 1].change.members.iter().any(|m| m.signing == cp.signer)
+        } else {
+            history.members.values().any(|m| m.signing == cp.signer)
+        };
+        if !known_signer {
+            return Err("checkpoint signer is not a verified member of this thread".into());
+        }
+        if (cp.epoch as usize) <= history.heads.len() && history.heads[cp.epoch as usize - 1] != cp.membership_head {
+            membership::quarantine(&mut db, log)?;
+            return Err(format!(
+                "split view detected on {log} membership at epoch {}; thread quarantined",
+                cp.epoch
+            ));
+        }
+        let local_seq = head(&db, log).map_err(|e| e.to_string())?;
+        if cp.seq <= local_seq {
+            let local_at = checkpoint(&db, log, cp.seq).map_err(|e| e.to_string())?.unwrap_or_default();
+            if local_at != cp.log_checkpoint {
+                membership::quarantine(&mut db, log)?;
+                return Err(format!(
+                    "split view detected on {log} log history at seq {}; thread quarantined",
+                    cp.seq
+                ));
+            }
+        }
+        if cp.seq == local_seq && cp.epoch == history.epoch() {
+            Ok(format!("checkpoint match at epoch {} seq {}", cp.epoch, cp.seq))
+        } else if cp.seq > local_seq || cp.epoch > history.epoch() {
+            Ok(format!("checkpoint consistent; peer ahead (epoch {} seq {})", cp.epoch, cp.seq))
+        } else {
+            Ok(format!("checkpoint consistent; local ahead (epoch {} seq {})", history.epoch(), local_seq))
+        }
     }
 
     pub fn sync(
@@ -282,13 +450,16 @@ impl Session {
         input: &mut impl BufRead,
         out: &mut impl Write,
     ) -> Result<(), SyncError> {
+        let Some((org, thread)) = log.split_once('/') else { return Err("invalid relay log ID".into()) };
+        let me = self.device_record()?;
+        let wrap = self.wrap.as_ref().ok_or("missing relay wrapping key. Unlock the OS keychain and retry")?;
         self.resume(input, out)?;
         self.warn_legacy(root);
-        let epoch = membership::sync_pin(self, root, log, input, out)?;
+        let mut history = membership::sync_history(self, root, log, input, out)?;
         let mut db = self.client(root, log)?;
         // Learn what committed before a lost receipt, then send the oldest remaining item.
         let mut after = head(&db, log).map_err(|e| e.to_string())?;
-        after = catch_up(&mut db, log, after, None, input, out)?;
+        after = catch_up_verified(self, root, &mut db, log, org, thread, &me, wrap, &mut history, after, None, input, out)?;
         loop {
             // The prefix and the next draft must come from one SQLite snapshot.
             let next = db
@@ -314,17 +485,37 @@ impl Session {
                 return Err("local relay history changed during sync".into());
             }
             if current > after {
-                after = catch_up(&mut db, log, current, None, input, out)?;
+                after = catch_up_verified(
+                    self,
+                    root,
+                    &mut db,
+                    log,
+                    org,
+                    thread,
+                    &me,
+                    wrap,
+                    &mut history,
+                    current,
+                    None,
+                    input,
+                    out,
+                )?;
                 continue;
             }
             if blocked {
                 return Err(conflict(log, &id).into());
             }
+            let epoch = history.epoch();
             if draft_epoch != epoch {
                 return Err(format!(
                     "thread audience changed since draft {id:?} was queued (epoch {draft_epoch} -> {epoch}). Inspect with mallee relay membership list and confirm with mallee relay membership confirm"
                 )
                 .into());
+            }
+            if envelope::verify_outer(&body, &self.origin, org, thread, &id, Some(epoch), Some((&me.account, &me.signing)))
+                .is_err()
+            {
+                return Err("local draft is not a valid sealed post envelope".into());
             }
             send(out, &Request::Append { log: log.into(), id: id.clone(), body: STANDARD.encode(&body), epoch })?;
             let seq = match receive(input)? {
@@ -332,13 +523,41 @@ impl Session {
                 Reply::Unauthorized => return Err(SyncError::Refused),
                 Reply::Forbidden => return Err(FORBIDDEN.into()),
                 Reply::Conflict => {
-                    catch_up(&mut db, log, after, None, input, out)?;
+                    catch_up_verified(
+                        self,
+                        root,
+                        &mut db,
+                        log,
+                        org,
+                        thread,
+                        &me,
+                        wrap,
+                        &mut history,
+                        after,
+                        None,
+                        input,
+                        out,
+                    )?;
                     return Err(conflict(log, &id).into());
                 }
                 _ => return Err("unexpected relay receipt".into()),
             };
             // Other clients may have appended between our read and our write.
-            after = catch_up(&mut db, log, after, Some(Event { seq, id, body }), input, out)?;
+            after = catch_up_verified(
+                self,
+                root,
+                &mut db,
+                log,
+                org,
+                thread,
+                &me,
+                wrap,
+                &mut history,
+                after,
+                Some(Event { seq, id, body }),
+                input,
+                out,
+            )?;
         }
     }
 }
@@ -347,21 +566,42 @@ fn conflict(log: &str, id: &str) -> String {
     format!("relay log {log:?}, event {id:?} has different bytes. Any pending draft was retained")
 }
 
-fn known(db: &Connection, log: &str, id: &str, body: &[u8]) -> Result<bool, String> {
-    let same: Option<bool> = db
-        .query_row(
-            "SELECT min(same) FROM (
-                SELECT body = ?3 AS same FROM thread_outbox WHERE log = ?1 AND id = ?2
-                UNION ALL SELECT body = ?3 FROM thread_events WHERE log = ?1 AND id = ?2
-            )",
-            params![log, id, body],
-            |r| r.get(0),
+#[allow(clippy::too_many_arguments)]
+fn known_plaintext(
+    db: &Connection,
+    origin: &str,
+    org: &str,
+    thread: &str,
+    log: &str,
+    id: &str,
+    plaintext: &[u8],
+    history: &membership::ThreadHistory,
+    me: &roster::Device,
+    wrap: &super::keys::Secret,
+) -> Result<bool, String> {
+    let mut stmt = db
+        .prepare(
+            "SELECT body FROM thread_outbox WHERE log = ?1 AND id = ?2
+             UNION ALL SELECT body FROM thread_events WHERE log = ?1 AND id = ?2",
         )
         .map_err(|e| e.to_string())?;
-    match same {
-        Some(false) => Err(conflict(log, id)),
-        _ => Ok(same.is_some()),
+    let rows: Vec<Vec<u8>> = stmt
+        .query_map(params![log, id], |r| r.get(0))
+        .map_err(|e| e.to_string())?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|e| e.to_string())?;
+    if rows.is_empty() {
+        return Ok(false);
     }
+    for body in rows {
+        let Ok(opened) = envelope::open(&body, origin, org, thread, id, history, me, wrap) else {
+            return Err(conflict(log, id));
+        };
+        if opened.plaintext.as_deref().map(Vec::as_slice) != Some(plaintext) {
+            return Err(conflict(log, id));
+        }
+    }
+    Ok(true)
 }
 
 pub(super) fn receive<T: serde::de::DeserializeOwned>(input: &mut impl BufRead) -> Result<T, String> {
@@ -391,18 +631,59 @@ fn remember(db: &mut Connection, log: &str, events: &[Event]) -> Result<(), Stri
     tx.commit().map_err(|e| e.to_string())
 }
 
-fn catch_up(
+enum CatchUp {
+    Done(i64),
+    NeedEpoch(i64),
+}
+
+#[allow(clippy::too_many_arguments)]
+fn catch_up_verified(
+    session: &Session,
+    root: &Path,
     db: &mut Connection,
     log: &str,
-    mut after: i64,
+    org: &str,
+    thread: &str,
+    me: &roster::Device,
+    wrap: &super::keys::Secret,
+    history: &mut membership::ThreadHistory,
+    after: i64,
     receipt: Option<Event>,
     input: &mut impl BufRead,
     out: &mut impl Write,
 ) -> Result<i64, SyncError> {
+    match catch_up(db, &session.origin, log, org, thread, me, wrap, history, after, receipt.as_ref(), input, out)? {
+        CatchUp::Done(seq) => Ok(seq),
+        CatchUp::NeedEpoch(progress) => {
+            *history = membership::sync_history(session, root, log, input, out)?;
+            match catch_up(db, &session.origin, log, org, thread, me, wrap, history, progress, receipt.as_ref(), input, out)? {
+                CatchUp::Done(seq) => Ok(seq),
+                CatchUp::NeedEpoch(_) => Err("relay sent post for unknown membership epoch".into()),
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn catch_up(
+    db: &mut Connection,
+    origin: &str,
+    log: &str,
+    org: &str,
+    thread: &str,
+    me: &roster::Device,
+    wrap: &super::keys::Secret,
+    history: &membership::ThreadHistory,
+    mut after: i64,
+    receipt: Option<&Event>,
+    input: &mut impl BufRead,
+    out: &mut impl Write,
+) -> Result<CatchUp, SyncError> {
     let checkpoint = checkpoint(db, log, after).map_err(|e| e.to_string())?;
     send(out, &Request::Read { log: log.into(), after, checkpoint })?;
     // Bound the buffer to 4 MiB of bodies. Never wait on a remote peer with a SQLite lock.
     let mut batch = Vec::new();
+    let mut need_epoch = false;
     loop {
         let incoming = line(input);
         let Ok(Some(bytes)) = incoming else {
@@ -414,26 +695,48 @@ fn catch_up(
         let Reply::Event { log: name, id, seq, body } = reply else {
             return match reply {
                 Reply::End { log: name, seq }
-                    if name == log && seq == after && receipt.is_none_or(|e| e.seq <= seq) =>
+                    if name == log && (need_epoch || seq == after && receipt.is_none_or(|e| e.seq <= seq)) =>
                 {
                     remember(db, log, &batch)?;
-                    Ok(seq)
+                    Ok(if need_epoch { CatchUp::NeedEpoch(after) } else { CatchUp::Done(seq) })
                 }
                 Reply::Unauthorized => Err(SyncError::Refused),
                 Reply::Forbidden => Err(FORBIDDEN.into()),
-                Reply::Ahead => Err("relay is behind the local copy".into()),
-                Reply::Diverged => Err("relay history differs from the local copy".into()),
+                Reply::Ahead => {
+                    membership::quarantine(db, log)?;
+                    Err("relay is behind the local copy; thread quarantined".into())
+                }
+                Reply::Diverged => {
+                    membership::quarantine(db, log)?;
+                    Err("relay history differs from the local copy; thread quarantined".into())
+                }
                 _ => Err("unexpected event or gap in relay replay".into()),
             };
         };
+        if need_epoch {
+            continue;
+        }
         if name != log || !valid(&id) || after.checked_add(1) != Some(seq) {
             return Err("unexpected event or gap in relay replay".into());
         }
         let body = decode(&body).ok_or("invalid relay body")?;
-        if let Some(sent) = &receipt
+        if let Some(sent) = receipt
             && ((seq == sent.seq) != (id == sent.id) || seq == sent.seq && body != sent.body)
         {
             return Err("receipt does not match relay replay".into());
+        }
+        // Verify envelope signature, author membership, routing context, and AEAD tag before storing.
+        match envelope::verify_outer(&body, origin, org, thread, &id, None, None) {
+            Ok(env) if env.header.epoch > history.epoch() => {
+                remember(db, log, &batch)?;
+                batch.clear();
+                need_epoch = true;
+                continue;
+            }
+            Ok(_) => {
+                envelope::open(&body, origin, org, thread, &id, history, me, wrap)?;
+            }
+            Err(e) => return Err(e.into()),
         }
         batch.push(Event { seq, id, body });
         after = seq;

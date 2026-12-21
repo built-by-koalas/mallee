@@ -87,41 +87,103 @@ fn pin(root: &Path, session: &Session, log: &str, history: &ThreadHistory) -> Re
     let mut db = open(root, &name, client::OUTBOX)?;
     let sql = |e: rusqlite::Error| e.to_string();
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql)?;
-    let last: Option<(u32, String)> = tx
-        .query_row("SELECT epoch,digest FROM thread_pin WHERE log=?1", [log], |r| Ok((r.get(0)?, r.get(1)?)))
+    let last: Option<(u32, String, bool)> = tx
+        .query_row("SELECT epoch,digest,quarantined FROM thread_pin WHERE log=?1", [log], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
         .optional()
         .map_err(sql)?;
-    if let Some((epoch, digest)) = last
-        && (epoch == 0 || history.heads.get(epoch as usize - 1) != Some(&digest))
-    {
-        return Err("thread membership rolled back or diverged. Preserve the database and verify the relay".into());
+    if let Some((epoch, digest, quarantined)) = last {
+        if quarantined {
+            return Err(format!(
+                "thread {log} is quarantined after a rollback or split view. Preserve the database and inspect before resuming"
+            ));
+        }
+        if epoch == 0 || history.heads.get(epoch as usize - 1) != Some(&digest) {
+            tx.execute("UPDATE thread_pin SET quarantined=1 WHERE log=?1", [log]).map_err(sql)?;
+            tx.commit().map_err(sql)?;
+            return Err(
+                "thread membership rolled back or diverged; thread quarantined. Preserve the database and verify the relay"
+                    .into(),
+            );
+        }
     }
     if !history.heads.is_empty() {
-        tx.execute("INSERT OR REPLACE INTO thread_pin VALUES(?1,?2,?3)", params![log, history.epoch(), history.head()])
+        for (entry, digest) in history.entries.iter().zip(history.heads.iter()) {
+            let raw = serde_json::to_string(entry).map_err(|_| INVALID.to_owned())?;
+            tx.execute(
+                "INSERT OR IGNORE INTO thread_membership_events(log,epoch,digest,entry) VALUES(?1,?2,?3,?4)",
+                params![log, entry.change.epoch, digest, raw],
+            )
             .map_err(sql)?;
+        }
+        tx.execute(
+            "INSERT INTO thread_pin(log,epoch,digest,quarantined) VALUES(?1,?2,?3,0)
+             ON CONFLICT(log) DO UPDATE SET epoch=excluded.epoch,digest=excluded.digest",
+            params![log, history.epoch(), history.head()],
+        )
+        .map_err(sql)?;
     }
     tx.commit().map_err(sql)
 }
 
-pub(in crate::relay) fn pin_epoch(db: &rusqlite::Connection, log: &str) -> Result<u32, String> {
-    db.query_row("SELECT epoch FROM thread_pin WHERE log=?1", [log], |r| r.get::<_, u32>(0))
-        .optional()
-        .map_err(|e| e.to_string())?
-        .filter(|e| *e > 0)
-        .ok_or_else(|| {
-            format!(
-                "thread {log} has no verified signed membership locally; run mallee relay membership init or sync first"
-            )
-        })
+pub(in crate::relay) fn quarantine(db: &mut rusqlite::Connection, log: &str) -> Result<(), String> {
+    let sql = |e: rusqlite::Error| e.to_string();
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql)?;
+    tx.execute("UPDATE thread_pin SET quarantined=1 WHERE log=?1", [log]).map_err(sql)?;
+    tx.commit().map_err(sql)
 }
 
-pub(in crate::relay) fn sync_pin(
+pub(in crate::relay) fn load_local_history(
+    db: &rusqlite::Connection,
+    origin: &str,
+    log: &str,
+    me: &roster::Device,
+    wrap: &keys::Secret,
+) -> Result<(ThreadHistory, bool), String> {
+    let Some((org, thread)) = log.split_once('/') else { return Err("invalid relay log ID".into()) };
+    let sql = |e: rusqlite::Error| e.to_string();
+    let pinned: Option<(u32, String, bool)> = db
+        .query_row("SELECT epoch,digest,quarantined FROM thread_pin WHERE log=?1", [log], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .optional()
+        .map_err(sql)?;
+    let Some((pin_epoch, pin_digest, quarantined)) = pinned.filter(|(e, _, _)| *e > 0) else {
+        return Err(format!(
+            "thread {log} has no verified signed membership locally; run mallee relay membership init or sync first"
+        ));
+    };
+    let mut history = ThreadHistory::default();
+    let mut stmt = db
+        .prepare("SELECT epoch,digest,entry FROM thread_membership_events WHERE log=?1 ORDER BY epoch")
+        .map_err(sql)?;
+    let rows = stmt
+        .query_map([log], |r| Ok((r.get::<_, u32>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))
+        .map_err(sql)?;
+    let now = crate::notes::now();
+    for row in rows {
+        let (epoch, digest, raw) = row.map_err(sql)?;
+        let entry: Entry = serde_json::from_str(&raw).map_err(|_| INVALID.to_owned())?;
+        history.apply(origin, org, thread, &entry, now)?;
+        if history.epoch() != epoch || history.head() != digest {
+            return Err("local signed membership history is inconsistent".into());
+        }
+        verify_my_envelope(&entry, me, wrap)?;
+    }
+    if history.epoch() != pin_epoch || history.head() != pin_digest {
+        return Err("local signed membership history does not match pin".into());
+    }
+    Ok((history, quarantined))
+}
+
+pub(in crate::relay) fn sync_history(
     session: &Session,
     root: &Path,
     log: &str,
     input: &mut impl BufRead,
     out: &mut impl Write,
-) -> Result<u32, SyncError> {
+) -> Result<ThreadHistory, SyncError> {
     let Some((org, thread)) = log.split_once('/') else { return Err("invalid relay log ID".into()) };
     let me = session.device_record()?;
     let wrap = session.wrap.as_ref().ok_or(NO_KEY)?;
@@ -136,7 +198,7 @@ pub(in crate::relay) fn sync_pin(
         return Err(DENIED.into());
     }
     pin(root, session, log, &history)?;
-    Ok(history.epoch())
+    Ok(history)
 }
 
 impl Session {
@@ -423,24 +485,69 @@ impl Session {
                 let name = self.copy_name(&log)?;
                 let prior = {
                     let db = open(root, &name, client::OUTBOX)?;
-                    db.query_row("SELECT epoch FROM thread_pin WHERE log=?1", [&log], |r| r.get::<_, u32>(0))
-                        .optional()
-                        .map_err(|e| e.to_string())?
+                    db.query_row("SELECT epoch,quarantined FROM thread_pin WHERE log=?1", [&log], |r| {
+                        Ok((r.get::<_, u32>(0)?, r.get::<_, bool>(1)?))
+                    })
+                    .optional()
+                    .map_err(|e| e.to_string())?
                 };
-                let epoch = sync_pin(self, root, &log, input, out)?;
-                if prior != Some(epoch) {
+                if prior.is_some_and(|(_, q)| q) {
                     return Err(format!(
-                        "thread audience changed (epoch {} -> {epoch}); inspect with mallee relay membership list {org} {thread} before confirming",
-                        prior.unwrap_or(0)
+                        "thread {log} is quarantined after a rollback or split view. Preserve the database and inspect before resuming"
                     )
                     .into());
                 }
+                let history = sync_history(self, root, &log, input, out)?;
+                let epoch = history.epoch();
+                if prior.map(|(e, _)| e) != Some(epoch) {
+                    return Err(format!(
+                        "thread audience changed (epoch {} -> {epoch}); inspect with mallee relay membership list {org} {thread} before confirming",
+                        prior.map(|(e, _)| e).unwrap_or(0)
+                    )
+                    .into());
+                }
+                let new_entry = history.entries.last().ok_or(INVALID)?;
+                let new_key = unwrap_epoch_key(new_entry, &me, wrap)?;
                 let mut db = open(root, &name, client::OUTBOX)?;
                 let sql = |e: rusqlite::Error| e.to_string();
                 let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql)?;
-                let updated = tx
-                    .execute("UPDATE thread_outbox SET epoch=?2 WHERE log=?1 AND epoch<>?2", params![log, epoch])
+                let drafts: Vec<(i64, String, Vec<u8>, u32)> = {
+                    let mut stmt = tx
+                        .prepare("SELECT ticket,id,body,epoch FROM thread_outbox WHERE log=?1 AND epoch<>?2 ORDER BY ticket")
+                        .map_err(sql)?;
+                    stmt.query_map(params![log, epoch], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                        .map_err(sql)?
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                        .map_err(sql)?
+                };
+                let mut updated = 0usize;
+                for (ticket, id, body, draft_epoch) in drafts {
+                    let opened = crate::relay::envelope::open(&body, &self.origin, org, thread, &id, &history, &me, wrap)?;
+                    if opened.header.epoch != draft_epoch
+                        || opened.header.author != me.account
+                        || opened.header.device != me.signing
+                    {
+                        return Err("cannot re-seal held draft: unexpected author or epoch".into());
+                    }
+                    let plaintext = opened.plaintext.ok_or("cannot decrypt held draft for re-sealing")?;
+                    let resealed = crate::relay::envelope::seal(
+                        &self.origin,
+                        org,
+                        thread,
+                        epoch,
+                        &id,
+                        &me,
+                        &new_key,
+                        key,
+                        &plaintext,
+                    )?;
+                    tx.execute(
+                        "UPDATE thread_outbox SET body=?1, epoch=?2 WHERE ticket=?3",
+                        params![resealed, epoch, ticket],
+                    )
                     .map_err(sql)?;
+                    updated += 1;
+                }
                 tx.commit().map_err(sql)?;
                 Ok(format!("confirmed {updated} held draft(s) for {log} at epoch {epoch}"))
             }
