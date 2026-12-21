@@ -81,6 +81,16 @@ static CLI: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new()
 /// Only the CLI can put itself on an agent's PATH. Resolve it before an upgrade replaces it.
 /// On Linux a later current_exe() would name an unlaunchable "… (deleted)".
 pub fn init_cli() {
+    // `mallee --version | head -1`: the reader is gone, and println! would panic. End quietly instead, as other
+    // tools do. Not SIGPIPE's default: a child that closes its stdin early must not end mallee. Not on a
+    // terminal, where the screen must be put back first.
+    if !std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+        let panic = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if info.payload_as_str().is_some_and(|s| s.starts_with("failed printing to stdout: Broken pipe")) { std::process::exit(141); }
+            panic(info);
+        }));
+    }
     if let Ok(path) = std::env::current_exe() { let _ = CLI.set(path); }
 }
 
