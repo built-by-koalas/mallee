@@ -33,7 +33,7 @@ fn incompatible_databases_are_refused_before_the_greeting() {
     assert!(raw(d.path(), "").is_empty());
     let db = Connection::open(d.path().join("mallee/relay/relay.db")).unwrap();
     let version = || db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap();
-    assert_eq!(version(), 4);
+    assert_eq!(version(), 5);
     for bad in [0, 1, 591] {
         db.pragma_update(None, "user_version", bad).unwrap();
         let result = run(d.path(), &["serve", "--stdio"], b"");

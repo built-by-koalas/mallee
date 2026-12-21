@@ -11,13 +11,19 @@ mod auth;
 pub mod client;
 mod device;
 mod keychain;
+mod keys;
 mod org;
+mod roster;
+pub use roster::{Prompt, Roster, recover};
 
 const HELP: &str = "mallee relay serve --stdio
 mallee relay signup <name> [--stdio]   create a Mallee account
 mallee relay login <name> [--stdio]    store a session in the OS keychain
 mallee relay whoami [--stdio]          check the live session
 mallee relay device [--stdio]          show the proven device public key
+mallee relay roster fingerprint|list|renew|backup|check
+mallee relay roster init|request|approve|retire|replace <fingerprint>
+mallee relay recover <name>            reset with an offline kit on a verified device
 mallee relay logout [--stdio]          revoke and forget the session
 mallee relay logout --forget-device [--stdio]   also erase this local device key
 mallee relay logout --local [--forget-device | --forget-all-devices]   forget without remote revocation
@@ -38,8 +44,8 @@ Event IDs use 1–128 visible ASCII characters without spaces. Add --stdio to or
 Without --stdio, connect to the local relay. Passwords are prompted on the terminal.
 Local signup and login can read a single password from a pipe with --password-stdin.
 Experimental. No content encryption. Use synthetic data only.";
-const VERSION: u8 = 5;
-const SCHEMA: i64 = 4;
+const VERSION: u8 = 6;
+const SCHEMA: i64 = 5;
 const MAX_BODY: usize = 64 * 1024;
 const MAX_FRAME: u64 = 96 * 1024; // base64 plus the JSON envelope, including the newline
 
@@ -73,6 +79,7 @@ enum Request {
         signature: String,
     },
     Manage(org::Command),
+    Roster(roster::Command),
     Append {
         log: String,
         id: String,
@@ -91,6 +98,10 @@ enum Request {
 enum Reply {
     Ready,
     Registered,
+    Roster { entry: Option<Box<roster::Entry>> },
+    Challenge { sealed: keys::Envelope },
+    Candidate { claim: roster::Claim },
+    Recovery { previous: String },
     Changed,
     Forbidden,
     Page { items: Vec<org::Item>, more: bool },
@@ -175,30 +186,38 @@ fn open(root: &std::path::Path, name: &str, schema: &str) -> Result<Connection, 
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
         // The old namespace accepted any string, including "org/thread". Never adopt it as a grant.
         let server = name == "relay.db";
-        if !fresh {
-            tx.execute_batch("ALTER TABLE events RENAME TO unscoped_events;").map_err(|e| e.to_string())?;
-            if !server {
-                tx.execute_batch("DROP INDEX outbox_fifo; ALTER TABLE outbox RENAME TO unscoped_outbox;")
-                    .map_err(|e| e.to_string())?;
-            } else if version == 2 {
-                // Passwords and the relay ID survive. Earlier tokens have no device binding.
-                tx.execute_batch("ALTER TABLE sessions ADD COLUMN device TEXT; DELETE FROM sessions;")
-                    .map_err(|e| e.to_string())?;
+        if version < 4 {
+            if !fresh {
+                tx.execute_batch("ALTER TABLE events RENAME TO unscoped_events;").map_err(|e| e.to_string())?;
+                if !server {
+                    tx.execute_batch("DROP INDEX outbox_fifo; ALTER TABLE outbox RENAME TO unscoped_outbox;")
+                        .map_err(|e| e.to_string())?;
+                } else if version == 2 {
+                    // Passwords and the relay ID survive. Earlier tokens have no device binding.
+                    tx.execute_batch("ALTER TABLE sessions ADD COLUMN device TEXT; DELETE FROM sessions;")
+                        .map_err(|e| e.to_string())?;
+                }
             }
-        }
-        tx.execute_batch(
-            "CREATE TABLE thread_events(
+            tx.execute_batch(
+                "CREATE TABLE thread_events(
                 log TEXT NOT NULL, seq INTEGER NOT NULL CHECK(seq>0), id TEXT NOT NULL,
                 body BLOB NOT NULL, digest TEXT NOT NULL CHECK(length(digest)=64),
                 PRIMARY KEY(log, seq), UNIQUE(log, id)
             );",
-        )
-        .map_err(|e| e.to_string())?;
-        if fresh || !server {
-            tx.execute_batch(schema).map_err(|e| e.to_string())?;
+            )
+            .map_err(|e| e.to_string())?;
+            if fresh || !server {
+                tx.execute_batch(schema).map_err(|e| e.to_string())?;
+            }
+            if server {
+                tx.execute_batch(org::SCHEMA).map_err(|e| e.to_string())?;
+            }
         }
         if server {
-            tx.execute_batch(org::SCHEMA).map_err(|e| e.to_string())?;
+            tx.execute_batch(include_str!("relay/roster.sql")).map_err(|e| e.to_string())?;
+        } else {
+            tx.execute_batch("CREATE TABLE roster_pin(id INTEGER PRIMARY KEY CHECK(id=1),seq INTEGER NOT NULL,digest TEXT NOT NULL,expires INTEGER);")
+                .map_err(|e| e.to_string())?;
         }
         tx.pragma_update(None, "user_version", SCHEMA).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
@@ -346,11 +365,16 @@ fn serve(db: &mut Connection, input: &mut impl BufRead, out: &mut impl Write) ->
         db.query_row("SELECT origin FROM relay WHERE id=1", [], |row| row.get(0)).map_err(|e| e.to_string())?;
     let hello = Hello { relay: VERSION, origin, challenge: crate::hex(&auth::random::<32>()?) };
     send(out, &hello)?;
-    let mut challenge = Some(hello);
+    let mut challenge = Some(&hello);
+    let mut roster_pending = None;
     let mut pending: Option<auth::Pending> = None;
     let mut binding = None;
     while let Some(bytes) = line(input)? {
-        let reply = match frame(&bytes) {
+        let request = frame(&bytes);
+        if !matches!(request, Some(Request::Roster(_))) {
+            roster_pending = None;
+        }
+        let reply = match request {
             None => {
                 // A malformed reauthentication must not leave the previous account bound.
                 binding = None;
@@ -360,13 +384,25 @@ fn serve(db: &mut Connection, input: &mut impl BufRead, out: &mut impl Write) ->
             Some(Request::Prove { device, signature }) => {
                 binding = None;
                 if let (Some(hello), Some(session)) = (challenge.take(), pending.take())
-                    && device::verify(db, &hello, &session, &device, &signature).map_err(|e| e.to_string())?
+                    && device::verify(db, hello, &session, &device, &signature).map_err(|e| e.to_string())?
                 {
                     binding = Some(session.digest);
                     Reply::Ready
                 } else {
                     Reply::Unauthorized
                 }
+            }
+            Some(Request::Roster(command)) => {
+                pending = None;
+                if matches!(command, roster::Command::Recover { .. } | roster::Command::Reset { .. }) {
+                    binding = None;
+                    if matches!(command, roster::Command::Recover { .. }) && challenge.take().is_none() {
+                        roster_pending = None;
+                        send(out, &Reply::Unauthorized)?;
+                        continue;
+                    }
+                }
+                roster::handle(db, &hello.origin, &hello.challenge, &binding, &mut roster_pending, command)?
             }
             Some(Request::Manage(command)) => org::handle(db, &binding, command).map_err(|e| e.to_string())?,
             Some(Request::Append { .. } | Request::Read { .. }) if binding.is_none() => Reply::Unauthorized,

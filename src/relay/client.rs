@@ -5,7 +5,7 @@ use super::{
 use super::{
     auth, device,
     keychain::{self, Forget},
-    org,
+    org, roster,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::SigningKey;
@@ -15,13 +15,17 @@ use std::io::{self, BufRead, BufReader, IsTerminal, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-const OUTBOX: &str = "CREATE TABLE thread_outbox(
+pub(super) const OUTBOX: &str = "CREATE TABLE thread_outbox(
     ticket INTEGER PRIMARY KEY, log TEXT NOT NULL, id TEXT NOT NULL, body BLOB NOT NULL, UNIQUE(log, id)
 );
 CREATE INDEX outbox_fifo ON thread_outbox(log, ticket);";
 
+pub(super) fn database(origin: &str, account: &str, signing: &str) -> String {
+    format!("client-{origin}-{account}-{signing}.db")
+}
+
 const FORBIDDEN: &str = "relay access denied or no change. Check the organization, device and thread grants";
-const DENIED: &str = "relay session refused or expired; run mallee relay login";
+pub(super) const DENIED: &str = "relay session refused or expired; run mallee relay login";
 
 #[derive(Debug)]
 pub enum SyncError {
@@ -45,13 +49,17 @@ pub struct Session {
     pub(super) key: Option<SigningKey>,
     #[serde(skip)]
     pub(super) new_key: bool,
+    #[serde(skip)]
+    pub(super) root: Option<std::path::PathBuf>,
+    #[serde(skip)]
+    pub(super) wrap: Option<super::keys::Secret>,
 }
 
-fn hex(s: &str, size: usize) -> bool {
+pub(super) fn hex(s: &str, size: usize) -> bool {
     s.len() == size && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn hello(input: &mut impl BufRead) -> Result<Hello, String> {
+pub(super) fn hello(input: &mut impl BufRead) -> Result<Hello, String> {
     let hello: Hello = receive(input)?;
     if hello.relay != VERSION || !hex(&hello.origin, 32) || !hex(&hello.challenge, 64) {
         return Err("unsupported relay greeting".into());
@@ -68,10 +76,15 @@ fn sign_in(req: Request, input: &mut impl BufRead, out: &mut impl Write) -> Resu
     }
 }
 
+/// Long-lived CLI keys stay in the OS store. Embedded clients can supply their own key pair.
+pub enum DeviceSource<'a> {
+    Keychain(&'a Path),
+    Memory(&'a SigningKey, &'a [u8; 32]),
+}
+
 impl Session {
-    /// Pass a data root for an existing OS-backed key, or None for an ephemeral device.
     pub fn login(
-        root: Option<&Path>,
+        source: DeviceSource<'_>,
         name: &str,
         password: impl FnOnce() -> Result<String, String>,
         input: &mut impl BufRead,
@@ -83,17 +96,35 @@ impl Session {
             Reply::Session { user, token }
                 if user.name == name && auth::name_ok(name) && hex(&user.account, 32) && hex(&token, 64) =>
             {
-                let mut session = Self { origin: hello.origin.clone(), user, token, key: None, new_key: false };
+                let mut session = Self {
+                    origin: hello.origin.clone(),
+                    user,
+                    token,
+                    key: None,
+                    new_key: false,
+                    root: match source {
+                        DeviceSource::Keychain(root) => Some(root.to_owned()),
+                        _ => None,
+                    },
+                    wrap: None,
+                };
                 let mut enroll = || -> Result<(), String> {
                     if !session.active() || session.user.expires > crate::notes::now() + auth::LIFETIME + 300 {
                         return Err("invalid session expiry. Check the relay and client clocks".into());
                     }
-                    let saved = root.map(|p| keychain::device(p, &session)).transpose()?.flatten();
+                    let saved = match source {
+                        DeviceSource::Keychain(root) => keychain::device(root, &session)?,
+                        DeviceSource::Memory(signing, _) => Some(signing.clone()),
+                    };
                     session.new_key = saved.is_none();
                     session.key = Some(match saved {
                         Some(key) => key,
                         None => SigningKey::from_bytes(&auth::random()?),
                     });
+                    session.wrap = match source {
+                        DeviceSource::Keychain(p) => keychain::wrapping(p, &session, false)?,
+                        DeviceSource::Memory(_, seed) => Some(zeroize::Zeroizing::new(*seed)),
+                    };
                     session.prove(&hello, input, out).map_err(|e| match e {
                         SyncError::Refused => "relay device proof refused".into(),
                         SyncError::Other(message) => message,
@@ -121,7 +152,7 @@ impl Session {
         let key = self.key.as_ref().ok_or("missing device key. Sign out and log in again")?;
         send(out, &device::proof(hello, &self.user.account, &self.token, key))?;
         match receive(input)? {
-            Reply::Ready => Ok(()),
+            Reply::Ready => self.check_roster(input, out),
             Reply::Unauthorized => Err(SyncError::Refused),
             _ => Err("unexpected relay proof reply".into()),
         }
@@ -158,8 +189,16 @@ impl Session {
         }
     }
 
+    fn warn_legacy(&self, root: &Path) {
+        let legacy = format!("client-{}-{}.db", self.origin, self.user.account);
+        if root.join("relay").join(&legacy).is_file() {
+            eprintln!("Older relay copy and drafts remain in {legacy}. Inspect them separately before deleting it.");
+        }
+    }
+
     pub fn read(&self, root: &Path, log: &str, out: &mut impl Write) -> Result<(), String> {
         let name = self.copy_name(log)?;
+        self.warn_legacy(root);
         match super::directory(root, false).and_then(|_| root.join("relay").join(name).symlink_metadata()) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return send(out, &Reply::End { log: log.into(), seq: 0 });
@@ -188,11 +227,21 @@ impl Session {
             return Err("invalid relay log ID".into());
         }
         // Never adopt pre-login client.db or another account's unsent data.
-        Ok(format!("client-{}-{}.db", self.origin, self.user.account))
+        Ok(database(&self.origin, &self.user.account, &self.device()?))
     }
 
     fn client(&self, root: &Path, log: &str) -> Result<Connection, String> {
         let db = open(root, &self.copy_name(log)?, OUTBOX)?;
+        if db
+            .query_row(
+                "SELECT coalesce((SELECT expires<=unixepoch() FROM roster_pin),?1)",
+                [self.root.is_some()],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(|e| e.to_string())?
+        {
+            return Err("device not enrolled or expired".into());
+        }
         // Positive unique sequences make count == max equivalent to a complete prefix.
         let gap: bool = db
             .query_row("SELECT count(*) <> coalesce(max(seq), 0) FROM thread_events WHERE log=?1", [log], |r| r.get(0))
@@ -229,6 +278,7 @@ impl Session {
         out: &mut impl Write,
     ) -> Result<(), SyncError> {
         self.resume(input, out)?;
+        self.warn_legacy(root);
         let mut db = self.client(root, log)?;
         // Learn what committed before a lost receipt, then send the oldest remaining item.
         let mut after = head(&db, log).map_err(|e| e.to_string())?;
@@ -294,7 +344,7 @@ fn known(db: &Connection, log: &str, id: &str, body: &[u8]) -> Result<bool, Stri
     }
 }
 
-fn receive<T: serde::de::DeserializeOwned>(input: &mut impl BufRead) -> Result<T, String> {
+pub(super) fn receive<T: serde::de::DeserializeOwned>(input: &mut impl BufRead) -> Result<T, String> {
     let bytes = line(input)?.ok_or("relay disconnected")?;
     frame(&bytes).ok_or_else(|| "invalid relay response".into())
 }
@@ -452,6 +502,8 @@ enum Operation<'a> {
     Whoami,
     Sync(&'a str),
     Manage(org::Command),
+    Roster(roster::Roster<'a>),
+    Recover(&'a str),
 }
 
 fn exchange(
@@ -463,6 +515,12 @@ fn exchange(
     display: &mut impl Write,
 ) -> Result<String, String> {
     match (op, session) {
+        (Operation::Recover(name), None) => {
+            roster::recover(DeviceSource::Keychain(root), name, input, out, roster::prompt).map_err(|e| match e {
+                SyncError::Refused => "recovery refused".into(),
+                SyncError::Other(e) => e,
+            })
+        }
         (Operation::Signup { name, from_stdin }, None) => {
             hello(input)?;
             let password = password(name, from_stdin)?;
@@ -472,7 +530,8 @@ fn exchange(
             }
         }
         (Operation::Login { name, from_stdin }, None) => {
-            let session = Session::login(Some(root), name, || password(name, from_stdin), input, out)?;
+            let session =
+                Session::login(DeviceSource::Keychain(root), name, || password(name, from_stdin), input, out)?;
             if let Err(e) = keychain::save(root, &session) {
                 session.revoke(input, out).map_err(|_| format!("{e}. Remote session revocation unconfirmed"))?;
                 return Err(e);
@@ -487,6 +546,9 @@ fn exchange(
         }
         (op, Some(session)) => {
             let result = match op {
+                Operation::Roster(command) => session
+                    .resume(input, out)
+                    .and_then(|()| session.roster(command, input, out, display, roster::prompt)),
                 Operation::Manage(command) => manage(&session, command, input, out, display),
                 Operation::Device => session.resume(input, out).and_then(|()| session.device().map_err(Into::into)),
                 Operation::Whoami => session.resume(input, out).map(|()| session.user.name.clone()),
@@ -509,6 +571,8 @@ fn exchange(
 pub(super) fn run(root: &Path, args: &[&str]) -> Result<(), String> {
     let (args, stdio) = args.strip_suffix(&["--stdio"]).map_or((args, false), |args| (args, true));
     let op = match args {
+        ["roster", rest @ ..] => Operation::Roster(roster::Roster::parse(rest).ok_or(super::HELP)?),
+        ["recover", name] if auth::name_ok(name) => Operation::Recover(name),
         ["org" | "group" | "thread", ..] => Operation::Manage(org::Command::parse(args).ok_or(super::HELP)?),
         ["login", name] => Operation::Login { name, from_stdin: false },
         ["signup", name] => Operation::Signup { name, from_stdin: false },
@@ -523,12 +587,17 @@ pub(super) fn run(root: &Path, args: &[&str]) -> Result<(), String> {
     };
     // A signed-out command must not start a local server and create an empty store.
     let session = match op {
-        Operation::Login { .. } => {
+        Operation::Login { .. } | Operation::Recover(_) => {
             keychain::available(root)?;
             None
         }
         Operation::Signup { .. } => None,
         Operation::Logout(_) => Some(keychain::load(root)?),
+        Operation::Roster(roster::Roster::Fingerprint | roster::Roster::Request(_) | roster::Roster::Replace(_)) => {
+            let mut s = keychain::load_with_device(root)?;
+            s.wrap = keychain::wrapping(root, &s, true)?;
+            Some(s)
+        }
         _ => Some(keychain::load_with_device(root)?),
     };
     if stdio {
