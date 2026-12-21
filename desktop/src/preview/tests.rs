@@ -162,6 +162,7 @@ fn coming_back_to_a_thread_on_its_preview_gives_the_page_the_keyboard() {
         project: None,
         remote: None,
         subs,
+        started: 0,
         day: crate::catalog::Day::Today,
     };
     let mut app = TestAppContext::single();
