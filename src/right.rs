@@ -32,7 +32,8 @@ impl Section {
 
     fn heading(self, checkout: &str, host: &str, width: usize) -> Line<'static> {
         let name = self.label();
-        let room = width.saturating_sub(name.len() + 5 + Span::raw(host).width());
+        let host = mallee::places::host_label(host);
+        let room = width.saturating_sub(name.len() + 5 + Span::raw(host.as_str()).width());
         Line::from(vec![Span::raw(name).bold(), Span::styled(format!("  {} · {host}", cut(checkout, room)), dim())])
     }
 }
@@ -170,8 +171,14 @@ impl Sidebar {
     }
 }
 
-fn counts(added: i64, removed: i64) -> [Span<'static>; 2] {
-    [Span::raw(format!("+{added}")).green(), Span::raw(format!(" −{removed}")).red()]
+fn counts(added: i64, removed: i64) -> Vec<Span<'static>> {
+    let mut out = Vec::new();
+    if added > 0 { out.push(Span::raw(format!("+{added}")).green()); }
+    if removed > 0 {
+        let prefix = if out.is_empty() { "" } else { " " };
+        out.push(Span::raw(format!("{prefix}\u{2212}{removed}")).red());
+    }
+    out
 }
 
 fn summary(rows: &[Row]) -> Line<'static> {
@@ -179,8 +186,12 @@ fn summary(rows: &[Row]) -> Line<'static> {
     for row in rows {
         if let Row::Change(_, f) = row { added += f.added; removed += f.removed; }
     }
+    let tally = counts(added, removed);
+    if tally.is_empty() {
+        return Line::styled(review::files(rows.len()), dim());
+    }
     let mut line = Line::styled(format!("{} · ", review::files(rows.len())), dim());
-    line.spans.extend(counts(added, removed));
+    line.spans.extend(tally);
     line
 }
 
@@ -191,14 +202,17 @@ fn change(path: &str, file: &engine::model::File, width: usize) -> Line<'static>
         _ => ("M", Color::Yellow),
     };
     let tally = counts(file.added, file.removed);
-    let room = width.saturating_sub(tally.iter().map(Span::width).sum::<usize>() + 5);
+    let tally_w: usize = tally.iter().map(Span::width).sum();
+    let room = width.saturating_sub(if tally.is_empty() { 3 } else { tally_w + 5 });
     let (name, folder) = path.rsplit_once('/').map_or((path, None), |(dir, name)| (name, Some(dir)));
     let mut line = Line::raw(cut(name, room));
     if let Some(folder) = folder && room > line.width() + 1 {
         line.spans.push(Span::styled(format!(" {}", cut(folder, room - line.width() - 1)), dim()));
     }
-    line.spans.push(Span::raw("  "));
-    line.spans.extend(tally);
+    if !tally.is_empty() {
+        line.spans.push(Span::raw("  "));
+        line.spans.extend(tally);
+    }
     line.spans.push(Span::styled(format!("  {status}"), Style::new().fg(colour).bold()));
     line
 }
@@ -546,7 +560,7 @@ impl Sidebar {
         let tree = app.world.as_ref().and_then(|world| world.here(&self.root.to_string_lossy()));
         let fallback = self.root.file_name().unwrap_or_default().to_string_lossy();
         let checkout = tree.map_or(fallback.as_ref(), |wt| wt.label.as_deref().unwrap_or(&wt.name));
-        let host = tree.map_or("local", |wt| wt.machine.as_str());
+        let host = tree.map_or(mallee_machines::LOCAL, |wt| wt.machine.as_str());
         put(frame, x, 2, w, self.section.heading(checkout, host, w as usize));
         if self.section == Section::Review { return; }
         let bottom = area.height - 1;
@@ -626,13 +640,22 @@ mod tests {
             Row::Change("tests/store_atomic.rs".into(), file("A", 52, 0)),
             Row::Change("src/notes.rs".into(), file("M", 6, 3)),
         ];
+        let local = if cfg!(target_os = "macos") { "this Mac" } else { "this computer" };
         assert_eq!(Section::Changes.heading("atomic-save", "box", 30).to_string(), "Changes  atomic-save · box");
-        assert_eq!(summary(&rows).to_string(), "3 files · +96 −12");
-        assert_eq!(change("src/store.rs", &file("M", 38, 9), 30).to_string(), "store.rs src  +38 −9  M");
-        assert_eq!(change("a", &file("A", 2, 0), 30).to_string(), "a  +2 −0  A");
-        assert_eq!(change("b", &file("D", 0, 3), 30).to_string(), "b  +0 −3  D");
-        assert_eq!(summary(&[]).to_string(), "0 files · +0 −0");
-        assert_eq!(summary(&rows[..1]).to_string(), "1 file · +38 −9");
+        assert_eq!(Section::Changes.heading("sydney", "local", 30).to_string(), format!("Changes  sydney · {local}"));
+        assert_eq!(Section::Files.heading("sydney", "", 30).to_string(), format!("Files  sydney · {local}"));
+        assert_eq!(Section::Review.heading("sydney", "local", 30).to_string(), format!("Review  sydney · {local}"));
+        let all = summary(&rows).to_string();
+        assert_eq!(all, "3 files · +96 \u{2212}12");
+        assert!(!all.contains('-'));
+        assert_eq!(change("src/store.rs", &file("M", 38, 9), 30).to_string(), "store.rs src  +38 \u{2212}9  M");
+        assert_eq!(change("tests/store_atomic.rs", &file("A", 52, 0), 40).to_string(), "store_atomic.rs tests  +52  A");
+        assert_eq!(change("src/cart.js", &file("D", 0, 7), 30).to_string(), "cart.js src  \u{2212}7  D");
+        assert_eq!(change("empty", &file("A", 0, 0), 30).to_string(), "empty  A");
+        assert_eq!(summary(&[]).to_string(), "0 files");
+        assert_eq!(summary(&rows[..1]).to_string(), "1 file · +38 \u{2212}9");
+        assert_eq!(summary(&rows[1..2]).to_string(), "1 file · +52");
+        assert_eq!(summary(&[Row::Change("src/cart.js".into(), file("D", 0, 7))]).to_string(), "1 file · \u{2212}7");
     }
 
     #[test]

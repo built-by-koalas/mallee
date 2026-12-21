@@ -5,6 +5,7 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 from tui_terminal import BIN, Terminal, environment
@@ -1310,8 +1311,9 @@ def right_sidebar(root: Path):
     t.expect("draft stays")
     t.keys("C-z", "i")
     header = "Files  Changes  Review  Notes"
+    host = "this Mac" if sys.platform == "darwin" else "this computer"
     screen = t.expect("2 files · +2 −1")
-    assert header in screen and "basket.rs src  +1 −0  A" in screen and "fruit  +1 −1  M" in screen, screen
+    assert header in screen and f"Changes  garden · {host}" in screen and "basket.rs src  +1  A" in screen and "fruit  +1 −1  M" in screen, screen
     assert not (repo / ".git/mallee-review/current").exists()
     t.keys("1")
     t.expect("▾ src")
