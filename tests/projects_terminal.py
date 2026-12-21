@@ -99,7 +99,7 @@ def sidebar_actions(root: Path):
     t.keys("C-q", "e", "Tab", "one", "C-q", "e", "C-l", "two")
     t.expect("onetwo")
     t.keys("C-u")
-    t.click("New thread")
+    t.click("+ New thread")
     for _ in range(100):
         if len(t.tmux("list-windows", "-t", t.target).splitlines()) == 2: break
         time.sleep(.05)
