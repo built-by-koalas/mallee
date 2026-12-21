@@ -30,6 +30,12 @@ fn until(mut ready: impl FnMut() -> bool) {
     }
 }
 
+/// Whether a command printed `text`. A shell without a line editor (dash, Ubuntu's sh) prints its prompt
+/// after keys typed ahead of it, so their output follows on the prompt's row: `$ 987`.
+fn printed(view: &TerminalView, text: &str) -> bool {
+    view.rows.iter().any(|row| row.text.strip_suffix(text).is_some_and(|before| matches!(before, "" | "$ ")))
+}
+
 #[test]
 fn input_and_resize_only_reach_the_original_shell() {
     let Ok(root) = env::var("MALLEE_DESKTOP_TERMINAL_TEST") else {
@@ -72,7 +78,7 @@ fn input_and_resize_only_reach_the_original_shell() {
     cx.simulate_keystrokes("p w d enter");
     until(|| {
         cx.run_until_parked();
-        view.read_with(cx, |v, _| v.rows.iter().any(|row| row.text == root))
+        view.read_with(cx, |v, _| printed(v, &root))
     });
     cx.simulate_resize(size(px(640.), px(330.)));
     until(|| dims().ends_with(" 14\n"));
@@ -81,7 +87,7 @@ fn input_and_resize_only_reach_the_original_shell() {
     cx.simulate_keystrokes("ctrl-c e c h o space 9 8 7 enter");
     until(|| {
         cx.run_until_parked();
-        view.read_with(cx, |v, _| v.rows.iter().any(|row| row.text == "987"))
+        view.read_with(cx, |v, _| printed(v, "987"))
     });
     // Off macOS a shell keeps ctrl-w and ctrl-q: neither closes the tab nor quits.
     let window_keys = Rc::new(Cell::new(0));
@@ -95,7 +101,7 @@ fn input_and_resize_only_reach_the_original_shell() {
     cx.simulate_keystrokes("ctrl-q e c h o space a b ctrl-w x y enter");
     until(|| {
         cx.run_until_parked();
-        view.read_with(cx, |v, _| v.rows.iter().any(|row| row.text == "xy"))
+        view.read_with(cx, |v, _| printed(v, "xy"))
     });
     assert_eq!(window_keys.get(), 0);
     if !cfg!(target_os = "macos") {
@@ -103,7 +109,7 @@ fn input_and_resize_only_reach_the_original_shell() {
         cx.simulate_keystrokes("ctrl-shift-v enter");
         until(|| {
             cx.run_until_parked();
-            view.read_with(cx, |v, _| v.rows.iter().any(|row| row.text == "pasted"))
+            view.read_with(cx, |v, _| printed(v, "pasted"))
         });
     }
     tmux::run(&["respawn-pane", "-k", "-t", id, "cat"]).unwrap();
