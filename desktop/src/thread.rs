@@ -683,10 +683,12 @@ impl ThreadView {
             }))
     }
 
-    fn file_link(&self, i: usize, name: &str, tab: Tab, cx: &Context<Self>) -> Stateful<Div> {
-        let (id, action) = if matches!(tab, Tab::Diff(_)) { ("edit-diff", "Open diff") } else { ("edit-file", "Open file") };
+    /// A link that opens `file` in a tab. `at` is the turn and the link's place in it, so each link has its own id.
+    fn file_link(&self, i: usize, at: (u64, usize), name: &str, file: &str, diff: bool, cx: &Context<Self>) -> Stateful<Div> {
+        let path = crate::tabs::normalize(&self.cwd.join(file));
+        let (id, action, tab) = if diff { ("edit-diff", "Open diff", Tab::Diff(path)) } else { ("edit-file", "Open file", Tab::File(path)) };
         let focus = cx.global::<Theme>().tint_s;
-        div().id(format!("{id}-{i}-{name}")).debug_selector(|| id.into())
+        div().id(format!("{id}-{i}-{}-{}-{name}", at.0, at.1)).debug_selector(|| id.into())
             .role(Role::Link).aria_label(format!("{action} {name}")).focusable().tab_stop(true)
             .cursor_pointer().hover(|s| s.underline()).focus_visible(move |s| s.bg(focus))
             .min_w_0().truncate()
@@ -714,7 +716,7 @@ impl ThreadView {
                     let name = &title.text[range.clone()];
                     div().flex().min_w_0().gap(px(4.))
                         .child(title.text[..range.start].trim_end().to_owned())
-                        .child(self.file_link(i, name, Tab::File(self.cwd.join(&t.file)), cx).child(name.to_owned())
+                        .child(self.file_link(i, (t.n, 0), name, &t.file, false, cx).child(name.to_owned())
                             .text_color(theme.t2).font_weight(FontWeight::MEDIUM))
                 } else {
                     div().min_w_0().truncate().child(title.styled(theme))
@@ -743,8 +745,8 @@ impl ThreadView {
                     };
                     detail = detail
                         .child(div().py(px(2.)).text_color(if failed { theme.fail } else { theme.t2 }).child(label));
-                    for file in &turn.files {
-                        detail = detail.child(self.file_link(i, file, Tab::File(self.cwd.join(file)), cx).child(file.clone()));
+                    for (k, file) in turn.files.iter().enumerate() {
+                        detail = detail.child(self.file_link(i, (turn.n, k + 1), file, file, false, cx).child(file.clone()));
                     }
                     if !turn.output.is_empty() {
                         detail = detail.child(
@@ -900,18 +902,18 @@ impl ThreadView {
         let head = if t.file.is_empty() {
             head.into_any_element()
         } else {
-            self.file_link(i, file, Tab::Diff(self.cwd.join(&t.file)), cx).child(head).into_any_element()
+            self.file_link(i, (t.n, 0), file, &t.file, true, cx).child(head).into_any_element()
         };
         let key = (t.n, Detail::Diff);
         let open = self.open(key);
         let mut body = div();
         let mut lang = file.rsplit('.').next().unwrap_or("");
         let mut wide = false;
-        for row in rows.iter().take(if open { rows.len() } else { 24 }) {
+        for (k, row) in rows.iter().take(if open { rows.len() } else { 24 }).enumerate() {
             let row = match row {
                 PatchLine::File(path) => {
                     lang = path.rsplit('.').next().unwrap_or("");
-                    div().px(px(12.)).text_color(theme.t2).child(self.file_link(i, path, Tab::Diff(self.cwd.join(path)), cx).child(path.to_string()))
+                    div().px(px(12.)).text_color(theme.t2).child(self.file_link(i, (t.n, k + 1), path, path, true, cx).child(path.to_string()))
                 }
                 PatchLine::Gap => div().pl(px(38.)).text_color(theme.t3).child("⋮"),
                 PatchLine::Line { number, sign, body } => {

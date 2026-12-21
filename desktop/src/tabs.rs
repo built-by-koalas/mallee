@@ -248,6 +248,16 @@ mod tests {
     }
 
     #[test]
+    fn one_file_named_two_ways_opens_one_tab() {
+        let mut tabs = Tabs::default();
+        for name in ["/repo/./src/store.rs", "/repo/src/../src/store.rs", "/repo/src/store.rs"] {
+            tabs.open(Tab::File(normalize(Path::new(name))));
+        }
+        assert_eq!(tabs.other, [Tab::File("/repo/src/store.rs".into())]);
+        assert_eq!(normalize(Path::new("../a/./b/..")), Path::new("../a"));
+    }
+
+    #[test]
     fn several_shells_and_a_named_job_have_distinct_tabs() {
         let mut tabs = Tabs::default();
         tabs.open(tabs.next_shell());
