@@ -89,13 +89,18 @@ impl Panel {
                     _ => ("✓", t.t3),
                 };
                 let place = if file.is_empty() { "Review".into() } else if *line == 0 { file.clone() } else { format!("{file}:{line}") };
-                let said = if severity.is_empty() { format!("· {state}") } else { format!("· {severity} · {state}") };
+                // As the frame: the severity in amber and capitalised, then its state.
+                let mut chars = severity.chars();
+                let severity: String = chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default();
                 row.h(px(51.)).items_start().pt(px(7.)).gap(px(8.))
                     .child(div().w(px(12.)).text_color(color).child(glyph))
                     .child(div().flex_1().min_w_0().child(div().truncate().child(title.clone()))
                         .child(div().flex().gap(px(4.)).mt(px(1.)).text_size(px(12.)).text_color(t.t3)
                             .child(div().min_w_0().truncate().when(!file.is_empty(), |d| d.font_family(mono)).child(place))
-                            .child(div().flex_none().child(said))))
+                            .when(!severity.is_empty(), |d| {
+                                d.child(div().flex_none().text_color(t.wait).font_weight(gpui::FontWeight::MEDIUM).child(format!("· {severity}")))
+                            })
+                            .child(div().flex_none().child(format!("· {state}")))))
             }
             Entry::Note { slug, title } => row.child(icon!("note", t.t3).size(px(13.)))
                 .child(div().flex_1().min_w_0().truncate().child(if title.is_empty() { slug } else { title }.clone()))
