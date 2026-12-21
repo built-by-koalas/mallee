@@ -1100,8 +1100,9 @@ fn scroll(rows: &[Row], start: usize, at: usize, room: usize) -> usize {
 
 pub(super) fn draw(app: &mut App, frame: &mut Frame) {
     let full = frame.area();
-    let drawer = !view::left_open(app, full.width);
-    let width = if drawer { full.width } else { view::left_width(app) };
+    let over = view::left_over(app, full.width);
+    let drawer = !over && !view::left_open(app, full.width);
+    let width = if drawer { full.width } else if over { view::LEFT_OVER } else { view::left_width(app) };
     let right = !drawer && app.layout.sidebar == crate::tui::Side::Right;
     let origin = if right { full.width - width - if view::side_open(app, full.width) { view::side_w(app) } else { 0 } } else { 0 };
     if width < 8 || full.height < 7 {
@@ -1111,8 +1112,15 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
     frame.render_widget(ratatui::widgets::Clear, Rect { x: origin, width, ..full });
     if !drawer {
         let edge = if right { origin } else { width - 1 };
-        for y in 0..full.height { put(frame, edge, y, 1, Line::styled("│", branch())); }
-        hit(app, edge, 0, 1, full.height, Hit::Edge(crate::Edge::Nav));
+        for y in 0..full.height { put(frame, edge, y, 1, Line::styled("│", if over { home_key() } else { branch() })); }
+        if over {
+            // The thread is only to be seen: a click on it goes back to it, as Esc does.
+            app.hits.borrow_mut().clear();
+            app.rows.borrow_mut().clear();
+            hit(app, if right { 0 } else { width }, 0, full.width - width, full.height, Hit::SideKey(KeyCode::Esc));
+        } else {
+            hit(app, edge, 0, 1, full.height, Hit::Edge(crate::Edge::Nav));
+        }
     }
     let x = origin + u16::from(right);
     let w = width - u16::from(!drawer);
@@ -1207,7 +1215,16 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
     } else {
         &[(&hide, Hit::ToggleLeft), (&nav, Hit::Leader('e'))]
     };
-    controls(frame, bottom, buttons);
+    if over {
+        // Its keys take the whole last row, over the thread's own.
+        frame.render_widget(ratatui::widgets::Clear, Rect { y: bottom, height: 1, ..full });
+        let [down, open, back] = [(KeyCode::Down, "move"), (KeyCode::Enter, "open"), (KeyCode::Esc, "close")].map(|(k, label)| keys.hint(&app.keys, k, label));
+        actions(app, frame, 1, bottom, full.width - 2, &[(&down, Hit::SideKey(KeyCode::Down)), (&open, Hit::SideKey(KeyCode::Enter)),
+            (&menu, Hit::SideKey(KeyCode::Char('.'))), (&options, Hit::SideKey(KeyCode::Char('o'))), (&back, Hit::SideKey(KeyCode::Esc)),
+            (&new, Hit::Leader('n')), (&focus, Hit::Leader('f'))]);
+    } else {
+        controls(frame, bottom, buttons);
+    }
     if let Some(menu) = &app.sidebar.menu {
         let y = app.sidebar.drawn.iter().position(|r| r.item == menu.item)
             .and_then(|i| ys.iter().find(|(at, _)| *at == i)).map_or(top, |(_, y)| *y);

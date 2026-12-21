@@ -2438,7 +2438,7 @@ fn prompt(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, n: u16) {
         spans.push(Span::styled(hint, HOME_META));
         put(frame, x, y, w, Line::from(spans));
         hit(app, x + hw, y, w.saturating_sub(hw), 1, Hit::Draft(0, 0));
-        if app.home_pick.is_none() && app.layout_edit.is_none() { frame.set_cursor_position((x + hw, y)); }
+        if app.home_pick.is_none() && app.layout_edit.is_none() && !left_over(app, frame.area().width) { frame.set_cursor_position((x + hw, y)); }
         return;
     }
     // the composer: wrapped under itself, its rows starting where the words do
@@ -2452,7 +2452,7 @@ fn prompt(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, n: u16) {
         let line = Line::from(spans);
         put(frame, x, y + i as u16, w, line);
     }
-    if app.layout_edit.is_none() { frame.set_cursor_position((x + hw + cc as u16, y + (cr - skip) as u16)); }
+    if app.layout_edit.is_none() && !left_over(app, frame.area().width) { frame.set_cursor_position((x + hw + cc as u16, y + (cr - skip) as u16)); }
 }
 
 fn canvas_lead() -> Vec<Span<'static>> {
@@ -2550,7 +2550,7 @@ impl Draft {
             if let Some(action) = action { hit(app, at, row, w.saturating_sub(GUTTER as u16), 1, action); }
         }
         let (cr, cc) = self.cursor;
-        if app.layout_edit.is_none() && (skip..skip + area.height as usize).contains(&cr) {
+        if app.layout_edit.is_none() && !left_over(app, frame.area().width) && (skip..skip + area.height as usize).contains(&cr) {
             frame.set_cursor_position((at + cc as u16, y + (cr - skip) as u16));
         }
     }
@@ -3729,6 +3729,15 @@ pub(super) fn thread_room(app: &App, width: u16) -> u16 {
 /// Whether the left sidebar is open with enough room beside the thread.
 pub fn left_open(app: &App, width: u16) -> bool {
     app.left && !app.dash && width >= left_width(app) + thread_room(app, width) + if side_open(app, width) { side_w(app) } else { 0 }
+}
+
+/// The focused sidebar's width over the thread, its rule's too, on a screen too narrow to keep both open.
+pub const LEFT_OVER: u16 = grid::SIDEBAR + 1;
+
+/// Whether the focused sidebar is drawn over the thread: narrower than that leaves nothing of the
+/// thread worth seeing, and the sidebar takes the whole screen.
+pub fn left_over(app: &App, width: u16) -> bool {
+    app.left_at.is_some() && !left_open(app, width) && width >= grid::SIDEBAR + 28
 }
 
 fn cell_prefix(span: &Span, mut left: usize) -> String {
@@ -5220,12 +5229,13 @@ pub(super) fn paste(frame: &mut Frame, area: Rect, from: &ratatui::buffer::Buffe
 }
 
 pub(super) fn screen(app: &mut App, frame: &mut Frame) {
-    if app.left_at.is_some() && !left_open(app, frame.area().width) {
+    let over = left_over(app, frame.area().width);
+    if app.left_at.is_some() && !left_open(app, frame.area().width) && !over {
         return crate::sidebar::draw(app, frame);
     }
     screen_of(app, frame);
     app.tab_list(frame);
-    if left_open(app, frame.area().width) {
+    if over || left_open(app, frame.area().width) {
         crate::sidebar::draw(app, frame);
     }
 }

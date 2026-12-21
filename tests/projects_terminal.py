@@ -2959,12 +2959,45 @@ def sidebar_ungrouped(root: Path):
     print("PASS  one list focused with no thread in hand, and no menu left on keys once it is hidden")
 
 
+def sidebar_overlay(root: Path):
+    """On 80 columns the sidebar lies over the thread, which a click or a key goes back to."""
+    home, repo = root / "home", root / "orchard"
+    repo.mkdir(parents=True)
+    t = Terminal(home, cwd=repo)
+    t.expect("More ▾")
+    t.tmux("resize-window", "-t", t.target, "-x", "80", "-y", "24")
+    t.expect("More ▾", absent="PROJECTS")
+
+    def opened():
+        t.keys("C-q", "e")
+        t.expect("Esc close")
+        time.sleep(.2)
+        screen = t.expect("PROJECTS")
+        lines = screen.splitlines()
+        assert all(line[31:32] == "│" for line in lines[:23]) and "More ▾" in screen and "Esc close" in lines[23], screen
+
+    opened()
+    t.keys("Escape")
+    t.expect("More ▾", absent="PROJECTS")
+    opened()
+    click = b"\033[<0;78;2M\033[<0;78;2m"  # on More ▾, which only goes back
+    t.tmux("send-keys", "-H", "-t", t.target, *(f"{b:02x}" for b in click))
+    assert "Agent commands" not in t.expect("More ▾", absent="PROJECTS")
+    opened()
+    t.keys("z")
+    t.expect("❯  z", absent="PROJECTS")
+    t.tmux("resize-window", "-t", t.target, "-x", "46", "-y", "16")
+    t.keys("C-q", "e")
+    assert "│" not in t.expect("Esc back")
+    print("PASS  the sidebar over the thread on 80 columns, closed by Esc, a click and a key; the whole screen on 46")
+
+
 ends_cleanly()
 for check in (lambda r: agent_menu(r, "claude", "chrome", "❯"),
               lambda r: agent_menu(r, "codex", "keymap", "›"),
               lambda r: agent_menu(r, "agy", "artifact", ">"),
               lambda r: servers(r, "claude"), lambda r: servers(r, "codex"),
-              shortcuts, sidebar_actions, sidebar_menus, sidebar_agents, sidebar_menu_mouse, sidebar_delete, sidebar_hidden, sidebar_by_hand, sidebar_ungrouped, palette, canvas, menus, stats, recovery, spacing, split_inbox, lambda r: split_inbox(r, True), remote_inbox, layout, thread_config,
+              shortcuts, sidebar_actions, sidebar_menus, sidebar_agents, sidebar_menu_mouse, sidebar_delete, sidebar_hidden, sidebar_by_hand, sidebar_ungrouped, sidebar_overlay, palette, canvas, menus, stats, recovery, spacing, split_inbox, lambda r: split_inbox(r, True), remote_inbox, layout, thread_config,
               live_layout_request, right_sidebar, review_layout, review_pass, review_split, document_tabs, thread_tabs, action_keys, long_question, late_thread, hook_health, interrupted_layout, checkout_branch, branch_stack, places, sidebar_mouse, exercise, create, inbox):
     with tempfile.TemporaryDirectory(prefix="mallee-projects-", dir="/tmp") as directory:
         root = Path(directory).resolve()
