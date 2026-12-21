@@ -69,7 +69,8 @@ pub fn fits(query: &str, text: &str) -> bool {
 /// mallee's release version, shared by every app built on this crate.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-pub(crate) fn data_dir() -> std::path::PathBuf {
+/// The private root that holds notes and the relay store: `$XDG_DATA_HOME/mallee`, or under `~/.local/share`.
+pub fn data_dir() -> std::path::PathBuf {
     use std::path::PathBuf;
     let data = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share"));
