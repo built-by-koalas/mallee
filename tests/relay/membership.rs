@@ -339,7 +339,7 @@ fn schema_5_upgrade_archives_unsigned_thread_data_without_silent_conversion() {
     // Downgrade server and client databases to schema 5 shape.
     let sdb = s.db();
     sdb.execute_batch(
-        "DROP VIEW eligible_thread_devices; DROP TABLE thread_invites; DROP TABLE thread_members; DROP TABLE thread_membership_events;
+        "DROP TABLE presence; DROP VIEW eligible_thread_devices; DROP TABLE thread_invites; DROP TABLE thread_members; DROP TABLE thread_membership_events;
          ALTER TABLE threads DROP COLUMN frozen; ALTER TABLE threads DROP COLUMN creator;
          PRAGMA user_version=5;",
     )
@@ -362,12 +362,12 @@ fn schema_5_upgrade_archives_unsigned_thread_data_without_silent_conversion() {
          PRAGMA user_version=5;",
     )
     .unwrap();
-    // Opening on schema 7 archives old unsigned events & drafts, restores creator from audit, and blocks non-creator init.
+    // Opening on the current schema archives old unsigned events & drafts, restores creator from audit, and blocks non-creator init.
     let bo = Server::signup(s.path(), "bo");
     join_org(&s, &s.ada, &bo, "bo");
     s.ada.changed(s.path(), "lab", json!({"action":"thread_share","thread":"l","kind":"account","target":"bo"}));
     assert_eq!(read(&s.ada), [json!({"op":"end","log":"lab/l","seq":0})]);
-    assert_eq!(cdb.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 7);
+    assert_eq!(cdb.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 8);
     assert_eq!(
         cdb.query_row("SELECT id FROM unsigned_thread_events", [], |r| r.get::<_, String>(0)).unwrap(),
         "one"
@@ -377,7 +377,7 @@ fn schema_5_upgrade_archives_unsigned_thread_data_without_silent_conversion() {
         "two"
     );
     assert_eq!(s.pipe().request(READ)["op"], "forbidden");
-    assert_eq!(sdb.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 7);
+    assert_eq!(sdb.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 8);
     assert_eq!(
         sdb.query_row("SELECT id FROM unsigned_thread_events", [], |r| r.get::<_, String>(0)).unwrap(),
         "one"

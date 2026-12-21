@@ -1206,7 +1206,8 @@ def thread_config(root: Path):
     last = next(i for i, row in enumerate(rows) if "Selected **Opus**" in row)
     assert 2 <= draft - last <= 4, screen
     t.click("Chat")
-    screen = t.expect("**Hello**")
+    t.expect("**Hello**")
+    screen = t.expect("Unsent draft", absent="First street")
     assert "First street" not in screen and "Unsent draft" in screen and "Selected" not in screen, screen
     t.click("Canvas")
     t.expect("Second street")
@@ -2059,9 +2060,9 @@ def checkout_branch(root: Path):
     t = Terminal(home, cwd=linked)
     t.expect("⑂ first ▾")
     t.keys("unsent draft", "C-z", "s", "n", "second", "Enter", "Escape")
-    screen = t.expect("unsent draft")
+    screen = t.expect("⑂ second ▾", absent="Branch stack")
     assert git("branch", "--show-current") == "second"
-    assert "⑂ second ▾" in screen.splitlines()[0], screen
+    assert "⑂ second ▾" in screen.splitlines()[0] and "unsent draft" in screen, screen
     git("checkout", "-q", "first")
     t.keys("C-q", "e")  # refresh worktrees after a checkout made outside Mallee
     t.expect("⑂ first ▾")

@@ -289,7 +289,7 @@ fn an_upgraded_owner_must_start_with_an_approved_key() {
     let untrusted = Client::login(s.path(), "ada");
     s.db()
         .execute_batch(
-            "DROP VIEW eligible_thread_devices; DROP TABLE thread_invites; DROP TABLE thread_members; DROP TABLE thread_membership_events;
+            "DROP TABLE presence; DROP VIEW eligible_thread_devices; DROP TABLE thread_invites; DROP TABLE thread_members; DROP TABLE thread_membership_events;
         DROP VIEW full_eligible; DROP VIEW eligible; DROP VIEW disabled; DROP VIEW trusted; DROP TABLE recovery_owners; DROP TABLE roster_events;
         DROP TABLE device_keys; DROP TABLE device_requests; CREATE VIEW eligible AS SELECT 1;
         ALTER TABLE threads DROP COLUMN frozen; ALTER TABLE threads DROP COLUMN creator;

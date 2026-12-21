@@ -29,7 +29,7 @@ fn thread(title: &str, agent: &'static str, state: State, ago: i64, pane: Option
     if let Some(p) = &pane {
         head.pane.clone_from(&p.id);
     }
-    Thread { head, pane: pane.map(Arc::new), state, project: Some(0), remote: None, subs: vec![], day: Day::Today }
+    Thread { head, pane: pane.map(Arc::new), state, project: Some(0), remote: None, subs: vec![], started: active, day: Day::Today }
 }
 
 fn shell(data: Catalog, cx: &mut TestAppContext) -> (gpui::Entity<Shell>, &mut VisualTestContext) {
@@ -87,12 +87,16 @@ fn the_inbox_lists_who_waits_newest_first_then_unread_ones_and_opens_their_threa
     let data = Catalog { projects: vec![project], koala, waiting: true, unread };
     let (view, cx) = shell(data, &mut app);
     view.update(cx, |s, _| s.read.insert(read_key, i64::MAX));
+    // Names you gave show here as they do in the sidebar.
+    view.update(cx, |s, _| {
+        s.marks.names = vec![("relay-tests".into(), "Relay".into()), ("Start the phone app".into(), "Phone".into())];
+    });
     click(cx, "sidebar-inbox");
     assert_eq!(
         places(&view, cx),
         [
-            ("koala › relay-tests".into(), State::Waiting),
-            ("Start the phone app".into(), State::Waiting),
+            ("koala › Relay".into(), State::Waiting),
+            ("Phone".into(), State::Waiting),
             ("Match comments to plans".into(), State::Done),
         ]
     );

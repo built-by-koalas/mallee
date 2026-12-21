@@ -370,6 +370,7 @@ mod tests {
                     remote: None,
                     subs: vec![],
                     day: crate::catalog::Day::Today,
+                    started: 0,
                 },
                 waiting: false,
                 unread: Default::default(),
