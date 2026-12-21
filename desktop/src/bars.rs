@@ -182,6 +182,11 @@ impl Shell {
             )
             .when_some(thread, |bar, s| {
                 let agent = agent_label(&s.head.agent, &s.head.model);
+                // The catalog polls every few seconds; an open thread's composer watches its pane live.
+                let compose = self.document.as_ref().map(|doc| &doc.read(cx).compose);
+                let state = compose
+                    .filter(|c| !c.replaced && c.pane.is_some())
+                    .map_or(s.state, |c| c.state);
                 bar.child(
                     div()
                         .flex()
@@ -189,8 +194,8 @@ impl Shell {
                         .ml(px(13.))
                         .gap(px(5.))
                         .min_w_0()
-                        .children(state_glyph(s.state, t))
                         .child(agent_icon(&s.head.agent, 14.))
+                        .children(state_glyph(state, t))
                         .child(div().min_w_0().truncate().child(agent)),
                 )
             })
