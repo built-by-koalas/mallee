@@ -34,12 +34,13 @@ impl Attachment {
         }
     }
 
-    /// Its line in the message.
+    /// Its line in the message. The agent runs the command: names are quoted, as a shell takes them.
     pub fn line(&self) -> String {
+        let q = mallee_driver::quote;
         match self {
-            Self::Note { slug, .. } => format!("Attached note {slug}: read it with `mallee notes read {slug}`."),
+            Self::Note { slug, .. } => format!("Attached note {slug}: read it with `mallee notes read {}`.", q(slug)),
             Self::Frame { design, frame } => {
-                format!("Attached design frame {frame} of {design}: see it with `mallee design shot {design} {frame}`.")
+                format!("Attached design frame {frame} of {design}: see it with `mallee design shot {} {}`.", q(design), q(frame))
             }
             Self::Pr { number, .. } => format!("Attached pull request #{number}: read it with `gh pr view {number}`."),
         }
@@ -47,20 +48,22 @@ impl Attachment {
 }
 
 /// Every note, design frame and open pull request a checkout can attach, in that order.
-/// Pull requests ask the forge (gh): read this off the main thread.
+/// Pull requests ask the forge (gh): read this off the main thread. A name goes into a command the agent
+/// runs, and a design's file can name a frame anything: only plain names, none that reads as a flag.
 pub fn attachable(root: &std::path::Path) -> Vec<Attachment> {
+    let plain = |name: &str| !name.starts_with('-') && crate::notes::checked(name).is_ok();
     let mut out = vec![];
     if let Some(dir) = crate::notes::repo_dir_in(root) {
         let notes = crate::notes::read_files(&dir).unwrap_or_default();
-        out.extend(notes.into_iter().map(|n| Attachment::Note { slug: n.slug, title: n.title }));
+        out.extend(notes.into_iter().filter(|n| plain(&n.slug)).map(|n| Attachment::Note { slug: n.slug, title: n.title }));
     }
     // The design files as they are: no database is opened or made.
     let designs = crate::design::repo_dir_in(root).filter(|d| d.is_dir());
     let mut designs = designs.and_then(|d| crate::notes::files(&d, ".mled").ok()).unwrap_or_default();
     designs.sort();
-    for (slug, html) in designs {
+    for (slug, html) in designs.into_iter().filter(|(slug, _)| plain(slug)) {
         let frames = html.and_then(|h| crate::design::frames(&h).ok()).unwrap_or_default();
-        out.extend(frames.into_iter().map(|f| Attachment::Frame { design: slug.clone(), frame: f.name }));
+        out.extend(frames.into_iter().filter(|f| plain(&f.name)).map(|f| Attachment::Frame { design: slug.clone(), frame: f.name }));
     }
     let prs = crate::review::Reviews::at(root).prs().unwrap_or_default();
     out.extend(prs.into_iter().map(|p| Attachment::Pr { number: p.number, title: p.title }));
@@ -153,7 +156,7 @@ impl Composer {
         }
         if !self.attached.is_empty() {
             let lines: Vec<String> = self.attached.iter().map(Attachment::line).collect();
-            text = format!("{}\n\n{}", text.trim_end(), lines.join("\n"));
+            text = format!("{}\n\n{}", text.trim_end(), lines.join("\n")).trim_start_matches('\n').into();
         }
         text
     }
@@ -362,6 +365,10 @@ mod tests {
              Attached design frame new-agent of mac-simple: see it with `mallee design shot mac-simple new-agent`.\n\
              Attached pull request #68: read it with `gh pr view 68`."
         );
+        let alone = Composer { attached: vec![Attachment::Pr { number: 68, title: String::new() }], ..Default::default() };
+        assert_eq!(alone.sent(), "Attached pull request #68: read it with `gh pr view 68`.");
+        let odd = Attachment::Frame { design: "site".into(), frame: "a;$(id)".into() };
+        assert!(odd.line().ends_with("`mallee design shot site 'a;$(id)'`."), "{}", odd.line());
     }
 
     #[test]
@@ -371,9 +378,12 @@ mod tests {
         let notes = crate::notes::repo_dir_in(repo.path()).unwrap();
         crate::notes::Notes::open(&notes).unwrap().write("plan/x", Some("Plan X".into()), None, "body".into(), None, "you", None).unwrap();
         let designs = crate::design::repo_dir_in(repo.path()).unwrap();
-        let html = "<!--\nhome 10x10 at 0,0\n-->\n<section data-frame=\"home\"></section>".to_string();
-        crate::design::Designs::open(&designs).unwrap().write("site", html, "you", None).unwrap();
+        // Written by hand: mallee's own command never sees these names.
+        std::fs::create_dir_all(&designs).unwrap();
+        let html = "<!--\n$(id) 10x10 at 0,0\na;id 10x10 at 0,0\n`id` 10x10 at 0,0\n--out=/x 10x10 at 0,0\n--help 10x10 at 0,0\nhome 10x10 at 0,0\n-->\n";
+        std::fs::write(designs.join("site.mled"), html).unwrap();
         let found = attachable(repo.path());
+        assert_eq!(found.iter().filter(|a| matches!(a, Attachment::Frame { .. })).count(), 1, "{found:?}");
         assert_eq!(found[..2], [
             Attachment::Note { slug: "plan/x".into(), title: "Plan X".into() },
             Attachment::Frame { design: "site".into(), frame: "home".into() },
