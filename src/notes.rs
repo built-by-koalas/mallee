@@ -159,16 +159,9 @@ fn folder(dir: &Path, relative: &Path, create: bool) -> io::Result<OwnedFd> {
     Ok(fd)
 }
 
-/// Compare only with the current version. Restoring older bytes in an editor is itself an edit.
-pub(crate) fn take_in(db: &mut Connection, dir: &Path, table: &'static str, suffix: &str,
-    save: impl Fn(&Transaction<'_>, &str, String) -> Result<(), String>) -> Result<(), String> {
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
-    let mut live = {
-        let mut q = tx.prepare(&format!("SELECT slug, file_hash FROM {table} WHERE deleted = 0")).map_err(|e| e.to_string())?;
-        let rows = q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(|e| e.to_string())?;
-        rows.collect::<rusqlite::Result<HashMap<_, _>>>().map_err(|e| e.to_string())?
-    };
-    let mut changed = Vec::new();
+/// Each `suffix` file under `dir` with a valid slug: its slug and text, None when it can't be read.
+fn files(dir: &Path, suffix: &str) -> Result<Vec<(String, Option<String>)>, String> {
+    let mut found = Vec::new();
     let mut dirs = vec![PathBuf::new()];
     while let Some(relative) = dirs.pop() {
         let error = |e: io::Error| format!("{}: {e}", dir.join(&relative).display());
@@ -185,36 +178,65 @@ pub(crate) fn take_in(db: &mut Connection, dir: &Path, table: &'static str, suff
                 FileType::RegularFile if name.ends_with(suffix) => {
                     let Some(slug) = path.to_str().and_then(|s| s.strip_suffix(suffix)) else { continue };
                     if checked(slug).is_err() { continue; }
-                    // A skipped file is still present. Keep its last good version.
-                    let previous = live.remove(slug);
                     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
                     let file = File::from(fs::openat(&fd, name, flags, Mode::empty()).map_err(|e| fail(e.into()))?);
                     if !file.metadata().map_err(fail)?.is_file() {
                         eprintln!("warning: skipping {}: changed during scan", dir.join(&path).display());
+                        found.push((slug.to_owned(), None));
                         continue;
                     }
                     let text = match io::read_to_string(file) {
                         Ok(text) => text,
                         Err(e) if e.kind() == io::ErrorKind::InvalidData => {
                             eprintln!("warning: skipping {}", fail(e));
+                            found.push((slug.to_owned(), None));
                             continue;
                         }
                         Err(e) => return Err(fail(e)),
                     };
-                    if previous.is_none_or(|h| h != hash(text.as_bytes())) {
-                        changed.push((slug.to_owned(), text));
-                    }
+                    found.push((slug.to_owned(), Some(text)));
                 }
                 _ => {}
             }
         }
     }
+    Ok(found)
+}
+
+/// Compare only with the current version. Restoring older bytes in an editor is itself an edit.
+pub(crate) fn take_in(db: &mut Connection, dir: &Path, table: &'static str, suffix: &str,
+    save: impl Fn(&Transaction<'_>, &str, String) -> Result<(), String>) -> Result<(), String> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+    let mut live = {
+        let mut q = tx.prepare(&format!("SELECT slug, file_hash FROM {table} WHERE deleted = 0")).map_err(|e| e.to_string())?;
+        let rows = q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(|e| e.to_string())?;
+        rows.collect::<rusqlite::Result<HashMap<_, _>>>().map_err(|e| e.to_string())?
+    };
+    // A skipped file is still present. Keep its last good version.
+    let changed: Vec<_> = files(dir, suffix)?.into_iter().filter_map(|(slug, text)| {
+        let previous = live.remove(&slug);
+        text.filter(|text| previous.is_none_or(|h| h != hash(text.as_bytes()))).map(|text| (slug, text))
+    }).collect();
     for slug in live.keys() {
         tx.execute(&format!("UPDATE {table} SET deleted = 1 WHERE slug = ?1"), [slug]).map_err(|e| e.to_string())?;
         tx.execute("DELETE FROM search WHERE slug = ?1", [slug]).map_err(|e| e.to_string())?;
     }
     for (slug, text) in changed { save(&tx, &slug, text)?; }
     tx.commit().map_err(|e| e.to_string())
+}
+
+/// The notes in `dir` as their files say them, by slug, for a reader that must change nothing:
+/// no database is opened or made. Only the slug, title, summary, links and body are filled.
+pub fn read_files(dir: &Path) -> Result<Vec<Note>, String> {
+    if !dir.try_exists().map_err(|e| format!("{}: {e}", dir.display()))? {
+        return Ok(vec![]);
+    }
+    let mut notes: Vec<Note> = files(dir, ".md")?.into_iter().filter_map(|(slug, text)| {
+        let (title, summary, links, body) = parse(&text?);
+        Some(Note { slug, title, summary, body, links, ..Default::default() })
+    }).collect();
+    notes.sort_by(|a, b| a.slug.cmp(&b.slug));
+    Ok(notes)
 }
 
 impl Notes {
@@ -730,6 +752,23 @@ mod tests {
         let d = std::env::temp_dir().join(format!("mallee-notes-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    #[test]
+    fn reading_the_files_makes_and_changes_nothing() {
+        let d = dir("files");
+        assert!(read_files(&d).unwrap().is_empty() && !d.exists());
+        std::fs::create_dir_all(d.join("plan")).unwrap();
+        std::fs::write(d.join("plan/save.md"), "---\ntitle: Saving notes\n---\n\nbody\n").unwrap();
+        std::fs::write(d.join("a.md"), "# From the heading\n").unwrap();
+        std::fs::write(d.join("skip.txt"), "").unwrap();
+        let notes = read_files(&d).unwrap();
+        let listed: Vec<_> = notes.iter().map(|n| (n.slug.as_str(), n.title.as_str())).collect();
+        assert_eq!(listed, [("a", "From the heading"), ("plan/save", "Saving notes")]);
+        let mut left: Vec<_> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name()).collect();
+        left.sort();
+        assert_eq!(left, ["a.md", "plan", "skip.txt"], "no notes.db");
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]
