@@ -6099,6 +6099,7 @@ fn run() -> Result<(), String> {
     if let Some(Warm::Ready(.., pane)) = app.session.warm.take() {
         mux::close(&pane);
     }
+    app.close_shells();
     // tmux's client let go of as a client asks (one lost as mallee ends crashes tmux 3.7b's server)
     mallee_mux::tmux::let_go();
     for l in &app.session.said_at_end {

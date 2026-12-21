@@ -33,6 +33,8 @@ pub(super) struct Strip {
     pub(super) hidden: HashSet<String>,
     // a terminal or job tab beside the thread
     pub(super) split: Option<Tab>,
+    // which thread's tabs, to name its shells by
+    pub(super) id: u64,
 }
 
 #[derive(Default)]
@@ -45,7 +47,8 @@ struct Saved {
 
 impl Default for Strip {
     fn default() -> Self {
-        Self { open: vec![Tab::Thread], active: 0, hidden: HashSet::new(), split: None }
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self { open: vec![Tab::Thread], active: 0, hidden: HashSet::new(), split: None, id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) }
     }
 }
 
@@ -104,6 +107,8 @@ pub struct Tabs {
     /// where the tab line was drawn, for the list under its end
     line: Cell<Rect>,
     pub(super) term: crate::terminals::Screen,
+    // shell sessions this mallee started, ended as it quits
+    pub(super) shells: Vec<String>,
 }
 
 /// Terminal, job and preview tabs show their terminal (layer 4).
@@ -380,7 +385,7 @@ impl App {
     pub(super) fn close_tab(&mut self, i: usize) {
         let active = self.tabs.strip.active;
         if i == 0 || i == active && self.writing_review() { return; }
-        if let Some(Tab::Terminal(n)) = self.tabs.strip.open.get(i) { self.close_shell(*n); }
+        if let Some(&Tab::Terminal(n)) = self.tabs.strip.open.get(i) { self.close_shell(n); }
         // the closed tab's review put away as a tab's, before the one left of it is shown
         if i == active { self.put_away_review(); }
         self.tabs.strip.close(i);

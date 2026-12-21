@@ -5,6 +5,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use mallee::job::{Job, Status};
+use mallee::places::host_label;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
@@ -15,8 +16,6 @@ use sha2::{Digest, Sha256};
 use crate::tabs::{Strip, Tab};
 use crate::{App, Hit, tmux, view};
 
-// TODO(host_label): mallee::places::host_label(machine) once it is in this branch.
-const HERE: &str = "this Mac";
 const DIM: Style = Style::new().fg(Color::Indexed(246));
 
 /// What a click on a terminal, job or preview tab, or a row of the jobs popup, does.
@@ -42,9 +41,12 @@ pub struct Screen {
     lines: Vec<String>,
 }
 
-fn shell_session(checkout: &Path, n: usize) -> String {
+/// A shell tab's tmux session: this mallee's, for this thread's tabs in this checkout. Each is ended
+/// when its tab is closed, and those still open when mallee quits.
+fn shell_session(checkout: &Path, strip: u64, n: usize) -> String {
     let hash = Sha256::digest(checkout.as_os_str().as_encoded_bytes());
-    format!("mallee-shell-{}-{n}", hash[..6].iter().map(|b| format!("{b:02x}")).collect::<String>())
+    let hash: String = hash[..6].iter().map(|b| format!("{b:02x}")).collect();
+    format!("mallee-shell-{hash}-{}-{strip}-{n}", std::process::id())
 }
 
 fn agent_of(job: &Job) -> Option<&str> {
@@ -69,7 +71,7 @@ fn summary(jobs: &[(Option<&str>, &str, &Status)], ports: &[u16]) -> Vec<Span<'s
     }
     if !ports.is_empty() {
         let ports: Vec<_> = ports.iter().map(|p| format!(":{p}")).collect();
-        out.push(Span::styled(format!("   {} → {HERE}", ports.join(" ")), DIM));
+        out.push(Span::styled(format!("   {} → {}", ports.join(" "), host_label("")), DIM));
     }
     out
 }
@@ -123,12 +125,12 @@ impl App {
 
     /// The tab's shell running, started where the thread works if it is not: its session.
     pub(super) fn ensure_shell(&mut self, n: usize) -> Result<String, String> {
-        let session = shell_session(self.checkout(), n);
+        let session = shell_session(self.checkout(), self.tabs.strip.id, n);
         if tmux::run(&["has-session", "-t", &format!("={session}")]).is_ok() { return Ok(session); }
         let (machine, dir) = self.place();
         let mut args: Vec<String> = ["new-session", "-d", "-s", &session, "-x", "140", "-y", "40"].map(String::from).into();
         match &machine {
-            None => args.extend(["-c".into(), dir]),
+            None => args.extend(["-c".into(), dir.clone()]),
             Some(m) => {
                 let mut ssh = mallee::remote::prefix(m).ok_or_else(|| format!("{m} is not a machine mallee knows"))?;
                 ssh.insert(1, "-t".into());
@@ -136,14 +138,28 @@ impl App {
                 args.push(format!("cd {} && exec \"$SHELL\" -l", mallee::remote::quote(&dir)));
             }
         }
+        // where it is, said once: its tab's header reads it with the screen
         args.extend([";", "set-option", "-t", &session, "@mallee_host"].map(String::from));
         args.push(machine.unwrap_or_default());
+        args.extend([";", "set-option", "-t", &session, "@mallee_dir"].map(String::from));
+        args.push(dir);
         tmux::run(&args.iter().map(String::as_str).collect::<Vec<_>>())?;
+        self.tabs.shells.push(session.clone());
         Ok(session)
     }
 
-    pub(super) fn close_shell(&self, n: usize) {
-        let _ = tmux::run(&["kill-session", "-t", &format!("={}", shell_session(self.checkout(), n))]);
+    /// The tab's shell ended, and only its own.
+    pub(super) fn close_shell(&mut self, n: usize) {
+        let session = shell_session(self.checkout(), self.tabs.strip.id, n);
+        let _ = tmux::run(&["kill-session", "-t", &format!("={session}")]);
+        self.tabs.shells.retain(|s| *s != session);
+    }
+
+    /// As mallee quits: the shells it started, every thread's, and no one else's session.
+    pub(super) fn close_shells(&mut self) {
+        for session in std::mem::take(&mut self.tabs.shells) {
+            let _ = tmux::run(&["kill-session", "-t", &format!("={session}")]);
+        }
     }
 
     /// The tab beside the thread: the thread in front, a terminal or job tab put there.
@@ -296,19 +312,22 @@ impl App {
         let mut hits = vec![];
         let lines: Vec<String> = match tab {
             Tab::Terminal(n) => {
-                let session = shell_session(self.checkout(), *n);
+                let session = shell_session(self.checkout(), self.tabs.strip.id, *n);
                 head.push(Span::styled(if *n == 1 { "shell".into() } else { format!("shell {n}") }, view::HOME_TEXT));
                 let target = format!("={session}:");
-                // its machine first, one line, then its screen
+                // its machine and folder first, one line, then its screen
                 let lines = self.read_screen(&target, || {
-                    tmux::run(&["display-message", "-p", "-t", &target, "host:#{@mallee_host}", ";", "capture-pane", "-p", "-t", &target])
+                    tmux::run(&["display-message", "-p", "-t", &target, "host:#{@mallee_host}\t#{@mallee_dir}", ";", "capture-pane", "-p", "-t", &target])
                 }).to_vec();
                 let mut lines = lines.into_iter();
-                let host = lines.next().and_then(|h| h.strip_prefix("host:").map(String::from));
-                let ended = host.is_none();
-                let place = view::home_path(Path::new(&self.place().1));
-                head.push(Span::styled(format!(" · {place}{}", host.filter(|h| !h.is_empty()).map_or(String::new(), |h| format!(" · {h}"))), DIM));
-                if ended { vec![format!("The shell ended · {}", self.keys.hint("enter", "start it again"))] } else { lines.collect() }
+                let place = lines.next().and_then(|h| h.strip_prefix("host:").and_then(|h| h.split_once('\t')).map(|(h, d)| (h.to_string(), d.to_string())));
+                match place {
+                    Some((host, dir)) => {
+                        head.push(Span::styled(format!(" · {} · {}", view::home_path(Path::new(&dir)), host_label(&host)), DIM));
+                        lines.collect()
+                    }
+                    None => vec![format!("The shell ended · {}", self.keys.hint("enter", "start it again"))],
+                }
             }
             Tab::Job(id) => {
                 let Some(job) = self.tabs.jobs.iter().find(|j| j.run.id == *id).cloned() else {
@@ -322,7 +341,7 @@ impl App {
                 // the port it serves on now: the last it said, read again as its screen is
                 if stop && let Some(p) = mallee::jobs::port_in(&lines.join("\n")) { self.tabs.ports.insert(id.clone(), p); }
                 if let Some(p) = self.tabs.ports.get(id).filter(|_| stop) {
-                    head.push(Span::styled(format!(" · :{p} → {HERE} localhost:{p}"), DIM));
+                    head.push(Span::styled(format!(" · :{p} → {} localhost:{p}", host_label("")), DIM));
                 }
                 lines
             }
@@ -396,7 +415,7 @@ pub(super) fn jobs_popup(app: &App, frame: &mut Frame, rect: Rect) {
         let name = if i == menu.selected { Style::new().fg(Color::Cyan).bold() } else { view::HOME_TEXT };
         l.extend([crate::tabs::job_status(&job.status), Span::raw(" "), Span::styled(job.run.name.clone(), name), Span::raw(" "), state(&job.status)]);
         let port = app.tabs.ports.get(&job.run.id).filter(|_| job.status.live()).map_or(String::new(), |p| format!(" :{p}"));
-        l.push(Span::styled(format!(" · {HERE}{port}"), DIM));
+        l.push(Span::styled(format!(" · {}{port}", host_label("")), DIM));
         put(frame, y, Line::from(l));
         hits.push((Rect::new(x, y, w, 2), Hit::Job(i)));
         let mut acts = vec![("Open", Hit::Job(i))];
@@ -411,7 +430,7 @@ pub(super) fn jobs_popup(app: &App, frame: &mut Frame, rect: Rect) {
     if !ports.is_empty() {
         y += 1;
         put(frame, y, Line::styled("Forwarded ports", view::HOME_META));
-        frame.render_widget(Line::styled(HERE, DIM).right_aligned(), Rect::new(x, y, w, 1));
+        frame.render_widget(Line::styled(host_label(""), DIM).right_aligned(), Rect::new(x, y, w, 1));
         // ponytail: jobs run here, so each port is already this machine's; Stop forwarding comes with remote jobs.
         for (name, p) in ports {
             y += 1;
@@ -431,7 +450,9 @@ mod tests {
     #[test]
     fn status_line_names_each_job_then_its_ports() {
         let words = |jobs: &[(Option<&str>, &str, &Status)], ports: &[u16]| Line::from(summary(jobs, ports)).to_string();
-        assert_eq!(words(&[(None, "save", &Status::Running), (None, "web", &Status::Ready)], &[5173]), "save running · web ready   :5173 → this Mac");
+        // the host's word: this Mac on a Mac, this computer elsewhere
+        let here = if cfg!(target_os = "macos") { "this Mac" } else { "this computer" };
+        assert_eq!(words(&[(None, "save", &Status::Running), (None, "web", &Status::Ready)], &[5173]), format!("save running · web ready   :5173 → {here}"));
         assert_eq!(words(&[(None, "save", &Status::Exited(0)), (None, "lint", &Status::Exited(1))], &[]), "save passed · lint exit 1");
         assert_eq!(words(&[], &[]), "");
         assert_eq!(state(&Status::Exited(1)), Span::raw("exit 1").red());
@@ -464,10 +485,15 @@ mod tests {
     }
 
     #[test]
-    fn shells_are_named_by_checkout_and_number() {
-        let a = shell_session(Path::new("/work/a"), 1);
-        assert!(a.starts_with("mallee-shell-") && a.ends_with("-1"));
-        assert_ne!(a, shell_session(Path::new("/work/b"), 1));
-        assert_ne!(a, shell_session(Path::new("/work/a"), 2));
+    fn shells_are_named_by_checkout_thread_and_number() {
+        let a = shell_session(Path::new("/work/a"), 7, 1);
+        assert!(a.starts_with("mallee-shell-") && a.ends_with(&format!("-{}-7-1", std::process::id())));
+        assert!(mallee::terminal_link::not_a_thread(&a));
+        assert_eq!(a, shell_session(Path::new("/work/a"), 7, 1));
+        assert_ne!(a, shell_session(Path::new("/work/b"), 7, 1));
+        // another thread's first shell is not this one's
+        assert_ne!(a, shell_session(Path::new("/work/a"), 8, 1));
+        assert_ne!(a, shell_session(Path::new("/work/a"), 7, 2));
+        assert_ne!(Strip::default().id, Strip::default().id);
     }
 }
