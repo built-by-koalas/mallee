@@ -36,6 +36,15 @@ fn top_strip(line: Hsla) -> Div {
         .border_color(line)
 }
 
+/// Empty title-bar space that moves the window. macOS moves it under its own transparent title bar.
+fn drag() -> Div {
+    let space = div().flex_1().h_full();
+    if cfg!(target_os = "macos") {
+        return space;
+    }
+    space.on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.start_window_move())
+}
+
 fn tool() -> Div {
     div()
         .flex()
@@ -85,7 +94,7 @@ impl Shell {
             .pr(px(10.))
             .gap(px(2.))
             .child(self.toggle(cx))
-            .child(div().flex_1())
+            .child(drag())
             .child(tool().child(icon!("clock", t.t2)))
     }
 
@@ -373,7 +382,8 @@ impl Shell {
                                 ),
                         )
                     })
-                    .when(self.selected.is_some(), |bar| bar.child(self.add_tab(cx))),
+                    .when(self.selected.is_some(), |bar| bar.child(self.add_tab(cx)))
+                    .child(drag()),
             )
             .child(
                 div()

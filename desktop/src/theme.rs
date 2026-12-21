@@ -30,14 +30,15 @@ impl Global for Theme {}
 
 pub(crate) fn mono(cx: &gpui::App) -> &'static str {
     let fonts = cx.text_system();
-    if fonts
-        .get_font_for_id(fonts.resolve_font(&gpui::font("SF Mono")))
-        .is_some_and(|f| f.family == "SF Mono")
-    {
-        "SF Mono"
-    } else {
-        "Menlo"
-    }
+    // macOS has Menlo; the rest are common Linux system monospace fonts.
+    ["SF Mono", "Menlo", "Ubuntu Sans Mono", "Ubuntu Mono", "Adwaita Mono", "Noto Sans Mono", "DejaVu Sans Mono"]
+        .into_iter()
+        .find(|name| {
+            fonts
+                .get_font_for_id(fonts.resolve_font(&gpui::font(*name)))
+                .is_some_and(|f| f.family == *name)
+        })
+        .unwrap_or("Menlo")
 }
 
 impl Theme {

@@ -50,7 +50,7 @@ fn open_filter_browse_and_switch_checkout() {
     assert_eq!((tree.added, tree.deleted), (2, 1));
     let mut app = TestAppContext::single();
     app.set_global(Theme::dark());
-    app.update(|cx| cx.bind_keys([gpui::KeyBinding::new("cmd-alt-b", crate::TogglePanel, None)]));
+    app.update(|cx| cx.bind_keys([crate::secondary("secondary-alt-b", crate::TogglePanel, cx)]));
     let (shell, cx) = app.add_window_view(|_, _| Shell {
         tree: Some(tree), hidden: true, selected: Some(ThreadKey::Pane("fixture".into())), ..Default::default()
     });
@@ -109,9 +109,9 @@ fn open_filter_browse_and_switch_checkout() {
     assert!(cx.debug_bounds("panel-row-0").is_none());
     click(cx, "panel-toggle");
     assert!(cx.debug_bounds("checkout-panel").is_none());
-    cx.simulate_keystrokes("cmd-alt-b");
+    cx.simulate_keystrokes("secondary-alt-b");
     assert!(cx.debug_bounds("checkout-panel").is_some());
-    cx.simulate_keystrokes("cmd-alt-b");
+    cx.simulate_keystrokes("secondary-alt-b");
     assert!(cx.debug_bounds("checkout-panel").is_none());
     fs::remove_dir_all(top).unwrap();
 }

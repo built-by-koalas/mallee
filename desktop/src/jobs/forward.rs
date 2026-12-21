@@ -63,7 +63,7 @@ impl Tunnel {
                 return Ok(tunnel);
             }
         }
-        Err(format!("Could not forward {machine}:{port} to this Mac"))
+        Err(format!("Could not forward {machine}:{port} to {}", crate::bars::this_host()))
     }
 
     fn live(&mut self) -> bool {

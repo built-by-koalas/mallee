@@ -415,7 +415,7 @@ fn appearance(window: &mut Window, cx: &mut App) {
     window.refresh();
 }
 
-/// cmd-w: closes the active tab, else the window when its thread has no other tabs.
+/// ⌘W (ctrl-w off macOS) closes the active tab, else the window when its thread has no other tabs.
 fn close(cx: &mut App) {
     // The window is still handling the key: updated once it is done.
     let Some(window) = cx.active_window().and_then(|w| w.downcast::<Shell>()) else { return };
@@ -432,16 +432,25 @@ fn close(cx: &mut App) {
     });
 }
 
+/// Binds `secondary-` keys: ⌘ on macOS, ctrl elsewhere.
+fn secondary(keys: &str, action: impl gpui::Action, cx: &App) -> KeyBinding {
+    KeyBinding::load(keys, Box::new(action), None, false, None, cx).expect("valid keystroke")
+}
+
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        println!("mallee-desktop {}", mallee::VERSION);
+        return;
+    }
     gpui_platform::application()
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx| {
             cx.bind_keys([
                 KeyBinding::new("tab", Next, None),
                 KeyBinding::new("shift-tab", Previous, None),
-                KeyBinding::new("cmd-w", Close, None),
-                KeyBinding::new("cmd-q", Quit, None),
-                KeyBinding::new("cmd-alt-b", TogglePanel, None),
+                secondary("secondary-w", Close, cx),
+                secondary("secondary-q", Quit, cx),
+                secondary("secondary-alt-b", TogglePanel, cx),
                 KeyBinding::new("ctrl-`", ToggleShell, None),
             ]);
             cx.bind_keys(palette_bindings(cfg!(target_os = "macos")));
@@ -453,6 +462,8 @@ fn main() {
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_min_size: Some(size(px(640.), px(400.))),
+                    // Matches the Linux .desktop entry, so the dock shows its icon.
+                    app_id: Some("mallee-desktop".into()),
                     titlebar: Some(TitlebarOptions {
                         title: Some("Mallee".into()),
                         appears_transparent: true,
@@ -693,15 +704,15 @@ fn sidebar_clicks_select_fold_and_restore() {
     click(cx, "sidebar-toggle");
     assert!(!view.read_with(cx, |s, _| s.hidden));
     assert!(koala.upgrade().is_some());
-    // cmd-w closes the open tab once the window has handled the key.
+    // ⌘W (ctrl-w off macOS) closes the open tab once the window has handled the key.
     cx.update(|_, cx| {
-        cx.bind_keys([KeyBinding::new("cmd-w", Close, None)]);
+        cx.bind_keys([secondary("secondary-w", Close, cx)]);
         cx.on_action(|_: &Close, cx| close(cx));
     });
     view.update(cx, |s, cx| s.open_tab(tabs::Tab::File("/dev/null".into()), cx));
     assert!(view.read_with(cx, |s, _| s.active_tab().is_some()));
     cx.update(|window, _| window.activate_window());
-    cx.simulate_keystrokes("cmd-w");
+    cx.simulate_keystrokes("secondary-w");
     cx.run_until_parked();
     assert!(view.read_with(cx, |s, _| s.active_tab().is_none()));
     std::fs::remove_file(file).unwrap();

@@ -72,7 +72,7 @@ impl Input {
         let m = event.keystroke.modifiers;
         let key = event.keystroke.key.as_str();
         let sel = self.selection();
-        if m.platform {
+        if m.secondary(cx) {
             match key {
                 "a" => {
                     self.anchor = 0;
@@ -89,8 +89,11 @@ impl Input {
                         self.replace(None, &text.replace("\r\n", "\n").replace('\r', "\n"));
                     }
                 }
-                "left" => self.buf.home(),
-                "right" => self.buf.end(),
+                "left" if m.platform => self.buf.home(),
+                "right" if m.platform => self.buf.end(),
+                // ctrl moves by word off macOS.
+                "left" => self.buf.word_left(),
+                "right" => self.buf.word_right(),
                 _ => return false,
             }
             if !matches!(key, "left" | "right") {
