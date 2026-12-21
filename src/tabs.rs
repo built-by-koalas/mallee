@@ -239,7 +239,11 @@ impl App {
         } else { Thread::New };
         if thread == self.tabs.thread { return; }
         let old = std::mem::replace(&mut self.tabs.thread, thread);
-        let next = self.tabs.others.remove(&self.tabs.thread);
+        // a pane left before its first transcript: its tabs, kept under the pane, are this conversation's
+        let next = self.tabs.others.remove(&self.tabs.thread).or_else(|| match &self.tabs.thread {
+            Thread::Conversation(_) => self.tabs.others.remove(&Thread::Pane(self.session.pane())),
+            _ => None,
+        });
         // The first transcript names the pane we were already looking at.
         if next.is_none() && (matches!(&old, Thread::Pane(p) if *p == self.session.pane())
             // started from the home: retarget clears `sent`, the words wait in `first` or `pending`
@@ -249,7 +253,8 @@ impl App {
         std::mem::swap(&mut self.review, &mut next.review);
         std::mem::swap(&mut self.parked, &mut next.parked);
         std::mem::swap(&mut self.on_agent, &mut next.on_agent);
-        if next.strip.open.len() > 1 || next.review.is_some() || next.parked.is_some() {
+        // a new thread's tabs are its own: the next new thread starts without them
+        if old != Thread::New && (next.strip.open.len() > 1 || next.review.is_some() || next.parked.is_some()) {
             self.tabs.others.insert(old, next);
         }
         self.tabs.hover = None;
