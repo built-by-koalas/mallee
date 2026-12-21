@@ -28,10 +28,10 @@ install -Dm644 "$root/LICENSE" "$usr/share/doc/mallee-desktop/copyright"
 install -Dm644 "$root/src/notes_vendor/LICENSES.txt" "$usr/share/doc/mallee-desktop/NOTES-LICENSES.txt"
 
 cd "$tmp"
-# The libraries it links, plus the ones gpui opens at run time: Vulkan and its drivers, Wayland, X11.
+# The libraries it links, plus the ones gpui opens at run time: Vulkan, a Vulkan driver and Wayland.
 mkdir debian && touch debian/control
 linked=$(dpkg-shlibdeps -O root/usr/bin/mallee-desktop | sed 's/^shlibs:Depends=//')
-runtime="libvulkan1, mesa-vulkan-drivers, libwayland-client0, libwayland-cursor0, libxkbcommon0, libxkbcommon-x11-0, libx11-xcb1, libxcb1"
+runtime="libvulkan1, mesa-vulkan-drivers | vulkan-icd, libwayland-client0"
 mkdir -p root/DEBIAN
 cat >root/DEBIAN/control <<DEB
 Package: mallee-desktop
@@ -55,7 +55,8 @@ Release: 1
 Summary: Desktop window for coding agents' threads
 License: MIT
 URL: https://github.com/built-by-koalas/mallee
-Requires: mallee = $version, vulkan-loader, mesa-vulkan-drivers, libwayland-client, libwayland-cursor, libxkbcommon, libxkbcommon-x11, libxcb
+Requires: mallee = $version, vulkan-loader, libwayland-client
+Recommends: mesa-vulkan-drivers
 %description
 Mallee desktop, a window for your coding agents' threads.
 %install
