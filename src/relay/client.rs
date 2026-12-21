@@ -224,6 +224,7 @@ impl Session {
             .map_err(|e| e.to_string())?;
         let mut rows = stmt.query([log]).map_err(|e| e.to_string())?;
         let mut seq = 0i64;
+        let mut min_epoch = 0u32;
         while let Some(row) = rows.next().map_err(|e| e.to_string())? {
             if !self.active() {
                 return Err(DENIED.into());
@@ -236,20 +237,27 @@ impl Session {
             }
             let opened = envelope::open(&body, &self.origin, org, thread, &id, &history, &me, wrap)?;
             let h = &opened.header;
+            if h.epoch < min_epoch {
+                return Err("local relay log has a non-monotonic epoch".into());
+            }
+            min_epoch = h.epoch;
             match opened.plaintext {
-                Some(pt) => send(
-                    out,
-                    &serde_json::json!({
-                        "op": "event",
-                        "log": log,
-                        "id": id,
-                        "seq": row_seq,
-                        "epoch": h.epoch,
-                        "author": h.author,
-                        "device": h.device,
-                        "body": STANDARD.encode(&*pt),
-                    }),
-                )?,
+                Some(pt) => {
+                    let encoded = Zeroizing::new(STANDARD.encode(&*pt));
+                    send(
+                        out,
+                        &serde_json::json!({
+                            "op": "event",
+                            "log": log,
+                            "id": id,
+                            "seq": row_seq,
+                            "epoch": h.epoch,
+                            "author": h.author,
+                            "device": h.device,
+                            "body": &*encoded,
+                        }),
+                    )?
+                }
                 None => send(
                     out,
                     &serde_json::json!({
@@ -521,7 +529,18 @@ impl Session {
             let seq = match receive(input)? {
                 Reply::Stored { log: name, id: stored, seq } if name == log && stored == id && seq > after => seq,
                 Reply::Unauthorized => return Err(SyncError::Refused),
-                Reply::Forbidden => return Err(FORBIDDEN.into()),
+                Reply::Forbidden => {
+                    if let Ok(fresh) = membership::sync_history(self, root, log, input, out)
+                        && fresh.epoch() != epoch
+                    {
+                        return Err(format!(
+                            "thread audience changed while sending draft {id:?} (epoch {epoch} -> {}). Inspect with mallee relay membership list and confirm with mallee relay membership confirm",
+                            fresh.epoch()
+                        )
+                        .into());
+                    }
+                    return Err(FORBIDDEN.into());
+                }
                 Reply::Conflict => {
                     catch_up_verified(
                         self,
@@ -664,6 +683,18 @@ fn catch_up_verified(
     }
 }
 
+fn last_epoch(db: &Connection, origin: &str, org: &str, thread: &str, log: &str, after: i64) -> Result<u32, String> {
+    if after <= 0 {
+        return Ok(0);
+    }
+    let (id, body): (String, Vec<u8>) = db
+        .query_row("SELECT id, body FROM thread_events WHERE log=?1 AND seq=?2", params![log, after], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(envelope::verify_outer(&body, origin, org, thread, &id, None, None)?.header.epoch)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn catch_up(
     db: &mut Connection,
@@ -679,6 +710,7 @@ fn catch_up(
     input: &mut impl BufRead,
     out: &mut impl Write,
 ) -> Result<CatchUp, SyncError> {
+    let mut min_epoch = last_epoch(db, origin, org, thread, log, after)?;
     let checkpoint = checkpoint(db, log, after).map_err(|e| e.to_string())?;
     send(out, &Request::Read { log: log.into(), after, checkpoint })?;
     // Bound the buffer to 4 MiB of bodies. Never wait on a remote peer with a SQLite lock.
@@ -725,7 +757,7 @@ fn catch_up(
         {
             return Err("receipt does not match relay replay".into());
         }
-        // Verify envelope signature, author membership, routing context, and AEAD tag before storing.
+        // Verify envelope signature, author membership, routing context, monotonic epoch, and AEAD tag before storing.
         match envelope::verify_outer(&body, origin, org, thread, &id, None, None) {
             Ok(env) if env.header.epoch > history.epoch() => {
                 remember(db, log, &batch)?;
@@ -734,7 +766,11 @@ fn catch_up(
                 continue;
             }
             Ok(_) => {
-                envelope::open(&body, origin, org, thread, &id, history, me, wrap)?;
+                let opened = envelope::open(&body, origin, org, thread, &id, history, me, wrap)?;
+                if opened.header.epoch < min_epoch {
+                    return Err("relay replayed an older epoch post after a newer epoch".into());
+                }
+                min_epoch = opened.header.epoch;
             }
             Err(e) => return Err(e.into()),
         }

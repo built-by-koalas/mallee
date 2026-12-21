@@ -132,6 +132,8 @@ fn removed_member_retains_prior_posts_offline_but_cannot_decrypt_post_removal_ep
     sync(&s.ada, &s);
     // Bo still reads his cached epoch-2 post offline.
     assert_eq!(read(&bo)[0]["body"], STANDARD.encode("shared-at-epoch-2"));
+    // Bo still holds his epoch-2 key and can forge an epoch-2 envelope after removal.
+    let (_, bo_old_epoch_b64) = bo.seal("lab/l", "late-inject", b"injected-after-removal");
     // Even if Bo copies epoch 3's raw ciphertext AND epoch 3's membership entry from the server, Bo cannot decrypt it.
     let e3_body: Vec<u8> = s
         .db()
@@ -161,6 +163,24 @@ fn removed_member_retains_prior_posts_offline_but_cannot_decrypt_post_removal_ep
     assert_eq!(rows[0]["body"], STANDARD.encode("shared-at-epoch-2"));
     assert_eq!(rows[1]["locked"], true);
     assert!(rows[1].get("body").is_none());
+
+    // Compromised relay injecting removed Bo's epoch-2 envelope AFTER Ada's epoch-3 post is rejected on sync AND read!
+    let bo_old_raw = STANDARD.decode(&bo_old_epoch_b64).unwrap();
+    s.db()
+        .execute(
+            "INSERT INTO thread_events(log,seq,id,body,digest) VALUES('lab/l',3,'late-inject',?1,?2)",
+            rusqlite::params![bo_old_raw, "2".repeat(64)],
+        )
+        .unwrap();
+    let err = try_sync(&s.ada, &s).unwrap_err();
+    assert!(matches!(err, SyncError::Other(ref m) if m.contains("older epoch")), "{err:?}");
+    let adb = Connection::open(copy_path(&s.ada)).unwrap();
+    adb.execute(
+        "INSERT INTO thread_events(log,seq,id,body,digest) VALUES('lab/l',3,'late-inject',?1,?2)",
+        rusqlite::params![bo_old_raw, "2".repeat(64)],
+    )
+    .unwrap();
+    assert!(s.ada.session.read(s.ada.root(), "lab/l", &mut Vec::new()).unwrap_err().contains("non-monotonic epoch"));
 }
 
 #[test]

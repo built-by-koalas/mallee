@@ -171,6 +171,11 @@ pub(in crate::relay) fn load_local_history(
         }
         verify_my_envelope(&entry, me, wrap)?;
     }
+    if history.heads.is_empty() {
+        return Err(format!(
+            "local signed membership cache for {log} is missing after upgrade; run mallee relay sync {log} first"
+        ));
+    }
     if history.epoch() != pin_epoch || history.head() != pin_digest {
         return Err("local signed membership history does not match pin".into());
     }

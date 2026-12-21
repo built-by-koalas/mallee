@@ -159,11 +159,14 @@ even if the old log name matches. Earlier schema 1 and unversioned stores need a
 
 **Security boundary.** Post payloads are end-to-end encrypted per epoch with HKDF-SHA256 +
 ChaCha20-Poly1305 AEAD and signed with the author device's Ed25519 key (binding relay origin,
-organization, thread, epoch, event ID, author account, and device key). Clients keep only
-ciphertext and HPKE-wrapped epoch keys in SQLite and WAL; plaintext is never written to the
-relay, local databases, or outbox. The relay still sees routing metadata, event sizes, member
-rosters and timing, and could delay, withhold or split views (compare signed checkpoints out of
-band to detect split views). Removal prevents future writes and key access on the relay, but
+organization, thread, epoch, event ID, author account, and device key). Clients keep only ciphertext and HPKE-wrapped epoch keys in SQLite and WAL; new plaintext is never
+written to the relay, local databases, or outbox (upgraded schema 6 databases retain prior synthetic
+`plaintext_thread_*` archives until you drop those tables, `VACUUM`, and checkpoint WAL).
+Clients enforce non-decreasing epochs along sequence numbers during sync and offline read so a
+compromised relay cannot inject a removed member's older-epoch post after a newer-epoch post has
+landed (a window remains only before the first post of the new epoch). The relay still sees routing
+metadata, event sizes, member rosters and timing, and could delay, withhold or split views (compare
+signed checkpoints out of band to detect split views). Removal prevents future writes and key access on the relay, but
 cannot erase already-delivered bytes, previously unwrapped epoch keys, screenshots, local copies,
 backups or in-flight data. A compromised authorized reader can copy its own keys or content.
 Anyone with shell access as the service user can read its files, so use a dedicated user
@@ -445,7 +448,7 @@ Client status goes to stderr in this mode.
   relay_exchange membership init lab demo
   printf demo | mallee relay post lab/demo
   relay_exchange sync lab/demo
-  relay_exchange read lab/demo
+  mallee relay read lab/demo
   relay_exchange logout --forget-device
 )
 ```

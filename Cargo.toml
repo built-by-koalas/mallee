@@ -38,7 +38,7 @@ rpassword = "7"
 unicode-normalization = "0.1"
 ed25519-dalek = { version = "2.2.0", default-features = false, features = ["zeroize", "fast"] }
 hpke = { version = "0.15.3", default-features = false, features = ["alloc", "getrandom", "x25519", "chacha"] }
-chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc"] }
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc", "zeroize"] }
 hkdf = { version = "0.13.0", default-features = false }
 zeroize = { version = "1", default-features = false, features = ["alloc"] }
 
