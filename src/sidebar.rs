@@ -323,7 +323,8 @@ impl App {
             }
         }
         let Some(m) = &self.world else { return };
-        if state.refreshed.is_some_and(|t| t.elapsed() < Duration::from_secs(60)) { return; }
+        if state.refreshed.is_some_and(|t| t.elapsed() < Duration::from_secs(60))
+            && (!self.layout.projects || m.projects.iter().all(|path| state.history.contains_key(path))) { return; }
         let mut folders = if self.layout.projects { m.projects.clone() } else { vec![] };
         if self.is_koala() { folders.insert(0, self.sidebar_root()); }
         self.sidebar.refreshed = Some(Instant::now());
