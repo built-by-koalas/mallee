@@ -215,6 +215,7 @@ fn palette_show_plan_reopens_closed_plan_and_returns_to_thread_tab() {
         project: Some(0),
         remote: None,
         subs: vec![],
+        started: 0,
         day: Day::Today,
     };
     let key = thread.key();
@@ -228,6 +229,7 @@ fn palette_show_plan_reopens_closed_plan_and_returns_to_thread_tab() {
         project: Some(0),
         remote: None,
         subs: vec![],
+        started: 0,
         day: Day::Today,
     };
     let (first, second) = (key.clone(), other.key());
@@ -253,6 +255,7 @@ fn palette_show_plan_reopens_closed_plan_and_returns_to_thread_tab() {
                     project: None,
                     remote: None,
                     subs: vec![],
+                    started: 0,
                     day: Day::Today,
                 },
                 waiting: false,
@@ -335,6 +338,7 @@ fn start_and_line_comment_deliver_to_private_agent_and_keep_draft_on_start() {
         project: Some(0),
         remote: None,
         subs: vec![],
+        started: 0,
         day: Day::Today,
     };
     let mut app = TestAppContext::single();
