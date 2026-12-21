@@ -427,7 +427,7 @@ impl ThreadView {
                     .mb(px(18.))
                     .text_size(px(14.))
                     .text_color(t.t2)
-                    .child(crate::icons::agent_icon(agent, 18.))
+                    .child(crate::icons::agent_icon(agent, 18., t))
                     .child("Working")
                     .when_some(crate::thread::elapsed(self.live_since()), |d, age| {
                         d.child(div().text_color(t.t3).child(format!("· {age}")))

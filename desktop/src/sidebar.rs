@@ -205,9 +205,9 @@ impl Shell {
                 .child(meta(place, t).line_height(px(14.)).truncate());
         }
         let icon = if root {
-            agent_icon("koala", 16.)
+            agent_icon("koala", 16., t)
         } else {
-            agent_icon(&thread.head.agent, 14.)
+            agent_icon(&thread.head.agent, 14., t)
         };
         let badge = div()
             .flex()

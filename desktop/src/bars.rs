@@ -194,7 +194,7 @@ impl Shell {
                         .ml(px(13.))
                         .gap(px(5.))
                         .min_w_0()
-                        .child(agent_icon(&s.head.agent, 14.))
+                        .child(agent_icon(&s.head.agent, 14., t))
                         .children(state_glyph(state, t))
                         .child(div().min_w_0().truncate().child(agent)),
                 )

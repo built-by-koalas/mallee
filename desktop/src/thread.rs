@@ -1093,7 +1093,7 @@ impl ThreadView {
                     .items_center()
                     .gap(px(8.))
                     .whitespace_nowrap()
-                    .child(agent_icon(agent, 18.))
+                    .child(agent_icon(agent, 18., theme))
                     .child(div().max_w(px(150.)).truncate().child(name.to_owned()))
                     .child(div().text_color(theme.t3).min_w_0().truncate().child(sub.byline(child)))
                     .child(task);
