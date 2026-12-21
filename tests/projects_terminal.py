@@ -56,6 +56,55 @@ def shortcuts(root: Path):
     print("PASS  shortcuts, scroll, remaps, filter and draft preservation")
 
 
+def sidebar_actions(root: Path):
+    home, repo = root / "home", root / "orchard"
+    (home / "bin").mkdir(parents=True)
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, env=environment(home), check=True)
+    # The page commands run normally, but no browser leaves the test home.
+    for name in ("open", "xdg-open"):
+        stub = home / "bin" / name
+        stub.write_text('#!/bin/sh\necho "${1%%[?]*}" > "$HOME/page"\n')
+        stub.chmod(0o700)
+    t = Terminal(home, cwd=repo)
+    screen = t.expect("PROJECTS")
+    assert screen.index("Search") < screen.index("Inbox") < screen.index("koala") < screen.index("PROJECTS")
+    t.keys("C-q", "e", "g", "Enter", "split right")
+    t.expect("Split right")
+    t.keys("Escape")
+    t.expect("More ▾", absent="Split right")
+    t.keys("C-q", "e", "g", "j", "Enter")
+    t.expect("Refresh")
+    t.keys("C-l")
+    t.expect("PROJECTS")
+    t.keys("C-q", "e", "G", "Enter")
+    t.expect("No remote machines configured")
+    t.keys("Escape")
+    t.expect("More ▾")
+    for name, path, moves in (("Notes", "/", ["k", "k"]), ("Design", "/design", ["k"])):
+        t.keys("C-q", "e", "G", *moves, "Enter")
+        t.expect("Mallee " + name)
+        for _ in range(60):
+            if (home / "page").exists(): break
+            time.sleep(.05)
+        assert (home / "page").read_text().strip().endswith(path)
+        (home / "page").unlink()
+        t.keys("C-c")
+        t.expect("PROJECTS")
+    t.keys("C-q", "e", "Tab", "one", "C-q", "e", "C-l", "two")
+    t.expect("onetwo")
+    t.keys("C-u")
+    t.click("New thread")
+    for _ in range(100):
+        if len(t.tmux("list-windows", "-t", t.target).splitlines()) == 2: break
+        time.sleep(.05)
+    else: raise AssertionError("New thread did not open a new window")
+    t.expect("PROJECTS")
+    t.keys("C-q", "e", "g", "j", "j", "Enter")
+    t.expect("What should koala work on?")
+    print("PASS  sidebar places, palette, pages, focus return, new thread and koala")
+
+
 def palette(root: Path):
     home = root / "home"
     config = home / "config/mallee"
@@ -2224,7 +2273,7 @@ for check in (lambda r: agent_menu(r, "claude", "chrome", "❯"),
               lambda r: agent_menu(r, "codex", "keymap", "›"),
               lambda r: agent_menu(r, "agy", "artifact", ">"),
               lambda r: servers(r, "claude"), lambda r: servers(r, "codex"),
-              shortcuts, palette, canvas, menus, stats, recovery, spacing, split_inbox, lambda r: split_inbox(r, True), remote_inbox, layout, thread_config,
+              shortcuts, sidebar_actions, palette, canvas, menus, stats, recovery, spacing, split_inbox, lambda r: split_inbox(r, True), remote_inbox, layout, thread_config,
               live_layout_request, review_layout, review_pass, review_split, action_keys, long_question, late_thread, hook_health, interrupted_layout, checkout_branch, branch_stack, places, toolbar, exercise, create, inbox):
     with tempfile.TemporaryDirectory(prefix="mallee-projects-", dir="/tmp") as directory:
         root = Path(directory).resolve()

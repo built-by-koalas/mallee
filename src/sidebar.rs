@@ -681,7 +681,8 @@ impl App {
                     Item::Designs => ["design", "open"],
                     _ => ["--here", "--new"],
                 };
-                if row.item == Item::New && std::env::var_os("TMUX").is_some() {
+                // A page serves until Ctrl-C. Give it a window so stopping it leaves the draft alive.
+                if std::env::var_os("TMUX").is_some() {
                     let dir = self.checkout().to_string_lossy().into_owned();
                     self.host(&["new-window", "-c", &dir, &exe.to_string_lossy(), args[0], args[1]], &[]);
                 } else {
