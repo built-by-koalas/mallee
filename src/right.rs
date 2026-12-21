@@ -335,7 +335,7 @@ pub(super) fn width(cols: u16) -> u16 {
 pub(super) fn main_width(app: &App, cols: u16) -> u16 {
     if app.right.is_some() {
         if cols < DOCKED { cols } else { cols - width(cols) }
-    } else if app.split_review() && cols >= view::SPLIT_MIN {
+    } else if (app.split_review() || app.split_terminal()) && cols >= view::SPLIT_MIN {
         view::split_side(app, cols)
     } else {
         cols
@@ -579,6 +579,14 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
         return view::screen(app, frame);
     }
     if app.right.is_none() {
+        // a terminal beside the thread, when there is room; its rule dragged as a review's is
+        if full.width >= view::SPLIT_MIN && let Some(tab) = app.split_tab().cloned() {
+            let main = main_width(app, full.width);
+            pane(frame, Rect { width: main, ..full }, main, true, |f| view::screen(app, f));
+            hit(app, main.saturating_sub(1), 0, 2, full.height, Hit::Edge(Edge::Review));
+            for y in 0..full.height { put(frame, main, y, 1, Line::styled("│", branch())); }
+            return app.draw_terminal(frame, Rect::new(main + 2, 0, full.width - main - 2, full.height), &tab);
+        }
         let Some(r) = app.review.as_ref().filter(|_| app.split_review()) else { return view::screen(app, frame) };
         if full.width < view::SPLIT_MIN {
             r.x.set(0);

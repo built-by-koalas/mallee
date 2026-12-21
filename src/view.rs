@@ -2792,8 +2792,18 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
         right.clear();
     }
     let rw = width(&right);
-    let lw = if rw == 0 { w } else { w.saturating_sub(rw + 3) };
+    let jobs = app.jobs_status();
+    let jw = width(&jobs);
+    // the jobs before the key hints, as the Mac app's status bar; a note or question keeps its room
+    let keep = if idle { 0 } else { width(&left).min(30) };
+    let jw = if jw > 0 && keep + rw + jw + 6 <= w { jw + 3 } else { 0 };
+    let lw = if rw == 0 { w - jw } else { w.saturating_sub(rw + 3 + jw) };
     put(frame, x, y, lw, one_row(left, lw as usize));
+    if jw > 0 {
+        let at = x + lw + 3;
+        put(frame, at, y, jw - 3, Line::from(jobs));
+        hit(app, at, y, jw - 3, 1, Hit::Leader('j'));
+    }
     if !right.is_empty() {
         // Esc stop, first on the right while it works, is also where a click stops it
         if matches!(app.overlay, Overlay::Ribbon | Overlay::Palette) {
@@ -4553,9 +4563,9 @@ pub(super) fn workspace_popup(app: &App, frame: &mut Frame) {
     let pane_title;
     let (title, width, height) = if app.prefix {
         pane_title = format!(" Tabs and panes · {} ", sidebar_prefix(app));
-        (pane_title.as_str(), 46, 12)
-    } else if let Some(menu) = &app.jobs {
-        (" Jobs · this checkout ", 66, 8 + menu.rows.len().min(6) as u16)
+        (pane_title.as_str(), 46, 13)
+    } else if app.jobs.is_some() {
+        (" Jobs · mallee run ", 72, crate::terminals::popup_height(app))
     } else {
         pane_title = format!(" Projects & tools · {} ", app.keys.shown("ctrl-z"));
         (pane_title.as_str(), 32, 14)
@@ -4578,6 +4588,7 @@ pub(super) fn workspace_popup(app: &App, frame: &mut Frame) {
             [(',', "Rename tab"), ('[', "Read thread")],
             [(':', "Commands"), ('w', "Worktrees")],
             [('g', "Browse files"), ('X', "Close thread tab")],
+            [('C', "New shell tab"), ('T', "Terminal beside")],
         ];
         for (i, pair) in pairs.iter().take((h - 2) as usize).enumerate() {
             for (j, &(key, label)) in pair.iter().enumerate() {
@@ -4590,30 +4601,8 @@ pub(super) fn workspace_popup(app: &App, frame: &mut Frame) {
                 hit(app, at, row, col, 1, Hit::Shortcut(key));
             }
         }
-    } else if let Some(menu) = &app.jobs {
-        let count = menu.rows.len().min(h.saturating_sub(6).max(1) as usize);
-        let start = (menu.selected + 1).saturating_sub(count);
-        for (i, job) in menu.rows.iter().enumerate().skip(start).take(count) {
-            let row = y + (i - start) as u16;
-            let label = format!("{}  {}  ·  {}", job.status.label(), job.run.name, job.run.program);
-            let style = if i == menu.selected { Style::new().fg(accent()).bold() } else { grey() };
-            put(frame, x, row, w, Line::styled(cut(&label, w as usize), style));
-            hit(app, x, row, w, 1, Hit::Job(i));
-        }
-        let bottom = rect.bottom() - 2;
-        let lines = menu.preview.trim_end().lines().rev().take(h.saturating_sub(count as u16 + 4) as usize);
-        for (i, text) in lines.enumerate() {
-            put(frame, x, bottom - 1 - i as u16, w, Line::from(text));
-        }
-        let close = app.keys.hint("esc", "close");
-        if menu.rows.is_empty() {
-            put(frame, x, bottom, w, Line::styled(close, grey()));
-        } else {
-            let open = app.keys.hint("enter", "open terminal");
-            let offset = shown(&open) as u16 + 2;
-            actions(app, frame, x, bottom, w, &[(&open, Hit::Job(menu.selected))]);
-            put(frame, x + offset, bottom, w.saturating_sub(offset), Line::styled(format!("{} select   {close}", app.keys.shown("up / down")), grey()));
-        }
+    } else if app.jobs.is_some() {
+        crate::terminals::jobs_popup(app, frame, rect);
     } else {
         for (i, (key, label)) in [('p', "Projects"), ('w', "Switch worktree"), ('n', "New worktree"),
             ('s', "Branch stack"), ('b', if app.left_at.is_some() || left_open(app, app.cols) { "Hide sidebar" } else { "Show sidebar" }),

@@ -151,6 +151,8 @@ const PANES: Defaults = &[
     ("browse-files", "Browse files", &[Char('g')]),
     ("close-document", "Close thread tab", &[Char('X')]),
     ("all-documents", "All thread tabs", &[KeyCode::Enter]),
+    ("new-shell", "New shell tab", &[Char('C')]),
+    ("split-terminal", "Terminal beside the thread", &[Char('T')]),
     ("split-right", "Split right", &[Char('|'), Char('%')]),
     ("split-down", "Split down", &[Char('-'), Char('"')]),
     ("left", "Move left", &[Left, Char('h')]),
