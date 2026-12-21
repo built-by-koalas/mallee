@@ -188,7 +188,10 @@ impl Shell {
                         shell.finished_since(&data);
                         shell.marks = sidebar::Marks::read();
                         shell.marks.take_back(&data);
-                        shell.data = Some(data);
+                        let first = shell.data.replace(data).is_none();
+                        if first && shell.in_notes {
+                            shell.open_notes(cx);
+                        }
                         shell.sync_inbox(cx);
                         if !shell.follow_new_thread(cx) {
                             shell.open_selected(cx);

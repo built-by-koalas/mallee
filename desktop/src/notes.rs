@@ -72,13 +72,17 @@ struct Shelf {
     history: Vec<(i64, String, i64)>,
     /// The picked version and what changed since.
     old: Option<(i64, Vec<PassageChange>)>,
+    /// The page's note and its version, when you have not read it yet.
+    unseen: Option<(String, i64)>,
 }
 
-fn changes(title: &str, body: &str, now: &Note) -> Vec<PassageChange> {
+fn changes(title: &str, summary: &str, body: &str, now: &Note) -> Vec<PassageChange> {
     let mut out = vec![];
-    if title != now.title {
-        let said = |s: &str| (!s.is_empty()).then(|| s.to_owned());
-        out.push(PassageChange { heading: "Title".into(), old: said(title), new: said(&now.title) });
+    let said = |s: &str| (!s.is_empty()).then(|| s.to_owned());
+    for (heading, old, new) in [("Title", title, &now.title), ("Summary", summary, &now.summary)] {
+        if old != new {
+            out.push(PassageChange { heading: heading.into(), old: said(old), new: said(new) });
+        }
     }
     out.extend(notes::diff_passages(notes::body_without_title(body, title), notes::body_without_title(&now.body, &now.title)));
     out
@@ -90,18 +94,16 @@ impl Shelf {
         if !dir.join("notes.db").exists() {
             return Ok(Self { notes: notes::read_files(dir)?, ..Self::default() });
         }
-        let mut store = Notes::open(dir)?;
+        let store = Notes::open(dir)?;
         let mut shelf = Self { notes: store.list()?, comments: store.comments(None)?, ..Self::default() };
         let Some(note) = page.slug().and_then(|slug| shelf.notes.iter().find(|n| n.slug == slug)) else { return Ok(shelf) };
-        if store.unseen()?.iter().any(|n| n.slug == note.slug) {
-            store.seen(&note.slug, note.version)?;
-        }
+        shelf.unseen = store.unseen()?.into_iter().find(|n| n.slug == note.slug).map(|n| (n.slug, n.version));
         if let Page::Versions(slug, picked) = page {
             shelf.history = store.history(slug)?.into_iter().map(|(version, by, at, _)| (version, by, at)).collect();
             if let Some(v) = picked.or_else(|| shelf.history.get(1).map(|h| h.0))
-                && let Some((title, body, _, _)) = store.version(slug, v)?
+                && let Some((title, summary, body, _, _)) = store.version(slug, v)?
             {
-                shelf.old = Some((v, changes(&title, &body, note)));
+                shelf.old = Some((v, changes(&title, &summary, &body, note)));
             }
         }
         Ok(shelf)
@@ -160,6 +162,8 @@ enum Menu {
 
 pub(crate) struct NotesView {
     place: Place,
+    /// The project the sidebar's Notes was last opened from.
+    home: Option<PathBuf>,
     /// The places its title bar offers.
     pub places: Vec<Place>,
     /// A thread's tab: one note, its actions on the page instead of the title bar.
@@ -179,6 +183,8 @@ pub(crate) struct NotesView {
     menu: Option<Menu>,
     /// A write is under way.
     busy: bool,
+    /// Goes up with each page and edit opened, so what a write leads to is left out once the person is elsewhere.
+    turn: u64,
     problem: Option<String>,
     /// The page's width as last laid out: comments and versions go beside the text when there is room.
     width: Rc<Cell<Pixels>>,
@@ -232,17 +238,20 @@ fn primary(name: &'static str, label: String, t: &Theme) -> Stateful<Div> {
         .child(label)
 }
 
+fn who(by: &str) -> &str {
+    if by == "you" { "You" } else { by }
+}
+
 /// Who wrote it: an agent with its logo, or you.
 fn credit(by: &str, t: &Theme) -> Div {
     let agent = by.split('@').next().filter(|a| mallee::mux::AGENTS.contains(a));
-    let name = if by == "you" { "You" } else { by };
     div()
         .flex()
         .min_w_0()
         .items_center()
         .gap(px(6.))
         .children(agent.map(|a| agent_icon(a, 14., t)))
-        .child(div().min_w_0().truncate().child(name.to_owned()))
+        .child(div().min_w_0().truncate().child(who(by).to_owned()))
 }
 
 fn title(note: &Note) -> &str {
@@ -269,6 +278,7 @@ impl NotesView {
         })
         .detach();
         let mut view = Self {
+            home: place.root.clone(),
             place,
             places: vec![],
             tab: note.is_some(),
@@ -284,6 +294,7 @@ impl NotesView {
             all_versions: false,
             menu: None,
             busy: false,
+            turn: 0,
             problem: None,
             width: Rc::default(),
             scroll: ScrollHandle::new(),
@@ -339,20 +350,20 @@ impl NotesView {
         then: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        let Some(dir) = self.dir.clone().filter(|_| !self.busy) else { return };
-        self.busy = true;
-        let done = cx.background_spawn(async move { work(&mut Notes::open(&dir)?) });
+        if std::mem::replace(&mut self.busy, true) {
+            return;
+        }
+        let (place, dir) = (self.place.clone(), self.dir.clone());
+        let done = cx.background_spawn(async move { work(&mut Notes::open(&dir.map_or_else(|| place.dir(), Ok)?)?) });
         cx.spawn(async move |this, cx| {
             let done = done.await;
             this.update(cx, |view, cx| {
                 (view.busy, view.problem) = (false, None);
                 match done {
-                    Ok(done) => {
-                        then(view, done, cx);
-                        view.watch(cx);
-                    }
+                    Ok(done) => then(view, done, cx),
                     Err(error) => view.problem = Some(error),
                 }
+                view.watch(cx);
                 cx.notify();
             })
             .ok();
@@ -392,17 +403,24 @@ impl NotesView {
             shelf.old = None;
         }
         (self.page, self.problem, self.menu) = (page, None, None);
+        self.turn += 1;
         self.watch(cx);
         cx.notify();
     }
 
-    fn switch(&mut self, place: Place, cx: &mut Context<Self>) {
+    /// Shows another place's notes. False when an edit keeps this one.
+    fn switch(&mut self, place: Place, cx: &mut Context<Self>) -> bool {
         self.menu = None;
-        if place != self.place && self.settled(cx) {
-            (self.place, self.dir, self.shelf, self.picked) = (place, None, None, 0);
-            self.go(Page::List, cx);
-        }
         cx.notify();
+        if place.root == self.place.root {
+            return true;
+        }
+        if !self.settled(cx) {
+            return false;
+        }
+        (self.place, self.dir, self.shelf, self.picked) = (place, None, None, 0);
+        self.go(Page::List, cx);
+        true
     }
 
     fn note(&self) -> Option<&Note> {
@@ -444,9 +462,14 @@ impl NotesView {
     /// Edits the note as it is now, or a new one.
     fn edit(&mut self, cx: &mut Context<Self>) {
         let Some(slug) = self.page.slug().map(str::to_owned) else { return self.draft(None, cx) };
+        let turn = self.turn;
         self.act(
             move |notes| notes.read(&slug)?.ok_or_else(|| format!("There is no note {slug} any more.")),
-            |view, note, cx| view.draft(Some(note), cx),
+            move |view, note, cx| {
+                if view.turn == turn {
+                    view.draft(Some(note), cx);
+                }
+            },
             cx,
         );
     }
@@ -484,14 +507,20 @@ impl NotesView {
         }
         let heading = body.len() != note.body.len();
         (self.reply, self.problem) = (None, None);
+        self.turn += 1;
         self.draft = Some(Draft { note: at, title, summary, body: text, was, heading, moved: None, list });
         cx.notify();
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
+        self.save_over(None, cx);
+    }
+
+    /// With `over`, the draft becomes the version after that one, someone else's, which stays in Versions.
+    fn save_over(&mut self, over: Option<i64>, cx: &mut Context<Self>) {
         let Some(draft) = &self.draft else { return };
         let words = draft.words(cx);
-        if words == draft.was && draft.note.is_some() {
+        if words == draft.was && draft.note.is_some() && over.is_none() {
             self.draft = None;
             return cx.notify();
         }
@@ -500,7 +529,8 @@ impl NotesView {
             draft.title.update(cx, |title, _| title.focus_on_open = true);
             return cx.notify();
         }
-        let (at, saved) = (draft.note.clone(), words.clone());
+        let at = draft.note.clone().map(|(slug, base)| (slug, over.unwrap_or(base)));
+        let (saved, turn) = (words.clone(), self.turn);
         let Words { title, summary, mut body } = words;
         if draft.heading && !title.is_empty() {
             body = format!("# {title}\n\n{body}");
@@ -528,7 +558,7 @@ impl NotesView {
                 }
             },
             move |view, done, cx| {
-                let Some(draft) = &mut view.draft else { return };
+                let Some(draft) = view.draft.as_mut().filter(|_| view.turn == turn) else { return };
                 match done {
                     Saved::Moved(now) => draft.moved = Some((now.version, now.by)),
                     // Typed on while it saved: the edit goes on from the version just written.
@@ -545,14 +575,26 @@ impl NotesView {
         );
     }
 
-    /// The draft becomes the version after someone else's, which stays in Versions.
-    fn save_over(&mut self, cx: &mut Context<Self>) {
-        if let Some(draft) = &mut self.draft
-            && let (Some(at), Some((version, _))) = (&mut draft.note, draft.moved.take())
-        {
-            at.1 = version;
-            self.save(cx);
-        }
+    /// Makes an older version the newest, unless someone wrote after `base`, the newest shown.
+    fn restore(&mut self, slug: String, version: i64, base: i64, cx: &mut Context<Self>) {
+        let turn = self.turn;
+        self.act(
+            move |notes| {
+                let done = notes.revert(&slug, version, "you", Some(base));
+                match (done, notes.read(&slug)?) {
+                    (Err(_), Some(now)) if now.version != base => {
+                        Err(format!("{} wrote v{} meanwhile, so nothing was restored.", who(&now.by), now.version))
+                    }
+                    (done, _) => done,
+                }
+            },
+            move |view, note, cx| {
+                if view.turn == turn {
+                    view.go(Page::Note(note.slug), cx);
+                }
+            },
+            cx,
+        );
     }
 
     fn start_reply(&mut self, to: Comment, cx: &mut Context<Self>) {
@@ -564,7 +606,9 @@ impl NotesView {
                 let to = to.clone();
                 view.act(
                     move |notes| notes.comment_at(&to.slug, &to.quote, to.occurrence, &text, "you"),
-                    |view, _, _| view.reply = None,
+                    move |view, _, _| {
+                        view.reply.take_if(|(_, open)| *open == field);
+                    },
                     cx,
                 );
             }
@@ -598,7 +642,9 @@ impl NotesView {
                 .map(|(i, place)| {
                     let to = place.clone();
                     let item = div().id(("place", i)).debug_selector(move || format!("notes-place-{i}"));
-                    let item = item.on_click(cx.listener(move |view, _, _, cx| view.switch(to.clone(), cx)));
+                    let item = item.on_click(cx.listener(move |view, _, _, cx| {
+                        view.switch(to.clone(), cx);
+                    }));
                     (place.name.clone(), *place == self.place, item)
                 })
                 .collect(),
@@ -668,6 +714,7 @@ impl NotesView {
                 .child(primary("Save", "Save".into(), t).on_click(cx.listener(|view, _, _, cx| view.save(cx))));
         }
         match &self.page {
+            Page::List if matches!(self.shelf, Some(Err(_))) => bar,
             Page::List => bar.child(
                 action("New Note", t)
                     .child(icon!("compose", t.t2).size(px(14.)))
@@ -863,7 +910,12 @@ impl NotesView {
                 .child(link(("resolve", id as usize), "resolve", t).px(px(4.)).child("Resolve").on_click(cx.listener(
                     move |view, _, _, cx| {
                         let ids = ids.clone();
-                        view.act(move |notes| ids.into_iter().try_for_each(|id| notes.resolve(id)), |_, _, _| {}, cx);
+                        // One an agent resolved meanwhile is done already.
+                        let resolve = move |notes: &mut Notes| {
+                            let open = notes.comments(None)?;
+                            open.iter().filter(|c| ids.contains(&c.id)).try_for_each(|c| notes.resolve(c.id))
+                        };
+                        view.act(resolve, |_, _, _| {}, cx);
                     },
                 ))),
         )
@@ -1068,7 +1120,7 @@ impl NotesView {
                     )
                 }));
             }
-            let (slug, old) = (note.slug.clone(), *old);
+            let (slug, old, base) = (note.slug.clone(), *old, note.version);
             column = column.child(
                 div()
                     .flex()
@@ -1082,10 +1134,10 @@ impl NotesView {
                     .line_height(px(19.))
                     .text_color(t.t2)
                     .child(div().flex_1().min_w_0().child(format!("Restoring v{old} makes a new copy. You can still open v{} in Versions.", note.version)))
-                    .child(primary("restore", format!("Restore as v{}", note.version + 1), t).on_click(cx.listener(move |view, _, _, cx| {
-                        let slug = slug.clone();
-                        view.act(move |notes| notes.revert(&slug, old, "you"), |view, note, cx| view.go(Page::Note(note.slug), cx), cx);
-                    }))),
+                    .child(
+                        primary("restore", format!("Restore as v{}", base + 1), t)
+                            .on_click(cx.listener(move |view, _, _, cx| view.restore(slug.clone(), old, base, cx))),
+                    ),
             );
         } else if shelf.history.len() == 1 {
             column = column.child(info("This is its only version.".into()));
@@ -1106,7 +1158,6 @@ impl NotesView {
             .child(div().min_h(px(20.)).mb(px(12.)).text_size(px(13.)).line_height(px(20.)).text_color(t.t2).child(slug))
             .child(div().relative().mb(px(19.)).pb(px(12.)).border_b_1().border_color(t.line).text_size(px(14.)).line_height(px(21.)).text_color(t.t2).child(draft.summary.clone()))
             .when_some(draft.moved.clone(), |d, (version, by)| {
-                let by = if by == "you" { "You".to_owned() } else { by };
                 d.child(
                     div()
                         .debug_selector(|| "notes-moved".into())
@@ -1117,8 +1168,8 @@ impl NotesView {
                         .text_size(px(13.))
                         .line_height(px(19.))
                         .text_color(t.wait)
-                        .child(div().flex_1().min_w_0().child(format!("{by} wrote v{version} while you were editing. Your edit is kept here; v{version} stays in Versions.")))
-                        .child(primary("over", format!("Save as v{}", version + 1), t).on_click(cx.listener(|view, _, _, cx| view.save_over(cx)))),
+                        .child(div().flex_1().min_w_0().child(format!("{} wrote v{version} while you were editing. Your edit is kept here; v{version} stays in Versions.", who(&by))))
+                        .child(primary("over", format!("Save as v{}", version + 1), t).on_click(cx.listener(move |view, _, _, cx| view.save_over(Some(version), cx)))),
                 )
             })
             .child(div().relative().child(draft.body.clone()))
@@ -1150,6 +1201,13 @@ impl NotesView {
 
 impl Render for NotesView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A version is read when it is on screen: a page kept behind another one, or an edit, does not read it.
+        if let (None, Some(Ok(shelf)), Some(dir)) = (&self.draft, &mut self.shelf, &self.dir)
+            && let Some((slug, version)) = shelf.unseen.take_if(|(slug, _)| self.page.slug() == Some(slug))
+        {
+            let dir = dir.clone();
+            cx.background_spawn(async move { Notes::open(&dir)?.seen(&slug, version) }).detach();
+        }
         let content = self.content(cx);
         let t = cx.global::<Theme>();
         let (width, view) = (self.width.clone(), cx.entity());
@@ -1229,14 +1287,21 @@ impl Shell {
 
     /// The sidebar's Notes: the project's list, or the page left open there. From the place itself, back to the list.
     pub(crate) fn open_notes(&mut self, cx: &mut Context<Self>) {
-        let view = self.notes.get_or_insert_with(|| {
-            let project = self.data.as_ref().and_then(|d| d.projects.get(self.project));
-            let place = project.map_or_else(Place::yours, |p| Place { name: p.name().to_owned(), root: Some(p.root.clone().into()) });
-            cx.new(|cx| NotesView::new(place, None, cx))
+        let project = self.data.as_ref().and_then(|d| d.projects.get(self.project));
+        let place = project.map_or_else(Place::yours, |p| Place { name: p.name().to_owned(), root: Some(p.root.clone().into()) });
+        let view = self.notes.get_or_insert_with(|| cx.new(|cx| NotesView::new(place.clone(), None, cx)));
+        let here = std::mem::replace(&mut self.in_notes, true);
+        view.update(cx, |v, cx| {
+            if v.home != place.root {
+                // Another project than last time: its notes, once an edit left open is saved or cancelled.
+                let home = place.root.clone();
+                if v.switch(place, cx) {
+                    v.home = home;
+                }
+            } else if here {
+                v.go(Page::List, cx);
+            }
         });
-        if std::mem::replace(&mut self.in_notes, true) {
-            view.update(cx, |v, cx| v.go(Page::List, cx));
-        }
         cx.notify();
     }
 
@@ -1250,7 +1315,8 @@ impl Shell {
 
     /// A note tab's view, made when the tab is first shown.
     pub(crate) fn note_view(&mut self, slug: &str, cx: &mut Context<Self>) -> Option<Entity<NotesView>> {
-        let root = self.checkout().map(|(_, root)| PathBuf::from(root));
+        // The project's, as the right sidebar and ⌘K list them: the thread may run in a repository inside it.
+        let root = self.checkout().map(|(root, _)| PathBuf::from(root));
         let tabs = self.tabs.get_mut(self.selected.as_ref()?)?;
         let tab = Tab::Note(slug.to_owned());
         if let Some(view) = tabs.notes.get(&tab) {

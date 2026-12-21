@@ -31,7 +31,7 @@ fn open<'a>(f: &Fixture, app: &'a mut TestAppContext) -> (Entity<Shell>, &'a mut
     app.update(|cx| cx.bind_keys(crate::bindings(cfg!(target_os = "macos"))));
     let head = || mallee::types::ConversationHead { cwd: f.top.to_str().unwrap().into(), pane: "%1".into(), ..Default::default() };
     let thread = |project| crate::Thread {
-        head: head(), pane: None, state: State::Idle, project, remote: None, subs: vec![], day: Day::Today,
+        head: head(), pane: None, state: State::Idle, project, remote: None, subs: vec![], day: Day::Today, started: 0,
     };
     let data = Catalog {
         projects: vec![crate::Project { root: f.top.to_str().unwrap().into(), threads: vec![thread(Some(0))], other_checkouts: vec![] }],
@@ -186,4 +186,159 @@ fn an_edit_is_kept_until_saved_and_never_writes_over_what_it_has_not_seen() {
     assert_eq!(read("roadmap").unwrap().body, "Old.");
     assert_eq!(read("roadmap-2").unwrap().body, "New.");
     std::fs::remove_dir_all(&f.top).unwrap();
+}
+
+fn write(dir: &Path, slug: &str, body: &str, by: &str) {
+    Notes::open(dir).unwrap().write(slug, None, None, body.into(), None, by, None).unwrap();
+}
+
+fn read(dir: &Path, slug: &str) -> Note {
+    Notes::open(dir).unwrap().read(slug).unwrap().unwrap()
+}
+
+#[test]
+fn restoring_waits_for_a_version_not_shown_and_an_edit_can_be_saved_over_one() {
+    let f = fixture("moved");
+    let mut app = TestAppContext::single();
+    let (shell, cx) = open(&f, &mut app);
+    let slug = "plan/relay";
+    click(cx, "sidebar-notes");
+    let view = shell.read_with(cx, |s, _| s.notes.clone().unwrap());
+    view.update(cx, |v, cx| v.go(Page::Versions(slug.into(), None), cx));
+    cx.run_until_parked();
+    write(&f.dir, slug, "Theirs.", "codex");
+    click(cx, "notes-restore");
+    assert_eq!((read(&f.dir, slug).version, read(&f.dir, slug).body.as_str()), (4, "Theirs."));
+    assert!(cx.debug_bounds("notes-problem").is_some());
+    // Shown now, it can be.
+    click(cx, "notes-restore");
+    assert_eq!(read(&f.dir, slug).version, 5);
+
+    // Met on save, then the text put back as it was: still saved over theirs when asked.
+    click(cx, "notes-Edit");
+    let was = read(&f.dir, slug).body;
+    write_text(cx, "x");
+    write(&f.dir, slug, "Theirs again.", "codex");
+    click(cx, "notes-Save");
+    click(cx, "field-Write in Markdown");
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(notes::body_without_title(&was, "Sharing a thread").into()));
+    keys(cx, "secondary-a secondary-v");
+    // Pressed while another write runs: nothing is lost or taken as seen.
+    view.update(cx, |v, _| v.busy = true);
+    click(cx, "notes-over");
+    view.update(cx, |v, _| v.busy = false);
+    assert!(view.read_with(cx, |v, _| v.draft.as_ref().is_some_and(|d| d.moved.is_some() && d.note.as_ref().unwrap().1 == 5)));
+    click(cx, "notes-over");
+    assert_eq!((read(&f.dir, slug).version, read(&f.dir, slug).body), (7, was));
+    std::fs::remove_dir_all(&f.top).unwrap();
+}
+
+#[test]
+fn notes_follow_the_project_and_never_mix_two() {
+    let (f, other) = (fixture("one"), fixture("two"));
+    let mut app = TestAppContext::single();
+    let (shell, cx) = open(&f, &mut app);
+    let project = |f: &Fixture| crate::Project { root: f.top.to_str().unwrap().into(), threads: vec![], other_checkouts: vec![] };
+    shell.update(cx, |s, _| s.data.as_mut().unwrap().projects.push(project(&other)));
+    click(cx, "sidebar-notes");
+    let view = shell.read_with(cx, |s, _| s.notes.clone().unwrap());
+    let shown = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| (v.dir.clone(), v.page.clone()));
+    let leave = |cx: &mut VisualTestContext, project: usize| {
+        shell.update(cx, |s, _| (s.in_notes, s.project) = (false, project));
+        click(cx, "sidebar-notes");
+    };
+    // An edit left open is not dropped for the other project's notes.
+    click(cx, "notes-New Note");
+    write_text(cx, "Mine");
+    leave(cx, 1);
+    assert_eq!(shown(cx).0.as_ref(), Some(&f.dir));
+    assert!(cx.debug_bounds("notes-problem").is_some());
+    click(cx, "notes-Cancel");
+    click(cx, "sidebar-notes");
+    assert_eq!(shown(cx), (Some(other.dir.clone()), Page::List));
+
+    // Edit pressed, then another place opened before the note was read: it does not open there.
+    let first = Place { name: "one".into(), root: Some(f.top.clone()) };
+    view.update(cx, |v, cx| {
+        v.go(Page::Note("plan/relay".into()), cx);
+        v.edit(cx);
+        v.switch(first, cx);
+    });
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.draft.is_none()));
+    assert_eq!(shown(cx), (Some(f.dir.clone()), Page::List));
+
+    // Saved before the notes folder was found: found then, not dropped.
+    click(cx, "notes-New Note");
+    write_text(cx, "Early");
+    view.update(cx, |v, cx| {
+        v.dir = None;
+        v.save(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(read(&f.dir, "early").title, "Early");
+
+    // A folder that keeps no notes says so and offers no new one.
+    let plain = std::env::temp_dir().join(format!("mallee-notes-plain-{}", std::process::id()));
+    std::fs::create_dir(&plain).unwrap();
+    view.update(cx, |v, cx| v.switch(Place { name: "plain".into(), root: Some(plain.clone()) }, cx));
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| matches!(v.shelf, Some(Err(_)))));
+    assert!(cx.debug_bounds("notes-New Note").is_none());
+    for dir in [&f.top, &other.top, &plain] {
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn a_note_is_seen_only_on_screen_and_opened_from_the_threads_project() {
+    let f = fixture("seen");
+    let mut app = TestAppContext::single();
+    let (shell, cx) = open(&f, &mut app);
+    let unseen = || Notes::open(&f.dir).unwrap().unseen().unwrap().iter().any(|n| n.slug == "plan/relay");
+    // The thread runs in a repository of its own inside the project; the listed notes are the project's.
+    let inner = f.top.join("inner");
+    assert!(Command::new("git").args(["init", "-qb", "main"]).arg(&inner).status().unwrap().success());
+    shell.update(cx, |s, cx| {
+        s.data.as_mut().unwrap().projects[0].threads[0].head.cwd = inner.to_str().unwrap().into();
+        s.open_tab(Tab::Note("plan/relay".into()), cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("notes-title").is_some());
+    assert!(!unseen());
+    // Behind the thread it is read again, not seen.
+    shell.update(cx, |s, cx| s.activate_tab(0, cx));
+    write(&f.dir, "plan/relay", "Newer.", "codex");
+    cx.executor().advance_clock(RECHECK);
+    cx.run_until_parked();
+    assert!(unseen());
+    shell.update(cx, |s, cx| s.activate_tab(1, cx));
+    cx.run_until_parked();
+    assert!(!unseen());
+
+    // Resolve closes what is still open when an agent has resolved one of them.
+    let mut store = Notes::open(&f.dir).unwrap();
+    store.resolve(1).unwrap();
+    let ids = ["One", "Two"].map(|text| store.comment("plan/relay", "Newer.", text, "claude").unwrap());
+    cx.executor().advance_clock(RECHECK);
+    cx.run_until_parked();
+    store.resolve(ids[0]).unwrap();
+    click(cx, "notes-resolve");
+    assert!(store.comments(Some("plan/relay")).unwrap().iter().all(|c| !ids.contains(&c.id)));
+    std::fs::remove_dir_all(&f.top).unwrap();
+}
+
+#[test]
+fn files_alone_are_read_without_making_a_database_and_a_summary_is_a_change() {
+    let dir = std::env::temp_dir().join(format!("mallee-notes-files-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("a.md"), "# A\n\nWords.").unwrap();
+    let shelf = Shelf::read(&dir, &Page::Note("a".into())).unwrap();
+    assert_eq!((shelf.notes.len(), shelf.notes[0].title.as_str()), (1, "A"));
+    assert!(!dir.join("notes.db").exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    let now = Note { title: "A".into(), summary: "New".into(), body: "Same.".into(), ..Default::default() };
+    let change = PassageChange { heading: "Summary".into(), old: Some("Old".into()), new: Some("New".into()) };
+    assert_eq!(changes("A", "Old", "Same.", &now), [change]);
 }

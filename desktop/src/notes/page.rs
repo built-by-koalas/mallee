@@ -121,6 +121,7 @@ pub(super) fn talks(blocks: &[Block], comments: Vec<Comment>) -> Vec<Talk> {
         let hits: Vec<_> = texts
             .iter()
             .enumerate()
+            .filter(|_| !quote.is_empty())
             .flat_map(|(i, text)| text.match_indices(quote).map(move |(at, _)| (i, at..at + quote.len())))
             .collect();
         hits.get(occurrence).or(hits.first()).cloned()
@@ -206,9 +207,10 @@ mod tests {
             comment(3, "members\u{a0}see", 1),
             comment(4, "gone", 0),
             comment(5, "New members see posts.\nAll members", 0),
+            comment(6, "``", 0),
         ]);
         let got: Vec<_> = talks.iter().map(|t| (t.at.clone(), t.comments.iter().map(|c| c.id).collect::<Vec<_>>())).collect();
-        assert_eq!(got, [(Some((1, 4..15)), vec![1, 3]), (Some((0, 4..15)), vec![2]), (None, vec![4]), (Some((0, 0..22)), vec![5])]);
+        assert_eq!(got, [(Some((1, 4..15)), vec![1, 3]), (Some((0, 4..15)), vec![2]), (None, vec![4]), (Some((0, 0..22)), vec![5]), (None, vec![6])]);
     }
 
     #[test]
