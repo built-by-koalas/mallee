@@ -143,16 +143,19 @@ impl Shell {
             .when(expanded, |d| d.child(self.threads(project, cx)))
     }
 
-    fn unread(&self, thread: &Thread, key: &ThreadKey) -> bool {
+    pub(crate) fn unread(&self, thread: &Thread, key: &ThreadKey) -> bool {
         if thread.state != State::Done || self.selected.as_ref() == Some(key) {
             return false;
+        }
+        if self.finished.contains(key) {
+            return true;
         }
         let active = thread.head.conv.active;
         match self.read.get(key) {
             Some(&seen) => active > seen,
             None => {
                 active > self.opened_at
-                    || self.data.as_ref().is_some_and(|d| d.unread.contains(key))
+                    || self.data.as_ref().is_some_and(|d| d.unread.contains_key(key))
             }
         }
     }

@@ -155,7 +155,8 @@ pub struct Catalog {
     pub projects: Vec<Project>,
     pub koala: Thread,
     pub waiting: bool,
-    pub unread: HashSet<ThreadKey>,
+    /// Each finished thread not looked at yet, with the `(checkout, target)` lines that say so on disk.
+    pub unread: HashMap<ThreadKey, Vec<(String, String)>>,
 }
 
 #[derive(Default)]
@@ -163,7 +164,7 @@ struct Sources {
     roots: Vec<String>,
     folders: HashMap<String, usize>,
     branches: HashMap<String, String>,
-    unread: HashSet<String>,
+    unread: Vec<(String, String)>,
     home: String,
     panes: Vec<mux::Pane>,
     states: HashMap<String, State>,
@@ -183,11 +184,11 @@ impl Sources {
         }
         let mut folders = HashMap::new();
         let mut branches = HashMap::new();
-        let mut unread = HashSet::new();
+        let mut unread = Vec::new();
         let file = config_file("unread");
         for (i, root) in roots.iter().enumerate() {
             for (path, branch) in session::project_checkouts(root) {
-                unread.extend(alone::unread(&file, &path));
+                unread.extend(alone::unread(&file, &path).into_iter().map(|t| (path.clone(), t)));
                 if !branch.is_empty() {
                     branches.insert(path.clone(), branch);
                 }
@@ -305,6 +306,19 @@ impl Sources {
 }
 
 impl Catalog {
+    pub fn each(&self, visit: &mut impl FnMut(&Thread)) {
+        fn walk(t: &Thread, visit: &mut impl FnMut(&Thread)) {
+            visit(t);
+            for sub in &t.subs {
+                walk(sub, visit);
+            }
+        }
+        walk(&self.koala, visit);
+        for t in self.projects.iter().flat_map(|p| &p.threads) {
+            walk(t, visit);
+        }
+    }
+
     #[cfg(all(debug_assertions, feature = "proof"))]
     pub fn proof_thread(&self, id: &str) -> Option<(usize, &Thread)> {
         if id == "koala" {
@@ -372,7 +386,7 @@ impl Catalog {
             .collect();
         let by_id: HashMap<_, _> = panes.iter().map(|p| (p.id.as_str(), p)).collect();
         let mut occupied = HashSet::new();
-        let mut unread = HashSet::new();
+        let mut unread = HashMap::new();
         let local_checkout = |branch: &str| Checkout {
             machine: String::new(),
             branch: branch.to_owned(),
@@ -435,15 +449,25 @@ impl Catalog {
             if state == State::Done
                 && let Some(p) = pane
             {
+                // The TUI keys a remote agent by its own machine's pane, which this Mac never sees.
                 let host = thread.remote.as_ref().map_or("local", |r| &r.machine);
-                let target = (thread.head.cwd.as_str(), p.id.as_str());
-                if sources
+                let seen: Vec<_> = sources
                     .unread
                     .iter()
-                    .filter_map(|s| s.split_once(':'))
-                    .any(|(machine, path)| machine == host && path.rsplit_once('#') == Some(target))
-                {
-                    unread.insert(thread.key());
+                    .filter(|(_, target)| {
+                        let Some((path, id)) = target
+                            .split_once(':')
+                            .filter(|(machine, _)| *machine == host)
+                            .and_then(|(_, rest)| rest.rsplit_once('#'))
+                        else {
+                            return false;
+                        };
+                        path == thread.head.cwd && (thread.remote.is_some() || id == p.id)
+                    })
+                    .cloned()
+                    .collect();
+                if !seen.is_empty() {
+                    unread.insert(thread.key(), seen);
                 }
             }
             if !parent.is_empty() && parent != "-" {
@@ -555,7 +579,10 @@ mod tests {
             states: ["parent", "child", "one", "two"]
                 .map(|id| (id.into(), State::Done))
                 .into(),
-            unread: ["local:/fix#parent".into()].into(),
+            unread: vec![
+                ("/fix".into(), "local:/fix#parent".into()),
+                ("/app".into(), "fedora:/server/app#%7".into()),
+            ],
             ..Default::default()
         };
         let saved = |id: &str, cwd: &str| Conversation {
@@ -591,7 +618,10 @@ mod tests {
         assert_eq!(parent.subs.len(), 1);
         assert_eq!(parent.subs[0].title(), "relay-tests");
         assert_eq!(parent.head.worktree, "save");
-        assert_eq!(data.unread, [parent.key()].into());
+        assert_eq!(data.unread[&parent.key()], [("/fix".into(), "local:/fix#parent".into())]);
+        // The remote pane id is the remote machine's own; both agents there are unread.
+        assert_eq!(data.unread.len(), 3);
+        assert!(project.threads.iter().filter(|t| t.remote.is_some()).all(|t| data.unread.contains_key(&t.key())));
     }
 
     #[test]

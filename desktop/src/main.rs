@@ -10,7 +10,7 @@ use gpui::{
 use mallee::{alone, places::Worktree};
 use std::collections::{HashMap, HashSet};
 
-use catalog::{Catalog, Project, Thread, ThreadKey};
+use catalog::{Catalog, Project, State, Thread, ThreadKey};
 use theme::Theme;
 use thread::ThreadView;
 
@@ -50,6 +50,8 @@ struct Shell {
     other_checkouts: bool,
     opened_at: i64,
     read: HashMap<ThreadKey, i64>,
+    /// Threads seen working that have finished since, until they are opened.
+    finished: HashSet<ThreadKey>,
     hidden: bool,
 }
 
@@ -93,6 +95,7 @@ impl Shell {
                             shell.project = i;
                             shell.selected = Some(thread.key());
                         }
+                        shell.finished_since(&data);
                         shell.data = Some(data);
                         shell.open_selected(cx);
                     })
@@ -171,7 +174,45 @@ impl Shell {
         }
         self.read_trees(cx);
         self.read.extend(self.selected.clone().zip(active));
+        if let Some(key) = self.selected.clone() {
+            self.mark_read(&key, cx);
+        }
         cx.notify();
+    }
+
+    fn finished_since(&mut self, data: &Catalog) {
+        let Some(old) = &self.data else { return };
+        let mut was = HashMap::new();
+        old.each(&mut |t| {
+            was.insert(t.key(), t.state);
+        });
+        data.each(&mut |t| {
+            if t.state == State::Done
+                && was.get(&t.key()) == Some(&State::Working)
+                && self.selected.as_ref() != Some(&t.key())
+            {
+                self.finished.insert(t.key());
+            }
+        });
+    }
+
+    /// Opening a thread reads it, for the TUI too.
+    fn mark_read(&mut self, key: &ThreadKey, cx: &mut Context<Self>) {
+        self.finished.remove(key);
+        let Some(lines) = self.data.as_mut().and_then(|d| d.unread.remove(key)) else {
+            return;
+        };
+        cx.background_executor()
+            .spawn(async move {
+                let file = mallee::config_file("unread");
+                for (root, target) in lines {
+                    let mut now = alone::unread(&file, &root);
+                    if now.remove(&target) {
+                        alone::keep_unread(&file, &root, &now);
+                    }
+                }
+            })
+            .detach();
     }
 
     fn checkout_project(&self) -> usize {
@@ -355,7 +396,7 @@ fn main() {
 #[cfg(test)]
 #[test]
 fn sidebar_clicks_select_fold_and_restore() {
-    use catalog::{Checkout, Day, State};
+    use catalog::{Checkout, Day};
     use mallee::{readers::Conversation, session};
     use std::{io::Write, time::Duration};
 
@@ -390,7 +431,7 @@ fn sidebar_clicks_select_fold_and_restore() {
     another.head.conv.id = "parent".into();
     another.head.conv.file = copy.clone();
     another.state = State::Done;
-    let unread = HashSet::from([another.key()]);
+    let unread = HashMap::from([(another.key(), vec![])]);
     let project = Project {
         root: "/dev/null/mallee".into(),
         other_checkouts: vec![Checkout {
@@ -573,4 +614,55 @@ fn sidebar_clicks_select_fold_and_restore() {
     assert!(koala.upgrade().is_some());
     std::fs::remove_file(file).unwrap();
     std::fs::remove_file(copy).unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn a_thread_that_finishes_unopened_stays_unread_until_opened() {
+    use catalog::Day;
+    let catalog = |state, at| {
+        let mut head = mallee::types::ConversationHead {
+            pane: "%4".into(),
+            ..Default::default()
+        };
+        // Finishing within the second the thread was last seen must still count.
+        head.conv.active = at;
+        Catalog {
+            projects: vec![Project {
+                root: "/dev/null/app".into(),
+                other_checkouts: vec![],
+                threads: vec![Thread {
+                    head,
+                    pane: None,
+                    state,
+                    project: Some(0),
+                    remote: None,
+                    subs: vec![],
+                    day: Day::Today,
+                }],
+            }],
+            koala: Thread {
+                head: Default::default(),
+                pane: None,
+                state: State::Idle,
+                project: None,
+                remote: None,
+                subs: vec![],
+                day: Day::Today,
+            },
+            waiting: false,
+            unread: HashMap::new(),
+        }
+    };
+    let mut shell = Shell::default();
+    let key = ThreadKey::Pane("%4".into());
+    shell.read.insert(key.clone(), 5);
+    shell.data = Some(catalog(State::Working, 5));
+    let done = catalog(State::Done, 5);
+    shell.finished_since(&done);
+    shell.data = Some(done);
+    let thread = &shell.data.as_ref().unwrap().projects[0].threads[0];
+    assert!(shell.unread(thread, &key));
+    shell.selected = Some(key.clone());
+    assert!(!shell.unread(thread, &key));
 }
