@@ -4,10 +4,10 @@ use rusqlite::Connection;
 #[test]
 fn checkpoints_bind_the_log_and_require_exact_lowercase_hex() {
     let d = Server::new();
-    let checkpoint = "34069cedf4dd9d6e31117b04022e1f48e7146968d213c95303cade41d1c05e32";
+    let checkpoint = "a6920eee14e0a33cf3c8837f30d5218f7278615bb1e02d938ab19e4933f3b0e4";
     let request = |log, value| json!({"op":"read","log":log,"after":1,"checkpoint":value});
     let mut input = String::new();
-    for log in ["a", "b"] {
+    for log in ["lab/a", "lab/b"] {
         let append = json!({"op":"append","log":log,"id":"z","body":"AP8K"});
         input.push_str(&format!("{append}\n{}\n", request(log, json!(checkpoint))));
     }
@@ -19,10 +19,10 @@ fn checkpoints_bind_the_log_and_require_exact_lowercase_hex() {
         json!("g".repeat(64)),
         json!(checkpoint.to_uppercase()),
     ] {
-        input.push_str(&format!("{}\n", request("a", bad)));
+        input.push_str(&format!("{}\n", request("lab/a", bad)));
     }
     let replies = d.serve(&input);
-    assert_eq!(replies[1], json!({"op":"end","log":"a","seq":1}));
+    assert_eq!(replies[1], json!({"op":"end","log":"lab/a","seq":1}));
     assert_eq!(replies[3], json!({"op":"diverged"}));
     assert_eq!(replies[4..], vec![json!({"op":"invalid"}); 6]);
 }
@@ -33,7 +33,7 @@ fn incompatible_databases_are_refused_before_the_greeting() {
     assert!(raw(d.path(), "").is_empty());
     let db = Connection::open(d.path().join("mallee/relay/relay.db")).unwrap();
     let version = || db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap();
-    assert_eq!(version(), 2);
+    assert_eq!(version(), 4);
     for bad in [0, 1, 591] {
         db.pragma_update(None, "user_version", bad).unwrap();
         let result = run(d.path(), &["serve", "--stdio"], b"");
@@ -76,7 +76,11 @@ fn refuse_relative_and_symlinked_data_roots_before_creating_a_store() {
 #[test]
 fn worst_case_escaped_ids_fit_with_a_full_body_and_bad_ids_are_refused() {
     let d = Server::new();
-    let log = "\"".repeat(128);
+    let org = "o".repeat(32);
+    let thread = "t".repeat(32);
+    d.ada.changed(d.path(), &org, json!({"action":"create"}));
+    d.ada.changed(d.path(), &org, json!({"action":"thread_create","thread":thread}));
+    let log = format!("{org}/{thread}");
     let id = "\\".repeat(128);
     let body = STANDARD.encode([0xff; 65536]);
     let append = json!({"op":"append","log":log,"id":id,"body":body});
@@ -87,7 +91,7 @@ fn worst_case_escaped_ids_fit_with_a_full_body_and_bad_ids_are_refused() {
     assert_eq!(rows[2]["op"], "end");
     for field in ["id", "log"] {
         for invalid in ["x".repeat(129), "x\0".into(), "a\nb".into()] {
-            let mut bad = json!({"op":"append","log":"l","id":"e","body":""});
+            let mut bad = json!({"op":"append","log":"lab/l","id":"e","body":""});
             bad[field] = json!(invalid);
             assert_eq!(d.serve(&format!("{bad}\n")), [json!({"op":"invalid"})]);
         }

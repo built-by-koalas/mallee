@@ -147,10 +147,16 @@ The relay creates a private `relay/` directory on first use. It must be owned by
 effective user with mode 0700. Use a trusted data root on a local filesystem that supports
 SQLite WAL. Startup refuses a linked `mallee/` or `relay/` directory and verifies WAL mode.
 The parent `mallee/` must have the same owner and cannot be group- or world-writable.
-Storage schema 2 uses full SHA-256 checkpoints. A different version or an unversioned,
-nonempty database is refused. Keep the old store and use a fresh data directory for this pilot.
-**Use synthetic data only.** All signed-in accounts on a relay can access every log.
-The server stores the bytes you submit. Content encryption and thread permissions come later.
+Stop older workers and back up both ends before upgrading. Schema 4 keeps schema 2 and 3
+accounts. Schema 2 sessions lack device keys and are revoked. Clear the earlier credential
+with `mallee relay logout` (or `logout --local` if unreachable) and sign in again.
+The upgrade archives earlier events and drafts in `unscoped_events` and `unscoped_outbox`
+in their respective databases. It never imports them into a thread, even if the old log
+name matches. Earlier schema 1 and unversioned stores need a separate data directory.
+
+**Use synthetic data only.** The server stores the bytes you submit. An admin can grant
+themselves access in this pilot. Independent recipient verification and encryption must
+ship before real posts.
 Anyone with shell access as the service user can read its files, so use a dedicated user
 and restrict its SSH keys to the relay command before admitting other people.
 
@@ -160,8 +166,10 @@ and restrict its SSH keys to the relay command before admitting other people.
 | --- | --- |
 | `mallee relay signup <name>` | Register on this relay. Start with a lowercase ASCII letter, then use lowercase letters, digits, `-` or `_` (32 characters total). |
 | `mallee relay login <name>` | Prompt without echo and save a 24-hour session in macOS Keychain or the Linux user keyring. |
-| `mallee relay whoami` | Check the session with the relay and print the account name. |
+| `mallee relay whoami` | Check the session and device with the relay and print the account name. |
+| `mallee relay device` | Print this account's verified device public key. |
 | `mallee relay logout` | Revoke this session, then forget the token. Retry on the original relay if disconnected. |
+| `mallee relay logout --forget-device` | Also erase this device's local signing key. The next login uses a new key. |
 
 By default these commands and `sync` start the local relay over private pipes. For a remote
 relay add `--stdio` to each one and connect both directions over trusted transport as below.
@@ -181,24 +189,89 @@ fallback for a locked or missing keychain. Linux may forget the key on reboot or
 last process exits. Sign in again to resume work. The server stores only a SHA-256 digest
 of each random 256-bit token and checks expiry and revocation even on an open connection.
 
+The first login generates an Ed25519 device key per local data root, relay and account.
+Its private key stays in a separate OS keychain entry across ordinary logout and login.
+A password permits a new key to sign in. Each organization must then approve it.
+Using a copied token for data access requires its matching key.
+If the relay is gone, `logout --local --forget-device` can also remove a key after
+sign-out when only one key remains. With several keys, sign in to select the account.
+Use `logout --local --forget-all-devices` only to erase every local device key for this
+data root, including after keychain corruption. Neither local command revokes a remote token.
+
+### Organizations, devices and threads
+
+Start with `mallee relay org create lab`. The creator owns the organization and the
+creating device is approved. An account can join several organizations. All names
+follow the account naming rules. Organization and thread names are permanent.
+Use `org/thread` as the log ID. Add `--stdio` for the same commands over a remote pipe.
+Lists print one JSON object per line to stdout locally or stderr in pipe mode.
+
+| After `mallee relay` | Effect |
+| --- | --- |
+| `org list` | Your memberships and pending invitations. A null role means you can accept. |
+| `org invite lab bo` · `org accept lab` | An owner or admin invites an existing account. Bo accepts and registers the current key for approval. |
+| `org request-device lab` · `org devices lab` | Request approval for the current key after a new device signs in. From an approved device, list your devices or, for administrators, all devices. |
+| `org approve lab bo <key>` · `org unapprove lab bo <key>` | Grant or withdraw access for one proven device. First compare the entire public key with Bo's `mallee relay device` over an independent channel. |
+| `org revoke lab bo` | Block all of Bo's current sessions in this organization only. A fresh login can use an approved device. Also unapprove a lost device. |
+| `org members lab` · `org role lab bo admin` | Administrators can list roles. Only owners can assign `member`, `admin` or `owner`. Review approved devices before promoting someone. |
+| `org remove lab bo` | Cancel an invitation or remove membership, device approvals, group memberships and individual grants. |
+| `group create lab backend` · `group list lab` | Administrators create groups and list all memberships. Members see their own. |
+| `group add lab backend bo` · `group remove lab backend bo` | Add or remove an organization member. |
+| `thread create lab demo` · `thread list lab` | Any approved member can start a private thread. Administrators see all thread names. `access` indicates permission to read and append. |
+| `thread share lab demo group backend` · `thread unshare lab demo account bo` | Administrators grant or withdraw access using either `group <name>` or `account <name>`. A member needs an administrator to share even a thread they created. |
+| `org audit lab` | Owners and admins can read successful changes in order, with server time, actor, public device key and action. |
+
+Owners and admins manage group and thread access for everyone, including other admins.
+Changes to those grants never remove the owner's management rights. Only an owner can
+change a privileged membership, so an admin needs an owner to step down or leave.
+Owners can only leave or step down voluntarily while another owner has a live session
+on an approved device in this organization. Have that owner sign in before the handoff.
+To help a co-owner, revoke their sessions. Have them sign back in on a safe device.
+If needed, approve their independently verified replacement key. You can disable the
+lost key within 15 minutes of revocation while another approved device has a fresh
+session. You cannot revoke that owner's sessions again during those 15 minutes.
+Every owner must retain a signed-in approved device when disabling a key. Revocation covers
+logins that already passed the password check and are still waiting for device proof.
+Keep a second owner and a spare approved device. No one can recover a lost signing key.
+Erasing the last local device key can leave you dependent on another owner.
+There is no recovery command for a forgotten password or the loss of all owner devices.
+
+A direct grant or any granted group gives the member access to the full thread, including
+past posts in this pilot. Roles alone grant no read or append access. Losing the last
+grant stops delivery at the next server check, including during replay. In-flight bytes
+and existing offline copies cannot be recalled. A denied sync retains pending posts.
+Restoring access and syncing again can publish those drafts.
+
 ### Stdio protocol
 
-The greeting is `{"relay":3,"origin":"<32 lowercase hex digits>"}`. Send one JSON object per
-line and read its full reply before sending another. Log and event IDs are 1–128 visible ASCII
+The greeting is `{"relay":5,"origin":"<32 lowercase hex digits>","challenge":"<64 lowercase hex digits>"}`.
+Send one JSON object per line and read its full reply before sending another. Event IDs are 1–128 visible ASCII
 characters without spaces. The body is standard base64 for up to 64 KiB of arbitrary bytes.
 Each line including its newline fits in 96 KiB.
 
 | Request | Reply |
 | --- | --- |
 | `{"op":"signup","name":"ada","password":"<secret>"}` | `{"op":"registered"}`. Sign in separately. |
-| `{"op":"login","name":"ada","password":"<secret>"}` | `session` with a secret `token` and `user` containing immutable `account`, `name` and Unix `expires` in seconds. Binds this pipe. |
-| `{"op":"whoami","token":"<secret>"}` | `identity` with `user`. Resumes the session on a fresh pipe. |
+| `{"op":"login","name":"ada","password":"<secret>"}` | `session` with a secret `token` and `user` containing immutable `account`, `name` and Unix `expires` in seconds. Follow with device proof. |
+| `{"op":"whoami","token":"<secret>"}` | `identity` with `user`. Follow with device proof on this fresh pipe. |
+| `{"op":"prove","device":"<public key>","signature":"<signature>"}` | `ready` authorizes the pipe. A failed or repeated proof returns `unauthorized`. |
 | `{"op":"logout","token":"<secret>"}` | `{"op":"loggedout"}` even if already revoked. |
-| `{"op":"append","log":"a","id":"z","body":"AP8K"}` | `{"op":"stored","log":"a","id":"z","seq":1}` after commit. Retrying the same bytes returns the same sequence. Different bytes under that ID return `{"op":"conflict"}`. |
-| `{"op":"read","log":"a","after":0}` | One `{"op":"event","log":"a","id":"z","seq":1,"body":"AP8K"}` per event strictly after the cursor, then `{"op":"end","log":"a","seq":1}` at the snapshot's end. A cursor past that end returns `{"op":"ahead"}`. |
+| `{"op":"manage","org":"lab","command":{"action":"thread_share","thread":"demo","kind":"group","target":"backend"}}` | `changed` once the change and audit row commit. |
+| `{"op":"manage","org":"lab","command":{"action":"audit"},"offset":0}` | `page` with up to 64 `items`. If `more` is true, increment `offset` by 64. Each page checks permissions again. |
+| `{"op":"append","log":"lab/demo","id":"z","body":"AP8K"}` | `{"op":"stored","log":"lab/demo","id":"z","seq":1}` after commit. Retrying the same bytes returns the same sequence. Different bytes under that ID return `{"op":"conflict"}`. |
+| `{"op":"read","log":"lab/demo","after":0}` | One `{"op":"event","log":"lab/demo","id":"z","seq":1,"body":"AP8K"}` per event strictly after the cursor, then `{"op":"end","log":"lab/demo","seq":1}` at the snapshot's end. A cursor past that end returns `{"op":"ahead"}`. |
+
+Use one proof per pipe. Sign the ASCII strings `mallee-device-v1`, origin, challenge,
+account ID, SHA-256 of the token as lowercase hex, and public key, in that order with
+one zero byte between fields. Encode the Ed25519 public key and signature with unpadded
+URL-safe base64. A login token becomes usable only after proof on that pipe. A later `whoami`
+requires that same key for proof. Any new authentication clears the previous binding.
 
 Each log counts from 1. Read again from the last contiguous sequence to catch later writes.
 Before authentication, after expiry or after logout, reads and appends return `unauthorized`.
+An unknown or inaccessible thread returns `forbidden` without a head. A denied management
+operation or a change that would have no effect also returns `forbidden`. The session
+stays active for other organizations.
 A refused login also returns `unauthorized`. Wait a minute after `limited`.
 Malformed frames return `invalid` and can clear the binding. A torn or oversized line closes the connection.
 
@@ -247,8 +320,8 @@ Client status goes to stderr in this mode.
   set -eu
   umask 077
   d=$(mktemp -d)
-  trap 'rm -rf "${d:?}"' EXIT
   export XDG_DATA_HOME="$d"
+  trap 'mallee relay logout --local --forget-all-devices 2>/dev/null || true; rm -rf "${d:?}"' EXIT
   mkfifo "$d/requests"
   relay_exchange() {
     mallee relay serve --stdio <"$d/requests" | mallee relay "$@" --stdio >"$d/requests"
@@ -256,10 +329,12 @@ Client status goes to stderr in this mode.
   relay_exchange signup ada
   relay_exchange login ada
   relay_exchange whoami
-  printf demo | mallee relay queue sample first
-  relay_exchange sync sample
-  mallee relay read sample
-  relay_exchange logout
+  relay_exchange org create lab
+  relay_exchange thread create lab demo
+  printf demo | mallee relay queue lab/demo first
+  relay_exchange sync lab/demo
+  mallee relay read lab/demo
+  relay_exchange logout --forget-device
 )
 ```
 
