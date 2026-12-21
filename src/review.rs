@@ -1125,9 +1125,8 @@ impl Review {
         r.all_open = true;
         r.label = "files".into();
         r.checkout = root.clone();
-        let out = std::process::Command::new("git").args(["ls-files", "--cached", "--others", "--exclude-standard"]).current_dir(&root).stdin(Stdio::null()).output();
-        let listed = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
-        r.files = listed.lines().filter(|l| !l.is_empty()).map(|p| File { path: p.to_string(), read: true, ..Default::default() }).collect();
+        r.files = crate::alone::checkout_files(&root).unwrap_or_default().into_iter()
+            .map(|path| File { path, read: true, ..Default::default() }).collect();
         r.files.sort_by_cached_key(|f| order(&f.path));
         r.files.dedup_by(|a, b| a.path == b.path);
         r.open_file();

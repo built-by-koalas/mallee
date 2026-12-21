@@ -6231,11 +6231,9 @@ fn run() -> Result<(), String> {
     {
         let (files, root) = (files.clone(), root.clone());
         thread::spawn(move || {
-            let read = Command::new("git").args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).current_dir(&root).output();
-            *files.lock().unwrap() = match read {
-                Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).split_terminator('\0').map(String::from).collect(),
-                _ => files_under(Path::new(&root)),
-            };
+            let root = Path::new(&root);
+            let listed = alone::checkout_files(root).unwrap_or_else(|_| files_under(root));
+            *files.lock().unwrap() = listed;
         });
     }
     let repo = root.rsplit('/').next().unwrap_or("").split('.').next().unwrap_or("").to_string();

@@ -16,7 +16,6 @@ pub(crate) enum Tab {
     #[allow(dead_code)]
     Job(String),
     /// A note by its name. The right sidebar's Notes opens these.
-    #[allow(dead_code)]
     Note(String),
 }
 

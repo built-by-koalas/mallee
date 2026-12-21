@@ -118,8 +118,49 @@ pub fn dirty(path: &Path) -> Result<bool, String> {
 /// Lines added and deleted on a branch since it left its base (`git diff --numstat base...head`,
 /// as mallee's listing counts them); a binary file counts none.
 pub fn lines_changed(path: &Path, base: &str, head: &str) -> Result<(u64, u64), String> {
-    let out = git(path, &["--no-optional-locks", "diff", "--numstat", &format!("{base}...{head}")])?;
-    Ok(out.lines().filter_map(|l| l.split_once('\t')).map(|(a, rest)| (a.parse().unwrap_or(0), rest.split('\t').next().and_then(|d| d.parse().ok()).unwrap_or(0))).fold((0, 0), |(a, d), (x, y)| (a + x, d + y)))
+    Ok(changed_files(path, base, head)?.iter().fold((0, 0), |(a, d), f| (a + f.added, d + f.deleted)))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change { Added, Modified, Deleted }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangedFile {
+    pub path: PathBuf,
+    pub kind: Change,
+    pub added: u64,
+    pub deleted: u64,
+}
+
+/// Git emits the status records first, then the counts in the same order. Keep rename
+/// detection on so moving a file doesn't count its contents as removed and re-added.
+pub fn changed_files(path: &Path, base: &str, head: &str) -> Result<Vec<ChangedFile>, String> {
+    let out = git(path, &["--no-optional-locks", "diff", "--raw", "--numstat", "-z", &format!("{base}...{head}"), "--"])?;
+    let mut fields = out.split_terminator('\0').peekable();
+    let mut files = Vec::new();
+    let invalid = "Incomplete git diff statistics";
+    while let Some(header) = fields.next_if(|s| s.starts_with(':')) {
+        let mut path = fields.next().ok_or(invalid)?;
+        let kind = match header.split_whitespace().last().and_then(|s| s.chars().next()) {
+            Some('A') => Change::Added,
+            Some('D') => Change::Deleted,
+            Some('R' | 'C') => {
+                path = fields.next().ok_or(invalid)?;
+                Change::Modified
+            }
+            _ => Change::Modified,
+        };
+        files.push(ChangedFile { path: path.into(), kind, added: 0, deleted: 0 });
+    }
+    for file in &mut files {
+        let mut row = fields.next().ok_or(invalid)?.splitn(3, '\t');
+        file.added = row.next().ok_or(invalid)?.parse().unwrap_or(0);
+        file.deleted = row.next().ok_or(invalid)?.parse().unwrap_or(0);
+        if row.next().ok_or(invalid)?.is_empty() {
+            fields.nth(1).ok_or(invalid)?;
+        }
+    }
+    Ok(files)
 }
 
 impl Config {
@@ -438,6 +479,18 @@ mod tests {
         std::fs::write(w.path.join("a.txt"), "one\n").unwrap();
         git(&w.path, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "three"]).unwrap();
         assert_eq!(lines_changed(&w.path, "main", "fix").unwrap(), (1, 0), "against the base, not the last commit; a binary file counts none");
+        let from = git(&w.path, &["rev-parse", "HEAD"]).unwrap();
+        let renamed = "moved\tname.txt";
+        git(&w.path, &["mv", "a.txt", renamed]).unwrap();
+        git(&w.path, &["rm", "-q", "b.bin"]).unwrap();
+        std::fs::write(w.path.join("c.txt"), "new\n").unwrap();
+        git(&w.path, &["add", "."]).unwrap();
+        git(&w.path, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "move"]).unwrap();
+        let files = changed_files(&w.path, &from, "HEAD").unwrap();
+        assert_eq!(files.len(), 3);
+        assert!(files.contains(&ChangedFile { path: renamed.into(), kind: Change::Modified, added: 0, deleted: 0 }));
+        assert!(files.contains(&ChangedFile { path: "b.bin".into(), kind: Change::Deleted, added: 0, deleted: 0 }));
+        assert_eq!(lines_changed(&w.path, &from, "HEAD").unwrap(), (1, 0));
         assert!(!dirty(&w.path).unwrap());
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }

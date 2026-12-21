@@ -7,6 +7,7 @@
 //! them, and any other can.
 
 pub use mallee_threads as readers;
+pub use mallee_review as review;
 // starting and driving each agent (its line, / commands, screen read, claude headless) is mallee-driver's
 pub use mallee_driver::{commands, headless, live};
 

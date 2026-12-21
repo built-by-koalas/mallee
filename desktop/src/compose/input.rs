@@ -1,8 +1,8 @@
 //! GPUI and the Mac text input system use UTF-16, the layout uses bytes and mallee edits characters.
 use super::{Theme, ThreadView};
 use gpui::{
-    Bounds, ClipboardItem, Context, Div, ElementInputHandler, EntityInputHandler, HighlightStyle, KeyDownEvent,
-    MouseButton, Pixels, Point, StyledText, TextLayout, UTF16Selection, Window, canvas, div, fill, point, prelude::*,
+    App, Bounds, ClipboardItem, Context, Div, Entity, FocusHandle, HighlightStyle, InputHandler, KeyDownEvent,
+    ListState, MouseButton, Pixels, Point, StyledText, TextLayout, UTF16Selection, Window, canvas, div, fill, point, prelude::*,
     px, size,
 };
 use mallee::compose::Composer;
@@ -13,7 +13,7 @@ use std::{
 };
 
 #[derive(Default)]
-pub(super) struct Input {
+pub(crate) struct Input {
     pub buf: Composer,
     anchor: usize,
     pub marked: Option<Range<usize>>,
@@ -68,7 +68,7 @@ impl Input {
         Some(self.buf.text[..self.buf.text.floor_char_boundary(byte)].chars().count())
     }
 
-    fn edit(&mut self, event: &KeyDownEvent, cx: &mut Context<ThreadView>) -> bool {
+    pub(crate) fn edit(&mut self, event: &KeyDownEvent, cx: &mut App) -> bool {
         let m = event.keystroke.modifiers;
         let key = event.keystroke.key.as_str();
         let sel = self.selection();
@@ -137,35 +137,10 @@ impl Input {
 
 impl ThreadView {
     pub(crate) fn bind_input(&mut self, page: Div, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let focus = self.compose.focus.clone();
         if std::mem::take(&mut self.compose.focus_on_open) {
-            window.focus(&focus, cx);
+            window.focus(&self.compose.focus, cx);
         }
-        let view = cx.entity();
-        page.track_focus(&focus).on_key_down(cx.listener(Self::key_down)).when(self.compose.editable(), |p| {
-            p.child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, cx| {
-                        window.handle_input(&focus, ElementInputHandler::new(bounds, view), cx);
-                    },
-                )
-                .absolute()
-                .size_full(),
-            )
-        })
-    }
-
-    fn edited(&self, window: &mut Window, cx: &mut Context<Self>) {
-        window.notify_text_input_changed(&self.compose.focus);
-        let input = self.compose.input();
-        // Follow the document's end only while editing at the end of the draft.
-        let at_end = input.buf.at == input.buf.text.chars().count();
-        if !at_end {
-            self.list.pause_following_tail();
-            input.reveal.set(true);
-        }
-        self.update_tail(at_end, cx);
+        self.bind_field(page.on_key_down(cx.listener(Self::key_down)), cx)
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -214,9 +189,87 @@ impl ThreadView {
     }
 
     pub(super) fn editor(&self, agent: &str, theme: &Theme, cx: &Context<Self>) -> Div {
+        self.field(format!(" Tell {agent} more…"), 23., theme, cx)
+    }
+}
+
+impl Field for ThreadView {
+    fn input(&self) -> &Input {
+        self.compose.input()
+    }
+    fn input_mut(&mut self) -> &mut Input {
+        self.compose.input_mut()
+    }
+    fn field_focus(&self) -> &FocusHandle {
+        &self.compose.focus
+    }
+    fn editable(&self) -> bool {
+        self.compose.editable()
+    }
+    fn revision(&self) -> u64 {
+        self.compose.revision
+    }
+    fn clicked(&mut self) {
+        self.compose.keyboard_ready = true;
+        self.compose.notice = None;
+    }
+    fn scroller(&self) -> Option<ListState> {
+        Some(self.list.clone())
+    }
+
+    fn edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.notify_text_input_changed(&self.compose.focus);
         let input = self.compose.input();
+        // Follow the document's end only while editing at the end of the draft.
+        let at_end = input.buf.at == input.buf.text.chars().count();
+        if !at_end {
+            self.list.pause_following_tail();
+            input.reveal.set(true);
+        }
+        self.update_tail(at_end, cx);
+    }
+}
+
+/// Text editing and native input are shared. Only the composer handles sending and answering.
+pub(crate) trait Field: Sized + 'static {
+    fn input(&self) -> &Input;
+    fn input_mut(&mut self) -> &mut Input;
+    fn field_focus(&self) -> &FocusHandle;
+    fn editable(&self) -> bool {
+        true
+    }
+    /// Changes when the field is replaced, so a click on an old one is ignored.
+    fn revision(&self) -> u64 {
+        0
+    }
+    fn clicked(&mut self) {}
+    /// The list to scroll so the caret stays in view.
+    fn scroller(&self) -> Option<ListState> {
+        None
+    }
+    fn edited(&mut self, window: &mut Window, cx: &mut Context<Self>);
+
+    fn bind_field(&self, page: Div, cx: &Context<Self>) -> Div {
+        let focus = self.field_focus().clone();
+        let view = cx.entity();
+        page.track_focus(&focus).when(self.editable(), |p| {
+            p.child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, cx| {
+                        window.handle_input(&focus, Handler { view, bounds }, cx);
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+        })
+    }
+
+    fn field(&self, placeholder: String, height: f32, theme: &Theme, cx: &Context<Self>) -> Div {
+        let input = self.input();
         let empty = input.buf.text.is_empty();
-        let mut text = if empty { format!(" Tell {agent} more…") } else { input.buf.text.clone() };
+        let mut text = if empty { placeholder } else { input.buf.text.clone() };
         if text.ends_with('\n') {
             text.push('\u{200b}');
         }
@@ -226,41 +279,39 @@ impl ThreadView {
         }));
         let layout = styled.layout().clone();
         let placed = input.layout.clone();
-        let focus = self.compose.focus.clone();
-        let revision = self.compose.revision;
+        let focus = self.field_focus().clone();
+        let revision = self.revision();
         let caret = input.byte(input.buf.at);
         let color = theme.tint;
         let reveal = input.reveal.clone();
-        let list = self.list.clone();
+        let list = self.scroller();
         div()
             .relative()
             .w_full()
-            .min_h(px(23.))
+            .min_h(px(height))
             .cursor_text()
             .when(empty, |d| d.text_color(theme.t3))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, e: &gpui::MouseDownEvent, window, cx| {
-                    if this.compose.revision != revision {
+                    if this.revision() != revision {
                         return;
                     }
-                    window.focus(&this.compose.focus, cx);
-                    this.compose.keyboard_ready = true;
-                    this.compose.notice = None;
+                    window.focus(this.field_focus(), cx);
+                    this.clicked();
                     cx.notify();
-                    let input = this.compose.input_mut();
+                    let input = this.input_mut();
                     if let Some(at) = input.at_point(e.position) {
                         input.buf.at = at;
                         if !e.modifiers.shift {
                             input.anchor = at;
                         }
-                        cx.notify();
                     }
                 }),
             )
             .on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, _, cx| {
                 if e.pressed_button == Some(MouseButton::Left) {
-                    let input = this.compose.input_mut();
+                    let input = this.input_mut();
                     if let Some(at) = input.at_point(e.position) {
                         input.buf.at = at;
                         cx.notify();
@@ -277,12 +328,13 @@ impl ThreadView {
                             && let Some(pos) = pos
                         {
                             window.paint_quad(fill(
-                                Bounds::new(pos + point(px(0.), px(1.)), size(px(2.), px(20.))),
+                                Bounds::new(pos + point(px(0.), px(1.)), size(px(2.), px(height - 3.))),
                                 color,
                             ));
                         }
                         if reveal.take()
                             && let Some(pos) = pos
+                            && let Some(list) = &list
                         {
                             let view = list.viewport_bounds();
                             let (top, bottom) = (pos.y - px(12.), pos.y + px(35.));
@@ -307,60 +359,72 @@ impl ThreadView {
     }
 }
 
-impl EntityInputHandler for ThreadView {
+struct Handler<V: Field> {
+    view: Entity<V>,
+    bounds: Bounds<Pixels>,
+}
+
+impl<V: Field> InputHandler for Handler<V> {
+    fn prefers_ime_for_printable_keys(&mut self, _: &mut Window, _: &mut App) -> bool {
+        true
+    }
+
+    fn element_bounds(&mut self, _: &mut Window, _: &mut App) -> Option<Bounds<Pixels>> {
+        Some(self.bounds)
+    }
+
     fn text_for_range(
         &mut self,
         range: Range<usize>,
         actual: &mut Option<Range<usize>>,
         _: &mut Window,
-        _: &mut Context<Self>,
+        cx: &mut App,
     ) -> Option<String> {
-        let d = self.compose.input();
+        let d = self.view.read(cx).input();
         let range = d.char_range(range);
         *actual = Some(d.utf16(range.clone()));
         Some(d.buf.text[d.bytes(range)].to_owned())
     }
 
-    fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
-        let d = self.compose.input();
+    fn selected_text_range(&mut self, _: bool, _: &mut Window, cx: &mut App) -> Option<UTF16Selection> {
+        let d = self.view.read(cx).input();
         Some(UTF16Selection { range: d.utf16(d.selection()), reversed: d.anchor > d.buf.at })
     }
 
-    fn set_selected_text_range(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        let d = self.compose.input_mut();
-        let r = d.char_range(range);
-        d.anchor = r.start;
-        d.buf.at = r.end;
-        window.notify_text_selection_changed(&self.compose.focus);
-        cx.notify();
+    fn set_selected_text_range(&mut self, range: Range<usize>, window: &mut Window, cx: &mut App) {
+        self.view.update(cx, |view, cx| {
+            let d = view.input_mut();
+            let r = d.char_range(range);
+            d.anchor = r.start;
+            d.buf.at = r.end;
+            window.notify_text_selection_changed(view.field_focus());
+            cx.notify();
+        });
     }
 
-    fn text_length_utf16(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
-        Some(self.compose.input().buf.text.encode_utf16().count())
+    fn text_length_utf16(&mut self, _: &mut Window, cx: &mut App) -> Option<usize> {
+        Some(self.view.read(cx).input().buf.text.encode_utf16().count())
     }
 
-    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        let d = self.compose.input();
+    fn marked_text_range(&mut self, _: &mut Window, cx: &mut App) -> Option<Range<usize>> {
+        let d = self.view.read(cx).input();
         d.marked.clone().map(|r| d.utf16(r))
     }
 
-    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.compose.input_mut().marked = None;
-        self.edited(window, cx);
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut App) {
+        self.view.update(cx, |view, cx| {
+            view.input_mut().marked = None;
+            view.edited(window, cx);
+        });
     }
 
-    fn replace_text_in_range(
-        &mut self,
-        range: Option<Range<usize>>,
-        text: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.compose.editable() {
-            return;
-        }
-        self.compose.input_mut().replace(range, text);
-        self.edited(window, cx);
+    fn replace_text_in_range(&mut self, range: Option<Range<usize>>, text: &str, window: &mut Window, cx: &mut App) {
+        self.view.update(cx, |view, cx| {
+            if view.editable() {
+                view.input_mut().replace(range, text);
+                view.edited(window, cx);
+            }
+        });
     }
 
     fn replace_and_mark_text_in_range(
@@ -369,36 +433,32 @@ impl EntityInputHandler for ThreadView {
         text: &str,
         selection: Option<Range<usize>>,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut App,
     ) {
-        if !self.compose.editable() {
-            return;
-        }
-        let d = self.compose.input_mut();
-        let start = d.replace(range, text);
-        d.marked = (!text.is_empty()).then_some(start..d.buf.at);
-        if let Some(s) = selection {
-            d.anchor = start + chars(text, s.start);
-            d.buf.at = start + chars(text, s.end);
-        }
-        self.edited(window, cx);
+        self.view.update(cx, |view, cx| {
+            if !view.editable() {
+                return;
+            }
+            let d = view.input_mut();
+            let start = d.replace(range, text);
+            d.marked = (!text.is_empty()).then_some(start..d.buf.at);
+            if let Some(s) = selection {
+                d.anchor = start + chars(text, s.start);
+                d.buf.at = start + chars(text, s.end);
+            }
+            view.edited(window, cx);
+        });
     }
 
-    fn bounds_for_range(
-        &mut self,
-        range: Range<usize>,
-        _: Bounds<Pixels>,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<Bounds<Pixels>> {
-        let d = self.compose.input();
+    fn bounds_for_range(&mut self, range: Range<usize>, _: &mut Window, cx: &mut App) -> Option<Bounds<Pixels>> {
+        let d = self.view.read(cx).input();
         let index = d.byte(chars(&d.buf.text, range.start));
         let pos = d.layout.borrow().as_ref()?.position_for_index(index)?;
-        Some(Bounds::new(pos, size(px(2.), px(23.))))
+        Some(Bounds::new(pos, size(px(2.), self.bounds.size.height.min(px(23.)))))
     }
 
-    fn character_index_for_point(&mut self, p: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
-        let d = self.compose.input();
+    fn character_index_for_point(&mut self, p: Point<Pixels>, _: &mut Window, cx: &mut App) -> Option<usize> {
+        let d = self.view.read(cx).input();
         let at = d.at_point(p)?;
         Some(d.utf16(0..at).end)
     }
