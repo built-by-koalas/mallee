@@ -301,7 +301,7 @@ pub fn mtime_ms(path: &Path) -> u128 {
     std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis())
 }
 
-pub(crate) fn home() -> PathBuf {
+pub fn home() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_default())
 }
 
@@ -1774,5 +1774,29 @@ mod homes_tests {
         ctx.output("c1999", "on time", "");
         let changed = ctx.changes(ctx.turns.len());
         assert_eq!(changed.iter().map(|t| (t.n, t.output.as_str())).collect::<Vec<_>>(), [(2001, "on time")]);
+    }
+
+    #[test]
+    fn a_plan_for_approval_is_read_of_each_agent_and_a_to_do_list_is_not() {
+        use crate::{Ctx, agy, claude, codex, grok};
+        use serde_json::{Value, json};
+        fn plans(line: fn(&Value, &mut Ctx), entries: &[Value]) -> Vec<(String, String)> {
+            let mut ctx = Ctx::default();
+            for e in entries { line(e, &mut ctx); }
+            ctx.turns.into_vec().into_iter().filter_map(|t| Some((t.file, t.plan?.to_string()))).collect()
+        }
+        let one = |f: &str, p: &str| vec![(f.to_string(), p.to_string())];
+        let claude = |name: &str, input: Value| json!({"type": "assistant", "timestamp": "t", "message": {"id": "m", "content": [{"type": "tool_use", "id": "c", "name": name, "input": input}]}});
+        assert_eq!(plans(claude::line, &[claude("TodoWrite", json!({"todos": [{"content": "a"}]})), claude("ExitPlanMode", json!({"plan": "# P", "planFilePath": "/c/p.md"}))]), one("/c/p.md", "# P"));
+        let codex = |text: &str| json!({"type": "response_item", "timestamp": "t", "payload": {"type": "message", "role": "assistant", "content": [{"text": text}]}});
+        let list = json!({"type": "response_item", "payload": {"type": "function_call", "name": "update_plan", "call_id": "c", "arguments": "{\"plan\":[{\"step\":\"a\",\"status\":\"pending\"}]}"}});
+        assert_eq!(plans(codex::line, &[list, codex("I would write <proposed_plan> here"), codex("Here:\n<proposed_plan>\n# P\n</proposed_plan>\nGood?")]), one("", "# P"));
+        let mut ctx = Ctx::default();
+        codex::line(&codex("Here:\n<proposed_plan>\n# P\n</proposed_plan>\nGood?"), &mut ctx);
+        assert_eq!(ctx.turns[0].text, "Here:\n# P\nGood?", "the tags are not said");
+        let grok = |name: &str, input: Value| json!({"role": "assistant", "message": {"content": [{"type": "tool_use", "id": "c", "name": name, "input": input}]}});
+        assert_eq!(plans(grok::host_line, &[grok("TodoWrite", json!({"todos": []})), grok("CreatePlan", json!({"name": "n", "plan": "# P"}))]), one("", "# P"));
+        let agy = |file: &str, asks: Value| json!({"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "write_file", "args": {"TargetFile": file, "Content": "# P", "ArtifactMetadata": {"RequestFeedback": asks}}}]});
+        assert_eq!(plans(agy::line, &[agy("/b/task.md", json!(true)), agy("/b/walkthrough.md", json!(true)), agy("/b/notes.md", json!(false)), agy("/b/implementation_plan.md", json!(true))]), one("/b/implementation_plan.md", "# P"));
     }
 }

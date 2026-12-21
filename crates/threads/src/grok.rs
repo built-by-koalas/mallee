@@ -43,7 +43,7 @@ fn transcripts(cwd: &str) -> PathBuf {
 
 /// A line of an agent host transcript: what you said (inside its <user_query>), what it
 /// said, and each tool it called (done once anything comes after it: the transcript keeps no results).
-fn host_line(v: &Value, ctx: &mut Ctx) {
+pub(crate) fn host_line(v: &Value, ctx: &mut Ctx) {
     let role = v["role"].as_str().unwrap_or("");
     for part in v["message"]["content"].as_array().into_iter().flatten() {
         match (role, part["type"].as_str().unwrap_or("")) {
@@ -70,7 +70,9 @@ fn host_line(v: &Value, ctx: &mut Ctx) {
             }
             ("assistant", "tool_use") => {
                 let id = part["id"].as_str().unwrap_or("");
-                ctx.call(id, Turn { kind: "tool".into(), text: super::tool(part["name"].as_str().unwrap_or("tool"), &part["input"]), ..Default::default() });
+                let (name, input) = (part["name"].as_str().unwrap_or("tool"), &part["input"]);
+                let plan = input["plan"].as_str().filter(|_| name == "CreatePlan").map(Into::into);
+                ctx.call(id, Turn { kind: "tool".into(), text: super::tool(name, input), name: name.into(), file: input["path"].as_str().unwrap_or("").into(), plan, ..Default::default() });
             }
             _ => {}
         }

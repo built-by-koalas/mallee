@@ -179,7 +179,17 @@ fn call(c: &Value, at: &str) -> Turn {
     match c["name"].as_str().unwrap_or("") {
         "run_command" => tool_turn("bash", &json!({ "command": s("CommandLine") }), at),
         "view_file" | "read_file" => tool_turn("read", &json!({ "path": file }), at),
-        "write_to_file" | "write_file" => tool_turn("write", &json!({ "path": file, "content": or(s("CodeContent"), s("Content")) }), at),
+        "write_to_file" | "write_file" => {
+            let content = or(s("CodeContent"), s("Content"));
+            let mut t = tool_turn("write", &json!({ "path": file, "content": content }), at);
+            // one it asks the person's word on is its plan; its to-do list and its account of what it did are not
+            let asks = arg(&arg(args, "ArtifactMetadata"), "RequestFeedback");
+            let listed = ["/task.md", "/walkthrough.md"].iter().any(|n| t.file.ends_with(n));
+            if (asks == true || asks == "true") && !listed && !content.trim().is_empty() {
+                t.plan = Some(content.into());
+            }
+            t
+        }
         "replace_file_content" | "multi_replace_file_content" | "edit_file" => {
             let mut chunks = arg(args, "ReplacementChunks");
             if let Some(list) = chunks.as_str() {
