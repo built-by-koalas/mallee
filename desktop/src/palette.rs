@@ -485,7 +485,7 @@ impl Shell {
         if let Some(data) = &self.data {
             let name = |project: Option<usize>| project.and_then(|i| data.projects.get(i)).map(|p| p.name());
             let mut add = |t: &Thread, list: Option<usize>, root: bool| {
-                let title = if root { "koala" } else { t.title() };
+                let title = if root { "koala" } else { self.marks.name(t) };
                 let meta = name(t.project.or(list)).into_iter().map(str::to_owned).chain([t.place()]).collect::<Vec<_>>();
                 let words = format!("{} {}", t.head.agent, t.head.asked);
                 let list_root = list.map(|i| data.projects[i].root.clone());

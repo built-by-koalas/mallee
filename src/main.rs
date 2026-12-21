@@ -957,11 +957,8 @@ impl App {
             _ => return,
         };
         // Another Mallee tab may have archived other threads since this one opened.
-        let mut ids = mallee::kept::ids(list);
-        ids.retain(|id| id != &h.id);
-        if selected { ids.insert(0, h.id.clone()); }
-        self.session.note = match mallee::kept::keep_ids(list, &ids) {
-            Ok(()) => {
+        self.session.note = match mallee::kept::set(list, &h.id, selected) {
+            Ok(ids) => {
                 if list == "pinned" { self.pinned = ids; } else { self.archived = ids; }
                 said.into()
             }
