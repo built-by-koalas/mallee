@@ -568,14 +568,22 @@ fn start(root: &str, rest: &[String], group: Option<names::Preparing>) -> Result
     crate::trace("sub none idle");
     let mut cwd = std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_else(|_| root.to_string());
     let (mut base, mut on) = (String::new(), String::new());
-    // a worktree on that machine already is worked in as it is (and kept when the sub stops)
-    let mut there = None;
     if !branch.is_empty() {
         let repo = mallee_branches::Repo::open(std::path::Path::new(root))?;
         let before = crate::branch::Names::load(&repo)?;
-        if !machine.is_empty() && let Ok((ssh, w)) = on_machine(root, &branch, &before.worktree(&branch), &machine) {
-            if !w.branch.is_empty() { branch = w.branch; }
-            there = Some((ssh, w.path, w.name));
+        if !machine.is_empty() {
+            // on another machine, only there: nothing is checked out here. A worktree on that machine
+            // already is worked in as it is (and kept when the sub stops)
+            let full = before.worktree(&branch);
+            if let Ok((ssh, w)) = on_machine(root, &branch, &full, &machine) {
+                if !w.branch.is_empty() { branch = w.branch; }
+                (cwd, on) = (w.path, ssh);
+            } else {
+                let commit = start_of(&repo, &full)?;
+                (on, cwd, _) = crate::alone::take_to(root, &commit, &full, &machine).map_err(|e| format!("mallee sub start: {e}"))?;
+                if !before.exists(&full) { base = commit; }
+                branch = full;
+            }
         } else {
             cwd = worktree(&repo, &branch)?;
             branch = git(&cwd, &["branch", "--show-current"]);
@@ -609,15 +617,6 @@ fn start(root: &str, rest: &[String], group: Option<names::Preparing>) -> Result
     }
     let mut argv = crate::agents::argv(agent, &model, &effort, &then);
     argv.extend(crate::agents::mode_flags(agent, &mode).map_err(|e| format!("mallee sub: {e}"))?);
-    // on another machine: its worktree made here (at this commit, which that machine may not have),
-    // taken there, and the agent run there over ssh, in a login shell (its PATH), in this pane
-    if !machine.is_empty() {
-        let (ssh, path, _) = match there {
-            Some(t) => t,
-            None => move_to(root, &branch, &machine)?,
-        };
-        (cwd, on) = (path, ssh);
-    }
     // Claude and pi take the task after -- and hold it through any trust question.
     let given = (!headless && matches!(agent.as_str(), "claude" | "pi")).then_some(task.as_str());
     // Release the claim before any readiness wait or cleanup (which may need SSH).
@@ -788,21 +787,27 @@ fn put_away(root: &str, wt: &str, base: &str, on: &str, machine: &str) -> String
     format!("; its worktree had nothing in it, and is gone with branch {branch}")
 }
 
-/// A sub's worktree taken to a machine, mallee to mallee, and where it is there: the machine's ssh
-/// target, the worktree's path and name.
-fn move_to(root: &str, branch: &str, machine: &str) -> Result<(String, String, String), String> {
-    crate::alone::take_to(root, branch, machine)
+/// A worktree already on a machine, as that machine's mallee says it: the machine's ssh target, the
+/// worktree's path and name there. Only that machine is asked.
+fn on_machine(root: &str, branch: &str, full: &str, machine: &str) -> Result<(String, crate::places::Worktree), String> {
+    use crate::remote::machine as hosts;
+    let list = format!("{}; mallee worktrees --json .", hosts::project_guard(root)?);
+    let said = hosts::in_repo(machine, &hosts::folder(root, machine)?, &list)?;
+    let all: Vec<crate::places::Worktree> = serde_json::from_str(&said).map_err(|e| e.to_string())?;
+    let w = all.iter().find(|w| w.branch == branch || w.name == branch)
+        .or_else(|| all.iter().find(|w| w.branch == full))
+        .ok_or(format!("no worktree {branch} on {machine}"))?;
+    Ok((hosts::target(machine)?.ssh, w.clone()))
 }
 
-/// A worktree on a machine, as that machine's mallee says it: the machine's ssh target, the
-/// worktree's path and name there.
-fn on_machine(root: &str, branch: &str, full: &str, machine: &str) -> Result<(String, crate::places::Worktree), String> {
-    let all = crate::alone::machines(root);
-    let m = all.into_iter().find(|m| m.name == machine).ok_or(format!("no machine called {machine}"))?;
-    let w = m.worktrees.iter().find(|w| w.branch == branch || w.name == branch)
-        .or_else(|| m.worktrees.iter().find(|w| w.branch == full))
-        .ok_or(format!("no worktree {branch} on {machine}"))?;
-    Ok((m.ssh, w.clone()))
+/// Where a branch begins, by Repo::create's rule: itself, origin's of its name, the config's base,
+/// else the main checkout's commit.
+fn start_of(repo: &mallee_branches::Repo, branch: &str) -> Result<String, String> {
+    let root = repo.root.to_string_lossy();
+    [format!("refs/heads/{branch}"), format!("refs/remotes/origin/{branch}"), repo.config.base.clone().unwrap_or_default(), "HEAD".into()]
+        .iter().filter(|r| !r.is_empty())
+        .map(|r| git(&root, &["rev-parse", "--verify", "--quiet", &format!("{r}^{{commit}}")]))
+        .find(|c| !c.is_empty()).ok_or(format!("no commit to start {branch} from"))
 }
 
 /// A worktree of its own for a sub, on a new branch: made, recorded and readied (its setup run). Its path.

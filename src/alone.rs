@@ -545,19 +545,14 @@ pub fn ask(target: &str, root: &str, verb: &str, more: &[&str]) -> Result<String
     mallee_on(&m, &words).map_err(|(code, e)| why_not(name, code, &e))
 }
 
-/// A branch here taken to a machine, mallee to mallee: its commits pushed to the repository's copy there
-/// (the folder at the same place under its home), and a worktree made there on it. What was here
-/// stays. The machine's ssh target, the worktree's path and name there.
-pub fn take_to(root: &str, branch: &str, machine: &str) -> Result<(String, String, String), String> {
+/// A branch taken to a machine, mallee to mallee: `commit` pushed as that branch to the repository's
+/// checkout there (made when there is none), and a worktree made there on it. Nothing here changes.
+/// The machine's ssh target, the worktree's path and name there.
+pub fn take_to(root: &str, commit: &str, branch: &str, machine: &str) -> Result<(String, String, String), String> {
     let m = hosts::target(machine)?;
     let dir = hosts::folder(root, &m.name)?;
-    hosts::verify(root, machine, &dir)?;
-    // git's address of it: under the home there, as ssh takes a path with no leading /
-    let url = format!("{}:{}", m.ssh, dir.strip_prefix("~/").unwrap_or(&dir));
-    let pushed = std::process::Command::new("git").args(["push", "--quiet", &url, &format!("refs/heads/{branch}:refs/heads/{branch}")]).current_dir(root).output().map_err(|e| e.to_string())?;
-    if !pushed.status.success() {
-        return Err(format!("{branch} could not go to {machine}: {}", String::from_utf8_lossy(&pushed.stderr).trim()));
-    }
+    hosts::ensure(root, &m, &dir)?;
+    hosts::push(root, &m, &dir, commit, &format!("refs/heads/{branch}")).map_err(|e| format!("{branch} could not go to {machine}: {e}"))?;
     let path = mallee_on(&m, &["worktree", "new", &dir, branch]).map_err(|(code, e)| why_not(machine, code, &e))?.trim().to_string();
     let name = path.rsplit('/').next().unwrap_or(branch).to_string();
     Ok((m.ssh, path, name))

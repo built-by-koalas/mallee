@@ -22,13 +22,13 @@ pub fn folder(root: &str, name: &str) -> Result<String, String> {
     let mappings = roots()?;
     let mapped = |path: &str| mappings.get(path).and_then(|r| r.get(name));
     if let Some(path) = mapped(root) { return Ok(path.clone()); }
-    // `machine map` records the main repository even when invoked from a linked checkout.
-    if !mappings.is_empty() && Path::new(root).join(".git").is_file()
-        && let Ok(repo) = mallee_branches::Repo::open(Path::new(root))
-        && let Some(path) = mapped(&repo.root.to_string_lossy())
-    {
-        return Ok(path.clone());
-    }
+    // A linked checkout exists only here. The other machine has the main repository, which is also
+    // what `machine map` records.
+    let main = if Path::new(root).join(".git").is_file() {
+        mallee_branches::Repo::open(Path::new(root)).ok().map(|r| r.root.to_string_lossy().into_owned())
+    } else { None };
+    let root = main.as_deref().unwrap_or(root);
+    if let Some(path) = mapped(root) { return Ok(path.clone()); }
     let home = std::env::var("HOME").unwrap_or_default();
     match root.strip_prefix(&home).filter(|s| !home.is_empty() && (s.is_empty() || s.starts_with('/'))) {
         Some(rel) => Ok(format!("~{rel}")),
@@ -76,12 +76,17 @@ pub fn add(name: &str, ssh: &str) -> Result<String, String> {
     Ok(format!("Connected to {name}"))
 }
 
-pub(crate) fn cd(path: &str) -> Result<String, String> {
+/// A folder on a machine as one shell word, only a leading ~ expanded.
+fn word(path: &str) -> Result<String, String> {
     if path.contains(char::is_control) { return Err("Invalid checkout path".into()); }
-    let word = if path == "~" { "\"$HOME\"".into() }
-        else if let Some(rel) = path.strip_prefix("~/") { format!("\"$HOME\"/{}", super::quote(rel)) }
-        else if Path::new(path).is_absolute() { super::quote(path) }
-        else { return Err("Use an absolute path or ~/folder on the machine".into()) };
+    if path == "~" { Ok("\"$HOME\"".into()) }
+    else if let Some(rel) = path.strip_prefix("~/") { Ok(format!("\"$HOME\"/{}", super::quote(rel))) }
+    else if Path::new(path).is_absolute() { Ok(super::quote(path)) }
+    else { Err("Use an absolute path or ~/folder on the machine".into()) }
+}
+
+pub(crate) fn cd(path: &str) -> Result<String, String> {
+    let word = word(path)?;
     Ok(format!("cd {word} || exit 2; prefix=$(git rev-parse --show-prefix) && [ -z \"$prefix\" ] && git rev-parse --is-inside-work-tree | grep -qx true || {{ echo 'Choose the root of a Git checkout' >&2; exit 3; }}"))
 }
 
@@ -117,6 +122,55 @@ pub fn verify(root: &str, name: &str, dir: &str) -> Result<(), String> {
     in_repo(name, dir, &project_guard(root)?).map(|_| ())
 }
 
+/// Commits here pushed over ssh into a repository on a machine, never through its origin.
+pub(crate) fn push(root: &str, m: &Machine, dir: &str, from: &str, to: &str) -> Result<(), String> {
+    // git's address of it: under the home there, as ssh takes a path with no leading /
+    let url = format!("{}:{}", m.ssh, dir.strip_prefix("~/").unwrap_or(dir));
+    let out = std::process::Command::new("git").args(["push", "--quiet", &url, &format!("{from}:{to}")]).current_dir(root).output().map_err(|e| e.to_string())?;
+    if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().into()) }
+}
+
+/// The repository's checkout on a machine, made when its folder is not there yet: from the commits
+/// here, over ssh, so the machine needs no sign-in to the origin.
+pub fn ensure(root: &str, m: &Machine, dir: &str) -> Result<(), String> {
+    let to = word(dir)?;
+    let line = format!("{PATH}; command -v mallee >/dev/null || exit 127; [ -e {to} ] && echo there || echo missing");
+    if query(m, &line)?.trim() == "there" { return verify(root, &m.name, dir); }
+    let repo = mallee_branches::Repo::open(Path::new(root))?;
+    let base = repo.base();
+    let (from, branch) = if base.is_empty() { ("HEAD", "main") } else { (base.as_str(), base.strip_prefix("origin/").unwrap_or(&base)) };
+    let origin = std::process::Command::new("git").args(["remote", "get-url", "origin"]).current_dir(root).output().map_err(|e| e.to_string())?;
+    let origin = without_login(String::from_utf8_lossy(&origin.stdout).trim());
+    // Built beside its place and moved there whole: a broken connection leaves no half checkout to find.
+    let stage = format!("{dir}.mallee-{}", std::process::id());
+    let at = word(&stage)?;
+    let remote = if origin.is_empty() { String::new() } else { format!(" && git -C {at} remote add origin {}", super::quote(&origin)) };
+    let made = query(m, &format!("git init -q {at}{remote}"))
+        .and_then(|_| push(root, m, &stage, &format!("{from}^{{commit}}"), &format!("refs/remotes/origin/{branch}")))
+        .and_then(|_| {
+            let b = super::quote(branch);
+            let line = format!("git -C {at} checkout -q -b {b} refs/remotes/origin/{b} && [ ! -e {to} ] && mv {at} {to}");
+            // a large tree takes longer to write than a question to answer
+            mallee_machines::machines::run(&m.at(), &["sh", "-c", &line], Some(Duration::from_secs(300))).map_err(|e| e.to_string())
+        });
+    if let Err(e) = made {
+        let _ = query(m, &format!("rm -rf {at}"));
+        return Err(format!("{dir} could not be made on {}: {e}", m.name));
+    }
+    Ok(())
+}
+
+/// An http(s) address without the name and token it may carry: those stay on this machine.
+fn without_login(url: &str) -> String {
+    match url.split_once("://") {
+        Some((scheme @ ("http" | "https"), rest)) => {
+            let host = rest.split('/').next().unwrap_or_default();
+            format!("{scheme}://{}", &rest[host.rfind('@').map_or(0, |i| i + 1)..])
+        }
+        _ => url.into(),
+    }
+}
+
 pub fn map(root: &str, name: &str, path: Option<&str>) -> Result<String, String> {
     let note = match path {
         Some(dir) => {
@@ -147,6 +201,8 @@ mod tests {
         assert!(cd("~/Code/Jo's $app").unwrap().starts_with("cd \"$HOME\"/'Code/Jo'\\''s $app' || exit"));
         assert!(cd("/one two").unwrap().starts_with("cd '/one two' || exit"));
         assert!(cd("other").is_err());
+        assert_eq!(without_login("https://me:secret@example.com/a@b.git"), "https://example.com/a@b.git");
+        assert_eq!(without_login("git@example.com:a/b.git"), "git@example.com:a/b.git");
         assert!(add("local", "somewhere").is_err());
         assert!(add("lab", "-V").is_err());
     }
