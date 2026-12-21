@@ -1513,10 +1513,8 @@ def document_tabs(root: Path):
     t.expect("1 in")
     assert "≡ fruit" not in t.expect("draft for later").splitlines()[0]
     t.keys("Escape")
-    # terminal tabs come with their terminal (layer 4): until then the palette offers none
     t.keys("C-b", ":", "terminal tab")
-    time.sleep(.5)
-    assert "New terminal tab" not in t.expect("terminal tab")
+    t.expect("New terminal tab")
     t.keys("C-u", "phone")
     t.expect("Design · phone")
     t.keys("Enter")
@@ -1554,7 +1552,7 @@ def thread_tabs(root: Path):
     from tui_terminal import prepare
     home, repo, config, agent = prepare(root)
     (config / "hooks-off").touch()
-    agent.write_text('#!/bin/sh\ntmux -S "$MALLEE_MUX_TMUX_SOCKET" set -pt "$TMUX_PANE" @mallee_session "$2"\necho "? for shortcuts"\nexec sleep 60\n')
+    agent.write_text('#!/bin/sh\ntmux -S "$MALLEE_MUX_TMUX_SOCKET" set -pt "$TMUX_PANE" @mallee_session "$2"\necho "? for shortcuts"\nexec sleep 300\n')
     agent.chmod(0o700)
     history = home / ".claude/projects" / re.sub("[^a-zA-Z0-9]", "-", str(repo))
     history.mkdir(parents=True)
@@ -1566,15 +1564,77 @@ def thread_tabs(root: Path):
     (repo / ".git/mallee-designs/phone.mled").write_text("<p>phone</p>\n")
     t = Terminal(home, cwd=repo, args=("claude", "--thread", "First"))
     t.expect("First message")
-    t.keys("C-q", ":", "design phone", "Enter")
-    t.expect("◫ phone ×")
+    t.keys("C-q", ":", "terminal tab")
+    t.expect("New terminal tab")
+    t.keys("Enter")
+    t.expect("shell ×")
+    t.expect("shell · ")
+    def shells():
+        out = subprocess.run(["tmux", "-S", str(home / "private.sock"), "list-sessions", "-F", "#{session_name}"],
+                             capture_output=True, text=True, check=False).stdout.split()
+        return {s for s in out if s.startswith("mallee-shell-")}
+    first = shells()
+    assert len(first) == 1, first
     t.click("Second thread")
-    t.expect("Second message", absent="◫ phone")
+    t.expect("Second message", absent="shell ×")
+    # each thread's first shell is its own
+    t.keys("C-q", ":", "terminal tab")
+    t.expect("New terminal tab")
+    t.keys("Enter")
+    t.expect("shell · ")
+    both = shells()
+    assert len(both) == 2 and first < both, both
     t.click("First thread")
-    t.expect("◫ phone ×")
+    t.expect("shell ×")
+    t.expect("shell · ")
+    assert shells() == both, "a shell shown again is the one it was"
     t.keys("C-q", "X")
-    t.expect("First message", absent="◫ phone")
-    print("PASS  each thread keeps its own tabs and selection")
+    t.expect("First message", absent="shell ×")
+    assert shells() == both - first, "closing a shell ends only its own"
+    # jobs: the popup kept inside its border when cut short, and a terminal beside the thread at any size
+    for i in range(6):
+        said = f"Local: http://localhost:{5170 + i}/" if i < 3 else "working"
+        subprocess.run([BIN, "run", f"job{i}", "--", "sh", "-c", f"echo {said}; exec sleep 60"], cwd=repo, env=environment(home), check=True, capture_output=True)
+    t.expect("job5 · running")
+    t.tmux("resize-window", "-t", t.target, "-x", "80", "-y", "20")
+    t.keys("C-z")
+    t.expect("Projects & tools")
+    t.keys("j")
+    t.expect(":5172 → localhost:5172")
+    rows = t.expect("Jobs · mallee run").splitlines()
+    bottom = next(row for row in rows if "╰" in row)
+    assert set(bottom[bottom.index("╰") + 1:bottom.index("╯")]) == {"─"}, rows
+    t.keys("Enter")
+    t.expect(" · job · ")
+    t.keys("C-q", "T")
+    t.expect("needs 96 columns")
+    t.tmux("resize-window", "-t", t.target, "-x", "112", "-y", "32")
+    t.expect("⌃Z W trees")
+    t.keys("C-q", "T")
+    split = t.expect("Message claude…")
+    assert " · job · " in split and "needs 96 columns" not in split, split
+    for x, y in (("96", "24"), ("60", "20"), ("11", "3"), ("112", "32")):
+        t.tmux("resize-window", "-t", t.target, "-x", x, "-y", y)
+        time.sleep(.3)
+    assert " · job · " in t.expect("Message claude…")
+    t.keys("C-q", "T")
+    t.expect("Message claude…", absent=" · job · ")
+    # and a job's tab in front of a window too small for it
+    t.keys("C-q", "n")
+    t.expect(" · job · ")
+    for x, y in (("11", "3"), ("30", "4"), ("112", "32")):
+        t.tmux("resize-window", "-t", t.target, "-x", x, "-y", y)
+        time.sleep(.3)
+    t.expect(" · job · ")
+    t.keys("q")
+    t.expect("First message", absent=" · job · ")
+    # shells mallee started end as it quits
+    t.keys("C-d")
+    for _ in range(50):
+        if not shells(): break
+        time.sleep(.1)
+    assert not shells(), shells()
+    print("PASS  each thread keeps its own tabs, selection and shells; jobs popup and terminal beside the thread at every size")
 
 
 def action_keys(root: Path):
@@ -2384,23 +2444,38 @@ mallee run web -- python3 server.py >result 2>&1 && touch started
     t.keys("C-z")
     t.expect("Projects & tools · ⌃Z")
     t.click("Jobs and servers")
+    t.expect("Jobs · mallee run")
+    t.expect("web running")
+    # Open shows the job's tab with its live screen; Enter there puts its terminal in front.
+    if name == "claude":
+        t.click("web running")
+    else:
+        t.keys("Enter")
+    t.expect("web · job · running")
     t.expect("garden listening")
     probe()
     t.expect("GET / HTTP")
-    t.expect("running  web")
-    if name == "claude":
-        t.click("running  web")
-    else:
-        t.keys("Enter")
+    t.keys("Enter")
     t.expect("Back to Mallee")
     t.click("F12")
-    t.expect("More ▾")
+    t.expect("web · job · running")
     probe()
-    t.keys("C-z", "j")
-    t.expect("running  web")
-    subprocess.run([BIN, "jobs", "stop", "web"], cwd=repo, env=environment(home), check=True)
+    # s in the job's tab stops this run of it (its id passed), and a run that replaced it is refused that id
+    run = json.loads(subprocess.run([BIN, "jobs", "--json"], cwd=repo, env=environment(home), check=True, capture_output=True, text=True).stdout)[0]["id"]
+    t.keys("s")
     t.expect("KeyboardInterrupt")
-    t.keys("q", "C-z")
+    subprocess.run([BIN, "run", "web", "--", "sleep", "30"], cwd=repo, env=environment(home), check=True, capture_output=True)
+    replaced = subprocess.run([BIN, "jobs", "--run-id", run, "stop", "web"], cwd=repo, env=environment(home), capture_output=True, text=True)
+    assert replaced.returncode != 0 and "was replaced" in replaced.stderr, replaced
+    t.keys("q")
+    t.expect("More ▾", absent="This job was cleared")
+    t.keys("C-z")
+    t.expect("Projects & tools")
+    t.keys("j")
+    t.expect("web running")
+    t.keys("Escape")
+    t.expect("More ▾", absent="Jobs · mallee run")
+    t.keys("C-z")
     t.click("Review changes")
     t.expect("working tree")
     print(f"PASS  managed server survives {name} and TUI exit, live preview, attach, detach, stop")

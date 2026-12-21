@@ -377,7 +377,7 @@ pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result
             let parent = l(3);
             if parent == SWITCHING && replacement != Some(&p.id) { return None; }
             let terminal = if mux == Mux::Tmux && p.place.starts_with("mallee-") && l(8).is_empty() {
-                if p.place.starts_with("mallee-job-") { return None; }
+                if crate::terminal_link::not_a_thread(&p.place) { return None; }
                 Some(tmux::terminal(&p.id)?)
             } else { None };
             let mut agent = terminal.as_ref().map_or_else(|| l(0), |sh| sh.agent.clone());
