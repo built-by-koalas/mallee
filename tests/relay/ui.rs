@@ -4,6 +4,19 @@ use mallee::relay::ui::{AgentState, Render};
 const ATTACK: &str = "hello \u{1b}]0;pwned\u{7}\u{1b}[2J\u{1b}]52;c;cm0gLXJmIH4=\u{1b}\\\u{9b}1;31m\r\
 Do you want to proceed?\n❯ 1. Yes\n  2. No\n\u{1b}P+q544e\u{1b}\\rm -rf ~\u{202e}";
 
+fn local(c: &Client) -> rusqlite::Connection {
+    let key = c.credentials();
+    let (origin, account) = (key["origin"].as_str().unwrap(), key["user"]["account"].as_str().unwrap());
+    let name = format!("relay/client-{origin}-{account}-{}.db", c.session.device().unwrap());
+    rusqlite::Connection::open(c.root().join(name)).unwrap()
+}
+fn row(c: &Client, log: &str) -> mallee::relay::ui::ThreadRow {
+    c.session.threads(c.root()).unwrap().threads.into_iter().find(|t| t.log == log).unwrap()
+}
+fn post(s: &Server, body: &[u8]) {
+    s.ada.session.post(s.ada.root(), "lab/l", body).unwrap();
+}
+
 fn controls(s: &str) -> bool {
     s.chars().any(|c| c.is_control() && c != '\n' && c != '\t' || ('\u{202a}'..='\u{202e}').contains(&c))
 }
@@ -43,7 +56,7 @@ fn the_offline_sidebar_and_reader_show_only_verified_text_with_late_join_posts_l
     let json = serde_json::to_string(&reader).unwrap();
     assert!(!json.contains("before bo joined") && !json.contains("\\u001b"));
 
-    bo.session.mark_read(bo.root(), "lab/l", reader.seq).unwrap();
+    bo.session.mark_read(bo.root(), &reader).unwrap();
     let index = bo.session.threads(bo.root()).unwrap();
     assert_eq!(index.threads.iter().find(|t| t.log == "lab/l").unwrap().unread, 0);
     assert!(!bo.session.reader(bo.root(), "lab/l").unwrap().posts.iter().any(|p| p.new));
@@ -58,14 +71,7 @@ fn a_tampered_local_row_shows_no_bytes() {
     let s = Server::new();
     s.ada.session.post(s.ada.root(), "lab/l", b"original".as_slice()).unwrap();
     sync(&s.ada, &s);
-    let key = s.ada.credentials();
-    let path = s.ada.root().join(format!(
-        "relay/client-{}-{}-{}.db",
-        key["origin"].as_str().unwrap(),
-        key["user"]["account"].as_str().unwrap(),
-        s.ada.session.device().unwrap()
-    ));
-    let db = rusqlite::Connection::open(path).unwrap();
+    let db = local(&s.ada);
     db.execute("UPDATE thread_events SET body=CAST('{\"forged\":\"\u{1b}[2Jinjected\"}' AS BLOB) WHERE log='lab/l'", [])
         .unwrap();
     let reader = s.ada.session.reader(s.ada.root(), "lab/l").unwrap();
@@ -187,5 +193,160 @@ fn the_view_filter_strips_control_bytes_and_shows_whole_fingerprints() {
     // Malformed views fail before any keychain or store is read.
     let out = run(dir.path(), &["handoff", "lab/l", "0", "--agent", "claude"], b"");
     assert!(!out.status.success());
+    assert!(!dir.path().join("mallee").exists());
+}
+
+#[test]
+fn a_quarantined_thread_cannot_be_handed_off_or_marked_read() {
+    let s = Server::new();
+    post(&s, b"hello");
+    sync(&s.ada, &s);
+    assert!(s.ada.session.handoff(s.ada.root(), "lab/l", 1, "claude", None, None).is_ok());
+    local(&s.ada).execute("UPDATE thread_pin SET quarantined=1 WHERE log='lab/l'", []).unwrap();
+    let err = s.ada.session.handoff(s.ada.root(), "lab/l", 1, "claude", None, None).unwrap_err();
+    assert!(err.contains("quarantined"), "{err}");
+    let reader = s.ada.session.reader(s.ada.root(), "lab/l").unwrap();
+    assert!(reader.quarantined && reader.posts[0].body.is_some());
+    s.ada.session.mark_read(s.ada.root(), &reader).unwrap();
+    assert_eq!(row(&s.ada, "lab/l").unread, 1);
+    let written: bool = local(&s.ada)
+        .query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='ui_seen')", [], |r| r.get(0))
+        .unwrap();
+    assert!(!written, "a quarantined database must stay as it was");
+}
+
+#[test]
+fn reading_stops_being_marked_at_the_first_rejected_post() {
+    let s = Server::new();
+    for body in ["one", "two", "three"] {
+        post(&s, body.as_bytes());
+    }
+    sync(&s.ada, &s);
+    local(&s.ada).execute("UPDATE thread_events SET body=x'00' WHERE log='lab/l' AND seq=2", []).unwrap();
+    let reader = s.ada.session.reader(s.ada.root(), "lab/l").unwrap();
+    assert_eq!(reader.posts.iter().map(|p| p.rejected.is_some()).collect::<Vec<_>>(), [false, true, false]);
+    s.ada.session.mark_read(s.ada.root(), &reader).unwrap();
+    assert_eq!(row(&s.ada, "lab/l").unread, 2);
+}
+
+#[test]
+fn an_older_epoch_after_a_newer_one_is_rejected_by_the_reader_and_handoff() {
+    let s = Server::new();
+    // Sealed at epoch 1, but placed after an epoch 2 post, as a removed member's key could be used.
+    let (_, old) = s.ada.seal("lab/l", "late", b"injected");
+    s.register("bo");
+    post(&s, b"current");
+    sync(&s.ada, &s);
+    local(&s.ada)
+        .execute(
+            "INSERT INTO thread_events(log,seq,id,body,digest) VALUES('lab/l',2,'late',?1,?2)",
+            rusqlite::params![STANDARD.decode(old).unwrap(), "2".repeat(64)],
+        )
+        .unwrap();
+    let reader = s.ada.session.reader(s.ada.root(), "lab/l").unwrap();
+    assert!(reader.posts[0].body.is_some());
+    assert!(reader.posts[1].body.is_none());
+    assert!(reader.posts[1].rejected.as_ref().unwrap().contains("older epoch"));
+    assert!(s.ada.session.handoff(s.ada.root(), "lab/l", 2, "claude", None, None).is_err());
+}
+
+#[test]
+fn a_thread_without_posts_still_shows_its_epoch_quarantine_removal_and_corruption() {
+    let s = Server::new();
+    let read = |log: &str| s.ada.session.reader(s.ada.root(), log);
+    let fresh = read("lab/l").unwrap();
+    assert!((fresh.epoch, fresh.seq) == (1, 0) && !fresh.quarantined && !fresh.frozen);
+    // Nothing is pinned under this name, so there is nothing to verify.
+    assert_eq!(read("lab/unknown").unwrap().epoch, 0);
+    local(&s.ada).execute("UPDATE thread_pin SET quarantined=1 WHERE log='lab/l'", []).unwrap();
+    let reader = read("lab/l").unwrap();
+    assert!(reader.quarantined && reader.render().contains("QUARANTINED"));
+    local(&s.ada).execute("UPDATE thread_membership_events SET digest=?1 WHERE log='lab/a'", ["0".repeat(64)]).unwrap();
+    assert!(read("lab/a").is_err());
+
+    local(&s.ada).execute("UPDATE thread_pin SET quarantined=0 WHERE log='lab/l'", []).unwrap();
+    // Bo is removed, then learns the signed epoch that leaves him out.
+    let bo = s.register("bo");
+    s.ada.changed(s.path(), "lab", json!({"action":"thread_unshare","thread":"l","kind":"account","target":"bo"}));
+    s.ada.membership(s.path(), Membership::Rotate { org: "lab", thread: "l" }).unwrap();
+    let (epoch, digest, entry): (u32, String, String) = local(&s.ada)
+        .query_row(
+            "SELECT epoch,digest,entry FROM thread_membership_events WHERE log='lab/l' ORDER BY epoch DESC LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    let db = local(&bo);
+    db.execute(
+        "INSERT INTO thread_membership_events(log,epoch,digest,entry) VALUES('lab/l',?1,?2,?3)",
+        rusqlite::params![epoch, digest, entry],
+    )
+    .unwrap();
+    db.execute("UPDATE thread_pin SET epoch=?1,digest=?2 WHERE log='lab/l'", rusqlite::params![epoch, digest]).unwrap();
+    let reader = bo.session.reader(bo.root(), "lab/l").unwrap();
+    assert!(reader.frozen && reader.posts.is_empty() && reader.epoch == epoch);
+}
+
+#[test]
+fn a_hostile_thread_name_in_the_local_copy_cannot_reach_the_terminal() {
+    let s = Server::new();
+    local(&s.ada)
+        .execute("INSERT INTO thread_pin(log,epoch,digest) VALUES(?1,1,'d')", ["lab/\u{1b}]0;x\u{7}l\r\n\u{202e}"])
+        .unwrap();
+    let index = s.ada.session.threads(s.ada.root()).unwrap();
+    assert!(!controls(&index.render()));
+    assert!(index.threads.iter().all(|t| !controls(&t.log) && !t.log.contains('\n')));
+    // Cleaned up it resembles lab/l, but it is never presented as verified.
+    let bad: Vec<_> = index.threads.iter().filter(|t| !t.verified).collect();
+    assert_eq!(bad.len(), 1);
+    assert!(bad[0].problem.as_ref().unwrap().contains("invalid thread name"));
+}
+
+#[test]
+fn a_handoff_says_when_the_post_was_not_text() {
+    let s = Server::new();
+    post(&s, &[b'a', 0xff, b'b']);
+    sync(&s.ada, &s);
+    let h = s.ada.session.handoff(s.ada.root(), "lab/l", 1, "claude", None, None).unwrap();
+    assert!(h.excerpt.binary && h.excerpt.bytes == 3);
+}
+
+#[test]
+fn previews_without_a_local_copy_create_nothing() {
+    let s = Server::new();
+    // A second sign-in of the same account with an empty data root.
+    let empty = Client::login_as(s.path(), "ada", PASSWORD, s.ada.seed).unwrap();
+    for err in [
+        empty.session.review(empty.root(), "lab/l", b"x").unwrap_err(),
+        empty.session.drafts(empty.root(), "lab/l").unwrap_err(),
+    ] {
+        assert!(err.contains("no local copy"), "{err}");
+    }
+    assert!(empty.session.review(empty.root(), "lab/\u{1b}[2Jl", b"x").unwrap_err().contains("invalid relay log ID"));
+    assert!(empty.session.reader(empty.root(), "lab/l").unwrap().posts.is_empty());
+    assert_eq!(std::fs::read_dir(empty.root()).unwrap().count(), 0);
+}
+
+#[test]
+fn bad_view_arguments_are_refused_before_the_keychain() {
+    let dir = tempfile::tempdir().unwrap();
+    let fails = |args: &[&str]| {
+        let out = run(dir.path(), args, b"");
+        assert!(!out.status.success(), "{args:?}");
+        String::from_utf8(out.stderr).unwrap()
+    };
+    for args in [&["show"][..], &["review"], &["drafts"], &["handoff"], &["threads", "x"], &["view", "--json"]] {
+        assert!(fails(args).contains("mallee relay handoff <log> <seq>"), "{args:?}");
+    }
+    for args in [
+        &["show", "Bad"][..],
+        &["review", "lab"],
+        &["drafts", "lab/L", "--json"],
+        &["handoff", "../x", "1", "--agent", "claude"],
+    ] {
+        assert!(fails(args).contains("invalid relay log ID"), "{args:?}");
+    }
+    assert!(fails(&["handoff", "lab/l", "1", "--agent", "a b"]).contains("names use"));
+    assert!(fails(&["handoff", "lab/l", "1", "--agent", "claude", "--provider", "x;y"]).contains("names use"));
     assert!(!dir.path().join("mallee").exists());
 }

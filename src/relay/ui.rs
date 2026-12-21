@@ -2,7 +2,7 @@
 //! Nothing here sends to a relay, answers a prompt, runs a command or types into a terminal.
 //! Every shown byte is verified first, then stripped of terminal control sequences.
 use super::client::Session;
-use super::{envelope, head, keychain, membership, open, roster};
+use super::{envelope, head, keychain, membership, open, org, roster};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde_json::Value;
@@ -25,6 +25,7 @@ pub const EXCERPT_LINES: usize = 40;
 const PREVIEW_CHARS: usize = 4000;
 const PREVIEW_LINES: usize = 80;
 const LOCKED: &str = "missing relay wrapping key. Unlock the OS keychain and retry";
+const NAMES: &str = "agent, provider and conversation names use 1–64 letters, digits or . - _ / :";
 const QUARANTINED: &str = "is quarantined after a rollback or split view. Preserve the database and inspect before resuming";
 
 /// Drop ESC, CSI, OSC, DCS, PM and APC sequences, C0 and C1 controls (keeping newline and tab), DEL and
@@ -160,7 +161,7 @@ impl Render for Index {
         }
         let mut out = String::new();
         for t in &self.threads {
-            out += &format!("{:<32} seq {:<5} {:>3} unread  epoch {:<3}", t.log, t.seq, t.unread, t.epoch);
+            out += &format!("{:<32} seq {:<5} {:>3} unread  epoch {:<3}", one_line(&t.log), t.seq, t.unread, t.epoch);
             if t.drafts > 0 {
                 out += &format!("  {} draft(s)", t.drafts);
             }
@@ -168,7 +169,7 @@ impl Render for Index {
                 out += &format!(", {} held", t.held);
             }
             for (on, badge) in
-                [(t.frozen, "frozen"), (t.quarantined, "quarantined"), (t.locked, "keychain locked")]
+                [(t.frozen, "frozen"), (t.quarantined, "quarantined"), (t.locked, "wrapping key missing")]
             {
                 if on {
                     out += &format!("  [{badge}]");
@@ -234,7 +235,7 @@ pub struct Reader {
 
 impl Render for Reader {
     fn render(&self) -> String {
-        let mut out = format!("{} · epoch {} · seq {}", self.log, self.epoch, self.seq);
+        let mut out = format!("{} · epoch {} · seq {}", one_line(&self.log), self.epoch, self.seq);
         if self.quarantined {
             out += " · QUARANTINED: compare checkpoints before trusting new posts";
         }
@@ -256,6 +257,16 @@ impl Render for Reader {
             }
         }
         out
+    }
+}
+
+impl Reader {
+    /// The last post of the verified prefix: 0 for a quarantined thread, and never past a rejected post.
+    pub fn read_through(&self) -> i64 {
+        if self.quarantined {
+            return 0;
+        }
+        self.posts.iter().take_while(|p| p.rejected.is_none()).last().map_or(0, |p| p.seq)
     }
 }
 
@@ -291,7 +302,7 @@ impl Render for Review {
     fn render(&self) -> String {
         let mut out = format!(
             "Review before publishing to {}\nEpoch {} · {} recipient device(s), each able to decrypt this post:\n",
-            self.log,
+            one_line(&self.log),
             self.epoch,
             self.recipients.len()
         );
@@ -304,7 +315,8 @@ impl Render for Review {
         out += &self.text.indented("  │ ");
         out += &format!(
             "To publish exactly this text to exactly these devices, pipe it again to:\n  mallee relay post {} --review {}\n",
-            self.log, self.code
+            one_line(&self.log),
+            self.code
         );
         out
     }
@@ -333,8 +345,9 @@ pub struct Drafts {
 
 impl Render for Drafts {
     fn render(&self) -> String {
-        let (org, thread) = self.log.split_once('/').unwrap_or_default();
-        let mut out = format!("{} · epoch {} · {} queued draft(s)\n", self.log, self.epoch, self.drafts.len());
+        let log = one_line(&self.log);
+        let (org, thread) = log.split_once('/').unwrap_or_default();
+        let mut out = format!("{log} · epoch {} · {} queued draft(s)\n", self.epoch, self.drafts.len());
         for d in &self.drafts {
             out += &format!(
                 "\n{} · queued at epoch {}{}\n",
@@ -407,7 +420,7 @@ impl Render for Handoff {
     fn render(&self) -> String {
         format!(
             "Handoff of {} #{} to {}{} on this machine only. Nothing was sent; paste the text below yourself.\n\n{}",
-            self.log,
+            one_line(&self.log),
             self.seq,
             self.agent,
             self.provider.as_ref().map(|p| format!(" ({p})")).unwrap_or_default(),
@@ -446,6 +459,10 @@ fn seen(db: &Connection, log: &str) -> rusqlite::Result<i64> {
         return Ok(0);
     }
     Ok(db.query_row("SELECT seq FROM ui_seen WHERE log=?1", [log], |r| r.get(0)).optional()?.unwrap_or(0))
+}
+
+fn parts(log: &str) -> Result<(&str, &str), String> {
+    log.split_once('/').filter(|_| org::valid_log(log)).ok_or_else(|| "invalid relay log ID".into())
 }
 
 fn sql(e: rusqlite::Error) -> String {
@@ -509,7 +526,9 @@ impl Session {
                 verified: false,
                 problem: None,
             };
-            if count != seq {
+            if !org::valid_log(&row.log) {
+                row.problem = Some("invalid thread name in the local copy".into());
+            } else if count != seq {
                 row.problem = Some("gap in the local copy. Preserve the database and restore a complete copy".into());
             } else if let (Some(me), Some(wrap)) = (&me, &self.wrap) {
                 match membership::load_local_history(&db, &self.origin, &row.log, me, wrap) {
@@ -520,6 +539,8 @@ impl Session {
                     Err(e) => row.problem = Some(e),
                 }
             }
+            // Lookups above need the stored bytes. Nothing past here does.
+            row.log = one_line(&row.log);
             threads.push(row);
         }
         Ok(Index { threads })
@@ -527,14 +548,18 @@ impl Session {
 
     /// Verified, decrypted posts from the local copy. A post that fails verification shows no bytes.
     pub fn reader(&self, root: &Path, log: &str) -> Result<Reader, String> {
-        let Some((org, thread)) = log.split_once('/') else { return Err("invalid relay log ID".into()) };
+        let (org, thread) = parts(log)?;
+        let wrap = self.wrap.as_ref().ok_or(LOCKED)?;
         let empty = Reader { log: log.into(), epoch: 0, seq: 0, quarantined: false, frozen: false, posts: Vec::new() };
         if self.local_store(root)?.is_none() {
             return Ok(empty);
         }
-        let wrap = self.wrap.as_ref().ok_or(LOCKED)?;
         let db = self.client(root, log)?;
-        if head(&db, log).map_err(sql)? == 0 {
+        // A pinned thread without posts can still be quarantined, frozen or corrupt.
+        let pinned: bool = db
+            .query_row("SELECT EXISTS(SELECT 1 FROM thread_pin WHERE log=?1)", [log], |r| r.get(0))
+            .map_err(sql)?;
+        if !pinned && head(&db, log).map_err(sql)? == 0 {
             return Ok(empty);
         }
         let me = self.device_record()?;
@@ -545,6 +570,7 @@ impl Session {
             .query_map([log], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Vec<u8>>(2)?)))
             .map_err(sql)?;
         let mut posts = Vec::new();
+        let mut min_epoch = 0;
         for row in rows {
             let (seq, id, body) = row.map_err(sql)?;
             let mut post = Post {
@@ -560,8 +586,13 @@ impl Session {
                 rejected: None,
             };
             match envelope::open(&body, &self.origin, org, thread, &id, &history, &me, wrap) {
+                // As in sync and read: a removed member's old key cannot add posts after a newer epoch's.
+                Ok(opened) if opened.header.epoch < min_epoch => {
+                    post.rejected = Some("older epoch after a newer epoch".into());
+                }
                 Ok(opened) => {
                     let h = &opened.header;
+                    min_epoch = h.epoch;
                     post.epoch = h.epoch;
                     post.author = h.author.clone();
                     post.mine = h.author == me.account && h.device == me.signing;
@@ -589,21 +620,30 @@ impl Session {
         })
     }
 
-    /// Remember that posts up to `seq` were shown. Only the sidebar's unread count reads this.
-    pub fn mark_read(&self, root: &Path, log: &str, seq: i64) -> Result<(), String> {
-        let db = self.client(root, log)?;
+    /// Remember that `reader`'s verified prefix was shown. Only the sidebar's unread count reads this.
+    pub fn mark_read(&self, root: &Path, reader: &Reader) -> Result<(), String> {
+        let seq = reader.read_through();
+        if seq == 0 {
+            return Ok(());
+        }
+        let db = self.client(root, &reader.log)?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS ui_seen(log TEXT PRIMARY KEY NOT NULL, seq INTEGER NOT NULL)")
             .map_err(sql)?;
         db.execute(
             "INSERT INTO ui_seen(log, seq) VALUES(?1, ?2) ON CONFLICT(log) DO UPDATE SET seq=max(seq, excluded.seq)",
-            params![log, seq],
+            params![reader.log, seq],
         )
         .map_err(sql)?;
         Ok(())
     }
 
     fn verified_history(&self, root: &Path, log: &str) -> Result<(Connection, membership::ThreadHistory, roster::Device), String> {
+        parts(log)?;
         let wrap = self.wrap.as_ref().ok_or(LOCKED)?;
+        // `client` would create an empty database.
+        if self.local_store(root)?.is_none() {
+            return Err(format!("no local copy of {log}. Run mallee relay sync {log} first"));
+        }
         let me = self.device_record()?;
         let db = self.client(root, log)?;
         let (history, quarantined) = membership::load_local_history(&db, &self.origin, log, &me, wrap)?;
@@ -633,7 +673,7 @@ impl Session {
 
     /// Queued drafts, and for held ones the devices gained and lost since they were queued.
     pub fn drafts(&self, root: &Path, log: &str) -> Result<Drafts, String> {
-        let Some((org, thread)) = log.split_once('/') else { return Err("invalid relay log ID".into()) };
+        let (org, thread) = parts(log)?;
         let wrap = self.wrap.as_ref().ok_or(LOCKED)?;
         let (db, history, me) = self.verified_history(root, log)?;
         let current: Vec<_> = history.members.values().collect();
@@ -686,9 +726,12 @@ impl Session {
         conversation: Option<&str>,
     ) -> Result<Handoff, String> {
         if !name_ok(agent) || provider.is_some_and(|p| !name_ok(p)) || conversation.is_some_and(|c| !name_ok(c)) {
-            return Err("agent, provider and conversation names use 1–64 letters, digits or . - _ / :".into());
+            return Err(NAMES.into());
         }
         let reader = self.reader(root, log)?;
+        if reader.quarantined {
+            return Err(format!("thread {log} {QUARANTINED}"));
+        }
         let post = reader.posts.into_iter().find(|p| p.seq == seq).ok_or("no such post in the local copy")?;
         if let Some(reason) = &post.rejected {
             return Err(format!("post #{seq} failed verification ({reason}); it cannot be handed off"));
@@ -697,7 +740,7 @@ impl Session {
             return Err(format!("post #{seq} is locked to an epoch before this device joined"));
         };
         let excerpt = Text::new(body.text.as_bytes(), EXCERPT_CHARS, EXCERPT_LINES);
-        let excerpt = Text { bytes: body.bytes, omitted: excerpt.omitted + body.omitted, ..excerpt };
+        let excerpt = Text { bytes: body.bytes, omitted: excerpt.omitted + body.omitted, binary: body.binary, ..excerpt };
         Ok(Handoff {
             prompt: quote(log, &post, &excerpt),
             log: log.into(),
@@ -719,17 +762,18 @@ pub fn line(record: &Value) -> String {
     let Some(map) = record.as_object() else { return "[not a relay record]".into() };
     let kind = map.get("kind").or_else(|| map.get("op")).and_then(Value::as_str).unwrap_or("record");
     let mut parts = vec![one_line(kind)];
-    fields(map, &mut parts);
+    fields(map, true, &mut parts);
     parts.join("  ")
 }
 
-fn fields(map: &serde_json::Map<String, Value>, parts: &mut Vec<String>) {
+fn fields(map: &serde_json::Map<String, Value>, top: bool, parts: &mut Vec<String>) {
     for (key, value) in map {
         let k = one_line(key);
         match (key.as_str(), value) {
-            ("kind" | "op", _) | (_, Value::Null) => {}
+            ("kind" | "op", _) if top => {} // Already the first word. A nested kind names a share's target.
+            (_, Value::Null) => {}
             ("action", Value::String(a)) => parts.push(one_line(a)),
-            (_, Value::Object(inner)) => fields(inner, parts),
+            (_, Value::Object(inner)) => fields(inner, false, parts),
             ("at" | "expires", Value::Number(n)) if n.is_i64() => parts.push(format!("{k} {}", utc(n.as_i64().unwrap_or(0)))),
             (key, Value::String(s)) if key.contains("fingerprint") => parts.push(format!("{k} {}", grouped(s))),
             (_, Value::String(s)) => parts.push(format!("{k}={}", one_line(s))),
@@ -779,10 +823,10 @@ fn stdin_post() -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
 }
 
 pub(super) fn run(root: &Path, args: &[&str]) -> Result<(), String> {
-    let (args, json) = args.strip_suffix(&["--json"]).map_or((args, false), |a| (a, true));
     if args == ["view"] {
         return view(io::stdin().lock(), &mut io::stdout().lock());
     }
+    let (args, json) = args.strip_suffix(&["--json"]).map_or((args, false), |a| (a, true));
     let parse_seq = |s: &str| s.parse::<i64>().ok().filter(|n| *n > 0).ok_or(HELP);
     // Parse fully before reading the keychain or any store.
     enum Op<'a> {
@@ -803,13 +847,23 @@ pub(super) fn run(root: &Path, args: &[&str]) -> Result<(), String> {
         ["handoff", log, seq, "--agent", agent, "--provider", p] => Op::Handoff(log, parse_seq(seq)?, agent, Some(p)),
         _ => return Err(HELP.into()),
     };
+    match op {
+        Op::Threads => {}
+        Op::Show(log) | Op::Review(log) | Op::Post(log, _) | Op::Drafts(log) => _ = parts(log)?,
+        Op::Handoff(log, _, agent, provider) => {
+            parts(log)?;
+            if !name_ok(agent) || provider.is_some_and(|p| !name_ok(p)) {
+                return Err(NAMES.into());
+            }
+        }
+    }
     let session = keychain::load_with_device(root)?;
     match op {
         Op::Threads => emit(json, &session.threads(root)?),
         Op::Show(log) => {
             let reader = session.reader(root, log)?;
             emit(json, &reader)?;
-            if reader.seq > 0 { session.mark_read(root, log, reader.seq) } else { Ok(()) }
+            session.mark_read(root, &reader)
         }
         Op::Review(log) => emit(json, &session.review(root, log, &stdin_post()?)?),
         Op::Post(log, code) => {
@@ -871,6 +925,66 @@ mod tests {
     }
 
     #[test]
+    fn view_keeps_the_target_kind_of_a_share() {
+        for action in ["thread_share", "thread_unshare"] {
+            let audit = serde_json::json!({"kind":"audit","seq":1,
+                "change":{"action":action,"thread":"l","kind":"group","target":"backend"}});
+            assert_eq!(line(&audit), format!("audit  seq=1  {action}  thread=l  kind=group  target=backend"));
+        }
+    }
+
+    #[test]
+    fn every_view_sanitizes_the_thread_name_it_prints() {
+        let log = || "lab/\u{1b}[2J\nl\u{202e}".to_owned();
+        let text = || Text::new(b"hi", 10, 10);
+        let draft = HeldDraft {
+            id: "d".into(),
+            queued_epoch: 1,
+            held: true,
+            text: None,
+            added: vec![],
+            removed: vec![],
+            problem: None,
+        };
+        let row = ThreadRow {
+            log: log(),
+            seq: 0,
+            unread: 0,
+            epoch: 1,
+            drafts: 0,
+            held: 0,
+            frozen: false,
+            quarantined: false,
+            locked: false,
+            verified: false,
+            problem: None,
+        };
+        let views: [&dyn Render; 5] = [
+            &Index { threads: vec![row] },
+            &Reader { log: log(), epoch: 1, seq: 0, quarantined: false, frozen: false, posts: vec![] },
+            &Review { log: log(), epoch: 1, recipients: vec![], text: text(), code: "c".into() },
+            &Drafts { log: log(), epoch: 2, recipients: vec![], drafts: vec![draft] },
+            &Handoff {
+                log: log(),
+                seq: 1,
+                id: "x".into(),
+                epoch: 1,
+                author: "a".into(),
+                agent: "claude".into(),
+                provider: None,
+                conversation: None,
+                excerpt: text(),
+                prompt: String::new(),
+            },
+        ];
+        for view in views {
+            let out = view.render();
+            assert!(out.contains("lab/ l"), "{out:?}");
+            assert_eq!(sanitize(&out), out);
+        }
+    }
+
+    #[test]
     fn handoff_check_refuses_pending_prompts_and_changed_conversations() {
         let h = Handoff {
             log: "lab/l".into(),
@@ -901,8 +1015,10 @@ mod tests {
 
     #[test]
     fn a_locked_keychain_lists_counts_but_never_opens_posts() {
+        use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().unwrap();
         let root = home.path();
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
         let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
         let session = Session {
             origin: "0".repeat(32),
@@ -914,6 +1030,12 @@ mod tests {
             wrap: None,
         };
         assert!(session.threads(root).unwrap().threads.is_empty());
+        // The missing key and a bad name are reported even before any local copy exists.
+        assert!(session.reader(root, "lab/l").unwrap_err().contains("wrapping key"));
+        for bad in ["lab/\u{1b}[2Jl", "lab", "../x/y"] {
+            assert_eq!(session.reader(root, bad).unwrap_err(), "invalid relay log ID");
+        }
+        assert!(!root.join("relay").exists());
         let db = open(root, &session.store_name().unwrap(), super::super::client::OUTBOX).unwrap();
         db.execute_batch(
             "INSERT INTO thread_pin(log,epoch,digest,quarantined) VALUES('lab/l',2,'d',1);
@@ -925,7 +1047,7 @@ mod tests {
         let row = &index.threads[0];
         assert_eq!((row.seq, row.unread, row.epoch, row.drafts, row.held), (1, 1, 2, 2, 1));
         assert!(row.locked && row.quarantined && !row.verified);
-        assert!(index.render().contains("[keychain locked]"));
+        assert!(index.render().contains("[wrapping key missing]"));
         let err = session.reader(root, "lab/l").unwrap_err();
         assert!(err.contains("Unlock the OS keychain"), "{err}");
         assert!(session.review(root, "lab/l", b"x").is_err());

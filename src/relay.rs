@@ -608,8 +608,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             Err(format!("invalid relay log ID\n{HELP}"))
         }
         ["post", _, "--review", _]
-        | ["threads" | "view", ..]
-        | ["show" | "review" | "drafts" | "handoff", _, ..] => ui::run(&root, &args),
+        | ["threads" | "view" | "show" | "review" | "drafts" | "handoff", ..] => ui::run(&root, &args),
         ["queue", _, id] if !valid(id) => Err(format!("invalid relay event ID\n{HELP}")),
         ["post", log] | ["queue", log] => {
             let id = keychain::load_with_device(&root)?.post(&root, log, io::stdin().lock())?;
