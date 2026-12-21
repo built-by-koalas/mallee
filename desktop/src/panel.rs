@@ -1,0 +1,276 @@
+//! The checkout beside the thread. Only the visible section owns a read.
+mod model;
+mod rows;
+
+use crate::compose::input::{Field, Input};
+use crate::{Shell, Theme};
+use gpui::{
+    Context, Div, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, MouseButton, Role, Task,
+    UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+};
+use mallee::places::Worktree;
+use model::{Entry, Section};
+use std::{collections::HashSet, path::PathBuf};
+
+pub(super) struct Panel {
+    section: Section,
+    tree: Option<Worktree>,
+    checkout: String,
+    expanded: HashSet<PathBuf>,
+    filter: Input,
+    focus: FocusHandle,
+    searching: bool,
+    entries: Vec<Entry>,
+    visible: Vec<usize>,
+    selected: Option<Entry>,
+    scroll: UniformListScrollHandle,
+    read: Option<Task<()>>,
+    error: Option<String>,
+}
+
+impl EventEmitter<Entry> for Panel {}
+
+impl Panel {
+    pub(super) fn new(cx: &Context<Self>) -> Self {
+        Self {
+            section: Section::Files,
+            tree: None,
+            checkout: String::new(),
+            expanded: HashSet::new(),
+            filter: Input::default(),
+            focus: cx.focus_handle().tab_stop(true),
+            searching: false,
+            entries: vec![],
+            visible: vec![],
+            selected: None,
+            scroll: UniformListScrollHandle::default(),
+            read: None,
+            error: None,
+        }
+    }
+
+    pub(super) fn sync(&mut self, tree: Option<&Worktree>, checkout: String, cx: &mut Context<Self>) {
+        let switched = self.tree.as_ref().map(|t| &t.path) != tree.map(|t| &t.path);
+        self.tree = tree.cloned();
+        self.checkout = checkout;
+        if switched {
+            self.expanded.clear();
+            self.selected = None;
+            self.switch(self.section, cx);
+        } else {
+            self.refresh(cx);
+        }
+    }
+
+    fn switch(&mut self, section: Section, cx: &mut Context<Self>) {
+        self.section = section;
+        self.filter = Input::default();
+        self.searching = false;
+        self.scroll = UniformListScrollHandle::default();
+        self.entries.clear();
+        self.visible.clear();
+        self.refresh(cx);
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.read = None;
+        self.error = None;
+        cx.notify();
+        let Some(tree) = self.tree.clone() else { return };
+        let (section, expanded, searching) = (self.section, self.expanded.clone(), self.searching);
+        let read = cx.background_spawn(async move { model::read(&tree, section, &expanded, searching) });
+        self.read = Some(cx.spawn(async move |this, cx| {
+            let result = read.await;
+            this.update(cx, |panel, cx| {
+                panel.read = None;
+                panel.entries = result.unwrap_or_else(|error| {
+                    panel.error = Some(error);
+                    vec![]
+                });
+                panel.visible = model::filter(&panel.entries, &panel.filter.buf.text);
+                cx.notify();
+            }).ok();
+        }));
+    }
+
+    fn open(&mut self, entry: Entry, cx: &mut Context<Self>) {
+        match entry {
+            Entry::Folder(path, _) => {
+                if !self.expanded.remove(&path) {
+                    self.expanded.insert(path);
+                }
+                self.refresh(cx);
+            }
+            Entry::Finding { ref file, .. } if file.is_empty() => {}
+            entry => {
+                self.selected = Some(entry.clone());
+                cx.emit(entry);
+                cx.notify();
+            }
+        }
+    }
+
+    #[cfg(all(debug_assertions, feature = "proof"))]
+    pub(super) fn proof_section(&mut self, name: &str, cx: &mut Context<Self>) {
+        let all = [Section::Files, Section::Changes, Section::Review, Section::Notes];
+        if let Some(section) = all.into_iter().find(|s| s.name().eq_ignore_ascii_case(name)) {
+            self.switch(section, cx);
+        }
+    }
+
+    #[cfg(all(debug_assertions, feature = "proof"))]
+    pub(super) fn loaded(&self) -> bool {
+        self.read.is_none()
+    }
+
+    fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.filter.marked.is_some() {
+            return;
+        }
+        match e.keystroke.key.as_str() {
+            "escape" => {
+                self.filter = Input::default();
+                self.edited(window, cx);
+            }
+            "enter" => {
+                if !e.is_held && let Some(i) = self.visible.first() {
+                    self.open(self.entries[*i].clone(), cx);
+                }
+            }
+            _ if self.filter.edit(e, cx) => self.edited(window, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    fn header(&self, t: &Theme, cx: &Context<Self>) -> Div {
+        let mut tabs = div().id("panel-tabs").flex().flex_none().h(px(36.)).px(px(8.)).gap(px(2.))
+            .border_b_1().border_color(t.line).role(Role::TabList).aria_label("Checkout");
+        for section in [Section::Files, Section::Changes, Section::Review, Section::Notes] {
+            let active = self.section == section;
+            let color = if active { t.t1 } else { t.t3 };
+            let icon = match section {
+                Section::Files => icon!("file", color),
+                Section::Changes => icon!("branch", color),
+                Section::Review => icon!("review", color),
+                Section::Notes => icon!("note", color),
+            };
+            let (hover, focus) = (t.hov, t.tint_s);
+            tabs = tabs.child(
+                div().id(section.name()).debug_selector(move || format!("panel-{}", section.name()))
+                    .role(Role::Tab).aria_label(section.name()).aria_selected(active)
+                    .focusable().tab_stop(true).focus_visible(move |s| s.bg(focus))
+                    .relative().flex().w(px(34.)).items_center().justify_center()
+                    .cursor_pointer().hover(move |s| s.bg(hover)).child(icon)
+                    .when(active, |d| d.child(div().absolute().bottom(px(-1.)).w(px(18.)).h(px(2.)).rounded(px(1.)).bg(t.t1)))
+                    .on_click(cx.listener(move |panel, _, _, cx| {
+                        if panel.section != section {
+                            panel.switch(section, cx);
+                        }
+                    })),
+            );
+        }
+        let name = self.section.name();
+        let filter = div().relative().flex().flex_none().items_center().h(px(26.)).gap(px(6.)).px(px(8.))
+            .mx(px(10.)).mb(px(6.)).rounded(px(6.)).bg(t.bg).border_1().border_color(t.line)
+            .text_size(px(12.)).cursor_text().debug_selector(|| "panel-filter".into())
+            
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| window.focus(&this.focus, cx)))
+            .on_key_down(cx.listener(Self::key_down))
+            .child(icon!("search", t.t3).size(px(12.)))
+            .child(self.field("Filter".into(), 18., t, cx).flex_1().min_w_0().overflow_hidden().whitespace_nowrap());
+        div().flex().flex_col().flex_none().child(tabs)
+            .child(div().flex().items_center().h(px(34.)).px(px(12.)).gap(px(8.))
+                .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(name))
+                .child(div().min_w_0().flex_1().truncate().text_size(px(12.)).text_color(t.t3).child(self.checkout.clone()))
+                .child(icon!("more", t.t3).size(px(13.))))
+            .child(self.bind_field(filter, cx).id("panel-filter").role(Role::SearchInput)
+                .aria_label(format!("Filter {name}")).aria_value(self.filter.buf.text.clone()))
+    }
+}
+
+impl Field for Panel {
+    fn input(&self) -> &Input { &self.filter }
+    fn input_mut(&mut self) -> &mut Input { &mut self.filter }
+    fn field_focus(&self) -> &FocusHandle { &self.focus }
+
+    fn edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = &mut self.filter.buf.text;
+        if text.contains(['\n', '\r', '\t']) {
+            *text = text.replace(['\n', '\r', '\t'], " ");
+        }
+        window.notify_text_input_changed(&self.focus);
+        self.scroll = UniformListScrollHandle::default();
+        let searching = !text.trim().is_empty();
+        if self.section == Section::Files && searching != self.searching {
+            self.searching = searching;
+            self.entries.clear();
+            self.visible.clear();
+            self.refresh(cx);
+        } else {
+            self.visible = model::filter(&self.entries, text);
+            cx.notify();
+        }
+    }
+}
+
+impl Render for Panel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.global::<Theme>();
+        let mut panel = div().flex_none().flex().flex_col().w(px(300.)).h_full().overflow_hidden()
+            .debug_selector(|| "checkout-panel".into())
+            .border_l_1().border_color(t.line).bg(t.side).text_color(t.t1)
+            .font_family(".SystemUIFont").text_size(px(13.)).line_height(px(18.))
+            .child(self.header(t, cx));
+        if let Some(tree) = &self.tree && self.error.is_none() && (self.read.is_none() || !self.entries.is_empty()) {
+            panel = panel.children(self.summary(tree, t));
+        }
+        if self.visible.is_empty() {
+            let label = self.error.as_deref().unwrap_or_else(|| {
+                if self.tree.is_none() { return "No local checkout for this thread." }
+                if self.read.is_some() { return "Loading…" }
+                if !self.filter.buf.text.trim().is_empty() { return "No matches." }
+                match self.section {
+                    Section::Files => "No files.",
+                    Section::Changes => "No branch changes.",
+                    Section::Review => "No review findings.",
+                    Section::Notes => "No repository notes.",
+                }
+            });
+            return panel.child(div().px(px(12.)).pt(px(5.)).text_size(px(12.)).text_color(t.t3).child(label.to_owned()));
+        }
+        let rows = uniform_list("checkout-rows", self.visible.len(), cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+            range.map(|i| this.row(i, cx)).collect::<Vec<_>>()
+        })).track_scroll(&self.scroll).flex_1().min_h_0().w_full();
+        panel.child(rows)
+    }
+}
+
+
+impl Shell {
+    pub(super) fn sync_panel(&self, cx: &mut Context<Self>) {
+        let Some(panel) = &self.panel else { return };
+        let tree = self.tree.as_ref().filter(|_| self.selected.is_some());
+        let checkout = if let Some(remote) = self.thread().and_then(|t| t.remote.as_ref()) {
+            format!("{} · {}", remote.branch, remote.machine)
+        } else if let Some(tree) = tree {
+            let branch = if tree.branch.is_empty() { &tree.name } else { &tree.branch };
+            format!("{branch} · this Mac")
+        } else {
+            String::new()
+        };
+        panel.update(cx, |panel, cx| panel.sync(tree, checkout, cx));
+    }
+
+    pub(super) fn toggle_panel(&mut self, cx: &mut Context<Self>) {
+        if self.panel.take().is_none() {
+            let panel = cx.new(|cx| Panel::new(cx));
+            self.panel = Some(panel);
+            self.sync_panel(cx);
+        }
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests;
