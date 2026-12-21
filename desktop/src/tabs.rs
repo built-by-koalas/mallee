@@ -15,9 +15,9 @@ pub(crate) enum Tab {
     /// A named job (`mallee run`) in this checkout. The terminals layer opens these.
     #[allow(dead_code)]
     Job(String),
+    /// A note by its name. The right sidebar's Notes opens these.
+    #[allow(dead_code)]
     Note(String),
-    Design(String),
-    Preview(Option<u16>),
 }
 
 impl EventEmitter<Tab> for ThreadView {}
@@ -47,11 +47,7 @@ impl Tab {
                 .into_owned(),
             Self::Shell(1) => "shell".into(),
             Self::Shell(n) => format!("shell {n}"),
-            Self::Job(name) | Self::Note(name) | Self::Design(name) => {
-                name.clone()
-            }
-            Self::Preview(Some(port)) => format!("localhost:{port}"),
-            Self::Preview(None) => "localhost".into(),
+            Self::Job(name) | Self::Note(name) => name.clone(),
         }
     }
 }
@@ -328,8 +324,8 @@ mod tests {
             .tabs
             .entry(b)
             .or_default()
-            .open(Tab::Preview(Some(5173)));
-        assert_eq!(shell.active_tab(), Some(&Tab::Preview(Some(5173))));
+            .open(Tab::Note("plan".into()));
+        assert_eq!(shell.active_tab(), Some(&Tab::Note("plan".into())));
         shell.selected = Some(a);
         assert_eq!(shell.active_tab(), Some(&file));
     }

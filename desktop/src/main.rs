@@ -187,6 +187,9 @@ impl Shell {
             });
         self.drafts = drafts;
         self.follow_tabs(key.as_ref());
+        if self.adding_tab != key {
+            self.adding_tab = None;
+        }
         self.selected = key;
         if let (Some(doc), Some(thread)) = (&self.document, self.thread()) {
             doc.update(cx, |view, cx| view.set_children(&thread.subs, cx));

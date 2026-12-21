@@ -190,8 +190,6 @@ impl Shell {
             Tab::Shell(_) => Some(icon!("term", t.t3)),
             Tab::Job(_) => None,
             Tab::Note(_) => Some(icon!("note", t.t3)),
-            Tab::Design(_) => Some(icon!("design", t.t3)),
-            Tab::Preview(_) => Some(icon!("globe", t.t3)),
         };
         let diff = matches!(tab, Tab::Diff(_));
         let label = tab.label();
@@ -274,24 +272,12 @@ impl Shell {
                 cx.notify();
             }))
             .when(open, |d| {
-                let choices = [
-                    (
-                        "Terminal",
-                        self.current_tabs().map_or(Tab::Shell(1), |tabs| tabs.next_shell()),
-                        icon!("term", t.t2),
-                    ),
-                    ("Note", Tab::Note("Note".into()), icon!("note", t.t2)),
-                    (
-                        "Design",
-                        Tab::Design("Design".into()),
-                        icon!("design", t.t2),
-                    ),
-                    (
-                        "Localhost preview",
-                        Tab::Preview(None),
-                        icon!("globe", t.t2),
-                    ),
-                ];
+                // ponytail: Terminal only; Note and Design join when their pickers exist, preview with ports.
+                let choices = [(
+                    "Terminal",
+                    self.current_tabs().map_or(Tab::Shell(1), |tabs| tabs.next_shell()),
+                    icon!("term", t.t2),
+                )];
                 let menu = div()
                     .id("new-tab-menu")
                     .role(Role::Menu)
