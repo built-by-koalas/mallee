@@ -50,13 +50,24 @@ actions!(desktop, [Next, Previous, Close, Quit, TogglePanel, ToggleShell, OpenPa
 #[cfg(test)]
 const PALETTE_KEY: &str = if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" };
 
-/// Off macOS, Ctrl-K inside a terminal stays readline's (kill to the end of the line).
-fn palette_bindings(mac: bool) -> Vec<KeyBinding> {
-    if mac {
-        vec![KeyBinding::new("cmd-k", OpenPalette, None)]
-    } else {
-        vec![KeyBinding::new("ctrl-k", OpenPalette, None), KeyBinding::new("ctrl-k", gpui::NoAction, Some("Terminal"))]
+/// The app's keys: ⌘ on macOS, ctrl elsewhere. Off macOS a shell that takes input (the "Terminal"
+/// context) keeps ctrl-k, ctrl-w and ctrl-q for itself: kill the line, delete a word, XON.
+fn bindings(mac: bool) -> Vec<KeyBinding> {
+    let (close, quit, panel, palette) =
+        if mac { ("cmd-w", "cmd-q", "cmd-alt-b", "cmd-k") } else { ("ctrl-w", "ctrl-q", "ctrl-alt-b", "ctrl-k") };
+    let mut keys = vec![
+        KeyBinding::new("tab", Next, None),
+        KeyBinding::new("shift-tab", Previous, None),
+        KeyBinding::new(close, Close, None),
+        KeyBinding::new(quit, Quit, None),
+        KeyBinding::new(panel, TogglePanel, None),
+        KeyBinding::new("ctrl-`", ToggleShell, None),
+        KeyBinding::new(palette, OpenPalette, None),
+    ];
+    if !mac {
+        keys.extend(["ctrl-k", "ctrl-w", "ctrl-q"].map(|key| KeyBinding::new(key, gpui::NoAction, Some("Terminal"))));
     }
+    keys
 }
 
 #[derive(Default)]
@@ -432,11 +443,6 @@ fn close(cx: &mut App) {
     });
 }
 
-/// Binds `secondary-` keys: ⌘ on macOS, ctrl elsewhere.
-fn secondary(keys: &str, action: impl gpui::Action, cx: &App) -> KeyBinding {
-    KeyBinding::load(keys, Box::new(action), None, false, None, cx).expect("valid keystroke")
-}
-
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("--version") {
         println!("mallee-desktop {}", mallee::VERSION);
@@ -445,15 +451,7 @@ fn main() {
     gpui_platform::application()
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx| {
-            cx.bind_keys([
-                KeyBinding::new("tab", Next, None),
-                KeyBinding::new("shift-tab", Previous, None),
-                secondary("secondary-w", Close, cx),
-                secondary("secondary-q", Quit, cx),
-                secondary("secondary-alt-b", TogglePanel, cx),
-                KeyBinding::new("ctrl-`", ToggleShell, None),
-            ]);
-            cx.bind_keys(palette_bindings(cfg!(target_os = "macos")));
+            cx.bind_keys(bindings(cfg!(target_os = "macos")));
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.on_action(palette::open);
             cx.on_action(|_: &Close, cx| close(cx));
@@ -706,7 +704,7 @@ fn sidebar_clicks_select_fold_and_restore() {
     assert!(koala.upgrade().is_some());
     // ⌘W (ctrl-w off macOS) closes the open tab once the window has handled the key.
     cx.update(|_, cx| {
-        cx.bind_keys([secondary("secondary-w", Close, cx)]);
+        cx.bind_keys(bindings(cfg!(target_os = "macos")));
         cx.on_action(|_: &Close, cx| close(cx));
     });
     view.update(cx, |s, cx| s.open_tab(tabs::Tab::File("/dev/null".into()), cx));

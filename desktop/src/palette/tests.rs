@@ -1,6 +1,6 @@
 use super::*;
 use crate::{Catalog, OpenPalette, Project, catalog::Day};
-use gpui::{KeyBinding, TestAppContext, VisualTestContext, size};
+use gpui::{TestAppContext, VisualTestContext, size};
 use mallee::types::ConversationHead;
 use std::{fs, process::Command as Git};
 
@@ -25,7 +25,7 @@ fn thread(pane: &str, title: &str, agent: &str, state: State) -> Thread {
 fn shell(app: &mut TestAppContext, tree: Option<mallee::places::Worktree>) -> (gpui::Entity<Shell>, &mut VisualTestContext) {
     app.set_global(Theme::dark());
     app.update(|cx| {
-        cx.bind_keys([KeyBinding::new(crate::PALETTE_KEY, OpenPalette, None)]);
+        cx.bind_keys(crate::bindings(cfg!(target_os = "macos")));
         cx.on_action(open);
     });
     let mut koala = thread("%9", "", "claude", State::Idle);
@@ -210,13 +210,6 @@ fn a_click_on_the_scrim_over_a_sidebar_row_only_dismisses() {
 fn tab_moves_the_pick_and_window_keys_stay_behind_an_open_palette() {
     let mut app = TestAppContext::single();
     app.update(|cx| {
-        cx.bind_keys([
-            KeyBinding::new("tab", crate::Next, None),
-            KeyBinding::new("shift-tab", crate::Previous, None),
-            KeyBinding::new("cmd-w", crate::Close, None),
-            KeyBinding::new("cmd-alt-b", crate::TogglePanel, None),
-            KeyBinding::new("ctrl-`", crate::ToggleShell, None),
-        ]);
         cx.on_action(|_: &crate::Close, cx| crate::close(cx));
     });
     let (view, cx) = shell(&mut app, None);
@@ -229,13 +222,13 @@ fn tab_moves_the_pick_and_window_keys_stay_behind_an_open_palette() {
         assert_eq!(p.picked, 1);
     });
     assert!(cx.update(|window, cx| view.read(cx).palette.as_ref().unwrap().read(cx).focus.is_focused(window)));
-    cx.simulate_keystrokes("cmd-alt-b ctrl-`");
+    cx.simulate_keystrokes("secondary-alt-b ctrl-`");
     cx.run_until_parked();
     view.read_with(cx, |s, _| {
         assert!(s.palette.is_some() && s.panel.is_none());
         assert_eq!(s.active_tab(), Some(&note));
     });
-    cx.simulate_keystrokes("cmd-w");
+    cx.simulate_keystrokes("secondary-w");
     cx.run_until_parked();
     view.read_with(cx, |s, _| {
         assert!(s.palette.is_none());
@@ -277,7 +270,7 @@ fn closing_gives_focus_back_to_what_had_it() {
 fn ctrl_k_on_linux_opens_the_palette_but_stays_a_terminals_key() {
     let mut app = TestAppContext::single();
     let (view, cx) = shell(&mut app, None);
-    cx.update(|_, cx| cx.bind_keys(crate::palette_bindings(false)));
+    cx.update(|_, cx| cx.bind_keys(crate::bindings(false)));
     cx.simulate_keystrokes("ctrl-k");
     assert!(view.read_with(cx, |s, _| s.palette.is_some()));
     let ctrl_k = [gpui::Keystroke::parse("ctrl-k").unwrap()];

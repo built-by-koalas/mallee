@@ -233,11 +233,28 @@ impl TerminalView {
         }
     }
 
+    /// A live shell types what is pressed. A job's log, an ended shell and an error only show text.
+    fn takes_input(&self) -> bool {
+        self.job.is_none() && !self.ended && self.error.is_none()
+    }
+
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.job.is_some() || self.ended || self.error.is_some() || !self.visible || !self.focus.is_focused(window) {
+        if !self.takes_input() || !self.visible || !self.focus.is_focused(window) {
             return;
         }
-        if let Some(bytes) = keys(&event.keystroke) {
+        let stroke = &event.keystroke;
+        let m = stroke.modifiers;
+        // Off macOS, ctrl-shift-c and ctrl-shift-v are copy and paste, never ^C and ^V. There is no selection to copy yet.
+        if !cfg!(target_os = "macos") && m.control && m.shift && matches!(stroke.key.as_str(), "c" | "v") {
+            cx.stop_propagation();
+            if stroke.key == "v"
+                && let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
+            {
+                self.write(text.into_bytes());
+            }
+            return;
+        }
+        if let Some(bytes) = keys(stroke) {
             cx.stop_propagation();
             self.write(bytes);
         }
@@ -391,7 +408,7 @@ impl Render for TerminalView {
             .min_w_0()
             .overflow_hidden()
             .bg(t.code)
-            .key_context("Terminal")
+            .when(self.takes_input(), |d| d.key_context("Terminal"))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
             .on_action(cx.listener(
