@@ -10,6 +10,61 @@ pub struct Composer {
     pub at: usize,
     /// The paths of the images pasted in: [Image #n] stands for the nth.
     pub images: Vec<String>,
+    /// Notes, design frames and pull requests attached with @, said after the words.
+    pub attached: Vec<Attachment>,
+}
+
+/// Something attached with @: named in the message with the command that reads it, so the agent
+/// reads it itself, in full and as it is when it does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Attachment {
+    Note { slug: String, title: String },
+    Frame { design: String, frame: String },
+    Pr { number: u64, title: String },
+}
+
+impl Attachment {
+    /// How a picker row or a chip names it.
+    pub fn label(&self) -> String {
+        match self {
+            Self::Note { slug, title } if title.is_empty() => slug.clone(),
+            Self::Note { title, .. } => title.clone(),
+            Self::Frame { design, frame } => format!("{design} › {frame}"),
+            Self::Pr { number, title } => format!("#{number} {title}"),
+        }
+    }
+
+    /// Its line in the message.
+    pub fn line(&self) -> String {
+        match self {
+            Self::Note { slug, .. } => format!("Attached note {slug}: read it with `mallee notes read {slug}`."),
+            Self::Frame { design, frame } => {
+                format!("Attached design frame {frame} of {design}: see it with `mallee design shot {design} {frame}`.")
+            }
+            Self::Pr { number, .. } => format!("Attached pull request #{number}: read it with `gh pr view {number}`."),
+        }
+    }
+}
+
+/// Every note, design frame and open pull request a checkout can attach, in that order.
+/// Pull requests ask the forge (gh): read this off the main thread.
+pub fn attachable(root: &std::path::Path) -> Vec<Attachment> {
+    let mut out = vec![];
+    if let Some(dir) = crate::notes::repo_dir_in(root) {
+        let notes = crate::notes::read_files(&dir).unwrap_or_default();
+        out.extend(notes.into_iter().map(|n| Attachment::Note { slug: n.slug, title: n.title }));
+    }
+    // The design files as they are: no database is opened or made.
+    let designs = crate::design::repo_dir_in(root).filter(|d| d.is_dir());
+    let mut designs = designs.and_then(|d| crate::notes::files(&d, ".mled").ok()).unwrap_or_default();
+    designs.sort();
+    for (slug, html) in designs {
+        let frames = html.and_then(|h| crate::design::frames(&h).ok()).unwrap_or_default();
+        out.extend(frames.into_iter().map(|f| Attachment::Frame { design: slug.clone(), frame: f.name }));
+    }
+    let prs = crate::review::Reviews::at(root).prs().unwrap_or_default();
+    out.extend(prs.into_iter().map(|p| Attachment::Pr { number: p.number, title: p.title }));
+    out
 }
 
 fn byte(s: &str, chars: usize) -> usize {
@@ -86,7 +141,8 @@ impl Composer {
         self.insert(&format!("[Image #{}] ", self.images.len()));
     }
     /// What is sent: each [Image #n] its image's path, quoted (as a terminal quotes a file dropped on it)
-    /// when it has spaces or would open the message, where an agent would take it for a command.
+    /// when it has spaces or would open the message, where an agent would take it for a command; then
+    /// a line for each attachment.
     pub fn sent(self) -> String {
         let mut text = self.text;
         for (i, path) in self.images.iter().enumerate() {
@@ -94,6 +150,10 @@ impl Composer {
             let first = text.trim_start().starts_with(&tag);
             let path = if first || path.contains(char::is_whitespace) { format!("'{path}'") } else { path.clone() };
             text = text.replace(&tag, &path);
+        }
+        if !self.attached.is_empty() {
+            let lines: Vec<String> = self.attached.iter().map(Attachment::line).collect();
+            text = format!("{}\n\n{}", text.trim_end(), lines.join("\n"));
         }
         text
     }
@@ -282,6 +342,43 @@ pub fn copy(text: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attachments_follow_the_words_each_with_the_command_that_reads_it() {
+        let mut c = Composer::default();
+        c.insert("Match this  \n");
+        c.attached = vec![
+            Attachment::Note { slug: "plan/app-parity".into(), title: "App parity".into() },
+            Attachment::Frame { design: "mac-simple".into(), frame: "new-agent".into() },
+            Attachment::Pr { number: 68, title: "Release 0.3.0".into() },
+        ];
+        assert_eq!(c.attached[0].label(), "App parity");
+        assert_eq!(c.attached[1].label(), "mac-simple › new-agent");
+        assert_eq!(c.attached[2].label(), "#68 Release 0.3.0");
+        assert_eq!(
+            c.sent(),
+            "Match this\n\n\
+             Attached note plan/app-parity: read it with `mallee notes read plan/app-parity`.\n\
+             Attached design frame new-agent of mac-simple: see it with `mallee design shot mac-simple new-agent`.\n\
+             Attached pull request #68: read it with `gh pr view 68`."
+        );
+    }
+
+    #[test]
+    fn a_checkout_attaches_its_notes_and_design_frames() {
+        let repo = tempfile::tempdir().unwrap();
+        assert!(std::process::Command::new("git").arg("init").arg("-q").arg(repo.path()).status().unwrap().success());
+        let notes = crate::notes::repo_dir_in(repo.path()).unwrap();
+        crate::notes::Notes::open(&notes).unwrap().write("plan/x", Some("Plan X".into()), None, "body".into(), None, "you", None).unwrap();
+        let designs = crate::design::repo_dir_in(repo.path()).unwrap();
+        let html = "<!--\nhome 10x10 at 0,0\n-->\n<section data-frame=\"home\"></section>".to_string();
+        crate::design::Designs::open(&designs).unwrap().write("site", html, "you", None).unwrap();
+        let found = attachable(repo.path());
+        assert_eq!(found[..2], [
+            Attachment::Note { slug: "plan/x".into(), title: "Plan X".into() },
+            Attachment::Frame { design: "site".into(), frame: "home".into() },
+        ]);
+    }
 
     #[test]
     fn an_image_that_opens_the_message_or_has_spaces_is_sent_quoted() {

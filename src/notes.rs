@@ -160,7 +160,7 @@ fn folder(dir: &Path, relative: &Path, create: bool) -> io::Result<OwnedFd> {
 }
 
 /// Each `suffix` file under `dir` with a valid slug: its slug and text, None when it can't be read.
-fn files(dir: &Path, suffix: &str) -> Result<Vec<(String, Option<String>)>, String> {
+pub(crate) fn files(dir: &Path, suffix: &str) -> Result<Vec<(String, Option<String>)>, String> {
     let mut found = Vec::new();
     let mut dirs = vec![PathBuf::new()];
     while let Some(relative) = dirs.pop() {
