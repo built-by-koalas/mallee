@@ -8,7 +8,7 @@ use crate::{
     icons::{agent_icon, state_glyph},
 };
 use gpui::{
-    Context, Div, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, MouseButton, Role, Stateful, Task, Window,
+    Context, Div, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, MouseButton, Role, ScrollHandle, Stateful, Task, Window,
     div, prelude::*, px,
 };
 use mallee::{
@@ -61,6 +61,7 @@ pub(crate) struct Inbox {
     /// Why the last answer on a pane was not sent.
     note: Option<(String, String)>,
     pub(crate) focus: FocusHandle,
+    scroll: ScrollHandle,
     /// What had focus when it opened, focused again when it closes.
     pub(crate) back: Option<FocusHandle>,
     reading: Option<Task<()>>,
@@ -79,6 +80,7 @@ impl Inbox {
             sent: None,
             note: None,
             focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
             back,
             reading: None,
         };
@@ -95,6 +97,8 @@ impl Inbox {
         if self.open.as_ref().is_some_and(|(id, _)| !live(id)) {
             self.open = None;
         }
+        self.sent = self.sent.take().filter(|(id, _)| live(id));
+        self.note = self.note.take().filter(|(id, _)| live(id));
         self.asked.retain(|id, _| live(id));
         self.read(cx);
         cx.notify();
@@ -114,12 +118,15 @@ impl Inbox {
 
     fn asked_now(&mut self, read: Vec<(String, Option<Question>)>, cx: &mut Context<Self>) {
         for (id, q) in read {
+            // One of several asked together is answered in its thread, which shows them all.
+            let q = q.filter(|q| q.asks.tabs.is_empty());
             if self.sent.as_ref().is_some_and(|(sent, was)| *sent == id && !q.as_ref().is_some_and(|q| was.same(q))) {
                 self.sent = None;
             }
             if let Some((open, _)) = &self.open
                 && *open == id
-                && !matches!((self.asked.get(&id), &q), (Some(Some(old)), Some(new)) if old.same(new))
+                && !matches!((self.asked.get(&id), &q), (Some(Some(old)), Some(new))
+                    if old.request == new.request && mallee::asks::same(&old.asks, &new.asks))
             {
                 self.open = None;
             }
@@ -136,8 +143,20 @@ impl Inbox {
         let n = self.items.len() as isize;
         if n > 0 {
             self.picked = (self.picked as isize + by).rem_euclid(n) as usize;
+            self.scroll.scroll_to_item(self.picked);
             cx.notify();
         }
+    }
+
+    /// The picked line is the one open to answer.
+    fn picked_open(&self) -> bool {
+        let picked = self.items.get(self.picked).and_then(Item::pane_id);
+        picked.is_some() && self.open.as_ref().map(|(id, _)| id.as_str()) == picked
+    }
+
+    fn collapse(&mut self, cx: &mut Context<Self>) {
+        (self.open, self.note) = (None, None);
+        cx.notify();
     }
 
     /// A waiting line opens to its choices; a finished one, or one the list cannot answer, opens its thread.
@@ -145,7 +164,7 @@ impl Inbox {
         let Some(item) = self.items.get(at) else { return };
         self.picked = at;
         match item.pane_id().filter(|id| self.question(id).is_some()) {
-            Some(id) if self.open.as_ref().is_some_and(|(open, _)| open == id) => self.open = None,
+            Some(id) if self.open.as_ref().is_some_and(|(open, _)| open == id) => self.collapse(cx),
             Some(id) => {
                 let q = self.question(id).unwrap();
                 self.open = Some((id.to_owned(), Stage::new(&q.asks, &item.agent, q.custom)));
@@ -175,21 +194,13 @@ impl Inbox {
         else {
             return;
         };
-        if self.sending.is_some() {
+        if self.sending.is_some() || !q.verified() {
             return;
         }
-        let why = if !q.verified() {
-            Some("Cannot verify this question. Answer it in its thread.")
-        } else if stage.reply(&q.asks, "").is_none() {
-            Some("Choose an option first.")
-        } else {
-            None
-        };
-        if let Some(why) = why {
-            self.note = Some((id.clone(), why.into()));
+        let Some(reply) = stage.reply(&q.asks, "") else {
+            self.note = Some((id.clone(), "Choose an option first.".into()));
             return cx.notify();
-        }
-        let reply = stage.reply(&q.asks, "").unwrap();
+        };
         let (id, pane, q, ticks) = (id.clone(), item.pane.clone().unwrap(), q.clone(), stage.ticks.clone());
         self.sending = Some(id.clone());
         self.note = None;
@@ -201,7 +212,10 @@ impl Inbox {
                 inbox.sending = None;
                 match result {
                     Ok(()) => {
-                        inbox.open = None;
+                        // Another line may have been opened meanwhile.
+                        if inbox.open.as_ref().is_some_and(|(open, _)| *open == id) {
+                            inbox.open = None;
+                        }
                         inbox.sent = Some((id, q));
                     }
                     Err(why) => inbox.note = Some((id, why)),
@@ -222,30 +236,24 @@ impl Inbox {
         }
         let key = e.keystroke.key.as_str();
         match key {
-            "escape" if self.open.is_some() => {
-                self.open = None;
-                cx.notify();
-            }
+            "escape" | "left" if self.open.is_some() => self.collapse(cx),
             "escape" => cx.emit(Event::Dismiss),
             "up" => self.pick(-1, cx),
             "down" => self.pick(1, cx),
-            "left" if self.open.is_some() => {
-                self.open = None;
-                cx.notify();
-            }
-            "right" if self.open.is_none() => self.activate(self.picked, cx),
+            "right" if !self.picked_open() => self.activate(self.picked, cx),
             "enter" if e.is_held => {}
-            "enter" => match &self.open {
-                Some((id, _)) if self.items.get(self.picked).and_then(Item::pane_id) == Some(id) => self.send(cx),
-                _ => self.activate(self.picked, cx),
-            },
+            "enter" if self.picked_open() => self.send(cx),
+            "enter" => self.activate(self.picked, cx),
             _ => match key.parse::<usize>() {
                 Ok(n) if n > 0 => {
-                    let picked = self.items.get(self.picked).and_then(Item::pane_id);
-                    if picked.is_some() && self.open.as_ref().map(|(id, _)| Some(id.as_str())) != Some(picked) {
-                        self.activate(self.picked, cx);
+                    // Only ever a choice on the picked line, never on another one left open.
+                    let id = self.items.get(self.picked).and_then(Item::pane_id);
+                    if id.is_some_and(|id| self.question(id).is_some()) {
+                        if !self.picked_open() {
+                            self.activate(self.picked, cx);
+                        }
+                        self.choose(n, cx);
                     }
-                    self.choose(n, cx);
                 }
                 _ => return,
             },
@@ -287,6 +295,9 @@ impl Inbox {
             .flex()
             .items_center()
             .gap(px(9.))
+            .px(px(10.))
+            .pt(px(9.))
+            .pb(px(10.))
             .child(badge)
             .child(div().min_w_0().flex_1().child(div().child(text)).child(detail))
             .child(div().flex().flex_none().w(px(14.)).justify_center().child(chevron.size(px(13.))));
@@ -298,9 +309,6 @@ impl Inbox {
             .aria_selected(at == self.picked)
             .aria_expanded(open)
             .flex_none()
-            .px(px(10.))
-            .pt(px(9.))
-            .pb(px(10.))
             .rounded(px(7.))
             .cursor_pointer()
             .text_size(px(14.))
@@ -322,28 +330,44 @@ impl Inbox {
             (_, Some((pane, why))) if pane == id => why.clone(),
             _ => return None,
         };
-        Some(div().pl(px(37.)).pt(px(4.)).text_size(px(12.5)).line_height(px(17.)).text_color(t.t2).child(words))
+        Some(div().pl(px(47.)).pr(px(10.)).pb(px(10.)).text_size(px(12.5)).line_height(px(17.)).text_color(t.t2).child(words))
     }
 
-    /// The choices of an open question, then Send and its thread.
+    /// The rest of an open question (a permission's command or edit), its choices, then Send and its thread.
     fn answer(&self, item: &Item, q: &Question, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
         let Some((id, stage)) = &self.open else { return div() };
         let a = &q.asks;
-        let mut body = div().pl(px(37.)).pt(px(8.)).flex().flex_col().gap(px(2.)).on_mouse_down(MouseButton::Left, |_, _, cx| {
+        let mut body = div().pl(px(47.)).pr(px(10.)).pb(px(10.)).flex().flex_col().gap(px(2.)).on_mouse_down(MouseButton::Left, |_, _, cx| {
             cx.stop_propagation()
         });
+        let rest = after_first_line(&a.text);
+        if !rest.is_empty() {
+            body = body.child(
+                div()
+                    .debug_selector(|| "inbox-question-rest".into())
+                    .px(px(8.))
+                    .pb(px(6.))
+                    .text_size(px(12.5))
+                    .line_height(px(18.))
+                    .text_color(t.t2)
+                    .child(rest.to_owned()),
+            );
+        }
         if !q.verified() {
             for option in &a.options {
                 body = body.child(div().px(px(8.)).text_color(t.t2).child(option.clone()));
             }
+            let why = "Cannot verify this question. Answer it in its thread.";
+            body = body.child(div().px(px(8.)).pt(px(4.)).text_size(px(12.5)).text_color(t.t3).child(why));
         }
         let hover = t.hov;
-        for (i, option) in a.options.iter().enumerate().filter(|_| q.verified()) {
-            let n = i + 1;
+        // A write-in can come after the listed options (codex's, a stream's).
+        let rows = if q.verified() { stage.own.unwrap_or(0).max(a.options.len()) } else { 0 };
+        for n in 1..=rows {
             let own = stage.own == Some(n);
             let selected = !own && stage.selected(n);
-            let label = if own { "Write your own in the thread ›".to_owned() } else { option.clone() };
+            let label = if own { "Write your own in the thread ›".to_owned() } else { a.options[n - 1].clone() };
             let (list, key) = (item.list.clone(), item.key.clone());
             body = body.child(
                 div()
@@ -374,6 +398,16 @@ impl Inbox {
                             .child(if own { String::new() } else { n.to_string() }),
                     )
                     .child(div().flex_1().min_w_0().when(own, |d| d.text_color(t.t2)).child(label))
+                    .when_some(a.notes.get(n - 1).filter(|s| !s.is_empty()), |r, note| {
+                        r.child(
+                            div()
+                                .max_w(gpui::relative(0.55))
+                                .text_size(px(12.))
+                                .line_height(px(16.))
+                                .text_color(t.t3)
+                                .child(note.clone()),
+                        )
+                    })
                     .on_click(cx.listener(move |inbox, _, _, cx| {
                         if own {
                             cx.emit(Event::Open(list.clone(), key.clone()));
@@ -399,7 +433,7 @@ impl Inbox {
                 .flex()
                 .items_center()
                 .gap(px(14.))
-                .child(
+                .children(q.verified().then(|| {
                     div()
                         .id("inbox-send")
                         .debug_selector(|| "inbox-send".into())
@@ -417,8 +451,8 @@ impl Inbox {
                         .when(sending, |b| b.opacity(0.6))
                         .cursor_pointer()
                         .child(label)
-                        .on_click(cx.listener(|inbox, _, _, cx| inbox.send(cx))),
-                )
+                        .on_click(cx.listener(|inbox, _, _, cx| inbox.send(cx)))
+                }))
                 .child(
                     div()
                         .id("inbox-open-thread")
@@ -439,6 +473,11 @@ fn first_line(text: &str) -> &str {
     text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("")
 }
 
+/// What follows `first_line`, as the agent laid it out.
+fn after_first_line(text: &str) -> &str {
+    text.trim_start().split_once('\n').map_or("", |(_, rest)| rest.trim_matches('\n').trim_end())
+}
+
 /// `6 min ago`, as the frame says it.
 fn ago(at: i64) -> String {
     crate::thread::elapsed(Some(at)).map_or("now".into(), |a| format!("{a} ago"))
@@ -450,6 +489,7 @@ impl Render for Inbox {
         let mut list = div()
             .id("inbox-rows")
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .max_h(window.viewport_size().height - px(134. + 40. + 24.))
             .flex()
             .flex_col();
@@ -478,6 +518,9 @@ impl Render for Inbox {
             .on_action(cx.listener(|i, _: &crate::Next, _, cx| i.pick(1, cx)))
             .on_action(cx.listener(|i, _: &crate::Previous, _, cx| i.pick(-1, cx)))
             .on_action(cx.listener(|_, _: &crate::Close, _, cx| cx.emit(Event::Dismiss)))
+            // Behind the Inbox a shell would take its keys.
+            .on_action(|_: &crate::TogglePanel, _, _| {})
+            .on_action(|_: &crate::ToggleShell, _, _| {})
             .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(Event::Dismiss)))
             .child(
                 div()
@@ -508,7 +551,7 @@ impl Render for Inbox {
 
 /// ⌃L from anywhere in the window but a shell.
 pub(crate) fn open(_: &crate::ToggleInbox, cx: &mut gpui::App) {
-    if let Some(window) = cx.active_window().and_then(|w| w.downcast::<Shell>()) {
+    if let Some(window) = crate::shell_window(cx) {
         cx.defer(move |cx| {
             window.update(cx, |shell, window, cx| shell.toggle_inbox(window, cx)).ok();
         });
@@ -575,6 +618,8 @@ impl Shell {
                 let (list, key) = (list.clone(), key.clone());
                 shell.close_inbox(window, cx);
                 shell.go_thread(list, key, cx);
+                // The question is in the thread itself, not in a file or shell tab left open over it.
+                shell.activate_tab(0, cx);
             }
         })
         .detach();
@@ -585,10 +630,8 @@ impl Shell {
 
     fn close_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(inbox) = self.inbox.take() else { return };
-        if let Some(back) = inbox.read(cx).back.clone() {
-            window.focus(&back, cx);
-        }
-        cx.notify();
+        let back = inbox.read(cx).back.clone();
+        self.focus_back(back, window, cx);
     }
 
     /// The open Inbox follows each new read of the catalog.

@@ -625,7 +625,13 @@ impl Shell {
     /// Focus goes back where it was; a target that takes focus (a thread's composer, a shell) takes it after.
     fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(palette) = self.palette.take() else { return };
-        match palette.read(cx).back.clone() {
+        let back = palette.read(cx).back.clone();
+        self.focus_back(back, window, cx);
+    }
+
+    /// Focus as a popover found it; with none, the open thread's composer.
+    pub(crate) fn focus_back(&mut self, back: Option<FocusHandle>, window: &mut Window, cx: &mut Context<Self>) {
+        match back {
             Some(back) => window.focus(&back, cx),
             None => {
                 if let Some(doc) = self.document.as_ref().filter(|_| self.active_tab().is_none()) {

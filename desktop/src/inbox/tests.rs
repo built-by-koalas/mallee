@@ -124,6 +124,100 @@ fn the_inbox_lists_who_waits_newest_first_then_unread_ones_and_opens_their_threa
     cx.simulate_keystrokes("ctrl-l escape");
     cx.run_until_parked();
     assert!(view.read_with(cx, |s, _| s.inbox.is_none()));
+    // A shell keeps ⌃L to clear its screen.
+    let ctrl_l = [gpui::Keystroke::parse("ctrl-l").unwrap()];
+    let opens = |context: &str, cx: &mut VisualTestContext| {
+        let stack = [gpui::KeyContext::parse(context).unwrap()];
+        cx.update(|_, cx| {
+            let (found, _) = cx.key_bindings().borrow().bindings_for_input(&ctrl_l, &stack);
+            found.iter().any(|b| b.action().partial_eq(&crate::ToggleInbox))
+        })
+    };
+    assert!(opens("Inbox", cx) && !opens("Terminal", cx));
+    let _ = fs::remove_file(transcript());
+}
+
+#[test]
+fn an_open_line_shows_all_it_asks_and_only_the_picked_line_takes_a_digit() {
+    let gone = |id: &str| Pane { id: id.into(), agent: "codex".into(), alive: Some(false), ..Default::default() };
+    let waits = |name: &str, id: &str, ago| thread(name, "codex", State::Waiting, ago, Some(gone(id)));
+    let project = Project {
+        root: "/dev/null/mallee".into(),
+        other_checkouts: vec![],
+        threads: vec![
+            waits("Permission", "%1", 10),
+            waits("Write-in", "%2", 20),
+            waits("In parts", "%3", 30),
+            waits("Unverified", "%4", 40),
+        ],
+    };
+    let mut app = TestAppContext::single();
+    let koala = thread("koala", "claude", State::Idle, 0, None);
+    let (view, cx) = shell(Catalog { projects: vec![project], koala, waiting: true, unread: HashMap::new() }, &mut app);
+    // A thread is open behind the Inbox, so a shell could open too.
+    view.update(cx, |s, cx| {
+        let key = s.data.as_ref().unwrap().projects[0].threads[3].key();
+        s.select(key, cx);
+    });
+    click(cx, "sidebar-inbox");
+    until(cx, &view, |i| i.asked.len() == 4);
+    let ask = |text: &str, custom: bool, prompt: Option<&str>| {
+        let options = vec!["Yes".to_owned(), "No".to_owned()];
+        let asks = mallee::types::Asks { text: text.into(), options, prompt: prompt.map(Into::into), ..Default::default() };
+        Some(Question { asks, request: None, custom })
+    };
+    let mut parts = ask("Which client?", false, Some("c"));
+    parts.as_mut().unwrap().asks.tabs = vec![("Client".into(), false), ("Server".into(), false)];
+    let read = vec![
+        ("%1".to_owned(), ask("Bash command\n\n  rm -rf build\n  Clean the build", false, Some("a"))),
+        ("%2".to_owned(), ask("Which platform?", true, Some("b"))),
+        ("%3".to_owned(), parts),
+        ("%4".to_owned(), ask("Go on?", false, None)),
+    ];
+    let inbox = view.read_with(cx, |s, _| s.inbox.clone().unwrap());
+    let tell = |cx: &mut VisualTestContext| {
+        inbox.update(cx, |i, cx| i.asked_now(read.clone(), cx));
+        cx.run_until_parked();
+    };
+    let open = |cx: &mut VisualTestContext| {
+        inbox.read_with(cx, |i, _| i.open.as_ref().map(|(id, stage)| (id.clone(), stage.pick)))
+    };
+    tell(cx);
+    // A permission's command is under its heading: never approved unseen.
+    assert!(cx.debug_bounds("inbox-question-rest").is_none());
+    cx.simulate_keystrokes("enter");
+    assert!(cx.debug_bounds("inbox-question-rest").is_some());
+    assert_eq!(after_first_line("Bash command\n\n  rm -rf build\n  Clean"), "  rm -rf build\n  Clean");
+    // The pick moves to a question in parts, which its thread answers: a digit there stages nothing on %1.
+    cx.simulate_keystrokes("down down 1");
+    assert_eq!(open(cx), Some(("%1".into(), None)));
+    assert!(view.read_with(cx, |s, _| s.inbox.is_some()));
+    // On a line that can be answered it opens that line and stages the choice there.
+    cx.simulate_keystrokes("up 1");
+    assert_eq!(open(cx), Some(("%2".into(), Some(1))));
+    assert!(cx.debug_bounds("inbox-answer-3").is_some(), "the write-in after codex's options");
+    // A question that cannot be verified is only shown, and stays open while it is unchanged.
+    click(cx, "inbox-row-3");
+    tell(cx);
+    assert_eq!(open(cx), Some(("%4".into(), None)));
+    assert!(cx.debug_bounds("inbox-send").is_none() && cx.debug_bounds("inbox-open-thread").is_some());
+    // Behind the Inbox, a shell's key opens none.
+    cx.simulate_keystrokes("ctrl-`");
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |s, _| s.active_tab().is_none() && s.inbox.is_some()));
+    // A question in parts opens its thread.
+    click(cx, "inbox-row-2");
+    view.read_with(cx, |s, _| {
+        assert!(s.inbox.is_none());
+        assert_eq!(s.thread().unwrap().title(), "In parts");
+    });
+    // Its thread shows even when a file or shell tab was left open over it.
+    view.update(cx, |s, cx| s.open_tab(crate::tabs::Tab::File("README.md".into()), cx));
+    assert!(view.read_with(cx, |s, _| s.active_tab().is_some()));
+    click(cx, "sidebar-inbox");
+    until(cx, &view, |i| i.asked.len() == 4);
+    click(cx, "inbox-row-2");
+    assert!(view.read_with(cx, |s, _| s.inbox.is_none() && s.active_tab().is_none()));
 }
 
 /// Shows `state` on a scripted agent of `tests/compose.py`: a question (asks), a prompt (busy, done).
@@ -216,6 +310,30 @@ fn the_inbox_answers_a_private_agent_and_its_sub_only_while_the_question_stands(
     click(cx, "inbox-send");
     expect("tests", b"1\r");
     assert_eq!(received("parent"), b"2\r");
-    show(repo, &parent, "done");
+    // An agent that ended keeps its question on its screen: the list, read before that, does not answer it.
+    show(repo, &parent, "busy");
+    view.update(cx, |s, cx| s.sync_inbox(cx));
+    until(cx, &view, |i| i.sent.as_ref().is_none_or(|(id, _)| *id != parent.id));
+    show(repo, &parent, "asks");
+    view.update(cx, |s, cx| s.sync_inbox(cx));
+    until(cx, &view, |i| matches!(i.asked.get(&parent.id), Some(Some(_))));
+    cx.simulate_keystrokes("down 1");
+    let tmux = |args: &[&str]| {
+        let out = Command::new("tmux").arg("-S").arg(env::var_os("MALLEE_MUX_TMUX_SOCKET").unwrap()).args(args).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    tmux(&["set-option", "-p", "-t", &parent.id, "remain-on-exit", "on"]);
+    fs::write(repo.join("parent.tmp"), "9").unwrap();
+    fs::rename(repo.join("parent.tmp"), repo.join("parent.screen")).unwrap();
+    for _ in 0..200 {
+        if !mux::alive(&parent.id) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let screen = mux::capture(&parent.id);
+    assert!(!mux::alive(&parent.id) && screen.contains("Integration"), "{screen}");
+    click(cx, "inbox-send");
+    until(cx, &view, |i| i.sending.is_none() && i.note.as_ref().is_some_and(|(_, why)| why.contains("is offline")));
     show(repo, &child, "done");
 }
