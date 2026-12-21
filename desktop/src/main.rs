@@ -74,7 +74,17 @@ fn bindings(mac: bool) -> Vec<KeyBinding> {
         // A shell keeps ctrl-l to clear its screen, on every platform.
         KeyBinding::new("ctrl-l", gpui::NoAction, Some("Terminal")),
     ];
-    if !mac {
+    if mac {
+        let edit = [
+            ("cmd-z", c"undo:"),
+            ("cmd-shift-z", c"redo:"),
+            ("cmd-x", c"cut:"),
+            ("cmd-c", c"copy:"),
+            ("cmd-v", c"paste:"),
+            ("cmd-a", c"selectAll:"),
+        ];
+        keys.extend(edit.map(|(key, command)| KeyBinding::new(key, preview::Edit(command), Some("Preview"))));
+    } else {
         keys.extend(["ctrl-k", "ctrl-w", "ctrl-q"].map(|key| KeyBinding::new(key, gpui::NoAction, Some("Terminal"))));
     }
     keys

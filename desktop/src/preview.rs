@@ -4,13 +4,48 @@
 
 use crate::{Close, OpenPalette, Quit, Theme, TogglePanel, ToggleShell, theme::mono};
 use gpui::{Context, Div, Focusable, NativeView, Role, Stateful, Window, div, prelude::*, px};
-use std::{ffi::c_void, ptr::NonNull};
+use std::{
+    ffi::{CStr, c_void},
+    ptr::NonNull,
+};
 
-/// Runs a script in the page; it owns the web view, which goes when it is dropped.
-pub(crate) type Run = Box<dyn Fn(&str)>;
+/// What the app asks of the web view.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Do {
+    Back,
+    Forward,
+    /// Loads the page again, or this address when no page has loaded yet.
+    Reload(String),
+    Load(String),
+    /// An Edit menu command by its selector, as `copy:`.
+    Edit(&'static CStr),
+    #[cfg(all(debug_assertions, feature = "proof", target_os = "macos"))]
+    Script(String),
+}
 
-/// Makes a web view showing `url` for `window`, telling `loaded` each address it goes to.
-pub(crate) type Make = fn(url: &str, loaded: async_channel::Sender<String>, &Window) -> Result<(NonNull<c_void>, Run), String>;
+/// What the web view tells the app.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) enum Said {
+    /// The page is at this address now, by a load or by its own script.
+    At(String),
+    /// The page wants this address in a new window.
+    NewWindow(String),
+}
+
+/// An Edit menu command for the page. The app has no Edit menu, and a web view has no such keys of its own.
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = desktop, no_json)]
+pub(crate) struct Edit(pub &'static CStr);
+
+/// Asks something of the web view; it owns the web view, which goes when it is dropped.
+pub(crate) type Run = Box<dyn Fn(Do)>;
+
+/// Makes a web view showing `url` for `window`; it reports to `said`.
+pub(crate) type Make = fn(url: &str, said: async_channel::Sender<Said>, &Window) -> Result<(NonNull<c_void>, Run), String>;
+
+fn is_web(url: &str) -> bool {
+    url.starts_with("http://") || url.starts_with("https://")
+}
 
 /// Tests put their own web view here; the app uses the system's.
 pub(crate) struct MakePage(pub Make);
@@ -24,7 +59,7 @@ struct Page {
 
 pub(crate) struct PreviewView {
     pub port: u16,
-    /// The address the page is at now, as the web view last said.
+    /// The last web address the page was at; never empty or another scheme, as the browser opens it.
     pub url: String,
     page: Option<Page>,
     /// Why there is no web view; the page went to the browser instead.
@@ -40,7 +75,7 @@ impl PreviewView {
 
     fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let make = cx.try_global::<MakePage>().map_or(system as Make, |m| m.0);
-        let (send, loaded) = async_channel::unbounded();
+        let (send, said) = async_channel::unbounded();
         let made = make(&self.url, send, window).and_then(|(view, run)| {
             // SAFETY: `make` hands over a live NSView that is in no other view hierarchy.
             let view = unsafe { NativeView::new(view, window, cx) }.map_err(|e| e.to_string())?;
@@ -57,14 +92,10 @@ impl PreviewView {
                 ] {
                     action(&page.view);
                 }
-                page.view.set_background(cx.global::<Theme>().bg, cx);
                 self.page = Some(page);
                 cx.spawn(async move |this, cx| {
-                    while let Ok(url) = loaded.recv().await {
-                        let gone = this.update(cx, |p, cx| {
-                            p.url = url;
-                            cx.notify();
-                        });
+                    while let Ok(said) = said.recv().await {
+                        let gone = this.update(cx, |p, cx| p.hear(said, cx));
                         if gone.is_err() {
                             break;
                         }
@@ -79,9 +110,27 @@ impl PreviewView {
         }
     }
 
-    pub(crate) fn run(&self, script: &str) {
+    fn hear(&mut self, said: Said, cx: &mut Context<Self>) {
+        match said {
+            Said::At(url) if is_web(&url) => {
+                self.url = url;
+                cx.notify();
+            }
+            // A tab holds one page: the port's own links open in it, others in the browser.
+            Said::NewWindow(url) if self.serves(&url) => self.run(Do::Load(url)),
+            Said::NewWindow(url) if is_web(&url) => cx.open_url(&url),
+            _ => {}
+        }
+    }
+
+    fn serves(&self, url: &str) -> bool {
+        url.strip_prefix(&format!("http://localhost:{}", self.port))
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']))
+    }
+
+    pub(crate) fn run(&self, what: Do) {
         if let Some(page) = &self.page {
-            (page.run)(script);
+            (page.run)(what);
         }
     }
 
@@ -123,18 +172,18 @@ impl PreviewView {
                 bar.child(
                     button("preview-back", "Back")
                         .child(icon!("chev", t.t3).size(px(12.)).with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::PI))))
-                        .on_click(cx.listener(|p, _, _, _| p.run("history.back()"))),
+                        .on_click(cx.listener(|p, _, _, _| p.run(Do::Back))),
                 )
                 .child(
                     button("preview-forward", "Forward")
                         .child(icon!("chev", t.t3).size(px(12.)))
-                        .on_click(cx.listener(|p, _, _, _| p.run("history.forward()"))),
+                        .on_click(cx.listener(|p, _, _, _| p.run(Do::Forward))),
                 )
                 .child(
                     button("preview-reload", "Reload")
                         .text_size(px(14.))
                         .child("↻")
-                        .on_click(cx.listener(|p, _, _, _| p.run("location.reload()"))),
+                        .on_click(cx.listener(|p, _, _, _| p.run(Do::Reload(p.url.clone())))),
                 )
             })
             .child(div().ml(px(6.)).flex_1().min_w_0().truncate().font_family(mono(cx)).text_color(t.t1).child(shown))
@@ -151,15 +200,18 @@ impl Render for PreviewView {
         if self.page.is_none() && self.failed.is_none() {
             self.open(window, cx);
         }
-        if let Some(page) = &self.page
-            && std::mem::take(&mut self.focus_on_show)
-        {
-            window.focus(&page.view.focus_handle(cx), cx);
+        if let Some(page) = &self.page {
+            page.view.set_background(cx.global::<Theme>().bg, cx);
+            if std::mem::take(&mut self.focus_on_show) {
+                window.focus(&page.view.focus_handle(cx), cx);
+            }
         }
         let t = cx.global::<Theme>();
         let t3 = t.t3;
         div()
             .debug_selector(|| "preview".into())
+            .key_context("Preview")
+            .on_action(cx.listener(|p, edit: &Edit, _, _| p.run(Do::Edit(edit.0))))
             .flex_1()
             .min_w_0()
             .min_h_0()
@@ -181,31 +233,108 @@ impl Render for PreviewView {
 
 /// WKWebView through wry, taken out of the window's view for gpui to place.
 #[cfg(target_os = "macos")]
-fn system(url: &str, loaded: async_channel::Sender<String>, window: &Window) -> Result<(NonNull<c_void>, Run), String> {
+fn system(url: &str, said: async_channel::Sender<Said>, window: &Window) -> Result<(NonNull<c_void>, Run), String> {
+    use objc2::{ClassType, msg_send, runtime::{AnyObject, Sel}, sel};
     use wry::WebViewExtMacOS;
+    let new_window = said.clone();
     let web = wry::WebViewBuilder::new()
         .with_url(url)
         .with_focused(false)
-        .with_on_page_load_handler(move |_, url| {
-            let _ = loaded.try_send(url);
+        .with_new_window_req_handler(move |url, _| {
+            let _ = new_window.try_send(Said::NewWindow(url));
+            wry::NewWindowResponse::Deny
         })
         .build_as_child(window)
         .map_err(|e| format!("No web view: {e}."))?;
+    // wry keeps every ⌘ key from a child web view, so that menus get them. gpui already asks the page first
+    // and takes back what it leaves, so WKWebView's own method goes back in place of wry's.
+    let (class, key) = (wry::WryWebView::class(), sel!(performKeyEquivalent:));
+    if let (Some(wrys), Some(own)) = (class.instance_method(key), class.superclass().and_then(|c| c.instance_method(key))) {
+        // SAFETY: the superclass's implementation of the same method, on the main thread.
+        unsafe { wrys.set_implementation(own.implementation()) };
+    }
     let view = web.webview();
     #[cfg(all(debug_assertions, feature = "proof"))]
     proof::WEB.set(Some((web.ns_window(), view.clone())));
     view.removeFromSuperview();
-    let view = NonNull::from(&*view).cast();
+    let address = address::Address::follow(view.clone(), said);
+    let placed = NonNull::from(&*view).cast();
     Ok((
-        view,
-        Box::new(move |script| {
-            let _ = web.evaluate_script(script);
+        placed,
+        Box::new(move |what| {
+            let _ = &address;
+            let _ = match what {
+                Do::Back => web.go_back(),
+                Do::Forward => web.go_forward(),
+                // A page that never loaded has no address, and reloading it does nothing.
+                Do::Reload(url) if web.url().is_err() => web.load_url(&url),
+                Do::Reload(_) => web.reload(),
+                Do::Load(url) => web.load_url(&url),
+                Do::Edit(command) => {
+                    // SAFETY: a live responder; it passes on, up to the window, a command it does not have (undo).
+                    let _: bool = unsafe { msg_send![&*view, tryToPerform: Sel::register(command), with: None::<&AnyObject>] };
+                    Ok(())
+                }
+                #[cfg(all(debug_assertions, feature = "proof"))]
+                Do::Script(script) => web.evaluate_script(&script),
+            };
         }),
     ))
 }
 
+/// Follows WKWebView's `URL`, which also changes when a page's script moves it (`history.pushState`) without a load.
+#[cfg(target_os = "macos")]
+mod address {
+    use super::Said;
+    use objc2::{
+        AllocAnyThread, DefinedClass, define_class, msg_send,
+        rc::Retained,
+        runtime::{AnyObject, NSObject},
+    };
+    use objc2_foundation::{NSKeyValueObservingOptions, NSObjectNSKeyValueObserverRegistration, NSString, ns_string};
+    use std::{ffi::c_void, ptr::null_mut};
+
+    define_class!(
+        #[unsafe(super(NSObject))]
+        #[ivars = (Retained<wry::WryWebView>, async_channel::Sender<Said>)]
+        pub(super) struct Address;
+
+        impl Address {
+            #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
+            fn changed(&self, _: Option<&NSString>, _: Option<&AnyObject>, _: Option<&AnyObject>, _: *mut c_void) {
+                let (view, said) = self.ivars();
+                // SAFETY: WKWebView's `URL` is an NSURL or nil.
+                let url: Option<Retained<AnyObject>> = unsafe { msg_send![&**view, URL] };
+                let url: Option<Retained<NSString>> = url.and_then(|url| unsafe { msg_send![&*url, absoluteString] });
+                if let Some(url) = url {
+                    let _ = said.try_send(Said::At(url.to_string()));
+                }
+            }
+        }
+    );
+
+    impl Address {
+        pub(super) fn follow(view: Retained<wry::WryWebView>, said: async_channel::Sender<Said>) -> Retained<Self> {
+            let this = Self::alloc().set_ivars((view, said));
+            // SAFETY: NSObject's init; the observer holds the view and stops observing before it lets it go.
+            unsafe {
+                let this: Retained<Self> = msg_send![super(this), init];
+                this.ivars().0.addObserver_forKeyPath_options_context(&this, ns_string!("URL"), NSKeyValueObservingOptions::New, null_mut());
+                this
+            }
+        }
+    }
+
+    impl Drop for Address {
+        fn drop(&mut self) {
+            // SAFETY: added in `follow`.
+            unsafe { self.ivars().0.removeObserver_forKeyPath(self, ns_string!("URL")) };
+        }
+    }
+}
+
 #[cfg(not(target_os = "macos"))]
-fn system(_: &str, _: async_channel::Sender<String>, _: &Window) -> Result<(NonNull<c_void>, Run), String> {
+fn system(_: &str, _: async_channel::Sender<Said>, _: &Window) -> Result<(NonNull<c_void>, Run), String> {
     Err("This build has no web view inside the window.".into())
 }
 
@@ -295,7 +424,7 @@ mod proof {
                 let run = |cx: &mut gpui::AsyncApp, script: String| {
                     this.update(cx, |s, cx| {
                         if let Some(view) = s.current_tabs().and_then(|t| t.previews.get(&port)) {
-                            view.read(cx).run(&script);
+                            view.read(cx).run(super::Do::Script(script.clone()));
                         }
                     })
                     .ok();
