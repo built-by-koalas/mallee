@@ -1071,7 +1071,7 @@ impl ThreadView {
             .iter()
             .filter(|s| !s.head.pane.is_empty())
             .map(|s| {
-                let machine = s.remote.as_ref().map_or(crate::bars::this_host(), |r| &r.machine);
+                let machine = s.remote.as_ref().map_or(mallee::places::this_host(), |r| &r.machine);
                 (s.head.pane.clone(), Child { name: s.title().into(), agent: s.head.agent.clone(), machine: machine.into() })
             })
             .collect();

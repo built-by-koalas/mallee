@@ -245,7 +245,7 @@ fn a_reply_quotes_its_line_and_stays_here_when_it_cannot_be_sent() {
     let f = fixture("reply");
     let mut app = TestAppContext::single();
     let (shell, view, cx) = open(&f, &mut app);
-    let host = crate::bars::this_host();
+    let host = mallee::places::this_host();
     view.read_with(cx, |v, _| assert_eq!(v.to, Some(format!("claude on {host}"))));
     let words = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let heard = words.clone();
