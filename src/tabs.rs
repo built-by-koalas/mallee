@@ -387,8 +387,7 @@ impl App {
         match (key.code, key.modifiers) {
             (KeyCode::Esc | KeyCode::Char('q'), _) => self.select_tab(0),
             (KeyCode::Char('k'), KeyModifiers::CONTROL) => self.open_palette(),
-            (KeyCode::Char('h' | 'l' | 'r') | KeyCode::Left | KeyCode::Right, KeyModifiers::CONTROL) => return false,
-            (_, m) if m.contains(KeyModifiers::CONTROL | KeyModifiers::ALT) => return false,
+            (_, m) if chord(m) => return false,
             _ => {}
         }
         true
@@ -530,6 +529,11 @@ fn shown_only(slug: &str) -> bool {
 /// and a picture with nothing, so neither goes over a parked review that would be lost.
 fn parks_over(parked: Option<&str>, slug: &str, in_tab: bool) -> bool {
     parked.is_none_or(shown_only) || !in_tab && !shown_only(slug)
+}
+
+/// A ⌃ or ⌥ key over a note, design or terminal tab: the screen's, as over the thread.
+fn chord(m: KeyModifiers) -> bool {
+    m.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
 }
 
 fn review_tab(r: &review::Review) -> Option<Tab> {
@@ -727,6 +731,15 @@ mod tests {
         assert!(parks_over(Some("picture"), "files", true));
         // the review beside the thread is the one to come back to
         assert!(parks_over(Some("worktree"), "pr-12", false));
+    }
+
+    #[test]
+    fn ctrl_and_alt_keys_pass_a_document_tab_alone_or_together() {
+        assert!(chord(KeyModifiers::CONTROL));
+        assert!(chord(KeyModifiers::ALT));
+        assert!(chord(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT));
+        assert!(!chord(KeyModifiers::SHIFT));
+        assert!(!chord(KeyModifiers::NONE));
     }
 
     #[test]
