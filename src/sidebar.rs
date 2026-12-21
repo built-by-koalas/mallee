@@ -362,6 +362,8 @@ impl App {
         let state = &self.sidebar;
         let focus = self.only_tree.as_deref();
         let mut koala = Thread::new(Row::new(Item::Koala, "koala"));
+        koala.row.selected = self.is_koala() && self.session.home();
+        koala.row.agent = Some(if koala.row.selected { self.session.agent.clone() } else { "mallee".into() });
         let mut projects = vec![Project { path: self.sidebar_root(), ..Default::default() }];
         let trees = self.world.as_ref().map(|m| m.worktrees.as_slice()).unwrap_or_default();
         if let Some(world) = &self.world && self.layout.projects && focus.is_none() {
@@ -751,7 +753,6 @@ impl Row {
         let icon = match self.item {
             Item::Search => "⌕ ",
             Item::Inbox => "▤ ",
-            Item::Koala if self.agent.is_none() => "🐨 ",
             Item::Notes => "≡ ",
             Item::Designs => "◫ ",
             Item::Machines => "▭ ",

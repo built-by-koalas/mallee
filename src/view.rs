@@ -3658,7 +3658,7 @@ fn sidebar_prefix(app: &App) -> String {
 
 /// Whether the left sidebar is open with enough room beside the thread.
 pub fn left_open(app: &App, width: u16) -> bool {
-    app.left && !app.dash && !app.koala_welcome() && width >= left_width(app, width) + 50 + if side_open(app, width) { side_w(app) } else { 0 }
+    app.left && !app.dash && width >= left_width(app, width) + 50 + if side_open(app, width) { side_w(app) } else { 0 }
 }
 
 fn cell_prefix(span: &Span, mut left: usize) -> String {
