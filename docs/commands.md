@@ -147,16 +147,20 @@ The relay creates a private `relay/` directory on first use. It must be owned by
 effective user with mode 0700. Use a trusted data root on a local filesystem that supports
 SQLite WAL. Startup refuses a linked `mallee/` or `relay/` directory and verifies WAL mode.
 The parent `mallee/` must have the same owner and cannot be group- or world-writable.
-Stop older workers and back up both ends before upgrading. Schema 5 keeps schema 2–4
+Stop older workers and back up both ends before upgrading. Schema 6 keeps schema 2–5
 accounts. Schema 2 sessions lack device keys and are revoked. Clear the earlier credential
 with `mallee relay logout` (or `logout --local` if unreachable) and sign in again.
-The upgrade preserves schema 4 threads and archives schema 2–3 events and drafts in `unscoped_events` and `unscoped_outbox`
-in their respective databases. It never imports them into a thread, even if the old log
+The upgrade preserves schema 4–5 organizations, device rosters and thread definitions,
+archives schema 4–5 events and drafts in `unsigned_thread_events` and `unsigned_thread_outbox`,
+and archives schema 2–3 events and drafts in `unscoped_events` and `unscoped_outbox`
+in their respective databases. It never imports them into a signed thread, even if the old log
 name matches. Earlier schema 1 and unversioned stores need a separate data directory.
 
-**Use synthetic data only.** The server stores the bytes you submit. An admin can grant
-themselves access in this pilot. Independent recipient verification and encryption must
-ship before real posts.
+**Use synthetic data only.** This layer prepares signed membership and per-epoch HPKE thread keys,
+but post payloads are not yet encrypted. The server still sees submitted bytes, routing metadata
+and timing. Removal cannot erase already-delivered bytes, previously unwrapped epoch keys,
+screenshots, local copies, backups or in-flight data. A compromised authorized reader can copy
+its own keys or content. Post encryption must ship before real posts.
 Anyone with shell access as the service user can read its files, so use a dedicated user
 and restrict its SSH keys to the relay command before admitting other people.
 
@@ -287,15 +291,47 @@ logins that already passed the password check and are still waiting for device p
 Keep a second owner and a spare approved device. No one can recover a lost signing key.
 Erasing the last local device key can leave you dependent on another owner.
 
-A direct grant or any granted group gives the member access to the full thread, including
-past posts in this pilot. Roles alone grant no read or append access. Losing the last
-grant stops delivery at the next server check, including during replay. In-flight bytes
-and existing offline copies cannot be recalled. A denied sync retains pending posts.
-Restoring access and syncing again can publish those drafts.
+A direct grant or any granted group is an upper bound on thread access, never a key grant on its own.
+Roles alone grant no read or append access. An owner or admin cannot grant themselves access to a thread
+they do not already hold, directly or through a group; a different owner or admin must establish the
+grant, which appears in `org audit`. Losing the last effective grant or device approval immediately
+freezes the thread and stops delivery at the next server check, including during replay.
+
+### Signed thread membership and key rotation
+
+After `thread create <org> <thread>`, the creator anchors signed membership with
+`mallee relay membership init <org> <thread>` (epoch 1) before any read or write.
+Every append carries its membership `epoch`. Each epoch carries a signed device roster,
+predecessor digest, SHA-256 key commitment and one HPKE-wrapped 32-byte key per member device.
+Clients verify the chain, pin `(log, epoch, head)` locally against rollback or divergence,
+and unwrap their own epoch key in memory without writing plaintext thread keys to disk.
+
+| After `mallee relay` | Effect |
+| --- | --- |
+| `membership init <org> <thread>` | Anchor epoch 1 as the thread creator and wrap a random 32-byte thread key to this device. |
+| `membership list <org> <thread>` | Verify the signed membership chain and print member fingerprints, pending invitations, epoch, head and freeze state. |
+| `membership invite <org> <thread> <account> <fingerprint>` | As a current participant, verify `<fingerprint>` independently and sign a single-use 15-minute invitation bound to this thread and head. |
+| `membership accept <org> <thread> <issuer-fingerprint>` | On the invited device, verify the issuer's full fingerprint, prove X25519 key possession and sign an acceptance. |
+| `membership rotate <org> <thread>` | As a surviving participant, advance the epoch with a fresh random 32-byte key wrapped only to surviving verified members and newly accepted devices. |
+| `membership confirm <org> <thread>` | After inspecting a changed audience, confirm held drafts in the local outbox so `sync` can publish them at the current epoch. |
+
+Losing the last effective grant (`thread unshare`, `group remove`, `org remove`), withdrawing
+device approval (`org unapprove`), retiring or replacing a key (`roster retire`, `roster replace`),
+or credential expiry immediately freezes the thread and severs the device from signed membership.
+Overlapping valid routes preserve access. Regranting or re-approving never revives severed
+membership or unfreezes the thread; a surviving participant must rotate to a new epoch first, and
+a returning device needs a fresh invitation, acceptance and rotation. Additions also rotate the
+key; prior epoch keys remain unavailable to new devices. If the last participant is lost, the
+thread stays permanently frozen rather than letting the relay or an administrator invent a new
+reader. When the audience changes while drafts sit in `thread_outbox`, `sync` catches up incoming
+events and stops before sending held drafts until you run `membership confirm`.
+
+Removal prevents future writes and key access on the relay, but it cannot recall already-delivered
+bytes, previously unwrapped keys, screenshots, local copies, backups or in-flight data.
 
 ### Stdio protocol
 
-The greeting is `{"relay":6,"origin":"<32 lowercase hex digits>","challenge":"<64 lowercase hex digits>"}`.
+The greeting is `{"relay":7,"origin":"<32 lowercase hex digits>","challenge":"<64 lowercase hex digits>"}`.
 Send one JSON object per line and read its full reply before sending another. Event IDs are 1–128 visible ASCII
 characters without spaces. The body is standard base64 for up to 64 KiB of arbitrary bytes.
 Each line including its newline fits in 96 KiB.
@@ -310,7 +346,8 @@ Each line including its newline fits in 96 KiB.
 | `{"op":"logout","token":"<secret>"}` | `{"op":"loggedout"}` even if already revoked. |
 | `{"op":"manage","org":"lab","command":{"action":"thread_share","thread":"demo","kind":"group","target":"backend"}}` | `changed` once the change and audit row commit. |
 | `{"op":"manage","org":"lab","command":{"action":"audit"},"offset":0}` | `page` with up to 64 `items`. If `more` is true, increment `offset` by 64. Each page checks permissions again. |
-| `{"op":"append","log":"lab/demo","id":"z","body":"AP8K"}` | `{"op":"stored","log":"lab/demo","id":"z","seq":1}` after commit. Retrying the same bytes returns the same sequence. Different bytes under that ID return `{"op":"conflict"}`. |
+| `{"op":"membership","cmd":"read","org":"lab","thread":"demo","after":0}` | One signed `membership` entry after the epoch, or null at the end. Use the CLI for init, invite, accept, rotate and confirm. |
+| `{"op":"append","log":"lab/demo","id":"z","body":"AP8K","epoch":1}` | `{"op":"stored","log":"lab/demo","id":"z","seq":1}` after commit. Retrying the same bytes returns the same sequence. Different bytes under that ID return `{"op":"conflict"}`. |
 | `{"op":"read","log":"lab/demo","after":0}` | One `{"op":"event","log":"lab/demo","id":"z","seq":1,"body":"AP8K"}` per event strictly after the cursor, then `{"op":"end","log":"lab/demo","seq":1}` at the snapshot's end. A cursor past that end returns `{"op":"ahead"}`. |
 
 Use one proof per pipe. Sign the ASCII strings `mallee-device-v1`, origin, challenge,
@@ -388,6 +425,7 @@ Client status goes to stderr in this mode.
   relay_exchange roster init "$fingerprint"
   relay_exchange org create lab
   relay_exchange thread create lab demo
+  relay_exchange membership init lab demo
   printf demo | mallee relay queue lab/demo first
   relay_exchange sync lab/demo
   mallee relay read lab/demo

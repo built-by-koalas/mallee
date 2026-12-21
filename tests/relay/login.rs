@@ -9,7 +9,7 @@ fn call(dir: &Path, req: Value) -> Value {
 }
 
 const READ: &str = r#"{"op":"read","log":"lab/l","after":0}"#;
-const POST: &str = r#"{"op":"append","log":"lab/l","id":"no","body":"AA=="}"#;
+const POST: &str = r#"{"op":"append","log":"lab/l","id":"no","body":"AA==","epoch":1}"#;
 
 #[test]
 fn anonymous_log_operations_are_refused_without_disclosing_the_head() {
@@ -48,6 +48,7 @@ fn logout_revokes_only_that_session_and_failed_reauthentication_clears_the_pipe(
         "lab",
         json!({"action":"approve","account":"ada","device":other.session.device().unwrap()}),
     );
+    s.ada.membership_add(s.path(), "lab", "l", "ada", &other);
     let mut pipe = other.pipe(s.path());
     let second = other.credentials();
     assert!(second["token"].is_string() && second["token"] != key["token"]);
@@ -221,14 +222,15 @@ fn a_bad_greeting_never_prompts_and_a_multiline_password_is_never_truncated() {
 #[test]
 fn expired_local_identity_cannot_read_or_queue_offline() {
     let s = Server::new();
-    let mut credentials = s.ada.credentials();
+    let fresh = Client::login(s.path(), "ada");
+    let mut credentials = fresh.credentials();
     credentials["user"]["expires"] = json!(1);
     let expired: mallee::relay::client::Session = serde_json::from_value(credentials).unwrap();
     let mut out = Vec::new();
-    assert!(expired.queue(s.ada.root(), "lab/l", "x", &b"draft"[..]).is_err());
-    assert!(expired.read(s.ada.root(), "lab/l", &mut out).is_err());
+    assert!(expired.queue(fresh.root(), "lab/l", "x", &b"draft"[..]).is_err());
+    assert!(expired.read(fresh.root(), "lab/l", &mut out).is_err());
     assert!(out.is_empty());
-    assert!(!s.ada.root().join("relay").exists());
+    assert!(!fresh.root().join("relay").exists());
 }
 
 #[test]
@@ -267,7 +269,7 @@ fn native_keychain_cli_lifecycle() {
     let duplicate = cli(&["login", "ada", "--stdio"], b"");
     assert!(!duplicate.status.success());
     assert!(String::from_utf8_lossy(&duplicate.stderr).contains("already signed in"));
-    let wrong_hello = json!({"relay":6,"origin":"0".repeat(32),"challenge":"0".repeat(64)});
+    let wrong_hello = json!({"relay":7,"origin":"0".repeat(32),"challenge":"0".repeat(64)});
     let wrong = cli(&["logout", "--stdio"], format!("{wrong_hello}\n").as_bytes());
     assert!(!wrong.status.success() && wrong.stdout.is_empty());
     assert_eq!(whoami().stdout, b"ada\n");

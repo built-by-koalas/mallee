@@ -8,7 +8,7 @@ fn checkpoints_bind_the_log_and_require_exact_lowercase_hex() {
     let request = |log, value| json!({"op":"read","log":log,"after":1,"checkpoint":value});
     let mut input = String::new();
     for log in ["lab/a", "lab/b"] {
-        let append = json!({"op":"append","log":log,"id":"z","body":"AP8K"});
+        let append = json!({"op":"append","log":log,"id":"z","body":"AP8K","epoch":1});
         input.push_str(&format!("{append}\n{}\n", request(log, json!(checkpoint))));
     }
     for bad in [
@@ -33,7 +33,7 @@ fn incompatible_databases_are_refused_before_the_greeting() {
     assert!(raw(d.path(), "").is_empty());
     let db = Connection::open(d.path().join("mallee/relay/relay.db")).unwrap();
     let version = || db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap();
-    assert_eq!(version(), 5);
+    assert_eq!(version(), 6);
     for bad in [0, 1, 591] {
         db.pragma_update(None, "user_version", bad).unwrap();
         let result = run(d.path(), &["serve", "--stdio"], b"");
@@ -80,10 +80,11 @@ fn worst_case_escaped_ids_fit_with_a_full_body_and_bad_ids_are_refused() {
     let thread = "t".repeat(32);
     d.ada.changed(d.path(), &org, json!({"action":"create"}));
     d.ada.changed(d.path(), &org, json!({"action":"thread_create","thread":thread}));
+    d.ada.membership_init(d.path(), &org, &thread);
     let log = format!("{org}/{thread}");
     let id = "\\".repeat(128);
     let body = STANDARD.encode([0xff; 65536]);
-    let append = json!({"op":"append","log":log,"id":id,"body":body});
+    let append = json!({"op":"append","log":log,"id":id,"body":body,"epoch":1});
     let read = json!({"op":"read","log":log,"after":0});
     let rows = d.serve(&format!("{append}\n{read}\n"));
     assert_eq!(rows[0]["op"], "stored");
@@ -91,7 +92,7 @@ fn worst_case_escaped_ids_fit_with_a_full_body_and_bad_ids_are_refused() {
     assert_eq!(rows[2]["op"], "end");
     for field in ["id", "log"] {
         for invalid in ["x".repeat(129), "x\0".into(), "a\nb".into()] {
-            let mut bad = json!({"op":"append","log":"lab/l","id":"e","body":""});
+            let mut bad = json!({"op":"append","log":"lab/l","id":"e","body":"","epoch":1});
             bad[field] = json!(invalid);
             assert_eq!(d.serve(&format!("{bad}\n")), [json!({"op":"invalid"})]);
         }

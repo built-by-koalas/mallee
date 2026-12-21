@@ -49,6 +49,7 @@ fn a_password_login_cannot_bootstrap_twice_or_use_an_unverified_device() {
         "lab",
         json!({"action":"approve","account":"ada","device":other.session.device().unwrap()}),
     );
+    s.ada.membership_add(s.path(), "lab", "l", "ada", &other);
     assert_eq!(p.request(READ)["op"], "end");
 }
 
@@ -132,6 +133,7 @@ fn an_owner_can_retire_a_key_only_from_a_working_approved_replacement() {
     assert!(s.ada.roster(s.path(), Roster::Retire(&lost), "", PASSWORD).is_err());
     next.changed(s.path(), "lab", json!({"action":"request_device"}));
     s.ada.changed(s.path(), "lab", json!({"action":"approve","account":"ada","device":next.session.device().unwrap()}));
+    s.ada.membership_add(s.path(), "lab", "l", "ada", &next);
     let mut original = s.pipe();
     next.roster(s.path(), Roster::Retire(&lost), "", PASSWORD).unwrap();
     assert_eq!(original.request(READ)["op"], "unauthorized");
@@ -161,9 +163,11 @@ fn the_same_account_on_another_device_never_sends_the_original_draft() {
         "lab",
         json!({"action":"approve","account":"ada","device":other.session.device().unwrap()}),
     );
+    s.ada.membership_add(s.path(), "lab", "l", "ada", &other);
     let mut p = Pipe::open(s.path());
     other.session.sync(s.ada.root(), "lab/l", &mut p.output, p.child.stdin.as_mut().unwrap()).unwrap();
     assert_eq!(s.pipe().request(READ)["op"], "end");
+    s.ada.membership(s.path(), Membership::Confirm { org: "lab", thread: "l" }).unwrap();
     sync(&s.ada, &s);
     assert_eq!(read(&s.ada)[0]["id"], "draft");
 }
@@ -285,8 +289,11 @@ fn an_upgraded_owner_must_start_with_an_approved_key() {
     let untrusted = Client::login(s.path(), "ada");
     s.db()
         .execute_batch(
-            "DROP VIEW full_eligible; DROP VIEW eligible; DROP VIEW disabled; DROP VIEW trusted; DROP TABLE recovery_owners; DROP TABLE roster_events;
-        DROP TABLE device_keys; DROP TABLE device_requests; CREATE VIEW eligible AS SELECT 1; PRAGMA user_version=4;",
+            "DROP VIEW eligible_thread_devices; DROP TABLE thread_invites; DROP TABLE thread_members; DROP TABLE thread_membership_events;
+        DROP VIEW full_eligible; DROP VIEW eligible; DROP VIEW disabled; DROP VIEW trusted; DROP TABLE recovery_owners; DROP TABLE roster_events;
+        DROP TABLE device_keys; DROP TABLE device_requests; CREATE VIEW eligible AS SELECT 1;
+        ALTER TABLE threads DROP COLUMN frozen; ALTER TABLE threads DROP COLUMN creator;
+        PRAGMA user_version=4;",
         )
         .unwrap();
     let mut unapproved = untrusted.pipe(s.path());
@@ -294,6 +301,18 @@ fn an_upgraded_owner_must_start_with_an_approved_key() {
     assert!(untrusted.roster(s.path(), Roster::Init(&untrusted.fingerprint()), "", PASSWORD).is_err());
     assert_eq!(s.pipe().request(READ)["op"], "forbidden");
     s.ada.init(s.path());
+    let fresh_root = tempfile::tempdir().unwrap();
+    let mut mp = s.pipe();
+    s.ada
+        .session
+        .membership(
+            fresh_root.path(),
+            Membership::Init { org: "lab", thread: "l" },
+            &mut mp.output,
+            mp.child.stdin.as_mut().unwrap(),
+            &mut Vec::new(),
+        )
+        .unwrap();
     assert_eq!(s.pipe().request(READ)["op"], "end");
     assert_eq!(unapproved.request(READ)["op"], "forbidden");
 }
@@ -396,6 +415,7 @@ fn an_emergency_owner_cannot_manufacture_a_second_approver_or_self_approve_from_
         "lab",
         json!({"action":"approve","account":"ada","device":spare.session.device().unwrap()}),
     );
+    s.ada.membership_add(s.path(), "lab", "l", "ada", &spare);
     let spare2 = Client::login(s.path(), "ada");
     s.ada.enroll(s.path(), &spare2);
     spare2.changed(s.path(), "lab", json!({"action":"request_device"}));
@@ -404,6 +424,7 @@ fn an_emergency_owner_cannot_manufacture_a_second_approver_or_self_approve_from_
         "lab",
         json!({"action":"approve","account":"ada","device":spare2.session.device().unwrap()}),
     );
+    s.ada.membership_add(s.path(), "lab", "l", "ada", &spare2);
     let new = Client::login(s.path(), "ada");
     new.roster(s.path(), Roster::Replace(&s.ada.fingerprint()), &s.ada.kit, PASSWORD).unwrap();
     let recovered = Client::login_as(s.path(), "ada", PASSWORD, new.seed).unwrap();
@@ -448,6 +469,9 @@ fn an_emergency_owner_cannot_manufacture_a_second_approver_or_self_approve_from_
     assert!(requires());
     co.changed(s.path(), "lab", approve.clone());
     assert!(!requires());
+    // After org approval, a surviving participant rotates out the lost key and admits the recovered device.
+    spare.membership(s.path(), Membership::Rotate { org: "lab", thread: "l" }).unwrap();
+    spare.membership_add(s.path(), "lab", "l", "ada", &recovered);
     assert_eq!(recovered.pipe(s.path()).request(READ)["op"], "end");
 }
 
