@@ -235,7 +235,9 @@ pub fn read_files(dir: &Path) -> Result<Vec<Note>, String> {
         let (title, summary, links, body) = parse(&text?);
         Some(Note { slug, title, summary, body, links, ..Default::default() })
     }).collect();
-    notes.sort_by(|a, b| a.slug.cmp(&b.slug));
+    // The most recently changed first, as `mallee notes list` shows them.
+    let changed = |slug: &str| std::fs::metadata(dir.join(format!("{slug}.md"))).and_then(|m| m.modified()).ok();
+    notes.sort_by_cached_key(|n| std::cmp::Reverse(changed(&n.slug)));
     Ok(notes)
 }
 
