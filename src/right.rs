@@ -243,7 +243,7 @@ fn count(rows: &[Row], group: Group, first: bool) -> Line<'static> {
     line
 }
 
-/// A changed file's row: its name and folder, then its counts and letter at the right edge.
+/// A changed file's row, as the frame draws it: its letter, name and folder, then its counts at the right edge.
 fn change(file: &ChangedFile, width: usize) -> Line<'static> {
     let colour = match file.kind {
         Change::Added => Color::Green,
@@ -251,17 +251,18 @@ fn change(file: &ChangedFile, width: usize) -> Line<'static> {
         Change::Modified => Color::Yellow,
     };
     let tally = counts(file.added, file.deleted);
-    let tail = tally.iter().map(Span::width).sum::<usize>() + 3;
-    let room = width.saturating_sub(tail + if tally.is_empty() { 0 } else { 2 });
+    let tail = tally.iter().map(Span::width).sum::<usize>();
+    let room = width.saturating_sub(tail + 2 + if tally.is_empty() { 0 } else { 2 });
     let path = file.path.to_string_lossy();
     let (name, folder) = path.rsplit_once('/').map_or((path.as_ref(), None), |(dir, name)| (name, Some(dir)));
-    let mut line = Line::raw(cut(name, room));
-    if let Some(folder) = folder && room > line.width() + 1 {
-        line.spans.push(Span::styled(format!(" {}", cut(folder, room - line.width() - 1)), dim()));
+    let name = cut(name, room);
+    let mut line = Line::from(vec![Span::styled(format!("{} ", letter(file.kind)), Style::new().fg(colour).bold()), Span::raw(name.clone())]);
+    let used = Span::raw(&name).width();
+    if let Some(folder) = folder && room > used + 1 {
+        line.spans.push(Span::styled(format!(" {}", cut(folder, room - used - 1)), dim()));
     }
     line.spans.push(Span::raw(" ".repeat(width.saturating_sub(line.width() + tail))));
     line.spans.extend(tally);
-    line.spans.push(Span::styled(format!("  {}", letter(file.kind)), Style::new().fg(colour).bold()));
     line
 }
 
@@ -759,10 +760,11 @@ mod tests {
         assert_eq!(count(&edits, Group::Uncommitted, true).to_string(), "Uncommitted · 1 file · \u{2212}7");
         assert_eq!(count(&branch, Group::Branch, false).to_string(), "Committed · 3 files · +96 \u{2212}12");
         let row = |f: ChangedFile, w| change(&f, w).to_string();
-        assert_eq!(row(file("src/store.rs", Change::Modified, 38, 9), 30), "store.rs src         +38 \u{2212}9  M");
-        assert_eq!(row(file("tests/store_atomic.rs", Change::Added, 52, 0), 30), "store_atomic.rs tests   +52  A");
-        assert_eq!(row(file("src/cart.js", Change::Deleted, 0, 7), 30), "cart.js src              \u{2212}7  D");
-        assert_eq!(row(file("empty", Change::Added, 0, 0), 30), format!("empty{}A", " ".repeat(24)));
+        let pad = |n| " ".repeat(n);
+        assert_eq!(row(file("src/store.rs", Change::Modified, 38, 9), 30), format!("M store.rs src{}+38 \u{2212}9", pad(10)));
+        assert_eq!(row(file("tests/store_atomic.rs", Change::Added, 52, 0), 30), format!("A store_atomic.rs tests{}+52", pad(4)));
+        assert_eq!(row(file("src/cart.js", Change::Deleted, 0, 7), 30), format!("D cart.js src{}\u{2212}7", pad(15)));
+        assert_eq!(row(file("empty", Change::Added, 0, 0), 30), format!("A empty{}", pad(23)));
         for w in [30, 12] { assert_eq!(change(&file("src/store.rs", Change::Modified, 38, 9), w).width(), w); }
     }
 
