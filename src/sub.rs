@@ -414,6 +414,39 @@ pub fn interrupt(p: &mux::Pane) -> Result<(), String> {
     }
 }
 
+/// Stops the turn of the agent named, with the key its kind takes, wherever it is shown.
+pub fn stop_turn(p: &mux::Pane) -> Result<(), String> {
+    let panes = mux::all_panes();
+    let live = p.current(&panes)?;
+    if observe(live).0 != State::Working { return Err("The turn has ended".into()); }
+    if !live.stream.is_empty() { return interrupt(live); }
+    mux::keys(&live.id, crate::slash::stop_keys(&live.agent))
+}
+
+/// The subs an agent started, and those they started: no other agent's.
+pub fn under<'a>(panes: &'a [mux::Pane], agent: &str) -> Vec<&'a mux::Pane> {
+    let mut found: Vec<&mux::Pane> = panes.iter().filter(|p| p.parent == agent).collect();
+    let mut i = 0;
+    while i < found.len() {
+        // (a pane named its own parent would go round for ever)
+        let next: Vec<_> = panes.iter().filter(|p| p.parent == found[i].id && p.id != agent && !found.iter().any(|f| f.id == p.id)).collect();
+        found.extend(next);
+        i += 1;
+    }
+    found
+}
+
+/// Ends the agent named and the subs under it, the lowest first; every checkout stays, whatever is
+/// in it. How many subs went with it.
+pub fn stop_agent(p: &mux::Pane) -> Result<usize, String> {
+    let panes = mux::try_all_panes()?;
+    let live = p.current(&panes)?;
+    let subs = under(&panes, &live.id);
+    for s in subs.iter().rev() { mux::close(&s.id); }
+    mux::close(&live.id);
+    Ok(subs.len())
+}
+
 /// Says words to a sub as its next turn, and when.
 pub fn tell(p: &mux::Pane, words: &str) -> Result<(), String> {
     p.current(&mux::all_panes())?;
@@ -1438,6 +1471,17 @@ mod tests {
         assert_eq!(screen_state(&pane, "", "⇧← to answer", &Default::default()), State::Waiting);
         pane.title = "⠇ running".into();
         assert_eq!(screen_state(&pane, "", "", &Default::default()), State::Working);
+    }
+
+    #[test]
+    fn only_an_agents_own_subs_are_under_it() {
+        let pane = |id: &str, parent: &str| mux::Pane { id: id.into(), parent: parent.into(), ..Default::default() };
+        let panes = [pane("%1", ""), pane("%2", "%1"), pane("%3", "%2"), pane("%4", ""), pane("%5", "%4"), pane("%6", "%1"), pane("%7", "%7")];
+        let ids = |of| under(&panes, of).iter().map(|p| p.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids("%1"), ["%2", "%6", "%3"]);
+        assert_eq!(ids("%4"), ["%5"]);
+        assert!(ids("%3").is_empty());
+        assert_eq!(ids("%7"), ["%7"]);
     }
 
     #[test]

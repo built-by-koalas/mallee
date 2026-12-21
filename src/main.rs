@@ -21,6 +21,7 @@ mod projects;
 mod review;
 mod right;
 mod sidebar;
+mod stop;
 mod subs;
 mod tabs;
 mod terminals;
@@ -116,7 +117,9 @@ pub enum Hit {
     Shell,
     Draft(usize, usize),
     Send,
+    /// the stop menu, and what is chosen in it
     Stop,
+    StopAct(stop::Act),
     Latest,
     Question(usize),
     Inbox(usize),
@@ -235,6 +238,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("Split down: a pane under", "/split down"),
     ("Right sidebar · Files, Changes, Review, Notes", "ctrl-z i"),
     ("Agents, board, memory", "ctrl-s"),
+    ("Stop the turn, the agent or the thread", "ctrl-x"),
     ("Places on every machine", "ctrl-w"),
     ("The agent's own screen", "ctrl-\\"),
     (SPLIT_TERMINAL, ""),
@@ -787,6 +791,7 @@ struct App {
     question: Question,
     /// the recap opened under the title line
     pub recap_open: bool,
+    stop: Option<stop::Menu>,
     help: Option<Help>,
     jobs: Option<JobMenu>,
     /// where each thing a click can land on was drawn, as the screen was last drawn
@@ -1013,6 +1018,7 @@ impl App {
             files,
             unfold_tools: false,
             sub_answer: None,
+            stop: None,
             opened_folds: Default::default(),
             sub_open: None,
             folds: Default::default(),
@@ -4877,6 +4883,15 @@ impl App {
             }
             return;
         }
+        if self.stop.is_some() {
+            if let MouseEventKind::Down(button) = m.kind {
+                match hit {
+                    Some(Hit::StopAct(act)) if button == MouseButton::Left => self.stop_act(act),
+                    _ => self.stop = None,
+                }
+            }
+            return;
+        }
         if self.overlay == Overlay::NewWorktree {
             if let Some(Hit::Worktree(row, key)) = hit
                 && m.kind == MouseEventKind::Down(MouseButton::Left) && !self.new_wt.busy
@@ -4987,7 +5002,7 @@ impl App {
                 self.left_at = None;
                 self.submit();
             }
-            Some(Hit::Stop) if self.session.working() => self.session.interrupt(),
+            Some(Hit::Stop) => self.open_stop(),
             // what you were writing kept, and the line it comments on
             Some(Hit::PlanStart) => if view::plan_shown(self).is_some() {
                 (self.plan_sent, self.plan_words) = (None, None);
@@ -5239,6 +5254,7 @@ impl App {
             return;
         }
         if self.tabs_listed() { return self.tab_list_key(key); }
+        if self.stop.is_some() { return self.stop_key(key); }
         if std::mem::take(&mut self.prefix) {
             // CSI u can report the base key plus Shift instead of the printed symbol.
             let code = match (key.code, key.modifiers.contains(KeyModifiers::SHIFT)) {
@@ -5593,6 +5609,7 @@ impl App {
                 self.show_review(r, true);
             }
             KeyCode::Char('s') if ctrl => self.open_subs(),
+            KeyCode::Char('x') if ctrl => self.open_stop(),
             KeyCode::Char('f') if ctrl => self.session.fork_thread(),
             KeyCode::Char('l') if ctrl => self.toggle_dash(),
             // esc with nothing typed or said: back to koala, the work left running

@@ -212,7 +212,7 @@ fn diff_row(l: &str) -> Option<(usize, char)> {
 
 /// The ground a question is asked on, and the choice in hand on it.
 pub(super) const ASKS: Color = Color::from_u32(0x2b1f10);
-const PICKED: Color = Color::from_u32(0x12302c);
+pub(super) const PICKED: Color = Color::from_u32(0x12302c);
 const RECOMMENDED: &str = "  recommended";
 
 /// An option as it reads, and whether its agent recommends it: only where its words say so.
@@ -300,6 +300,8 @@ pub(super) fn question_body(q: &crate::Question, a: &crate::types::Asks, own: Op
         for n in (2..=a.options.len() as u64).rev() {
             if let Some(at) = rows.iter().position(|(_, h)| *h == Some(Hit::Answer(n))) { rows.insert(at, (Line::default(), None)); }
         }
+        // and one over what sends the answer
+        if notes == crate::tui::Notes::All { rows.push((Line::default(), None)); }
         if after > 0 { after += q.pick.unwrap_or(pick).min(a.options.len() - 1); }
     }
     // Keep mouse targets still. If the note won't fit below the list, scroll it with its option.
@@ -2032,7 +2034,9 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
     }
     // what was said and is on its way: the agent has it, or is starting with it (not mallee's handoff)
     let starting_with = app.session.starting.as_ref().and_then(|s| s.words.as_ref()).filter(|w| !is_handoff(w) && app.session.pending.is_none());
-    if let Some(p) = app.session.pending.as_ref().or(starting_with).filter(|p| !p.trim().is_empty()) {
+    if let Some(p) = app.session.pending.as_ref().or(starting_with)
+        // (its subs' news is mallee's to tell, and each sub says it in its own place)
+        .filter(|p| !p.trim().is_empty() && !p.starts_with("[mallee] ")) {
         out.push(Line::default());
         yours(style, p, width, &mut out);
     }
@@ -5248,6 +5252,7 @@ pub(super) fn screen(app: &mut App, frame: &mut Frame) {
         return crate::sidebar::draw(app, frame);
     }
     screen_of(app, frame);
+    if let Some(menu) = &app.stop { crate::stop::draw(app, frame, menu); }
     app.tab_list(frame);
     if over || left_open(app, frame.area().width) {
         crate::sidebar::draw(app, frame);
@@ -5299,7 +5304,9 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     }
     let mut below = if opened.is_empty() { top_y } else { grid::RULE + 2 + opened.len() as u16 };
     // the sidebar closed (or no room for it), a sub that asks says so over the card, so it is not missed
-    let asking_sub = (!side).then(|| app.session.tabs.iter().enumerate().skip(1).find(|(_, t)| t.state == "asks" && t.pane != app.session.pane())).flatten();
+    // ponytail: its card counted as in view by lines, not by wrapped rows
+    let in_view = |pane: &str| app.scroll == 0 && app.folds.iter().any(|(r, k)| k.contains(pane) && app.shown.len() - r + 12 < full.height as usize);
+    let asking_sub = (!side).then(|| app.session.tabs.iter().enumerate().skip(1).find(|(_, t)| t.state == "asks" && t.pane != app.session.pane() && !in_view(&t.pane))).flatten();
     let notice = u16::from(asking_sub.is_some());
     let editing = draft_visible(app) && asking(app).is_none();
     let inline = editing && app.canvas_on();

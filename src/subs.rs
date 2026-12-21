@@ -253,11 +253,14 @@ fn reply(style: view::Content<'_>, words: &str, width: usize) -> Vec<Line<'stati
 }
 
 /// A reply under its sub's line, behind a rule, its first rows until all of it is asked for.
-fn quote(rows: Vec<Line<'static>>, open: bool, key: String, page: &mut Page<'_>) {
+fn quote(mut rows: Vec<Line<'static>>, open: bool, key: String, page: &mut Page<'_>) {
     let n = rows.len();
     // folding one row away would only trade it for the fold's own
-    let shown = if open || n <= FOLDED + 1 { n } else { FOLDED };
-    for mut l in rows.into_iter().take(shown) {
+    if !open && n > FOLDED + 1 {
+        rows.truncate(FOLDED);
+        while rows.last().is_some_and(|l| l.width() == 0) { rows.pop(); }
+    }
+    for mut l in rows {
         l.spans.insert(0, Span::styled("│ ", view::branch()));
         page.out.push(l);
     }
@@ -302,19 +305,18 @@ fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
     let asked = question.map_or_else(|| crate::types::Asks { text: text.into(), ..Default::default() }, |q| q.asks.clone());
     let pick = picked.unwrap_or(asked.selected.max(1) as usize);
     let form = crate::Question { pick: Some(pick - 1), ..Default::default() };
-    form.airy.set(asked.options.len() <= 5);
+    form.airy.set(asked.options.len() <= 5 && !asked.options.is_empty());
     for (line, hit) in view::question_body(&form, &asked, None, inner as u16, crate::tui::Notes::All, usize::MAX) {
         let key = match (hit, pane, quick) { (Some(crate::Hit::Answer(n)), Some(p), Some(_)) => Some(format!("pick|{}|{n}", p.id)), _ => None };
         rows.push((line, key));
     }
     if let Some(p) = pane {
-        rows.push((Line::default(), None));
         let button = Style::new().fg(Color::Black).bg(view::accent()).bold();
         let own = question.is_some_and(|q| q.asks.options.get(pick - 1).is_some() && crate::asks::own_key(&q.asks, &p.agent) == Some(pick.to_string()));
         let (label, key) = if app.sending_choice.contains(&p.id) { ("Sending…".to_string(), None) }
             else if quick.is_some() && !own { (format!(" ⏎ Send to {}{host} ", s.name), Some(format!("send|{}|{pick}", p.id))) }
             else { (format!(" Open {} to answer ", s.name), Some(format!("tab|{}", p.id))) };
-        rows.push((Line::styled(label, button), key));
+        rows.push((Line::from(Span::styled(label, button)), key));
     }
     rows.insert(0, (Line::default(), None));
     rows.push((Line::default(), None));
@@ -355,7 +357,9 @@ fn compare(app: &App, style: view::Content<'_>, all: &[(&Sub, Now)], width: usiz
             let beside = |x: Vec<Span<'static>>, y: Vec<Span<'static>>| Line::from([x, vec![Span::raw("  ")], y].concat());
             page.out.push(beside(top(a), top(b)));
             let boxed = |l: Option<&Line<'static>>| {
-                let l = l.cloned().unwrap_or_default();
+                let mut l = l.cloned().unwrap_or_default();
+                // a wrapped row keeps the space it broke at, one more than the box holds
+                if let Some(last) = l.spans.last_mut() { last.content = last.content.trim_end().to_owned().into(); }
                 let pad = (half - 4).saturating_sub(l.width());
                 [vec![Span::styled("│ ", edge)], l.spans, vec![Span::styled(format!("{} │", " ".repeat(pad)), edge)]].concat()
             };
