@@ -188,13 +188,13 @@ struct Sources {
 impl Sources {
     fn read(cwd: &Path) -> (Vec<String>, Self) {
         let home = config_file("agent").to_string_lossy().into_owned();
-        let mut roots = Vec::new();
-        let saved = alone::projects(&config_file("projects"));
-        for root in std::iter::once(alone::project(cwd)).chain(saved) {
-            if !root.is_empty() && Path::new(&root) != Path::new(&home) && !roots.contains(&root) {
-                roots.push(root);
-            }
-        }
+        // Read again each round: the agents' folders only once, and only while nothing else names a project.
+        static FOUND: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+        let user_home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+        let roots: Vec<String> = alone::app_projects(cwd, alone::projects(&config_file("projects")), &user_home, || FOUND.get_or_init(readers::folders).clone())
+            .into_iter()
+            .filter(|root| Path::new(root) != Path::new(&home))
+            .collect();
         let mut folders = HashMap::new();
         let mut branches = HashMap::new();
         let mut unread = Vec::new();
