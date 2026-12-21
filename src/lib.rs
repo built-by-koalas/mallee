@@ -59,6 +59,12 @@ pub mod types;
 
 pub use session::*;
 
+/// Whether `text` has every word of what is typed, in any case: how ⌃K, the palette and filters match.
+pub fn fits(query: &str, text: &str) -> bool {
+    let text = text.to_lowercase();
+    query.to_lowercase().split_whitespace().all(|w| text.contains(w))
+}
+
 pub(crate) fn data_dir() -> std::path::PathBuf {
     use std::path::PathBuf;
     let data = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
@@ -99,6 +105,13 @@ pub fn executable() -> std::io::Result<std::path::PathBuf> {
     cli_paths().into_iter().find(|p| {
         p.metadata().is_ok_and(|m| m.dev() != host.dev() || m.ino() != host.ino())
     }).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "Cannot find the mallee CLI on PATH"))
+}
+
+#[test]
+fn every_typed_word_fits_in_any_case_and_order() {
+    assert!(fits("ATOMIC sav", "Make saving atomic"));
+    assert!(fits("  ", "anything"));
+    assert!(!fits("save box", "Make saving atomic"));
 }
 
 #[test]

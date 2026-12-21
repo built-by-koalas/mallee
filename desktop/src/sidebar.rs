@@ -196,15 +196,6 @@ impl Shell {
                 l.text_color(t.t2)
             });
         if selected && !root {
-            let (branch, host) = match &thread.remote {
-                Some(r) => (r.branch.as_str(), r.host()),
-                None => (thread.head.worktree.as_str(), crate::bars::this_host()),
-            };
-            let place = if branch.is_empty() {
-                host.to_owned()
-            } else {
-                format!("{branch} · {host}")
-            };
             name = div()
                 .min_w_0()
                 .flex_1()
@@ -212,7 +203,7 @@ impl Shell {
                 .flex_col()
                 .gap(px(1.))
                 .child(name.flex_none())
-                .child(meta(place, t).line_height(px(14.)).truncate());
+                .child(meta(thread.place(), t).line_height(px(14.)).truncate());
         }
         let icon = if root {
             agent_icon("koala", 16., t)
@@ -365,7 +356,7 @@ impl Shell {
         list
     }
 
-    pub fn sidebar(&self, cx: &Context<Self>) -> Div {
+    pub fn sidebar(&self, palette_key: String, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
         let initial = std::env::var("USER")
             .ok()
@@ -393,11 +384,11 @@ impl Shell {
                     .child(icon!("updown", t.t2)),
             )
             .child(
-                row()
-                    .mt(px(4.))
+                button(row().mt(px(4.)), "sidebar-search".into(), "Search", false, t)
                     .child(icon!("search", t.t2))
                     .child(label("Search"))
-                    .child(meta("⌘K".into(), t)),
+                    .child(meta(palette_key, t))
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_palette(window, cx))),
             )
             .child(
                 row()

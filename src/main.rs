@@ -4224,10 +4224,7 @@ impl App {
     /// ⌃K's rows for what is typed: the commands whose names have every word, then the conversations here.
     pub fn palette(&self) -> Vec<Go> {
         let q = self.input.text.to_lowercase();
-        let fits = |s: &str| {
-            let s = s.to_lowercase();
-            q.split_whitespace().all(|w| s.contains(w))
-        };
+        let fits = |s: &str| mallee::fits(&q, s);
         let popup_fits = |p: &popups::Popup| fits(&format!("Popups {} {}", p.name, p.hint()));
         if !self.popup_choices.is_empty() {
             return self.popup_choices.iter().filter(|p| popup_fits(p)).cloned().map(Go::Popup).collect();

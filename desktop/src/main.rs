@@ -3,7 +3,8 @@
 //! and quits. Use `MALLEE_DESKTOP_THEME` (light or dark) and `MALLEE_DESKTOP_THREAD`
 //! (a full sidebar thread id or koala) to choose the frame. `MALLEE_DESKTOP_AT`
 //! optionally scrolls to a zero-based block index instead of the end. `MALLEE_DESKTOP_PANEL`
-//! (Files, Changes, Review or Notes) opens the right sidebar on that section.
+//! (Files, Changes, Review or Notes) opens the right sidebar on that section. `MALLEE_DESKTOP_PALETTE`
+//! opens ⌘K and types its value.
 use gpui::{
     App, Bounds, Context, KeyBinding, QuitMode, TitlebarOptions, Window, WindowAppearance,
     WindowBounds, WindowOptions, actions, div, point, prelude::*, px, size,
@@ -34,6 +35,7 @@ mod bars;
 mod catalog;
 mod compose;
 mod icons;
+mod palette;
 mod panel;
 mod jobs;
 mod terminal;
@@ -42,7 +44,20 @@ mod tabs;
 pub mod theme;
 mod thread;
 
-actions!(desktop, [Next, Previous, Close, Quit, TogglePanel, ToggleShell]);
+actions!(desktop, [Next, Previous, Close, Quit, TogglePanel, ToggleShell, OpenPalette]);
+
+/// The palette's key in tests: ⌘K on macOS, Ctrl-K elsewhere.
+#[cfg(test)]
+const PALETTE_KEY: &str = if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" };
+
+/// Off macOS, Ctrl-K inside a terminal stays readline's (kill to the end of the line).
+fn palette_bindings(mac: bool) -> Vec<KeyBinding> {
+    if mac {
+        vec![KeyBinding::new("cmd-k", OpenPalette, None)]
+    } else {
+        vec![KeyBinding::new("ctrl-k", OpenPalette, None), KeyBinding::new("ctrl-k", gpui::NoAction, Some("Terminal"))]
+    }
+}
 
 #[derive(Default)]
 struct Shell {
@@ -68,8 +83,10 @@ struct Shell {
     finished: HashSet<ThreadKey>,
     hidden: bool,
     job_list: Option<gpui::Entity<jobs::Jobs>>,
+    palette: Option<gpui::Entity<palette::Palette>>,
+    found: palette::Found,
     #[cfg(all(debug_assertions, feature = "proof"))]
-    proof_terminal_started: bool,
+    proof_started: bool,
 }
 
 impl Shell {
@@ -297,6 +314,7 @@ impl Shell {
 
     fn set_tree(&mut self, tree: Option<Worktree>, cx: &mut Context<Self>) {
         self.tree = tree;
+        self.read_found(cx);
         self.bind_jobs(cx);
         self.sync_panel(cx);
         #[cfg(all(debug_assertions, feature = "proof"))]
@@ -325,7 +343,7 @@ impl Shell {
                     panel.update(cx, |p, cx| p.proof_section(&section, cx));
                 }
             }
-            if self.proof_terminal(cx) {
+            if self.proof_terminal(cx) || self.proof_palette(cx) {
                 return cx.notify();
             }
             // ponytail: polls until the thread and the panel have read, fine for a one-shot proof.
@@ -352,6 +370,7 @@ impl Render for Shell {
         let theme = cx.global::<Theme>();
         div()
             .size_full()
+            .relative()
             .flex()
             .bg(theme.bg)
             .text_color(theme.t1)
@@ -361,7 +380,7 @@ impl Render for Shell {
             .on_action(cx.listener(|_, _: &Previous, window, cx| window.focus_prev(cx)))
             .on_action(cx.listener(|shell, _: &TogglePanel, _, cx| shell.toggle_panel(cx)))
             .on_action(cx.listener(|shell, _: &ToggleShell, _, cx| shell.toggle_shell(cx)))
-            .when(!self.hidden, |root| root.child(self.sidebar(cx)))
+            .when(!self.hidden, |root| root.child(self.sidebar(window.keystroke_text_for(&OpenPalette, cx), cx)))
             .child(
                 div()
                     .flex_1()
@@ -376,6 +395,7 @@ impl Render for Shell {
                     )
                     .child(self.status_bar(cx)),
             )
+            .children(self.palette.clone())
     }
 }
 
@@ -424,7 +444,9 @@ fn main() {
                 KeyBinding::new("cmd-alt-b", TogglePanel, None),
                 KeyBinding::new("ctrl-`", ToggleShell, None),
             ]);
+            cx.bind_keys(palette_bindings(cfg!(target_os = "macos")));
             cx.on_action(|_: &Quit, cx| cx.quit());
+            cx.on_action(palette::open);
             cx.on_action(|_: &Close, cx| close(cx));
             let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
             cx.open_window(

@@ -78,6 +78,19 @@ impl Thread {
         work_name(self.head.title()).unwrap_or("New Thread")
     }
 
+    /// Where it runs: `branch · host`, or the host alone.
+    pub fn place(&self) -> String {
+        let (branch, host) = match &self.remote {
+            Some(r) => (r.branch.as_str(), r.host()),
+            None => (self.head.worktree.as_str(), crate::bars::this_host()),
+        };
+        if branch.is_empty() {
+            host.to_owned()
+        } else {
+            format!("{branch} · {host}")
+        }
+    }
+
     fn matching(&self, test: impl Fn(&Thread) -> bool + Copy) -> Option<&Self> {
         if test(self) {
             Some(self)
