@@ -31,6 +31,8 @@ pub(crate) struct Compose {
     pub(crate) replaced: bool,
     awaiting_advance: Option<Task<()>>,
     pending: Vec<gpui::SharedString>,
+    /// Without a transcript nothing retires a delivered message: only the latest stays in view.
+    sent: Option<gpui::SharedString>,
     notice: Option<(String, Task<()>)>,
 }
 
@@ -53,6 +55,7 @@ impl Compose {
             replaced: false,
             awaiting_advance: None,
             pending: vec![],
+            sent: None,
             notice: None,
         }
     }
@@ -340,6 +343,13 @@ impl ThreadView {
                 }
                 match result {
                     Ok(()) => {
+                        if let Some(words) = sent
+                            && this.file.as_os_str().is_empty()
+                            && let Some(i) = c.pending.iter().position(|text| text == &words)
+                        {
+                            c.pending.remove(i);
+                            c.sent = Some(words);
+                        }
                         if answering && c.revision == revision {
                             // Sending keys is not an acknowledgment. A new prompt cancels this timer.
                             c.awaiting_advance = Some(cx.spawn(async |this, cx| {
@@ -395,7 +405,7 @@ impl ThreadView {
                 div().text_color(t.t3).text_size(px(13.)).pb(px(8.)).child("Click or press Tab to continue here."),
             );
         }
-        for text in &c.pending {
+        for text in c.sent.iter().chain(&c.pending) {
             footer = footer.child(self.person().pb(px(24.)).text_color(t.t2).child(text.clone()));
         }
         if let Some(q) = &c.open {

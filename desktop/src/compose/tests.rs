@@ -265,6 +265,36 @@ fn keyboard_to_private_agent() {
     expect("dormant", b"go\r");
     assert_eq!(Path::new(&fs::read_to_string(repo.join("cli")).unwrap()), home.join("bin/mallee"));
 
+    // Without a transcript nothing retires sent words: only the latest stays above the editor.
+    let dormant = doc.read_with(cx, |v, _| v.compose.pane.clone()).unwrap();
+    let mut app = TestAppContext::single();
+    app.set_global(Theme::dark());
+    let (doc, cx) = app.add_window_view(|_, cx| {
+        let mut v = ThreadView::new(Conversation::default(), cx);
+        let row = Thread {
+            head: ConversationHead { agent: dormant.agent.clone(), pane: dormant.id.clone(), ..Default::default() },
+            pane: Some(dormant.clone()),
+            state: State::Idle,
+            project: None,
+            remote: None,
+            subs: vec![],
+            day: crate::catalog::Day::Today,
+        };
+        v.bind(&row, cx);
+        v
+    });
+    tick(cx);
+    cx.simulate_keystrokes("o n e enter");
+    expect("dormant", b"go\rone\r");
+    tick(cx);
+    cx.simulate_keystrokes("t w o enter");
+    expect("dormant", b"go\rone\rtwo\r");
+    tick(cx);
+    doc.read_with(cx, |v, _| {
+        assert!(v.compose.pending.is_empty() && !v.compose.unfinished());
+        assert_eq!(v.compose.sent.as_deref(), Some("two"));
+    });
+
     // Keep the checkout for grouping, but resume in the original conversation directory.
     let subdir = repo.join("feature");
     fs::create_dir(&subdir).unwrap();

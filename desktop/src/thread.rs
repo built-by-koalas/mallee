@@ -368,7 +368,7 @@ enum Detail {
 pub struct ThreadView {
     pub(crate) compose: Compose,
     id: String,
-    file: PathBuf,
+    pub(crate) file: PathBuf,
     pub(crate) list: ListState,
     doc: Document,
     cwd: PathBuf,
