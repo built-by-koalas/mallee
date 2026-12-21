@@ -458,3 +458,24 @@ fn the_composer_hides_only_the_question_it_shows() {
         assert!(!v.compose.shows_question(Some("relay-tests"), "Which suite?"));
     });
 }
+
+#[test]
+fn editing_a_long_draft_keeps_the_caret_in_view() {
+    let mut app = TestAppContext::single();
+    app.set_global(Theme::dark());
+    let (doc, cx) = app.add_window_view(|_, cx| ThreadView::new(Conversation::default(), cx));
+    cx.simulate_resize(size(px(1200.), px(826.)));
+    tick(cx);
+    let lines = (1..=80).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
+    cx.simulate_input(&lines);
+    tick(cx);
+    let top = |cx: &mut VisualTestContext| doc.read_with(cx, |v, _| v.list.logical_scroll_top());
+    assert!(top(cx).offset_in_item > px(1000.));
+    cx.simulate_keystrokes("cmd-a left");
+    tick(cx);
+    assert!(top(cx).offset_in_item < px(40.), "{:?}", top(cx));
+    cx.simulate_input("x");
+    tick(cx);
+    assert!(top(cx).offset_in_item < px(40.), "{:?}", top(cx));
+    doc.read_with(cx, |v, _| assert!(v.compose.draft.buf.text.starts_with("xline 1\n")));
+}

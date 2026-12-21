@@ -6,7 +6,11 @@ use gpui::{
     px, size,
 };
 use mallee::compose::Composer;
-use std::{cell::RefCell, ops::Range, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    ops::Range,
+    rc::Rc,
+};
 
 #[derive(Default)]
 pub(super) struct Input {
@@ -14,6 +18,8 @@ pub(super) struct Input {
     anchor: usize,
     pub marked: Option<Range<usize>>,
     layout: Rc<RefCell<Option<TextLayout>>>,
+    /// Scroll the caret into view once its new position is laid out.
+    reveal: Rc<Cell<bool>>,
 }
 
 fn chars(text: &str, units: usize) -> usize {
@@ -152,7 +158,14 @@ impl ThreadView {
 
     fn edited(&self, window: &mut Window, cx: &mut Context<Self>) {
         window.notify_text_input_changed(&self.compose.focus);
-        self.update_tail(true, cx);
+        let input = self.compose.input();
+        // Follow the document's end only while editing at the end of the draft.
+        let at_end = input.buf.at == input.buf.text.chars().count();
+        if !at_end {
+            self.list.pause_following_tail();
+            input.reveal.set(true);
+        }
+        self.update_tail(at_end, cx);
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -217,6 +230,8 @@ impl ThreadView {
         let revision = self.compose.revision;
         let caret = input.byte(input.buf.at);
         let color = theme.tint;
+        let reveal = input.reveal.clone();
+        let list = self.list.clone();
         div()
             .relative()
             .w_full()
@@ -257,13 +272,31 @@ impl ThreadView {
                 canvas(
                     |_, _, _| (),
                     move |_, _, window, _| {
+                        let pos = layout.position_for_index(caret);
                         if focus.is_focused(window)
-                            && let Some(pos) = layout.position_for_index(caret)
+                            && let Some(pos) = pos
                         {
                             window.paint_quad(fill(
                                 Bounds::new(pos + point(px(0.), px(1.)), size(px(2.), px(20.))),
                                 color,
                             ));
+                        }
+                        if reveal.take()
+                            && let Some(pos) = pos
+                        {
+                            let view = list.viewport_bounds();
+                            let (top, bottom) = (pos.y - px(12.), pos.y + px(35.));
+                            let by = if top < view.top() {
+                                top - view.top()
+                            } else if bottom > view.bottom() {
+                                bottom - view.bottom()
+                            } else {
+                                px(0.)
+                            };
+                            if by != px(0.) {
+                                list.scroll_by(by);
+                                window.refresh();
+                            }
                         }
                         placed.replace(Some(layout));
                     },
