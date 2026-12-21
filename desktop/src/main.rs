@@ -5,6 +5,7 @@
 //! optionally scrolls to a zero-based block index instead of the end. `MALLEE_DESKTOP_PANEL`
 //! (Files, Changes, Review or Notes) opens the right sidebar on that section. `MALLEE_DESKTOP_PALETTE`
 //! opens ⌘K and types its value. `MALLEE_DESKTOP_OPEN=review` walks the checkout's review (see `proof_review`).
+//! `MALLEE_DESKTOP_INBOX=1` opens the Inbox (see `proof_inbox`).
 use gpui::{
     App, Bounds, Context, KeyBinding, QuitMode, TitlebarOptions, Window, WindowAppearance,
     WindowBounds, WindowOptions, actions, div, point, prelude::*, px, size,
@@ -35,6 +36,7 @@ mod bars;
 mod catalog;
 mod compose;
 mod icons;
+mod inbox;
 mod palette;
 mod panel;
 mod jobs;
@@ -45,7 +47,7 @@ mod tabs;
 pub mod theme;
 mod thread;
 
-actions!(desktop, [Next, Previous, Close, Quit, TogglePanel, ToggleShell, OpenPalette]);
+actions!(desktop, [Next, Previous, Close, Quit, TogglePanel, ToggleShell, OpenPalette, ToggleInbox]);
 
 /// The palette's key in tests: ⌘K on macOS, Ctrl-K elsewhere.
 #[cfg(test)]
@@ -64,6 +66,9 @@ fn bindings(mac: bool) -> Vec<KeyBinding> {
         KeyBinding::new(panel, TogglePanel, None),
         KeyBinding::new("ctrl-`", ToggleShell, None),
         KeyBinding::new(palette, OpenPalette, None),
+        KeyBinding::new("ctrl-l", ToggleInbox, None),
+        // A shell keeps ctrl-l to clear its screen, on every platform.
+        KeyBinding::new("ctrl-l", gpui::NoAction, Some("Terminal")),
     ];
     if !mac {
         keys.extend(["ctrl-k", "ctrl-w", "ctrl-q"].map(|key| KeyBinding::new(key, gpui::NoAction, Some("Terminal"))));
@@ -96,6 +101,7 @@ struct Shell {
     hidden: bool,
     job_list: Option<gpui::Entity<jobs::Jobs>>,
     palette: Option<gpui::Entity<palette::Palette>>,
+    inbox: Option<gpui::Entity<inbox::Inbox>>,
     found: palette::Found,
     #[cfg(all(debug_assertions, feature = "proof"))]
     proof_started: bool,
@@ -143,6 +149,7 @@ impl Shell {
                         }
                         shell.finished_since(&data);
                         shell.data = Some(data);
+                        shell.sync_inbox(cx);
                         shell.open_selected(cx);
                         shell.prune_tabs();
                     })
@@ -355,7 +362,7 @@ impl Shell {
                     panel.update(cx, |p, cx| p.proof_section(&section, cx));
                 }
             }
-            if self.proof_review(cx) || self.proof_terminal(cx) || self.proof_palette(cx) {
+            if self.proof_review(cx) || self.proof_terminal(cx) || self.proof_palette(cx) || self.proof_inbox(cx) {
                 return cx.notify();
             }
             // ponytail: polls until the thread and the panel have read, fine for a one-shot proof.
@@ -407,6 +414,7 @@ impl Render for Shell {
                     )
                     .child(self.status_bar(cx)),
             )
+            .children(self.inbox.clone())
             .children(self.palette.clone())
             .children(bars::resize_edges(window))
     }
@@ -524,6 +532,7 @@ fn main() {
             cx.bind_keys(bindings(cfg!(target_os = "macos")));
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.on_action(palette::open);
+            cx.on_action(inbox::open);
             cx.on_action(|_: &Close, cx| close(cx));
             let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
             cx.open_window(

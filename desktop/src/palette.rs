@@ -566,6 +566,9 @@ impl Shell {
         if self.palette.is_some() {
             return self.close_palette(window, cx);
         }
+        if self.inbox.is_some() {
+            self.toggle_inbox(window, cx);
+        }
         let rows = self.palette_rows(cx);
         let back = window.focused(cx);
         let palette = cx.new(|cx| Palette::new(rows, back, cx));
@@ -633,19 +636,22 @@ impl Shell {
         cx.notify();
     }
 
+    /// Opens a thread in the project list that holds it (None: koala's), its composer focused.
+    pub(crate) fn go_thread(&mut self, list: Option<String>, key: ThreadKey, cx: &mut Context<Self>) {
+        let list = list.and_then(|root| self.data.as_ref()?.projects.iter().position(|p| p.root == root));
+        if let Some(i) = list.filter(|&i| i != self.project) {
+            (self.project, self.earlier, self.other_checkouts) = (i, false, false);
+        }
+        self.project_folded = false;
+        self.select(key, cx);
+        if let Some(doc) = self.document.as_ref().filter(|_| self.active_tab().is_none()) {
+            doc.update(cx, |v, _| v.compose.focus_on_open = true);
+        }
+    }
+
     fn palette_go(&mut self, go: Go, cx: &mut Context<Self>) {
         match go {
-            Go::Thread(list, key) => {
-                let list = list.and_then(|root| self.data.as_ref()?.projects.iter().position(|p| p.root == root));
-                if let Some(i) = list.filter(|&i| i != self.project) {
-                    (self.project, self.earlier, self.other_checkouts) = (i, false, false);
-                }
-                self.project_folded = false;
-                self.select(key, cx);
-                if let Some(doc) = self.document.as_ref().filter(|_| self.active_tab().is_none()) {
-                    doc.update(cx, |v, _| v.compose.focus_on_open = true);
-                }
-            }
+            Go::Thread(list, key) => self.go_thread(list, key, cx),
             Go::Tab(tab) => self.open_tab(tab, cx),
             Go::Do(Command::Sidebar) => {
                 self.hidden = !self.hidden;
