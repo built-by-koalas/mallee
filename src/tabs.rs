@@ -143,7 +143,7 @@ fn job_status(status: &Status) -> Span<'static> {
 const DIM: Style = Style::new().fg(Color::Indexed(246));
 
 #[derive(Default)]
-struct Label {
+pub(super) struct Label {
     prefix: Vec<Span<'static>>,
     name: String,
     detail: Option<String>,
@@ -462,7 +462,7 @@ impl App {
         } else { None }
     }
 
-    fn labels(&self) -> Vec<Label> {
+    pub(super) fn labels(&self) -> Vec<Label> {
         let title = self.active_title().unwrap_or(if self.is_koala() { "koala" } else { "New thread" });
         let state = self.thread_state();
         let mut labels: Vec<_> = self.tabs.strip.open.iter().map(|t| self.tabs.label(t, title, &self.session.agent, state.clone())).collect();
@@ -480,16 +480,10 @@ impl App {
         labels
     }
 
-    /// How wide the tabs and their + are when nothing is cut.
-    pub(super) fn tabs_width(&self) -> u16 {
-        self.labels().iter().enumerate().map(|(i, l)| l.width(i == 0)).sum::<usize>() as u16 + 2
-    }
-
     /// The tabs from `x`; where they end, for what the title row says after them.
-    pub(super) fn tab_line(&self, frame: &mut Frame, x: u16, width: u16) -> u16 {
+    pub(super) fn tab_line(&self, frame: &mut Frame, x: u16, width: u16, labels: Vec<Label>) -> u16 {
         let width = self.checkout_label(frame, x, width);
         let row = &self.tabs.strip;
-        let labels = self.labels();
         let widths: Vec<_> = labels.iter().enumerate().map(|(i, l)| l.width(i == 0)).collect();
         let plan = layout(width as usize, &widths, row.active);
         let end = x + width;
@@ -588,9 +582,12 @@ impl App {
         self.tabs.strip.active == 0 || self.overlay != Overlay::None
     }
 
-    pub(super) fn tab_action_space(&self, width: u16) -> u16 {
-        // the branch and machine controls take what the tabs leave, never room they need
-        if !self.only_thread() { return (width / 2).min(width.saturating_sub(self.tabs_width())); }
+    pub(super) fn tab_action_space(&self, width: u16, labels: &[Label]) -> u16 {
+        // the branch and machine controls take what the tabs leave, never room they need: the tabs and their +
+        if !self.only_thread() {
+            let tabs = labels.iter().enumerate().map(|(i, l)| l.width(i == 0)).sum::<usize>() as u16 + 2;
+            return (width / 2).min(width.saturating_sub(tabs));
+        }
         if self.opened_in.is_some() { return width.saturating_sub(76); }
         if self.host_socket.is_some() && self.canvas_on() && self.current_sub().is_none() {
             return width.saturating_sub(if self.active_title().is_some() { 42 } else { 18 });

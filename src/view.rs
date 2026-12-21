@@ -4139,7 +4139,8 @@ fn subs_panel(app: &App, frame: &mut Frame) {
 /// Thread and documents over the main pane, with checkout controls in the space left.
 fn title(app: &App, frame: &mut Frame, x: u16, w: u16, toolbar_y: u16) {
     let mut edge = x + w;
-    let mut room = app.tab_action_space(w);
+    let labels = app.labels();
+    let mut room = app.tab_action_space(w, &labels);
     let branch = app.canvas_on() && !app.session.branch.is_empty();
     let show_subs = !side_open(app, frame.area().width);
     let mut item = |text: String, style: Style, action: Hit| {
@@ -4182,7 +4183,7 @@ fn title(app: &App, frame: &mut Frame, x: u16, w: u16, toolbar_y: u16) {
     } else if !app.session.branch.is_empty() {
         item(format!("{} ▾", app.session.branch), grey(), Hit::Leader('w'));
     }
-    let end = app.tab_line(frame, x, edge.saturating_sub(x));
+    let end = app.tab_line(frame, x, edge.saturating_sub(x), labels);
     // its mood when it has something to say (a recap opens from it), after the tabs where there is room;
     // while it works or starts that is said at the bottom
     let (_, says, c) = mood(app);
@@ -5799,7 +5800,7 @@ fn welcome(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, room: u16) {
 }
 
 fn koala_home(app: &App, frame: &mut Frame, x: u16, w: u16, footer: u16, gap: u16, menu: &[Item]) {
-    if !app.only_thread() { app.tab_line(frame, x, w); }
+    if !app.only_thread() { app.tab_line(frame, x, w, app.labels()); }
     let gap = gap.max(u16::from(!app.session.note.is_empty()));
     let quiet = app.overlay == Overlay::None && menu.is_empty();
     let top = if app.canvas_on() {
