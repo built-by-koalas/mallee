@@ -20,6 +20,8 @@ pub(crate) enum Tab {
     Note(String),
     /// The checkout's review, read along its path.
     Review,
+    /// A page served on this computer, by its port.
+    Preview(u16),
 }
 
 impl EventEmitter<Tab> for ThreadView {}
@@ -33,6 +35,7 @@ impl Tab {
             Self::Shell(n) => mallee::tab::shell_word(*n),
             Self::Job(name) | Self::Note(name) => name.clone(),
             Self::Review => "Review".into(),
+            Self::Preview(port) => format!("localhost:{port}"),
         }
     }
 }
@@ -49,6 +52,8 @@ pub(super) struct Tabs {
     pub review: Option<(String, Entity<crate::review::ReviewView>)>,
     /// Open shells and job screens; a shell lives until its tab closes.
     pub terminals: HashMap<Tab, Entity<TerminalView>>,
+    /// Open previews by port; each holds its web view until its tab closes.
+    pub previews: HashMap<u16, Entity<crate::preview::PreviewView>>,
     /// While `.1`, a terminal, is the active tab, `.0` is shown beside it (None is the thread).
     pub split: Option<(Option<Tab>, Tab)>,
     /// The tab shown before the active one (None is the thread), which a split puts beside it.
@@ -104,6 +109,9 @@ impl Tabs {
             let tab = self.other.remove(i);
             self.sources.remove(&tab);
             self.terminals.remove(&tab);
+            if let Tab::Preview(port) = tab {
+                self.previews.remove(&port);
+            }
             if tab == Tab::Review {
                 self.review = None;
             }
@@ -210,6 +218,14 @@ impl Shell {
             view.update(cx, |v, cx| v.refresh(cx));
         }
         self.sync_walk(cx);
+        if let Some(&Tab::Preview(port)) = self.active_tab()
+            && let Some(view) = self.current_tabs().and_then(|t| t.previews.get(&port)).cloned()
+        {
+            view.update(cx, |v, cx| {
+                v.focus_on_show = true;
+                cx.notify();
+            });
+        }
         if self.active_tab().is_none()
             && let Some(doc) = &self.document
         {
@@ -283,6 +299,13 @@ impl Shell {
                 Some(view) => pane.flex().child(view),
                 None => message(pane, "No local checkout for this thread.", cx),
             },
+            Tab::Preview(port) => {
+                let Some(tabs) = self.selected.as_ref().and_then(|k| self.tabs.get_mut(k)) else {
+                    return pane;
+                };
+                let view = tabs.previews.entry(*port).or_insert_with(|| cx.new(|_| crate::preview::PreviewView::new(*port)));
+                pane.flex().child(view.clone())
+            }
             Tab::Note(_) => pane
                 .flex()
                 .items_center()

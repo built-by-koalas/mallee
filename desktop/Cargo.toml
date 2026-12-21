@@ -21,3 +21,6 @@ proof = ["gpui_platform/test-support"]
 
 [dev-dependencies]
 gpui_platform = { version = "0.3.0", features = ["test-support"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wry = { version = "0.57", default-features = false }

@@ -262,6 +262,7 @@ impl Shell {
             Tab::Job(_) => None,
             Tab::Note(_) => Some(icon!("note", t.t3)),
             Tab::Review => Some(icon!("review", t.t3)),
+            Tab::Preview(_) => Some(icon!("globe", t.t3)),
         };
         let kind = match tab {
             Tab::Diff(_) => Some("· diff"),

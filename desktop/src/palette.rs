@@ -560,6 +560,7 @@ impl Shell {
                 Tab::Uncommitted(_) => ("uncommitted", svg!("split"), "Tab"),
                 Tab::Note(_) => ("note", svg!("note"), "Tab"),
                 Tab::Review => ("review", svg!("review"), "Tab"),
+                Tab::Preview(_) => ("preview", svg!("globe"), "Tab"),
                 Tab::Shell(_) => ("shell", svg!("term"), "Terminal"),
                 Tab::Job(_) => ("job", svg!("term"), "Terminal"),
             };

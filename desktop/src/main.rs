@@ -39,6 +39,7 @@ mod compose;
 mod icons;
 mod inbox;
 mod palette;
+mod preview;
 mod panel;
 mod plan;
 mod jobs;
