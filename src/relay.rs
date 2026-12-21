@@ -4,19 +4,28 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use rustix::fs::{Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, BufRead, IsTerminal, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 
-mod client;
+mod auth;
+pub mod client;
+mod keychain;
 
 const HELP: &str = "mallee relay serve --stdio
+mallee relay signup <name> [--stdio]   create a Mallee account
+mallee relay login <name> [--stdio]    store a session in the OS keychain
+mallee relay whoami [--stdio]          check the live session
+mallee relay logout [--stdio]          revoke and forget the session
+mallee relay logout --local            forget locally without revoking the remote session
 mallee relay queue <log> <id>     queue raw bytes from stdin
-mallee relay sync <log> --stdio   exchange JSON lines with a relay until caught up
+mallee relay sync <log> [--stdio] exchange JSON lines with a relay until caught up
 mallee relay read <log>           read the local committed copy
 Log and event IDs must be 1–128 visible ASCII characters without spaces.
-Experimental. No authentication or encryption. Use synthetic data only.";
-const VERSION: u8 = 2;
-const SCHEMA: i64 = 1;
+Without --stdio, connect to the local relay. Passwords are prompted on the terminal.
+Local signup and login can read a single password from a pipe with --password-stdin.
+Experimental. No thread permissions or content encryption. Use synthetic data only.";
+const VERSION: u8 = 3;
+const SCHEMA: i64 = 2;
 const MAX_BODY: usize = 64 * 1024;
 const MAX_FRAME: u64 = 96 * 1024; // base64 plus the JSON envelope, including the newline
 
@@ -24,11 +33,26 @@ const MAX_FRAME: u64 = 96 * 1024; // base64 plus the JSON envelope, including th
 #[serde(deny_unknown_fields)]
 struct Hello {
     relay: u8,
+    origin: String,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 enum Request {
+    Signup {
+        name: String,
+        password: String,
+    },
+    Login {
+        name: String,
+        password: String,
+    },
+    Whoami {
+        token: String,
+    },
+    Logout {
+        token: String,
+    },
     Append {
         log: String,
         id: String,
@@ -45,6 +69,12 @@ enum Request {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 enum Reply {
+    Registered,
+    Session { token: String, user: auth::Identity },
+    Identity { user: auth::Identity },
+    LoggedOut,
+    Unauthorized,
+    Limited,
     Stored { log: String, id: String, seq: i64 },
     Event { log: String, id: String, seq: i64, body: String },
     End { log: String, seq: i64 },
@@ -155,11 +185,23 @@ fn checkpoint(db: &Connection, log: &str, seq: i64) -> rusqlite::Result<Option<S
 }
 
 /// The write lock covers lookup and sequence assignment. Only a committed event gets a receipt.
-fn append(db: &mut Connection, log: &str, id: &str, body: &[u8]) -> rusqlite::Result<Option<i64>> {
+fn append(
+    db: &mut Connection,
+    binding: &auth::Binding,
+    log: String,
+    id: String,
+    body: &[u8],
+) -> rusqlite::Result<Reply> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let seq = record(&tx, log, id, body)?;
+    if auth::current(&tx, binding)?.is_none() {
+        return Ok(Reply::Unauthorized);
+    }
+    let seq = record(&tx, &log, &id, body)?;
     tx.commit()?;
-    Ok(seq)
+    Ok(match seq {
+        Some(seq) => Reply::Stored { log, id, seq },
+        None => Reply::Conflict,
+    })
 }
 
 fn record(tx: &Transaction<'_>, log: &str, id: &str, body: &[u8]) -> rusqlite::Result<Option<i64>> {
@@ -227,44 +269,58 @@ fn replay(
     log: String,
     mut after: i64,
     expected: Option<String>,
+    allowed: impl Fn() -> Result<bool, String>,
     out: &mut impl Write,
 ) -> Result<(), String> {
+    let finish = |out: &mut _, reply: Reply| send(out, &if allowed()? { reply } else { Reply::Unauthorized });
     let end = head(db, &log).map_err(|e| e.to_string())?;
     if after > end {
-        return send(out, &Reply::Ahead);
+        return finish(out, Reply::Ahead);
     }
     if expected.is_some() && checkpoint(db, &log, after).map_err(|e| e.to_string())? != expected {
-        return send(out, &Reply::Diverged);
+        return finish(out, Reply::Diverged);
     }
     let mut row = db.prepare("SELECT id, body FROM events WHERE log = ?1 AND seq = ?2").map_err(|e| e.to_string())?;
     while after < end {
         after += 1;
         let (id, body): (String, Vec<u8>) =
             row.query_row(params![log, after], |r| Ok((r.get(0)?, r.get(1)?))).map_err(|e| e.to_string())?;
+        if !allowed()? {
+            return send(out, &Reply::Unauthorized);
+        }
         send(out, &Reply::Event { log: log.clone(), seq: after, id, body: STANDARD.encode(body) })?;
     }
-    send(out, &Reply::End { log, seq: end })
+    finish(out, Reply::End { log, seq: end })
 }
 
 fn serve(db: &mut Connection, input: &mut impl BufRead, out: &mut impl Write) -> Result<(), String> {
-    send(out, &Hello { relay: VERSION })?;
+    db.pragma_update(None, "foreign_keys", true).map_err(|e| e.to_string())?;
+    let origin =
+        db.query_row("SELECT origin FROM relay WHERE id=1", [], |row| row.get(0)).map_err(|e| e.to_string())?;
+    send(out, &Hello { relay: VERSION, origin })?;
+    let mut binding = None;
     while let Some(bytes) = line(input)? {
+        let allowed = || auth::current(db, &binding).map(|id| id.is_some()).map_err(|e| e.to_string());
         let reply = match frame(&bytes) {
-            Some(Request::Append { log, id, body }) if valid(&log) && valid(&id) => {
-                let Some(body) = decode(&body) else {
-                    send(out, &Reply::Invalid)?;
-                    continue;
-                };
-                match append(db, &log, &id, &body).map_err(|e| e.to_string())? {
-                    Some(seq) => Reply::Stored { log, id, seq },
-                    None => Reply::Conflict,
-                }
+            None => {
+                // A malformed reauthentication must not leave the previous account bound.
+                binding = None;
+                Reply::Invalid
             }
+            Some(Request::Append { .. } | Request::Read { .. }) if !allowed()? => Reply::Unauthorized,
+            Some(Request::Append { log, id, body }) if valid(&log) && valid(&id) => match decode(&body) {
+                Some(body) => append(db, &binding, log, id, &body).map_err(|e| e.to_string())?,
+                None => Reply::Invalid,
+            },
             Some(Request::Read { after: 0, checkpoint: Some(_), .. }) => Reply::Invalid,
             Some(Request::Read { log, after, checkpoint }) if valid(&log) && after >= 0 => {
-                replay(db, log, after, checkpoint, out)?;
+                replay(db, log, after, checkpoint, allowed, out)?;
                 continue;
             }
+            Some(
+                req
+                @ (Request::Signup { .. } | Request::Login { .. } | Request::Whoami { .. } | Request::Logout { .. }),
+            ) => auth::handle(db, &mut binding, req)?,
             _ => Reply::Invalid,
         };
         send(out, &reply)?;
@@ -277,16 +333,28 @@ pub fn run(args: &[String]) -> Result<(), String> {
         println!("{HELP}");
         return Ok(());
     }
-    match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+    let root = crate::data_dir();
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    if !matches!(args.first(), Some(&"read" | &"queue"))
+        && args.ends_with(&["--stdio"])
+        && (io::stdin().is_terminal() || io::stdout().is_terminal())
+    {
+        return Err("relay --stdio requires a private duplex pipe".into());
+    }
+    match args.as_slice() {
         ["serve", "--stdio"] => {
-            serve(&mut open(&crate::data_dir(), "relay.db", "")?, &mut io::stdin().lock(), &mut io::stdout().lock())
+            serve(&mut open(&root, "relay.db", auth::SCHEMA)?, &mut io::stdin().lock(), &mut io::stdout().lock())
+        }
+        ["logout", "--local"] => {
+            keychain::forget(&root, None)?;
+            eprintln!("Local session cleared. A remote token may remain valid until it expires.");
+            Ok(())
         }
         ["queue" | "sync" | "read", log, ..] if !valid(log) => Err(format!("invalid relay log ID\n{HELP}")),
         ["queue", _, id] if !valid(id) => Err(format!("invalid relay event ID\n{HELP}")),
-        ["queue", log, id] => client::queue(log, id, io::stdin().lock()),
-        ["sync", log, "--stdio"] => client::sync(log, &mut io::stdin().lock(), &mut io::stdout().lock()),
-        ["read", log] => client::read(log, &mut io::stdout().lock()),
-        _ => Err(HELP.into()),
+        ["queue", log, id] => keychain::load(&root)?.queue(&root, log, id, io::stdin().lock()),
+        ["read", log] => keychain::load(&root)?.read(&root, log, &mut io::stdout().lock()),
+        _ => client::run(&root, &args),
     }
 }
 
