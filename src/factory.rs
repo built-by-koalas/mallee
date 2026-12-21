@@ -8,8 +8,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 
+mod carry;
 mod file;
+mod proof;
+mod run;
+pub use carry::carry;
 pub use file::{Edited, edit, parse, save, to_text};
+pub use run::*;
 
 /// Where a project keeps its workflows, from the checkout's root.
 pub const FILE: &str = ".mallee/factory.toml";
@@ -358,7 +363,10 @@ pub fn preview(dir: &Path, workflow: &Workflow, input: &Input) -> Result<Preview
         host.label = crate::places::this_host().into();
     } else {
         match crate::remote::machine::target(&workflow.machine) {
-            Ok(m) => host.ssh = Some(m.ssh),
+            Ok(m) => {
+                host.ssh = Some(m.ssh);
+                gap(None, format!("Choose {}", crate::places::this_host()), "Runs on another machine are not built yet".into());
+            }
             Err(why) => gap(None, format!("Connect a machine named {}", workflow.machine), why),
         }
     }

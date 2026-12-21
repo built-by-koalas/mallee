@@ -436,7 +436,7 @@ fn interactive_argv(mut argv: Vec<String>, task: Option<&str>, on: &str, cwd: &s
 }
 
 /// Starts a sub (or several, side by side), and says how it went: its lines, for the caller to print.
-fn start(root: &str, rest: &[String], group: Option<names::Preparing>) -> Result<String, String> {
+pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>) -> Result<String, String> {
     use std::fmt::Write;
     let mut out = String::new();
     mux::missing()?;
@@ -1212,7 +1212,7 @@ pub struct Watch {
 impl Watch {
     /// Looks at a sub once: what it came to (replied, asks, ended) and its key (the same outcome
     /// has the same key, so it is told once), or None while its turn goes on.
-    fn step(&mut self, root: &str, p: &mux::Pane, target: &str) -> Option<(String, String)> {
+    pub(crate) fn step(&mut self, root: &str, p: &mux::Pane, target: &str) -> Option<(String, String)> {
         let (phase, screen) = phase(p);
         let sent = tag(&p.id, "sent");
         if sent != self.sent {

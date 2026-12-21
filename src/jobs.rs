@@ -150,7 +150,7 @@ pub fn start(wt: &str, name: &str, command: &str) -> Result<String, String> {
     launch(wt, name, Some("."), &[], &["sh".into(), "-c".into(), command.into()]).map(|j| j.pane)
 }
 
-fn launch(wt: &str, name: &str, cwd: Option<&str>, keys: &[String], args: &[String]) -> Result<Job, String> {
+pub(crate) fn launch(wt: &str, name: &str, cwd: Option<&str>, keys: &[String], args: &[String]) -> Result<Job, String> {
     if args.first().is_none_or(|a| a.is_empty() || a.starts_with('-')) {
         return Err("name the program to run after --".into());
     }
@@ -172,6 +172,7 @@ fn launch(wt: &str, name: &str, cwd: Option<&str>, keys: &[String], args: &[Stri
     let agent = (!here.is_empty()).then(|| mux::all_panes().into_iter().find(|p| p.id == here)).flatten();
     let revision = std::process::Command::new("git")
         .args(["rev-parse", "HEAD", "--abbrev-ref", "HEAD"])
+        .current_dir(&cwd)
         .output()
         .ok()
         .filter(|o| o.status.success())
@@ -268,6 +269,9 @@ fn launch(wt: &str, name: &str, cwd: Option<&str>, keys: &[String], args: &[Stri
     current.and_then(|j| if j.run.id == run.id { Ok(j) } else { Err("job was replaced".into()) })
 }
 
+/// Close a job's terminal, whatever it is doing, if it still has this run.
+pub(crate) fn close(j: &Job) -> Result<(), String> { apply(j, &format!("kill-pane -t {}", j.pane)) }
+
 // tmux reuses a pane id on respawn. Compare the run and its liveness in
 // the same command queue as the operation, before interrupting or clearing.
 fn apply(j: &Job, command: &str) -> Result<(), String> {
@@ -282,7 +286,7 @@ pub fn preview(j: &Job) -> Result<String, String> {
     output(j, "0")
 }
 
-fn output(j: &Job, start: &str) -> Result<String, String> {
+pub(crate) fn output(j: &Job, start: &str) -> Result<String, String> {
     let out = tmux::run(&[
         "capture-pane",
         "-p",
@@ -409,7 +413,7 @@ pub fn run(args: &[String]) -> Result<i32, String> {
                     if j.status.live() {
                         return Err(format!("{name} is running. Use mallee jobs stop {name} first"));
                     }
-                    apply(&j, &format!("kill-pane -t {}", j.pane))?;
+                    close(&j)?;
                     return Ok(0);
                 }
             };
