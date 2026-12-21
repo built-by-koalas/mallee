@@ -396,10 +396,19 @@ fn an_emergency_owner_cannot_manufacture_a_second_approver_or_self_approve_from_
         "lab",
         json!({"action":"approve","account":"ada","device":spare.session.device().unwrap()}),
     );
+    let spare2 = Client::login(s.path(), "ada");
+    s.ada.enroll(s.path(), &spare2);
+    spare2.changed(s.path(), "lab", json!({"action":"request_device"}));
+    s.ada.changed(
+        s.path(),
+        "lab",
+        json!({"action":"approve","account":"ada","device":spare2.session.device().unwrap()}),
+    );
     let new = Client::login(s.path(), "ada");
     new.roster(s.path(), Roster::Replace(&s.ada.fingerprint()), &s.ada.kit, PASSWORD).unwrap();
     let recovered = Client::login_as(s.path(), "ada", PASSWORD, new.seed).unwrap();
     let spare = Client::login_as(s.path(), "ada", PASSWORD, spare.seed).unwrap();
+    let _spare2 = Client::login_as(s.path(), "ada", PASSWORD, spare2.seed).unwrap();
     let third = Server::signup(s.path(), "third");
     recovered.changed(s.path(), "lab", json!({"action":"invite","account":"third"}));
     third.changed(s.path(), "lab", json!({"action":"accept"}));
