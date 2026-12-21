@@ -5263,40 +5263,45 @@ pub fn draw(app: &mut App, frame: &mut Frame) {
     let shown = (rw as f32 * slide(app)).round() as u16;
     let rx = full.width - shown;
     r.x.set(rx);
-    let mut off = ratatui::Terminal::new(ratatui::backend::TestBackend::new(side, full.height)).expect("a buffer to draw on");
-    let _ = off.draw(|f| screen(app, f));
-    let cursor = off.get_cursor_position().ok();
-    let mallee = off.backend().buffer().clone();
+    let (mallee, cursor) = off_screen(side, full.height, |f| screen(app, f));
     let Some(r) = &app.review else { return };
-    let mut off = ratatui::Terminal::new(ratatui::backend::TestBackend::new(rw, full.height)).expect("a buffer to draw on");
-    let _ = off.draw(|f| crate::review::draw(r, f, f.area(), !app.on_agent));
-    let review = off.backend().buffer().clone();
+    let (review, _) = off_screen(rw, full.height, |f| crate::review::draw(r, f, f.area(), !app.on_agent));
     // the rules: mallee's beside the review (a column either side of it, easier to take), the review's files
     if shown == rw {
         hit(app, rx.saturating_sub(1), 0, 2, full.height, Hit::Edge(crate::Edge::Review));
         if r.rule.get() > 0 { hit(app, rx + r.rule.get(), 0, 1, full.height, Hit::Edge(crate::Edge::Files)); }
     }
-    let buf = frame.buffer_mut();
-    for y in 0..full.height {
-        for x in 0..side {
-            if let (Some(to), Some(from)) = (buf.cell_mut((x, y)), mallee.cell((x, y))) {
-                *to = from.clone();
-            }
-        }
-        for x in 0..shown {
-            if let (Some(to), Some(from)) = (buf.cell_mut((rx + x, y)), review.cell((x, y))) {
-                *to = from.clone();
-            }
-        }
-        // a rule at the review's edge
-        if shown > 0
-            && let Some(c) = buf.cell_mut((rx, y))
-        {
+    paste(frame, Rect::new(0, 0, side, full.height), &mallee);
+    paste(frame, Rect::new(rx, 0, shown, full.height), &review);
+    // a rule at the review's edge
+    for y in (0..full.height).filter(|_| shown > 0) {
+        if let Some(c) = frame.buffer_mut().cell_mut((rx, y)) {
             c.set_symbol("│").set_style(dim());
         }
     }
     if app.on_agent && let Some(p) = cursor {
         frame.set_cursor_position(p);
+    }
+}
+
+/// Something drawn on a screen of its own, `w`×`h`, laid out (and its click targets) from its own
+/// origin: its cells, and its cursor.
+pub(super) fn off_screen(w: u16, h: u16, draw: impl FnOnce(&mut Frame)) -> (ratatui::buffer::Buffer, Option<ratatui::layout::Position>) {
+    let mut off = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).expect("a buffer to draw on");
+    let _ = off.draw(draw);
+    let cursor = off.get_cursor_position().ok();
+    (off.backend().buffer().clone(), cursor)
+}
+
+/// What was drawn off screen, put in `area`: as much of it as fits from its top left.
+pub(super) fn paste(frame: &mut Frame, area: Rect, from: &ratatui::buffer::Buffer) {
+    let buf = frame.buffer_mut();
+    for y in 0..area.height {
+        for x in 0..area.width {
+            if let (Some(to), Some(cell)) = (buf.cell_mut((area.x + x, area.y + y)), from.cell((x, y))) {
+                *to = cell.clone();
+            }
+        }
     }
 }
 

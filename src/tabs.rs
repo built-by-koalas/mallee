@@ -653,15 +653,8 @@ impl App {
                 self.tabs.body = Some(area);
                 r.x.set(area.x);
                 // Review lays out both its cells and click targets relative to its own origin.
-                let mut off = ratatui::Terminal::new(ratatui::backend::TestBackend::new(area.width, area.height)).expect("a review buffer");
-                let _ = off.draw(|f| review::draw(r, f, f.area(), self.left_at.is_none()));
-                let src = off.backend().buffer();
-                let dst = frame.buffer_mut();
-                for y in 0..area.height {
-                    for x in 0..area.width {
-                        dst[(x + area.x, y + area.y)] = src[(x, y)].clone();
-                    }
-                }
+                let (drawn, _) = view::off_screen(area.width, area.height, |f| review::draw(r, f, f.area(), self.left_at.is_none()));
+                view::paste(frame, area, &drawn);
                 if r.rule.get() > 0 {
                     self.hits.borrow_mut().push((Rect::new(area.x + r.rule.get(), area.y, 1, area.height), Hit::Edge(crate::Edge::Files)));
                 }
