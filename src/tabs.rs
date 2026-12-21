@@ -304,6 +304,8 @@ impl App {
 
     /// Enter on a file in the review's tree (it went from the files to the diff): that file in a tab.
     pub(super) fn review_entered(&mut self) {
+        // In the right sidebar's Review section the review stays there, beside the thread.
+        if self.right.is_some() { return; }
         let Some(r) = self.review.as_ref().filter(|r| r.side == review::Side::Diff && !r.home) else { return };
         let Some(tab) = review_tab(r) else { return };
         if self.tabs.strip.open[self.tabs.strip.active] != tab { self.show_tab(tab); }
