@@ -623,8 +623,9 @@ fn shown_only(slug: &str) -> bool {
 
 /// Whether a review put away takes the parked one's place. A tab's own review comes back with its tab
 /// and a picture with nothing, so neither goes over a parked review that would be lost.
+/// The diffs of the Changes list are their tab's alone: ⌃R and the Review section show the checkout's review.
 fn parks_over(parked: Option<&str>, slug: &str, in_tab: bool) -> bool {
-    parked.is_none_or(shown_only) || !in_tab && !shown_only(slug)
+    !matches!(slug, review::CHANGES | review::UNCOMMITTED) && (parked.is_none_or(shown_only) || !in_tab && !shown_only(slug))
 }
 
 /// A ⌃ or ⌥ key over a note, design or terminal tab: the screen's, as over the thread.
@@ -836,6 +837,8 @@ mod tests {
         assert!(!parks_over(Some("worktree"), "files", true));
         assert!(parks_over(None, "files", true));
         assert!(parks_over(Some("picture"), "files", true));
+        // a Changes row's diff never comes back as the checkout's review
+        assert!(!parks_over(None, review::UNCOMMITTED, true));
         // the review beside the thread is the one to come back to
         assert!(parks_over(Some("worktree"), "pr-12", false));
     }

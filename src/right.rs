@@ -419,17 +419,8 @@ impl App {
             }
             Some(Row::Change(f, group)) => {
                 // The file's diff in a tab, read from mallee's core: the checkout's current review is left alone.
-                let (path, group) = (f.path.to_string_lossy().into_owned(), *group);
-                let files = panel.rows.iter().filter_map(|row| match row {
-                    Row::Change(f, g) if *g == group => Some(f.clone()),
-                    _ => None,
-                }).collect();
-                let slug = group.slug();
-                let r = review::Review::changes(panel.root.clone(), slug, Ok(files));
-                let (parked, shown) = (self.parked.take(), self.review.replace(r));
-                self.show_tab(tabs::Tab::Diff { path, slug: slug.into() });
-                park_review(&mut self.parked, parked);
-                park_review(&mut self.parked, shown);
+                let tab = tabs::Tab::Diff { path: f.path.to_string_lossy().into_owned(), slug: group.slug().into() };
+                self.show_tab(tab);
             }
             Some(Row::Note { file, .. }) => {
                 let file = file.clone();
