@@ -302,6 +302,12 @@ pub(in crate::relay) fn handle(
                 return Ok(Reply::Invalid);
             }
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql)?;
+            if tx
+                .query_row("SELECT EXISTS(SELECT 1 FROM archived_orgs WHERE org=?1)", [&org], |r| r.get::<_, bool>(0))
+                .map_err(sql)?
+            {
+                return Ok(Reply::Forbidden);
+            }
             prune(&tx, Some(&org), &actor_account, &actor_device).map_err(sql)?;
             let Some(me) = caller_device(&tx, origin, &org, &thread, binding)? else {
                 return Ok(Reply::Forbidden);
@@ -471,6 +477,12 @@ pub(in crate::relay) fn handle(
                 return Ok(Reply::Forbidden);
             }
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql)?;
+            if tx
+                .query_row("SELECT EXISTS(SELECT 1 FROM archived_orgs WHERE org=?1)", [&org], |r| r.get::<_, bool>(0))
+                .map_err(sql)?
+            {
+                return Ok(Reply::Forbidden);
+            }
             prune(&tx, Some(&org), &actor_account, &actor_device).map_err(sql)?;
             let Some(me) = caller_device(&tx, origin, &org, &thread, binding)? else {
                 return Ok(Reply::Forbidden);
@@ -530,6 +542,12 @@ pub(in crate::relay) fn handle(
                 return Ok(Reply::Invalid);
             }
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql)?;
+            if tx
+                .query_row("SELECT EXISTS(SELECT 1 FROM archived_orgs WHERE org=?1)", [&org], |r| r.get::<_, bool>(0))
+                .map_err(sql)?
+            {
+                return Ok(Reply::Forbidden);
+            }
             prune(&tx, Some(&org), &actor_account, &actor_device).map_err(sql)?;
             let Some(me) = caller_device(&tx, origin, &org, &thread, binding)? else {
                 return Ok(Reply::Forbidden);
@@ -614,6 +632,12 @@ pub(in crate::relay) fn handle(
                 return Ok(Reply::Invalid);
             }
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql)?;
+            if tx
+                .query_row("SELECT EXISTS(SELECT 1 FROM archived_orgs WHERE org=?1)", [&org], |r| r.get::<_, bool>(0))
+                .map_err(sql)?
+            {
+                return Ok(Reply::Forbidden);
+            }
             prune(&tx, Some(&org), &actor_account, &actor_device).map_err(sql)?;
             let Some(me) = caller_device(&tx, origin, &org, &thread, binding)? else {
                 return Ok(Reply::Forbidden);

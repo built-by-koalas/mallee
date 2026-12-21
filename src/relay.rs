@@ -16,6 +16,7 @@ mod envelope;
 mod keychain;
 mod keys;
 mod membership;
+mod ops;
 mod org;
 mod remote;
 mod roster;
@@ -57,6 +58,12 @@ mallee relay watch <log>          sync, then follow live posts, reconnecting wit
 mallee relay presence <log>       announce this device for 60 s and list who is here
 mallee relay remote add <name> <ssh-target> [--command <remote command>]   pin a relay reached over SSH
 mallee relay remote list   ·   remote remove <name>
+mallee relay ops backup <dest>    online SQLite snapshot into a new 0600 file
+mallee relay ops restore <src> [--into <dir>]   restore and verify into a fresh 0700 dir
+mallee relay ops export <org> <dest>   export one org's auditable metadata and ciphertext
+mallee relay ops delete account|org|thread <target> --confirm <target>   tombstone and scrub
+mallee relay ops migrate export|verify|import ...   signed read-only archive migration
+mallee relay ops stats            print server operational sizes and counts
 Use org/thread for <log>. Names start with a lowercase letter and use a-z, digits, - or _ (32 maximum).
 Event IDs use 1–128 visible ASCII characters without spaces. Add --stdio to org, group, thread or membership for a pipe.
 Without --stdio, connect to the local relay, or add --remote <name> for a pinned SSH relay. Passwords are prompted on the terminal.
@@ -407,7 +414,12 @@ fn open(root: &std::path::Path, name: &str, schema: &str) -> Result<Connection, 
             .map_err(|e| e.to_string())?;
         }
         tx.pragma_update(None, "user_version", SCHEMA).map_err(|e| e.to_string())?;
+        if server {
+            tx.execute_batch(ops::OPS_SCHEMA).map_err(|e| e.to_string())?;
+        }
         tx.commit().map_err(|e| e.to_string())?;
+    } else if name == "relay.db" {
+        ops::ensure_ops_tables(&mut db)?;
     }
     Ok(db)
 }
@@ -854,13 +866,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     let root = crate::data_dir();
     let args: Vec<_> = args.iter().map(String::as_str).collect();
-    if !matches!(args.first(), Some(&"read" | &"queue" | &"post" | &"checkpoint"))
+    if !matches!(args.first(), Some(&"read" | &"queue" | &"post" | &"checkpoint" | &"ops"))
         && args.ends_with(&["--stdio"])
         && (io::stdin().is_terminal() || io::stdout().is_terminal())
     {
         return Err("relay --stdio requires a private duplex pipe".into());
     }
     match args.as_slice() {
+        ["ops", rest @ ..] => ops::run(&root, rest),
         ["serve", "--stdio"] => {
             // An idle pipe blocks in read. Past its lifetime, and time to finish one slow write and drain
             // the queue, end the worker.
