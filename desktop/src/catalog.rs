@@ -11,7 +11,6 @@ pub use mallee::sub::State;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Day {
-    Pinned,
     Today,
     Yesterday,
     Earlier,
@@ -114,6 +113,11 @@ impl Thread {
         (!conv.file.as_os_str().is_empty()).then_some(conv)
     }
 
+    /// Working, waiting or holding the selection: never folded away under Earlier or Hidden.
+    pub fn stays(&self, selected: Option<&ThreadKey>) -> bool {
+        self.activity() >= State::Working || selected.is_some_and(|key| self.find(key).is_some())
+    }
+
     pub fn activity(&self) -> State {
         self.subs
             .iter()
@@ -155,13 +159,6 @@ impl Project {
             .unwrap_or(State::Idle)
     }
 
-    pub fn groups(&self, selected: Option<&ThreadKey>) -> (Vec<&Thread>, Vec<&Thread>) {
-        self.threads.iter().partition(|t| {
-            t.day != Day::Earlier
-                || t.activity() >= State::Working
-                || selected.is_some_and(|key| t.find(key).is_some())
-        })
-    }
 }
 
 pub struct Catalog {
@@ -181,8 +178,8 @@ struct Sources {
     home: String,
     panes: Vec<mux::Pane>,
     states: HashMap<String, State>,
-    pinned: Vec<String>,
-    archived: Vec<String>,
+    /// What you renamed threads to, by id.
+    names: Vec<(String, String)>,
 }
 
 impl Sources {
@@ -238,8 +235,7 @@ impl Sources {
                 home,
                 panes,
                 states,
-                pinned: kept::ids("pinned"),
-                archived: kept::ids("archived"),
+                names: kept::values("names"),
             },
         )
     }
@@ -303,7 +299,6 @@ impl Sources {
                 h.model.clone_from(&p.model);
             }
         }
-        heads.retain(|h| !self.archived.contains(&h.id));
         // Preserve the original cwd on the conversation for the reader.
         for head in &mut heads {
             if head.cwd != self.home
@@ -365,7 +360,6 @@ impl Catalog {
             home,
             panes,
             states,
-            pinned,
             ..
         } = sources;
         let mut projects: Vec<_> = roots
@@ -405,6 +399,10 @@ impl Catalog {
             branch: branch.to_owned(),
         };
         for mut h in heads {
+            // Your name for a thread wins over the agent's and the pane's.
+            if let Some((_, name)) = sources.names.iter().find(|(id, _)| *id == h.id) {
+                h.asked.clone_from(name);
+            }
             let pane = by_id.get(h.pane.as_str()).copied();
             let state = match states.get(&h.pane) {
                 Some(&state) => state,
@@ -424,9 +422,7 @@ impl Catalog {
             let date = Timestamp::from_second(h.conv.active)
                 .ok()
                 .map(|t| t.to_zoned(now.time_zone().clone()).date());
-            let day = if pinned.contains(&h.id) {
-                Day::Pinned
-            } else if date >= Some(now.date()) {
+            let day = if date >= Some(now.date()) {
                 Day::Today
             } else if date == now.date().yesterday().ok() {
                 Day::Yesterday
@@ -805,7 +801,7 @@ mod tests {
                 .iter()
                 .map(|p| (p.id.clone(), sub::state(p)))
                 .collect(),
-            pinned: vec!["pin".into()],
+            names: vec![("second".into(), "Your name".into())],
             ..Default::default()
         };
         let mut data = Catalog::group(
@@ -830,40 +826,37 @@ mod tests {
                 .map(|r| (r.head.id.as_str(), r.day))
                 .collect::<Vec<_>>(),
             [
-                ("pin", Day::Pinned),
                 ("first", Day::Today),
                 ("second", Day::Today),
                 ("parent", Day::Yesterday),
-                ("old", Day::Earlier)
+                ("old", Day::Earlier),
+                ("pin", Day::Earlier)
             ]
         );
+        assert_eq!(roots[1].title(), "Your name");
         assert_eq!(data.koala.subs[0].head.id, "helper");
         assert_eq!(data.koala.state, State::Waiting);
         assert_eq!(data.koala.subs[0].project, Some(1));
         assert!(data.projects[1].threads.is_empty());
-        assert_eq!(roots[3].subs[0].head.id, "child");
-        assert_eq!(roots[3].subs[0].subs[0].head.id, "grandchild");
-        assert_eq!(roots[3].state, State::Done);
-        assert_eq!(roots[3].activity(), State::Waiting);
+        assert_eq!(roots[2].subs[0].head.id, "child");
+        assert_eq!(roots[2].subs[0].subs[0].head.id, "grandchild");
+        assert_eq!(roots[2].state, State::Done);
+        assert_eq!(roots[2].activity(), State::Waiting);
         assert!(data.waiting);
         let project = &mut data.projects[0];
-        let parent = &mut project.threads[3];
+        let parent = &mut project.threads[2];
         parent.day = Day::Earlier;
         parent.state = State::Failed;
         assert_eq!(project.activity(), State::Waiting);
-        assert_eq!(project.groups(None).0.len(), 4);
-        project.threads[3].subs[0].subs[0].state = State::Done;
+        assert!(project.threads[2].stays(None));
+        project.threads[2].subs[0].subs[0].state = State::Done;
         assert_eq!(project.activity(), State::Failed);
-        project.threads[3].state = State::Done;
+        project.threads[2].state = State::Done;
         assert_eq!(project.activity(), State::Working);
-        project.threads[3].subs[0].state = State::Done;
-        assert_eq!(project.groups(None).0.len(), 3);
-        let selected = project.threads[3].subs[0].subs[0].key();
-        let (inline, earlier) = project.groups(Some(&selected));
-        assert_eq!(
-            inline.iter().map(|t| t.title()).collect::<Vec<_>>(),
-            ["pin", "first", "second", "parent"]
-        );
-        assert_eq!(earlier[0].title(), "old");
+        project.threads[2].subs[0].state = State::Done;
+        assert!(!project.threads[2].stays(None));
+        let selected = project.threads[2].subs[0].subs[0].key();
+        assert!(project.threads[2].stays(Some(&selected)));
+        assert!(!project.threads[3].stays(Some(&selected)));
     }
 }

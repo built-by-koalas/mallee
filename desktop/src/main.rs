@@ -93,6 +93,13 @@ struct Shell {
     sidebar_scroll: gpui::ScrollHandle,
     project_folded: bool,
     earlier: bool,
+    /// Hidden ›, threads hidden until they reply, unfolded.
+    hidden_open: bool,
+    folded_sections: HashSet<String>,
+    marks: sidebar::Marks,
+    menu: Option<sidebar::Menu>,
+    list_options: Option<sidebar::OptionsMenu>,
+    prompt: Option<sidebar::Prompt>,
     other_checkouts: bool,
     opened_at: i64,
     read: HashMap<ThreadKey, i64>,
@@ -148,6 +155,7 @@ impl Shell {
                             shell.selected = Some(thread.key());
                         }
                         shell.finished_since(&data);
+                        shell.marks = sidebar::Marks::read();
                         shell.data = Some(data);
                         shell.sync_inbox(cx);
                         shell.open_selected(cx);
@@ -162,6 +170,7 @@ impl Shell {
         .detach();
         Self {
             opened_at: mallee::session::now(),
+            marks: sidebar::Marks::read(),
             ..Default::default()
         }
     }
@@ -415,6 +424,7 @@ impl Render for Shell {
                     .child(self.status_bar(cx)),
             )
             .children(self.inbox.clone())
+            .children(self.sidebar_menus(cx))
             .children(self.palette.clone())
             .children(bars::resize_edges(window))
     }

@@ -1,0 +1,402 @@
+use super::*;
+use crate::{Catalog, catalog::Day};
+use gpui::{Modifiers, TestAppContext, VisualTestContext, size};
+use mallee::types::ConversationHead;
+use std::{
+    path::PathBuf,
+    sync::{Mutex, MutexGuard, OnceLock},
+};
+
+/// One private config and data folder for every test here, where `mallee::kept` writes its lists, taken
+/// by one test at a time: the list options are one file.
+fn private_home() -> (&'static PathBuf, MutexGuard<'static, ()>) {
+    static HOME: OnceLock<PathBuf> = OnceLock::new();
+    static ONE: Mutex<()> = Mutex::new(());
+    let home = HOME.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("mallee-sidebar-v4-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // SAFETY: set once, before any test here reads or writes a list.
+        unsafe {
+            std::env::set_var("XDG_CONFIG_HOME", dir.join("config"));
+            std::env::set_var("XDG_DATA_HOME", dir.join("data"));
+        }
+        dir
+    });
+    (home, ONE.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+fn thread(id: &str, title: &str, state: State, day: Day) -> Thread {
+    Thread {
+        head: ConversationHead {
+            id: id.into(),
+            pane: format!("%{id}"),
+            asked: title.into(),
+            agent: "codex".into(),
+            worktree: "atomic-save".into(),
+            ..Default::default()
+        },
+        pane: None,
+        state,
+        project: Some(0),
+        remote: None,
+        subs: vec![],
+        day,
+    }
+}
+
+fn shell(app: &mut TestAppContext, threads: Vec<Thread>, koala: Vec<Thread>) -> (gpui::Entity<Shell>, &mut VisualTestContext) {
+    app.set_global(Theme::dark());
+    let catalog = Catalog {
+        projects: vec![
+            Project { root: "/dev/null/mallee".into(), other_checkouts: vec![], threads },
+            Project {
+                root: "/dev/null/wazo".into(),
+                other_checkouts: vec![],
+                threads: vec![Thread { project: Some(1), ..thread("wazo-1", "Bench the notes index", State::Idle, Day::Today) }],
+            },
+        ],
+        koala: Thread { subs: koala, ..thread("", "koala", State::Idle, Day::Today) },
+        waiting: false,
+        unread: Default::default(),
+    };
+    let (view, cx) = app.add_window_view(|_, _| Shell { data: Some(catalog), marks: Marks::read(), ..Default::default() });
+    cx.update(|window, _| window.activate_window());
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    cx.run_until_parked();
+    (view, cx)
+}
+
+fn bounds(cx: &mut VisualTestContext, name: &'static str) -> Bounds<gpui::Pixels> {
+    cx.debug_bounds(name).unwrap_or_else(|| panic!("missing {name}"))
+}
+
+fn click(cx: &mut VisualTestContext, name: &'static str) {
+    let at = bounds(cx, name).center();
+    cx.simulate_click(at, Modifiers::default());
+    cx.run_until_parked();
+}
+
+fn right_click(cx: &mut VisualTestContext, name: &'static str) {
+    let at = bounds(cx, name).center();
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+    cx.run_until_parked();
+}
+
+fn hover(cx: &mut VisualTestContext, name: &'static str) {
+    let at = bounds(cx, name).center();
+    cx.simulate_mouse_move(at, None, Modifiers::default());
+    cx.run_until_parked();
+}
+
+#[test]
+fn every_root_has_one_home_and_a_hidden_one_returns_when_it_replies_or_asks() {
+    let mut threads = [
+        ("g-pin", Day::Earlier),
+        ("g-release", Day::Today),
+        ("g-phone", Day::Yesterday),
+        ("g-release-2", Day::Yesterday),
+        ("g-today", Day::Today),
+        ("g-yesterday", Day::Yesterday),
+        ("g-archived", Day::Today),
+        ("g-hidden", Day::Today),
+    ]
+    .map(|(id, day)| thread(id, id, State::Done, day));
+    threads[7].head.conv.active = 50;
+    let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+    let marks = Marks {
+        pinned: vec!["g-pin".into()],
+        archived: vec!["g-archived".into()],
+        sections: vec![pair("g-phone", "Phone"), pair("g-release", "Release 0.3"), pair("g-release-2", "Release 0.3")],
+        hidden: vec![pair("g-hidden", "50")],
+        ..Default::default()
+    };
+    let ids = |rows: &[Listed]| rows.iter().map(|l| l.thread.head.id.clone()).collect::<Vec<_>>();
+    fn listed(threads: &[Thread]) -> Vec<Listed<'_>> {
+        threads.iter().map(|thread| Listed { thread, project: None }).collect()
+    }
+    let g = marks.groups(listed(&threads));
+    assert_eq!(ids(&g.pinned), ["g-pin"]);
+    let sections: Vec<_> = g.sections.iter().map(|(n, rows)| (n.as_str(), ids(rows))).collect();
+    assert_eq!(sections, [("Phone", vec!["g-phone".to_owned()]), ("Release 0.3", vec!["g-release".into(), "g-release-2".into()])]);
+    assert_eq!(ids(&g.today), ["g-today"]);
+    assert_eq!(ids(&g.yesterday), ["g-yesterday"]);
+    // For good lives under Earlier, not Hidden.
+    assert_eq!(ids(&g.earlier), ["g-archived"]);
+    assert_eq!(ids(&g.hidden), ["g-hidden"]);
+    // A reply brings it back to its day; so does a question.
+    threads[7].head.conv.active = 51;
+    assert_eq!(ids(&marks.groups(listed(&threads)).today), ["g-today", "g-hidden"]);
+    threads[7].head.conv.active = 50;
+    threads[7].state = State::Waiting;
+    assert!(marks.groups(listed(&threads)).hidden.is_empty());
+}
+
+#[test]
+fn the_thread_menu_rings_its_row_and_pin_and_mute_change_the_row() {
+    let _home = private_home();
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(
+        &mut app,
+        vec![thread("m-1", "Rotate relay keys", State::Done, Day::Today), thread("m-2", "Ship the notes", State::Idle, Day::Today)],
+        vec![],
+    );
+    assert!(cx.debug_bounds("ring").is_none());
+    right_click(cx, "Rotate relay keys");
+    let ring = bounds(cx, "ring");
+    let row = bounds(cx, "Rotate relay keys");
+    assert!(ring.top() == row.top() && ring.left() > row.left());
+    let menu = bounds(cx, "thread-menu");
+    assert!(menu.left() >= row.left() && menu.top() >= row.top());
+    for item in ["menu-Rename…", "menu-Pin", "menu-Add to section", "menu-Mute", "menu-Hide", "menu-Copy", "menu-Delete…"] {
+        assert!(cx.debug_bounds(item).is_some(), "{item}");
+    }
+    assert!(cx.debug_bounds("menu-Stop").is_none());
+    click(cx, "menu-Pin");
+    assert!(cx.debug_bounds("thread-menu").is_none() && cx.debug_bounds("ring").is_none());
+    assert!(kept::ids("pinned").contains(&"m-1".to_owned()));
+    assert!(bounds(cx, "label-Pinned").bottom() <= bounds(cx, "Rotate relay keys").top());
+    assert!(bounds(cx, "Rotate relay keys").bottom() <= bounds(cx, "label-Today").top());
+    // Muted: no unread bold, a bell-slash at the row's right.
+    view.update(cx, |s, cx| {
+        s.data.as_mut().unwrap().projects[0].threads[0].head.conv.active = s.opened_at + 1;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("unread-Rotate relay keys").is_some());
+    right_click(cx, "Rotate relay keys");
+    cx.simulate_keystrokes("m");
+    cx.run_until_parked();
+    assert!(kept::ids("muted").contains(&"m-1".to_owned()));
+    assert!(cx.debug_bounds("unread-Rotate relay keys").is_none());
+    assert!(bounds(cx, "muted-Rotate relay keys").right() <= bounds(cx, "Rotate relay keys").right());
+    // Esc closes the menu without acting.
+    right_click(cx, "Rotate relay keys");
+    cx.simulate_keystrokes("escape");
+    assert!(view.read_with(cx, |s, _| s.menu.is_none()));
+    kept::set("pinned", "m-1", false).unwrap();
+    kept::set("muted", "m-1", false).unwrap();
+}
+
+#[test]
+fn a_new_section_is_named_in_place_folds_and_moves_by_hand() {
+    let _home = private_home();
+    let mut app = TestAppContext::single();
+    kept::set_value("sections", "s-3", Some("Release 0.3")).unwrap();
+    let (view, cx) = shell(
+        &mut app,
+        vec![
+            thread("s-1", "Rotate relay keys", State::Idle, Day::Today),
+            thread("s-2", "Start the phone app", State::Idle, Day::Today),
+            thread("s-3", "Ship the notes", State::Idle, Day::Today),
+        ],
+        vec![],
+    );
+    right_click(cx, "Rotate relay keys");
+    hover(cx, "menu-Add to section");
+    let submenu = bounds(cx, "submenu-section");
+    assert!(submenu.left() >= bounds(cx, "thread-menu").right() - px(8.));
+    assert!(cx.debug_bounds("menu-Release 0.3").is_some());
+    click(cx, "menu-New section…");
+    assert!(cx.debug_bounds("thread-menu").is_none());
+    assert!(cx.debug_bounds("naming").is_some());
+    cx.simulate_input("Phone");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |s, _| s.prompt.is_none()));
+    assert!(kept::values("sections").contains(&("s-1".into(), "Phone".into())));
+    // Sections as made: Release 0.3, then Phone; both above Today.
+    assert!(bounds(cx, "section-Release 0.3").top() < bounds(cx, "section-Phone").top());
+    assert!(bounds(cx, "Rotate relay keys").bottom() <= bounds(cx, "label-Today").top());
+    // Another thread joins it from the submenu, which ticks the section it is in.
+    right_click(cx, "Start the phone app");
+    hover(cx, "menu-Add to section");
+    click(cx, "menu-Phone");
+    assert!(kept::values("sections").contains(&("s-2".into(), "Phone".into())));
+    assert!(cx.debug_bounds("label-Today").is_none());
+    // Folding hides its quiet rows.
+    click(cx, "section-Phone");
+    assert!(cx.debug_bounds("Start the phone app").is_none());
+    click(cx, "section-Phone");
+    assert!(cx.debug_bounds("Start the phone app").is_some());
+    // Ordered by hand: Phone moves up above Release 0.3.
+    right_click(cx, "section-Phone");
+    click(cx, "menu-Move up");
+    assert!(bounds(cx, "section-Phone").top() < bounds(cx, "section-Release 0.3").top());
+    for id in ["s-1", "s-2", "s-3"] {
+        kept::set_value("sections", id, None).unwrap();
+    }
+}
+
+#[test]
+fn hide_until_it_replies_folds_the_row_under_hidden_refuses_a_waiting_thread_and_returns_it_unread() {
+    let _home = private_home();
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(
+        &mut app,
+        vec![
+            thread("h-1", "Try the old diff view", State::Done, Day::Today),
+            thread("h-2", "Start the phone app", State::Waiting, Day::Today),
+        ],
+        vec![],
+    );
+    right_click(cx, "Start the phone app");
+    hover(cx, "menu-Hide");
+    click(cx, "menu-Until it replies");
+    let note = view.read_with(cx, |s, _| s.menu.as_ref().and_then(|m| m.note.clone()));
+    assert_eq!(note.as_deref(), Some("It's waiting on you: answer or stop it first."));
+    assert!(!kept::values("hidden").iter().any(|(id, _)| id == "h-2"));
+    cx.simulate_keystrokes("escape");
+    view.update(cx, |s, _| s.read.insert(ThreadKey::Pane("%h-1".into()), 0));
+    right_click(cx, "Try the old diff view");
+    hover(cx, "menu-Hide");
+    click(cx, "menu-Until it replies");
+    assert!(cx.debug_bounds("Try the old diff view").is_none());
+    let hidden = bounds(cx, "Hidden");
+    assert!(hidden.top() >= bounds(cx, "Start the phone app").bottom());
+    click(cx, "Hidden");
+    let row = bounds(cx, "Try the old diff view");
+    assert!(row.top() >= hidden.bottom());
+    assert!(cx.debug_bounds("unread-Try the old diff view").is_none());
+    // The agent replies: back in Today, bold.
+    view.update(cx, |s, cx| {
+        s.data.as_mut().unwrap().projects[0].threads[0].head.conv.active += 1;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("Hidden").is_none());
+    assert!(bounds(cx, "unread-Try the old diff view").bottom() <= bounds(cx, "New thread").top());
+    kept::set_value("hidden", "h-1", None).unwrap();
+}
+
+#[test]
+fn list_options_open_beside_the_sidebar_and_group_none_lists_every_project() {
+    let _home = private_home();
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(&mut app, vec![thread("o-1", "Make saving atomic", State::Done, Day::Today)], vec![]);
+    let icon = bounds(cx, "list-options");
+    click(cx, "list-options");
+    let menu = bounds(cx, "options-menu");
+    assert!(menu.left() >= px(240.), "opens right of the sidebar");
+    assert!((menu.top() - icon.top()).abs() < px(20.), "at the icon's height");
+    for item in [
+        "menu-Last activity",
+        "menu-Started",
+        "menu-By project",
+        "menu-None",
+        "menu-Agent logo",
+        "menu-Worktree and machine",
+        "menu-Time of last activity",
+        "menu-Sub count when folded",
+        "menu-Mark all read",
+    ] {
+        assert!(cx.debug_bounds(item).is_some(), "{item}");
+    }
+    assert!(cx.debug_bounds("Bench the notes index").is_none());
+    click(cx, "menu-None");
+    assert!(!ListOptions::read().by_project);
+    assert!(cx.debug_bounds("mallee").is_none(), "no project rows");
+    let a = bounds(cx, "Make saving atomic");
+    let b = bounds(cx, "Bench the notes index");
+    assert_eq!(a.left(), b.left());
+    click(cx, "list-options");
+    click(cx, "menu-By project");
+    assert_eq!(ListOptions::read(), ListOptions::default());
+    // Show: the logo goes, and the worktree shows on every row.
+    click(cx, "list-options");
+    click(cx, "menu-Agent logo");
+    assert!(cx.debug_bounds("icon-codex").is_none());
+    click(cx, "list-options");
+    hover(cx, "menu-Worktree and machine");
+    click(cx, "menu-Every row");
+    assert_eq!(bounds(cx, "Make saving atomic").size.height, px(44.));
+    ListOptions::default().keep().unwrap();
+    // Mark all read.
+    view.update(cx, |s, cx| {
+        s.marks = Marks::read();
+        s.data.as_mut().unwrap().projects[0].threads[0].head.conv.active = s.opened_at + 1;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("unread-Make saving atomic").is_some());
+    click(cx, "list-options");
+    click(cx, "menu-Mark all read");
+    assert!(cx.debug_bounds("unread-Make saving atomic").is_none());
+}
+
+#[test]
+fn a_sub_has_the_short_menu_copies_its_name_and_renames_in_place() {
+    let _home = private_home();
+    let mut app = TestAppContext::single();
+    let mut sub = thread("r-2", "relay-tests", State::Done, Day::Today);
+    sub.head.cwd = "/dev/null/mallee.relay".into();
+    let (view, cx) = shell(&mut app, vec![thread("r-1", "Make saving atomic", State::Idle, Day::Today)], vec![sub]);
+    right_click(cx, "relay-tests");
+    for item in ["menu-Rename…", "menu-Copy", "menu-Stop", "menu-Delete…"] {
+        assert!(cx.debug_bounds(item).is_some(), "{item}");
+    }
+    for item in ["menu-Pin", "menu-Add to section", "menu-Hide", "menu-Mute"] {
+        assert!(cx.debug_bounds(item).is_none(), "{item}");
+    }
+    hover(cx, "menu-Copy");
+    click(cx, "menu-Name");
+    assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("koala › relay-tests"));
+    right_click(cx, "relay-tests");
+    hover(cx, "menu-Copy");
+    click(cx, "menu-Checkout path");
+    assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("/dev/null/mallee.relay"));
+    right_click(cx, "Make saving atomic");
+    cx.simulate_keystrokes("r");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("naming").is_some());
+    // The name comes in whole and selected: typing replaces it.
+    cx.simulate_input("Make saving writes");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(kept::values("names").contains(&("r-1".into(), "Make saving writes".into())));
+    assert!(cx.debug_bounds("Make saving writes").is_some());
+    view.read_with(cx, |s, _| assert!(s.prompt.is_none()));
+    kept::set_value("names", "r-1", None).unwrap();
+}
+
+#[test]
+fn delete_asks_first_naming_the_running_subs_it_stops_then_takes_the_thread_away() {
+    let (home, _one) = private_home();
+    let mut app = TestAppContext::single();
+    let file = home.join("d-1-transcript.jsonl");
+    std::fs::write(&file, "{}\n").unwrap();
+    let mut parent = thread("d-1", "Make saving atomic", State::Done, Day::Today);
+    parent.head.conv = mallee::readers::Conversation { id: "d-1".into(), agent: "codex", file: file.clone(), ..Default::default() };
+    parent.subs = vec![thread("d-2", "relay-docs", State::Idle, Day::Today)];
+    let (view, cx) = shell(&mut app, vec![parent], vec![]);
+    right_click(cx, "Make saving atomic");
+    click(cx, "menu-Delete…");
+    assert!(cx.debug_bounds("prompt").is_some());
+    click(cx, "prompt-Cancel");
+    assert!(cx.debug_bounds("Make saving atomic").is_some() && file.exists());
+    // A running sub is named before it is stopped.
+    view.update(cx, |s, cx| {
+        let sub = &mut s.data.as_mut().unwrap().projects[0].threads[0].subs[0];
+        sub.state = State::Working;
+        sub.pane = Some(std::sync::Arc::new(mallee::mux::Pane { id: "%d-2".into(), ..Default::default() }));
+        cx.notify();
+    });
+    right_click(cx, "Make saving atomic");
+    click(cx, "menu-Delete…");
+    let asked = view.read_with(cx, |s, _| match &s.prompt.as_ref().unwrap().ask {
+        menu::Ask::Delete(subs) => subs.clone(),
+        _ => vec![],
+    });
+    assert_eq!(asked, ["relay-docs"]);
+    assert!(cx.debug_bounds("prompt-stops").is_some());
+    // The sub's pane is this test's own, with nothing to stop.
+    view.update(cx, |s, cx| {
+        s.data.as_mut().unwrap().projects[0].threads[0].subs[0].pane = None;
+        cx.notify();
+    });
+    click(cx, "prompt-Delete");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("Make saving atomic").is_none());
+    assert!(!file.exists());
+    assert!(home.join("data/mallee/deleted/codex/d-1-transcript.jsonl").exists());
+}

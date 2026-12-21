@@ -1,0 +1,914 @@
+//! The thread's right-click menu, a section's, the list options, and the asks they open: a name, or Delete.
+use super::Marks;
+use crate::{
+    Shell, Theme,
+    catalog::{State, Thread, ThreadKey},
+    compose::input::{Field, Input},
+};
+use gpui::{
+    ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, KeyDownEvent, MouseButton,
+    Pixels, Point, Role, Stateful, Window, anchored, deferred, div, point, prelude::*, px,
+};
+use mallee::kept::{self, Place, Sort};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Sub {
+    Section,
+    Hide,
+    Copy,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Target {
+    /// A thread, and whether it is a sub (its menu is shorter).
+    Thread(ThreadKey, bool),
+    /// A section's label.
+    Section(String),
+}
+
+pub(crate) struct Menu {
+    pub target: Target,
+    at: Point<Pixels>,
+    pub open: Option<Sub>,
+    /// Why the last choice was refused.
+    pub note: Option<String>,
+    focus: FocusHandle,
+}
+
+impl Menu {
+    pub fn ringed(&self, key: &ThreadKey) -> bool {
+        matches!(&self.target, Target::Thread(k, _) if k == key)
+    }
+}
+
+/// The list options menu, open beside the sidebar at its icon's height.
+pub(crate) struct OptionsMenu {
+    y: Pixels,
+    pub place_open: bool,
+    note: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Copied {
+    Title,
+    Name,
+    Path,
+    Resume,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Act {
+    Rename,
+    Pin(bool),
+    Open(Sub),
+    Section(String),
+    NewSection,
+    Mute(bool),
+    Until,
+    ForGood,
+    Copy(Copied),
+    Stop,
+    Delete,
+    /// A section moved before the one named.
+    Before(String, String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Opt {
+    Sort(Sort),
+    ByProject(bool),
+    Logo,
+    PlaceMenu,
+    Place(Place),
+    Time,
+    Subs,
+    MarkAllRead,
+}
+
+struct Item<A> {
+    label: String,
+    hint: &'static str,
+    act: A,
+    check: bool,
+    more: bool,
+    enabled: bool,
+}
+
+fn item<A>(label: impl Into<String>, hint: &'static str, act: A) -> Option<Item<A>> {
+    Some(Item { label: label.into(), hint, act, check: false, more: false, enabled: true })
+}
+
+const ITEM: f32 = 22.;
+const RULE: f32 = 9.;
+const PAD: f32 = 5.;
+
+fn panel(id: &'static str, width: f32, t: &Theme) -> Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .role(Role::Menu)
+        .occlude()
+        .w(px(width))
+        .p(px(PAD))
+        .flex()
+        .flex_col()
+        .rounded(px(8.))
+        .shadow_lg()
+        .bg(t.pop)
+        .border_1()
+        .border_color(t.line2)
+        .text_size(px(13.))
+        .line_height(px(17.))
+        .text_color(t.t1)
+}
+
+fn rule(t: &Theme) -> Div {
+    div().flex_none().h(px(1.)).mx(px(5.)).my(px(4.)).bg(t.line)
+}
+
+fn caption(text: &'static str, t: &Theme) -> Div {
+    div()
+        .flex_none()
+        .h(px(ITEM))
+        .pl(px(26.))
+        .pt(px(4.))
+        .text_size(px(11.5))
+        .text_color(t.t3)
+        .child(text)
+}
+
+/// Rows of a menu; a submenu, when given, opens beside the row whose act it belongs to.
+fn rows<A: Clone + PartialEq + 'static>(
+    mut menu: Stateful<Div>,
+    items: Vec<Option<Item<A>>>,
+    checks: bool,
+    beside: Option<(A, f32, Stateful<Div>)>,
+    t: &Theme,
+    go: impl Fn(&A, bool, &mut Window, &mut gpui::App) + Clone + 'static,
+) -> Stateful<Div> {
+    let mut y = PAD;
+    let mut beside = beside;
+    for it in items {
+        let Some(it) = it else {
+            menu = menu.child(rule(t));
+            y += RULE;
+            continue;
+        };
+        let (hover, sel) = (t.sel, t.sel);
+        let open = beside.as_ref().is_some_and(|(a, _, _)| *a == it.act);
+        let label = it.label.clone();
+        let (click, over) = (go.clone(), go.clone());
+        let (act, act2) = (it.act.clone(), it.act.clone());
+        let more = it.more;
+        menu = menu.child(
+            div()
+                .id(gpui::SharedString::from(format!("menu-{label}")))
+                .debug_selector(move || format!("menu-{label}"))
+                .role(Role::MenuItem)
+                .aria_label(it.label.clone())
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(px(ITEM))
+                .px(px(10.))
+                .gap(px(6.))
+                .rounded(px(4.))
+                .when(!it.enabled, |r| r.text_color(t.t3))
+                .when(it.enabled, |r| {
+                    r.cursor_pointer()
+                        .hover(move |s| s.bg(hover))
+                        .on_click(move |_, window, cx| click(&act, false, window, cx))
+                        .on_hover(move |&on, window, cx| {
+                            if on {
+                                over(&act2, true, window, cx)
+                            }
+                        })
+                })
+                .when(open, |r| r.bg(sel))
+                .when(checks, |r| {
+                    r.pl(px(6.)).child(
+                        div().flex_none().w(px(14.)).text_size(px(12.)).child(if it.check { "✓" } else { "" }),
+                    )
+                })
+                .child(div().flex_1().min_w_0().truncate().child(it.label))
+                .when(!it.hint.is_empty(), |r| {
+                    r.child(div().flex_none().text_size(px(12.)).text_color(t.t3).child(it.hint))
+                })
+                .when(more, |r| r.child(icon!("chev", t.t3).size(px(11.)))),
+        );
+        if open && let Some((_, width, sub)) = beside.take() {
+            menu = menu.child(div().absolute().left(px(width - 4.)).top(px(y - PAD)).child(sub));
+        }
+        y += ITEM;
+    }
+    menu
+}
+
+/// A name typed for a thread or a new section; Enter keeps it, Esc lets it go.
+pub(crate) struct Naming {
+    input: Input,
+    focus: FocusHandle,
+    placeholder: &'static str,
+}
+
+pub(crate) enum Named {
+    Done(String),
+    Dismiss,
+}
+
+impl EventEmitter<Named> for Naming {}
+
+impl Field for Naming {
+    fn input(&self) -> &Input {
+        &self.input
+    }
+    fn input_mut(&mut self) -> &mut Input {
+        &mut self.input
+    }
+    fn field_focus(&self) -> &FocusHandle {
+        &self.focus
+    }
+    fn edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = &mut self.input.buf.text;
+        if text.contains(['\n', '\r', '\t']) {
+            *text = text.replace(['\n', '\r', '\t'], " ");
+        }
+        window.notify_text_input_changed(&self.focus);
+        cx.notify();
+    }
+}
+
+impl Naming {
+    fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.input.marked.is_some() {
+            return;
+        }
+        match e.keystroke.key.as_str() {
+            "escape" => cx.emit(Named::Dismiss),
+            "enter" => cx.emit(Named::Done(self.input.buf.text.trim().to_owned())),
+            _ if self.input.edit(e, cx) => self.edited(window, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+}
+
+impl Render for Naming {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.global::<Theme>();
+        self.bind_field(
+            self.field(self.placeholder.into(), 18., t, cx).whitespace_nowrap().overflow_hidden(),
+            cx,
+        )
+        .id("naming")
+        .debug_selector(|| "naming".into())
+        .role(Role::TextInput)
+        .aria_value(self.input.buf.text.clone())
+        .px(px(8.))
+        .py(px(4.))
+        .rounded(px(5.))
+        .border_1()
+        .border_color(t.tint)
+        .on_key_down(cx.listener(Self::key_down))
+    }
+}
+
+pub(crate) enum Ask {
+    Rename,
+    NewSection,
+    /// Delete…, saying which running subs it stops.
+    Delete(Vec<String>),
+}
+
+pub(crate) struct Prompt {
+    pub key: ThreadKey,
+    at: Point<Pixels>,
+    pub ask: Ask,
+    field: Option<Entity<Naming>>,
+    pub note: Option<String>,
+}
+
+/// Every thread on a thread's way down, from its root.
+fn path<'a>(t: &'a Thread, key: &ThreadKey, out: &mut Vec<&'a Thread>) -> bool {
+    out.push(t);
+    if t.key() == *key || t.subs.iter().any(|s| path(s, key, out)) {
+        return true;
+    }
+    out.pop();
+    false
+}
+
+fn running(t: &Thread, out: &mut Vec<(String, std::sync::Arc<mallee::mux::Pane>)>, marks: &Marks) {
+    for sub in &t.subs {
+        if let Some(pane) = sub.pane.clone().filter(|_| sub.state >= State::Working) {
+            out.push((marks.name(sub).to_owned(), pane));
+        }
+        running(sub, out, marks);
+    }
+}
+
+fn remove(threads: &mut Vec<Thread>, key: &ThreadKey) {
+    threads.retain(|t| t.key() != *key);
+    for t in threads {
+        remove(&mut t.subs, key);
+    }
+}
+
+impl Shell {
+    /// The thread's path from its root (koala's tree included), and the project whose list holds it.
+    fn locate(&self, key: &ThreadKey) -> Option<(Vec<&Thread>, Option<usize>)> {
+        let data = self.data.as_ref()?;
+        let mut out = vec![];
+        if path(&data.koala, key, &mut out) {
+            let project = out.last()?.project;
+            return Some((out, project));
+        }
+        data.projects.iter().enumerate().find_map(|(i, p)| {
+            let mut out = vec![];
+            p.threads.iter().any(|t| path(t, key, &mut out)).then_some((out, Some(i)))
+        })
+    }
+
+    /// The sections of a project's threads, in their order.
+    fn sections_in(&self, project: Option<usize>) -> Vec<String> {
+        let Some(p) = project.and_then(|i| self.data.as_ref()?.projects.get(i)) else { return vec![] };
+        let mut names: Vec<String> = vec![];
+        for (id, name) in &self.marks.sections {
+            if !names.contains(name) && p.threads.iter().any(|t| t.head.id == *id) {
+                names.push(name.clone());
+            }
+        }
+        names
+    }
+
+    fn close_menus(&mut self, cx: &mut Context<Self>) {
+        (self.menu, self.list_options, self.prompt) = (None, None, None);
+        cx.notify();
+    }
+
+    pub(crate) fn open_menu(&mut self, key: ThreadKey, sub: bool, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_menus(cx);
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        self.menu = Some(Menu { target: Target::Thread(key, sub), at, open: None, note: None, focus });
+    }
+
+    pub(crate) fn open_section_menu(&mut self, name: String, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_menus(cx);
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        self.menu = Some(Menu { target: Target::Section(name), at, open: None, note: None, focus });
+    }
+
+    pub(crate) fn toggle_list_options(&mut self, y: Pixels, cx: &mut Context<Self>) {
+        let open = self.list_options.is_none();
+        self.close_menus(cx);
+        if open {
+            self.list_options = Some(OptionsMenu { y, place_open: false, note: None });
+        }
+    }
+
+    fn marks_changed(&mut self, done: Result<(), String>, cx: &mut Context<Self>) {
+        self.marks = Marks::read();
+        match done {
+            Ok(()) => self.close_menus(cx),
+            Err(e) => {
+                if let Some(m) = &mut self.menu {
+                    m.note = Some(e);
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = &self.menu else { return };
+        let key = match &menu.target {
+            Target::Thread(key, _) => key.clone(),
+            Target::Section(_) => {
+                if let Act::Before(moving, before) = act {
+                    let done = kept::move_before("sections", &moving, &before).map(drop);
+                    self.marks_changed(done, cx);
+                }
+                return;
+            }
+        };
+        let at = menu.at;
+        let Some((path, project)) = self.locate(&key) else { return self.close_menus(cx) };
+        let t = *path.last().unwrap();
+        let id = t.head.id.clone();
+        let done = match act {
+            Act::Open(sub) => {
+                if let Some(m) = &mut self.menu {
+                    (m.open, m.note) = (Some(sub), None);
+                }
+                return cx.notify();
+            }
+            Act::Pin(on) => kept::set("pinned", &id, on).map(drop),
+            Act::Mute(on) => kept::set("muted", &id, on).map(drop),
+            Act::Section(name) => {
+                let on = self.marks.section(t) != Some(name.as_str());
+                kept::set_value("sections", &id, on.then_some(name.as_str())).map(drop)
+            }
+            Act::Until => kept::hide(&id, t.head.conv.active, t.activity() == State::Waiting),
+            Act::ForGood => kept::set("archived", &id, true).map(drop),
+            Act::Copy(what) => {
+                let text = match what {
+                    Copied::Title => self.marks.name(t).to_owned(),
+                    Copied::Name => {
+                        let koala = self.data.as_ref().is_some_and(|d| std::ptr::eq(path[0], &d.koala));
+                        path.iter()
+                            .enumerate()
+                            .map(|(i, p)| if koala && i == 0 { "koala" } else { self.marks.name(p) })
+                            .collect::<Vec<_>>()
+                            .join(" › ")
+                    }
+                    Copied::Path => match &t.remote {
+                        Some(r) => mallee::remote::place(r.host(), &t.head.cwd),
+                        None => t.head.cwd.clone(),
+                    },
+                    Copied::Resume => resume(t),
+                };
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                Ok(())
+            }
+            Act::Stop => {
+                let root = self.project_root(project);
+                if let Some(pane) = t.pane.clone() {
+                    cx.background_spawn(async move { mallee::sub::end(&root, &pane) }).detach();
+                }
+                Ok(())
+            }
+            Act::Rename | Act::NewSection => {
+                let rename = act == Act::Rename;
+                let text = if rename { self.marks.name(t).to_owned() } else { String::new() };
+                let placeholder = if rename { "Thread name" } else { "Section name" };
+                let field = cx.new(|cx| {
+                    let mut input = Input::default();
+                    input.buf.at = text.chars().count();
+                    input.buf.text = text;
+                    Naming { input, focus: cx.focus_handle(), placeholder }
+                });
+                cx.subscribe_in(&field, window, |shell, _, e: &Named, window, cx| match e {
+                    Named::Dismiss => shell.close_menus(cx),
+                    Named::Done(name) => shell.named(name.clone(), window, cx),
+                })
+                .detach();
+                window.focus(&field.read(cx).focus.clone(), cx);
+                let ask = if rename { Ask::Rename } else { Ask::NewSection };
+                self.menu = None;
+                self.prompt = Some(Prompt { key, at, ask, field: Some(field), note: None });
+                return cx.notify();
+            }
+            Act::Delete => {
+                if t.conversation().is_none() {
+                    Err("It has no transcript to delete yet.".into())
+                } else if t.pane.is_some() && t.state >= State::Working {
+                    Err("Its agent is running: stop it first.".into())
+                } else {
+                    let mut subs = vec![];
+                    running(t, &mut subs, &self.marks);
+                    let names = subs.into_iter().map(|(n, _)| n).collect();
+                    self.menu = None;
+                    self.prompt = Some(Prompt { key, at, ask: Ask::Delete(names), field: None, note: None });
+                    return cx.notify();
+                }
+            }
+            Act::Before(..) => return,
+        };
+        self.marks_changed(done, cx);
+    }
+
+    fn project_root(&self, project: Option<usize>) -> String {
+        project
+            .and_then(|i| Some(self.data.as_ref()?.projects.get(i)?.root.clone()))
+            .unwrap_or_else(|| mallee::config_file("agent").to_string_lossy().into_owned())
+    }
+
+    fn named(&mut self, name: String, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(prompt) = &self.prompt else { return };
+        let key = prompt.key.clone();
+        let Some((path, _)) = self.locate(&key) else { return self.close_menus(cx) };
+        let id = path.last().unwrap().head.id.clone();
+        let done = match prompt.ask {
+            Ask::Rename => kept::set_value("names", &id, Some(&name)).map(drop),
+            Ask::NewSection if name.is_empty() => Ok(()),
+            Ask::NewSection => kept::set_value("sections", &id, Some(&name)).map(drop),
+            Ask::Delete(_) => return,
+        };
+        self.marks = Marks::read();
+        match done {
+            Ok(()) => self.close_menus(cx),
+            Err(e) => {
+                if let Some(p) = &mut self.prompt {
+                    p.note = Some(e);
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    /// Delete… confirmed: its running subs stopped, then its transcript moved where it can be taken back from.
+    pub(crate) fn delete(&mut self, cx: &mut Context<Self>) {
+        let Some(prompt) = &mut self.prompt else { return };
+        let key = prompt.key.clone();
+        prompt.note = Some("Deleting…".into());
+        let Some((path, project)) = self.locate(&key) else { return self.close_menus(cx) };
+        let t = *path.last().unwrap();
+        let mut subs = vec![];
+        running(t, &mut subs, &self.marks);
+        let conv = t.head.conv.clone();
+        let root = self.project_root(project);
+        let done = cx.background_spawn(async move {
+            for (_, pane) in subs {
+                mallee::sub::end(&root, &pane);
+            }
+            mallee::kept::delete(&conv)
+        });
+        cx.spawn(async move |this, cx| {
+            let done = done.await;
+            this.update(cx, |shell, cx| match done {
+                Ok(()) => {
+                    if let Some(data) = &mut shell.data {
+                        remove(&mut data.koala.subs, &key);
+                        for p in &mut data.projects {
+                            remove(&mut p.threads, &key);
+                        }
+                    }
+                    if shell.selected.as_ref().is_some_and(|s| *s == key || shell.locate(s).is_none()) {
+                        shell.selected = None;
+                        shell.open_selected(cx);
+                    }
+                    shell.close_menus(cx);
+                }
+                Err(e) => {
+                    if let Some(p) = &mut shell.prompt {
+                        p.note = Some(e);
+                    }
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn set_option(&mut self, opt: Opt, cx: &mut Context<Self>) {
+        let mut o = self.marks.options;
+        match opt {
+            Opt::PlaceMenu => {
+                if let Some(m) = &mut self.list_options {
+                    m.place_open = true;
+                }
+                return cx.notify();
+            }
+            Opt::MarkAllRead => return self.mark_all_read(cx),
+            Opt::Sort(sort) => o.sort = sort,
+            Opt::ByProject(on) => o.by_project = on,
+            Opt::Logo => o.logo = !o.logo,
+            Opt::Place(place) => o.place = place,
+            Opt::Time => o.time = !o.time,
+            Opt::Subs => o.sub_count = !o.sub_count,
+        }
+        match o.keep() {
+            Ok(()) => {
+                self.marks.options = o;
+                self.close_menus(cx);
+            }
+            Err(e) => {
+                if let Some(m) = &mut self.list_options {
+                    m.note = Some(e);
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn mark_all_read(&mut self, cx: &mut Context<Self>) {
+        let mut seen = vec![];
+        if let Some(data) = &self.data {
+            data.each(&mut |t| seen.push((t.key(), t.head.conv.active)));
+        }
+        for (key, active) in seen {
+            self.read.insert(key.clone(), active);
+            self.mark_read(&key, cx);
+        }
+        self.close_menus(cx);
+    }
+
+    fn thread_menu(&self, menu: &Menu, key: &ThreadKey, sub: bool, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        let t = cx.global::<Theme>();
+        let (path, project) = self.locate(key)?;
+        let thread = *path.last()?;
+        let marked = !thread.head.id.is_empty();
+        let disabled = |mut i: Option<Item<Act>>, on: bool| {
+            if let Some(i) = &mut i {
+                i.enabled = on;
+            }
+            i
+        };
+        let more = |mut i: Option<Item<Act>>| {
+            if let Some(i) = &mut i {
+                i.more = true;
+            }
+            i
+        };
+        let items = if sub {
+            vec![
+                disabled(item("Rename…", "r", Act::Rename), marked),
+                more(item("Copy", "c", Act::Open(Sub::Copy))),
+                disabled(item("Stop", "", Act::Stop), thread.pane.is_some()),
+                None,
+                item("Delete…", "d", Act::Delete),
+            ]
+        } else {
+            let pinned = self.marks.pinned(thread);
+            let muted = self.marks.muted(thread);
+            vec![
+                disabled(item("Rename…", "r", Act::Rename), marked),
+                disabled(item(if pinned { "Unpin" } else { "Pin" }, "p", Act::Pin(!pinned)), marked),
+                disabled(more(item("Add to section", "s", Act::Open(Sub::Section))), marked),
+                disabled(item(if muted { "Unmute" } else { "Mute" }, "m", Act::Mute(!muted)), marked),
+                disabled(more(item("Hide", "h", Act::Open(Sub::Hide))), marked),
+                more(item("Copy", "c", Act::Open(Sub::Copy))),
+                None,
+                item("Delete…", "d", Act::Delete),
+            ]
+        };
+        let beside = menu.open.map(|open| {
+            let (items, checks, width) = match open {
+                Sub::Section => {
+                    let current = self.marks.section(thread);
+                    let mut items: Vec<_> = self
+                        .sections_in(project)
+                        .into_iter()
+                        .map(|name| {
+                            let check = current == Some(name.as_str());
+                            Some(Item { check, ..item(name.clone(), "", Act::Section(name)).unwrap() })
+                        })
+                        .collect();
+                    if !items.is_empty() {
+                        items.push(None);
+                    }
+                    items.push(item("New section…", "", Act::NewSection));
+                    (items, true, 160.)
+                }
+                Sub::Hide => (vec![item("Until it replies", "", Act::Until), item("For good", "", Act::ForGood)], false, 160.),
+                Sub::Copy => {
+                    let resumable = thread.conversation().is_some();
+                    let items = vec![
+                        item("Title", "", Act::Copy(Copied::Title)),
+                        item("Name", "", Act::Copy(Copied::Name)),
+                        item("Checkout path", "", Act::Copy(Copied::Path)),
+                        disabled(item("Resume command", "", Act::Copy(Copied::Resume)), resumable),
+                    ];
+                    (items, false, 170.)
+                }
+            };
+            let id = match open {
+                Sub::Section => "submenu-section",
+                Sub::Hide => "submenu-hide",
+                Sub::Copy => "submenu-copy",
+            };
+            let go = self.goer(cx);
+            (Act::Open(open), 187., rows(panel(id, width, t), items, checks, None, t, go))
+        });
+        let go = self.goer(cx);
+        let mut menu_box = rows(panel("thread-menu", 187., t), items, false, beside, t, go);
+        if let Some(note) = &menu.note {
+            menu_box = menu_box.child(
+                div().flex_none().w_full().px(px(10.)).py(px(4.)).text_size(px(12.)).text_color(t.wait).child(note.clone()),
+            );
+        }
+        Some(menu_box)
+    }
+
+    /// What a click (or a hover, `over`) on a thread menu's row does.
+    fn goer(&self, cx: &Context<Self>) -> impl Fn(&Act, bool, &mut Window, &mut gpui::App) + Clone + 'static {
+        let shell = cx.entity().downgrade();
+        move |act: &Act, over: bool, window: &mut Window, cx: &mut gpui::App| {
+            let act = act.clone();
+            shell
+                .update(cx, |s, cx| match (&act, over) {
+                    (Act::Open(sub), true) => {
+                        if let Some(m) = &mut s.menu
+                            && m.open != Some(*sub)
+                        {
+                            m.open = Some(*sub);
+                            cx.notify();
+                        }
+                    }
+                    (_, true) => {}
+                    _ => s.act(act, window, cx),
+                })
+                .ok();
+        }
+    }
+
+    fn section_menu(&self, name: &str, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        let t = cx.global::<Theme>();
+        let project = self
+            .data
+            .as_ref()?
+            .projects
+            .iter()
+            .position(|p| p.threads.iter().any(|t| self.marks.section(t) == Some(name)));
+        let order = self.sections_in(project);
+        let at = order.iter().position(|n| n == name)?;
+        let (before, after) = (at.checked_sub(1).map(|i| &order[i]), order.get(at + 1));
+        let mut up = item("Move up", "", Act::Before(name.to_owned(), before.cloned().unwrap_or_default()));
+        // Down: the next section moves before this one.
+        let mut down = item("Move down", "", Act::Before(after.cloned().unwrap_or_default(), name.to_owned()));
+        if let Some(i) = &mut up {
+            i.enabled = before.is_some();
+        }
+        if let Some(i) = &mut down {
+            i.enabled = after.is_some();
+        }
+        let go = self.goer(cx);
+        Some(rows(panel("section-menu", 150., t), vec![up, down], false, None, t, go))
+    }
+
+    fn options_menu(&self, m: &OptionsMenu, cx: &Context<Self>) -> Stateful<Div> {
+        let t = cx.global::<Theme>();
+        let o = self.marks.options;
+        let check = |label: &str, on: bool, opt: Opt| Some(Item { check: on, ..item(label.to_owned(), "", opt).unwrap() });
+        let place = match o.place {
+            Place::Selected => "Selected row only",
+            Place::Every => "Every row",
+            Place::Never => "Never",
+        };
+        let shell = cx.entity().downgrade();
+        let go = move |opt: &Opt, over: bool, _: &mut Window, cx: &mut gpui::App| {
+            let opt = opt.clone();
+            shell
+                .update(cx, |s, cx| match (&opt, over) {
+                    (Opt::PlaceMenu, true) => s.set_option(Opt::PlaceMenu, cx),
+                    (_, true) => {}
+                    _ => s.set_option(opt, cx),
+                })
+                .ok();
+        };
+        let section = |menu: Stateful<Div>, title: &'static str, items: Vec<Option<Item<Opt>>>, beside| {
+            rows(menu.child(caption(title, t)), items, true, beside, t, go.clone())
+        };
+        let sort = vec![
+            check("Last activity", o.sort == Sort::Activity, Opt::Sort(Sort::Activity)),
+            check("Started", o.sort == Sort::Started, Opt::Sort(Sort::Started)),
+            // ponytail: no drag to order by hand yet, so Manual waits.
+            Some(Item { enabled: false, ..check("Manual", o.sort == Sort::Manual, Opt::Sort(Sort::Manual)).unwrap() }),
+        ];
+        let group = vec![
+            check("By project", o.by_project, Opt::ByProject(true)),
+            check("None", !o.by_project, Opt::ByProject(false)),
+        ];
+        let show = vec![
+            check("Agent logo", o.logo, Opt::Logo),
+            Some(Item { more: true, ..item("Worktree and machine", "", Opt::PlaceMenu).unwrap() }),
+            check("Time of last activity", o.time, Opt::Time),
+            check("Sub count when folded", o.sub_count, Opt::Subs),
+        ];
+        let places = m.place_open.then(|| {
+            let items = vec![
+                check("Selected row only", o.place == Place::Selected, Opt::Place(Place::Selected)),
+                check("Every row", o.place == Place::Every, Opt::Place(Place::Every)),
+                check("Never", o.place == Place::Never, Opt::Place(Place::Never)),
+            ];
+            (Opt::PlaceMenu, 326., rows(panel("submenu-place", 170., t), items, true, None, t, go.clone()))
+        });
+        let mut menu = panel("options-menu", 326., t);
+        menu = section(menu, "Sort", sort, None).child(rule(t));
+        menu = section(menu, "Group", group, None).child(rule(t));
+        // The submenu sits beside its row: rows() counts from the top of the rows it lays out.
+        let show_menu = rows(panel("show", 316., t).p_0().border_0().shadow_none().rounded_none(), show, true, places, t, go.clone());
+        menu = menu.child(caption("Show", t)).child(
+            show_menu
+                .child(div().absolute().right(px(84.)).top(px(PAD + ITEM)).h(px(ITEM)).flex().items_center().text_size(px(12.)).text_color(t.t3).child(place)),
+        );
+        menu = rows(menu.child(rule(t)), vec![item("Mark all read", "", Opt::MarkAllRead)], true, None, t, go);
+        if let Some(note) = &m.note {
+            menu = menu.child(div().px(px(10.)).text_size(px(12.)).text_color(t.delt).child(note.clone()));
+        }
+        menu
+    }
+
+    fn prompt_box(&self, p: &Prompt, cx: &Context<Self>) -> Stateful<Div> {
+        let t = cx.global::<Theme>();
+        let title = self.locate(&p.key).and_then(|(path, _)| Some(self.marks.name(path.last()?).to_owned())).unwrap_or_default();
+        let mut panel = panel("prompt", 260., t).p(px(10.)).gap(px(8.));
+        let button = |label: &'static str, t: &Theme| {
+            let hover = t.sel;
+            div()
+                .id(label)
+                .debug_selector(move || format!("prompt-{label}"))
+                .role(Role::Button)
+                .px(px(10.))
+                .py(px(3.))
+                .rounded(px(5.))
+                .bg(t.hov)
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .child(label)
+        };
+        panel = match &p.ask {
+            Ask::Rename | Ask::NewSection => {
+                let heading = if matches!(p.ask, Ask::Rename) { "Rename thread" } else { "New section" };
+                panel
+                    .child(div().text_size(px(12.)).text_color(t.t3).child(heading))
+                    .children(p.field.clone())
+                    .child(div().text_size(px(11.5)).text_color(t.t3).child("⏎ keep · Esc cancel"))
+            }
+            Ask::Delete(subs) => {
+                let stops = match subs.len() {
+                    0 => None,
+                    1 => Some(format!("Stops 1 running sub ({})", subs[0])),
+                    n => Some(format!("Stops {n} running subs ({})", subs.join(", "))),
+                };
+                panel
+                    .child(div().child(format!("Delete “{title}”?")))
+                    .children(stops.map(|s| div().debug_selector(|| "prompt-stops".into()).text_size(px(12.)).text_color(t.wait).child(s)))
+                    .child(div().text_size(px(12.)).text_color(t.t3).child("Its transcript is kept in ~/.local/share/mallee/deleted."))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(6.))
+                            .child(button("Cancel", t).on_click(cx.listener(|s, _, _, cx| s.close_menus(cx))))
+                            .child(button("Delete", t).text_color(t.delt).on_click(cx.listener(|s, _, _, cx| s.delete(cx)))),
+                    )
+            }
+        };
+        panel.children(p.note.clone().map(|n| div().text_size(px(12.)).text_color(t.wait).child(n)))
+    }
+
+    fn menu_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Menu { target: Target::Thread(_, sub), .. }) = &self.menu else {
+            if e.keystroke.key == "escape" {
+                self.close_menus(cx);
+            }
+            return;
+        };
+        let sub = *sub;
+        let act = match e.keystroke.key.as_str() {
+            "escape" => return self.close_menus(cx),
+            "r" => Act::Rename,
+            "c" => Act::Open(Sub::Copy),
+            "d" => Act::Delete,
+            "p" if !sub => {
+                let on = self.menu_thread().is_some_and(|t| !self.marks.pinned(t));
+                Act::Pin(on)
+            }
+            "m" if !sub => {
+                let on = self.menu_thread().is_some_and(|t| !self.marks.muted(t));
+                Act::Mute(on)
+            }
+            "s" if !sub => Act::Open(Sub::Section),
+            "h" if !sub => Act::Open(Sub::Hide),
+            _ => return,
+        };
+        cx.stop_propagation();
+        self.act(act, window, cx);
+    }
+
+    fn menu_thread(&self) -> Option<&Thread> {
+        let Some(Menu { target: Target::Thread(key, _), .. }) = &self.menu else { return None };
+        self.locate(key)?.0.last().copied()
+    }
+
+    /// The open menu or ask over a scrim that takes the next click away from the window.
+    pub(crate) fn sidebar_menus(&self, cx: &Context<Self>) -> Option<Div> {
+        let (at, content, focus) = if let Some(m) = &self.menu {
+            let content = match &m.target {
+                Target::Thread(key, sub) => self.thread_menu(m, key, *sub, cx),
+                Target::Section(name) => self.section_menu(name, cx),
+            }?;
+            (m.at, content, Some(m.focus.clone()))
+        } else if let Some(m) = &self.list_options {
+            (point(px(246.), m.y - px(10.)), self.options_menu(m, cx), None)
+        } else {
+            let p = self.prompt.as_ref()?;
+            (p.at, self.prompt_box(p, cx), None)
+        };
+        let content = match focus {
+            Some(focus) => content.track_focus(&focus).on_key_down(cx.listener(Self::menu_key)),
+            None => content,
+        };
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .debug_selector(|| "menu-scrim".into())
+                .on_mouse_down(MouseButton::Left, cx.listener(|s, _, _, cx| s.close_menus(cx)))
+                .on_mouse_down(MouseButton::Right, cx.listener(|s, _, _, cx| s.close_menus(cx)))
+                .child(deferred(anchored().position(at).snap_to_window_with_margin(px(8.)).child(content))),
+        )
+    }
+}
+
+/// The line that resumes a thread here: into its folder, then its agent's own resume.
+fn resume(t: &Thread) -> String {
+    let words: Vec<String> = mallee::readers::resume(&t.head.conv).iter().map(|w| mallee::remote::quote(w)).collect();
+    format!("cd {} && {}", mallee::remote::quote(&t.head.cwd), words.join(" "))
+}
