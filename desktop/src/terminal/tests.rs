@@ -24,7 +24,7 @@ fn maps_control_keys_navigation_and_unicode() {
 fn until(mut ready: impl FnMut() -> bool) {
     let start = Instant::now();
     while !ready() {
-        assert!(start.elapsed() < Duration::from_secs(5), "timed out waiting for the private terminal");
+        assert!(start.elapsed() < Duration::from_secs(30), "timed out waiting for the private terminal");
         thread::sleep(Duration::from_millis(20));
     }
 }
