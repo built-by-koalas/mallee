@@ -600,7 +600,7 @@ pub fn project_checkouts(root: &str) -> Vec<(String, String)> {
 }
 
 /// Folders included in the project timeline, also used to read several projects in one pass.
-pub fn project_roots(root: &str) -> Vec<String> {
+fn project_roots(root: &str) -> Vec<String> {
     project_checkouts(root).into_iter().map(|(path, _)| path).collect()
 }
 
