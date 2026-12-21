@@ -16,6 +16,7 @@ mod keys;
 mod membership;
 mod org;
 mod roster;
+pub mod ui;
 pub use envelope::SignedCheckpoint;
 pub use membership::Membership;
 pub use roster::{Prompt, Roster, recover};
@@ -53,7 +54,8 @@ Use org/thread for <log>. Names start with a lowercase letter and use a-z, digit
 Event IDs use 1–128 visible ASCII characters without spaces. Add --stdio to org, group, thread or membership for a pipe.
 Without --stdio, connect to the local relay. Passwords are prompted on the terminal.
 Local signup and login can read a single password from a pipe with --password-stdin.
-Posts are end-to-end encrypted and signed per epoch; routing metadata and timing remain visible to the relay.";
+Posts are end-to-end encrypted and signed per epoch; routing metadata and timing remain visible to the relay.
+Offline views (no network; nothing is sent to an agent or terminal):";
 const VERSION: u8 = 8;
 const SCHEMA: i64 = 7;
 const MAX_BODY: usize = 64 * 1024;
@@ -573,7 +575,7 @@ fn serve(db: &mut Connection, input: &mut impl BufRead, out: &mut impl Write) ->
 
 pub fn run(args: &[String]) -> Result<(), String> {
     if args.is_empty() || args == ["help"] || args.iter().any(|s| matches!(s.as_str(), "-h" | "--help")) {
-        println!("{HELP}");
+        println!("{HELP}\n{}", ui::HELP);
         return Ok(());
     }
     let root = crate::data_dir();
@@ -605,6 +607,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         ["checkpoint", log] if *log != "verify" && !org::valid_log(log) => {
             Err(format!("invalid relay log ID\n{HELP}"))
         }
+        ["post", _, "--review", _]
+        | ["threads" | "view", ..]
+        | ["show" | "review" | "drafts" | "handoff", _, ..] => ui::run(&root, &args),
         ["queue", _, id] if !valid(id) => Err(format!("invalid relay event ID\n{HELP}")),
         ["post", log] | ["queue", log] => {
             let id = keychain::load_with_device(&root)?.post(&root, log, io::stdin().lock())?;
