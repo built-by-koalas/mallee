@@ -3649,9 +3649,18 @@ fn workspace(app: &App, width: u16) -> (u16, u16) {
     (left + margin, width.saturating_sub(margin * 2))
 }
 
+/// The rule between the thread and the terminal beside it: halfway, or where it was dragged.
+fn split_rule(app: &App, width: u16) -> Option<u16> {
+    if width < SPLIT_MIN || !app.split_terminal() || app.koala_welcome() { return None; }
+    let (x, w) = workspace(app, width);
+    let room = 34.min(w / 2);
+    Some(app.review_side.unwrap_or(x + w / 2).clamp(x + room, x + w - room))
+}
+
 pub fn column(app: &App, width: u16) -> (u16, u16) {
     let (x, most) = workspace(app, width);
     if app.koala_welcome() { return (x, most); }
+    let most = split_rule(app, width).map_or(most, |rule| rule.saturating_sub(x + 2));
     // the width said is the whole of it, the card's edges two columns out at each side included
     let w = if app.layout.width == 0 { most } else { app.layout.width.saturating_sub(4).min(most) };
     (x + if app.layout.centered { (most - w) / 2 } else { 0 }, w)
@@ -3668,7 +3677,8 @@ fn sidebar_prefix(app: &App) -> String {
 
 /// Whether the left sidebar is open with enough room beside the thread.
 pub fn left_open(app: &App, width: u16) -> bool {
-    app.left && !app.dash && width >= left_width(app, width) + 50 + if side_open(app, width) { side_w(app) } else { 0 }
+    let thread = if app.split_terminal() && width >= SPLIT_MIN { 86 } else { 50 };
+    app.left && !app.dash && width >= left_width(app, width) + thread + if side_open(app, width) { side_w(app) } else { 0 }
 }
 
 fn cell_prefix(span: &Span, mut left: usize) -> String {
@@ -5309,6 +5319,14 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
         if side { sidebar(app, frame); }
         return;
     }
+    // a terminal beside the thread, under the one tab line and over the one status line
+    if app.overlay == Overlay::None && let Some(rule) = split_rule(app, full.width) && let Some(tab) = app.split_tab().cloned() {
+        let y = toolbar_y + 1;
+        let area = Rect::new(rule + 2, y, (px + pw).saturating_sub(rule + 2), footer.saturating_sub(y + 1));
+        for y in area.y..area.bottom() { put(frame, rule, y, 1, Line::styled("│", branch())); }
+        hit(app, rule.saturating_sub(1), y, 2, area.height, Hit::Edge(crate::Edge::Review));
+        app.draw_terminal(frame, area, &tab);
+    }
     // the recap, opened under the mallee's line
     let opened = recap_panel(app, w);
     for (i, l) in opened.iter().enumerate() {
@@ -5408,6 +5426,7 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
         draw_chips(app, frame, queue, first_chip);
         field.draw(app, frame, input, first, gap, quiet);
     } else {
+        let (px, pw) = if split_rule(app, full.width).is_some() { (x, w) } else { (px, pw) };
         composer(app, frame, px, py, pw, n);
     }
     if app.scroll > 0 {
@@ -5427,7 +5446,7 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
         let edge = if editing && !menu.is_empty() { top.saturating_sub(1) } else { top };
         overlays(app, frame, px, edge, pw, &menu);
     }
-    let (cx, cw) = if editing { (x, w) } else { (px, pw) };
+    let (cx, cw) = if editing && split_rule(app, full.width).is_none() { (x, w) } else { (px, pw) };
     status(app, frame, cx, footer, cw, &menu);
     // last: the card wipes its rows whole
     if side {
