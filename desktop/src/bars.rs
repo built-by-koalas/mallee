@@ -5,7 +5,6 @@ use crate::{
 use gpui::{Context, Div, Hsla, Role, div, prelude::*, px, relative};
 
 use crate::tabs::Tab;
-use mallee::job::Status;
 use gpui::{MouseButton, Stateful, anchored, deferred};
 
 fn parent_path(parent: &Thread, selected: &Thread) -> Option<String> {
@@ -25,18 +24,6 @@ fn agent_label(agent: &str, model: &str) -> String {
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join(" · ")
-}
-
-/// A job's dot: running, finished or failed, as `mallee jobs` last said.
-fn job_colour(jobs: &[mallee::job::Job], cwd: Option<&str>, name: &str, t: &Theme) -> Hsla {
-    let job = jobs.iter().find(|j| {
-        j.run.name == name && cwd.is_some_and(|cwd| std::path::Path::new(cwd).starts_with(&j.run.wt))
-    });
-    match job.map(|j| &j.status) {
-        Some(Status::Running | Status::Ready) => t.tint,
-        Some(Status::Exited(0)) | None => t.t3,
-        Some(_) => t.fail,
-    }
 }
 
 fn top_strip(line: Hsla) -> Div {
@@ -207,14 +194,22 @@ impl Shell {
             .max_w(relative(1.))
             .child(match icon {
                 Some(icon) => icon.size(px(13.)).into_any_element(),
-                None => div()
-                    .size(px(6.))
-                    .rounded_full()
-                    .flex_none()
-                    .bg(job_colour(&self.jobs, self.checkout().map(|(_, cwd)| cwd), &label, t))
-                    .into_any_element(),
+                None => {
+                    // A job reads as its state: ● running · ✓ passed · ✕ failed, as `mallee jobs` last said.
+                    let job = self.job_row(&label, cx);
+                    div()
+                        .flex_none()
+                        .text_size(px(10.))
+                        .text_color(job.as_ref().map_or(t.t3, |j| j.color(t)))
+                        .child(job.as_ref().map_or("○", |j| j.symbol()))
+                        .into_any_element()
+                }
             })
-            .child(div().min_w_0().max_w(px(180.)).truncate().child(label))
+            .child(div().min_w_0().max_w(px(180.)).truncate().child(label.clone()))
+            .when_some(
+                matches!(tab, Tab::Job(_)).then(|| self.job_row(&label, cx)?.port).flatten(),
+                |d, port| d.child(div().ml(px(-2.)).flex_none().text_size(px(12.)).text_color(t.t3).child(format!(":{port}"))),
+            )
             .when(diff, |d| {
                 d.child(
                     div()
@@ -459,6 +454,7 @@ impl Shell {
                 .child(div().text_color(t.delt).child(format!("−{}", w.deleted)))
             })
             .child(div().flex_1())
+            .children(self.job_list.clone())
             .child(
                 if remote.is_some() {
                     icon!("server", t.t2)
@@ -542,33 +538,6 @@ fn status_uses_the_tui_model_name_and_skips_empty_parts() {
     assert_eq!(agent_label("", "openai/gpt-6.3"), "gpt-6.3");
     assert_eq!(agent_label("codex", ""), "codex");
     assert!(agent_label("", "").is_empty());
-}
-
-#[test]
-fn a_job_dot_follows_the_jobs_state_in_this_checkout() {
-    let t = Theme::dark();
-    let job = |wt: &str, status| mallee::job::Job {
-        run: mallee::job::Run {
-            id: "0123456789abcdef".into(),
-            name: "web".into(),
-            wt: wt.into(),
-            cwd: wt.into(),
-            owner: String::new(),
-            thread: None,
-            program: "npm run dev".into(),
-            head: String::new(),
-            branch: None,
-            started: 0,
-        },
-        session: String::new(),
-        pane: "%1".into(),
-        status,
-    };
-    let colour = |jobs: &[_]| job_colour(jobs, Some("/repo/app"), "web", &t);
-    assert_eq!(colour(&[job("/repo", Status::Ready)]), t.tint);
-    assert_eq!(colour(&[job("/repo", Status::Exited(0))]), t.t3);
-    assert_eq!(colour(&[job("/repo", Status::Exited(2))]), t.fail);
-    assert_eq!(colour(&[job("/other", Status::Exited(2))]), t.t3);
 }
 
 #[test]

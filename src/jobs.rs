@@ -91,6 +91,23 @@ fn find(wt: &str, name: &str) -> Result<Job, String> {
         .ok_or_else(|| format!("no job named {name} in {wt}"))
 }
 
+fn current(wt: &str, name: &str, run_id: Option<&str>) -> Result<Job, String> {
+    let job = find(wt, name)?;
+    if run_id.is_some_and(|id| id != job.run.id) {
+        return Err(format!("{name} was replaced. Check mallee jobs again"));
+    }
+    Ok(job)
+}
+
+/// Interrupt a checkout's job. A view of a particular run must pass its ID.
+pub fn stop(wt: &str, name: &str, run_id: Option<&str>) -> Result<(), String> {
+    let j = current(wt, name, run_id)?;
+    if !j.status.live() {
+        return Err(format!("{name} already ended"));
+    }
+    apply(&j, &format!("send-keys -t {} C-c", j.pane))
+}
+
 fn history(job: &Job) -> Result<Vec<Job>, String> {
     let snapshot = tmux::run(&["display-message", "-p", "-t", &job.pane, "#{@mallee_job}\t#{@mallee_history}"])?;
     let (tag, old) = snapshot.split_once('\t').ok_or("job no longer available")?;
@@ -358,21 +375,13 @@ pub fn run(args: &[String]) -> Result<i32, String> {
                     return list()?.into_iter().find(|j| j.run.name == name && &j.run.id == id)
                         .ok_or_else(|| format!("No matching run of {name}. Check mallee jobs --all --json"));
                 }
-                let job = find(&wt, name)?;
-                if run_id.as_ref().is_some_and(|id| *id != job.run.id) {
-                    return Err(format!("{name} was replaced. Check mallee jobs again"));
-                }
-                Ok::<_, String>(job)
+                current(&wt, name, run_id.as_deref())
             };
             let jobs = match action {
                 None => list()?.into_iter().filter(|j| all || j.run.wt == wt).collect(),
                 Some(Action::History { name }) => history(&target(&name)?)?,
                 Some(Action::Stop { name }) => {
-                    let j = target(&name)?;
-                    if !j.status.live() {
-                        return Err(format!("{name} already ended"));
-                    }
-                    apply(&j, &format!("send-keys -t {} C-c", j.pane))?;
+                    stop(&wt, &name, run_id.as_deref())?;
                     println!("sent Ctrl-C to {name}");
                     return Ok(0);
                 }

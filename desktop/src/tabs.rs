@@ -1,4 +1,4 @@
-use crate::{Shell, Theme, ThreadKey, ThreadView};
+use crate::{Shell, Theme, ThreadKey, ThreadView, terminal::TerminalView};
 use gpui::{Context, Div, Entity, EventEmitter, ScrollHandle, div, prelude::*, px};
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
@@ -12,8 +12,7 @@ pub(crate) enum Tab {
     Diff(PathBuf),
     /// An interactive shell, numbered so several can be open.
     Shell(u32),
-    /// A named job (`mallee run`) in this checkout. The terminals layer opens these.
-    #[allow(dead_code)]
+    /// A named job (`mallee run`) in this checkout, by its name; it shows the latest run.
     Job(String),
     /// A note by its name. The right sidebar's Notes opens these.
     Note(String),
@@ -59,6 +58,12 @@ pub(super) struct Tabs {
     layout: Option<(gpui::Pixels, bool)>,
     /// Open file and diff tabs keep reading their file, and their place, while another tab is shown.
     sources: HashMap<Tab, (String, Entity<source::Source>)>,
+    /// Open shells and job screens; a shell lives until its tab closes.
+    pub terminals: HashMap<Tab, Entity<TerminalView>>,
+    /// While `.1`, a terminal, is the active tab, `.0` is shown beside it (None is the thread).
+    pub split: Option<(Option<Tab>, Tab)>,
+    /// The tab shown before the active one (None is the thread), which a split puts beside it.
+    pub previous: Option<Tab>,
 }
 
 impl Tabs {
@@ -75,6 +80,9 @@ impl Tabs {
 
     fn activate(&mut self, index: usize) {
         if index <= self.other.len() {
+            if index != self.active {
+                self.previous = self.active.checked_sub(1).and_then(|i| self.other.get(i).cloned());
+            }
             self.active = index;
             if let Some(i) = self.overflow_index() {
                 self.scroll.scroll_to_item(i);
@@ -104,8 +112,17 @@ impl Tabs {
 
     fn close(&mut self) {
         if let Some(i) = self.overflow_index() {
-            self.sources.remove(&self.other.remove(i));
+            let tab = self.other.remove(i);
+            self.sources.remove(&tab);
+            self.terminals.remove(&tab);
+            if self.split.as_ref().is_some_and(|(with, of)| of == &tab || with.as_ref() == Some(&tab)) {
+                self.split = None;
+            }
             self.activate(self.active.min(self.other.len()));
+            let now = self.active.checked_sub(1).and_then(|i| self.other.get(i));
+            if self.previous.as_ref().is_some_and(|p| p == &tab || Some(p) == now) {
+                self.previous = None;
+            }
         }
     }
 }
@@ -129,8 +146,32 @@ impl Shell {
         data.each(&mut |t| {
             listed.insert(t.key());
         });
+        // A thread's key changes when its pane gets a transcript or its transcript moves on;
+        // its tabs, and the shells in them, follow it to the new key.
+        let mut moved = vec![];
+        for key in self.tabs.keys().filter(|k| !listed.contains(*k)) {
+            let same = |new: &ThreadKey| match (key, new) {
+                (ThreadKey::Transcript(id, _), ThreadKey::Transcript(new, _)) => id == new,
+                _ => false,
+            };
+            let mut found = None;
+            data.each(&mut |t| {
+                if found.is_none() && (same(&t.key()) || matches!(key, ThreadKey::Pane(p) if *p == t.head.pane)) {
+                    found = Some(t.key());
+                }
+            });
+            if let Some(new) = found.filter(|new| !self.tabs.contains_key(new)) {
+                moved.push((key.clone(), new));
+            }
+        }
+        for (old, new) in moved {
+            if let Some(tabs) = self.tabs.remove(&old) {
+                self.tabs.insert(new, tabs);
+            }
+        }
+        // ponytail: a shell whose thread is gone keeps running unseen until the app quits; list them if that piles up.
         let selected = self.selected.as_ref();
-        self.tabs.retain(|key, _| listed.contains(key) || Some(key) == selected);
+        self.tabs.retain(|key, tabs| listed.contains(key) || Some(key) == selected || !tabs.terminals.is_empty());
     }
 
     pub(super) fn current_tabs(&self) -> Option<&Tabs> {
@@ -165,6 +206,11 @@ impl Shell {
 
     fn tab_changed(&mut self, cx: &mut Context<Self>) {
         self.adding_tab = None;
+        // A terminal starts when its tab is shown, not when the window next draws.
+        if let Some(tab @ (Tab::Shell(_) | Tab::Job(_))) = self.active_tab().cloned() {
+            self.terminal(&tab, cx);
+        }
+        self.sync_terminals(cx);
         if self.active_tab().is_none()
             && let Some(doc) = &self.document
         {
@@ -176,16 +222,39 @@ impl Shell {
         cx.notify();
     }
 
-    pub(super) fn tab_content(&mut self, cx: &mut Context<Self>) -> Div {
+    /// The active tab, beside the tab shown before it while split.
+    pub(super) fn tab_content(&mut self, wide: bool, cx: &mut Context<Self>) -> Div {
+        let active = self.current_tabs().map_or(0, |t| t.active);
+        let beside = self.current_tabs().and_then(|t| {
+            let (with, of) = t.split.as_ref()?;
+            (Some(of) == self.active_tab()).then(|| with.as_ref().map_or(Some(0), |w| Some(t.other.iter().position(|o| o == w)? + 1)))?
+        });
+        let main = self.tab_pane(active, cx);
+        match beside {
+            Some(other) => {
+                let first = self.tab_pane(other, cx);
+                self.split_panes(first, main, wide, cx)
+            }
+            None => main,
+        }
+    }
+
+    /// One tab's content by its index in the strip; 0 is the thread.
+    fn tab_pane(&mut self, index: usize, cx: &mut Context<Self>) -> Div {
         let pane = div().flex_1().min_h_0().min_w_0();
-        if let Some(tab) = self.active_tab().cloned() {
-            if let Tab::File(path) | Tab::Diff(path) = &tab {
+        let message = |pane: Div, text: &'static str, cx: &Context<Self>| {
+            pane.pt(px(36.)).text_center().text_color(cx.global::<Theme>().t3).child(text)
+        };
+        let tab = index.checked_sub(1).and_then(|i| self.current_tabs()?.other.get(i).cloned());
+        let Some(tab) = tab else {
+            let empty = self.selected.is_some() && self.document.is_none();
+            let pane = pane.children(self.document.clone());
+            return if empty { message(pane, "No local transcript yet.", cx) } else { pane };
+        };
+        match &tab {
+            Tab::File(path) | Tab::Diff(path) => {
                 let Some(root) = self.checkout().map(|(_, root)| root.to_owned()) else {
-                    return pane
-                        .pt(px(36.))
-                        .text_center()
-                        .text_color(cx.global::<Theme>().t3)
-                        .child("No local checkout for this thread.");
+                    return message(pane, "No local checkout for this thread.", cx);
                 };
                 let Some(tabs) = self.selected.as_ref().and_then(|k| self.tabs.get_mut(k)) else {
                     return pane;
@@ -200,24 +269,20 @@ impl Shell {
                         source
                     }
                 };
-                return pane.child(source);
+                pane.child(source)
             }
-            return pane
+            Tab::Shell(_) | Tab::Job(_) => match self.terminal(&tab, cx) {
+                Some(view) => pane.flex().child(view),
+                None if matches!(tab, Tab::Job(_)) => message(pane, "This job has no run in this checkout.", cx),
+                None => message(pane, "No checkout to open a shell in.", cx),
+            },
+            Tab::Note(_) => pane
                 .flex()
                 .items_center()
                 .justify_center()
                 .text_color(cx.global::<Theme>().t3)
-                .child(tab.label());
+                .child(tab.label()),
         }
-        pane.children(self.document.clone()).when(
-            self.selected.is_some() && self.document.is_none(),
-            |d| {
-                d.pt(px(36.))
-                    .text_center()
-                    .text_color(cx.global::<Theme>().t3)
-                    .child("No local transcript yet.")
-            },
-        )
     }
 }
 
@@ -251,6 +316,21 @@ mod tests {
         assert_eq!(tabs.active, 1);
         tabs.close();
         assert_eq!(tabs.active, 0);
+    }
+
+    #[test]
+    fn a_split_and_the_tab_before_are_kept_by_tab_and_end_with_either() {
+        let mut tabs = Tabs::default();
+        let (a, b) = (Tab::Shell(1), Tab::Shell(2));
+        tabs.open(a.clone());
+        tabs.open(b.clone());
+        assert_eq!(tabs.previous, Some(a.clone()));
+        tabs.split = Some((tabs.previous.clone(), b.clone()));
+        tabs.activate(1);
+        tabs.close();
+        assert_eq!((tabs.split.clone(), tabs.previous.clone()), (None, None));
+        tabs.close();
+        assert_eq!((tabs.active, tabs.previous.clone()), (0, None));
     }
 
     #[test]

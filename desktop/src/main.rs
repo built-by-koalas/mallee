@@ -35,12 +35,14 @@ mod catalog;
 mod compose;
 mod icons;
 mod panel;
+mod jobs;
+mod terminal;
 mod sidebar;
 mod tabs;
 pub mod theme;
 mod thread;
 
-actions!(desktop, [Next, Previous, Close, Quit, TogglePanel]);
+actions!(desktop, [Next, Previous, Close, Quit, TogglePanel, ToggleShell]);
 
 #[derive(Default)]
 struct Shell {
@@ -54,8 +56,6 @@ struct Shell {
     adding_tab: Option<ThreadKey>,
     panel: Option<gpui::Entity<panel::Panel>>,
     tree: Option<Worktree>,
-    /// This machine's named jobs, read with the checkout while a job tab is open.
-    jobs: Vec<mallee::job::Job>,
     tree_read: Option<gpui::Task<()>>,
     folded: HashSet<ThreadKey>,
     sidebar_scroll: gpui::ScrollHandle,
@@ -67,6 +67,9 @@ struct Shell {
     /// Threads seen working that have finished since, until they are opened.
     finished: HashSet<ThreadKey>,
     hidden: bool,
+    job_list: Option<gpui::Entity<jobs::Jobs>>,
+    #[cfg(all(debug_assertions, feature = "proof"))]
+    proof_terminal_started: bool,
 }
 
 impl Shell {
@@ -202,6 +205,7 @@ impl Shell {
         if let Some(key) = self.selected.clone() {
             self.mark_read(&key, cx);
         }
+        self.bind_jobs(cx);
         cx.notify();
     }
 
@@ -276,19 +280,14 @@ impl Shell {
             self.tree = None;
             self.sync_panel(cx);
         }
-        let jobs = self
-            .current_tabs()
-            .is_some_and(|tabs| tabs.other.iter().any(|t| matches!(t, tabs::Tab::Job(_))));
         let read = cx.background_executor().spawn(async move {
             let tree = alone::checkout_status(&root, &cwd);
-            let jobs = jobs.then(mallee::jobs::list).and_then(Result::ok);
-            (root, cwd, tree, jobs)
+            (root, cwd, tree)
         });
         self.tree_read = Some(cx.spawn(async move |this, cx| {
-            let (root, cwd, tree, jobs) = read.await;
+            let (root, cwd, tree) = read.await;
             this.update(cx, |shell, cx| {
                 if shell.checkout() == Some((&root, &cwd)) {
-                    shell.jobs = jobs.unwrap_or_default();
                     shell.set_tree(tree, cx);
                 }
             })
@@ -298,6 +297,7 @@ impl Shell {
 
     fn set_tree(&mut self, tree: Option<Worktree>, cx: &mut Context<Self>) {
         self.tree = tree;
+        self.bind_jobs(cx);
         self.sync_panel(cx);
         #[cfg(all(debug_assertions, feature = "proof"))]
         if let Some(path) = std::env::var_os("MALLEE_DESKTOP_SHOT") {
@@ -325,6 +325,9 @@ impl Shell {
                     panel.update(cx, |p, cx| p.proof_section(&section, cx));
                 }
             }
+            if self.proof_terminal(cx) {
+                return cx.notify();
+            }
             // ponytail: polls until the thread and the panel have read, fine for a one-shot proof.
             let (doc, panel) = (self.document.clone(), self.panel.clone());
             cx.spawn(async move |_, cx| {
@@ -344,6 +347,8 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let wide = window.viewport_size().width >= px(1100.);
+        let content = self.tab_content(wide, cx);
         let theme = cx.global::<Theme>();
         div()
             .size_full()
@@ -355,6 +360,7 @@ impl Render for Shell {
             .on_action(cx.listener(|_, _: &Next, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &Previous, window, cx| window.focus_prev(cx)))
             .on_action(cx.listener(|shell, _: &TogglePanel, _, cx| shell.toggle_panel(cx)))
+            .on_action(cx.listener(|shell, _: &ToggleShell, _, cx| shell.toggle_shell(cx)))
             .when(!self.hidden, |root| root.child(self.sidebar(cx)))
             .child(
                 div()
@@ -365,7 +371,7 @@ impl Render for Shell {
                     .child(self.title_bar(window.viewport_size().width, cx))
                     .child(
                         div().flex().flex_1().min_h_0()
-                            .child(self.tab_content(cx))
+                            .child(content)
                             .children(self.panel.clone()),
                     )
                     .child(self.status_bar(cx)),
@@ -389,6 +395,23 @@ fn appearance(window: &mut Window, cx: &mut App) {
     window.refresh();
 }
 
+/// cmd-w: closes the active tab, else the window when its thread has no other tabs.
+fn close(cx: &mut App) {
+    // The window is still handling the key: updated once it is done.
+    let Some(window) = cx.active_window().and_then(|w| w.downcast::<Shell>()) else { return };
+    cx.defer(move |cx| {
+        window
+            .update(cx, |shell, window, cx| {
+                if shell.active_tab().is_some() {
+                    shell.close_tab(cx);
+                } else if shell.current_tabs().is_none_or(|t| t.other.is_empty()) {
+                    window.remove_window();
+                }
+            })
+            .ok();
+    });
+}
+
 fn main() {
     gpui_platform::application()
         .with_quit_mode(QuitMode::LastWindowClosed)
@@ -399,21 +422,10 @@ fn main() {
                 KeyBinding::new("cmd-w", Close, None),
                 KeyBinding::new("cmd-q", Quit, None),
                 KeyBinding::new("cmd-alt-b", TogglePanel, None),
+                KeyBinding::new("ctrl-`", ToggleShell, None),
             ]);
             cx.on_action(|_: &Quit, cx| cx.quit());
-            cx.on_action(|_: &Close, cx| {
-                if let Some(window) = cx.active_window().and_then(|w| w.downcast::<Shell>()) {
-                    window
-                        .update(cx, |shell, window, cx| {
-                            if shell.active_tab().is_some() {
-                                shell.close_tab(cx);
-                            } else if shell.current_tabs().is_none_or(|t| t.other.is_empty()) {
-                                window.remove_window();
-                            }
-                        })
-                        .ok();
-                }
-            });
+            cx.on_action(|_: &Close, cx| close(cx));
             let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
             cx.open_window(
                 WindowOptions {
@@ -659,6 +671,17 @@ fn sidebar_clicks_select_fold_and_restore() {
     click(cx, "sidebar-toggle");
     assert!(!view.read_with(cx, |s, _| s.hidden));
     assert!(koala.upgrade().is_some());
+    // cmd-w closes the open tab once the window has handled the key.
+    cx.update(|_, cx| {
+        cx.bind_keys([KeyBinding::new("cmd-w", Close, None)]);
+        cx.on_action(|_: &Close, cx| close(cx));
+    });
+    view.update(cx, |s, cx| s.open_tab(tabs::Tab::File("/dev/null".into()), cx));
+    assert!(view.read_with(cx, |s, _| s.active_tab().is_some()));
+    cx.update(|window, _| window.activate_window());
+    cx.simulate_keystrokes("cmd-w");
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |s, _| s.active_tab().is_none()));
     std::fs::remove_file(file).unwrap();
     std::fs::remove_file(copy).unwrap();
 }
