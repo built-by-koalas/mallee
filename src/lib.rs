@@ -19,6 +19,7 @@ pub mod branch;
 pub mod carry;
 pub mod compose;
 pub mod env;
+pub mod factory;
 pub mod handoff;
 pub mod hc;
 pub mod herdr;

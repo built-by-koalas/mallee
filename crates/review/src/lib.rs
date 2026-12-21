@@ -12,7 +12,7 @@ pub mod engine;
 
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// What the review said when it refused or failed: its message, and how to fix it when it says.
 #[derive(Debug, Clone, PartialEq)]
@@ -404,9 +404,11 @@ pub struct Pr {
 }
 
 /// What to open a review of.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Open {
     /// the working tree, against the review's base
+    #[default]
     Worktree,
     /// a range of commits (`main..HEAD`)
     Range(String),
