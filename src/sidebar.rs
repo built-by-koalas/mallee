@@ -377,8 +377,8 @@ impl App {
             spaces.insert(tmux::session(&w.path), (0, w.path.as_str()));
             if focus.is_none() && w.path != here {
                 let repo = projects[0].path.rsplit('/').next().unwrap_or(&projects[0].path);
-                let name = w.name.strip_prefix(&format!("{repo}.")).unwrap_or(&w.name);
-                let mut link = Row::new(Item::Checkout(w.path.clone()), w.label.as_deref().unwrap_or(name));
+                let name = checkout(w, self.layout.branches);
+                let mut link = Row::new(Item::Checkout(w.path.clone()), name.strip_prefix(&format!("{repo}.")).unwrap_or(name));
                 link.depth = 2;
                 projects[0].checkouts.push(link);
             }
