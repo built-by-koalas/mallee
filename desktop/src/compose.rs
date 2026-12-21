@@ -1,9 +1,11 @@
 //! The last row of a thread, including the staged answer to a live question.
+pub(crate) mod attach;
 pub(crate) mod delivery;
 pub(crate) mod input;
 pub(crate) mod stage;
 
 use crate::{Theme, Thread, ThreadView};
+use attach::{Attach, Attaching};
 use delivery::{Action, Live, Open};
 use gpui::{Context, Div, EventEmitter, FocusHandle, FollowMode, FontWeight, Role, Task, Window, div, prelude::*, px};
 use input::Input;
@@ -36,6 +38,9 @@ pub(crate) struct Compose {
     /// When this view first saw the current question or state, for agents without a transcript time.
     pub(crate) since: Option<i64>,
     pub(crate) notice: Option<(String, Task<()>)>,
+    pub(crate) attach: Attach,
+    /// What waits for the agent's turn to end (⌥⏎), sent one at a time as each turn ends.
+    pub(crate) queue: Vec<String>,
 }
 
 impl Compose {
@@ -60,6 +65,8 @@ impl Compose {
             sent: None,
             since: None,
             notice: None,
+            attach: Attach::default(),
+            queue: vec![],
         }
     }
 
@@ -93,7 +100,9 @@ impl Compose {
         self.sending
             || self.awaiting_advance.is_some()
             || !self.pending.is_empty()
+            || !self.queue.is_empty()
             || !self.draft.buf.text.is_empty()
+            || !self.draft.buf.attached.is_empty()
             || !self.words.buf.text.is_empty()
             || self.session.as_ref().is_some_and(|s| s.stopping.is_some())
     }
@@ -178,6 +187,7 @@ impl ThreadView {
         if !changed && live.state == c.state {
             return;
         }
+        let ended = c.state == State::Working && live.state != State::Working;
         c.state = live.state;
         c.since = Some(mallee::now());
         if let Some(s) = c.session.as_mut() {
@@ -212,6 +222,46 @@ impl ThreadView {
             }
         }
         cx.emit(StatusChanged);
+        self.update_tail(false, cx);
+        let c = &mut self.compose;
+        let asking = c.asking() || c.state == State::Waiting;
+        if ended
+            && !c.replaced
+            && !c.sending
+            && let Some(next) = mallee::session::next_queued(&mut c.queue, false, asking)
+        {
+            self.dispatch(Action::Say(next), None, cx);
+        }
+    }
+
+    /// ⌥⏎: while the agent works the draft waits for its turn to end; else it goes now.
+    pub(crate) fn queue_draft(&mut self, cx: &mut Context<Self>) {
+        let c = &mut self.compose;
+        if !c.working() || c.asking() || !c.editable() || c.draft.marked.is_some() {
+            return self.submit(cx);
+        }
+        if c.draft.buf.text.trim().is_empty() && c.draft.buf.attached.is_empty() {
+            return;
+        }
+        let words = self.take_draft();
+        self.compose.queue.push(words);
+        self.update_tail(true, cx);
+    }
+
+    /// The draft as its message, sent now or queued: what is attached, and the plan line it comments on, with it.
+    fn take_draft(&mut self) -> String {
+        let draft = std::mem::take(&mut self.compose.draft).buf;
+        let target = if draft.text.trim_start().starts_with('/') { None } else { self.plan.comment_target() };
+        let words = draft.sent();
+        let Some((file, line)) = target else { return words };
+        self.plan.picked = None;
+        mallee::session::plan_comment(&file, &line, &words)
+    }
+
+    pub(crate) fn unqueue(&mut self, i: usize, cx: &mut Context<Self>) {
+        if i < self.compose.queue.len() {
+            self.compose.queue.remove(i);
+        }
         self.update_tail(false, cx);
     }
 
@@ -309,23 +359,12 @@ impl ThreadView {
             };
             Action::Answer(Box::new(q.clone()), reply, c.stage.ticks.clone())
         } else {
-            let text = &c.draft.buf.text;
-            if !c.editable() || text.trim().is_empty() {
+            let draft = &c.draft.buf;
+            if !c.editable() || (draft.text.trim().is_empty() && draft.attached.is_empty()) {
                 return;
             }
-            if !text.trim_start().starts_with('/')
-                && let Some((file, line)) = self.plan.comment_target()
-            {
-                let words = text.clone();
-                self.plan.picked = None;
-                Action::Say(mallee::session::plan_comment(&file, &line, &words))
-            } else {
-                Action::Say(text.clone())
-            }
+            Action::Say(self.take_draft())
         };
-        if matches!(action, Action::Say(_)) {
-            self.compose.draft = Input::default();
-        }
         self.dispatch(action, None, cx);
     }
 
@@ -490,9 +529,52 @@ impl ThreadView {
                 div().text_color(t.t2).text_size(px(14.)).child("Check the pending question in the agent’s terminal."),
             );
         }
-        footer
-            .children(self.plan_comment_bar(t, cx))
-            .child(self.person().child(self.editor(&c.head.agent, t, cx)))
+        for (i, words) in c.queue.iter().enumerate() {
+            footer = footer.child(self.queued(i, words, t, cx));
+        }
+        let working = c.working();
+        footer.children(self.plan_comment_bar(t, cx)).child(
+            self.person()
+                .children(self.attached(t, cx))
+                .child(self.editor(&c.head.agent, t, cx))
+                .when(working, |d| {
+                    d.child(div().pt(px(6.)).text_size(px(12.)).text_color(t.t3).child("⏎ steers · ⌥⏎ queues for when it is done"))
+                })
+                .children(self.attach_menu(t, cx)),
+        )
+    }
+
+    /// A message queued for the end of the turn, with its ×.
+    fn queued(&self, i: usize, words: &str, t: &Theme, cx: &Context<Self>) -> Div {
+        let hover = t.hov;
+        self.person().pb(px(18.)).child(
+            div()
+                .debug_selector(move || format!("queued-{i}"))
+                .flex()
+                .items_start()
+                .gap(px(10.))
+                .text_color(t.t2)
+                .child(div().flex_1().min_w_0().child(self.plan_person_body(words, &[], t)))
+                .child(div().flex_none().pt(px(2.)).text_size(px(12.)).text_color(t.t3).child("Queued"))
+                .child(
+                    div()
+                        .id(("unqueue", i))
+                        .debug_selector(move || format!("unqueue-{i}"))
+                        .role(Role::Button)
+                        .aria_label("Remove from the queue")
+                        .flex_none()
+                        .mt(px(3.))
+                        .size(px(18.))
+                        .rounded(px(4.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover))
+                        .child(icon!("x", t.t3).size(px(10.)))
+                        .on_click(cx.listener(move |this, _, _, cx| this.unqueue(i, cx))),
+                ),
+        )
     }
 
     fn ask(&self, q: &Open, t: &Theme, cx: &Context<Self>) -> Div {
@@ -601,6 +683,18 @@ impl ThreadView {
                     })),
             ),
         )
+    }
+}
+
+impl Attaching for ThreadView {
+    fn attach(&self) -> &Attach {
+        &self.compose.attach
+    }
+    fn attach_mut(&mut self) -> &mut Attach {
+        &mut self.compose.attach
+    }
+    fn checkout(&self) -> std::path::PathBuf {
+        self.cwd.clone()
     }
 }
 

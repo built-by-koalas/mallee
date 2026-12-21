@@ -1,0 +1,222 @@
+use super::*;
+use crate::{Catalog, Project, State, Thread, catalog::Day};
+use gpui::{TestAppContext, VisualTestContext, size};
+use mallee::{agents::Model, compose::Attachment, mux, types::ConversationHead};
+use std::{env, fs, path::Path, process::Command, time::Duration};
+
+fn agent(name: &str, models: &[&str], efforts: &[&str]) -> AgentInfo {
+    AgentInfo {
+        name: name.into(),
+        models: models.iter().map(|m| Model { id: (*m).into(), label: String::new() }).collect(),
+        efforts: efforts.iter().map(|e| (*e).into()).collect(),
+        installed: true,
+        ..Default::default()
+    }
+}
+
+fn thread(pane: &str, title: &str, cwd: &str) -> Thread {
+    Thread {
+        head: ConversationHead {
+            pane: pane.into(),
+            asked: title.into(),
+            agent: "codex".into(),
+            cwd: cwd.into(),
+            ..Default::default()
+        },
+        pane: None,
+        state: State::Idle,
+        project: Some(0),
+        remote: None,
+        subs: vec![],
+        day: Day::Today,
+        started: 0,
+    }
+}
+
+fn shell<'a>(app: &'a mut TestAppContext, root: &str) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    app.set_global(Theme::dark());
+    app.update(|cx| {
+        cx.bind_keys(crate::bindings(cfg!(target_os = "macos")));
+        cx.on_action(crate::palette::open);
+    });
+    let catalog = Catalog {
+        projects: vec![Project { root: root.into(), other_checkouts: vec![], threads: vec![thread("%1", "Make saving atomic", root)] }],
+        koala: thread("%9", "", root),
+        waiting: false,
+        unread: Default::default(),
+    };
+    let agents = vec![agent("claude", &["opus"], &["high", "max"]), agent("codex", &["gpt-6.3"], &["high"]), AgentInfo {
+        installed: false,
+        ..agent("grok", &[], &[])
+    }];
+    let (view, cx) = app.add_window_view(|_, _| Shell {
+        data: Some(catalog),
+        selected: Some(ThreadKey::Pane("%1".into())),
+        agents: Some(Arc::new(agents)),
+        ..Default::default()
+    });
+    cx.update(|window, _| window.activate_window());
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    cx.run_until_parked();
+    (view, cx)
+}
+
+fn click(cx: &mut VisualTestContext, id: &'static str) {
+    let at = cx.debug_bounds(id).unwrap_or_else(|| panic!("missing {id}")).center();
+    cx.simulate_click(at, Default::default());
+    cx.run_until_parked();
+}
+
+fn new(view: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<NewThread> {
+    view.read_with(cx, |s, _| s.new_thread.clone().expect("new thread open"))
+}
+
+#[test]
+fn the_palette_and_the_sidebar_open_a_new_thread_and_the_picker_sets_agent_model_and_effort() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(&mut app, "/dev/null/mallee");
+    // ⌘⏎ in the palette: a new thread with what was typed, in the sidebar's project.
+    cx.simulate_keystrokes(crate::PALETTE_KEY);
+    cx.simulate_input("save");
+    cx.simulate_keystrokes("secondary-enter");
+    let n = new(&view, cx);
+    view.read_with(cx, |s, _| assert!(s.palette.is_none() && s.selected.is_none()));
+    n.read_with(cx, |v, _| {
+        assert_eq!(v.draft.buf.text, "save");
+        assert!(!v.koala);
+        assert_eq!(v.cwd, "/dev/null/mallee");
+    });
+    assert!(cx.debug_bounds("send-or-stop").is_none(), "the thread's status bar gives way to the picker");
+    // Typing goes to the new thread's composer.
+    cx.simulate_input(" it");
+    n.read_with(cx, |v, _| assert_eq!(v.draft.buf.text, "save it"));
+    // Agent, then model and effort from that agent's lists; another agent drops what it has not.
+    click(cx, "chip-agent");
+    assert!(cx.debug_bounds("option-grok").is_none(), "an agent not installed is not offered");
+    click(cx, "option-claude");
+    click(cx, "chip-model");
+    click(cx, "option-opus");
+    click(cx, "chip-effort");
+    click(cx, "option-Max");
+    n.read_with(cx, |v, _| assert_eq!((&*v.agent, &*v.model, &*v.effort, v.menu), ("claude", "opus", "max", None)));
+    click(cx, "chip-agent");
+    click(cx, "option-codex");
+    n.read_with(cx, |v, _| assert_eq!((&*v.agent, &*v.model, &*v.effort), ("codex", "", "")));
+    click(cx, "chip-effort");
+    click(cx, "option-High");
+    n.read_with(cx, |v, _| assert_eq!(v.effort, "high"));
+    // Selecting a thread leaves it; the sidebar's New thread row comes back to an empty one.
+    click(cx, "Make saving atomic");
+    view.read_with(cx, |s, _| assert!(s.new_thread.is_none() && s.selected.is_some()));
+    click(cx, "New thread");
+    let n = new(&view, cx);
+    n.read_with(cx, |v, _| assert!(v.draft.buf.text.is_empty() && !v.koala));
+    // Sending nothing starts nothing.
+    cx.simulate_keystrokes("enter");
+    n.read_with(cx, |v, _| assert!(v.starting.is_none() && v.notice.is_some()));
+    // New koala, from the palette.
+    cx.simulate_keystrokes(crate::PALETTE_KEY);
+    cx.simulate_input("new koala");
+    cx.simulate_keystrokes("enter");
+    new(&view, cx).read_with(cx, |v, _| assert!(v.koala));
+}
+
+#[test]
+fn at_opens_a_picker_under_the_composer_and_the_attachment_rides_on_the_message() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(&mut app, "/dev/null/mallee");
+    click(cx, "New thread");
+    let n = new(&view, cx);
+    n.update(cx, |v, _| {
+        v.attach.set_all(vec![
+            Attachment::Note { slug: "plan/app-parity".into(), title: "App parity".into() },
+            Attachment::Frame { design: "mac-simple".into(), frame: "new-agent".into() },
+            Attachment::Pr { number: 68, title: "Release 0.3.0".into() },
+        ])
+    });
+    cx.simulate_input("Match @");
+    assert!(cx.debug_bounds("attach-2").is_some(), "every attachment is offered");
+    cx.simulate_input("new");
+    assert!(cx.debug_bounds("attach-0").is_some() && cx.debug_bounds("attach-1").is_none());
+    cx.simulate_keystrokes("enter");
+    n.read_with(cx, |v, _| {
+        assert_eq!(v.draft.buf.text, "Match ");
+        assert_eq!(v.draft.buf.attached, [Attachment::Frame { design: "mac-simple".into(), frame: "new-agent".into() }]);
+        assert!(v.starting.is_none(), "enter took the row, it did not send");
+    });
+    assert!(cx.debug_bounds("attach-menu").is_none());
+    cx.simulate_input("@68");
+    click(cx, "attach-0");
+    cx.simulate_input("@plan");
+    cx.simulate_keystrokes("escape");
+    assert!(cx.debug_bounds("attach-menu").is_none());
+    click(cx, "unattach-0");
+    n.read_with(cx, |v, _| {
+        assert_eq!(v.draft.buf.attached, [Attachment::Pr { number: 68, title: "Release 0.3.0".into() }]);
+        assert_eq!(v.draft.buf.clone().sent(), "Match @plan\n\nAttached pull request #68: read it with `gh pr view 68`.");
+    });
+}
+
+// A fresh process: HOME, the agent search path and the mux socket are private (tests/compose.py).
+#[test]
+fn new_thread_starts_a_private_agent_with_the_picked_model_and_effort() {
+    let Some(root) = env::var_os("MALLEE_DESKTOP_FIXTURE") else {
+        let result = Command::new("python3")
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/compose.py"))
+            .arg(env::current_exe().unwrap())
+            .arg(std::thread::current().name().unwrap())
+            .status()
+            .unwrap();
+        assert!(result.success());
+        return;
+    };
+    let repo = Path::new(&root);
+    let home = repo.parent().unwrap().join("home");
+    assert_eq!(env::var_os("MALLEE_MUX_TMUX_SOCKET").unwrap(), home.join("private.sock"));
+    assert!(env::var_os("TMUX").is_none() && env::var_os("TMUX_PANE").is_none());
+    let before: Vec<String> = mux::all_panes().into_iter().map(|p| p.id).collect();
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(&mut app, &repo.to_string_lossy());
+    click(cx, "New thread");
+    let n = new(&view, cx);
+    cx.simulate_input("fix the save");
+    click(cx, "chip-agent");
+    click(cx, "option-claude");
+    click(cx, "chip-model");
+    click(cx, "option-opus");
+    click(cx, "chip-effort");
+    click(cx, "option-High");
+    // Nothing starts before the message is sent.
+    assert_eq!(mux::all_panes().len(), before.len());
+    cx.simulate_keystrokes("enter");
+    // The fake agent writes what it is told to a file named by its last argument: `--effort high`.
+    let said = repo.join("high");
+    for _ in 0..300 {
+        if fs::read(&said).is_ok_and(|b| b == b"fix the save\r") {
+            break;
+        }
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(fs::read(&said).unwrap(), b"fix the save\r");
+    let started = mux::all_panes().into_iter().find(|p| !before.contains(&p.id)).expect("a new pane");
+    assert_eq!(started.agent, "claude");
+    assert_eq!(fs::read_to_string(home.join("config/mallee/last")).unwrap(), "claude\nopus\n");
+    // The page stays until the sidebar lists the new agent, then its thread is selected.
+    view.read_with(cx, |s, _| assert_eq!(s.pending, Some(ThreadKey::Pane(started.id.clone()))));
+    assert!(view.read_with(cx, |s, _| s.new_thread.is_some()));
+    n.read_with(cx, |v, _| assert!(v.draft.buf.text.is_empty()));
+    view.update(cx, |s, cx| {
+        let mut t = thread(&started.id, "", &repo.to_string_lossy());
+        t.head.agent = "claude".into();
+        s.data.as_mut().unwrap().projects[0].threads.push(t);
+        assert!(!s.follow_new_thread(cx));
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |s, _| {
+        assert!(s.new_thread.is_none() && s.pending.is_none());
+        assert_eq!(s.selected, Some(ThreadKey::Pane(started.id.clone())));
+    });
+    mux::close(&started.id);
+}

@@ -256,6 +256,30 @@ fn keyboard_to_private_agent() {
     click(cx, "send-or-stop");
     expect("parent", b"hi\rab\rreview\r2\r\x033yes\r\x03next\r");
 
+    // ⌥⏎ while it works queues: shown, removable, and sent as each turn ends, one at a time.
+    show(parent, "busy");
+    tick(cx);
+    for words in ["later", "never", "last"] {
+        cx.simulate_input(words);
+        cx.simulate_keystrokes("alt-enter");
+    }
+    doc.read_with(cx, |v, _| assert_eq!(v.compose.queue, ["later", "never", "last"]));
+    assert!(cx.debug_bounds("queued-2").is_some());
+    click(cx, "unqueue-1");
+    doc.read_with(cx, |v, _| assert_eq!(v.compose.queue, ["later", "last"]));
+    tick(cx);
+    assert_eq!(received("parent"), b"hi\rab\rreview\r2\r\x033yes\r\x03next\r");
+    show(parent, "done");
+    tick(cx);
+    expect("parent", b"hi\rab\rreview\r2\r\x033yes\r\x03next\rlater\r");
+    doc.read_with(cx, |v, _| assert_eq!(v.compose.queue, ["last"]));
+    show(parent, "busy");
+    tick(cx);
+    show(parent, "done");
+    tick(cx);
+    expect("parent", b"hi\rab\rreview\r2\r\x033yes\r\x03next\rlater\rlast\r");
+    doc.read_with(cx, |v, _| assert!(v.compose.queue.is_empty()));
+
     show(child, "asks");
     tick(cx);
     cx.simulate_keystrokes("1");
@@ -271,7 +295,7 @@ fn keyboard_to_private_agent() {
     click(cx, "send-answer");
     doc.read_with(cx, |v, _| assert!(v.compose.notice.as_ref().unwrap().0.contains("offline")));
     assert_eq!(received("tests"), b"2\r2\r");
-    assert_eq!(received("parent"), b"hi\rab\rreview\r2\r\x033yes\r\x03next\r");
+    assert_eq!(received("parent"), b"hi\rab\rreview\r2\r\x033yes\r\x03next\rlater\rlast\r");
 
     let mut conv = thread.head.conv;
     conv.id = "dormant".into();
@@ -357,7 +381,7 @@ fn keyboard_to_private_agent() {
     // The agent replaces the chat field with a question as soon as it sees the paste.
     let error = mux::say(&parent.id, "claude", "yes!").unwrap_err();
     assert!(error.contains("already be in Terminal"), "{error}");
-    let paste_only = b"hi\rab\rreview\r2\r\x033yes\r\x03next\ryes!";
+    let paste_only = b"hi\rab\rreview\r2\r\x033yes\r\x03next\rlater\rlast\ryes!";
     assert_eq!(received("parent"), paste_only);
 
     // A new request can reuse every word and even highlight the requested option.

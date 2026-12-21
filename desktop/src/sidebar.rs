@@ -640,7 +640,13 @@ impl Shell {
         };
         list = fold("Earlier", self.earlier, &groups.earlier, false, list);
         list = fold("Hidden", self.hidden_open, &groups.hidden, true, list);
-        list = list.child(row_text("New thread", inset, t));
+        let new = self.new_thread_view().is_some_and(|n| !n.read(cx).koala);
+        list = list.child(
+            button(row().pl(px(inset)), "new-thread".into(), "New thread", new, t)
+                .text_color(if new { t.t1 } else { t.t2 })
+                .child(label("New thread"))
+                .on_click(cx.listener(|this, _, window, cx| this.open_new_thread(false, "", window, cx))),
+        );
         let Some(project) = project else { return list };
         let count = project.other_checkouts.len();
         if count > 0 {
@@ -850,10 +856,6 @@ impl Shell {
     fn spot(&self, _: &str) -> Option<gpui::AnyElement> {
         None
     }
-}
-
-fn row_text(text: &'static str, left: f32, t: &Theme) -> Div {
-    row().pl(px(left)).text_color(t.t2).debug_selector(move || text.into()).child(text)
 }
 
 #[cfg(test)]

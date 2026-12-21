@@ -215,7 +215,8 @@ impl Shell {
     fn thread_tab(&self, cx: &Context<Self>) -> Stateful<Div> {
         let t = cx.global::<Theme>();
         let thread = self.thread();
-        let title = thread.map_or("New Thread", |thread| self.marks.name(thread));
+        let koala = self.new_thread_view().is_some_and(|n| n.read(cx).koala);
+        let title = thread.map_or(if koala { "New koala" } else { "New Thread" }, |thread| self.marks.name(thread));
         let parents = thread.and_then(|selected| {
             std::iter::once(&self.data.as_ref()?.koala)
                 .chain(self.project().into_iter().flat_map(|p| &p.threads))

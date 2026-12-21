@@ -126,6 +126,52 @@ fn resume(s: &mut Session, head: &ConversationHead, pane: &mut Option<Arc<Pane>>
     result
 }
 
+/// What a new thread starts with: its agent on a model and effort ("" the agent's own), in a checkout,
+/// or in koala's home on a project.
+pub(crate) struct Start {
+    pub cwd: std::path::PathBuf,
+    pub koala: Option<std::path::PathBuf>,
+    pub agent: String,
+    pub model: String,
+    pub effort: String,
+    pub words: String,
+}
+
+/// Starts the agent, as the TUI's first message does, and says the words once it is ready: the new
+/// pane, and how saying them went. Only ever called when the person sends a new thread's first message.
+pub(crate) fn start(new: Start) -> (Option<String>, Result<(), String>) {
+    let root = match &new.koala {
+        Some(_) => match mallee::session::koala_home() {
+            Ok(dir) => dir,
+            Err(e) => return (None, Err(e)),
+        },
+        None => new.cwd,
+    };
+    // The agent reports its state through mallee's hooks, as one the TUI starts does.
+    let _ = mallee::hooks::ensure();
+    let (tx, rx) = mpsc::channel();
+    let mut s = Session::new(root, new.agent, Arc::new(Mutex::new(Target::default())), tx, rx);
+    (s.model, s.effort, s.koala_project) = (new.model, new.effort, new.koala);
+    s.start(None);
+    let Ok(msg) = s.rx.recv() else { return (None, Err("The agent did not start.".into())) };
+    s.take(msg);
+    if s.home() {
+        return (None, Err(s.note.clone()));
+    }
+    let id = s.pane();
+    let result = (|| {
+        let p = mux::all_panes().into_iter().find(|p| p.id == id).ok_or("The agent closed as it started.")?;
+        if sub::observe(&p).0 == State::Waiting {
+            return Err(format!("{} asks something first. Answer it in its thread, then send again.", p.agent));
+        }
+        s.target.lock().unwrap().recipient = Some(Arc::new(p));
+        s.say(&new.words);
+        finish(&mut s)
+    })();
+    mux::release(&id);
+    (Some(id), result)
+}
+
 pub(super) fn deliver(
     head: &ConversationHead,
     pane: &mut Option<Arc<Pane>>,

@@ -42,6 +42,7 @@ mod palette;
 mod panel;
 mod plan;
 mod jobs;
+mod new_thread;
 mod review;
 mod terminal;
 mod sidebar;
@@ -114,6 +115,13 @@ struct Shell {
     found: palette::Found,
     /// The plan closed last, kept closed over a change of thread as the TUI does.
     plan_closed: Option<(u64, String)>,
+    /// New thread or New koala, shown in place of the thread until its agent is in the sidebar.
+    new_thread: Option<gpui::Entity<new_thread::NewThread>>,
+    /// The new thread's pane, selected once the sidebar lists it.
+    pending: Option<ThreadKey>,
+    /// Every agent mallee knows, read once for the new thread's picker.
+    agents: Option<std::sync::Arc<Vec<mallee::agents::AgentInfo>>>,
+    agents_read: Option<gpui::Task<()>>,
     #[cfg(all(debug_assertions, feature = "proof"))]
     proof_started: bool,
     /// Where the sidebar's rows were last drawn, by title, for a proof run's right-clicks.
@@ -166,7 +174,9 @@ impl Shell {
                         shell.marks.take_back(&data);
                         shell.data = Some(data);
                         shell.sync_inbox(cx);
-                        shell.open_selected(cx);
+                        if !shell.follow_new_thread(cx) {
+                            shell.open_selected(cx);
+                        }
                         shell.prune_tabs();
                     })
                     .is_err()
@@ -209,6 +219,7 @@ impl Shell {
     }
 
     fn show_selected(&mut self, cx: &mut Context<Self>) {
+        self.new_thread = None;
         let mut drafts = std::mem::take(&mut self.drafts);
         drafts.retain(|doc| doc.read(cx).compose.unfinished());
         let current = self.document.take();
@@ -383,7 +394,7 @@ impl Shell {
                     panel.update(cx, |p, cx| p.proof_section(&section, cx));
                 }
             }
-            if self.proof_review(cx) || self.proof_terminal(cx) || self.proof_palette(cx) || self.proof_inbox(cx) || self.proof_sidebar(cx) || self.proof_plan(cx) {
+            if self.proof_review(cx) || self.proof_terminal(cx) || self.proof_palette(cx) || self.proof_inbox(cx) || self.proof_sidebar(cx) || self.proof_plan(cx) || self.proof_new(cx) {
                 return cx.notify();
             }
             // ponytail: polls until the thread and the panel have read, fine for a one-shot proof.
@@ -436,7 +447,11 @@ fn threads_read_at_once_all_come_off_the_unread_file() {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let wide = window.viewport_size().width >= px(1100.);
-        let content = self.tab_content(wide, cx);
+        let content = match self.new_thread.clone() {
+            Some(new) => div().flex_1().min_w_0().min_h_0().flex().flex_col().child(new),
+            None => self.tab_content(wide, cx),
+        };
+        let new = self.new_thread.is_some();
         let theme = cx.global::<Theme>();
         div()
             .size_full()
@@ -463,7 +478,7 @@ impl Render for Shell {
                             .child(content)
                             .children(self.panel.clone()),
                     )
-                    .child(self.status_bar(cx)),
+                    .when(!new, |c| c.child(self.status_bar(cx))),
             )
             .children(self.inbox.clone())
             .children(self.sidebar_menus(cx))

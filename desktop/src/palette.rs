@@ -29,6 +29,8 @@ enum Group {
     Files,
     Notes,
     Commands,
+    /// New thread, always last, under no heading.
+    New,
 }
 
 impl Group {
@@ -39,6 +41,7 @@ impl Group {
             Self::Files => "Files",
             Self::Notes => "Notes",
             Self::Commands => "Commands",
+            Self::New => "",
         }
     }
 
@@ -48,7 +51,7 @@ impl Group {
             Self::Threads => 30,
             Self::Files => 20,
             Self::Notes => 10,
-            Self::Tabs | Self::Commands => usize::MAX,
+            Self::Tabs | Self::Commands | Self::New => usize::MAX,
         }
     }
 }
@@ -69,6 +72,8 @@ enum Go {
     Thread(Option<String>, ThreadKey),
     Tab(Tab),
     Do(Command),
+    /// A new thread (or koala) with what is typed as its first words.
+    New { koala: bool },
 }
 
 #[derive(Clone, Debug)]
@@ -95,8 +100,12 @@ impl Row {
 
 enum Event {
     Go(Go),
+    New { koala: bool, words: String },
     Dismiss,
 }
+
+/// ⌘⏎ on macOS, ctrl ⏎ elsewhere: a new thread with what is typed.
+const NEW_KEY: &str = if cfg!(target_os = "macos") { "⌘⏎" } else { "Ctrl+⏎" };
 
 /// The checkout's files and notes, read once per checkout status and kept between opens.
 #[derive(Default)]
@@ -141,7 +150,7 @@ impl Palette {
 
     /// The `i`th row of threads, tabs, files, notes, then commands.
     fn get(&self, i: usize) -> &Row {
-        let split = self.rows.iter().position(|r| r.group == Group::Commands).unwrap_or(self.rows.len());
+        let split = self.rows.iter().position(|r| r.group >= Group::Commands).unwrap_or(self.rows.len());
         if i < split {
             &self.rows[i]
         } else if i < split + self.found.len() {
@@ -170,7 +179,7 @@ impl Palette {
                 }
                 continue;
             }
-            if words.iter().all(|w| r.hay.contains(w)) {
+            if r.group == Group::New || words.iter().all(|w| r.hay.contains(w)) {
                 taken = (r.group, n + 1);
                 shown.push(i);
             }
@@ -207,8 +216,24 @@ impl Palette {
     }
 
     fn go(&mut self, at: usize, cx: &mut Context<Self>) {
-        if let Some(&i) = self.shown.get(at) {
-            cx.emit(Event::Go(self.get(i).go.clone()));
+        match self.shown.get(at).map(|&i| self.get(i).go.clone()) {
+            Some(Go::New { koala }) => self.new_thread(koala, cx),
+            Some(go) => cx.emit(Event::Go(go)),
+            None => {}
+        }
+    }
+
+    fn new_thread(&mut self, koala: bool, cx: &mut Context<Self>) {
+        cx.emit(Event::New { koala, words: self.query.buf.text.trim().to_owned() });
+    }
+
+    /// The New thread row's words: what is typed, quoted, and the project it starts in.
+    fn title(&self, row: &Row) -> String {
+        let q = self.query.buf.text.trim();
+        match row.go {
+            Go::New { koala: false } if q.is_empty() => format!("New thread in {}", row.meta),
+            Go::New { koala: false } => format!("New thread “{q}” in {}", row.meta),
+            _ => row.title.clone(),
         }
     }
 
@@ -219,6 +244,7 @@ impl Palette {
         let m = e.keystroke.modifiers;
         let plain = !m.modified();
         let ctrl = m.control && !m.platform && !m.alt && !m.shift;
+        let secondary = if cfg!(target_os = "macos") { m.platform && !m.control } else { ctrl };
         match e.keystroke.key.as_str() {
             "escape" if plain => cx.emit(Event::Dismiss),
             "up" if plain => self.pick(-1, cx),
@@ -228,6 +254,11 @@ impl Palette {
             "enter" if plain => {
                 if !e.is_held {
                     self.go(self.picked, cx);
+                }
+            }
+            "enter" if secondary && !m.alt && !m.shift => {
+                if !e.is_held {
+                    self.new_thread(false, cx);
                 }
             }
             _ if self.query.edit(e, cx) => self.edited(window, cx),
@@ -241,6 +272,7 @@ impl Palette {
         let on = at == self.picked;
         let hover = t.hov;
         let two = matches!(row.group, Group::Threads | Group::Tabs);
+        let new = row.group == Group::New;
         let badge = div().flex().flex_none().w(px(27.)).items_center().justify_center().gap(px(2.));
         let badge = match (&row.agent, row.icon) {
             (Some(agent), _) => badge.child(agent_icon(agent, 14., t)).children(state_glyph(row.state, t)),
@@ -263,12 +295,13 @@ impl Palette {
                 .flex()
                 .items_center()
                 .gap(px(10.))
-                .child(div().flex_none().child(row.title.clone()))
-                .child(div().min_w_0().truncate().text_size(px(13.)).text_color(t.t2).child(row.meta.clone()))
+                .child(div().flex_none().when(new, |d| d.flex_1().min_w_0().truncate()).child(self.title(row)))
+                .when(!new, |d| d.child(div().min_w_0().truncate().text_size(px(13.)).text_color(t.t2).child(row.meta.clone())))
         };
         let hint = match &row.go {
             Go::Do(Command::Panel) => window.keystroke_text_for(&TogglePanel, cx),
             Go::Do(Command::Shell) => window.keystroke_text_for(&ToggleShell, cx),
+            Go::New { koala: false } => NEW_KEY.into(),
             _ if on && row.hint.is_empty() => "⏎".into(),
             _ => row.hint.clone(),
         };
@@ -363,7 +396,7 @@ impl Render for Palette {
                     list = list.child(div().flex_none().h(px(1.)).mx(px(4.)).my(px(6.)).bg(t.line));
                 }
                 group = Some(row.group);
-                list = list.child(
+                list = list.when(row.group != Group::New, |l| l.child(
                     div()
                         .flex_none()
                         .px(px(10.))
@@ -374,7 +407,7 @@ impl Render for Palette {
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(t.t3)
                         .child(row.group.name()),
-                );
+                ));
             }
             list = list.child(self.row(at, row, window, cx));
         }
@@ -423,6 +456,7 @@ impl Render for Palette {
             .text_color(t.t3)
             .child("↑↓ move")
             .child("⏎ open")
+            .child(format!("{NEW_KEY} new thread"))
             .child(div().flex_1())
             .child(window.keystroke_text_for(&crate::OpenPalette, cx));
         div()
@@ -564,6 +598,14 @@ impl Shell {
             row.icon = icon;
             rows.push(row);
         }
+        if let Some(project) = self.project() {
+            let name = project.name().to_owned();
+            let mut koala = Row::new(Group::Commands, "New koala".into(), name.clone(), "", Go::New { koala: true });
+            koala.agent = Some("koala".into());
+            let mut new = Row::new(Group::New, "New thread".into(), name, "", Go::New { koala: false });
+            new.icon = svg!("plus");
+            rows.extend([koala, new]);
+        }
         rows
     }
 
@@ -582,6 +624,10 @@ impl Shell {
             Event::Go(go) => {
                 shell.close_palette(window, cx);
                 shell.palette_go(go.clone(), cx);
+            }
+            Event::New { koala, words } => {
+                shell.close_palette(window, cx);
+                shell.open_new_thread(*koala, words, window, cx);
             }
         })
         .detach();
@@ -664,6 +710,7 @@ impl Shell {
         match go {
             Go::Thread(list, key) => self.go_thread(list, key, cx),
             Go::Tab(tab) => self.open_tab(tab, cx),
+            Go::New { .. } => {}
             Go::Do(Command::Sidebar) => {
                 self.hidden = !self.hidden;
                 cx.notify();
