@@ -127,7 +127,9 @@ fn appearance(pane: &str) -> Option<Appearance> {
     if state == "asks" && !request.is_empty() {
         Some(Appearance { owner: format!("{owner}:{request}"), generation: None })
     } else {
-        Some(Appearance { owner: owner.into(), generation: Some(generation.parse().ok()?) })
+        // A tmux without pane_output_generation (Ubuntu's 3.4) leaves only the pane and its agent:
+        // enough to answer here, where the person sees the screen, as before. pane_prompt refuses it.
+        Some(Appearance { owner: owner.into(), generation: generation.parse().ok() })
     }
 }
 
@@ -164,7 +166,7 @@ impl<'a> Prompt<'a> {
 
 /// Never offer a remote choice if the question changed during capture or has no stable identity.
 pub(crate) fn pane_prompt(pane: &str, agent: &str, a: &Asks) -> Option<String> {
-    if a.ambiguous_tab { return None; }
+    if a.ambiguous_tab || permission(pane).is_none() && appearance(pane)?.generation.is_none() { return None; }
     identity(pane, agent, a)
 }
 
