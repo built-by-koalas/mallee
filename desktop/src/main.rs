@@ -2,7 +2,8 @@
 //! A debug build with `--features proof` saves the first loaded frame to `MALLEE_DESKTOP_SHOT`
 //! and quits. Use `MALLEE_DESKTOP_THEME` (light or dark) and `MALLEE_DESKTOP_THREAD`
 //! (a full sidebar thread id or koala) to choose the frame. `MALLEE_DESKTOP_AT`
-//! optionally scrolls to a zero-based block index instead of the end.
+//! optionally scrolls to a zero-based block index instead of the end. `MALLEE_DESKTOP_PANEL`
+//! (Files, Changes, Review or Notes) opens the right sidebar on that section.
 use gpui::{
     App, Bounds, Context, KeyBinding, QuitMode, TitlebarOptions, Window, WindowAppearance,
     WindowBounds, WindowOptions, actions, div, point, prelude::*, px, size,
@@ -33,6 +34,7 @@ mod bars;
 mod catalog;
 mod compose;
 mod icons;
+mod panel;
 mod sidebar;
 mod tabs;
 pub mod theme;
@@ -50,6 +52,7 @@ struct Shell {
     tabs: HashMap<ThreadKey, tabs::Tabs>,
     /// The thread whose new-tab menu is open. Another thread's menu is closed.
     adding_tab: Option<ThreadKey>,
+    panel: Option<gpui::Entity<panel::Panel>>,
     tree: Option<Worktree>,
     /// This machine's named jobs, read with the checkout while a job tab is open.
     jobs: Vec<mallee::job::Job>,
@@ -270,6 +273,7 @@ impl Shell {
         };
         if self.tree.as_ref().is_some_and(|tree| tree.path != cwd) {
             self.tree = None;
+            self.sync_panel(cx);
         }
         let jobs = self
             .current_tabs()
@@ -293,6 +297,7 @@ impl Shell {
 
     fn set_tree(&mut self, tree: Option<Worktree>, cx: &mut Context<Self>) {
         self.tree = tree;
+        self.sync_panel(cx);
         #[cfg(all(debug_assertions, feature = "proof"))]
         if let Some(path) = std::env::var_os("MALLEE_DESKTOP_SHOT") {
             let capture = move |cx: &mut App| {
@@ -311,16 +316,26 @@ impl Shell {
                     })
                     .expect("open window");
             };
-            if let Some(doc) = self.document.as_ref().filter(|v| !v.read(cx).loaded) {
-                cx.observe(doc, move |_, view, cx| {
-                    if view.read(cx).loaded {
-                        cx.defer(capture.clone());
-                    }
-                })
-                .detach();
-            } else {
-                cx.defer(capture);
+            if self.panel.is_none()
+                && let Ok(section) = std::env::var("MALLEE_DESKTOP_PANEL")
+            {
+                self.toggle_panel(cx);
+                if let Some(panel) = &self.panel {
+                    panel.update(cx, |p, cx| p.proof_section(&section, cx));
+                }
             }
+            // ponytail: polls until the thread and the panel have read, fine for a one-shot proof.
+            let (doc, panel) = (self.document.clone(), self.panel.clone());
+            cx.spawn(async move |_, cx| {
+                while !cx.update(|cx| {
+                    doc.as_ref().is_none_or(|d| d.read(cx).loaded)
+                        && panel.as_ref().is_none_or(|p| p.read(cx).loaded())
+                }) {
+                    cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+                }
+                cx.update(capture);
+            })
+            .detach();
         }
         cx.notify();
     }
@@ -346,7 +361,11 @@ impl Render for Shell {
                     .flex()
                     .flex_col()
                     .child(self.title_bar(window.viewport_size().width, cx))
-                    .child(self.tab_content(cx))
+                    .child(
+                        div().flex().flex_1().min_h_0()
+                            .child(self.tab_content(cx))
+                            .children(self.panel.clone()),
+                    )
                     .child(self.status_bar(cx)),
             )
     }

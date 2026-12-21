@@ -388,7 +388,27 @@ impl Shell {
                     .child(icon!("share", t.t2).size(px(14.)))
                     .child("Share"),
             )
-            .child(tool().child(icon!("inspector", t.t2)))
+            .child(self.panel_toggle(cx))
+    }
+
+    fn panel_toggle(&self, cx: &Context<Self>) -> impl IntoElement {
+        let t = cx.global::<Theme>();
+        let (hover, focus) = (t.hov, t.tint_s);
+        let open = self.panel.is_some();
+        tool()
+            .id("panel-toggle")
+            .debug_selector(|| "panel-toggle".into())
+            .role(Role::Button)
+            .aria_label(if open { "Hide right sidebar" } else { "Show right sidebar" })
+            .aria_expanded(open)
+            .focusable()
+            .tab_stop(true)
+            .focus_visible(move |r| r.bg(focus))
+            .cursor_pointer()
+            .hover(move |r| r.bg(hover))
+            .when(open, |r| r.bg(t.sel))
+            .child(icon!("inspector", if open { t.t1 } else { t.t2 }))
+            .on_click(cx.listener(|shell, _, _, cx| shell.toggle_panel(cx)))
     }
 
     fn active_document(&self) -> Option<&gpui::Entity<crate::ThreadView>> {
