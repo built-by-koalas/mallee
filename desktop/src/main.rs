@@ -551,6 +551,18 @@ fn sidebar_clicks_select_fold_and_restore() {
     assert!(cx.debug_bounds("helper").is_none());
     assert!(helper.upgrade().is_none());
     let koala = selected(cx, "koala");
+    // A folded row shows no count; koala's rollup lines up under Inbox's.
+    view.update(cx, |s, cx| {
+        let data = s.data.as_mut().unwrap();
+        data.waiting = true;
+        data.koala.subs[0].state = State::Waiting;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let inbox = cx.debug_bounds("state-inbox").unwrap();
+    let rollup = cx.debug_bounds("state-koala").unwrap();
+    assert_eq!(rollup.right(), inbox.right());
+    assert!(rollup.left() > cx.debug_bounds("icon-mallee").unwrap().right() + px(100.));
     click(cx, "toggle-koala");
     assert!(cx.debug_bounds("helper").is_some());
     click(cx, "koala");

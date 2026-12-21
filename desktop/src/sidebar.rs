@@ -215,7 +215,7 @@ impl Shell {
             .items_center()
             .gap(px(2.))
             .child(icon)
-            .when(!root || state >= State::Working, |badge| {
+            .when(!root, |badge| {
                 badge.children(
                     state_glyph(state, t)
                         .map(|g| g.w(px(9.)).debug_selector(|| format!("state-{title}"))),
@@ -239,7 +239,12 @@ impl Shell {
         })
         .child(badge)
         .child(name)
-        .when(folded, |r| r.child(meta(thread.subs.len().to_string(), t)));
+        // Koala's rollup sits at the right edge, under Inbox's.
+        .when(root && state >= State::Working, |r| {
+            r.children(
+                state_glyph(state, t).map(|g| g.debug_selector(|| format!("state-{title}"))),
+            )
+        });
         if !thread.subs.is_empty() {
             let id = key.clone();
             let contains_selection = self
@@ -388,7 +393,10 @@ impl Shell {
                     .child(icon!("inbox", t.t2))
                     .child(label("Inbox"))
                     .when(self.data.as_ref().is_some_and(|d| d.waiting), |r| {
-                        r.children(state_glyph(State::Waiting, t))
+                        r.children(
+                            state_glyph(State::Waiting, t)
+                                .map(|g| g.debug_selector(|| "state-inbox".into())),
+                        )
                     }),
             )
             .child(
