@@ -118,7 +118,7 @@ impl Review {
 
     /// One file as rows (context, add, del with their numbers), each with the findings on it and its stop.
     pub fn file_rows(&self, repo: &Repo, path: &str) -> Result<Value> {
-        let mut args = vec!["-c", "core.quotePath=true", "diff", "--no-color", "--no-renames", "-U1000000", "--src-prefix=a/", "--dst-prefix=b/", &self.base];
+        let mut args = vec!["--literal-pathspecs", "-c", "core.quotePath=true", "diff", "--no-color", "--no-renames", "-U1000000", "--src-prefix=a/", "--dst-prefix=b/", &self.base];
         if !self.head.is_empty() {
             args.push(&self.head);
         }
@@ -148,6 +148,10 @@ impl Review {
                 new += 1;
                 rows.push(("context".into(), old, new, t.into()));
             }
+        }
+        if rows.is_empty() && out.lines().any(|l| l.starts_with("Binary files ")) {
+            let status = self.files.get(path).map_or("M".to_string(), |f| f.status.clone());
+            return Ok(json!({"file": path, "status": status, "rows": [{"kind": "context", "text": "binary: not shown"}]}));
         }
         if rows.is_empty() {
             let fresh = self.content(repo, path, "new")?;

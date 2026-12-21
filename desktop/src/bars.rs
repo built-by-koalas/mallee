@@ -4,6 +4,10 @@ use crate::{
 };
 use gpui::{Context, Div, Hsla, Role, div, prelude::*, px, relative};
 
+use crate::tabs::Tab;
+use mallee::job::Status;
+use gpui::{MouseButton, Stateful, anchored, deferred};
+
 fn parent_path(parent: &Thread, selected: &Thread) -> Option<String> {
     parent.subs.iter().find_map(|sub| {
         if std::ptr::eq(sub, selected) {
@@ -21,6 +25,18 @@ fn agent_label(agent: &str, model: &str) -> String {
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join(" · ")
+}
+
+/// A job's dot: running, finished or failed, as `mallee jobs` last said.
+fn job_colour(jobs: &[mallee::job::Job], cwd: Option<&str>, name: &str, t: &Theme) -> Hsla {
+    let job = jobs.iter().find(|j| {
+        j.run.name == name && cwd.is_some_and(|cwd| std::path::Path::new(cwd).starts_with(&j.run.wt))
+    });
+    match job.map(|j| &j.status) {
+        Some(Status::Running | Status::Ready) => t.tint,
+        Some(Status::Exited(0)) | None => t.t3,
+        Some(_) => t.fail,
+    }
 }
 
 fn top_strip(line: Hsla) -> Div {
@@ -81,7 +97,52 @@ impl Shell {
             .child(tool().child(icon!("clock", t.t2)))
     }
 
-    pub fn title_bar(&self, cx: &Context<Self>) -> Div {
+    fn tab(&self, i: usize, title: String, cx: &Context<Self>) -> Stateful<Div> {
+        let t = cx.global::<Theme>();
+        let (hover, focus) = (t.hov, t.tint_s);
+        let tabs = self.current_tabs();
+        let active = tabs.map_or(0, |tabs| tabs.active) == i;
+        // The thread alone is not a choice between tabs.
+        let underline = active && tabs.is_some_and(|tabs| !tabs.other.is_empty());
+        div()
+            .id(("tab", i))
+            .debug_selector(|| format!("tab-{i}"))
+            .role(Role::Tab)
+            .aria_label(title)
+            .aria_selected(active)
+            .focusable()
+            .tab_stop(true)
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .focus_visible(move |s| s.bg(focus))
+            .relative()
+            .flex()
+            .flex_none()
+            .min_w_0()
+            .h_full()
+            .items_center()
+            .whitespace_nowrap()
+            .gap(px(6.))
+            .px(px(12.))
+            .text_size(px(13.))
+            .text_color(if active { t.t1 } else { t.t2 })
+            .when(underline, |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| "tab-underline".into())
+                        .absolute()
+                        .left(px(12.))
+                        .right(px(12.))
+                        .bottom(px(-0.5))
+                        .h(px(2.))
+                        .rounded(px(1.))
+                        .bg(t.t1),
+                )
+            })
+            .on_click(cx.listener(move |s, _, _, cx| s.activate_tab(i, cx)))
+    }
+
+    fn thread_tab(&self, cx: &Context<Self>) -> Stateful<Div> {
         let t = cx.global::<Theme>();
         let thread = self.thread();
         let title = thread.map_or("New Thread", |thread| thread.title());
@@ -90,11 +151,9 @@ impl Shell {
                 .chain(self.project().into_iter().flat_map(|p| &p.threads))
                 .find_map(|root| parent_path(root, selected))
         });
-        top_strip(t.line)
-            .pl(px(if self.hidden { 82. } else { 20. }))
+        self.tab(0, title.to_owned(), cx)
             .pr(px(14.))
-            .gap(px(4.))
-            .when(self.hidden, |bar| bar.child(self.toggle(cx)))
+            .max_w(relative(0.42))
             .when_some(parents, |bar, parents| {
                 bar.child(
                     div()
@@ -104,7 +163,7 @@ impl Shell {
                         .text_color(t.t3)
                         .child(parents),
                 )
-                .child(div().flex_none().text_color(t.t3).child(" › "))
+                .child(div().flex_none().text_color(t.t3).child("›"))
             })
             .when_some(thread.filter(|s| !s.head.agent.is_empty()), |bar, s| {
                 bar.child(div().mr(px(3.)).child(agent_icon(&s.head.agent, 14., t)))
@@ -113,24 +172,229 @@ impl Shell {
             .when_some(thread.filter(|s| !s.head.agent.is_empty()), |bar, s| {
                 bar.child(
                     div()
+                        .ml(px(-2.))
+                        .text_size(px(12.))
                         .text_color(t.t3)
                         .flex_none()
                         .child(format!("· {}", s.head.agent)),
                 )
             })
-            .child(div().flex_1())
+    }
+
+    fn other_tab(&self, i: usize, tab: &Tab, cx: &Context<Self>) -> Stateful<Div> {
+        let t = cx.global::<Theme>();
+        let hover = t.line2;
+        let icon = match tab {
+            Tab::File(_) => Some(icon!("file", t.t3)),
+            Tab::Diff(_) => Some(icon!("split", t.t3)),
+            Tab::Shell(_) => Some(icon!("term", t.t3)),
+            Tab::Job(_) => None,
+            Tab::Note(_) => Some(icon!("note", t.t3)),
+        };
+        let diff = matches!(tab, Tab::Diff(_));
+        let label = tab.label();
+        let name = if diff {
+            format!("{label} · diff")
+        } else {
+            label.clone()
+        };
+        self.tab(i, name.clone(), cx)
+            .max_w(relative(1.))
+            .child(match icon {
+                Some(icon) => icon.size(px(13.)).into_any_element(),
+                None => div()
+                    .size(px(6.))
+                    .rounded_full()
+                    .flex_none()
+                    .bg(job_colour(&self.jobs, self.checkout().map(|(_, cwd)| cwd), &label, t))
+                    .into_any_element(),
+            })
+            .child(div().min_w_0().max_w(px(180.)).truncate().child(label))
+            .when(diff, |d| {
+                d.child(
+                    div()
+                        .ml(px(-2.))
+                        .flex_none()
+                        .text_size(px(12.))
+                        .text_color(t.t3)
+                        .child("· diff"),
+                )
+            })
+            .when(self.active_tab() == Some(tab), |d| {
+                d.child(
+                    div()
+                        .id("close-tab")
+                        .debug_selector(|| "close-tab".into())
+                        .role(Role::Button)
+                        .aria_label(format!("Close {name}"))
+                        .focusable()
+                        .tab_stop(true)
+                        .focus_visible(move |s| s.bg(hover))
+                        .hover(move |s| s.bg(hover))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(18.))
+                        .ml(px(-2.))
+                        .mr(px(-4.))
+                        .rounded(px(4.))
+                        .child(icon!("x", t.t2).size(px(10.)))
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            cx.stop_propagation();
+                            s.close_tab(cx);
+                        })),
+                )
+            })
+    }
+
+    fn add_tab(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let t = cx.global::<Theme>();
+        let (hover, focus) = (t.hov, t.tint_s);
+        let open = self.adding_tab.is_some() && self.adding_tab == self.selected;
+        tool()
+            .id("add-tab")
+            .relative()
+            .debug_selector(|| "add-tab".into())
+            .w(px(33.))
+            .flex_none()
+            .role(Role::Button)
+            .aria_label("New tab")
+            .aria_expanded(open)
+            .focusable()
+            .tab_stop(true)
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .focus_visible(move |s| s.bg(focus))
+            .child(icon!("plus", t.t3).size(px(13.)))
+            .on_click(cx.listener(move |s, _, _, cx| {
+                s.adding_tab = if open { None } else { s.selected.clone() };
+                cx.notify();
+            }))
+            .when(open, |d| {
+                // ponytail: Terminal only; Note and Design join when their pickers exist, preview with ports.
+                let choices = [(
+                    "Terminal",
+                    self.current_tabs().map_or(Tab::Shell(1), |tabs| tabs.next_shell()),
+                    icon!("term", t.t2),
+                )];
+                let menu = div()
+                    .id("new-tab-menu")
+                    .role(Role::Menu)
+                    .w(px(174.))
+                    .p(px(5.))
+                    .rounded(px(8.))
+                    .bg(t.pop)
+                    .shadow_lg()
+                    .border_1()
+                    .border_color(t.line2)
+                    .occlude()
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|s, _, _, cx| {
+                            s.adding_tab = None;
+                            cx.notify();
+                        }),
+                    )
+                    .children(choices.into_iter().map(|(label, tab, icon)| {
+                        div()
+                            .id(label)
+                            .debug_selector(|| format!("add-{label}"))
+                            .role(Role::MenuItem)
+                            .aria_label(label)
+                            .focusable()
+                            .tab_stop(true)
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .h(px(28.))
+                            .px(px(8.))
+                            .rounded(px(5.))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(hover))
+                            .focus_visible(move |s| s.bg(focus))
+                            .child(icon)
+                            .child(label)
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                cx.stop_propagation();
+                                s.open_tab(tab.clone(), cx);
+                            }))
+                    }));
+                d.capture_key_down(cx.listener(|s, event: &gpui::KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" {
+                        cx.stop_propagation();
+                        s.adding_tab = None;
+                        cx.notify();
+                    }
+                }))
+                .child(div().absolute().left_0().top(px(30.)).child(deferred(
+                    anchored().snap_to_window_with_margin(px(8.)).child(menu),
+                )))
+            })
+    }
+
+    pub fn title_bar(&mut self, width: gpui::Pixels, cx: &Context<Self>) -> Div {
+        let t = cx.global::<Theme>();
+        if let Some(tabs) = self.selected.as_ref().and_then(|k| self.tabs.get_mut(k)) {
+            tabs.resize(width, self.hidden);
+        }
+        let tabs = self.current_tabs().filter(|tabs| !tabs.other.is_empty());
+        top_strip(t.line)
+            .pl(px(if self.hidden { 82. } else { 8. }))
+            .pr(px(14.))
+            .when(self.hidden, |bar| bar.child(self.toggle(cx)))
             .child(
                 div()
+                    .id("tabs")
+                    .role(Role::TabList)
+                    .aria_label("Thread tabs")
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .items_center()
+                    .child(self.thread_tab(cx))
+                    .when_some(tabs, |bar, tabs| {
+                        bar.child(
+                            div()
+                                .id("open-tabs")
+                                .h_full()
+                                .min_w_0()
+                                .flex()
+                                .border_l_1()
+                                .border_color(t.line)
+                                .overflow_x_scroll()
+                                .track_scroll(&tabs.scroll)
+                                .children(
+                                    tabs.other
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(i, tab)| self.other_tab(i + 1, tab, cx)),
+                                ),
+                        )
+                    })
+                    .when(self.selected.is_some(), |bar| bar.child(self.add_tab(cx))),
+            )
+            .child(
+                div()
+                    .flex_none()
                     .flex()
                     .items_center()
                     .gap(px(5.))
                     .px(px(8.))
+                    .mr(px(4.))
                     .text_size(px(13.))
                     .text_color(t.t2)
                     .child(icon!("share", t.t2).size(px(14.)))
                     .child("Share"),
             )
             .child(tool().child(icon!("inspector", t.t2)))
+    }
+
+    fn active_document(&self) -> Option<&gpui::Entity<crate::ThreadView>> {
+        self.document
+            .as_ref()
+            .filter(|_| self.active_tab().is_none())
     }
 
     pub fn status_bar(&self, cx: &Context<Self>) -> Div {
@@ -202,7 +466,7 @@ impl Shell {
                         .child(div().min_w_0().truncate().child(agent)),
                 )
             })
-            .when_some(self.document.as_ref(), |bar, doc| {
+            .when_some(self.active_document(), |bar, doc| {
                 let compose = &doc.read(cx).compose;
                 let stop = compose.working();
                 if compose.replaced || (compose.asking() && !stop) {
@@ -227,8 +491,7 @@ impl Shell {
                         .when(!stop, |b| b.child(icon!("send", t.t1)))
                         .on_click(cx.listener(move |shell, _, _, cx| {
                             if let Some(doc) = shell
-                                .document
-                                .as_ref()
+                                .active_document()
                                 .filter(|doc| doc.entity_id() == target)
                             {
                                 doc.update(cx, |v, cx| {
@@ -254,4 +517,126 @@ fn status_uses_the_tui_model_name_and_skips_empty_parts() {
     assert_eq!(agent_label("", "openai/gpt-6.3"), "gpt-6.3");
     assert_eq!(agent_label("codex", ""), "codex");
     assert!(agent_label("", "").is_empty());
+}
+
+#[test]
+fn a_job_dot_follows_the_jobs_state_in_this_checkout() {
+    let t = Theme::dark();
+    let job = |wt: &str, status| mallee::job::Job {
+        run: mallee::job::Run {
+            id: "0123456789abcdef".into(),
+            name: "web".into(),
+            wt: wt.into(),
+            cwd: wt.into(),
+            owner: String::new(),
+            thread: None,
+            program: "npm run dev".into(),
+            head: String::new(),
+            branch: None,
+            started: 0,
+        },
+        session: String::new(),
+        pane: "%1".into(),
+        status,
+    };
+    let colour = |jobs: &[_]| job_colour(jobs, Some("/repo/app"), "web", &t);
+    assert_eq!(colour(&[job("/repo", Status::Ready)]), t.tint);
+    assert_eq!(colour(&[job("/repo", Status::Exited(0))]), t.t3);
+    assert_eq!(colour(&[job("/repo", Status::Exited(2))]), t.fail);
+    assert_eq!(colour(&[job("/other", Status::Exited(2))]), t.t3);
+}
+
+#[test]
+fn the_thread_and_plus_stay_put_as_the_active_tab_scrolls_into_view() {
+    let mut app = gpui::TestAppContext::single();
+    app.set_global(Theme::dark());
+    let (shell, cx) = app.add_window_view(|_, _| Shell {
+        selected: Some(crate::ThreadKey::Pane("test".into())),
+        hidden: true,
+        ..Default::default()
+    });
+    cx.simulate_resize(gpui::size(px(640.), px(400.)));
+    let pin = cx.debug_bounds("tab-0").unwrap();
+    assert!(cx.debug_bounds("tab-underline").is_none());
+    let add = cx.debug_bounds("add-tab").unwrap();
+    cx.simulate_click(add.center(), Default::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("add-Terminal").is_some());
+    assert!(cx.debug_bounds("add-Terminal").unwrap().top() >= add.bottom());
+    cx.simulate_click(add.center(), Default::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("add-Terminal").is_none());
+    assert!(shell.read_with(cx, |s, _| s.active_tab().is_none()));
+    cx.simulate_click(add.center(), Default::default());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("add-Terminal").is_none());
+    // The menu belongs to the thread it was opened on.
+    cx.simulate_click(add.center(), Default::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("add-Terminal").is_some());
+    shell.update(cx, |s, cx| {
+        s.selected = Some(crate::ThreadKey::Pane("other".into()));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("add-Terminal").is_none());
+    shell.update(cx, |s, cx| {
+        s.selected = Some(crate::ThreadKey::Pane("test".into()));
+        s.adding_tab = None;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    shell.update(cx, |s, cx| {
+        for i in 1..=10 {
+            s.open_tab(Tab::Note(format!("plan/progress-{i}")), cx);
+        }
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("tab-underline").is_some());
+    let plus = cx.debug_bounds("add-tab").unwrap();
+    assert_eq!(cx.debug_bounds("tab-0"), Some(pin));
+    assert!(
+        shell.read_with(cx, |s, _| s.current_tabs().unwrap().scroll.offset().x
+            < px(0.))
+    );
+    let close = cx.debug_bounds("close-tab").unwrap();
+    assert!(close.right() <= plus.left() && close.left() > pin.right());
+    cx.simulate_click(close.center(), Default::default());
+    cx.run_until_parked();
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.current_tabs().unwrap().active),
+        9
+    );
+    shell.update(cx, |s, cx| s.activate_tab(1, cx));
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("add-tab"), Some(plus));
+    assert_eq!(cx.debug_bounds("tab-0"), Some(pin));
+    assert!(cx.debug_bounds("tab-1").unwrap().left() >= pin.right());
+
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    shell.update(cx, |s, cx| s.activate_tab(9, cx));
+    cx.run_until_parked();
+    cx.simulate_resize(gpui::size(px(640.), px(400.)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("close-tab").unwrap().right() <= plus.left());
+    shell.update(cx, |s, cx| {
+        s.hidden = false;
+        s.open_tab(
+            Tab::Diff("very-long-filename-that-needs-truncation.rs".into()),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let close = cx.debug_bounds("close-tab").unwrap();
+    assert!(close.right() <= cx.debug_bounds("add-tab").unwrap().left());
+    assert!(close.left() >= cx.debug_bounds("tab-0").unwrap().right());
+
+    let scroll = shell.read_with(cx, |s, _| s.current_tabs().unwrap().scroll.clone());
+    scroll.set_offset(Default::default());
+    shell.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert_eq!(scroll.offset().x, px(0.));
+    assert!(cx.debug_bounds("tab-1").unwrap().left() >= cx.debug_bounds("tab-0").unwrap().right());
 }

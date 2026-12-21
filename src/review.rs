@@ -1437,9 +1437,7 @@ impl Review {
         if self.browse {
             // the file as it is, each line numbered: nothing changed in it
             std::thread::spawn(move || {
-                let rows = std::fs::read(root.join(&path)).map_err(|e| format!("{path}: {e}")).map(|b| {
-                    String::from_utf8_lossy(&b).lines().enumerate().map(|(i, l)| Row { kind: "context".into(), new: Some(i as u64 + 1), old: Some(i as u64 + 1), text: l.to_string(), ..Default::default() }).collect()
-                });
+                let rows = crate::alone::checkout_file(&root, &path);
                 let _ = tx.send(Done::File(slug, path, rows));
             });
             return;

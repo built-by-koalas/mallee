@@ -1,4 +1,5 @@
 //! A conversation is one document. Only the visible blocks are laid out.
+use crate::tabs::Tab;
 use crate::{
     compose::{Compose, delivery},
     icons::agent_icon,
@@ -7,7 +8,7 @@ use crate::{
 use gpui::{
     Animation, AnimationExt,
     Context, Div, FollowMode, FontWeight, HighlightStyle, ListAlignment, ListState, ObjectFit, Role, SharedString,
-    Stateful, StyledImage, StyledText, Task, Window, div, font, img, list, prelude::*, px, rgb,
+    Stateful, StyledImage, StyledText, Task, Window, div, img, list, prelude::*, px, rgb,
 };
 use mallee::{
     handoff,
@@ -431,13 +432,7 @@ impl ThreadView {
     pub fn new(conv: Conversation, cx: &mut Context<Self>) -> Self {
         let list = ListState::new(1, ListAlignment::Top, px(240.));
         list.set_follow_mode(FollowMode::Tail);
-        let fonts = cx.text_system();
-        let mono = if fonts.get_font_for_id(fonts.resolve_font(&font("SF Mono"))).is_some_and(|f| f.family == "SF Mono")
-        {
-            "SF Mono"
-        } else {
-            "Menlo"
-        };
+        let mono = crate::theme::mono(cx);
         let initial =
             std::env::var("USER").ok().and_then(|u| u.chars().next()).unwrap_or('Y').to_uppercase().to_string().into();
         let cwd = PathBuf::from(&conv.cwd);
@@ -688,6 +683,21 @@ impl ThreadView {
             }))
     }
 
+    /// A link that opens `file` in a tab. `at` is the turn and the link's place in it, so each link has its own id.
+    fn file_link(&self, i: usize, at: (u64, usize), name: &str, file: &str, diff: bool, cx: &Context<Self>) -> Stateful<Div> {
+        let path = crate::tabs::normalize(&self.cwd.join(file));
+        let (id, action, tab) = if diff { ("edit-diff", "Open diff", Tab::Diff(path)) } else { ("edit-file", "Open file", Tab::File(path)) };
+        let focus = cx.global::<Theme>().tint_s;
+        div().id(format!("{id}-{i}-{}-{}-{name}", at.0, at.1)).debug_selector(|| id.into())
+            .role(Role::Link).aria_label(format!("{action} {name}")).focusable().tab_stop(true)
+            .cursor_pointer().hover(|s| s.underline()).focus_visible(move |s| s.bg(focus))
+            .min_w_0().truncate()
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.stop_propagation();
+                cx.emit(tab.clone());
+            }))
+    }
+
     fn fold(&self, i: usize, theme: &Theme, cx: &Context<Self>) -> Div {
         let block = &self.doc.blocks[i];
         let turns = self.doc.entries[block.range.clone()].iter().map(|e| &e.turn).collect::<Vec<_>>();
@@ -702,7 +712,15 @@ impl ThreadView {
                 .items_center()
                 .gap(px(6.))
                 .rounded(px(4.))
-                .child(div().min_w_0().truncate().child(title.styled(theme)))
+                .child(if block.kind == Kind::Edit && !t.file.is_empty() && let [range] = title.emphasis.as_slice() {
+                    let name = &title.text[range.clone()];
+                    div().flex().min_w_0().gap(px(4.))
+                        .child(title.text[..range.start].trim_end().to_owned())
+                        .child(self.file_link(i, (t.n, 0), name, &t.file, false, cx).child(name.to_owned())
+                            .text_color(theme.t2).font_weight(FontWeight::MEDIUM))
+                } else {
+                    div().min_w_0().truncate().child(title.styled(theme))
+                })
                 .when(failed > 0, |d| {
                     d.child(div().flex_none().text_color(theme.fail).child(format!("· {failed} failed")))
                 })
@@ -727,6 +745,9 @@ impl ThreadView {
                     };
                     detail = detail
                         .child(div().py(px(2.)).text_color(if failed { theme.fail } else { theme.t2 }).child(label));
+                    for (k, file) in turn.files.iter().enumerate() {
+                        detail = detail.child(self.file_link(i, (turn.n, k + 1), file, file, false, cx).child(file.clone()));
+                    }
                     if !turn.output.is_empty() {
                         detail = detail.child(
                             div().font_family(self.mono).text_size(px(13.)).pb(px(6.)).child(turn.output.clone()),
@@ -740,7 +761,31 @@ impl ThreadView {
     }
 }
 
-fn code(line: &str, lang: &str, theme: &Theme) -> StyledText {
+/// A numbered line. A diff line has a sign column; a plain file's line (`None`) does not.
+pub(crate) fn code_row(number: Option<u64>, sign: Option<&str>, text: Div, theme: &Theme) -> Div {
+    let (bg, fg) = match sign.unwrap_or_default() {
+        "-" => (Some(theme.del), theme.delt),
+        "+" => (Some(theme.add), theme.addt),
+        _ => (None, theme.t3),
+    };
+    div()
+        .px(px(12.))
+        .flex()
+        .min_h(px(20.))
+        .when_some(bg, |d, color| d.bg(color))
+        .child(
+            div()
+                .min_w(px(34.))
+                .mr(px(14.))
+                .text_right()
+                .text_color(theme.t3)
+                .child(number.map(|n| n.to_string()).unwrap_or_default()),
+        )
+        .when_some(sign, |d, sign| d.child(div().w(px(14.)).flex_none().text_color(fg).child(sign.to_string())))
+        .child(text)
+}
+
+pub(crate) fn code(line: &str, lang: &str, theme: &Theme) -> StyledText {
     let line = line.replace('\t', "    ");
     let mut styles = Vec::new();
     let mut end = 0;
@@ -831,7 +876,7 @@ fn header(kind: Kind, title: &str, theme: &Theme) -> Div {
 }
 
 impl ThreadView {
-    fn card(&self, head: Div, body: Div, theme: &Theme) -> Div {
+    fn card(&self, head: impl IntoElement, body: Div, theme: &Theme) -> Div {
         div()
             .rounded(px(8.))
             .border(px(0.5))
@@ -855,47 +900,28 @@ impl ThreadView {
             .when(t.truncated_patch_totals.is_some(), |d| d.child("truncated"))
             .child(div().text_color(theme.addt).child(format!("+{add}")))
             .child(div().text_color(theme.delt).child(format!("−{del}")));
+        let head = if t.file.is_empty() {
+            head.into_any_element()
+        } else {
+            self.file_link(i, (t.n, 0), file, &t.file, true, cx).child(head).into_any_element()
+        };
         let key = (t.n, Detail::Diff);
         let open = self.open(key);
         let mut body = div();
         let mut lang = file.rsplit('.').next().unwrap_or("");
         let mut wide = false;
-        for row in rows.iter().take(if open { rows.len() } else { 24 }) {
+        for (k, row) in rows.iter().take(if open { rows.len() } else { 24 }).enumerate() {
             let row = match row {
                 PatchLine::File(path) => {
                     lang = path.rsplit('.').next().unwrap_or("");
-                    div().px(px(12.)).text_color(theme.t2).child(path.to_string())
+                    div().px(px(12.)).text_color(theme.t2).child(self.file_link(i, (t.n, k + 1), path, path, true, cx).child(path.to_string()))
                 }
                 PatchLine::Gap => div().pl(px(38.)).text_color(theme.t3).child("⋮"),
                 PatchLine::Line { number, sign, body } => {
-                    let (bg, fg) = match *sign {
-                        "-" => (Some(theme.del), theme.delt),
-                        "+" => (Some(theme.add), theme.addt),
-                        _ => (None, theme.t3),
-                    };
                     let long = body.len() > 76 || body.contains('\t');
                     wide |= long;
-                    div()
-                        .px(px(12.))
-                        .flex()
-                        .min_h(px(20.))
-                        .when_some(bg, |d, color| d.bg(color))
-                        .child(
-                            div()
-                                .min_w(px(34.))
-                                .mr(px(14.))
-                                .text_right()
-                                .text_color(theme.t3)
-                                .child(number.map(|n| n.to_string()).unwrap_or_default()),
-                        )
-                        .child(div().w(px(14.)).flex_none().text_color(fg).child(sign.to_string()))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .when(long && !open, |d| d.truncate())
-                                .child(code(body, lang, theme)),
-                        )
+                    let text = div().flex_1().min_w_0().when(long && !open, |d| d.truncate()).child(code(body, lang, theme));
+                    code_row(*number, Some(sign), text, theme)
                 }
             };
             body = body.child(row);

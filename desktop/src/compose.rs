@@ -19,7 +19,7 @@ pub(crate) struct Compose {
     pub pane: Option<Arc<Pane>>,
     pub state: State,
     focus: FocusHandle,
-    focus_on_open: bool,
+    pub(crate) focus_on_open: bool,
     keyboard_ready: bool,
     draft: Input,
     words: Input,

@@ -68,7 +68,7 @@ fn keyboard_to_private_agent() {
             v
         });
         cx.subscribe(&doc, |_: &mut crate::Shell, _, _: &StatusChanged, cx| cx.notify()).detach();
-        crate::Shell { document: Some(doc), hidden: true, ..Default::default() }
+        crate::Shell { document: Some(doc), selected: Some(thread.key()), hidden: true, ..Default::default() }
     });
     let doc = shell.read_with(cx, |s, _| s.document.clone().unwrap());
     cx.simulate_resize(size(px(1200.), px(826.)));
@@ -113,6 +113,14 @@ fn keyboard_to_private_agent() {
     cx.simulate_keystrokes("backspace i shift-enter a b");
     assert!(received("parent").is_empty());
     doc.read_with(cx, |v, _| assert_eq!(v.compose.draft.buf.text, "hi\nab"));
+    click(cx, "add-tab");
+    click(cx, "add-Terminal");
+    assert!(cx.debug_bounds("send-or-stop").is_none());
+    cx.simulate_keystrokes("x enter escape");
+    click(cx, "tab-0");
+    assert!(cx.debug_bounds("close-tab").is_none());
+    doc.read_with(cx, |v, _| assert_eq!(v.compose.draft.buf.text, "hi\nab"));
+    assert!(received("parent").is_empty());
     cx.simulate_keystrokes("enter");
     expect("parent", b"hi\rab\r");
     doc.read_with(cx, |v, _| assert_eq!(v.compose.pending.len(), 1));

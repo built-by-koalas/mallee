@@ -17,7 +17,12 @@ use thread::ThreadView;
 macro_rules! icon {
     ($name:literal, $color:expr) => {
         gpui::svg()
-            .data(include_bytes!(concat!("../icons/", $name, ".svg")))
+            .data(include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/icons/",
+                $name,
+                ".svg"
+            )))
             .size(px(15.))
             .flex_none()
             .text_color($color)
@@ -29,6 +34,7 @@ mod catalog;
 mod compose;
 mod icons;
 mod sidebar;
+mod tabs;
 pub mod theme;
 mod thread;
 
@@ -41,7 +47,12 @@ struct Shell {
     selected: Option<ThreadKey>,
     document: Option<gpui::Entity<ThreadView>>,
     drafts: Vec<gpui::Entity<ThreadView>>,
+    tabs: HashMap<ThreadKey, tabs::Tabs>,
+    /// The thread whose new-tab menu is open. Another thread's menu is closed.
+    adding_tab: Option<ThreadKey>,
     tree: Option<Worktree>,
+    /// This machine's named jobs, read with the checkout while a job tab is open.
+    jobs: Vec<mallee::job::Job>,
     tree_read: Option<gpui::Task<()>>,
     folded: HashSet<ThreadKey>,
     sidebar_scroll: gpui::ScrollHandle,
@@ -98,6 +109,7 @@ impl Shell {
                         shell.finished_since(&data);
                         shell.data = Some(data);
                         shell.open_selected(cx);
+                        shell.prune_tabs();
                     })
                     .is_err()
                 {
@@ -162,12 +174,22 @@ impl Shell {
                         let doc = cx.new(|cx| ThreadView::new(t.head.conv.clone(), cx));
                         cx.subscribe(&doc, |_, _, _: &compose::StatusChanged, cx| cx.notify())
                             .detach();
+                        cx.subscribe(&doc, |shell, doc, tab: &tabs::Tab, cx| {
+                            if shell.document.as_ref() == Some(&doc) {
+                                shell.open_tab(tab.clone(), cx);
+                            }
+                        })
+                        .detach();
                         doc
                     });
                 doc.update(cx, |v, cx| v.reopen(t, cx));
                 doc
             });
         self.drafts = drafts;
+        self.follow_tabs(key.as_ref());
+        if self.adding_tab != key {
+            self.adding_tab = None;
+        }
         self.selected = key;
         if let (Some(doc), Some(thread)) = (&self.document, self.thread()) {
             doc.update(cx, |view, cx| view.set_children(&thread.subs, cx));
@@ -249,14 +271,19 @@ impl Shell {
         if self.tree.as_ref().is_some_and(|tree| tree.path != cwd) {
             self.tree = None;
         }
+        let jobs = self
+            .current_tabs()
+            .is_some_and(|tabs| tabs.other.iter().any(|t| matches!(t, tabs::Tab::Job(_))));
         let read = cx.background_executor().spawn(async move {
             let tree = alone::checkout_status(&root, &cwd);
-            (root, cwd, tree)
+            let jobs = jobs.then(mallee::jobs::list).and_then(Result::ok);
+            (root, cwd, tree, jobs)
         });
         self.tree_read = Some(cx.spawn(async move |this, cx| {
-            let (root, cwd, tree) = read.await;
+            let (root, cwd, tree, jobs) = read.await;
             this.update(cx, |shell, cx| {
                 if shell.checkout() == Some((&root, &cwd)) {
+                    shell.jobs = jobs.unwrap_or_default();
                     shell.set_tree(tree, cx);
                 }
             })
@@ -300,7 +327,7 @@ impl Shell {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>();
         div()
             .size_full()
@@ -318,19 +345,8 @@ impl Render for Shell {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(self.title_bar(cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .children(self.document.clone())
-                            .when(self.selected.is_some() && self.document.is_none(), |d| {
-                                d.pt(px(36.))
-                                    .text_center()
-                                    .text_color(theme.t3)
-                                    .child("No local transcript yet.")
-                            }),
-                    )
+                    .child(self.title_bar(window.viewport_size().width, cx))
+                    .child(self.tab_content(cx))
                     .child(self.status_bar(cx)),
             )
     }
@@ -364,9 +380,15 @@ fn main() {
             ]);
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.on_action(|_: &Close, cx| {
-                if let Some(window) = cx.active_window() {
+                if let Some(window) = cx.active_window().and_then(|w| w.downcast::<Shell>()) {
                     window
-                        .update(cx, |_, window, _| window.remove_window())
+                        .update(cx, |shell, window, cx| {
+                            if shell.active_tab().is_some() {
+                                shell.close_tab(cx);
+                            } else if shell.current_tabs().is_none_or(|t| t.other.is_empty()) {
+                                window.remove_window();
+                            }
+                        })
                         .ok();
                 }
             });

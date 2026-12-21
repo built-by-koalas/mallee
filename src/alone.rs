@@ -4,6 +4,7 @@
 
 use crate::remote::machine as hosts;
 use crate::{places, mux, tmux};
+pub use mallee_review::Row;
 
 fn git(path: &std::path::Path, args: &[&str]) -> Option<Vec<u8>> {
     let out = std::process::Command::new("git").arg("-C").arg(path).arg("--no-optional-locks").args(args).output().ok()?;
@@ -33,6 +34,48 @@ pub fn checkout_path<'a>(cwd: &str, paths: impl Iterator<Item = &'a std::path::P
 /// The same branch totals as the worktree list for just this checkout, without its agent windows.
 pub fn checkout_status(root: &str, cwd: &str) -> Option<places::Worktree> {
     worktrees_for(root, Some(cwd)).pop()
+}
+
+/// Files larger than this show a notice instead of their lines.
+const LARGEST: u64 = 4 << 20;
+
+fn too_large(file: &std::path::Path) -> Option<Row> {
+    let len = std::fs::metadata(file).ok()?.len();
+    (len > LARGEST).then(|| Row::notice(&format!("too large to show: {:.1} MB", len as f64 / (1 << 20) as f64)))
+}
+
+/// The file browser's numbered lines, as they are on disk.
+pub fn checkout_file(root: &std::path::Path, path: &str) -> Result<Vec<Row>, String> {
+    let file = root.join(path);
+    if let Some(notice) = too_large(&file) {
+        return Ok(vec![notice]);
+    }
+    let bytes = std::fs::read(file).map_err(|e| format!("{path}: {e}"))?;
+    let text = String::from_utf8_lossy(&bytes);
+    if text.lines().any(mallee_review::binary) {
+        return Ok(vec![Row::notice("binary: not shown")]);
+    }
+    Ok(text.lines().enumerate().map(|(i, l)| Row { kind: "context".into(), new: Some(i as u64 + 1), old: Some(i as u64 + 1), text: l.to_string(), ..Default::default() }).collect())
+}
+
+/// Include uncommitted edits on top of this checkout's changes, relative to its own stack parent if any.
+pub fn checkout_diff(root: &std::path::Path, path: &str) -> Result<Vec<Row>, String> {
+    if let Some(notice) = too_large(&root.join(path)) {
+        return Ok(vec![notice]);
+    }
+    let tree = mallee_branches::Repo::open(root)?.here(root)?;
+    // The checkout can be a folder inside the worktree. Git names paths from the worktree's top.
+    let full = root.canonicalize().map_err(|e| e.to_string())?.join(path);
+    let path = full.strip_prefix(&tree.path).ok().and_then(|p| p.to_str()).ok_or(format!("{path} is outside this worktree"))?;
+    // As checkout_status: the main checkout has no branch diff, only its uncommitted edits.
+    let base = if tree.main || tree.base.is_empty() { "HEAD" } else { &tree.base };
+    // A deleted file, or one that was large before, is measured as it was in git.
+    // ponytail: sized at the base branch's tip, not the merge base; close enough for a guard.
+    let was = std::process::Command::new("git").arg("-C").arg(&tree.path).args(["cat-file", "-s", &format!("{base}:{path}")]).output();
+    if let Some(len) = was.ok().and_then(|o| String::from_utf8(o.stdout).ok()?.trim().parse::<u64>().ok()).filter(|&len| len > LARGEST) {
+        return Ok(vec![Row::notice(&format!("too large to show: {:.1} MB", len as f64 / (1 << 20) as f64))]);
+    }
+    mallee_review::Reviews::at(&tree.path).checkout_diff(base, path).map_err(|e| e.to_string())
 }
 
 fn worktrees_for(root: &str, only: Option<&str>) -> Vec<places::Worktree> {
@@ -883,6 +926,86 @@ mod tests {
         // a version it does not read
         ended(&mut m, Some("its mallee speaks connect v2, this one v1: update the older one"), None, "", "box");
         assert_eq!((m.answers, m.worktrees.len()), (Some(true), 0));
+    }
+
+    #[test]
+    fn checkout_rows_include_branch_and_local_edits_without_opening_a_review() {
+        let dir = tempfile::tempdir().unwrap();
+        let (main, root) = (&dir.path().join("main"), &dir.path().join("feature"));
+        std::fs::create_dir(main).unwrap();
+        let run = |args: &[&str]| git(root, args).unwrap();
+        let commit = || run(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "test"]);
+        git(main, &["init", "-q", "-b", "main"]).unwrap();
+        std::fs::write(main.join(".mallee.toml"), "base = 'main'").unwrap();
+        let path = "a[1].rs";
+        std::fs::write(main.join(path), "old\n").unwrap();
+        git(main, &["add", "."]).unwrap();
+        git(main, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "test"]).unwrap();
+        // A branch's own checkout; the main checkout compares with its HEAD.
+        git(main, &["worktree", "add", "-qb", "feature", &root.to_string_lossy()]).unwrap();
+        std::fs::write(root.join(path), "committed\n").unwrap();
+        std::fs::write(root.join("a1.rs"), "different file\n").unwrap();
+        run(&["add", "."]);
+        commit();
+        std::fs::write(root.join(path), "committed\nlocal\n").unwrap();
+        let file = checkout_file(root, path).unwrap();
+        assert_eq!((file[1].new, file[1].text.as_str()), (Some(2), "local"));
+        let diff = checkout_diff(root, path).unwrap();
+        assert_eq!(diff.iter().map(|r| (r.kind.as_str(), r.text.as_str())).collect::<Vec<_>>(),
+            [("del", "old"), ("add", "committed"), ("add", "local")]);
+        std::fs::create_dir(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/b.rs"), "new\n").unwrap();
+        assert_eq!(checkout_diff(&root.join("sub"), "b.rs").unwrap().iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), ["new"]);
+        std::fs::remove_file(root.join(path)).unwrap();
+        assert_eq!(checkout_diff(root, path).unwrap(), diff[..1]);
+        assert!(!main.join(".git/mallee-review").exists());
+    }
+
+    #[test]
+    fn the_main_checkout_diffs_against_its_own_head() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let run = |args: &[&str]| git(root, args).unwrap();
+        let commit = || run(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "test"]);
+        run(&["init", "-q", "-b", "main"]);
+        std::fs::write(root.join(".mallee.toml"), "base = 'origin/main'").unwrap();
+        std::fs::write(root.join("a.rs"), "one\n").unwrap();
+        run(&["add", "."]);
+        commit();
+        std::fs::write(root.join("a.rs"), "two\n").unwrap();
+        commit();
+        std::fs::write(root.join("a.rs"), "three\n").unwrap();
+        let diff = checkout_diff(root, "a.rs").unwrap();
+        assert_eq!(diff.iter().map(|r| (r.kind.as_str(), r.text.as_str())).collect::<Vec<_>>(), [("del", "two"), ("add", "three")]);
+    }
+
+    #[test]
+    fn binary_and_large_checkout_files_are_one_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let run = |args: &[&str]| git(root, args).unwrap();
+        let commit = || run(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "test"]);
+        run(&["init", "-q", "-b", "main"]);
+        std::fs::write(root.join(".mallee.toml"), "base = 'main'").unwrap();
+        std::fs::write(root.join("logo.png"), b"\x89PNG\r\n\x00\x01\n").unwrap();
+        run(&["add", "."]);
+        commit();
+        run(&["checkout", "-qb", "feature"]);
+        std::fs::write(root.join("logo.png"), b"\x89PNG\r\n\x00\x02\n").unwrap();
+        let binary = [Row::notice("binary: not shown")];
+        assert_eq!(checkout_file(root, "logo.png").unwrap(), binary);
+        assert_eq!(checkout_diff(root, "logo.png").unwrap(), binary);
+        std::fs::write(root.join("big.log"), "line\n".repeat(1 << 20)).unwrap();
+        let large = [Row::notice("too large to show: 5.0 MB")];
+        assert_eq!(checkout_file(root, "big.log").unwrap(), large);
+        assert_eq!(checkout_diff(root, "big.log").unwrap(), large);
+        // Committed large, then deleted: measured as it was in git.
+        run(&["add", "big.log"]);
+        commit();
+        run(&["checkout", "-qb", "after", "feature"]);
+        std::fs::write(root.join(".mallee.toml"), "base = 'feature'").unwrap();
+        std::fs::remove_file(root.join("big.log")).unwrap();
+        assert_eq!(checkout_diff(root, "big.log").unwrap(), large);
     }
 
     #[test]

@@ -28,6 +28,18 @@ pub struct Theme {
 
 impl Global for Theme {}
 
+pub(crate) fn mono(cx: &gpui::App) -> &'static str {
+    let fonts = cx.text_system();
+    if fonts
+        .get_font_for_id(fonts.resolve_font(&gpui::font("SF Mono")))
+        .is_some_and(|f| f.family == "SF Mono")
+    {
+        "SF Mono"
+    } else {
+        "Menlo"
+    }
+}
+
 impl Theme {
     pub fn dark() -> Self {
         Self {
