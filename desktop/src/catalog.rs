@@ -249,7 +249,9 @@ impl Sources {
             let h = match heads.iter_mut().find(|h| h.pane == p.id) {
                 Some(h) => h,
                 None => {
+                    // A remote agent never has a local transcript; it keeps its thread after it finishes.
                     if p.parent.is_empty()
+                        && p.machine.is_empty()
                         && p.session != home_session
                         && self.states[&p.id] < State::Working
                         && !self.panes.iter().any(|s| s.parent == p.id)
@@ -474,16 +476,12 @@ impl Catalog {
                 projects[i].threads.push(orphan);
             }
         }
-        // A checkout used by a sub already has a home in the tree.
+        // A checkout with a thread or sub already has a home in the tree. Every remote pane does.
         let local = sources
             .branches
             .iter()
             .map(|(path, branch)| (folders[path], local_checkout(branch)));
-        let remote = panes.iter().filter_map(|p| {
-            let (_, i) = sessions.get(&p.session)?;
-            Some((*i, Checkout::remote(p)?))
-        });
-        for (i, checkout) in local.chain(remote) {
+        for (i, checkout) in local {
             if !checkout.branch.is_empty() && occupied.insert((i, checkout.clone())) {
                 projects[i].other_checkouts.push(checkout);
             }
@@ -583,12 +581,17 @@ mod tests {
             .iter()
             .map(|c| (c.branch.as_str(), c.host()))
             .collect();
-        assert_eq!(other, [("main", "this Mac"), ("connect-ssh", "fedora")]);
-        assert_eq!(project.threads.len(), 2);
-        assert_eq!(project.threads[0].subs.len(), 1);
-        assert_eq!(project.threads[0].subs[0].title(), "relay-tests");
-        assert_eq!(project.threads[0].head.worktree, "save");
-        assert_eq!(data.unread, [project.threads[0].key()].into());
+        assert_eq!(other, [("main", "this Mac")]);
+        // Finished remote agents stay in the thread list, on their own checkout.
+        assert_eq!(project.threads.len(), 4);
+        let remote: Vec<_> = project.threads.iter().filter_map(|t| t.remote.as_ref()).collect();
+        assert_eq!(remote.len(), 2);
+        assert!(remote.iter().all(|r| r.host() == "fedora" && r.branch == "connect-ssh"));
+        let parent = project.threads.iter().find(|t| t.head.pane == "parent").unwrap();
+        assert_eq!(parent.subs.len(), 1);
+        assert_eq!(parent.subs[0].title(), "relay-tests");
+        assert_eq!(parent.head.worktree, "save");
+        assert_eq!(data.unread, [parent.key()].into());
     }
 
     #[test]
