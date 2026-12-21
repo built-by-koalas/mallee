@@ -485,6 +485,10 @@ impl Catalog {
             siblings.sort_by_key(order);
         }
         for pane in panes.iter().filter(|p| is_koala(p)) {
+            // Any koala pane asking or working shows on koala's row, not only the one it opens.
+            if let Some(&state) = states.get(&pane.id) {
+                koala.state = koala.state.max(state);
+            }
             for mut sub in children.remove(&pane.id).unwrap_or_default() {
                 sub.nest(&mut children);
                 koala.subs.push(sub);
@@ -753,6 +757,10 @@ mod tests {
                 session: tmux::session("/agent"),
                 ..pane("koala", "", "done")
             },
+            Pane {
+                session: tmux::session("/agent"),
+                ..pane("koala-2", "", "asks")
+            },
             pane("helper", "koala", "done"),
             pane("parent", "", "done"),
             pane("child", "parent", "busy"),
@@ -817,6 +825,7 @@ mod tests {
             ]
         );
         assert_eq!(data.koala.subs[0].head.id, "helper");
+        assert_eq!(data.koala.state, State::Waiting);
         assert_eq!(data.koala.subs[0].project, Some(1));
         assert!(data.projects[1].threads.is_empty());
         assert_eq!(roots[3].subs[0].head.id, "child");
