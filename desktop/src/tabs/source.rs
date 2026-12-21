@@ -124,6 +124,7 @@ impl Sheet {
 pub(super) struct Source {
     sheet: Option<Result<Arc<Sheet>, String>>,
     scroll: UniformListScrollHandle,
+    mono: &'static str,
     _read: Task<()>,
 }
 
@@ -156,6 +157,7 @@ impl Source {
         Self {
             sheet: None,
             scroll: UniformListScrollHandle::default(),
+            mono: theme::mono(cx),
             _read: task,
         }
     }
@@ -190,7 +192,7 @@ impl Render for Source {
         let head = sheet.header(t);
         let widest = sheet.widest;
         let diff = sheet.changes.is_some();
-        let mono = theme::mono(cx);
+        let mono = self.mono;
         let lines = uniform_list("source-lines", sheet.rows.len(), move |range, _, cx| {
             let t = cx.global::<Theme>();
             let lang = sheet.path.extension().and_then(|s| s.to_str()).unwrap_or_default();
