@@ -350,6 +350,8 @@ impl App {
         if stop { button("Stop", Act::Stop); }
         let head_w = right.saturating_sub(area.x);
         frame.render_widget(Line::from(head), Rect::new(area.x, area.y, head_w, 1));
+        // the tab has no status line of its own: what a key here said goes under its header
+        frame.render_widget(Line::styled(view::cut(&self.session.note, area.width as usize), Style::new().fg(Color::Yellow)), Rect::new(area.x, area.y + 1, area.width, 1));
         let body = Rect::new(area.x, area.y + 2, area.width, area.height - 2);
         for (i, l) in lines[lines.len().saturating_sub(body.height as usize)..].iter().enumerate() {
             frame.render_widget(Span::raw(view::cut(l, body.width as usize)), Rect::new(body.x, body.y + i as u16, body.width, 1));
