@@ -234,6 +234,14 @@ impl Project {
     }
 }
 
+/// An agent without a transcript yet belongs to the project its folder is in, else the first.
+fn owner(projects: &[Project], dirs: [&str; 2]) -> usize {
+    dirs.into_iter().filter(|d| !d.is_empty()).find_map(|d| {
+        projects.iter().enumerate().filter(|(_, p)| std::path::Path::new(d).starts_with(&p.path))
+            .max_by_key(|(_, p)| p.path.len()).map(|(i, _)| i)
+    }).unwrap_or(0)
+}
+
 pub fn rows(koala: Thread, projects: Vec<Project>, here: &str, now: i64, folds: &Folds) -> Vec<Row> {
     let mut inbox = Row::new(Item::Inbox, "Inbox");
     if koala.urgency() == Some(sub::State::Waiting)
@@ -412,8 +420,8 @@ impl App {
                 t.row.item = Item::Koala;
                 t.row.label = "koala".into();
                 t.row.subtitle = None;
-            } else if let Some((i, _)) = source.or_else(|| current.then_some((0, &*here)))
-                && focus.is_none_or(|f| f == path) {
+            } else if focus.is_none_or(|f| f == path) {
+                let i = source.map_or_else(|| owner(&projects, [&p.worktree, &p.cwd]), |(i, _)| i);
                 owners.insert(t.row.item.clone(), i);
             }
             agents.push((p.id.as_str(), (!p.parent.is_empty()).then_some(p.parent.as_str()), t));
@@ -924,6 +932,16 @@ mod tests {
         assert_eq!(labels(&tree), ["Search", "Inbox", "koala", "Projects", "mallee", "Review",
             "Save", "Relay plan", "relay-tests", "New thread", "wazo", "Notes", "Designs", "Machines"]);
         assert_eq!(tree[10].count, Some(1));
+    }
+
+    #[test]
+    fn an_agent_without_a_transcript_belongs_to_the_project_it_runs_in() {
+        let at = |path: &str| Project { path: path.into(), ..Default::default() };
+        let projects = [at("/src/mallee"), at("/src/wazo"), at("/src/wazo/site")];
+        assert_eq!(owner(&projects, ["/src/wazo/.claude/worktrees/fix", ""]), 1);
+        assert_eq!(owner(&projects, ["", "/src/wazo/site/docs"]), 2);
+        assert_eq!(owner(&projects, ["/src/wazo.pemba", "/elsewhere"]), 0);
+        assert_eq!(owner(&projects, ["", ""]), 0);
     }
 
     #[test]
