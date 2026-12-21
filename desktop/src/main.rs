@@ -160,6 +160,7 @@ impl Shell {
                         }
                         shell.finished_since(&data);
                         shell.marks = sidebar::Marks::read();
+                        shell.marks.take_back(&data);
                         shell.data = Some(data);
                         shell.sync_inbox(cx);
                         shell.open_selected(cx);
@@ -247,7 +248,7 @@ impl Shell {
         }
         self.selected = key;
         if let (Some(doc), Some(thread)) = (&self.document, self.thread()) {
-            doc.update(cx, |view, cx| view.set_children(&thread.subs, cx));
+            doc.update(cx, |view, cx| view.set_children(&thread.subs, &self.marks, cx));
         }
         self.read_trees(cx);
         self.read.extend(self.selected.clone().zip(active));
@@ -281,15 +282,7 @@ impl Shell {
             return;
         };
         cx.background_executor()
-            .spawn(async move {
-                let file = mallee::config_file("unread");
-                for (root, target) in lines {
-                    let mut now = alone::unread(&file, &root);
-                    if now.remove(&target) {
-                        alone::keep_unread(&file, &root, &now);
-                    }
-                }
-            })
+            .spawn(async move { keep_read(&mallee::config_file("unread"), lines) })
             .detach();
     }
 
@@ -304,6 +297,10 @@ impl Shell {
     }
 
     fn select(&mut self, key: ThreadKey, cx: &mut Context<Self>) {
+        // The ungrouped list holds other projects' threads too.
+        if let Some(i) = self.data.as_ref().and_then(|d| d.projects.iter().position(|p| p.find(&key).is_some())) {
+            self.project = i;
+        }
         self.selected = Some(key);
         self.show_selected(cx);
     }
@@ -393,6 +390,36 @@ impl Shell {
         }
         cx.notify();
     }
+}
+
+/// Lines taken off the unread file, one caller at a time: Mark all read reads many threads at once.
+fn keep_read(file: &std::path::Path, lines: Vec<(String, String)>) {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    for (root, target) in lines {
+        let mut now = alone::unread(file, &root);
+        if now.remove(&target) {
+            alone::keep_unread(file, &root, &now);
+        }
+    }
+}
+
+#[test]
+fn threads_read_at_once_all_come_off_the_unread_file() {
+    let file = std::env::temp_dir().join(format!("mallee-desktop-unread-{}", std::process::id()));
+    let targets: Vec<String> = (0..64).map(|i| format!("local:/shop#%{i}")).collect();
+    alone::keep_unread(&file, "/shop", &targets.iter().cloned().collect());
+    let start = std::sync::Barrier::new(targets.len());
+    std::thread::scope(|s| {
+        for t in &targets {
+            s.spawn(|| {
+                start.wait();
+                keep_read(&file, vec![("/shop".into(), t.clone())]);
+            });
+        }
+    });
+    assert!(alone::unread(&file, "/shop").is_empty());
+    std::fs::remove_file(&file).unwrap();
 }
 
 impl Render for Shell {
@@ -601,6 +628,7 @@ fn sidebar_clicks_select_fold_and_restore() {
         project: None,
         remote: None,
         day: Day::Today,
+        started: 0,
         subs,
     };
     // A resumed transcript in a second worktree keeps its original session id.
@@ -833,6 +861,7 @@ fn a_thread_that_finishes_unopened_stays_unread_until_opened() {
                     remote: None,
                     subs: vec![],
                     day: Day::Today,
+                    started: 0,
                 }],
             }],
             koala: Thread {
@@ -843,6 +872,7 @@ fn a_thread_that_finishes_unopened_stays_unread_until_opened() {
                 remote: None,
                 subs: vec![],
                 day: Day::Today,
+                started: 0,
             },
             waiting: false,
             unread: HashMap::new(),

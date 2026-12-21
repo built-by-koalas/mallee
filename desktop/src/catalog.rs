@@ -1,6 +1,6 @@
 //! A single read of the agent histories for all local projects and koala.
 use jiff::{Timestamp, Zoned};
-use mallee::{alone, config_file, kept, mux, readers, session, sub, tmux, types::ConversationHead};
+use mallee::{alone, config_file, mux, readers, session, sub, tmux, types::ConversationHead};
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
@@ -30,6 +30,8 @@ pub struct Thread {
     pub remote: Option<Checkout>,
     pub subs: Vec<Thread>,
     pub day: Day,
+    /// When it began: its pane's start, else its transcript's birth, else its last activity.
+    pub started: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -53,6 +55,11 @@ impl Checkout {
             branch: pane.branch.clone(),
         })
     }
+}
+
+fn born(file: &Path) -> Option<i64> {
+    let at = std::fs::metadata(file).ok()?.created().ok()?;
+    Some(at.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64)
 }
 
 /// Old sub IDs still address panes, but are not names for the UI.
@@ -178,8 +185,6 @@ struct Sources {
     home: String,
     panes: Vec<mux::Pane>,
     states: HashMap<String, State>,
-    /// What you renamed threads to, by id.
-    names: Vec<(String, String)>,
 }
 
 impl Sources {
@@ -235,7 +240,6 @@ impl Sources {
                 home,
                 panes,
                 states,
-                names: kept::values("names"),
             },
         )
     }
@@ -383,6 +387,7 @@ impl Catalog {
             remote: None,
             subs: vec![],
             day: Day::Today,
+            started: 0,
         };
         let home_session = tmux::session(home);
         let is_koala = |p: &mux::Pane| p.session == home_session && p.parent.is_empty();
@@ -399,10 +404,6 @@ impl Catalog {
             branch: branch.to_owned(),
         };
         for mut h in heads {
-            // Your name for a thread wins over the agent's and the pane's.
-            if let Some((_, name)) = sources.names.iter().find(|(id, _)| *id == h.id) {
-                h.asked.clone_from(name);
-            }
             let pane = by_id.get(h.pane.as_str()).copied();
             let state = match states.get(&h.pane) {
                 Some(&state) => state,
@@ -446,7 +447,9 @@ impl Catalog {
                     occupied.insert((i, local_checkout(branch)));
                 }
             }
+            let started = pane.and_then(|p| p.since).map(|s| s as i64).or_else(|| born(&h.conv.file)).unwrap_or(h.conv.active);
             let thread = Thread {
+                started,
                 head: h,
                 pane: pane.cloned().map(Arc::new),
                 state,
@@ -801,7 +804,6 @@ mod tests {
                 .iter()
                 .map(|p| (p.id.clone(), sub::state(p)))
                 .collect(),
-            names: vec![("second".into(), "Your name".into())],
             ..Default::default()
         };
         let mut data = Catalog::group(
@@ -833,7 +835,8 @@ mod tests {
                 ("pin", Day::Earlier)
             ]
         );
-        assert_eq!(roots[1].title(), "Your name");
+        // With no pane and no file, a thread began when it was last active.
+        assert_eq!(roots[1].started, at - 5);
         assert_eq!(data.koala.subs[0].head.id, "helper");
         assert_eq!(data.koala.state, State::Waiting);
         assert_eq!(data.koala.subs[0].project, Some(1));

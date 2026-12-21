@@ -46,6 +46,7 @@ pub(crate) struct OptionsMenu {
     y: Pixels,
     pub place_open: bool,
     note: Option<String>,
+    focus: FocusHandle,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,6 +67,7 @@ pub(crate) enum Act {
     Mute(bool),
     Until,
     ForGood,
+    Unhide,
     Copy(Copied),
     Stop,
     Delete,
@@ -290,7 +292,25 @@ pub(crate) struct Prompt {
     at: Point<Pixels>,
     pub ask: Ask,
     field: Option<Entity<Naming>>,
+    /// The ask's own, when it has no field to type in.
+    focus: Option<FocusHandle>,
     pub note: Option<String>,
+}
+
+const RUNNING: &str = "Its agent is running: stop it first.";
+const DELETING: &str = "Deleting…";
+
+/// The transcript moved away, and only then its running subs stopped: a refused delete stops nothing.
+pub(super) fn take_away<P>(conv: &mallee::readers::Conversation, subs: Vec<P>, stop: impl Fn(P)) -> Result<(), String> {
+    kept::delete(conv)?;
+    subs.into_iter().for_each(stop);
+    Ok(())
+}
+
+/// Back from For good or Until it replies.
+fn unhide(id: &str) -> Result<(), String> {
+    kept::set("archived", id, false)?;
+    kept::set_value("hidden", id, None).map(drop)
 }
 
 /// Every thread on a thread's way down, from its root.
@@ -365,11 +385,13 @@ impl Shell {
         self.menu = Some(Menu { target: Target::Section(name), at, open: None, note: None, focus });
     }
 
-    pub(crate) fn toggle_list_options(&mut self, y: Pixels, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_list_options(&mut self, y: Pixels, window: &mut Window, cx: &mut Context<Self>) {
         let open = self.list_options.is_none();
         self.close_menus(cx);
         if open {
-            self.list_options = Some(OptionsMenu { y, place_open: false, note: None });
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            self.list_options = Some(OptionsMenu { y, place_open: false, note: None, focus });
         }
     }
 
@@ -402,6 +424,10 @@ impl Shell {
         let Some((path, project)) = self.locate(&key) else { return self.close_menus(cx) };
         let t = *path.last().unwrap();
         let id = t.head.id.clone();
+        // Before its first transcript a thread has no id to keep anything by.
+        if id.is_empty() && !matches!(act, Act::Open(Sub::Copy) | Act::Copy(_) | Act::Stop | Act::Delete) {
+            return;
+        }
         let done = match act {
             Act::Open(sub) => {
                 if let Some(m) = &mut self.menu {
@@ -409,14 +435,15 @@ impl Shell {
                 }
                 return cx.notify();
             }
-            Act::Pin(on) => kept::set("pinned", &id, on).map(drop),
+            Act::Pin(on) => kept::set("pinned", &id, on).and_then(|_| if on { unhide(&id) } else { Ok(()) }),
             Act::Mute(on) => kept::set("muted", &id, on).map(drop),
             Act::Section(name) => {
                 let on = self.marks.section(t) != Some(name.as_str());
-                kept::set_value("sections", &id, on.then_some(name.as_str())).map(drop)
+                kept::set_value("sections", &id, on.then_some(name.as_str())).and_then(|_| if on { unhide(&id) } else { Ok(()) })
             }
             Act::Until => kept::hide(&id, t.head.conv.active, t.activity() == State::Waiting),
             Act::ForGood => kept::set("archived", &id, true).map(drop),
+            Act::Unhide => unhide(&id),
             Act::Copy(what) => {
                 let text = match what {
                     Copied::Title => self.marks.name(t).to_owned(),
@@ -462,20 +489,22 @@ impl Shell {
                 window.focus(&field.read(cx).focus.clone(), cx);
                 let ask = if rename { Ask::Rename } else { Ask::NewSection };
                 self.menu = None;
-                self.prompt = Some(Prompt { key, at, ask, field: Some(field), note: None });
+                self.prompt = Some(Prompt { key, at, ask, field: Some(field), focus: None, note: None });
                 return cx.notify();
             }
             Act::Delete => {
                 if t.conversation().is_none() {
                     Err("It has no transcript to delete yet.".into())
-                } else if t.pane.is_some() && t.state >= State::Working {
-                    Err("Its agent is running: stop it first.".into())
+                } else if t.pane.is_some() {
+                    Err(RUNNING.into())
                 } else {
                     let mut subs = vec![];
                     running(t, &mut subs, &self.marks);
                     let names = subs.into_iter().map(|(n, _)| n).collect();
+                    let focus = cx.focus_handle();
+                    window.focus(&focus, cx);
                     self.menu = None;
-                    self.prompt = Some(Prompt { key, at, ask: Ask::Delete(names), field: None, note: None });
+                    self.prompt = Some(Prompt { key, at, ask: Ask::Delete(names), field: None, focus: Some(focus), note: None });
                     return cx.notify();
                 }
             }
@@ -498,7 +527,7 @@ impl Shell {
         let done = match prompt.ask {
             Ask::Rename => kept::set_value("names", &id, Some(&name)).map(drop),
             Ask::NewSection if name.is_empty() => Ok(()),
-            Ask::NewSection => kept::set_value("sections", &id, Some(&name)).map(drop),
+            Ask::NewSection => kept::set_value("sections", &id, Some(&name)).and_then(|_| unhide(&id)),
             Ask::Delete(_) => return,
         };
         self.marks = Marks::read();
@@ -513,22 +542,28 @@ impl Shell {
         }
     }
 
-    /// Delete… confirmed: its running subs stopped, then its transcript moved where it can be taken back from.
+    /// Delete… confirmed: its transcript moved where it can be taken back from, then its running subs stopped.
     pub(crate) fn delete(&mut self, cx: &mut Context<Self>) {
         let Some(prompt) = &mut self.prompt else { return };
         let key = prompt.key.clone();
-        prompt.note = Some("Deleting…".into());
+        prompt.note = Some(DELETING.into());
         let Some((path, project)) = self.locate(&key) else { return self.close_menus(cx) };
         let t = *path.last().unwrap();
+        // Resumed since it was asked.
+        if t.pane.is_some() {
+            if let Some(p) = &mut self.prompt {
+                p.note = Some(RUNNING.into());
+            }
+            return cx.notify();
+        }
         let mut subs = vec![];
         running(t, &mut subs, &self.marks);
         let conv = t.head.conv.clone();
         let root = self.project_root(project);
         let done = cx.background_spawn(async move {
-            for (_, pane) in subs {
+            take_away(&conv, subs, |(_, pane)| {
                 mallee::sub::end(&root, &pane);
-            }
-            mallee::kept::delete(&conv)
+            })
         });
         cx.spawn(async move |this, cx| {
             let done = done.await;
@@ -635,7 +670,11 @@ impl Shell {
                 disabled(item(if pinned { "Unpin" } else { "Pin" }, "p", Act::Pin(!pinned)), marked),
                 disabled(more(item("Add to section", "s", Act::Open(Sub::Section))), marked),
                 disabled(item(if muted { "Unmute" } else { "Mute" }, "m", Act::Mute(!muted)), marked),
-                disabled(more(item("Hide", "h", Act::Open(Sub::Hide))), marked),
+                if self.marks.put_away(thread) {
+                    item("Unhide", "h", Act::Unhide)
+                } else {
+                    disabled(more(item("Hide", "h", Act::Open(Sub::Hide))), marked)
+                },
                 more(item("Copy", "c", Act::Open(Sub::Copy))),
                 None,
                 item("Delete…", "d", Act::Delete),
@@ -713,13 +752,7 @@ impl Shell {
 
     fn section_menu(&self, name: &str, cx: &Context<Self>) -> Option<Stateful<Div>> {
         let t = cx.global::<Theme>();
-        let project = self
-            .data
-            .as_ref()?
-            .projects
-            .iter()
-            .position(|p| p.threads.iter().any(|t| self.marks.section(t) == Some(name)));
-        let order = self.sections_in(project);
+        let order: Vec<String> = self.marks.groups(self.listed()).sections.into_iter().map(|(n, _)| n).collect();
         let at = order.iter().position(|n| n == name)?;
         let (before, after) = (at.checked_sub(1).map(|i| &order[i]), order.get(at + 1));
         let mut up = item("Move up", "", Act::Before(name.to_owned(), before.cloned().unwrap_or_default()));
@@ -831,29 +864,30 @@ impl Shell {
                     .child(div().child(format!("Delete “{title}”?")))
                     .children(stops.map(|s| div().debug_selector(|| "prompt-stops".into()).text_size(px(12.)).text_color(t.wait).child(s)))
                     .child(div().text_size(px(12.)).text_color(t.t3).child("Its transcript is kept in ~/.local/share/mallee/deleted."))
-                    .child(
+                    .when(p.note.as_deref() != Some(DELETING), |d| d.child(
                         div()
                             .flex()
                             .justify_end()
                             .gap(px(6.))
                             .child(button("Cancel", t).on_click(cx.listener(|s, _, _, cx| s.close_menus(cx))))
                             .child(button("Delete", t).text_color(t.delt).on_click(cx.listener(|s, _, _, cx| s.delete(cx)))),
-                    )
+                    ))
             }
         };
         panel.children(p.note.clone().map(|n| div().text_size(px(12.)).text_color(t.wait).child(n)))
     }
 
     fn menu_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Menu { target: Target::Thread(_, sub), .. }) = &self.menu else {
-            if e.keystroke.key == "escape" {
-                self.close_menus(cx);
-            }
+        if e.keystroke.modifiers.modified() {
             return;
-        };
+        }
+        if e.keystroke.key == "escape" {
+            cx.stop_propagation();
+            return self.close_menus(cx);
+        }
+        let Some(Menu { target: Target::Thread(_, sub), .. }) = &self.menu else { return };
         let sub = *sub;
         let act = match e.keystroke.key.as_str() {
-            "escape" => return self.close_menus(cx),
             "r" => Act::Rename,
             "c" => Act::Open(Sub::Copy),
             "d" => Act::Delete,
@@ -866,6 +900,7 @@ impl Shell {
                 Act::Mute(on)
             }
             "s" if !sub => Act::Open(Sub::Section),
+            "h" if !sub && self.menu_thread().is_some_and(|t| self.marks.put_away(t)) => Act::Unhide,
             "h" if !sub => Act::Open(Sub::Hide),
             _ => return,
         };
@@ -887,10 +922,10 @@ impl Shell {
             }?;
             (m.at, content, Some(m.focus.clone()))
         } else if let Some(m) = &self.list_options {
-            (point(px(246.), m.y - px(10.)), self.options_menu(m, cx), None)
+            (point(px(246.), m.y - px(10.)), self.options_menu(m, cx), Some(m.focus.clone()))
         } else {
             let p = self.prompt.as_ref()?;
-            (p.at, self.prompt_box(p, cx), None)
+            (p.at, self.prompt_box(p, cx), p.focus.clone())
         };
         let content = match focus {
             Some(focus) => content.track_focus(&focus).on_key_down(cx.listener(Self::menu_key)),
@@ -981,12 +1016,15 @@ impl Shell {
                 .ok();
             };
             let options = |cx: &mut gpui::AsyncApp, opt: Option<Opt>| {
-                this.update(cx, |s, cx| match opt {
-                    Some(opt) => s.set_option(opt, cx),
-                    None => {
-                        let y = s.proof_spots.borrow().get("list-options").map_or(px(195.), |b| b.top());
-                        s.toggle_list_options(y, cx);
-                    }
+                window.update(cx, |_, w, cx| {
+                    this.update(cx, |s, cx| match opt {
+                        Some(opt) => s.set_option(opt, cx),
+                        None => {
+                            let y = s.proof_spots.borrow().get("list-options").map_or(px(195.), |b| b.top());
+                            s.toggle_list_options(y, w, cx);
+                        }
+                    })
+                    .ok();
                 })
                 .ok();
             };

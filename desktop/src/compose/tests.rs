@@ -58,6 +58,7 @@ fn keyboard_to_private_agent() {
         remote: None,
         subs: vec![],
         day: crate::catalog::Day::Today,
+        started: 0,
     };
     let mut cx = TestAppContext::single();
     cx.set_global(Theme::dark());
@@ -302,6 +303,7 @@ fn keyboard_to_private_agent() {
             remote: None,
             subs: vec![],
             day: crate::catalog::Day::Today,
+            started: 0,
         };
         v.bind(&row, cx);
         v
@@ -384,6 +386,7 @@ fn check_draft_owner(thread: &Thread, parent: &Pane, child: &Pane) {
         remote: None,
         subs: vec![],
         day: crate::catalog::Day::Today,
+        started: 0,
     };
     let mut koala = row(parent);
     koala.subs.push(row(child));

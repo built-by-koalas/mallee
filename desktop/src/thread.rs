@@ -1066,13 +1066,13 @@ fn marker(t: &Turn) -> String {
 }
 
 impl ThreadView {
-    pub(crate) fn set_children(&mut self, subs: &[crate::Thread], cx: &mut Context<Self>) {
+    pub(crate) fn set_children(&mut self, subs: &[crate::Thread], marks: &crate::sidebar::Marks, cx: &mut Context<Self>) {
         let children = subs
             .iter()
             .filter(|s| !s.head.pane.is_empty())
             .map(|s| {
                 let machine = s.remote.as_ref().map_or(mallee::places::this_host(), |r| &r.machine);
-                (s.head.pane.clone(), Child { name: s.title().into(), agent: s.head.agent.clone(), machine: machine.into() })
+                (s.head.pane.clone(), Child { name: marks.name(s).into(), agent: s.head.agent.clone(), machine: machine.into() })
             })
             .collect();
         if self.children != children {

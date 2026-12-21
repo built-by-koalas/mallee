@@ -22,7 +22,10 @@ fn private_home() -> (&'static PathBuf, MutexGuard<'static, ()>) {
         }
         dir
     });
-    (home, ONE.lock().unwrap_or_else(|e| e.into_inner()))
+    let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    // What a test that failed left behind.
+    let _ = std::fs::remove_dir_all(home.join("config"));
+    (home, one)
 }
 
 fn thread(id: &str, title: &str, state: State, day: Day) -> Thread {
@@ -41,6 +44,7 @@ fn thread(id: &str, title: &str, state: State, day: Day) -> Thread {
         remote: None,
         subs: vec![],
         day,
+        started: 0,
     }
 }
 
@@ -389,14 +393,154 @@ fn delete_asks_first_naming_the_running_subs_it_stops_then_takes_the_thread_away
     });
     assert_eq!(asked, ["relay-docs"]);
     assert!(cx.debug_bounds("prompt-stops").is_some());
+    // Esc lets it go.
+    cx.simulate_keystrokes("escape");
+    assert!(view.read_with(cx, |s, _| s.prompt.is_none()) && file.exists());
     // The sub's pane is this test's own, with nothing to stop.
     view.update(cx, |s, cx| {
         s.data.as_mut().unwrap().projects[0].threads[0].subs[0].pane = None;
         cx.notify();
     });
+    // An agent at rest still holds its transcript: refused, and refused if it came back since it was asked.
+    let live = |view: &gpui::Entity<Shell>, cx: &mut VisualTestContext, on: bool| {
+        view.update(cx, |s, cx| {
+            let pane = on.then(|| std::sync::Arc::new(mallee::mux::Pane { id: "%d-1".into(), ..Default::default() }));
+            s.data.as_mut().unwrap().projects[0].threads[0].pane = pane;
+            cx.notify();
+        });
+    };
+    live(&view, cx, true);
+    right_click(cx, "Make saving atomic");
+    click(cx, "menu-Delete…");
+    assert!(view.read_with(cx, |s, _| s.prompt.is_none() && s.menu.as_ref().unwrap().note.is_some()));
+    cx.simulate_keystrokes("escape");
+    live(&view, cx, false);
+    right_click(cx, "Make saving atomic");
+    click(cx, "menu-Delete…");
+    live(&view, cx, true);
     click(cx, "prompt-Delete");
+    assert!(file.exists());
+    live(&view, cx, false);
+    // Once under way it can't be asked for again.
+    view.update(cx, |s, cx| s.delete(cx));
+    assert!(cx.debug_bounds("prompt").is_some() && cx.debug_bounds("prompt-Delete").is_none());
     cx.run_until_parked();
     assert!(cx.debug_bounds("Make saving atomic").is_none());
     assert!(!file.exists());
     assert!(home.join("data/mallee/deleted/codex/d-1-transcript.jsonl").exists());
+}
+
+#[test]
+fn a_refused_delete_stops_no_sub() {
+    let (home, _one) = private_home();
+    let file = home.join("k-1.jsonl");
+    std::fs::write(&file, "{}\n").unwrap();
+    let stopped = std::cell::RefCell::new(vec![]);
+    let stop = |id| stopped.borrow_mut().push(id);
+    // Its file doesn't say its id: one kept with every other thread.
+    let mut conv = mallee::readers::Conversation { id: "other".into(), agent: "codex", file: file.clone(), ..Default::default() };
+    assert!(menu::take_away(&conv, vec!["%1", "%2"], stop).is_err());
+    assert!(stopped.borrow().is_empty() && file.exists());
+    conv.id = "k-1".into();
+    menu::take_away(&conv, vec!["%1", "%2"], stop).unwrap();
+    assert_eq!(*stopped.borrow(), ["%1", "%2"]);
+    assert!(!file.exists());
+}
+
+#[test]
+fn ungrouped_a_thread_of_another_project_opens_its_subs_line_up_and_sections_move_across_projects() {
+    let _home = private_home();
+    let mut app = TestAppContext::single();
+    ListOptions { by_project: false, sort: Sort::Started, ..Default::default() }.keep().unwrap();
+    kept::set_value("sections", "u-9", Some("Archived only")).unwrap();
+    kept::set("archived", "u-9", true).unwrap();
+    kept::set_value("sections", "u-1", Some("Release")).unwrap();
+    kept::set_value("sections", "wazo-1", Some("Notes")).unwrap();
+    let mut parent = thread("u-1", "Make saving atomic", State::Idle, Day::Today);
+    parent.subs = vec![thread("u-2", "relay-docs", State::Idle, Day::Today)];
+    // Started order comes from the catalog's read, not from the files as it draws.
+    let early = Thread { started: 1, ..thread("u-3", "Began first", State::Idle, Day::Today) };
+    let late = Thread { started: 2, ..thread("u-4", "Began last", State::Idle, Day::Today) };
+    let (view, cx) = shell(&mut app, vec![parent, early, late, thread("u-9", "Old", State::Idle, Day::Today)], vec![]);
+    assert!(bounds(cx, "Began last").top() < bounds(cx, "Began first").top());
+    assert_eq!(bounds(cx, "badge-relay-docs").left() - bounds(cx, "badge-Make saving atomic").left(), px(16.));
+    // Notes is of the other project, and the section of an archived thread is not in the list.
+    right_click(cx, "section-Notes");
+    click(cx, "menu-Move up");
+    assert!(bounds(cx, "section-Notes").top() < bounds(cx, "section-Release").top());
+    click(cx, "Bench the notes index");
+    view.read_with(cx, |s, _| {
+        assert_eq!(s.thread().unwrap().title(), "Bench the notes index");
+        assert_eq!(s.project, 1);
+    });
+}
+
+#[test]
+fn a_hidden_or_archived_thread_can_be_unhidden_and_pinning_brings_it_back() {
+    let _home = private_home();
+    let mut app = TestAppContext::single();
+    kept::set("archived", "b-1", true).unwrap();
+    kept::hide("b-2", 0, false).unwrap();
+    let (view, cx) = shell(
+        &mut app,
+        vec![thread("b-1", "Rotate relay keys", State::Idle, Day::Today), thread("b-2", "Ship the notes", State::Idle, Day::Today)],
+        vec![],
+    );
+    view.update(cx, |s, cx| {
+        (s.earlier, s.hidden_open) = (true, true);
+        cx.notify();
+    });
+    right_click(cx, "Rotate relay keys");
+    assert!(cx.debug_bounds("menu-Hide").is_none());
+    click(cx, "menu-Unhide");
+    assert!(kept::ids("archived").is_empty());
+    assert!(cx.debug_bounds("Earlier").is_none() && cx.debug_bounds("label-Today").is_some());
+    right_click(cx, "Ship the notes");
+    click(cx, "menu-Pin");
+    assert!(kept::values("hidden").is_empty());
+    assert!(bounds(cx, "label-Pinned").bottom() <= bounds(cx, "Ship the notes").top());
+}
+
+#[test]
+fn a_working_thread_stays_hidden_until_its_reply_and_its_next_turn_does_not_hide_it_again() {
+    let _home = private_home();
+    let mut app = TestAppContext::single();
+    kept::hide("w-1", 50, false).unwrap();
+    let mut one = thread("w-1", "Rotate relay keys", State::Working, Day::Today);
+    one.head.conv.active = 60;
+    let (view, cx) = shell(&mut app, vec![one], vec![]);
+    let turn = |cx: &mut VisualTestContext, state: State, active: i64| {
+        view.update(cx, |s, _| {
+            let t = &mut s.data.as_mut().unwrap().projects[0].threads[0];
+            (t.state, t.head.conv.active) = (state, active);
+            s.marks.take_back(s.data.as_ref().unwrap());
+            s.marks.hidden(&s.data.as_ref().unwrap().projects[0].threads[0])
+        })
+    };
+    assert!(turn(cx, State::Working, 70), "still writing");
+    assert!(!turn(cx, State::Done, 80), "replied");
+    assert!(kept::values("hidden").is_empty());
+    assert!(!turn(cx, State::Working, 90), "its next turn");
+}
+
+#[test]
+fn menu_keys_leave_shortcuts_and_threads_without_an_id_alone_and_esc_closes_the_options() {
+    let _home = private_home();
+    let mut app = TestAppContext::single();
+    let mut fresh = thread("", "Just started", State::Idle, Day::Today);
+    fresh.head.pane = "%fresh".into();
+    let (view, cx) = shell(&mut app, vec![thread("e-1", "Rotate relay keys", State::Idle, Day::Today), fresh], vec![]);
+    right_click(cx, "Rotate relay keys");
+    cx.simulate_keystrokes("secondary-m secondary-p");
+    assert!(kept::ids("muted").is_empty() && kept::ids("pinned").is_empty());
+    cx.simulate_keystrokes("escape");
+    right_click(cx, "Just started");
+    cx.simulate_keystrokes("p m r s h");
+    assert!(kept::ids("muted").is_empty() && kept::ids("pinned").is_empty());
+    assert!(view.read_with(cx, |s, _| s.prompt.is_none() && s.menu.as_ref().unwrap().open.is_none()));
+    cx.simulate_keystrokes("escape");
+    click(cx, "list-options");
+    assert!(cx.debug_bounds("options-menu").is_some());
+    cx.simulate_keystrokes("escape");
+    assert!(cx.debug_bounds("options-menu").is_none());
 }

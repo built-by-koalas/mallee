@@ -1,6 +1,6 @@
 use crate::{
     Shell, Theme,
-    catalog::{Day, Project, State, Thread, ThreadKey},
+    catalog::{Catalog, Day, Project, State, Thread, ThreadKey},
     icons::{agent_icon, state_glyph},
 };
 use gpui::{
@@ -62,10 +62,35 @@ impl Marks {
             .map_or(t.title(), |(_, n)| n.as_str())
     }
 
-    /// Hidden until it replies, and it hasn't yet: not written to since, not asking.
+    /// Hidden until it replies, and it hasn't yet: still working or not written to since, not asking.
     pub fn hidden(&self, t: &Thread) -> bool {
+        let (working, waiting) = (t.state == State::Working, t.activity() == State::Waiting);
         !t.head.id.is_empty()
-            && kept::still_hidden(&self.hidden, &t.head.id, t.head.conv.active, t.activity() == State::Waiting)
+            && kept::still_hidden(&self.hidden, &t.head.id, t.head.conv.active, working, waiting)
+    }
+
+    /// Hidden, for good or until it replies.
+    pub fn put_away(&self, t: &Thread) -> bool {
+        Self::has(&self.archived, t) || self.hidden(t)
+    }
+
+    /// Hidden threads that replied or asked come off the list kept, so their next turn doesn't hide them again.
+    pub fn take_back(&mut self, data: &Catalog) {
+        let back = |id: &String| {
+            let (mut seen, mut hidden) = (false, false);
+            data.each(&mut |t| {
+                if t.head.id == *id {
+                    (seen, hidden) = (true, hidden || self.hidden(t));
+                }
+            });
+            seen && !hidden
+        };
+        let ids: Vec<_> = self.hidden.iter().map(|(id, _)| id).filter(|id| back(id)).cloned().collect();
+        for id in ids {
+            if let Ok(left) = kept::set_value("hidden", &id, None) {
+                self.hidden = left;
+            }
+        }
     }
 
     /// Each root in its one home: Pinned, a section, its day, Earlier (archived ones too) or Hidden.
@@ -114,20 +139,6 @@ pub(crate) struct Groups<'a> {
     pub yesterday: Vec<Listed<'a>>,
     pub earlier: Vec<Listed<'a>>,
     pub hidden: Vec<Listed<'a>>,
-}
-
-/// When a thread began: its pane's start, else its transcript's birth, else its last activity.
-fn started(t: &Thread) -> i64 {
-    let born = || {
-        let at = std::fs::metadata(&t.head.conv.file).ok()?.created().ok()?;
-        Some(at.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64)
-    };
-    t.pane
-        .as_ref()
-        .and_then(|p| p.since)
-        .map(|s| s as i64)
-        .or_else(born)
-        .unwrap_or(t.head.conv.active)
 }
 
 /// "now", "8m", "5h", "2d": how long ago.
@@ -516,7 +527,6 @@ impl Shell {
         line = line.on_click(cx.listener(move |this, _, _, cx| {
             this.select(key.clone(), cx);
         }));
-        let look = Look { koala: look.koala, project: None, hidden: look.hidden };
         div().flex_none().child(line).when(!folded, |rows| {
             rows.children(
                 thread
@@ -527,10 +537,20 @@ impl Shell {
         })
     }
 
+    /// The roots of the open list: the project's, or every project's when not grouped.
+    fn listed(&self) -> Vec<Listed<'_>> {
+        if self.marks.options.by_project {
+            let threads = self.project().into_iter().flat_map(|p| &p.threads);
+            return threads.map(|thread| Listed { thread, project: None }).collect();
+        }
+        let projects = self.data.iter().flat_map(|d| &d.projects);
+        projects.flat_map(|p| p.threads.iter().map(|thread| Listed { thread, project: Some(p.name()) })).collect()
+    }
+
     /// The roots in the order the list options ask for.
     fn sorted<'a>(&self, mut roots: Vec<Listed<'a>>) -> Vec<Listed<'a>> {
         match self.marks.options.sort {
-            Sort::Started => roots.sort_by_cached_key(|l| std::cmp::Reverse(started(l.thread))),
+            Sort::Started => roots.sort_by_key(|l| std::cmp::Reverse(l.thread.started)),
             // ponytail: Manual has no drag yet, so it keeps the activity order.
             Sort::Activity | Sort::Manual => roots.sort_by_key(|l| {
                 (l.thread.day, std::cmp::Reverse(l.thread.head.conv.active))
@@ -686,9 +706,9 @@ impl Shell {
                     .child(icon!("sliders", if shown && options != ListOptions::default() { t.tint } else { t.t2 }).size(px(14.)))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                        cx.listener(|this, e: &MouseDownEvent, window, cx| {
                             cx.stop_propagation();
-                            this.toggle_list_options(e.position.y, cx);
+                            this.toggle_list_options(e.position.y, window, cx);
                         }),
                     ),
             )
@@ -767,12 +787,7 @@ impl Shell {
                                     .map(|(i, p)| self.project_row(i, p, cx)),
                             )
                         } else {
-                            let roots = data
-                                .projects
-                                .iter()
-                                .flat_map(|p| p.threads.iter().map(|thread| Listed { thread, project: Some(p.name()) }))
-                                .collect();
-                            list.child(self.threads(roots, None, cx))
+                            list.child(self.threads(self.listed(), None, cx))
                         }
                     })
                     .when(self.data.is_none(), |list| {
