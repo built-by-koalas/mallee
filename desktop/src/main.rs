@@ -497,6 +497,9 @@ fn sidebar_clicks_select_fold_and_restore() {
     assert!(cx.debug_bounds("other thread").is_none());
     assert_eq!(cx.debug_bounds("icon-mallee").unwrap().size.width, px(16.));
     assert_eq!(cx.debug_bounds("icon-codex").unwrap().size.width, px(14.));
+    let idle = cx.debug_bounds("badge-parent").unwrap();
+    assert_eq!(idle.size.width, cx.debug_bounds("badge-another").unwrap().size.width);
+    assert_eq!(idle.size.width, px(25.));
     let state = cx.debug_bounds("state-another").unwrap();
     assert!(state.right() <= cx.debug_bounds("unread-another").unwrap().left());
     assert!(cx.debug_bounds("old").is_none());

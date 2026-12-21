@@ -219,7 +219,8 @@ impl Shell {
             .gap(px(2.))
             .child(icon)
             .when(!root, |badge| {
-                badge.children(
+                // Logo, gap and state slot, so idle titles line up with their siblings.
+                badge.w(px(25.)).debug_selector(|| format!("badge-{title}")).children(
                     state_glyph(state, t)
                         .map(|g| g.w(px(9.)).debug_selector(|| format!("state-{title}"))),
                 )
@@ -228,7 +229,7 @@ impl Shell {
             row()
                 .relative()
                 .pl(px(left))
-                .when(!root, |r| r.pr(px(5.)).gap(px(4.)))
+                .when(!root, |r| r.gap(px(4.)))
                 .when(selected && !root, |r| r.h(px(44.))),
             format!("thread-{key:?}"),
             title,
