@@ -304,6 +304,12 @@ impl Chords {
             }
             next.keys.insert(codes[0], chosen);
         }
+        // Fold and unfold came after files that may already bind h, l or the arrows: they yield.
+        for (name, _, codes) in self.defaults.iter().filter(|(n, ..)| group == "sidebar" && matches!(*n, "collapse" | "expand")) {
+            if section.contains_key(*name) { continue; }
+            let taken: Vec<KeyCode> = next.keys.iter().filter(|(a, _)| **a != codes[0]).flat_map(|(_, k)| k.clone()).collect();
+            if let Some(keys) = next.keys.get_mut(&codes[0]) { keys.retain(|k| !taken.contains(k)); }
+        }
         let mut used = HashMap::new();
         for (name, _, codes) in self.defaults {
             for &code in &next.keys[&codes[0]] {
@@ -638,6 +644,19 @@ mod tests {
             assert!(!errors.is_empty());
             assert_eq!(k.shown("prefix b"), "⌃Q b");
         }
+    }
+
+    #[test]
+    fn fold_keys_yield_to_an_existing_sidebar_binding() {
+        let text = "[sidebar]\nopen = [\"enter\", \"l\"]\nup = ['k', 'left']";
+        let (keys, errors) = Keys::from(text);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(keys.sidebar.action(Char('l')), Some(KeyCode::Enter));
+        assert_eq!(keys.sidebar.action(Right), Some(Right));
+        assert_eq!(keys.sidebar.action(Left), Some(KeyCode::Up));
+        assert_eq!(keys.sidebar.action(Char('h')), Some(Left));
+        assert!(effective(text).is_ok());
+        assert_eq!(Keys::default().sidebar.action(Char('l')), Some(Right));
     }
 
     #[test]
