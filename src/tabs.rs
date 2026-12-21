@@ -111,9 +111,6 @@ pub struct Tabs {
     pub(super) shells: Vec<String>,
 }
 
-/// Terminal, job and preview tabs show their terminal (layer 4).
-const TERMINAL_TABS: bool = true;
-
 // Reserve the two counters before fitting neighbours. The pinned title yields to the active name.
 #[derive(Debug, PartialEq)]
 struct Layout {
@@ -528,7 +525,6 @@ impl App {
         for name in &self.tabs.designs {
             add(format!("Design · {name}"), Tab::Design(name.clone()));
         }
-        if !TERMINAL_TABS { return; }
         let n = (1..).find(|i| !self.tabs.strip.open.contains(&Tab::Terminal(*i))).unwrap();
         add(format!("New terminal tab · {}", mallee::tab::shell_word(n)), Tab::Terminal(n));
         for j in self.tabs.jobs.iter().filter(|j| j.status.live() && Path::new(&j.run.wt) == self.checkout()) {

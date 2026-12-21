@@ -43,7 +43,7 @@ pub struct Screen {
 
 /// A shell tab's tmux session: this mallee's, for this thread's tabs in this checkout. Each is ended
 /// when its tab is closed, and those still open when mallee quits.
-fn shell_session(checkout: &Path, strip: u64, n: usize) -> String {
+fn shell_session(checkout: &Path, strip: u64, n: u32) -> String {
     let hash = Sha256::digest(checkout.as_os_str().as_encoded_bytes());
     let hash: String = hash[..6].iter().map(|b| format!("{b:02x}")).collect();
     format!("mallee-shell-{hash}-{}-{strip}-{n}", std::process::id())
@@ -124,7 +124,7 @@ impl App {
     }
 
     /// The tab's shell running, started where the thread works if it is not: its session.
-    pub(super) fn ensure_shell(&mut self, n: usize) -> Result<String, String> {
+    pub(super) fn ensure_shell(&mut self, n: u32) -> Result<String, String> {
         let session = shell_session(self.checkout(), self.tabs.strip.id, n);
         if tmux::run(&["has-session", "-t", &format!("={session}")]).is_ok() { return Ok(session); }
         let (machine, dir) = self.place();
@@ -149,7 +149,7 @@ impl App {
     }
 
     /// The tab's shell ended, and only its own.
-    pub(super) fn close_shell(&mut self, n: usize) {
+    pub(super) fn close_shell(&mut self, n: u32) {
         let session = shell_session(self.checkout(), self.tabs.strip.id, n);
         let _ = tmux::run(&["kill-session", "-t", &format!("={session}")]);
         self.tabs.shells.retain(|s| *s != session);
