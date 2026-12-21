@@ -37,26 +37,22 @@ impl JobInfo {
         } else if self.job.status.live() {
             t.tint
         } else {
-            t.addt
+            t.t3
         }
     }
 }
 
-// Never use arbitrary job output as a URL or ssh destination.
+// Never use arbitrary job output as a URL or ssh destination. The last one advertised is the current one.
 fn port_in(output: &str) -> Option<u16> {
-    for word in output.split_whitespace() {
-        let url = word.strip_prefix("http://").or_else(|| word.strip_prefix("https://")).unwrap_or(word);
-        let Some((host, number)) = url.split('/').next()?.rsplit_once(':') else {
-            continue;
-        };
-        if matches!(host, "localhost" | "127.0.0.1" | "0.0.0.0" | "[::1]" | "[::]")
-            && let Ok(port) = number.parse::<u16>()
-            && port != 0
-        {
-            return Some(port);
-        }
-    }
-    None
+    output
+        .split_whitespace()
+        .filter_map(|word| {
+            let url = word.strip_prefix("http://").or_else(|| word.strip_prefix("https://")).unwrap_or(word);
+            let (host, number) = url.split('/').next()?.rsplit_once(':')?;
+            let port = number.parse::<u16>().ok().filter(|&p| p != 0)?;
+            matches!(host, "localhost" | "127.0.0.1" | "0.0.0.0" | "[::1]" | "[::]").then_some(port)
+        })
+        .next_back()
 }
 
 fn list(here: &Checkout, previous: &[JobInfo]) -> Result<Vec<JobInfo>, String> {
@@ -68,25 +64,31 @@ fn list(here: &Checkout, previous: &[JobInfo]) -> Result<Vec<JobInfo>, String> {
     };
     let mut rows: Vec<_> = jobs
         .into_iter()
-        .filter(|job| job.run.wt == here.cwd && valid(job))
+        .filter(|job| valid(job) && (job.run.wt == here.cwd || here.machine.is_none() && same_folder(&job.run.wt, &here.cwd)))
         .map(|job| {
             let mut port = None;
             if job.status.live() {
-                port = previous.iter().find(|j| j.job.run == job.run).and_then(|j| j.port);
-                if port.is_none() {
-                    let preview = if here.machine.is_some() {
-                        here.remote("mallee", &["logs", &job.run.name, "--lines", "40"])
-                    } else {
-                        jobs::preview(&job)
-                    };
-                    port = preview.ok().and_then(|s| port_in(&s));
-                }
+                // The latest advertisement wins, so a restarted server's new port replaces the old one.
+                // ponytail: a remote job's log is read over ssh every poll; cache by log size if that costs.
+                let preview = if here.machine.is_some() {
+                    here.remote("mallee", &["logs", &job.run.name, "--lines", "40"])
+                } else {
+                    jobs::preview(&job)
+                };
+                port = preview.ok().and_then(|s| port_in(&s)).or_else(|| {
+                    previous.iter().find(|j| j.job.run == job.run).and_then(|j| j.port)
+                });
             }
             JobInfo { job, port }
         })
         .collect();
     rows.sort_by_key(|j| j.job.run.started);
     Ok(rows)
+}
+
+/// One folder named two ways, through a symlink or with a trailing slash.
+fn same_folder(a: &str, b: &str) -> bool {
+    std::fs::canonicalize(a).is_ok_and(|a| std::fs::canonicalize(b).is_ok_and(|b| a == b))
 }
 
 fn valid(job: &Job) -> bool {
@@ -203,12 +205,38 @@ mod tests {
         ] {
             assert_eq!((state(&status), status.label().as_str()), (mark, label));
         }
+        // Done reads as done (t3), not as added lines.
+        let t = Theme::dark();
+        let info = |status| JobInfo {
+            job: Job {
+                status,
+                pane: "%1".into(),
+                session: String::new(),
+                run: mallee::job::Run {
+                    id: "0123456789abcdef".into(),
+                    name: "web".into(),
+                    wt: "/repo".into(),
+                    cwd: "/repo".into(),
+                    owner: String::new(),
+                    thread: None,
+                    program: "npm run dev".into(),
+                    head: String::new(),
+                    branch: None,
+                    started: 0,
+                },
+            },
+            port: None,
+        };
+        assert_eq!(info(Status::Exited(0)).color(&t), t.t3);
+        assert_eq!(info(Status::Ready).color(&t), t.tint);
+        assert_eq!(info(Status::Exited(2)).color(&t), t.fail);
     }
 
     #[test]
     fn ports_come_only_from_local_addresses() {
         assert_eq!(port_in("Local: http://localhost:5173/"), Some(5173));
         assert_eq!(port_in("ready on [::1]:8080"), Some(8080));
+        assert_eq!(port_in("Local: http://localhost:5173/\nrestarted\nLocal: http://localhost:5174/"), Some(5174));
         assert_eq!(
             port_in(
                 "http://other:8000/localhost:9999 127.0.0.1:0 localhost:65536 evil.localhost:88 localhost:4555@host"
