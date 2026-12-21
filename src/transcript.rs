@@ -224,6 +224,52 @@ pub struct SubNews<'a> {
     pub body: Vec<&'a str>,
 }
 
+/// Where a sub stands by what mallee last told its parent of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SubStanding {
+    /// its question was answered, so it went on
+    Working,
+    Asks { text: String, options: Vec<String> },
+    Replied(String),
+    /// it ended, and why where that is known
+    Failed(String),
+    /// words of mallee's no rule here knows
+    Other(String),
+}
+
+impl SubNews<'_> {
+    pub fn standing(&self) -> SubStanding {
+        if self.how.starts_with("replied") {
+            SubStanding::Replied(self.body.join("\n").trim().into())
+        } else if self.how.starts_with("asks") {
+            let (mut text, mut options) = (Vec::new(), Vec::new());
+            // the last line tells the parent agent how to answer: no part of the question
+            for line in self.body.iter().take_while(|l| !l.starts_with("answer it (")) {
+                match line.strip_prefix("  ").and_then(|s| s.split_once(' ')).filter(|(n, _)| n.parse::<usize>().ok() == Some(options.len() + 1)) {
+                    Some((_, option)) => options.push(option.to_owned()),
+                    None => text.push(*line),
+                }
+            }
+            SubStanding::Asks { text: text.join("\n"), options }
+        } else if self.how.contains("answered its question") {
+            SubStanding::Working
+        } else if self.how.starts_with("ended") {
+            SubStanding::Failed(self.how.trim_start_matches("ended:").trim().into())
+        } else {
+            SubStanding::Other(self.how.into())
+        }
+    }
+}
+
+/// The subs a `mallee sub start` says it started, each its name and agent.
+pub fn sub_starts(output: &str) -> Vec<(&str, &str)> {
+    output.lines().filter_map(|line| {
+        let (name, rest) = line.split_once(' ')?;
+        let (agent, how) = rest.split_once(' ')?;
+        (crate::mux::AGENTS.contains(&agent) && (how.starts_with("started on its task") || how.starts_with("started, and asks"))).then_some((name, agent))
+    }).collect()
+}
+
 /// Mallee delivers several helpers' replies or questions in a single [mallee] turn.
 pub fn sub_news(text: &str) -> Vec<SubNews<'_>> {
     // "[s12] save codex replied:" carries a stable ID for the agent. Old transcripts say "s12 codex replied:".
@@ -320,5 +366,22 @@ pub fn code(line: &str, lang: &str, mut span: impl FnMut(String, Token)) {
     }
     if !plain.is_empty() {
         span(plain, Token::Plain);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_subs_start_and_standing_are_read_from_what_mallee_said() {
+        let out = "carrying on x\nsave-claude claude started on its task in /w (branch save); mallee sub wait save-claude for its reply\ndocs agy started, and asks before it takes the task:\nit started on its task";
+        assert_eq!(sub_starts(out), [("save-claude", "claude"), ("docs", "agy")]);
+        let news = sub_news("[mallee] x\n[s1] docs agy asks:\nWhich suite?\n  1 Unit\n  2 All\nanswer it (about its task): mallee sub answer s1 <number>\n[s2] log claude ended: lost connection\n[s3] t codex replied:\nDone.\n");
+        assert_eq!(news.iter().map(SubNews::standing).collect::<Vec<_>>(), [
+            SubStanding::Asks { text: "Which suite?".into(), options: vec!["Unit".into(), "All".into()] },
+            SubStanding::Failed("lost connection".into()),
+            SubStanding::Replied("Done.".into()),
+        ]);
     }
 }

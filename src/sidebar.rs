@@ -513,6 +513,17 @@ impl App {
         self.sidebar.panes.iter().find(|p| p.id == pane)
     }
 
+    pub(super) fn panes(&self) -> &[mux::Pane] {
+        &self.sidebar.panes
+    }
+
+    /// The subs of the agent in front as they run, each with what its watcher last saw.
+    pub(super) fn running_subs(&self) -> Vec<(mux::Pane, Option<sub::Tab>)> {
+        let me = self.session.pane();
+        self.sidebar.panes.iter().filter(|p| !me.is_empty() && p.parent == me)
+            .map(|p| (p.clone(), self.session.tabs.iter().find(|t| t.pane == p.id).cloned())).collect()
+    }
+
     /// Neither the multiplexer nor another project's transcript index should block the keys.
     pub(super) fn refresh_sidebar(&mut self) {
         let open = self.left_at.is_some() || self.dash || view::left_open(self, self.cols);

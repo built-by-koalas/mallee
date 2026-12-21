@@ -1016,7 +1016,7 @@ pub fn state(p: &mux::Pane) -> State {
 }
 
 /// A question read without pressing keys. An identical permission can be asked twice.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Question {
     pub asks: Asks,
     pub request: Option<String>,
@@ -1231,6 +1231,7 @@ pub struct Watch {
     pub said: String,
     /// the turn those words are of (its conversation, and where in it), "" off its screen
     turn: String,
+    question: Option<Question>,
     /// a question seen once: told only when the next look still shows it (words being typed into
     /// agy's prompt look like a cursor on options for a moment)
     asked: String,
@@ -1262,6 +1263,7 @@ impl Watch {
         let phase = if matches!(phase, Phase::Working(_)) && stuck { Phase::Resting } else { phase };
         let (name, agent) = (&p.name, &p.agent);
         self.doing.clear();
+        self.question = None;
         if !matches!(phase, Phase::Asks(..)) {
             self.asked.clear();
         }
@@ -1307,13 +1309,15 @@ impl Watch {
                 let words = if self.said.trim().is_empty() { format!("(no words of its reply found: mallee sub read {target} shows its screen)") } else { self.said.clone() };
                 done.then(|| (format!("{sent}:{}replied:{}", if old { "nothing new:" } else { "" }, self.turn), format!("{name} {agent} replied:\n{words}")))
             }
-            Phase::Asks(a, _) => {
+            Phase::Asks(a, request) => {
                 let opts = format!("{}|{}", a.text, a.options.join("|"));
                 if self.asked != opts {
                     self.asked = opts;
                     return None;
                 }
                 (self.state, self.said) = ("asks", a.text.clone());
+                let custom = asks::own_key(a, &p.agent).is_some();
+                self.question = Some(Question { asks: a.clone(), request: request.clone(), custom });
                 Some((format!("{sent}:asks:{}", a.text), format!("{name} {agent} asks:\n{}", said_asks(target, a))))
             }
             Phase::Ended(why) => {
@@ -1338,6 +1342,8 @@ pub struct Tab {
     pub state: &'static str,
     pub doing: String,
     pub said: String,
+    /// what it asks now, as `answer_shown` takes it back
+    pub question: Option<Question>,
     /// its model, where one was named
     pub model: String,
     /// where it works when not in your folder: @machine, or the branch of its worktree
@@ -1391,7 +1397,7 @@ pub fn watch(root: String, shown: impl Fn() -> String, on: impl Fn(String, Strin
             list.push(Tab {
                 pane: p.id.clone(), pid: p.pid, agent: p.agent.clone(), name: p.name.clone(), task: p.task.clone(),
                 children: panes.iter().filter(|q| q.parent == p.id).map(|q| q.name.clone()).collect(),
-                state: w.state, doing: w.doing.clone(), said: w.said.clone(), model: tag(&p.id, "model"),
+                state: w.state, doing: w.doing.clone(), said: w.said.clone(), question: w.question.clone(), model: tag(&p.id, "model"),
                 place, from, thread: tag(&p.id, "forked"),
             });
         }
@@ -1403,7 +1409,7 @@ pub fn watch(root: String, shown: impl Fn() -> String, on: impl Fn(String, Strin
             let thread = parent.map(|p| if p.agent_session.is_empty() { &p.conv } else { &p.agent_session }).cloned().unwrap_or_default();
             list.insert(0, Tab {
                 pane: main, pid: parent.map_or(0, |p| p.pid), name, agent, task: String::new(), children: Vec::new(), state: "",
-                doing: String::new(), said: String::new(), model, place: String::new(), from: String::new(), thread,
+                doing: String::new(), said: String::new(), question: None, model, place: String::new(), from: String::new(), thread,
             });
         }
         // A task can belong to a sibling or grandchild outside the visible tabs.

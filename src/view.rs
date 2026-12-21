@@ -27,7 +27,7 @@ pub fn color(agent: &str) -> Color {
 pub(super) fn dim() -> Style {
     Style::new().fg(Color::DarkGray)
 }
-fn grey() -> Style {
+pub(super) fn grey() -> Style {
     Style::new().fg(Color::Gray)
 }
 pub(super) fn branch() -> Style {
@@ -71,9 +71,9 @@ fn baton(from: Option<&str>, to: &str, p: Option<f32>) -> Vec<Span<'static>> {
 /// (waking an agent, nothing sent), or one just now.
 /// Where the thread shows a spinner: drawn in as its frame turns, the thread laid out once and not ten
 /// times a second (a long thread's layout cost a core while its agent worked).
-const SPINNING: &str = "\u{E000}";
+pub(super) const SPINNING: &str = "\u{E000}";
 /// A span saying how long something runs, from the unix second after it: drawn in as the seconds go.
-const SINCE: char = '\u{E001}';
+pub(super) const SINCE: char = '\u{E001}';
 
 /// A line of the thread as it is drawn now: its spinners turned, its running times counted.
 fn live<'a>(line: &'a Line<'static>) -> std::borrow::Cow<'a, Line<'static>> {
@@ -210,7 +210,7 @@ fn diff_row(l: &str) -> Option<(usize, char)> {
 }
 
 /// The approval text, answers and click targets must wrap identically when measuring and drawing.
-fn question_body(q: &crate::Question, a: &crate::types::Asks, own: Option<String>, w: u16, notes: crate::tui::Notes, room: usize) -> Vec<(Line<'static>, Option<Hit>)> {
+pub(super) fn question_body(q: &crate::Question, a: &crate::types::Asks, own: Option<String>, w: u16, notes: crate::tui::Notes, room: usize) -> Vec<(Line<'static>, Option<Hit>)> {
     let mut rows = Vec::new();
     let mut detail = Vec::new();
     let (mut after, mut longest) = (0, 0);
@@ -874,7 +874,7 @@ fn cited(named: &str) -> (String, String, String, Option<usize>) {
 // Kept: what the last layout used, so a thread of any length is laid out once and what it no longer shows
 // (another thread's, another width's) is let go rather than held.
 #[derive(Clone, Copy)]
-struct Content<'a> {
+pub(super) struct Content<'a> {
     chat: bool,
     thread: &'a crate::tui::Thread,
     copy: &'a str,
@@ -929,7 +929,7 @@ fn laid(kind: &'static str, text: &str, width: usize, out: &mut Vec<Line<'static
     LAID.with(|l| { l.borrow_mut().1.insert(key, out[from..].to_vec()); });
 }
 
-fn reply_lines(style: Content<'_>, text: &str, width: usize, out: &mut Vec<Line<'static>>) {
+pub(super) fn reply_lines(style: Content<'_>, text: &str, width: usize, out: &mut Vec<Line<'static>>) {
     let words = |t: &str, out: &mut Vec<Line<'static>>| {
         if style.thread.markdown { said_lines(style, t, width, out); }
         else { out.extend(t.lines().map(|s| Line::raw(s.to_string()))); }
@@ -1089,7 +1089,7 @@ const WRAPPED: Style = Style::new().fg(Color::Indexed(16));
 /// What plain() ends such a row with, for nav::clean to join it to the next.
 pub const SOFT: char = '\u{2060}';
 
-fn hang(mark: Span<'static>, body: Vec<Span<'static>>, width: usize, out: &mut Vec<Line<'static>>) {
+pub(super) fn hang(mark: Span<'static>, body: Vec<Span<'static>>, width: usize, out: &mut Vec<Line<'static>>) {
     let indent = mark.content.chars().count();
     let room = width.saturating_sub(indent).max(8);
     // words with the spaces after them, each in its span's style
@@ -1724,8 +1724,21 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
         *since = (Instant::now(), kind.to_string());
     };
     let mut steps = 0usize;
-    for t in turns {
+    let subs = if sub.is_none() { crate::subs::found(&turns, &app.running_subs()) } else { Vec::new() };
+    let block = |due: &mut Vec<&crate::subs::Sub>, out: &mut Vec<Line<'static>>| {
+        if !due.is_empty() { crate::subs::block(app, style, &std::mem::take(due), width, &mut crate::subs::Page { out, keys: &mut keys.borrow_mut() }); }
+    };
+    // started, and drawn once the steps they were started among are
+    let mut due: Vec<&crate::subs::Sub> = Vec::new();
+    let last_at = turns.len();
+    for (at, t) in turns.into_iter().enumerate() {
         charge(&t.kind, &mut since);
+        if !due.is_empty() && !matches!(t.kind.as_str(), "tool" | "did" | "thought" | "took") {
+            flush(&mut folded, &mut out);
+            block(&mut due, &mut out);
+            stepped.set(false);
+        }
+        due.extend(subs.iter().filter(|s| s.at == at));
         // The live question card already shows this request. It isn't a permission prompt.
         if last_turn == Some(t as *const Turn) && t.status.is_empty() && matches!(t.kind.as_str(), "tool" | "did")
             && let Some(a) = &app.session.state.asks
@@ -1823,12 +1836,11 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
             }
             // a subagent it sent: a card, its steps live while it works, one line once done
             "sub" => {
-                let key = format!("sub|{}", t.to);
-                sub_card(style, t, &who, width, &mut out);
-                keys.borrow_mut().push(key);
+                crate::subs::helper(t, &who, width, &mut crate::subs::Page { out: &mut out, keys: &mut keys.borrow_mut() });
             }
             "asked" if t.text.starts_with("[Request interrupted") => out.push(Line::styled("⏹ stopped", dim())),
-            "asked" if t.text.starts_with("[mallee] ") => subs_news(style, &t.text, width, &mut out),
+            // told of its subs: each says so in its own place
+            "asked" if t.text.starts_with("[mallee] ") => {}
             // nothing said (a turn of only what mallee or the agent put in): no turn of yours
             "asked" if t.text.trim().is_empty() => {}
             "asked" => {
@@ -1952,6 +1964,8 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
         }
     }
     flush(&mut folded, &mut out);
+    due.extend(subs.iter().filter(|s| s.at == last_at));
+    block(&mut due, &mut out);
     // the reply as the agent's screen shows it being written, until its transcript has it
     // the agent's screen echoes what was said to it over lines like its reply's: those are not the reply
     let sent = {
@@ -2020,60 +2034,6 @@ thread_local! {
     pub static COSTS: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 }
 
-/// A subagent sent, as Delta shows one: at work, a card with its last steps under it; done, one line
-/// with how many steps it took and the first words of what it found. ↵ on it (› ends its line) opens its thread.
-fn sub_card(style: Content<'_>, t: &Turn, who: &str, width: usize, out: &mut Vec<Line<'static>>) {
-    // its agent's mark first, so a glance tells which agent works; its state at the row's end
-    let mark = agent_mark(who);
-    let (own, running) = crate::readers::sub_thread(t);
-    let steps: Vec<&Turn> = own.iter().filter(|x| x.kind == "tool").collect();
-    let n = steps.len();
-    let cyan = Style::new().fg(accent());
-    out.push(Line::default());
-    if running {
-        out.push(Line::from(vec![
-            Span::styled("╭─ ", dim()),
-            mark,
-            Span::styled(format!(" {}", t.from), cyan.bold()),
-            Span::styled(format!(" · {}", cut(&t.text, width.saturating_sub(30))), Style::new().bold()),
-            Span::styled(format!("  {SPINNING} {n} step{}", if n == 1 { "" } else { "s" }), cyan),
-            Span::styled(FOLD, dim()),
-        ]));
-        for st in steps.iter().rev().take(if style.thread.subagent_steps { 4 } else { 0 }).rev() {
-            let mut row = step_row(st).spans;
-            row.insert(0, Span::styled("│", dim()));
-            // one row each, inside the card's edge
-            out.push(one_row(row, width));
-        }
-        out.push(Line::styled("╰─ Open thread", dim()));
-    } else {
-        let words = transcript::sub_reply(t, &own);
-        // its first line with words in it: a report's heading, without the marks
-        let found = words.lines().find(|l| l.chars().any(char::is_alphanumeric)).unwrap_or("").trim_start_matches(['#', ' ']).replace("**", "").replace('`', "");
-        let failed = t.status == "error";
-        // the mark is a logo of 2 cells where pictures are drawn, else a glyph of 1
-        let head = mark.width() + format!(" {} · {}", t.from, t.text).chars().count();
-        // stopped: its call cut short, or sent off to run on its own and never handing back
-        let stopped = transcript::sub_stopped(t, &own);
-        let tail = format!("  {} {n} step{}{}", if failed { "✕ failed ·" } else if stopped { "⏹ stopped ·" } else { "✓" }, if n == 1 { "" } else { "s" }, if found.is_empty() { "" } else { " · " });
-        let room = width.saturating_sub(head + tail.chars().count() + 4);
-        // one row however narrow: what it found where there is room for some of it, the task cut before the count
-        let found = if room >= 8 { cut(&found, room) } else { String::new() };
-        let tail = if found.is_empty() { tail.trim_end_matches(" · ").to_string() } else { tail };
-        let mut row = one_row(vec![
-            mark,
-            Span::styled(format!(" {}", t.from), Style::new().fg(Color::Green).bold()),
-            Span::styled(format!(" · {}", t.text), Style::new().bold()),
-        ], width.saturating_sub(tail.chars().count() + found.chars().count() + FOLD.chars().count())).spans;
-        row.extend([
-            Span::styled(tail, Style::new().fg(if failed { Color::Red } else if stopped { Color::Yellow } else { Color::Green })),
-            Span::styled(found, grey()),
-            Span::styled(FOLD, dim()),
-        ]);
-        out.push(Line::from(row));
-    }
-}
-
 /// A thought, dim and slanted after a ∴, its words wrapped under the first and its `code` drawn as code.
 fn thought_lines(text: &str, lead: &str, width: usize, out: &mut Vec<Line<'static>>) {
     let style = dim().add_modifier(Modifier::ITALIC);
@@ -2090,10 +2050,20 @@ fn short_thought(text: &str) -> bool {
     text.trim().chars().count() <= 240 && text.lines().filter(|l| !l.trim().is_empty()).count() <= 2
 }
 
+/// A line on a ground of its own, as wide as `width`.
+pub(super) fn filled(mut line: Line<'static>, width: usize, ground: Color) -> Line<'static> {
+    line.spans.push(Span::raw(" ".repeat(width.saturating_sub(line.width()))));
+    let base = line.style;
+    for s in &mut line.spans { s.style = Style::new().bg(ground).patch(base).patch(s.style); }
+    Line::from(line.spans)
+}
+
 /// The end of a line of steps folded away: a click (or ⌃O) opens them.
-const FOLD: &str = " ›";
+pub(super) const FOLD: &str = " ›";
+/// An empty span ending a line that is taken by a click or enter without a fold's mark.
+pub(super) const KEYED: Style = Style::new().fg(Color::Indexed(17));
 /// Ends a fold opened alone.
-const OPENED: &str = " ⌄";
+pub(super) const OPENED: &str = " ⌄";
 
 fn expanded_step(style: Content<'_>, t: &Turn, output: Option<Output>, width: usize, out: &mut Vec<Line<'static>>) {
     out.push(step_row(t));
@@ -2219,7 +2189,7 @@ fn literal_block(style: Content<'_>, kind: &str, text: &str, width: usize, out: 
 }
 
 /// A step of a fold opened: ✗ when it failed, else •, and what it did.
-fn step_row(t: &Turn) -> Line<'static> {
+pub(super) fn step_row(t: &Turn) -> Line<'static> {
     let (verb, rest) = t.text.split_once(' ').unwrap_or((t.text.as_str(), ""));
     // a sign says what it did, as Delta's tool cards do; the verb then said by it, not again
     let sign = match verb {
@@ -2276,7 +2246,7 @@ fn fold_picture(style: Content<'_>, path: &str, width: usize, out: &mut Vec<Line
 
 /// A fold's line: thinking and tool calls counted, closed (›) or opened alone (⌄).
 fn is_fold(l: &Line) -> bool {
-    l.spans.last().is_some_and(|s| s.content == FOLD || s.content == OPENED)
+    l.spans.last().is_some_and(|s| s.content == FOLD || s.content == OPENED || s.content.is_empty() && s.style == KEYED)
 }
 
 /// Text with its spaces as one: for telling whether one is part of another.
@@ -2344,7 +2314,10 @@ fn draw_lines(app: &App, frame: &mut Frame, area: Rect, lines: &[Line<'static>],
         y -= h;
         // what was done before an answer, folded: a click opens it, and every other one
         let first = line.spans.get(1);
-        if line.spans.last().is_some_and(|s| s.content == FOLD) || first.is_some_and(is_step) {
+        // a sub's line, or an action under it, does its own thing: its key says which
+        if app.folds.iter().any(|(r, k)| *r == i && k.starts_with(char::is_alphabetic)) {
+            hit(app, area.x, y, line.width().min(w as usize) as u16, 1, Hit::Row(i));
+        } else if line.spans.last().is_some_and(|s| s.content == FOLD) || first.is_some_and(is_step) {
             hit(app, area.x, y, line.width().min(w as usize) as u16, 1, Hit::Fold);
         }
         frame.render_widget(Paragraph::new(mark).style(lit(i)), Rect { x: area.x, y, width: g.min(w), height: 1 });
@@ -4132,48 +4105,6 @@ fn places_menu(app: &App, frame: &mut Frame) {
     if !count.is_empty() && shown(&hints) + 18 <= left as usize { hints += "   PgUp/PgDn page"; }
     put(frame, x, y, left, Line::styled(hints, HOME_META));
     put_right(frame, x, y, w, Line::styled(count, HOME_META));
-}
-
-/// What mallee told the agent its subs came to, as a card of its own: each sub, how it came out
-/// (replied, asks, ended, answered by you), and its words under it.
-fn subs_news(style: Content<'_>, text: &str, width: usize, out: &mut Vec<Line<'static>>) {
-    out.push(Line::default());
-    // mallee's own logo; ◆ is kept for "waits on you"
-    let mallee = agent_mark("mallee");
-    out.push(Line::from(vec![mallee, Span::raw(" "), Span::styled("mallee", Style::new().bold()), Span::styled(" told it what its subs came to", dim())]));
-    for transcript::SubNews { name, agent, how, body } in transcript::sub_news(text) {
-        let (mark, c, label) = if how.starts_with("replied") {
-            ("✓", Color::Green, "replied".to_string())
-        } else if how.starts_with("asks") {
-            ("◆", Color::Yellow, "asks".to_string())
-        } else if how.starts_with("ended") {
-            ("✕", Color::Red, how.to_string())
-        } else {
-            ("·", Color::Gray, how.to_string())
-        };
-        let mut row = vec![Span::raw("  ")];
-        row.extend(logo(agent));
-        row.extend([Span::styled(name.to_string(), Style::new().fg(color(&agent)).bold()), Span::styled(format!(" {agent}  "), dim()), Span::styled(format!("{mark} {label}"), Style::new().fg(c))]);
-        out.push(Line::from(row));
-        // The last instruction is addressed to the parent agent, not part of the question.
-        let words = if how.starts_with("asks") {
-            body.into_iter().take_while(|l| !(l.starts_with("answer it (") && l.contains("): mallee sub answer "))).collect::<Vec<_>>().join("\n")
-        } else { body.join("\n") };
-        if words.trim().is_empty() {
-            continue;
-        }
-        let mut said = Vec::new();
-        reply_lines(style, words.trim(), width.saturating_sub(4), &mut said);
-        // wrapped here, each row under the gutter (a row wider than the card would wrap past it)
-        for l in said {
-            let mut rows = Vec::new();
-            hang(Span::styled("  │ ", branch()), l.spans, width, &mut rows);
-            for mut r in rows {
-                r.spans[0] = Span::styled("  │ ", branch());
-                out.push(r);
-            }
-        }
-    }
 }
 
 /// The subs' panel: the main agent, then each sub, how it works now (its face, its task, what it does)
@@ -6574,32 +6505,6 @@ mod tests {
         assert_eq!(took(192), "3m 12s");
         assert!(ago("1970-01-01T00:00:00Z").ends_with('d'));
         assert_eq!(ago("not a time"), "");
-    }
-
-    #[test]
-    fn what_subs_came_to_is_a_card() {
-        let text = "[mallee] what your subs came to, while you were at rest:\n\ns312 grok replied:\nNo bugs in hooks.rs.\n\nOne nit: a comment.\n\ns313 agy: the person answered its question in its chat; it goes on";
-        let mut out = Vec::new();
-        subs_news(content(), text, 80, &mut out);
-        let rows: Vec<String> = out.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect();
-        assert_eq!(rows[1], "◇ mallee told it what its subs came to");
-        assert_eq!(rows[2], "  ✦\u{a0}s312 grok  ✓ replied");
-        assert!(rows.iter().any(|r| r == "  │ One nit: a comment."), "a reply's lines, blank ones and all, stay its own: {rows:?}");
-        assert_eq!(rows.last().unwrap(), "  ▲\u{a0}s313 agy  · the person answered its question in its chat; it goes on");
-        let mut out = Vec::new();
-        subs_news(content(), "[mallee] x\n\n[s12] save grok asks:\nShould codex review it?\nanswer it (about its task): mallee sub answer s12 <number>", 80, &mut out);
-        assert_eq!(out[2].to_string(), "  ✦\u{a0}save grok  ◆ asks");
-        assert_eq!(out[3].to_string(), "  │ Should codex review it?");
-        assert_eq!(out.len(), 4);
-        let mut out = Vec::new();
-        subs_news(content(), "[mallee] x\n\n[st5f] logs grok replied:\n[stderr] running claude failed\n[skip] check codex: ok", 80, &mut out);
-        assert!(out.iter().any(|l| l.to_string().contains("[stderr] running claude failed")));
-        assert!(out.iter().any(|l| l.to_string().contains("[skip] check codex: ok")));
-        // a long line wraps under the gutter
-        let mut out = Vec::new();
-        subs_news(content(), &format!("[mallee] x\ns1 grok replied:\n{}", "word ".repeat(40)), 40, &mut out);
-        let rows: Vec<String> = out.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect();
-        assert!(rows.len() > 4 && rows[3..].iter().all(|r| r.starts_with("  │ ") && r.chars().count() <= 40), "{rows:?}");
     }
 }
 

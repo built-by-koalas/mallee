@@ -21,6 +21,7 @@ mod projects;
 mod review;
 mod right;
 mod sidebar;
+mod subs;
 mod tabs;
 mod terminals;
 mod tui;
@@ -137,6 +138,8 @@ pub enum Hit {
     Archive,
     /// what was done before an answer, folded to a ▸ line: opens them all, or folds them again
     Fold,
+    /// a line of the thread that does its own thing: a sub's, an answer to it, what is under it
+    Row(usize),
     /// the agent's mode, as a chip in the card: its modes; a mode of them: taken
     Mode,
     /// the mallee's line, saying a recap: opens it under the line, or folds it
@@ -733,6 +736,8 @@ struct App {
     pub opened_folds: std::collections::HashSet<String>,
     /// a subagent's thread shown in place of the agent's (its call's id); esc goes back
     pub sub_open: Option<String>,
+    /// the choice in hand for a sub's question in the thread: its pane, the question, which
+    pub sub_answer: Option<(String, String, u64)>,
     pub folds: Vec<(usize, String)>,
     /// ⌃Z was pressed: the next key is mallee's
     leader: bool,
@@ -1005,6 +1010,7 @@ impl App {
             later: None,
             files,
             unfold_tools: false,
+            sub_answer: None,
             opened_folds: Default::default(),
             sub_open: None,
             folds: Default::default(),
@@ -3550,6 +3556,42 @@ impl App {
         self.follow_nav();
     }
 
+    /// What a line of the thread does, by its key: a fold opens or closes; a sub's line goes into it,
+    /// answers it, or puts words about it in the message box.
+    fn open_row(&mut self, key: &str) {
+        self.session.dirty = true;
+        match key.split_once('|') {
+            Some(("sub", id)) => self.sub_open = Some(id.into()),
+            Some(("tab", pane)) => if let Some(i) = self.session.tabs.iter().position(|t| t.pane == pane) { self.to_tab(i) },
+            Some(("stage", words)) => {
+                if !self.input.text.trim().is_empty() { return self.session.note = "Send or clear your draft first".into(); }
+                self.input.set(words.to_owned());
+                self.session.note = "Not sent yet: enter sends it".into();
+            }
+            Some(("pick", rest)) => if let Some((pane, n)) = rest.rsplit_once('|') && let Ok(n) = n.parse()
+                && let Some(t) = self.session.tabs.iter().find(|t| t.pane == pane) {
+                self.sub_answer = Some((pane.into(), t.said.clone(), n));
+            },
+            Some(("send", rest)) => if let Some((pane, n)) = rest.rsplit_once('|') && let Ok(n) = n.parse() { self.answer_sub(pane, n) },
+            _ => if !self.opened_folds.remove(key) { self.opened_folds.insert(key.into()); },
+        }
+    }
+
+    /// An option of the question a sub asks, sent to the sub itself as `mallee sub answer` does.
+    fn answer_sub(&mut self, pane: &str, n: u64) {
+        let Some((p, question)) = self.running_subs().into_iter().find(|(p, _)| p.id == pane).and_then(|(p, t)| Some((p, t?.question?))) else {
+            return self.session.note = "The question changed or closed. Nothing was sent.".into();
+        };
+        if !self.sending_choice.insert(p.id.clone()) { return; }
+        self.session.note = format!("Sending to {}…", p.name);
+        let tx = self.session.tx.clone();
+        thread::spawn(move || {
+            let ticks = question.asks.ticked.clone();
+            let sent = sub::answer_shown(&p, &question, ticks, asks::Reply::Choices(vec![n])).map(|()| format!("Answered {}", p.name));
+            let _ = tx.send(Msg::InboxAnswered(p.id, sent));
+        });
+    }
+
     fn nav_key(&mut self, key: KeyEvent) {
         // looking for words: in the whole thread, not only its laid-out end
         let searching = self.nav.as_ref().is_some_and(|n| n.finding.is_some()) && key.code == KeyCode::Enter
@@ -3566,15 +3608,15 @@ impl App {
         let fold = self.folds.iter().find(|(row, _)| *row == n.at).map(|(_, k)| k.clone());
         if n.anchor.is_none() && matches!(key.code, KeyCode::Enter | KeyCode::Char('o')) && let Some(f) = fold {
             // a subagent's card: its thread, in place of this one
-            if let Some(id) = f.strip_prefix("sub|") {
-                self.sub_open = Some(id.to_string());
+            if f.starts_with("sub|") {
+                self.open_row(&f);
                 (self.shown, self.folds) = view::lines(self);
                 self.nav = Some(nav::Nav::at_end(self.shown.len()));
                 return self.follow_nav();
             }
-            if !self.opened_folds.remove(&f) {
-                self.opened_folds.insert(f);
-            }
+            self.open_row(&f);
+            // gone into a sub, or words put in the message box: reading is over
+            if f.starts_with("tab|") || f.starts_with("stage|") { return; }
             (self.shown, self.folds) = view::lines(self);
             self.nav = Some(n);
             return self.follow_nav();
@@ -5025,6 +5067,7 @@ impl App {
                 self.mode_pick = i;
                 self.overlay_key(enter);
             }
+            Some(Hit::Row(i)) => if let Some((_, key)) = self.folds.iter().find(|(r, _)| *r == i).cloned() { self.open_row(&key) },
             Some(Hit::Fold) => {
                 self.unfold_tools = !self.unfold_tools;
                 self.unfold_thought = self.unfold_tools;
