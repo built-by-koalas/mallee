@@ -129,11 +129,6 @@ fn tool() -> Div {
         .rounded(px(6.))
 }
 
-/// How a local checkout names its machine.
-pub(crate) fn this_host() -> &'static str {
-    if cfg!(target_os = "macos") { "this Mac" } else { "this computer" }
-}
-
 impl Shell {
     fn toggle(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>();
@@ -261,18 +256,21 @@ impl Shell {
         let hover = t.line2;
         let icon = match tab {
             Tab::File(_) => Some(icon!("file", t.t3)),
-            Tab::Diff(_) => Some(icon!("split", t.t3)),
+            Tab::Diff(_) | Tab::Uncommitted(_) => Some(icon!("split", t.t3)),
             Tab::Shell(_) => Some(icon!("term", t.t3)),
             Tab::Job(_) => None,
             Tab::Note(_) => Some(icon!("note", t.t3)),
             Tab::Review => Some(icon!("review", t.t3)),
         };
-        let diff = matches!(tab, Tab::Diff(_));
+        let kind = match tab {
+            Tab::Diff(_) => Some("· diff"),
+            Tab::Uncommitted(_) => Some("· uncommitted"),
+            _ => None,
+        };
         let label = tab.label();
-        let name = if diff {
-            format!("{label} · diff")
-        } else {
-            label.clone()
+        let name = match kind {
+            Some(kind) => format!("{label} {kind}"),
+            None => label.clone(),
         };
         self.tab(i, name.clone(), cx)
             .max_w(relative(1.))
@@ -294,14 +292,14 @@ impl Shell {
                 matches!(tab, Tab::Job(_)).then(|| self.job_row(&label, cx)?.port).flatten(),
                 |d, port| d.child(div().ml(px(-2.)).flex_none().text_size(px(12.)).text_color(t.t3).child(format!(":{port}"))),
             )
-            .when(diff, |d| {
+            .when_some(kind, |d, kind| {
                 d.child(
                     div()
                         .ml(px(-2.))
                         .flex_none()
                         .text_size(px(12.))
                         .text_color(t.t3)
-                        .child("· diff"),
+                        .child(kind),
                 )
             })
             .when(self.active_tab() == Some(tab), |d| {
@@ -555,7 +553,7 @@ impl Shell {
             .child(
                 div()
                     .flex_none()
-                    .child(remote.map_or_else(|| this_host().into(), |s| s.machine.clone())),
+                    .child(remote.map_or_else(|| mallee::places::this_host().into(), |s| s.machine.clone())),
             )
             .when_some(thread, |bar, s| {
                 let agent = agent_label(&s.head.agent, &s.head.model);

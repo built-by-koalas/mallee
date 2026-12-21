@@ -442,6 +442,61 @@ def finding():
     s.keys("C-r"); s.wait("FILES"); s.keys("l", "j", "l"); time.sleep(1); s.shot("finding"); return s
 
 
+@scene
+def sidebar():
+    # Both the agents and their hosts live only on this scene's private server.
+    def private(*args):
+        return sh("tmux", "-S", str(HOME / "private.sock"), *args, env=env()).strip()
+
+    def agent(session, parent, name, who, state):
+        pane = private("new-window", "-dP", "-F", "#{pane_id}", "-t", session + ":", "-n", name, "sleep", "120")
+        for key, value in dict(started="1", parent=parent, name=name, agent=who, state=state).items():
+            private("set-option", "-p", "-t", pane, "@mallee_" + key, value)
+        return pane
+
+    old = Thread(SHOP, "b1234567-old", "Rotate staging keys")
+    old.t = int(time.time()) - 4 * 86400
+    old.you("Rotate staging keys").says("The keys are updated.").write()
+    path = HOME / ".claude/projects" / mangle(SHOP) / f"{old.sid}.jsonl"
+    os.utime(path, (old.t, old.t))
+    Thread(SHOP, "c2345678-cart", "Count items in a cart").you("Count items in a cart").says("Done.").write()
+    k = Screen(HOME / "config/mallee/agent", "claude", "--thread", "k0a1a000-orchestrate")
+    k.wait("Both are done")
+    s = Screen(HOME / "code/sydney", "claude", "--thread", "a1b2c3d4-fix-empty")
+    s.wait("Both tests pass")
+    panes = private("list-panes", "-a", "-F", "#{session_name} #{pane_id} #{@mallee_session}").splitlines()
+    koala, parent, _ = next(p.split() for p in panes if "k0a1a000" in p)
+    shop, main, _ = next(p.split() for p in panes if "a1b2c3d4" in p)
+    agent(koala, parent, "relay-tests", "codex", "busy")
+    agent(koala, parent, "relay-docs", "agy", "asks")
+    agent(koala, parent, "threat-model", "claude", "done")
+    agent(koala, parent, "audit-review", "codex", "failed")
+    review = agent(shop, main, "review-50", "codex", "busy")
+    agent(shop, review, "edge-cases", "agy", "done")
+    if COLS < 100:
+        s.keys("C-z", "e")
+    else:
+        s.wait("review-50")
+        if "PROJECTS" not in s.text():
+            s.keys("C-s")
+    s.wait("edge-cases")
+    s.wait("relay-docs")
+    s.shot("sidebar")
+    if COLS >= 100:
+        s.keys("C-z", "e")
+    s.keys("h")
+    s.shot("sidebar-folded")
+    s.keys("l", "j", "j", "j", "j", "Enter")
+    s.wait("Rotate staging keys")
+    s.keys("j", "j", "Enter")
+    s.shot("sidebar-revealed")
+    s.keys("Escape", "C-l")
+    s.wait("Inbox")
+    s.shot("sidebar-inbox")
+    k.close()
+    return s
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     make_home()

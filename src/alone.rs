@@ -21,10 +21,62 @@ pub fn checkout_changes(status: &places::Worktree) -> Result<Vec<ChangedFile>, S
     let path = std::path::Path::new(&status.path);
     let tree = mallee_branches::Repo::open(path)?.here(path)?;
     // As the worktree list: a branch with no base it can find has no branch changes.
-    if tree.base.is_empty() || tree.head.is_empty() {
+    // Nor one with no commit yet, whose head git lists as zeros.
+    if tree.base.is_empty() || tree.head.trim_start_matches('0').is_empty() {
         return Ok(vec![]);
     }
     mallee_branches::changed_files(path, &tree.base, &tree.head)
+}
+
+/// No commit yet in this checkout, so no HEAD to compare with.
+fn unborn(root: &std::path::Path) -> bool {
+    git(root, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_none()
+}
+
+/// A new file's lines as git counts them: none for a binary one, by git's own test, a NUL early on.
+// ponytail: every poll reads the file again; keep counts by size and time if big untracked files are slow.
+fn count_lines(file: &std::path::Path) -> std::io::Result<u64> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(file)?;
+    let mut buf = [0; 8000];
+    let (mut lines, mut last, mut start) = (0, b'\n', true);
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            return Ok(lines + u64::from(last != b'\n'));
+        }
+        if std::mem::take(&mut start) && buf[..n].contains(&0) {
+            return Ok(0);
+        }
+        lines += buf[..n].iter().filter(|&&b| b == b'\n').count() as u64;
+        last = buf[n - 1];
+    }
+}
+
+/// Uncommitted work in the worktree whose top is `root`: staged and unstaged edits against HEAD, then
+/// untracked regular files (no links, no repositories nested here), all their lines added.
+/// Paths are from the worktree's top, as `checkout_changes` names them. Main has these too.
+pub fn checkout_edits(root: &std::path::Path) -> Result<Vec<ChangedFile>, String> {
+    let mut files = match mallee_branches::diffed_files(root, "HEAD") {
+        // Before the first commit, against git's empty tree.
+        Err(_) if unborn(root) => {
+            let empty = git(root, &["hash-object", "-t", "tree", "--stdin"]).ok_or("Could not name git's empty tree.")?;
+            mallee_branches::diffed_files(root, String::from_utf8_lossy(&empty).trim())?
+        }
+        files => files?,
+    };
+    // `git rm --cached` leaves a file both deleted and untracked. It is the deletion its diff shows.
+    let listed: std::collections::HashSet<_> = files.iter().map(|f| f.path.clone()).collect();
+    let bytes = git(root, &["ls-files", "-z", "--others", "--exclude-standard"]).ok_or("Could not list untracked files.")?;
+    for path in String::from_utf8_lossy(&bytes).split_terminator('\0') {
+        let file = root.join(path);
+        if listed.contains(std::path::Path::new(path)) || !file.symlink_metadata().is_ok_and(|m| m.is_file()) {
+            continue;
+        }
+        let added = count_lines(&file).unwrap_or(0);
+        files.push(ChangedFile { path: path.into(), kind: Change::Added, added, deleted: 0 });
+    }
+    Ok(files)
 }
 
 /// Tracked and untracked paths for @, the file browser and full-tree searches.
@@ -115,6 +167,20 @@ pub fn checkout_file(root: &std::path::Path, path: &str) -> Result<Vec<Row>, Str
 
 /// Include uncommitted edits on top of this checkout's changes, relative to its own stack parent if any.
 pub fn checkout_diff(root: &std::path::Path, path: &str) -> Result<Vec<Row>, String> {
+    diff_since(root, path, false)
+}
+
+/// Only the uncommitted edits: the working tree against HEAD.
+pub fn uncommitted_diff(root: &std::path::Path, path: &str) -> Result<Vec<Row>, String> {
+    if unborn(root) {
+        // Every line is new. A notice has no number and stays as it is.
+        let added = |r: Row| if r.new.is_some() { Row { kind: "add".into(), old: None, ..r } } else { r };
+        return Ok(checkout_file(root, path)?.into_iter().map(added).collect());
+    }
+    diff_since(root, path, true)
+}
+
+fn diff_since(root: &std::path::Path, path: &str, head: bool) -> Result<Vec<Row>, String> {
     if let Some(notice) = too_large(&root.join(path)) {
         return Ok(vec![notice]);
     }
@@ -123,7 +189,7 @@ pub fn checkout_diff(root: &std::path::Path, path: &str) -> Result<Vec<Row>, Str
     let full = root.canonicalize().map_err(|e| e.to_string())?.join(path);
     let path = full.strip_prefix(&tree.path).ok().and_then(|p| p.to_str()).ok_or(format!("{path} is outside this worktree"))?;
     // As checkout_status: the main checkout has no branch diff, only its uncommitted edits.
-    let base = if tree.main || tree.base.is_empty() { "HEAD" } else { &tree.base };
+    let base = if head || tree.main || tree.base.is_empty() { "HEAD" } else { &tree.base };
     // A deleted file, or one that was large before, is measured as it was in git.
     // ponytail: sized at the base branch's tip, not the merge base; close enough for a guard.
     let was = std::process::Command::new("git").arg("-C").arg(&tree.path).args(["cat-file", "-s", &format!("{base}:{path}")]).output();
@@ -233,6 +299,7 @@ fn windows(path: &str, panes: &[mux::Pane]) -> Vec<places::Window> {
         .filter(|p| if p.worktree.is_empty() || !p.machine.is_empty() { p.session == session } else { p.worktree.trim_end_matches('/') == path.trim_end_matches('/') })
         .map(|p| places::Window {
             index: p.window, pane: p.id.clone(), machine: p.machine.clone(), since: p.since,
+            parent: (!p.parent.is_empty()).then(|| p.parent.clone()), failed: p.state == "failed",
             name: p.actor().into(), kind: "agent".into(), agent: p.agent.clone(), ..Default::default()
         })
         .collect()
@@ -545,19 +612,14 @@ pub fn ask(target: &str, root: &str, verb: &str, more: &[&str]) -> Result<String
     mallee_on(&m, &words).map_err(|(code, e)| why_not(name, code, &e))
 }
 
-/// A branch here taken to a machine, mallee to mallee: its commits pushed to the repository's copy there
-/// (the folder at the same place under its home), and a worktree made there on it. What was here
-/// stays. The machine's ssh target, the worktree's path and name there.
-pub fn take_to(root: &str, branch: &str, machine: &str) -> Result<(String, String, String), String> {
+/// A branch taken to a machine, mallee to mallee: `commit` pushed as that branch to the repository's
+/// checkout there (made when there is none), and a worktree made there on it. Nothing here changes.
+/// The machine's ssh target, the worktree's path and name there.
+pub fn take_to(root: &str, commit: &str, branch: &str, machine: &str) -> Result<(String, String, String), String> {
     let m = hosts::target(machine)?;
     let dir = hosts::folder(root, &m.name)?;
-    hosts::verify(root, machine, &dir)?;
-    // git's address of it: under the home there, as ssh takes a path with no leading /
-    let url = format!("{}:{}", m.ssh, dir.strip_prefix("~/").unwrap_or(&dir));
-    let pushed = std::process::Command::new("git").args(["push", "--quiet", &url, &format!("refs/heads/{branch}:refs/heads/{branch}")]).current_dir(root).output().map_err(|e| e.to_string())?;
-    if !pushed.status.success() {
-        return Err(format!("{branch} could not go to {machine}: {}", String::from_utf8_lossy(&pushed.stderr).trim()));
-    }
+    hosts::ensure(root, &m, &dir)?;
+    hosts::push(root, &m, &dir, commit, &format!("refs/heads/{branch}")).map_err(|e| format!("{branch} could not go to {machine}: {e}"))?;
     let path = mallee_on(&m, &["worktree", "new", &dir, branch]).map_err(|(code, e)| why_not(machine, code, &e))?.trim().to_string();
     let name = path.rsplit('/').next().unwrap_or(branch).to_string();
     Ok((m.ssh, path, name))
@@ -891,6 +953,28 @@ pub fn projects(file: &std::path::Path) -> Vec<String> {
     std::fs::read_to_string(file).unwrap_or_default().lines().filter(|p| !p.is_empty() && std::path::Path::new(p).is_dir()).map(String::from).collect()
 }
 
+/// The projects an app started from a launcher shows: the folder it started in when that is a project
+/// (a launcher starts it in / or the home folder, which are not), then those mallee was opened in; with
+/// none of those, the projects agents have worked in (`found`, the latest first), so a machine where
+/// mallee only ever ran agents still shows them.
+pub fn app_projects(cwd: &std::path::Path, saved: Vec<String>, home: &std::path::Path, found: impl FnOnce() -> Vec<String>) -> Vec<String> {
+    let real = |p: &String| !p.is_empty() && std::path::Path::new(p) != std::path::Path::new("/") && std::path::Path::new(p) != home;
+    let mut roots: Vec<String> = Vec::new();
+    for root in std::iter::once(project(cwd)).chain(saved) {
+        if real(&root) && !roots.contains(&root) {
+            roots.push(root);
+        }
+    }
+    if roots.is_empty() {
+        for root in found().iter().map(std::path::Path::new).filter(|p| p.is_dir()).map(project) {
+            if real(&root) && !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+    }
+    roots
+}
+
 /// The repository's main checkout, or the folder itself outside Git.
 pub fn project(path: &std::path::Path) -> String {
     mallee_branches::Repo::open(path).map_or_else(|_| path.to_path_buf(), |r| r.root).to_string_lossy().into_owned()
@@ -923,6 +1007,90 @@ mod tests {
         let status = checkout_status(root.to_str().unwrap(), fix.to_str().unwrap()).unwrap();
         assert_eq!((status.branch.as_str(), status.main), ("fix", false));
         assert_eq!(checkout_changes(&status), Ok(vec![]));
+    }
+
+    #[test]
+    fn uncommitted_edits_count_staged_unstaged_and_untracked_files_on_main_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "-qb", "main"]).unwrap();
+        std::fs::write(root.join("kept.rs"), "a\nb\nc\n").unwrap();
+        std::fs::write(root.join("gone.rs"), "x\ny\n").unwrap();
+        std::fs::write(root.join(".gitignore"), "target/\n").unwrap();
+        git(root, &["add", "."]).unwrap();
+        git(root, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "one"]).unwrap();
+        assert_eq!(checkout_edits(root), Ok(vec![]));
+        std::fs::write(root.join("kept.rs"), "a\nB\nc\nd\n").unwrap();
+        std::fs::remove_file(root.join("gone.rs")).unwrap();
+        std::fs::write(root.join("staged.rs"), "1\n").unwrap();
+        git(root, &["add", "staged.rs"]).unwrap();
+        std::fs::create_dir_all(root.join("new/deep")).unwrap();
+        std::fs::write(root.join("new/deep/a.rs"), "1\n2\n3").unwrap();
+        std::fs::write(root.join("new/logo.png"), b"\x89PNG\0\0\n\n").unwrap();
+        std::fs::create_dir(root.join("target")).unwrap();
+        std::fs::write(root.join("target/out"), "ignored\n").unwrap();
+        let file = |path: &str, kind, added, deleted| ChangedFile { path: path.into(), kind, added, deleted };
+        assert_eq!(checkout_edits(root).unwrap(), [
+            file("gone.rs", Change::Deleted, 0, 2),
+            file("kept.rs", Change::Modified, 2, 1),
+            file("staged.rs", Change::Added, 1, 0),
+            file("new/deep/a.rs", Change::Added, 3, 0),
+            file("new/logo.png", Change::Added, 0, 0),
+        ]);
+    }
+
+    #[test]
+    fn untracked_edits_are_regular_files_only_and_counted_past_one_buffer() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "-qb", "main"]).unwrap();
+        git(root, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one"]).unwrap();
+        std::fs::create_dir(root.join("nested")).unwrap();
+        git(&root.join("nested"), &["init", "-q"]).unwrap();
+        std::fs::write(root.join("nested/a.rs"), "1\n").unwrap();
+        // A NUL past git's first 8000 bytes leaves it text; its last line has no newline.
+        std::fs::write(root.join("long.txt"), "line\n".repeat(5000) + "\0end").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("long.txt", root.join("link")).unwrap();
+        assert_eq!(checkout_edits(root).unwrap(), [ChangedFile { path: "long.txt".into(), kind: Change::Added, added: 5001, deleted: 0 }]);
+    }
+
+    #[test]
+    fn before_the_first_commit_every_file_is_an_uncommitted_addition() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = &dir.path().join("r");
+        std::fs::create_dir(root).unwrap();
+        git(root, &["init", "-qb", "main"]).unwrap();
+        std::fs::write(root.join("staged.rs"), "1\n2\n").unwrap();
+        git(root, &["add", "."]).unwrap();
+        std::fs::write(root.join("new.rs"), "3\n").unwrap();
+        let file = |path: &str, added| ChangedFile { path: path.into(), kind: Change::Added, added, deleted: 0 };
+        assert_eq!(checkout_edits(root).unwrap(), [file("staged.rs", 2), file("new.rs", 1)]);
+        let rows = |path: &str| uncommitted_diff(root, path).unwrap().into_iter().map(|r| (r.kind, r.old, r.new, r.text)).collect::<Vec<_>>();
+        assert_eq!(rows("staged.rs"), [("add".into(), None, Some(1), "1".into()), ("add".into(), None, Some(2), "2".into())]);
+        assert_eq!(rows("new.rs"), [("add".into(), None, Some(1), "3".into())]);
+        // A linked worktree on a branch with no commit yet has edits and no branch changes.
+        git(root, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "one"]).unwrap();
+        let fix = &dir.path().join("fix");
+        git(root, &["worktree", "add", "-qb", "fix", fix.to_str().unwrap()]).unwrap();
+        git(fix, &["checkout", "-q", "--orphan", "fresh"]).unwrap();
+        let status = checkout_status(root.to_str().unwrap(), fix.to_str().unwrap()).unwrap();
+        assert_eq!(checkout_changes(&status), Ok(vec![]));
+        assert_eq!(checkout_edits(fix).unwrap(), [file("staged.rs", 2)]);
+    }
+
+    #[test]
+    fn a_file_untracked_but_kept_on_disk_is_one_deletion() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "-qb", "main"]).unwrap();
+        std::fs::write(root.join("a.rs"), "1\n2\n").unwrap();
+        git(root, &["add", "."]).unwrap();
+        git(root, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "one"]).unwrap();
+        git(root, &["rm", "-q", "--cached", "a.rs"]).unwrap();
+        assert_eq!(checkout_edits(root).unwrap(), [ChangedFile { path: "a.rs".into(), kind: Change::Deleted, added: 0, deleted: 2 }]);
+        // The row opens the lines it counts.
+        assert_eq!(uncommitted_diff(root, "a.rs").unwrap().iter().map(|r| r.kind.as_str()).collect::<Vec<_>>(), ["del", "del"]);
     }
 
     #[test]
@@ -1046,6 +1214,9 @@ mod tests {
         let diff = checkout_diff(root, path).unwrap();
         assert_eq!(diff.iter().map(|r| (r.kind.as_str(), r.text.as_str())).collect::<Vec<_>>(),
             [("del", "old"), ("add", "committed"), ("add", "local")]);
+        let edits = uncommitted_diff(root, path).unwrap();
+        assert_eq!(edits.iter().filter(|r| r.kind != "context").map(|r| (r.kind.as_str(), r.text.as_str())).collect::<Vec<_>>(),
+            [("add", "local")], "only what is not committed");
         std::fs::create_dir(root.join("sub")).unwrap();
         std::fs::write(root.join("sub/b.rs"), "new\n").unwrap();
         assert_eq!(checkout_diff(&root.join("sub"), "b.rs").unwrap().iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), ["new"]);
@@ -1099,6 +1270,26 @@ mod tests {
         std::fs::write(root.join(".mallee.toml"), "base = 'feature'").unwrap();
         std::fs::remove_file(root.join("big.log")).unwrap();
         assert_eq!(checkout_diff(root, "big.log").unwrap(), large);
+    }
+
+    #[test]
+    fn an_app_started_from_a_launcher_shows_real_projects() {
+        let dir = std::env::temp_dir().join(format!("mallee-app-projects-{}", std::process::id()));
+        let (home, a, b) = (dir.join("home"), dir.join("a"), dir.join("b"));
+        for d in [&home, &a, &b] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let s = |p: &std::path::Path| p.to_string_lossy().into_owned();
+        let none = || -> Vec<String> { panic!("agents' folders are read only when nothing else names a project") };
+        // started in / or the home folder: those are not projects; the saved ones are
+        assert_eq!(app_projects(std::path::Path::new("/"), vec![s(&a)], &home, none), vec![s(&a)]);
+        assert_eq!(app_projects(&home, vec![s(&a)], &home, none), vec![s(&a)]);
+        // started in a project: it comes first, once
+        assert_eq!(app_projects(&b, vec![s(&a), s(&b)], &home, none), vec![s(&b), s(&a)]);
+        // nothing saved: the folders agents worked in, those still there, never / or home
+        let gone = s(&dir.join("gone"));
+        assert_eq!(app_projects(std::path::Path::new("/"), vec![], &home, || vec![s(&b), gone, s(&home), "/".into(), s(&a), s(&b)]), vec![s(&b), s(&a)]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

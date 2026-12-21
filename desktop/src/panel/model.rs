@@ -29,11 +29,20 @@ impl Section {
     }
 }
 
+/// Changes' two groups: what is not committed yet, then the branch's commits since its base.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Group {
+    Uncommitted,
+    Branch,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Entry {
     Folder(PathBuf, bool),
     File(PathBuf, Option<Change>),
-    Changed(ChangedFile),
+    Changed(ChangedFile, Group),
+    /// A group's count line, from the rows of that group.
+    Count(Group),
     Finding { title: String, file: String, line: u64, state: String, severity: String },
     Note { slug: String, title: String },
     /// A stop on the review's reading path, `n` from zero.
@@ -48,7 +57,9 @@ impl Entry {
     pub fn description(&self) -> String {
         match self {
             Self::Folder(path, _) | Self::File(path, _) => path.display().to_string(),
-            Self::Changed(f) => format!("{} +{} −{}", f.path.display(), f.added, f.deleted),
+            Self::Changed(f, _) => format!("{} +{} −{}", f.path.display(), f.added, f.deleted),
+            Self::Count(Group::Uncommitted) => "Uncommitted".into(),
+            Self::Count(Group::Branch) => "Committed".into(),
             Self::Finding { title, file, line, state, severity } => format!("{title} {file}:{line} {state} {severity}"),
             Self::Note { slug, title } => format!("{title} {slug}"),
             Self::Stop { why, file, line, .. } => format!("{why} {file}:{line}"),
@@ -57,16 +68,23 @@ impl Entry {
         }
     }
 
+    /// A row that only says something: a click or Enter does nothing on it.
+    pub fn still(&self) -> bool {
+        matches!(self, Self::Finding { file, .. } if file.is_empty())
+            || matches!(self, Self::Heading { .. } | Self::Gate { .. } | Self::Count(_))
+    }
+
     /// The tab a click opens, its paths under the checkout at `root`. None for a folder or a general finding.
     pub fn tab(&self, root: &Path) -> Option<Tab> {
         match self {
             Self::Folder(..) => None,
             Self::File(path, _) => Some(Tab::File(root.join(path))),
-            Self::Changed(f) => Some(Tab::Diff(root.join(&f.path))),
+            Self::Changed(f, Group::Branch) => Some(Tab::Diff(root.join(&f.path))),
+            Self::Changed(f, Group::Uncommitted) => Some(Tab::Uncommitted(root.join(&f.path))),
             Self::Finding { file, .. } if file.is_empty() => None,
             Self::Finding { file, .. } => Some(Tab::Diff(root.join(file))),
             Self::Note { slug, .. } => Some(Tab::Note(slug.clone())),
-            Self::Stop { .. } | Self::Heading { .. } | Self::Gate { .. } => None,
+            Self::Stop { .. } | Self::Heading { .. } | Self::Gate { .. } | Self::Count(_) => None,
         }
     }
 }
@@ -83,19 +101,29 @@ pub(super) struct Listing {
     pub stops: usize,
 }
 
+/// The rows that fit `query`. A group's count line stays while any of its files does.
 pub(super) fn filter(entries: &[Entry], query: &str) -> Vec<usize> {
-    (0..entries.len()).filter(|&i| mallee::fits(query, &entries[i].description())).collect()
+    let fits: Vec<bool> = entries.iter().map(|e| mallee::fits(query, &e.description())).collect();
+    (0..entries.len()).filter(|&i| match entries[i] {
+        Entry::Count(group) => entries.iter().zip(&fits).any(|(e, &fit)| fit && matches!(e, Entry::Changed(_, g) if *g == group)),
+        _ => fits[i],
+    }).collect()
 }
 
-/// The Changes header from its own rows: the file count and line totals, a zero count left out.
-/// None when nothing changed.
-pub(super) fn summary(entries: &[Entry]) -> Option<(String, Option<String>, Option<String>)> {
-    let (mut files, mut added, mut deleted) = (0, 0, 0);
-    for entry in entries {
-        if let Entry::Changed(f) = entry {
-            (files, added, deleted) = (files + 1, added + f.added, deleted + f.deleted);
-        }
-    }
+/// Lines added and deleted across all of Changes' rows. The status bar shows the same totals.
+pub(super) fn totals<'a>(files: impl IntoIterator<Item = &'a ChangedFile>) -> (u64, u64) {
+    files.into_iter().fold((0, 0), |(a, d), f| (a + f.added, d + f.deleted))
+}
+
+/// A Changes group's count line from its own rows: the file count and line totals, a zero count
+/// left out. None when nothing changed in it.
+pub(super) fn summary(entries: &[Entry], group: Group) -> Option<(String, Option<String>, Option<String>)> {
+    let files: Vec<_> = entries.iter().filter_map(|e| match e {
+        Entry::Changed(f, g) if *g == group => Some(f),
+        _ => None,
+    }).collect();
+    let (added, deleted) = totals(files.iter().copied());
+    let files = files.len();
     if files == 0 {
         return None;
     }
@@ -139,11 +167,16 @@ pub(super) fn read(
     match section {
         Section::Files => {
             let mut marks = HashMap::new();
-            for change in alone::checkout_changes(tree).unwrap_or_default() {
+            let edits = alone::checkout_edits(root).unwrap_or_default();
+            for change in alone::checkout_changes(tree).unwrap_or_default().into_iter().chain(edits) {
                 for dir in change.path.ancestors().skip(1) {
                     marks.insert(dir.to_owned(), Change::Modified);
                 }
-                marks.insert(change.path, change.kind);
+                // The later edit says what the file is now, but one the branch added stays added while edited.
+                let mark = marks.entry(change.path).or_insert(change.kind);
+                if change.kind != Change::Modified {
+                    *mark = change.kind;
+                }
             }
             let entries = if searching {
                 let mut files = alone::checkout_files(root)?;
@@ -159,10 +192,16 @@ pub(super) fn read(
             };
             Ok(Listing { entries, marks, ..Default::default() })
         }
-        Section::Changes => Ok(Listing {
-            entries: alone::checkout_changes(tree)?.into_iter().map(Entry::Changed).collect(),
-            ..Default::default()
-        }),
+        Section::Changes => {
+            let mut entries = vec![];
+            for (group, files) in [(Group::Uncommitted, alone::checkout_edits(root)?), (Group::Branch, alone::checkout_changes(tree)?)] {
+                if !files.is_empty() {
+                    entries.push(Entry::Count(group));
+                    entries.extend(files.into_iter().map(|f| Entry::Changed(f, group)));
+                }
+            }
+            Ok(Listing { entries, ..Default::default() })
+        }
         Section::Review => {
             let Some(review) = Reviews::at(root).checkout_state().map_err(|e| e.to_string())? else {
                 return Ok(Listing::default());
@@ -204,7 +243,7 @@ mod tests {
     fn filtering_matches_paths_finding_locations_states_and_note_titles() {
         let rows = [
             Entry::File("src/Store.rs".into(), None),
-            Entry::Changed(ChangedFile { path: "tests/store.rs".into(), kind: Change::Added, added: 52, deleted: 0 }),
+            Entry::Changed(ChangedFile { path: "tests/store.rs".into(), kind: Change::Added, added: 52, deleted: 0 }, Group::Branch),
             Entry::Finding {
                 title: "Keep the draft".into(), file: "src/store.rs".into(), line: 42,
                 state: "addressed".into(), severity: "blocker".into(),
@@ -220,11 +259,24 @@ mod tests {
     }
 
     #[test]
-    fn the_changes_header_counts_its_own_rows_and_leaves_out_zeros() {
-        let changed = |added, deleted| Entry::Changed(ChangedFile { path: "a".into(), kind: Change::Modified, added, deleted });
-        assert_eq!(summary(&[changed(38, 9), changed(58, 3)]), Some(("2 files ·".into(), Some("+96".into()), Some("−12".into()))));
-        assert_eq!(summary(&[changed(52, 0)]), Some(("1 file ·".into(), Some("+52".into()), None)));
-        assert_eq!(summary(&[changed(0, 0)]), Some(("1 file".into(), None, None)));
-        assert_eq!(summary(&[]), None);
+    fn each_changes_group_counts_its_own_rows_and_leaves_out_zeros() {
+        let changed = |path: &str, added, deleted, group| {
+            Entry::Changed(ChangedFile { path: path.into(), kind: Change::Modified, added, deleted }, group)
+        };
+        let rows = [
+            Entry::Count(Group::Uncommitted),
+            changed("notes.rs", 0, 0, Group::Uncommitted),
+            Entry::Count(Group::Branch),
+            changed("store.rs", 38, 9, Group::Branch),
+            changed("atomic.rs", 58, 3, Group::Branch),
+        ];
+        assert_eq!(summary(&rows, Group::Branch), Some(("2 files ·".into(), Some("+96".into()), Some("−12".into()))));
+        assert_eq!(summary(&rows, Group::Uncommitted), Some(("1 file".into(), None, None)));
+        assert_eq!(summary(&[changed("a", 52, 0, Group::Branch)], Group::Branch), Some(("1 file ·".into(), Some("+52".into()), None)));
+        assert_eq!(summary(&rows[2..], Group::Uncommitted), None);
+        // Filtering keeps a group's count line only while one of its files is shown.
+        assert_eq!(filter(&rows, "store"), [2, 3]);
+        assert_eq!(filter(&rows, "notes"), [0, 1]);
+        assert_eq!(filter(&rows, ""), [0, 1, 2, 3, 4]);
     }
 }

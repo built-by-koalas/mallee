@@ -42,7 +42,7 @@ pub struct Checkout {
 impl Checkout {
     pub fn host(&self) -> &str {
         if self.machine.is_empty() {
-            crate::bars::this_host()
+            mallee::places::this_host()
         } else {
             &self.machine
         }
@@ -82,7 +82,7 @@ impl Thread {
     pub fn place(&self) -> String {
         let (branch, host) = match &self.remote {
             Some(r) => (r.branch.as_str(), r.host()),
-            None => (self.head.worktree.as_str(), crate::bars::this_host()),
+            None => (self.head.worktree.as_str(), mallee::places::this_host()),
         };
         if branch.is_empty() {
             host.to_owned()
@@ -188,13 +188,13 @@ struct Sources {
 impl Sources {
     fn read(cwd: &Path) -> (Vec<String>, Self) {
         let home = config_file("agent").to_string_lossy().into_owned();
-        let mut roots = Vec::new();
-        let saved = alone::projects(&config_file("projects"));
-        for root in std::iter::once(alone::project(cwd)).chain(saved) {
-            if !root.is_empty() && Path::new(&root) != Path::new(&home) && !roots.contains(&root) {
-                roots.push(root);
-            }
-        }
+        // Read again each round: the agents' folders only once, and only while nothing else names a project.
+        static FOUND: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+        let user_home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+        let roots: Vec<String> = alone::app_projects(cwd, alone::projects(&config_file("projects")), &user_home, || FOUND.get_or_init(readers::folders).clone())
+            .into_iter()
+            .filter(|root| Path::new(root) != Path::new(&home))
+            .collect();
         let mut folders = HashMap::new();
         let mut branches = HashMap::new();
         let mut unread = Vec::new();
@@ -625,7 +625,7 @@ mod tests {
             .iter()
             .map(|c| (c.branch.as_str(), c.host()))
             .collect();
-        assert_eq!(other, [("main", crate::bars::this_host())]);
+        assert_eq!(other, [("main", mallee::places::this_host())]);
         // Finished remote agents stay in the thread list, on their own checkout.
         assert_eq!(project.threads.len(), 4);
         let remote: Vec<_> = project.threads.iter().filter_map(|t| t.remote.as_ref()).collect();

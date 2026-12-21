@@ -3,6 +3,11 @@
 
 use serde::{Deserialize, Serialize};
 
+/// How a local checkout names its machine.
+pub fn this_host() -> &'static str {
+    if cfg!(target_os = "macos") { "this Mac" } else { "this computer" }
+}
+
 /// Who waits on you, who works, what finished unread, on every machine .
 #[derive(Deserialize, Default, Debug, Clone, PartialEq)]
 #[serde(default)]
@@ -70,6 +75,9 @@ pub struct Window {
     pub index: u64,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub pane: String,
+    /// Parent pane on this machine, even when the sub has its own checkout.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
     /// A locally owned pane may run its agent over SSH.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub machine: String,
@@ -81,6 +89,8 @@ pub struct Window {
     pub kind: String,
     pub agent: String,
     pub working: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
 }
 
 impl Window {

@@ -471,7 +471,7 @@ impl Render for Palette {
 /// ⌘K from anywhere in the window, a focused field or none.
 pub(crate) fn open(_: &crate::OpenPalette, cx: &mut gpui::App) {
     // The window is still dispatching the key; open it once that is done.
-    if let Some(window) = cx.active_window().and_then(|w| w.downcast::<Shell>()) {
+    if let Some(window) = crate::shell_window(cx) {
         cx.defer(move |cx| {
             window.update(cx, |shell, window, cx| shell.toggle_palette(window, cx)).ok();
         });
@@ -520,6 +520,7 @@ impl Shell {
             let (kind, icon, hint) = match tab {
                 Tab::File(_) => ("file", svg!("file"), "Tab"),
                 Tab::Diff(_) => ("diff", svg!("split"), "Tab"),
+                Tab::Uncommitted(_) => ("uncommitted", svg!("split"), "Tab"),
                 Tab::Note(_) => ("note", svg!("note"), "Tab"),
                 Tab::Review => ("review", svg!("review"), "Tab"),
                 Tab::Shell(_) => ("shell", svg!("term"), "Terminal"),
@@ -565,6 +566,9 @@ impl Shell {
     pub(crate) fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.palette.is_some() {
             return self.close_palette(window, cx);
+        }
+        if self.inbox.is_some() {
+            self.toggle_inbox(window, cx);
         }
         let rows = self.palette_rows(cx);
         let back = window.focused(cx);
@@ -622,7 +626,13 @@ impl Shell {
     /// Focus goes back where it was; a target that takes focus (a thread's composer, a shell) takes it after.
     fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(palette) = self.palette.take() else { return };
-        match palette.read(cx).back.clone() {
+        let back = palette.read(cx).back.clone();
+        self.focus_back(back, window, cx);
+    }
+
+    /// Focus as a popover found it; with none, the open thread's composer.
+    pub(crate) fn focus_back(&mut self, back: Option<FocusHandle>, window: &mut Window, cx: &mut Context<Self>) {
+        match back {
             Some(back) => window.focus(&back, cx),
             None => {
                 if let Some(doc) = self.document.as_ref().filter(|_| self.active_tab().is_none()) {
@@ -633,19 +643,22 @@ impl Shell {
         cx.notify();
     }
 
+    /// Opens a thread in the project list that holds it (None: koala's), its composer focused.
+    pub(crate) fn go_thread(&mut self, list: Option<String>, key: ThreadKey, cx: &mut Context<Self>) {
+        let list = list.and_then(|root| self.data.as_ref()?.projects.iter().position(|p| p.root == root));
+        if let Some(i) = list.filter(|&i| i != self.project) {
+            (self.project, self.earlier, self.other_checkouts) = (i, false, false);
+        }
+        self.project_folded = false;
+        self.select(key, cx);
+        if let Some(doc) = self.document.as_ref().filter(|_| self.active_tab().is_none()) {
+            doc.update(cx, |v, _| v.compose.focus_on_open = true);
+        }
+    }
+
     fn palette_go(&mut self, go: Go, cx: &mut Context<Self>) {
         match go {
-            Go::Thread(list, key) => {
-                let list = list.and_then(|root| self.data.as_ref()?.projects.iter().position(|p| p.root == root));
-                if let Some(i) = list.filter(|&i| i != self.project) {
-                    (self.project, self.earlier, self.other_checkouts) = (i, false, false);
-                }
-                self.project_folded = false;
-                self.select(key, cx);
-                if let Some(doc) = self.document.as_ref().filter(|_| self.active_tab().is_none()) {
-                    doc.update(cx, |v, _| v.compose.focus_on_open = true);
-                }
-            }
+            Go::Thread(list, key) => self.go_thread(list, key, cx),
             Go::Tab(tab) => self.open_tab(tab, cx),
             Go::Do(Command::Sidebar) => {
                 self.hidden = !self.hidden;

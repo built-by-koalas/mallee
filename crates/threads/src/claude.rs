@@ -44,6 +44,21 @@ pub fn open_questions(session: &str) -> Vec<Value> {
     questions
 }
 
+/// The working folders claude has conversations of, each with when its newest was written (ms): read
+/// from that transcript's lines, as a folder's name in claude's projects loses which `-` was a `/`.
+pub fn folders() -> Vec<(String, u128)> {
+    use std::io::BufRead;
+    let mut out = Vec::new();
+    for dir in projects().iter().flat_map(|p| std::fs::read_dir(p).into_iter().flatten().flatten()) {
+        let newest = std::fs::read_dir(dir.path()).into_iter().flatten().flatten().map(|f| f.path()).filter(|f| f.extension().is_some_and(|e| e == "jsonl")).map(|f| (crate::mtime_ms(&f), f)).max();
+        let Some((at, file)) = newest else { continue };
+        let Ok(f) = std::fs::File::open(&file) else { continue };
+        let cwd = std::io::BufReader::new(f).lines().take(50).map_while(Result::ok).find_map(|l| serde_json::from_str::<Value>(&l).ok()?["cwd"].as_str().map(String::from));
+        out.extend(cwd.map(|c| (c, at)));
+    }
+    out
+}
+
 /// The folder claude keeps a working folder's conversations in.
 /// The name claude gives a folder's place in its projects: each character but a letter or digit a -.
 pub(crate) fn name_of(cwd: &str) -> String {

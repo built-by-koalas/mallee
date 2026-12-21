@@ -24,6 +24,14 @@ Mallee looks for the clone at the same path under the remote home folder. If it 
 
 **Ctrl+Z** then **N**, and in **On** choose `lab` with **←** **→**. The branch starts from the remote clone.
 
+## Start a sub there
+
+```sh
+mallee sub start claude --worktree fix-login --on lab "Fix the login test"
+```
+
+The worktree is made in the checkout on `lab`, and nothing is checked out here. If you already have the branch, its commits go to `lab` over SSH, without a push to GitHub. Uncommitted changes stay here. If `lab` has no folder for the repository yet, Mallee makes one from your commits. The agent must be installed and signed in on `lab`.
+
 ## Take your work there, and back
 
 From a local worktree on a named branch, with an empty prompt, press **Ctrl+K** and choose **Continue on lab**. Mallee copies the conversation, commits, uncommitted changes and untracked files (not ignored ones) to the same branch there, and opens the session. Check `git status --short` for secrets first, and don't keep working on both copies.

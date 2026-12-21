@@ -267,6 +267,16 @@ fn closing_gives_focus_back_to_what_had_it() {
 }
 
 #[test]
+fn the_palette_key_opens_it_while_no_window_is_active() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(&mut app, None);
+    cx.deactivate_window();
+    cx.simulate_keystrokes(crate::PALETTE_KEY);
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |s, _| s.palette.is_some()));
+}
+
+#[test]
 fn ctrl_k_on_linux_opens_the_palette_but_stays_a_terminals_key() {
     let mut app = TestAppContext::single();
     let (view, cx) = shell(&mut app, None);

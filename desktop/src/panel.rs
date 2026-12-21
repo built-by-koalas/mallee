@@ -8,7 +8,7 @@ use gpui::{
     Context, Div, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, MouseButton, Role, Task,
     UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
-use mallee::{alone::Change, places::Worktree};
+use mallee::{alone::{self, Change}, places::Worktree};
 use model::{Entry, Section};
 use std::{
     collections::{HashMap, HashSet},
@@ -73,11 +73,13 @@ impl Panel {
         }
     }
 
-    /// Files and Changes read again when the checkout or its status changed. Review and Notes change
-    /// without either (an agent resolves a finding, writes a note), so they read on every poll.
+    /// Files and Changes read again when the checkout or its status changed, and on every poll while there
+    /// are uncommitted edits: the status only counts them. Review and Notes change without either (an agent
+    /// resolves a finding, writes a note), so they read on every poll.
     pub(super) fn sync(&mut self, tree: Option<&Worktree>, checkout: String, cx: &mut Context<Self>) {
         if self.tree.as_ref() == tree && self.checkout == checkout {
-            if matches!(self.section, Section::Review | Section::Notes) && self.read.is_none() {
+            let dirty = tree.is_some_and(|t| t.dirty);
+            if (dirty || matches!(self.section, Section::Review | Section::Notes)) && self.read.is_none() {
                 self.refresh(cx);
             }
             return;
@@ -145,9 +147,13 @@ impl Panel {
         if self.expanded.remove(&folder) {
             self.entries.drain(at + 1..model::folder_end(&self.entries, at));
             self.visible = model::filter(&self.entries, &self.query);
-            return cx.notify();
+            // A read under way began with the folder open.
+            return if self.read.is_some() { self.refresh(cx) } else { cx.notify() };
         }
         self.expanded.insert(folder.clone());
+        if self.read.is_some() {
+            return self.refresh(cx);
+        }
         let Some(tree) = self.tree.clone() else { return };
         let (dir, expanded, marks) = (folder.clone(), self.expanded.clone(), self.marks.clone());
         let read = cx.background_spawn(async move { model::tree_rows(Path::new(&tree.path), &dir, &expanded, &marks) });
@@ -201,7 +207,7 @@ impl Panel {
                 self.edited(window, cx);
             }
             "enter" => {
-                if !e.is_held && let Some(i) = self.visible.first() {
+                if !e.is_held && let Some(i) = self.visible.iter().find(|&&i| !self.entries[i].still()) {
                     self.open(self.entries[*i].clone(), cx);
                 }
             }
@@ -306,7 +312,7 @@ impl Render for Panel {
                 if !self.filter.buf.text.trim().is_empty() { return "No matches." }
                 match self.section {
                     Section::Files => "No files.",
-                    Section::Changes => "No branch changes.",
+                    Section::Changes => "No changes.",
                     Section::Review => "No review findings.",
                     Section::Notes => "No repository notes.",
                 }
@@ -321,6 +327,15 @@ impl Render for Panel {
 }
 
 
+/// The checkout as the status bar shows it. Its +/− totals are, by one rule, the sum of every row
+/// Changes lists: the branch's commits since its base, as core counts them, and the uncommitted edits.
+pub(crate) fn checkout_status(root: &str, cwd: &str) -> Option<Worktree> {
+    let mut tree = alone::checkout_status(root, cwd)?;
+    let (added, deleted) = model::totals(&alone::checkout_edits(Path::new(&tree.path)).unwrap_or_default());
+    (tree.added, tree.deleted) = (tree.added + added, tree.deleted + deleted);
+    Some(tree)
+}
+
 impl Shell {
     pub(super) fn sync_panel(&self, cx: &mut Context<Self>) {
         let Some(panel) = &self.panel else { return };
@@ -329,7 +344,7 @@ impl Shell {
             if remote.branch.is_empty() { remote.machine.clone() } else { format!("{} · {}", remote.branch, remote.machine) }
         } else if let Some(tree) = tree {
             let branch = if tree.branch.is_empty() { &tree.name } else { &tree.branch };
-            format!("{branch} · {}", crate::bars::this_host())
+            format!("{branch} · {}", mallee::places::this_host())
         } else {
             String::new()
         };

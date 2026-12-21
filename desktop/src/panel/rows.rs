@@ -1,4 +1,4 @@
-use super::{Entry, Panel, Section, model};
+use super::{Entry, Panel, Section, model::{self, Group}};
 use crate::Theme;
 use gpui::{Context, Div, FontWeight, Role, Stateful, div, prelude::*, px};
 use mallee::alone::Change;
@@ -27,12 +27,6 @@ impl Panel {
     pub(super) fn summary(&self, t: &Theme) -> Option<Div> {
         let row = div().flex_none().flex().gap(px(4.)).px(px(12.)).pt(px(4.)).pb(px(6.)).text_size(px(12.)).text_color(t.t3);
         match self.section {
-            Section::Changes => {
-                let (files, added, deleted) = model::summary(&self.entries)?;
-                Some(row.child(files)
-                    .when_some(added, |r, n| r.child(div().text_color(t.addt).child(n)))
-                    .when_some(deleted, |r, n| r.child(div().text_color(t.delt).child(n))))
-            }
             Section::Review if self.stops > 0 => {
                 let at = match &self.walk {
                     Some((step, _)) => format!("{} of {}", step + 1, self.stops),
@@ -57,8 +51,7 @@ impl Panel {
         let mut row = div().id(("panel-row", i)).debug_selector(move || format!("panel-row-{i}"))
             .flex().items_center().w_full().h(px(26.)).px(px(12.)).gap(px(7.)).whitespace_nowrap().overflow_hidden()
             .aria_label(entry.description()).when(active, |d| d.bg(t.sel));
-        let still = matches!(entry, Entry::Finding { file, .. } if file.is_empty()) || matches!(entry, Entry::Heading { .. } | Entry::Gate { .. });
-        if !still {
+        if !entry.still() {
             let target = entry.clone();
             row = row.role(Role::Button).focusable().tab_stop(true).focus_visible(move |s| s.bg(focus))
                 .cursor_pointer().hover(move |s| s.bg(hover)).on_click(cx.listener(move |panel, _, _, cx| {
@@ -85,7 +78,21 @@ impl Panel {
                     _ => unreachable!(),
                 }
             }
-            Entry::Changed(change) => row.child(file).child(name(&change.path, true, t))
+            Entry::Count(group) => {
+                // As the frame's one count line; with edits above it, each group says which it is.
+                let label = match group {
+                    Group::Uncommitted => Some("Uncommitted ·"),
+                    Group::Branch if self.entries.first() != Some(entry) => Some("Committed ·"),
+                    Group::Branch => None,
+                };
+                let (files, added, deleted) = model::summary(&self.entries, *group).unwrap_or_default();
+                row.gap(px(4.)).text_size(px(12.)).text_color(t.t3)
+                    .when(i > 0, |r| r.border_t_1().border_color(t.line))
+                    .children(label).child(files)
+                    .when_some(added, |r, n| r.child(div().text_color(t.addt).child(n)))
+                    .when_some(deleted, |r, n| r.child(div().text_color(t.delt).child(n)))
+            }
+            Entry::Changed(change, _) => row.child(file).child(name(&change.path, true, t))
                 .when(change.added > 0, |r| r.child(div().text_color(t.addt).text_size(px(12.)).child(format!("+{}", change.added))))
                 .when(change.deleted > 0, |r| r.child(div().text_color(t.delt).text_size(px(12.)).child(format!("−{}", change.deleted))))
                 .child(mark(change.kind, mono, t)),
