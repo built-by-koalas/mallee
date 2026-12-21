@@ -57,7 +57,14 @@ fn disclosure(name: &str, expanded: bool, t: &Theme) -> Stateful<Div> {
         .text_color(t.t2)
         .aria_expanded(expanded)
         .child(label(name))
-        .child(arrow)
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .justify_center()
+                .w(px(12.))
+                .child(arrow.size(px(13.))),
+        )
 }
 
 fn guide(x: f32, t: &Theme) -> Div {
@@ -349,7 +356,7 @@ impl Shell {
                         .pl(px(44.))
                         .text_color(t.t2)
                         .child(guide(24., t))
-                        .child(icon!("branch", t.t3))
+                        .child(icon!("branch", t.t3).size(px(13.)))
                         .child(label(&c.branch))
                         .child(meta(c.host().into(), t))
                 }));
