@@ -106,6 +106,9 @@ impl Shell {
                 )
                 .child(div().flex_none().text_color(t.t3).child(" › "))
             })
+            .when_some(thread.filter(|s| !s.head.agent.is_empty()), |bar, s| {
+                bar.child(div().mr(px(3.)).child(agent_icon(&s.head.agent, 14., t)))
+            })
             .child(div().min_w_0().truncate().child(title.to_owned()))
             .when_some(thread.filter(|s| !s.head.agent.is_empty()), |bar, s| {
                 bar.child(
