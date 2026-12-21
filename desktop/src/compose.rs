@@ -496,9 +496,17 @@ impl ThreadView {
                             let mut text = match mallee::session::plan_said(&raw) {
                                 Some(mallee::session::PlanSaid::Comment { line, words }) => {
                                     this.plan.repick(&line);
-                                    words.to_owned()
+                                    // Another line is picked by now, or the plan went: the words name theirs.
+                                    let same = this.plan.picked_line() == Some(line.as_str());
+                                    if same { words.to_owned() } else { format!("On “{line}”: {words}") }
                                 }
-                                _ => raw,
+                                _ => {
+                                    // Not a comment: a line picked with nothing written yet must not make it one.
+                                    if c.draft.buf.text.is_empty() && c.draft.buf.attached.is_empty() {
+                                        this.plan.picked = None;
+                                    }
+                                    raw
+                                }
                             };
                             if !c.draft.buf.text.is_empty() {
                                 text.push('\n');

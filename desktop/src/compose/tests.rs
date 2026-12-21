@@ -553,6 +553,143 @@ fn the_queue_is_never_lost_sent_twice_or_stalled() {
     });
 }
 
+// A fresh process, as above. The plan is put in the view by hand: its file and panel have their own tests.
+#[test]
+fn a_plan_comment_queues_stops_and_fails_with_its_line() {
+    let Some(root) = env::var_os("MALLEE_DESKTOP_FIXTURE") else {
+        let result = Command::new("python3")
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/compose.py"))
+            .arg(env::current_exe().unwrap())
+            .arg(std::thread::current().name().unwrap())
+            .status()
+            .unwrap();
+        assert!(result.success());
+        return;
+    };
+    let repo = Path::new(&root);
+    let parent = Arc::new(mux::all_panes().into_iter().find(|p| p.conversation() == "parent").unwrap());
+    let thread = Thread {
+        head: session::head(Conversation { id: "parent".into(), agent: "claude", ..Default::default() }, &[(*parent).clone()]),
+        pane: Some(parent.clone()),
+        state: State::Idle,
+        project: None,
+        remote: None,
+        subs: vec![],
+        day: crate::catalog::Day::Today,
+        started: 0,
+    };
+    let mut app = TestAppContext::single();
+    app.set_global(Theme::dark());
+    let (doc, cx) = app.add_window_view(|_, cx| {
+        let mut v = ThreadView::new(Conversation::default(), cx);
+        v.bind(&thread, cx);
+        v
+    });
+    cx.simulate_resize(size(gpui::px(1440.), gpui::px(900.)));
+    tick(cx);
+    doc.update(cx, |v, cx| {
+        let text = "# Save plan\n\n- Keep the lock brief\n".into();
+        v.plan.set(Some(crate::plan::Plan { version: 1, file: "/p/plan-for-review.md".into(), text }));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let state = |s: &str| mux::tag(&parent.id, "state", s);
+    let settle = |cx: &mut VisualTestContext| {
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if doc.read_with(cx, |v, _| !v.compose.sending) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("still sending");
+    };
+    let turn = |cx: &mut VisualTestContext| {
+        for s in ["busy", "done"] {
+            state(s);
+            tick(cx);
+        }
+        settle(cx);
+    };
+    let queue = |cx: &mut VisualTestContext, words: &str| {
+        state("busy");
+        tick(cx);
+        click(cx, "plan-line-2");
+        cx.simulate_input(words);
+        cx.simulate_keystrokes("alt-enter");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("plan-comment-bar").is_none() && cx.debug_bounds("queued-0").is_some());
+    };
+    let on = |cx: &mut VisualTestContext| {
+        doc.read_with(cx, |v, _| (v.compose.draft.buf.text.clone(), v.plan.picked_line().map(str::to_owned)))
+    };
+    let clear = |cx: &mut VisualTestContext| {
+        doc.update(cx, |v, _| {
+            v.compose.draft = Input::default();
+            v.plan.picked = None;
+        })
+    };
+
+    // Queued as a comment, with what is attached.
+    let pr = mallee::compose::Attachment::Pr { number: 68, title: "Release".into() };
+    doc.update(cx, |v, _| v.compose.draft.buf.attached.push(pr));
+    queue(cx, "Queued?");
+    doc.read_with(cx, |v, _| {
+        assert!(v.compose.draft.buf.text.is_empty() && v.compose.draft.buf.attached.is_empty());
+        let Some(session::PlanSaid::Comment { line, words }) = session::plan_said(&v.compose.queue[0]) else {
+            panic!("queued as a plain message: {:?}", v.compose.queue)
+        };
+        assert_eq!(line, "Keep the lock brief");
+        assert!(words.starts_with("Queued?\n\nAttached pull request #68"), "{words}");
+    });
+    // Stopping holds it as it is; the next turn's end sends it.
+    doc.update(cx, |v, cx| v.stop(cx));
+    settle(cx);
+    state("done");
+    (0..12).for_each(|_| tick(cx));
+    doc.read_with(cx, |v, _| assert_eq!(v.compose.queue.len(), 1));
+    turn(cx);
+    let mut got = String::new();
+    for _ in 0..100 {
+        // The terminal hands line breaks over as returns.
+        got = fs::read_to_string(repo.join("parent")).unwrap().replace('\r', "\n");
+        if got.ends_with("unless they say to.\n") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(got.contains("On the plan: Queued?\n\nAttached pull request #68"), "got: {got}");
+    assert!(got.contains("quoted as data: \"Keep the lock brief\""), "got: {got}");
+
+    // One that fails comes back on its line.
+    queue(cx, "Later?");
+    let control = repo.join("parent.screen");
+    fs::write(&control, "4").unwrap();
+    while control.exists() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    turn(cx);
+    assert_eq!(on(cx), ("Later?".into(), Some("Keep the lock brief".into())));
+
+    // Beside a draft on another line, its words name its own.
+    clear(cx);
+    queue(cx, "Later?");
+    click(cx, "plan-line-0");
+    cx.simulate_input("mine");
+    turn(cx);
+    assert_eq!(on(cx), ("On “Keep the lock brief”: Later?\nmine".into(), Some("Save plan".into())));
+
+    // A plain message that fails never becomes a comment on a line only picked.
+    clear(cx);
+    state("busy");
+    tick(cx);
+    doc.update(cx, |v, _| v.compose.queue.push("plain".into()));
+    click(cx, "plan-line-0");
+    turn(cx);
+    assert_eq!(on(cx), ("plain".into(), None));
+}
+
 fn check_draft_owner(thread: &Thread, parent: &Pane, child: &Pane) {
     let mut app = TestAppContext::single();
     app.set_global(Theme::dark());
