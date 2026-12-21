@@ -3229,7 +3229,7 @@ impl App {
             'd' if self.overlay == Overlay::None => self.recover_draft(),
             'j' => {
                 let mut menu = JobMenu::default();
-                menu.refresh(&self.session.root);
+                menu.refresh(self.checkout());
                 self.jobs = Some(menu);
             }
             's' => self.open_stack(),
@@ -6375,7 +6375,11 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         }
         let t = Instant::now();
         let mut copy = None;
-        if let Some(menu) = &mut app.jobs { menu.refresh(&app.session.root); }
+        // the checkout's jobs, as its tabs and the status line have them
+        if app.jobs.is_some() {
+            let here = app.checkout().to_path_buf();
+            if let Some(menu) = &mut app.jobs { menu.refresh(&here); }
+        }
         // nothing typed or moved, nothing laid out: at most 25 frames a second. Woken every 12 ms while an
         // agent works, to take what it writes at once, it drew the whole screen each time
         let due = input || relaid || framed.elapsed() >= Duration::from_millis(40);

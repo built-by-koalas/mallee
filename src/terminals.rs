@@ -101,9 +101,9 @@ impl App {
     pub(super) fn sync_job_tabs(&mut self) {
         if !self.tabs.has_thread() { return; }
         let ids: Vec<String> = self.checkout_jobs().map(|j| j.run.id.clone()).collect();
-        let before = self.tabs.strip.active;
+        let (active, open) = (self.tabs.strip.active, self.tabs.strip.open.clone());
         self.tabs.strip.keep_jobs(&ids.iter().map(String::as_str).collect::<Vec<_>>());
-        if self.tabs.strip.active != before { self.session.dirty = true; }
+        if self.tabs.strip.active != active || self.tabs.strip.open != open { self.session.dirty = true; }
     }
 
     pub(super) fn jobs_status(&self) -> Vec<Span<'static>> {
