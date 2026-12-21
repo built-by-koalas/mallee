@@ -1,0 +1,247 @@
+Mallee #7 verified devices and recovery  |  2026-12-21T16:27:25.869584+00:00  |  54431699c501e16ed118a91459365cd3e2868dc4
+Synthetic accounts and bytes. SSH host keys checked. Agent forwarding disabled. No installed files changed.
+Pairing each remote client via SSH with ssh -T box mallee relay serve --stdio. Credential fields omitted.
+[box] private temporary root /tmp/mallee-relay-test.irDgOz565Hyh
+[box] Linux x86_64  verified SHA256 f81dbbb503a44406a287f889bc3d036c70b87d07495874d819dffdb00391ef67  CLI OK
+[fedora] private temporary root /tmp/mallee-relay-test.TjTxz9Bo4lMJ
+[fedora] Linux x86_64  verified SHA256 f81dbbb503a44406a287f889bc3d036c70b87d07495874d819dffdb00391ef67  CLI OK
+[box/client] mallee relay signup ada --stdio
+  replies=registered  relay=0 client=0  registered ada
+[box/client] mallee relay login ada --stdio
+  replies=session,ready,roster  relay=0 client=0  signed in as ada
+[box/client] mallee relay whoami --stdio
+  replies=identity,ready,roster  relay=0 client=0  ada
+PASS  ada signed in with echo off, session resumed from Linux keyring
+[box/client] mallee relay roster list --stdio
+  replies=identity,ready,roster,roster  relay=0 client=0  {"revision":0,"head":"","last_recovery_or_backup":null}
+[box/client] mallee relay roster fingerprint --stdio
+  replies=identity,ready,roster  relay=0 client=0  35ab9f7f3a8ec597f921c8bb5bc54edfcc20560a50b8edfc2e576079b4745152
+[box/client] mallee relay roster init 35ab9f7f3a8ec597f921c8bb5bc54edfcc20560a50b8edfc2e576079b4745152 --stdio
+  replies=identity,ready,roster,roster,challenge,changed  relay=0 client=0  device roster revision 1  f79e591b3a6c4151230228e732a1dac0423969438492350b4b60246dc600750a
+[box/client] mallee relay roster list --stdio
+  replies=identity,ready,roster,roster,roster,roster  relay=0 client=0  {"fingerprint":"35ab9f7f3a8ec597f921c8bb5bc54edfcc20560a50b8edfc2e576079b4745152","signing":"1UCNEpEKpSP9T3UdQxGiZwVp8XnQkxVsl0gj8V84rhk","expires":1829406598,"current":true,"expired":false}
+{"revision":1,"head":"f79e591b3a6c4151230228e732a1dac0423969438492350b4b60246dc600750a","last_recovery_or_bac
+[box/client] mallee relay org create lab --stdio
+  replies=identity,ready,roster,roster,changed  relay=0 client=0  updated
+[box/client] mallee relay thread create lab weekly --stdio
+  replies=identity,ready,roster,roster,changed  relay=0 client=0  updated
+[box/admin] mallee relay signup bo --stdio
+  replies=registered  relay=0 client=0  registered bo
+[box/admin] mallee relay login bo --stdio
+  replies=session,ready,roster  relay=0 client=0  signed in as bo
+[box/admin] mallee relay whoami --stdio
+  replies=identity,ready,roster  relay=0 client=0  bo
+PASS  bo signed in with echo off, session resumed from Linux keyring
+[box/admin] mallee relay roster list --stdio
+  replies=identity,ready,roster,roster  relay=0 client=0  {"revision":0,"head":"","last_recovery_or_backup":null}
+[box/admin] mallee relay roster fingerprint --stdio
+  replies=identity,ready,roster  relay=0 client=0  b2242d21ee7f6a3a1231fe5a37590429c07a7dc665212806e87108078f69265e
+[box/admin] mallee relay roster init b2242d21ee7f6a3a1231fe5a37590429c07a7dc665212806e87108078f69265e --stdio
+  replies=identity,ready,roster,roster,challenge,changed  relay=0 client=0  device roster revision 1  f8f19a7b96a0c80ef3cd71d7f297366c7d819fa178cc0233b6dd6800e357a824
+[box/admin] mallee relay roster list --stdio
+  replies=identity,ready,roster,roster,roster,roster  relay=0 client=0  {"fingerprint":"b2242d21ee7f6a3a1231fe5a37590429c07a7dc665212806e87108078f69265e","signing":"No0pcm9YrpJipmnVnmuF-HL3HrhYoYy3wofeGotLilk","expires":1829406718,"current":true,"expired":false}
+{"revision":1,"head":"f8f19a7b96a0c80ef3cd71d7f297366c7d819fa178cc0233b6dd6800e357a824","last_recovery_or_bac
+[box/client] mallee relay org invite lab bo --stdio
+  replies=identity,ready,roster,roster,changed  relay=0 client=0  updated
+[box/admin] mallee relay org accept lab --stdio
+  replies=identity,ready,roster,roster,changed  relay=0 client=0  updated
+[box/admin] mallee relay device --stdio
+  replies=identity,ready,roster,roster  relay=0 client=0  No0pcm9YrpJipmnVnmuF-HL3HrhYoYy3wofeGotLilk
+[box/client] mallee relay org approve lab bo No0pcm9YrpJipmnVnmuF-HL3HrhYoYy3wofeGotLilk --stdio
+  replies=identity,ready,roster,roster,changed  relay=0 client=0  updated
+[box/client] mallee relay org role lab bo owner --stdio
+  replies=identity,ready,roster,roster,changed  relay=0 client=0  updated
+[box/client] mallee relay thread share lab weekly account bo --stdio
+  replies=identity,ready,roster,roster,changed  relay=0 client=0  updated
+[fedora/client] mallee relay login ada --stdio
+  replies=session,ready,roster,roster  relay=0 client=0  signed in as ada
+[fedora/client] mallee relay whoami --stdio
+  replies=identity,ready,roster,roster  relay=0 client=0  ada
+PASS  ada signed in with echo off, session resumed from Linux keyring
+[fedora/client] mallee relay roster list --stdio
+  replies=identity,ready,roster,roster,roster,roster  relay=0 client=0  {"fingerprint":"35ab9f7f3a8ec597f921c8bb5bc54edfcc20560a50b8edfc2e576079b4745152","signing":"1UCNEpEKpSP9T3UdQxGiZwVp8XnQkxVsl0gj8V84rhk","expires":1829406598,"current":false,"expired":false}
+{"revision":1,"head":"f79e591b3a6c4151230228e732a1dac0423969438492350b4b60246dc600750a","last_recovery_or_ba
+[fedora/client] mallee relay roster fingerprint --stdio
+  replies=identity,ready,roster,roster  relay=0 client=0  778a039f1d2c93394fd14e85d42f7211c2e499e7bfa5009e071f99aefdd0c5f6
+[fedora/client] mallee relay org create blocked --stdio
+  replies=identity,ready,roster,roster,forbidden  relay=0 client=1  relay access denied or no change. Check the organization, device and thread grants
+[fedora/client] mallee relay roster request 778a039f1d2c93394fd14e85d42f7211c2e499e7bfa5009e071f99aefdd0c5f6 --stdio
+  replies=identity,ready,roster,roster,roster,roster  relay=0 client=1  fingerprint mismatch. Compare the full fingerprints independently
+[fedora/client] mallee relay roster request 35ab9f7f3a8ec597f921c8bb5bc54edfcc20560a50b8edfc2e576079b4745152 --stdio
+  replies=identity,ready,roster,roster,roster,roster,challenge,changed  relay=0 client=0  compare this fingerprint on the approving device: 778a039f1d2c93394fd14e85d42f7211c2e499e7bfa5009e071f99aefdd0c5f6
+[box/client] mallee relay roster approve 778a039f1d2c93394fd14e85d42f7211c2e499e7bfa5009e071f99aefdd0c5f6 --stdio
+  replies=identity,ready,roster,roster,roster,roster,candidate,challenge,changed  relay=0 client=0  device roster revision 2  1313c6e52f02b5a158d9e900579a650c74b175b5b6e03faf3abdb99d99663c32
+[fedora/client] mallee relay sync lab/weekly --stdio
+  replies=identity,ready,roster,roster,roster,forbidden  relay=0 client=1  relay access denied or no change. Check the organization, device and thread grants
+[fedora/client] mallee relay roster retire 35ab9f7f3a8ec597f921c8bb5bc54edfcc20560a50b8edfc2e576079b4745152 --stdio
+  replies=identity,ready,roster,roster,roster,roster,roster,roster,challenge,forbidden  relay=0 client=1  roster change refused. Check the device, recovery kit and current roster
+[fedora/client] mallee relay org request-device lab --stdio
+  replies=identity,ready,roster,roster,roster,changed  relay=0 client=0  updated
+[fedora/client] mallee relay device --stdio
+  replies=identity,ready,roster,roster,roster  relay=0 client=0  MBrAcSgP4wsIMckRxXLnTQD7qGUzs3OJY5lGsRt0mcg
+[box/client] mallee relay org devices lab --stdio
+  replies=identity,ready,roster,roster,roster,page  relay=0 client=0  3 rows checked
+[box/client] mallee relay org approve lab ada MBrAcSgP4wsIMckRxXLnTQD7qGUzs3OJY5lGsRt0mcg --stdio
+  replies=identity,ready,roster,roster,roster,changed  relay=0 client=0  updated
+[box/client] mallee relay roster list --stdio
+  replies=identity,ready,roster,roster,roster,roster,roster,roster  relay=0 client=0  {"fingerprint":"35ab9f7f3a8ec597f921c8bb5bc54edfcc20560a50b8edfc2e576079b4745152","signing":"1UCNEpEKpSP9T3UdQxGiZwVp8XnQkxVsl0gj8V84rhk","expires":1829406598,"current":true,"expired":false}
+{"fingerprint":"778a039f1d2c93394fd14e85d42f7211c2e499e7bfa5009e071f99aefdd0c5f6","signing":"MBrAcSgP4wsIMckR
+[fedora/client] mallee relay roster list --stdio
+  replies=identity,ready,roster,roster,roster,roster,roster,roster  relay=0 client=0  {"fingerprint":"35ab9f7f3a8ec597f921c8bb5bc54edfcc20560a50b8edfc2e576079b4745152","signing":"1UCNEpEKpSP9T3UdQxGiZwVp8XnQkxVsl0gj8V84rhk","expires":1829406598,"current":false,"expired":false}
+{"fingerprint":"778a039f1d2c93394fd14e85d42f7211c2e499e7bfa5009e071f99aefdd0c5f6","signing":"MBrAcSgP4wsIMck
+PASS  account login alone and roster enrollment alone grant no organization rights. Both independent approvals checked.
+[box/client] mallee relay queue lab/weekly a1  bytes=5
+[box/client] mallee relay sync lab/weekly --stdio
+  replies=identity,ready,roster,roster,roster,end,stored,event,end  relay=0 client=0
+  read.after=[0, 0] append=['a1'] replay=['1:a1']
+[fedora/client] mallee relay sync lab/weekly --stdio
+  replies=identity,ready,roster,roster,roster,event,end  relay=0 client=0
+  read.after=[0] append=[] replay=['1:a1']
+[fedora/client] mallee relay queue lab/weekly z-spare  bytes=3
+[fedora/client] mallee relay queue lab/weekly a-spare  bytes=7
+[box/client] mallee relay queue lab/weekly a2  bytes=13
+[box/client] mallee relay sync lab/weekly --stdio
+  replies=identity,ready,roster,roster,roster,end,stored,event,end  relay=0 client=0
+  read.after=[1, 1] append=['a2'] replay=['2:a2']
+[fedora/client] mallee relay sync lab/weekly --stdio
+  replies=identity,ready,roster,roster,roster,event,end,stored  relay=0 client=1  relay disconnected
+  read.after=[1] append=['z-spare'] replay=['2:a2']
+[fedora/client] mallee relay sync lab/weekly --stdio
+  replies=identity,ready,roster,roster,roster,event,end,stored,event,end  relay=0 client=0
+  read.after=[2, 3] append=['a-spare'] replay=['3:z-spare', '4:a-spare']
+[box/client] mallee relay sync lab/weekly --stdio
+  replies=identity,ready,roster,roster,roster,event,event,end  relay=0 client=0
+  read.after=[2] append=[] replay=['3:z-spare', '4:a-spare']
+[box/admin] mallee relay sync lab/weekly --stdio
+  replies=identity,ready,roster,roster,event,event,event,event,end  relay=0 client=0
+  read.after=[0] append=[] replay=['1:a1', '2:a2', '3:z-spare', '4:a-spare']
+[box/client] lab/weekly integrity=ok  foreign_keys=ok  seq=1..4  exact bytes  pending=[]
+[fedora/client] lab/weekly integrity=ok  foreign_keys=ok  seq=1..4  exact bytes  pending=[]
+[box/admin] lab/weekly integrity=ok  foreign_keys=ok  seq=1..4  exact bytes  pending=[]
+PASS  offline queue, dropped append reply, exact recovery in order on both hosts and two accounts
+[fedora/client] mallee relay roster renew --stdio
+  replies=identity,ready,roster,roster,roster,roster,roster,roster,challenge,changed  relay=0 client=0  device roster revision 3  98364b6d4b9367bbbbd175a662a938d01e22028a22eb981631fbc1eec2b7208a
+[fedora/client] mallee relay roster list --stdio
+  replies=identity,ready,roster,roster,roster,roster,roster,roster,roster,roster  relay=0 client=0  {"fingerprint":"35ab9f7f3a8ec597f921c8bb5bc54edfcc20560a50b8edfc2e576079b4745152","signing":"1UCNEpEKpSP9T3UdQxGiZwVp8XnQkxVsl0gj8V84rhk","expires":1829406598,"current":false,"expired":false}
+{"fingerprint":"778a039f1d2c93394fd14e85d42f7211c2e499e7bfa5009e071f99aefdd0c5f6","signing":"MBrAcSgP4wsIMck
+[fedora/client] mallee relay roster backup --stdio
+  replies=identity,ready,roster,roster,roster,roster,roster,roster,roster,roster,challenge,changed  relay=0 client=1  relay disconnected. Keep both kits. Reconnect and use mallee relay roster check to identify the active kit
+[fedora/client] mallee relay roster check --stdio
+  replies=identity,ready,roster,roster,roster,roster,roster,roster,roster,roster,roster,roster  relay=0 client=0  kit matches the current signed roster
+[fedora/client] mallee relay roster check --stdio
+  replies=identity,ready,roster,roster,roster,roster,roster,roster,roster,roster,roster,roster  relay=0 client=1  kit does not match the current signed roster
+PASS  dropped kit-change response resolved locally using the signed roster. First kit is stale.
+[fedora/client] mallee relay whoami --stdio
+  replies=identity,ready,roster,roster,roster,roster  relay=0 client=1  device roster rolled back or diverged. Preserve the database and verify the relay
+[fedora/client] mallee relay whoami --stdio
+  replies=identity,ready,roster,roster,roster,roster,roster  relay=0 client=0  ada
+PASS  truncating the signed journal in the test database caused a client rollback refusal. Restored the saved row.
+[box/client] mallee relay queue lab/weekly old-draft  bytes=15
+[fedora/client] mallee relay roster retire 35ab9f7f3a8ec597f921c8bb5bc54edfcc20560a50b8edfc2e576079b4745152 --stdio
+  replies=identity,ready,roster,roster,roster,roster,roster,roster,roster,roster,roster,roster,challenge,changed  relay=0 client=0  device roster revision 5  52bdb52835f70d963ba7a4c90ddf718b608b3c7e2c49589d392884deb6ecab7f
+[box/client] mallee relay whoami --stdio
+  replies=unauthorized  relay=0 client=1  relay session refused or expired; run mallee relay login
+[box/client] mallee relay login ada --stdio
+  replies=session,unauthorized,loggedout  relay=0 client=1  relay device proof refused
+[fedora/client] mallee relay roster list --stdio
+  replies=identity,ready,roster,roster,roster,roster,roster,roster,roster,roster,roster,roster,roster,roster  relay=0 client=0  {"fingerprint":"778a039f1d2c93394fd14e85d42f7211c2e499e7bfa5009e071f99aefdd0c5f6","signing":"MBrAcSgP4wsIMckRxXLnTQD7qGUzs3OJY5lGsRt0mcg","expires":1829406912,"current":true,"expired":false}
+{"revision":5,"head":"52bdb52835f70d963ba7a4c90ddf718b608b3c7e2c49589d392884deb6ecab7f","last_recovery_or_bac
+PASS  independently approved replacement works, retired key cannot sign back in and its old session is gone
+[fedora/client] mallee relay logout --stdio
+  replies=loggedout  relay=0 client=0  signed out
+[fedora/client] mallee relay recover ada --stdio
+  replies=recovery,roster,roster,roster,roster,roster,roster,changed  relay=0 client=0  password and recovery kit replaced. Sign in again
+[fedora/client] mallee relay recover ada --stdio
+  replies=unauthorized  relay=0 client=1  recovery refused
+[fedora/client] mallee relay login ada --stdio
+  replies=unauthorized  relay=0 client=1  relay refused account or password
+[fedora/client] mallee relay login ada --stdio
+  replies=session,ready,roster,roster,roster,roster,roster,roster,roster  relay=0 client=0  signed in as ada
+[fedora/client] mallee relay whoami --stdio
+  replies=identity,ready,roster,roster,roster,roster,roster,roster,roster  relay=0 client=0  ada
+PASS  ada signed in with echo off, session resumed from Linux keyring
+[fedora/client] mallee relay roster fingerprint --stdio
+  replies=identity,ready,roster,roster,roster,roster,roster,roster,roster  relay=0 client=0  778a039f1d2c93394fd14e85d42f7211c2e499e7bfa5009e071f99aefdd0c5f6
+[fedora/client] mallee relay sync lab/weekly --stdio
+  replies=identity,ready,roster,roster,roster,roster,roster,roster,roster,end  relay=0 client=0
+  read.after=[4] append=[] replay=[]
+PASS  forgotten password reset on enrolled device. Previous password and kit rejected. Account and keys unchanged.
+[box/admin] mallee relay logout --stdio
+  replies=loggedout  relay=0 client=0  signed out
+[fedora/client] mallee relay org role lab ada member --stdio
+  replies=identity,ready,roster,roster,roster,roster,roster,roster,roster,forbidden  relay=0 client=1  relay access denied or no change. Check the organization, device and thread grants
+PASS  a signed-out co-owner cannot receive the last active seat in a voluntary handoff
+[fedora/admin] mallee relay login ada --stdio
+  replies=session,ready,roster,roster,roster,roster,roster,roster,roster  relay=0 client=0  signed in as ada
+[fedora/admin] mallee relay whoami --stdio
+  replies=identity,ready,roster,roster,roster,roster,roster,roster,roster  relay=0 client=0  ada
+PASS  ada signed in with echo off, session resumed from Linux keyring
+[fedora/admin] mallee relay roster fingerprint --stdio
+  replies=identity,ready,roster,roster,roster,roster,roster,roster,roster  relay=0 client=0  51080c736873f69e7b5c71f630dd642c04cc47c906a819ed3e3868f0f8b94805
+[fedora/admin] mallee relay roster replace 778a039f1d2c93394fd14e85d42f7211c2e499e7bfa5009e071f99aefdd0c5f6 --stdio
+  replies=identity,ready,roster,roster,roster,roster,roster,roster,roster,roster,roster,roster,roster,roster,roster,roster,challenge,changed  relay=0 client=0  lost key retired and kit replaced. Sign in again
+[fedora/client] mallee relay whoami --stdio
+  replies=unauthorized  relay=0 client=1  relay session refused or expired; run mallee relay login
+[fedora/client] mallee relay login ada --stdio
+  replies=session,unauthorized,loggedout  relay=0 client=1  relay device proof refused
+[fedora/admin] mallee relay login ada --stdio
+  replies=session,ready,roster,roster,roster,roster,roster,roster,roster,roster  relay=0 client=0  signed in as ada
+[fedora/admin] mallee relay whoami --stdio
+  replies=identity,ready,roster,roster,roster,roster,roster,roster,roster,roster  relay=0 client=0  ada
+PASS  ada signed in with echo off, session resumed from Linux keyring
+[fedora/admin] mallee relay roster fingerprint --stdio
+  replies=identity,ready,roster,roster,roster,roster,roster,roster,roster,roster  relay=0 client=0  51080c736873f69e7b5c71f630dd642c04cc47c906a819ed3e3868f0f8b94805
+[fedora/admin] mallee relay roster check --stdio
+  replies=identity,ready,roster,roster,roster,roster,roster,roster,roster,roster,roster,roster,roster,roster,roster,roster,roster,roster  relay=0 client=0  kit matches the current signed roster
+[fedora/admin] mallee relay roster check --stdio
+  replies=identity,ready,roster,roster,roster,roster,roster,roster,roster,roster,roster,roster,roster,roster,roster,roster,roster,roster  relay=0 client=1  kit does not match the current signed roster
+[fedora/admin] mallee relay device --stdio
+  replies=identity,ready,roster,roster,roster,roster,roster,roster,roster,roster  relay=0 client=0  ZzMHhAOnOekWOlFCU7ptv1KJWalQjTtaxAWcGNZMbQM
+[fedora/admin] mallee relay group create lab operations --stdio
+  replies=identity,ready,roster,roster,roster,roster,roster,roster,roster,roster,changed  relay=0 client=0  updated
+[fedora/admin] mallee relay thread create lab new --stdio
+  replies=identity,ready,roster,roster,roster,roster,roster,roster,roster,roster,forbidden  relay=0 client=1  relay access denied or no change. Check the organization, device and thread grants
+[fedora/admin] mallee relay sync lab/weekly --stdio
+  replies=identity,ready,roster,roster,roster,roster,roster,roster,roster,roster,forbidden  relay=0 client=1  relay access denied or no change. Check the organization, device and thread grants
+[fedora/admin] mallee relay org approve lab ada ZzMHhAOnOekWOlFCU7ptv1KJWalQjTtaxAWcGNZMbQM --stdio
+  replies=identity,ready,roster,roster,roster,roster,roster,roster,roster,roster,forbidden  relay=0 client=1  relay access denied or no change. Check the organization, device and thread grants
+[fedora/admin] mallee relay org devices lab --stdio
+  replies=identity,ready,roster,roster,roster,roster,roster,roster,roster,roster,page  relay=0 client=0  2 rows checked
+[fedora/admin] mallee relay org audit lab --stdio
+  replies=identity,ready,roster,roster,roster,roster,roster,roster,roster,roster,page  relay=0 client=0  12 rows checked
+PASS  offline kit and password restored management on a fresh working device, revoked both sessions and granted no content access
+[box/admin] mallee relay login bo --stdio
+  replies=session,ready,roster,roster  relay=0 client=0  signed in as bo
+[box/admin] mallee relay whoami --stdio
+  replies=identity,ready,roster,roster  relay=0 client=0  bo
+PASS  bo signed in with echo off, session resumed from Linux keyring
+[box/admin] mallee relay roster fingerprint --stdio
+  replies=identity,ready,roster,roster  relay=0 client=0  b2242d21ee7f6a3a1231fe5a37590429c07a7dc665212806e87108078f69265e
+[box/admin] mallee relay org approve lab ada ZzMHhAOnOekWOlFCU7ptv1KJWalQjTtaxAWcGNZMbQM --stdio
+  replies=identity,ready,roster,roster,changed  relay=0 client=0  updated
+[box/admin] mallee relay org devices lab --stdio
+  replies=identity,ready,roster,roster,page  relay=0 client=0  2 rows checked
+[fedora/admin] mallee relay sync lab/weekly --stdio
+  replies=identity,ready,roster,roster,roster,roster,roster,roster,roster,roster,event,event,event,event,end  relay=0 client=0
+  read.after=[0] append=[] replay=['1:a1', '2:a2', '3:z-spare', '4:a-spare']
+[fedora/admin] lab/weekly integrity=ok  foreign_keys=ok  seq=1..4  exact bytes  pending=[]
+[box/client] lab/weekly integrity=ok  foreign_keys=ok  seq=1..4  exact bytes  pending=['old-draft']
+[box/server] lab/weekly integrity=ok  foreign_keys=ok  seq=1..4  exact bytes  pending=[]
+PASS  independent co-owner approval restored access to synthetic unencrypted history. No lost key or draft was copied.
+[fedora/admin] mallee relay logout --forget-device --stdio
+  replies=loggedout  relay=0 client=0  signed out
+PASS  token refused after logout and local keyring entry cleared
+[box/admin] mallee relay logout --forget-device --stdio
+  replies=loggedout  relay=0 client=0  signed out
+PASS  token refused after logout and local keyring entry cleared
+PASS  zero remaining sessions, two permanent key tombstones
+[box] scanned 3 private data files, no password, raw session token, or recovery kit
+[fedora] scanned 2 private data files, no password, raw session token, or recovery kit
+[box/client] disposable session and device slots cleared
+[box/admin] disposable session and device slots cleared
+[fedora/client] disposable session and device slots cleared
+[fedora/admin] disposable session and device slots cleared
+[box] removed and verified absence of /tmp/mallee-relay-test.irDgOz565Hyh
+[fedora] removed and verified absence of /tmp/mallee-relay-test.TjTxz9Bo4lMJ
+PASS  proof contains no synthetic passwords, recovery kits or raw tokens
+PASS  live SSH proof complete in 756.5s
