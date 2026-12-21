@@ -1055,6 +1055,20 @@ impl ThreadView {
         }
     }
 
+    /// A sub's work name, else its live pane's, else its agent: never a pane id.
+    fn sub_name<'a>(&'a self, entry: &Entry, sub: &'a SubLine) -> (&'a str, Option<&'a Child>) {
+        let agent = sub.agent.split_once('@').map_or(sub.agent.as_str(), |(a, _)| a);
+        let child = if entry.turn.kind == "asked" {
+            self.children.get(&mallee::mux::pane_of(&sub.name))
+        } else {
+            None
+        };
+        let name = crate::catalog::work_name(&sub.name)
+            .or_else(|| child.filter(|c| c.agent == agent).map(|c| c.name.as_str()))
+            .unwrap_or(agent);
+        (name, child)
+    }
+
     fn subs(&self, i: usize, theme: &Theme, cx: &Context<Self>) -> Div {
         let block = &self.doc.blocks[i];
         let entries = &self.doc.entries[block.range.clone()];
@@ -1064,14 +1078,7 @@ impl ThreadView {
             for (j, sub) in entry.subs.iter().enumerate() {
                 let key = (entry.turn.n, Detail::Sub(j));
                 let agent = sub.agent.split_once('@').map_or(sub.agent.as_str(), |(a, _)| a);
-                let child = if entry.turn.kind == "asked" {
-                    self.children.get(&mallee::mux::pane_of(&sub.name))
-                } else {
-                    None
-                };
-                let name = crate::catalog::work_name(&sub.name)
-                    .or_else(|| child.filter(|c| c.agent == agent).map(|c| c.name.as_str()))
-                    .unwrap_or("Sub-agent");
+                let (name, child) = self.sub_name(entry, sub);
                 let (mark, color, label) = match &sub.state {
                     SubState::Working(steps) => ("●", theme.tint, progress(*steps)),
                     SubState::Replied(_) => ("✓", theme.t3, "replied".into()),
@@ -1139,8 +1146,12 @@ impl ThreadView {
                         let age = readers::seconds(&sub.at).map(readers::cli::ago).map_or(String::new(), |age| {
                             if age == "now" { " · just now".into() } else { format!(" · {age} ago") }
                         });
-                        let same_role =
-                            entries.iter().flat_map(|e| &e.subs).filter(|s| s.name == sub.name).nth(1).is_some();
+                        let same_role = entries
+                            .iter()
+                            .flat_map(|e| e.subs.iter().map(move |s| (e, s)))
+                            .filter(|(e, s)| self.sub_name(e, s).0 == name)
+                            .nth(1)
+                            .is_some();
                         let title = if same_role && !sub.task.is_empty() {
                             format!("✓  {name} replied · {}{age}", sub.task)
                         } else {
