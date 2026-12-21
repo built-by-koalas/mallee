@@ -1944,9 +1944,9 @@ def checkout_branch(root: Path):
     t = Terminal(home, cwd=linked)
     t.expect("⑂ first ▾")
     t.keys("unsent draft", "C-z", "s", "n", "second", "Enter", "Escape")
-    screen = t.expect("unsent draft")
+    screen = t.expect("⑂ second ▾", absent="Branch stack")
     assert git("branch", "--show-current") == "second"
-    assert "⑂ second ▾" in screen.splitlines()[0], screen
+    assert "⑂ second ▾" in screen.splitlines()[0] and "unsent draft" in screen, screen
     git("checkout", "-q", "first")
     t.keys("C-q", "e")  # refresh worktrees after a checkout made outside Mallee
     t.expect("⑂ first ▾")
