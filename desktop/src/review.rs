@@ -121,7 +121,7 @@ impl ReviewView {
         view
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "proof")))]
     pub(crate) fn loaded(&self) -> bool {
         self.read.is_none() && self.rows_read.is_none()
     }
@@ -767,6 +767,110 @@ impl crate::Shell {
         self.open_tab(Tab::Review, cx);
         self.review_view(step, cx);
         self.sync_walk(cx);
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "proof"))]
+impl crate::Shell {
+    /// `MALLEE_DESKTOP_OPEN=review`: opens the Review tab, walks to the third stop, quotes its line and drafts a
+    /// reply, then saves `MALLEE_DESKTOP_SHOT`. With `MALLEE_DESKTOP_FRAMES=<dir>` it saves a frame every 100 ms
+    /// while it steps, splits, goes back from the panel's path, and types and sends the reply.
+    pub(crate) fn proof_review(&mut self, cx: &mut Context<Self>) -> bool {
+        if std::env::var("MALLEE_DESKTOP_OPEN").as_deref() != Ok("review") {
+            return false;
+        }
+        if std::mem::replace(&mut self.proof_started, true) {
+            return true;
+        }
+        let shot = std::env::var_os("MALLEE_DESKTOP_SHOT").unwrap();
+        let frames = std::env::var_os("MALLEE_DESKTOP_FRAMES").map(PathBuf::from);
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let wait = |ms| executor.timer(std::time::Duration::from_millis(ms));
+            wait(1500).await;
+            let Ok(Some(view)) = this.update(cx, |s, cx| {
+                s.open_review(None, cx);
+                s.review_view(None, cx)
+            }) else {
+                eprintln!("No checkout to review");
+                return cx.update(|cx| cx.quit());
+            };
+            while !cx.update(|cx| view.read(cx).loaded()) {
+                wait(50).await;
+            }
+            wait(500).await;
+            let window = cx.update(|cx| cx.windows()[0]);
+            let mut n = 0;
+            let mut frame = |cx: &mut gpui::AsyncApp, count: usize| {
+                let Some(dir) = &frames else { return };
+                for _ in 0..count {
+                    window
+                        .update(cx, |_, w, cx| {
+                            w.draw(cx).clear(cx);
+                            w.render_to_image().expect("render").save(dir.join(format!("frame-{n:04}.png"))).expect("save");
+                        })
+                        .ok();
+                    n += 1;
+                }
+            };
+            let act = |cx: &mut gpui::AsyncApp, f: &dyn Fn(&mut ReviewView, &mut Window, &mut Context<ReviewView>)| {
+                window.update(cx, |_, w, cx| view.update(cx, |v, cx| f(v, w, cx))).ok();
+            };
+            frame(cx, 6);
+            for step in [1, 2] {
+                act(cx, &|v, _, cx| v.go(step, cx));
+                wait(300).await;
+                frame(cx, 6);
+            }
+            if frames.is_some() {
+                act(cx, &|v, _, cx| {
+                    v.split = true;
+                    cx.notify();
+                });
+                frame(cx, 8);
+                act(cx, &|v, _, cx| {
+                    v.split = false;
+                    cx.notify();
+                });
+                // Back to the first stop from the panel's path, and on to the third again.
+                this.update(cx, |s, cx| s.open_review(Some(0), cx)).ok();
+                frame(cx, 6);
+                this.update(cx, |s, cx| s.open_review(Some(2), cx)).ok();
+                frame(cx, 4);
+            }
+            act(cx, &|v, w, cx| {
+                v.line = v.stop_rows().map(|r| r.1);
+                w.focus(&v.focus, cx);
+                cx.notify();
+            });
+            frame(cx, 3);
+            let text = "Compare the plan ID too. Add a test that switches between two plans at revision 4.";
+            for c in text.chars() {
+                // ponytail: a few bytes leaked per key, once, in a proof run.
+                let key: &'static str = if c == ' ' { "space" } else { c.to_string().leak() };
+                if let Ok(stroke) = gpui::Keystroke::parse(key) {
+                    window.update(cx, |_, w, cx| w.dispatch_keystroke(stroke, cx)).ok();
+                }
+                frame(cx, 1);
+            }
+            if frames.is_some() {
+                frame(cx, 5);
+                window.update(cx, |_, w, cx| w.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx)).ok();
+                for _ in 0..15 {
+                    wait(100).await;
+                    frame(cx, 1);
+                }
+            }
+            window
+                .update(cx, |_, w, cx| {
+                    w.draw(cx).clear(cx);
+                    w.render_to_image().expect("render").save(&shot).expect("save");
+                })
+                .ok();
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+        true
     }
 }
 
