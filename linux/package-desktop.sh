@@ -3,7 +3,7 @@
 # build host for the requested architecture with the glibc build of the app.
 set -eu
 version=${1:?usage: linux/package-desktop.sh VERSION MALLEE_DESKTOP OUTPUT}
-app=${2:?path to mallee-desktop}
+app=$(realpath "${2:?path to mallee-desktop}")
 mkdir -p "${3:?output directory}"
 out=$(realpath "$3")
 arch=$(uname -m)
