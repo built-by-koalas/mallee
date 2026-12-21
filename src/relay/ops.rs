@@ -70,6 +70,7 @@ const REQUIRED_SERVER_TABLES: &[&str] = &[
     "thread_members",
     "thread_invites",
     "thread_events",
+    "presence",
 ];
 
 pub(super) fn tombstone_digest(kind: &str, scope: &str, name: &str) -> String {
@@ -822,10 +823,12 @@ fn restore_into_locked_target(
         db.pragma_update(None, "synchronous", "FULL").map_err(|e| e.to_string())?;
         ensure_ops_tables(&mut db)?;
 
-        // Harden restored state in one transaction: invalidate ALL restored sessions (preventing revival
-        // of sessions revoked after backup), strip disabled devices, and enforce freeze/prune invariants.
+        // Harden restored state in one transaction: invalidate ALL restored sessions and ephemeral
+        // presence rows (preventing revival of post-backup revocations/departures), strip disabled
+        // devices, and enforce freeze/prune invariants.
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
         tx.execute("DELETE FROM sessions", []).map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM presence", []).map_err(|e| e.to_string())?;
         tx.execute(
             "DELETE FROM devices WHERE EXISTS(
                  SELECT 1 FROM disabled k WHERE k.account=devices.account AND k.signing=devices.device
@@ -1230,6 +1233,7 @@ fn delete_target(root: &Path, target: DeleteTarget<'_>, out: &mut impl Write) ->
                     tx.execute("DELETE FROM thread_members WHERE account=?1", [&id]).map_err(|e| e.to_string())?;
                     tx.execute("DELETE FROM thread_invites WHERE target_account=?1 OR issuer_account=?1", [&id])
                         .map_err(|e| e.to_string())?;
+                    tx.execute("DELETE FROM presence WHERE account=?1", [&id]).map_err(|e| e.to_string())?;
                     tx.execute("DELETE FROM sessions WHERE account=?1", [&id]).map_err(|e| e.to_string())?;
                     tx.execute("DELETE FROM invitations WHERE account=?1", [&id]).map_err(|e| e.to_string())?;
                     tx.execute("DELETE FROM revocations WHERE account=?1", [&id]).map_err(|e| e.to_string())?;
@@ -1293,6 +1297,7 @@ fn delete_target(root: &Path, target: DeleteTarget<'_>, out: &mut impl Write) ->
                     .map_err(|e| e.to_string())?;
                 delete_legacy_log_rows(&tx, Some(org_name), None)?;
                 tx.execute("DELETE FROM thread_invites WHERE org=?1", [org_name]).map_err(|e| e.to_string())?;
+                tx.execute("DELETE FROM presence WHERE org=?1", [org_name]).map_err(|e| e.to_string())?;
                 tx.execute("DELETE FROM thread_members WHERE org=?1", [org_name]).map_err(|e| e.to_string())?;
                 tx.execute("DELETE FROM thread_membership_events WHERE org=?1", [org_name])
                     .map_err(|e| e.to_string())?;
@@ -1342,6 +1347,8 @@ fn delete_target(root: &Path, target: DeleteTarget<'_>, out: &mut impl Write) ->
                 tx.execute("DELETE FROM thread_events WHERE log=?1", [&log]).map_err(|e| e.to_string())?;
                 delete_legacy_log_rows(&tx, None, Some(&log))?;
                 tx.execute("DELETE FROM thread_invites WHERE org=?1 AND thread=?2", [org_name, thread])
+                    .map_err(|e| e.to_string())?;
+                tx.execute("DELETE FROM presence WHERE org=?1 AND thread=?2", [org_name, thread])
                     .map_err(|e| e.to_string())?;
                 tx.execute("DELETE FROM thread_members WHERE org=?1 AND thread=?2", [org_name, thread])
                     .map_err(|e| e.to_string())?;

@@ -94,9 +94,10 @@ fn online_backup_during_writes_and_restore_drill_invalidates_sessions_blocks_wal
     );
     s.ada.changed(s.path(), "lab", json!({"action":"revoke","account":"cam"}));
 
-    // Commit seq 1 on lab/l before backup.
+    // Commit seq 1 on lab/l and announce ephemeral presence before backup.
     queue(&s.ada, "before-backup", b"post-one");
     sync(&s.ada, &s);
+    assert_eq!(s.serve(&format!("{}\n", json!({"op":"presence","log":"lab/l","ttl":60})))[0]["op"], "present");
 
     // Take an online backup WHILE concurrent writes happen on lab/a!
     let backup_dir = private_tempdir();
@@ -117,7 +118,7 @@ fn online_backup_during_writes_and_restore_drill_invalidates_sessions_blocks_wal
     });
 
     assert_eq!(report["op"], "backup");
-    assert_eq!(report["schema"], 7);
+    assert_eq!(report["schema"], 8);
     assert_eq!(report["origin"].as_str().unwrap().len(), 32);
     assert!(report["bytes"].as_u64().unwrap() > 0);
     assert_eq!(report["sha256"].as_str().unwrap().len(), 64);
@@ -183,14 +184,15 @@ fn online_backup_during_writes_and_restore_drill_invalidates_sessions_blocks_wal
     );
     assert_eq!(restore_rep["op"], "restore");
     assert_eq!(restore_rep["origin"], report["origin"]);
-    assert_eq!(restore_rep["schema"], 7);
+    assert_eq!(restore_rep["schema"], 8);
     assert!(restore_rep["bytes"].as_u64().unwrap() > 0);
     assert!(restore_rep["elapsed_ms"].is_u64());
     let restored_db = Connection::open(dr_dir.path().join("mallee/relay/relay.db")).unwrap();
     assert_eq!(restored_db.query_row("PRAGMA journal_mode", [], |r| r.get::<_, String>(0)).unwrap(), "wal");
     assert_eq!(restored_db.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
-    // M2: ALL restored sessions were cleared on restore.
+    // M2 + schema 8: ALL restored sessions and ephemeral presence rows were cleared on restore.
     assert_eq!(restored_db.query_row("SELECT count(*) FROM sessions", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    assert_eq!(restored_db.query_row("SELECT count(*) FROM presence", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
     drop(restored_db);
 
     // 1. Pre-backup logged-out session, post-backup logged-out session (Bo), AND Ada's pre-backup session
@@ -282,6 +284,11 @@ fn cross_org_isolation_export_tombstones_scrub_retry_owner_guard_and_audit_prese
     carol.session.queue(carol.root(), "beta_org/beta_only_thr", "BETA_EV_7744", &b"beta-payload"[..]).unwrap();
     let mut cp = Pipe::open(s.path());
     carol.session.sync(carol.root(), "beta_org/beta_only_thr", &mut cp.output, cp.child.stdin.as_mut().unwrap()).unwrap();
+    // Seed ephemeral presence on both orgs to verify delete thread/account/org clears only target presence rows.
+    assert_eq!(s.serve(&format!("{}\n", json!({"op":"presence","log":"lab/scrub_secret_t","ttl":120})))[0]["op"], "present");
+    assert_eq!(s.serve(&format!("{}\n", json!({"op":"presence","log":"lab/l","ttl":120})))[0]["op"], "present");
+    assert_eq!(bo.pipe(s.path()).request(&json!({"op":"presence","log":"lab/l","ttl":120}).to_string())["op"], "present");
+    assert_eq!(carol.pipe(s.path()).request(&json!({"op":"presence","log":"beta_org/beta_only_thr","ttl":120}).to_string())["op"], "present");
 
     // 1. Export org A ("lab") twice and verify deterministic output, 0600 mode, zero secrets, and zero org B leakage.
     let out_dir = private_tempdir();
@@ -339,6 +346,8 @@ fn cross_org_isolation_export_tombstones_scrub_retry_owner_guard_and_audit_prese
             "deleted thread artifact {needle:?} remained in relay.db-wal"
         );
     }
+    assert_eq!(s.db().query_row("SELECT count(*) FROM presence WHERE org='lab' AND thread='scrub_secret_t'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    assert_eq!(s.db().query_row("SELECT count(*) FROM presence WHERE org='beta_org'", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
     assert_eq!(s.ada.manage(s.path(), "lab", json!({"action":"thread_create","thread":"scrub_secret_t"}))["op"], "forbidden");
     queue(&s.ada, "sibling-ok", b"still-alive");
     sync(&s.ada, &s);
@@ -357,6 +366,9 @@ fn cross_org_isolation_export_tombstones_scrub_retry_owner_guard_and_audit_prese
     assert!(audit_count_before > 0);
     let del_ada = ops_json(s.path(), &["delete", "account", "ada", "--confirm", "ada"]);
     assert_eq!(del_ada["tombstoned"], true);
+    let ada_id = s.ada.credentials()["user"]["account"].as_str().unwrap().to_owned();
+    assert_eq!(s.db().query_row("SELECT count(*) FROM presence WHERE account=?1", [&ada_id], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    assert_eq!(s.db().query_row("SELECT count(*) FROM presence WHERE org='lab'", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
     let audit_count_after: i64 =
         s.db().query_row("SELECT count(*) FROM audit WHERE org='lab'", [], |r| r.get(0)).unwrap();
     assert_eq!(audit_count_after, audit_count_before, "account deletion must not erase surviving org audit rows");
@@ -398,6 +410,8 @@ fn cross_org_isolation_export_tombstones_scrub_retry_owner_guard_and_audit_prese
     //    leaves beta_org & carol intact, and permanently blocks org name reuse!
     let del_org = ops_json(s.path(), &["delete", "org", "lab", "--confirm", "lab"]);
     assert_eq!(del_org["tombstoned"], true);
+    assert_eq!(s.db().query_row("SELECT count(*) FROM presence WHERE org='lab'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    assert_eq!(s.db().query_row("SELECT count(*) FROM presence WHERE org='beta_org'", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
     let mut bo_pipe = Pipe::open(s.path());
     assert!(bo.session.resume(&mut bo_pipe.output, bo_pipe.child.stdin.as_mut().unwrap()).is_err());
     // Placeholder was garbage-collected when lab's audit rows were deleted.
@@ -662,7 +676,7 @@ fn stats_reports_accurate_counts_and_malformed_args_fail_before_touching_disk() 
     sync(&s.ada, &s);
 
     let st = ops_json(s.path(), &["stats"]);
-    assert_eq!(st["schema"], 7);
+    assert_eq!(st["schema"], 8);
     assert_eq!(st["origin"].as_str().unwrap().len(), 32);
     assert_eq!(st["accounts"], 2);
     assert_eq!(st["orgs"], 1);
