@@ -433,3 +433,34 @@ fn an_emergency_owner_cannot_manufacture_a_second_approver_or_self_approve_from_
     assert!(!requires());
     assert_eq!(recovered.pipe(s.path()).request(READ)["op"], "end");
 }
+
+#[test]
+fn replacing_a_lost_owner_from_a_preupgrade_spare_device_preserves_recovery_restriction() {
+    let s = Server::new();
+    let bo = s.register("bo");
+    s.ada.changed(s.path(), "studio", json!({"action":"create"}));
+    s.ada.changed(s.path(), "studio", json!({"action":"invite","account":"bo"}));
+    bo.changed(s.path(), "studio", json!({"action":"accept"}));
+    s.ada.changed(s.path(), "studio", json!({"action":"approve","account":"bo","device":bo.session.device().unwrap()}));
+    s.ada.changed(s.path(), "studio", json!({"action":"role","account":"bo","role":"owner"}));
+    // Simulate a schema-4 spare device already present in devices before roster enrollment:
+    // approved in studio (where co-owner bo is active) and unapproved in lab (sole owner).
+    let spare = Client::login(s.path(), "ada");
+    let spare_key = spare.session.device().unwrap();
+    let db = s.db();
+    let ada_id: String = db.query_row("SELECT id FROM accounts WHERE name='ada'", [], |r| r.get(0)).unwrap();
+    db.execute("INSERT INTO devices VALUES('studio',?1,?2,1)", [&ada_id, &spare_key]).unwrap();
+    db.execute("INSERT INTO devices VALUES('lab',?1,?2,0)", [&ada_id, &spare_key]).unwrap();
+    spare.roster(s.path(), Roster::Replace(&s.ada.fingerprint()), &s.ada.kit, PASSWORD).unwrap();
+    let recovered = Client::login_as(s.path(), "ada", PASSWORD, spare.seed).unwrap();
+    assert_eq!(recovered.pipe(s.path()).request(READ)["op"], "forbidden");
+    let lab_dev = recovered.manage(s.path(), "lab", json!({"action":"devices"}));
+    let lab_row = lab_dev["items"].as_array().unwrap().iter().find(|r| r["device"] == spare_key).unwrap();
+    assert_eq!(lab_row["approved"], true);
+    assert_eq!(lab_row["requires_owner"], true);
+    // In studio, an active co-owner is present, so the pre-upgrade approved=1 row must be downgraded to approved=0.
+    let studio_dev = bo.manage(s.path(), "studio", json!({"action":"devices"}));
+    let studio_row = studio_dev["items"].as_array().unwrap().iter().find(|r| r["device"] == spare_key).unwrap();
+    assert_eq!(studio_row["approved"], false);
+    assert_eq!(studio_row["requires_owner"], true);
+}

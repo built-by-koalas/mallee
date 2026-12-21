@@ -247,10 +247,16 @@ impl Session {
             None
         };
         let action = match command {
-            Roster::Init(confirmed) if confirmed == fp && history.heads.is_empty() => {
+            Roster::Init(_) if !history.heads.is_empty() => {
+                return Err("device roster already initialized. Use roster request from a new device".into());
+            }
+            Roster::Init(confirmed) if confirmed == fp => {
                 Some(Action::Init { claim: claim.clone(), backup: backup(&mut prompt)? })
             }
-            Roster::Request(anchor) if find(anchor)?.expires > now => None,
+            Roster::Request(anchor) if find(anchor)?.expires <= now => {
+                return Err("approving device credential has expired".into());
+            }
+            Roster::Request(_) => None,
             Roster::Approve(expected) => {
                 let Reply::Candidate { claim } = ask(Command::Lookup { fingerprint: expected.into() }, input, out)?
                 else {
@@ -415,5 +421,78 @@ mod tests {
         assert!(save(&["first", "replacement", "third"]).is_err());
         save(&["first", "second", "third"]).unwrap();
         assert!(save(&["first", "second"]).is_err());
+    }
+
+    #[test]
+    fn check_roster_refuses_a_rolled_back_relay_history() {
+        let root = tempfile::tempdir().unwrap();
+        let origin = "0".repeat(32);
+        let account = "1".repeat(32);
+        let key = SigningKey::from_bytes(&[3; 32]);
+        let wrap = Zeroizing::new([4; 32]);
+        let now = crate::notes::now();
+        let device = Device {
+            origin: origin.clone(),
+            account: account.clone(),
+            signing: device::public(&key),
+            wrapping: keys::public(&wrap),
+        };
+        let claim =
+            |expires| Claim { signature: keys::sign(&key, CARD, &(&device, expires)), device: device.clone(), expires };
+        let init = Entry::signed(
+            Change {
+                origin: origin.clone(),
+                account: account.clone(),
+                previous: String::new(),
+                signer: device.signing.clone(),
+                at: now,
+                action: Action::Init {
+                    claim: claim(now + YEAR - 100),
+                    backup: device::public(&SigningKey::from_bytes(&[5; 32])),
+                },
+            },
+            &key,
+            None,
+        );
+        let renew = Entry::signed(
+            Change {
+                origin: origin.clone(),
+                account: account.clone(),
+                previous: init.digest(),
+                signer: device.signing.clone(),
+                at: now,
+                action: Action::Renew { claim: claim(now + YEAR) },
+            },
+            &key,
+            None,
+        );
+        let session = Session {
+            origin: origin.clone(),
+            user: auth::Identity { account: account.clone(), name: "ada".into(), expires: now + 3600 },
+            token: "a".repeat(64),
+            key: Some(key),
+            new_key: false,
+            root: Some(root.path().to_owned()),
+            wrap: Some(wrap),
+        };
+        let feed = |entries: &[&Entry]| {
+            let mut bytes = Vec::new();
+            for entry in entries {
+                writeln!(
+                    bytes,
+                    "{}",
+                    serde_json::to_string(&Reply::Roster {
+                        entry: Some(Box::new(serde_json::from_str(&serde_json::to_string(entry).unwrap()).unwrap()))
+                    })
+                    .unwrap()
+                )
+                .unwrap();
+            }
+            writeln!(bytes, "{}", serde_json::to_string(&Reply::Roster { entry: None }).unwrap()).unwrap();
+            session.check_roster(&mut bytes.as_slice(), &mut Vec::new())
+        };
+        feed(&[&init, &renew]).unwrap();
+        let err = feed(&[&init]).unwrap_err();
+        assert!(matches!(err, SyncError::Other(m) if m.contains("rolled back or diverged")));
     }
 }

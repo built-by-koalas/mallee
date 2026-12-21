@@ -345,6 +345,10 @@ fn retire(
     recovery: bool,
 ) -> rusqlite::Result<bool> {
     let Some(digest) = binding else { return Ok(false) };
+    if recovery {
+        // A recovered device must never inherit pre-upgrade org approvals or bypass recovery restrictions.
+        db.execute("DELETE FROM devices WHERE account=?1 AND device=?2", [account, signer])?;
+    }
     let query = "SELECT d.org,m.role,a.name FROM devices d JOIN members m USING(org,account)
                  JOIN accounts a ON a.id=d.account WHERE d.account=?1 AND d.device=?2 AND d.approved=1";
     let affected = db
