@@ -269,7 +269,7 @@ fn native_keychain_cli_lifecycle() {
     let duplicate = cli(&["login", "ada", "--stdio"], b"");
     assert!(!duplicate.status.success());
     assert!(String::from_utf8_lossy(&duplicate.stderr).contains("already signed in"));
-    let wrong_hello = json!({"relay":8,"origin":"0".repeat(32),"challenge":"0".repeat(64)});
+    let wrong_hello = json!({"relay":9,"origin":"0".repeat(32),"challenge":"0".repeat(64)});
     let wrong = cli(&["logout", "--stdio"], format!("{wrong_hello}\n").as_bytes());
     assert!(!wrong.status.success() && wrong.stdout.is_empty());
     assert_eq!(whoami().stdout, b"ada\n");

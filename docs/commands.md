@@ -147,7 +147,8 @@ The relay creates a private `relay/` directory on first use. It must be owned by
 effective user with mode 0700. Use a trusted data root on a local filesystem that supports
 SQLite WAL. Startup refuses a linked `mallee/` or `relay/` directory and verifies WAL mode.
 The parent `mallee/` must have the same owner and cannot be group- or world-writable.
-Stop older workers and back up both ends before upgrading. Schema 7 keeps schema 2–6
+Stop older workers and back up both ends before upgrading. Schema 8 adds expiring presence
+and keeps everything in schema 7. Schema 7 keeps schema 2–6
 accounts. Schema 2 sessions lack device keys and are revoked. Clear the earlier credential
 with `mallee relay logout` (or `logout --local` if unreachable) and sign in again.
 The upgrade preserves schema 4–6 organizations, device rosters, thread definitions and signed
@@ -347,7 +348,7 @@ bytes, previously unwrapped keys, screenshots, local copies, backups or in-fligh
 
 ### Stdio protocol
 
-The greeting is `{"relay":8,"origin":"<32 lowercase hex digits>","challenge":"<64 lowercase hex digits>"}`.
+The greeting is `{"relay":9,"origin":"<32 lowercase hex digits>","challenge":"<64 lowercase hex digits>"}`.
 Send one JSON object per line and read its full reply before sending another. Event IDs are 1–128 visible ASCII
 characters without spaces. The body is standard base64 for up to 64 KiB containing a signed,
 encrypted post envelope (up to 44 KiB plaintext per post).
@@ -365,7 +366,9 @@ Each line including its newline fits in 96 KiB.
 | `{"op":"manage","org":"lab","command":{"action":"audit"},"offset":0}` | `page` with up to 64 `items`. If `more` is true, increment `offset` by 64. Each page checks permissions again. |
 | `{"op":"membership","cmd":"read","org":"lab","thread":"demo","after":0}` | One signed `membership` entry after the epoch, or null at the end. Use the CLI for init, invite, accept, rotate and confirm. |
 | `{"op":"append","log":"lab/demo","id":"z","body":"AP8K","epoch":1}` | `{"op":"stored","log":"lab/demo","id":"z","seq":1}` after commit. Retrying the same bytes returns the same sequence. Different bytes under that ID return `{"op":"conflict"}`. |
-| `{"op":"read","log":"lab/demo","after":0}` | One `{"op":"event","log":"lab/demo","id":"z","seq":1,"body":"AP8K"}` per event strictly after the cursor, then `{"op":"end","log":"lab/demo","seq":1}` at the snapshot's end. A cursor past that end returns `{"op":"ahead"}`. |
+| `{"op":"read","log":"lab/demo","after":0}` | One `{"op":"event","log":"lab/demo","id":"z","seq":1,"body":"AP8K"}` per event strictly after the cursor, then `{"op":"end","log":"lab/demo","seq":1}`. A page holds at most 256 events: `"more":true` on `end` means read again from its `seq`. A cursor past the end returns `{"op":"ahead"}`. |
+| `{"op":"watch","log":"lab/demo","after":0}` | The same replay through the current head, ending in `end` (the boundary), then each later commit as an `event` followed by `end`. A quiet stream repeats `end` every 15 seconds. Access is checked again after every commit, on every heartbeat and before every event. A removal, revocation or expiry ends the stream with `forbidden` or `unauthorized`, normally within a fraction of a second. Frames already queued for a slow reader cannot be recalled. A watch is the last request on a pipe. |
+| `{"op":"presence","log":"lab/demo","ttl":60}` | `present` with `here`, the `account`, `device` and Unix `expires` of each current member seen within its own TTL. `ttl` is 1–300 seconds, or 0 to leave. Presence never enters the log, and members who lose access disappear from it immediately. |
 
 Use one proof per pipe. Sign the ASCII strings `mallee-device-v1`, origin, challenge,
 account ID, SHA-256 of the token as lowercase hex, and public key, in that order with
@@ -380,6 +383,13 @@ operation or a change that would have no effect also returns `forbidden`. The se
 stays active for other organizations.
 A refused login also returns `unauthorized`. Wait a minute after `limited`.
 Malformed frames return `invalid` and can clear the binding. A torn or oversized line closes the connection.
+An append that would grow a thread past 100,000 events, or a relay store past 8 GiB, returns
+`{"op":"quota"}`. A retry of an event already committed still returns its receipt.
+
+**Connection limits.** A connection closes after one hour. Replies queue for up to 64 frames.
+A reader that leaves the queue full for 30 seconds is disconnected, so a stalled client cannot
+hold a worker or a database lock. Limit connection counts and sources at the SSH edge, for example
+with `MaxStartups`, `MaxSessions` and a restricted key per person for the service user.
 
 For a nonzero cursor, a read may include the `checkpoint` of the events through that cursor.
 Only omission skips the check. Explicit null, a checkpoint at zero and anything other than
@@ -407,6 +417,8 @@ a database. Use a stable, unique ID for each post. The CLI reserves
 | `mallee relay read <log>` | Verify the local membership chain and every committed envelope offline, decrypting readable epochs with the OS keychain and marking verified pre-join epochs `"locked":true`. |
 | `mallee relay checkpoint <log>` | Emit an Ed25519-signed checkpoint of the local membership head and log digest for out-of-band peer comparison. |
 | `mallee relay checkpoint verify <log>` | Verify a peer's signed checkpoint JSON on stdin against the verified thread roster; quarantines the local thread if a split view or fork is detected. |
+| `mallee relay watch <log>` | Sync, print the verified local copy like `read`, then verify, store and print each live post as it arrives. Reconnects after a drop. |
+| `mallee relay presence <log>` | Announce this device in the thread for 60 seconds and print who is here. |
 
 Sync checks the greeting before sending. It removes a queued post in the same transaction
 that saves its matching replay. It commits at most 64 replay events together, without
@@ -419,7 +431,40 @@ retains the draft and reports the log and ID. Later sends stay behind that draft
 order. Sync still fetches new events before reporting the conflict, so offline reads show
 the committed history. There is no discard command. Use fresh random event IDs.
 
-Try both ends locally with disposable credentials. To try SSH, replace just the server
+`watch` keeps the same order and checks as `sync`: the relay's replay ends at a boundary, and
+later commits come from the same ordered log, so nothing is skipped or repeated. Live events
+are verified and committed locally before they print. When the connection drops, the network
+changes or the relay restarts, `watch` reconnects after 1, 2, 4… seconds up to one minute and
+resumes from the last local sequence. Reaching the boundary resets the delay. After 15 minutes
+without reaching it, `watch` exits and keeps the local copy and drafts. A rollback or divergence
+quarantines the thread and stops instead of retrying, as does a refusal. A new membership epoch
+reconnects to fetch its keys. Drafts are sent when `watch` connects or reconnects; run `sync`
+to send one queued while it is running. Under `--stdio`, `watch` runs once and exits on a drop.
+
+### Remote relays over SSH
+
+```sh
+mallee relay remote add lab relay@relay.example.net
+mallee relay login ada --remote lab
+mallee relay watch lab/demo --remote lab
+```
+
+| Command | Does |
+| --- | --- |
+| `mallee relay remote add <name> <ssh-target> [--command <cmd>]` | Connect once, read the relay's greeting and pin its origin under `<name>`. `--command` replaces the default remote command, `mallee relay serve --stdio`. Prints the origin to compare out of band. |
+| `mallee relay remote list` | Print each name, SSH target and pinned origin. |
+| `mallee relay remote remove <name>` | Forget a remote. Remove and add it again to pin a new origin. |
+
+`--remote <name>` works on every command that talks to a relay and replaces `--stdio`.
+It runs `/usr/bin/ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ForwardAgent=no
+-o ClearAllForwardings=yes` with keepalives, so the host key must already be in
+`known_hosts`, nothing is prompted, and no agent or port is forwarded. A greeting from any
+other origin ends the connection before a credential is sent. `remotes.json` in the private
+relay directory holds names, SSH targets, commands and origins, never a password, token or key.
+On the relay host, restrict the service user's keys to the relay command, for example
+`restrict,command="mallee relay serve --stdio" ssh-ed25519 …` in `authorized_keys`.
+
+Try both ends locally with disposable credentials. To try SSH by hand, replace just the server
 command before `<"$d/requests"` with `ssh -T host mallee relay serve --stdio` on a private
 test host. Point the remote command at its own scratch data directory too. The FIFO carries
 requests and the pipe carries replies. Password prompts use the controlling terminal.
