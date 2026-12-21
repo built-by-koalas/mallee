@@ -40,7 +40,7 @@ mod tabs;
 pub mod theme;
 mod thread;
 
-actions!(desktop, [Next, Previous, Close, Quit]);
+actions!(desktop, [Next, Previous, Close, Quit, TogglePanel]);
 
 #[derive(Default)]
 struct Shell {
@@ -353,6 +353,7 @@ impl Render for Shell {
             .line_height(px(18.))
             .on_action(cx.listener(|_, _: &Next, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &Previous, window, cx| window.focus_prev(cx)))
+            .on_action(cx.listener(|shell, _: &TogglePanel, _, cx| shell.toggle_panel(cx)))
             .when(!self.hidden, |root| root.child(self.sidebar(cx)))
             .child(
                 div()
@@ -396,6 +397,7 @@ fn main() {
                 KeyBinding::new("shift-tab", Previous, None),
                 KeyBinding::new("cmd-w", Close, None),
                 KeyBinding::new("cmd-q", Quit, None),
+                KeyBinding::new("cmd-alt-b", TogglePanel, None),
             ]);
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.on_action(|_: &Close, cx| {
