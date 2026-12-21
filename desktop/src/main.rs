@@ -271,7 +271,8 @@ impl Shell {
             self.set_tree(None, cx);
             return;
         };
-        if self.tree.as_ref().is_some_and(|tree| tree.path != cwd) {
+        // Git names the checkout's top; the thread may run below it or through a link.
+        if self.tree.as_ref().is_some_and(|tree| alone::checkout_path(&cwd, std::iter::once(std::path::Path::new(&tree.path))).is_none()) {
             self.tree = None;
             self.sync_panel(cx);
         }
