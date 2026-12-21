@@ -520,6 +520,7 @@ impl Shell {
             let (kind, icon, hint) = match tab {
                 Tab::File(_) => ("file", svg!("file"), "Tab"),
                 Tab::Diff(_) => ("diff", svg!("split"), "Tab"),
+                Tab::Uncommitted(_) => ("uncommitted", svg!("split"), "Tab"),
                 Tab::Note(_) => ("note", svg!("note"), "Tab"),
                 Tab::Review => ("review", svg!("review"), "Tab"),
                 Tab::Shell(_) => ("shell", svg!("term"), "Terminal"),

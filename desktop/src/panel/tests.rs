@@ -1,4 +1,5 @@
 use super::*;
+use model::Group;
 use crate::ThreadKey;
 use gpui::{TestAppContext, VisualTestContext, size};
 use mallee::{
@@ -84,8 +85,8 @@ fn open_filter_browse_and_switch_checkout() {
     assert_eq!(opened.try_recv().unwrap(), Tab::File(file.clone()));
     assert_eq!(active(cx), Some(Tab::File(file.clone())));
     click(cx, "panel-Changes");
-    panel.read_with(cx, |p, _| assert_eq!(model::summary(&p.entries), Some(("1 file ·".into(), Some("+2".into()), Some("−1".into())))));
-    click(cx, "panel-row-0");
+    panel.read_with(cx, |p, _| assert_eq!(model::summary(&p.entries, Group::Branch), Some(("1 file ·".into(), Some("+2".into()), Some("−1".into())))));
+    click(cx, "panel-row-1");
     assert_eq!(opened.try_recv().unwrap(), Tab::Diff(file.clone()));
     click(cx, "panel-Review");
     panel.read_with(cx, |p, _| assert_eq!(p.open, 1));
@@ -154,3 +155,82 @@ fn a_stop_clicked_in_the_panel_opens_the_review_there() {
     panel.read_with(cx, |p, _| assert_eq!(p.walk, None));
 }
 
+
+#[test]
+fn changes_lists_uncommitted_edits_above_the_branch_and_the_status_bar_sums_both() {
+    let top = std::env::temp_dir().join(format!("mallee-panel-edits-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&top);
+    fs::create_dir(&top).unwrap();
+    let (repo, checkout) = (top.join("notes"), top.join("notes.save"));
+    let git = |args: &[&str]| {
+        let out = Command::new("git").args(["-c", "user.name=Test", "-c", "user.email=test@example.invalid"])
+            .args(args).current_dir(&top).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "-qb", "main", "notes"]);
+    fs::create_dir(repo.join("src")).unwrap();
+    fs::write(repo.join("src/store.rs"), "old\n").unwrap();
+    fs::write(repo.join("src/notes.rs"), "a\nb\n").unwrap();
+    git(&["-C", "notes", "add", "."]);
+    git(&["-C", "notes", "commit", "-qm", "first"]);
+    git(&["-C", "notes", "worktree", "add", "-qb", "save", "../notes.save"]);
+    fs::write(checkout.join("src/store.rs"), "one\ntwo\n").unwrap();
+    git(&["-C", "notes.save", "commit", "-qam", "save"]);
+    // Not committed: an edit to a file the branch did not touch, and a new file.
+    fs::write(checkout.join("src/notes.rs"), "a\nB\nc\n").unwrap();
+    fs::write(checkout.join("src/draft.rs"), "1\n2\n3\n").unwrap();
+
+    let tree = checkout_status(repo.to_str().unwrap(), checkout.to_str().unwrap()).unwrap();
+    let mut app = TestAppContext::single();
+    app.set_global(Theme::dark());
+    let (shell, cx) = app.add_window_view(|_, _| Shell {
+        tree: Some(tree), hidden: true, selected: Some(ThreadKey::Pane("fixture".into())), ..Default::default()
+    });
+    cx.simulate_resize(size(px(1200.), px(800.)));
+    cx.run_until_parked();
+    click(cx, "panel-toggle");
+    let panel = shell.read_with(cx, |s, _| s.panel.clone().unwrap());
+    let mut opened = cx.events::<Tab, _>(&panel);
+    // Files marks the new file as added and the edited one as modified.
+    panel.read_with(cx, |p, _| {
+        assert_eq!(p.marks.get(Path::new("src/draft.rs")), Some(&Change::Added));
+        assert_eq!(p.marks.get(Path::new("src/notes.rs")), Some(&Change::Modified));
+    });
+    click(cx, "panel-Changes");
+    let changed = |p: &Panel| p.entries.iter().map(|e| match e {
+        Entry::Count(g) => format!("{g:?}"),
+        Entry::Changed(f, g) => format!("{g:?} {} +{} −{}", f.path.display(), f.added, f.deleted),
+        e => panic!("{e:?}"),
+    }).collect::<Vec<_>>();
+    panel.read_with(cx, |p, _| {
+        assert_eq!(changed(p), [
+            "Uncommitted", "Uncommitted src/notes.rs +2 −1", "Uncommitted src/draft.rs +3 −0",
+            "Branch", "Branch src/store.rs +2 −1",
+        ], "{:?}", p.error);
+        assert_eq!(model::summary(&p.entries, Group::Uncommitted), Some(("2 files ·".into(), Some("+5".into()), Some("−1".into()))));
+    });
+    // The bar's totals are the sum of every row Changes shows.
+    let agree = |cx: &mut VisualTestContext| {
+        let rows = panel.read_with(cx, |p, _| {
+            model::totals(p.entries.iter().filter_map(|e| if let Entry::Changed(f, _) = e { Some(f) } else { None }))
+        });
+        let bar = shell.read_with(cx, |s, _| s.tree.as_ref().map(|t| (t.added, t.deleted)).unwrap());
+        assert_eq!(bar, rows);
+        bar
+    };
+    assert_eq!(agree(cx), (7, 2));
+    // An uncommitted row opens the file's edits against HEAD; a branch row its diff with the base.
+    let file = checkout.canonicalize().unwrap().join("src/notes.rs");
+    click(cx, "panel-row-1");
+    assert_eq!(opened.try_recv().unwrap(), Tab::Uncommitted(file));
+    click(cx, "panel-row-4");
+    assert_eq!(opened.try_recv().unwrap(), Tab::Diff(checkout.canonicalize().unwrap().join("src/store.rs")));
+    // The shell's next read of the checkout reads Changes again, and the two still agree.
+    fs::remove_file(checkout.join("src/draft.rs")).unwrap();
+    let tree = checkout_status(repo.to_str().unwrap(), checkout.to_str().unwrap());
+    shell.update(cx, |s, cx| s.set_tree(tree, cx));
+    cx.run_until_parked();
+    panel.read_with(cx, |p, _| assert_eq!(changed(p).len(), 4));
+    assert_eq!(agree(cx), (4, 2));
+    fs::remove_dir_all(top).unwrap();
+}

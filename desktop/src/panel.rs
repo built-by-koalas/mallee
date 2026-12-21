@@ -8,7 +8,7 @@ use gpui::{
     Context, Div, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, MouseButton, Role, Task,
     UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
-use mallee::{alone::Change, places::Worktree};
+use mallee::{alone::{self, Change}, places::Worktree};
 use model::{Entry, Section};
 use std::{
     collections::{HashMap, HashSet},
@@ -306,7 +306,7 @@ impl Render for Panel {
                 if !self.filter.buf.text.trim().is_empty() { return "No matches." }
                 match self.section {
                     Section::Files => "No files.",
-                    Section::Changes => "No branch changes.",
+                    Section::Changes => "No changes.",
                     Section::Review => "No review findings.",
                     Section::Notes => "No repository notes.",
                 }
@@ -320,6 +320,15 @@ impl Render for Panel {
     }
 }
 
+
+/// The checkout as the status bar shows it. Its +/− totals are, by one rule, the sum of every row
+/// Changes lists: the branch's commits since its base, as core counts them, and the uncommitted edits.
+pub(crate) fn checkout_status(root: &str, cwd: &str) -> Option<Worktree> {
+    let mut tree = alone::checkout_status(root, cwd)?;
+    let (added, deleted) = model::totals(&alone::checkout_edits(Path::new(&tree.path)).unwrap_or_default());
+    (tree.added, tree.deleted) = (tree.added + added, tree.deleted + deleted);
+    Some(tree)
+}
 
 impl Shell {
     pub(super) fn sync_panel(&self, cx: &mut Context<Self>) {
