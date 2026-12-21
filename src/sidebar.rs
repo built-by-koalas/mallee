@@ -48,7 +48,8 @@ impl Row {
     }
 
     fn urgency(&self) -> Option<sub::State> {
-        self.glyph.filter(|g| *g > sub::State::Done).max(self.unread.then_some(sub::State::Working))
+        // Unread shows as bold, never as work.
+        self.glyph.filter(|g| *g > sub::State::Done)
     }
 }
 
@@ -937,8 +938,7 @@ mod tests {
 
     #[test]
     fn folds_roll_up_descendants_in_priority_order() {
-        for (glyph, expected) in [(sub::State::Waiting, sub::State::Waiting), (sub::State::Failed, sub::State::Failed),
-            (sub::State::Working, sub::State::Working), (sub::State::Done, sub::State::Working)] {
+        for glyph in [sub::State::Waiting, sub::State::Failed, sub::State::Working, sub::State::Done] {
             let mut t = root("Save", "/mallee", 1);
             let mut a = sub("review-50", "claude", sub::State::Done);
             a.row.unread = true;
@@ -948,7 +948,8 @@ mod tests {
             let mut folds = Folds::default();
             folds.set(t.row.item.clone(), false);
             let tree = rows(koala(), vec![project(vec![t])], "/mallee", NOW, &folds);
-            assert_eq!(tree[5].glyph, Some(expected));
+            // An unread sub is bold, not at work: nothing running rolls up nothing.
+            assert_eq!(tree[5].glyph, (glyph != sub::State::Done).then_some(glyph));
             assert_eq!(tree[5].count, Some(1));
             assert_eq!(tree[6].item, Item::New);
             let mut k = koala();
