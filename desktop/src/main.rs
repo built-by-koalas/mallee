@@ -39,6 +39,7 @@ mod compose;
 mod icons;
 mod inbox;
 mod palette;
+mod preview;
 mod panel;
 mod plan;
 mod jobs;
@@ -73,7 +74,17 @@ fn bindings(mac: bool) -> Vec<KeyBinding> {
         // A shell keeps ctrl-l to clear its screen, on every platform.
         KeyBinding::new("ctrl-l", gpui::NoAction, Some("Terminal")),
     ];
-    if !mac {
+    if mac {
+        let edit = [
+            ("cmd-z", c"undo:"),
+            ("cmd-shift-z", c"redo:"),
+            ("cmd-x", c"cut:"),
+            ("cmd-c", c"copy:"),
+            ("cmd-v", c"paste:"),
+            ("cmd-a", c"selectAll:"),
+        ];
+        keys.extend(edit.map(|(key, command)| KeyBinding::new(key, preview::Edit(command), Some("Preview"))));
+    } else {
         keys.extend(["ctrl-k", "ctrl-w", "ctrl-q"].map(|key| KeyBinding::new(key, gpui::NoAction, Some("Terminal"))));
     }
     keys
@@ -329,6 +340,7 @@ impl Shell {
         }
         self.selected = Some(key);
         self.show_selected(cx);
+        self.focus_preview(cx);
     }
 
     fn checkout(&self) -> Option<(&str, &str)> {
@@ -398,7 +410,7 @@ impl Shell {
                     panel.update(cx, |p, cx| p.proof_section(&section, cx));
                 }
             }
-            if self.proof_review(cx) || self.proof_terminal(cx) || self.proof_palette(cx) || self.proof_inbox(cx) || self.proof_sidebar(cx) || self.proof_plan(cx) || self.proof_new(cx) {
+            if self.proof_preview(cx) || self.proof_review(cx) || self.proof_terminal(cx) || self.proof_palette(cx) || self.proof_inbox(cx) || self.proof_sidebar(cx) || self.proof_plan(cx) || self.proof_new(cx) {
                 return cx.notify();
             }
             // ponytail: polls until the thread and the panel have read, fine for a one-shot proof.

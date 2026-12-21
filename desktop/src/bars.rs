@@ -262,6 +262,7 @@ impl Shell {
             Tab::Job(_) => None,
             Tab::Note(_) => Some(icon!("note", t.t3)),
             Tab::Review => Some(icon!("review", t.t3)),
+            Tab::Preview(_) => Some(icon!("globe", t.t3)),
         };
         let kind = match tab {
             Tab::Diff(_) => Some("· diff"),
@@ -355,7 +356,7 @@ impl Shell {
                 cx.notify();
             }))
             .when(open, |d| {
-                // ponytail: Note and Design join when their pickers exist, preview with ports.
+                // ponytail: Note and Design join when their pickers exist; a preview opens from its port in the jobs menu.
                 let choices = [
                     (
                         "Terminal",
