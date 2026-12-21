@@ -22,8 +22,9 @@ for platform in [args.platform] if args.platform else platforms:
     name = f"mallee-{platform}"
     assets[name] = platforms[platform]
     if platform.startswith("linux-"):
-        assets[name + ".deb"] = (b"!<arch>\n", 0, b"")
-        assets[name + ".rpm"] = (b"\xed\xab\xee\xdb", 0, b"")
+        for package in (name, f"mallee-desktop-{platform}"):
+            assets[package + ".deb"] = (b"!<arch>\n", 0, b"")
+            assets[package + ".rpm"] = (b"\xed\xab\xee\xdb", 0, b"")
 
 expected = set(assets) | {name + ".sha256" for name in assets}
 for path in args.directory.iterdir():

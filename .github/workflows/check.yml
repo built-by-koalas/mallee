@@ -44,10 +44,29 @@ jobs:
             python3 "tests/$suite.py" target/debug/mallee
           done
 
+  desktop:
+    # the gpui desktop app, its own workspace, on Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Lint, test and build the desktop app
+        env:
+          TMUX_TMPDIR: ${{ runner.temp }}
+        run: |
+          sudo apt-get update
+          xargs sudo apt-get install -y --no-install-recommends tmux lsof < linux/desktop-build-deps
+          cargo clippy --locked --all-targets --manifest-path desktop/Cargo.toml -- -D warnings
+          cargo test --locked --manifest-path desktop/Cargo.toml
+          cargo build --locked --release --manifest-path desktop/Cargo.toml
+          desktop/target/release/mallee-desktop --version | grep -Fx "mallee-desktop $(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "mallee").version')"
+
   package:
     if: github.event_name == 'workflow_dispatch' && inputs.version != ''
-    needs: check
-    timeout-minutes: 35
+    needs: [check, desktop]
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -73,11 +92,13 @@ jobs:
           mkdir dist
           if [[ "$RUNNER_OS" == Linux ]]; then
             sudo apt-get update
-            sudo apt-get install -y --no-install-recommends musl-tools binutils dpkg-dev rpm rpm2cpio cpio
+            xargs sudo apt-get install -y --no-install-recommends musl-tools binutils dpkg-dev rpm rpm2cpio cpio < linux/desktop-build-deps
             target="$(uname -m)-unknown-linux-musl"
             rustup target add "$target"
             CC=musl-gcc cargo build --locked --release --bin mallee --target "$target"
             ./linux/package.sh "$VERSION" "target/$target/release/mallee" dist
+            cargo build --locked --release --manifest-path desktop/Cargo.toml
+            ./linux/package-desktop.sh "$VERSION" desktop/target/release/mallee-desktop dist
           else
             arch=$(uname -m | sed 's/^arm64$/aarch64/')
             test "$PLATFORM" = "macos-$arch"
