@@ -495,6 +495,7 @@ impl App {
                     let mut row = Row::new(Item::Remote { target, pane: win.pane.clone() }, format!("{label} @{}", m.name));
                     row.agent = Some(if win.agent.is_empty() { &win.name } else { &win.agent }.clone());
                     row.glyph = Some(if detail.is_some_and(|d| d.asks.is_some() || d.sign_in) { Glyph::Waiting }
+                        else if win.failed { Glyph::Failed }
                         else if win.working || detail.is_some_and(|d| d.working) { Glyph::Working }
                         else { Glyph::Done });
                     row.unread = self.finished.contains(&key);
@@ -697,10 +698,24 @@ use crate::Hit;
 use ratatui::{Frame, layout::Rect, style::{Color, Style}, text::{Line, Span}};
 use view::{HOME_META, HOME_TEXT, actions, branch, cut, hit, home_key, put, sidebar_field};
 
-pub(super) fn inbox_mark(app: &App, row: &crate::DashRow) -> Span<'static> {
-    let hook = app.sidebar.panes.iter().find(|p| row.machine == "local" && p.id == row.pane)
-        .and_then(|p| Glyph::from_state(&p.state));
-    state_mark(Glyph::from_state(row.state).or(hook).unwrap_or(Glyph::Done))
+impl State {
+    pub(super) fn window_state(&self, machine: &str, win: Option<&places::Window>) -> &'static str {
+        let Some(win) = win else { return "rest" };
+        let hook = self.panes.iter().find(|p| machine == "local" && p.id == win.pane)
+            .and_then(|p| Glyph::from_state(&p.state));
+        match hook {
+            Some(Glyph::Waiting) => "asks",
+            Some(Glyph::Failed) => "failed",
+            Some(Glyph::Working) => "working",
+            _ if win.failed => "failed",
+            _ if win.working => "working",
+            _ => "rest",
+        }
+    }
+}
+
+pub(super) fn inbox_mark(state: &str) -> Span<'static> {
+    state_mark(Glyph::from_state(state).unwrap_or(Glyph::Done))
 }
 
 fn state_mark(glyph: Glyph) -> Span<'static> {

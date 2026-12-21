@@ -84,6 +84,8 @@ pub struct Window {
     pub kind: String,
     pub agent: String,
     pub working: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
 }
 
 impl Window {

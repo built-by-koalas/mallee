@@ -1169,8 +1169,7 @@ impl App {
                     Some(("asks you", _)) => "asks",
                     Some(("working", _)) => "working",
                     Some(("done", _)) => "done",
-                    _ if win.is_some_and(|x| x.working) => "working",
-                    _ => "rest",
+                    _ => self.sidebar.window_state(&mach, win),
                 };
                 rows.push(DashRow {
                     key,

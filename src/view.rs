@@ -5179,7 +5179,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
         let d = app.details.get(&r.key).filter(|_| r.up);
         let mut line = Line::from(logo(&r.agent));
         if !r.agent.is_empty() {
-            line.push_span(crate::sidebar::inbox_mark(app, r));
+            line.push_span(crate::sidebar::inbox_mark(r.state));
             line.push_span("  ");
         }
         let mut right = Vec::new();
