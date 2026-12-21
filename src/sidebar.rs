@@ -759,7 +759,11 @@ impl Row {
         }
         if group { right.push_span(Span::styled(if self.open == Some(true) { " ▾" } else { " ›" }, dim)); }
         if self.item == Item::Search { right.push_span(Span::styled(format!(" {search}"), dim)); }
-        if matches!(self.item, Item::Checkout(_)) { right.push_span(Span::styled(format!(" {}", places::this_host()), dim)); }
+        // every checkout listed is on this machine: its name has the room first ("this computer" is long)
+        let host = format!(" {}", places::this_host());
+        if matches!(self.item, Item::Checkout(_)) && self.depth * 2 + 4 + Span::raw(&self.label).width() + host.len() <= width {
+            right.push_span(Span::styled(host, dim));
+        }
         right.push_span(" ");
 
         let bar = if cursor { "›" } else if self.selected { "▌" } else { " " };
@@ -1073,5 +1077,20 @@ mod tests {
         assert_eq!(tree[7].glyph, Some(sub::State::Waiting));
         assert_eq!(tree[6].item, Item::Agent("%2".into()));
         assert_eq!(tree[6].glyph, Some(sub::State::Working));
+    }
+
+    #[test]
+    fn a_checkouts_name_has_the_room_before_its_host() {
+        let line = |name: &str, width| {
+            let mut row = Row::new(Item::Checkout("/src/shop.cart".into()), name);
+            row.depth = 2;
+            let line = row.line(width, false, "").0;
+            assert_eq!(line.width(), width);
+            line.to_string()
+        };
+        assert!(line("cart", 40).contains(places::this_host()));
+        let narrow = line("Checkout UI", 22);
+        assert!(narrow.contains("⑂ Checkout UI") && !narrow.contains("this"), "{narrow}");
+        assert!(line("Client checkout review", 22).contains('…'));
     }
 }
