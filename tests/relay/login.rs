@@ -9,7 +9,7 @@ fn call(dir: &Path, req: Value) -> Value {
 }
 
 const READ: &str = r#"{"op":"read","log":"lab/l","after":0}"#;
-const POST: &str = r#"{"op":"append","log":"lab/l","id":"no","body":"AA=="}"#;
+const POST: &str = r#"{"op":"append","log":"lab/l","id":"no","body":"AA==","epoch":1}"#;
 
 #[test]
 fn anonymous_log_operations_are_refused_without_disclosing_the_head() {
@@ -41,12 +41,14 @@ fn logout_revokes_only_that_session_and_failed_reauthentication_clears_the_pipe(
     let s = Server::new();
     let key = s.ada.credentials();
     let other = Client::login(s.path(), "ada");
+    s.ada.enroll(s.path(), &other);
     other.changed(s.path(), "lab", json!({"action":"request_device"}));
     s.ada.changed(
         s.path(),
         "lab",
         json!({"action":"approve","account":"ada","device":other.session.device().unwrap()}),
     );
+    s.ada.membership_add(s.path(), "lab", "l", "ada", &other);
     let mut pipe = other.pipe(s.path());
     let second = other.credentials();
     assert!(second["token"].is_string() && second["token"] != key["token"]);
@@ -193,14 +195,20 @@ fn switching_accounts_on_one_machine_cannot_transfer_offline_posts() {
 
 #[test]
 fn a_bad_greeting_never_prompts_and_a_multiline_password_is_never_truncated() {
+    let dir = tempfile::tempdir().unwrap();
     let mut output = Vec::new();
     let mut old = &b"{\"relay\":1}\n"[..];
     assert!(
-        mallee::relay::client::Session::login(None, "ada", || panic!("password requested"), &mut old, &mut output)
-            .is_err()
+        mallee::relay::client::Session::login(
+            DeviceSource::Keychain(dir.path()),
+            "ada",
+            || panic!("password requested"),
+            &mut old,
+            &mut output
+        )
+        .is_err()
     );
     assert!(output.is_empty());
-    let dir = tempfile::tempdir().unwrap();
     for input in [format!("{PASSWORD}\nmore"), "🦀".repeat(129), format!("{PASSWORD}\0")] {
         let result = run(dir.path(), &["signup", "ada", "--password-stdin"], input.as_bytes());
         assert!(!result.status.success());
@@ -214,14 +222,15 @@ fn a_bad_greeting_never_prompts_and_a_multiline_password_is_never_truncated() {
 #[test]
 fn expired_local_identity_cannot_read_or_queue_offline() {
     let s = Server::new();
-    let mut credentials = s.ada.credentials();
+    let fresh = Client::login(s.path(), "ada");
+    let mut credentials = fresh.credentials();
     credentials["user"]["expires"] = json!(1);
     let expired: mallee::relay::client::Session = serde_json::from_value(credentials).unwrap();
     let mut out = Vec::new();
-    assert!(expired.queue(s.ada.root(), "lab/l", "x", &b"draft"[..]).is_err());
-    assert!(expired.read(s.ada.root(), "lab/l", &mut out).is_err());
+    assert!(expired.queue(fresh.root(), "lab/l", "x", &b"draft"[..]).is_err());
+    assert!(expired.read(fresh.root(), "lab/l", &mut out).is_err());
     assert!(out.is_empty());
-    assert!(!s.ada.root().join("relay").exists());
+    assert!(!fresh.root().join("relay").exists());
 }
 
 #[test]
@@ -251,12 +260,16 @@ fn native_keychain_cli_lifecycle() {
     assert!(cli(&["signup", "ada", "--password-stdin"], PASSWORD.as_bytes()).status.success());
     assert!(login());
     assert_eq!(whoami().stdout, b"ada\n");
+    let before = cli(&["roster", "list"], b"");
+    assert!(before.status.success());
+    assert_eq!(serde_json::from_slice::<Value>(&before.stdout).unwrap()["revision"], 0);
+    assert!(!cli(&["queue", "lab/l", "pending"], b"test").status.success());
     let key = cli(&["device"], b"").stdout;
     assert_eq!(key.len(), 44);
     let duplicate = cli(&["login", "ada", "--stdio"], b"");
     assert!(!duplicate.status.success());
     assert!(String::from_utf8_lossy(&duplicate.stderr).contains("already signed in"));
-    let wrong_hello = json!({"relay":5,"origin":"0".repeat(32),"challenge":"0".repeat(64)});
+    let wrong_hello = json!({"relay":7,"origin":"0".repeat(32),"challenge":"0".repeat(64)});
     let wrong = cli(&["logout", "--stdio"], format!("{wrong_hello}\n").as_bytes());
     assert!(!wrong.status.success() && wrong.stdout.is_empty());
     assert_eq!(whoami().stdout, b"ada\n");

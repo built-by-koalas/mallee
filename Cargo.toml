@@ -3,7 +3,7 @@ members = ["crates/*"]
 
 [package]
 name = "mallee"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.95"
 description = "A terminal workspace for coding agents, Git worktrees and review"
@@ -37,6 +37,8 @@ argon2 = { version = "0.5.3", default-features = false, features = ["alloc", "pa
 rpassword = "7"
 unicode-normalization = "0.1"
 ed25519-dalek = { version = "2.2.0", default-features = false, features = ["zeroize", "fast"] }
+hpke = { version = "0.15.3", default-features = false, features = ["alloc", "getrandom", "x25519", "chacha"] }
+zeroize = { version = "1", default-features = false, features = ["alloc"] }
 
 [target.'cfg(target_env = "musl")'.dependencies]
 mimalloc = "0.1.52"

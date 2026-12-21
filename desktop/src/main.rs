@@ -5,6 +5,7 @@
 //! optionally scrolls to a zero-based block index instead of the end. `MALLEE_DESKTOP_PANEL`
 //! (Files, Changes, Review or Notes) opens the right sidebar on that section. `MALLEE_DESKTOP_PALETTE`
 //! opens ⌘K and types its value. `MALLEE_DESKTOP_OPEN=review` walks the checkout's review (see `proof_review`).
+//! `MALLEE_DESKTOP_INBOX=1` opens the Inbox (see `proof_inbox`).
 use gpui::{
     App, Bounds, Context, KeyBinding, QuitMode, TitlebarOptions, Window, WindowAppearance,
     WindowBounds, WindowOptions, actions, div, point, prelude::*, px, size,
@@ -35,6 +36,7 @@ mod bars;
 mod catalog;
 mod compose;
 mod icons;
+mod inbox;
 mod palette;
 mod panel;
 mod jobs;
@@ -45,7 +47,7 @@ mod tabs;
 pub mod theme;
 mod thread;
 
-actions!(desktop, [Next, Previous, Close, Quit, TogglePanel, ToggleShell, OpenPalette]);
+actions!(desktop, [Next, Previous, Close, Quit, TogglePanel, ToggleShell, OpenPalette, ToggleInbox]);
 
 /// The palette's key in tests: ⌘K on macOS, Ctrl-K elsewhere.
 #[cfg(test)]
@@ -64,6 +66,9 @@ fn bindings(mac: bool) -> Vec<KeyBinding> {
         KeyBinding::new(panel, TogglePanel, None),
         KeyBinding::new("ctrl-`", ToggleShell, None),
         KeyBinding::new(palette, OpenPalette, None),
+        KeyBinding::new("ctrl-l", ToggleInbox, None),
+        // A shell keeps ctrl-l to clear its screen, on every platform.
+        KeyBinding::new("ctrl-l", gpui::NoAction, Some("Terminal")),
     ];
     if !mac {
         keys.extend(["ctrl-k", "ctrl-w", "ctrl-q"].map(|key| KeyBinding::new(key, gpui::NoAction, Some("Terminal"))));
@@ -96,6 +101,7 @@ struct Shell {
     hidden: bool,
     job_list: Option<gpui::Entity<jobs::Jobs>>,
     palette: Option<gpui::Entity<palette::Palette>>,
+    inbox: Option<gpui::Entity<inbox::Inbox>>,
     found: palette::Found,
     #[cfg(all(debug_assertions, feature = "proof"))]
     proof_started: bool,
@@ -143,6 +149,7 @@ impl Shell {
                         }
                         shell.finished_since(&data);
                         shell.data = Some(data);
+                        shell.sync_inbox(cx);
                         shell.open_selected(cx);
                         shell.prune_tabs();
                     })
@@ -355,7 +362,7 @@ impl Shell {
                     panel.update(cx, |p, cx| p.proof_section(&section, cx));
                 }
             }
-            if self.proof_review(cx) || self.proof_terminal(cx) || self.proof_palette(cx) {
+            if self.proof_review(cx) || self.proof_terminal(cx) || self.proof_palette(cx) || self.proof_inbox(cx) {
                 return cx.notify();
             }
             // ponytail: polls until the thread and the panel have read, fine for a one-shot proof.
@@ -407,6 +414,7 @@ impl Render for Shell {
                     )
                     .child(self.status_bar(cx)),
             )
+            .children(self.inbox.clone())
             .children(self.palette.clone())
             .children(bars::resize_edges(window))
     }
@@ -429,9 +437,15 @@ fn appearance(window: &mut Window, cx: &mut App) {
 }
 
 /// ⌘W (ctrl-w off macOS) closes the active tab, else the window when its thread has no other tabs.
+/// The app's window: the active one, else the first. X11 without a window manager, and XWayland
+/// until focus is reported, name no active window, and ⌘K and ⌘W did nothing there.
+pub(crate) fn shell_window(cx: &App) -> Option<gpui::WindowHandle<Shell>> {
+    cx.active_window().and_then(|w| w.downcast::<Shell>()).or_else(|| cx.windows().iter().find_map(|w| w.downcast::<Shell>()))
+}
+
 fn close(cx: &mut App) {
     // The window is still handling the key: updated once it is done.
-    let Some(window) = cx.active_window().and_then(|w| w.downcast::<Shell>()) else { return };
+    let Some(window) = shell_window(cx) else { return };
     cx.defer(move |cx| {
         window
             .update(cx, |shell, window, cx| {
@@ -445,10 +459,72 @@ fn close(cx: &mut App) {
     });
 }
 
+/// Started from Finder or a desktop launcher, the app has the system's bare PATH, without the folders
+/// mallee, tmux and the agents are in, and could start none of them: take the login shell's PATH, as
+/// a terminal would have it. Before any thread starts; a shell that does not answer in 5 s is left be.
+fn adopt_login_path() {
+    use std::{process::{Command, Stdio}, time::{Duration, Instant}};
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+    let Ok(mut child) = Command::new(shell)
+        .args(["-ilc", "printf '\\n<path>%s</path>' \"$PATH\""])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return;
+    };
+    let start = Instant::now();
+    while child.try_wait().ok().flatten().is_none() {
+        if start.elapsed() > Duration::from_secs(5) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut out = String::new();
+    let _ = std::io::Read::read_to_string(&mut child.stdout.take().unwrap(), &mut out);
+    let current = std::env::var("PATH").unwrap_or_default();
+    if let Some(path) = login_path(&out, &current) {
+        // SAFETY: no other thread runs yet.
+        unsafe { std::env::set_var("PATH", path) };
+    }
+}
+
+/// The login shell's PATH from what it printed, then the folders only the current PATH has.
+fn login_path(printed: &str, current: &str) -> Option<String> {
+    let login = printed.rsplit_once("<path>")?.1.split_once("</path>")?.0;
+    let mut dirs: Vec<&str> = login.split(':').filter(|d| !d.is_empty()).collect();
+    if dirs.is_empty() {
+        return None;
+    }
+    for dir in current.split(':') {
+        if !dir.is_empty() && !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    Some(dirs.join(":"))
+}
+
+#[test]
+fn a_launched_app_takes_the_login_shells_path_first() {
+    let printed = "welcome banner\n<path>/Users/k/.cargo/bin:/opt/homebrew/bin:/usr/bin</path>";
+    assert_eq!(
+        login_path(printed, "/usr/bin:/bin:/usr/sbin").as_deref(),
+        Some("/Users/k/.cargo/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin")
+    );
+    assert_eq!(login_path("no answer", "/usr/bin"), None);
+    assert_eq!(login_path("<path></path>", "/usr/bin"), None);
+}
+
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("--version") {
         println!("mallee-desktop {}", mallee::VERSION);
         return;
+    }
+    if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        adopt_login_path();
     }
     gpui_platform::application()
         .with_quit_mode(QuitMode::LastWindowClosed)
@@ -456,6 +532,7 @@ fn main() {
             cx.bind_keys(bindings(cfg!(target_os = "macos")));
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.on_action(palette::open);
+            cx.on_action(inbox::open);
             cx.on_action(|_: &Close, cx| close(cx));
             let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
             cx.open_window(
@@ -711,7 +788,7 @@ fn sidebar_clicks_select_fold_and_restore() {
     });
     view.update(cx, |s, cx| s.open_tab(tabs::Tab::File("/dev/null".into()), cx));
     assert!(view.read_with(cx, |s, _| s.active_tab().is_some()));
-    cx.update(|window, _| window.activate_window());
+    cx.deactivate_window();
     cx.simulate_keystrokes("secondary-w");
     cx.run_until_parked();
     assert!(view.read_with(cx, |s, _| s.active_tab().is_none()));

@@ -1,7 +1,8 @@
 //! One active account per local data root. A missing or locked keychain must never fall back to a file.
-use super::client::Session;
+use super::{client::Session, keys::Secret};
 use ed25519_dalek::SigningKey;
 use std::{collections::BTreeMap, path::Path};
+use zeroize::Zeroizing;
 
 const MISSING: &str = "no relay session in the OS keychain; run mallee relay login";
 const UNAVAILABLE: &str = "cannot read the OS keychain";
@@ -114,7 +115,11 @@ fn device_id(session: &Session) -> String {
     format!("{}:{}", session.origin, session.user.account)
 }
 fn devices(slot: &str) -> Result<Devices, String> {
-    let Some(bytes) = os::load(&format!("{slot}-devices"))? else {
+    read_keys(&format!("{slot}-devices"))
+}
+
+fn read_keys(name: &str) -> Result<Devices, String> {
+    let Some(bytes) = os::load(name)? else {
         return Ok(Devices::new());
     };
     serde_json::from_slice(&bytes).map_err(|_| {
@@ -132,10 +137,64 @@ fn put_devices(slot: &str, keys: &Devices) -> Result<(), String> {
     }
 }
 
-pub(super) fn device(root: &Path, session: &Session) -> Result<Option<SigningKey>, String> {
+// Leave the v1 signing map byte-compatible with #53. A failed upgrade must never erase it.
+fn wraps(slot: &str) -> Result<Devices, String> {
+    read_keys(&format!("{slot}-wrap"))
+}
+
+fn put_wraps(slot: &str, keys: &Devices) -> Result<(), String> {
+    let name = format!("{slot}-wrap");
+    if keys.is_empty() {
+        os::clear(&name)
+    } else {
+        os::save(&name, &serde_json::to_vec(keys).map_err(|_| FAILED)?, false)
+    }
+}
+
+pub(super) fn wrapping(
+    root: &Path,
+    session: &Session,
+    create: bool,
+) -> Result<Option<Secret>, String> {
+    let dir = super::directory(root, false).map_err(|e| e.to_string())?;
+    dir.lock().map_err(|e| e.to_string())?;
+    let slot = slot(root)?;
+    if create && !session.active() {
+        return Err(super::client::DENIED.into());
+    }
+    let mut keys = wraps(&slot)?;
+    let id = session.device()?;
+    if create && !keys.contains_key(&id) {
+        if !stored(&slot)?.is_some_and(|s| s.token == session.token && s.active())
+            || device(root, session)?
+                .as_ref()
+                .map(super::device::public)
+                .as_ref()
+                != Some(&id)
+        {
+            return Err("device changed before enrollment".into());
+        }
+        keys.insert(id.clone(), super::auth::random()?);
+        put_wraps(&slot, &keys)?;
+        if wraps(&slot)?.get(&id) != keys.get(&id) {
+            return Err(FAILED.into());
+        }
+    }
+    Ok(keys.remove(&id).map(Zeroizing::new))
+}
+
+pub(super) fn signing(
+    root: &Path,
+    origin: &str,
+    account: &str,
+) -> Result<Option<SigningKey>, String> {
     Ok(devices(&slot(root)?)?
-        .get(&device_id(session))
+        .get(&format!("{origin}:{account}"))
         .map(SigningKey::from_bytes))
+}
+
+pub(super) fn device(root: &Path, session: &Session) -> Result<Option<SigningKey>, String> {
+    signing(root, &session.origin, &session.user.account)
 }
 
 pub(super) fn load(root: &Path) -> Result<Session, String> {
@@ -155,6 +214,8 @@ pub(super) fn load_with_device(root: &Path) -> Result<Session, String> {
     if session.key.is_none() {
         return Err("missing device key. Sign out and log in again".into());
     }
+    session.wrap = wrapping(root, &session, false)?;
+    session.root = Some(root.to_owned());
     Ok(session)
 }
 
@@ -218,19 +279,26 @@ pub(super) fn forget(root: &Path, session: Option<&Session>, what: Forget) -> Re
     os::clear(&key)?;
     match what {
         Forget::Session => {}
-        Forget::AllDevices => os::clear(&format!("{key}-devices"))?,
+        Forget::AllDevices => {
+            os::clear(&format!("{key}-wrap"))?;
+            os::clear(&format!("{key}-devices"))?;
+        }
         Forget::Device => {
             let mut keys = devices(&key)?;
+            let mut wrapping = wraps(&key)?;
             if let Some(prior) = prior {
-                keys.remove(&device_id(&prior));
-            } else if keys.len() <= 1 {
+                if let Some(seed) = keys.remove(&device_id(&prior)) {
+                    wrapping.remove(&super::device::public(&SigningKey::from_bytes(&seed)));
+                }
+            } else if keys.len() <= 1 && wrapping.is_empty() {
                 keys.clear();
             } else {
                 return Err(
-                    "multiple device keys. Sign in to select one or use logout --local --forget-all-devices".into()
+                    "Unidentified or enrolled device keys. Sign in to select one or use logout --local --forget-all-devices".into()
                 );
             }
             put_devices(&key, &keys)?;
+            put_wraps(&key, &wrapping)?;
         }
     }
     Ok(())
@@ -247,8 +315,12 @@ fn revocation_clears_the_session_even_if_the_device_list_is_corrupt() {
     let session = serde_json::from_slice(bytes).unwrap();
     os::save(&slot, bytes, true).unwrap();
     os::save(&keys, b"corrupt", false).unwrap();
+    let wrap = format!("{slot}-wrap");
+    os::save(&wrap, b"corrupt", false).unwrap();
+    let restore = wraps(&slot).unwrap_err();
     let result = forget(root.path(), Some(&session), Forget::Device);
     let missing = os::load(&slot).unwrap().is_none();
     forget(root.path(), None, Forget::AllDevices).unwrap();
+    assert!(restore.contains("--forget-all-devices") && os::load(&wrap).unwrap().is_none());
     assert!(result.is_err() && missing && os::load(&keys).unwrap().is_none());
 }

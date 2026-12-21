@@ -233,6 +233,7 @@ fn windows(path: &str, panes: &[mux::Pane]) -> Vec<places::Window> {
         .filter(|p| if p.worktree.is_empty() || !p.machine.is_empty() { p.session == session } else { p.worktree.trim_end_matches('/') == path.trim_end_matches('/') })
         .map(|p| places::Window {
             index: p.window, pane: p.id.clone(), machine: p.machine.clone(), since: p.since,
+            parent: (!p.parent.is_empty()).then(|| p.parent.clone()), failed: p.state == "failed",
             name: p.actor().into(), kind: "agent".into(), agent: p.agent.clone(), ..Default::default()
         })
         .collect()
@@ -886,6 +887,28 @@ pub fn projects(file: &std::path::Path) -> Vec<String> {
     std::fs::read_to_string(file).unwrap_or_default().lines().filter(|p| !p.is_empty() && std::path::Path::new(p).is_dir()).map(String::from).collect()
 }
 
+/// The projects an app started from a launcher shows: the folder it started in when that is a project
+/// (a launcher starts it in / or the home folder, which are not), then those mallee was opened in; with
+/// none of those, the projects agents have worked in (`found`, the latest first), so a machine where
+/// mallee only ever ran agents still shows them.
+pub fn app_projects(cwd: &std::path::Path, saved: Vec<String>, home: &std::path::Path, found: impl FnOnce() -> Vec<String>) -> Vec<String> {
+    let real = |p: &String| !p.is_empty() && std::path::Path::new(p) != std::path::Path::new("/") && std::path::Path::new(p) != home;
+    let mut roots: Vec<String> = Vec::new();
+    for root in std::iter::once(project(cwd)).chain(saved) {
+        if real(&root) && !roots.contains(&root) {
+            roots.push(root);
+        }
+    }
+    if roots.is_empty() {
+        for root in found().iter().map(std::path::Path::new).filter(|p| p.is_dir()).map(project) {
+            if real(&root) && !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+    }
+    roots
+}
+
 /// The repository's main checkout, or the folder itself outside Git.
 pub fn project(path: &std::path::Path) -> String {
     mallee_branches::Repo::open(path).map_or_else(|_| path.to_path_buf(), |r| r.root).to_string_lossy().into_owned()
@@ -1094,6 +1117,26 @@ mod tests {
         std::fs::write(root.join(".mallee.toml"), "base = 'feature'").unwrap();
         std::fs::remove_file(root.join("big.log")).unwrap();
         assert_eq!(checkout_diff(root, "big.log").unwrap(), large);
+    }
+
+    #[test]
+    fn an_app_started_from_a_launcher_shows_real_projects() {
+        let dir = std::env::temp_dir().join(format!("mallee-app-projects-{}", std::process::id()));
+        let (home, a, b) = (dir.join("home"), dir.join("a"), dir.join("b"));
+        for d in [&home, &a, &b] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let s = |p: &std::path::Path| p.to_string_lossy().into_owned();
+        let none = || -> Vec<String> { panic!("agents' folders are read only when nothing else names a project") };
+        // started in / or the home folder: those are not projects; the saved ones are
+        assert_eq!(app_projects(std::path::Path::new("/"), vec![s(&a)], &home, none), vec![s(&a)]);
+        assert_eq!(app_projects(&home, vec![s(&a)], &home, none), vec![s(&a)]);
+        // started in a project: it comes first, once
+        assert_eq!(app_projects(&b, vec![s(&a), s(&b)], &home, none), vec![s(&b), s(&a)]);
+        // nothing saved: the folders agents worked in, those still there, never / or home
+        let gone = s(&dir.join("gone"));
+        assert_eq!(app_projects(std::path::Path::new("/"), vec![], &home, || vec![s(&b), gone, s(&home), "/".into(), s(&a), s(&b)]), vec![s(&b), s(&a)]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

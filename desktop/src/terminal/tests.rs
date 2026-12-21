@@ -21,12 +21,19 @@ fn maps_control_keys_navigation_and_unicode() {
     assert_eq!(keys(&utf8).unwrap(), "é".as_bytes());
 }
 
+#[track_caller]
 fn until(mut ready: impl FnMut() -> bool) {
     let start = Instant::now();
     while !ready() {
-        assert!(start.elapsed() < Duration::from_secs(5), "timed out waiting for the private terminal");
+        assert!(start.elapsed() < Duration::from_secs(30), "timed out waiting for the private terminal");
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// Whether a command printed `text`. A shell without a line editor (dash, Ubuntu's sh) prints its prompt
+/// after keys typed ahead of it, so their output follows on the prompt's row: `$ 987`.
+fn printed(view: &TerminalView, text: &str) -> bool {
+    view.rows.iter().any(|row| row.text.strip_suffix(text).is_some_and(|before| matches!(before, "" | "$ ")))
 }
 
 #[test]
@@ -48,6 +55,10 @@ fn input_and_resize_only_reach_the_original_shell() {
     assert!(env::var_os("TMUX").is_none() && env::var_os("TMUX_PANE").is_none());
     let here = Checkout { cwd: root.clone(), machine: None };
     let mut app = TestAppContext::single();
+    // The shell is read on a thread of its own, which wakes the view. gpui's test scheduler takes that
+    // for non-determinism and records a symbolized backtrace under its lock on every wake, which on
+    // Linux stalls the test thread for tens of seconds. This test is about real I/O: allow it.
+    app.executor().allow_parking();
     app.set_global(Theme::dark());
     let (view, cx) = app.add_window_view(|_, cx| TerminalView::new(here.clone(), None, cx));
     cx.simulate_resize(size(px(840.), px(470.)));
@@ -67,7 +78,7 @@ fn input_and_resize_only_reach_the_original_shell() {
     cx.simulate_keystrokes("p w d enter");
     until(|| {
         cx.run_until_parked();
-        view.read_with(cx, |v, _| v.rows.iter().any(|row| row.text == root))
+        view.read_with(cx, |v, _| printed(v, &root))
     });
     cx.simulate_resize(size(px(640.), px(330.)));
     until(|| dims().ends_with(" 14\n"));
@@ -76,7 +87,7 @@ fn input_and_resize_only_reach_the_original_shell() {
     cx.simulate_keystrokes("ctrl-c e c h o space 9 8 7 enter");
     until(|| {
         cx.run_until_parked();
-        view.read_with(cx, |v, _| v.rows.iter().any(|row| row.text == "987"))
+        view.read_with(cx, |v, _| printed(v, "987"))
     });
     // Off macOS a shell keeps ctrl-w and ctrl-q: neither closes the tab nor quits.
     let window_keys = Rc::new(Cell::new(0));
@@ -90,7 +101,7 @@ fn input_and_resize_only_reach_the_original_shell() {
     cx.simulate_keystrokes("ctrl-q e c h o space a b ctrl-w x y enter");
     until(|| {
         cx.run_until_parked();
-        view.read_with(cx, |v, _| v.rows.iter().any(|row| row.text == "xy"))
+        view.read_with(cx, |v, _| printed(v, "xy"))
     });
     assert_eq!(window_keys.get(), 0);
     if !cfg!(target_os = "macos") {
@@ -98,7 +109,7 @@ fn input_and_resize_only_reach_the_original_shell() {
         cx.simulate_keystrokes("ctrl-shift-v enter");
         until(|| {
             cx.run_until_parked();
-            view.read_with(cx, |v, _| v.rows.iter().any(|row| row.text == "pasted"))
+            view.read_with(cx, |v, _| printed(v, "pasted"))
         });
     }
     tmux::run(&["respawn-pane", "-k", "-t", id, "cat"]).unwrap();

@@ -27,7 +27,7 @@ impl Open {
     }
 
     pub fn machine(&self) -> &str {
-        if self.pane.machine.is_empty() { crate::bars::this_host() } else { &self.pane.machine }
+        if self.pane.machine.is_empty() { mallee::places::this_host() } else { &self.pane.machine }
     }
 }
 
@@ -147,15 +147,9 @@ pub(super) fn deliver(
     match action {
         Action::Answer(open, reply, ticks) => {
             let owner = open.pane.current(&panes)?;
-            let expected = &open.question;
-            let Some(mut q) = sub::observe(owner).1.filter(|q| expected.same(q)) else {
-                return Err("The question changed or closed. Nothing was sent.".into());
-            };
+            let q = sub::still_asks(owner, &open.question, ticks)?;
             if owner.id != p.id && owner.parent != p.id {
                 return Err("The sub no longer belongs to this thread.".into());
-            }
-            if q.request.is_none() {
-                q.asks.ticked = ticks;
             }
             if !owner.parent.is_empty() || q.request.is_some() {
                 return sub::answer_to(owner, &q.asks, q.request.as_deref(), reply).map(|_| ());

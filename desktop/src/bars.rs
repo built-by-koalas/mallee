@@ -129,11 +129,6 @@ fn tool() -> Div {
         .rounded(px(6.))
 }
 
-/// How a local checkout names its machine.
-pub(crate) fn this_host() -> &'static str {
-    if cfg!(target_os = "macos") { "this Mac" } else { "this computer" }
-}
-
 impl Shell {
     fn toggle(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>();
@@ -555,7 +550,7 @@ impl Shell {
             .child(
                 div()
                     .flex_none()
-                    .child(remote.map_or_else(|| this_host().into(), |s| s.machine.clone())),
+                    .child(remote.map_or_else(|| mallee::places::this_host().into(), |s| s.machine.clone())),
             )
             .when_some(thread, |bar, s| {
                 let agent = agent_label(&s.head.agent, &s.head.model);

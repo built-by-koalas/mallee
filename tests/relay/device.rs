@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 
 const READ: &str = r#"{"op":"read","log":"lab/l","after":0}"#;
 
-fn prove(hello: &Value, account: &str, token: &str, key: &SigningKey) -> Value {
+pub(super) fn prove(hello: &Value, account: &str, token: &str, key: &SigningKey) -> Value {
     let origin = hello["origin"].as_str().unwrap();
     let challenge = hello["challenge"].as_str().unwrap();
     let mut session = String::new();
@@ -83,13 +83,26 @@ fn legacy_store(s: &Server, version: u32) -> (tempfile::TempDir, rusqlite::Conne
 fn upgrading_a_device_store_keeps_bound_sessions_without_reassigning_the_old_log() {
     let s = Server::new();
     let (older, db) = legacy_store(&s, 3);
+    s.ada.init(older.path());
     let mut p = s.ada.pipe(older.path());
     assert_eq!(p.request(READ)["op"], "forbidden");
     assert_eq!(p.manage("lab", json!({"action":"create"}))["op"], "changed");
     assert_eq!(p.manage("lab", json!({"action":"thread_create","thread":"l"}))["op"], "changed");
+    let fresh_root = tempfile::tempdir().unwrap();
+    let mut mp = s.ada.pipe(older.path());
+    s.ada
+        .session
+        .membership(
+            fresh_root.path(),
+            Membership::Init { org: "lab", thread: "l" },
+            &mut mp.output,
+            mp.child.stdin.as_mut().unwrap(),
+            &mut Vec::new(),
+        )
+        .unwrap();
     assert_eq!(p.request(READ), json!({"op":"end","log":"lab/l","seq":0}));
     assert_eq!(db.query_row("SELECT body FROM unscoped_events", [], |r| r.get::<_, Vec<u8>>(0)).unwrap(), [255]);
-    assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 4);
+    assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 6);
 }
 
 #[test]
@@ -100,8 +113,10 @@ fn upgrading_a_login_store_preserves_accounts_and_revokes_unbound_sessions() {
     let query = json!({"op":"whoami","token":prior["token"]});
     assert_eq!(raw(older.path(), &format!("{query}\n")), [json!({"op":"unauthorized"})]);
     let owner = Client::login(older.path(), "ada");
+    owner.init(older.path());
     owner.changed(older.path(), "lab", json!({"action":"create"}));
     owner.changed(older.path(), "lab", json!({"action":"thread_create","thread":"l"}));
+    owner.membership_init(older.path(), "lab", "l");
     assert_eq!(owner.pipe(older.path()).request(READ), json!({"op":"end","log":"lab/l","seq":0}));
     assert_eq!(db.query_row("SELECT body FROM unscoped_events", [], |r| r.get::<_, Vec<u8>>(0)).unwrap(), [255]);
     let current = owner.credentials();
@@ -119,7 +134,7 @@ fn refusal_during_device_proof_does_not_send_a_log_or_draft() {
     let ada = &s.ada;
     queue(ada, "offline", b"private");
     let key = ada.credentials();
-    let hello = json!({"relay":5,"origin":key["origin"],"challenge":"0".repeat(64)});
+    let hello = json!({"relay":7,"origin":key["origin"],"challenge":"0".repeat(64)});
     let identity = json!({"op":"identity","user":key["user"]});
     let denied = json!({"op":"unauthorized"});
     let mut out = vec![];
@@ -183,7 +198,9 @@ fn a_missing_device_key_prevents_local_access_and_sends_nothing() {
 #[test]
 fn a_password_login_waiting_for_device_proof_cannot_outlive_org_revocation() {
     let s = Server::new();
-    let _member = s.register("bo");
+    let member = s.register("bo");
+    let other = Client::login_as(s.path(), "bo", PASSWORD, [23; 32]).unwrap();
+    member.enroll(s.path(), &other);
     let key = SigningKey::from_bytes(&[23; 32]);
     let begin = || {
         let mut p = Pipe::open(s.path());
@@ -196,6 +213,7 @@ fn a_password_login_waiting_for_device_proof_cannot_outlive_org_revocation() {
     assert_eq!(original.request(&proof.to_string())["op"], "ready");
     assert_eq!(original.manage("lab", json!({"action":"request_device"}))["op"], "changed");
     s.ada.changed(s.path(), "lab", json!({"action":"approve","account":"bo","device":proof["device"]}));
+    s.ada.membership_add(s.path(), "lab", "l", "bo", &other);
     assert_eq!(original.request(READ)["op"], "end");
     let (mut delayed, held) = begin();
     s.ada.changed(s.path(), "lab", json!({"action":"revoke","account":"bo"}));

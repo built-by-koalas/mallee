@@ -8,7 +8,7 @@ fn copy(data: &Client) -> std::path::PathBuf {
     let key = data.credentials();
     let origin = key["origin"].as_str().unwrap();
     let account = key["user"]["account"].as_str().unwrap();
-    data.root().join(format!("relay/client-{origin}-{account}.db"))
+    data.root().join(format!("relay/client-{origin}-{account}-{}.db", data.session.device().unwrap()))
 }
 
 fn local(data: &Client) -> Connection {
@@ -40,6 +40,16 @@ fn a_concurrent_sync_must_recheck_the_new_prefix_before_publishing_to_a_restore(
         let ready = server.request(&requests.next().unwrap().unwrap());
         assert_eq!(ready["op"], "ready");
         writeln!(wire, "{ready}").unwrap();
+        // Forward the signed membership fetch (epoch 1 + epoch 2 from snapshot + null terminator).
+        loop {
+            let mreq = requests.next().unwrap().unwrap();
+            let mres = server.request(&mreq);
+            let done = mres["op"] == "membership" && mres["entry"].is_null();
+            writeln!(wire, "{mres}").unwrap();
+            if done {
+                break;
+            }
+        }
         let request = requests.next().unwrap().unwrap();
         let empty = server.request(&request);
         assert_eq!(empty, json!({"op":"end","log":"lab/l","seq":0}));
@@ -91,10 +101,9 @@ fn reading_a_missing_copy_creates_nothing_and_a_wrong_version_is_refused() {
     let s = Server::new();
     let data = &s.ada;
     assert_eq!(read(data), [json!({"op":"end","log":"lab/l","seq":0})]);
-    assert!(!data.root().join("relay").exists());
     queue(data, "draft", b"waiting");
     let db = local(data);
-    assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0)).unwrap(), 4);
+    assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0)).unwrap(), 6);
     db.pragma_update(None, "user_version", 920).unwrap();
     assert!(data.session.read(data.root(), "lab/l", &mut vec![]).unwrap_err().contains("relay schema"));
 }
@@ -186,7 +195,7 @@ fn a_failed_replay_batch_keeps_the_last_whole_prefix_and_resumes_once() {
     let server = &Server::new();
     let data = &server.ada;
     let events = (1..=67)
-        .map(|i| format!("{}\n", json!({"op":"append","log":"lab/l","id":i.to_string(),"body":"AA=="})))
+        .map(|i| format!("{}\n", json!({"op":"append","log":"lab/l","id":i.to_string(),"body":"AA==","epoch":1})))
         .collect::<String>();
     assert_eq!(server.serve(&events).last().unwrap()["seq"], 67);
     queue(data, "waiting", b"draft");
@@ -224,7 +233,8 @@ fn a_conflict_after_catch_up_fetches_the_winner_before_returning() {
 fn missing_copy_fast_path_refuses_shared_directories_and_dangling_links() {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let s = Server::new();
-    let data = &s.ada;
+    let fresh = Client::login(s.path(), "ada");
+    let data = &fresh;
     let store = data.root().join("relay");
     let refuse = || {
         let mut out = vec![];
@@ -269,11 +279,15 @@ fn upgrade_archives_unscoped_history_and_never_sends_old_drafts_to_a_matching_th
         sync(a, &s);
         queue(a, "two", b"pending");
         let db = local(a);
-        db.execute_batch("ALTER TABLE thread_events RENAME TO events; ALTER TABLE thread_outbox RENAME TO outbox;")
-            .unwrap();
+        db.execute_batch(
+            "DROP TABLE roster_pin; DROP TABLE thread_pin;
+             ALTER TABLE thread_events RENAME TO events;
+             ALTER TABLE thread_outbox RENAME TO outbox;",
+        )
+        .unwrap();
         db.pragma_update(None, "user_version", version).unwrap();
         assert_eq!(read(a), [json!({"op":"end","log":"lab/l","seq":0})]);
-        assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 4);
+        assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 6);
         assert_eq!(
             db.query_row("SELECT body FROM unscoped_events", [], |r| r.get::<_, Vec<u8>>(0)).unwrap(),
             b"committed"

@@ -329,7 +329,7 @@ impl Shell {
             if remote.branch.is_empty() { remote.machine.clone() } else { format!("{} · {}", remote.branch, remote.machine) }
         } else if let Some(tree) = tree {
             let branch = if tree.branch.is_empty() { &tree.name } else { &tree.branch };
-            format!("{branch} · {}", crate::bars::this_host())
+            format!("{branch} · {}", mallee::places::this_host())
         } else {
             String::new()
         };
