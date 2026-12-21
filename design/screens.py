@@ -49,6 +49,7 @@ def mallee(*args, cwd=SHOP, check=True):
 def make_home():
     (HOME / "bin").mkdir(parents=True)
     (HOME / "config/mallee").mkdir(parents=True)
+    (HOME / ".profile").write_text("PS1='$ '\n")   # a shell tab's prompt names no real machine or person
     (HOME / "config/mallee/places.toml").write_text('names = ["sydney", "perth", "hobart", "darwin"]\n')
     cache = HOME / ".cache/mallee/driver"; cache.mkdir(parents=True)
     for p in ("pi", "opencode", "agy", "grok"):
@@ -409,6 +410,26 @@ def tabs():
     s.keys("lit:Which edge cases should I test?", "Enter")
     s.wait("Blank queries"); s.shot("tabs-waiting")
     (HOME / "tab-questions").unlink()
+    return s
+
+@scene
+def terminals():
+    cwd = HOME / "code/sydney"
+    mallee("run", "save", "--", "sh", "-c", "echo '$ cargo test save'; echo 'running 421 tests'; exec sleep 300", cwd=cwd)
+    mallee("run", "web", "--ready", "Local:", "--", "sh", "-c",
+           "printf '\\n  VITE v7.1.3  ready in 612 ms\\n\\n  ->  Local:   http://localhost:5173/\\n  ->  Network: use --host to expose\\n'; exec sleep 300", cwd=cwd)
+    mux = ["tmux", "-S", str(HOME / "private.sock")]
+    for job in json.loads(mallee("jobs", "--json", cwd=cwd)):
+        tag = json.loads(sh(*mux, "display-message", "-pt", job["pane"], "#{@mallee_job}"))
+        tag["owner"] = f'codex {job["pane"]}' if job["name"] == "save" else "sam"
+        sh(*mux, "set-option", "-pt", job["pane"], "@mallee_job", json.dumps(tag))
+    s = Screen(cwd, "claude", "--thread", "a1b2c3d4-fix-empty")
+    s.wait("Both tests pass"); time.sleep(2)
+    s.keys("C-q", ":", "lit:job web", "Enter"); s.wait("web · job · ready"); s.shot("terminal-job")
+    s.keys("C-q", "T"); s.wait("Both tests pass"); time.sleep(1.5); s.shot("terminal-split")
+    s.keys("C-q", "T"); s.keys("C-q", "C"); s.wait("shell · "); time.sleep(1); s.shot("terminal-tab")
+    s.keys("Escape"); s.wait("Both tests pass")
+    s.keys("C-z", "j"); s.wait("Forwarded ports"); s.shot("statusbar-jobs")
     return s
 
 @scene
