@@ -7,6 +7,7 @@
 //! opens ⌘K and types its value. `MALLEE_DESKTOP_OPEN=review` walks the checkout's review (see `proof_review`).
 //! `MALLEE_DESKTOP_INBOX=1` opens the Inbox (see `proof_inbox`).
 //! `MALLEE_DESKTOP_SIDEBAR` (sections, options, ungrouped or record) opens the sidebar's menus (see `proof_sidebar`).
+//! `MALLEE_DESKTOP_MACHINES` opens the Machines page (see `proof_machines`).
 use gpui::{
     App, Bounds, Context, KeyBinding, QuitMode, TitlebarOptions, Window, WindowAppearance,
     WindowBounds, WindowOptions, actions, div, point, prelude::*, px, size,
@@ -38,6 +39,7 @@ mod catalog;
 mod compose;
 mod icons;
 mod inbox;
+mod machines;
 mod palette;
 mod preview;
 mod panel;
@@ -133,6 +135,8 @@ struct Shell {
     /// Every agent mallee knows, read once for the new thread's picker.
     agents: Option<std::sync::Arc<Vec<mallee::agents::AgentInfo>>>,
     agents_read: Option<gpui::Task<()>>,
+    /// The Machines place, shown instead of the thread.
+    machines: Option<machines::Page>,
     #[cfg(all(debug_assertions, feature = "proof"))]
     proof_started: bool,
     /// Where the sidebar's rows were last drawn, by title, for a proof run's right-clicks.
@@ -338,6 +342,7 @@ impl Shell {
         if let Some(i) = self.data.as_ref().and_then(|d| d.projects.iter().position(|p| p.find(&key).is_some())) {
             self.project = i;
         }
+        self.machines = None;
         self.selected = Some(key);
         self.show_selected(cx);
         self.focus_preview(cx);
@@ -410,7 +415,7 @@ impl Shell {
                     panel.update(cx, |p, cx| p.proof_section(&section, cx));
                 }
             }
-            if self.proof_preview(cx) || self.proof_review(cx) || self.proof_terminal(cx) || self.proof_palette(cx) || self.proof_inbox(cx) || self.proof_sidebar(cx) || self.proof_plan(cx) || self.proof_new(cx) {
+            if self.proof_preview(cx) || self.proof_review(cx) || self.proof_terminal(cx) || self.proof_palette(cx) || self.proof_inbox(cx) || self.proof_sidebar(cx) || self.proof_plan(cx) || self.proof_new(cx) || self.proof_machines(cx) {
                 return cx.notify();
             }
             // ponytail: polls until the thread and the panel have read, fine for a one-shot proof.
@@ -463,11 +468,14 @@ fn threads_read_at_once_all_come_off_the_unread_file() {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let wide = window.viewport_size().width >= px(1100.);
-        let content = match self.new_thread.clone() {
-            Some(new) => div().flex_1().min_w_0().min_h_0().flex().flex_col().child(new),
-            None => self.tab_content(wide, cx),
+        let page = self.machines.as_ref().map(|p| div().flex_1().min_w_0().min_h_0().child(self.machines_page(p, cx)));
+        let place = page.is_some();
+        let new = !place && self.new_thread.is_some();
+        let content = match (page, self.new_thread.clone()) {
+            (Some(page), _) => page,
+            (None, Some(new)) => div().flex_1().min_w_0().min_h_0().flex().flex_col().child(new),
+            (None, None) => self.tab_content(wide, cx),
         };
-        let new = self.new_thread.is_some();
         let theme = cx.global::<Theme>();
         div()
             .size_full()
@@ -492,9 +500,9 @@ impl Render for Shell {
                     .child(
                         div().flex().flex_1().min_h_0()
                             .child(content)
-                            .children(self.panel.clone()),
+                            .children(self.panel.clone().filter(|_| !place)),
                     )
-                    .when(!new, |c| c.child(self.status_bar(cx))),
+                    .when(!place && !new, |c| c.child(self.status_bar(cx))),
             )
             .children(self.inbox.clone())
             .children(self.sidebar_menus(cx))
@@ -532,7 +540,9 @@ fn close(cx: &mut App) {
     cx.defer(move |cx| {
         window
             .update(cx, |shell, window, cx| {
-                if shell.active_tab().is_some() {
+                if shell.machines.take().is_some() {
+                    cx.notify();
+                } else if shell.active_tab().is_some() {
                     shell.close_tab(cx);
                 } else if shell.current_tabs().is_none_or(|t| t.other.is_empty()) {
                     window.remove_window();

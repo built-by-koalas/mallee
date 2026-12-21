@@ -2,6 +2,7 @@ use crate::{
     Shell, Theme,
     catalog::{Catalog, Day, Project, State, Thread, ThreadKey},
     icons::{agent_icon, state_glyph},
+    machines::At,
 };
 use gpui::{
     Bounds, Context, Div, FontWeight, MouseButton, MouseDownEvent, Role, ScrollHandle, Stateful,
@@ -182,7 +183,7 @@ fn heading(text: &'static str, t: &Theme) -> Div {
         .child(text)
 }
 
-fn button(row: Div, id: String, name: &str, selected: bool, t: &Theme) -> Stateful<Div> {
+pub(crate) fn button(row: Div, id: String, name: &str, selected: bool, t: &Theme) -> Stateful<Div> {
     let hover = t.hov;
     let focus = t.tint_s;
     row.id(id)
@@ -311,6 +312,7 @@ impl Shell {
                     this.hidden_open = false;
                     this.other_checkouts = false;
                     this.selected = None;
+                    this.machines = None;
                     this.open_selected(cx);
                     this.focus_preview(cx);
                 }
@@ -346,8 +348,8 @@ impl Shell {
         let options = self.marks.options;
         let key = thread.key();
         let root = look.koala && depth == 0;
-        let selected = self.selected.as_ref() == Some(&key)
-            || root && self.new_thread_view().is_some_and(|n| n.read(cx).koala);
+        let selected = self.machines.is_none()
+            && (self.selected.as_ref() == Some(&key) || root && self.new_thread_view().is_some_and(|n| n.read(cx).koala));
         let folded = !thread.subs.is_empty() && self.folded.contains(&key);
         let title = if root { "koala" } else { self.marks.name(thread) };
         let unread = self.unread(thread, &key);
@@ -642,7 +644,7 @@ impl Shell {
         };
         list = fold("Earlier", self.earlier, &groups.earlier, false, list);
         list = fold("Hidden", self.hidden_open, &groups.hidden, true, list);
-        let new = self.new_thread_view().is_some_and(|n| !n.read(cx).koala);
+        let new = self.machines.is_none() && self.new_thread_view().is_some_and(|n| !n.read(cx).koala);
         list = list.child(
             button(row().pl(px(inset)), "new-thread".into(), "New thread", new, t)
                 .text_color(if new { t.t1 } else { t.t2 })
@@ -815,7 +817,12 @@ impl Shell {
                             .child("Notes"),
                     )
                     .child(row().child(icon!("design", t.t2)).child("Designs"))
-                    .child(row().child(icon!("server", t.t2)).child("Machines")),
+                    .child(
+                        button(row(), "sidebar-machines".into(), "Machines", self.machines.is_some(), t)
+                            .child(icon!("server", t.t2))
+                            .child("Machines")
+                            .on_click(cx.listener(|this, _, _, cx| this.open_machines(At::List, cx))),
+                    ),
             )
             .child(
                 row()

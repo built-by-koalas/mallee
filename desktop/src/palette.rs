@@ -4,6 +4,7 @@ use crate::{
     Shell, Theme, TogglePanel, ToggleShell,
     catalog::{State, Thread, ThreadKey},
     icons::{agent_icon, state_glyph},
+    machines::At,
     tabs::Tab,
 };
 use gpui::{
@@ -63,6 +64,8 @@ enum Command {
     Shell,
     NewShell,
     ShowPlan,
+    Stack,
+    Worktree,
 }
 
 /// What Enter on a row does.
@@ -594,9 +597,21 @@ impl Shell {
         if self.document.as_ref().is_some_and(|d| d.read(cx).has_plan()) {
             commands.push(("Show Claude's plan", svg!("note"), Command::ShowPlan));
         }
+        let project = self.status_project().map(|p| p.name().to_owned()).unwrap_or_default();
+        let branch = self.found_tree().map(|t| t.branch.clone()).filter(|b| !b.is_empty());
+        if branch.is_some() {
+            commands.extend([
+                ("Stack · restack branch", svg!("stack"), Command::Stack),
+                ("Worktree · switch or create", svg!("branch"), Command::Worktree),
+            ]);
+        }
         for (title, icon, command) in commands {
-            let shell = matches!(command, Command::Shell | Command::NewShell);
-            let meta = if shell { place.clone() } else { String::new() };
+            let meta = match command {
+                Command::Shell | Command::NewShell => place.clone(),
+                Command::Stack => format!("{project} · {}", branch.as_deref().unwrap_or_default()),
+                Command::Worktree => project.clone(),
+                Command::Sidebar | Command::Panel | Command::ShowPlan => String::new(),
+            };
             let mut row = Row::new(Group::Commands, title.into(), meta, "", Go::Do(command));
             row.icon = icon;
             rows.push(row);
@@ -719,6 +734,12 @@ impl Shell {
                 cx.notify();
             }
             Go::Do(Command::Panel) => self.toggle_panel(cx),
+            Go::Do(Command::Stack) => {
+                if let Some(path) = self.tree.as_ref().map(|t| t.path.clone()) {
+                    self.open_machines(At::Stack(path), cx);
+                }
+            }
+            Go::Do(Command::Worktree) => self.open_machines(At::New, cx),
             Go::Do(Command::Shell) => {
                 // Opens or shows a shell; unlike ⌃` it never hides one.
                 let open = self.current_tabs().and_then(|t| t.other.iter().find(|t| matches!(t, Tab::Shell(_))).cloned());

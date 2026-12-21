@@ -371,6 +371,7 @@ impl Shell {
     }
 
     pub(super) fn toggle_panel(&mut self, cx: &mut Context<Self>) {
+        self.machines = None;
         if self.panel.take().is_none() {
             let panel = cx.new(|cx| Panel::new(cx));
             cx.subscribe(&panel, |shell, _, tab: &Tab, cx| shell.open_tab(tab.clone(), cx)).detach();

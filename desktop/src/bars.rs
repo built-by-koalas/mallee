@@ -425,11 +425,16 @@ impl Shell {
         if let Some(tabs) = self.selected.as_ref().and_then(|k| self.tabs.get_mut(k)) {
             tabs.resize(window.viewport_size().width, self.hidden);
         }
-        let tabs = self.current_tabs().filter(|tabs| !tabs.other.is_empty());
-        top_strip(t.line)
+        let bar = top_strip(t.line)
             .pl(px(if self.hidden { LIGHTS } else { 8. }))
             .pr(px(14.))
-            .when(self.hidden, |bar| bar.child(self.toggle(cx)))
+            .when(self.hidden, |bar| bar.child(self.toggle(cx)));
+        if self.machines.is_some() {
+            let title = div().pl(px(12.)).text_size(px(13.)).child("Machines");
+            return bar.child(title).child(drag()).children(window_controls(window, t));
+        }
+        let tabs = self.current_tabs().filter(|tabs| !tabs.other.is_empty());
+        bar
             .child(
                 div()
                     .id("tabs")

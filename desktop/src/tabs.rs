@@ -205,6 +205,7 @@ impl Shell {
     }
 
     fn tab_changed(&mut self, cx: &mut Context<Self>) {
+        self.machines = None;
         self.adding_tab = None;
         // A terminal starts when its tab is shown, not when the window next draws.
         if let Some(tab @ (Tab::Shell(_) | Tab::Job(_))) = self.active_tab().cloned() {

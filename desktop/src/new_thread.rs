@@ -524,6 +524,7 @@ impl Shell {
     pub(crate) fn open_new_thread(&mut self, koala: bool, words: &str, cx: &mut Context<Self>) {
         let Some(project) = self.project() else { return };
         let root = project.root.clone();
+        self.machines = None;
         let cwd = self
             .thread()
             .filter(|t| t.project == Some(self.project) && t.remote.is_none())
@@ -586,7 +587,10 @@ impl Shell {
         let Some(data) = &self.data else { return };
         let koala = self.selected == Some(data.koala.key());
         if self.document.is_none() && (koala || self.selected.is_none()) {
+            // (behind the Machines page, when that is open)
+            let place = self.machines.take();
             self.open_new_thread(koala, "", cx);
+            self.machines = place;
             if let Some(page) = &self.new_thread {
                 page.update(cx, |v, _| v.offered = true);
             }
