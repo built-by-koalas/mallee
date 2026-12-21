@@ -1,7 +1,7 @@
 //! The last row of a thread, including the staged answer to a live question.
 pub(crate) mod delivery;
 pub(crate) mod input;
-mod stage;
+pub(crate) mod stage;
 
 use crate::{Theme, Thread, ThreadView};
 use delivery::{Action, Live, Open};
@@ -66,7 +66,7 @@ impl Compose {
     /// Who a message from here reaches, as "claude on fedora".
     pub fn recipient(&self) -> String {
         let machine = self.pane.as_ref().map_or("", |p| p.machine.as_str());
-        let machine = if machine.is_empty() { crate::bars::this_host() } else { machine };
+        let machine = if machine.is_empty() { mallee::places::this_host() } else { machine };
         format!("{} on {machine}", self.head.agent)
     }
 

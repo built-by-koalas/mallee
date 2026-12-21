@@ -28,7 +28,7 @@ impl Checkout {
     }
 
     pub fn host(&self) -> &str {
-        self.machine.as_deref().unwrap_or(crate::bars::this_host())
+        self.machine.as_deref().unwrap_or(mallee::places::this_host())
     }
 
     pub fn remote(&self, program: &str, args: &[&str]) -> Result<String, String> {

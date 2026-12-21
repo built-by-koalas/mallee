@@ -5,7 +5,7 @@ use mallee::{
 };
 
 #[derive(Default)]
-pub(super) struct Stage {
+pub(crate) struct Stage {
     pub pick: Option<usize>,
     pub writing: bool,
     pub ticks: Vec<bool>,
