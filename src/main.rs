@@ -931,7 +931,7 @@ impl App {
         let (list, selected, said) = match c {
             'p' if self.pinned.contains(&h.id) => ("pinned", false, "unpinned"),
             'p' => ("pinned", true, "pinned"),
-            'a' if self.show_archived => ("archived", false, "back from the archive"),
+            'a' if self.archived.contains(&h.id) => ("archived", false, "back from the archive"),
             'a' => ("archived", true, "archived · still searchable"),
             'x' if self.deleting.as_deref() != Some(&h.id) => {
                 self.deleting = Some(h.id.clone());
