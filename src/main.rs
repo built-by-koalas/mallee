@@ -923,6 +923,11 @@ impl App {
             return self.session.note = if self.show_archived { format!("{} archived: ⌥A takes one back", self.archived.len()) } else { String::new() };
         }
         let Some(h) = self.timeline().get(self.pick).map(|h| (*h).clone()) else { return };
+        self.set_apart_head(c, h);
+    }
+
+    /// set_apart on one thread, from this project or another the sidebar shows.
+    fn set_apart_head(&mut self, c: char, h: ConversationHead) {
         let (list, selected, said) = match c {
             'p' if self.pinned.contains(&h.id) => ("pinned", false, "unpinned"),
             'p' => ("pinned", true, "pinned"),
@@ -940,6 +945,7 @@ impl App {
                 self.session.note = match mallee::kept::delete(&h.conv) {
                     Ok(()) => {
                         self.session.heads.retain(|x| x.id != h.id);
+                        self.sidebar.forget(&h.id);
                         "deleted: kept in ~/.local/share/mallee/deleted".into()
                     }
                     Err(e) => e,

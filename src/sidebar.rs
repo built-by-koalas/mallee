@@ -613,13 +613,10 @@ impl App {
             KeyCode::Char('h') if key.modifiers.contains(KeyModifiers::ALT) => self.open_archived(),
             KeyCode::Char(c @ ('p' | 'a' | 'x')) if key.modifiers.contains(KeyModifiers::ALT) || c == 'a' && plain => {
                 if let Item::Thread { id, .. } = &row.item {
-                    let draft = std::mem::take(&mut self.input.text);
-                    if let Some(k) = self.timeline().iter().position(|h| &h.id == id) {
-                        self.pick = k;
-                        self.set_apart(c);
-                    }
-                    self.input.text = draft;
-                    self.pick = 0;
+                    // Threads of other projects are not in this session's timeline: find them in theirs.
+                    let head = self.session.heads.iter().chain(self.sidebar.history.values().flatten())
+                        .find(|h| &h.id == id).cloned();
+                    if let Some(h) = head { self.set_apart_head(c, h); }
                     let next = self.left_rows();
                     if !next.iter().any(|r| r.item == row.item) {
                         self.left_at = next.get(at).or_else(|| next.last()).map(|r| r.item.clone());
@@ -705,6 +702,11 @@ use ratatui::{Frame, layout::Rect, style::{Color, Style}, text::{Line, Span}};
 use view::{HOME_META, HOME_TEXT, actions, branch, cut, hit, home_key, put, sidebar_field};
 
 impl State {
+    /// A deleted thread leaves every project's list at once, not at the next refresh.
+    pub(super) fn forget(&mut self, id: &str) {
+        for list in self.history.values_mut() { list.retain(|h| h.id != id); }
+    }
+
     pub(super) fn window_state(&self, machine: &str, win: Option<&places::Window>) -> &'static str {
         let Some(win) = win else { return "rest" };
         let hook = self.panes.iter().find(|p| machine == "local" && p.id == win.pane)
