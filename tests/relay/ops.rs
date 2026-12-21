@@ -1,5 +1,5 @@
 use super::*;
-use ed25519_dalek::SigningKey;
+use ed25519_dalek::{Signer, SigningKey};
 use mallee::relay::client::SyncError;
 use rusqlite::Connection;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
@@ -43,8 +43,18 @@ fn write_key_file(dir: &Path, name: &str, seed: [u8; 32]) -> (std::path::PathBuf
     (path, pub_hex)
 }
 
+fn resign_migration_bundle(bundle: &mut Value, seed: [u8; 32]) {
+    let key = SigningKey::from_bytes(&seed);
+    let payload_bytes = serde_json::to_vec(&bundle["bundle"]).unwrap();
+    let digest: String = sha2::Sha256::digest(&payload_bytes).iter().map(|b| format!("{b:02x}")).collect();
+    bundle["manifest"]["manifest_sha256"] = json!(digest);
+    let sig_input = serde_json::to_vec(&("mallee-relay-migration-v1", &bundle["manifest"])).unwrap();
+    let sig_hex: String = key.sign(&sig_input).to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+    bundle["signature"] = json!(sig_hex);
+}
+
 #[test]
-fn online_backup_during_writes_and_restore_drill_preserves_revocations_and_quarantines_stale_sync() {
+fn online_backup_during_writes_and_restore_drill_invalidates_sessions_blocks_wal_source_and_quarantines_stale_sync() {
     let s = Server::new();
     let bo = s.register("bo");
     let cam = s.register("cam");
@@ -74,7 +84,7 @@ fn online_backup_during_writes_and_restore_drill_preserves_revocations_and_quara
         json!({"action":"thread_unshare","thread":"frozen_t","kind":"account","target":"cam"}),
     );
 
-    // Revoke Cam's session in org lab AND log Cam's token out separately on a second session.
+    // Log out one of Cam's sessions before backup, and keep a second active session to revoke AFTER backup (M2).
     let cam_logged_out = Client::login_as(s.path(), "cam", PASSWORD, [88; 32]).unwrap();
     let mut logout_pipe = Pipe::open(s.path());
     let _ = logout_pipe.receive();
@@ -112,8 +122,12 @@ fn online_backup_during_writes_and_restore_drill_preserves_revocations_and_quara
     assert!(report["bytes"].as_u64().unwrap() > 0);
     assert_eq!(report["sha256"].as_str().unwrap().len(), 64);
     assert!(report["elapsed_ms"].is_u64());
-    // Backup file must be 0600.
+    // Backup file must be 0600, and no staging files should linger in relay/ (L1).
     assert_eq!(std::fs::symlink_metadata(&backup_path).unwrap().mode() & 0o777, 0o600);
+    for entry in std::fs::read_dir(s.path().join("mallee/relay")).unwrap() {
+        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+        assert!(!name.starts_with(".mallee-backup-"), "stale backup staging file {name}");
+    }
 
     // Backup refuses existing destination, symlink destination, and shared parent dir.
     assert!(ops_err(s.path(), &["backup", backup_path.to_str().unwrap()]).contains("already exists"));
@@ -126,10 +140,40 @@ fn online_backup_during_writes_and_restore_drill_preserves_revocations_and_quara
         ops_err(s.path(), &["backup", shared_dir.path().join("x.db").to_str().unwrap()]).contains("writable only")
     );
 
+    // M2: Log Bo out AFTER the backup was taken; Bo's old session must NOT revive on restore.
+    let mut bo_logout = Pipe::open(s.path());
+    let _ = bo_logout.receive();
+    assert_eq!(
+        bo_logout.request(&json!({"op":"logout","token":bo.credentials()["token"]}).to_string())["op"],
+        "loggedout"
+    );
+
     // Advance the live server AFTER the backup so Ada's local copy moves ahead to seq 2!
     queue(&s.ada, "after-backup", b"post-two");
     sync(&s.ada, &s);
     assert_eq!(read(&s.ada).len(), 3); // 2 events + end
+
+    // M1: Restore refuses WAL-mode source files (both live relay.db with -wal AND a standalone WAL-mode copy).
+    let wal_reject_dir = private_tempdir();
+    let live_db_path = s.path().join("mallee/relay/relay.db");
+    assert!(
+        ops_err(
+            s.path(),
+            &["restore", live_db_path.to_str().unwrap(), "--into", wal_reject_dir.path().to_str().unwrap()],
+        )
+        .contains("WAL")
+    );
+    assert!(std::fs::read_dir(wal_reject_dir.path()).unwrap().next().is_none());
+    let wal_copy = backup_dir.path().join("raw-wal-copy.db");
+    std::fs::copy(&live_db_path, &wal_copy).unwrap();
+    assert!(
+        ops_err(
+            s.path(),
+            &["restore", wal_copy.to_str().unwrap(), "--into", wal_reject_dir.path().to_str().unwrap()],
+        )
+        .contains("WAL")
+    );
+    assert!(std::fs::read_dir(wal_reject_dir.path()).unwrap().next().is_none());
 
     // Restore drill into a fresh private directory via --into.
     let dr_dir = private_tempdir();
@@ -145,23 +189,26 @@ fn online_backup_during_writes_and_restore_drill_preserves_revocations_and_quara
     let restored_db = Connection::open(dr_dir.path().join("mallee/relay/relay.db")).unwrap();
     assert_eq!(restored_db.query_row("PRAGMA journal_mode", [], |r| r.get::<_, String>(0)).unwrap(), "wal");
     assert_eq!(restored_db.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
+    // M2: ALL restored sessions were cleared on restore.
+    assert_eq!(restored_db.query_row("SELECT count(*) FROM sessions", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
     drop(restored_db);
 
-    // 1. Logged-out session stays revoked on restored server.
-    let mut lo_pipe = Pipe::open(dr_dir.path());
-    assert!(cam_logged_out.session.resume(&mut lo_pipe.output, lo_pipe.child.stdin.as_mut().unwrap()).is_err());
-    // 2. Org-revoked session stays revoked in lab on restored server.
-    assert_eq!(cam.manage(dr_dir.path(), "lab", json!({"action":"thread_list"}))["op"], "forbidden");
-    // 3. Retired device stays retired (cannot resume OR re-login) on restored server.
+    // 1. Pre-backup logged-out session, post-backup logged-out session (Bo), AND Ada's pre-backup session
+    //    are ALL rejected on the restored server (M2).
+    for stale_client in [&cam_logged_out, &bo, &s.ada] {
+        let mut p = Pipe::open(dr_dir.path());
+        assert!(stale_client.session.resume(&mut p.output, p.child.stdin.as_mut().unwrap()).is_err());
+    }
+    // 2. Retired device stays retired (cannot log in fresh on restored server).
     assert!(Client::login_as(dr_dir.path(), "bo", PASSWORD, [77; 32]).is_err());
-    // 4. Frozen thread stays frozen on restored server.
+    // 3. After fresh login on the restored server, frozen thread STILL blocks appends.
+    let ada_dr = Client::login_as(dr_dir.path(), "ada", PASSWORD, s.ada.seed).unwrap();
     let frozen_req = s.ada.append_json("lab/frozen_t", "blocked-append", b"nope");
-    assert_eq!(s.ada.pipe(dr_dir.path()).request(&frozen_req)["op"], "forbidden");
+    assert_eq!(ada_dr.pipe(dr_dir.path()).request(&frozen_req)["op"], "forbidden");
 
-    // 5. Stale restored server (at seq 1) triggers client quarantine when Ada (at seq 2) syncs against it!
+    // 4. Stale restored server (at seq 1) triggers client quarantine when Ada's local copy (at seq 2) syncs!
     let mut dr_pipe = Pipe::open(dr_dir.path());
-    let err = s
-        .ada
+    let err = ada_dr
         .session
         .sync(s.ada.root(), "lab/l", &mut dr_pipe.output, dr_pipe.child.stdin.as_mut().unwrap())
         .unwrap_err();
@@ -170,8 +217,12 @@ fn online_backup_during_writes_and_restore_drill_preserves_revocations_and_quara
     assert!(s.ada.queue("post-quarantine", b"blocked").unwrap_err().contains("quarantined"));
     assert!(matches!(try_sync(&s.ada, &s).unwrap_err(), SyncError::Other(ref m) if m.contains("quarantined")));
 
-    // Restore refuses non-empty target, symlink target, symlink source, bad schema, and corrupt SQLite file.
+    // H1 & L2: Restore refuses non-empty target (without touching its live DB!), symlink target,
+    // bad schema, and corrupt SQLite file — and retrying into the same empty dir succeeds cleanly.
+    let live_before = std::fs::read(dr_dir.path().join("mallee/relay/relay.db")).unwrap();
     assert!(ops_err(s.path(), &["restore", backup_path.to_str().unwrap(), "--into", dr_dir.path().to_str().unwrap()]).contains("not empty"));
+    assert_eq!(std::fs::read(dr_dir.path().join("mallee/relay/relay.db")).unwrap(), live_before);
+
     let sym_target = backup_dir.path().join("sym-dr");
     let empty_fresh = private_tempdir();
     symlink(empty_fresh.path(), &sym_target).unwrap();
@@ -187,6 +238,9 @@ fn online_backup_during_writes_and_restore_drill_preserves_revocations_and_quara
     Connection::open(&bad_schema).unwrap().pragma_update(None, "user_version", 99).unwrap();
     assert!(ops_err(s.path(), &["restore", bad_schema.to_str().unwrap(), "--into", empty_fresh.path().to_str().unwrap()]).contains("schema"));
     assert!(std::fs::read_dir(empty_fresh.path()).unwrap().next().is_none());
+    // L2: Immediate retry into empty_fresh with a valid backup succeeds!
+    let retry_ok = ops_json(s.path(), &["restore", backup_path.to_str().unwrap(), "--into", empty_fresh.path().to_str().unwrap()]);
+    assert_eq!(retry_ok["origin"], report["origin"]);
 
     // Restore into current active root works when fresh, and refuses once populated.
     let fresh_root = private_tempdir();
@@ -196,7 +250,7 @@ fn online_backup_during_writes_and_restore_drill_preserves_revocations_and_quara
 }
 
 #[test]
-fn cross_org_isolation_export_tombstones_and_disk_wal_scrub() {
+fn cross_org_isolation_export_tombstones_scrub_retry_owner_guard_and_audit_preservation() {
     let s = Server::new();
     let bo = s.register("bo");
     let carol = Server::signup(s.path(), "carol");
@@ -210,7 +264,6 @@ fn cross_org_isolation_export_tombstones_and_disk_wal_scrub() {
     s.ada.session.queue(s.ada.root(), "lab/scrub_secret_t", secret_event_id, &b"sensitive-payload-alpha"[..]).unwrap();
     let mut p = Pipe::open(s.path());
     s.ada.session.sync(s.ada.root(), "lab/scrub_secret_t", &mut p.output, p.child.stdin.as_mut().unwrap()).unwrap();
-    // Capture exact ciphertext fragment from relay.db to verify disk/WAL scrub later.
     let raw_cipher: Vec<u8> = s
         .db()
         .query_row("SELECT body FROM thread_events WHERE log='lab/scrub_secret_t' AND id=?1", [secret_event_id], |r| {
@@ -241,11 +294,9 @@ fn cross_org_isolation_export_tombstones_and_disk_wal_scrub() {
     assert_eq!(std::fs::symlink_metadata(&exp1).unwrap().mode() & 0o777, 0o600);
 
     let exp_text = std::fs::read_to_string(&exp1).unwrap();
-    // Zero org B leakage.
     for forbidden in ["beta_org", "beta_only_grp", "beta_only_thr", "BETA_EV_7744", "carol"] {
         assert!(!exp_text.contains(forbidden), "found cross-org token {forbidden:?} in org A export");
     }
-    // Zero password hashes, session tokens/digests, or recovery kit verifiers.
     assert!(!exp_text.contains("$argon2"));
     assert!(!exp_text.contains("password_hash"));
     assert!(!exp_text.contains(&s.ada.kit));
@@ -260,10 +311,19 @@ fn cross_org_isolation_export_tombstones_and_disk_wal_scrub() {
         .unwrap();
     assert!(!exp_text.contains(&ada_backup_verifier));
 
-    // 2. Delete thread lab/scrub_secret_t -> disk & WAL scrub + permanent tombstone blocking reuse.
+    // 2. H2 regression: hold an active SQLite read transaction during `delete thread` so WAL checkpoint fails,
+    //    then release the reader and retry the EXACT SAME `delete thread` command to complete the scrub!
+    {
+        let blocker = s.db();
+        blocker.execute_batch("BEGIN DEFERRED; SELECT count(*) FROM threads;").unwrap();
+        let busy_err = ops_err(s.path(), &["delete", "thread", "lab/scrub_secret_t", "--confirm", "lab/scrub_secret_t"]);
+        assert!(busy_err.contains("cannot truncate WAL") || busy_err.contains("locked") || busy_err.contains("busy"), "{busy_err}");
+        blocker.execute_batch("ROLLBACK;").unwrap();
+    }
     let del_t = ops_json(s.path(), &["delete", "thread", "lab/scrub_secret_t", "--confirm", "lab/scrub_secret_t"]);
     assert_eq!(del_t["tombstoned"], true);
     assert_eq!(del_t["scrubbed"], true);
+    assert_eq!(del_t["already_deleted"], true);
 
     let db_bytes = std::fs::read(s.path().join("mallee/relay/relay.db")).unwrap();
     let wal_path = s.path().join("mallee/relay/relay.db-wal");
@@ -279,21 +339,75 @@ fn cross_org_isolation_export_tombstones_and_disk_wal_scrub() {
             "deleted thread artifact {needle:?} remained in relay.db-wal"
         );
     }
-    // Deleted thread name cannot be reused!
     assert_eq!(s.ada.manage(s.path(), "lab", json!({"action":"thread_create","thread":"scrub_secret_t"}))["op"], "forbidden");
-    // Sibling thread lab/l still works.
     queue(&s.ada, "sibling-ok", b"still-alive");
     sync(&s.ada, &s);
 
-    // 3. Delete org "lab" -> revokes org-only sessions (ada & bo), leaves beta_org & carol intact, blocks reuse!
+    // 3. H4 regression: deleting the sole remaining owner of an org MUST fail closed and list the org!
+    let sole_err = ops_err(s.path(), &["delete", "account", "ada", "--confirm", "ada"]);
+    assert!(sole_err.contains("sole remaining owner") && sole_err.contains("lab"), "{sole_err}");
+    // Ada and lab remain completely intact.
+    assert_eq!(ops_json(s.path(), &["stats"])["accounts"], 3);
+
+    // 4. M3 regression: promote Bo to co-owner of lab, then delete Ada; lab's audit history MUST be preserved
+    //    with Ada's entries anonymized to `deleted:<8-hex>`, while stats counts only live accounts (bo + carol = 2)!
+    s.ada.changed(s.path(), "lab", json!({"action":"role","account":"bo","role":"owner"}));
+    let audit_count_before: i64 =
+        s.db().query_row("SELECT count(*) FROM audit WHERE org='lab'", [], |r| r.get(0)).unwrap();
+    assert!(audit_count_before > 0);
+    let del_ada = ops_json(s.path(), &["delete", "account", "ada", "--confirm", "ada"]);
+    assert_eq!(del_ada["tombstoned"], true);
+    let audit_count_after: i64 =
+        s.db().query_row("SELECT count(*) FROM audit WHERE org='lab'", [], |r| r.get(0)).unwrap();
+    assert_eq!(audit_count_after, audit_count_before, "account deletion must not erase surviving org audit rows");
+    // Bo reads lab's audit via the live protocol and sees Ada's actions attributed to `deleted:<8-hex>`.
+    let audit_page = bo.manage(s.path(), "lab", json!({"action":"audit"}));
+    let items = audit_page["items"].as_array().unwrap();
+    assert!(items.iter().any(|item| item["actor"].as_str().unwrap().starts_with("deleted:")));
+    assert!(!items.iter().any(|item| item["actor"] == "ada"));
+    // Live account count excludes `!deleted` audit placeholder (bo + carol = 2).
+    assert_eq!(ops_json(s.path(), &["stats"])["accounts"], 2);
+    // Deleted account name "ada" cannot be reused on signup.
+    assert!(!run(s.path(), &["signup", "ada", "--password-stdin"], PASSWORD.as_bytes()).status.success());
+    // Migration export -> verify -> import also succeeds on an org with a redacted `deleted:<8-hex>` audit actor (M3+M4).
+    let mig_dir = private_tempdir();
+    let (mkey, mpub) = write_key_file(mig_dir.path(), "m3.key", [55; 32]);
+    let mtarget = private_tempdir();
+    assert!(raw(mtarget.path(), "").is_empty());
+    let mtarget_origin = ops_json(mtarget.path(), &["stats"])["origin"].as_str().unwrap().to_owned();
+    let mbundle = mig_dir.path().join("lab-redacted.json");
+    ops_json(
+        s.path(),
+        &[
+            "migrate",
+            "export",
+            "lab",
+            mbundle.to_str().unwrap(),
+            "--key",
+            mkey.to_str().unwrap(),
+            "--target-origin",
+            &mtarget_origin,
+        ],
+    );
+    assert_eq!(ops_json(mtarget.path(), &["migrate", "verify", mbundle.to_str().unwrap(), "--signer", &mpub])["verified"], true);
+    let mimp = ops_json(mtarget.path(), &["migrate", "import", mbundle.to_str().unwrap(), "--signer", &mpub]);
+    assert_eq!(mimp["archived"], true);
+    assert_eq!(mimp["accounts"], 1); // only live member bo; redacted placeholder is not counted as a live account
+
+    // 5. Delete org "lab" -> revokes Bo's session (only in lab), cleans unused `!deleted` placeholder,
+    //    leaves beta_org & carol intact, and permanently blocks org name reuse!
     let del_org = ops_json(s.path(), &["delete", "org", "lab", "--confirm", "lab"]);
     assert_eq!(del_org["tombstoned"], true);
-    // Bo (only in lab) had session revoked.
     let mut bo_pipe = Pipe::open(s.path());
     assert!(bo.session.resume(&mut bo_pipe.output, bo_pipe.child.stdin.as_mut().unwrap()).is_err());
-    // Org "lab" cannot be recreated even after Ada logs back in.
-    let ada_fresh = Client::login_as(s.path(), "ada", PASSWORD, s.ada.seed).unwrap();
-    assert_eq!(ada_fresh.manage(s.path(), "lab", json!({"action":"create"}))["op"], "conflict");
+    // Placeholder was garbage-collected when lab's audit rows were deleted.
+    assert_eq!(
+        s.db().query_row("SELECT count(*) FROM accounts WHERE password_hash='!deleted'", [], |r| r.get::<_, i64>(0)).unwrap(),
+        0
+    );
+    let bo_fresh = Client::login_as(s.path(), "bo", PASSWORD, bo.seed).unwrap();
+    assert_eq!(bo_fresh.manage(s.path(), "lab", json!({"action":"create"}))["op"], "conflict");
+
     // Org B ("beta_org") and Carol's live session are completely untouched!
     carol.session.queue(carol.root(), "beta_org/beta_only_thr", "BETA_AFTER_DEL", &b"still-working"[..]).unwrap();
     let mut cp2 = Pipe::open(s.path());
@@ -303,15 +417,14 @@ fn cross_org_isolation_export_tombstones_and_disk_wal_scrub() {
     let beta_text = String::from_utf8(beta_out).unwrap();
     assert!(beta_text.contains("BETA_EV_7744") && beta_text.contains("BETA_AFTER_DEL"));
 
-    // 4. Delete account "bo" -> revokes sessions and permanently blocks signup reuse of "bo".
-    let del_acc = ops_json(s.path(), &["delete", "account", "bo", "--confirm", "bo"]);
-    assert_eq!(del_acc["tombstoned"], true);
-    let reuse_signup = run(s.path(), &["signup", "bo", "--password-stdin"], PASSWORD.as_bytes());
-    assert!(!reuse_signup.status.success());
+    // 6. Delete account "bo" -> revokes sessions and permanently blocks signup reuse of "bo".
+    let del_bo = ops_json(s.path(), &["delete", "account", "bo", "--confirm", "bo"]);
+    assert_eq!(del_bo["tombstoned"], true);
+    assert!(!run(s.path(), &["signup", "bo", "--password-stdin"], PASSWORD.as_bytes()).status.success());
 }
 
 #[test]
-fn signed_migration_between_two_distinct_origins_succeeds_and_fails_closed_on_tamper_or_conflict() {
+fn signed_migration_freezes_source_verifies_crypto_and_imports_readonly_archive() {
     let source = Server::new();
     let bo = source.register("bo");
     source.ada.changed(source.path(), "lab", json!({"action":"group_create","group":"devs"}));
@@ -334,10 +447,11 @@ fn signed_migration_between_two_distinct_origins_succeeds_and_fails_closed_on_ta
     assert_ne!(source_origin, target_origin);
 
     let key_dir = private_tempdir();
-    let (key_file, signer_pub) = write_key_file(key_dir.path(), "mig.key", [42; 32]);
+    let key_seed = [42; 32];
+    let (key_file, signer_pub) = write_key_file(key_dir.path(), "mig.key", key_seed);
     let (_, wrong_pub) = write_key_file(key_dir.path(), "other.key", [99; 32]);
 
-    // Refuses exporting to the same origin (must be separate authorities).
+    // Refuses exporting to the same origin (must be separate authorities), and does NOT freeze source on failure!
     let self_bundle = key_dir.path().join("self.json");
     assert!(
         ops_err(
@@ -355,8 +469,12 @@ fn signed_migration_between_two_distinct_origins_succeeds_and_fails_closed_on_ta
         )
         .contains("separate relay authorities")
     );
+    assert_eq!(
+        source.db().query_row("SELECT frozen FROM threads WHERE org='lab' AND name='l'", [], |r| r.get::<_, i64>(0)).unwrap(),
+        0
+    );
 
-    // Export signed bundle for target_origin.
+    // M5: Export signed bundle for target_origin -> atomically freezes all source threads!
     let bundle_path = key_dir.path().join("lab-mig.json");
     let exp_rep = ops_json(
         source.path(),
@@ -374,20 +492,68 @@ fn signed_migration_between_two_distinct_origins_succeeds_and_fails_closed_on_ta
     assert_eq!(exp_rep["source_origin"], source_origin);
     assert_eq!(exp_rep["target_origin"], target_origin);
     assert_eq!(exp_rep["signer_pubkey"], signer_pub);
+    assert_eq!(exp_rep["source_frozen"], true);
     assert_eq!(std::fs::symlink_metadata(&bundle_path).unwrap().mode() & 0o777, 0o600);
+    // Source thread lab/l is now frozen so post-cutover appends are refused!
+    let post_cutover = source.ada.append_json("lab/l", "post-cutover", b"should-be-blocked");
+    assert_eq!(source.serve(&format!("{post_cutover}\n"))[0]["op"], "forbidden");
 
     // Verify succeeds with right signer and fails with wrong signer.
     let ver_rep = ops_json(target.path(), &["migrate", "verify", bundle_path.to_str().unwrap(), "--signer", &signer_pub]);
     assert_eq!(ver_rep["verified"], true);
     assert!(!ops_err(target.path(), &["migrate", "verify", bundle_path.to_str().unwrap(), "--signer", &wrong_pub]).is_empty());
 
-    // Tampered bundle fails both verify and import!
-    let mut tampered: Value = serde_json::from_slice(&std::fs::read(&bundle_path).unwrap()).unwrap();
+    // Tampered bundle (without re-signing) fails both verify and import on digest mismatch!
+    let orig_bundle: Value = serde_json::from_slice(&std::fs::read(&bundle_path).unwrap()).unwrap();
+    let mut tampered = orig_bundle.clone();
     tampered["bundle"]["thread_events"][0]["id"] = json!("tampered-id");
     let tampered_path = key_dir.path().join("tampered.json");
     std::fs::write(&tampered_path, serde_json::to_vec(&tampered).unwrap()).unwrap();
     assert!(ops_err(target.path(), &["migrate", "verify", tampered_path.to_str().unwrap(), "--signer", &signer_pub]).contains("digest"));
     assert!(ops_err(target.path(), &["migrate", "import", tampered_path.to_str().unwrap(), "--signer", &signer_pub]).contains("digest"));
+
+    // M4 regressions: even when RE-SIGNED by the real operator key, deep payload defects MUST fail verify!
+    // (a) Forged membership entry signature:
+    let mut bad_mem = orig_bundle.clone();
+    let mut mem_entry: Value = serde_json::from_str(bad_mem["bundle"]["thread_membership_events"][0]["entry"].as_str().unwrap()).unwrap();
+    mem_entry["signature"] = json!("A".repeat(86));
+    let mem_str = serde_json::to_string(&mem_entry).unwrap();
+    bad_mem["bundle"]["thread_membership_events"][0]["entry"] = json!(mem_str);
+    resign_migration_bundle(&mut bad_mem, key_seed);
+    let bad_mem_path = key_dir.path().join("bad-mem.json");
+    std::fs::write(&bad_mem_path, serde_json::to_vec(&bad_mem).unwrap()).unwrap();
+    assert!(ops_err(target.path(), &["migrate", "verify", bad_mem_path.to_str().unwrap(), "--signer", &signer_pub]).contains("signed thread membership chain"));
+
+    // (b) Tampered PostEnvelope inside thread_events (even with recomputed checkpoint digest!):
+    let mut bad_env = orig_bundle.clone();
+    let ev0 = &bad_env["bundle"]["thread_events"][0];
+    let mut post_obj: Value = serde_json::from_slice(&STANDARD.decode(ev0["body_base64"].as_str().unwrap()).unwrap()).unwrap();
+    let ct = post_obj["ciphertext"].as_str().unwrap().to_owned();
+    let flipped = if let Some(rest) = ct.strip_prefix('A') { format!("B{rest}") } else { format!("A{}", &ct[1..]) };
+    post_obj["ciphertext"] = json!(flipped);
+    let bad_body = serde_json::to_vec(&post_obj).unwrap();
+    let mut cp_hash = sha2::Sha256::new();
+    cp_hash.update(b"mallee-relay-checkpoint-v1\0");
+    for field in [ev0["log"].as_str().unwrap(), "", ev0["id"].as_str().unwrap()] {
+        cp_hash.update(field.as_bytes());
+        cp_hash.update([0]);
+    }
+    cp_hash.update(&bad_body);
+    let recomputed_digest: String = cp_hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    bad_env["bundle"]["thread_events"][0]["body_base64"] = json!(STANDARD.encode(&bad_body));
+    bad_env["bundle"]["thread_events"][0]["digest"] = json!(recomputed_digest);
+    resign_migration_bundle(&mut bad_env, key_seed);
+    let bad_env_path = key_dir.path().join("bad-env.json");
+    std::fs::write(&bad_env_path, serde_json::to_vec(&bad_env).unwrap()).unwrap();
+    assert!(ops_err(target.path(), &["migrate", "verify", bad_env_path.to_str().unwrap(), "--signer", &signer_pub]).contains("post envelope"));
+
+    // (c) Invalid org_audit action JSON:
+    let mut bad_audit = orig_bundle.clone();
+    bad_audit["bundle"]["org_audit"][0]["entry"] = json!(r#"{"action":"not_a_real_action"}"#);
+    resign_migration_bundle(&mut bad_audit, key_seed);
+    let bad_audit_path = key_dir.path().join("bad-audit.json");
+    std::fs::write(&bad_audit_path, serde_json::to_vec(&bad_audit).unwrap()).unwrap();
+    assert!(ops_err(target.path(), &["migrate", "verify", bad_audit_path.to_str().unwrap(), "--signer", &signer_pub]).contains("audit action"));
 
     // Wrong target_origin fails closed on a third relay!
     let third = private_tempdir();
@@ -397,22 +563,38 @@ fn signed_migration_between_two_distinct_origins_succeeds_and_fails_closed_on_ta
             .contains("target_origin")
     );
 
-    // Import into the matching target relay succeeds!
+    // H3: Import into matching target relay succeeds as a verified READ-ONLY ARCHIVE!
     let imp_rep = ops_json(target.path(), &["migrate", "import", bundle_path.to_str().unwrap(), "--signer", &signer_pub]);
     assert_eq!(imp_rep["org"], "lab");
+    assert_eq!(imp_rep["archived"], true);
+    assert_eq!(imp_rep["read_only"], true);
     assert_eq!(imp_rep["accounts"], 2);
     assert_eq!(imp_rep["groups"], 1);
     assert_eq!(imp_rep["threads"], 4);
     assert_eq!(imp_rep["events"], 1);
 
-    // Target DB has the org/threads/events/audit, ZERO sessions, and locked "!migrated" accounts that refuse login!
     let tdb = Connection::open(target.path().join("mallee/relay/relay.db")).unwrap();
     assert_eq!(tdb.query_row("SELECT count(*) FROM sessions", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
     assert_eq!(tdb.query_row("SELECT count(*) FROM thread_events WHERE log='lab/l'", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
     assert!(tdb.query_row("SELECT count(*) FROM audit WHERE org='lab'", [], |r| r.get::<_, i64>(0)).unwrap() > 0);
+    // All imported threads are frozen (read-only), and archived_orgs records source_origin!
+    assert_eq!(tdb.query_row("SELECT count(*) FROM threads WHERE org='lab' AND frozen=0", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    let archived_src: String =
+        tdb.query_row("SELECT source_origin FROM archived_orgs WHERE org='lab'", [], |r| r.get(0)).unwrap();
+    assert_eq!(archived_src, source_origin);
     let pw: String = tdb.query_row("SELECT password_hash FROM accounts WHERE name='ada'", [], |r| r.get(0)).unwrap();
     assert_eq!(pw, "!migrated");
+    // Normal login as migrated account is cleanly refused.
     assert!(Client::login_as(target.path(), "ada", PASSWORD, source.ada.seed).is_err());
+    // Another live user on target cannot mutate the archived org.
+    let target_user = Server::signup(target.path(), "zoe");
+    assert_eq!(target_user.manage(target.path(), "lab", json!({"action":"accept"}))["op"], "forbidden");
+    // Offline inspection via `ops export` on target succeeds and preserves archived_source_origin!
+    let inspect_path = key_dir.path().join("inspect-archive.json");
+    let inspect_rep = ops_json(target.path(), &["export", "lab", inspect_path.to_str().unwrap()]);
+    assert_eq!(inspect_rep["archived_source_origin"], source_origin);
+    assert_eq!(inspect_rep["events"], 1);
+    assert_eq!(ops_json(target.path(), &["stats"])["archived_orgs"], 1);
 
     // Re-importing the same bundle fails closed (duplicate org/accounts).
     assert!(
@@ -450,7 +632,6 @@ fn signed_migration_between_two_distinct_origins_succeeds_and_fails_closed_on_ta
 
 #[test]
 fn stats_reports_accurate_counts_and_malformed_args_fail_before_touching_disk() {
-    // Malformed args on an empty temp dir must fail WITHOUT creating mallee/.
     let empty = private_tempdir();
     for bad_args in [
         &["stats", "extra"][..],
@@ -470,11 +651,9 @@ fn stats_reports_accurate_counts_and_malformed_args_fail_before_touching_disk() 
         assert!(!err.is_empty());
         assert!(!empty.path().join("mallee").exists(), "args {bad_args:?} touched disk");
     }
-    // Stats on nonexistent server store fails closed without creating a store.
     assert!(!ops_err(empty.path(), &["stats"]).is_empty());
     assert!(!empty.path().join("mallee").exists());
 
-    // Stats on a live server reports exact counts and sizes.
     let s = Server::new();
     let _bo = s.register("bo");
     s.ada.changed(s.path(), "lab", json!({"action":"group_create","group":"ops"}));
@@ -487,6 +666,7 @@ fn stats_reports_accurate_counts_and_malformed_args_fail_before_touching_disk() 
     assert_eq!(st["origin"].as_str().unwrap().len(), 32);
     assert_eq!(st["accounts"], 2);
     assert_eq!(st["orgs"], 1);
+    assert_eq!(st["archived_orgs"], 0);
     assert_eq!(st["groups"], 1);
     assert_eq!(st["threads"], 4);
     assert_eq!(st["events"], 2);

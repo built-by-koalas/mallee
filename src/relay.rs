@@ -62,7 +62,7 @@ mallee relay ops backup <dest>    online SQLite snapshot into a new 0600 file
 mallee relay ops restore <src> [--into <dir>]   restore and verify into a fresh 0700 dir
 mallee relay ops export <org> <dest>   export one org's auditable metadata and ciphertext
 mallee relay ops delete account|org|thread <target> --confirm <target>   tombstone and scrub
-mallee relay ops migrate export|verify|import ...   signed single-writer authority migration
+mallee relay ops migrate export|verify|import ...   signed read-only archive migration
 mallee relay ops stats            print server operational sizes and counts
 Use org/thread for <log>. Names start with a lowercase letter and use a-z, digits, - or _ (32 maximum).
 Event IDs use 1–128 visible ASCII characters without spaces. Add --stdio to org, group, thread or membership for a pipe.
@@ -415,11 +415,11 @@ fn open(root: &std::path::Path, name: &str, schema: &str) -> Result<Connection, 
         }
         tx.pragma_update(None, "user_version", SCHEMA).map_err(|e| e.to_string())?;
         if server {
-            tx.execute_batch(ops::TOMBSTONES_SCHEMA).map_err(|e| e.to_string())?;
+            tx.execute_batch(ops::OPS_SCHEMA).map_err(|e| e.to_string())?;
         }
         tx.commit().map_err(|e| e.to_string())?;
     } else if name == "relay.db" {
-        ops::ensure_tombstones(&mut db)?;
+        ops::ensure_ops_tables(&mut db)?;
     }
     Ok(db)
 }

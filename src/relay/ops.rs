@@ -1,6 +1,6 @@
 //! Self-hosted relay operations: online backup, verified restore drill, single-org export,
-//! tombstoned deletion with disk/WAL scrub, signed single-writer migration, and operational stats.
-use super::{MAX_BODY, SCHEMA, auth, client, keys, membership, org, require_wal, send, valid};
+//! tombstoned deletion with disk/WAL scrub, signed archive migration, and operational stats.
+use super::{MAX_BODY, SCHEMA, auth, client, envelope, keys, membership, org, require_wal, send, valid};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
@@ -9,16 +9,23 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use zeroize::Zeroizing;
 
-pub(super) const TOMBSTONES_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS tombstones(
+pub(super) const OPS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS tombstones(
     digest TEXT PRIMARY KEY NOT NULL CHECK(length(digest)=64),
     kind TEXT NOT NULL CHECK(kind IN ('account','org','thread')),
     deleted_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS archived_orgs(
+    org TEXT PRIMARY KEY NOT NULL REFERENCES organizations(name) ON DELETE CASCADE,
+    source_origin TEXT NOT NULL CHECK(length(source_origin)=32),
+    manifest_sha256 TEXT NOT NULL CHECK(length(manifest_sha256)=64),
+    signer_pubkey TEXT NOT NULL CHECK(length(signer_pubkey)=64),
+    imported_at INTEGER NOT NULL
 );";
 
 const OPS_HELP: &str = "mallee relay ops backup <dest>
@@ -34,6 +41,7 @@ mallee relay ops stats";
 
 const MIGRATION_SIG: &str = "mallee-relay-migration-v1";
 const TOMBSTONE_DOMAIN: &str = "mallee-relay-tombstone-v1";
+const DELETED_ACTOR_DOMAIN: &str = "mallee-relay-deleted-actor-v1";
 const MAX_BUNDLE_BYTES: u64 = 64 * 1024 * 1024;
 const EXPORT_FORMAT: u8 = 1;
 const MIGRATION_VERSION: u8 = 1;
@@ -68,17 +76,26 @@ pub(super) fn tombstone_digest(kind: &str, scope: &str, name: &str) -> String {
     keys::digest(TOMBSTONE_DOMAIN, &(kind, scope, name))
 }
 
-pub(super) fn ensure_tombstones(db: &mut Connection) -> Result<(), String> {
-    let exists: bool = db
+fn deleted_actor_marker(old_id: &str) -> (String, String) {
+    let h = keys::digest(DELETED_ACTOR_DOMAIN, &old_id);
+    (h[..32].to_owned(), format!("deleted:{}", &h[..8]))
+}
+
+fn is_deleted_actor_name(name: &str) -> bool {
+    name.strip_prefix("deleted:").is_some_and(|hex| client::hex(hex, 8))
+}
+
+pub(super) fn ensure_ops_tables(db: &mut Connection) -> Result<(), String> {
+    let count: i64 = db
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='tombstones')",
+            "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN ('tombstones','archived_orgs')",
             [],
             |r| r.get(0),
         )
         .map_err(|e| e.to_string())?;
-    if !exists {
+    if count < 2 {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
-        tx.execute_batch(TOMBSTONES_SCHEMA).map_err(|e| e.to_string())?;
+        tx.execute_batch(OPS_SCHEMA).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
     }
     Ok(())
@@ -96,6 +113,8 @@ struct OrgExportFile {
 struct OrgExportPayload {
     format: u8,
     origin: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    archived_source_origin: Option<String>,
     org: String,
     members: Vec<ExportMember>,
     devices: Vec<ExportDevice>,
@@ -173,7 +192,7 @@ struct ExportAudit {
     entry: String,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MigrationManifest {
     version: u8,
@@ -336,7 +355,7 @@ fn ensure_absent(parent_fd: &File, leaf: &str, dest: &Path) -> Result<(), String
     }
 }
 
-fn open_regular_nofollow(path: &Path) -> Result<(File, std::fs::Metadata), String> {
+fn open_regular_nofollow(path: &Path) -> Result<(File, std::fs::Metadata, File, String), String> {
     let (parent, leaf) = split_parent_leaf(path)?;
     let parent_fd = File::from(rfs::open(&parent, dir_flags(), Mode::empty()).map_err(|e| {
         format!("{}: {}", parent.display(), io::Error::from(e))
@@ -349,7 +368,7 @@ fn open_regular_nofollow(path: &Path) -> Result<(File, std::fs::Metadata), Strin
     if !meta.is_file() {
         return Err(format!("{} must be a regular file", path.display()));
     }
-    Ok((file, meta))
+    Ok((file, meta, parent_fd, leaf))
 }
 
 fn open_existing_server(root: &Path, exclusive_lock: bool) -> Result<(File, Connection), String> {
@@ -479,63 +498,97 @@ fn write_private_new_file(dest: &Path, bytes: &[u8]) -> Result<u64, String> {
     Ok(bytes.len() as u64)
 }
 
+fn publish_staged_file(
+    stage_dir_fd: &File,
+    stage_name: &str,
+    snap_file: &mut File,
+    parent_fd: &File,
+    leaf: &str,
+    dest: &Path,
+) -> Result<(), String> {
+    match rfs::linkat(stage_dir_fd, stage_name, parent_fd, leaf, AtFlags::empty()) {
+        Ok(()) => {
+            let _ = parent_fd.sync_all();
+            Ok(())
+        }
+        Err(rustix::io::Errno::XDEV) => {
+            // Cross-filesystem destination: copy from the pinned snapshot fd into a 0600 temp file
+            // in the verified destination parent, then linkat atomically so existing targets fail with EEXIST.
+            snap_file.rewind().map_err(|e| e.to_string())?;
+            let tmp_name = format!(".mallee-backup-{}.tmp", crate::hex(&auth::random::<16>()?));
+            let mut tmp = File::from(
+                rfs::openat(
+                    parent_fd,
+                    &tmp_name,
+                    OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                    Mode::from_raw_mode(0o600),
+                )
+                .map_err(|e| format!("{}: {}", dest.display(), io::Error::from(e)))?,
+            );
+            let copy_res = (|| -> Result<(), String> {
+                rfs::fchmod(&tmp, Mode::from_raw_mode(0o600)).map_err(|e| io::Error::from(e).to_string())?;
+                io::copy(snap_file, &mut tmp).map_err(|e| e.to_string())?;
+                tmp.sync_all().map_err(|e| e.to_string())?;
+                Ok(())
+            })();
+            drop(tmp);
+            if let Err(e) = copy_res {
+                let _ = rfs::unlinkat(parent_fd, &tmp_name, AtFlags::empty());
+                return Err(e);
+            }
+            let link_res = rfs::linkat(parent_fd, &tmp_name, parent_fd, leaf, AtFlags::empty());
+            let _ = rfs::unlinkat(parent_fd, &tmp_name, AtFlags::empty());
+            if let Err(e) = link_res {
+                return Err(format!("{}: {}", dest.display(), io::Error::from(e)));
+            }
+            let _ = parent_fd.sync_all();
+            Ok(())
+        }
+        Err(e) => Err(format!("{}: {}", dest.display(), io::Error::from(e))),
+    }
+}
+
 fn backup(root: &Path, dest: &Path, out: &mut impl Write) -> Result<(), String> {
     let start = Instant::now();
     let (parent, leaf) = split_parent_leaf(dest)?;
     let parent_fd = open_safe_parent(&parent)?;
     ensure_absent(&parent_fd, &leaf, dest)?;
-    let (_init, db) = open_existing_server(root, false)?;
+    let (relay_fd, db) = open_existing_server(root, false)?;
 
-    // Stage the VACUUM INTO snapshot inside a private 0700 directory in the destination parent
-    // so the file is never accessible to other users before chmod 0600, then linkat atomically.
-    let stage_name = format!(".mallee-backup-{}", crate::hex(&auth::random::<16>()?));
-    rfs::mkdirat(&parent_fd, &stage_name, Mode::from_raw_mode(0o700))
-        .map_err(|e| format!("cannot create backup staging directory: {}", io::Error::from(e)))?;
-    let cleanup = |stage_fd: Option<&File>| {
-        if let Some(sfd) = stage_fd {
-            let _ = rfs::unlinkat(sfd, "snapshot.db", AtFlags::empty());
-        }
-        let _ = rfs::unlinkat(&parent_fd, &stage_name, AtFlags::REMOVEDIR);
-    };
-    let stage_fd = match rfs::openat(&parent_fd, &stage_name, dir_flags(), Mode::empty()) {
-        Ok(fd) => File::from(fd),
-        Err(e) => {
-            cleanup(None);
-            return Err(format!("cannot open backup staging directory: {}", io::Error::from(e)));
-        }
-    };
+    // Stage VACUUM INTO inside the relay's own verified 0700 directory so SQLite never writes to an
+    // unpinned external path; then verify via pinned fd and atomically publish into parent_fd.
+    let stage_name = format!(".mallee-backup-{}.db", crate::hex(&auth::random::<16>()?));
+    let canonical_relay = root.join("relay").canonicalize().map_err(|e| e.to_string())?;
+    let stage_file = canonical_relay.join(&stage_name);
     let res = (|| -> Result<(String, u64, String), String> {
-        rfs::fchmod(&stage_fd, Mode::from_raw_mode(0o700)).map_err(|e| io::Error::from(e).to_string())?;
-        let canonical_parent = parent.canonicalize().map_err(|e| e.to_string())?;
-        let stage_file = canonical_parent.join(&stage_name).join("snapshot.db");
-        let stage_str = stage_file.to_str().ok_or("non-UTF-8 destination path")?;
+        let stage_str = stage_file.to_str().ok_or("non-UTF-8 relay directory path")?;
         db.execute("VACUUM INTO ?1", [stage_str]).map_err(|e| format!("SQLite backup failed: {e}"))?;
 
         let mut snap_file = File::from(
-            rfs::openat(&stage_fd, "snapshot.db", OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())
+            rfs::openat(&relay_fd, &stage_name, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())
                 .map_err(|e| io::Error::from(e).to_string())?,
         );
         rfs::fchmod(&snap_file, Mode::from_raw_mode(0o600)).map_err(|e| io::Error::from(e).to_string())?;
         snap_file.sync_all().map_err(|e| e.to_string())?;
 
-        // Verify the snapshot's integrity, schema, foreign keys, and origin before publishing.
+        // Verify the snapshot's integrity, schema, foreign keys, origin, and non-WAL self-contained mode.
         let verify_db = Connection::open_with_flags(
             &stage_file,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )
         .map_err(|e| format!("cannot verify backup snapshot: {e}"))?;
+        let mode: String = verify_db.query_row("PRAGMA journal_mode", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+        if mode == "wal" {
+            return Err("backup snapshot unexpectedly remained in WAL mode".into());
+        }
         let origin = validate_server_db(&verify_db)?;
         drop(verify_db);
 
         let (bytes, sha256) = sha256_file(&mut snap_file)?;
-        drop(snap_file);
-
-        rfs::linkat(&stage_fd, "snapshot.db", &parent_fd, &leaf, AtFlags::empty())
-            .map_err(|e| format!("{}: {}", dest.display(), io::Error::from(e)))?;
-        let _ = parent_fd.sync_all();
+        publish_staged_file(&relay_fd, &stage_name, &mut snap_file, &parent_fd, &leaf, dest)?;
         Ok((origin, bytes, sha256))
     })();
-    cleanup(Some(&stage_fd));
+    let _ = rfs::unlinkat(&relay_fd, &stage_name, AtFlags::empty());
     let (origin, bytes, sha256) = res?;
     let elapsed_ms = start.elapsed().as_millis() as u64;
     send(
@@ -557,130 +610,189 @@ fn dir_is_empty(path: &Path) -> Result<bool, String> {
     Ok(entries.next().is_none())
 }
 
-fn prepare_fresh_restore_relay_dir(root: &Path, into: Option<&Path>) -> Result<(PathBuf, File), String> {
-    let user = rustix::process::geteuid().as_raw();
-    let target_root = if let Some(dir) = into {
-        let abs = resolve_path(dir)?;
-        match rfs::open(&abs, dir_flags(), Mode::empty()) {
-            Ok(fd) => {
-                let fd = File::from(fd);
-                let meta = fd.metadata().map_err(|e| e.to_string())?;
-                if meta.uid() != user || meta.mode() & 0o777 != 0o700 {
-                    return Err(format!("{} must be owned by the relay user with mode 0700", abs.display()));
-                }
-                if !dir_is_empty(&abs)? {
-                    return Err(format!("restore target {} is not empty", abs.display()));
-                }
-            }
-            Err(rustix::io::Errno::NOENT) => {
-                let (parent, leaf) = split_parent_leaf(&abs)?;
-                let parent_fd = open_safe_parent(&parent)?;
-                ensure_absent(&parent_fd, &leaf, &abs)?;
-                rfs::mkdirat(&parent_fd, &leaf, Mode::from_raw_mode(0o700))
-                    .map_err(|e| format!("{}: {}", abs.display(), io::Error::from(e)))?;
-            }
-            Err(e) => return Err(format!("{}: {}", abs.display(), io::Error::from(e))),
-        }
-        abs.join("mallee")
-    } else {
-        if !root.is_absolute() {
-            return Err("set an absolute XDG_DATA_HOME or HOME for the relay".into());
-        }
-        match rfs::open(root, dir_flags(), Mode::empty()) {
-            Ok(fd) => {
-                let fd = File::from(fd);
-                let meta = fd.metadata().map_err(|e| e.to_string())?;
-                if meta.uid() != user || meta.mode() & 0o022 != 0 {
-                    return Err(format!(
-                        "{} must be owned by the relay user and writable only by that user",
-                        root.display()
-                    ));
-                }
-                match rfs::openat(&fd, "relay", dir_flags(), Mode::empty()) {
-                    Ok(rfd) => {
-                        let rfd = File::from(rfd);
-                        let rmeta = rfd.metadata().map_err(|e| e.to_string())?;
-                        if rmeta.uid() != user || rmeta.mode() & 0o777 != 0o700 {
-                            return Err(format!(
-                                "{} must be owned by the relay user with mode 0700",
-                                root.join("relay").display()
-                            ));
-                        }
-                        if !dir_is_empty(&root.join("relay"))? {
-                            return Err(format!("restore target {} is not empty", root.join("relay").display()));
-                        }
-                    }
-                    Err(rustix::io::Errno::NOENT) => {}
-                    Err(e) => return Err(format!("{}: {}", root.join("relay").display(), io::Error::from(e))),
-                }
-            }
-            Err(rustix::io::Errno::NOENT) => {
-                let (parent, _) = split_parent_leaf(root)?;
-                let _ = open_safe_parent(&parent)?;
-            }
-            Err(e) => return Err(format!("{}: {}", root.display(), io::Error::from(e))),
-        }
-        root.to_path_buf()
-    };
+struct RestoreTarget {
+    relay_dir: PathBuf,
+    relay_fd: File,
+    created_dirs: Vec<PathBuf>,
+}
 
-    // Create target_root and target_root/relay with strict 0700 permissions.
-    if let Err(e) = rfs::open(&target_root, dir_flags(), Mode::empty()) {
-        if e != rustix::io::Errno::NOENT {
-            return Err(format!("{}: {}", target_root.display(), io::Error::from(e)));
+fn remove_empty_dirs(dirs: &[PathBuf]) {
+    for dir in dirs.iter().rev() {
+        let _ = std::fs::remove_dir(dir);
+    }
+}
+
+fn prepare_fresh_restore_relay_dir(root: &Path, into: Option<&Path>) -> Result<RestoreTarget, String> {
+    let user = rustix::process::geteuid().as_raw();
+    let mut created_dirs = Vec::new();
+    let build = (|| -> Result<(PathBuf, File), String> {
+        let target_root = if let Some(dir) = into {
+            let abs = resolve_path(dir)?;
+            match rfs::open(&abs, dir_flags(), Mode::empty()) {
+                Ok(fd) => {
+                    let fd = File::from(fd);
+                    let meta = fd.metadata().map_err(|e| e.to_string())?;
+                    if meta.uid() != user || meta.mode() & 0o777 != 0o700 {
+                        return Err(format!("{} must be owned by the relay user with mode 0700", abs.display()));
+                    }
+                    if !dir_is_empty(&abs)? {
+                        return Err(format!("restore target {} is not empty", abs.display()));
+                    }
+                }
+                Err(rustix::io::Errno::NOENT) => {
+                    let (parent, leaf) = split_parent_leaf(&abs)?;
+                    let parent_fd = open_safe_parent(&parent)?;
+                    ensure_absent(&parent_fd, &leaf, &abs)?;
+                    rfs::mkdirat(&parent_fd, &leaf, Mode::from_raw_mode(0o700))
+                        .map_err(|e| format!("{}: {}", abs.display(), io::Error::from(e)))?;
+                    created_dirs.push(abs.clone());
+                }
+                Err(e) => return Err(format!("{}: {}", abs.display(), io::Error::from(e))),
+            }
+            abs.join("mallee")
+        } else {
+            if !root.is_absolute() {
+                return Err("set an absolute XDG_DATA_HOME or HOME for the relay".into());
+            }
+            match rfs::open(root, dir_flags(), Mode::empty()) {
+                Ok(fd) => {
+                    let fd = File::from(fd);
+                    let meta = fd.metadata().map_err(|e| e.to_string())?;
+                    if meta.uid() != user || meta.mode() & 0o022 != 0 {
+                        return Err(format!(
+                            "{} must be owned by the relay user and writable only by that user",
+                            root.display()
+                        ));
+                    }
+                    match rfs::openat(&fd, "relay", dir_flags(), Mode::empty()) {
+                        Ok(rfd) => {
+                            let rfd = File::from(rfd);
+                            let rmeta = rfd.metadata().map_err(|e| e.to_string())?;
+                            if rmeta.uid() != user || rmeta.mode() & 0o777 != 0o700 {
+                                return Err(format!(
+                                    "{} must be owned by the relay user with mode 0700",
+                                    root.join("relay").display()
+                                ));
+                            }
+                            if !dir_is_empty(&root.join("relay"))? {
+                                return Err(format!("restore target {} is not empty", root.join("relay").display()));
+                            }
+                        }
+                        Err(rustix::io::Errno::NOENT) => {}
+                        Err(e) => return Err(format!("{}: {}", root.join("relay").display(), io::Error::from(e))),
+                    }
+                }
+                Err(rustix::io::Errno::NOENT) => {
+                    let (parent, _) = split_parent_leaf(root)?;
+                    let _ = open_safe_parent(&parent)?;
+                }
+                Err(e) => return Err(format!("{}: {}", root.display(), io::Error::from(e))),
+            }
+            root.to_path_buf()
+        };
+
+        // Create target_root and target_root/relay with strict 0700 permissions.
+        if let Err(e) = rfs::open(&target_root, dir_flags(), Mode::empty()) {
+            if e != rustix::io::Errno::NOENT {
+                return Err(format!("{}: {}", target_root.display(), io::Error::from(e)));
+            }
+            let (parent, leaf) = split_parent_leaf(&target_root)?;
+            let parent_fd = open_safe_parent(&parent)?;
+            rfs::mkdirat(&parent_fd, &leaf, Mode::from_raw_mode(0o700))
+                .map_err(|err| format!("{}: {}", target_root.display(), io::Error::from(err)))?;
+            created_dirs.push(target_root.clone());
         }
-        let (parent, leaf) = split_parent_leaf(&target_root)?;
-        let parent_fd = open_safe_parent(&parent)?;
-        rfs::mkdirat(&parent_fd, &leaf, Mode::from_raw_mode(0o700))
-            .map_err(|err| format!("{}: {}", target_root.display(), io::Error::from(err)))?;
+        let root_fd = File::from(
+            rfs::open(&target_root, dir_flags(), Mode::empty())
+                .map_err(|e| format!("{}: {}", target_root.display(), io::Error::from(e)))?,
+        );
+        match rfs::mkdirat(&root_fd, "relay", Mode::from_raw_mode(0o700)) {
+            Ok(()) => created_dirs.push(target_root.join("relay")),
+            Err(rustix::io::Errno::EXIST) => {}
+            Err(e) => return Err(format!("{}: {}", target_root.join("relay").display(), io::Error::from(e))),
+        }
+        let relay_fd = File::from(
+            rfs::openat(&root_fd, "relay", dir_flags(), Mode::empty())
+                .map_err(|e| format!("{}: {}", target_root.join("relay").display(), io::Error::from(e)))?,
+        );
+        let rmeta = relay_fd.metadata().map_err(|e| e.to_string())?;
+        if rmeta.uid() != user || rmeta.mode() & 0o777 != 0o700 {
+            return Err(format!(
+                "{} must be owned by the relay user with mode 0700",
+                target_root.join("relay").display()
+            ));
+        }
+        if !dir_is_empty(&target_root.join("relay"))? {
+            return Err(format!("restore target {} is not empty", target_root.join("relay").display()));
+        }
+        Ok((target_root.join("relay"), relay_fd))
+    })();
+    match build {
+        Ok((relay_dir, relay_fd)) => Ok(RestoreTarget { relay_dir, relay_fd, created_dirs }),
+        Err(e) => {
+            remove_empty_dirs(&created_dirs);
+            Err(e)
+        }
     }
-    let root_fd = File::from(
-        rfs::open(&target_root, dir_flags(), Mode::empty())
-            .map_err(|e| format!("{}: {}", target_root.display(), io::Error::from(e)))?,
-    );
-    if let Err(e) = rfs::mkdirat(&root_fd, "relay", Mode::from_raw_mode(0o700))
-        && e != rustix::io::Errno::EXIST
-    {
-        return Err(format!("{}: {}", target_root.join("relay").display(), io::Error::from(e)));
+}
+
+fn validate_backup_source(src: &Path) -> Result<File, String> {
+    let (src_file, _, src_parent_fd, src_leaf) = open_regular_nofollow(src)?;
+    // Refuse backups with a sibling -wal file or WAL journal_mode so uncheckpointed WAL data
+    // can never be silently dropped on restore.
+    let wal_sibling = format!("{src_leaf}-wal");
+    match rfs::statat(&src_parent_fd, &wal_sibling, AtFlags::SYMLINK_NOFOLLOW) {
+        Err(rustix::io::Errno::NOENT) => {}
+        Ok(_) => {
+            return Err(format!(
+                "backup source {} has a sibling WAL file ({wal_sibling}); create a self-contained snapshot with mallee relay ops backup",
+                src.display()
+            ));
+        }
+        Err(e) => return Err(format!("{}: {}", src.display(), io::Error::from(e))),
     }
-    let relay_fd = File::from(
-        rfs::openat(&root_fd, "relay", dir_flags(), Mode::empty())
-            .map_err(|e| format!("{}: {}", target_root.join("relay").display(), io::Error::from(e)))?,
-    );
-    let rmeta = relay_fd.metadata().map_err(|e| e.to_string())?;
-    if rmeta.uid() != user || rmeta.mode() & 0o777 != 0o700 {
-        return Err(format!("{} must be owned by the relay user with mode 0700", target_root.join("relay").display()));
+    let (src_parent, _) = split_parent_leaf(src)?;
+    let canonical_src = src_parent.canonicalize().map_err(|e| e.to_string())?.join(&src_leaf);
+    let precheck = Connection::open_with_flags(
+        &canonical_src,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(|e| format!("cannot open backup {}: {e}", src.display()))?;
+    let mode: String = precheck.query_row("PRAGMA journal_mode", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+    if mode == "wal" {
+        return Err(format!(
+            "backup source {} is in SQLite WAL mode and may have uncheckpointed WAL data; create a self-contained snapshot with mallee relay ops backup",
+            src.display()
+        ));
     }
-    if !dir_is_empty(&target_root.join("relay"))? {
-        return Err(format!("restore target {} is not empty", target_root.join("relay").display()));
-    }
-    Ok((target_root.join("relay"), relay_fd))
+    let _ = validate_server_db(&precheck)?;
+    Ok(src_file)
 }
 
 fn restore(root: &Path, src: &Path, into: Option<&Path>, out: &mut impl Write) -> Result<(), String> {
     let start = Instant::now();
     // Validate source backup file BEFORE creating or touching any target directory.
-    let (mut src_file, _) = open_regular_nofollow(src)?;
-    let (src_parent, src_leaf) = split_parent_leaf(src)?;
-    let canonical_src = src_parent.canonicalize().map_err(|e| e.to_string())?.join(&src_leaf);
-    {
-        let precheck = Connection::open_with_flags(
-            &canonical_src,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )
-        .map_err(|e| format!("cannot open backup {}: {e}", src.display()))?;
-        let _ = validate_server_db(&precheck)?;
-    }
+    let mut src_file = validate_backup_source(src)?;
+    let target = prepare_fresh_restore_relay_dir(root, into)?;
+    restore_into_locked_target(target, &mut src_file, start, out)
+}
 
-    let (relay_dir, relay_fd) = prepare_fresh_restore_relay_dir(root, into)?;
-    relay_fd.lock().map_err(|e| e.to_string())?;
+fn restore_into_locked_target(
+    target: RestoreTarget,
+    src_file: &mut File,
+    start: Instant,
+    out: &mut impl Write,
+) -> Result<(), String> {
+    let RestoreTarget { relay_dir, relay_fd, created_dirs } = target;
     let dest_db_path = relay_dir.join("relay.db");
-    let cleanup = || {
-        for name in ["relay.db", "relay.db-wal", "relay.db-shm"] {
-            let _ = rfs::unlinkat(&relay_fd, name, AtFlags::empty());
-        }
-    };
+    let mut created_db = false;
 
-    let copy_res = (|| -> Result<(), String> {
+    let run_res = (|| -> Result<(String, u64), String> {
+        relay_fd.lock().map_err(|e| e.to_string())?;
+        // Re-check emptiness AFTER acquiring the lock so a concurrent opener cannot race us.
+        if !dir_is_empty(&relay_dir)? {
+            return Err(format!("restore target {} is not empty", relay_dir.display()));
+        }
         let mut dst = File::from(
             rfs::openat(
                 &relay_fd,
@@ -690,17 +802,13 @@ fn restore(root: &Path, src: &Path, into: Option<&Path>, out: &mut impl Write) -
             )
             .map_err(|e| format!("{}: {}", dest_db_path.display(), io::Error::from(e)))?,
         );
+        // Only mark created_db AFTER openat(CREATE|EXCL) succeeds so cleanup NEVER touches a pre-existing live DB.
+        created_db = true;
         rfs::fchmod(&dst, Mode::from_raw_mode(0o600)).map_err(|e| io::Error::from(e).to_string())?;
-        io::copy(&mut src_file, &mut dst).map_err(|e| e.to_string())?;
+        io::copy(src_file, &mut dst).map_err(|e| e.to_string())?;
         dst.sync_all().map_err(|e| e.to_string())?;
-        Ok(())
-    })();
-    if let Err(e) = copy_res {
-        cleanup();
-        return Err(e);
-    }
+        drop(dst);
 
-    let finish_res = (|| -> Result<(String, u64), String> {
         let canonical_dir = relay_dir.canonicalize().map_err(|e| e.to_string())?;
         let mut db = Connection::open_with_flags(
             canonical_dir.join("relay.db"),
@@ -712,17 +820,12 @@ fn restore(root: &Path, src: &Path, into: Option<&Path>, out: &mut impl Write) -
         let origin = validate_server_db(&db)?;
         require_wal(&db)?;
         db.pragma_update(None, "synchronous", "FULL").map_err(|e| e.to_string())?;
-        ensure_tombstones(&mut db)?;
+        ensure_ops_tables(&mut db)?;
 
-        // Harden restored state in one transaction: never revive revoked/expired sessions,
-        // retired/expired devices, or unfrozen threads with ineligible members.
+        // Harden restored state in one transaction: invalidate ALL restored sessions (preventing revival
+        // of sessions revoked after backup), strip disabled devices, and enforce freeze/prune invariants.
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
-        tx.execute(
-            "DELETE FROM sessions WHERE expires <= unixepoch()
-             OR EXISTS(SELECT 1 FROM disabled k WHERE k.account=sessions.account AND k.signing=sessions.device)",
-            [],
-        )
-        .map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM sessions", []).map_err(|e| e.to_string())?;
         tx.execute(
             "DELETE FROM devices WHERE EXISTS(
                  SELECT 1 FROM disabled k WHERE k.account=devices.account AND k.signing=devices.device
@@ -760,8 +863,10 @@ fn restore(root: &Path, src: &Path, into: Option<&Path>, out: &mut impl Write) -
         let bytes = std::fs::symlink_metadata(&dest_db_path).map_err(|e| e.to_string())?.len();
         Ok((origin, bytes))
     })();
-    match finish_res {
+
+    match run_res {
         Ok((origin, bytes)) => {
+            drop(relay_fd);
             let elapsed_ms = start.elapsed().as_millis() as u64;
             send(
                 out,
@@ -776,21 +881,41 @@ fn restore(root: &Path, src: &Path, into: Option<&Path>, out: &mut impl Write) -
             )
         }
         Err(e) => {
-            cleanup();
+            if created_db {
+                for name in ["relay.db", "relay.db-wal", "relay.db-shm"] {
+                    let _ = rfs::unlinkat(&relay_fd, name, AtFlags::empty());
+                }
+            }
+            drop(relay_fd);
+            remove_empty_dirs(&created_dirs);
             Err(e)
         }
     }
 }
 
-fn build_org_export(db: &mut Connection, org_name: &str) -> Result<OrgExportPayload, String> {
-    let tx = db.transaction_with_behavior(TransactionBehavior::Deferred).map_err(|e| e.to_string())?;
-    let origin: String = tx.query_row("SELECT origin FROM relay WHERE id=1", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+fn build_org_export_in_tx(tx: &Connection, org_name: &str) -> Result<OrgExportPayload, String> {
+    let origin: String =
+        tx.query_row("SELECT origin FROM relay WHERE id=1", [], |r| r.get(0)).map_err(|e| e.to_string())?;
     let exists: bool = tx
         .query_row("SELECT EXISTS(SELECT 1 FROM organizations WHERE name=?1)", [org_name], |r| r.get(0))
         .map_err(|e| e.to_string())?;
     if !exists {
         return Err(format!("organization {org_name:?} not found"));
     }
+    let has_archived_table: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='archived_orgs')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    let archived_source_origin: Option<String> = if has_archived_table {
+        tx.query_row("SELECT source_origin FROM archived_orgs WHERE org=?1", [org_name], |r| r.get(0))
+            .optional()
+            .map_err(|e| e.to_string())?
+    } else {
+        None
+    };
 
     let members: Vec<ExportMember> = {
         let mut stmt = tx
@@ -904,7 +1029,9 @@ fn build_org_export(db: &mut Connection, org_name: &str) -> Result<OrgExportPayl
         let lo = format!("{org_name}/");
         let hi = format!("{org_name}0");
         let mut stmt = tx
-            .prepare("SELECT log, seq, id, body, digest FROM thread_events WHERE log >= ?1 AND log < ?2 ORDER BY log, seq")
+            .prepare(
+                "SELECT log, seq, id, body, digest FROM thread_events WHERE log >= ?1 AND log < ?2 ORDER BY log, seq",
+            )
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map([&lo, &hi], |r| {
@@ -960,6 +1087,7 @@ fn build_org_export(db: &mut Connection, org_name: &str) -> Result<OrgExportPayl
     Ok(OrgExportPayload {
         format: EXPORT_FORMAT,
         origin,
+        archived_source_origin,
         org: org_name.to_owned(),
         members,
         devices,
@@ -977,13 +1105,16 @@ fn export_org(root: &Path, org_name: &str, dest: &Path, out: &mut impl Write) ->
     ensure_absent(&parent_fd, &leaf, dest)?;
     drop(parent_fd);
     let (_init, mut db) = open_existing_server(root, false)?;
-    let payload = build_org_export(&mut db, org_name)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Deferred).map_err(|e| e.to_string())?;
+    let payload = build_org_export_in_tx(&tx, org_name)?;
+    drop(tx);
     let payload_bytes = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
     let sha256 = crate::hex(&Sha256::digest(&payload_bytes));
     let threads = payload.threads.len();
     let events = payload.thread_events.len();
     let audit_entries = payload.org_audit.len();
     let origin = payload.origin.clone();
+    let archived_source_origin = payload.archived_source_origin.clone();
     let file_obj = OrgExportFile { sha256: sha256.clone(), data: payload };
     let mut encoded = serde_json::to_vec(&file_obj).map_err(|e| e.to_string())?;
     encoded.push(b'\n');
@@ -995,6 +1126,7 @@ fn export_org(root: &Path, org_name: &str, dest: &Path, out: &mut impl Write) ->
             "org": org_name,
             "path": dest.display().to_string(),
             "origin": origin,
+            "archived_source_origin": archived_source_origin,
             "sha256": sha256,
             "bytes": bytes,
             "threads": threads,
@@ -1004,7 +1136,11 @@ fn export_org(root: &Path, org_name: &str, dest: &Path, out: &mut impl Write) ->
     )
 }
 
-fn delete_legacy_log_rows(tx: &rusqlite::Transaction<'_>, by_org: Option<&str>, by_log: Option<&str>) -> Result<(), String> {
+fn delete_legacy_log_rows(
+    tx: &rusqlite::Transaction<'_>,
+    by_org: Option<&str>,
+    by_log: Option<&str>,
+) -> Result<(), String> {
     for table in ["unscoped_events", "unsigned_thread_events", "plaintext_thread_events"] {
         let exists: bool = tx
             .query_row(
@@ -1028,133 +1164,206 @@ fn delete_legacy_log_rows(tx: &rusqlite::Transaction<'_>, by_org: Option<&str>, 
     Ok(())
 }
 
+fn has_tombstone(tx: &Connection, digest: &str) -> Result<bool, String> {
+    tx.query_row("SELECT EXISTS(SELECT 1 FROM tombstones WHERE digest=?1)", [digest], |r| r.get(0))
+        .map_err(|e| e.to_string())
+}
+
 fn delete_target(root: &Path, target: DeleteTarget<'_>, out: &mut impl Write) -> Result<(), String> {
     let (_init, mut db) = open_existing_server(root, true)?;
     db.pragma_update(None, "secure_delete", "ON").map_err(|e| e.to_string())?;
-    ensure_tombstones(&mut db)?;
+    ensure_ops_tables(&mut db)?;
 
-    let (kind, target_str) = match target {
-        DeleteTarget::Account(name) => ("account", name.to_owned()),
-        DeleteTarget::Org(org_name) => ("org", org_name.to_owned()),
-        DeleteTarget::Thread(org_name, thread) => ("thread", format!("{org_name}/{thread}")),
+    let (kind, target_str, tomb) = match target {
+        DeleteTarget::Account(name) => ("account", name.to_owned(), tombstone_digest("account", "", name)),
+        DeleteTarget::Org(org_name) => ("org", org_name.to_owned(), tombstone_digest("org", "", org_name)),
+        DeleteTarget::Thread(org_name, thread) => {
+            ("thread", format!("{org_name}/{thread}"), tombstone_digest("thread", org_name, thread))
+        }
     };
 
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+    let mut already_deleted = false;
     match target {
         DeleteTarget::Account(name) => {
-            let id: String = tx
+            let id: Option<String> = tx
                 .query_row("SELECT id FROM accounts WHERE name=?1", [name], |r| r.get(0))
                 .optional()
-                .map_err(|e| e.to_string())?
-                .ok_or_else(|| format!("account {name:?} not found"))?;
-            // Freeze any threads where this account held active signed device membership.
-            tx.execute(
-                "UPDATE threads SET frozen=1 WHERE EXISTS(
-                     SELECT 1 FROM thread_members tm
-                     WHERE tm.org=threads.org AND tm.thread=threads.name AND tm.account=?1
-                 )",
-                [&id],
-            )
-            .map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM thread_members WHERE account=?1", [&id]).map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM thread_invites WHERE target_account=?1 OR issuer_account=?1", [&id])
                 .map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM sessions WHERE account=?1", [&id]).map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM invitations WHERE account=?1", [&id]).map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM revocations WHERE account=?1", [&id]).map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM members WHERE account=?1", [&id]).map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM device_requests WHERE account=?1", [&id]).map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM device_keys WHERE account=?1", [&id]).map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM roster_events WHERE account=?1", [&id]).map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM audit WHERE actor=?1", [&id]).map_err(|e| e.to_string())?;
-            tx.execute("UPDATE threads SET creator=NULL WHERE creator=?1", [&id]).map_err(|e| e.to_string())?;
-            tx.execute(
-                "DELETE FROM attempts WHERE bucket IN (?1, ?2, ?3, ?4)",
-                params![name, format!("+{name}"), format!("!{id}"), format!("!p{id}")],
-            )
-            .map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM accounts WHERE id=?1", [&id]).map_err(|e| e.to_string())?;
-            tx.execute(
-                "INSERT OR IGNORE INTO tombstones(digest,kind,deleted_at) VALUES(?1,'account',unixepoch())",
-                [tombstone_digest("account", "", name)],
-            )
-            .map_err(|e| e.to_string())?;
+            match id {
+                None if has_tombstone(&tx, &tomb)? => already_deleted = true,
+                None => return Err(format!("account {name:?} not found")),
+                Some(id) => {
+                    // Refuse to orphan any organization by deleting its sole remaining owner.
+                    let sole_owner_orgs: Vec<String> = {
+                        let mut stmt = tx
+                            .prepare(
+                                "SELECT m.org FROM members m
+                                 WHERE m.account=?1 AND m.role='owner'
+                                   AND NOT EXISTS(
+                                       SELECT 1 FROM members m2
+                                       WHERE m2.org=m.org AND m2.role='owner' AND m2.account<>?1
+                                   )
+                                 ORDER BY m.org",
+                            )
+                            .map_err(|e| e.to_string())?;
+                        stmt.query_map([&id], |r| r.get(0))
+                            .map_err(|e| e.to_string())?
+                            .collect::<rusqlite::Result<Vec<_>>>()
+                            .map_err(|e| e.to_string())?
+                    };
+                    if !sole_owner_orgs.is_empty() {
+                        return Err(format!(
+                            "cannot delete account {name:?}: sole remaining owner of organization(s): {}. Transfer ownership or delete the organization(s) first",
+                            sole_owner_orgs.join(", ")
+                        ));
+                    }
+                    // Freeze any threads where this account held active signed device membership.
+                    tx.execute(
+                        "UPDATE threads SET frozen=1 WHERE EXISTS(
+                             SELECT 1 FROM thread_members tm
+                             WHERE tm.org=threads.org AND tm.thread=threads.name AND tm.account=?1
+                         )",
+                        [&id],
+                    )
+                    .map_err(|e| e.to_string())?;
+                    tx.execute("DELETE FROM thread_members WHERE account=?1", [&id]).map_err(|e| e.to_string())?;
+                    tx.execute("DELETE FROM thread_invites WHERE target_account=?1 OR issuer_account=?1", [&id])
+                        .map_err(|e| e.to_string())?;
+                    tx.execute("DELETE FROM sessions WHERE account=?1", [&id]).map_err(|e| e.to_string())?;
+                    tx.execute("DELETE FROM invitations WHERE account=?1", [&id]).map_err(|e| e.to_string())?;
+                    tx.execute("DELETE FROM revocations WHERE account=?1", [&id]).map_err(|e| e.to_string())?;
+                    tx.execute("DELETE FROM members WHERE account=?1", [&id]).map_err(|e| e.to_string())?;
+                    tx.execute("DELETE FROM device_requests WHERE account=?1", [&id]).map_err(|e| e.to_string())?;
+                    tx.execute("DELETE FROM device_keys WHERE account=?1", [&id]).map_err(|e| e.to_string())?;
+                    tx.execute("DELETE FROM roster_events WHERE account=?1", [&id]).map_err(|e| e.to_string())?;
+                    // Preserve surviving organizations' audit logs under an anonymized actor marker.
+                    let has_audit: bool = tx
+                        .query_row("SELECT EXISTS(SELECT 1 FROM audit WHERE actor=?1)", [&id], |r| r.get(0))
+                        .map_err(|e| e.to_string())?;
+                    if has_audit {
+                        let (redacted_id, redacted_name) = deleted_actor_marker(&id);
+                        tx.execute(
+                            "INSERT OR IGNORE INTO accounts(id,name,password_hash) VALUES(?1,?2,'!deleted')",
+                            params![&redacted_id, &redacted_name],
+                        )
+                        .map_err(|e| e.to_string())?;
+                        tx.execute("UPDATE audit SET actor=?1 WHERE actor=?2", params![&redacted_id, &id])
+                            .map_err(|e| e.to_string())?;
+                    }
+                    tx.execute("UPDATE threads SET creator=NULL WHERE creator=?1", [&id])
+                        .map_err(|e| e.to_string())?;
+                    tx.execute(
+                        "DELETE FROM attempts WHERE bucket IN (?1, ?2, ?3, ?4)",
+                        params![name, format!("+{name}"), format!("!{id}"), format!("!p{id}")],
+                    )
+                    .map_err(|e| e.to_string())?;
+                    tx.execute("DELETE FROM accounts WHERE id=?1", [&id]).map_err(|e| e.to_string())?;
+                    tx.execute(
+                        "INSERT OR IGNORE INTO tombstones(digest,kind,deleted_at) VALUES(?1,'account',unixepoch())",
+                        [&tomb],
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+            }
         }
         DeleteTarget::Org(org_name) => {
             let exists: bool = tx
                 .query_row("SELECT EXISTS(SELECT 1 FROM organizations WHERE name=?1)", [org_name], |r| r.get(0))
                 .map_err(|e| e.to_string())?;
             if !exists {
-                return Err(format!("organization {org_name:?} not found"));
-            }
-            // Revoke sessions of accounts whose only org membership is this organization.
-            // Accounts in other organizations keep their session for those organizations,
-            // while losing all access to the deleted org immediately.
-            tx.execute(
-                "DELETE FROM sessions WHERE account IN (
-                     SELECT m.account FROM members m WHERE m.org=?1
-                     AND NOT EXISTS(SELECT 1 FROM members m2 WHERE m2.account=m.account AND m2.org<>?1)
-                 )",
-                [org_name],
-            )
-            .map_err(|e| e.to_string())?;
-            let lo = format!("{org_name}/");
-            let hi = format!("{org_name}0");
-            tx.execute("DELETE FROM thread_events WHERE log >= ?1 AND log < ?2", [&lo, &hi])
+                if has_tombstone(&tx, &tomb)? {
+                    already_deleted = true;
+                } else {
+                    return Err(format!("organization {org_name:?} not found"));
+                }
+            } else {
+                // Revoke sessions of accounts whose only org membership is this organization.
+                tx.execute(
+                    "DELETE FROM sessions WHERE account IN (
+                         SELECT m.account FROM members m WHERE m.org=?1
+                         AND NOT EXISTS(SELECT 1 FROM members m2 WHERE m2.account=m.account AND m2.org<>?1)
+                     )",
+                    [org_name],
+                )
                 .map_err(|e| e.to_string())?;
-            delete_legacy_log_rows(&tx, Some(org_name), None)?;
-            tx.execute("DELETE FROM thread_invites WHERE org=?1", [org_name]).map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM thread_members WHERE org=?1", [org_name]).map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM thread_membership_events WHERE org=?1", [org_name]).map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM account_grants WHERE org=?1", [org_name]).map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM group_grants WHERE org=?1", [org_name]).map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM threads WHERE org=?1", [org_name]).map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM group_members WHERE org=?1", [org_name]).map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM groups WHERE org=?1", [org_name]).map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM recovery_owners WHERE org=?1", [org_name]).map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM devices WHERE org=?1", [org_name]).map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM members WHERE org=?1", [org_name]).map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM invitations WHERE org=?1", [org_name]).map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM revocations WHERE org=?1", [org_name]).map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM audit WHERE org=?1", [org_name]).map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM organizations WHERE name=?1", [org_name]).map_err(|e| e.to_string())?;
-            tx.execute(
-                "INSERT OR IGNORE INTO tombstones(digest,kind,deleted_at) VALUES(?1,'org',unixepoch())",
-                [tombstone_digest("org", "", org_name)],
-            )
-            .map_err(|e| e.to_string())?;
+                let lo = format!("{org_name}/");
+                let hi = format!("{org_name}0");
+                tx.execute("DELETE FROM thread_events WHERE log >= ?1 AND log < ?2", [&lo, &hi])
+                    .map_err(|e| e.to_string())?;
+                delete_legacy_log_rows(&tx, Some(org_name), None)?;
+                tx.execute("DELETE FROM thread_invites WHERE org=?1", [org_name]).map_err(|e| e.to_string())?;
+                tx.execute("DELETE FROM thread_members WHERE org=?1", [org_name]).map_err(|e| e.to_string())?;
+                tx.execute("DELETE FROM thread_membership_events WHERE org=?1", [org_name])
+                    .map_err(|e| e.to_string())?;
+                tx.execute("DELETE FROM account_grants WHERE org=?1", [org_name]).map_err(|e| e.to_string())?;
+                tx.execute("DELETE FROM group_grants WHERE org=?1", [org_name]).map_err(|e| e.to_string())?;
+                tx.execute("DELETE FROM threads WHERE org=?1", [org_name]).map_err(|e| e.to_string())?;
+                tx.execute("DELETE FROM group_members WHERE org=?1", [org_name]).map_err(|e| e.to_string())?;
+                tx.execute("DELETE FROM groups WHERE org=?1", [org_name]).map_err(|e| e.to_string())?;
+                tx.execute("DELETE FROM recovery_owners WHERE org=?1", [org_name]).map_err(|e| e.to_string())?;
+                tx.execute("DELETE FROM devices WHERE org=?1", [org_name]).map_err(|e| e.to_string())?;
+                tx.execute("DELETE FROM members WHERE org=?1", [org_name]).map_err(|e| e.to_string())?;
+                tx.execute("DELETE FROM invitations WHERE org=?1", [org_name]).map_err(|e| e.to_string())?;
+                tx.execute("DELETE FROM revocations WHERE org=?1", [org_name]).map_err(|e| e.to_string())?;
+                tx.execute("DELETE FROM audit WHERE org=?1", [org_name]).map_err(|e| e.to_string())?;
+                tx.execute("DELETE FROM archived_orgs WHERE org=?1", [org_name]).map_err(|e| e.to_string())?;
+                tx.execute("DELETE FROM organizations WHERE name=?1", [org_name]).map_err(|e| e.to_string())?;
+                // Garbage-collect any anonymized deleted-actor placeholders no longer referenced by any audit row.
+                tx.execute(
+                    "DELETE FROM accounts WHERE password_hash='!deleted'
+                     AND NOT EXISTS(SELECT 1 FROM audit WHERE actor=accounts.id)",
+                    [],
+                )
+                .map_err(|e| e.to_string())?;
+                tx.execute(
+                    "INSERT OR IGNORE INTO tombstones(digest,kind,deleted_at) VALUES(?1,'org',unixepoch())",
+                    [&tomb],
+                )
+                .map_err(|e| e.to_string())?;
+            }
         }
         DeleteTarget::Thread(org_name, thread) => {
             let exists: bool = tx
-                .query_row("SELECT EXISTS(SELECT 1 FROM threads WHERE org=?1 AND name=?2)", [org_name, thread], |r| {
-                    r.get(0)
-                })
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM threads WHERE org=?1 AND name=?2)",
+                    [org_name, thread],
+                    |r| r.get(0),
+                )
                 .map_err(|e| e.to_string())?;
             if !exists {
-                return Err(format!("thread {org_name}/{thread} not found"));
+                if has_tombstone(&tx, &tomb)? {
+                    already_deleted = true;
+                } else {
+                    return Err(format!("thread {org_name}/{thread} not found"));
+                }
+            } else {
+                let log = format!("{org_name}/{thread}");
+                tx.execute("DELETE FROM thread_events WHERE log=?1", [&log]).map_err(|e| e.to_string())?;
+                delete_legacy_log_rows(&tx, None, Some(&log))?;
+                tx.execute("DELETE FROM thread_invites WHERE org=?1 AND thread=?2", [org_name, thread])
+                    .map_err(|e| e.to_string())?;
+                tx.execute("DELETE FROM thread_members WHERE org=?1 AND thread=?2", [org_name, thread])
+                    .map_err(|e| e.to_string())?;
+                tx.execute("DELETE FROM thread_membership_events WHERE org=?1 AND thread=?2", [org_name, thread])
+                    .map_err(|e| e.to_string())?;
+                tx.execute("DELETE FROM account_grants WHERE org=?1 AND thread=?2", [org_name, thread])
+                    .map_err(|e| e.to_string())?;
+                tx.execute("DELETE FROM group_grants WHERE org=?1 AND thread=?2", [org_name, thread])
+                    .map_err(|e| e.to_string())?;
+                tx.execute(
+                    "DELETE FROM audit WHERE org=?1 AND json_extract(entry,'$.thread')=?2",
+                    [org_name, thread],
+                )
+                .map_err(|e| e.to_string())?;
+                tx.execute("DELETE FROM threads WHERE org=?1 AND name=?2", [org_name, thread])
+                    .map_err(|e| e.to_string())?;
+                tx.execute(
+                    "INSERT OR IGNORE INTO tombstones(digest,kind,deleted_at) VALUES(?1,'thread',unixepoch())",
+                    [&tomb],
+                )
+                .map_err(|e| e.to_string())?;
             }
-            let log = format!("{org_name}/{thread}");
-            tx.execute("DELETE FROM thread_events WHERE log=?1", [&log]).map_err(|e| e.to_string())?;
-            delete_legacy_log_rows(&tx, None, Some(&log))?;
-            tx.execute("DELETE FROM thread_invites WHERE org=?1 AND thread=?2", [org_name, thread])
-                .map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM thread_members WHERE org=?1 AND thread=?2", [org_name, thread])
-                .map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM thread_membership_events WHERE org=?1 AND thread=?2", [org_name, thread])
-                .map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM account_grants WHERE org=?1 AND thread=?2", [org_name, thread])
-                .map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM group_grants WHERE org=?1 AND thread=?2", [org_name, thread])
-                .map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM audit WHERE org=?1 AND json_extract(entry,'$.thread')=?2", [org_name, thread])
-                .map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM threads WHERE org=?1 AND name=?2", [org_name, thread])
-                .map_err(|e| e.to_string())?;
-            tx.execute(
-                "INSERT OR IGNORE INTO tombstones(digest,kind,deleted_at) VALUES(?1,'thread',unixepoch())",
-                [tombstone_digest("thread", org_name, thread)],
-            )
-            .map_err(|e| e.to_string())?;
         }
     }
     tx.commit().map_err(|e| e.to_string())?;
@@ -1176,6 +1385,7 @@ fn delete_target(root: &Path, target: DeleteTarget<'_>, out: &mut impl Write) ->
             "target": target_str,
             "tombstoned": true,
             "scrubbed": true,
+            "already_deleted": already_deleted,
         }),
     )
 }
@@ -1195,7 +1405,7 @@ fn decode_hex<const N: usize>(s: &str) -> Option<[u8; N]> {
 
 fn load_signing_key(path: &Path) -> Result<SigningKey, String> {
     let user = rustix::process::geteuid().as_raw();
-    let (mut file, meta) = open_regular_nofollow(path)?;
+    let (mut file, meta, _, _) = open_regular_nofollow(path)?;
     if meta.uid() != user || meta.mode() & 0o077 != 0 {
         return Err(format!("signing key {} must be owned by the relay user with mode 0600 or 0400", path.display()));
     }
@@ -1228,6 +1438,42 @@ fn parse_signer_pubkey(hex_key: &str) -> Result<VerifyingKey, String> {
     Ok(vk)
 }
 
+fn encode_signed_migration_bundle(
+    bundle: OrgExportPayload,
+    signing_key: &SigningKey,
+    target_origin: &str,
+    issued_at: i64,
+    max_bytes: u64,
+) -> Result<(MigrationManifest, Vec<u8>), String> {
+    if bundle.origin == target_origin {
+        return Err("source_origin and target_origin must be separate relay authorities".into());
+    }
+    if issued_at <= 0 {
+        return Err("invalid system clock".into());
+    }
+    let signer_pubkey = crate::hex(signing_key.verifying_key().as_bytes());
+    let bundle_bytes = serde_json::to_vec(&bundle).map_err(|e| e.to_string())?;
+    let manifest_sha256 = crate::hex(&Sha256::digest(&bundle_bytes));
+    let manifest = MigrationManifest {
+        version: MIGRATION_VERSION,
+        source_origin: bundle.origin.clone(),
+        target_origin: target_origin.to_owned(),
+        org: bundle.org.clone(),
+        manifest_sha256,
+        signer_pubkey,
+        issued_at,
+    };
+    let sig = signing_key.sign(&keys::bytes(MIGRATION_SIG, &manifest)).to_bytes();
+    let signature = crate::hex(&sig);
+    let full = MigrationBundle { manifest: manifest.clone(), signature, bundle };
+    let mut encoded = serde_json::to_vec(&full).map_err(|e| e.to_string())?;
+    encoded.push(b'\n');
+    if encoded.len() as u64 > max_bytes {
+        return Err(format!("migration bundle exceeds maximum supported size ({max_bytes} bytes)"));
+    }
+    Ok((manifest, encoded))
+}
+
 fn migrate_export(
     root: &Path,
     org_name: &str,
@@ -1241,34 +1487,32 @@ fn migrate_export(
     ensure_absent(&parent_fd, &leaf, dest)?;
     drop(parent_fd);
     let signing_key = load_signing_key(key_file)?;
-    let signer_pubkey = crate::hex(signing_key.verifying_key().as_bytes());
 
-    let (_init, mut db) = open_existing_server(root, false)?;
-    let bundle = build_org_export(&mut db, org_name)?;
-    if bundle.origin == target_origin {
-        return Err("source_origin and target_origin must be separate relay authorities".into());
+    // Acquire single-writer lock and freeze source org threads atomically in the same transaction
+    // as the export snapshot so no post-cutover appends can diverge from the migrated archive.
+    let (_init, mut db) = open_existing_server(root, true)?;
+    ensure_ops_tables(&mut db)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+    let is_archived: bool = tx
+        .query_row("SELECT EXISTS(SELECT 1 FROM archived_orgs WHERE org=?1)", [org_name], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    if is_archived {
+        return Err(format!("organization {org_name:?} is already a read-only imported archive; use ops export instead"));
     }
-    let bundle_bytes = serde_json::to_vec(&bundle).map_err(|e| e.to_string())?;
-    let manifest_sha256 = crate::hex(&Sha256::digest(&bundle_bytes));
-    let issued_at = crate::notes::now();
-    if issued_at <= 0 {
-        return Err("invalid system clock".into());
+    let org_exists: bool = tx
+        .query_row("SELECT EXISTS(SELECT 1 FROM organizations WHERE name=?1)", [org_name], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    if !org_exists {
+        return Err(format!("organization {org_name:?} not found"));
     }
-    let manifest = MigrationManifest {
-        version: MIGRATION_VERSION,
-        source_origin: bundle.origin.clone(),
-        target_origin: target_origin.to_owned(),
-        org: org_name.to_owned(),
-        manifest_sha256: manifest_sha256.clone(),
-        signer_pubkey: signer_pubkey.clone(),
-        issued_at,
-    };
-    let sig = signing_key.sign(&keys::bytes(MIGRATION_SIG, &manifest)).to_bytes();
-    let signature = crate::hex(&sig);
-    let full = MigrationBundle { manifest: manifest.clone(), signature, bundle };
-    let mut encoded = serde_json::to_vec(&full).map_err(|e| e.to_string())?;
-    encoded.push(b'\n');
+    tx.execute("UPDATE threads SET frozen=1 WHERE org=?1", [org_name]).map_err(|e| e.to_string())?;
+    let bundle = build_org_export_in_tx(&tx, org_name)?;
+    let (manifest, encoded) =
+        encode_signed_migration_bundle(bundle, &signing_key, target_origin, crate::notes::now(), MAX_BUNDLE_BYTES)?;
+    // Write destination before committing the source freeze so any write failure rolls back cleanly.
     let _ = write_private_new_file(dest, &encoded)?;
+    tx.commit().map_err(|e| e.to_string())?;
+
     send(
         out,
         &serde_json::json!({
@@ -1280,6 +1524,7 @@ fn migrate_export(
             "manifest_sha256": manifest.manifest_sha256,
             "signer_pubkey": manifest.signer_pubkey,
             "issued_at": manifest.issued_at,
+            "source_frozen": true,
         }),
     )
 }
@@ -1289,8 +1534,10 @@ fn check_bundle_account<'a>(
     name_to_id: &mut BTreeMap<&'a str, &'a str>,
     id: &'a str,
     name: &'a str,
+    allow_deleted: bool,
 ) -> Result<(), String> {
-    if !client::hex(id, 32) || !auth::name_ok(name) {
+    let valid_name = auth::name_ok(name) || (allow_deleted && is_deleted_actor_name(name));
+    if !client::hex(id, 32) || !valid_name {
         return Err("invalid account identity in migration bundle".into());
     }
     if let Some(&prev) = id_to_name.get(id)
@@ -1310,7 +1557,7 @@ fn check_bundle_account<'a>(
 
 fn verify_bundle_file(bundle_path: &Path, signer_hex: &str) -> Result<MigrationBundle, String> {
     let vk = parse_signer_pubkey(signer_hex)?;
-    let (file, meta) = open_regular_nofollow(bundle_path)?;
+    let (file, meta, _, _) = open_regular_nofollow(bundle_path)?;
     if meta.len() > MAX_BUNDLE_BYTES {
         return Err("migration bundle exceeds maximum supported size".into());
     }
@@ -1325,6 +1572,7 @@ fn verify_bundle_file(bundle_path: &Path, signer_hex: &str) -> Result<MigrationB
     let b = &parsed.bundle;
     if m.version != MIGRATION_VERSION
         || b.format != EXPORT_FORMAT
+        || b.archived_source_origin.is_some()
         || !client::hex(&m.source_origin, 32)
         || !client::hex(&m.target_origin, 32)
         || m.source_origin == m.target_origin
@@ -1356,13 +1604,13 @@ fn verify_bundle_file(bundle_path: &Path, signer_hex: &str) -> Result<MigrationB
         if !matches!(mem.role.as_str(), "owner" | "admin" | "member") {
             return Err("invalid member role in migration bundle".into());
         }
-        check_bundle_account(&mut id_to_name, &mut name_to_id, &mem.account_id, &mem.account_name)?;
+        check_bundle_account(&mut id_to_name, &mut name_to_id, &mem.account_id, &mem.account_name, false)?;
         if !member_ids.insert(mem.account_id.as_str()) {
             return Err("duplicate member in migration bundle".into());
         }
     }
     for dev in &b.devices {
-        check_bundle_account(&mut id_to_name, &mut name_to_id, &dev.account_id, &dev.account_name)?;
+        check_bundle_account(&mut id_to_name, &mut name_to_id, &dev.account_id, &dev.account_name, false)?;
         if !member_ids.contains(dev.account_id.as_str()) || super::device::public_key(&dev.device).is_none() {
             return Err("invalid device record in migration bundle".into());
         }
@@ -1400,31 +1648,26 @@ fn verify_bundle_file(bundle_path: &Path, signer_hex: &str) -> Result<MigrationB
         }
     }
 
-    // Verify signed thread membership chain metadata per thread.
-    let mut expected_epoch: BTreeMap<&str, u32> = BTreeMap::new();
+    // Verify full signed thread membership chains (signatures, previous links, joins, and digests).
+    let mut histories: BTreeMap<&str, membership::ThreadHistory> = BTreeMap::new();
+    let verify_now = crate::notes::now().max(m.issued_at);
     for ev in &b.thread_membership_events {
         if !thread_names.contains(ev.thread.as_str()) || !client::hex(&ev.digest, 64) {
             return Err("invalid thread membership event in migration bundle".into());
         }
-        let next = expected_epoch.get(ev.thread.as_str()).copied().unwrap_or(0).checked_add(1).ok_or("epoch overflow")?;
-        if ev.epoch != next {
-            return Err("non-contiguous membership epoch in migration bundle".into());
-        }
         let entry: membership::Entry =
             serde_json::from_str(&ev.entry).map_err(|_| "invalid membership entry JSON in migration bundle")?;
-        if entry.change.origin != m.source_origin
-            || entry.change.org != m.org
-            || entry.change.thread != ev.thread
-            || entry.change.epoch != ev.epoch
-            || entry.digest() != ev.digest
-        {
-            return Err("membership event digest or scope mismatch in migration bundle".into());
+        let hist = histories.entry(ev.thread.as_str()).or_default();
+        hist.apply(&m.source_origin, &m.org, &ev.thread, &entry, verify_now)
+            .map_err(|e| format!("invalid signed thread membership chain in migration bundle: {e}"))?;
+        if hist.epoch() != ev.epoch || hist.head() != ev.digest {
+            return Err("membership event epoch or digest mismatch in migration bundle".into());
         }
-        expected_epoch.insert(ev.thread.as_str(), next);
     }
 
-    // Verify thread_events belong strictly to m.org and have valid checkpoint chains.
-    let mut seq_state: BTreeMap<&str, (i64, String)> = BTreeMap::new();
+    // Verify every thread event belongs strictly to m.org, matches checkpoint chain, and passes
+    // PostEnvelope outer Ed25519 signature + signed epoch membership verification.
+    let mut seq_state: BTreeMap<&str, (i64, String, u32)> = BTreeMap::new();
     for ev in &b.thread_events {
         let expected_log = format!("{}/{}", m.org, ev.thread);
         if !thread_names.contains(ev.thread.as_str())
@@ -1438,9 +1681,29 @@ fn verify_bundle_file(bundle_path: &Path, signer_hex: &str) -> Result<MigrationB
         if body.len() > MAX_BODY {
             return Err("oversized event body in migration bundle".into());
         }
-        let (last_seq, prev_digest) = seq_state.get(ev.log.as_str()).cloned().unwrap_or((0, String::new()));
+        let post_env = envelope::verify_outer(&body, &m.source_origin, &m.org, &ev.thread, &ev.id, None, None)
+            .map_err(|e| format!("invalid post envelope in migration bundle: {e}"))?;
+        let Some(hist) = histories.get(ev.thread.as_str()) else {
+            return Err("thread event references thread without signed membership history in migration bundle".into());
+        };
+        let Some(epoch_entry) = hist.entries.get(post_env.header.epoch.saturating_sub(1) as usize) else {
+            return Err("thread event references unknown membership epoch in migration bundle".into());
+        };
+        if !epoch_entry
+            .change
+            .members
+            .iter()
+            .any(|mem| mem.account == post_env.header.author && mem.signing == post_env.header.device)
+        {
+            return Err("post envelope author was not a signed member of that epoch in migration bundle".into());
+        }
+        let (last_seq, prev_digest, min_epoch) =
+            seq_state.get(ev.log.as_str()).cloned().unwrap_or((0, String::new(), 0));
         if last_seq.checked_add(1) != Some(ev.seq) {
             return Err("non-contiguous event sequence in migration bundle".into());
+        }
+        if post_env.header.epoch < min_epoch {
+            return Err("non-monotonic post epoch in migration bundle".into());
         }
         let mut hash = Sha256::new();
         hash.update(b"mallee-relay-checkpoint-v1\0");
@@ -1452,7 +1715,7 @@ fn verify_bundle_file(bundle_path: &Path, signer_hex: &str) -> Result<MigrationB
         if crate::hex(&hash.finalize()) != ev.digest {
             return Err("thread event checkpoint digest mismatch in migration bundle".into());
         }
-        seq_state.insert(ev.log.as_str(), (ev.seq, ev.digest.clone()));
+        seq_state.insert(ev.log.as_str(), (ev.seq, ev.digest.clone(), post_env.header.epoch));
     }
 
     let mut last_audit = 0i64;
@@ -1460,9 +1723,9 @@ fn verify_bundle_file(bundle_path: &Path, signer_hex: &str) -> Result<MigrationB
         if row.seq <= last_audit || row.at <= 0 || super::device::public_key(&row.device).is_none() {
             return Err("invalid audit entry in migration bundle".into());
         }
-        check_bundle_account(&mut id_to_name, &mut name_to_id, &row.actor_id, &row.actor_name)?;
-        let _: serde_json::Value =
-            serde_json::from_str(&row.entry).map_err(|_| "invalid audit entry JSON in migration bundle")?;
+        check_bundle_account(&mut id_to_name, &mut name_to_id, &row.actor_id, &row.actor_name, true)?;
+        let _: org::Action =
+            serde_json::from_str(&row.entry).map_err(|_| "invalid audit action JSON in migration bundle")?;
         last_audit = row.seq;
     }
 
@@ -1493,7 +1756,7 @@ fn migrate_import(root: &Path, bundle_path: &Path, signer_hex: &str, out: &mut i
     let b = &parsed.bundle;
 
     let (_init, mut db) = open_existing_server(root, true)?;
-    ensure_tombstones(&mut db)?;
+    ensure_ops_tables(&mut db)?;
 
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
     let local_origin: String =
@@ -1521,17 +1784,22 @@ fn migrate_import(root: &Path, bundle_path: &Path, signer_hex: &str, out: &mut i
         return Err(format!("organization {:?} already exists or was deleted on target relay", m.org));
     }
 
-    let mut accounts: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut live_accounts: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut deleted_placeholders: BTreeMap<&str, &str> = BTreeMap::new();
     for mem in &b.members {
-        accounts.insert(mem.account_id.as_str(), mem.account_name.as_str());
+        live_accounts.insert(mem.account_id.as_str(), mem.account_name.as_str());
     }
     for dev in &b.devices {
-        accounts.insert(dev.account_id.as_str(), dev.account_name.as_str());
+        live_accounts.insert(dev.account_id.as_str(), dev.account_name.as_str());
     }
     for row in &b.org_audit {
-        accounts.insert(row.actor_id.as_str(), row.actor_name.as_str());
+        if is_deleted_actor_name(&row.actor_name) {
+            deleted_placeholders.insert(row.actor_id.as_str(), row.actor_name.as_str());
+        } else {
+            live_accounts.insert(row.actor_id.as_str(), row.actor_name.as_str());
+        }
     }
-    for (&acc_id, &acc_name) in &accounts {
+    for (&acc_id, &acc_name) in &live_accounts {
         let conflict: bool = tx
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM accounts WHERE id=?1 OR name=?2)
@@ -1560,11 +1828,25 @@ fn migrate_import(root: &Path, bundle_path: &Path, signer_hex: &str, out: &mut i
         }
     }
 
-    // Insert org and locked migrated accounts (never import password hashes, sessions, or recovery verifiers).
+    // Import as a verified read-only archive: preserve source_origin in archived_orgs, freeze all
+    // imported threads, lock migrated accounts as '!migrated', and never import passwords or sessions.
     tx.execute("INSERT INTO organizations(name) VALUES(?1)", [&m.org]).map_err(|e| e.to_string())?;
-    for (&acc_id, &acc_name) in &accounts {
+    tx.execute(
+        "INSERT INTO archived_orgs(org, source_origin, manifest_sha256, signer_pubkey, imported_at)
+         VALUES(?1, ?2, ?3, ?4, unixepoch())",
+        params![&m.org, &m.source_origin, &m.manifest_sha256, &m.signer_pubkey],
+    )
+    .map_err(|e| e.to_string())?;
+    for (&acc_id, &acc_name) in &live_accounts {
         tx.execute(
             "INSERT INTO accounts(id, name, password_hash) VALUES(?1, ?2, '!migrated')",
+            params![acc_id, acc_name],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    for (&acc_id, &acc_name) in &deleted_placeholders {
+        tx.execute(
+            "INSERT OR IGNORE INTO accounts(id, name, password_hash) VALUES(?1, ?2, '!deleted')",
             params![acc_id, acc_name],
         )
         .map_err(|e| e.to_string())?;
@@ -1602,9 +1884,10 @@ fn migrate_import(root: &Path, bundle_path: &Path, signer_hex: &str, out: &mut i
         }
     }
     for thr in &b.threads {
+        // Imported archive threads are always frozen (read-only).
         tx.execute(
-            "INSERT INTO threads(org, name, frozen, creator) VALUES(?1, ?2, ?3, ?4)",
-            params![&m.org, &thr.name, thr.frozen, thr.creator],
+            "INSERT INTO threads(org, name, frozen, creator) VALUES(?1, ?2, 1, ?3)",
+            params![&m.org, &thr.name, thr.creator],
         )
         .map_err(|e| e.to_string())?;
         for acc_id in &thr.account_grants {
@@ -1660,10 +1943,12 @@ fn migrate_import(root: &Path, bundle_path: &Path, signer_hex: &str, out: &mut i
         &serde_json::json!({
             "op": "migrate_import",
             "org": m.org,
+            "archived": true,
+            "read_only": true,
             "source_origin": m.source_origin,
             "target_origin": m.target_origin,
             "manifest_sha256": m.manifest_sha256,
-            "accounts": accounts.len(),
+            "accounts": live_accounts.len(),
             "groups": b.groups.len(),
             "threads": b.threads.len(),
             "events": b.thread_events.len(),
@@ -1681,10 +1966,25 @@ fn stats(root: &Path, out: &mut impl Write) -> Result<(), String> {
         _ => 0,
     };
     let tx = db.transaction_with_behavior(TransactionBehavior::Deferred).map_err(|e| e.to_string())?;
-    let origin: String = tx.query_row("SELECT origin FROM relay WHERE id=1", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+    let origin: String =
+        tx.query_row("SELECT origin FROM relay WHERE id=1", [], |r| r.get(0)).map_err(|e| e.to_string())?;
     let schema: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(|e| e.to_string())?;
-    let accounts: i64 = tx.query_row("SELECT count(*) FROM accounts", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+    let accounts: i64 = tx
+        .query_row("SELECT count(*) FROM accounts WHERE password_hash<>'!deleted'", [], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
     let orgs: i64 = tx.query_row("SELECT count(*) FROM organizations", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+    let has_archived: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='archived_orgs')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    let archived_orgs: i64 = if has_archived {
+        tx.query_row("SELECT count(*) FROM archived_orgs", [], |r| r.get(0)).map_err(|e| e.to_string())?
+    } else {
+        0
+    };
     let groups: i64 = tx.query_row("SELECT count(*) FROM groups", [], |r| r.get(0)).map_err(|e| e.to_string())?;
     let threads: i64 = tx.query_row("SELECT count(*) FROM threads", [], |r| r.get(0)).map_err(|e| e.to_string())?;
     let events: i64 = tx.query_row("SELECT count(*) FROM thread_events", [], |r| r.get(0)).map_err(|e| e.to_string())?;
@@ -1706,6 +2006,7 @@ fn stats(root: &Path, out: &mut impl Write) -> Result<(), String> {
             "wal_bytes": wal_bytes,
             "accounts": accounts,
             "orgs": orgs,
+            "archived_orgs": archived_orgs,
             "groups": groups,
             "threads": threads,
             "events": events,
@@ -1717,6 +2018,13 @@ fn stats(root: &Path, out: &mut impl Write) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn private_dir() -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        d
+    }
 
     #[test]
     fn ops_arg_parser_rejects_malformed_inputs_before_disk_access() {
@@ -1759,5 +2067,53 @@ mod tests {
         assert_ne!(a, o);
         assert_ne!(t1, t2);
         assert_ne!(a, t1);
+    }
+
+    #[test]
+    fn restore_race_never_deletes_preexisting_live_db_and_cleans_created_dirs_on_failure() {
+        // H1 regression: if a live relay.db appears after prepare_fresh_restore_relay_dir and before lock,
+        // restore_into_locked_target must fail closed and NEVER unlink the live relay.db.
+        let target_base = private_dir();
+        let target = prepare_fresh_restore_relay_dir(target_base.path(), Some(target_base.path())).unwrap();
+        let live_db = target.relay_dir.join("relay.db");
+        std::fs::write(&live_db, b"LIVE-DATABASE-SENTINEL").unwrap();
+        let dummy_src_dir = private_dir();
+        let dummy_src_path = dummy_src_dir.path().join("dummy.db");
+        std::fs::write(&dummy_src_path, b"not-a-db").unwrap();
+        let mut dummy_src = File::open(&dummy_src_path).unwrap();
+        let err = restore_into_locked_target(target, &mut dummy_src, Instant::now(), &mut Vec::new()).unwrap_err();
+        assert!(err.contains("not empty"), "{err}");
+        assert_eq!(std::fs::read(&live_db).unwrap(), b"LIVE-DATABASE-SENTINEL");
+
+        // L2 regression: when restore fails AFTER creating <dir>/mallee/relay (e.g. corrupt post-copy DB),
+        // it removes the created empty dirs so <dir> is clean and a retry succeeds.
+        let retry_base = private_dir();
+        let target2 = prepare_fresh_restore_relay_dir(retry_base.path(), Some(retry_base.path())).unwrap();
+        assert!(retry_base.path().join("mallee/relay").is_dir());
+        let mut bad_src = File::open(&dummy_src_path).unwrap();
+        assert!(restore_into_locked_target(target2, &mut bad_src, Instant::now(), &mut Vec::new()).is_err());
+        assert!(dir_is_empty(retry_base.path()).unwrap());
+    }
+
+    #[test]
+    fn migrate_export_enforces_max_bundle_size_before_writing() {
+        // M6 regression: oversized migration bundle is rejected before writing or committing.
+        let payload = OrgExportPayload {
+            format: EXPORT_FORMAT,
+            origin: "a".repeat(32),
+            archived_source_origin: None,
+            org: "lab".into(),
+            members: vec![],
+            devices: vec![],
+            groups: vec![],
+            threads: vec![],
+            thread_membership_events: vec![],
+            thread_events: vec![],
+            org_audit: vec![],
+        };
+        let sk = SigningKey::from_bytes(&[7; 32]);
+        let err = encode_signed_migration_bundle(payload.clone(), &sk, &"b".repeat(32), 1000, 64).unwrap_err();
+        assert!(err.contains("exceeds maximum supported size"), "{err}");
+        assert!(encode_signed_migration_bundle(payload, &sk, &"b".repeat(32), 1000, MAX_BUNDLE_BYTES).is_ok());
     }
 }

@@ -261,6 +261,11 @@ pub(super) fn handle(db: &mut Connection, binding: &auth::Binding, request: Comm
         let Some(role) = role else { return Ok(Reply::Forbidden) };
         return list(&tx, &org, account, role, command, offset, restricted);
     }
+    if !matches!(command, Action::Create {})
+        && tx.query_row("SELECT EXISTS(SELECT 1 FROM archived_orgs WHERE org=?1)", [&org], |r| r.get::<_, bool>(0))?
+    {
+        return Ok(Reply::Forbidden);
+    }
     let changed = match command {
         Action::Create {} => {
             let tomb = super::ops::tombstone_digest("org", "", &org);
