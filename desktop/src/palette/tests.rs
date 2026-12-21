@@ -235,3 +235,33 @@ fn tab_moves_the_pick_and_window_keys_stay_behind_an_open_palette() {
         assert_eq!(s.active_tab(), Some(&note));
     });
 }
+
+#[test]
+fn closing_gives_focus_back_to_what_had_it() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(&mut app, None);
+    view.update(cx, |s, cx| {
+        s.open_tab(Tab::Note("plan".into()), cx);
+        s.toggle_panel(cx);
+    });
+    cx.run_until_parked();
+    let filter = cx.debug_bounds("panel-filter").unwrap().center();
+    cx.simulate_click(filter, Default::default());
+    let before = cx.update(|window, cx| window.focused(cx)).expect("filter focused");
+    let back = |cx: &mut VisualTestContext| cx.update(|window, cx| window.focused(cx)) == Some(before.clone());
+    cx.simulate_keystrokes(crate::PALETTE_KEY);
+    cx.run_until_parked();
+    assert!(!back(cx));
+    cx.simulate_keystrokes("escape");
+    assert!(back(cx), "Esc");
+    cx.simulate_keystrokes(crate::PALETTE_KEY);
+    cx.run_until_parked();
+    let outside = cx.debug_bounds("palette").unwrap().bottom_left() + gpui::point(px(-20.), px(20.));
+    cx.simulate_click(outside, Default::default());
+    assert!(back(cx), "a click outside");
+    cx.simulate_keystrokes(crate::PALETTE_KEY);
+    cx.simulate_input("sidebar");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(back(cx), "Enter on a command");
+}

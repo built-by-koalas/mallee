@@ -109,12 +109,14 @@ pub(crate) struct Palette {
     picked: usize,
     scroll: ScrollHandle,
     pub(crate) read: Option<gpui::Task<()>>,
+    /// What had focus when it opened, focused again when it closes.
+    back: Option<FocusHandle>,
 }
 
 impl EventEmitter<Event> for Palette {}
 
 impl Palette {
-    fn new(rows: Vec<Row>, checkout: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
+    fn new(rows: Vec<Row>, checkout: Option<PathBuf>, back: Option<FocusHandle>, cx: &mut Context<Self>) -> Self {
         let read = checkout.map(|root| {
             let found = cx.background_spawn(async move { found(&root) });
             cx.spawn(async move |this, cx| {
@@ -130,7 +132,7 @@ impl Palette {
             })
         });
         let mut palette =
-            Self { query: Input::default(), focus: cx.focus_handle(), rows, shown: vec![], picked: 0, scroll: ScrollHandle::new(), read };
+            Self { query: Input::default(), focus: cx.focus_handle(), rows, shown: vec![], picked: 0, scroll: ScrollHandle::new(), read, back };
         palette.filter();
         palette
     }
@@ -541,15 +543,16 @@ impl Shell {
 
     pub(crate) fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.palette.is_some() {
-            return self.close_palette(cx);
+            return self.close_palette(window, cx);
         }
         let rows = self.palette_rows(cx);
         let checkout = self.tree.as_ref().filter(|_| self.selected.is_some()).map(|t| PathBuf::from(&t.path));
-        let palette = cx.new(|cx| Palette::new(rows, checkout, cx));
-        cx.subscribe(&palette, |shell, _, event: &Event, cx| match event {
-            Event::Dismiss => shell.close_palette(cx),
+        let back = window.focused(cx);
+        let palette = cx.new(|cx| Palette::new(rows, checkout, back, cx));
+        cx.subscribe_in(&palette, window, |shell, _, event: &Event, window, cx| match event {
+            Event::Dismiss => shell.close_palette(window, cx),
             Event::Go(go) => {
-                shell.close_palette(cx);
+                shell.close_palette(window, cx);
                 shell.palette_go(go.clone(), cx);
             }
         })
@@ -560,15 +563,18 @@ impl Shell {
         cx.notify();
     }
 
-    fn close_palette(&mut self, cx: &mut Context<Self>) {
-        if self.palette.take().is_some() {
-            if self.active_tab().is_none()
-                && let Some(doc) = &self.document
-            {
-                doc.update(cx, |v, _| v.compose.focus_on_open = true);
+    /// Focus goes back where it was; a target that takes focus (a thread's composer, a shell) takes it after.
+    fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(palette) = self.palette.take() else { return };
+        match palette.read(cx).back.clone() {
+            Some(back) => window.focus(&back, cx),
+            None => {
+                if let Some(doc) = self.document.as_ref().filter(|_| self.active_tab().is_none()) {
+                    doc.update(cx, |v, _| v.compose.focus_on_open = true);
+                }
             }
-            cx.notify();
         }
+        cx.notify();
     }
 
     fn palette_go(&mut self, go: Go, cx: &mut Context<Self>) {
@@ -579,6 +585,9 @@ impl Shell {
                 }
                 self.project_folded = false;
                 self.select(key, cx);
+                if let Some(doc) = self.document.as_ref().filter(|_| self.active_tab().is_none()) {
+                    doc.update(cx, |v, _| v.compose.focus_on_open = true);
+                }
             }
             Go::Tab(tab) => self.open_tab(tab, cx),
             Go::Do(Command::Sidebar) => {
