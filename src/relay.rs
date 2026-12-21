@@ -1,20 +1,32 @@
 //! A relay connection carries only ordered bytes. No agent session, repository or network listener.
 use base64::{Engine, engine::general_purpose::STANDARD};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use rustix::fs::{Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{self, BufRead, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 
+mod client;
+
 const HELP: &str = "mallee relay serve --stdio
+mallee relay queue <log> <id>     queue raw bytes from stdin
+mallee relay sync <log> --stdio   exchange JSON lines with a relay until caught up
+mallee relay read <log>           read the local committed copy
+Log and event IDs must be 1–128 visible ASCII characters without spaces.
 Experimental. No authentication or encryption. Use synthetic data only.";
 const VERSION: u8 = 2;
 const SCHEMA: i64 = 1;
 const MAX_BODY: usize = 64 * 1024;
 const MAX_FRAME: u64 = 96 * 1024; // base64 plus the JSON envelope, including the newline
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Hello {
+    relay: u8,
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 enum Request {
     Append {
@@ -30,8 +42,8 @@ enum Request {
     },
 }
 
-#[derive(Serialize)]
-#[serde(tag = "op", rename_all = "lowercase")]
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 enum Reply {
     Stored { log: String, id: String, seq: i64 },
     Event { log: String, id: String, seq: i64, body: String },
@@ -46,27 +58,35 @@ fn private(metadata: &std::fs::Metadata, user: u32) -> bool {
     metadata.uid() == user && metadata.mode() & 0o777 == 0o700
 }
 
-fn directory(root: &std::path::Path) -> Result<std::fs::File, String> {
+fn directory(root: &std::path::Path, create: bool) -> io::Result<std::fs::File> {
     if !root.is_absolute() {
-        return Err("set an absolute XDG_DATA_HOME or HOME for the relay".into());
+        return Err(io::Error::other("set an absolute XDG_DATA_HOME or HOME for the relay"));
     }
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(root).map_err(|e| e.to_string())?;
+    if create {
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(root)?;
+    }
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let user = rustix::process::geteuid().as_raw();
-    let parent = std::fs::File::from(rustix::fs::open(root, flags, Mode::empty()).map_err(|e| e.to_string())?);
-    let metadata = parent.metadata().map_err(|e| e.to_string())?;
+    let parent = std::fs::File::from(rustix::fs::open(root, flags, Mode::empty())?);
+    let metadata = parent.metadata()?;
     if metadata.uid() != user || metadata.mode() & 0o022 != 0 {
-        return Err(format!("{} must be owned by the relay user and writable only by that user", root.display()));
+        return Err(io::Error::other(format!(
+            "{} must be owned by the relay user and writable only by that user",
+            root.display()
+        )));
     }
-    if let Err(e) = rustix::fs::mkdirat(&parent, "relay", Mode::from_raw_mode(0o700))
+    if create
+        && let Err(e) = rustix::fs::mkdirat(&parent, "relay", Mode::from_raw_mode(0o700))
         && e != rustix::io::Errno::EXIST
     {
-        return Err(e.to_string());
+        return Err(e.into());
     }
-    let init =
-        std::fs::File::from(rustix::fs::openat(&parent, "relay", flags, Mode::empty()).map_err(|e| e.to_string())?);
-    if !private(&init.metadata().map_err(|e| e.to_string())?, user) {
-        return Err(format!("{} must be owned by the relay user with mode 0700", root.join("relay").display()));
+    let init = std::fs::File::from(rustix::fs::openat(&parent, "relay", flags, Mode::empty())?);
+    if !private(&init.metadata()?, user) {
+        return Err(io::Error::other(format!(
+            "{} must be owned by the relay user with mode 0700",
+            root.join("relay").display()
+        )));
     }
     Ok(init)
 }
@@ -79,8 +99,8 @@ fn require_wal(db: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-fn open(root: &std::path::Path, name: &str) -> Result<Connection, String> {
-    let init = directory(root)?;
+fn open(root: &std::path::Path, name: &str, schema: &str) -> Result<Connection, String> {
+    let init = directory(root, true).map_err(|e| e.to_string())?;
     // Concurrent first opens can fail the switch to WAL without waiting for SQLite's busy timeout.
     init.lock().map_err(|e| e.to_string())?;
     let mut db = crate::notes::connect_database(&root.join("relay"), name)?;
@@ -107,6 +127,7 @@ fn open(root: &std::path::Path, name: &str) -> Result<Connection, String> {
             );",
         )
         .map_err(|e| e.to_string())?;
+        tx.execute_batch(schema).map_err(|e| e.to_string())?;
         tx.pragma_update(None, "user_version", SCHEMA).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
     }
@@ -136,6 +157,12 @@ fn checkpoint(db: &Connection, log: &str, seq: i64) -> rusqlite::Result<Option<S
 /// The write lock covers lookup and sequence assignment. Only a committed event gets a receipt.
 fn append(db: &mut Connection, log: &str, id: &str, body: &[u8]) -> rusqlite::Result<Option<i64>> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let seq = record(&tx, log, id, body)?;
+    tx.commit()?;
+    Ok(seq)
+}
+
+fn record(tx: &Transaction<'_>, log: &str, id: &str, body: &[u8]) -> rusqlite::Result<Option<i64>> {
     let prior = tx
         .query_row("SELECT seq, body = ?3 FROM events WHERE log = ?1 AND id = ?2", params![log, id, body], |r| {
             Ok((r.get(0)?, r.get::<_, bool>(1)?))
@@ -144,9 +171,9 @@ fn append(db: &mut Connection, log: &str, id: &str, body: &[u8]) -> rusqlite::Re
     if let Some((seq, same)) = prior {
         return Ok(same.then_some(seq));
     }
-    let seq = head(&tx, log)? + 1;
+    let seq = head(tx, log)? + 1;
     // A restored relay can reuse a sequence, even with the same last event but a different prefix.
-    let previous = checkpoint(&tx, log, seq - 1)?.unwrap_or_default();
+    let previous = checkpoint(tx, log, seq - 1)?.unwrap_or_default();
     let mut hash = Sha256::new();
     hash.update(b"mallee-relay-checkpoint-v1\0");
     for field in [log, &previous, id] {
@@ -159,7 +186,6 @@ fn append(db: &mut Connection, log: &str, id: &str, body: &[u8]) -> rusqlite::Re
         "INSERT INTO events(log, seq, id, body, digest) VALUES (?1, ?2, ?3, ?4, ?5)",
         params![log, seq, id, body, digest],
     )?;
-    tx.commit()?;
     Ok(Some(seq))
 }
 
@@ -221,7 +247,7 @@ fn replay(
 }
 
 fn serve(db: &mut Connection, input: &mut impl BufRead, out: &mut impl Write) -> Result<(), String> {
-    send(out, &serde_json::json!({"relay": VERSION}))?;
+    send(out, &Hello { relay: VERSION })?;
     while let Some(bytes) = line(input)? {
         let reply = match frame(&bytes) {
             Some(Request::Append { log, id, body }) if valid(&log) && valid(&id) => {
@@ -253,8 +279,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["serve", "--stdio"] => {
-            serve(&mut open(&crate::data_dir(), "relay.db")?, &mut io::stdin().lock(), &mut io::stdout().lock())
+            serve(&mut open(&crate::data_dir(), "relay.db", "")?, &mut io::stdin().lock(), &mut io::stdout().lock())
         }
+        ["queue" | "sync" | "read", log, ..] if !valid(log) => Err(format!("invalid relay log ID\n{HELP}")),
+        ["queue", _, id] if !valid(id) => Err(format!("invalid relay event ID\n{HELP}")),
+        ["queue", log, id] => client::queue(log, id, io::stdin().lock()),
+        ["sync", log, "--stdio"] => client::sync(log, &mut io::stdin().lock(), &mut io::stdout().lock()),
+        ["read", log] => client::read(log, &mut io::stdout().lock()),
         _ => Err(HELP.into()),
     }
 }
@@ -273,7 +304,7 @@ mod tests {
     #[test]
     fn private_mode_alone_cannot_authorize_another_owners_directory() {
         let d = tempfile::tempdir().unwrap();
-        let m = directory(d.path()).unwrap().metadata().unwrap();
+        let m = directory(d.path(), true).unwrap().metadata().unwrap();
         assert!(private(&m, m.uid()));
         assert!(!private(&m, m.uid().wrapping_add(1)));
     }

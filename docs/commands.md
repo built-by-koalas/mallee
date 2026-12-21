@@ -172,6 +172,48 @@ checkpoint as lowercase hex (empty at the start), the event ID and the raw body,
 order with one zero byte between fields. This detects accidental changes to the log prefix.
 It cannot authenticate the relay.
 
+### Offline clients
+
+Each machine keeps a separate `client.db` beside `relay.db`. A first read of a missing copy
+returns an empty log without creating a database. Use a distinct log ID for each stream across
+relays. The caller supplies a stable, unique ID for each post. The CLI reserves `-h` and
+`--help` for help.
+
+| Command | Does |
+| --- | --- |
+| `mallee relay queue <log> <id>` | Read raw bytes from stdin and save them locally, even when offline. Reuse the same ID only to retry the same bytes. |
+| `mallee relay sync <log> --stdio` | Connect stdin to the relay's stdout and stdout to its stdin. Catch up, send queued events in order, then exit. Run it again on reconnect. |
+| `mallee relay read <log>` | Read the committed local copy offline as `event` and `end` lines. Pending posts have no sequence yet. |
+
+Sync checks the greeting before sending. It removes a queued post in the same transaction
+that saves its matching replay. It commits at most 64 replay events together, without
+holding a database lock while waiting for the next frame. After an interruption, resume at the last
+contiguous local sequence. If a concurrent sync advances the local copy, verify its new
+checkpoint before publishing the next draft. A gap, different history or shorter relay log
+stops sync. Keep the database and check the relay before retrying.
+If a peer has committed the same ID with different bytes, sync saves the relay's copy,
+retains the draft and reports the log and ID. Later sends stay behind that draft in FIFO
+order. Sync still fetches new events before reporting the conflict, so offline reads show
+the committed history. There is no discard command. Use fresh random event IDs.
+
+Try both ends locally in a disposable data directory. The pipe carries replies and the
+FIFO carries requests. For SSH, replace the command before `<"$d/requests"` with
+`ssh -T host mallee relay serve --stdio` on a private test host. That host uses its own
+data directory. Set a scratch `XDG_DATA_HOME` in the remote command to isolate it too.
+
+```sh
+(
+  set -eu
+  d=$(mktemp -d)
+  trap 'rm -rf "${d:?}"' EXIT
+  export XDG_DATA_HOME="$d"
+  mkfifo "$d/requests"
+  printf demo | mallee relay queue sample first
+  mallee relay serve --stdio <"$d/requests" | mallee relay sync sample --stdio >"$d/requests"
+  mallee relay read sample
+)
+```
+
 ## Settings
 
 | Command | Does |
