@@ -225,6 +225,31 @@ fn changes_lists_uncommitted_edits_above_the_branch_and_the_status_bar_sums_both
     assert_eq!(opened.try_recv().unwrap(), Tab::Uncommitted(file));
     click(cx, "panel-row-4");
     assert_eq!(opened.try_recv().unwrap(), Tab::Diff(checkout.canonicalize().unwrap().join("src/store.rs")));
+    // Enter opens the first file, not the count line above it, filtered or not.
+    click(cx, "panel-filter");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(opened.try_recv().unwrap(), Tab::Uncommitted(checkout.canonicalize().unwrap().join("src/notes.rs")));
+    cx.simulate_input("store");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(opened.try_recv().unwrap(), Tab::Diff(checkout.canonicalize().unwrap().join("src/store.rs")));
+    cx.simulate_keystrokes("escape");
+    // A rename the checkout's totals do not show is still read on the next poll.
+    let same = shell.read_with(cx, |s, _| s.tree.clone());
+    fs::rename(checkout.join("src/draft.rs"), checkout.join("src/plan.rs")).unwrap();
+    assert_eq!(checkout_status(repo.to_str().unwrap(), checkout.to_str().unwrap()), same);
+    shell.update(cx, |s, cx| s.set_tree(same.clone(), cx));
+    cx.run_until_parked();
+    panel.read_with(cx, |p, _| assert_eq!(changed(p)[2], "Uncommitted src/plan.rs +3 −0"));
+    // A folder closed while such a read runs stays closed.
+    click(cx, "panel-Files");
+    click(cx, "panel-row-0");
+    panel.read_with(cx, |p, _| assert_eq!(p.visible.len(), 4));
+    shell.update(cx, |s, cx| s.set_tree(same, cx));
+    panel.update(cx, |p, cx| p.toggle("src".into(), cx));
+    cx.run_until_parked();
+    panel.read_with(cx, |p, _| assert_eq!(p.visible.len(), 1));
+    click(cx, "panel-Changes");
+    fs::rename(checkout.join("src/plan.rs"), checkout.join("src/draft.rs")).unwrap();
     // The shell's next read of the checkout reads Changes again, and the two still agree.
     fs::remove_file(checkout.join("src/draft.rs")).unwrap();
     let tree = checkout_status(repo.to_str().unwrap(), checkout.to_str().unwrap());
@@ -232,5 +257,39 @@ fn changes_lists_uncommitted_edits_above_the_branch_and_the_status_bar_sums_both
     cx.run_until_parked();
     panel.read_with(cx, |p, _| assert_eq!(changed(p).len(), 4));
     assert_eq!(agree(cx), (4, 2));
+    fs::remove_dir_all(top).unwrap();
+}
+
+#[test]
+fn files_marks_an_uncommitted_edit_over_the_branchs_change() {
+    let top = std::env::temp_dir().join(format!("mallee-panel-marks-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&top);
+    fs::create_dir(&top).unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git").args(["-c", "user.name=Test", "-c", "user.email=test@example.invalid"])
+            .args(args).current_dir(&top).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "-qb", "main", "notes"]);
+    fs::write(top.join("notes/back.rs"), "old\n").unwrap();
+    git(&["-C", "notes", "add", "."]);
+    git(&["-C", "notes", "commit", "-qm", "first"]);
+    git(&["-C", "notes", "worktree", "add", "-qb", "save", "../notes.save"]);
+    let checkout = top.join("notes.save");
+    fs::remove_file(checkout.join("back.rs")).unwrap();
+    fs::write(checkout.join("kept.rs"), "1\n").unwrap();
+    fs::write(checkout.join("gone.rs"), "2\n").unwrap();
+    git(&["-C", "notes.save", "add", "-A"]);
+    git(&["-C", "notes.save", "commit", "-qm", "save"]);
+    fs::write(checkout.join("back.rs"), "new\n").unwrap();
+    fs::write(checkout.join("kept.rs"), "1\n2\n").unwrap();
+    fs::remove_file(checkout.join("gone.rs")).unwrap();
+    let tree = checkout_status(top.join("notes").to_str().unwrap(), checkout.to_str().unwrap()).unwrap();
+    let marks = model::read(&tree, Section::Files, &HashSet::new(), false).unwrap().marks;
+    let mark = |path: &str| marks.get(Path::new(path)).copied();
+    assert_eq!(mark("back.rs"), Some(Change::Added));
+    assert_eq!(mark("gone.rs"), Some(Change::Deleted));
+    // Added by the branch and edited again: still a new file.
+    assert_eq!(mark("kept.rs"), Some(Change::Added));
     fs::remove_dir_all(top).unwrap();
 }

@@ -51,9 +51,7 @@ impl Panel {
         let mut row = div().id(("panel-row", i)).debug_selector(move || format!("panel-row-{i}"))
             .flex().items_center().w_full().h(px(26.)).px(px(12.)).gap(px(7.)).whitespace_nowrap().overflow_hidden()
             .aria_label(entry.description()).when(active, |d| d.bg(t.sel));
-        let still = matches!(entry, Entry::Finding { file, .. } if file.is_empty())
-            || matches!(entry, Entry::Heading { .. } | Entry::Gate { .. } | Entry::Count(_));
-        if !still {
+        if !entry.still() {
             let target = entry.clone();
             row = row.role(Role::Button).focusable().tab_stop(true).focus_visible(move |s| s.bg(focus))
                 .cursor_pointer().hover(move |s| s.bg(hover)).on_click(cx.listener(move |panel, _, _, cx| {

@@ -73,11 +73,13 @@ impl Panel {
         }
     }
 
-    /// Files and Changes read again when the checkout or its status changed. Review and Notes change
-    /// without either (an agent resolves a finding, writes a note), so they read on every poll.
+    /// Files and Changes read again when the checkout or its status changed, and on every poll while there
+    /// are uncommitted edits: the status only counts them. Review and Notes change without either (an agent
+    /// resolves a finding, writes a note), so they read on every poll.
     pub(super) fn sync(&mut self, tree: Option<&Worktree>, checkout: String, cx: &mut Context<Self>) {
         if self.tree.as_ref() == tree && self.checkout == checkout {
-            if matches!(self.section, Section::Review | Section::Notes) && self.read.is_none() {
+            let dirty = tree.is_some_and(|t| t.dirty);
+            if (dirty || matches!(self.section, Section::Review | Section::Notes)) && self.read.is_none() {
                 self.refresh(cx);
             }
             return;
@@ -145,9 +147,13 @@ impl Panel {
         if self.expanded.remove(&folder) {
             self.entries.drain(at + 1..model::folder_end(&self.entries, at));
             self.visible = model::filter(&self.entries, &self.query);
-            return cx.notify();
+            // A read under way began with the folder open.
+            return if self.read.is_some() { self.refresh(cx) } else { cx.notify() };
         }
         self.expanded.insert(folder.clone());
+        if self.read.is_some() {
+            return self.refresh(cx);
+        }
         let Some(tree) = self.tree.clone() else { return };
         let (dir, expanded, marks) = (folder.clone(), self.expanded.clone(), self.marks.clone());
         let read = cx.background_spawn(async move { model::tree_rows(Path::new(&tree.path), &dir, &expanded, &marks) });
@@ -201,7 +207,7 @@ impl Panel {
                 self.edited(window, cx);
             }
             "enter" => {
-                if !e.is_held && let Some(i) = self.visible.first() {
+                if !e.is_held && let Some(i) = self.visible.iter().find(|&&i| !self.entries[i].still()) {
                     self.open(self.entries[*i].clone(), cx);
                 }
             }

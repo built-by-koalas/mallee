@@ -68,6 +68,12 @@ impl Entry {
         }
     }
 
+    /// A row that only says something: a click or Enter does nothing on it.
+    pub fn still(&self) -> bool {
+        matches!(self, Self::Finding { file, .. } if file.is_empty())
+            || matches!(self, Self::Heading { .. } | Self::Gate { .. } | Self::Count(_))
+    }
+
     /// The tab a click opens, its paths under the checkout at `root`. None for a folder or a general finding.
     pub fn tab(&self, root: &Path) -> Option<Tab> {
         match self {
@@ -161,13 +167,16 @@ pub(super) fn read(
     match section {
         Section::Files => {
             let mut marks = HashMap::new();
-            // A file the branch added stays added while it is edited again.
             let edits = alone::checkout_edits(root).unwrap_or_default();
             for change in alone::checkout_changes(tree).unwrap_or_default().into_iter().chain(edits) {
                 for dir in change.path.ancestors().skip(1) {
                     marks.insert(dir.to_owned(), Change::Modified);
                 }
-                marks.entry(change.path).or_insert(change.kind);
+                // The later edit says what the file is now, but one the branch added stays added while edited.
+                let mark = marks.entry(change.path).or_insert(change.kind);
+                if change.kind != Change::Modified {
+                    *mark = change.kind;
+                }
             }
             let entries = if searching {
                 let mut files = alone::checkout_files(root)?;
