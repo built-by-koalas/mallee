@@ -3,7 +3,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{env, fs, io::{self, Error, Write}, os::unix::fs::PermissionsExt, path::Path, process::Command};
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+use mallee::VERSION;
 
 #[derive(Deserialize)]
 struct Release { tag_name: String, assets: Vec<Asset> }

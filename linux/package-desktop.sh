@@ -1,0 +1,100 @@
+#!/bin/sh
+# Package the desktop app beside linux/package.sh's CLI packages. Run on a Debian
+# build host for the requested architecture with the glibc build of the app.
+set -eu
+version=${1:?usage: linux/package-desktop.sh VERSION MALLEE_DESKTOP OUTPUT}
+app=$(realpath "${2:?path to mallee-desktop}")
+mkdir -p "${3:?output directory}"
+out=$(realpath "$3")
+arch=$(uname -m)
+case "$arch" in
+    x86_64) deb=amd64 ;;
+    aarch64) deb=arm64 ;;
+    *) echo "Unsupported Linux architecture $arch" >&2; exit 1 ;;
+esac
+printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'
+machine() { objdump -f "$1" | awk '/^architecture:/ { print $2 }'; }
+host=$(machine /bin/sh)
+test -n "$host"
+test -x "$app" && test "$(machine "$app")" = "$host" || {
+    echo "Expected a Linux $arch executable at $app" >&2
+    exit 1
+}
+test "$("$app" --version)" = "mallee-desktop $version" || {
+    echo "Expected mallee-desktop $version at $app" >&2
+    exit 1
+}
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+usr="$tmp/root/usr"
+root=$(cd "$(dirname "$0")/.." && pwd)
+install -Dm755 "$app" "$usr/bin/mallee-desktop"
+install -Dm644 "$root/linux/mallee-desktop.desktop" "$usr/share/applications/mallee-desktop.desktop"
+install -Dm644 "$root/linux/mallee-desktop.png" "$usr/share/icons/hicolor/256x256/apps/mallee-desktop.png"
+install -Dm644 "$root/LICENSE" "$usr/share/doc/mallee-desktop/copyright"
+install -Dm644 "$root/src/notes_vendor/LICENSES.txt" "$usr/share/doc/mallee-desktop/NOTES-LICENSES.txt"
+
+cd "$tmp"
+# The libraries it links, plus the ones gpui opens at run time: Wayland, and EGL for OpenGL when
+# there is no Vulkan. Vulkan and a driver for it are recommended: gpui draws with them when present.
+mkdir debian && touch debian/control
+linked=$(dpkg-shlibdeps -O root/usr/bin/mallee-desktop 2>/dev/null | sed 's/^shlibs:Depends=//')
+runtime="libwayland-client0, libegl1"
+mkdir -p root/DEBIAN
+cat >root/DEBIAN/control <<DEB
+Package: mallee-desktop
+Version: $version
+Architecture: $deb
+Maintainer: Mallee
+Homepage: https://github.com/built-by-koalas/mallee
+Section: devel
+Priority: optional
+Depends: mallee (= $version), $linked, $runtime
+Recommends: libvulkan1, mesa-vulkan-drivers | vulkan-icd, fonts-dejavu-core, hicolor-icon-theme
+Description: Mallee desktop, a window for your coding agents' threads
+DEB
+name=mallee-desktop-linux-$arch
+dpkg-deb --root-owner-group --build root "$out/$name.deb"
+
+cat >mallee-desktop.spec <<SPEC
+Name: mallee-desktop
+Version: $version
+Release: 1
+Summary: Desktop window for coding agents' threads
+License: MIT
+URL: https://github.com/built-by-koalas/mallee
+Requires: mallee = $version, libwayland-client, mesa-libEGL
+Recommends: vulkan-loader, mesa-vulkan-drivers, dejavu-sans-mono-fonts, hicolor-icon-theme
+%description
+Mallee desktop, a window for your coding agents' threads.
+%install
+cp -a "$tmp/root/usr" "%{buildroot}/"
+%files
+/usr/bin/mallee-desktop
+/usr/share/applications/mallee-desktop.desktop
+/usr/share/icons/hicolor/256x256/apps/mallee-desktop.png
+%dir /usr/share/doc/mallee-desktop
+%license /usr/share/doc/mallee-desktop/copyright
+%license /usr/share/doc/mallee-desktop/NOTES-LICENSES.txt
+SPEC
+rpmbuild --define "_topdir $tmp/rpmbuild" --define "_build_id_links none" --define "__os_install_post %{nil}" --define "_buildhost localhost" -bb mallee-desktop.spec
+cp "rpmbuild/RPMS/$arch/mallee-desktop-$version-1.$arch.rpm" "$out/$name.rpm"
+# Both packages hold the launcher, the icon and the executable built here.
+dpkg-deb -c "$out/$name.deb" > deb.list
+rpm -qpl "$out/$name.rpm" > rpm.list
+for file in /usr/bin/mallee-desktop /usr/share/applications/mallee-desktop.desktop /usr/share/icons/hicolor/256x256/apps/mallee-desktop.png; do
+    grep -q " \.$file\$" deb.list && grep -qx "$file" rpm.list || {
+        echo "Missing $file in a package" >&2
+        exit 1
+    }
+done
+dpkg-deb -x "$out/$name.deb" deb
+cmp "$app" deb/usr/bin/mallee-desktop
+rpm2cpio "$out/$name.rpm" > package.cpio
+cpio -i --to-stdout ./usr/bin/mallee-desktop < package.cpio > rpm-app
+cmp "$app" rpm-app
+if command -v desktop-file-validate >/dev/null; then desktop-file-validate deb/usr/share/applications/mallee-desktop.desktop; fi
+cd "$out"
+for asset in "$name.deb" "$name.rpm"; do
+    sha256sum "$asset" > "$asset.sha256"
+done

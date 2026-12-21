@@ -65,6 +65,9 @@ pub fn fits(query: &str, text: &str) -> bool {
     query.to_lowercase().split_whitespace().all(|w| text.contains(w))
 }
 
+/// mallee's release version, shared by every app built on this crate.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 pub(crate) fn data_dir() -> std::path::PathBuf {
     use std::path::PathBuf;
     let data = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()).map(PathBuf::from)

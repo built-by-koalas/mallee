@@ -1,7 +1,7 @@
 use super::*;
 use gpui::{TestAppContext, size};
 use mallee::tmux;
-use std::{env, process::Command, thread, time::Instant};
+use std::{cell::Cell, env, process::Command, rc::Rc, thread, time::Instant};
 
 #[test]
 fn maps_control_keys_navigation_and_unicode() {
@@ -78,6 +78,29 @@ fn input_and_resize_only_reach_the_original_shell() {
         cx.run_until_parked();
         view.read_with(cx, |v, _| v.rows.iter().any(|row| row.text == "987"))
     });
+    // Off macOS a shell keeps ctrl-w and ctrl-q: neither closes the tab nor quits.
+    let window_keys = Rc::new(Cell::new(0));
+    cx.update(|_, cx| {
+        cx.bind_keys(crate::bindings(false));
+        let n = window_keys.clone();
+        cx.on_action(move |_: &crate::Close, _| n.set(n.get() + 1));
+        let n = window_keys.clone();
+        cx.on_action(move |_: &crate::Quit, _| n.set(n.get() + 1));
+    });
+    cx.simulate_keystrokes("ctrl-q e c h o space a b ctrl-w x y enter");
+    until(|| {
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| v.rows.iter().any(|row| row.text == "xy"))
+    });
+    assert_eq!(window_keys.get(), 0);
+    if !cfg!(target_os = "macos") {
+        cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("echo pas''ted".into())));
+        cx.simulate_keystrokes("ctrl-shift-v enter");
+        until(|| {
+            cx.run_until_parked();
+            view.read_with(cx, |v, _| v.rows.iter().any(|row| row.text == "pasted"))
+        });
+    }
     tmux::run(&["respawn-pane", "-k", "-t", id, "cat"]).unwrap();
     cx.simulate_keystrokes("w r o n g enter");
     until(|| {
@@ -86,4 +109,7 @@ fn input_and_resize_only_reach_the_original_shell() {
     });
     assert!(!tmux::run(&["capture-pane", "-p", "-t", id]).unwrap().contains("wrong"));
     assert_eq!(tmux::run(&["display", "-p", "-t", id, "#{pane_dead}"]).unwrap(), "0\n");
+    // A terminal that no longer takes input leaves ctrl-w to the window.
+    cx.simulate_keystrokes("ctrl-w");
+    assert_eq!(window_keys.get(), 1);
 }

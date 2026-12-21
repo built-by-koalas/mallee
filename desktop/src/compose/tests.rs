@@ -177,7 +177,7 @@ fn keyboard_to_private_agent() {
     assert!(received("tests").is_empty());
     assert_eq!(received("parent"), b"hi\rab\rreview\r");
     doc.read_with(cx, |v, _| assert_eq!(v.compose.draft.buf.text, "unfinished"));
-    cx.simulate_keystrokes("tab cmd-a backspace");
+    cx.simulate_keystrokes("tab secondary-a backspace");
 
     show(parent, "asks");
     tick(cx);
@@ -494,7 +494,7 @@ fn editing_a_long_draft_keeps_the_caret_in_view() {
     tick(cx);
     let top = |cx: &mut VisualTestContext| doc.read_with(cx, |v, _| v.list.logical_scroll_top());
     assert!(top(cx).offset_in_item > px(1000.));
-    cx.simulate_keystrokes("cmd-a left");
+    cx.simulate_keystrokes("secondary-a left");
     tick(cx);
     assert!(top(cx).offset_in_item < px(40.), "{:?}", top(cx));
     cx.simulate_input("x");
