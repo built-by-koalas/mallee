@@ -577,7 +577,7 @@ impl Shell {
                 agent: t.head.agent.clone(),
                 state,
                 place,
-                host: t.remote.as_ref().map_or(crate::bars::this_host(), |r| r.host()).to_owned(),
+                host: t.remote.as_ref().map_or(mallee::places::this_host(), |r| r.host()).to_owned(),
                 said: t.head.said.clone(),
                 at: t.head.conv.active,
                 key,
