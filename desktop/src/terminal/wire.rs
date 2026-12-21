@@ -12,6 +12,8 @@ pub(crate) struct Terminals {
     views: Vec<Entity<TerminalView>>,
     shown: Option<usize>,
     split: bool,
+    #[cfg(all(debug_assertions, feature = "proof"))]
+    proof: bool,
 }
 
 impl Shell {
@@ -142,5 +144,84 @@ impl Shell {
                 .child(rule.h(px(1.)).child(grip.w(px(28.)).h(px(5.))))
                 .child(terminal)
         }
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "proof"))]
+impl Shell {
+    /// `MALLEE_DESKTOP_OPEN`: shell, split, jobs or job:<name>. Saves `MALLEE_DESKTOP_SHOT` once the screen settles.
+    /// With `MALLEE_DESKTOP_FRAMES=<dir>` it types `ls` and `cargo --version` into the shell and saves a frame every 100 ms.
+    pub(crate) fn proof_terminal(&mut self, cx: &mut Context<Self>) -> bool {
+        let Ok(open) = std::env::var("MALLEE_DESKTOP_OPEN") else { return false };
+        if std::mem::replace(&mut self.terminals.proof, true) {
+            return true;
+        }
+        let shot = std::env::var_os("MALLEE_DESKTOP_SHOT").unwrap();
+        let frames = std::env::var_os("MALLEE_DESKTOP_FRAMES").map(std::path::PathBuf::from);
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let wait = |ms| executor.timer(std::time::Duration::from_millis(ms));
+            wait(2500).await;
+            this.update(cx, |s, cx| match open.as_str() {
+                "jobs" => {
+                    if let Some(j) = &s.job_list {
+                        j.update(cx, |j, cx| {
+                            j.open = true;
+                            cx.notify()
+                        })
+                    }
+                }
+                name => {
+                    let job = name.strip_prefix("job:").and_then(|n| {
+                        s.job_list.as_ref()?.read(cx).rows.iter().find(|j| j.job.run.name == n).cloned()
+                    });
+                    s.open_terminal(job, cx);
+                    s.terminals.split = name == "split" || name.starts_with("job:");
+                    s.sync_terminals(cx);
+                }
+            })
+            .ok();
+            wait(2000).await;
+            let window = cx.update(|cx| cx.windows()[0]);
+            let save = |cx: &mut gpui::AsyncApp, path: &std::path::Path| {
+                window
+                    .update(cx, |_, w, cx| {
+                        w.draw(cx).clear(cx);
+                        w.render_to_image().expect("render").save(path).expect("save");
+                    })
+                    .ok();
+            };
+            if let Some(dir) = frames {
+                let mut n = 0;
+                let mut frame = |cx: &mut gpui::AsyncApp| {
+                    save(cx, &dir.join(format!("frame-{n:04}.png")));
+                    n += 1;
+                };
+                for _ in 0..5 {
+                    frame(cx);
+                    wait(100).await;
+                }
+                let lines: [&[&str]; 2] = [
+                    &["l", "s", "enter"],
+                    &["c", "a", "r", "g", "o", "space", "-", "-", "v", "e", "r", "s", "i", "o", "n", "enter"],
+                ];
+                for line in lines {
+                    for key in line {
+                        let Ok(stroke) = gpui::Keystroke::parse(key) else { continue };
+                        window.update(cx, |_, w, cx| w.dispatch_keystroke(stroke, cx)).ok();
+                        wait(100).await;
+                        frame(cx);
+                    }
+                    for _ in 0..20 {
+                        wait(100).await;
+                        frame(cx);
+                    }
+                }
+            }
+            save(cx, std::path::Path::new(&shot));
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+        true
     }
 }

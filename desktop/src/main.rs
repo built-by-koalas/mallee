@@ -330,6 +330,9 @@ impl Shell {
                     panel.update(cx, |p, cx| p.proof_section(&section, cx));
                 }
             }
+            if self.proof_terminal(cx) {
+                return cx.notify();
+            }
             // ponytail: polls until the thread and the panel have read, fine for a one-shot proof.
             let (doc, panel) = (self.document.clone(), self.panel.clone());
             cx.spawn(async move |_, cx| {
