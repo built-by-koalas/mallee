@@ -2,6 +2,8 @@
 
 use std::{collections::HashMap, path::Path, sync::Arc};
 
+pub use mallee_branches::stack::Layer;
+
 pub const HELP: &str = "mallee stack [show]                 list branches and their parents, base first
 mallee stack [show] --json          the current stack's layers in command order
 mallee stack new <name> [--insert] [--worktree]

@@ -1,5 +1,6 @@
 //! A project can live at a different path on each machine. mallee-machines keeps the SSH targets.
-use mallee_machines::{Error, Failure, Machine, Store};
+pub use mallee_machines::{Examined, Machine, Reach, ReachState};
+use mallee_machines::{Error, Failure, Store};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -168,6 +169,109 @@ pub(crate) fn why_offline(m: &Machine, e: &Error) -> Option<String> {
     offline(&m.name, &m.ssh).filter(|_| lost && target(&m.name).is_ok()).map(String::from)
 }
 
+fn seen_file() -> PathBuf {
+    mallee_machines::run::mallee_home().with_file_name("mallee").join("machine-seen.json")
+}
+
+pub fn seen_all() -> BTreeMap<String, u64> {
+    std::fs::read(seen_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+pub fn last_seen(name: &str) -> Option<u64> {
+    seen_all().get(name).copied()
+}
+
+pub fn record_seen(name: &str, epoch: u64) {
+    let mut all = seen_all();
+    all.insert(name.to_string(), epoch);
+    let path = seen_file();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    if let Ok(bytes) = serde_json::to_vec_pretty(&all)
+        && std::fs::write(&tmp, bytes).is_ok()
+    {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
+pub fn list() -> Result<Vec<Machine>, String> {
+    Store::mallee().all()
+}
+
+pub fn remove(name: &str) -> Result<(), String> {
+    Store::mallee().remove(name)
+}
+
+/// Default machine name from an SSH target (`dev@lab` -> `lab`, `box` -> `box`).
+pub fn default_name(ssh: &str) -> String {
+    let host = ssh.trim().rsplit_once('@').map_or(ssh.trim(), |(_, h)| h);
+    let host = host.trim_start_matches('[').split(']').next().unwrap_or(host);
+    let host = host.split(':').next().unwrap_or(host);
+    host.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')).collect()
+}
+
+pub fn validate_name(name: &str) -> Result<(), String> {
+    if name == "local" || name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) {
+        return Err("Choose a machine name using letters, digits, dots, - or _".into());
+    }
+    Ok(())
+}
+
+pub fn validate_ssh(ssh: &str) -> Result<(), String> {
+    if ssh.is_empty() || ssh.starts_with('-') || !ssh.bytes().all(|b| b.is_ascii_alphanumeric() || b"@.-_:[]%".contains(&b)) {
+        return Err("Use an SSH alias or user@host".into());
+    }
+    Ok(())
+}
+
+/// Result of testing an SSH target before saving it.
+#[derive(Debug, Clone)]
+pub struct Probe {
+    pub name: String,
+    pub ssh: String,
+    pub examined: Examined,
+    pub engine: Option<String>,
+    pub has_mallee: bool,
+    pub has_tmux: bool,
+}
+
+/// Probe an SSH target with latency, reach diagnostics, and tool detection.
+pub fn examine(ssh: &str) -> Result<Probe, String> {
+    let ssh = ssh.trim();
+    validate_ssh(ssh)?;
+    let name = default_name(ssh);
+    validate_name(&name)?;
+    let machine = Machine { name: name.clone(), ssh: ssh.to_string(), engine: None };
+    let examined = mallee_machines::reach::examine(
+        &machine,
+        &["mallee", "tmux", "podman", "docker"],
+        None,
+        Some(Duration::from_secs(6)),
+    );
+    let engine = examined
+        .tools
+        .get("podman")
+        .and_then(Clone::clone)
+        .or_else(|| examined.tools.get("docker").and_then(Clone::clone));
+    let has_mallee = examined.tools.get("mallee").is_some_and(Option::is_some);
+    let has_tmux = examined.tools.get("tmux").is_some_and(Option::is_some);
+    Ok(Probe { name, ssh: ssh.to_string(), examined, engine, has_mallee, has_tmux })
+}
+
+/// Save a validated machine into mallee's runtimes store without re-probing.
+pub fn save(name: &str, ssh: &str, engine: Option<String>) -> Result<String, String> {
+    validate_name(name)?;
+    validate_ssh(ssh)?;
+    let store = Store::mallee();
+    if store.all()?.iter().any(|other| other.name == name) {
+        return Err(format!("{name} already exists. Choose another name or check the existing machine"));
+    }
+    store.add(Machine { name: name.into(), ssh: ssh.into(), engine })?;
+    Ok(format!("Connected to {name}"))
+}
+
 fn roots() -> Result<Roots, String> {
     match std::fs::read(file()) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Roots::new()),
@@ -225,21 +329,16 @@ fn query(m: &Machine, line: &str) -> Result<String, String> {
 pub const PATH: &str = r#"export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH""#;
 
 pub fn add(name: &str, ssh: &str) -> Result<String, String> {
-    if name == "local" || name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) {
-        return Err("Choose a machine name using letters, digits, dots, - or _".into());
-    }
-    if ssh.is_empty() || ssh.starts_with('-') || !ssh.bytes().all(|b| b.is_ascii_alphanumeric() || b"@.-_:[]%".contains(&b)) {
-        return Err("Use an SSH alias or user@host".into());
-    }
+    validate_name(name)?;
+    validate_ssh(ssh)?;
     let store = Store::mallee();
     if store.all()?.iter().any(|other| other.name == name) {
         return Err(format!("{name} already exists. Choose another name or check the existing machine"));
     }
-    let mut m = Machine { name: name.into(), ssh: ssh.into(), engine: None };
+    let m = Machine { name: name.into(), ssh: ssh.into(), engine: None };
     let engine = query(&m, &format!("{PATH}; command -v podman || command -v docker || true"))?;
-    m.engine = engine.lines().next().filter(|s| !s.is_empty()).map(str::to_owned);
-    store.add(m)?;
-    Ok(format!("Connected to {name}"))
+    let engine = engine.lines().next().filter(|s| !s.is_empty()).map(str::to_owned);
+    save(name, ssh, engine)
 }
 
 /// A folder on a machine as one shell word, only a leading ~ expanded.
@@ -414,6 +513,59 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let out = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", std::thread::current().name().unwrap()])
             .env("MALLEE_TEST_REACH", "1").env("XDG_CONFIG_HOME", dir.path()).env("HOME", dir.path()).output().unwrap();
+        assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    }
+
+    #[test]
+    fn default_name_strips_user_and_port_and_validation_guards_names() {
+        assert_eq!(default_name("dev@lab"), "lab");
+        assert_eq!(default_name("fedora"), "fedora");
+        assert_eq!(default_name("me@box.local:2222"), "box.local");
+        assert_eq!(default_name("dev@[10.0.0.5]:22"), "10.0.0.5");
+        assert!(validate_name("local").is_err());
+        assert!(validate_name("lab-1").is_ok());
+        assert!(validate_ssh("-oProxyCommand=x").is_err());
+        assert!(validate_ssh("dev@lab").is_ok());
+    }
+
+    #[test]
+    fn probe_save_list_seen_and_remove_work_with_a_fake_ssh_and_private_config() {
+        use std::os::unix::fs::PermissionsExt;
+        if std::env::var_os("MALLEE_TEST_MACHINE_ISOLATED").is_some() {
+            let p = examine("dev@lab").unwrap();
+            assert_eq!(p.name, "lab");
+            assert_eq!(p.examined.reach.state, ReachState::Ok);
+            assert!(p.has_mallee && p.has_tmux);
+            assert_eq!(p.engine.as_deref(), Some("/usr/bin/podman"));
+            assert_eq!(save(&p.name, &p.ssh, p.engine.clone()).unwrap(), "Connected to lab");
+            assert!(save(&p.name, &p.ssh, None).is_err());
+            assert_eq!(list().unwrap().len(), 1);
+            assert_eq!(last_seen("lab"), None);
+            record_seen("lab", 1_700_000_000);
+            assert_eq!(last_seen("lab"), Some(1_700_000_000));
+            remove("lab").unwrap();
+            assert!(list().unwrap().is_empty());
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let ssh = bin.join("ssh");
+        std::fs::write(
+            &ssh,
+            "#!/bin/sh\necho 'Linux 6.8'\necho '@@tool mallee /usr/local/bin/mallee'\necho '@@tool tmux /usr/bin/tmux'\necho '@@tool podman /usr/bin/podman'\necho '@@tool docker '\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env("MALLEE_TEST_MACHINE_ISOLATED", "1")
+            .env("XDG_CONFIG_HOME", dir.path().join("config"))
+            .env("HOME", dir.path())
+            .env("PATH", path)
+            .output()
+            .unwrap();
         assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     }
 }

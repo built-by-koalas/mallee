@@ -360,8 +360,29 @@ pub fn machines(root: &str) -> Vec<places::Machine> {
                 hosts::repo_command(&m.name, &dir, &format!("{guard}; mallee worktrees --json ."))
             });
             std::thread::spawn(move || match request {
-                Ok((host, command)) => machine(&m.name, &m.ssh, hosts::request(&host, &command)),
-                Err(detail) => places::Machine { name: m.name, ssh: m.ssh, detail, ..Default::default() },
+                Ok((host, command)) => {
+                    let started = std::time::Instant::now();
+                    let mut result = machine(&m.name, &m.ssh, hosts::request(&host, &command));
+                    if result.answers == Some(true) {
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_secs();
+                        result.latency_ms = Some(started.elapsed().as_millis() as u64);
+                        result.last_seen = Some(now);
+                        hosts::record_seen(&m.name, now);
+                    } else if result.answers == Some(false) {
+                        result.last_seen = hosts::last_seen(&m.name);
+                    }
+                    result
+                }
+                Err(detail) => places::Machine {
+                    name: m.name.clone(),
+                    ssh: m.ssh,
+                    detail,
+                    last_seen: hosts::last_seen(&m.name),
+                    ..Default::default()
+                },
             })
         })
         .collect();
@@ -568,7 +589,9 @@ fn heard(m: &mut places::Machine, ws: Vec<places::Worktree>) {
     m.answers = Some(true);
     m.detail = if ws.is_empty() { "this repository is not there".into() } else { String::new() };
     m.worktrees = ws.into_iter().map(|w| places::Worktree { machine: m.name.clone(), ..w }).collect();
-    m.last_seen = Some(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs());
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+    m.last_seen = Some(now);
+    hosts::record_seen(&m.name, now);
 }
 
 /// A machine as its stream left it when it ended: why (a line it said that mallee does not read, else
@@ -643,6 +666,33 @@ pub fn ask_new(root: &str, machine: &str, branch: &str, more: &[&str]) -> Result
     let mut words = vec!["worktree", "new", &dir, branch];
     words.extend(more);
     mallee_on(&m, &words).map(|p| p.trim().to_string()).map_err(|(code, e)| why_not(machine, code, &e))
+}
+
+/// Create a new worktree locally or on a remote machine, returning its folder path.
+pub fn create_worktree(spec: &crate::branch::WorktreeSpec) -> Result<String, String> {
+    let branch = spec.branch.trim();
+    if branch.is_empty() {
+        return Err("Enter a branch name".into());
+    }
+    let mut words = vec!["new".into(), spec.checkout.clone(), branch.to_string()];
+    if let Some(from) = spec.from.as_deref().filter(|s| !s.is_empty()) {
+        words.push(from.to_string());
+    }
+    if spec.machine.is_some()
+        && let Some(prefix) = spec.prefix.as_deref().filter(|s| !s.is_empty())
+    {
+        words.push(format!("--prefix={prefix}"));
+    }
+    if let Some(with) = spec.with.as_deref().filter(|s| !s.is_empty()) {
+        words.extend(["--with".into(), with.to_string(), "--say".into(), spec.say.trim().into()]);
+    }
+    match spec.machine.as_deref().filter(|m| !m.is_empty()) {
+        None => run(&words),
+        Some(machine) => {
+            let more: Vec<&str> = words[3..].iter().map(String::as_str).collect();
+            ask_new(&words[1], machine, &words[2], &more)
+        }
+    }
 }
 
 /// Why another machine's mallee did not do it, as said here.
@@ -1430,5 +1480,43 @@ mod tests {
         let w = worktrees_for(&root.to_string_lossy(), None, false);
         assert_eq!((w[1].dirty, w[1].ahead, w[1].added, w[1].deleted), (true, 0, 0, 0));
         let _ = std::fs::remove_dir_all(&top);
+    }
+
+    #[test]
+    fn create_worktree_validates_branch_and_makes_a_sibling_checkout() {
+        if std::env::var_os("MALLEE_TEST_WT_ISOLATED").is_some() {
+            let dir = tempfile::tempdir().unwrap();
+            let repo = dir.path().join("app");
+            std::fs::create_dir(&repo).unwrap();
+            let g = |args: &[&str]| assert!(git(&repo, args).is_some());
+            g(&["init", "-q", "-b", "main"]);
+            g(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
+            assert!(create_worktree(&crate::branch::WorktreeSpec {
+                checkout: repo.to_string_lossy().into_owned(),
+                branch: "  ".into(),
+                ..Default::default()
+            })
+            .is_err());
+            let made = create_worktree(&crate::branch::WorktreeSpec {
+                checkout: repo.to_string_lossy().into_owned(),
+                branch: "fix/login".into(),
+                from: Some("main".into()),
+                ..Default::default()
+            })
+            .unwrap();
+            assert!(std::path::Path::new(&made).is_dir());
+            assert!(made.ends_with("app.fix-login"));
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env("MALLEE_TEST_WT_ISOLATED", "1")
+            .env("XDG_CONFIG_HOME", dir.path().join("config"))
+            .env("HOME", dir.path())
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     }
 }

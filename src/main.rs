@@ -3518,30 +3518,14 @@ impl App {
     fn open_new_wt(&mut self) {
         let selected = self.sidebar_checkout();
         let source = selected.as_deref().map(Path::new).unwrap_or_else(|| self.checkout());
-        let repo = match mallee_branches::Repo::open(source) {
-            Ok(repo) => repo,
-            Err(_) => return self.session.note = "Open a Git repository to create a worktree".into(),
-        };
-        let trees = match repo.worktrees() {
-            Ok(trees) => trees,
+        let ctx = match mallee::branch::new_worktree_context(source) {
+            Ok(ctx) => ctx,
             Err(e) => return self.session.note = e,
         };
-        let mut from = vec![repo.base()];
-        if from[0].is_empty() {
-            from[0] = trees.first().and_then(|w| w.branch.clone()).unwrap_or_else(|| "HEAD".into());
-        }
-        let current = trees.iter().find(|w| w.path == source).and_then(|w| w.branch.as_ref());
-        for branch in current.into_iter().chain(trees.iter().filter_map(|w| w.branch.as_ref())) {
-            if !branch.is_empty() && !from.contains(branch) { from.push(branch.clone()); }
-        }
-        let from_i = current.filter(|_| selected.is_some() || self.opened_in.is_some()).and_then(|b| from.iter().position(|item| item == b)).unwrap_or(0);
-        let names = match mallee::branch::Names::load(&repo) {
-            Ok(names) => names,
-            Err(e) => return self.session.note = e,
-        };
+        let from_i = ctx.current_from.filter(|_| selected.is_some() || self.opened_in.is_some()).unwrap_or(0);
         let mut w = NewWt {
-            root: repo.root.to_string_lossy().into_owned(), checkout: source.to_string_lossy().into_owned(),
-            names, from, from_i, ..Default::default()
+            root: ctx.root, checkout: ctx.checkout,
+            names: ctx.names, from: ctx.from, from_i, ..Default::default()
         };
         w.on.push("Local".into());
         w.on.extend(threads::machines().into_iter().map(|(name, _)| name));
@@ -3606,28 +3590,24 @@ impl App {
             w.row = 0;
             return w.error = "Enter a branch name".into();
         }
-        let from = (w.from_i > 0).then(|| w.from[w.from_i].clone());
-        let on = (w.on_i > 0).then(|| w.on[w.on_i].clone());
-        let mut words = vec!["new".into(), w.checkout.clone(), branch];
-        words.extend(from);
-        if on.is_some() && !w.names.prefix.is_empty() {
-            words.push(format!("--prefix={}", w.names.prefix));
-        }
-        if w.with_i > 0 {
-            let task = if w.shell() { &w.command } else { &w.task };
-            words.extend(["--with".into(), w.with[w.with_i].clone(), "--say".into(), task.text.trim().into()]);
-        }
+        let spec = mallee::branch::WorktreeSpec {
+            checkout: w.checkout.clone(),
+            branch,
+            from: (w.from_i > 0).then(|| w.from[w.from_i].clone()),
+            prefix: (!w.names.prefix.is_empty()).then(|| w.names.prefix.clone()),
+            machine: (w.on_i > 0).then(|| w.on[w.on_i].clone()),
+            with: (w.with_i > 0).then(|| w.with[w.with_i].clone()),
+            say: if w.with_i > 0 {
+                let task = if w.shell() { &w.command } else { &w.task };
+                task.text.trim().to_string()
+            } else {
+                String::new()
+            },
+        };
         w.busy = true;
         let tx = self.session.tx.clone();
         thread::spawn(move || {
-            let result = match on {
-                None => alone::run(&words),
-                Some(machine) => {
-                    let more: Vec<&str> = words[3..].iter().map(String::as_str).collect();
-                    alone::ask_new(&words[1], &machine, &words[2], &more)
-                }
-            };
-            let _ = tx.send(Msg::Worktree(result));
+            let _ = tx.send(Msg::Worktree(alone::create_worktree(&spec)));
         });
     }
 

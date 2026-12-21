@@ -33,6 +33,96 @@ impl Names {
     pub fn exists(&self, name: &str) -> bool { self.existing.contains(name) }
 }
 
+/// Branches offered as "From" when creating a worktree, plus the index of `source`'s current branch.
+pub fn from_branches(repo: &Repo, source: &Path) -> Result<(Vec<String>, Option<usize>), String> {
+    let trees = repo.worktrees()?;
+    let mut from = vec![repo.base()];
+    if from[0].is_empty() {
+        from[0] = trees.first().and_then(|w| w.branch.clone()).unwrap_or_else(|| "HEAD".into());
+    }
+    let current = trees.iter().find(|w| w.path == source).and_then(|w| w.branch.as_ref());
+    for branch in current.into_iter().chain(trees.iter().filter_map(|w| w.branch.as_ref())) {
+        if !branch.is_empty() && !from.contains(branch) {
+            from.push(branch.clone());
+        }
+    }
+    let current_i = current.and_then(|b| from.iter().position(|item| item == b));
+    Ok((from, current_i))
+}
+
+/// Everything the TUI's new-worktree card and the desktop worktree sheet need for a checkout.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NewWorktreeContext {
+    pub root: String,
+    pub checkout: String,
+    pub names: Names,
+    pub from: Vec<String>,
+    pub current_from: Option<usize>,
+}
+
+pub fn new_worktree_context(source: &Path) -> Result<NewWorktreeContext, String> {
+    let repo = Repo::open(source).map_err(|_| "Open a Git repository to create a worktree".to_string())?;
+    let (from, current_from) = from_branches(&repo, source)?;
+    let names = Names::load(&repo)?;
+    Ok(NewWorktreeContext {
+        root: repo.root.to_string_lossy().into_owned(),
+        checkout: source.to_string_lossy().into_owned(),
+        names,
+        from,
+        current_from,
+    })
+}
+
+/// Destination folder preview for a new sibling worktree.
+pub fn destination_path(root: &str, branch: &str, place: Option<&str>) -> String {
+    let name = place.map(str::to_owned).unwrap_or_else(|| crate::alone::worktree_name(branch));
+    format!("{root}.{}", if name.is_empty() { "<branch>" } else { &name })
+}
+
+/// Parameters for creating a worktree locally or on a remote machine.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorktreeSpec {
+    pub checkout: String,
+    pub branch: String,
+    pub from: Option<String>,
+    pub prefix: Option<String>,
+    pub machine: Option<String>,
+    pub with: Option<String>,
+    pub say: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn destination_path_uses_place_or_branch_and_from_branches_lists_base_then_checkouts() {
+        assert_eq!(destination_path("/src/mallee", "fix/login", None), "/src/mallee.fix-login");
+        assert_eq!(destination_path("/src/mallee", "fix/login", Some("bondi")), "/src/mallee.bondi");
+        assert_eq!(destination_path("/src/mallee", "", None), "/src/mallee.<branch>");
+
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("app");
+        let feat = dir.path().join("app.feat");
+        fs::create_dir(&main).unwrap();
+        let git = |at: &Path, args: &[&str]| {
+            let out = Command::new("git")
+                .current_dir(at)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&main, &["init", "-qb", "main"]);
+        git(&main, &["commit", "-q", "--allow-empty", "-m", "start"]);
+        git(&main, &["worktree", "add", "-qb", "feat", feat.to_str().unwrap()]);
+        let ctx = new_worktree_context(&feat).unwrap();
+        assert_eq!(ctx.from, vec!["main", "feat"]);
+        assert_eq!(ctx.current_from, Some(1));
+    }
+}
+
 /// Mallee chooses the folder. Repo::create claims that exact name under the registry lock.
 pub fn next_place(repo: &Repo) -> Result<Option<String>, String> {
     #[derive(serde::Deserialize)]
