@@ -596,7 +596,7 @@ pub fn index_here() -> String {
 
 /// Comments as threads: those on one element of a frame (a mark copied to another frame is another),
 /// in the order each was first said.
-fn threads(comments: &[Comment]) -> Vec<Vec<&Comment>> {
+pub fn threads(comments: &[Comment]) -> Vec<Vec<&Comment>> {
     let mut out: Vec<Vec<&Comment>> = vec![];
     for c in comments {
         match out.iter_mut().find(|t| (&t[0].slug, &t[0].frame, &t[0].mark) == (&c.slug, &c.frame, &c.mark)) {
@@ -861,6 +861,19 @@ mod tests {
         std::fs::remove_file(s.file("home")).unwrap();
         let mut s = Designs::open(d.path()).unwrap();
         assert!(s.reply("home", br, "its design is gone", "claude").is_err());
+    }
+
+    #[test]
+    fn a_comment_on_a_whole_frame_marks_the_frame_and_stays_attached() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = Designs::open(d.path()).unwrap();
+        s.write("home", HOME.into(), "claude", None).unwrap();
+        let a = s.comment("home", "settings", &[], "too quiet", "you", 1).unwrap();
+        assert!(std::fs::read_to_string(s.file("home")).unwrap().contains(&format!("<section data-c=\"c{a}\" data-frame=\"settings\">")));
+        let r = s.reply("home", a, "louder now", "claude").unwrap();
+        let open = s.comments(Some("home")).unwrap();
+        assert_eq!(threads(&open).iter().map(|t| t.iter().map(|c| (c.id, c.frame.as_str(), c.detached)).collect()).collect::<Vec<Vec<_>>>(),
+            vec![vec![(a, "settings", false), (r, "settings", false)]]);
     }
 
     #[test]
