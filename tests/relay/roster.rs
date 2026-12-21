@@ -301,7 +301,9 @@ fn an_upgraded_owner_must_start_with_an_approved_key() {
     assert!(untrusted.roster(s.path(), Roster::Init(&untrusted.fingerprint()), "", PASSWORD).is_err());
     assert_eq!(s.pipe().request(READ)["op"], "forbidden");
     s.ada.init(s.path());
+    use std::os::unix::fs::PermissionsExt;
     let fresh_root = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(fresh_root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let mut mp = s.pipe();
     s.ada
         .session

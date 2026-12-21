@@ -100,7 +100,10 @@ impl Client {
             &mut p.output,
             p.child.stdin.as_mut().unwrap(),
         )?;
-        Ok(Self { home: tempfile::tempdir().unwrap(), server: dir.to_path_buf(), session, seed, kit: String::new() })
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        Ok(Self { home, server: dir.to_path_buf(), session, seed, kit: String::new() })
     }
     fn membership(&self, dir: &Path, op: Membership<'_>) -> Result<String, mallee::relay::client::SyncError> {
         let mut p = self.pipe(dir);

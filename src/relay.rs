@@ -639,7 +639,9 @@ mod tests {
 
     #[test]
     fn private_mode_alone_cannot_authorize_another_owners_directory() {
+        use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let m = directory(d.path(), true).unwrap().metadata().unwrap();
         assert!(private(&m, m.uid()));
         assert!(!private(&m, m.uid().wrapping_add(1)));

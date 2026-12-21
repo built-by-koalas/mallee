@@ -88,7 +88,9 @@ fn upgrading_a_device_store_keeps_bound_sessions_without_reassigning_the_old_log
     assert_eq!(p.request(READ)["op"], "forbidden");
     assert_eq!(p.manage("lab", json!({"action":"create"}))["op"], "changed");
     assert_eq!(p.manage("lab", json!({"action":"thread_create","thread":"l"}))["op"], "changed");
+    use std::os::unix::fs::PermissionsExt;
     let fresh_root = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(fresh_root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let mut mp = s.ada.pipe(older.path());
     s.ada
         .session
