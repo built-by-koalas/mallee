@@ -96,10 +96,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         // what esc does in the TUI: it stops what it is doing, and stays
         "interrupt" => {
             let p = sub(rest.first().ok_or(HELP)?)?;
-            match tag(&p.id, "stream") {
-                s if !s.is_empty() => crate::headless::interrupt(std::path::Path::new(&s), &format!("mallee-{}", now()))?,
-                _ => mux::keys(&p.id, &["Escape"])?,
-            }
+            interrupt(&p)?;
             println!("{} {} stopped what it was doing", p.name, p.agent);
             Ok(())
         }
@@ -402,11 +399,20 @@ fn stream_dir() -> Result<std::path::PathBuf, String> {
         .map(tempfile::TempDir::keep).map_err(|e| format!("mallee sub: {}: {e}", dir.display()))
 }
 
+pub fn interrupt(p: &mux::Pane) -> Result<(), String> {
+    p.current(&mux::all_panes())?;
+    match p.stream.as_str() {
+        s if !s.is_empty() => crate::headless::interrupt(std::path::Path::new(s), &format!("mallee-{}", now())),
+        _ => mux::keys(&p.id, &["Escape"]),
+    }
+}
+
 /// Says words to a sub as its next turn, and when.
-fn tell(p: &mux::Pane, words: &str) -> Result<(), String> {
-    match tag(&p.id, "stream") {
-        s if !s.is_empty() => crate::headless::say(std::path::Path::new(&s), words)?,
-        _ => mux::say(&p.id, &p.agent, words)?,
+pub fn tell(p: &mux::Pane, words: &str) -> Result<(), String> {
+    p.current(&mux::all_panes())?;
+    match p.stream.as_str() {
+        s if !s.is_empty() => crate::headless::say(std::path::Path::new(s), words)?,
+        _ => mux::say_to(p, words)?,
     }
     mux::tag(&p.id, "sent", &now().to_string());
     Ok(())
@@ -829,16 +835,12 @@ fn answer_stream(dir: &std::path::Path, request: &str, a: &Asks, reply: asks::Re
     let words = match reply {
         asks::Reply::Choices(ns) => {
             asks::changes(a, &ns)?;
-            ns.iter().map(u64::to_string).collect::<Vec<_>>().join(" ")
+            ns.iter().map(|n| a.options[*n as usize - 1].as_str()).collect::<Vec<_>>().join(", ")
         }
-        // The stream driver splits choices on spaces and commas, then trims free text.
-        asks::Reply::Words(text) => format!("\t{text}"),
+        asks::Reply::Words(text) => text.trim().to_owned(),
         asks::Reply::Note(..) => return Err("This question does not take notes".into()),
     };
-    if crate::headless::pending(dir).is_none_or(|q| q.id != request || describe(&crate::headless::asks(&q), "claude", None) != describe(a, "claude", None)) {
-        return Err("The question changed. Check the new choices before answering.".into());
-    }
-    crate::headless::answer(dir, &words)
+    crate::headless::answer(dir, request, a, &words)
 }
 
 fn answer(rest: &[String], params: Option<&serde_json::Value>) -> Result<(), String> {
@@ -851,30 +853,35 @@ fn answer(rest: &[String], params: Option<&serde_json::Value>) -> Result<(), Str
         Some(params) => asks::Reply::read(params, &describe(&a, &p.agent, request.as_deref()))?,
         None => asks::Reply::cli(&words.join(" "), &a)?,
     };
+    println!("{}", answer_to(&p, &a, request.as_deref(), reply)?);
+    Ok(())
+}
+
+/// Deliver to the sub that asked, including a task it was holding for approval.
+pub fn answer_to(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Reply) -> Result<String, String> {
+    p.current(&mux::all_panes())?;
     if let Some(request) = request {
-        let dir = std::path::PathBuf::from(tag(&p.id, "stream"));
-        let said = answer_stream(&dir, &request, &a, reply).map_err(|e| format!("mallee sub answer {}: {e}", p.name))?;
+        if p.stream.is_empty() { return Err("The agent changed streams.".into()); }
+        let dir = std::path::PathBuf::from(&p.stream);
+        let said = answer_stream(&dir, request, a, reply).map_err(|e| format!("mallee sub answer {}: {e}", p.name))?;
         mux::tag(&p.id, "sent", &now().to_string());
-        println!("{} {} answered: {said}; mallee sub wait {}", p.name, p.agent, p.name);
-        return Ok(());
+        return Ok(format!("{} {} answered: {said}; mallee sub wait {}", p.name, p.agent, p.name));
     }
-    asks::reply(&p.id, &p.agent, &a, &reply)?;
+    if !p.stream.is_empty() { return Err("Check the agent’s current request.".into()); }
+    asks::reply(&p.id, &p.agent, a, &reply)?;
     // a task held back while it asked goes in now, once it is ready for it
     let pending = tag(&p.id, "pending");
     if !pending.is_empty() {
         std::thread::sleep(Duration::from_secs(1));
         crate::ready(&p.id, &p.agent)?;
         if let Some(a) = asking(&p.id, &p.agent, &mux::capture(&p.id)) {
-            println!("{} {} asks again:\n{}", p.name, p.agent, said_asks(&p.name, &a));
-            return Ok(());
+            return Ok(format!("{} {} asks again:\n{}", p.name, p.agent, said_asks(&p.name, &a)));
         }
-        give_held(&p, &pending)?;
-        println!("{} {} answered, and given its task; mallee sub wait {}", p.name, p.agent, p.name);
-        return Ok(());
+        give_held(p, &pending)?;
+        return Ok(format!("{} {} answered, and given its task; mallee sub wait {}", p.name, p.agent, p.name));
     }
     mux::tag(&p.id, "sent", &now().to_string());
-    println!("{} {} answered; mallee sub wait {}", p.name, p.agent, p.name);
-    Ok(())
+    Ok(format!("{} {} answered; mallee sub wait {}", p.name, p.agent, p.name))
 }
 
 /// Where a sub is in its turn.
@@ -939,7 +946,7 @@ impl State {
     }
 }
 
-fn background_question(p: &mux::Pane, screen: &str) -> bool {
+pub(crate) fn background_question(p: &mux::Pane, screen: &str) -> bool {
     p.agent == "codex" && screen.lines().rev().take(12).any(|l| l.contains("⇧← to answer"))
 }
 
@@ -954,14 +961,52 @@ fn screen_state(p: &mux::Pane, hook: &str, screen: &str, d: &crate::Detail) -> S
 
 /// Observe a pane without opening a background question or sending any input.
 pub fn state(p: &mux::Pane) -> State {
-    if !p.alive.unwrap_or_else(|| mux::alive(&p.id)) { return State::Failed; }
-    let hook = State::hook(&p.state);
-    if !p.stream.is_empty() {
-        return if crate::headless::pending(std::path::Path::new(&p.stream)).is_some() { State::Waiting } else { hook };
+    inspect(p, false).0
+}
+
+/// A question read without pressing keys. An identical permission can be asked twice.
+#[derive(Clone, Debug)]
+pub struct Question {
+    pub asks: Asks,
+    pub request: Option<String>,
+    pub custom: bool,
+}
+
+impl Question {
+    pub fn verified(&self) -> bool {
+        self.request.as_ref().or(self.asks.prompt.as_ref()).is_some_and(|id| !id.is_empty())
     }
-    if hook != State::Idle { return hook; }
+
+    pub fn same(&self, other: &Self) -> bool {
+        self.verified() && self.request == other.request && asks::same(&self.asks, &other.asks)
+    }
+}
+
+fn stream_question(stream: &str) -> Option<Question> {
+    let q = crate::headless::pending(std::path::Path::new(stream))?;
+    Some(Question { asks: crate::headless::asks(&q), request: Some(q.id), custom: q.tool == "AskUserQuestion" })
+}
+
+/// Read the selected agent's actual screen even when its last hook still says busy.
+/// Unlike `phase`, observing a hidden Codex question must never open it.
+pub fn observe(p: &mux::Pane) -> (State, Option<Question>) {
+    inspect(p, true)
+}
+
+fn inspect(p: &mux::Pane, question: bool) -> (State, Option<Question>) {
+    if !p.alive.unwrap_or_else(|| mux::alive(&p.id)) { return (State::Failed, None); }
+    if !p.stream.is_empty() {
+        let q = stream_question(&p.stream);
+        return (if q.is_some() { State::Waiting } else { State::hook(&p.state) }, q);
+    }
+    let hook = State::hook(&p.state);
+    if !question && hook != State::Idle { return (hook, None); }
     let screen = mux::capture(&p.id);
-    screen_state(p, &p.state, &screen, &crate::detail_of(&p.agent, &screen))
+    if question && let Some(a) = asking(&p.id, &p.agent, &screen) {
+        let custom = asks::own_key(&a, &p.agent).is_some();
+        return (State::Waiting, Some(Question { asks: a, request: None, custom }));
+    }
+    (screen_state(p, &p.state, &screen, &crate::detail_of(&p.agent, &screen)), None)
 }
 
 /// Where a sub is now, and its screen: its hooks say first (busy, asks, done), else its screen.
@@ -974,8 +1019,8 @@ fn phase(p: &mux::Pane) -> (Phase, String) {
     // headless: what it asks is a request in its stream, not on a screen
     let stream = tag(&p.id, "stream");
     if !stream.is_empty() {
-        if let Some(q) = crate::headless::pending(std::path::Path::new(&stream)) {
-            return (Phase::Asks(crate::headless::asks(&q), Some(q.id)), String::new());
+        if let Some(q) = stream_question(&stream) {
+            return (Phase::Asks(q.asks, q.request), String::new());
         }
         let busy = State::hook(&tag(&p.id, "state")) == State::Working;
         return (if busy { Phase::Working(String::new()) } else { Phase::Resting }, String::new());
@@ -1349,6 +1394,18 @@ mod tests {
     }
 
     #[test]
+    fn indistinguishable_questions_are_read_only_without_a_prompt_token() {
+        let q = Question { asks: Asks::default(), request: None, custom: false };
+        assert!(!q.verified() && !q.same(&q));
+        let mut copy = q.clone();
+        copy.asks.prompt = Some("one".into());
+        assert!(copy.same(&copy) && !q.same(&copy));
+        let mut next = copy.clone();
+        next.asks.prompt = Some("two".into());
+        assert!(!copy.same(&next));
+    }
+
+    #[test]
     fn stream_answer_keeps_written_numbers_separate_from_choices() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
@@ -1360,12 +1417,16 @@ mod tests {
         std::fs::write(dir.join("out.jsonl"), ask.to_string()).unwrap();
         let pane = mux::Pane { alive: Some(true), state: "busy".into(), stream: dir.to_string_lossy().into_owned(), ..Default::default() };
         assert_eq!(state(&pane), State::Waiting);
-        let next = || crate::headless::asks(&crate::headless::pending(dir).unwrap());
-        let first = next();
+        let next = || observe(&pane).1.unwrap();
+        let original = next();
+        assert!(original.custom && original.same(&next()));
+        assert_eq!(original.request.as_deref(), Some("r1"));
+        let first = original.asks.clone();
         assert!(answer_stream(dir, "old", &first, asks::Reply::Choices(vec![1])).is_err());
         answer_stream(dir, "r1", &first, asks::Reply::Choices(vec![1, 2])).unwrap();
         assert!(answer_stream(dir, "r1", &first, asks::Reply::Choices(vec![2])).is_err());
-        answer_stream(dir, "r1", &next(), asks::Reply::Words("2 more".into())).unwrap();
+        assert!(!original.same(&next()));
+        answer_stream(dir, "r1", &next().asks, asks::Reply::Words("2 more".into())).unwrap();
         let got: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("in.jsonl")).unwrap()).unwrap();
         assert_eq!(got["response"]["response"]["updatedInput"]["answers"], serde_json::json!({"Which?":"Here, There", "How many?":"2 more"}));
         assert!(crate::headless::pending(dir).is_none());

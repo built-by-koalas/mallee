@@ -1,22 +1,9 @@
 //! Inspect the executable that was actually invoked. Never run other copies found on PATH.
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::{env, fs, io::{self, Error, Write}, os::unix::fs::PermissionsExt, path::{Path, PathBuf}, process::Command};
+use std::{env, fs, io::{self, Error, Write}, os::unix::fs::PermissionsExt, path::Path, process::Command};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-
-fn copies(path: &std::ffi::OsStr) -> Vec<PathBuf> {
-    let mut found = vec![];
-    for dir in env::split_paths(path) {
-        if let Ok(file) = dir.join("mallee").canonicalize()
-            && file.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-            && !found.contains(&file)
-        {
-            found.push(file);
-        }
-    }
-    found
-}
 
 #[derive(Deserialize)]
 struct Release { tag_name: String, assets: Vec<Asset> }
@@ -56,7 +43,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
     let exe = env::current_exe()?.canonicalize()?;
     println!("mallee {VERSION}");
     println!("Running  {}", exe.display());
-    let found = copies(&env::var_os("PATH").unwrap_or_default());
+    let found = mallee::cli_paths();
     if found.iter().any(|p| p != &exe) {
         eprintln!("Multiple Mallee installations. PATH order (first wins):");
         for path in &found { eprintln!("  {}", path.display()); }

@@ -1,0 +1,419 @@
+//! GPUI and the Mac text input system use UTF-16, the layout uses bytes and mallee edits characters.
+use super::{Theme, ThreadView};
+use gpui::{
+    Bounds, ClipboardItem, Context, Div, ElementInputHandler, EntityInputHandler, HighlightStyle, KeyDownEvent,
+    MouseButton, Pixels, Point, StyledText, TextLayout, UTF16Selection, Window, canvas, div, fill, point, prelude::*,
+    px, size,
+};
+use mallee::compose::Composer;
+use std::{
+    cell::{Cell, RefCell},
+    ops::Range,
+    rc::Rc,
+};
+
+#[derive(Default)]
+pub(super) struct Input {
+    pub buf: Composer,
+    anchor: usize,
+    pub marked: Option<Range<usize>>,
+    layout: Rc<RefCell<Option<TextLayout>>>,
+    /// Scroll the caret into view once its new position is laid out.
+    reveal: Rc<Cell<bool>>,
+}
+
+fn chars(text: &str, units: usize) -> usize {
+    let mut used = 0;
+    text.chars()
+        .take_while(|c| {
+            used += c.len_utf16();
+            used <= units
+        })
+        .count()
+}
+
+impl Input {
+    fn selection(&self) -> Range<usize> {
+        self.anchor.min(self.buf.at)..self.anchor.max(self.buf.at)
+    }
+
+    fn byte(&self, at: usize) -> usize {
+        self.buf.text.char_indices().nth(at).map_or(self.buf.text.len(), |(i, _)| i)
+    }
+
+    fn bytes(&self, range: Range<usize>) -> Range<usize> {
+        self.byte(range.start)..self.byte(range.end)
+    }
+
+    fn utf16(&self, range: Range<usize>) -> Range<usize> {
+        let pos = |at| self.buf.text[..self.byte(at)].encode_utf16().count();
+        pos(range.start)..pos(range.end)
+    }
+
+    fn char_range(&self, range: Range<usize>) -> Range<usize> {
+        chars(&self.buf.text, range.start)..chars(&self.buf.text, range.end)
+    }
+
+    pub(super) fn replace(&mut self, range: Option<Range<usize>>, words: &str) -> usize {
+        let r = range.map(|r| self.char_range(r)).or(self.marked.take()).unwrap_or_else(|| self.selection());
+        let bytes = self.bytes(r.clone());
+        self.buf.text.replace_range(bytes, words);
+        self.buf.at = r.start + words.chars().count();
+        self.anchor = self.buf.at;
+        r.start
+    }
+
+    fn at_point(&self, pos: Point<Pixels>) -> Option<usize> {
+        let byte = self.layout.borrow().as_ref()?.index_for_position(pos).unwrap_or_else(|i| i);
+        Some(self.buf.text[..self.buf.text.floor_char_boundary(byte)].chars().count())
+    }
+
+    fn edit(&mut self, event: &KeyDownEvent, cx: &mut Context<ThreadView>) -> bool {
+        let m = event.keystroke.modifiers;
+        let key = event.keystroke.key.as_str();
+        let sel = self.selection();
+        if m.platform {
+            match key {
+                "a" => {
+                    self.anchor = 0;
+                    self.buf.at = self.buf.text.chars().count();
+                }
+                "c" | "x" if !sel.is_empty() => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(self.buf.text[self.bytes(sel)].to_owned()));
+                    if key == "x" {
+                        self.replace(None, "");
+                    }
+                }
+                "v" => {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
+                        self.replace(None, &text.replace("\r\n", "\n").replace('\r', "\n"));
+                    }
+                }
+                "left" => self.buf.home(),
+                "right" => self.buf.end(),
+                _ => return false,
+            }
+            if !matches!(key, "left" | "right") {
+                return true;
+            }
+        } else {
+            match key {
+                "enter" if m.shift => {
+                    self.replace(None, "\n");
+                }
+                "left" if !m.shift && !sel.is_empty() => self.buf.at = sel.start,
+                "right" if !m.shift && !sel.is_empty() => self.buf.at = sel.end,
+                "left" if m.alt => self.buf.word_left(),
+                "right" if m.alt => self.buf.word_right(),
+                "left" => self.buf.left(),
+                "right" => self.buf.right(),
+                "home" => self.buf.home(),
+                "end" => self.buf.end(),
+                "up" | "down" => {
+                    let pos = self.layout.borrow().as_ref().and_then(|l| l.position_for_index(self.byte(self.buf.at)));
+                    if let Some(at) =
+                        pos.and_then(|p| self.at_point(p + point(px(0.), px(if key == "up" { -12. } else { 34. }))))
+                    {
+                        self.buf.at = at;
+                    } else {
+                        self.buf.vertical(key == "up");
+                    }
+                }
+                "backspace" | "delete" if !sel.is_empty() => {
+                    self.replace(None, "");
+                }
+                "backspace" if m.alt => self.buf.kill_word(),
+                "backspace" => self.buf.back(),
+                "delete" => self.buf.delete(),
+                _ => return false,
+            }
+        }
+        if !m.shift || matches!(key, "backspace" | "delete") {
+            self.anchor = self.buf.at;
+        }
+        true
+    }
+}
+
+impl ThreadView {
+    pub(crate) fn bind_input(&mut self, page: Div, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let focus = self.compose.focus.clone();
+        if std::mem::take(&mut self.compose.focus_on_open) {
+            window.focus(&focus, cx);
+        }
+        let view = cx.entity();
+        page.track_focus(&focus).on_key_down(cx.listener(Self::key_down)).when(self.compose.editable(), |p| {
+            p.child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, cx| {
+                        window.handle_input(&focus, ElementInputHandler::new(bounds, view), cx);
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+        })
+    }
+
+    fn edited(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.notify_text_input_changed(&self.compose.focus);
+        let input = self.compose.input();
+        // Follow the document's end only while editing at the end of the draft.
+        let at_end = input.buf.at == input.buf.text.chars().count();
+        if !at_end {
+            self.list.pause_following_tail();
+            input.reveal.set(true);
+        }
+        self.update_tail(at_end, cx);
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let stroke = &event.keystroke;
+        let m = stroke.modifiers;
+        if self.compose.replaced {
+            return;
+        }
+        if !self.compose.keyboard_ready && !m.modified() {
+            if stroke.key == "tab" && !event.is_held {
+                self.compose.keyboard_ready = true;
+                self.compose.notice = None;
+                self.update_tail(true, cx);
+            } else if matches!(stroke.key.as_str(), "enter" | "escape") || stroke.key.parse::<u8>().is_ok() {
+                self.notice("The input target changed. Click it or press Tab to continue.".into(), cx);
+            } else {
+                return;
+            }
+            return cx.stop_propagation();
+        }
+        if self.compose.editable() && self.compose.input().marked.is_some() {
+            return;
+        }
+        if !m.platform && !m.shift && !m.control && !m.alt && stroke.key == "escape" {
+            if !event.is_held {
+                self.escape(cx);
+            }
+        } else if !m.platform && !m.shift && !m.control && !m.alt && stroke.key == "enter" {
+            if !event.is_held {
+                self.submit(cx);
+            }
+        } else if !self.compose.editable() {
+            if m.modified() {
+                return;
+            }
+            let Ok(n @ 1..=9) = stroke.key.parse::<usize>() else { return };
+            if !event.is_held {
+                self.stage(n, window, cx);
+            }
+        } else if self.compose.input_mut().edit(event, cx) {
+            self.edited(window, cx);
+        } else {
+            return;
+        }
+        cx.stop_propagation();
+    }
+
+    pub(super) fn editor(&self, agent: &str, theme: &Theme, cx: &Context<Self>) -> Div {
+        let input = self.compose.input();
+        let empty = input.buf.text.is_empty();
+        let mut text = if empty { format!(" Tell {agent} more…") } else { input.buf.text.clone() };
+        if text.ends_with('\n') {
+            text.push('\u{200b}');
+        }
+        let highlight = input.marked.clone().unwrap_or_else(|| input.selection());
+        let styled = StyledText::new(text).with_highlights((!highlight.is_empty()).then(|| {
+            (input.bytes(highlight), HighlightStyle { background_color: Some(theme.tint_s), ..Default::default() })
+        }));
+        let layout = styled.layout().clone();
+        let placed = input.layout.clone();
+        let focus = self.compose.focus.clone();
+        let revision = self.compose.revision;
+        let caret = input.byte(input.buf.at);
+        let color = theme.tint;
+        let reveal = input.reveal.clone();
+        let list = self.list.clone();
+        div()
+            .relative()
+            .w_full()
+            .min_h(px(23.))
+            .cursor_text()
+            .when(empty, |d| d.text_color(theme.t3))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, e: &gpui::MouseDownEvent, window, cx| {
+                    if this.compose.revision != revision {
+                        return;
+                    }
+                    window.focus(&this.compose.focus, cx);
+                    this.compose.keyboard_ready = true;
+                    this.compose.notice = None;
+                    cx.notify();
+                    let input = this.compose.input_mut();
+                    if let Some(at) = input.at_point(e.position) {
+                        input.buf.at = at;
+                        if !e.modifiers.shift {
+                            input.anchor = at;
+                        }
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, _, cx| {
+                if e.pressed_button == Some(MouseButton::Left) {
+                    let input = this.compose.input_mut();
+                    if let Some(at) = input.at_point(e.position) {
+                        input.buf.at = at;
+                        cx.notify();
+                    }
+                }
+            }))
+            .child(styled)
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |_, _, window, _| {
+                        let pos = layout.position_for_index(caret);
+                        if focus.is_focused(window)
+                            && let Some(pos) = pos
+                        {
+                            window.paint_quad(fill(
+                                Bounds::new(pos + point(px(0.), px(1.)), size(px(2.), px(20.))),
+                                color,
+                            ));
+                        }
+                        if reveal.take()
+                            && let Some(pos) = pos
+                        {
+                            let view = list.viewport_bounds();
+                            let (top, bottom) = (pos.y - px(12.), pos.y + px(35.));
+                            let by = if top < view.top() {
+                                top - view.top()
+                            } else if bottom > view.bottom() {
+                                bottom - view.bottom()
+                            } else {
+                                px(0.)
+                            };
+                            if by != px(0.) {
+                                list.scroll_by(by);
+                                window.refresh();
+                            }
+                        }
+                        placed.replace(Some(layout));
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+    }
+}
+
+impl EntityInputHandler for ThreadView {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        actual: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        let d = self.compose.input();
+        let range = d.char_range(range);
+        *actual = Some(d.utf16(range.clone()));
+        Some(d.buf.text[d.bytes(range)].to_owned())
+    }
+
+    fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
+        let d = self.compose.input();
+        Some(UTF16Selection { range: d.utf16(d.selection()), reversed: d.anchor > d.buf.at })
+    }
+
+    fn set_selected_text_range(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let d = self.compose.input_mut();
+        let r = d.char_range(range);
+        d.anchor = r.start;
+        d.buf.at = r.end;
+        window.notify_text_selection_changed(&self.compose.focus);
+        cx.notify();
+    }
+
+    fn text_length_utf16(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        Some(self.compose.input().buf.text.encode_utf16().count())
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        let d = self.compose.input();
+        d.marked.clone().map(|r| d.utf16(r))
+    }
+
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.compose.input_mut().marked = None;
+        self.edited(window, cx);
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.compose.editable() {
+            return;
+        }
+        self.compose.input_mut().replace(range, text);
+        self.edited(window, cx);
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        selection: Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.compose.editable() {
+            return;
+        }
+        let d = self.compose.input_mut();
+        let start = d.replace(range, text);
+        d.marked = (!text.is_empty()).then_some(start..d.buf.at);
+        if let Some(s) = selection {
+            d.anchor = start + chars(text, s.start);
+            d.buf.at = start + chars(text, s.end);
+        }
+        self.edited(window, cx);
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        range: Range<usize>,
+        _: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let d = self.compose.input();
+        let index = d.byte(chars(&d.buf.text, range.start));
+        let pos = d.layout.borrow().as_ref()?.position_for_index(index)?;
+        Some(Bounds::new(pos, size(px(2.), px(23.))))
+    }
+
+    fn character_index_for_point(&mut self, p: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        let d = self.compose.input();
+        let at = d.at_point(p)?;
+        Some(d.utf16(0..at).end)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn mac_text_ranges_edit_whole_characters_and_replace_marked_text() {
+    let mut d = Input::default();
+    d.replace(None, "a🍃日");
+    assert_eq!(d.utf16(1..2), 1..3);
+    d.replace(Some(1..3), "に");
+    d.marked = Some(1..2);
+    d.replace(None, "本");
+    assert_eq!(d.buf.text, "a本日");
+    assert_eq!(d.selection(), 2..2);
+    assert!(d.marked.is_none());
+}

@@ -1,0 +1,555 @@
+//! The last row of a thread, including the staged answer to a live question.
+pub(crate) mod delivery;
+mod input;
+mod stage;
+
+use crate::{Theme, Thread, ThreadView};
+use delivery::{Action, Live, Open};
+use gpui::{Context, Div, EventEmitter, FocusHandle, FollowMode, FontWeight, Role, Task, Window, div, prelude::*, px};
+use input::Input;
+use mallee::{mux::Pane, sub::State, types::ConversationHead};
+use stage::Stage;
+use std::{sync::Arc, time::Duration};
+
+pub(crate) struct StatusChanged;
+impl EventEmitter<StatusChanged> for ThreadView {}
+
+pub(crate) struct Compose {
+    pub head: ConversationHead,
+    pub pane: Option<Arc<Pane>>,
+    pub state: State,
+    focus: FocusHandle,
+    focus_on_open: bool,
+    keyboard_ready: bool,
+    draft: Input,
+    words: Input,
+    open: Option<Open>,
+    stage: Stage,
+    revision: u64,
+    sending: bool,
+    session: Option<Box<mallee::session::Session>>,
+    pub(crate) replaced: bool,
+    awaiting_advance: Option<Task<()>>,
+    pending: Vec<gpui::SharedString>,
+    /// Without a transcript nothing retires a delivered message: only the latest stays in view.
+    sent: Option<gpui::SharedString>,
+    /// When this view first saw the current question or state, for agents without a transcript time.
+    pub(crate) since: Option<i64>,
+    notice: Option<(String, Task<()>)>,
+}
+
+impl Compose {
+    pub fn new(head: ConversationHead, cx: &Context<ThreadView>) -> Self {
+        Self {
+            head,
+            pane: None,
+            state: State::Idle,
+            focus: cx.focus_handle(),
+            focus_on_open: true,
+            keyboard_ready: true,
+            draft: Input::default(),
+            words: Input::default(),
+            open: None,
+            stage: Stage::default(),
+            revision: 0,
+            sending: false,
+            session: None,
+            replaced: false,
+            awaiting_advance: None,
+            pending: vec![],
+            sent: None,
+            since: None,
+            notice: None,
+        }
+    }
+
+    pub fn asking(&self) -> bool {
+        self.open.is_some()
+    }
+
+    pub fn working(&self) -> bool {
+        self.state == State::Working
+    }
+
+    fn editable(&self) -> bool {
+        if self.replaced || !self.keyboard_ready {
+            return false;
+        }
+        if self.asking() {
+            self.stage.writing && !self.sending && self.awaiting_advance.is_none()
+        } else {
+            self.state != State::Waiting
+        }
+    }
+
+    pub(crate) fn unfinished(&self) -> bool {
+        self.sending
+            || self.awaiting_advance.is_some()
+            || !self.pending.is_empty()
+            || !self.draft.buf.text.is_empty()
+            || !self.words.buf.text.is_empty()
+            || self.session.as_ref().is_some_and(|s| s.stopping.is_some())
+    }
+
+    pub(crate) fn refocus(&mut self) {
+        self.focus_on_open = true;
+        self.replaced = false;
+    }
+
+    fn reset_stage(&mut self) {
+        self.stage = self
+            .open
+            .as_ref()
+            .map(|q| Stage::new(&q.question.asks, &q.pane.agent, q.question.custom))
+            .unwrap_or_default();
+    }
+
+    fn input(&self) -> &Input {
+        if self.stage.writing { &self.words } else { &self.draft }
+    }
+
+    fn input_mut(&mut self) -> &mut Input {
+        if self.stage.writing { &mut self.words } else { &mut self.draft }
+    }
+
+    /// The composer shows this question: same owner (the thread's agent, or the named sub) and text.
+    pub fn shows_question(&self, sub: Option<&str>, text: &str) -> bool {
+        self.open.as_ref().is_some_and(|q| {
+            let owner = match sub {
+                None => q.pane.parent.is_empty(),
+                Some(name) => {
+                    !q.pane.parent.is_empty()
+                        && (q.pane.id == mallee::mux::pane_of(name) || (!q.pane.name.is_empty() && q.pane.name == name))
+                }
+            };
+            owner && q.question.asks.text.trim() == text.trim()
+        })
+    }
+
+    pub fn received<'a>(&mut self, turns: impl Iterator<Item = &'a mallee::readers::Turn>) {
+        if self.pending.is_empty() {
+            return;
+        }
+        for t in turns.filter(|t| t.kind == "asked") {
+            if let Some(i) = self.pending.iter().position(|words| t.text.trim() == words.trim()) {
+                self.pending.remove(i);
+            }
+        }
+    }
+}
+
+impl ThreadView {
+    pub(crate) fn bind(&mut self, thread: &Thread, cx: &mut Context<Self>) {
+        if self.compose.replaced {
+            self.compose.refocus();
+        }
+        self.compose.head = thread.head.clone();
+        let pane = thread.pane.as_ref().filter(|p| {
+            p.alive != Some(false) || !p.parent.is_empty() || !p.machine.is_empty() || thread.conversation().is_none()
+        });
+        let same = match (&self.compose.pane, pane) {
+            (Some(a), Some(b)) => a.same_recipient(b),
+            // The catalog can predate a freshly resumed pane. Its live observer detects exit.
+            (Some(_), None) => self.compose.state != State::Failed || self.compose.unfinished(),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            self.compose.pane = pane.cloned();
+            self.compose.session = None;
+            self.refresh_live(Live { state: thread.state, open: None }, cx);
+        }
+    }
+
+    pub(crate) fn refresh_live(&mut self, live: Live, cx: &mut Context<Self>) {
+        let c = &mut self.compose;
+        let changed = match (&c.open, &live.open) {
+            (Some(a), Some(b)) => !a.same_display(b),
+            (None, None) => false,
+            _ => true,
+        };
+        if !changed && live.state == c.state {
+            return;
+        }
+        c.state = live.state;
+        c.since = Some(mallee::now());
+        if let Some(s) = c.session.as_mut() {
+            s.observe_turn(live.state);
+        }
+        if changed {
+            let focus_changed = !c.keyboard_ready
+                || (c.asking() && c.awaiting_advance.is_none())
+                || (live.open.is_some() && !c.draft.buf.text.is_empty());
+            c.keyboard_ready = !focus_changed;
+            let stale = c.asking()
+                && !c.sending
+                && c.awaiting_advance.is_none()
+                && (c.stage.pick.is_some() || !c.stage.ticks.is_empty() || c.stage.writing);
+            c.revision += 1;
+            c.words = Input::default();
+            c.open = live.open;
+            c.reset_stage();
+            c.awaiting_advance = None;
+            if stale {
+                self.notice(
+                    if live.state == State::Failed {
+                        "The agent is offline. Nothing was sent."
+                    } else {
+                        "The question changed or closed. Nothing was sent."
+                    }
+                    .into(),
+                    cx,
+                );
+            } else if focus_changed {
+                self.notice("The input target changed. Click it or press Tab to continue.".into(), cx);
+            }
+        }
+        cx.emit(StatusChanged);
+        self.update_tail(false, cx);
+    }
+
+    fn update_tail(&self, follow: bool, cx: &mut Context<Self>) {
+        let n = self.list.item_count();
+        self.list.remeasure_items(n.saturating_sub(1)..n);
+        if follow {
+            self.list.set_follow_mode(FollowMode::Tail);
+        }
+        cx.notify();
+    }
+
+    fn notice(&mut self, text: String, cx: &mut Context<Self>) {
+        let timeout = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(5)).await;
+            this.update(cx, |this, cx| {
+                this.compose.notice = None;
+                cx.notify();
+            })
+            .ok();
+        });
+        // The core's terminal toggle shortcut belongs to the TUI.
+        let text = text.replace(" · ⌃\\ to finish or clear it", ". Finish or clear it there before sending.");
+        self.compose.notice = Some((text, timeout));
+        cx.notify();
+    }
+
+    pub(crate) fn floating_notice(&self, t: &Theme) -> Option<Div> {
+        let (message, _) = self.compose.notice.as_ref()?;
+        Some(
+            div()
+                .absolute()
+                .top(px(14.))
+                .right(px(16.))
+                .max_w(px(345.))
+                .px(px(14.))
+                .py(px(10.))
+                .rounded(px(9.))
+                .bg(t.pop)
+                .shadow_md()
+                .border_1()
+                .border_color(t.line2)
+                .text_size(px(13.))
+                .line_height(px(18.))
+                .child(message.clone()),
+        )
+    }
+
+    fn stage(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let c = &mut self.compose;
+        let Some(q) = &c.open else { return };
+        if c.replaced || c.sending || c.awaiting_advance.is_some() || !q.question.verified() {
+            return;
+        }
+        c.stage.choose(&q.question.asks, n);
+        c.keyboard_ready = true;
+        c.notice = None;
+        window.focus(&c.focus, cx);
+        self.update_tail(true, cx);
+    }
+
+    pub(crate) fn escape(&mut self, cx: &mut Context<Self>) {
+        if self.compose.asking() {
+            self.compose.reset_stage();
+            self.update_tail(false, cx);
+        } else {
+            self.stop(cx);
+        }
+    }
+
+    pub(crate) fn stop(&mut self, cx: &mut Context<Self>) {
+        if self.compose.working() {
+            self.dispatch(Action::Stop, cx);
+        }
+    }
+
+    pub(crate) fn submit(&mut self, cx: &mut Context<Self>) {
+        let c = &self.compose;
+        if c.sending || c.awaiting_advance.is_some() || (c.editable() && c.input().marked.is_some()) {
+            return;
+        }
+        if c.editable() && c.input().buf.text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t')) {
+            return self.notice("Remove control characters before sending.".into(), cx);
+        }
+        let action = if let Some(q) = &c.open {
+            if !q.question.verified() {
+                return self.notice("Cannot verify this question. Answer it in Terminal.".into(), cx);
+            }
+            let Some(reply) = c.stage.reply(&q.question.asks, &c.words.buf.text) else {
+                let reason = if c.stage.writing { "Type an answer first." } else { "Choose an option first." };
+                return self.notice(reason.into(), cx);
+            };
+            Action::Answer(Box::new(q.clone()), reply, c.stage.ticks.clone())
+        } else {
+            let text = &c.draft.buf.text;
+            if !c.editable() || text.trim().is_empty() {
+                return;
+            }
+            Action::Say(text.clone())
+        };
+        self.dispatch(action, cx);
+    }
+
+    fn dispatch(&mut self, action: Action, cx: &mut Context<Self>) {
+        if self.compose.replaced || self.compose.sending {
+            return;
+        }
+        let head = self.compose.head.clone();
+        let mut pane = self.compose.pane.clone();
+        let revision = self.compose.revision;
+        let answering = matches!(action, Action::Answer(..));
+        let mut sent = None;
+        if let Action::Say(text) = &action {
+            let words = gpui::SharedString::from(text.clone());
+            self.compose.pending.push(words.clone());
+            sent = Some(words);
+            self.compose.draft = Input::default();
+            if pane.is_none() {
+                self.notice(format!("Taking it up with {}…", head.agent), cx);
+            }
+        }
+        self.compose.sending = true;
+        self.update_tail(true, cx);
+        let mut session = self.compose.session.take();
+        let task = cx.background_spawn(async move {
+            let result = delivery::deliver(&head, &mut pane, &mut session, action);
+            (pane, session, result)
+        });
+        cx.spawn(async move |this, cx| {
+            let (pane, session, result) = task.await;
+            this.update(cx, |this, cx| {
+                let c = &mut this.compose;
+                c.sending = false;
+                c.session = session;
+                if let Some(s) = c.session.as_mut() {
+                    s.observe_turn(c.state);
+                }
+                if c.pane.is_none() {
+                    c.pane = pane;
+                }
+                match result {
+                    Ok(()) => {
+                        if let Some(words) = sent
+                            && this.file.as_os_str().is_empty()
+                            && let Some(i) = c.pending.iter().position(|text| text == &words)
+                        {
+                            c.pending.remove(i);
+                            c.sent = Some(words);
+                        }
+                        if answering && c.revision == revision {
+                            // Sending keys is not an acknowledgment. A new prompt cancels this timer.
+                            c.awaiting_advance = Some(cx.spawn(async |this, cx| {
+                                cx.background_executor().timer(Duration::from_secs(4)).await;
+                                this.update(cx, |this, cx| {
+                                    this.compose.awaiting_advance = None;
+                                    this.compose.reset_stage();
+                                    this.notice(
+                                        "Still waiting for an answer. Choose again or finish in Terminal.".into(),
+                                        cx,
+                                    );
+                                    this.update_tail(false, cx);
+                                })
+                                .ok();
+                            }));
+                        }
+                    }
+                    Err(why) => {
+                        if let Some(sent) = sent
+                            && let Some(i) = c.pending.iter().rposition(|text| text == &sent)
+                        {
+                            let mut text = c.pending.remove(i).to_string();
+                            if !c.draft.buf.text.is_empty() {
+                                text.push('\n');
+                                text.push_str(&c.draft.buf.text);
+                            }
+                            c.draft = Input::default();
+                            c.draft.replace(None, &text);
+                            if c.asking() {
+                                c.keyboard_ready = false;
+                            }
+                        }
+                        this.notice(why, cx);
+                    }
+                }
+                this.update_tail(false, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(crate) fn footer(&self, t: &Theme, cx: &Context<Self>) -> Div {
+        let c = &self.compose;
+        let mut footer = div().w_full();
+        if c.replaced {
+            return footer
+                .text_color(t.t2)
+                .child("The agent changed. Select a thread to continue. Your draft stays with the original agent.");
+        }
+        if !c.keyboard_ready {
+            footer = footer.child(
+                div().text_color(t.t3).text_size(px(13.)).pb(px(8.)).child("Click or press Tab to continue here."),
+            );
+        }
+        for text in c.sent.iter().chain(&c.pending) {
+            footer = footer.child(self.person().pb(px(24.)).text_color(t.t2).child(text.clone()));
+        }
+        if let Some(q) = &c.open {
+            return footer.child(self.ask(q, t, cx));
+        }
+        if c.working() {
+            let agent = &c.head.agent;
+            footer = footer.child(
+                div()
+                    .debug_selector(|| "working".into())
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .mt(px(4.))
+                    .mb(px(18.))
+                    .text_size(px(14.))
+                    .text_color(t.t2)
+                    .child(crate::thread::agent_mark(agent, self.mono))
+                    .child("Working")
+                    .when_some(crate::thread::elapsed(self.live_since()), |d, age| {
+                        d.child(div().text_color(t.t3).child(format!("· {age}")))
+                    }),
+            );
+        }
+        if c.state == State::Waiting {
+            return footer.child(
+                div().text_color(t.t2).text_size(px(14.)).child("Check the pending question in the agent’s terminal."),
+            );
+        }
+        footer.child(self.person().child(self.editor(&c.head.agent, t, cx)))
+    }
+
+    fn ask(&self, q: &Open, t: &Theme, cx: &Context<Self>) -> Div {
+        let c = &self.compose;
+        let rev = c.revision;
+        let a = &q.question.asks;
+        let name = q.name();
+        let machine = q.machine();
+        let status = if q.pane.id != c.head.pane && !q.pane.parent.is_empty() {
+            let parent = if c.head.asked == "koala" { "koala" } else { &c.head.agent };
+            format!("sub of {parent} · {machine}")
+        } else {
+            crate::thread::elapsed(self.live_since()).map_or("waiting".into(), |age| format!("waiting {age}"))
+        };
+        let mut body = self.question_heading(&a.text, format!("{name} asks"), "◆", t.wait, &status, t);
+        if !q.question.verified() {
+            for option in &a.options {
+                body = body.child(div().text_color(t.t2).child(option.clone()));
+            }
+            return body.child(div().text_color(t.t3).child("Cannot verify this question. Answer it in Terminal."));
+        }
+        let rows = c.stage.own.unwrap_or(0).max(a.options.len());
+        for n in 1..=rows {
+            let own = c.stage.own == Some(n);
+            let selected = c.stage.selected(n);
+            let label = if own { "Something else…" } else { &a.options[n - 1] };
+            let hover = t.hov;
+            body = body.child(
+                div()
+                    .id(("answer", n))
+                    .debug_selector(move || format!("answer-{n}"))
+                    .role(Role::Button)
+                    .aria_label(label.to_owned())
+                    .aria_selected(selected)
+                    .cursor_pointer()
+                    .min_h(px(38.))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .px(px(11.))
+                    .py(px(5.))
+                    .rounded(px(8.))
+                    .text_size(px(15.))
+                    .line_height(px(21.))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .when(selected, |r| r.border_color(t.tint).bg(t.tint_s))
+                    .when(!selected, |r| r.hover(move |s| s.bg(hover)))
+                    .child(
+                        div()
+                            .min_w(px(10.))
+                            .text_size(px(12.))
+                            .text_color(if selected { t.tint_t } else { t.t3 })
+                            .child(n.to_string()),
+                    )
+                    .child(div().flex_1().min_w_0().when(own, |d| d.text_color(t.t3)).child(label.to_owned()))
+                    .when_some(a.notes.get(n - 1).filter(|s| !s.is_empty()), |r, note| {
+                        r.child(
+                            div()
+                                .max_w(gpui::relative(0.55))
+                                .text_size(px(12.5))
+                                .line_height(px(17.))
+                                .text_color(t.t3)
+                                .child(note.clone()),
+                        )
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if this.compose.revision == rev {
+                            this.stage(n, window, cx);
+                        }
+                    })),
+            );
+        }
+        if c.stage.writing {
+            body = body.child(self.person().child(self.editor(name, t, cx)));
+        }
+        let label = if c.awaiting_advance.is_some() {
+            format!("Sent · Waiting for {name}…")
+        } else {
+            format!("Send to {name} on {machine}")
+        };
+        body.child(
+            div().mt(px(12.)).flex().child(
+                div()
+                    .id("send-answer")
+                    .debug_selector(|| "send-answer".into())
+                    .role(Role::Button)
+                    .aria_label(label.clone())
+                    .rounded(px(6.))
+                    .h(px(26.))
+                    .px(px(11.))
+                    .bg(t.pri)
+                    .text_color(t.on_pri)
+                    .flex()
+                    .items_center()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .when(c.sending || c.awaiting_advance.is_some(), |b| b.opacity(0.6))
+                    .cursor_pointer()
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        window.focus(&this.compose.focus, cx);
+                        if this.compose.revision == rev {
+                            this.submit(cx);
+                        }
+                    })),
+            ),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests;

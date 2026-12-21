@@ -72,16 +72,16 @@ fn card(screen: &str) -> Option<Card> {
     Some(Card { question, note, editing })
 }
 
-pub(super) fn reply(pane: &str, expected: &Asks, reply: &Reply, check: impl Fn() -> Result<(), String>) -> Result<(), String> {
-    let press = |keys: &[&str]| { check()?; mux::keys(pane, keys) };
-    let before = card(&mux::capture(pane)).filter(|c| same(&c.shown(), expected))
+pub(super) fn reply(prompt: &super::Prompt<'_>, expected: &Asks, reply: &Reply) -> Result<(), String> {
+    let pane = prompt.pane;
+    let before = card(&mux::capture(pane)).filter(|c| super::same_content(&c.shown(), expected))
         .ok_or("The Codex question changed. Check Terminal.")?;
     if before.editing { return Err("Finish the open note in Terminal".into()); }
     let (choice, text) = match reply {
         Reply::Choices(ns) => {
             let n = changes(expected, ns)?[0];
             if n > 9 { return Err("Choose this option in Terminal".into()); }
-            return press(&[&n.to_string()]);
+            return prompt.keys(&[&n.to_string()], false);
         }
         Reply::Note(n, text) => (*n, text),
         Reply::Words(text) => {
@@ -96,7 +96,7 @@ pub(super) fn reply(pane: &str, expected: &Asks, reply: &Reply, check: impl Fn()
     }
     let at = before.question.selected;
     if at != choice {
-        press(&vec![if at < choice { "Down" } else { "Up" }; choice.abs_diff(at) as usize])?;
+        prompt.keys(&vec![if at < choice { "Down" } else { "Up" }; choice.abs_diff(at) as usize], false)?;
     }
     let wait = |editing: bool, note: Option<&str>| -> Result<(), String> {
         for _ in 0..10 {
@@ -109,16 +109,15 @@ pub(super) fn reply(pane: &str, expected: &Asks, reply: &Reply, check: impl Fn()
         Err("Check the selected option and note in Terminal".into())
     };
     if at != choice { wait(false, before.note.as_deref())?; }
-    press(&["Tab"])?;
+    prompt.keys(&["Tab"], at != choice)?;
     if let Some(previous) = before.note.as_deref() {
         wait(true, Some(previous))?;
-        press(&["C-u"])?;
+        prompt.keys(&["C-u"], true)?;
     }
     wait(true, Some("Add notes"))?;
-    check()?;
-    mux::under().paste(pane, text)?;
+    prompt.paste(text, true)?;
     wait(true, Some(&text.split_whitespace().collect::<Vec<_>>().join(" ")))?;
-    press(&["Enter"])
+    prompt.keys(&["Enter"], true)
 }
 
 #[test]

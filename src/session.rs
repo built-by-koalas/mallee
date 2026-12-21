@@ -76,6 +76,8 @@ pub enum Msg {
     /// what something done in the background said, for the note line (most often, that it failed)
     Failed(String),
     /// The terminal rejected a send, distinct from an unrelated background error.
+    /// A checked write reached the bound pane. Transcript and stop confirmation follow separately.
+    Delivered(u64),
     SendFailed(u64, String),
     InterruptFailed(u64, Instant, String),
     /// Where a carried conversation went.
@@ -147,7 +149,7 @@ impl InboxPreview {
         if let Some(a) = asks::on_pane(&win.pane, &win.agent, &screen) {
             if a.tabs.is_empty() && a.ticked.is_empty() {
                 if (1..=a.options.len()).any(|n| asks::quick_choice(&a, &win.agent, n as u64)) {
-                    preview.prompt = asks::pane_prompt(&win.pane, &win.agent, &a);
+                    preview.prompt.clone_from(&a.prompt);
                     preview.write_in = asks::own_key(&a, &win.agent).and_then(|k| k.parse().ok());
                 }
                 preview.options = a.options;
@@ -213,6 +215,8 @@ pub struct Target {
     pub pane: String,
     /// A terminal's shell outlives the job we joined. Only that job may receive input.
     pub terminal: Option<crate::terminal_link::Shell>,
+    /// An embedded client binds a particular live pane before queuing input.
+    pub recipient: Option<Arc<mux::Pane>>,
     pub conversation: String,
     /// the agent in the pane, and when mallee began to follow it: a
     /// conversation of that agent begun since is taken for the pane's
@@ -284,6 +288,7 @@ impl Target {
             }
             tmux::check_unattached(&self.pane)?;
         }
+        if let Some(owner) = &self.recipient { owner.current(&mux::all_panes())?; }
         if !self.pane.is_empty() && !mux::alive(&self.pane) {
             return Err("Agent exited · /resume to reconnect".into());
         }
@@ -317,11 +322,21 @@ pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
+fn matches_conversation(p: &mux::Pane, c: &Conversation) -> bool {
+    p.agent == c.agent && !c.id.is_empty() && p.conversation() == c.id && p.in_directory(&c.cwd)
+}
+
+/// An offline local thread may only rejoin its own top-level agent.
+pub fn resume_recipient(p: &mux::Pane, c: &Conversation, launched: bool) -> bool {
+    p.parent.is_empty() && p.stream.is_empty() && p.alive != Some(false)
+        && p.agent == c.agent && p.in_directory(&c.cwd)
+        && (p.conversation() == c.id || (launched && p.conversation().is_empty()))
+}
+
 /// A conversation as the timeline lists it, with the pane of mallee's that has it open.
 pub fn head(c: Conversation, panes: &[mux::Pane]) -> ConversationHead {
-    // The agent's hook sees a resume before the transcript follower can update its cached id.
-    let pane = panes.iter().find(|p| p.agent == c.agent && !c.id.is_empty()
-        && (if p.agent_session.is_empty() { &p.conv } else { &p.agent_session }) == &c.id);
+    let mut matching = panes.iter().filter(|p| matches_conversation(p, &c));
+    let pane = matching.next().filter(|_| matching.next().is_none());
     ConversationHead {
         id: c.id.clone(),
         agent: c.agent.into(),
@@ -937,6 +952,7 @@ fn launch_pane(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, 
             crate::trace("agent opened");
             // Only the pane we just launched is ours to clean up on a failed resume.
             if let Err(e) = ready(&pane, &agent) {
+                mux::release(&pane);
                 if agent == "codex" && codex_locked(&mux::capture(&pane)) { mux::close(&pane); }
                 return Err(e);
             }
@@ -950,7 +966,7 @@ fn launch_pane(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, 
 
 pub(crate) const CODEX_LOCKED: &str = "Codex has this conversation open in another app. Close it there, then resume here.";
 
-fn codex_locked(screen: &str) -> bool {
+pub(crate) fn codex_locked(screen: &str) -> bool {
     if !screen.contains("retry") || !screen.contains("fork") { return false; }
     let mut last = screen.trim_end().lines().rev().take(10).collect::<Vec<_>>();
     last.reverse();
@@ -1247,11 +1263,19 @@ impl Session {
         }
         // The sidebar is a snapshot. The agent may have exited, or a shell
         // started it, since the last refresh.
-        let mut panes = mux::panes(&h.cwd);
-        if panes.iter().any(|p| p.agent == h.agent && p.terminal.is_some() && p.agent_session.is_empty()) {
-            link_terminals(&mut panes, &readers::list(&h.agent, std::slice::from_ref(&h.cwd)));
+        let mut panes = mux::all_panes();
+        panes.retain(|p| p.agent == h.agent && p.in_directory(&h.conv.cwd) && p.alive != Some(false));
+        if panes.iter().any(|p| p.terminal.is_some() && p.agent_session.is_empty()) {
+            link_terminals(&mut panes, &readers::list(&h.agent, std::slice::from_ref(&h.conv.cwd)));
         }
+        let selected = h.pane;
         let h = head(h.conv, &panes);
+        if panes.iter().filter(|p| matches_conversation(p, &h.conv)).any(|p| {
+            p.id != h.pane || (selected.is_empty() && !resume_recipient(p, &h.conv, false))
+                || (!selected.is_empty() && p.id != selected)
+        }) {
+            return self.note = "The active agent is ambiguous or changed. Select the live thread again.".into();
+        }
         self.before.clear();
         self.clear_turns();
         self.live_from = None;
@@ -1259,14 +1283,22 @@ impl Session {
             self.agent = h.agent.clone();
             self.model = h.model.clone();
             self.skills = slash::skills(&self.agent, &self.root);
-            self.retarget(h.pane.clone());
+            if selected.is_empty() {
+                match mux::claim_available(&h.pane) {
+                    Ok(true) => self.retarget_with(h.pane.clone(), tmux::terminal(&h.pane)),
+                    Ok(false) => return self.note = "This agent already has a chat open.".into(),
+                    Err(why) => return self.note = why,
+                }
+            } else {
+                self.retarget(h.pane.clone());
+            }
             return self.found(h);
         }
         self.note = format!("taking it up with {}…", h.agent);
         let argv = agents::argv(&h.agent, "", "", &readers::resume(&h.conv));
         // taken up with nothing said: nothing to wait for an answer to (starting covers its start)
         self.starting = Some(Starting { agent: h.agent.clone(), model: h.model.clone(), effort: String::new(), words: None, replaces: None, conv: Some(h.conv.clone()) });
-        launch(self.root.to_string_lossy().into(), h.agent.clone(), self.in_project(argv), self.tx.clone());
+        launch(h.conv.cwd, h.agent.clone(), self.in_project(argv), self.tx.clone());
     }
     /// What you say, to the agent: held for one starting, starting it where there is none yet, else sent.
     pub fn say(&mut self, text: &str) {
@@ -1323,19 +1355,24 @@ impl Session {
         let owned = answer.is_none() && !text.starts_with('/') && question.as_ref().is_some_and(|a| asks::own_key(a, &agent).is_some());
         // typed into the agent off the screen's thread: the screen answers at once
         let line = text.to_string();
+        let (tx, target) = (self.tx.clone(), self.target());
+        let owner = target.recipient.clone();
         let send = move || match (answer, question) {
             // Codex can draw its lock screen after the first prompt has settled.
             _ if agent == "codex" && codex_locked(&mux::capture(&pane)) => Err(CODEX_LOCKED.into()),
             (Some(n), Some(a)) => asks::pick(&pane, &agent, &a, n),
             (None, Some(a)) if owned => asks::reply(&pane, &agent, &a, &asks::Reply::Words(line)),
-            _ => mux::say(&pane, &agent, &line),
+            _ => match owner {
+                Some(p) => mux::say_to(&p, &line),
+                None => mux::say(&pane, &agent, &line),
+            },
         };
-        let (tx, target) = (self.tx.clone(), self.target());
         thread::spawn(move || {
             if let Err(e) = target.check_input().and_then(|_| send()) {
                 let _ = tx.send(Msg::SendFailed(target.epoch, e));
             } else {
                 for (pane, key, _) in reports { mux::tag(&pane, "reported", &key); }
+                if target.recipient.is_some() { let _ = tx.send(Msg::Delivered(target.epoch)); }
             }
         });
         self.record_send(text, answer, owned);
@@ -1397,7 +1434,7 @@ impl Session {
     }
 
     /// A client needs delivery errors before it dismisses a question.
-    pub(crate) fn reply(&mut self, a: &types::Asks, reply: &asks::Reply, request: Option<&str>) -> Result<(), String> {
+    pub fn reply(&mut self, a: &types::Asks, reply: &asks::Reply, request: Option<&str>) -> Result<(), String> {
         let target = self.target();
         let _input = mux::input(&target.pane)?;
         target.check_input()?;
@@ -1925,8 +1962,8 @@ impl Session {
         self.note = format!("forking thread {short} to a sub…");
         let tx = self.tx.clone();
         thread::spawn(move || {
-            let me = crate::executable().unwrap_or_else(|_| "mallee".into());
-            let out = Command::new(me).args(["thread", "fork", &session]).env("TMUX_PANE", &main).output();
+            let out = crate::executable().and_then(|me| Command::new(me)
+                .args(["thread", "fork", &session]).env("TMUX_PANE", &main).output());
             let said = match out {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).lines().last().unwrap_or("").to_string(),
                 Ok(o) => String::from_utf8_lossy(&o.stderr).trim().to_string(),
@@ -2036,6 +2073,16 @@ impl Session {
         true
     }
 
+    /// A passive client has a real pane observation but no TUI screen watcher.
+    pub fn observe_turn(&mut self, state: sub::State) {
+        self.busy = state == sub::State::Working;
+        if self.busy {
+            self.stopped = None;
+        } else if self.stopping.is_some() && state != sub::State::Failed {
+            self.confirm_stop();
+        }
+    }
+
     pub fn interrupt(&mut self) {
         if self.stopping.is_some() || self.stopped.is_some() { return; }
         if self.state.asks.is_some() || self.state.sign_in {
@@ -2062,10 +2109,18 @@ impl Session {
                     }
                     tmux::check_phone_input(&t.pane, &t.agent, &screen)?;
                 }
+                if let Some(p) = &t.recipient {
+                    let panes = mux::all_panes();
+                    let live = p.current(&panes)?;
+                    if sub::observe(live).0 != sub::State::Working { return Err("The turn has ended".into()); }
+                    if !live.stream.is_empty() { return sub::interrupt(live); }
+                }
                 mux::keys(&t.pane, keys)
             };
             if let Err(why) = stop() {
                 let _ = tx.send(Msg::InterruptFailed(t.epoch, sent, why));
+            } else if t.recipient.is_some() {
+                let _ = tx.send(Msg::Delivered(t.epoch));
             }
         });
         self.stopping = Some(sent);
@@ -2147,6 +2202,8 @@ impl Session {
     }
 
     pub fn retarget(&mut self, pane: String) {
+        // Explicit terminal switches can also take over a watched pane.
+        if !pane.is_empty() && self.phone_lease.is_none() { mux::tag(&pane, "follower", &std::process::id().to_string()); }
         let terminal = tmux::terminal(&pane);
         self.retarget_with(pane, terminal);
     }
@@ -2156,8 +2213,6 @@ impl Session {
         if self.preview && self.koala_project.is_some() && self.pane() != pane {
             mux::release(&self.pane());
         }
-        // Explicit terminal switches can also take over a watched pane.
-        if !pane.is_empty() && self.phone_lease.is_none() { mux::tag(&pane, "follower", &std::process::id().to_string()); }
         self.dirty = true;
         self.unfollow();
         self.conv = None;
@@ -2166,6 +2221,7 @@ impl Session {
         t.epoch += 1;
         t.pane = pane;
         t.terminal = terminal;
+        t.recipient = None;
         t.conversation.clear();
         t.agent = self.agent.clone();
         t.since = now();
@@ -2606,7 +2662,7 @@ impl Session {
         self.effort = s.effort;
         self.skills = slash::skills(&self.agent, &self.root);
         self.note.clear();
-        self.retarget(pane);
+        self.retarget_with(pane.clone(), tmux::terminal(&pane));
         if let Some(c) = s.conv {
             // A resumed thread bypasses look(). Keep its title and turns out of other panes.
             mux::tag(&self.pane(), "conv", &c.id);
@@ -2979,9 +3035,29 @@ mod tests {
     }
 
     #[test]
+    fn resumed_copies_only_target_their_own_worktree() {
+        let copy = |cwd: &str| Conversation { id: "copied".into(), agent: "claude", cwd: cwd.into(), file: PathBuf::from(cwd).join("copied.jsonl"), ..Default::default() };
+        let pane = |id: &str, cwd: &str| mux::Pane { id: id.into(), agent: "claude".into(), agent_session: "copied".into(), session: tmux::session(cwd), cwd: cwd.into(), ..Default::default() };
+        let heads = list_heads(vec![copy("/a"), copy("/b"), copy("/c")], vec![pane("%7", "/b"), pane("%8", "/a")]);
+        assert_eq!(heads.iter().map(|h| h.pane.as_str()).collect::<Vec<_>>(), ["%8", "%7", ""]);
+        assert!(!heads[2].running);
+        let wrong = mux::Pane { session: tmux::session("/a"), ..pane("%7", "/b") };
+        let sub = mux::Pane { parent: "%9".into(), worktree: "/b".into(), ..wrong.clone() };
+        for p in [wrong.clone(), sub.clone(), mux::Pane { machine: "other".into(), ..pane("%8", "/a") }] {
+            assert!(!list_heads(vec![copy("/a")], vec![p])[0].running);
+        }
+        assert!(!head(copy("/b"), &[wrong]).running);
+        assert!(!resume_recipient(&sub, &copy("/b"), false));
+        assert!(!resume_recipient(&sub, &copy("/a"), false));
+        assert!(resume_recipient(&pane("%1", "/a"), &copy("/a"), false));
+        assert_eq!(head(copy("/b"), &[sub]).pane, "%7");
+        assert!(!head(copy("/a"), &[pane("%7", "/a"), pane("%8", "/a")]).running);
+    }
+
+    #[test]
     fn a_live_session_supersedes_the_cached_conversation_on_its_own_agent() {
-        let panes = [mux::Pane { id: "%7".into(), agent: "codex".into(), conv: "old".into(), agent_session: "now".into(), ..Default::default() }];
-        let thread = |agent, id: &str| Conversation { id: id.into(), agent, ..Default::default() };
+        let panes = [mux::Pane { id: "%7".into(), cwd: "/here".into(), agent: "codex".into(), conv: "old".into(), agent_session: "now".into(), ..Default::default() }];
+        let thread = |agent, id: &str| Conversation { id: id.into(), cwd: "/here".into(), agent, ..Default::default() };
         assert_eq!(head(thread("codex", "now"), &panes).pane, "%7");
         assert!(!head(thread("codex", "old"), &panes).running);
         assert!(!head(thread("claude", "now"), &panes).running);

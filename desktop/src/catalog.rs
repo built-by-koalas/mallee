@@ -1,7 +1,7 @@
 //! A single read of the agent histories for all local projects and koala.
 use jiff::{Timestamp, Zoned};
 use mallee::{alone, config_file, kept, mux, readers, session, sub, tmux, types::ConversationHead};
-use std::{collections::HashMap, path::Path};
+use std::{collections::HashMap, path::Path, sync::Arc};
 
 pub use mallee::sub::State;
 
@@ -21,6 +21,7 @@ pub enum ThreadKey {
 
 pub struct Thread {
     pub head: ConversationHead,
+    pub pane: Option<Arc<mux::Pane>>,
     pub state: State,
     pub project: Option<usize>,
     pub remote: Option<Remote>,
@@ -206,11 +207,7 @@ impl Sources {
                         .unwrap_or(now);
                     heads.push(ConversationHead {
                         pane: p.id.clone(),
-                        id: if p.agent_session.is_empty() {
-                            p.conv.clone()
-                        } else {
-                            p.agent_session.clone()
-                        },
+                        id: p.conversation().into(),
                         active: readers::rfc3339(active),
                         conv: readers::Conversation {
                             active,
@@ -296,6 +293,7 @@ impl Catalog {
             .collect();
         let mut children: HashMap<String, Vec<Thread>> = HashMap::new();
         let mut koala = Thread {
+            pane: None,
             head: ConversationHead {
                 asked: "koala".into(),
                 ..Default::default()
@@ -325,6 +323,7 @@ impl Catalog {
             if parent.is_empty() && (h.cwd == *home || pane.is_some_and(is_koala)) {
                 if koala.head.id.is_empty() || (koala.head.pane.is_empty() && pane.is_some()) {
                     koala.head = h;
+                    koala.pane = pane.cloned().map(Arc::new);
                     koala.head.asked = "koala".into();
                     koala.state = state;
                 }
@@ -356,6 +355,7 @@ impl Catalog {
             });
             let thread = Thread {
                 head: h,
+                pane: pane.cloned().map(Arc::new),
                 state,
                 project,
                 remote,
@@ -524,6 +524,12 @@ mod tests {
             parent: parent.into(),
             agent: "codex".into(),
             agent_session: id.into(),
+            cwd: match id {
+                "koala" => "/agent",
+                "helper" => "/other",
+                "parent" => "/project",
+                _ => "/tree",
+            }.into(),
             alive: Some(true),
             state: state.into(),
             ..Default::default()

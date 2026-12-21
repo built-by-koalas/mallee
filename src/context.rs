@@ -329,7 +329,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             if all.iter().filter(|other| other.cwd == c.cwd && other.id == c.id).count() != 1 {
                 return Err("Ambiguous or missing conversation in this checkout".into());
             }
-            return Err(Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
+            return Err(Command::new(crate::executable().map_err(|e| e.to_string())?)
                 .current_dir(&c.cwd)
                 .args([c.agent, "--thread", &c.id])
                 .exec()

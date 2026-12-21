@@ -1958,7 +1958,7 @@ impl App {
             let asked = self.session.state.asks.as_ref().filter(|_| changing).cloned();
             let sent = self.session.sent;
             if let Msg::Answered(e, expected, result) = &msg && *e == self.session.target().epoch
-                && asked.as_ref().is_some_and(|q| asks::same(q, expected)) {
+                && asked.as_ref().is_some_and(|q| asks::same(q, expected) || (result.is_err() && asks::same_content(q, expected))) {
                 self.question.sending = false;
                 self.question.error = result.as_ref().err().cloned();
             }
@@ -5699,6 +5699,7 @@ mallee [agent] [--here] [--model <m>] [--effort <e>] [--say <words>]  ·  mallee
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
+    mallee::init_cli();
     // and hand freed pages back at once, not 10 ms later at its next busy moment: opening a long thread
     // left 20 MB it no longer used held. ponytail: option 15 is mi_option_purge_delay in the mimalloc v2
     // that libmimalloc-sys 0.1.49 builds; look again when it moves
@@ -5733,7 +5734,6 @@ fn main() {
             Err(e) => { eprintln!("mallee review: {e}"); std::process::exit(1) }
         }
     }
-    let _ = mallee::executable();
     trace("began");
     if let Err(e) = run() {
         eprintln!("{e}");

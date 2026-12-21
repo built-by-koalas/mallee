@@ -27,9 +27,12 @@ pub use agents::{AgentInfo, Model};
 use serde::Deserialize;
 
 /// What an agent asks: the question, its options, and how it takes an answer.
-#[derive(Deserialize, Default, Debug, Clone)]
+#[derive(Deserialize, Default, Debug, Clone, PartialEq)]
 #[serde(default)]
 pub struct Asks {
+    /// Opaque identity of the observed prompt, supplied by the terminal adapter.
+    #[serde(skip)]
+    pub prompt: Option<String>,
     pub text: String,
     pub options: Vec<String>,
     pub selected: u64,

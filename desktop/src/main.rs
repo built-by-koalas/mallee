@@ -26,6 +26,7 @@ macro_rules! icon {
 
 mod bars;
 mod catalog;
+mod compose;
 mod sidebar;
 pub mod theme;
 mod thread;
@@ -38,6 +39,7 @@ struct Shell {
     project: usize,
     selected: Option<ThreadKey>,
     document: Option<gpui::Entity<ThreadView>>,
+    drafts: Vec<gpui::Entity<ThreadView>>,
     tree: Option<Worktree>,
     tree_read: Option<gpui::Task<()>>,
     folded: HashSet<ThreadKey>,
@@ -109,18 +111,50 @@ impl Shell {
     }
 
     fn open_selected(&mut self, cx: &mut Context<Self>) {
-        let thread = self.thread().or_else(|| self.project()?.threads.first());
-        // A live pane can acquire a transcript and its session id on a later refresh.
-        let key = thread.map(|t| t.key().to_owned());
-        let source = thread.and_then(Thread::conversation);
-        if !self
-            .document
-            .as_ref()
-            .zip(source)
-            .is_some_and(|(v, c)| v.read(cx).follows(c))
+        if let Some(doc) = &self.document
+            && self.selected.is_some()
+            && self.thread().is_none_or(|t| !doc.read(cx).belongs_to(t))
         {
-            self.document = source.map(|c| cx.new(|cx| ThreadView::new(c.clone(), cx)));
+            doc.update(cx, |v, cx| {
+                v.compose.replaced = true;
+                cx.notify();
+            });
+            cx.notify();
+            return;
         }
+        self.show_selected(cx);
+    }
+
+    fn show_selected(&mut self, cx: &mut Context<Self>) {
+        let mut drafts = std::mem::take(&mut self.drafts);
+        drafts.retain(|doc| doc.read(cx).compose.unfinished());
+        let current = self.document.take();
+        let thread = self.thread().or_else(|| self.project()?.threads.first());
+        let mut current = current.filter(|doc| {
+            let same = thread.is_some_and(|t| doc.read(cx).belongs_to(t));
+            if !same && doc.read(cx).compose.unfinished() {
+                doc.update(cx, |v, _| v.suspend());
+                drafts.push(doc.clone());
+            }
+            same
+        });
+        let key = thread.map(|t| t.key().to_owned());
+        self.document = thread
+            .filter(|t| t.conversation().is_some() || t.pane.is_some())
+            .map(|t| {
+                let doc = current
+                    .take()
+                    .or_else(|| drafts.iter().position(|d| d.read(cx).belongs_to(t)).map(|i| drafts.swap_remove(i)))
+                    .unwrap_or_else(|| {
+                        let doc = cx.new(|cx| ThreadView::new(t.head.conv.clone(), cx));
+                        cx.subscribe(&doc, |_, _, _: &compose::StatusChanged, cx| cx.notify())
+                            .detach();
+                        doc
+                    });
+                doc.update(cx, |v, cx| v.reopen(t, cx));
+                doc
+            });
+        self.drafts = drafts;
         self.selected = key;
         if let (Some(doc), Some(thread)) = (&self.document, self.thread()) {
             doc.update(cx, |view, cx| view.set_children(&thread.subs, cx));
@@ -141,7 +175,7 @@ impl Shell {
 
     fn select(&mut self, key: ThreadKey, cx: &mut Context<Self>) {
         self.selected = Some(key);
-        self.open_selected(cx);
+        self.show_selected(cx);
     }
 
     fn checkout(&self) -> Option<(&str, &str)> {
@@ -245,7 +279,7 @@ impl Render for Shell {
                                     .child("No local transcript yet.")
                             }),
                     )
-                    .child(self.status_bar(theme)),
+                    .child(self.status_bar(cx)),
             )
     }
 }
@@ -320,6 +354,7 @@ fn sidebar_clicks_select_fold_and_restore() {
     writeln!(log, "{message}").unwrap();
     // Different session ids can share one file.
     let thread = |name: &str, subs| Thread {
+        pane: None,
         head: session::head(
             Conversation {
                 id: name.into(),
@@ -397,11 +432,12 @@ fn sidebar_clicks_select_fold_and_restore() {
     click(cx, 80., 377.);
     let sub = selected(cx, "sub");
     let list = sub.read_with(cx, |v, _| v.list.clone()).unwrap();
-    assert_eq!(list.item_count(), 1);
+    // The composer is the last item in the same scrolling document.
+    assert_eq!(list.item_count(), 2);
     writeln!(log, "{message}").unwrap();
     cx.executor().advance_clock(Duration::from_millis(500));
     cx.run_until_parked();
-    assert_eq!(list.item_count(), 2);
+    assert_eq!(list.item_count(), 3);
     // Folding a selected sub returns to the parent. Folding a sibling leaves selection alone.
     click(cx, 80., 377.);
     assert!(sub.upgrade().is_some());
@@ -411,8 +447,8 @@ fn sidebar_clicks_select_fold_and_restore() {
     writeln!(log, "{message}").unwrap();
     cx.executor().advance_clock(Duration::from_millis(500));
     cx.run_until_parked();
-    assert_eq!(list.item_count(), 2);
-    assert_eq!(parent.read_with(cx, |v, _| v.list.item_count()).unwrap(), 3);
+    assert_eq!(list.item_count(), 3);
+    assert_eq!(parent.read_with(cx, |v, _| v.list.item_count()).unwrap(), 4);
     click(cx, 80., 377.);
     click(cx, 22., 349.);
     click(cx, 22., 349.);

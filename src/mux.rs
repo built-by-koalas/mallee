@@ -55,9 +55,58 @@ impl Pane {
         else { &self.agent }
     }
 
+    /// A resume hook sees the new conversation before the follower updates its cached id.
+    pub fn conversation(&self) -> &str {
+        if self.agent_session.is_empty() { &self.conv } else { &self.agent_session }
+    }
+
     /// A sub's assigned checkout takes precedence over its terminal's current folder.
     pub fn folder(&self) -> &str {
         if self.worktree.is_empty() { &self.cwd } else { &self.worktree }
+    }
+
+    /// Local transcripts never identify remote agents. A sub can live in its parent's tmux session.
+    pub fn in_directory(&self, cwd: &str) -> bool {
+        use std::path::Path;
+        if cwd.is_empty() || !self.machine.is_empty() { return false; }
+        let canonical = |s: &str| std::fs::canonicalize(s).unwrap_or_else(|_| s.into());
+        let dir = canonical(cwd);
+        if !self.worktree.is_empty() && !dir.starts_with(canonical(&self.worktree)) { return false; }
+        if self.cwd.is_empty() && self.worktree.is_empty() {
+            return self.parent.is_empty() && self.session == tmux::session(cwd);
+        }
+        if canonical(if self.cwd.is_empty() { &self.worktree } else { &self.cwd }) != dir { return false; }
+        !self.parent.is_empty() || !self.session.starts_with("mallee-")
+            || Path::new(cwd).ancestors().chain(dir.ancestors()).any(|d| self.session == tmux::session(&d.to_string_lossy()))
+    }
+
+    pub fn same_recipient(&self, b: &Self) -> bool {
+        self.id == b.id
+            && self.pid == b.pid
+            && self.agent == b.agent
+            && self.session == b.session
+            && self.parent == b.parent
+            && self.machine == b.machine
+            && self.stream == b.stream
+            && self.worktree == b.worktree
+            && self.cwd == b.cwd
+            && self.since == b.since
+            && self.conversation() == b.conversation()
+            && match (&self.terminal, &b.terminal) {
+                (Some(old), Some(now)) => old.same_process(now) && (!old.session.is_empty() || old.title == now.title),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+
+    pub fn current<'a>(&self, panes: &'a [Self]) -> Result<&'a Self, String> {
+        let Some(p) = panes.iter().find(|p| p.id == self.id && p.alive.unwrap_or_else(|| alive(&p.id))) else {
+            return Err(format!("{} is offline. Nothing was sent.", self.agent));
+        };
+        if !self.same_recipient(p) {
+            return Err("The agent or conversation changed. Nothing was sent.".into());
+        }
+        Ok(p)
     }
 
     /// Another mallee, still running, follows it: it is that mallee's, not joined by itself.
@@ -108,9 +157,20 @@ pub(crate) fn queued_input(pane: &str) -> Result<std::fs::File, String> {
 }
 
 pub(crate) fn claim(pane: &str, project: Option<&std::path::Path>) -> Result<bool, String> {
+    claim_locked(pane, project, false)
+}
+
+/// A temporary attachment may release only a follower it installed itself.
+pub(crate) fn claim_available(pane: &str) -> Result<bool, String> {
+    claim_locked(pane, None, true)
+}
+
+fn claim_locked(pane: &str, project: Option<&std::path::Path>, require_free: bool) -> Result<bool, String> {
     if project.is_none() && matches!(under(), Mux::Rex | Mux::Ghostty) { return Ok(true); }
     let _lock = follower_lock().map_err(|e| format!("Claim agent: {e}"))?;
-    if followed_elsewhere(&tagged(pane, "follower")) { return Ok(false); }
+    let owner = tagged(pane, "follower");
+    let me = std::process::id().to_string();
+    if followed_elsewhere(&owner) || (require_free && owner == me) { return Ok(false); }
     if let Some(dir) = project {
         let old = tagged(pane, "koala_project");
         if !old.is_empty() && std::path::Path::new(&old) != dir { return Ok(false); }
@@ -119,13 +179,12 @@ pub(crate) fn claim(pane: &str, project: Option<&std::path::Path>) -> Result<boo
             if std::path::Path::new(&tagged(pane, "koala_project")) != dir { return Err("Could not identify the agent's project.".into()); }
         }
     }
-    let me = std::process::id().to_string();
     tag(pane, "follower", &me);
     if tagged(pane, "follower") != me { return Err("Could not claim the agent's pane.".into()); }
     Ok(true)
 }
 
-pub(crate) fn release(pane: &str) {
+pub fn release(pane: &str) {
     if !pane.is_empty() && let Ok(_lock) = follower_lock() && tagged(pane, "follower") == std::process::id().to_string() {
         untag(pane, "follower");
     }
@@ -177,13 +236,13 @@ fn cli_dir() -> Option<std::path::PathBuf> {
     use sha2::{Digest, Sha256};
     use std::os::unix::fs::{DirBuilderExt, symlink};
     let home = std::path::PathBuf::from(std::env::var_os("HOME")?);
-    let exe = crate::executable().ok()?;
+    let exe = crate::CLI.get()?;
     if !home.is_absolute() { return None; }
     let id = Sha256::digest(exe.as_os_str().as_encoded_bytes());
     let dir = home.join(".cache/mallee/cli").join(crate::hex(&id));
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).ok()?;
     let link = dir.join("mallee");
-    (symlink(&exe, &link).is_ok() || link.read_link().ok()? == exe).then_some(dir)
+    (symlink(exe, &link).is_ok() || link.read_link().ok()? == *exe).then_some(dir)
 }
 
 /// Starts an agent in a new terminal of the worktree's, in `cwd`: which terminal it is in.
@@ -391,8 +450,13 @@ pub fn keys(pane: &str, keys: &[&str]) -> Result<(), String> {
 
 /// Types a message into the agent and sends it.
 pub fn say(pane: &str, agent: &str, text: &str) -> Result<(), String> {
-    // Desktop input already runs off the UI thread. Wait through a phone paste
-    // instead of dropping a queued message or sub report on lock contention.
+    let _input = input_lock(pane, agent)?;
+    say_locked(pane, agent, text)
+}
+
+/// Desktop input already runs off the UI thread. Wait through a phone paste
+/// instead of dropping a queued message or sub report on lock contention.
+fn input_lock(pane: &str, agent: &str) -> Result<std::fs::File, String> {
     let file = pane_file(pane, "input")?;
     if let Err(e) = file.try_lock() {
         if let std::fs::TryLockError::Error(e) = e { return Err(e.to_string()); }
@@ -402,13 +466,39 @@ pub fn say(pane: &str, agent: &str, text: &str) -> Result<(), String> {
             return Err("Check the agent's question before sending.".into());
         }
     }
-    say_locked(pane, agent, text)
+    Ok(file)
 }
 
 pub(crate) fn say_locked(pane: &str, agent: &str, text: &str) -> Result<(), String> {
-    let mux = under();
-    if mux == Mux::Tmux { tmux::check_draft(pane, agent)?; }
-    mux.say(pane, agent, text)
+    if under() != Mux::Tmux { return under().say(pane, agent, text); }
+    let owner = all_panes().into_iter().find(|p| p.id == pane && p.agent == agent)
+        .ok_or("The agent changed or exited. Check Terminal.")?;
+    say_to_locked(&owner, text)
+}
+
+pub(crate) fn say_to(owner: &Pane, text: &str) -> Result<(), String> {
+    let _input = input_lock(&owner.id, &owner.agent)?;
+    say_to_locked(owner, text)
+}
+
+fn say_to_locked(owner: &Pane, text: &str) -> Result<(), String> {
+    let (pane, agent) = (&owner.id, &owner.agent);
+    if under() != Mux::Tmux {
+        owner.current(&all_panes())?;
+        return under().say(pane, agent, text);
+    }
+    tmux::check_draft(pane, agent)?;
+    mallee_mux::tmux::say_checked(pane, agent, text, || {
+        let panes = all_panes();
+        let p = owner.current(&panes)?;
+        let screen = tmux::run(&["capture-pane", "-p", "-J", "-t", pane])?;
+        if screen.trim().is_empty() || p.state == "asks" || crate::asks::on_screen(agent, &screen).is_some()
+            || crate::sub::background_question(p, &screen) || crate::live::sign_in(&screen)
+            || (agent == "codex" && crate::session::codex_locked(&screen)) {
+            return Err("The agent is no longer at a chat prompt. Check Terminal.".into());
+        }
+        Ok(())
+    })
 }
 
 /// Ends the terminal and its program.

@@ -70,12 +70,24 @@ fn kept(dir: &Path, id: &str) -> std::path::PathBuf {
     dir.join(format!("answers-{id}.json"))
 }
 
+fn optional(path: &Path) -> Option<String> {
+    match std::fs::read_to_string(path) {
+        Ok(data) => Some(data),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
+        Err(_) => None,
+    }
+}
+
 /// The first request it made that has no answer yet.
 pub fn pending(dir: &Path) -> Option<Pending> {
-    let answered: Vec<String> = lines(&dir.join("in.jsonl")).iter().filter(|e| e["type"] == "control_response").filter_map(|e| e["response"]["request_id"].as_str().map(String::from)).collect();
-    let e = lines(&dir.join("out.jsonl")).into_iter().find(|e| e["type"] == "control_request" && e["request"]["subtype"] == "can_use_tool" && e["request_id"].as_str().is_some_and(|id| !answered.iter().any(|a| a == id)))?;
+    let requests = lines(&dir.join("out.jsonl"));
+    let replies = optional(&dir.join("in.jsonl"))?;
+    let replies = replies.lines().map(serde_json::from_str).collect::<Result<Vec<Value>, _>>().ok()?;
+    let answered: Vec<String> = replies.iter().filter(|e| e["type"] == "control_response").filter_map(|e| e["response"]["request_id"].as_str().map(String::from)).collect();
+    let e = requests.into_iter().find(|e| e["type"] == "control_request" && e["request"]["subtype"] == "can_use_tool" && e["request_id"].as_str().is_some_and(|id| !answered.iter().any(|a| a == id)))?;
     let id = e["request_id"].as_str().unwrap_or("").to_string();
-    let answers = std::fs::read_to_string(kept(dir, &id)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let kept = optional(&kept(dir, &id))?;
+    let answers = if kept.is_empty() { Map::new() } else { serde_json::from_str(&kept).ok()? };
     Some(Pending { id, tool: e["request"]["tool_name"].as_str().unwrap_or("").to_string(), input: e["request"]["input"].clone(), answers })
 }
 
@@ -122,18 +134,19 @@ fn tool(name: &str, input: &Value) -> String {
     }
 }
 
-/// An answer: an option's number (several for a multi-select: "1 3"), or words of your own. The
-/// response sent once every question of the request has one; what was done, said.
-pub fn answer(dir: &Path, words: &str) -> Result<String, String> {
+/// Serialize the decision and the write across clients, including intermediate questions.
+pub fn answer(dir: &Path, request: &str, expected: &Asks, said: &str) -> Result<String, String> {
+    let input = input(dir)?;
     let mut p = pending(dir).ok_or("it asks nothing now")?;
-    let a = asks(&p);
-    let numbers: Vec<usize> = words.split([' ', ',']).filter(|w| !w.is_empty()).map_while(|w| w.parse().ok()).collect();
-    let picked: Vec<String> = numbers.iter().filter_map(|n| a.options.get(n.wrapping_sub(1)).cloned()).collect();
-    let said = if picked.is_empty() || picked.len() != numbers.len() { words.trim().to_string() } else { picked.join(", ") };
+    if request.is_empty() || p.id != request || asks(&p) != *expected {
+        return Err("The question changed. Check the new choices before answering.".into());
+    }
     let response = if p.tool == "AskUserQuestion" {
-        p.answers.insert(a.text.clone(), json!(said));
+        p.answers.insert(expected.text.clone(), json!(said));
         if question(&p).is_some() {
-            std::fs::write(kept(dir, &p.id), Value::Object(p.answers.clone()).to_string()).map_err(|e| e.to_string())?;
+            let path = kept(dir, &p.id);
+            let tmp = path.with_extension("tmp");
+            std::fs::write(&tmp, Value::Object(p.answers).to_string()).and_then(|_| std::fs::rename(tmp, path)).map_err(|e| e.to_string())?;
             return Ok(format!("{said}; it asks one more"));
         }
         let mut input = p.input.clone();
@@ -142,12 +155,12 @@ pub fn answer(dir: &Path, words: &str) -> Result<String, String> {
     } else if said == "Yes" {
         json!({"behavior": "allow", "updatedInput": p.input})
     } else {
-        let why = if said == "No" { "The user said no." } else { said.as_str() };
+        let why = if said == "No" { "The user said no." } else { said };
         json!({"behavior": "deny", "message": why})
     };
-    send(dir, &json!({"type": "control_response", "response": {"subtype": "success", "request_id": p.id, "response": response}}))?;
+    append(input, &json!({"type": "control_response", "response": {"subtype": "success", "request_id": p.id, "response": response}}))?;
     let _ = std::fs::remove_file(kept(dir, &p.id));
-    Ok(said)
+    Ok(said.to_owned())
 }
 
 /// Words said to it as its next turn: a user line appended to what it follows.
@@ -160,10 +173,19 @@ pub fn interrupt(dir: &Path, id: &str) -> Result<(), String> {
     send(dir, &json!({"type": "control_request", "request_id": id, "request": {"subtype": "interrupt"}}))
 }
 
+fn input(dir: &Path) -> Result<std::fs::File, String> {
+    let f = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("in.jsonl")).map_err(|e| e.to_string())?;
+    f.lock().map_err(|e| e.to_string())?;
+    Ok(f)
+}
+
 /// A line appended to what it follows.
-pub fn send(dir: &Path, line: &Value) -> Result<(), String> {
+fn send(dir: &Path, line: &Value) -> Result<(), String> {
+    append(input(dir)?, line)
+}
+
+fn append(mut f: std::fs::File, line: &Value) -> Result<(), String> {
     use std::io::Write;
-    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("in.jsonl")).map_err(|e| e.to_string())?;
     writeln!(f, "{line}").map_err(|e| e.to_string())
 }
 
@@ -190,9 +212,10 @@ mod tests {
         std::fs::write(dir.join("out.jsonl"), format!("{req}\n")).unwrap();
         let a = asks(&pending(&dir).unwrap());
         assert_eq!((a.text.as_str(), a.options.len(), a.notes[0].as_str()), ("Drink?", 2, "hot"));
-        assert_eq!(answer(&dir, "2").unwrap(), "Coffee; it asks one more");
+        assert_eq!(answer(&dir, "r1", &a, "Coffee").unwrap(), "Coffee; it asks one more");
         assert_eq!(asks(&pending(&dir).unwrap()).text, "Later?");
-        assert_eq!(answer(&dir, "with milk").unwrap(), "with milk");
+        assert!(answer(&dir, "r1", &a, "Tea").is_err());
+        assert_eq!(answer(&dir, "r1", &asks(&pending(&dir).unwrap()), "with milk").unwrap(), "with milk");
         assert!(pending(&dir).is_none());
         let sent: Value = serde_json::from_str(std::fs::read_to_string(dir.join("in.jsonl")).unwrap().trim()).unwrap();
         assert_eq!(sent["response"]["response"]["updatedInput"]["answers"], json!({"Drink?": "Coffee", "Later?": "with milk"}));
@@ -200,7 +223,17 @@ mod tests {
         let bash = json!({"type": "control_request", "request_id": "r2", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "git push"}}});
         std::fs::write(dir.join("out.jsonl"), format!("{req}\n{bash}\n")).unwrap();
         assert_eq!(asks(&pending(&dir).unwrap()).text, "Allow it? Ran git push");
-        answer(&dir, "2").unwrap();
+        let permission = asks(&pending(&dir).unwrap());
+        let next = bash.to_string().replace("r2", "r3");
+        std::fs::write(dir.join("out.jsonl"), format!("{bash}\n{next}\n")).unwrap();
+        std::thread::scope(|s| {
+            let deny = || answer(&dir, "r2", &permission, "No");
+            let other = s.spawn(deny);
+            assert_ne!(deny().is_ok(), other.join().unwrap().is_ok());
+        });
+        assert!(answer(&dir, "r2", &permission, "Yes").is_err());
+        assert_eq!(pending(&dir).unwrap().id, "r3");
+        assert_eq!(lines(&dir.join("in.jsonl")).len(), 2);
         assert!(std::fs::read_to_string(dir.join("in.jsonl")).unwrap().contains("\"deny\""));
         let _ = std::fs::remove_dir_all(&dir);
     }
