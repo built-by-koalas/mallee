@@ -1296,6 +1296,68 @@ def review_change(root: Path):
     return home, repo
 
 
+def right_sidebar(root: Path):
+    home, repo = review_change(root)
+    (repo / "src").mkdir()
+    (repo / "src/basket.rs").write_text("fn count_pears() {}\n")
+    subprocess.run([BIN, "notes", "write", "plan/shop", "--title", "The shop"], input="Price per pear",
+                   text=True, cwd=repo, env=environment(home), check=True, capture_output=True)
+    t = Terminal(home, cwd=repo)
+    t.expect("More ▾")
+    t.tmux("resize-window", "-t", t.target, "-x", "160", "-y", "48")
+    t.expect("⌃Z W worktrees")
+    t.keys("draft stays")
+    t.expect("draft stays")
+    t.keys("C-z", "i")
+    header = "Files  Changes  Review  Notes"
+    screen = t.expect("2 files · +2 −1")
+    assert header in screen and "basket.rs src  +1 −0  A" in screen and "fruit  +1 −1  M" in screen, screen
+    assert not (repo / ".git/mallee-review/current").exists()
+    t.keys("1")
+    t.expect("▾ src")
+    t.keys("Enter")
+    t.expect("▸ src", absent="basket.rs")
+    t.keys("Enter", "Down", "Enter")
+    t.expect("count_pears", absent=header)
+    t.keys("q")
+    t.expect("draft stays", absent="count_pears")
+    t.tmux("resize-window", "-t", t.target, "-x", "100", "-y", "30")
+    t.expect("⌃Z W trees")
+    t.keys("C-z", "i", "3")
+    t.expect("READ NEXT")
+    t.keys("C-r")
+    t.expect("READ NEXT", absent=header)
+    t.keys("q")
+    t.expect("draft stays", absent="READ NEXT")
+    t.tmux("resize-window", "-t", t.target, "-x", "80", "-y", "24")
+    t.expect("⌃Q B sidebar")
+    t.keys("C-z", "i")
+    t.expect(header, absent="draft stays")
+    t.click("Notes")
+    t.expect("plan/shop")
+    t.keys("/")
+    t.paste("shop")
+    t.expect("/ shop")
+    t.keys("Enter", "Enter")
+    t.expect("Price per pear")
+    t.keys("Escape")
+    t.expect("plan/shop", absent="Price per pear")
+    t.keys("C-z", "i")
+    t.expect("draft stays", absent=header)
+    t.keys("C-z", "i")
+    t.expect(header)
+    t.keys("Escape")
+    t.expect("draft stays", absent=header)
+    # Changes always points at the working tree, even with a branch review as the default.
+    for args in [("switch", "-qc", "shop"), ("config", "mallee.review-default", "branch")]:
+        subprocess.run(["git", *args], cwd=repo, env=environment(home), check=True)
+    t.keys("C-z", "i")
+    t.expect("fruit  +1 −1  M")
+    t.keys("Enter")
+    t.expect("apples", absent=header)
+    print("PASS  right sidebar opens files, review and notes across widths without changing the draft")
+
+
 def review_pass(root: Path):
     home, repo = review_change(root)
     t = Terminal(home, cwd=repo)
@@ -2402,7 +2464,7 @@ for check in (lambda r: agent_menu(r, "claude", "chrome", "❯"),
               lambda r: agent_menu(r, "agy", "artifact", ">"),
               lambda r: servers(r, "claude"), lambda r: servers(r, "codex"),
               shortcuts, sidebar_actions, palette, canvas, menus, stats, recovery, spacing, split_inbox, lambda r: split_inbox(r, True), remote_inbox, layout, thread_config,
-              live_layout_request, review_layout, review_pass, review_split, document_tabs, thread_tabs, action_keys, long_question, late_thread, hook_health, interrupted_layout, checkout_branch, branch_stack, places, toolbar, exercise, create, inbox):
+              live_layout_request, right_sidebar, review_layout, review_pass, review_split, document_tabs, thread_tabs, action_keys, long_question, late_thread, hook_health, interrupted_layout, checkout_branch, branch_stack, places, toolbar, exercise, create, inbox):
     with tempfile.TemporaryDirectory(prefix="mallee-projects-", dir="/tmp") as directory:
         root = Path(directory).resolve()
         path = os.environ["PATH"]
