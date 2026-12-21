@@ -59,6 +59,9 @@ fn password_ok(db: &mut Connection, account: &str, password: &str) -> Result<boo
     let Some(password) = auth::normalized_password(password) else { return Ok(false) };
     let verifier: String =
         db.query_row("SELECT password_hash FROM accounts WHERE id=?1", [account], |r| r.get(0)).map_err(sql)?;
+    if verifier.starts_with('!') {
+        return Ok(false);
+    }
     let hash = PasswordHash::new(&verifier).map_err(|_| "invalid stored verifier")?;
     Ok(Argon2::default().verify_password(password.as_bytes(), &hash).is_ok())
 }

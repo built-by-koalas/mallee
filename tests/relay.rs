@@ -308,6 +308,9 @@ impl Server {
 #[path = "relay/envelope.rs"]
 mod envelope;
 
+#[path = "relay/ops.rs"]
+mod ops;
+
 #[path = "relay/membership.rs"]
 mod membership;
 

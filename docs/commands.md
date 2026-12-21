@@ -526,6 +526,21 @@ current conversation and whether a question or permission prompt is waiting, rig
 delivery. It refuses while a prompt is waiting and when the conversation changed since the
 excerpt was prepared. Deliver the excerpt as literal pasted text, never as keystrokes.
 
+### Self-hosted operations and restore drill
+
+Run `mallee relay ops ...` on the host that owns the server store (`$XDG_DATA_HOME/mallee/relay/relay.db`). Every command validates arguments and private directory permissions before touching disk and prints a JSON summary to stdout.
+
+| After `mallee relay ops` | Effect |
+| --- | --- |
+| `backup <dest>` | Take a consistent online SQLite snapshot (`VACUUM INTO`) into a new `0600` file, verify `PRAGMA integrity_check` and schema, and print `origin`, `schema`, `bytes`, `sha256` and `elapsed_ms`. Refuses symlinks, group/world-writable parent directories and existing destinations. |
+| `restore <src> [--into <dir>]` | Validate integrity, schema and foreign keys, restore into a fresh `0700` directory (`<dir>/mallee/relay/relay.db` when `--into` is set, or the active root when fresh), enable WAL, keep revoked sessions, retired devices and frozen threads revoked/retired/frozen, and report `origin`, `schema`, `bytes` and `elapsed_ms`. |
+| `export <org> <dest>` | Export one organization's metadata and ciphertext envelopes (`members`, `devices`, `groups`, `threads`, `thread_membership_events`, `thread_events`, `org_audit`) as deterministic JSON with a SHA-256 digest (`0600`). Never exports password hashes, session digests, recovery verifiers or other organizations. |
+| `delete account\|org\|thread <target> --confirm <target>` | Delete the target's rows in one transaction, revoke affected sessions, record a permanent domain-separated SHA-256 tombstone blocking name reuse, leave other organizations intact, and run `VACUUM` + `PRAGMA wal_checkpoint(TRUNCATE)` so removed ciphertext and metadata are scrubbed from `relay.db` and `relay.db-wal`. |
+| `migrate export <org> <dest> --key <key-file> --target-origin <origin>` | Export a single-org bundle with an Ed25519-signed manifest binding `(source_origin, target_origin, org, manifest_sha256, signer_pubkey, issued_at)` between distinct relay authorities (`0600`). |
+| `migrate verify <bundle> --signer <hex-pubkey>` | Verify the manifest signature, bundle SHA-256 digest, single-org isolation and checkpoint chains offline. |
+| `migrate import <bundle> --signer <hex-pubkey>` | Verify and import into the matching target authority under a single-writer lock when no conflicting or tombstoned org/account/thread names exist. Never imports passwords or sessions (migrated accounts stay locked as `!migrated`). |
+| `stats` | Print `origin`, `schema`, `db_bytes`, `wal_bytes` and counts of `accounts`, `orgs`, `groups`, `threads`, `events` and `active_sessions`. |
+
 ## Settings
 
 | Command | Does |
