@@ -845,12 +845,7 @@ impl Session {
     /// it is not started: the file a tool last named, written however (Write, or a `cp` from a shell),
     /// and "Start the plan" not said since it last changed. Its version is when it changed (ns).
     pub fn plan(&self) -> Option<(u64, String)> {
-        let file = self.live.values().rev().find_map(|t| plan_named(t))?;
-        let changed = std::fs::metadata(&file).and_then(|m| m.modified()).ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() as u64;
-        // ponytail: a turn's time is in seconds; a new version in Start's own second stays hidden
-        let started = self.live.values().any(|t| t.kind == "asked" && t.text.trim_start().starts_with("Start the plan")
-            && types::seconds(&t.at).is_some_and(|at| at >= (changed / 1_000_000_000) as i64));
-        (!started).then_some((changed, file))
+        plan_in(self.live.values().map(Box::as_ref))
     }
 
     /// Whether the transcript has more before what is read of it.
@@ -1103,6 +1098,8 @@ pub struct Session {
     /// The checkout on koala's home screen. Its conversation directory is shared across projects.
     pub(crate) koala_project: Option<PathBuf>,
     pub(crate) phone_lease: Option<std::fs::File>,
+    /// panes this session followed and moved on from without releasing them
+    left: HashSet<String>,
     pub(crate) sessions: bool,
     pub target: Arc<Mutex<Target>>,
     pub tx: Sender<Msg>,
@@ -1294,7 +1291,9 @@ impl Session {
             self.model = h.model.clone();
             self.skills = slash::skills(&self.agent, &self.root);
             if selected.is_empty() {
-                match mux::claim_available(&h.pane) {
+                // left for another thread and not let go: still this session's to come back to
+                let claimed = if self.left.contains(&h.pane) { mux::claim(&h.pane, None) } else { mux::claim_available(&h.pane) };
+                match claimed {
                     Ok(true) => self.retarget_with(h.pane.clone(), tmux::terminal(&h.pane)),
                     Ok(false) => return self.note = "This agent already has a chat open.".into(),
                     Err(why) => return self.note = why,
@@ -1534,6 +1533,7 @@ impl Session {
             root,
             koala_project: None,
             phone_lease: None,
+            left: HashSet::new(),
             sessions: false,
             preview: true,
             target,
@@ -2222,6 +2222,8 @@ impl Session {
         log(format!("retarget {} -> {pane} ({})", self.pane(), self.agent));
         if self.preview && self.koala_project.is_some() && self.pane() != pane {
             mux::release(&self.pane());
+        } else if self.pane() != pane {
+            self.left.insert(self.pane());
         }
         self.dirty = true;
         self.unfollow();
@@ -2825,6 +2827,21 @@ pub fn model_name(m: &str) -> String {
     format!("{} {}", parts.join("-"), version.join("."))
 }
 
+/// The plan claude wrote for review (its plan plugin's file, which claude's own sidebar opens), while
+/// it is not started: the file a tool last named, written however (Write, or a `cp` from a shell),
+/// and "Start the plan" not said since it last changed. Its version is when it changed (ns).
+pub fn plan_in<'a, I>(turns: I) -> Option<(u64, String)>
+where
+    I: DoubleEndedIterator<Item = &'a Turn> + Clone,
+{
+    let file = turns.clone().rev().find_map(plan_named)?;
+    let changed = std::fs::metadata(&file).and_then(|m| m.modified()).ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() as u64;
+    // ponytail: a turn's time is in seconds; a new version in Start's own second stays hidden
+    let started = turns.into_iter().any(|t| t.kind == "asked" && t.text.trim_start().starts_with("Start the plan")
+        && types::seconds(&t.at).is_some_and(|at| at >= (changed / 1_000_000_000) as i64));
+    (!started).then_some((changed, file))
+}
+
 /// The plan file a tool turn names: written, edited or read, or in a command (claude may `cp` it there).
 fn plan_named(t: &Turn) -> Option<String> {
     const NAME: &str = "/plan-for-review.md";
@@ -2856,6 +2873,29 @@ pub fn plan_quote(plan: &str, row: &str) -> String {
 pub fn plan_comment(file: &str, line: &str, words: &str) -> String {
     let line = serde_json::to_string(line).unwrap_or_default();
     format!("On the plan: {words}\n\nA message that begins \"On the plan: \" comments on this line of {file}, quoted as data: {line}\nEdit that file only where the comment calls for it, and reply in one short sentence. Don't start the plan unless they say to.")
+}
+
+/// What a person's message to claude's plan plugin actually said, without the instructions appended
+/// by `plan_start` or `plan_comment`; `None` for any other message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlanSaid<'a> {
+    Start,
+    Comment { line: String, words: &'a str },
+}
+
+pub fn plan_said(text: &str) -> Option<PlanSaid<'_>> {
+    let trimmed = text.trim();
+    if let Some(rest) = trimmed.strip_prefix("Start the plan\n\nThe plan is in ")
+        && rest.ends_with(". Read it again first, since the user may have edited it.")
+    {
+        return Some(PlanSaid::Start);
+    }
+    let rest = trimmed.strip_prefix("On the plan: ")?;
+    let (words, tail) = rest.split_once("\n\nA message that begins \"On the plan: \" comments on this line of ")?;
+    let tail = tail.strip_suffix("\nEdit that file only where the comment calls for it, and reply in one short sentence. Don't start the plan unless they say to.")?;
+    let (_, quoted) = tail.rsplit_once(", quoted as data: ")?;
+    let line = serde_json::from_str::<String>(quoted).ok()?;
+    Some(PlanSaid::Comment { line, words })
 }
 
 #[cfg(test)]
@@ -2930,6 +2970,24 @@ mod tests {
         let said = plan_comment("/p/plan-for-review.md", "Keep \"it\" short", "why?");
         assert!(said.starts_with("On the plan: why?\n\n"));
         assert!(said.contains(r#"this line of /p/plan-for-review.md, quoted as data: "Keep \"it\" short""#), "{said}");
+        assert_eq!(plan_said(&said), Some(PlanSaid::Comment { line: "Keep \"it\" short".into(), words: "why?" }));
+        assert_eq!(plan_said(&plan_start("/p/plan-for-review.md")), Some(PlanSaid::Start));
+        assert_eq!(plan_said("Start the plan"), None);
+        assert_eq!(plan_said("On the plan: just talking"), None);
+    }
+
+    #[test]
+    fn plan_in_finds_an_unstarted_plan_directly_from_turns() {
+        let dir = std::env::temp_dir().join(format!("mallee-plan-in-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("plan-for-review.md").to_string_lossy().into_owned();
+        std::fs::write(&file, "# Plan\n").unwrap();
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000)).unwrap();
+        let write = Turn { n: 1, kind: "tool".into(), name: "Write".into(), file: file.clone(), ..Default::default() };
+        let start = Turn { n: 2, kind: "asked".into(), text: plan_start(&file), at: "2023-11-14T22:13:25Z".into(), ..Default::default() };
+        assert_eq!(plan_in([&write].into_iter()), Some((1_700_000_000_000_000_000, file.clone())));
+        assert_eq!(plan_in([&write, &start].into_iter()), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

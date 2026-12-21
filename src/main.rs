@@ -636,6 +636,8 @@ struct Question {
     missing_since: Option<Instant>,
     follow: std::cell::Cell<bool>,
     sending: bool,
+    /// Esc pressed while an answer was on its way: for this question, if it is still up once that lands
+    closing: Option<KeyCode>,
     error: Option<String>,
 }
 
@@ -955,11 +957,8 @@ impl App {
             _ => return,
         };
         // Another Mallee tab may have archived other threads since this one opened.
-        let mut ids = mallee::kept::ids(list);
-        ids.retain(|id| id != &h.id);
-        if selected { ids.insert(0, h.id.clone()); }
-        self.session.note = match mallee::kept::keep_ids(list, &ids) {
-            Ok(()) => {
+        self.session.note = match mallee::kept::set(list, &h.id, selected) {
+            Ok(ids) => {
                 if list == "pinned" { self.pinned = ids; } else { self.archived = ids; }
                 said.into()
             }
@@ -1933,6 +1932,10 @@ impl App {
             }
             if asked.as_ref().is_some_and(|old| self.session.state.asks.as_ref().is_none_or(|q| !asks::same(old, q))) {
                 self.question = Question::default();
+            }
+            // a menu that stays up after a choice: the Esc pressed meanwhile closes it
+            if !self.question.sending && let Some(key) = self.question.closing.take() && self.question.error.is_none() {
+                self.question_key(key);
             }
             self.went_down(sent);
             // a handoff's agent runs (its pane is the one followed now): it waves
@@ -5071,7 +5074,10 @@ impl App {
             }
         }
         if self.session.state.asks.as_ref().is_some_and(|a| !a.options.is_empty()) {
-            if self.question.sending { return; }
+            if self.question.sending {
+                if !ctrl && self.keys.questions.action(key.code) == Some(KeyCode::Esc) { self.question.closing = Some(key.code); }
+                return;
+            }
             if (key.code == KeyCode::Enter && key.modifiers.contains(KeyModifiers::SHIFT)
                 || ctrl && key.code == KeyCode::Char('j')) && self.session.own_key().is_some() {
                 return self.question.type_words("\n");

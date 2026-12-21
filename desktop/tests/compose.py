@@ -22,7 +22,10 @@ out = Path(sys.argv[-1])
 if sys.argv[1] == "--resume":
     Path("cli").write_text(shutil.which("mallee"))
 out.touch()
+shown = 0
 def show(n):
+    global shown
+    shown = n
     if n == 9: sys.exit(0)
     body = ("Which suite?\r\n" + ("❯" if n == 1 else " ") + " 1. Unit\r\n"
             + ("❯" if n == 2 else " ") + " 2. Integration\r\n"
@@ -42,7 +45,7 @@ while True:
     with out.open("ab") as f:
         f.write(b)
     if b == b"!": show(1)
-    if b in (b"2", b"3"): show(int(b))
+    if 0 < shown < 4 and b in (b"2", b"3"): show(int(b))
     if out.name == "guard" and b == b"\r": show(0)
 ''')
     agent.chmod(0o700)
