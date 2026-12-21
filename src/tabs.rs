@@ -221,7 +221,10 @@ impl Tabs {
                 name: title.into(), detail: Some(format!(" · {agent}")),
             },
             Tab::File(path) => Label { prefix: icon("≡"), name: file(path), ..Default::default() },
-            Tab::Diff { path, .. } => Label { prefix: icon("±"), name: file(path), detail: Some(" · diff".into()) },
+            Tab::Diff { path, slug } => Label {
+                prefix: icon("±"), name: file(path),
+                detail: Some(if slug == review::UNCOMMITTED { " · uncommitted" } else { " · diff" }.into()),
+            },
             Tab::Note { title, .. } => Label { prefix: icon("▤"), name: title.clone(), ..Default::default() },
             Tab::Design(name) => Label { prefix: icon("◫"), name: name.clone(), ..Default::default() },
             Tab::Terminal(n) => Label { prefix: icon("$"), name: mallee::tab::shell_word(*n), ..Default::default() },
@@ -301,6 +304,8 @@ impl App {
 
     /// Enter on a file in the review's tree (it went from the files to the diff): that file in a tab.
     pub(super) fn review_entered(&mut self) {
+        // In the right sidebar's Review section the review stays there, beside the thread.
+        if self.right.is_some() { return; }
         let Some(r) = self.review.as_ref().filter(|r| r.side == review::Side::Diff && !r.home) else { return };
         let Some(tab) = review_tab(r) else { return };
         if self.tabs.strip.open[self.tabs.strip.active] != tab { self.show_tab(tab); }
@@ -618,8 +623,9 @@ fn shown_only(slug: &str) -> bool {
 
 /// Whether a review put away takes the parked one's place. A tab's own review comes back with its tab
 /// and a picture with nothing, so neither goes over a parked review that would be lost.
+/// The diffs of the Changes list are their tab's alone: ⌃R and the Review section show the checkout's review.
 fn parks_over(parked: Option<&str>, slug: &str, in_tab: bool) -> bool {
-    parked.is_none_or(shown_only) || !in_tab && !shown_only(slug)
+    !matches!(slug, review::CHANGES | review::UNCOMMITTED) && (parked.is_none_or(shown_only) || !in_tab && !shown_only(slug))
 }
 
 /// A ⌃ or ⌥ key over a note, design or terminal tab: the screen's, as over the thread.
@@ -668,10 +674,11 @@ impl Tabs {
 
     pub(super) fn body_width(&self) -> Option<u16> { self.body.map(|b| b.width) }
 
-    pub(super) fn review_point(&self, m: MouseEvent, x: u16) -> Option<(u16, u16)> {
+    /// Where a click lands in the review: in its tab's body, or beside the thread from (x, top).
+    pub(super) fn review_point(&self, m: MouseEvent, x: u16, top: u16) -> Option<(u16, u16)> {
         match self.body {
             Some(area) => area.contains((m.column, m.row).into()).then(|| (m.column - area.x, m.row - area.y)),
-            None if self.strip.active == 0 => Some((m.column.checked_sub(x)?, m.row)),
+            None if self.strip.active == 0 => Some((m.column.checked_sub(x)?, m.row.checked_sub(top)?)),
             None => None,
         }
     }
@@ -830,6 +837,8 @@ mod tests {
         assert!(!parks_over(Some("worktree"), "files", true));
         assert!(parks_over(None, "files", true));
         assert!(parks_over(Some("picture"), "files", true));
+        // a Changes row's diff never comes back as the checkout's review
+        assert!(!parks_over(None, review::UNCOMMITTED, true));
         // the review beside the thread is the one to come back to
         assert!(parks_over(Some("worktree"), "pr-12", false));
     }

@@ -526,6 +526,32 @@ def sidebar():
     return s
 
 
+@scene
+def right_sidebar():
+    repo = HOME / "code/sydney"
+    (repo / "src/cart.js").rename(repo / "src/checkout.js")
+    git("config", "user.name", "Sam", cwd=repo)
+    mallee("review", "open", cwd=repo)
+    mallee("review", "add", "-f", "src/search.js", "-l", "5", "--type", "suggestion",
+           "--severity", "minor", "Test a query containing only spaces", cwd=repo)
+    for slug, title, body in [
+        ("plan/search", "Empty searches", "Trim the query before matching. A blank search should show no products."),
+        ("plan/results", "Product results", "Show the name and price of each matching product."),
+    ]:
+        note = HOME / "note.md"
+        note.write_text(body)
+        mallee("notes", "write", slug, "--title", title, "--file", str(note), cwd=repo)
+    s = Screen(repo, "claude", "--thread", "a1b2c3d4-fix-empty")
+    s.wait("Both tests pass")
+    s.keys("C-z", "i"); s.wait("4 files · +"); s.shot("right-changes")
+    s.keys("1"); s.wait("▾ src"); s.shot("right-files")
+    s.keys("3"); s.wait("READ NEXT"); s.wait("NEEDS YOU"); s.shot("right-review")
+    s.keys("j", "j", "j", "Enter"); s.wait("reply", gone="READ NEXT"); s.shot("right-finding")
+    s.keys("4"); s.wait("plan/search"); s.shot("right-notes")
+    s.keys("/", "search", "Enter", "Enter"); s.wait("Trim the query"); s.shot("right-note")
+    return s
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     make_home()
