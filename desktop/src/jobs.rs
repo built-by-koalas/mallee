@@ -106,6 +106,10 @@ fn valid(job: &Job) -> bool {
 
 impl EventEmitter<JobInfo> for Jobs {}
 
+/// A port's Open: show the page it serves, in a preview tab.
+pub(crate) struct OpenPreview(pub u16);
+impl EventEmitter<OpenPreview> for Jobs {}
+
 pub(crate) struct Jobs {
     pub checkout: Checkout,
     title: String,
@@ -200,20 +204,9 @@ impl Jobs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn status_uses_the_same_result_as_mallee_jobs() {
-        for (status, mark, label) in [
-            (Status::Running, "●", "running"),
-            (Status::Ready, "●", "ready"),
-            (Status::Exited(0), "✓", "passed"),
-            (Status::Exited(17), "✕", "exit 17"),
-            (Status::Signal("INT".into()), "✕", "stopped INT"),
-        ] {
-            assert_eq!((state(&status), status.label().as_str()), (mark, label));
-        }
-        // Done reads as done (t3), not as added lines.
-        let t = Theme::dark();
-        let info = |status| JobInfo {
+
+    fn info(status: Status) -> JobInfo {
+        JobInfo {
             job: Job {
                 status,
                 pane: "%1".into(),
@@ -232,7 +225,47 @@ mod tests {
                 },
             },
             port: None,
-        };
+        }
+    }
+
+    #[test]
+    fn a_ports_open_asks_for_its_preview_not_the_browser() {
+        let mut app = gpui::TestAppContext::single();
+        app.set_global(Theme::dark());
+        let row = JobInfo { port: Some(5173), ..info(Status::Ready) };
+        let (jobs, cx) = app.add_window_view(|_, _| Jobs {
+            checkout: Checkout { cwd: "/repo".into(), machine: None },
+            title: "mallee".into(),
+            forwards: Default::default(),
+            rows: vec![row],
+            open: true,
+            error: None,
+            read_error: None,
+            watch: None,
+        });
+        let asked = std::rc::Rc::new(std::cell::Cell::new(None));
+        let heard = asked.clone();
+        cx.update(|_, cx| cx.subscribe(&jobs, move |_, &OpenPreview(port), _| heard.set(Some(port))).detach());
+        cx.run_until_parked();
+        crate::review::tests::click(cx, "port-open-5173");
+        assert_eq!(asked.get(), Some(5173));
+        assert_eq!(cx.opened_url(), None);
+        assert!(!jobs.read_with(cx, |j, _| j.open), "the menu closes");
+    }
+
+    #[test]
+    fn status_uses_the_same_result_as_mallee_jobs() {
+        for (status, mark, label) in [
+            (Status::Running, "●", "running"),
+            (Status::Ready, "●", "ready"),
+            (Status::Exited(0), "✓", "passed"),
+            (Status::Exited(17), "✕", "exit 17"),
+            (Status::Signal("INT".into()), "✕", "stopped INT"),
+        ] {
+            assert_eq!((state(&status), status.label().as_str()), (mark, label));
+        }
+        // Done reads as done (t3), not as added lines.
+        let t = Theme::dark();
         assert_eq!(info(Status::Exited(0)).color(&t), t.t3);
         assert_eq!(info(Status::Ready).color(&t), t.tint);
         assert_eq!(info(Status::Exited(2)).color(&t), t.fail);

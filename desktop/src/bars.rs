@@ -356,7 +356,7 @@ impl Shell {
                 cx.notify();
             }))
             .when(open, |d| {
-                // ponytail: Note and Design join when their pickers exist, preview with ports.
+                // ponytail: Note and Design join when their pickers exist; a preview opens from its port in the jobs menu.
                 let choices = [
                     (
                         "Terminal",
