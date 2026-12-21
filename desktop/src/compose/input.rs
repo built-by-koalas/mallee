@@ -72,7 +72,9 @@ impl Input {
         let m = event.keystroke.modifiers;
         let key = event.keystroke.key.as_str();
         let sel = self.selection();
-        if m.secondary(cx) {
+        // ⌘ on macOS, ctrl elsewhere.
+        let secondary = if cfg!(target_os = "macos") { m.platform } else { m.control };
+        if secondary {
             match key {
                 "a" => {
                     self.anchor = 0;
@@ -91,12 +93,16 @@ impl Input {
                 }
                 "left" if m.platform => self.buf.home(),
                 "right" if m.platform => self.buf.end(),
-                // ctrl moves by word off macOS.
+                // ctrl moves and deletes by word off macOS.
                 "left" => self.buf.word_left(),
                 "right" => self.buf.word_right(),
+                "backspace" if !m.platform && !sel.is_empty() => {
+                    self.replace(None, "");
+                }
+                "backspace" if !m.platform => self.buf.kill_word(),
                 _ => return false,
             }
-            if !matches!(key, "left" | "right") {
+            if !matches!(key, "left" | "right" | "backspace") {
                 return true;
             }
         } else {
@@ -479,4 +485,19 @@ fn mac_text_ranges_edit_whole_characters_and_replace_marked_text() {
     assert_eq!(d.buf.text, "a本日");
     assert_eq!(d.selection(), 2..2);
     assert!(d.marked.is_none());
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
+#[test]
+fn ctrl_moves_and_deletes_by_word_off_mac() {
+    let mut d = Input::default();
+    d.replace(None, "say hello world");
+    let key = |d: &mut Input, keys: &'static str| {
+        let event = KeyDownEvent { keystroke: gpui::Keystroke::parse(keys).unwrap(), is_held: false, prefer_character_input: false };
+        gpui::TestAppContext::single().update(|cx| assert!(d.edit(&event, cx)));
+    };
+    key(&mut d, "ctrl-backspace");
+    assert_eq!(d.buf.text, "say hello ");
+    key(&mut d, "ctrl-left");
+    assert_eq!(d.selection(), 4..4);
 }
