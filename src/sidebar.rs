@@ -289,9 +289,6 @@ fn checkout(w: &places::Worktree, branches: bool) -> &str {
     })
 }
 
-// TODO(host_label): mallee::places::host_label(machine) replaces this once restacked onto it.
-const LOCAL: &str = if cfg!(target_os = "macos") { "this Mac" } else { "this computer" };
-
 impl App {
     fn sidebar_root(&self) -> String {
         self.world.as_ref().and_then(|m| m.worktrees.iter().find(|w| w.main))
@@ -355,7 +352,7 @@ impl App {
             .or_else(|| wt.map(|w| checkout(w, self.layout.branches)))
             .or_else(|| Some(session.branch.as_str()).filter(|b| !b.is_empty()))
             .unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path));
-        let host = pane.map(|p| p.machine.as_str()).filter(|s| !s.is_empty() && *s != "local").unwrap_or(LOCAL); // TODO(host_label)
+        let host = pane.map(|p| p.machine.as_str()).filter(|s| !s.is_empty() && *s != "local").unwrap_or(places::this_host());
         row.subtitle = Some(format!("{name} · {host}"));
     }
 
@@ -751,7 +748,7 @@ impl Row {
         }
         if group { right.push_span(Span::styled(if self.open == Some(true) { " ▾" } else { " ›" }, dim)); }
         if self.item == Item::Search { right.push_span(Span::styled(format!(" {search}"), dim)); }
-        if matches!(self.item, Item::Checkout(_)) { right.push_span(Span::styled(format!(" {LOCAL}"), dim)); }
+        if matches!(self.item, Item::Checkout(_)) { right.push_span(Span::styled(format!(" {}", places::this_host()), dim)); }
         right.push_span(" ");
 
         let bar = if cursor { "›" } else if self.selected { "▌" } else { " " };

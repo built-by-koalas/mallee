@@ -42,7 +42,7 @@ pub struct Checkout {
 impl Checkout {
     pub fn host(&self) -> &str {
         if self.machine.is_empty() {
-            crate::bars::this_host()
+            mallee::places::this_host()
         } else {
             &self.machine
         }
@@ -82,7 +82,7 @@ impl Thread {
     pub fn place(&self) -> String {
         let (branch, host) = match &self.remote {
             Some(r) => (r.branch.as_str(), r.host()),
-            None => (self.head.worktree.as_str(), crate::bars::this_host()),
+            None => (self.head.worktree.as_str(), mallee::places::this_host()),
         };
         if branch.is_empty() {
             host.to_owned()
@@ -625,7 +625,7 @@ mod tests {
             .iter()
             .map(|c| (c.branch.as_str(), c.host()))
             .collect();
-        assert_eq!(other, [("main", crate::bars::this_host())]);
+        assert_eq!(other, [("main", mallee::places::this_host())]);
         // Finished remote agents stay in the thread list, on their own checkout.
         assert_eq!(project.threads.len(), 4);
         let remote: Vec<_> = project.threads.iter().filter_map(|t| t.remote.as_ref()).collect();

@@ -3,6 +3,11 @@
 
 use serde::{Deserialize, Serialize};
 
+/// How a local checkout names its machine.
+pub fn this_host() -> &'static str {
+    if cfg!(target_os = "macos") { "this Mac" } else { "this computer" }
+}
+
 /// Who waits on you, who works, what finished unread, on every machine .
 #[derive(Deserialize, Default, Debug, Clone, PartialEq)]
 #[serde(default)]
