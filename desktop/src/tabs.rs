@@ -10,7 +10,11 @@ mod source;
 pub(crate) enum Tab {
     File(PathBuf),
     Diff(PathBuf),
-    Terminal { job: Option<String> },
+    /// An interactive shell, numbered so several can be open.
+    Shell(u32),
+    /// A named job (`mallee run`) in this checkout. The terminals layer opens these.
+    #[allow(dead_code)]
+    Job(String),
     Note(String),
     Design(String),
     Preview(Option<u16>),
@@ -41,8 +45,9 @@ impl Tab {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned(),
-            Self::Terminal { job: None } => "shell".into(),
-            Self::Terminal { job: Some(name) } | Self::Note(name) | Self::Design(name) => {
+            Self::Shell(1) => "shell".into(),
+            Self::Shell(n) => format!("shell {n}"),
+            Self::Job(name) | Self::Note(name) | Self::Design(name) => {
                 name.clone()
             }
             Self::Preview(Some(port)) => format!("localhost:{port}"),
@@ -92,6 +97,14 @@ impl Tabs {
                 self.other.len() - 1
             });
         self.activate(i + 1);
+    }
+
+    pub fn next_shell(&self) -> Tab {
+        let last = self.other.iter().filter_map(|t| match t {
+            Tab::Shell(n) => Some(*n),
+            _ => None,
+        });
+        Tab::Shell(last.max().unwrap_or(0) + 1)
     }
 
     fn close(&mut self) {
@@ -235,18 +248,17 @@ mod tests {
     }
 
     #[test]
-    fn an_interactive_shell_and_a_named_job_have_distinct_tabs() {
+    fn several_shells_and_a_named_job_have_distinct_tabs() {
         let mut tabs = Tabs::default();
-        tabs.open(Tab::Terminal { job: None });
-        tabs.open(Tab::Terminal {
-            job: Some("save".into()),
-        });
-        tabs.open(Tab::Terminal { job: None });
+        tabs.open(tabs.next_shell());
+        tabs.open(Tab::Job("save".into()));
+        tabs.open(tabs.next_shell());
+        tabs.open(Tab::Job("save".into()));
         assert_eq!(
             tabs.other.iter().map(Tab::label).collect::<Vec<_>>(),
-            ["shell", "save"]
+            ["shell", "save", "shell 2"]
         );
-        assert_eq!(tabs.active, 1);
+        assert_eq!(tabs.active, 2);
     }
 
     #[test]

@@ -50,6 +50,8 @@ struct Shell {
     tabs: HashMap<ThreadKey, tabs::Tabs>,
     adding_tab: bool,
     tree: Option<Worktree>,
+    /// This machine's named jobs, read with the checkout while a job tab is open.
+    jobs: Vec<mallee::job::Job>,
     tree_read: Option<gpui::Task<()>>,
     folded: HashSet<ThreadKey>,
     sidebar_scroll: gpui::ScrollHandle,
@@ -264,14 +266,19 @@ impl Shell {
         if self.tree.as_ref().is_some_and(|tree| tree.path != cwd) {
             self.tree = None;
         }
+        let jobs = self
+            .current_tabs()
+            .is_some_and(|tabs| tabs.other.iter().any(|t| matches!(t, tabs::Tab::Job(_))));
         let read = cx.background_executor().spawn(async move {
             let tree = alone::checkout_status(&root, &cwd);
-            (root, cwd, tree)
+            let jobs = jobs.then(mallee::jobs::list).and_then(Result::ok);
+            (root, cwd, tree, jobs)
         });
         self.tree_read = Some(cx.spawn(async move |this, cx| {
-            let (root, cwd, tree) = read.await;
+            let (root, cwd, tree, jobs) = read.await;
             this.update(cx, |shell, cx| {
                 if shell.checkout() == Some((&root, &cwd)) {
+                    shell.jobs = jobs.unwrap_or_default();
                     shell.set_tree(tree, cx);
                 }
             })
