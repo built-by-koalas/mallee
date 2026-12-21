@@ -149,6 +149,10 @@ impl Review {
                 rows.push(("context".into(), old, new, t.into()));
             }
         }
+        if rows.is_empty() && out.lines().any(|l| l.starts_with("Binary files ")) {
+            let status = self.files.get(path).map_or("M".to_string(), |f| f.status.clone());
+            return Ok(json!({"file": path, "status": status, "rows": [{"kind": "context", "text": "binary: not shown"}]}));
+        }
         if rows.is_empty() {
             let fresh = self.content(repo, path, "new")?;
             let was = self.content(repo, path, "old")?;

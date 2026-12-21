@@ -277,6 +277,18 @@ pub struct Row {
     pub threads: Vec<String>,
 }
 
+impl Row {
+    /// One unnumbered row saying why a file's lines are not shown.
+    pub fn notice(text: &str) -> Self {
+        Row { kind: "context".into(), text: text.into(), ..Default::default() }
+    }
+}
+
+/// A line that is not text: a control character, or bytes that were not UTF-8.
+pub fn binary(line: &str) -> bool {
+    line.chars().any(|c| c == '\u{FFFD}' || (c.is_control() && c != '\t'))
+}
+
 /// A review kept in this repository, as `mallee review list` gives it.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
@@ -431,8 +443,8 @@ impl Reviews {
             rows: Vec<Row>,
         }
         let rows = Rows::deserialize(&review.file_rows(repo, path)?).map_err(|e| fail(format!("file: {e}")))?.rows;
-        if rows.iter().any(|r| r.text.chars().any(|c| c == '\u{FFFD}' || (c.is_control() && c != '\t'))) {
-            return Ok(vec![Row { kind: "context".into(), text: "binary: not shown".into(), ..Default::default() }]);
+        if rows.iter().any(|r| binary(&r.text)) {
+            return Ok(vec![Row::notice("binary: not shown")]);
         }
         Ok(rows)
     }

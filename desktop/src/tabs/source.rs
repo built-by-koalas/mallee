@@ -10,6 +10,16 @@ use std::{
     sync::Arc,
 };
 
+const LONGEST_COLOURED: usize = 2000;
+
+/// A binary or very large file is one unnumbered row saying so.
+fn notice(rows: &[Row]) -> Option<&Row> {
+    match rows {
+        [row] if row.new.is_none() && row.old.is_none() => Some(row),
+        _ => None,
+    }
+}
+
 struct Sheet {
     path: PathBuf,
     rows: Vec<Row>,
@@ -48,7 +58,7 @@ impl Sheet {
                 .sum::<usize>()
         });
         let mut first_change = None;
-        let changes = diff.then(|| {
+        let changes = (diff && notice(&rows).is_none()).then(|| {
             let (mut added, mut removed) = (0, 0);
             for (i, row) in rows.iter().enumerate() {
                 match row.kind.as_str() {
@@ -140,6 +150,9 @@ impl Render for Source {
             Some(Err(error)) => return message(error.clone()),
             None => return message("Reading file…".into()),
         };
+        if let Some(notice) = notice(&sheet.rows) {
+            return pane.child(sheet.header(t)).child(message(notice.text.clone()));
+        }
         let head = sheet.header(t);
         let widest = sheet.widest;
         let mono = theme::mono(cx);
@@ -154,10 +167,13 @@ impl Render for Source {
                         "del" => "-",
                         _ => "",
                     };
-                    let text = div()
-                        .flex_none()
-                        .text_size(px(13.5))
-                        .child(thread::code(&r.text, lang, t));
+                    // Colouring a minified line costs more than it shows.
+                    let text = div().flex_none().text_size(px(13.5));
+                    let text = if r.text.len() > LONGEST_COLOURED {
+                        text.child(r.text.replace('\t', "    "))
+                    } else {
+                        text.child(thread::code(&r.text, lang, t))
+                    };
                     thread::code_row(r.new.or(r.old), sign, text, t)
                         .w_full()
                         .h(px(23.))
