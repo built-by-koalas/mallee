@@ -778,7 +778,7 @@ pub fn background(b: crate::tui::Background) -> Option<Color> {
 pub(super) const HOME_TEXT: Style = Style::new().fg(Color::Indexed(255));
 pub(super) const HOME_META: Style = Style::new().fg(Color::Indexed(250));
 pub(super) const HOME_SELECTED: Color = Color::from_u32(0x204b59);
-const MENU_BG: Color = Color::from_u32(0x232c35);
+pub(super) const MENU_BG: Color = Color::from_u32(0x232c35);
 
 pub(super) fn home_key() -> Style {
     Style::new().fg(if accent() == Color::Cyan { LINK } else { accent() })
@@ -5317,6 +5317,7 @@ fn screen(app: &mut App, frame: &mut Frame) {
         toolbar_row(app, frame, x, area.height - 1, w);
     }
     if let Some(menu) = &app.more { tools_menu(app, frame, menu); }
+    app.tab_list(frame);
     if left_open(app, frame.area().width) {
         crate::sidebar::draw(app, frame);
     }

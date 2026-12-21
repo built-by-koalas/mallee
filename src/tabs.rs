@@ -1,4 +1,5 @@
 //! Documents in one conversation. Host windows and the live agent list have their own keys.
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::Path;
@@ -92,6 +93,10 @@ pub struct Tabs {
     jobs: Vec<Job>,
     ports: HashMap<String, u16>,
     designs: Vec<String>,
+    /// ⌃Q ⏎'s list of every tab, and the row picked in it
+    list: Option<usize>,
+    /// where the tab line was drawn, for the list under its end
+    line: Cell<Rect>,
 }
 
 /// Terminal, job and preview tabs show their terminal from layer 4 on: until then none can be opened.
@@ -412,6 +417,11 @@ impl App {
 
     pub(super) fn document_click(&mut self, m: MouseEvent, hit: Option<Hit>) -> bool {
         if m.kind != MouseEventKind::Down(MouseButton::Left) || self.overlay != Overlay::None { return false; }
+        // a click off the list of tabs only puts it away
+        if self.tabs.list.take().is_some() && !matches!(hit, Some(Hit::Document(_))) {
+            self.session.dirty = true;
+            return true;
+        }
         match hit {
             Some(Hit::Document(i)) if i == self.tabs.strip.active && !self.split_review() => return true,
             Some(Hit::Document(i)) => self.select_tab(i),
@@ -420,6 +430,81 @@ impl App {
             _ => return false,
         }
         true
+    }
+
+    /// ⌃Q ⏎: every tab of this thread in a list, the active one picked.
+    pub(super) fn tabs_listed(&self) -> bool {
+        self.tabs.list.is_some()
+    }
+
+    pub(super) fn open_tab_list(&mut self) {
+        if self.overlay != Overlay::None || self.dash || self.writing_review() || self.only_thread() { return; }
+        self.tabs.list = Some(self.tabs.strip.active);
+    }
+
+    /// The list's keys: ↑ ↓ pick, ⏎ goes to the tab, x closes it; any other key puts the list away.
+    pub(super) fn tab_list_key(&mut self, key: KeyEvent) {
+        let Some(pick) = self.tabs.list.take() else { return };
+        let n = self.tabs.strip.open.len();
+        match key.code {
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => self.tabs.list = Some((pick + 1) % n),
+            KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => self.tabs.list = Some((pick + n - 1) % n),
+            KeyCode::Enter if pick != self.tabs.strip.active => self.select_tab(pick),
+            KeyCode::Char('x') => {
+                self.close_tab(pick);
+                self.tabs.list = Some(pick.min(self.tabs.strip.open.len() - 1));
+            }
+            _ => {}
+        }
+        self.session.dirty = true;
+    }
+
+    /// ⌃Q ⏎'s list under the tab line's end: each tab, what kind it is, and the keys.
+    pub(super) fn tab_list(&self, frame: &mut Frame) {
+        let Some(pick) = self.tabs.list else { return };
+        let line = self.tabs.line.get();
+        let row = &self.tabs.strip;
+        let rows: Vec<(Vec<Span<'static>>, Span<'static>, Vec<Span<'static>>)> = self.labels().into_iter().zip(&row.open).enumerate().map(|(i, (l, tab))| {
+            let mut left = vec![];
+            let mut right = vec![Span::styled(kind(tab), DIM)];
+            match tab {
+                Tab::Thread => for mark in l.prefix { left.extend([mark, Span::raw(" ")]); },
+                Tab::Job(_) => right.extend(l.prefix.last().cloned().map(|state| [Span::raw(" "), state]).into_iter().flatten()),
+                _ => {}
+            }
+            let name = if matches!(tab, Tab::Job(_)) { format!("{}{}", l.name, l.detail.unwrap_or_default()) } else { l.name };
+            (left, Span::styled(name, if i == row.active { view::HOME_TEXT.bold() } else { view::HOME_TEXT }), right)
+        }).collect();
+        let width = |spans: &[Span]| spans.iter().map(Span::width).sum::<usize>();
+        let kinds = rows.iter().map(|(_, _, r)| width(r)).max().unwrap_or(0);
+        let names = rows.iter().map(|(l, name, _)| width(l) + name.width()).max().unwrap_or(0);
+        let area = frame.area();
+        // as wide as its longest name, up to a long title's worth: a longer one is cut
+        let w = ((names + kinds + 7) as u16).clamp(30, 46).min(line.width.saturating_sub(1));
+        let room = area.height.saturating_sub(3);
+        let shown = (rows.len() as u16).min(room.saturating_sub(4)) as usize;
+        if w < 16 || shown == 0 { return; }
+        let rect = Rect::new(line.right().saturating_sub(w + 1), 1, w, shown as u16 + 4);
+        frame.render_widget(ratatui::widgets::Clear, rect);
+        frame.buffer_mut().set_style(rect, Style::new().bg(view::MENU_BG));
+        frame.render_widget(ratatui::widgets::Block::bordered().border_type(ratatui::widgets::BorderType::Rounded).border_style(DIM), rect);
+        let inner = rect.width - 4;
+        let x = rect.x + 2;
+        let keys = format!("{}/{} step", self.keys.shown("prefix P"), self.keys.panes.shown('N'));
+        view::put(frame, x, rect.y + 1, inner, Line::from(vec![Span::styled(format!("{} tab{}   ", rows.len(), if rows.len() == 1 { "" } else { "s" }), DIM.bold()), Span::styled(keys, DIM)]));
+        let start = (pick + 1).saturating_sub(shown);
+        for (i, (mut left, name, right)) in rows.into_iter().enumerate().skip(start).take(shown) {
+            let y = rect.y + 2 + (i - start) as u16;
+            let kind_w = width(&right) as u16;
+            let room = (inner as usize).saturating_sub(kind_w as usize + 1 + width(&left));
+            left.push(Span::styled(view::cut(&name.content, room), name.style));
+            if i == pick { frame.buffer_mut().set_style(Rect::new(rect.x + 1, y, rect.width - 2, 1), Style::new().bg(view::HOME_SELECTED)); }
+            view::put(frame, x, y, inner.saturating_sub(kind_w + 1), Line::from(left));
+            view::put(frame, x + inner - kind_w.min(inner), y, kind_w.min(inner), Line::from(right));
+            self.hits.borrow_mut().push((Rect::new(rect.x + 1, y, rect.width - 2, 1), Hit::Document(i)));
+        }
+        let footer = vec![Span::styled("⏎", view::home_key()), Span::styled(" go   ", DIM), Span::styled("x", view::home_key()), Span::styled(" close tab", DIM)];
+        view::put(frame, x, rect.bottom() - 2, inner, Line::from(footer));
     }
 
     pub(super) fn tab_choices(&self, rows: &mut Vec<crate::Go>, fits: impl Fn(&str) -> bool) {
@@ -483,6 +568,7 @@ impl App {
     /// The tabs from `x`; where they end, for what the title row says after them.
     pub(super) fn tab_line(&self, frame: &mut Frame, x: u16, width: u16, labels: Vec<Label>) -> u16 {
         let width = self.checkout_label(frame, x, width);
+        self.tabs.line.set(Rect::new(x, 0, width, 1));
         let row = &self.tabs.strip;
         let widths: Vec<_> = labels.iter().enumerate().map(|(i, l)| l.width(i == 0)).collect();
         let plan = layout(width as usize, &widths, row.active);
@@ -497,7 +583,7 @@ impl App {
         };
         for (i, label) in labels.into_iter().enumerate() {
             if i == 1 && plan.visible.start > 1 {
-                button(frame, &mut at, format!("‹ {} ", plan.visible.start - 1), Hit::Document(plan.visible.start - 1));
+                button(frame, &mut at, format!("‹{}  ", plan.visible.start - 1), Hit::Document(plan.visible.start - 1));
             }
             if i != 0 && !plan.visible.contains(&i) { continue; }
             let w = if i == 0 { plan.pin } else { widths[i].min(plan.room) };
@@ -519,7 +605,7 @@ impl App {
             if area.width > 0 { at = area.right().saturating_add(1).min(end); }
         }
         let after = row.open.len() - plan.visible.end;
-        if after > 0 { button(frame, &mut at, format!("{after} › "), Hit::Document(plan.visible.end)); }
+        if after > 0 { button(frame, &mut at, format!("{after}›  "), Hit::Document(plan.visible.end)); }
         button(frame, &mut at, "+".into(), Hit::Palette);
         at
     }
@@ -539,6 +625,20 @@ fn parks_over(parked: Option<&str>, slug: &str, in_tab: bool) -> bool {
 /// A ⌃ or ⌥ key over a note, design or terminal tab: the screen's, as over the thread.
 fn chord(m: KeyModifiers) -> bool {
     m.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+}
+
+/// What a tab is, in the list of them.
+fn kind(tab: &Tab) -> &'static str {
+    match tab {
+        Tab::Thread => "thread",
+        Tab::File(_) => "file",
+        Tab::Diff { .. } => "diff",
+        Tab::Note { .. } => "note",
+        Tab::Design(_) => "design",
+        Tab::Terminal(_) => "",
+        Tab::Job(_) => "job",
+        Tab::Preview(_) => "preview",
+    }
 }
 
 fn review_tab(r: &review::Review) -> Option<Tab> {

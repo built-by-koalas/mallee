@@ -390,31 +390,21 @@ def conversation():
 def tabs():
     cwd = HOME / "code/sydney"
     (HOME / "tab-questions").touch()
-    # A private job pane per outcome. Give each the owner its scripted agent would record.
-    mallee("run", "save", "--", "sleep", "120", cwd=cwd)
-    mallee("run", "web", "--ready", "listening", "--", "sh", "-c", "echo listening on http://localhost:5173; exec sleep 120", cwd=cwd)
-    mallee("run", "unit", "--wait", "--", "true", cwd=cwd)
-    mallee("run", "lint", "--wait", "--", "sh", "-c", "exit 2", cwd=cwd, check=False)
-    owners = {"save": "codex", "web": "agy", "unit": "claude", "lint": "codex"}
-    mux = ["tmux", "-S", str(HOME / "private.sock")]
-    for job in json.loads(mallee("jobs", "--json", cwd=cwd)):
-        pane = job["pane"]
-        tag = json.loads(sh(*mux, "display-message", "-pt", pane, "#{@mallee_job}"))
-        tag["owner"] = f'{owners[job["name"]]} {pane}'
-        sh(*mux, "set-option", "-pt", pane, "@mallee_job", json.dumps(tag))
+    # a design, as mallee design keeps one: in the repository's git folder, shared by its worktrees
+    (SHOP / ".git/mallee-designs").mkdir(exist_ok=True)
+    (SHOP / ".git/mallee-designs/search-page.mled").write_text("<p>Search</p>\n")
     s = Screen(cwd, "claude", "--thread", "a1b2c3d4-fix-empty")
     s.wait("Both tests pass")
-    def choose(words):
-        s.keys("C-q", ":", "lit:" + words, "Enter")
-    for job in owners:
-        choose("job " + job)
-        s.wait("terminal tabs land in layer 4")
-    s.keys("C-q", "N"); s.wait("Both tests pass"); s.shot("tabs-jobs")
+    def choose(words, shows):
+        s.keys("C-q", ":", "lit:" + words); s.wait(shows); s.keys("Enter")
     s.keys("C-r"); s.wait("FILES"); s.keys("Tab", "j", "k", "Enter"); s.wait(" · diff")
-    choose("src/search.js"); s.wait("≡ search.js")
-    choose("terminal tab"); choose("preview localhost")
-    s.keys("C-q", "P", "C-q", "P"); s.wait("≡ search.js ×"); s.shot("tabs")
-    s.keys("C-q", "P"); s.wait(" · diff"); s.shot("tabs-diff")
+    for path in ("src/search.js", "src/products.js", "src/cart.js", "README.md"):
+        choose(path, path)
+        s.wait("≡ " + path.rsplit("/", 1)[-1])
+    choose("design search", "Design · search-page"); s.wait("◫ search-page")
+    s.keys("C-q", "P", "C-q", "P", "C-q", "P"); s.wait("≡ products.js ×"); s.shot("tabs")
+    s.keys("C-q", "Enter"); s.wait("x close tab"); s.shot("tabs-list")
+    s.keys("Up", "Up", "Enter"); s.wait(" · diff ×", gone="x close tab"); s.shot("tabs-diff")
     s.keys("q"); s.wait("Both tests pass")
     s.keys("lit:Which edge cases should I test?", "Enter")
     s.wait("Blank queries"); s.shot("tabs-waiting")

@@ -4771,6 +4771,7 @@ impl App {
         match key {
             Char(c @ ('b' | 'e' | 'f' | 'w')) => self.leader_key(c),
             Char(c @ ('g' | 'P' | 'N' | 'X')) => self.document_key(c),
+            Enter => self.open_tab_list(),
             Char(':') => self.open_palette(),
             Char('c') if std::env::var_os("TMUX").is_none() => self.terminal(None),
             // in mallee's own host, the + menu: an agent, a terminal or a tool of yours in the new tab
@@ -4867,6 +4868,7 @@ impl App {
             }
             return;
         }
+        if self.tabs_listed() { return self.tab_list_key(key); }
         if let Some(mut menu) = self.more.take() {
             let i = menu.selected;
             let n = menu.items.len();

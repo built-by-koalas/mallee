@@ -1455,9 +1455,17 @@ def document_tabs(root: Path):
     t.expect("Esc back")
     t.keys("Escape")
     t.expect("mallee design open phone")
-    t.keys("C-b", "x")
+    # prefix Enter lists every tab: Enter goes to the one picked, x closes it
+    t.keys("C-b", "Enter")
+    t.expect("2 tabs")
+    t.expect("x close tab")
+    t.keys("Up", "Enter")
+    t.expect("draft for later", absent="x close tab")
+    t.keys("C-b", "Enter", "Down", "x")
+    t.expect("1 tab ", absent="◫ phone")
+    t.keys("Escape")
     t.expect("draft for later", absent="do not add this")
-    print("PASS  pinned thread, palette, file, diff and design tabs, remaps, mouse, hover close and draft")
+    print("PASS  pinned thread, palette, file, diff and design tabs, the list of tabs, remaps, mouse, hover close and draft")
 
 
 def thread_tabs(root: Path):

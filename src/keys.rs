@@ -152,6 +152,7 @@ const PANES: Defaults = &[
     ("previous-document", "Previous thread tab", &[Char('P')]),
     ("next-document", "Next thread tab", &[Char('N')]),
     ("close-document", "Close thread tab", &[Char('X')]),
+    ("all-documents", "All thread tabs", &[KeyCode::Enter]),
     ("split-right", "Split right", &[Char('|'), Char('%')]),
     ("split-down", "Split down", &[Char('-'), Char('"')]),
     ("left", "Move left", &[Left, Char('h')]),
@@ -299,9 +300,9 @@ impl Chords {
                         Some((KeyCode::F(1), _)) if matches!(group, "sidebar" | "questions") => return Err("F1 opens shortcuts".into()),
                         Some((Char('0'..='9'), _)) if group == "questions" => return Err("digits select options".into()),
                         Some((key, KeyModifiers::NONE)) if matches!(group, "sidebar" | "layout" | "worktrees" | "questions") => key,
-                        Some((key @ (Left | Right | Up | Down), KeyModifiers::NONE)) => key,
+                        Some((key @ (Left | Right | Up | Down | KeyCode::Enter), KeyModifiers::NONE)) => key,
                         Some((Char(c), KeyModifiers::NONE)) if c.is_ascii_graphic() && !c.is_ascii_digit() && c != ';' => Char(c),
-                        _ => return Err(format!("{name} needs a letter, symbol, arrow name or \"none\"")),
+                        _ => return Err(format!("{name} needs a letter, symbol, arrow name, enter or \"none\"")),
                     };
                     chosen.push(code);
                 }
