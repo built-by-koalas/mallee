@@ -162,8 +162,8 @@ fn draw_home(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
     if rows.is_empty() {
         frame.render_widget(Paragraph::new(Line::styled("    nothing in this review yet", dim())), at(y));
     }
-    let last = rows.iter().rposition(|(i, _)| *i == Some(r.home_at)).unwrap_or(0);
-    for (i, line) in rows.into_iter().skip((last + 1).saturating_sub(page)).take(page) {
+    let start = crate::right::review_page(&rows, r.home_at, page);
+    for (i, line) in rows.into_iter().skip(start).take(page) {
         let rect = Rect::new(area.x + pad as u16, area.y + y, card as u16, 1);
         let style = line.style;
         frame.render_widget(Paragraph::new(line).style(style), rect);
@@ -327,6 +327,8 @@ enum Job {
     Say(String, Vec<String>),
     /// the review opens something to review (the worktree, a commit, a pull request); it is then its current one
     Open(mallee_review::Open),
+    /// The checkout's current review if kept, otherwise open the worktree review.
+    Current,
     /// An uncommitted file selected in Changes, even when reviews default to a branch.
     Changes,
     /// what there is to review
@@ -802,6 +804,21 @@ fn work(root: PathBuf, jobs: Receiver<Job>, done: Sender<Done>) {
                 vec![Done::Said(said), Done::State(slug.clone(), state(&slug))]
             }
             Job::Open(what) => vec![Done::Opened(reviews.open(&what).map_err(|e| e.to_string()))],
+            Job::Current => {
+                let opened = match mallee_review::engine::Repo::open(&root) {
+                    Ok(repo) => match repo.slug_for(None) {
+                        Ok(slug) => {
+                            if slug.starts_with("worktree") {
+                                let _ = repo.refresh_worktree(&slug);
+                            }
+                            state(&slug)
+                        }
+                        Err(_) => reviews.open(&mallee_review::Open::Worktree).map_err(|e| e.to_string()),
+                    },
+                    Err(_) => reviews.open(&mallee_review::Open::Worktree).map_err(|e| e.to_string()),
+                };
+                vec![Done::Opened(opened)]
+            }
             Job::Changes => vec![Done::Opened(mallee_review::engine::Repo::open(&root)
                 .and_then(|repo| repo.open_review(None)).map_err(|e| e.to_string()).and_then(|slug| state(&slug)))],
             Job::Pick => vec![Done::Picked(targets(&reviews))],
@@ -1058,15 +1075,22 @@ impl Review {
     /// The repository's files to look through as nvim does (no review): every file git
     /// has or would take, in the tree; the file in hand read whole.
     pub fn files(root: PathBuf) -> Self {
+        let (files, note) = match checkout_files(&root) {
+            Ok(files) => (files, String::new()),
+            Err(e) => (vec![], e),
+        };
+        let mut r = Self::files_from(root, files);
+        r.note = note;
+        r
+    }
+
+    pub(super) fn files_from(root: PathBuf, files: Vec<File>) -> Self {
         let mut r = Review::new(root.clone(), "files");
         r.browse = true;
         r.all_open = true;
         r.label = "files".into();
         r.checkout = root;
-        match checkout_files(&r.checkout) {
-            Ok(files) => r.files = files,
-            Err(e) => r.note = e,
-        }
+        r.files = files;
         r.open_file();
         r
     }
@@ -1169,6 +1193,10 @@ impl Review {
     /// What the review opens (a pull request: its checkout beside the repository), as the review shown.
     pub fn opening(root: PathBuf, what: mallee_review::Open) -> Self {
         Self::opening_job(root, Job::Open(what))
+    }
+
+    pub(super) fn current(root: PathBuf) -> Self {
+        Self::opening_job(root, Job::Current)
     }
 
     pub(super) fn changed(root: PathBuf, path: String) -> Self {
@@ -2772,6 +2800,9 @@ fn finding_line(f: &Finding, w: usize) -> Line<'static> {
 /// place, the files at the right where there is room (as Delta has them); its cursor lit only while it has the keys.
 pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
     r.rule.set(0);
+    if area.width < 2 || area.height == 0 {
+        return;
+    }
     if r.slug == "checklist" {
         return draw_checklist(r, frame, area, focused);
     }
@@ -2834,13 +2865,14 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
     }
     // under it, a thin line of how far through: the stops passed while walking, else the files read
     let bar = u16::from(!picture && !r.browse);
-    if bar == 1 {
+    if bar == 1 && reviews > 2 {
         let (k, of) = match r.stop.filter(|k| *k < r.path.len()) {
             Some(k) => (k + 1, r.path.len()),
             None => (read, r.files.len().max(1)),
         };
-        let lit = (reviews as usize - 2) * k / of.max(1);
-        put(frame, 1, 1, reviews - 1, Line::from(vec![Span::styled("━".repeat(lit), Style::new().fg(Color::Blue)), Span::styled("━".repeat(reviews as usize - 2 - lit), Style::new().fg(Color::Indexed(239)))]));
+        let span = reviews as usize - 2;
+        let lit = span * k / of.max(1);
+        put(frame, 1, 1, reviews - 1, Line::from(vec![Span::styled("━".repeat(lit), Style::new().fg(Color::Blue)), Span::styled("━".repeat(span - lit), Style::new().fg(Color::Indexed(239)))]));
     }
     // under it: the tree's filter while there is one, or the walk's stop and why it is one
     let walking = r.stop.filter(|k| *k < r.path.len());
@@ -2851,7 +2883,7 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
     };
     if filtering {
         let cursor = if r.filtering { "▍" } else { "" };
-        put(frame, 1, 1 + bar, reviews, Line::from(vec![Span::styled("/ ", Style::new().fg(Color::Yellow)), Span::raw(format!("{}{cursor}", r.filter))]));
+        put(frame, 1, 1 + bar, reviews.saturating_sub(1), Line::from(vec![Span::styled("/ ", Style::new().fg(Color::Yellow)), Span::raw(format!("{}{cursor}", r.filter))]));
     }
     for (i, l) in tour.iter().enumerate() {
         frame.render_widget(Paragraph::new(l.clone()), Rect { x: 0, y: 1 + bar + i as u16, width: reviews, height: 1 });
@@ -3331,6 +3363,17 @@ mod tests {
         std::fs::write(root.join("two\nlines"), "").unwrap();
         let paths: Vec<_> = checkout_files(root).unwrap().into_iter().map(|f| f.path).collect();
         assert_eq!(paths, ["two\nlines", "茶.rs"]);
+    }
+
+    #[test]
+    fn draw_handles_a_one_column_area_outside_the_overview() {
+        let mut r = Review::new(PathBuf::from("."), "worktree");
+        r.label = "working tree".into();
+        r.files = vec![File { path: "src/main.rs".into(), ..Default::default() }];
+        for (cols, rows) in [(1, 10), (2, 10), (1, 1)] {
+            let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(cols, rows)).unwrap();
+            term.draw(|f| draw(&r, f, f.area(), true)).unwrap();
+        }
     }
 
     #[test]

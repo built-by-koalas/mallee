@@ -61,6 +61,20 @@ impl Row {
     }
 }
 
+fn changes_base(root: &Path) -> Result<String, String> {
+    let has_head = std::process::Command::new("git")
+        .args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+        .current_dir(root).stdin(std::process::Stdio::null()).output()
+        .map_err(|e| e.to_string())?.status.success();
+    if has_head { return Ok("HEAD".into()); }
+    let out = std::process::Command::new("git")
+        .args(["hash-object", "-t", "tree", "/dev/null"])
+        .current_dir(root).stdin(std::process::Stdio::null()).output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() { return Err(String::from_utf8_lossy(&out.stderr).trim().to_string()); }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
 fn load(root: &Path, section: Section) -> Result<Vec<Row>, String> {
     match section {
         Section::Files => {
@@ -70,7 +84,7 @@ fn load(root: &Path, section: Section) -> Result<Vec<Row>, String> {
         Section::Changes => {
             // Opening a review would change the current target and wake the review watcher.
             let repo = engine::Repo::open(root).map_err(|e| e.to_string())?;
-            let tree = engine::Review { base: "HEAD".into(), checkout: repo.root.clone(), ..Default::default() };
+            let tree = engine::Review { base: changes_base(root)?, checkout: repo.root.clone(), ..Default::default() };
             let changes = tree.scan(&repo).map_err(|e| e.to_string())?;
             let mut rows: Vec<_> = changes.into_iter().map(|(path, file)| Row::Change(path, file)).collect();
             rows.sort_by(|a, b| a.name().cmp(b.name()));
@@ -147,6 +161,14 @@ impl Sidebar {
             Some(i)
         }).collect();
         self.at = self.at.min(self.visible.len().saturating_sub(1));
+    }
+
+    fn paste(&mut self, text: &str) -> bool {
+        if !self.filtering || text.is_empty() { return false; }
+        self.filter.push_str(text.lines().next().unwrap_or_default());
+        self.at = 0;
+        self.filter();
+        true
     }
 
     fn poll(&mut self) {
@@ -256,6 +278,26 @@ pub(super) fn review_rows(
     rows
 }
 
+pub(super) fn review_page(rows: &[(Option<usize>, Line<'static>)], at: usize, page: usize) -> usize {
+    let first = rows.iter().position(|(i, _)| *i == Some(at)).unwrap_or(0);
+    let last = rows.iter().rposition(|(i, _)| *i == Some(at)).unwrap_or(first);
+    if last + 1 <= page { return 0; }
+    let mut start = (last + 1).saturating_sub(page).min(first);
+    while start < first && rows[start].0.is_some() && start > 0 && rows[start - 1].0 == rows[start].0 {
+        start += 1;
+    }
+    while start < first && rows[start].0.is_none() && rows[start].1.spans.is_empty() {
+        start += 1;
+    }
+    start
+}
+
+fn park_review(parked: &mut Option<review::Review>, current: Option<review::Review>) {
+    if let Some(r) = current && (!r.browse || parked.is_none()) {
+        *parked = Some(r);
+    }
+}
+
 const SELECTED: Color = Color::Rgb(18, 49, 46);
 const DOCKED: u16 = 120;
 
@@ -297,7 +339,7 @@ impl App {
         self.on_agent = false;
         // A file viewer can still be sliding out when the sidebar is requested.
         if matches!(self.review_slide, Some((_, false))) || self.review.as_ref().is_some_and(|r| r.browse || r.root != root) {
-            self.parked = self.review.take();
+            park_review(&mut self.parked, self.review.take());
             self.reviews_rebase = true;
         }
         self.review_slide = None;
@@ -308,7 +350,7 @@ impl App {
     pub(super) fn close_right(&mut self) {
         if let Some(panel) = self.right.take() {
             if panel.section == Section::Notes { self.note_open = None; }
-            if let Some(r) = self.review.take() { self.parked = Some(r); }
+            park_review(&mut self.parked, self.review.take());
             self.on_agent = false;
         }
     }
@@ -319,14 +361,13 @@ impl App {
         if panel.section == section { return; }
         let root = panel.root.clone();
         self.close_right();
+        if section == Section::Notes { self.note_open = None; }
         if section == Section::Review {
             let mut r = if let Some(mut review) = self.parked.take_if(|r| !r.browse && r.root == root) {
                 review.refresh();
                 review
-            } else if let Ok(slug) = engine::Repo::open(&root).and_then(|repo| repo.slug_for(None)) {
-                review::Review::kept(root.clone(), &slug)
             } else {
-                review::Review::open(root.clone())
+                review::Review::current(root.clone())
             };
             if r.writing.is_none() && !r.filtering { r.home = true; }
             r.agent = self.session.agent.clone();
@@ -344,11 +385,20 @@ impl App {
                 panel.filter();
             }
             Some(Row::File(e)) => {
-                let mut files = review::Review::files(panel.root.clone());
-                if files.go_to(&e.path, 1) {
+                let path = e.path.clone();
+                if panel.root.join(&path).symlink_metadata().is_err() {
+                    panel.error = Some(format!("{path} is no longer here"));
+                    return;
+                }
+                let listed = panel.rows.iter().filter_map(|row| match row {
+                    Row::File(entry) if entry.file.is_some() => Some(review::File { path: entry.path.clone(), read: true, ..Default::default() }),
+                    _ => None,
+                }).collect();
+                let mut files = review::Review::files_from(panel.root.clone(), listed);
+                if files.go_to(&path, 1) {
                     self.show_review(files, true);
                 } else {
-                    panel.error = Some(format!("{} is no longer here", e.path));
+                    panel.error = Some(format!("{path} is no longer here"));
                 }
             }
             Some(Row::Change(path, _)) => {
@@ -374,17 +424,15 @@ impl App {
 
     pub(super) fn paste_right(&mut self, text: &str) -> bool {
         let Some(panel) = &mut self.right else { return false };
-        if self.overlay != Overlay::None || self.on_agent { return false; }
+        if self.overlay != Overlay::None || self.on_agent || text.is_empty() { return false; }
         if let Some(r) = &mut self.review {
-            if r.filtering { r.filter.push_str(text.lines().next().unwrap_or_default()); }
-            else { r.paste(text); }
+            if r.filtering {
+                r.filter.push_str(text.lines().next().unwrap_or_default());
+                return true;
+            }
+            return r.paste(text);
         }
-        if panel.filtering {
-            panel.filter.push_str(text.lines().next().unwrap_or_default());
-            panel.at = 0;
-            panel.filter();
-        }
-        true
+        panel.paste(text)
     }
 
     pub(super) fn right_key(&mut self, key: KeyEvent) -> bool {
@@ -523,9 +571,11 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
     };
     if let Some(r) = app.review.as_ref().filter(|_| app.split_review()) {
         r.x.set(x);
-        let area = Rect::new(x, top, shown, full.height.saturating_sub(top));
-        pane(frame, area, cols, false, |f| review::draw(r, f, f.area(), !app.on_agent));
-        if shown == cols && r.rule.get() > 0 { hit(app, x + r.rule.get(), top, 1, area.height, Hit::Edge(Edge::Files)); }
+        if app.right.is_none() || (shown >= 8 && full.height >= 5) {
+            let area = Rect::new(x, top, shown, full.height.saturating_sub(top));
+            pane(frame, area, cols, false, |f| review::draw(r, f, f.area(), !app.on_agent));
+            if shown == cols && r.rule.get() > 0 { hit(app, x + r.rule.get(), top, 1, area.height, Hit::Edge(Edge::Files)); }
+        }
     }
     if x > 0 && shown > 0 {
         for y in 0..full.height { put(frame, x, y, 1, Line::styled("│", branch())); }
@@ -690,5 +740,58 @@ mod tests {
         assert_eq!(panel.visible.len(), 4);
         panel.fold_or_parent();
         assert_eq!(panel.selected().map(Row::name), Some("src"));
+    }
+
+    #[test]
+    fn changes_list_staged_and_untracked_files_with_an_unborn_head() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(root).status().unwrap().success());
+        std::fs::write(root.join("staged.rs"), "fn a() {}\n").unwrap();
+        assert!(std::process::Command::new("git").args(["add", "staged.rs"]).current_dir(root).status().unwrap().success());
+        std::fs::write(root.join("fresh.rs"), "fn b() {}\nfn c() {}\n").unwrap();
+        let rows = load(root, Section::Changes).unwrap();
+        let summary_line = summary(&rows).to_string();
+        assert_eq!(summary_line, "2 files · +3");
+        let names: Vec<_> = rows.iter().map(Row::name).collect();
+        assert_eq!(names, ["fresh.rs", "staged.rs"]);
+    }
+
+    #[test]
+    fn opening_over_a_file_browser_keeps_the_parked_review() {
+        let mut kept = review::Review::kept(PathBuf::from("."), "worktree");
+        kept.writing = Some("keep this draft".into());
+        let mut parked = Some(kept);
+        let browser = review::Review::files_from(PathBuf::from("."), vec![]);
+        park_review(&mut parked, Some(browser));
+        assert_eq!(parked.as_ref().map(|r| (r.browse, r.writing.as_deref())), Some((false, Some("keep this draft"))));
+    }
+
+    #[test]
+    fn paste_only_claims_text_while_filtering() {
+        let mut panel = Sidebar {
+            root: PathBuf::new(), section: Section::Files, rows: vec![], visible: vec![], at: 0,
+            folded: HashSet::new(), filter: String::new(), filtering: false, loading: None, error: None,
+        };
+        assert!(!panel.paste("hello"));
+        assert!(!panel.paste(""));
+        panel.filtering = true;
+        assert!(!panel.paste(""));
+        assert!(panel.paste("store.rs\nsecond line"));
+        assert_eq!(panel.filter, "store.rs");
+    }
+
+    #[test]
+    fn compact_review_paging_never_starts_on_a_location_row_or_hides_the_selected_text() {
+        let items = vec![
+            ("READ NEXT", review::Home::Stop(0), "1  first stop".into(), "src/a.rs:1".into()),
+            ("READ NEXT", review::Home::Stop(1), "2  second stop".into(), "src/b.rs:2".into()),
+            ("READ NEXT", review::Home::Stop(2), "3  third stop".into(), "src/c.rs:3".into()),
+        ];
+        let rows = review_rows(items, 2, 30, true);
+        let start = review_page(&rows, 2, 5);
+        assert_eq!(rows[start].1.to_string().trim(), "2  second stop");
+        let tight = review_page(&rows, 2, 1);
+        assert_eq!(rows[tight].1.to_string().trim(), "3  third stop");
     }
 }
