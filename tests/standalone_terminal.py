@@ -1,9 +1,181 @@
 """Run with python3 tests/standalone_terminal.py /path/to/mallee. No user tmux server or live agents."""
+from concurrent.futures import ThreadPoolExecutor
+import json
+import re
 import subprocess
 import tempfile
 import time
 from pathlib import Path
-from tui_terminal import BIN, environment, isolated, prepare
+from tui_terminal import BIN, Terminal, environment, isolated, prepare
+
+
+def named_subs(root):
+    home, repo, _, agent = prepare(root)
+    agent.write_text('#!/bin/sh\necho "ready $TMUX_PANE"\nwhile read line; do echo "$line" >> "$HOME/$TMUX_PANE"; done\n')
+    agent.chmod(0o700)
+    env = dict(environment(home), TMUX_TMPDIR=str(root))
+
+    def sub(*args, ok=True, cwd=repo):
+        run = subprocess.run([BIN, "sub", *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=15)
+        assert (run.returncode == 0) == ok, run
+        return run.stdout if ok else run.stderr
+
+    def listed():
+        return {p["name"]: p["id"] for p in json.loads(sub("list", "--json"))}
+
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(lambda _: sub("start", "claude", "--new", "Test relay"), range(2)))
+    names = listed()
+    assert set(names) == {"test-relay", "test-relay-2"}, names
+    sid = names["test-relay-2"]
+    pane = "%" + sid[1:]
+    assert sid.startswith("s") and pane in sub("screen", sid) == sub("screen", "test-relay-2")
+    assert "taken" in sub("start", "claude", "--name", "test-relay", "Another", ok=False)
+    assert "taken" in sub("rename", sid, "test-relay", ok=False)
+    sub("stop", "test-relay")
+    assert listed() == {"test-relay-2": sid}
+    sub("rename", sid, "tab")  # a word in tmux, an address in hc
+    assert listed() == {"tab": sid}
+    sub("rename", sid, "retry")
+    assert listed() == {"retry": sid}
+    sub("ask", "test-relay-2", "wrong", ok=False)
+    assert "mallee sub wait retry" in sub("ask", "retry", "by-name", cwd=root)
+    assert "mallee sub wait retry" in sub("ask", sid, "by-id")
+    log = home / pane
+    wait_for(lambda: log.read_text().splitlines() if log.exists() else [], ["by-name", "by-id"])
+    assert sub("wait", sid, "retry", "--timeout", "0").count("still") == 1
+    (home / "bin/pi").write_text(agent.read_text())
+    sub("start", "pi", "--name", "search-pi", "Check retry")
+    assert "taken" in sub("start", "claude,pi", "--name", "search", "Check retry", ok=False)
+    sub("start", "claude,claude", "--name", "repeat", "Check retry", ok=False)
+    sub("start", "claude,pi", "--name", "broken", "--headless", "Check retry", ok=False)
+    assert set(listed()) == {"retry", "search-pi"}, listed()
+    other = listed()["search-pi"]
+    assert "search-pi" in sub("pass", sid, "search-pi", "Do the review")
+    sub("interrupt", other)
+    sub("stop", other)
+    env["TMUX_PANE"] = pane
+    started = sub("start", "claude,pi", "--name", "save", "Check retry")
+    assert "save-claude claude started" in started and "save-pi pi started" in started
+    assert all(p["parent"] == sid for p in json.loads(sub("list", "--json")))
+    del env["TMUX_PANE"]
+    assert set(listed()) == {"retry", "save-claude", "save-pi"}
+    assert sub("list", "--all").count("(under retry)") == 2
+    sub("board", "add", "Coverage")
+    # A pane that predates names has just a task. Reassignment must pin its alias.
+    subprocess.run(["tmux", "-S", env["MALLEE_MUX_TMUX_SOCKET"], "set-option", "-pu", "-t", pane, "@mallee_name"], env=env, check=True)
+    old = "test-relay-" + sid[1:]
+    assert listed()[old] == sid
+    sub("board", "give", "1", old)
+    assert listed()[old] == sid
+    sub("rename", old, "coverage")
+    assert "coverage claude" in sub("board")
+    assert json.loads((repo / ".mallee-board.json").read_text())[0]["by"] == sid
+    sub("stop", sid)
+    sub("start", "claude,claude", "--headless", "Review")
+    peers = listed()
+    first, second = (home / ("%" + peers[name][1:]) for name in ("review-claude", "review-claude-2"))
+    sub("ask", "review-claude", "First only")
+    sub("ask", peers["review-claude-2"], "Second only")
+    wait_for(lambda: first.exists() and "First only" in first.read_text(), True)
+    wait_for(lambda: second.exists() and "Second only" in second.read_text(), True)
+    assert "First only" not in second.read_text() and "Second only" not in first.read_text()
+    print("PASS  concurrent names, ID aliases, rename, ask, wait, nested compare, board and stop")
+
+
+def named_tabs(root):
+    home, repo, _, agent = prepare(root)
+    folder = home / ".claude/projects" / re.sub("[^a-zA-Z0-9]", "-", str(repo))
+    folder.mkdir(parents=True)
+    session = "a1b2c3d4-search"
+    (folder / (session + ".jsonl")).write_text(json.dumps({
+        "type": "user", "sessionId": session, "cwd": str(repo), "timestamp": "2026-01-01T00:00:00Z",
+        "message": {"role": "user", "content": "Check search"},
+    }) + "\n")
+    agent.write_text(r'''#!/bin/sh
+if test "$1" = "-p"; then cat >/dev/null; echo "Carry on"; exit; fi
+if test -f "$HOME/main"; then
+    printf 'Which cases?\n❯ 1. Empty queries\n  2. All filters\nEnter to select · ↑/↓ to navigate · Esc to cancel\n'
+    read choice
+    printf '\033[2J\033[H? for shortcuts\n❯ '
+else
+    echo "$TMUX_PANE" > "$HOME/main"
+    tmux -S "$MALLEE_MUX_TMUX_SOCKET" set-option -p -t "$TMUX_PANE" @mallee_state busy
+    printf '? for shortcuts\n❯ '
+fi
+read line
+sleep 60
+''')
+    agent.chmod(0o700)
+    t = Terminal(home, cwd=repo, args=("claude", "--thread", session))
+    t.expect("Check search")
+    wait_for(lambda: (home / "main").exists() and (home / "main").read_text().startswith("%"), True)
+    env = dict(environment(home), TMUX_PANE=(home / "main").read_text().strip())
+    # A coordinator can assign tasks from a separate project.
+    project = root / "project"
+    project.mkdir()
+
+    def sub(*args, cwd=project, pane=env["TMUX_PANE"]):
+        return subprocess.check_output([BIN, "sub", *args], env=dict(env, TMUX_PANE=pane), cwd=cwd, text=True, timeout=15)
+
+    def tag(pane, key):
+        return subprocess.check_output(["tmux", "-S", env["MALLEE_MUX_TMUX_SOCKET"], "display", "-pt", pane,
+                                        "#{@mallee_" + key + "}"], env=env, text=True).strip()
+
+    wait_for(lambda: tag(env["TMUX_PANE"], "conv"), session)
+    sub("start", "claude", "--name", "search-tests", "Review cases")
+    t.expect("search-tests")
+    t.tmux("resize-window", "-t", t.target, "-x", "46", "-y", "18")
+    t.expect("search-tests asks")
+    t.keys("C-s")
+    t.expect("agents  2")
+    t.keys("2")
+    t.expect("Empty queries", absent="agents  2")
+    name = "search-audit-123"
+    sub("rename", "search-tests", name)
+    screen = t.expect(name + " asks", absent="search-tests")
+    assert name in screen.splitlines()[0] and screen.count("Which cases?") == 1, screen
+    assert "Check search" not in screen, screen
+    t.keys("C-s")
+    assert name in t.expect("agents  2").splitlines()[4].split("│")[-1]
+    print("PASS  live rename in the sidebar, 46-column header, question and drawer")
+    t.keys("Escape")
+    t.expect("Which cases?", absent="agents  2")
+    sub("answer", name, "1")
+    t.expect(name, absent="Which cases?")
+    old, = json.loads(sub("list", "--json"))
+    sub("board", "add", "Review findings", cwd=repo)
+    sub("board", "take", "1", cwd=repo, pane="%" + old["id"][1:])
+    sub("board", "add", "Review cases")
+    sub("board", "give", "1", name)
+    (home / "bin/codex").write_text(r'''#!/bin/sh
+echo "$TMUX_PANE" > "$HOME/replacement"
+while ! test -f "$HOME/ready"; do sleep .05; done
+echo "? for shortcuts"
+while read line; do echo "$line" >> "$HOME/codex.log"; done
+''')
+    t.keys("/harness codex", "Enter")
+    t.expect("starts with what")
+    t.keys("Continue now", "Enter")
+    # A pending helper must be invisible both to phone discovery and to sub commands.
+    replacement = home / "replacement"
+    wait_for(lambda: replacement.exists() and replacement.read_text().startswith("%"), True)
+    pending = replacement.read_text().strip()
+    wait_for(lambda: tag(pending, "agent"), "codex")
+    assert tag(pending, "parent")
+    assert [p["id"] for p in json.loads(sub("list", "--all", "--json"))] == [old["id"]]
+    (home / "ready").touch()
+    log = home / "codex.log"
+    wait_for(lambda: log.exists() and "Continue now" in log.read_text(), True)
+    row, = json.loads(sub("list", "--json"))
+    assert (row["name"], row["agent"], row["task"]) == (name, "codex", "Review cases"), row
+    for folder in (repo, project):
+        task, = json.loads((folder / ".mallee-board.json").read_text())
+        assert old["id"] != row["id"] == task["by"] and task["pid"] and name + " codex" in sub("board", cwd=folder), task
+    sub("ask", name, "Still here")
+    wait_for(lambda: "Still here" in log.read_text(), True)
+    t.expect(name)
+    print("PASS  /harness keeps the renamed child, both boards and delivery under the same parent")
 
 
 def failed_sub(root):
@@ -353,6 +525,8 @@ def exercise(root):
             subprocess.run(["tmux", "-S", str(socket), "kill-server"], env=env, capture_output=True)
 
 
+isolated(named_subs)
+isolated(named_tabs)
 isolated(failed_sub)
 with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
     exercise(Path(tmp).resolve())

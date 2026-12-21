@@ -261,7 +261,7 @@ pub enum LeftRow {
     Pane(String, String),
     /// an agent on another machine: its dashboard key (what it does is looked up by it as drawn), where
     /// it runs (`worktree@machine`), its pane there and its agent
-    Remote { key: String, target: String, pane: String, agent: String },
+    Remote { key: String, target: String, pane: String, agent: String, name: String },
     /// another machine that is away: its name, and when it was last seen (seconds since 1970)
     Away(String, u64),
 }
@@ -392,6 +392,7 @@ pub struct PlaceState {
 
 impl DashRow {
     pub fn key(&self) -> &str { &self.key }
+    fn actor(&self) -> &str { if self.window.is_empty() { &self.agent } else { &self.window } }
     fn needs_you(&self) -> bool {
         !self.here && !self.agent.is_empty() && matches!(self.state, "asks" | "done")
     }
@@ -496,10 +497,13 @@ fn watch_details(watch: Arc<Mutex<(bool, String, Vec<Watched>)>>, tx: Sender<Msg
                         d = detail_of(&p.agent, &screen);
                         if d.asks.is_some() { d.asks = asks::on_pane(&p.id, &p.agent, &screen); }
                         d.pane = p.id.clone();
+                        d.about = p.task.clone();
                         d.thread = if p.agent_session.is_empty() { &p.conv } else { &p.agent_session }.clone();
                     }
-                    if let Some(c) = history.iter().find(|c| c.cwd == *path && (d.thread.is_empty() || c.id == d.thread)) {
-                        d.about = c.asked.clone();
+                    // Without a thread ID, a sibling's latest conversation cannot identify this sub.
+                    if let Some(c) = history.iter().find(|c| c.cwd == *path && c.agent == *agent
+                        && if d.thread.is_empty() { d.about.is_empty() } else { c.id == d.thread }) {
+                        if !c.asked.is_empty() { d.about = c.asked.clone(); }
                         if d.said.is_empty() { d.said = c.said.clone(); }
                     }
                     out.insert(target.clone(), d);
@@ -924,8 +928,6 @@ struct App {
     /// the plan's lines as drawn, and the one picked to comment on (with the plan's version)
     plan_lines: std::cell::RefCell<Vec<String>>,
     plan_line: Option<((u64, String), String)>,
-    /// the file of the board this worktree's agents share (mallee sub board), for the sidebar
-    pub(crate) board_file: PathBuf,
     /// when the mallee was last clicked: it is pleased a moment
     pub(crate) petted: Option<Instant>,
     /// a wave, and what it says (hi as mallee opens, the agent that took the work over)
@@ -1217,7 +1219,7 @@ impl App {
                     here: mach == "local" && w.path.trim_end_matches('/') == root && (id.is_empty() || id == pane),
                     // (a window mallee opened for an agent has the agent's name, or name-2 for a second)
                     agent: win.map(|x| if x.agent.is_empty() { x.name.split('-').next().unwrap_or("").to_string() } else { x.agent.clone() }).unwrap_or_default(),
-                    window: win.map(|x| x.name.clone()).unwrap_or_default(),
+                    window: win.map(places::Window::label).unwrap_or_default(),
                     line: sig.map(|(_, s)| s.line.clone()).unwrap_or_default(),
                     since: sig.map(|(_, s)| s.since.clone()).unwrap_or_default(),
                     name: w.name.clone(),
@@ -1426,7 +1428,7 @@ impl App {
                 if let Some(d) = self.details.get_mut(&r.key) { d.asks = None; }
                 self.dash_pick = 0;
                 self.inbox_choices.set(0);
-                format!("Answered {} in {}", r.agent, r.name)
+                format!("Answered {} in {}", r.actor(), r.name)
             }
             Err(e) => format!("could not answer: {e}"),
         };
@@ -1524,7 +1526,7 @@ impl App {
                         }
                     } else { self.send_inbox(&r, n); }
                 } else if r.state == "asks" {
-                    self.session.note = format!("{} asks in {} · {}", r.agent, r.name, self.keys.hint("enter", "open to answer"));
+                    self.session.note = format!("{} asks in {} · {}", r.actor(), r.name, self.keys.hint("enter", "open to answer"));
                 }
             }
             KeyCode::Char(c @ ('x' | 't')) => {
@@ -1919,7 +1921,7 @@ impl App {
     fn drain(&mut self) {
         self.ask_notes_new();
         while let Ok(msg) = self.session.rx.try_recv() {
-            let selected = self.left_at.filter(|_| matches!(msg, Msg::Heads(_) | Msg::LiveJobs(_) | Msg::Place(..) | Msg::Tabs(_)))
+            let selected = self.left_at.filter(|_| matches!(msg, Msg::Heads(_) | Msg::LiveJobs(_) | Msg::Place(..) | Msg::Tabs(..)))
                 .and_then(|i| self.left_rows().get(i).cloned());
             if let Some((_, input)) = &self.outgoing {
                 let epoch = self.session.target().epoch;
@@ -2362,6 +2364,22 @@ impl App {
         }
     }
 
+    fn current_sub(&self) -> Option<&sub::Tab> {
+        let tabs = self.session.tabs.get(1..)?;
+        let pane = self.session.pane();
+        tabs.iter().find(|t| t.pane == pane)
+    }
+
+    fn active_title(&self) -> Option<&str> {
+        self.current_sub().map(|s| s.name.as_str()).or_else(|| view::conversation_title(self))
+    }
+
+    fn agent_name(&self) -> &str {
+        if let Some(t) = self.current_sub() { &t.name }
+        else if self.is_koala() { "koala" }
+        else { &self.session.agent }
+    }
+
     /// Goes to a tab: the main agent, or a sub of it; its conversation shown, what you say said to it.
     pub(crate) fn to_tab(&mut self, i: usize) {
         let Some(t) = self.session.tabs.get(i).cloned() else { return };
@@ -2381,9 +2399,9 @@ impl App {
         let root = self.session.root.to_string_lossy().to_string();
         match readers::list(&t.agent, &[root]).into_iter().find(|c| !conv.is_empty() && c.id == conv) {
             Some(c) => self.session.found(head(c, &[])),
-            None => self.session.target.lock().unwrap().since = now() - 86400,
+            None => self.session.target.lock().unwrap().since = mux::tagged(&t.pane, "since").parse().unwrap_or_else(|_| now() - 86400),
         }
-        self.session.note = if i == 0 { format!("back with {}", t.agent) } else { format!("{} · {} · what you say goes to it", t.agent, t.task) };
+        self.session.note = if i == 0 { format!("back with {}", t.name) } else { format!("{} · {} · {}", t.name, t.agent, t.task) };
     }
 
     /// The subs: their sidebar opened or closed where there is room for it, else their
@@ -3892,7 +3910,7 @@ impl App {
                 (Some(true), _) => for w in m.worktrees.iter().filter(|w| !w.path.contains("/.claude/worktrees/")) {
                     there.extend(w.windows.iter().filter(|x| x.kind == "agent" && !x.pane.is_empty()).map(|x| LeftRow::Remote {
                         key: inbox_key(&m.name, &w.path, &x.pane), target: format!("{}@{}", w.name, m.name), pane: x.pane.clone(),
-                        agent: if x.agent.is_empty() { x.name.clone() } else { x.agent.clone() },
+                        agent: if x.agent.is_empty() { x.name.clone() } else { x.agent.clone() }, name: x.name.clone(),
                     }));
                 },
                 (Some(false), Some(seen)) => there.push(LeftRow::Away(m.name.clone(), seen)),
@@ -5642,7 +5660,7 @@ fn args() -> Result<Args, String> {
                      mallee keys [show | check]  ·  terminal bindings and named actions in keys.toml\n\
 mallee [agent] [--here] [--model <m>] [--effort <e>] [--say <words>]  ·  mallee dash [agent]  ·  mallee hooks [status] [--json]  ·  mallee hooks on|off [--dry-run]\n\
                      mallee run <name> [--wait | --ready <text>] -- <command…>  ·  mallee jobs [--all] [--json] [stop|clear|history <name>]  ·  mallee logs <name> [--lines N]  ·  mallee wait <name> [--timeout s]\n\
-                     mallee sub <start|wait|ask|answer|read|list|stop> …  ·  mallee thread <list|search|show|resume|why|fork> …  ·  mallee mcp  ·  mallee memory <list|add|rm|suggest> …  ·  mallee popup [list | new <name> | open <name>]  ·  mallee notes [list|read|write|patch|search|history|revert|comment] …  ·  mallee design [list|path|shot|comments|reply] …  ·  mallee agents [--json]  ·  mallee go <worktree>@<machine>  ·  mallee stop\n\
+                     mallee sub <start|wait|ask|answer|read|list|rename|stop> …  ·  mallee thread <list|search|show|resume|why|fork> …  ·  mallee mcp  ·  mallee memory <list|add|rm|suggest> …  ·  mallee popup [list | new <name> | open <name>]  ·  mallee notes [list|read|write|patch|search|history|revert|comment] …  ·  mallee design [list|path|shot|comments|reply] …  ·  mallee agents [--json]  ·  mallee go <worktree>@<machine>  ·  mallee stop\n\
                      mallee context [connect [machine] | list [words…] | show machine key | open machine key | pull machine key --with-files | refresh | disconnect [machine]]\n\
                      mallee machine [list | add <name> <ssh-target> | check <name> | map <name> <folder> | unmap <name>]\n\
                      mallee worktree rename [<worktree>] <display-name|--clear>  ·  mallee worktree new <branch> [--from <base>]  ·  mallee worktree prefix [<prefix> | --clear]  ·  mallee worktrees [--json] [<dir>]  ·  mallee connect [<dir> | --koala [--new | --sessions]]  ·  mallee stack [show|new <name>|go <branch>|restack] [--json]  ·  mallee projects [--json]  ·  mallee env <show|up|down|rm|shell|host …> [-C <worktree>]\n\
@@ -5810,8 +5828,7 @@ fn tab_label(app: &App, state: &str, subs: &[&str]) -> String {
     if !subs.is_empty() { label.push_str(&format!("↳{} ", subs.len())); }
     // the agent's own name for the conversation ("Mallee issue #11") over the first words it was given,
     // which a lead's task opens the same way each time ("You are the lead on ONE …")
-    let named = Some(app.session.named.trim()).filter(|n| !n.is_empty());
-    if let Some(task) = named.or_else(|| view::conversation_title(app)) {
+    if let Some(task) = app.active_title() {
         label.extend(task.chars().filter(|c| !c.is_control()).take(64));
     } else if app.is_koala() {
         label.push_str("Mallee");
@@ -6221,7 +6238,6 @@ fn run() -> Result<(), String> {
     // links in the thread: the repository's files and its reviews
     let _ = view::LINK_ROOT.set((root.clone(), common.join("mallee-review/reviews")));
     trace("app built");
-    let board_file = board::file(&root.to_string_lossy());
     let layout = tui::load();
     let layout_error = layout.as_ref().err().cloned();
     let layout = layout.unwrap_or_default();
@@ -6366,7 +6382,6 @@ fn run() -> Result<(), String> {
         plan_scroll: std::cell::Cell::new(0),
         plan_lines: Default::default(),
         plan_line: None,
-        board_file,
         petted: None,
         wave: Some((Instant::now(), "hi".into())),
         native_command: None,
@@ -6750,7 +6765,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         let mut tell = if in_herdr { herdr::status(state) } else { String::new() };
         if !in_tmux {
             // what the subs do first: the title is cut at 60
-            let asked = app.session.conv.as_ref().map_or("", |c| c.asked.as_str());
+            let asked = app.active_title().unwrap_or("");
             let said = herdr::subs(&subs);
             tell += &herdr::title(&if said.is_empty() { asked.to_string() } else { format!("{said} · {asked}") });
         }

@@ -80,14 +80,25 @@ For koala’s own write-in option, send `answer` with `question` and `text` inst
 
 | Command | Does |
 | --- | --- |
-| `mallee sub start <agent> "<task>"` | Give a task to a sub; prints its id. `claude,codex` gives the same task to both |
-| `mallee sub wait [<id>…] [--timeout s]` | Wait until it replies or asks something |
-| `mallee sub ask <id> "<more>"` | Its next turn |
-| `mallee sub answer <id> <n \| words>` | Answer its question |
-| `mallee sub read <id>` | What it last said |
-| `mallee sub list` · `mallee sub stop <id>` | List, stop |
+| `mallee sub start <agent> [--name <name>] "<task>"` | Give a task to an idle sub or start one. `--name` and `--new` always start fresh |
+| `mallee sub list [--all] [--json]` | List your subs here. Use `--all` for every checkout, `--json` for IDs and session details |
+| `mallee sub rename <name> <new-name>` | Change the live name while keeping the task, thread and IDs |
+| `mallee sub wait [<name>…] [--timeout s]` | Wait until a sub replies or asks something |
+| `mallee sub ask <name> "<more>"` | Send its next message |
+| `mallee sub answer <name> <n \| words>` | Answer its question |
+| `mallee sub reply <name>` | Answer a specific question with JSON on stdin |
+| `mallee sub read <name>` · `mallee sub screen <name>` | Read its reply or see its terminal |
+| `mallee sub interrupt <name>` · `mallee sub stop <name>` | Cancel the current turn or end the sub |
 | `mallee sub pass <from> <to> "<note>"` | Hand one's reply to another |
-| `mallee sub board [add \| give \| take \| done]` | Tasks shared between you and your subs |
+| `mallee sub board [add \| give \| take \| done]` | Share tasks between you and your subs |
+
+Pick a short task name such as `relay-tests`. Otherwise Mallee uses the last part of the requested branch, then the first few words of the task, then the agent kind. Names are 1–16 lowercase ASCII letters, digits and single internal hyphens, starting with a letter. `koala` and ID spellings are reserved. A compare such as `mallee sub start claude,codex --name save "Check retries"` starts `save-claude` and `save-codex`.
+
+For two models of the same agent, omit `--name` or start them separately. On Herdr, `t<hex>` and `st<hex>` also identify terminals.
+
+Use the full name from any checkout on the same server, including for nested subs. Automatic duplicates get `-2`, `-3` and so on. A taken explicit name is an error. A new task in a reused conversation keeps its name. Stopping or renaming releases the old name.
+
+For scripts, `mallee sub list --json` includes both `name` and `id`. Every command still accepts the pane ID, such as `mallee sub wait s124`. The ID lasts for that pane. A harness switch or model restart keeps the name and open board tasks. Refresh the list for the new pane ID. For history use the thread's session ID or a unique prefix. Thread titles can repeat.
 
 Add `--worktree <branch>` to `sub start` to give the sub its own worktree, and `--on <machine>` to run it on another machine.
 

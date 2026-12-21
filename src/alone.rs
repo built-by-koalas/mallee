@@ -115,7 +115,7 @@ fn windows(path: &str, panes: &[mux::Pane]) -> Vec<places::Window> {
         .filter(|p| if p.worktree.is_empty() || !p.machine.is_empty() { p.session == session } else { p.worktree.trim_end_matches('/') == path.trim_end_matches('/') })
         .map(|p| places::Window {
             index: p.window, pane: p.id.clone(), machine: p.machine.clone(), since: p.since,
-            name: p.agent.clone(), kind: "agent".into(), agent: p.agent.clone(), ..Default::default()
+            name: p.actor().into(), kind: "agent".into(), agent: p.agent.clone(), ..Default::default()
         })
         .collect()
 }
@@ -795,9 +795,10 @@ mod tests {
         let shop = tmux::session("/src/shop.bondi");
         // %2 is a sub of the main checkout's agent, with bondi as its own worktree
         let main = tmux::session("/src/shop");
-        let panes = [pane("%1", &shop, "claude", 1), mux::Pane { worktree: "/src/shop.bondi/".into(), ..pane("%2", &main, "codex", 2) }, pane("%3", &main, "pi", 3)];
+        let panes = [pane("%1", &shop, "claude", 1), mux::Pane { worktree: "/src/shop.bondi/".into(), name: "save-tests".into(), ..pane("%2", &main, "codex", 2) }, pane("%3", &main, "pi", 3)];
         let w = windows("/src/shop.bondi", &panes);
-        assert_eq!(w.iter().map(|w| (w.name.as_str(), w.index)).collect::<Vec<_>>(), [("claude", 1), ("codex", 2)]);
+        assert_eq!(w.iter().map(|w| (w.name.as_str(), w.index)).collect::<Vec<_>>(), [("claude", 1), ("save-tests", 2)]);
+        assert_eq!((w[1].agent.as_str(), w[1].pane.as_str()), ("codex", "%2"));
         assert_eq!(windows("/src/shop", &panes).iter().map(|w| w.pane.as_str()).collect::<Vec<_>>(), ["%3"]);
         assert!(windows("/src/shop.manly", &panes).is_empty());
     }
@@ -806,11 +807,12 @@ mod tests {
     fn a_remote_sub_stays_with_its_local_ssh_pane() {
         let panes = [mux::Pane {
             session: tmux::session("/src/shop"), id: "%8".into(), agent: "claude".into(),
-            worktree: "/src/shop.remote".into(), machine: "lab".into(), since: Some(123), ..Default::default()
+            name: "relay-tests".into(), worktree: "/src/shop.remote".into(), machine: "lab".into(), since: Some(123), ..Default::default()
         }];
         assert!(windows("/src/shop.remote", &panes).is_empty());
         let list = windows("/src/shop", &panes);
         assert_eq!((list[0].pane.as_str(), list[0].machine.as_str(), list[0].since), ("%8", "lab", Some(123)));
+        assert_eq!((list[0].name.as_str(), list[0].label().as_str()), ("relay-tests", "relay-tests @lab"));
     }
 
     #[test]

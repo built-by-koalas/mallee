@@ -37,7 +37,7 @@ koala isn't the only one that can do this. Any agent with a shell can start othe
 
 ```sh
 mallee sub start codex --worktree results-page "add src/results.js that renders search results, with a test"
-mallee sub wait s2
+mallee sub wait results-page
 ```
 
 `--worktree` gives the sub its own branch, so its edits stay out of yours. **Ctrl+S** shows an agent's subs and **Ctrl+←** **Ctrl+→** moves between them. See [Commands](commands.md#subagents).

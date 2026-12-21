@@ -95,7 +95,7 @@ fn resume(args: &[String]) -> Result<(), String> {
     let mut panes = crate::mux::all_panes();
     crate::session::link_terminals(&mut panes, &threads);
     if let Some(p) = panes.into_iter().find(|p| p.agent == c.agent && (p.agent_session == c.id || p.agent_session.is_empty() && p.conv == c.id) && crate::mux::alive(&p.id)) {
-        println!("{} is open already, in {}", id_of(c), p.id);
+        println!("{:.80} ({} · {}) is open already in {}", c.asked, c.agent, id_of(c), if p.name.is_empty() { &p.id } else { &p.name });
         return Ok(());
     }
     let to = match wt {
@@ -109,7 +109,7 @@ fn resume(args: &[String]) -> Result<(), String> {
     let c = readers::copied(c, &to)?;
     let argv = crate::agents::argv(c.agent, &model, &effort, &readers::resume(&c));
     let pane = crate::mux::open(&to, &to, c.agent, &argv)?;
-    println!("{} goes on in {pane}, in {to}", id_of(&c));
+    println!("{:.80} ({} · {}) goes on in {pane}, in {to}", c.asked, c.agent, id_of(&c));
     Ok(())
 }
 

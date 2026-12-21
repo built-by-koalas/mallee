@@ -66,7 +66,7 @@ pub enum Msg {
     /// what a sub of the agent came to, not yet told it: the sub's pane, the outcome's key, the words
     Sub(String, String, String),
     /// the main agent's tab, then its subs'; none while it has no subs
-    Tabs(Vec<sub::Tab>),
+    Tabs(Vec<sub::Tab>, Vec<crate::board::Task>),
     /// what mallee found of the worktrees and machines (standing, worktrees, machines)
     Place(String, serde_json::Value),
     /// the handoff's recap is written (or could not be): its first words may go
@@ -908,13 +908,18 @@ pub fn launch(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>) {
 }
 
 pub fn launch_as(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, done: fn(Result<String, String>) -> Msg) {
+    launch_pane(root, agent, argv, tx, done, false);
+}
+
+fn launch_pane(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, done: fn(Result<String, String>) -> Msg, replacing_sub: bool) {
     thread::spawn(move || {
         // A missing command can exit before tmux labels the pane, leaving checkout switches waiting for readiness.
         if mux::under() == mallee_mux::Mux::Tmux && agents::AGENTS.contains(&agent.as_str()) && agents::found(&agent) == Ok(false) {
             let _ = tx.send(done(Err(format!("{agent} is not installed here"))));
             return;
         }
-        let result = mux::open(&root, &root, &agent, &argv).and_then(|pane| {
+        let sub = replacing_sub.then_some((mux::SWITCHING, ""));
+        let result = mux::open_with_parent(&root, &root, &agent, &argv, sub).and_then(|pane| {
             // this mallee's from the start: no other mallee opened meanwhile takes it
             if !mux::claim(&pane, None)? { return Err("This agent already has a chat open.".into()); }
             crate::trace("agent opened");
@@ -1159,6 +1164,7 @@ pub struct Session {
     pub sub_news: Vec<(String, String, String)>,
     /// the main agent and its subs, as tabs over the card (none while it has no subs)
     pub tabs: Vec<sub::Tab>,
+    pub board: Vec<crate::board::Task>,
     /// the models used with each agent, in the order first used, for F2
     pub recent: Vec<(String, String)>,
     /// the turns of each conversation that say what is typed on the timeline, by id
@@ -1530,6 +1536,7 @@ impl Session {
             asked_at: None,
             sub_news: Vec::new(),
             tabs: Vec::new(),
+            board: Vec::new(),
             said_in: HashMap::new(),
             suggested: None,
             recapping: false,
@@ -1559,7 +1566,7 @@ impl Session {
         let same = match &msg {
             Msg::State(e, s) => *e != epoch || format!("{s:?}") == format!("{:?}", self.state),
             Msg::Pane(e, hook, title) => *e != epoch || (*hook == self.hook && *title == self.title),
-            Msg::Tabs(tabs) => *tabs == self.tabs,
+            Msg::Tabs(tabs, board) => *tabs == self.tabs && *board == self.board,
             _ => false,
         };
         if !same { self.dirty = true; }
@@ -1708,11 +1715,7 @@ impl Session {
                 self.stopped = Some(Instant::now());
                 self.dirty = true;
             }
-            Msg::Tabs(tabs) => {
-                if tabs != self.tabs {
-                    self.tabs = tabs;
-                }
-            }
+            Msg::Tabs(tabs, board) => (self.tabs, self.board) = (tabs, board),
             Msg::Sub(pane, key, words) => {
                 self.sub_news.retain(|n| n.0 != pane);
                 self.sub_news.push((pane, key, words));
@@ -1804,20 +1807,26 @@ impl Session {
     pub fn target(&self) -> Target {
         self.target.lock().unwrap().clone()
     }
+    /// A replacement helper starts in the old helper's checkout, even from koala's tab.
+    fn launch_next(&mut self, start: Starting, argv: Vec<String>) {
+        let sub = start.replaces.as_ref().filter(|(p, _)| !mux::tagged(p, "parent").is_empty());
+        let cwd = sub.map(|(p, _)| mux::cwd(p)).filter(|cwd| !cwd.is_empty()).unwrap_or_else(|| self.root.to_string_lossy().into_owned());
+        let replacing_sub = sub.is_some();
+        self.starting = Some(start);
+        self.hand_started = Some(Instant::now());
+        launch_pane(cwd, self.agent.clone(), self.in_project(argv), self.tx.clone(), Msg::Started, replacing_sub);
+    }
+
     /// The agent started again on its conversation with argv, in place of its pane.
     pub fn again(&mut self, argv: Vec<String>, model: &str, effort: &str, conv: Conversation) {
-        self.starting = Some(Starting {
+        self.launch_next(Starting {
             agent: self.agent.clone(),
             model: model.into(),
             effort: effort.into(),
             words: None,
-            replaces: None,
+            replaces: (!self.home()).then(|| (self.pane(), String::new())),
             conv: Some(conv),
-        });
-        let old = self.pane();
-        mux::close(&old);
-        self.hand_started = Some(Instant::now());
-        launch(self.root.to_string_lossy().into(), self.agent.clone(), self.in_project(argv), self.tx.clone());
+        }, argv);
     }
 
     /// A recap written off the screen's thread, said by the mallee when it comes.
@@ -1963,6 +1972,10 @@ impl Session {
         }
         if agent == self.agent {
             return self.note = format!("already with {agent}: /model switches its model");
+        }
+        // A harness switch starts a local agent and passes it a local handoff file.
+        if !self.home() && !mux::tagged(&self.pane(), "machine").is_empty() {
+            return self.note = "Use mallee sub pass to hand work from a remote agent to another sub".into();
         }
         if self.working() {
             return self.note = format!("{} is at work: esc stops it, then switch", self.agent);
@@ -2241,6 +2254,9 @@ impl Session {
                 });
             }
             None => {
+                if !self.home() && !mux::tagged(&self.pane(), "machine").is_empty() {
+                    return self.note = "A remote agent cannot restart locally to switch models".into();
+                }
                 let Some(conv) = self.conv.clone() else { return self.note = format!("say something first: {} takes a model as it starts", self.agent) };
                 let mut argv = agents::argv(&self.agent, model, &effort_now, &readers::resume(&conv));
                 // opencode keeps the agent it was in (plan) when it starts again
@@ -2509,7 +2525,8 @@ impl Session {
         if self.sub_news.is_empty() || !on_main || self.busy || self.stopped.is_some() || self.state.asks.is_some() || self.starting.is_some() || self.pending.is_some() || self.first.is_some() || self.pane().is_empty() {
             return;
         }
-        let mut news: Vec<(String, String, String)> = std::mem::take(&mut self.sub_news).into_iter().filter(|(p, k, _)| sub::reported(p) != *k && mux::there(p)).collect();
+        let parent = self.pane();
+        let mut news: Vec<(String, String, String)> = std::mem::take(&mut self.sub_news).into_iter().filter(|(p, k, _)| sub::reported(p) != *k && mux::tagged(p, "parent") == parent).collect();
         // a question since answered in the sub's own chat (by you): said so, not asked again
         for (p, k, words) in &mut news {
             if k.contains(":asks:") && asks::on_screen(&mux::tagged(p, "agent"), &mux::capture(p)).is_none_or(|a| a.options.is_empty()) {
@@ -2531,9 +2548,16 @@ impl Session {
         if let Some(Warm::Ready(.., pane)) = self.warm.take() {
             mux::close(&pane);
         }
+        let result = result.and_then(|pane| {
+            if let Some((old, _)) = &s.replaces {
+                sub::replace(&self.root.to_string_lossy(), old, &pane, &s.model).inspect_err(|_| mux::close(&pane))?;
+            }
+            Ok(pane)
+        });
         let pane = match result {
             Ok(pane) => pane,
             Err(e) => {
+                if s.replaces.is_some() { self.agent = self.target().agent; }
                 self.pending = None;
                 self.hand_started = None;
                 self.handed.clear();
@@ -2557,14 +2581,11 @@ impl Session {
                 _ => return self.note = "Could not open the new koala. Check the koala list.".into(),
             }
         }
-        if let Some((old, note)) = &s.replaces {
-            mux::close(old);
-            if !note.is_empty() {
-                let from = std::mem::replace(&mut self.agent, s.agent.clone());
-                self.band(from, note);
-            }
+        if let Some((_, note)) = &s.replaces && !note.is_empty() {
+            let from = std::mem::replace(&mut self.agent, s.agent.clone());
+            self.band(from, note);
         }
-        if s.replaces.is_some() || (s.conv.is_none() && !self.before.is_empty()) {
+        if s.conv.is_none() && (s.replaces.is_some() || !self.before.is_empty()) {
             self.live_from = Some(now() - 2);
         }
         self.agent = s.agent;
@@ -2575,6 +2596,8 @@ impl Session {
         self.note.clear();
         self.retarget(pane);
         if let Some(c) = s.conv {
+            // A resumed thread bypasses look(). Keep its title and turns out of other panes.
+            mux::tag(&self.pane(), "conv", &c.id);
             let head = head(c, &[]);
             self.found(head);
         }
@@ -2647,18 +2670,14 @@ impl Session {
         }
         self.pending = Some(text.to_string());
         self.note = format!("starting {}…", self.agent);
-        self.hand_started = Some(Instant::now());
-        let old = self.pane();
-        // the band is up already: no second one
-        self.starting = Some(Starting {
+        self.launch_next(Starting {
             agent: self.agent.clone(),
             model: self.model.clone(),
             effort: self.effort.clone(),
             words: Some(words),
-            replaces: (!h.fork && !old.is_empty()).then(|| (old, String::new())),
+            replaces: (!h.fork && !self.home()).then(|| (self.pane(), String::new())),
             conv: None,
-        });
-        launch(root, self.agent.clone(), self.in_project(agents::argv(&self.agent, &self.model, &self.effort, &[])), self.tx.clone());
+        }, agents::argv(&self.agent, &self.model, &self.effort, &[]));
     }
 }
 
@@ -2671,9 +2690,9 @@ pub enum SubRow {
 
 /// What the main agent of a platform is told when it starts: to run the project's agents with mallee's own subs.
 pub const BRIEF: &str = "You are the main agent of this project's coding agents, run through mallee. \
-When asked to start, steer or check on other agents, do it with mallee sub: `mallee sub start <agent> --worktree <branch> <task>` starts one \
-in a worktree of its own, `mallee sub ask <id> <words>` tells one more, `mallee sub wait <id>` waits for its reply, `mallee sub read <id>` reads it, \
-`mallee sub list` says who works and who asks, `mallee sub stop <id>` ends one. `mallee sub` prints every command: read it before the first such task. \
+When asked to start, steer or check on other agents, do it with mallee sub: `mallee sub start <agent> [--name <name>] --worktree <branch> <task>` starts one \
+in a worktree of its own, `mallee sub ask <name> <words>` tells one more, `mallee sub wait <name>` waits for its reply, `mallee sub read <name>` reads it, \
+`mallee sub list` says who works and who asks, `mallee sub stop <name>` ends one. Pane IDs from `mallee sub list --json` also work. `mallee sub` prints every command: read it before the first such task. \
 Never push, and never remove a worktree unasked.";
 
 /// A screen line that reports an error: "error" as a word of its own (not ServerError, not
@@ -2898,7 +2917,7 @@ mod tests {
         s.dirty = false;
         s.take(Msg::Pane(e, "done".into(), "t".into()));
         s.take(Msg::State(e, WindowState::default()));
-        s.take(Msg::Tabs(Vec::new()));
+        s.take(Msg::Tabs(Vec::new(), Vec::new()));
         assert!(!s.dirty);
         s.take(Msg::State(e, WindowState { mode: "plan".into(), ..Default::default() }));
         assert!(s.dirty, "a screen that says something new");
@@ -3196,8 +3215,8 @@ impl Session {
         let (target, tx, root) = (self.target.clone(), self.tx.clone(), self.root.to_string_lossy().into_owned());
         thread::spawn(move || sub::watch(root, || target.lock().unwrap().pane.clone(), |pane, key, words| {
             let _ = tx.send(Msg::Sub(pane, key, words));
-        }, |tabs| {
-            let _ = tx.send(Msg::Tabs(tabs));
+        }, |tabs, board| {
+            let _ = tx.send(Msg::Tabs(tabs, board));
         }));
     }
 

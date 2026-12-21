@@ -32,6 +32,9 @@ with tempfile.TemporaryDirectory() as folder:
     def run(*args: str, stdin: str = "") -> str:
         return subprocess.check_output([binary, *args], cwd=repo, env=env, text=True, input=stdin, timeout=25)
 
+    assert run("thread", "list").startswith("needle 0")
+    assert run("thread", "show", session[:8], "--last", "1").startswith("needle 0")
+    assert json.loads(run("thread", "list", "--json"))[0]["session"] == session
     found = {h["session"]: h for h in json.loads(run("thread", "search", "needle", "--all", "--json"))}
     assert found["other"]["machine"] == "lab" and found["other"]["matches"] == [remote]
     assert len(found[session]["matches"]) == 50
