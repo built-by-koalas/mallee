@@ -6,6 +6,7 @@ use mallee::relay::ui::{
     AgentState, EXCERPT_CHARS, EXCERPT_LINES, Handoff, LiveSubscription, LiveUpdate, PublishOutcome, Render, Route,
     remotes, watch_thread, watch_thread_over,
 };
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 // Generous for loaded build machines. A passing run never waits this long.
@@ -46,9 +47,9 @@ fn assert_reaped(s: &Server) {
     }
 }
 
-/// A second session of the same device, as a screen and its subscription would each load one.
-fn again(s: &Server, name: &str, client: &Client) -> Session {
-    Client::login_as(s.path(), name, PASSWORD, client.seed).unwrap().session
+/// A second session of the same device, shared as a screen shares its own.
+fn again(s: &Server, name: &str, client: &Client) -> Arc<Session> {
+    Arc::new(Client::login_as(s.path(), name, PASSWORD, client.seed).unwrap().session)
 }
 fn follow(s: &Server, name: &str, client: &Client, route: Route) -> LiveSubscription {
     watch_thread_over(client.root().to_owned(), again(s, name, client), "lab/l".into(), route).unwrap()
@@ -144,6 +145,103 @@ fn a_subscription_runs_from_snapshot_through_rotation_to_a_fatal_removal() {
 }
 
 #[test]
+fn watching_keeps_this_devices_own_presence_and_lists_a_repeated_peer_once() {
+    let s = Server::new();
+    let bo = s.register("bo");
+    let here = |c: &Client, route: &Route| {
+        let peers = c.session.presence_peers_over(c.root(), "lab/l", route).unwrap();
+        peers.into_iter().map(|p| p.device).collect::<Vec<_>>()
+    };
+    let ada = s.ada.session.device().unwrap();
+    assert!(here(&s.ada, &route(&s)).is_empty());
+    // Two connections, as after a reconnect.
+    for _ in 0..2 {
+        connected(&follow(&s, "ada", &s.ada, route(&s)));
+    }
+    assert_eq!(here(&bo, &route(&s)), std::slice::from_ref(&ada), "watching must not make ada leave");
+    // Asking does not announce, and an explicit 0 still leaves.
+    let ask = |c: &Client, request: Value| c.pipe(s.path()).request(&request.to_string())["here"].as_array().unwrap().len();
+    assert_eq!(ask(&bo, json!({"op":"presence","log":"lab/l","ttl":0})), 1);
+    assert_eq!(ask(&bo, json!({"op":"presence","log":"lab/l"})), 1);
+    // The answer is unsigned, so a relay may repeat an entry.
+    let twice = scripted(&s, r#""$1" relay serve --stdio | sed -u 's/"here":\[\(.*\)\]/"here":[\1,\1,\1]/'"#);
+    assert_eq!(here(&bo, &twice), [ada]);
+}
+
+#[test]
+fn a_view_is_one_snapshot_and_a_new_quarantine_stops_before_the_next_post() {
+    let s = Server::new();
+    let bo = s.register("bo");
+    send(&s.ada, &s, b"one");
+    let live = follow(&s, "bo", &bo, route(&s));
+    connected(&live);
+    assert!(matches!(next(&live), LiveUpdate::Post { .. }));
+
+    // Another process quarantines and releases the thread without pause.
+    let (stop, seen) = (std::sync::atomic::AtomicBool::new(false), std::sync::Mutex::new([0; 2]));
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let db = local(&s.ada);
+            db.busy_timeout(WAIT).unwrap();
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                db.execute("UPDATE thread_pin SET quarantined=1-quarantined WHERE log='lab/l'", []).unwrap();
+            }
+        });
+        let compared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            for _ in 0..200 {
+                let (reader, row) = s.ada.session.view_after(s.ada.root(), "lab/l", 0).unwrap();
+                assert_eq!((reader.quarantined, reader.seq), (row.quarantined, row.seq));
+                seen.lock().unwrap()[usize::from(row.quarantined)] += 1;
+            }
+        }));
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        compared.unwrap();
+    });
+    let seen = seen.into_inner().unwrap();
+    assert!(seen[0] > 0 && seen[1] > 0, "the writer never ran: {seen:?}");
+    local(&s.ada).execute("UPDATE thread_pin SET quarantined=0 WHERE log='lab/l'", []).unwrap();
+
+    local(&bo).execute("UPDATE thread_pin SET quarantined=1 WHERE log='lab/l'", []).unwrap();
+    send(&s.ada, &s, b"two");
+    assert!(matches!(next(&live), LiveUpdate::StateChanged { row, .. } if row.quarantined));
+    assert!(stopped(&live).contains("quarantined"));
+}
+
+#[test]
+fn a_split_subscription_reads_on_one_thread_and_stops_from_another() {
+    let s = Server::new();
+    let session = again(&s, "ada", &s.ada);
+    // One loaded session serves two subscriptions.
+    let watch = |log: &str| watch_thread_over(s.ada.root().to_owned(), session.clone(), log.into(), route(&s)).unwrap();
+    let other = watch("lab/a");
+    let (rx, stop) = watch("lab/l").into_parts();
+    let (tx, live) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        rx.iter().inspect(|u| if matches!(u, LiveUpdate::Connected { .. }) { tx.send(()).unwrap() }).last()
+    });
+    live.recv_timeout(WAIT).expect("connected");
+    drop(stop);
+    assert!(matches!(reader.join().unwrap(), Some(LiveUpdate::Stopped { fatal: false, .. })));
+    connected(&other);
+    drop(other);
+    assert_reaped(&s);
+}
+
+#[test]
+fn a_draft_that_another_sync_delivers_counts_as_sent() {
+    let s = Server::new();
+    let (session, root, real) = (again(&s, "ada", &s.ada), s.ada.root().to_owned(), route(&s));
+    let real = std::sync::Mutex::new(real);
+    // Our own connection fails, but by then another sync has sent the draft.
+    let beaten = Route::custom(move || {
+        session.sync_thread_over(&root, "lab/l", &real.lock().unwrap()).unwrap();
+        Command::new("/usr/bin/true")
+    });
+    let outcome = publish(&s.ada, b"x", &code(&s.ada, b"x"), &beaten).unwrap();
+    assert!(matches!(&outcome, PublishOutcome::Sent { seq: 1, row, .. } if (row.seq, row.drafts) == (1, 0)), "{outcome:?}");
+}
+
+#[test]
 fn stopping_is_prompt_and_leaves_no_process_whatever_the_relay_is_doing() {
     let s = Server::new();
     let prompt = |mut live: LiveSubscription| {
@@ -208,7 +306,7 @@ fn refusals_rollbacks_and_older_epochs_stop_a_subscription_for_good() {
 
     // A signed-out session.
     let session = again(&s, "bo", &bo);
-    let token = serde_json::to_value(&session).unwrap()["token"].as_str().unwrap().to_owned();
+    let token = serde_json::to_value(&*session).unwrap()["token"].as_str().unwrap().to_owned();
     let live = watch_thread_over(bo.root().to_owned(), session, "lab/l".into(), route(&s)).unwrap();
     connected(&live);
     assert!(matches!(next(&live), LiveUpdate::Post { .. }));

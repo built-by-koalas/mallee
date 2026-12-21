@@ -10,8 +10,9 @@ use super::super::remote::{self, Input, Output};
 use super::super::{Here, membership::ThreadHistory};
 use super::{LOCKED, Post, QUARANTINED, Reader, ThreadRow, one_line, parts, sql};
 use crate::relay::keychain::{self, Forget};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 use serde::Serialize;
+use std::collections::BTreeMap;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -19,8 +20,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-/// Longest that [`LiveSubscription::stop`] waits for its thread, which may be inside a local SQLite call.
+/// Longest that [`LiveStop::stop`] waits for its thread, which may be inside a local SQLite call.
 const JOIN: Duration = Duration::from_millis(250);
+const STOPPED: &str = "stopped";
 
 /// A pinned relay from `remotes.json`. It never carries a credential or the remote command.
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -66,7 +68,8 @@ pub enum PublishOutcome {
 #[derive(Serialize, Debug, Clone, PartialEq)]
 #[serde(tag = "update", rename_all = "snake_case")]
 pub enum LiveUpdate {
-    /// First, once: the local copy, before any network. Replace the whole view with it.
+    /// First, once: the local copy, before any network. Replace the whole view with it. A copy that cannot be read,
+    /// for example one from a newer version, gives a fatal `Stopped` instead.
     Snapshot { reader: Reader, row: ThreadRow },
     /// Caught up with the relay at `seq`. Posts missed while away follow. Sent again after each reconnect.
     Connected { log: String, seq: i64, epoch: u32 },
@@ -158,6 +161,9 @@ impl Relay {
         route: &Route,
         op: impl FnOnce(&mut Input, &mut Output) -> Result<T, SyncError>,
     ) -> Result<T, SyncError> {
+        if self.stopped() {
+            return Err(STOPPED.into());
+        }
         let mut command = (route.command)()?;
         let mut child = command
             .stdin(Stdio::piped())
@@ -167,15 +173,18 @@ impl Relay {
             .spawn()
             .map_err(|e| e.to_string())?;
         let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
-        self.lock().child = Some(child);
-        // `stop` either took the child just stored, or set this first.
-        let result = if self.stopped() {
-            Err("stopped".into())
-        } else {
-            remote::greet(stdin, stdout, route.pinned.as_deref())
-                .map_err(SyncError::Other)
-                .and_then(|(mut input, mut out)| op(&mut input, &mut out))
-        };
+        // One lock, so `stop` either finds this child or is seen here.
+        let mut state = self.lock();
+        if state.stopped {
+            drop(state);
+            end(Some(child));
+            return Err(STOPPED.into());
+        }
+        state.child = Some(child);
+        drop(state);
+        let result = remote::greet(stdin, stdout, route.pinned.as_deref())
+            .map_err(SyncError::Other)
+            .and_then(|(mut input, mut out)| op(&mut input, &mut out));
         let child = self.lock().child.take();
         end(child);
         result
@@ -190,7 +199,7 @@ impl Drop for Relay {
 
 impl Session {
     /// The signed-in session for `root` (normally [`crate::data_dir`]) from the OS keychain, which may prompt.
-    /// Load one for the screen and another for each [`watch_thread`].
+    /// Load it once and share it with every [`watch_thread`] in an `Arc`.
     pub fn load(root: &Path) -> Result<Self, String> {
         keychain::load_with_device(root)
     }
@@ -207,7 +216,7 @@ impl Session {
         let (_, history, _) = self.verified_history(root, log)?;
         self.once(root, route, |input, out| {
             self.resume(input, out)?;
-            Ok(self.peers(&history, self.here(log, PRESENCE_TTL, input, out)?))
+            Ok(self.peers(&history, self.here(log, Some(PRESENCE_TTL), input, out)?))
         })
     }
 
@@ -242,12 +251,22 @@ impl Session {
         let id = self.post_reviewed(root, log, review_code, body)?;
         let synced = self.once(root, route, |input, out| self.sync(root, log, input, out));
         let kept = |e: String| format!("{e}. Draft {id:?} is kept on this device and was not confirmed as sent");
-        let row = self.thread_row(root, log).map_err(kept)?;
-        let db = self.client(root, log).map_err(kept)?;
-        let seq: Option<i64> = db
-            .query_row("SELECT seq FROM thread_events WHERE log=?1 AND id=?2", params![log, id], |r| r.get(0))
-            .optional()
-            .map_err(sql)?;
+        // One snapshot: another sync may commit this draft at any moment, moving it from the queue to the log.
+        let look = || -> Result<_, String> {
+            let db = self.client(root, log)?;
+            let tx = db.unchecked_transaction().map_err(sql)?;
+            let row = self.row(&tx, Some(&self.device_record()?), log.into())?;
+            let (seq, epoch): (Option<i64>, Option<u32>) = tx
+                .query_row(
+                    "SELECT (SELECT seq FROM thread_events WHERE log=?1 AND id=?2),
+                            (SELECT epoch FROM thread_outbox WHERE log=?1 AND id=?2)",
+                    params![log, id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .map_err(sql)?;
+            Ok((row, seq, epoch))
+        };
+        let (row, seq, epoch) = look().map_err(kept)?;
         // Once it is in the verified log it was sent, whatever happened to a later draft.
         if let Some(seq) = seq {
             return Ok(PublishOutcome::Sent { id, seq, row });
@@ -258,10 +277,6 @@ impl Session {
             Ok(()) => return Err(kept("the relay did not commit the post".into())),
         };
         // The connection may have dropped just after it delivered a new epoch or a quarantine.
-        let epoch: Option<u32> = db
-            .query_row("SELECT epoch FROM thread_outbox WHERE log=?1 AND id=?2", params![log, id], |r| r.get(0))
-            .optional()
-            .map_err(sql)?;
         if row.quarantined {
             return Err(kept(format!("thread {log} {QUARANTINED}")));
         }
@@ -301,7 +316,7 @@ impl Session {
         match error {
             SyncError::Other(e) => one_line(&e),
             SyncError::Refused if self.root.is_some() => {
-                keychain::forget(root, Some(self), Forget::Session).err().unwrap_or_else(|| DENIED.into())
+                keychain::forget(root, Some(self), Forget::Session).err().map_or_else(|| DENIED.into(), |e| one_line(&e))
             }
             SyncError::Refused => DENIED.into(),
         }
@@ -326,33 +341,70 @@ impl Session {
         })
     }
 
-    /// Keep only other devices of the signed membership, so the relay cannot put a name or a stranger on screen.
+    /// The thread's posts after `after` and its row, from one snapshot, so a quarantine or a commit made between two
+    /// reads cannot show in only one of them.
+    #[doc(hidden)]
+    pub fn view_after(&self, root: &Path, log: &str, after: i64) -> Result<(Reader, ThreadRow), String> {
+        parts(log)?;
+        if self.local_store(root)?.is_none() {
+            return Ok((Reader::empty(log), self.thread_row(root, log)?));
+        }
+        let db = self.client(root, log)?;
+        let tx = db.unchecked_transaction().map_err(sql)?;
+        Ok((self.read_posts(&tx, log, after)?, self.row(&tx, Some(&self.device_record()?), log.into())?))
+    }
+
+    /// Keep each other device of the signed membership once, so the relay cannot put a name, a stranger or an
+    /// endless list on screen.
     fn peers(&self, history: &ThreadHistory, here: Vec<Here>) -> Vec<PresencePeer> {
         let me = self.device().unwrap_or_default();
-        here.into_iter()
-            .map(|Here { account, device, expires }| PresencePeer { account, device, expires })
-            .filter(|p| p.device != me && history.members.contains_key(&(p.account.clone(), p.device.clone())))
-            .collect()
+        let mut latest = BTreeMap::new();
+        for Here { account, device, expires } in here {
+            let key = (account, device);
+            if key.1 != me && history.members.contains_key(&key) {
+                let last = latest.entry(key).or_insert(expires);
+                *last = expires.max(*last);
+            }
+        }
+        latest.into_iter().map(|((account, device), expires)| PresencePeer { account, device, expires }).collect()
     }
 }
 
 /// A thread followed on a background thread. Dropping it stops it.
 pub struct LiveSubscription {
     rx: mpsc::Receiver<LiveUpdate>,
-    relay: Arc<Relay>,
-    worker: Option<JoinHandle<()>>,
+    stop: LiveStop,
 }
 
 impl LiveSubscription {
     /// The updates, starting with [`LiveUpdate::Snapshot`]. Drain it with `try_recv` on a UI tick.
-    /// It disconnects after [`LiveUpdate::Stopped`].
+    /// If the local copy cannot be read, for example after a schema change, a fatal [`LiveUpdate::Stopped`] comes
+    /// first and there is no snapshot. It disconnects after [`LiveUpdate::Stopped`].
     pub fn rx(&self) -> &mpsc::Receiver<LiveUpdate> {
         &self.rx
     }
 
-    /// End the relay process, reap it and join the thread. Safe to call twice. Updates already queued stay
-    /// readable. If the thread is inside a local database call it is left to finish that alone, so this returns
-    /// within about a quarter of a second.
+    /// Split it, so a background task can block on the updates while the view keeps the handle that ends them.
+    /// Dropping the [`LiveStop`] stops the subscription; dropping the receiver does not.
+    pub fn into_parts(self) -> (mpsc::Receiver<LiveUpdate>, LiveStop) {
+        (self.rx, self.stop)
+    }
+
+    /// The same as [`LiveStop::stop`]. Updates already queued stay readable.
+    pub fn stop(&mut self) {
+        self.stop.stop();
+    }
+}
+
+/// Ends a subscription, also when dropped.
+pub struct LiveStop {
+    relay: Arc<Relay>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl LiveStop {
+    /// End the relay process, reap it and join the thread. Safe to call twice. If the thread is inside a local
+    /// database call it is left to finish that alone, so this returns within about a quarter of a second.
     pub fn stop(&mut self) {
         self.relay.stop();
         let Some(worker) = self.worker.take() else { return };
@@ -367,7 +419,7 @@ impl LiveSubscription {
     }
 }
 
-impl Drop for LiveSubscription {
+impl Drop for LiveStop {
     fn drop(&mut self) {
         self.stop();
     }
@@ -384,7 +436,7 @@ impl Drop for LiveSubscription {
 /// This returns at once; bad names, an unknown remote and a missing key are reported here.
 pub fn watch_thread(
     root: PathBuf,
-    session: Session,
+    session: Arc<Session>,
     log: String,
     remote: Option<String>,
 ) -> Result<LiveSubscription, String> {
@@ -395,7 +447,7 @@ pub fn watch_thread(
 #[doc(hidden)]
 pub fn watch_thread_over(
     root: PathBuf,
-    session: Session,
+    session: Arc<Session>,
     log: String,
     route: Route,
 ) -> Result<LiveSubscription, String> {
@@ -411,7 +463,7 @@ pub fn watch_thread_over(
         .name("relay-live".into())
         .spawn(move || worker.run(Backoff::new()))
         .map_err(|e| e.to_string())?;
-    Ok(LiveSubscription { rx, relay, worker: Some(worker) })
+    Ok(LiveSubscription { rx, stop: LiveStop { relay, worker: Some(worker) } })
 }
 
 /// What the screen has been told so far.
@@ -422,7 +474,7 @@ struct Shown {
 
 struct Worker {
     root: PathBuf,
-    session: Session,
+    session: Arc<Session>,
     log: String,
     route: Route,
     relay: Arc<Relay>,
@@ -438,17 +490,13 @@ impl Worker {
     fn run(self, backoff: Backoff) {
         let error = self.follow(backoff);
         let fatal = !self.relay.stopped();
-        let reason = if fatal { one_line(&error) } else { "stopped".into() };
+        let reason = if fatal { one_line(&error) } else { STOPPED.into() };
         self.send(LiveUpdate::Stopped { log: self.log.clone(), reason, fatal });
     }
 
     /// Follow the thread until an error that a new connection cannot fix, or a stop.
     fn follow(&self, mut backoff: Backoff) -> String {
-        let (reader, row) = match self
-            .session
-            .reader(&self.root, &self.log)
-            .and_then(|reader| Ok((reader, self.session.thread_row(&self.root, &self.log)?)))
-        {
+        let (reader, row) = match self.session.view_after(&self.root, &self.log, 0) {
             Ok(local) => local,
             Err(e) => return e,
         };
@@ -501,8 +549,8 @@ impl Worker {
     ) -> Result<(), SyncError> {
         let (root, log, session) = (&self.root, &self.log, &self.session);
         let (_, history, _) = session.pull(root, log, input, out)?;
-        // A lifetime of 0 asks who is here without announcing this device.
-        let mut peers = Some(session.peers(&history, session.here(log, 0, input, out)?));
+        // This only asks. Announcing, and leaving, stay with `presence_peers` and the CLI.
+        let mut peers = Some(session.peers(&history, session.here(log, None, input, out)?));
         session.stream(root, log, input, out, |seq| {
             *caught_up = true;
             if let Some(peers) = peers.take() {
@@ -515,18 +563,13 @@ impl Worker {
 
     /// Send what the local copy gained since `shown`.
     fn changes(&self, shown: &mut Shown) -> Result<(), String> {
-        let row = self.session.thread_row(&self.root, &self.log)?;
-        if row.quarantined {
+        let (Reader { quarantined, posts, .. }, row) = self.session.view_after(&self.root, &self.log, shown.seq)?;
+        if quarantined || row.quarantined {
             return Err(self.quarantined());
         }
         if let Some(problem) = &row.problem {
             return Err(problem.clone());
         }
-        let posts = if row.seq > shown.seq {
-            self.session.reader_after(&self.root, &self.log, shown.seq)?.posts
-        } else {
-            Vec::new()
-        };
         if let Some(bad) = posts.iter().find(|p| p.rejected.is_some()) {
             return Err(format!("post #{} failed verification in the local copy", bad.seq));
         }
@@ -552,12 +595,8 @@ impl Worker {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_relay_out_of_reach_past_the_horizon_is_a_fatal_stop() {
-        use std::os::unix::fs::PermissionsExt;
-        let home = tempfile::tempdir().unwrap();
-        std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let session = Session {
+    fn session() -> Session {
+        Session {
             origin: "0".repeat(32),
             user: crate::relay::auth::Identity { account: "1".repeat(32), name: "ada".into(), expires: i64::MAX },
             token: "2".repeat(64),
@@ -565,11 +604,57 @@ mod tests {
             new_key: false,
             root: None,
             wrap: Some(zeroize::Zeroizing::new([9; 32])),
-        };
+        }
+    }
+
+    #[test]
+    fn a_stop_before_or_during_a_spawn_starts_nothing_and_leaves_nothing() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let relay = Arc::new(Relay::default());
+        let made = Arc::new(AtomicUsize::new(0));
+        // The stop lands after the first check, before the process exists.
+        let (stopping, count) = (relay.clone(), made.clone());
+        let route = Route::custom(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            stopping.stop();
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args(["-c", "exec sleep 600"]);
+            cmd
+        });
+        let started = Instant::now();
+        for _ in 0..2 {
+            let result = relay.exchange(&route, |_, _| -> Result<(), SyncError> { panic!("must not connect") });
+            assert!(matches!(result, Err(SyncError::Other(e)) if e == STOPPED));
+            assert!(relay.lock().child.is_none());
+        }
+        assert_eq!(made.load(Ordering::SeqCst), 1, "a stopped relay must not build another command");
+        // Below the silence limit, so it was killed and not waited out.
+        assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_keychain_error_is_shown_on_one_clean_line() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        // An exposed root is refused by path before the keychain is touched.
+        let root = home.path().join("a\u{1b}[2J\nb");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let session = Session { root: Some(root.clone()), ..session() };
+        let shown = session.explain(&root, SyncError::Refused);
+        assert!(shown.contains("writable only by that user"), "{shown}");
+        assert!(!shown.chars().any(char::is_control), "{shown:?}");
+    }
+
+    #[test]
+    fn a_relay_out_of_reach_past_the_horizon_is_a_fatal_stop() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let (tx, rx) = mpsc::channel();
         let worker = Worker {
             root: home.path().to_owned(),
-            session,
+            session: Arc::new(session()),
             log: "lab/l".into(),
             route: Route::custom(|| Command::new("/usr/bin/true")),
             relay: Arc::default(),

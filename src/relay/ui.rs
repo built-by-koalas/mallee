@@ -13,7 +13,7 @@ use std::path::Path;
 
 mod live;
 pub use live::{
-    LiveSubscription, LiveUpdate, PresencePeer, PublishOutcome, RemoteInfo, Route, remotes, watch_thread, watch_thread_over,
+    LiveStop, LiveSubscription, LiveUpdate, PresencePeer, PublishOutcome, RemoteInfo, Route, remotes, watch_thread, watch_thread_over,
 };
 
 pub(super) const HELP: &str = "mallee relay threads [--json]          local threads: unread, seq, epoch, drafts, state
@@ -278,6 +278,10 @@ impl Render for Reader {
 }
 
 impl Reader {
+    fn empty(log: &str) -> Self {
+        Self { log: log.into(), epoch: 0, seq: 0, quarantined: false, frozen: false, posts: Vec::new() }
+    }
+
     /// The last post of the verified prefix: 0 for a quarantined thread, and never past a rejected post.
     pub fn read_through(&self) -> i64 {
         if self.quarantined {
@@ -571,33 +575,36 @@ impl Session {
         }
         // Lookups above need the stored bytes. Nothing past here does.
         row.log = one_line(&row.log);
+        row.problem = row.problem.map(|p| one_line(&p));
         Ok(row)
     }
 
     /// Verified, decrypted posts from the local copy. A post that fails verification shows no bytes.
     pub fn reader(&self, root: &Path, log: &str) -> Result<Reader, String> {
-        self.reader_after(root, log, 0)
+        parts(log)?;
+        if self.wrap.is_none() {
+            return Err(LOCKED.into());
+        }
+        if self.local_store(root)?.is_none() {
+            return Ok(Reader::empty(log));
+        }
+        self.read_posts(&self.client(root, log)?, log, 0)
     }
 
-    /// `reader`, with only the posts after sequence `after`.
-    fn reader_after(&self, root: &Path, log: &str, after: i64) -> Result<Reader, String> {
+    /// `reader` on an open local copy, with only the posts after sequence `after`.
+    fn read_posts(&self, db: &Connection, log: &str, after: i64) -> Result<Reader, String> {
         let (org, thread) = parts(log)?;
         let wrap = self.wrap.as_ref().ok_or(LOCKED)?;
-        let empty = Reader { log: log.into(), epoch: 0, seq: 0, quarantined: false, frozen: false, posts: Vec::new() };
-        if self.local_store(root)?.is_none() {
-            return Ok(empty);
-        }
-        let db = self.client(root, log)?;
         // A pinned thread without posts can still be quarantined, frozen or corrupt.
         let pinned: bool = db
             .query_row("SELECT EXISTS(SELECT 1 FROM thread_pin WHERE log=?1)", [log], |r| r.get(0))
             .map_err(sql)?;
-        if !pinned && head(&db, log).map_err(sql)? == 0 {
-            return Ok(empty);
+        if !pinned && head(db, log).map_err(sql)? == 0 {
+            return Ok(Reader::empty(log));
         }
         let me = self.device_record()?;
-        let (history, quarantined) = membership::load_local_history(&db, &self.origin, log, &me, wrap)?;
-        let last_seen = seen(&db, log).map_err(sql)?;
+        let (history, quarantined) = membership::load_local_history(db, &self.origin, log, &me, wrap)?;
+        let last_seen = seen(db, log).map_err(sql)?;
         let mut stmt = db
             .prepare("SELECT seq, id, body FROM thread_events WHERE log=?1 AND seq>?2 ORDER BY seq")
             .map_err(sql)?;
@@ -606,7 +613,7 @@ impl Session {
             .map_err(sql)?;
         let mut posts = Vec::new();
         // The epoch rule spans the posts left out.
-        let mut min_epoch = super::client::last_epoch(&db, &self.origin, org, thread, log, after)?;
+        let mut min_epoch = super::client::last_epoch(db, &self.origin, org, thread, log, after)?;
         for row in rows {
             let (seq, id, body) = row.map_err(sql)?;
             let mut post = Post {

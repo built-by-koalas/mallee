@@ -690,17 +690,17 @@ impl Session {
         display: &mut impl Write,
     ) -> Result<(), SyncError> {
         self.resume(input, out)?;
-        for item in self.here(log, ttl, input, out)? {
+        for item in self.here(log, Some(ttl), input, out)? {
             send(display, &item)?;
         }
         Ok(())
     }
 
-    /// The presence request on a signed-in connection. The answer is the relay's unsigned claim.
+    /// The presence request on a signed-in connection. No `ttl` neither announces nor leaves. The answer is the relay's unsigned claim.
     pub(super) fn here(
         &self,
         log: &str,
-        ttl: u32,
+        ttl: Option<u32>,
         input: &mut impl BufRead,
         out: &mut impl Write,
     ) -> Result<Vec<super::Here>, SyncError> {
