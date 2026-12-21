@@ -158,7 +158,7 @@ impl Shell {
     }
 
     fn tab_changed(&mut self, cx: &mut Context<Self>) {
-        self.adding_tab = false;
+        self.adding_tab = None;
         if self.active_tab().is_none()
             && let Some(doc) = &self.document
         {

@@ -48,7 +48,8 @@ struct Shell {
     document: Option<gpui::Entity<ThreadView>>,
     drafts: Vec<gpui::Entity<ThreadView>>,
     tabs: HashMap<ThreadKey, tabs::Tabs>,
-    adding_tab: bool,
+    /// The thread whose new-tab menu is open. Another thread's menu is closed.
+    adding_tab: Option<ThreadKey>,
     tree: Option<Worktree>,
     /// This machine's named jobs, read with the checkout while a job tab is open.
     jobs: Vec<mallee::job::Job>,

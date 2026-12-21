@@ -253,7 +253,7 @@ impl Shell {
     fn add_tab(&self, cx: &Context<Self>) -> Stateful<Div> {
         let t = cx.global::<Theme>();
         let (hover, focus) = (t.hov, t.tint_s);
-        let open = self.adding_tab;
+        let open = self.adding_tab.is_some() && self.adding_tab == self.selected;
         tool()
             .id("add-tab")
             .relative()
@@ -270,7 +270,7 @@ impl Shell {
             .focus_visible(move |s| s.bg(focus))
             .child(icon!("plus", t.t3).size(px(13.)))
             .on_click(cx.listener(move |s, _, _, cx| {
-                s.adding_tab = !open;
+                s.adding_tab = if open { None } else { s.selected.clone() };
                 cx.notify();
             }))
             .when(open, |d| {
@@ -306,7 +306,7 @@ impl Shell {
                     .on_mouse_up_out(
                         MouseButton::Left,
                         cx.listener(|s, _, _, cx| {
-                            s.adding_tab = false;
+                            s.adding_tab = None;
                             cx.notify();
                         }),
                     )
@@ -337,7 +337,7 @@ impl Shell {
                 d.capture_key_down(cx.listener(|s, event: &gpui::KeyDownEvent, _, cx| {
                     if event.keystroke.key == "escape" {
                         cx.stop_propagation();
-                        s.adding_tab = false;
+                        s.adding_tab = None;
                         cx.notify();
                     }
                 }))
@@ -586,6 +586,22 @@ fn the_thread_and_plus_stay_put_as_the_active_tab_scrolls_into_view() {
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert!(cx.debug_bounds("add-Terminal").is_none());
+    // The menu belongs to the thread it was opened on.
+    cx.simulate_click(add.center(), Default::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("add-Terminal").is_some());
+    shell.update(cx, |s, cx| {
+        s.selected = Some(crate::ThreadKey::Pane("other".into()));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("add-Terminal").is_none());
+    shell.update(cx, |s, cx| {
+        s.selected = Some(crate::ThreadKey::Pane("test".into()));
+        s.adding_tab = None;
+        cx.notify();
+    });
+    cx.run_until_parked();
     shell.update(cx, |s, cx| {
         for i in 1..=10 {
             s.open_tab(Tab::Note(format!("plan/progress-{i}")), cx);
