@@ -435,3 +435,24 @@ fn a_comment_goes_on_the_words_selected_or_says_why_not_and_keeps_what_was_typed
     assert!(cx.debug_bounds("notes-why-not").is_some() && cx.debug_bounds("notes-comment").is_none());
     std::fs::remove_dir_all(&f.top).unwrap();
 }
+
+#[test]
+fn a_thread_that_turns_up_opens_behind_notes_and_new_thread_leaves_them() {
+    let f = fixture("behind");
+    let mut app = TestAppContext::single();
+    let (shell, cx) = open(&f, &mut app);
+    // New thread offered with nothing on it gives way to the first thread listed: selected, but not over the notes.
+    shell.update(cx, |s, cx| {
+        s.agents = Some(Default::default());
+        (s.selected, s.document) = (None, None);
+        s.offer_new_thread(cx);
+    });
+    click(cx, "sidebar-notes");
+    shell.update(cx, |s, cx| s.follow_new_thread(cx));
+    cx.run_until_parked();
+    assert!(shell.read_with(cx, |s, _| s.selected.is_some() && s.new_thread.is_none()));
+    assert!(cx.debug_bounds("field-Search notes").is_some());
+    click(cx, "New thread");
+    assert!(cx.debug_bounds("field-Search notes").is_none());
+    std::fs::remove_dir_all(&f.top).unwrap();
+}
