@@ -843,7 +843,7 @@ pub fn link_in(line: &str) -> Option<Link> {
 const PANEL: Color = Color::Indexed(235);
 const PANEL_HEAD: Color = Color::Indexed(236);
 /// What you said is on this band, so it stands apart from what the agent said.
-const YOURS: Color = Color::from_u32(0x2c3b49);
+const YOURS: Color = Color::from_u32(0x2a2a2c);
 /// The space a code row starts with inside its panel.
 const PAD: &str = "  ";
 /// What an empty row of code is as text, so a block of code is copied whole (Y stops at a blank line);
@@ -1363,11 +1363,13 @@ fn running(text: &str) -> (String, Option<String>) {
 
 /// Keep the whole turn together, including quoted text, code and attached pictures.
 fn yours(style: Content<'_>, text: &str, width: usize, out: &mut Vec<Line<'static>>) {
-    // your picture where the terminal can draw it, else ❯
-    out.push(match crate::review::mark("you") {
-        Some(m) => Line::from(Span::styled(format!("{}{MARKED}", m.content), m.style)),
-        None => Line::from(Span::styled(YOU, home_key())),
-    });
+    // your picture where the terminal can draw it, else ❯; a block at the right is yours without one
+    if !style.chat {
+        out.push(match crate::review::mark("you") {
+            Some(m) => Line::from(Span::styled(format!("{}{MARKED}", m.content), m.style)),
+            None => Line::from(Span::styled(YOU, home_key())),
+        });
+    }
     let start = out.len();
     let width = if style.chat { (width * 3 / 4).max(20).min(width) } else { width };
     // its fenced code drawn as an answer's is (kept as written, highlighted); the words around it as yours
@@ -1450,7 +1452,7 @@ fn your_text(style: Content<'_>, text: &str, width: usize, out: &mut Vec<Line<'s
         if quote {
             spans.extend([Span::styled("│ ", branch().patch(on)), Span::styled(row, HOME_META.patch(on).italic())]);
         } else {
-            spans.push(Span::styled(row, on.bold()));
+            spans.push(Span::styled(row, if style.chat { on } else { on.bold() }));
         }
         if style.chat { spans.push(Span::styled(" ".repeat(widest - used + 1), on)); }
         if soft { spans.push(Span::styled("", WRAPPED)); }
@@ -1465,9 +1467,22 @@ pub(crate) fn agent_mark(who: &str) -> Span<'static> {
     Span::styled(mallee::icons::of(who).mark, Style::new().fg(color(who)).bold())
 }
 
-fn header(who: &str, _model: &str) -> Line<'static> {
-    let m = agent_mark(who);
-    Line::from(vec![Span::styled(format!("{}{MARKED}", m.content), m.style), Span::styled(who.to_owned(), HOME_TEXT.bold())])
+/// The agent's line: its logo and name, then what is known of its agent, its machine and when it began.
+fn header(app: &App, who: &str, at: &str) -> Line<'static> {
+    let m = agent_mark(if app.is_koala() && who == app.session.agent { "mallee" } else { who });
+    // a thread handed over began with another agent, maybe elsewhere
+    let here = who == app.session.agent;
+    let name = if here { app.agent_name() } else { who };
+    let meta = [
+        (name != who).then(|| who.to_owned()),
+        app.thread_pane().filter(|_| here).map(|p| mallee::places::host_label(&p.machine)),
+        crate::types::seconds(at).map(clock),
+    ].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+    Line::from(vec![
+        Span::styled(format!("{}{MARKED}", m.content), m.style),
+        Span::styled(name.to_owned(), HOME_TEXT.bold()),
+        Span::styled(if meta.is_empty() { meta } else { format!("  {meta}") }, dim()),
+    ])
 }
 
 /// What you said is marked in the gutter by this; an answer by its agent's sign (header).
@@ -1492,8 +1507,9 @@ fn guttered(out: Vec<Line<'static>>, roles: bool) -> Vec<Line<'static>> {
             let pad = GUTTER.saturating_sub(Span::raw(shown.clone()).width());
             let icon = Span::styled(format!("{shown}{}", " ".repeat(pad)), s.style);
             if roles {
-                let label = l.spans.pop().unwrap_or_else(|| Span::styled("You", home_key().bold()));
-                done.push(Line::from(vec![icon, label]));
+                if l.spans.is_empty() { l.spans.push(Span::styled("You", home_key().bold())); }
+                l.spans.insert(0, icon);
+                done.push(l);
                 after_role = true;
             } else {
                 mark = Some(icon);
@@ -1555,6 +1571,8 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
     let mut turns: Vec<&Turn> = app.session.before.iter().chain(app.session.live.values().map(|t| &**t).filter(fresh)).collect();
     let mut who = turns.iter().find(|t| t.kind == "switch").map_or(app.session.agent.clone(), |t| t.from.clone());
     let width = (app.reading as usize).saturating_sub(GUTTER);
+    // blocks and cards take the page; words stop where a line still reads well
+    let prose = width.min(READING as usize);
     let mut out: Vec<Line<'static>> = Vec::new();
     // a subagent opened: its own thread in place of this one, a trail back over it; what
     // it was asked is said as its caller's, not yours
@@ -1600,6 +1618,9 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
     let (mut asked_at, mut elapsed, mut model) = (None, None, String::new());
     // where this answer's header is, once it has begun
     let mut head: Option<usize> = None;
+    let mut began = String::new();
+    // steps run on one under another; a blank row parts them from what is said
+    let stepped = std::cell::Cell::new(false);
     // mallee's handoff was the last thing said: the agent reading its file is mallee's doing, not shown
     let mut handed = false;
     // returns whether it drew the steps of the turn at work, on one line
@@ -1609,6 +1630,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
         if folded.is_empty() {
             return;
         }
+        if !stepped.replace(true) { out.push(Line::default()); }
         let key = format!("{}|{}", folded[0].at, folded[0].n);
         if app.opened_folds.contains(&key) {
             // opened alone: its count over it, ⌄ to close it, each step and thought under it
@@ -1627,7 +1649,9 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
             }
         } else {
             // the › kept whole however the count is cut: it is what marks a fold
-            let mut spans = one_row(counted(folded), width.saturating_sub(2)).spans;
+            // one step alone says itself: a count of one says less
+            let alone = folded.first().filter(|t| folded.len() == 1 && matches!(t.kind.as_str(), "tool" | "did"));
+            let mut spans = one_row(alone.map_or_else(|| counted(folded), |t| flat(step_row(t)).spans), width.saturating_sub(2)).spans;
             spans.push(Span::styled(FOLD, dim()));
             out.push(Line::from(spans));
             keys.borrow_mut().push(key);
@@ -1637,7 +1661,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
     // an answer ends: its header says who and on what, a line under it how long it took
     // an answer's usage, each reply's latest (claude says a reply's so far, again and again): (reply, out, cost)
     let mut spent: Vec<(String, u64, f64)> = Vec::new();
-    let close = |out: &mut Vec<Line<'static>>, head: &mut Option<usize>, who: &str, model: &str, elapsed: Option<i64>, spent: &mut Vec<(String, u64, f64)>, steps: &mut usize, done: bool| {
+    let close = |out: &mut Vec<Line<'static>>, head: &mut Option<usize>, who: &str, model: &str, elapsed: Option<i64>, began: &str, spent: &mut Vec<(String, u64, f64)>, steps: &mut usize, done: bool| {
         let took_steps = std::mem::take(steps);
         let Some(h) = head.take() else { return };
         if h + 1 == out.len() && !thread.turn_stats {
@@ -1645,7 +1669,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
             spent.clear();
             return;
         }
-        out[h] = header(who, model);
+        out[h] = header(app, who, began);
         // still being written: no footer yet, or it reads as finished with its reply not come
         if !done || !app.layout.thread().turn_stats {
             spent.clear();
@@ -1716,7 +1740,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
         }
         if matches!(t.kind.as_str(), "asked" | "switch" | "command") {
             flush(&mut folded, &mut out);
-            close(&mut out, &mut head, &who, &model, elapsed.take(), &mut spent, &mut steps, true);
+            close(&mut out, &mut head, &who, &model, elapsed.take(), &began, &mut spent, &mut steps, true);
             model.clear();
             asked_at = crate::types::seconds(&t.at);
         } else if t.kind == "took" {
@@ -1740,6 +1764,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
             if head.is_none() && matches!(t.kind.as_str(), "said" | "tool" | "did" | "thought" | "question") {
                 out.push(Line::default());
                 head = Some(out.len());
+                began.clone_from(&t.at);
                 out.push(Line::default());
             }
         }
@@ -1785,6 +1810,8 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
             _ => {}
         }
         flush(&mut folded, &mut out);
+        let step = matches!(t.kind.as_str(), "tool" | "did" | "thought");
+        if stepped.replace(step) != step && t.kind != "answer" { out.push(Line::default()); }
         match t.kind.as_str() {
             "asked" if (!app.session.handed.is_empty() && t.text == app.session.handed) || is_handoff(&t.text) => {
                 handed = true;
@@ -1819,7 +1846,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
             "said" => {
                 handed = false;
                 out.push(Line::default());
-                laid("said", &t.text, width, &mut out, |o| reply_lines(style, &t.text, width, o));
+                laid("said", &t.text, prose, &mut out, |o| reply_lines(style, &t.text, prose, o));
             }
             // a picture: pasted into the thread, or shown by a tool (a screenshot, an image it read)
             "image" => {
@@ -1834,12 +1861,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
                 // on its own, not under a fold's count: level with the words around it
                 let mut step = Vec::new();
                 expanded_step(style, t, output, width + 2, &mut step);
-                out.extend(step.into_iter().map(|mut l| {
-                    if let Some(first) = l.spans.first_mut() && let Some(rest) = first.content.strip_prefix("  ") {
-                        first.content = rest.to_string().into();
-                    }
-                    l
-                }));
+                out.extend(step.into_iter().map(flat));
             }
             "tool" | "did" => {
                 // the step under way, on a line of its own: what it is doing, a command dim under a └
@@ -1941,7 +1963,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
     let last_said = app.session.live.values().map(|t| &**t).rev().find(|t| t.kind == "said").map_or("", |t| t.text.as_str());
     if app.session.working() && !writing.is_empty() && !last_said.trim_start().starts_with(writing.lines().next().unwrap_or("")) {
         let mut said = Vec::new();
-        reply_lines(style, writing, width, &mut said);
+        reply_lines(style, writing, prose, &mut said);
         out.push(Line::default());
         // as the answer will read: only the cursor at its end says it is still being written
         out.extend(said);
@@ -1953,12 +1975,11 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
     if app.session.working() || app.session.state.asks.is_some() {
         // the answer has begun: its header says who already
         if let Some(h) = head {
-            let m = if model.is_empty() && who == app.session.agent { app.session.model.clone() } else { model.clone() };
-            out[h] = header(&who, &m);
+            out[h] = header(app, &who, &began);
         }
     } else if app.session.pending.is_none() {
         let model = if model.is_empty() && who == app.session.agent { app.session.model.clone() } else { model };
-        close(&mut out, &mut head, &who, &model, elapsed, &mut spent, &mut steps, !app.session.working());
+        close(&mut out, &mut head, &who, &model, elapsed, &began, &mut spent, &mut steps, !app.session.working());
     }
     // what was said and is on its way: the agent has it, or is starting with it (not mallee's handoff)
     let starting_with = app.session.starting.as_ref().and_then(|s| s.words.as_ref()).filter(|w| !is_handoff(w) && app.session.pending.is_none());
@@ -1973,7 +1994,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
     if app.session.state.asks.is_none() && !streaming && ((app.session.working() && (head.is_none() || app.session.pending.is_some())) || (app.session.hand_started.is_some() && head.is_none())) {
         out.push(Line::default());
         // not a mark alone: a spinner by it says the answer is on its way
-        out.push(header(&app.session.agent, &app.session.model));
+        out.push(header(app, &app.session.agent, ""));
         out.push(Line::styled(SPINNING, Style::new().fg(Color::Blue)));
     }
     charge("end", &mut since);
@@ -1988,7 +2009,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
     }
     let compact = thread.compact || app.short_window;
     if compact { out.retain(|line| !line.spans.is_empty()); }
-    let out = guttered(out, app.layout.mode == crate::tui::Mode::Canvas && !compact);
+    let out = guttered(out, !compact);
     // each fold drawn in order, its key in the same order: put together here, once
     let folds = out.iter().enumerate().filter(|(_, l)| is_fold(l)).map(|(i, _)| i).zip(keys.into_inner()).collect();
     (out, folds)
@@ -2213,6 +2234,8 @@ fn step_row(t: &Turn) -> Line<'static> {
     let failed = t.status == "error";
     let style = if failed { Style::new().fg(Color::Red) } else { dim() };
     let mut spans = vec![Span::styled(format!("  {} ", if failed { "✗" } else { sign.unwrap_or("◎") }), style)];
+    // ✎ and $ say what they did; the others share signs with menus, so their word stays
+    if matches!(verb, "Read" | "Listed" | "Fetched" | "Searched") && !rest.is_empty() { spans.push(Span::styled(format!("{verb} "), dim())); }
     match sign {
         Some(_) if !rest.is_empty() => spans.extend(tool_spans(rest).into_iter().map(|s| if s.content.starts_with(['+', '−', ' ']) { s } else { s.style(grey()) })),
         _ => spans.extend(tool_spans(&t.text)),
@@ -2223,6 +2246,14 @@ fn step_row(t: &Turn) -> Line<'static> {
         spans.push(Span::styled(format!("  {}", t.status), Style::new().fg(Color::Yellow)));
     }
     Line::from(spans)
+}
+
+/// A step on its own: its indent off, level with the words around it.
+fn flat(mut l: Line<'static>) -> Line<'static> {
+    if let Some(first) = l.spans.first_mut() && let Some(rest) = first.content.strip_prefix("  ") {
+        first.content = rest.to_string().into();
+    }
+    l
 }
 
 /// The signs a step of an opened fold starts with (what a click on one opens or closes).
@@ -3797,8 +3828,8 @@ pub fn loading_screen(frame: &mut Frame, says: &str) {
     frame.render_widget(Paragraph::new(lines), Rect { y: area.y + top, height: area.height.saturating_sub(top).min(3), ..area });
 }
 
-/// The hour where you are (from the offset `date +%z` gives, asked once).
-fn local_hour() -> u64 {
+/// Seconds past midnight where you are at a unix second (from the offset `date +%z` gives, asked once).
+fn local_seconds(at: i64) -> i64 {
     static OFFSET: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
     let off = *OFFSET.get_or_init(|| {
         let z = std::process::Command::new("date").arg("+%z").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
@@ -3806,8 +3837,19 @@ fn local_hour() -> u64 {
         let n: i64 = z.trim_start_matches(['+', '-']).parse().unwrap_or(0);
         sign * ((n / 100) * 3600 + (n % 100) * 60)
     });
+    (at + off).rem_euclid(86400)
+}
+
+fn local_hour() -> u64 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    ((now + off).rem_euclid(86400) / 3600) as u64
+    (local_seconds(now) / 3600) as u64
+}
+
+/// A unix second as a clock where you are shows it: 9:18.
+// ponytail: today's offset, so a thread from across a clock change reads an hour off
+fn clock(at: i64) -> String {
+    let s = local_seconds(at);
+    format!("{}:{:02}", s / 3600, s % 3600 / 60)
 }
 
 /// A face in its colours: grey fur, white eyes, a rosy nose, and what is beside it in its state's colour
@@ -6156,13 +6198,12 @@ mod tests {
 
         let mut chat = Vec::new();
         yours(Content { chat: true, ..content() }, "A short note\nsecond line", 80, &mut chat);
-        assert_eq!(chat[1].width(), 14);
-        assert_eq!(chat[2].width(), 14);
-        assert!(chat[1..].iter().all(|l| l.alignment == Some(ratatui::layout::Alignment::Right)
+        assert_eq!(chat.iter().map(Line::width).collect::<Vec<_>>(), [14, 14], "a block of its own, no mark beside it");
+        assert!(chat.iter().all(|l| l.alignment == Some(ratatui::layout::Alignment::Right)
             && l.spans.iter().all(|s| s.style.bg == Some(YOURS))));
         let mut narrow = Vec::new();
         yours(Content { chat: true, ..content() }, &"界".repeat(30), 32, &mut narrow);
-        assert!(narrow.len() > 2 && narrow[1..].iter().all(|line| line.width() <= 24));
+        assert!(narrow.len() > 1 && narrow.iter().all(|line| line.width() <= 24));
     }
 
     #[test]
@@ -6343,7 +6384,7 @@ mod tests {
         let t = |text: &str, status: &str| Turn { kind: "tool".into(), text: text.into(), status: status.into(), ..Default::default() };
         let row = |t: Turn| step_row(&t).spans.iter().map(|s| s.content.as_ref()).collect::<String>();
         assert_eq!(row(t("Ran cargo test", "")), "  $ cargo test");
-        assert_eq!(row(t("Read src/a.rs", "")), "  ≡ src/a.rs");
+        assert_eq!(row(t("Read src/a.rs", "")), "  ≡ Read src/a.rs");
         assert_eq!(row(t("Edited src/a.rs +3 −1", "")), "  ✎ src/a.rs +3 −1");
         assert_eq!(row(t("Used computer of claude-in-chrome", "")), "  ◎ Used computer of claude-in-chrome");
         assert_eq!(row(t("Ran false", "error")), "  ✗ false  failed");
@@ -6356,6 +6397,10 @@ mod tests {
         let out = guttered(vec![blank(), Line::from(format!("❯{MARKED}")), blank(), blank(), Line::from("hi"), blank(), blank(), blank(), Line::from("ok")], false);
         let text: Vec<String> = out.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>().trim_end().to_string()).collect();
         assert_eq!(text, ["❯  hi", "", "   ok"]);
+        // under the agent's line come its steps at once, its name and what is known of it kept whole
+        let head = Line::from(vec![Span::raw(format!("◎{MARKED}")), Span::raw("codex"), Span::raw("  box · 9:18")]);
+        let out = guttered(vec![blank(), head, blank(), Line::from("≡ a.rs")], true);
+        assert_eq!(out.iter().map(Line::to_string).collect::<Vec<_>>(), ["◎  codex  box · 9:18", "   ≡ a.rs"]);
     }
 
     #[test]

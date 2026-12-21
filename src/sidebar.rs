@@ -507,10 +507,15 @@ impl App {
             .map(|w| w.path.clone()).unwrap_or_else(|| self.checkout().to_string_lossy().into_owned())
     }
 
+    /// The pane of the thread in front, once the panes have been read.
+    pub(super) fn thread_pane(&self) -> Option<&mux::Pane> {
+        let pane = self.session.pane();
+        self.sidebar.panes.iter().find(|p| p.id == pane)
+    }
+
     /// Neither the multiplexer nor another project's transcript index should block the keys.
     pub(super) fn refresh_sidebar(&mut self) {
-        if self.left_at.is_none() && !self.dash && !view::left_open(self, self.cols) { return; }
-        self.take_trees();
+        let open = self.left_at.is_some() || self.dash || view::left_open(self, self.cols);
         let state = &mut self.sidebar;
         if state.reading.as_ref().is_some_and(|j| j.is_finished()) && let Some(j) = state.reading.take()
             && let Ok(panes) = j.join() && panes != state.panes
@@ -530,8 +535,11 @@ impl App {
                 self.session.dirty = true;
             }
             state.reading = Some(std::thread::spawn(mux::all_panes));
-            self.take_back_hidden();
+            if open { self.take_back_hidden(); }
         }
+        // the thread names its machine and its subs from the panes; the rest is the sidebar's alone
+        if !open { return; }
+        self.take_trees();
         let state = &mut self.sidebar;
         let mut read = false;
         if let Some(rx) = &state.loading {
