@@ -64,9 +64,13 @@ impl Panel {
         }
     }
 
-    /// Reads again only when the checkout or its status changed.
+    /// Files and Changes read again when the checkout or its status changed. Review and Notes change
+    /// without either (an agent resolves a finding, writes a note), so they read on every poll.
     pub(super) fn sync(&mut self, tree: Option<&Worktree>, checkout: String, cx: &mut Context<Self>) {
         if self.tree.as_ref() == tree && self.checkout == checkout {
+            if matches!(self.section, Section::Review | Section::Notes) && self.read.is_none() {
+                self.refresh(cx);
+            }
             return;
         }
         let switched = self.tree.as_ref().map(|t| &t.path) != tree.map(|t| &t.path);

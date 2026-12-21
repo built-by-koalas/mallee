@@ -96,8 +96,12 @@ fn open_filter_browse_and_switch_checkout() {
     click(cx, "panel-row-0");
     assert_eq!(opened.try_recv().unwrap(), Tab::Note("plan/save".into()));
     assert!(!notes.join("notes.db").exists(), "listing notes makes no database");
-    // The same checkout again reads nothing.
+    // The same checkout again: Notes reads again, an agent may have written one; Files reads nothing.
     let tree = shell.read_with(cx, |s, _| s.tree.clone());
+    shell.update(cx, |s, cx| s.set_tree(tree.clone(), cx));
+    panel.read_with(cx, |p, _| assert!(p.read.is_some()));
+    cx.run_until_parked();
+    click(cx, "panel-Files");
     shell.update(cx, |s, cx| s.set_tree(tree, cx));
     panel.read_with(cx, |p, _| assert!(p.read.is_none()));
     shell.update(cx, |s, cx| s.set_tree(None, cx));
