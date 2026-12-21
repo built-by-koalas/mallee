@@ -1,7 +1,7 @@
 use crate::{Shell, Theme, ThreadKey, ThreadView, terminal::TerminalView};
 use gpui::{Context, Div, Entity, EventEmitter, ScrollHandle, div, prelude::*, px};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 mod source;
 
@@ -296,6 +296,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     #[test]
     fn only_the_tabs_after_the_thread_scroll_and_close() {
