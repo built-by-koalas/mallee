@@ -136,13 +136,27 @@ impl Source {
         let task = cx.spawn(async move |this, cx| {
             let mut seen = None;
             loop {
-                let (root, path, last) = (root.clone(), path.clone(), seen);
+                let (root, path, last) = (root.clone(), path.clone(), seen.clone());
                 let read = cx
                     .background_spawn(async move {
-                        let stamp = std::fs::metadata(root.join(&path))
+                        let file = std::fs::metadata(root.join(&path))
                             .and_then(|m| Ok((m.modified()?, m.len())))
                             .ok();
-                        (last != Some(stamp)).then(|| (stamp, Sheet::read(&root, &path, diff)))
+                        // A diff also changes when a commit moves HEAD, even if the file did not.
+                        // ponytail: one git call per open diff tab per recheck; watch the ref files if tabs pile up.
+                        let head = diff
+                            .then(|| {
+                                let out = std::process::Command::new("git")
+                                    .arg("-C")
+                                    .arg(&root)
+                                    .args(["rev-parse", "HEAD"])
+                                    .output()
+                                    .ok()?;
+                                String::from_utf8(out.stdout).ok()
+                            })
+                            .flatten();
+                        let stamp = (file, head);
+                        (last.as_ref() != Some(&stamp)).then(|| (stamp, Sheet::read(&root, &path, diff)))
                     })
                     .await;
                 if let Some((stamp, sheet)) = read {
