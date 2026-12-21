@@ -1,16 +1,16 @@
 use super::{Entry, Panel, Section, model};
 use crate::Theme;
 use gpui::{Context, Div, FontWeight, Role, Stateful, div, prelude::*, px};
-use mallee::{alone::Change, places::Worktree};
+use mallee::alone::Change;
 use std::path::Path;
 
-fn mark(kind: Change, t: &Theme) -> Div {
+fn mark(kind: Change, mono: &'static str, t: &Theme) -> Div {
     let (letter, color) = match kind {
         Change::Added => ("A", t.addt),
         Change::Deleted => ("D", t.delt),
         Change::Modified => ("M", t.wait),
     };
-    div().w(px(12.)).flex_none().text_center().font_family("Menlo").font_weight(FontWeight::SEMIBOLD)
+    div().w(px(12.)).flex_none().text_center().font_family(mono).font_weight(FontWeight::SEMIBOLD)
         .text_size(px(11.)).text_color(color).child(letter)
 }
 
@@ -24,17 +24,18 @@ fn name(path: &Path, with_folder: bool, t: &Theme) -> Div {
 }
 
 impl Panel {
-    pub(super) fn summary(&self, tree: &Worktree, t: &Theme) -> Option<Div> {
+    pub(super) fn summary(&self, t: &Theme) -> Option<Div> {
         let row = div().flex_none().flex().gap(px(4.)).px(px(12.)).pt(px(4.)).pb(px(6.)).text_size(px(12.)).text_color(t.t3);
         match self.section {
             Section::Changes => {
-                let (files, added, deleted) = model::summary(tree, self.entries.len());
-                Some(row.child(files).child(div().text_color(t.addt).child(added)).child(div().text_color(t.delt).child(deleted)))
+                let (files, added, deleted) = model::summary(&self.entries)?;
+                Some(row.child(files)
+                    .when_some(added, |r, n| r.child(div().text_color(t.addt).child(n)))
+                    .when_some(deleted, |r, n| r.child(div().text_color(t.delt).child(n))))
             }
             Section::Review if !self.entries.is_empty() => {
                 let count = self.entries.len();
-                let open = self.entries.iter().filter(|e| matches!(e, Entry::Finding { state, .. } if state == "open")).count();
-                Some(row.child(format!("{count} {} · {open} open", if count == 1 { "finding" } else { "findings" })))
+                Some(row.child(format!("{count} {} · {} open", if count == 1 { "finding" } else { "findings" }, self.open)))
             }
             _ => None,
         }
@@ -43,6 +44,7 @@ impl Panel {
     pub(super) fn row(&self, i: usize, cx: &Context<Self>) -> Stateful<Div> {
         let t = cx.global::<Theme>();
         let entry = &self.entries[self.visible[i]];
+        let mono = self.mono;
         let active = self.selected.as_ref() == Some(entry);
         let (hover, focus) = (t.hov, t.tint_s);
         let mut row = div().id(("panel-row", i)).debug_selector(move || format!("panel-row-{i}"))
@@ -71,28 +73,29 @@ impl Panel {
                             .child(icon!("folder", t.t3).size(px(13.))).child(name(path, false, t))
                             .when(*changed, |r| r.child(div().size(px(5.)).mr(px(3.)).rounded_full().bg(t.wait).opacity(0.8)))
                     }
-                    Entry::File(_, kind) => row.child(file).child(name(path, self.searching, t)).when_some(*kind, |r, k| r.child(mark(k, t))),
+                    Entry::File(_, kind) => row.child(file).child(name(path, self.searching, t)).when_some(*kind, |r, k| r.child(mark(k, mono, t))),
                     _ => unreachable!(),
                 }
             }
             Entry::Changed(change) => row.child(file).child(name(&change.path, true, t))
                 .when(change.added > 0, |r| r.child(div().text_color(t.addt).text_size(px(12.)).child(format!("+{}", change.added))))
                 .when(change.deleted > 0, |r| r.child(div().text_color(t.delt).text_size(px(12.)).child(format!("−{}", change.deleted))))
-                .child(mark(change.kind, t)),
-            Entry::Finding { title, file, state, at } => {
+                .child(mark(change.kind, mono, t)),
+            Entry::Finding { title, file, line, state, severity } => {
                 let (glyph, color) = match state.as_str() {
                     "open" => ("!", t.wait),
                     "detached" => ("?", t.wait),
                     "addressed" => ("•", t.t2),
                     _ => ("✓", t.t3),
                 };
-                let place = if file.is_empty() { "Review".into() } else if at.line == 0 { file.clone() } else { format!("{file}:{}", at.line) };
+                let place = if file.is_empty() { "Review".into() } else if *line == 0 { file.clone() } else { format!("{file}:{line}") };
+                let said = if severity.is_empty() { format!("· {state}") } else { format!("· {severity} · {state}") };
                 row.h(px(51.)).items_start().pt(px(7.)).gap(px(8.))
                     .child(div().w(px(12.)).text_color(color).child(glyph))
                     .child(div().flex_1().min_w_0().child(div().truncate().child(title.clone()))
                         .child(div().flex().gap(px(4.)).mt(px(1.)).text_size(px(12.)).text_color(t.t3)
-                            .child(div().min_w_0().truncate().child(place))
-                            .child(div().flex_none().child(format!("· {state}")))))
+                            .child(div().min_w_0().truncate().when(!file.is_empty(), |d| d.font_family(mono)).child(place))
+                            .child(div().flex_none().child(said))))
             }
             Entry::Note { slug, title } => row.child(icon!("note", t.t3).size(px(13.)))
                 .child(div().flex_1().min_w_0().truncate().child(if title.is_empty() { slug } else { title }.clone()))

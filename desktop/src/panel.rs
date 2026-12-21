@@ -3,14 +3,17 @@ mod model;
 mod rows;
 
 use crate::compose::input::{Field, Input};
-use crate::{Shell, Theme};
+use crate::{Shell, Theme, tabs::Tab};
 use gpui::{
     Context, Div, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, MouseButton, Role, Task,
     UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
-use mallee::places::Worktree;
+use mallee::{alone::Change, places::Worktree};
 use model::{Entry, Section};
-use std::{collections::HashSet, path::PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+};
 
 pub(super) struct Panel {
     section: Section,
@@ -18,17 +21,24 @@ pub(super) struct Panel {
     checkout: String,
     expanded: HashSet<PathBuf>,
     filter: Input,
+    /// The filter text the rows were last matched against.
+    query: String,
     focus: FocusHandle,
     searching: bool,
     entries: Vec<Entry>,
+    marks: HashMap<PathBuf, Change>,
+    open: u64,
     visible: Vec<usize>,
     selected: Option<Entry>,
     scroll: UniformListScrollHandle,
     read: Option<Task<()>>,
+    /// This section of this checkout has been read once; later reads keep its rows until they land.
+    loaded: bool,
     error: Option<String>,
+    mono: &'static str,
 }
 
-impl EventEmitter<Entry> for Panel {}
+impl EventEmitter<Tab> for Panel {}
 
 impl Panel {
     pub(super) fn new(cx: &Context<Self>) -> Self {
@@ -38,18 +48,27 @@ impl Panel {
             checkout: String::new(),
             expanded: HashSet::new(),
             filter: Input::default(),
+            query: String::new(),
             focus: cx.focus_handle().tab_stop(true),
             searching: false,
             entries: vec![],
+            marks: HashMap::new(),
+            open: 0,
             visible: vec![],
             selected: None,
             scroll: UniformListScrollHandle::default(),
             read: None,
+            loaded: false,
             error: None,
+            mono: crate::theme::mono(cx),
         }
     }
 
+    /// Reads again only when the checkout or its status changed.
     pub(super) fn sync(&mut self, tree: Option<&Worktree>, checkout: String, cx: &mut Context<Self>) {
+        if self.tree.as_ref() == tree && self.checkout == checkout {
+            return;
+        }
         let switched = self.tree.as_ref().map(|t| &t.path) != tree.map(|t| &t.path);
         self.tree = tree.cloned();
         self.checkout = checkout;
@@ -65,49 +84,73 @@ impl Panel {
     fn switch(&mut self, section: Section, cx: &mut Context<Self>) {
         self.section = section;
         self.filter = Input::default();
+        self.query.clear();
         self.searching = false;
         self.scroll = UniformListScrollHandle::default();
         self.entries.clear();
         self.visible.clear();
+        self.loaded = false;
         self.refresh(cx);
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.read = None;
-        self.error = None;
         cx.notify();
-        let Some(tree) = self.tree.clone() else { return };
+        let Some(tree) = self.tree.clone() else {
+            (self.read, self.error) = (None, None);
+            return;
+        };
         let (section, expanded, searching) = (self.section, self.expanded.clone(), self.searching);
         let read = cx.background_spawn(async move { model::read(&tree, section, &expanded, searching) });
         self.read = Some(cx.spawn(async move |this, cx| {
             let result = read.await;
             this.update(cx, |panel, cx| {
-                panel.read = None;
-                panel.entries = result.unwrap_or_else(|error| {
-                    panel.error = Some(error);
-                    vec![]
-                });
-                panel.visible = model::filter(&panel.entries, &panel.filter.buf.text);
+                (panel.read, panel.loaded, panel.error) = (None, true, None);
+                let listing = result.map_err(|error| panel.error = Some(error)).unwrap_or_default();
+                (panel.entries, panel.marks, panel.open) = (listing.entries, listing.marks, listing.open);
+                panel.visible = model::filter(&panel.entries, &panel.query);
                 cx.notify();
             }).ok();
         }));
     }
 
     fn open(&mut self, entry: Entry, cx: &mut Context<Self>) {
-        match entry {
-            Entry::Folder(path, _) => {
-                if !self.expanded.remove(&path) {
-                    self.expanded.insert(path);
-                }
-                self.refresh(cx);
-            }
-            Entry::Finding { ref file, .. } if file.is_empty() => {}
-            entry => {
-                self.selected = Some(entry.clone());
-                cx.emit(entry);
-                cx.notify();
-            }
+        if let Entry::Folder(path, _) = entry {
+            return self.toggle(path, cx);
         }
+        let Some(tab) = self.tree.as_ref().and_then(|t| entry.tab(Path::new(&t.path))) else { return };
+        self.selected = Some(entry);
+        cx.emit(tab);
+        cx.notify();
+    }
+
+    /// Opening a folder reads just its rows; closing one drops them.
+    fn toggle(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        let Some(at) = self.entries.iter().position(|e| matches!(e, Entry::Folder(p, _) if *p == folder)) else { return };
+        if self.expanded.remove(&folder) {
+            self.entries.drain(at + 1..model::folder_end(&self.entries, at));
+            self.visible = model::filter(&self.entries, &self.query);
+            return cx.notify();
+        }
+        self.expanded.insert(folder.clone());
+        let Some(tree) = self.tree.clone() else { return };
+        let (dir, expanded, marks) = (folder.clone(), self.expanded.clone(), self.marks.clone());
+        let read = cx.background_spawn(async move { model::tree_rows(Path::new(&tree.path), &dir, &expanded, &marks) });
+        cx.spawn(async move |this, cx| {
+            let rows = read.await;
+            this.update(cx, |panel, cx| {
+                // A full read or a close since has already settled this folder's rows.
+                let Some(at) = panel.entries.iter().position(|e| matches!(e, Entry::Folder(p, _) if *p == folder)) else { return };
+                if !panel.expanded.contains(&folder) || model::folder_end(&panel.entries, at) > at + 1 {
+                    return;
+                }
+                match rows {
+                    Ok(rows) => drop(panel.entries.splice(at + 1..at + 1, rows)),
+                    Err(error) => panel.error = Some(error),
+                }
+                panel.visible = model::filter(&panel.entries, &panel.query);
+                cx.notify();
+            }).ok();
+        }).detach();
     }
 
     #[cfg(all(debug_assertions, feature = "proof"))]
@@ -128,6 +171,8 @@ impl Panel {
             return;
         }
         match e.keystroke.key.as_str() {
+            "escape" | "enter" if e.keystroke.modifiers.modified() => return,
+            "escape" if self.filter.buf.text.is_empty() => return,
             "escape" => {
                 self.filter = Input::default();
                 self.edited(window, cx);
@@ -172,9 +217,8 @@ impl Panel {
         }
         let name = self.section.name();
         let filter = div().relative().flex().flex_none().items_center().h(px(26.)).gap(px(6.)).px(px(8.))
-            .mx(px(10.)).mb(px(6.)).rounded(px(6.)).bg(t.bg).border_1().border_color(t.line)
+            .mx(px(10.)).mb(px(6.)).rounded(px(6.)).bg(t.bg).border_1().border_color(t.line2)
             .text_size(px(12.)).cursor_text().debug_selector(|| "panel-filter".into())
-            
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| window.focus(&this.focus, cx)))
             .on_key_down(cx.listener(Self::key_down))
             .child(icon!("search", t.t3).size(px(12.)))
@@ -182,8 +226,7 @@ impl Panel {
         div().flex().flex_col().flex_none().child(tabs)
             .child(div().flex().items_center().h(px(34.)).px(px(12.)).gap(px(8.))
                 .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(name))
-                .child(div().min_w_0().flex_1().truncate().text_size(px(12.)).text_color(t.t3).child(self.checkout.clone()))
-                .child(icon!("more", t.t3).size(px(13.))))
+                .child(div().min_w_0().flex_1().truncate().text_size(px(12.)).text_color(t.t3).child(self.checkout.clone())))
             .child(self.bind_field(filter, cx).id("panel-filter").role(Role::SearchInput)
                 .aria_label(format!("Filter {name}")).aria_value(self.filter.buf.text.clone()))
     }
@@ -199,6 +242,13 @@ impl Field for Panel {
         if text.contains(['\n', '\r', '\t']) {
             *text = text.replace(['\n', '\r', '\t'], " ");
         }
+        // The caret or selection moved: the rows and their scroll stay.
+        if *text == self.query {
+            window.notify_text_selection_changed(&self.focus);
+            return cx.notify();
+        }
+        self.query.clone_from(text);
+        let text = &self.query;
         window.notify_text_input_changed(&self.focus);
         self.scroll = UniformListScrollHandle::default();
         let searching = !text.trim().is_empty();
@@ -206,6 +256,7 @@ impl Field for Panel {
             self.searching = searching;
             self.entries.clear();
             self.visible.clear();
+            self.loaded = false;
             self.refresh(cx);
         } else {
             self.visible = model::filter(&self.entries, text);
@@ -222,13 +273,13 @@ impl Render for Panel {
             .border_l_1().border_color(t.line).bg(t.side).text_color(t.t1)
             .font_family(".SystemUIFont").text_size(px(13.)).line_height(px(18.))
             .child(self.header(t, cx));
-        if let Some(tree) = &self.tree && self.error.is_none() && (self.read.is_none() || !self.entries.is_empty()) {
-            panel = panel.children(self.summary(tree, t));
+        if self.error.is_none() {
+            panel = panel.children(self.summary(t));
         }
         if self.visible.is_empty() {
             let label = self.error.as_deref().unwrap_or_else(|| {
                 if self.tree.is_none() { return "No local checkout for this thread." }
-                if self.read.is_some() { return "Loading…" }
+                if !self.loaded { return "Loading…" }
                 if !self.filter.buf.text.trim().is_empty() { return "No matches." }
                 match self.section {
                     Section::Files => "No files.",
@@ -252,10 +303,10 @@ impl Shell {
         let Some(panel) = &self.panel else { return };
         let tree = self.tree.as_ref().filter(|_| self.selected.is_some());
         let checkout = if let Some(remote) = self.thread().and_then(|t| t.remote.as_ref()) {
-            format!("{} · {}", remote.branch, remote.machine)
+            if remote.branch.is_empty() { remote.machine.clone() } else { format!("{} · {}", remote.branch, remote.machine) }
         } else if let Some(tree) = tree {
             let branch = if tree.branch.is_empty() { &tree.name } else { &tree.branch };
-            format!("{branch} · this Mac")
+            format!("{branch} · {}", crate::bars::this_host())
         } else {
             String::new()
         };
@@ -265,6 +316,7 @@ impl Shell {
     pub(super) fn toggle_panel(&mut self, cx: &mut Context<Self>) {
         if self.panel.take().is_none() {
             let panel = cx.new(|cx| Panel::new(cx));
+            cx.subscribe(&panel, |shell, _, tab: &Tab, cx| shell.open_tab(tab.clone(), cx)).detach();
             self.panel = Some(panel);
             self.sync_panel(cx);
         }
