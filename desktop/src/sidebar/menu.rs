@@ -92,10 +92,12 @@ struct Item<A> {
     check: bool,
     more: bool,
     enabled: bool,
+    /// What it is set to, grey before its chevron.
+    value: &'static str,
 }
 
 fn item<A>(label: impl Into<String>, hint: &'static str, act: A) -> Option<Item<A>> {
-    Some(Item { label: label.into(), hint, act, check: false, more: false, enabled: true })
+    Some(Item { label: label.into(), hint, act, check: false, more: false, enabled: true, value: "" })
 }
 
 const ITEM: f32 = 22.;
@@ -191,6 +193,9 @@ fn rows<A: Clone + PartialEq + 'static>(
                     )
                 })
                 .child(div().flex_1().min_w_0().truncate().child(it.label))
+                .when(!it.value.is_empty(), |r| {
+                    r.child(div().flex_none().text_size(px(12.)).text_color(t.t3).child(it.value))
+                })
                 .when(!it.hint.is_empty(), |r| {
                     r.child(div().flex_none().text_size(px(12.)).text_color(t.t3).child(it.hint))
                 })
@@ -765,7 +770,7 @@ impl Shell {
         ];
         let show = vec![
             check("Agent logo", o.logo, Opt::Logo),
-            Some(Item { more: true, ..item("Worktree and machine", "", Opt::PlaceMenu).unwrap() }),
+            Some(Item { more: true, value: place, ..item("Worktree and machine", "", Opt::PlaceMenu).unwrap() }),
             check("Time of last activity", o.time, Opt::Time),
             check("Sub count when folded", o.sub_count, Opt::Subs),
         ];
@@ -782,10 +787,7 @@ impl Shell {
         menu = section(menu, "Group", group, None).child(rule(t));
         // The submenu sits beside its row: rows() counts from the top of the rows it lays out.
         let show_menu = rows(panel("show", 316., t).p_0().border_0().shadow_none().rounded_none(), show, true, places, t, go.clone());
-        menu = menu.child(caption("Show", t)).child(
-            show_menu
-                .child(div().absolute().right(px(84.)).top(px(PAD + ITEM)).h(px(ITEM)).flex().items_center().text_size(px(12.)).text_color(t.t3).child(place)),
-        );
+        menu = menu.child(caption("Show", t)).child(show_menu);
         menu = rows(menu.child(rule(t)), vec![item("Mark all read", "", Opt::MarkAllRead)], true, None, t, go);
         if let Some(note) = &m.note {
             menu = menu.child(div().px(px(10.)).text_size(px(12.)).text_color(t.delt).child(note.clone()));
@@ -911,4 +913,176 @@ impl Shell {
 fn resume(t: &Thread) -> String {
     let words: Vec<String> = mallee::readers::resume(&t.head.conv).iter().map(|w| mallee::remote::quote(w)).collect();
     format!("cd {} && {}", mallee::remote::quote(&t.head.cwd), words.join(" "))
+}
+
+#[cfg(all(debug_assertions, feature = "proof"))]
+impl Shell {
+    /// `MALLEE_DESKTOP_SIDEBAR`: `sections` right-clicks "Rotate relay keys" and opens Add to section ›,
+    /// `options` opens the list options, `ungrouped` lists every project's threads with Hidden open; each saves
+    /// `MALLEE_DESKTOP_SHOT`. `record` (with `MALLEE_DESKTOP_FRAMES=<dir>`, a frame every 100 ms) makes a new
+    /// section, hides a thread until it replies, is refused hiding a waiting one, and groups by None and back.
+    pub(crate) fn proof_sidebar(&mut self, cx: &mut Context<Self>) -> bool {
+        let Ok(step) = std::env::var("MALLEE_DESKTOP_SIDEBAR") else { return false };
+        if std::mem::replace(&mut self.proof_started, true) {
+            return true;
+        }
+        let shot = std::env::var_os("MALLEE_DESKTOP_SHOT").unwrap();
+        let frames = std::env::var_os("MALLEE_DESKTOP_FRAMES").map(std::path::PathBuf::from);
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let wait = |ms| executor.timer(std::time::Duration::from_millis(ms));
+            let window = cx.update(|cx| cx.windows()[0]);
+            let mut n = 0;
+            macro_rules! frames {
+                ($count:expr) => {
+                    for _ in 0..$count {
+                        window
+                            .update(cx, |_, w, cx| {
+                                w.draw(cx).clear(cx);
+                                if let Some(dir) = &frames {
+                                    w.render_to_image().expect("render").save(dir.join(format!("frame-{n:04}.png"))).expect("save");
+                                }
+                            })
+                            .ok();
+                        n += 1;
+                        wait(100).await;
+                    }
+                };
+            }
+            // A right-click on the row titled so, where it was drawn.
+            let menu = |cx: &mut gpui::AsyncApp, title: &str| {
+                window
+                    .update(cx, |_, w, cx| {
+                        let Some(shell) = this.upgrade() else { return };
+                        shell.update(cx, |s, cx| {
+                            let spot = s.proof_spots.borrow().get(title).copied();
+                            let mut key = None;
+                            if let Some(data) = &s.data {
+                                data.each(&mut |t| {
+                                    if key.is_none() && s.marks.name(t) == title {
+                                        key = Some(t.key());
+                                    }
+                                });
+                            }
+                            match (key, spot) {
+                                (Some(key), Some(at)) => s.open_menu(key, false, at.center() + point(px(40.), px(0.)), w, cx),
+                                _ => eprintln!("No row {title} in the sidebar"),
+                            }
+                        });
+                    })
+                    .ok();
+            };
+            let act = |cx: &mut gpui::AsyncApp, act: Act| {
+                window.update(cx, |_, w, cx| {
+                    if let Some(shell) = this.upgrade() {
+                        shell.update(cx, |s, cx| s.act(act, w, cx));
+                    }
+                })
+                .ok();
+            };
+            let options = |cx: &mut gpui::AsyncApp, opt: Option<Opt>| {
+                this.update(cx, |s, cx| match opt {
+                    Some(opt) => s.set_option(opt, cx),
+                    None => {
+                        let y = s.proof_spots.borrow().get("list-options").map_or(px(195.), |b| b.top());
+                        s.toggle_list_options(y, cx);
+                    }
+                })
+                .ok();
+            };
+            let typed = |cx: &mut gpui::AsyncApp, key: &'static str| {
+                if let Ok(stroke) = gpui::Keystroke::parse(key) {
+                    window.update(cx, |_, w, cx| w.dispatch_keystroke(stroke, cx)).ok();
+                }
+            };
+            wait(2500).await;
+            frames!(3);
+            match step.as_str() {
+                "sections" => {
+                    menu(cx, "Rotate relay keys");
+                    frames!(2);
+                    act(cx, Act::Open(Sub::Section));
+                }
+                "options" => options(cx, None),
+                "ungrouped" => {
+                    this.update(cx, |s, cx| {
+                        s.marks.options.by_project = false;
+                        s.hidden_open = true;
+                        cx.notify();
+                    })
+                    .ok();
+                }
+                _ => {
+                    frames!(8);
+                    menu(cx, "Start the phone app");
+                    frames!(6);
+                    act(cx, Act::Open(Sub::Section));
+                    frames!(8);
+                    act(cx, Act::NewSection);
+                    frames!(4);
+                    for c in ["P", "h", "o", "n", "e"] {
+                        typed(cx, c);
+                        frames!(2);
+                    }
+                    frames!(4);
+                    typed(cx, "enter");
+                    frames!(12);
+                    menu(cx, "Relay plan review");
+                    frames!(6);
+                    act(cx, Act::Open(Sub::Hide));
+                    frames!(8);
+                    act(cx, Act::Until);
+                    frames!(8);
+                    this.update(cx, |s, cx| {
+                        s.hidden_open = true;
+                        cx.notify();
+                    })
+                    .ok();
+                    frames!(12);
+                    // The fixture runs no agents, so this one is marked waiting here, as in the frame; again
+                    // right before Hide, as the catalog's next read puts it back.
+                    let waiting = |cx: &mut gpui::AsyncApp| {
+                        this.update(cx, |s, cx| {
+                            if let Some(p) = s.data.as_mut().and_then(|d| d.projects.first_mut()) {
+                                for t in p.threads.iter_mut().filter(|t| t.title() == "Make saving atomic") {
+                                    t.state = State::Waiting;
+                                }
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                    };
+                    waiting(cx);
+                    frames!(4);
+                    menu(cx, "Make saving atomic");
+                    frames!(4);
+                    act(cx, Act::Open(Sub::Hide));
+                    frames!(6);
+                    waiting(cx);
+                    act(cx, Act::Until);
+                    frames!(16);
+                    this.update(cx, |s, cx| s.close_menus(cx)).ok();
+                    frames!(4);
+                    options(cx, None);
+                    frames!(10);
+                    options(cx, Some(Opt::ByProject(false)));
+                    frames!(14);
+                    options(cx, None);
+                    frames!(8);
+                    options(cx, Some(Opt::ByProject(true)));
+                    frames!(10);
+                }
+            }
+            frames!(3);
+            window
+                .update(cx, |_, w, cx| {
+                    w.draw(cx).clear(cx);
+                    w.render_to_image().expect("render").save(&shot).expect("save");
+                })
+                .ok();
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+        true
+    }
 }

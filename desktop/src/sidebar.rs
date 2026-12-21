@@ -419,6 +419,7 @@ impl Shell {
             let suffix = if unread { ", unread" } else { "" };
             r.aria_label(format!("{title}, {}{suffix}", thread.head.agent))
         })
+        .children(self.spot(title))
         .child(badge)
         .child(name)
         .when(folded && options.sub_count && !root, |r| {
@@ -435,7 +436,7 @@ impl Shell {
         .when(options.time && !root && !look.hidden, |r| {
             r.child(meta(ago(thread.head.conv.active, mallee::session::now()), t))
         })
-        .when_some(look.project.filter(|_| depth == 0), |r, project| {
+        .when_some(look.project.filter(|_| depth == 0 && !look.hidden), |r, project| {
             r.child(meta(project.to_owned(), t))
         })
         // Koala's rollup sits at the right edge, under Inbox's.
@@ -681,6 +682,7 @@ impl Shell {
                     .hover(move |s| s.bg(hover))
                     .when(self.list_options.is_some(), |d| d.bg(t.sel))
                     .when(!shown, |d| d.opacity(0.).group_hover("list-header", |s| s.opacity(1.)))
+                    .children(self.spot("list-options"))
                     .child(icon!("sliders", if shown && options != ListOptions::default() { t.tint } else { t.t2 }).size(px(14.)))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -815,6 +817,23 @@ impl Shell {
                     .child(label("Mallee account")),
             )
             .child(scroll_hint(self.sidebar_scroll.clone()))
+    }
+}
+
+impl Shell {
+    /// Records where an element was drawn, for a proof run to click it.
+    #[cfg(all(debug_assertions, feature = "proof"))]
+    fn spot(&self, name: &str) -> Option<gpui::AnyElement> {
+        let (spots, name) = (self.proof_spots.clone(), name.to_owned());
+        let record = move |bounds, _: &mut gpui::Window, _: &mut gpui::App| {
+            spots.borrow_mut().insert(name, bounds);
+        };
+        Some(canvas(record, |_, _, _, _| {}).absolute().size_full().into_any_element())
+    }
+
+    #[cfg(not(all(debug_assertions, feature = "proof")))]
+    fn spot(&self, _: &str) -> Option<gpui::AnyElement> {
+        None
     }
 }
 
