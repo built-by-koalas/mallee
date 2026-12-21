@@ -93,6 +93,11 @@ pub(super) enum Action {
     ThreadShare { thread: String, kind: Target, target: String },
     ThreadUnshare { thread: String, kind: Target, target: String },
     ThreadList {},
+    MembershipInit { thread: String, epoch: u32 },
+    MembershipInvite { thread: String, account: String, device: String },
+    MembershipAccept { thread: String, account: String, device: String },
+    MembershipRotate { thread: String, epoch: u32, members: usize, joins: usize },
+    MembershipSevered { thread: String, account: String, device: String },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -277,7 +282,7 @@ pub(super) fn handle(db: &mut Connection, binding: &auth::Binding, request: Comm
         )?,
         _ => {
             let Some(role) = role else { return Ok(Reply::Forbidden) };
-            change(&tx, &org, account, role, restricted, &command)?
+            change(&tx, &org, account, &device, role, restricted, &command)?
         }
     };
     if changed == 0 {
@@ -379,6 +384,7 @@ fn change(
     db: &Connection,
     org: &str,
     actor: &str,
+    actor_device: &str,
     role: Role,
     restricted: bool,
     command: &Action,
@@ -410,10 +416,7 @@ fn change(
             "INSERT INTO group_members SELECT m.org,g.name,m.account FROM members m
              JOIN accounts a ON a.id=m.account JOIN groups g ON g.org=m.org
              WHERE m.org=?1 AND g.name=?2 AND a.name=?3
-             AND (a.id <> ?4 OR NOT EXISTS(
-                 SELECT 1 FROM group_grants gg WHERE gg.org=?1 AND gg.team=?2
-                 AND NOT EXISTS(SELECT 1 FROM audience au WHERE au.org=?1 AND au.thread=gg.thread AND au.account=?4)
-             ))
+             AND (a.id <> ?4 OR NOT EXISTS(SELECT 1 FROM group_grants gg WHERE gg.org=?1 AND gg.team=?2))
              ON CONFLICT DO NOTHING",
             [org, group, account, actor],
         ),
@@ -423,7 +426,7 @@ fn change(
                 [org, group, account],
             )?;
             if n > 0 {
-                super::membership::prune(db)?;
+                super::membership::prune(db, actor, actor_device)?;
             }
             Ok(n)
         }
@@ -436,8 +439,7 @@ fn change(
         Action::ThreadShare { thread, kind: Target::Group, target } => db.execute(
             "INSERT INTO group_grants SELECT t.org,t.name,g.name FROM threads t JOIN groups g ON g.org=t.org
              WHERE t.org=?1 AND t.name=?2 AND g.name=?3
-             AND (NOT EXISTS(SELECT 1 FROM group_members WHERE org=?1 AND team=?3 AND account=?4)
-                  OR EXISTS(SELECT 1 FROM audience WHERE org=?1 AND thread=?2 AND account=?4))
+             AND NOT EXISTS(SELECT 1 FROM group_members WHERE org=?1 AND team=?3 AND account=?4)
              ON CONFLICT DO NOTHING",
             [org, thread, target, actor],
         ),
@@ -447,7 +449,7 @@ fn change(
                 [org, thread, target],
             )?;
             if n > 0 {
-                super::membership::prune(db)?;
+                super::membership::prune(db, actor, actor_device)?;
             }
             Ok(n)
         }
@@ -455,7 +457,7 @@ fn change(
             let n =
                 db.execute("DELETE FROM group_grants WHERE org=?1 AND thread=?2 AND team=?3", [org, thread, target])?;
             if n > 0 {
-                super::membership::prune(db)?;
+                super::membership::prune(db, actor, actor_device)?;
             }
             Ok(n)
         }
@@ -499,7 +501,7 @@ fn change(
                 Action::Remove { .. } => {
                     let n = db.execute("DELETE FROM members WHERE org=?1 AND account=?2", [org, &id])?;
                     if n > 0 {
-                        super::membership::prune(db)?;
+                        super::membership::prune(db, actor, actor_device)?;
                     }
                     Ok(n)
                 }
@@ -526,7 +528,7 @@ fn change(
                         params![org, id, device, current != Role::Owner, id == actor, OWNER_RECOVERY_SECONDS],
                     )?;
                     if n > 0 {
-                        super::membership::prune(db)?;
+                        super::membership::prune(db, actor, actor_device)?;
                     }
                     Ok(n)
                 }

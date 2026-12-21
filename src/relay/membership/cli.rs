@@ -156,6 +156,7 @@ impl Session {
             Membership::Init { org, thread } => {
                 let log = format!("{org}/{thread}");
                 let mut history = fetch(&self.origin, org, thread, &me, wrap, input, out)?;
+                pin(root, self, &log, &history)?;
                 if !history.heads.is_empty() {
                     return Err("thread membership already initialized".into());
                 }
@@ -191,9 +192,7 @@ impl Session {
             Membership::List { org, thread } => {
                 let log = format!("{org}/{thread}");
                 let history = fetch(&self.origin, org, thread, &me, wrap, input, out)?;
-                if !history.heads.is_empty() {
-                    pin(root, self, &log, &history)?;
-                }
+                pin(root, self, &log, &history)?;
                 let Reply::ThreadState { frozen, pending, .. } =
                     ask(Command::State { org: org.into(), thread: thread.into() }, input, out)?
                 else {
@@ -344,6 +343,12 @@ impl Session {
                 };
                 let surviving_set: BTreeSet<(String, String)> = surviving.into_iter().collect();
                 // Take surviving devices strictly from the previously signed epoch, never mutable server keys.
+                let removed: Vec<String> = history
+                    .members
+                    .iter()
+                    .filter(|(k, _)| !surviving_set.contains(*k))
+                    .map(|(_, v)| v.fingerprint())
+                    .collect();
                 let mut next_members: BTreeMap<(String, String), roster::Device> = history
                     .members
                     .iter()
@@ -362,7 +367,8 @@ impl Session {
                         return Err(INVALID.into());
                     }
                     let issuer = &acc.invite.invite.issuer;
-                    if history.members.get(&(issuer.account.clone(), issuer.signing.clone())) != Some(issuer) {
+                    let ikey = (issuer.account.clone(), issuer.signing.clone());
+                    if !surviving_set.contains(&ikey) || history.members.get(&ikey) != Some(issuer) {
                         return Err(INVALID.into());
                     }
                     let target = acc.acceptance.target.clone();
@@ -374,6 +380,9 @@ impl Session {
                     joins.push(acc);
                 }
                 let members: Vec<roster::Device> = next_members.into_values().collect();
+                if members.len() > MAX_MEMBERS {
+                    return Err(format!("thread membership exceeds maximum of {MAX_MEMBERS} devices").into());
+                }
                 let next_epoch = history.epoch().checked_add(1).ok_or(INVALID)?;
                 let thread_key = Zeroizing::new(auth::random()?);
                 let (key_commit, envelopes) =
@@ -402,12 +411,30 @@ impl Session {
                     return Err(DENIED.into());
                 }
                 pin(root, self, &log, &history)?;
-                Ok(format!("thread membership epoch {}  {}", history.epoch(), history.head()))
+                let suffix = if removed.is_empty() {
+                    String::new()
+                } else {
+                    format!("  removed={}", removed.join(","))
+                };
+                Ok(format!("thread membership epoch {}  {}{suffix}", history.epoch(), history.head()))
             }
             Membership::Confirm { org, thread } => {
                 let log = format!("{org}/{thread}");
-                let epoch = sync_pin(self, root, &log, input, out)?;
                 let name = self.copy_name(&log)?;
+                let prior = {
+                    let db = open(root, &name, client::OUTBOX)?;
+                    db.query_row("SELECT epoch FROM thread_pin WHERE log=?1", [&log], |r| r.get::<_, u32>(0))
+                        .optional()
+                        .map_err(|e| e.to_string())?
+                };
+                let epoch = sync_pin(self, root, &log, input, out)?;
+                if prior != Some(epoch) {
+                    return Err(format!(
+                        "thread audience changed (epoch {} -> {epoch}); inspect with mallee relay membership list {org} {thread} before confirming",
+                        prior.unwrap_or(0)
+                    )
+                    .into());
+                }
                 let mut db = open(root, &name, client::OUTBOX)?;
                 let sql = |e: rusqlite::Error| e.to_string();
                 let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql)?;

@@ -34,7 +34,21 @@ fn sql(e: rusqlite::Error) -> String {
 }
 
 /// Immediately freeze affected threads and sever any device that lost eligibility or its last route.
-pub(in crate::relay) fn prune(db: &Connection) -> rusqlite::Result<()> {
+pub(in crate::relay) fn prune(db: &Connection, actor: &str, actor_device: &str) -> rusqlite::Result<()> {
+    let severed: Vec<(String, String, String, String)> = {
+        let mut stmt = db.prepare(
+            "SELECT tm.org, tm.thread, a.name, tm.device
+             FROM thread_members tm
+             JOIN accounts a ON a.id=tm.account
+             WHERE NOT EXISTS(
+                 SELECT 1 FROM eligible_thread_devices e
+                 WHERE e.org=tm.org AND e.thread=tm.thread AND e.account=tm.account AND e.device=tm.device
+             )
+             ORDER BY tm.org, tm.thread, a.name, tm.device",
+        )?;
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
     db.execute(
         "UPDATE threads SET frozen=1 WHERE EXISTS(
              SELECT 1 FROM thread_members tm
@@ -55,13 +69,22 @@ pub(in crate::relay) fn prune(db: &Connection) -> rusqlite::Result<()> {
         [],
     )?;
     db.execute(
-        "DELETE FROM thread_invites WHERE until<=unixepoch() OR NOT EXISTS(
+        "DELETE FROM thread_invites WHERE until<=unixepoch()
+         OR NOT EXISTS(
              SELECT 1 FROM eligible_thread_devices e
              WHERE e.org=thread_invites.org AND e.thread=thread_invites.thread
              AND e.account=thread_invites.target_account AND e.device=thread_invites.target_device
+         )
+         OR NOT EXISTS(
+             SELECT 1 FROM thread_members im
+             WHERE im.org=thread_invites.org AND im.thread=thread_invites.thread
+             AND im.account=thread_invites.issuer_account AND im.device=thread_invites.issuer_device
          )",
         [],
     )?;
+    for (org, thread, account, device) in severed {
+        org::audit(db, &org, actor, actor_device, &org::Action::MembershipSevered { thread, account, device })?;
+    }
     Ok(())
 }
 
@@ -165,6 +188,19 @@ fn is_thread_member(db: &Connection, org: &str, thread: &str, dev: &roster::Devi
     .map_err(sql)
 }
 
+fn session_actor(db: &Connection, binding: &auth::Binding) -> Result<Option<(String, String)>, String> {
+    let Some(digest) = binding else { return Ok(None) };
+    db.query_row("SELECT account, device FROM sessions WHERE digest=?1", [digest.as_slice()], |r| {
+        Ok((r.get(0)?, r.get(1)?))
+    })
+    .optional()
+    .map_err(sql)
+}
+
+fn account_name(db: &Connection, id: &str) -> Result<String, String> {
+    db.query_row("SELECT name FROM accounts WHERE id=?1", [id], |r| r.get(0)).map_err(sql)
+}
+
 pub(in crate::relay) fn handle(
     db: &mut Connection,
     origin: &str,
@@ -174,6 +210,7 @@ pub(in crate::relay) fn handle(
 ) -> Result<Reply, String> {
     let prior = pending.take();
     let Some(_) = auth::current(db, binding).map_err(sql)? else { return Ok(Reply::Unauthorized) };
+    let Some((actor_account, actor_device)) = session_actor(db, binding)? else { return Ok(Reply::Unauthorized) };
     let now = crate::notes::now();
     match command {
         Command::Read { org, thread, after } => {
@@ -248,7 +285,7 @@ pub(in crate::relay) fn handle(
                 return Ok(Reply::Invalid);
             }
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql)?;
-            prune(&tx).map_err(sql)?;
+            prune(&tx, &actor_account, &actor_device).map_err(sql)?;
             let Some(me) = caller_device(&tx, origin, &org, &thread, binding)? else {
                 return Ok(Reply::Forbidden);
             };
@@ -263,6 +300,7 @@ pub(in crate::relay) fn handle(
                 || i.epoch != chain.epoch()
                 || i.expires <= now
                 || i.expires > now + INVITE_TTL + SKEW
+                || chain.members.len() >= MAX_MEMBERS
                 || chain.members.contains_key(&(i.target.account.clone(), i.target.signing.clone()))
             {
                 return Ok(Reply::Forbidden);
@@ -279,12 +317,42 @@ pub(in crate::relay) fn handle(
                 return Ok(Reply::Forbidden);
             }
             let body = serde_json::to_string(&invite).map_err(|_| INVALID)?;
-            tx.execute(
-                "INSERT INTO thread_invites(org,thread,target_account,target_device,digest,invite,acceptance,until)
-                 VALUES(?1,?2,?3,?4,?5,?6,NULL,?7)
-                 ON CONFLICT(org,thread,target_account,target_device)
-                 DO UPDATE SET digest=excluded.digest,invite=excluded.invite,acceptance=NULL,until=excluded.until",
-                params![org, thread, i.target.account, i.target.signing, invite.digest(), body, i.expires],
+            let changed = tx
+                .execute(
+                    "INSERT INTO thread_invites(
+                         org,thread,target_account,target_device,issuer_account,issuer_device,digest,invite,acceptance,until
+                     ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,NULL,?9)
+                     ON CONFLICT(org,thread,target_account,target_device)
+                     DO UPDATE SET issuer_account=excluded.issuer_account,issuer_device=excluded.issuer_device,
+                                   digest=excluded.digest,invite=excluded.invite,acceptance=NULL,until=excluded.until
+                     WHERE thread_invites.acceptance IS NULL OR thread_invites.until<=unixepoch()",
+                    params![
+                        org,
+                        thread,
+                        i.target.account,
+                        i.target.signing,
+                        me.account,
+                        me.signing,
+                        invite.digest(),
+                        body,
+                        i.expires
+                    ],
+                )
+                .map_err(sql)?;
+            if changed != 1 {
+                return Ok(Reply::Forbidden);
+            }
+            let target_name = account_name(&tx, &i.target.account)?;
+            org::audit(
+                &tx,
+                &org,
+                &me.account,
+                &me.signing,
+                &org::Action::MembershipInvite {
+                    thread: thread.clone(),
+                    account: target_name,
+                    device: i.target.signing.clone(),
+                },
             )
             .map_err(sql)?;
             tx.commit().map_err(sql)?;
@@ -299,8 +367,12 @@ pub(in crate::relay) fn handle(
             };
             let row: Option<String> = db
                 .query_row(
-                    "SELECT invite FROM thread_invites
-                     WHERE org=?1 AND thread=?2 AND target_account=?3 AND target_device=?4 AND until>unixepoch()",
+                    "SELECT ti.invite FROM thread_invites ti
+                     JOIN thread_members im
+                       ON im.org=ti.org AND im.thread=ti.thread
+                       AND im.account=ti.issuer_account AND im.device=ti.issuer_device
+                     WHERE ti.org=?1 AND ti.thread=?2 AND ti.target_account=?3 AND ti.target_device=?4
+                       AND ti.until>unixepoch()",
                     params![org, thread, me.account, me.signing],
                     |r| r.get(0),
                 )
@@ -319,9 +391,12 @@ pub(in crate::relay) fn handle(
             };
             let exists: bool = db
                 .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM thread_invites
-                                   WHERE org=?1 AND thread=?2 AND target_account=?3 AND target_device=?4
-                                   AND digest=?5 AND acceptance IS NULL AND until>unixepoch())",
+                    "SELECT EXISTS(SELECT 1 FROM thread_invites ti
+                                   JOIN thread_members im
+                                     ON im.org=ti.org AND im.thread=ti.thread
+                                     AND im.account=ti.issuer_account AND im.device=ti.issuer_device
+                                   WHERE ti.org=?1 AND ti.thread=?2 AND ti.target_account=?3 AND ti.target_device=?4
+                                   AND ti.digest=?5 AND ti.acceptance IS NULL AND ti.until>unixepoch())",
                     params![org, thread, me.account, me.signing, invite_digest],
                     |r| r.get(0),
                 )
@@ -369,7 +444,7 @@ pub(in crate::relay) fn handle(
                 return Ok(Reply::Forbidden);
             }
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql)?;
-            prune(&tx).map_err(sql)?;
+            prune(&tx, &actor_account, &actor_device).map_err(sql)?;
             let Some(me) = caller_device(&tx, origin, &org, &thread, binding)? else {
                 return Ok(Reply::Forbidden);
             };
@@ -378,9 +453,12 @@ pub(in crate::relay) fn handle(
             }
             let row: Option<String> = tx
                 .query_row(
-                    "SELECT invite FROM thread_invites
-                     WHERE org=?1 AND thread=?2 AND target_account=?3 AND target_device=?4
-                     AND digest=?5 AND acceptance IS NULL AND until>unixepoch()",
+                    "SELECT ti.invite FROM thread_invites ti
+                     JOIN thread_members im
+                       ON im.org=ti.org AND im.thread=ti.thread
+                       AND im.account=ti.issuer_account AND im.device=ti.issuer_device
+                     WHERE ti.org=?1 AND ti.thread=?2 AND ti.target_account=?3 AND ti.target_device=?4
+                     AND ti.digest=?5 AND ti.acceptance IS NULL AND ti.until>unixepoch()",
                     params![org, thread, me.account, me.signing, invite_digest],
                     |r| r.get(0),
                 )
@@ -404,6 +482,19 @@ pub(in crate::relay) fn handle(
             if changed != 1 {
                 return Ok(Reply::Forbidden);
             }
+            let my_name = account_name(&tx, &me.account)?;
+            org::audit(
+                &tx,
+                &org,
+                &me.account,
+                &me.signing,
+                &org::Action::MembershipAccept {
+                    thread: thread.clone(),
+                    account: my_name,
+                    device: me.signing.clone(),
+                },
+            )
+            .map_err(sql)?;
             tx.commit().map_err(sql)?;
             Ok(Reply::Changed)
         }
@@ -412,7 +503,7 @@ pub(in crate::relay) fn handle(
                 return Ok(Reply::Invalid);
             }
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql)?;
-            prune(&tx).map_err(sql)?;
+            prune(&tx, &actor_account, &actor_device).map_err(sql)?;
             let Some(me) = caller_device(&tx, origin, &org, &thread, binding)? else {
                 return Ok(Reply::Forbidden);
             };
@@ -453,6 +544,9 @@ pub(in crate::relay) fn handle(
                      JOIN eligible_thread_devices e
                        ON e.org=ti.org AND e.thread=ti.thread
                        AND e.account=ti.target_account AND e.device=ti.target_device
+                     JOIN thread_members im
+                       ON im.org=ti.org AND im.thread=ti.thread
+                       AND im.account=ti.issuer_account AND im.device=ti.issuer_device
                      WHERE ti.org=?1 AND ti.thread=?2 AND ti.until>unixepoch()
                      ORDER BY a.name, ti.target_device",
                 )
@@ -493,7 +587,7 @@ pub(in crate::relay) fn handle(
                 return Ok(Reply::Invalid);
             }
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql)?;
-            prune(&tx).map_err(sql)?;
+            prune(&tx, &actor_account, &actor_device).map_err(sql)?;
             let Some(me) = caller_device(&tx, origin, &org, &thread, binding)? else {
                 return Ok(Reply::Forbidden);
             };
@@ -505,15 +599,17 @@ pub(in crate::relay) fn handle(
             {
                 return Ok(Reply::Forbidden);
             }
-            match &c.action {
+            let audit_action = match &c.action {
                 Action::Init { creator } => {
                     if *creator != me {
                         return Ok(Reply::Forbidden);
                     }
-                    // Verify caller is the thread creator (or any eligible member on an upgraded schema 4-5 thread).
+                    // Verify caller is the thread creator (or an org owner if an upgraded thread had no audit row).
                     let allowed: bool = tx
                         .query_row(
-                            "SELECT (t.creator IS NULL OR t.creator=?3)
+                            "SELECT (t.creator=?3 OR (t.creator IS NULL AND EXISTS(
+                                 SELECT 1 FROM members WHERE org=?1 AND account=?3 AND role='owner'
+                             )))
                              AND NOT EXISTS(SELECT 1 FROM thread_membership_events WHERE org=?1 AND thread=?2)
                              FROM threads t WHERE t.org=?1 AND t.name=?2",
                             params![org, thread, me.account],
@@ -525,10 +621,28 @@ pub(in crate::relay) fn handle(
                     if !allowed {
                         return Ok(Reply::Forbidden);
                     }
+                    org::Action::MembershipInit { thread: thread.clone(), epoch: chain.epoch() }
                 }
                 Action::Rotate { joins } => {
                     if !is_thread_member(&tx, &org, &thread, &me)? {
                         return Ok(Reply::Forbidden);
+                    }
+                    let surviving: BTreeSet<(String, String)> = {
+                        let mut stmt = tx
+                            .prepare("SELECT account, device FROM thread_members WHERE org=?1 AND thread=?2")
+                            .map_err(sql)?;
+                        stmt.query_map([&org, &thread], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                            .map_err(sql)?
+                            .collect::<rusqlite::Result<BTreeSet<_>>>()
+                            .map_err(sql)?
+                    };
+                    let next_keys: BTreeSet<(&str, &str)> =
+                        c.members.iter().map(|m| (m.account.as_str(), m.signing.as_str())).collect();
+                    // Rotate may only drop devices already severed from thread_members, never evict a surviving member.
+                    for (acc, dev) in &surviving {
+                        if !next_keys.contains(&(acc.as_str(), dev.as_str())) {
+                            return Ok(Reply::Forbidden);
+                        }
                     }
                     // Every surviving member in the new epoch must still be in thread_members (not previously severed).
                     let joined_keys: BTreeSet<(&str, &str)> = joins
@@ -537,12 +651,25 @@ pub(in crate::relay) fn handle(
                         .collect();
                     for join in joins {
                         let t = &join.acceptance.target;
+                        let iss = &join.invite.invite.issuer;
+                        if !surviving.contains(&(iss.account.clone(), iss.signing.clone())) {
+                            return Ok(Reply::Forbidden);
+                        }
                         let stored: Option<String> = tx
                             .query_row(
                                 "SELECT acceptance FROM thread_invites
                                  WHERE org=?1 AND thread=?2 AND target_account=?3 AND target_device=?4
-                                 AND digest=?5 AND acceptance IS NOT NULL AND until>unixepoch()",
-                                params![org, thread, t.account, t.signing, join.acceptance.invite_digest],
+                                 AND issuer_account=?5 AND issuer_device=?6
+                                 AND digest=?7 AND acceptance IS NOT NULL AND until>unixepoch()",
+                                params![
+                                    org,
+                                    thread,
+                                    t.account,
+                                    t.signing,
+                                    iss.account,
+                                    iss.signing,
+                                    join.acceptance.invite_digest
+                                ],
                                 |r| r.get(0),
                             )
                             .optional()
@@ -555,13 +682,19 @@ pub(in crate::relay) fn handle(
                     }
                     for m in &c.members {
                         if !joined_keys.contains(&(m.account.as_str(), m.signing.as_str()))
-                            && !is_thread_member(&tx, &org, &thread, m)?
+                            && !surviving.contains(&(m.account.clone(), m.signing.clone()))
                         {
                             return Ok(Reply::Forbidden);
                         }
                     }
+                    org::Action::MembershipRotate {
+                        thread: thread.clone(),
+                        epoch: chain.epoch(),
+                        members: c.members.len(),
+                        joins: joins.len(),
+                    }
                 }
-            }
+            };
             // Every device in the new epoch must currently satisfy the org + device upper bound.
             for m in &c.members {
                 let eligible: bool = tx
@@ -576,7 +709,7 @@ pub(in crate::relay) fn handle(
                     return Ok(Reply::Forbidden);
                 }
             }
-            // Persist the new epoch, replace thread_members, clear consumed/stale invites, and unfreeze.
+            // Persist the new epoch, replace thread_members, clear consumed/stale invites, unfreeze and audit.
             let body = serde_json::to_string(&entry).map_err(|_| INVALID)?;
             tx.execute(
                 "INSERT INTO thread_membership_events VALUES(?1,?2,?3,?4,?5)",
@@ -593,6 +726,7 @@ pub(in crate::relay) fn handle(
             }
             tx.execute("DELETE FROM thread_invites WHERE org=?1 AND thread=?2", [&org, &thread]).map_err(sql)?;
             tx.execute("UPDATE threads SET frozen=0 WHERE org=?1 AND name=?2", [&org, &thread]).map_err(sql)?;
+            org::audit(&tx, &org, &me.account, &me.signing, &audit_action).map_err(sql)?;
             tx.commit().map_err(sql)?;
             Ok(Reply::Changed)
         }

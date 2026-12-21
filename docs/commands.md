@@ -293,15 +293,18 @@ Erasing the last local device key can leave you dependent on another owner.
 
 A direct grant or any granted group is an upper bound on thread access, never a key grant on its own.
 Roles alone grant no read or append access. An owner or admin cannot grant themselves access to a thread
-they do not already hold, directly or through a group; a different owner or admin must establish the
-grant, which appears in `org audit`. Losing the last effective grant or device approval immediately
-freezes the thread and stops delivery at the next server check, including during replay.
+(or add themselves to a group that grants threads, or share a thread to a group they belong to);
+a different owner or admin must establish the grant, which appears in `org audit`. Losing the last effective
+grant or device approval immediately freezes the thread and stops delivery at the next server check,
+including during replay.
 
 ### Signed thread membership and key rotation
 
 After `thread create <org> <thread>`, the creator anchors signed membership with
-`mallee relay membership init <org> <thread>` (epoch 1) before any read or write.
-Every append carries its membership `epoch`. Each epoch carries a signed device roster,
+`mallee relay membership init <org> <thread>` (epoch 1) before any read or write. On upgraded
+schema 4–5 threads, the creator is restored from `org audit` (falling back to an organization owner
+if no `thread_create` audit row exists). Every append carries its membership `epoch`. Each epoch
+carries a signed device roster (capped at 64 devices to stay within the 96 KiB frame limit),
 predecessor digest, SHA-256 key commitment and one HPKE-wrapped 32-byte key per member device.
 Clients verify the chain, pin `(log, epoch, head)` locally against rollback or divergence,
 and unwrap their own epoch key in memory without writing plaintext thread keys to disk.
@@ -312,19 +315,25 @@ and unwrap their own epoch key in memory without writing plaintext thread keys t
 | `membership list <org> <thread>` | Verify the signed membership chain and print member fingerprints, pending invitations, epoch, head and freeze state. |
 | `membership invite <org> <thread> <account> <fingerprint>` | As a current participant, verify `<fingerprint>` independently and sign a single-use 15-minute invitation bound to this thread and head. |
 | `membership accept <org> <thread> <issuer-fingerprint>` | On the invited device, verify the issuer's full fingerprint, prove X25519 key possession and sign an acceptance. |
-| `membership rotate <org> <thread>` | As a surviving participant, advance the epoch with a fresh random 32-byte key wrapped only to surviving verified members and newly accepted devices. |
-| `membership confirm <org> <thread>` | After inspecting a changed audience, confirm held drafts in the local outbox so `sync` can publish them at the current epoch. |
+| `membership rotate <org> <thread>` | As a surviving participant, advance the epoch with a fresh random 32-byte key wrapped to all surviving verified members and newly accepted devices. |
+| `membership confirm <org> <thread>` | After inspecting a changed audience with `membership list`, confirm held drafts in the local outbox so `sync` can publish them at the inspected epoch. |
 
 Losing the last effective grant (`thread unshare`, `group remove`, `org remove`), withdrawing
-device approval (`org unapprove`), retiring or replacing a key (`roster retire`, `roster replace`),
-or credential expiry immediately freezes the thread and severs the device from signed membership.
-Overlapping valid routes preserve access. Regranting or re-approving never revives severed
-membership or unfreezes the thread; a surviving participant must rotate to a new epoch first, and
-a returning device needs a fresh invitation, acceptance and rotation. Additions also rotate the
-key; prior epoch keys remain unavailable to new devices. If the last participant is lost, the
-thread stays permanently frozen rather than letting the relay or an administrator invent a new
-reader. When the audience changes while drafts sit in `thread_outbox`, `sync` catches up incoming
-events and stops before sending held drafts until you run `membership confirm`.
+device approval (`org unapprove`), or retiring or replacing a key (`roster retire`, `roster replace`)
+immediately freezes the thread and severs the device from signed membership; credential expiry
+blocks appends immediately and persists the freeze and severance on the next membership operation.
+Membership changes (`membership_init`, `membership_invite`, `membership_accept`, `membership_rotate`,
+and `membership_severed`) are recorded in `org audit`. Overlapping valid routes preserve access.
+Regranting or re-approving never revives severed membership or unfreezes the thread; a surviving
+participant must rotate to a new epoch first, and a returning device needs a fresh invitation,
+acceptance and rotation. Rotation can only drop devices that have already been severed, never
+evict a surviving eligible member, and invitations from a severed issuer are dropped. Additions
+also rotate the key; prior epoch keys remain unavailable to new devices (note that until post
+encryption lands, the relay still replays earlier synthetic plaintext posts to a new member). If
+the last participant is lost, the thread stays permanently frozen rather than letting the relay or
+an administrator invent a new reader. When the audience changes while drafts sit in `thread_outbox`,
+`sync` catches up incoming events and stops before sending held drafts until you inspect the
+audience and run `membership confirm` against that pinned epoch.
 
 Removal prevents future writes and key access on the relay, but it cannot recall already-delivered
 bytes, previously unwrapped keys, screenshots, local copies, backups or in-flight data.

@@ -12,6 +12,7 @@ pub(super) use store::{Command, denied, handle, prune};
 
 const SKEW: i64 = 300;
 const INVITE_TTL: i64 = 15 * 60;
+pub(super) const MAX_MEMBERS: usize = 64;
 const THREAD_CHANGE: &str = "mallee-thread-membership-v1";
 const THREAD_ENTRY: &str = "mallee-thread-entry-v1";
 const THREAD_INVITE: &str = "mallee-thread-invite-v1";
@@ -289,6 +290,7 @@ impl ThreadHistory {
             || !client::hex(&c.key_commit, 64)
             || !keys::verify(&c.signer, THREAD_CHANGE, c, &entry.signature)
             || c.members.is_empty()
+            || c.members.len() > MAX_MEMBERS
             || c.members.len() != c.envelopes.len()
         {
             return Err(INVALID);
@@ -335,11 +337,14 @@ impl ThreadHistory {
                         || join.invite.invite.previous != self.head()
                         || join.invite.invite.epoch != self.epoch()
                         || join.acceptance.at > c.at + SKEW
+                        || c.at > join.invite.invite.expires
                     {
                         return Err(INVALID);
                     }
                     let issuer = &join.invite.invite.issuer;
-                    if self.members.get(&(issuer.account.clone(), issuer.signing.clone())) != Some(issuer) {
+                    if self.members.get(&(issuer.account.clone(), issuer.signing.clone())) != Some(issuer)
+                        || !c.members.iter().any(|m| m == issuer)
+                    {
                         return Err(INVALID);
                     }
                     let target = &join.acceptance.target;
@@ -510,5 +515,108 @@ mod tests {
             &ada_sk,
         );
         assert!(h.apply(&origin, "lab", "w", &backdated, 1005).is_err());
+
+        // Expired invite cannot be committed in a later Rotate.
+        let (cam, cam_sk, _cam_wrap) = mk_device(&origin, &"3".repeat(32), 4);
+        let exp_inv = SignedInvite::sign(
+            Invite {
+                origin: origin.clone(),
+                org: "lab".into(),
+                thread: "w".into(),
+                previous: h.head().into(),
+                epoch: 2,
+                issuer: ada.clone(),
+                target: cam.clone(),
+                expires: 1010,
+            },
+            &ada_sk,
+        );
+        let exp_acc = SignedAcceptance::sign(exp_inv, 1005, &cam_sk);
+        let mut m3 = vec![ada.clone(), bo.clone(), cam.clone()];
+        m3.sort_by(|a, b| (&a.account, &a.signing).cmp(&(&b.account, &b.signing)));
+        let (c_exp, env_exp) = seal_for(&origin, "lab", "w", h.head(), 3, &m3, &k3).unwrap();
+        let late_rot = Entry::signed(
+            Change {
+                origin: origin.clone(),
+                org: "lab".into(),
+                thread: "w".into(),
+                previous: h.head().into(),
+                epoch: 3,
+                signer: ada.signing.clone(),
+                at: 1011,
+                action: Action::Rotate { joins: vec![exp_acc.clone()] },
+                members: m3.clone(),
+                key_commit: c_exp,
+                envelopes: env_exp,
+            },
+            &ada_sk,
+        );
+        assert!(h.apply(&origin, "lab", "w", &late_rot, 1011).is_err());
+
+        // Join whose issuer is not in the rotated member set is rejected.
+        let mut m_no_issuer = vec![bo.clone(), cam.clone()];
+        m_no_issuer.sort_by(|a, b| (&a.account, &a.signing).cmp(&(&b.account, &b.signing)));
+        let (c_ni, env_ni) = seal_for(&origin, "lab", "w", h.head(), 3, &m_no_issuer, &k3).unwrap();
+        let no_issuer_rot = Entry::signed(
+            Change {
+                origin: origin.clone(),
+                org: "lab".into(),
+                thread: "w".into(),
+                previous: h.head().into(),
+                epoch: 3,
+                signer: bo.signing.clone(),
+                at: 1006,
+                action: Action::Rotate { joins: vec![exp_acc] },
+                members: m_no_issuer,
+                key_commit: c_ni,
+                envelopes: env_ni,
+            },
+            &bo_sk,
+        );
+        assert!(h.apply(&origin, "lab", "w", &no_issuer_rot, 1006).is_err());
+
+        // Member cap rejects > MAX_MEMBERS, while MAX_MEMBERS serialized fits well within MAX_FRAME (96 KiB).
+        let mut too_many = Vec::with_capacity(MAX_MEMBERS + 1);
+        for i in 0..=MAX_MEMBERS {
+            let (d, _, _) = mk_device(&origin, &format!("{:032x}", i + 1), (i as u8) + 10);
+            too_many.push(d);
+        }
+        too_many.sort_by(|a, b| (&a.account, &a.signing).cmp(&(&b.account, &b.signing)));
+        let (c_cap, env_cap) = seal_for(&origin, "lab", "w", h.head(), 3, &too_many[..MAX_MEMBERS], &k3).unwrap();
+        let at_cap = Entry::signed(
+            Change {
+                origin: origin.clone(),
+                org: "lab".into(),
+                thread: "w".into(),
+                previous: h.head().into(),
+                epoch: 3,
+                signer: ada.signing.clone(),
+                at: 1006,
+                action: Action::Rotate { joins: vec![] },
+                members: too_many[..MAX_MEMBERS].to_vec(),
+                key_commit: c_cap,
+                envelopes: env_cap,
+            },
+            &ada_sk,
+        );
+        assert!(serde_json::to_vec(&at_cap).unwrap().len() < 48 * 1024);
+        let (c_over, env_over) = seal_for(&origin, "lab", "w", h.head(), 3, &too_many, &k3).unwrap();
+        let over_cap = Entry::signed(
+            Change {
+                origin: origin.clone(),
+                org: "lab".into(),
+                thread: "w".into(),
+                previous: h.head().into(),
+                epoch: 3,
+                signer: ada.signing.clone(),
+                at: 1006,
+                action: Action::Rotate { joins: vec![] },
+                members: too_many,
+                key_commit: c_over,
+                envelopes: env_over,
+            },
+            &ada_sk,
+        );
+        assert!(h.apply(&origin, "lab", "w", &over_cap, 1006).is_err());
     }
 }

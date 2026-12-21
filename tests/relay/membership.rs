@@ -38,6 +38,12 @@ fn admins_cannot_grant_themselves_thread_access_and_org_grants_alone_never_issue
     assert_eq!(b.manage("lab", json!({"action":"group_add","group":"granted","account":"ben"}))["op"], "forbidden");
     // Even after a DIFFERENT owner grants ben org access, ben STILL cannot read/append or self-enroll into thread keys.
     s.ada.changed(s.path(), "lab", json!({"action":"thread_share","thread":"l","kind":"account","target":"ben"}));
+    // Holding direct access still cannot let ben manufacture backup routes via groups he belongs to or joins.
+    assert_eq!(
+        b.manage("lab", json!({"action":"thread_share","thread":"l","kind":"group","target":"selfg"}))["op"],
+        "forbidden"
+    );
+    assert_eq!(b.manage("lab", json!({"action":"group_add","group":"granted","account":"ben"}))["op"], "forbidden");
     assert_eq!(b.request(READ)["op"], "forbidden");
     assert_eq!(b.request(r#"{"op":"append","log":"lab/l","id":"no","body":"AA==","epoch":1}"#)["op"], "forbidden");
     assert!(ben.membership(s.path(), Membership::Init { org: "lab", thread: "l" }).is_err());
@@ -382,7 +388,10 @@ fn schema_5_upgrade_archives_unsigned_thread_data_without_silent_conversion() {
          PRAGMA user_version=5;",
     )
     .unwrap();
-    // Opening on schema 6 archives old unsigned events & drafts and blocks access until membership init.
+    // Opening on schema 6 archives old unsigned events & drafts, restores creator from audit, and blocks non-creator init.
+    let bo = Server::signup(s.path(), "bo");
+    join_org(&s, &s.ada, &bo, "bo");
+    s.ada.changed(s.path(), "lab", json!({"action":"thread_share","thread":"l","kind":"account","target":"bo"}));
     assert_eq!(read(&s.ada), [json!({"op":"end","log":"lab/l","seq":0})]);
     assert_eq!(cdb.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 6);
     assert_eq!(
@@ -399,6 +408,10 @@ fn schema_5_upgrade_archives_unsigned_thread_data_without_silent_conversion() {
         sdb.query_row("SELECT body FROM unsigned_thread_events", [], |r| r.get::<_, Vec<u8>>(0)).unwrap(),
         b"old-event"
     );
+    assert!(bo.membership(s.path(), Membership::Init { org: "lab", thread: "l" }).is_err());
+    // Even if creator is NULL (missing audit row), only an owner may anchor init, never a regular member.
+    sdb.execute("UPDATE threads SET creator=NULL WHERE org='lab' AND name='l'", []).unwrap();
+    assert!(bo.membership(s.path(), Membership::Init { org: "lab", thread: "l" }).is_err());
     // Initializing membership on the upgraded thread starts cleanly at seq 1 with zero silent draft replay.
     s.ada.membership_init(s.path(), "lab", "l");
     sync(&s.ada, &s);
@@ -486,4 +499,155 @@ fn malformed_membership_commands_fail_before_keychain_or_database_access() {
     let signed_out = run(d.path(), &["membership", "init", "lab", "l"], b"");
     assert!(!signed_out.status.success() && String::from_utf8_lossy(&signed_out.stderr).contains("keychain"));
     assert!(!d.path().join("mallee").exists());
+}
+
+#[test]
+fn rotate_cannot_evict_surviving_member_and_severed_issuer_drops_invite_and_audit_logs_events() {
+    let s = Server::new();
+    let bo = s.register("bo");
+    let cam = Server::signup(s.path(), "cam");
+    join_org(&s, &s.ada, &cam, "cam");
+    s.ada.changed(s.path(), "lab", json!({"action":"thread_share","thread":"l","kind":"account","target":"cam"}));
+
+    // 1. A malicious participant (bo) forging a Rotate that drops surviving ada must be rejected.
+    // Feed a forged ThreadState missing ada's key into bo's client so bo signs a valid Rotate containing only bo.
+    let mut p = bo.pipe(s.path());
+    let mut forged = false;
+    struct HideAda<'a, R> {
+        inner: &'a mut R,
+        ada_signing: String,
+        hid: &'a mut bool,
+        buf: Vec<u8>,
+        pos: usize,
+    }
+    impl<R: std::io::BufRead> std::io::Read for HideAda<'_, R> {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            let avail = std::io::BufRead::fill_buf(self)?;
+            let n = avail.len().min(out.len());
+            out[..n].copy_from_slice(&avail[..n]);
+            std::io::BufRead::consume(self, n);
+            Ok(n)
+        }
+    }
+    impl<R: std::io::BufRead> std::io::BufRead for HideAda<'_, R> {
+        fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+            if self.pos >= self.buf.len() {
+                self.buf.clear();
+                self.pos = 0;
+                let mut line = String::new();
+                if self.inner.read_line(&mut line)? > 0 {
+                    if let Ok(mut v) = serde_json::from_str::<Value>(&line)
+                        && v["op"] == "threadstate"
+                    {
+                        v["surviving"].as_array_mut().unwrap().retain(|x| x[1] != self.ada_signing);
+                        *self.hid = true;
+                        line = format!("{v}\n");
+                    }
+                    self.buf.extend_from_slice(line.as_bytes());
+                }
+            }
+            Ok(&self.buf[self.pos..])
+        }
+        fn consume(&mut self, amt: usize) {
+            self.pos += amt;
+        }
+    }
+    let ada_signing = s.ada.session.device().unwrap();
+    let mut reader = HideAda { inner: &mut p.output, ada_signing, hid: &mut forged, buf: vec![], pos: 0 };
+    assert!(
+        bo.session
+            .membership(
+                bo.root(),
+                Membership::Rotate { org: "lab", thread: "l" },
+                &mut reader,
+                p.child.stdin.as_mut().unwrap(),
+                &mut Vec::new()
+            )
+            .is_err()
+    );
+    assert!(forged);
+    // Ada is still a member at epoch 2.
+    assert_eq!(s.pipe().request(READ)["op"], "end");
+    assert_eq!(s.ada.membership_list(s.path(), "lab", "l").last().unwrap()["epoch"], 2);
+
+    // 2. Bo invites cam, cam accepts; Ada cannot overwrite cam's already-accepted invite.
+    bo.membership(
+        s.path(),
+        Membership::Invite { org: "lab", thread: "l", account: "cam", fingerprint: &cam.fingerprint() },
+    )
+    .unwrap();
+    cam.membership(s.path(), Membership::Accept { org: "lab", thread: "l", issuer_fingerprint: &bo.fingerprint() })
+        .unwrap();
+    assert!(
+        s.ada
+            .membership(
+                s.path(),
+                Membership::Invite { org: "lab", thread: "l", account: "cam", fingerprint: &cam.fingerprint() }
+            )
+            .is_err()
+    );
+
+    // 3. Severing bo (via unapprove) drops bo's accepted invite so ada's rotate excludes BOTH bo and cam.
+    s.ada.changed(s.path(), "lab", json!({"action":"unapprove","account":"bo","device":bo.session.device().unwrap()}));
+    s.ada.membership(s.path(), Membership::Rotate { org: "lab", thread: "l" }).unwrap();
+    assert_eq!(cam.pipe(s.path()).request(READ)["op"], "forbidden");
+    let list = s.ada.membership_list(s.path(), "lab", "l");
+    assert_eq!(list.last().unwrap()["epoch"], 3);
+    assert_eq!(list.iter().filter(|x| x["kind"] == "member").count(), 1);
+
+    // 4. Org audit recorded init, invite, accept, severed, and rotate.
+    let actions: Vec<String> = s
+        .pipe()
+        .manage("lab", json!({"action":"audit"}))["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["change"]["action"].as_str().unwrap().to_owned())
+        .collect();
+    for expected in [
+        "membership_init",
+        "membership_invite",
+        "membership_accept",
+        "membership_severed",
+        "membership_rotate",
+    ] {
+        assert!(actions.iter().any(|a| a == expected), "missing {expected} in {actions:?}");
+    }
+
+    // 5. Empty history on a rolled-back relay is rejected BEFORE signing by both `list` and `init`.
+    let db = s.db();
+    db.execute("DELETE FROM thread_membership_events WHERE org='lab' AND thread='l'", []).unwrap();
+    let list_err = s.ada.membership(s.path(), Membership::List { org: "lab", thread: "l" }).unwrap_err();
+    assert!(matches!(list_err, SyncError::Other(ref m) if m.contains("rolled back or diverged")), "{list_err:?}");
+    let init_err = s.ada.membership(s.path(), Membership::Init { org: "lab", thread: "l" }).unwrap_err();
+    assert!(matches!(init_err, SyncError::Other(ref m) if m.contains("rolled back or diverged")), "{init_err:?}");
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM thread_membership_events WHERE org='lab' AND thread='l'", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn confirm_refuses_if_audience_advanced_after_last_inspection() {
+    let s = Server::new();
+    queue(&s.ada, "held", b"for-epoch-1");
+    let bo = s.register("bo");
+    // Ada syncs -> pins epoch 2 and holds draft.
+    let err = try_sync(&s.ada, &s).unwrap_err();
+    assert!(matches!(err, SyncError::Other(ref m) if m.contains("audience changed")), "{err:?}");
+    // Before Ada runs confirm, Bo adds Cam (advancing to epoch 3).
+    let cam = Server::signup(s.path(), "cam");
+    join_org(&s, &s.ada, &cam, "cam");
+    s.ada.changed(s.path(), "lab", json!({"action":"thread_share","thread":"l","kind":"account","target":"cam"}));
+    bo.membership_add(s.path(), "lab", "l", "cam", &cam);
+    // Ada's confirm must refuse because epoch advanced 2 -> 3 since her last inspection!
+    let err = s.ada.membership(s.path(), Membership::Confirm { org: "lab", thread: "l" }).unwrap_err();
+    assert!(matches!(err, SyncError::Other(ref m) if m.contains("audience changed")), "{err:?}");
+    // After inspecting epoch 3 via list, confirm succeeds and sync publishes.
+    assert_eq!(s.ada.membership_list(s.path(), "lab", "l").last().unwrap()["epoch"], 3);
+    s.ada.membership(s.path(), Membership::Confirm { org: "lab", thread: "l" }).unwrap();
+    sync(&s.ada, &s);
+    assert_eq!(read(&s.ada)[0]["id"], "held");
 }

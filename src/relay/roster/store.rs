@@ -404,7 +404,7 @@ fn retire(
         .execute("UPDATE device_keys SET retired=1 WHERE account=?1 AND signing=?2 AND retired=0", [account, lost])?
         == 1;
     if retired {
-        crate::relay::membership::prune(db)?;
+        crate::relay::membership::prune(db, account, signer)?;
     }
     Ok(retired)
 }
