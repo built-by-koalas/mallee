@@ -288,7 +288,8 @@ fn checkout(w: &places::Worktree, branches: bool) -> &str {
     })
 }
 
-const LOCAL: &str = if cfg!(target_os = "macos") { "this Mac" } else { "local" };
+// TODO(host_label): mallee::places::host_label(machine) replaces this once restacked onto it.
+const LOCAL: &str = if cfg!(target_os = "macos") { "this Mac" } else { "this computer" };
 
 impl App {
     fn sidebar_root(&self) -> String {
@@ -353,7 +354,7 @@ impl App {
             .or_else(|| wt.map(|w| checkout(w, self.layout.branches)))
             .or_else(|| Some(session.branch.as_str()).filter(|b| !b.is_empty()))
             .unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path));
-        let host = pane.map(|p| p.machine.as_str()).filter(|s| !s.is_empty()).unwrap_or(LOCAL);
+        let host = pane.map(|p| p.machine.as_str()).filter(|s| !s.is_empty() && *s != "local").unwrap_or(LOCAL); // TODO(host_label)
         row.subtitle = Some(format!("{name} · {host}"));
     }
 
