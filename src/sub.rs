@@ -541,6 +541,9 @@ fn start(root: &str, rest: &[String], group: Option<names::Preparing>) -> Result
     if task.trim().is_empty() {
         return Err("mallee sub start: say its task".into());
     }
+    if mode == "plan" && (headless || !machine.is_empty()) {
+        return Err("mallee sub start: --mode plan is for a sub with its own screen, here: a plan is approved there, and its file read here".into());
+    }
     if headless && agent != "claude" {
         return Err("mallee sub start --headless: claude, for now".into());
     }
@@ -555,7 +558,7 @@ fn start(root: &str, rest: &[String], group: Option<names::Preparing>) -> Result
     }
     // a sub of yours of that agent (and model, where one is named) at rest, its last reply told: it takes the task
     let compare = group.is_some();
-    if !new && !compare && let Some(p) = subs(&mux::try_all_panes()?, root, false).into_iter().find(|p| p.agent == *agent && idle(p) && (model.is_empty() || tag(&p.id, "model") == model)) {
+    if !new && !compare && mode != "plan" && let Some(p) = subs(&mux::try_all_panes()?, root, false).into_iter().find(|p| p.agent == *agent && idle(p) && (model.is_empty() || tag(&p.id, "model") == model)) {
         assign(&p, &task)?;
         tell(&p, &task)?;
         let _ = writeln!(out, "{} {} was idle and took the task (its conversation goes on; --new starts another); mallee sub wait {} for its reply", p.name, agent, p.name);
@@ -617,6 +620,11 @@ fn start(root: &str, rest: &[String], group: Option<names::Preparing>) -> Result
     }
     let mut argv = crate::agents::argv(agent, &model, &effort, &then);
     argv.extend(crate::agents::mode_flags(agent, &mode).map_err(|e| format!("mallee sub: {e}"))?);
+    if mode == "plan" {
+        if agent == "opencode" { argv = crate::agents::opencode_as(argv, &model, "plan"); }
+        if agent == "codex" { task = format!("/plan {task}"); }
+        task = crate::plan::ask(agent, &task).unwrap_or(task);
+    }
     // Claude and pi take the task after -- and hold it through any trust question.
     let given = (!headless && matches!(agent.as_str(), "claude" | "pi")).then_some(task.as_str());
     // Release the claim before any readiness wait or cleanup (which may need SSH).
