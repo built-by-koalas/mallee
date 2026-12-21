@@ -1513,10 +1513,8 @@ def document_tabs(root: Path):
     t.expect("1 in")
     assert "≡ fruit" not in t.expect("draft for later").splitlines()[0]
     t.keys("Escape")
-    # terminal tabs come with their terminal (layer 4): until then the palette offers none
     t.keys("C-b", ":", "terminal tab")
-    time.sleep(.5)
-    assert "New terminal tab" not in t.expect("terminal tab")
+    t.expect("New terminal tab")
     t.keys("C-u", "phone")
     t.expect("Design · phone")
     t.keys("Enter")

@@ -398,7 +398,10 @@ pub(super) fn jobs_popup(app: &App, frame: &mut Frame, rect: Rect) {
         put(frame, y, Line::styled("No jobs here. Start one with mallee run web -- npm run dev", DIM));
         y += 2;
     }
-    let count = menu.rows.len().min(6).min((last.saturating_sub(y) / 2).max(1) as usize);
+    let ports = ports(app);
+    // cut short, the jobs scroll: the line under them and the ports keep their rows
+    let below = 2 + if ports.is_empty() { 0 } else { 2 + ports.len() as u16 };
+    let count = menu.rows.len().min(6).min((last.saturating_sub(y + below) / 2).max(1) as usize);
     let start = (menu.selected + 1).saturating_sub(count);
     for (i, job) in menu.rows.iter().enumerate().skip(start).take(count) {
         let mut l = vec![];
@@ -417,7 +420,6 @@ pub(super) fn jobs_popup(app: &App, frame: &mut Frame, rect: Rect) {
     }
     put(frame, y + 1, Line::styled(view::cut("Open reveals the job's terminal tab. Closing a tab hides it; Stop sends Ctrl-C.", w as usize), DIM));
     y += 2;
-    let ports = ports(app);
     if !ports.is_empty() {
         y += 1;
         put(frame, y, Line::styled("Forwarded ports", view::HOME_META));
