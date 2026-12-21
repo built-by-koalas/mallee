@@ -1609,15 +1609,16 @@ def thread_tabs(root: Path):
     t.keys("C-q", "T")
     t.expect("needs 96 columns")
     t.tmux("resize-window", "-t", t.target, "-x", "112", "-y", "32")
+    t.expect("⌃Z W trees")
     t.keys("C-q", "T")
-    split = t.expect("First message")
-    assert " · job · " in split, split
+    split = t.expect("Message claude…")
+    assert " · job · " in split and "needs 96 columns" not in split, split
     for x, y in (("96", "24"), ("60", "20"), ("11", "3"), ("112", "32")):
         t.tmux("resize-window", "-t", t.target, "-x", x, "-y", y)
         time.sleep(.3)
-    t.expect(" · job · ")
+    assert " · job · " in t.expect("Message claude…")
     t.keys("C-q", "T")
-    t.expect("First message", absent=" · job · ")
+    t.expect("Message claude…", absent=" · job · ")
     # and a job's tab in front of a window too small for it
     t.keys("C-q", "n")
     t.expect(" · job · ")

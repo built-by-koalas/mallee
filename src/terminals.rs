@@ -215,6 +215,7 @@ impl App {
                         tab
                     };
                 self.tabs.strip.split = Some(tab);
+                self.session.note.clear();
                 self.show_tab(Tab::Thread);
             }
             _ => {}
