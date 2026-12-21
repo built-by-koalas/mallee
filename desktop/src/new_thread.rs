@@ -299,7 +299,7 @@ impl NewThread {
                     .gap(px(5.))
                     .px(px(7.))
                     .child(icon!("laptop", t.t2).size(px(13.)))
-                    .child(crate::bars::this_host()),
+                    .child(mallee::places::this_host()),
             )
             .child(
                 div()
@@ -372,7 +372,7 @@ impl NewThread {
                 .when(menu == Menu::Agent, |r| r.child(agent_icon(&value, 14., t)))
                 .when(menu == Menu::Checkout, |r| r.child(icon!("branch", t.t2).size(px(15.))))
                 .child(div().flex_1().min_w_0().truncate().child(words))
-                .when(menu == Menu::Checkout, |r| r.child(div().text_size(px(12.)).text_color(t.t3).child(crate::bars::this_host())))
+                .when(menu == Menu::Checkout, |r| r.child(div().text_size(px(12.)).text_color(t.t3).child(mallee::places::this_host())))
                 .when(on, |r| r.child(div().text_size(px(12.)).text_color(t.t2).child("✓")))
                 .on_click(cx.listener(move |this, _, _, cx| this.choose(menu, pick.clone(), cx)))
         }))
