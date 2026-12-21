@@ -27,6 +27,21 @@ pub fn checkout_changes(status: &places::Worktree) -> Result<Vec<ChangedFile>, S
     mallee_branches::changed_files(path, &tree.base, &tree.head)
 }
 
+/// Uncommitted work in the worktree whose top is `root`: staged and unstaged edits against HEAD, then
+/// untracked files, each of whose lines counts as added (none for a binary file, as git counts it).
+/// Paths are from the worktree's top, as `checkout_changes` names them. Main has these too.
+pub fn checkout_edits(root: &std::path::Path) -> Result<Vec<ChangedFile>, String> {
+    let mut files = mallee_branches::diffed_files(root, "HEAD")?;
+    let bytes = git(root, &["ls-files", "-z", "--others", "--exclude-standard"]).ok_or("Could not list untracked files.")?;
+    for path in String::from_utf8_lossy(&bytes).split_terminator('\0') {
+        let text = std::fs::read(root.join(path)).unwrap_or_default();
+        // As git's own test for a binary file: a NUL early on.
+        let added = if text[..text.len().min(8000)].contains(&0) { 0 } else { text.split_inclusive(|&b| b == b'\n').count() as u64 };
+        files.push(ChangedFile { path: path.into(), kind: Change::Added, added, deleted: 0 });
+    }
+    Ok(files)
+}
+
 /// Tracked and untracked paths for @, the file browser and full-tree searches.
 pub fn checkout_files(root: &std::path::Path) -> Result<Vec<String>, String> {
     listed(root, &[])
@@ -115,6 +130,15 @@ pub fn checkout_file(root: &std::path::Path, path: &str) -> Result<Vec<Row>, Str
 
 /// Include uncommitted edits on top of this checkout's changes, relative to its own stack parent if any.
 pub fn checkout_diff(root: &std::path::Path, path: &str) -> Result<Vec<Row>, String> {
+    diff_since(root, path, false)
+}
+
+/// Only the uncommitted edits: the working tree against HEAD.
+pub fn uncommitted_diff(root: &std::path::Path, path: &str) -> Result<Vec<Row>, String> {
+    diff_since(root, path, true)
+}
+
+fn diff_since(root: &std::path::Path, path: &str, head: bool) -> Result<Vec<Row>, String> {
     if let Some(notice) = too_large(&root.join(path)) {
         return Ok(vec![notice]);
     }
@@ -123,7 +147,7 @@ pub fn checkout_diff(root: &std::path::Path, path: &str) -> Result<Vec<Row>, Str
     let full = root.canonicalize().map_err(|e| e.to_string())?.join(path);
     let path = full.strip_prefix(&tree.path).ok().and_then(|p| p.to_str()).ok_or(format!("{path} is outside this worktree"))?;
     // As checkout_status: the main checkout has no branch diff, only its uncommitted edits.
-    let base = if tree.main || tree.base.is_empty() { "HEAD" } else { &tree.base };
+    let base = if head || tree.main || tree.base.is_empty() { "HEAD" } else { &tree.base };
     // A deleted file, or one that was large before, is measured as it was in git.
     // ponytail: sized at the base branch's tip, not the merge base; close enough for a guard.
     let was = std::process::Command::new("git").arg("-C").arg(&tree.path).args(["cat-file", "-s", &format!("{base}:{path}")]).output();
@@ -948,6 +972,36 @@ mod tests {
     }
 
     #[test]
+    fn uncommitted_edits_count_staged_unstaged_and_untracked_files_on_main_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "-qb", "main"]).unwrap();
+        std::fs::write(root.join("kept.rs"), "a\nb\nc\n").unwrap();
+        std::fs::write(root.join("gone.rs"), "x\ny\n").unwrap();
+        std::fs::write(root.join(".gitignore"), "target/\n").unwrap();
+        git(root, &["add", "."]).unwrap();
+        git(root, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "one"]).unwrap();
+        assert_eq!(checkout_edits(root), Ok(vec![]));
+        std::fs::write(root.join("kept.rs"), "a\nB\nc\nd\n").unwrap();
+        std::fs::remove_file(root.join("gone.rs")).unwrap();
+        std::fs::write(root.join("staged.rs"), "1\n").unwrap();
+        git(root, &["add", "staged.rs"]).unwrap();
+        std::fs::create_dir_all(root.join("new/deep")).unwrap();
+        std::fs::write(root.join("new/deep/a.rs"), "1\n2\n3").unwrap();
+        std::fs::write(root.join("new/logo.png"), b"\x89PNG\0\0\n\n").unwrap();
+        std::fs::create_dir(root.join("target")).unwrap();
+        std::fs::write(root.join("target/out"), "ignored\n").unwrap();
+        let file = |path: &str, kind, added, deleted| ChangedFile { path: path.into(), kind, added, deleted };
+        assert_eq!(checkout_edits(root).unwrap(), [
+            file("gone.rs", Change::Deleted, 0, 2),
+            file("kept.rs", Change::Modified, 2, 1),
+            file("staged.rs", Change::Added, 1, 0),
+            file("new/deep/a.rs", Change::Added, 3, 0),
+            file("new/logo.png", Change::Added, 0, 0),
+        ]);
+    }
+
+    #[test]
     fn checkout_tree_expands_one_folder_at_a_time_and_searches_below_ignored_siblings() {
         use std::path::Path;
         let dir = tempfile::tempdir().unwrap();
@@ -1068,6 +1122,9 @@ mod tests {
         let diff = checkout_diff(root, path).unwrap();
         assert_eq!(diff.iter().map(|r| (r.kind.as_str(), r.text.as_str())).collect::<Vec<_>>(),
             [("del", "old"), ("add", "committed"), ("add", "local")]);
+        let edits = uncommitted_diff(root, path).unwrap();
+        assert_eq!(edits.iter().filter(|r| r.kind != "context").map(|r| (r.kind.as_str(), r.text.as_str())).collect::<Vec<_>>(),
+            [("add", "local")], "only what is not committed");
         std::fs::create_dir(root.join("sub")).unwrap();
         std::fs::write(root.join("sub/b.rs"), "new\n").unwrap();
         assert_eq!(checkout_diff(&root.join("sub"), "b.rs").unwrap().iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), ["new"]);

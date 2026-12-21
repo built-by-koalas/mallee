@@ -132,10 +132,16 @@ pub struct ChangedFile {
     pub deleted: u64,
 }
 
+/// The files a branch changed since it left its base.
+pub fn changed_files(path: &Path, base: &str, head: &str) -> Result<Vec<ChangedFile>, String> {
+    diffed_files(path, &format!("{base}...{head}"))
+}
+
+/// The files `git diff <revs>` names (one commit is against the working tree, staged or not).
 /// Git emits the status records first, then the counts in the same order. Keep rename
 /// detection on so moving a file doesn't count its contents as removed and re-added.
-pub fn changed_files(path: &Path, base: &str, head: &str) -> Result<Vec<ChangedFile>, String> {
-    let out = git(path, &["--no-optional-locks", "diff", "--raw", "--numstat", "-z", &format!("{base}...{head}"), "--"])?;
+pub fn diffed_files(path: &Path, revs: &str) -> Result<Vec<ChangedFile>, String> {
+    let out = git(path, &["--no-optional-locks", "diff", "--raw", "--numstat", "-z", revs, "--"])?;
     let mut fields = out.split_terminator('\0').peekable();
     let mut files = Vec::new();
     let invalid = "Incomplete git diff statistics";
