@@ -1103,6 +1103,8 @@ pub struct Session {
     /// The checkout on koala's home screen. Its conversation directory is shared across projects.
     pub(crate) koala_project: Option<PathBuf>,
     pub(crate) phone_lease: Option<std::fs::File>,
+    /// panes this session followed and moved on from without releasing them
+    left: HashSet<String>,
     pub(crate) sessions: bool,
     pub target: Arc<Mutex<Target>>,
     pub tx: Sender<Msg>,
@@ -1294,7 +1296,9 @@ impl Session {
             self.model = h.model.clone();
             self.skills = slash::skills(&self.agent, &self.root);
             if selected.is_empty() {
-                match mux::claim_available(&h.pane) {
+                // left for another thread and not let go: still this session's to come back to
+                let claimed = if self.left.contains(&h.pane) { mux::claim(&h.pane, None) } else { mux::claim_available(&h.pane) };
+                match claimed {
                     Ok(true) => self.retarget_with(h.pane.clone(), tmux::terminal(&h.pane)),
                     Ok(false) => return self.note = "This agent already has a chat open.".into(),
                     Err(why) => return self.note = why,
@@ -1534,6 +1538,7 @@ impl Session {
             root,
             koala_project: None,
             phone_lease: None,
+            left: HashSet::new(),
             sessions: false,
             preview: true,
             target,
@@ -2222,6 +2227,8 @@ impl Session {
         log(format!("retarget {} -> {pane} ({})", self.pane(), self.agent));
         if self.preview && self.koala_project.is_some() && self.pane() != pane {
             mux::release(&self.pane());
+        } else if self.pane() != pane {
+            self.left.insert(self.pane());
         }
         self.dirty = true;
         self.unfollow();

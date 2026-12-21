@@ -2041,9 +2041,12 @@ def branch_stack(root: Path):
     t.keys("NPage", "End")
     t.expect("› ● 6 other", absent="1 main")
     t.keys("Escape")
+    t.expect("More ▾", absent="Branch stack")
     t.tmux("resize-window", "-t", t.target, "-x", "112", "-y", "32")
+    t.expect("⌃Z W trees")
     t.keys("C-z", "s")
-    assert "1 main" in t.expect("› ● 6 other")
+    screen = t.expect("› ● 6 other")
+    assert "1 main" in screen, screen
     print("PASS  separate Stack page, selection vs checkout, creation, insertion, restack, review and draft")
 
 
@@ -2077,7 +2080,7 @@ def places(root: Path):
     t.keys("q")
     place("CRM UI")
     run(BIN, "worktree", "rename", "sydney", "Client checkout review")
-    assert "…" in next(line for line in t.expect("⑂ Client check").splitlines() if "⑂ Client check" in line)
+    t.expect("⑂ Client checkout review")  # whole: the host gives way
     t.tmux("resize-window", "-t", t.target, "-x", "46", "-y", "12")
     t.keys("C-w")
     t.expect("review  team/cart")
