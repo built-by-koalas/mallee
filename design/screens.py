@@ -410,7 +410,7 @@ def tabs():
         choose("job " + job)
         s.wait("terminal tabs land in layer 4")
     s.keys("C-q", "N"); s.wait("Both tests pass"); s.shot("tabs-jobs")
-    s.keys("C-r"); s.wait("FILES"); s.keys("Tab"); s.wait(" · diff")
+    s.keys("C-r"); s.wait("FILES"); s.keys("Tab", "j", "k", "Enter"); s.wait(" · diff")
     choose("src/search.js"); s.wait("≡ search.js")
     choose("terminal tab"); choose("preview localhost")
     s.keys("C-q", "P", "C-q", "P"); s.wait("≡ search.js ×"); s.shot("tabs")
