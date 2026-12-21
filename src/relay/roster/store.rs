@@ -357,7 +357,7 @@ fn retire(
         let mut restored = None;
         if role == org::Role::Owner
             && !db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM eligible WHERE org=?1 AND digest=?2)",
+                "SELECT EXISTS(SELECT 1 FROM full_eligible WHERE org=?1 AND digest=?2)",
                 params![org, digest.as_slice()],
                 |r| r.get::<_, bool>(0),
             )?

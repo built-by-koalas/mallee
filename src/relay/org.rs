@@ -469,7 +469,7 @@ fn change(db: &Connection, org: &str, actor: &str, role: Role, command: &Action)
                      AND CASE WHEN EXISTS(SELECT 1 FROM recovery_owners WHERE org=?1 AND account=?2 AND device=?3)
                          THEN ?4 ELSE approved=0 END
                      AND EXISTS(SELECT 1 FROM trusted WHERE account=?2 AND signing=?3)",
-                    params![org, id, device, id != actor && role==Role::Owner],
+                    params![org, id, device, id != actor && role == Role::Owner],
                 ),
                 // A stale approval is not proof that the owner still holds a second key.
                 // For a co-owner require a fresh login after revocation, within the recovery window.

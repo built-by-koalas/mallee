@@ -412,6 +412,8 @@ fn an_emergency_owner_cannot_manufacture_a_second_approver_or_self_approve_from_
     ] {
         assert_eq!(recovered.manage(s.path(), "lab", cmd)["op"], "forbidden");
     }
+    assert!(recovered.roster(s.path(), Roster::Retire(&spare.fingerprint()), "", PASSWORD).is_err());
+    assert_eq!(spare.pipe(s.path()).request(READ)["op"], "end");
     assert_eq!(spare.manage(s.path(), "lab", approve.clone())["op"], "forbidden");
     spare.changed(
         s.path(),

@@ -299,8 +299,12 @@ impl Session {
         };
         let entry = Box::new(Entry::signed(change, key, recovery.as_ref()));
         history.apply(&self.origin, &self.user.account, &entry, crate::notes::now())?;
-        let changes_kit = entry.change.action.backup().is_some();
-        confirm(ask(Command::Commit { entry, answer, password }, input, out), changes_kit)?;
+        let advice = entry
+            .change
+            .action
+            .backup()
+            .map(|_| "Keep both kits. Reconnect and use mallee relay roster check to identify the active kit");
+        confirm(ask(Command::Commit { entry, answer, password }, input, out), advice)?;
         if let Some(root) = &self.root {
             pin(root, &self.origin, &self.user.account, &device.signing, &history)?;
         }
@@ -314,13 +318,13 @@ impl Session {
     }
 }
 
-fn confirm(reply: Result<Reply, SyncError>, changes_kit: bool) -> Result<(), SyncError> {
+fn confirm(reply: Result<Reply, SyncError>, advice: Option<&str>) -> Result<(), SyncError> {
     match reply {
         Ok(Reply::Changed) => Ok(()),
-        Err(SyncError::Other(e)) if changes_kit => {
-            Err(format!("{e}. Keep both kits. Reconnect and use mallee relay roster check to identify the active kit")
-                .into())
-        }
+        Err(SyncError::Other(e)) => Err(match advice {
+            Some(a) => format!("{e}. {a}").into(),
+            None => SyncError::Other(e),
+        }),
         Err(e) => Err(e),
         _ => Err(DENIED.into()),
     }
@@ -377,7 +381,12 @@ pub fn recover(
     };
     let entry = Box::new(Entry::signed(change, &key, Some(&code)));
     history.apply(origin, account, &entry, crate::notes::now())?;
-    confirm(ask(Command::Reset { entry, password }, input, out), true)?;
+    confirm(
+        ask(Command::Reset { entry, password }, input, out),
+        Some(
+            "Keep both kits. Sign in with the new password, or the old one if that fails, and use mallee relay roster check to identify the active kit",
+        ),
+    )?;
     if let Some(root) = root {
         pin(root, origin, account, &device, &history)?;
     }
