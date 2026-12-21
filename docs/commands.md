@@ -139,6 +139,39 @@ Add `--worktree <branch>` to `sub start` to give the sub its own worktree, and `
 | `mallee context refresh` · `disconnect [machine]` | Refresh, forget |
 | `mallee env …` | A worktree's environment, here or on a machine (`mallee env` for more) |
 
+## Relay
+
+`mallee relay serve --stdio` opens an experimental event log in
+`$XDG_DATA_HOME/mallee/relay/relay.db` (default `~/.local/share/mallee/relay/relay.db`).
+The relay creates a private `relay/` directory on first use. It must be owned by the
+effective user with mode 0700. Use a trusted data root on a local filesystem that supports
+SQLite WAL. Startup refuses a linked `mallee/` or `relay/` directory and verifies WAL mode.
+The parent `mallee/` must have the same owner and cannot be group- or world-writable.
+Storage schema 1 uses full SHA-256 checkpoints. A different version or an unversioned,
+nonempty database is refused. Keep the old store and use a fresh data directory for this pilot.
+Use synthetic data only. Anyone on the pipe can read and append to any log. There is no
+authentication or encryption yet.
+
+The first line is `{"relay":2}`. Send one JSON request per line and read its full reply before
+sending another. Log and event IDs are 1–128 visible ASCII characters without spaces. The body
+is standard base64 for up to 64 KiB of arbitrary bytes. Each line including its newline fits in 96 KiB.
+
+| Request | Reply |
+| --- | --- |
+| `{"op":"append","log":"a","id":"z","body":"AP8K"}` | `{"op":"stored","log":"a","id":"z","seq":1}` after commit. Retrying the same bytes returns the same sequence. Different bytes under that ID return `{"op":"conflict"}`. |
+| `{"op":"read","log":"a","after":0}` | One `{"op":"event","log":"a","id":"z","seq":1,"body":"AP8K"}` per event strictly after the cursor, then `{"op":"end","log":"a","seq":1}` at the snapshot's end. A cursor past that end returns `{"op":"ahead"}`. |
+
+Each log counts from 1. Read again from the last contiguous sequence to catch later writes.
+Malformed requests return `{"op":"invalid"}`. A torn or oversized line closes the connection.
+
+For a nonzero cursor, a read may include the `checkpoint` of the events through that cursor.
+Only omission skips the check. Explicit null, a checkpoint at zero and anything other than
+64 lowercase hexadecimal digits return `invalid`. A mismatch returns `diverged` before replay.
+Compute SHA-256 over the ASCII string `mallee-relay-checkpoint-v1`, the log ID, the previous
+checkpoint as lowercase hex (empty at the start), the event ID and the raw body, in that
+order with one zero byte between fields. This detects accidental changes to the log prefix.
+It cannot authenticate the relay.
+
 ## Settings
 
 | Command | Does |

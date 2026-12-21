@@ -38,6 +38,7 @@ pub mod places;
 pub mod mux;
 pub mod offered;
 pub mod recap;
+pub mod relay;
 pub mod session;
 pub mod removal;
 pub mod remote;
@@ -55,6 +56,13 @@ pub mod tmux;
 pub mod types;
 
 pub use session::*;
+
+pub(crate) fn data_dir() -> std::path::PathBuf {
+    use std::path::PathBuf;
+    let data = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share"));
+    data.join("mallee")
+}
 
 /// Resolve once, before a running Mallee can be replaced by an upgrade.
 /// On Linux a later current_exe() would name an unlaunchable "… (deleted)".
