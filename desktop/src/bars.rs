@@ -459,6 +459,7 @@ impl Shell {
                 .child(div().text_color(t.delt).child(format!("−{}", w.deleted)))
             })
             .child(div().flex_1())
+            .children(self.job_list.clone())
             .child(
                 if remote.is_some() {
                     icon!("server", t.t2)

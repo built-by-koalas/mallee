@@ -1,6 +1,7 @@
 //! A shell owns one tmux pane. Job tabs can read a run, but never accept keyboard input.
 mod ansi;
 mod pane;
+mod wire;
 
 use crate::{Theme, jobs::JobInfo};
 use gpui::{
@@ -9,6 +10,7 @@ use gpui::{
 };
 use mallee::job::Job;
 pub(crate) use pane::Checkout;
+pub(crate) use wire::Terminals;
 use pane::{Screen, ShellPane};
 use std::{path::Path, sync::mpsc, time::Duration};
 
@@ -23,7 +25,7 @@ enum Input {
 }
 
 pub(crate) enum Action {
-    Stop(Job),
+    Stop,
     Split,
     Unsplit,
 }
@@ -292,8 +294,7 @@ impl TerminalView {
                 )
             })
             .child(div().flex_1().min_w_0().truncate().child(format!("·  {host}  ·  {address}")))
-            .when_some(job.filter(|j| j.job.status.live() && !self.ended && self.error.is_none()), |bar, j| {
-                let target = j.job.clone();
+            .when(job.is_some_and(|j| j.job.status.live()) && !self.ended && self.error.is_none(), |bar| {
                 bar.child(
                     div()
                         .id("job-stop")
@@ -304,7 +305,7 @@ impl TerminalView {
                         .rounded(px(5.))
                         .cursor_pointer()
                         .hover(move |s| s.bg(hover))
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(Action::Stop(target.clone()))))
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(Action::Stop)))
                         .child("Stop"),
                 )
             })

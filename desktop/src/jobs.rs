@@ -1,6 +1,9 @@
 //! Named mallee runs for the selected checkout. Tab visibility never owns a job's lifetime.
+mod forward;
+mod menu;
+
 use crate::{Theme, terminal::Checkout};
-use gpui::{Context, EventEmitter, Hsla, Task, prelude::*};
+use gpui::{Context, EventEmitter, Hsla, Task};
 use mallee::{
     job::{Job, Status},
     jobs,
@@ -97,6 +100,8 @@ impl EventEmitter<JobInfo> for Jobs {}
 
 pub(crate) struct Jobs {
     pub checkout: Checkout,
+    title: String,
+    forwards: std::collections::BTreeMap<u16, forward::Forward>,
     pub rows: Vec<JobInfo>,
     pub open: bool,
     error: Option<String>,
@@ -105,8 +110,22 @@ pub(crate) struct Jobs {
 }
 
 impl Jobs {
-    pub fn new(checkout: Checkout, cx: &mut Context<Self>) -> Self {
-        let mut jobs = Self { checkout, rows: vec![], open: false, error: None, read_error: None, watch: None };
+    pub fn new(checkout: Checkout, title: String, cx: &mut Context<Self>) -> Self {
+        let mut jobs = Self {
+            checkout,
+            title,
+            forwards: Default::default(),
+            rows: vec![],
+            open: false,
+            error: None,
+            read_error: None,
+            watch: None,
+        };
+        cx.on_app_quit(|jobs, _| {
+            jobs.forwards.clear();
+            async {}
+        })
+        .detach();
         jobs.watch(cx);
         jobs
     }
@@ -122,6 +141,8 @@ impl Jobs {
                     let changed = match rows {
                         Ok(rows) => {
                             let changed = jobs.rows != rows || jobs.read_error.is_some();
+                            jobs.forwards
+                                .retain(|port, f| rows.iter().any(|j| j.job.run.id == f.run && j.port == Some(*port)));
                             jobs.rows = rows;
                             jobs.read_error = None;
                             changed

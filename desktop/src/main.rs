@@ -35,12 +35,14 @@ mod catalog;
 mod compose;
 mod icons;
 mod panel;
+mod jobs;
+mod terminal;
 mod sidebar;
 mod tabs;
 pub mod theme;
 mod thread;
 
-actions!(desktop, [Next, Previous, Close, Quit, TogglePanel]);
+actions!(desktop, [Next, Previous, Close, Quit, TogglePanel, ToggleShell]);
 
 #[derive(Default)]
 struct Shell {
@@ -67,6 +69,8 @@ struct Shell {
     /// Threads seen working that have finished since, until they are opened.
     finished: HashSet<ThreadKey>,
     hidden: bool,
+    job_list: Option<gpui::Entity<jobs::Jobs>>,
+    terminals: terminal::Terminals,
 }
 
 impl Shell {
@@ -202,6 +206,7 @@ impl Shell {
         if let Some(key) = self.selected.clone() {
             self.mark_read(&key, cx);
         }
+        self.bind_jobs(cx);
         cx.notify();
     }
 
@@ -344,6 +349,8 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let wide = window.viewport_size().width >= px(1100.);
+        let content = self.tab_content(cx);
         let theme = cx.global::<Theme>();
         div()
             .size_full()
@@ -355,6 +362,7 @@ impl Render for Shell {
             .on_action(cx.listener(|_, _: &Next, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &Previous, window, cx| window.focus_prev(cx)))
             .on_action(cx.listener(|shell, _: &TogglePanel, _, cx| shell.toggle_panel(cx)))
+            .on_action(cx.listener(|shell, _: &ToggleShell, _, cx| shell.toggle_shell(cx)))
             .when(!self.hidden, |root| root.child(self.sidebar(cx)))
             .child(
                 div()
@@ -365,7 +373,7 @@ impl Render for Shell {
                     .child(self.title_bar(window.viewport_size().width, cx))
                     .child(
                         div().flex().flex_1().min_h_0()
-                            .child(self.tab_content(cx))
+                            .child(self.centre(content, wide, cx))
                             .children(self.panel.clone()),
                     )
                     .child(self.status_bar(cx)),
@@ -399,6 +407,7 @@ fn main() {
                 KeyBinding::new("cmd-w", Close, None),
                 KeyBinding::new("cmd-q", Quit, None),
                 KeyBinding::new("cmd-alt-b", TogglePanel, None),
+                KeyBinding::new("ctrl-`", ToggleShell, None),
             ]);
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.on_action(|_: &Close, cx| {
