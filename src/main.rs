@@ -1012,9 +1012,9 @@ impl App {
         self.notes_new.retain(|(_, f)| *f != file);
         self.note_open = Some(file);
         self.plan_scroll.set(0);
-        // the right panel shows it where it fits; a tab only where it does not, so never both
+        // the right panel shows it where it fits (the right sidebar always); a tab only where it does not, so never both
         let width = ratatui::crossterm::terminal::size().map_or(self.cols, |(w, _)| w);
-        if let Some(tab) = tab && !view::side_fits(self, width) { self.show_tab(tab); }
+        if let Some(tab) = tab && self.right.is_none() && !view::side_fits(self, width) { self.show_tab(tab); }
     }
 
     /// ⌃K's notes that say what is typed: a few files and a search of their database, as a key is pressed.
@@ -4912,7 +4912,8 @@ impl App {
             return;
         }
         if !self.leader && self.keys.starts_workspace(key) && self.overlay == Overlay::None
-            && (self.left_at.is_some() || self.right.is_some() || self.nav.is_none() && !self.vim && (self.on_agent || self.review.as_ref().is_none_or(|r| r.writing.is_none() && !r.filtering))) {
+            && (self.left_at.is_some() || (self.right.is_some() || self.nav.is_none() && !self.vim)
+                && (self.on_agent || self.review.as_ref().is_none_or(|r| r.writing.is_none() && !r.filtering))) {
             self.leader = true;
             return;
         }
