@@ -29,4 +29,8 @@ cargo build --locked --release --manifest-path desktop/Cargo.toml
 ./linux/package-desktop.sh 0.1.0 desktop/target/release/mallee-desktop "target/packages/$target"
 ```
 
-The version must match the CLI's: the app reports mallee's own, and the script checks `mallee-desktop --version`. The `.deb`'s library dependencies come from `dpkg-shlibdeps`; it also requires Vulkan (`libvulkan1` and a driver such as Mesa's) and the Wayland client library, which gpui opens at run time. The app runs on Wayland or X11.
+The version must match the CLI's: the app reports mallee's own, and the script checks `mallee-desktop --version`. The script then checks that both packages hold the executable, the launcher entry and the icon, and that the packaged executable matches the one built.
+
+The `.deb`'s library dependencies come from `dpkg-shlibdeps`. It also depends on the Wayland client library and EGL, which gpui opens at run time, and recommends Vulkan (`libvulkan1` and a driver such as Mesa's): gpui draws with Vulkan when it is there and falls back to OpenGL through EGL. The app runs on Wayland or X11.
+
+Built on Ubuntu 24.04, the app needs glibc 2.39 or newer: Debian 13 or newer, Ubuntu 24.04 or newer, Fedora 40 or newer. The CLI's static build has no such floor.

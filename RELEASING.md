@@ -32,7 +32,8 @@ Expect **twelve files plus twelve matching `.sha256` files**.
 | Linux x86-64 | `mallee-linux-x86_64` | `.deb`, `.rpm`; `mallee-desktop-linux-x86_64.deb`, `.rpm` |
 
 - Check all four builds on compatible machines. Restore the executable bit on extracted binaries. Run `--version`, `--help`, `hooks on --dry-run` and `python3 tests/tui_terminal.py /path/to/binary` in disposable environments.
-- On clean Debian and Fedora systems for both architectures, install the matching local package, compare `/usr/bin/mallee` with its standalone file using `cmp`, and repeat the checks. Verify the package metadata and bundled notices.
+- On clean Debian 13 and Fedora systems for both architectures, install the matching local package, compare `/usr/bin/mallee` with its standalone file using `cmp`, and repeat the checks. Verify the package metadata and bundled notices.
+- Install `mallee-desktop` next to `mallee` on the same systems. The desktop app needs glibc 2.39 or newer (Debian 13+, Ubuntu 24.04+, Fedora 40+). Run `mallee-desktop --version`, then start it from the launcher in a graphical session, open a thread, a terminal tab and the palette, and close the window with its own control or Ctrl-W.
 - Check the release notes, third-party notices and macOS signing disclosure. Review source and binaries for credentials, local paths and private metadata. The automated checks cover common paths and file formats. They cannot establish provenance or verify every license.
 
 ## 4. Publish only after approval
