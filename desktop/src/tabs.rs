@@ -60,10 +60,10 @@ pub(super) struct Tabs {
     sources: HashMap<Tab, (String, Entity<source::Source>)>,
     /// Open shells and job screens; a shell lives until its tab closes.
     pub terminals: HashMap<Tab, Entity<TerminalView>>,
-    /// The tab shown beside the active one (0 is the thread) while split.
-    pub split: Option<usize>,
-    /// The tab shown before the active one, which a split puts beside it.
-    pub previous: usize,
+    /// While `.1`, a terminal, is the active tab, `.0` is shown beside it (None is the thread).
+    pub split: Option<(Option<Tab>, Tab)>,
+    /// The tab shown before the active one (None is the thread), which a split puts beside it.
+    pub previous: Option<Tab>,
 }
 
 impl Tabs {
@@ -81,7 +81,7 @@ impl Tabs {
     fn activate(&mut self, index: usize) {
         if index <= self.other.len() {
             if index != self.active {
-                self.previous = self.active;
+                self.previous = self.active.checked_sub(1).and_then(|i| self.other.get(i).cloned());
             }
             self.active = index;
             if let Some(i) = self.overflow_index() {
@@ -115,8 +115,14 @@ impl Tabs {
             let tab = self.other.remove(i);
             self.sources.remove(&tab);
             self.terminals.remove(&tab);
-            (self.split, self.previous) = (None, 0);
+            if self.split.as_ref().is_some_and(|(with, of)| of == &tab || with.as_ref() == Some(&tab)) {
+                self.split = None;
+            }
             self.activate(self.active.min(self.other.len()));
+            let now = self.active.checked_sub(1).and_then(|i| self.other.get(i));
+            if self.previous.as_ref().is_some_and(|p| p == &tab || Some(p) == now) {
+                self.previous = None;
+            }
         }
     }
 }
@@ -140,8 +146,32 @@ impl Shell {
         data.each(&mut |t| {
             listed.insert(t.key());
         });
+        // A thread's key changes when its pane gets a transcript or its transcript moves on;
+        // its tabs, and the shells in them, follow it to the new key.
+        let mut moved = vec![];
+        for key in self.tabs.keys().filter(|k| !listed.contains(*k)) {
+            let same = |new: &ThreadKey| match (key, new) {
+                (ThreadKey::Transcript(id, _), ThreadKey::Transcript(new, _)) => id == new,
+                _ => false,
+            };
+            let mut found = None;
+            data.each(&mut |t| {
+                if found.is_none() && (same(&t.key()) || matches!(key, ThreadKey::Pane(p) if *p == t.head.pane)) {
+                    found = Some(t.key());
+                }
+            });
+            if let Some(new) = found.filter(|new| !self.tabs.contains_key(new)) {
+                moved.push((key.clone(), new));
+            }
+        }
+        for (old, new) in moved {
+            if let Some(tabs) = self.tabs.remove(&old) {
+                self.tabs.insert(new, tabs);
+            }
+        }
+        // ponytail: a shell whose thread is gone keeps running unseen until the app quits; list them if that piles up.
         let selected = self.selected.as_ref();
-        self.tabs.retain(|key, _| listed.contains(key) || Some(key) == selected);
+        self.tabs.retain(|key, tabs| listed.contains(key) || Some(key) == selected || !tabs.terminals.is_empty());
     }
 
     pub(super) fn current_tabs(&self) -> Option<&Tabs> {
@@ -190,9 +220,13 @@ impl Shell {
 
     /// The active tab, beside the tab shown before it while split.
     pub(super) fn tab_content(&mut self, wide: bool, cx: &mut Context<Self>) -> Div {
-        let (active, split) = self.current_tabs().map_or((0, None), |t| (t.active, t.split));
+        let active = self.current_tabs().map_or(0, |t| t.active);
+        let beside = self.current_tabs().and_then(|t| {
+            let (with, of) = t.split.as_ref()?;
+            (Some(of) == self.active_tab()).then(|| with.as_ref().map_or(Some(0), |w| Some(t.other.iter().position(|o| o == w)? + 1)))?
+        });
         let main = self.tab_pane(active, cx);
-        match split.filter(|&i| i != active && self.current_tabs().is_some_and(|t| i <= t.other.len())) {
+        match beside {
             Some(other) => {
                 let first = self.tab_pane(other, cx);
                 self.split_panes(first, main, wide, cx)
@@ -278,6 +312,21 @@ mod tests {
         assert_eq!(tabs.active, 1);
         tabs.close();
         assert_eq!(tabs.active, 0);
+    }
+
+    #[test]
+    fn a_split_and_the_tab_before_are_kept_by_tab_and_end_with_either() {
+        let mut tabs = Tabs::default();
+        let (a, b) = (Tab::Shell(1), Tab::Shell(2));
+        tabs.open(a.clone());
+        tabs.open(b.clone());
+        assert_eq!(tabs.previous, Some(a.clone()));
+        tabs.split = Some((tabs.previous.clone(), b.clone()));
+        tabs.activate(1);
+        tabs.close();
+        assert_eq!((tabs.split.clone(), tabs.previous.clone()), (None, None));
+        tabs.close();
+        assert_eq!((tabs.active, tabs.previous.clone()), (0, None));
     }
 
     #[test]

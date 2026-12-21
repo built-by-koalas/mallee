@@ -201,7 +201,7 @@ impl Shell {
                         .flex_none()
                         .text_size(px(10.))
                         .text_color(job.as_ref().map_or(t.t3, |j| j.color(t)))
-                        .child(job.as_ref().map_or("●", |j| j.symbol()))
+                        .child(job.as_ref().map_or("○", |j| j.symbol()))
                         .into_any_element()
                 }
             })

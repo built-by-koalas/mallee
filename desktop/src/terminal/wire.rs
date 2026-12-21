@@ -16,10 +16,11 @@ impl Shell {
         if thread.remote.is_some() {
             return Checkout::for_thread(thread);
         }
-        let (_, cwd) = self.checkout()?;
-        let tree = self.tree.as_ref()?;
-        mallee::alone::checkout_path(cwd, std::iter::once(Path::new(&tree.path)))?;
-        Some(Checkout { cwd: tree.path.clone(), machine: None })
+        // Outside git, or before the worktree is read, the thread's own folder.
+        let cwd = &thread.head.cwd;
+        let tree = self.tree.as_ref().filter(|t| mallee::alone::checkout_path(cwd, std::iter::once(Path::new(&t.path))).is_some());
+        let cwd = tree.map_or(cwd, |t| &t.path);
+        Path::new(cwd).is_absolute().then(|| Checkout { cwd: cwd.clone(), machine: None })
     }
 
     /// Follows the selected thread's checkout. Never starts a shell.
@@ -57,6 +58,10 @@ impl Shell {
 
     /// The view of a shell or job tab of the selected thread, made the first time it is shown.
     pub(crate) fn terminal(&mut self, tab: &Tab, cx: &mut Context<Self>) -> Option<Entity<TerminalView>> {
+        // An open view keeps showing while the checkout or the job list is read again.
+        if let Some(view) = self.current_tabs()?.terminals.get(tab) {
+            return Some(view.clone());
+        }
         let checkout = self.job_list.as_ref()?.read(cx).checkout.clone();
         let job = match tab {
             Tab::Shell(_) => None,
@@ -64,10 +69,12 @@ impl Shell {
             _ => return None,
         };
         let tabs = self.tabs.get_mut(self.selected.as_ref()?)?;
-        if let Some(view) = tabs.terminals.get(tab) {
-            return Some(view.clone());
-        }
-        let view = cx.new(|cx| TerminalView::new(checkout, job, cx));
+        let split = tabs.split.as_ref().is_some_and(|(with, of)| of == tab || with.as_ref() == Some(tab));
+        let view = cx.new(|cx| {
+            let mut view = TerminalView::new(checkout, job, cx);
+            view.split = split;
+            view
+        });
         cx.subscribe(&view, |s, source, action: &Action, cx| {
             match action {
                 Action::Stop => {
@@ -81,8 +88,9 @@ impl Shell {
                 }
                 Action::Split | Action::Unsplit => {
                     let split = matches!(action, Action::Split);
+                    let active = s.active_tab().cloned();
                     if let Some(tabs) = s.selected.as_ref().and_then(|k| s.tabs.get_mut(k)) {
-                        tabs.split = split.then_some(tabs.previous);
+                        tabs.split = active.filter(|_| split).map(|of| (tabs.previous.clone(), of));
                     }
                 }
             }
@@ -118,10 +126,10 @@ impl Shell {
         let here = self.job_list.as_ref().map(|j| j.read(cx).checkout.clone());
         for (key, tabs) in &mut self.tabs {
             let this = Some(key) == selected.as_ref();
-            let shown = |tabs: &crate::tabs::Tabs, tab: &Tab| {
-                let i = tabs.other.iter().position(|t| t == tab).map(|i| i + 1);
-                this && i.is_some() && (i == Some(tabs.active) || i == tabs.split)
-            };
+            let active = tabs.active.checked_sub(1).and_then(|i| tabs.other.get(i)).cloned();
+            // The split shows only while its terminal is the active tab.
+            let on = tabs.split.as_ref().filter(|(_, of)| Some(of) == active.as_ref());
+            let (split, beside) = (on.is_some(), on.and_then(|(with, _)| with.clone()));
             // A job run again under the same name gets a fresh screen.
             tabs.terminals.retain(|tab, view| match tab {
                 Tab::Job(name) if this && here.as_ref() == Some(&view.read(cx).checkout) => {
@@ -130,11 +138,12 @@ impl Shell {
                 }
                 _ => true,
             });
-            let split = tabs.split.is_some();
             for (tab, view) in &tabs.terminals {
-                let visible = shown(tabs, tab);
+                let is_active = this && active.as_ref() == Some(tab);
+                let visible = is_active || this && beside.as_ref() == Some(tab);
                 view.update(cx, |v, cx| {
-                    v.show(visible, cx);
+                    // Only the active tab takes the keyboard; the one beside it just shows.
+                    v.show(visible, is_active, cx);
                     if v.split != (visible && split) {
                         v.split = visible && split;
                         cx.notify();
@@ -195,8 +204,9 @@ impl Shell {
                     let tab = name.strip_prefix("job:").map_or(Tab::Shell(1), |n| Tab::Job(n.into()));
                     s.open_tab(tab, cx);
                     if name == "split" || name.starts_with("job:") {
+                        let active = s.active_tab().cloned();
                         if let Some(tabs) = s.selected.as_ref().and_then(|k| s.tabs.get_mut(k)) {
-                            tabs.split = Some(0);
+                            tabs.split = active.map(|of| (None, of));
                         }
                         s.sync_terminals(cx);
                     }

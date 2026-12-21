@@ -218,10 +218,10 @@ impl TerminalView {
         }
     }
 
-    pub fn show(&mut self, visible: bool, cx: &mut Context<Self>) {
+    pub fn show(&mut self, visible: bool, focus: bool, cx: &mut Context<Self>) {
         if self.visible != visible {
             self.visible = visible;
-            self.focus_on_open = visible;
+            self.focus_on_open = visible && focus;
             let _ = self.input.send(Input::Visible(visible));
             cx.notify();
         }
