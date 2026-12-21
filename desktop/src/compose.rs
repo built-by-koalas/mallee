@@ -33,6 +33,8 @@ pub(crate) struct Compose {
     pending: Vec<gpui::SharedString>,
     /// Without a transcript nothing retires a delivered message: only the latest stays in view.
     sent: Option<gpui::SharedString>,
+    /// When this view first saw the current question or state, for agents without a transcript time.
+    pub(crate) since: Option<i64>,
     notice: Option<(String, Task<()>)>,
 }
 
@@ -56,6 +58,7 @@ impl Compose {
             awaiting_advance: None,
             pending: vec![],
             sent: None,
+            since: None,
             notice: None,
         }
     }
@@ -169,6 +172,7 @@ impl ThreadView {
             return;
         }
         c.state = live.state;
+        c.since = Some(mallee::now());
         if let Some(s) = c.session.as_mut() {
             s.observe_turn(live.state);
         }
@@ -411,6 +415,25 @@ impl ThreadView {
         if let Some(q) = &c.open {
             return footer.child(self.ask(q, t, cx));
         }
+        if c.working() {
+            let agent = &c.head.agent;
+            footer = footer.child(
+                div()
+                    .debug_selector(|| "working".into())
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .mt(px(4.))
+                    .mb(px(18.))
+                    .text_size(px(14.))
+                    .text_color(t.t2)
+                    .child(crate::thread::agent_mark(agent, self.mono))
+                    .child("Working")
+                    .when_some(crate::thread::elapsed(self.live_since()), |d, age| {
+                        d.child(div().text_color(t.t3).child(format!("· {age}")))
+                    }),
+            );
+        }
         if c.state == State::Waiting {
             return footer.child(
                 div().text_color(t.t2).text_size(px(14.)).child("Check the pending question in the agent’s terminal."),
@@ -429,7 +452,7 @@ impl ThreadView {
             let parent = if c.head.asked == "koala" { "koala" } else { &c.head.agent };
             format!("sub of {parent} · {machine}")
         } else {
-            "waiting".into()
+            crate::thread::elapsed(self.live_since()).map_or("waiting".into(), |age| format!("waiting {age}"))
         };
         let mut body = self.question_heading(&a.text, format!("{name} asks"), "◆", t.wait, &status, t);
         if !q.question.verified() {

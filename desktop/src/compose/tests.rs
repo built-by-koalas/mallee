@@ -167,8 +167,12 @@ fn keyboard_to_private_agent() {
     assert_eq!(received("parent"), b"hi\rab\r");
     click(cx, "send-answer");
     expect("parent", b"hi\rab\r2\r");
+    assert!(cx.debug_bounds("working").is_none());
     show(parent, "busy");
     tick(cx);
+    // The person's last turn was just written: Working, with no elapsed time yet.
+    assert!(cx.debug_bounds("working").is_some());
+    doc.read_with(cx, |v, _| assert!(crate::thread::elapsed(v.live_since()).is_none()));
     cx.simulate_keystrokes("escape");
     tick(cx);
     cx.simulate_keystrokes("escape");
@@ -478,4 +482,13 @@ fn editing_a_long_draft_keeps_the_caret_in_view() {
     tick(cx);
     assert!(top(cx).offset_in_item < px(40.), "{:?}", top(cx));
     doc.read_with(cx, |v, _| assert!(v.compose.draft.buf.text.starts_with("xline 1\n")));
+}
+
+#[test]
+fn elapsed_time_reads_like_the_frames() {
+    let now = mallee::now();
+    assert_eq!(crate::thread::elapsed(Some(now - 20)), None);
+    assert_eq!(crate::thread::elapsed(Some(now - 6 * 60)).as_deref(), Some("6 min"));
+    assert_eq!(crate::thread::elapsed(Some(now - 2 * 3600)).as_deref(), Some("2h"));
+    assert_eq!(crate::thread::elapsed(None), None);
 }

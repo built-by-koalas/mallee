@@ -374,7 +374,7 @@ pub struct ThreadView {
     cwd: PathBuf,
     toggled: HashSet<(u64, Detail)>,
     children: BTreeMap<String, Child>,
-    mono: &'static str,
+    pub(crate) mono: &'static str,
     initial: SharedString,
     pub(crate) loaded: bool,
     follow: Option<Task<()>>,
@@ -1001,7 +1001,16 @@ fn chosen(t: &Turn, option: &str) -> bool {
         && parts.any(|part| part == option)
 }
 
-fn agent_mark(agent: &str, mono: &'static str) -> Div {
+/// How long ago, as the frames write it ("6 min", "2h"); nothing under a minute.
+pub(crate) fn elapsed(at: Option<i64>) -> Option<String> {
+    match readers::cli::ago(at?).as_str() {
+        "now" => None,
+        a if a.ends_with('m') => Some(format!("{} min", a.trim_end_matches('m'))),
+        a => Some(a.to_owned()),
+    }
+}
+
+pub(crate) fn agent_mark(agent: &str, mono: &'static str) -> Div {
     let (label, bg, fg) = match agent {
         "claude" => ("cl", 0xd97757, 0x2a0f05),
         "codex" => ("cx", 0xf2f2f2, 0x111111),
@@ -1196,6 +1205,19 @@ impl ThreadView {
         div().child(rows).child(details)
     }
 
+    /// When the live question or turn began: the transcript's time, else when this view first saw it.
+    pub(crate) fn live_since(&self) -> Option<i64> {
+        let c = &self.compose;
+        let recorded = self.doc.entries.iter().rev().find(|e| {
+            if c.asking() {
+                e.turn.kind == "question" && e.turn.answer.is_empty() && c.shows_question(None, &e.turn.text)
+            } else {
+                e.turn.kind == "asked"
+            }
+        });
+        recorded.and_then(|e| readers::seconds(&e.turn.at)).or(c.since)
+    }
+
     pub(crate) fn question_heading(
         &self,
         text: &str,
@@ -1243,13 +1265,7 @@ impl ThreadView {
         let (mark, color, status) = if answered {
             ("✓", theme.tint_t, "answered".to_owned())
         } else if waiting {
-            let age = readers::seconds(&t.at).map(readers::cli::ago).unwrap_or_default();
-            let status = match age.as_str() {
-                "now" | "" => "waiting".into(),
-                a if a.ends_with('m') => format!("waiting {} min", a.trim_end_matches('m')),
-                a => format!("waiting {a}"),
-            };
-            ("◆", theme.wait, status)
+            ("◆", theme.wait, elapsed(readers::seconds(&t.at)).map_or("waiting".into(), |a| format!("waiting {a}")))
         } else if pending {
             let offline = self.compose.pane.is_none() || self.compose.state == mallee::sub::State::Failed;
             ("○", theme.t3, if offline { "agent offline" } else { "no longer asking" }.to_owned())
