@@ -1206,7 +1206,8 @@ def thread_config(root: Path):
     last = next(i for i, row in enumerate(rows) if "Selected **Opus**" in row)
     assert 2 <= draft - last <= 4, screen
     t.click("Chat")
-    screen = t.expect("**Hello**")
+    t.expect("**Hello**")
+    screen = t.expect("Unsent draft", absent="First street")
     assert "First street" not in screen and "Unsent draft" in screen and "Selected" not in screen, screen
     t.click("Canvas")
     t.expect("Second street")
