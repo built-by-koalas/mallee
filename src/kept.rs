@@ -89,9 +89,10 @@ pub fn hide(id: &str, active: i64, waiting: bool) -> Result<(), String> {
     set_value("hidden", id, Some(&active.to_string())).map(drop)
 }
 
-/// Whether a thread hidden until it replies still is: not once it was written to since, or asks.
-pub fn still_hidden(hidden: &[(String, String)], id: &str, active: i64, waiting: bool) -> bool {
-    !waiting && hidden.iter().any(|(i, at)| i == id && at.parse::<i64>().is_ok_and(|at| active <= at))
+/// Whether a thread hidden until it replies still is: not once it asks, or was written to since and
+/// is no longer `working` (what it writes on the way is not its reply yet).
+pub fn still_hidden(hidden: &[(String, String)], id: &str, active: i64, working: bool, waiting: bool) -> bool {
+    !waiting && hidden.iter().any(|(i, at)| i == id && (working || at.parse::<i64>().is_ok_and(|at| active <= at)))
 }
 
 /// How the sidebar orders its threads.
@@ -212,9 +213,9 @@ pub fn delete(c: &Conversation) -> Result<(), String> {
         return Err(format!("{} keeps its threads together: archive this one instead", c.agent));
     }
     let dir = deleted_dir(c.agent)?;
-    std::fs::rename(&c.file, dir.join(&name)).map_err(|e| format!("{}: {e}", c.file.display()))?;
-    // where it was, to be put back
-    std::fs::write(dir.join(format!("{name}.from")), c.file.to_string_lossy().as_bytes()).map_err(|e| e.to_string())
+    // where it was, to be put back: kept first, so a delete that fails leaves the file where it is
+    std::fs::write(dir.join(format!("{name}.from")), c.file.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
+    std::fs::rename(&c.file, dir.join(&name)).map_err(|e| format!("{}: {e}", c.file.display()))
 }
 
 #[cfg(test)]
@@ -232,10 +233,12 @@ mod tests {
         before(&mut sections, "Docs", "Phone");
         assert_eq!(sections.iter().map(|(i, _)| i.as_str()).collect::<String>(), "adbc");
         let hidden = [("t".to_owned(), "100".to_owned())];
-        assert!(still_hidden(&hidden, "t", 100, false));
-        assert!(!still_hidden(&hidden, "t", 101, false));
-        assert!(!still_hidden(&hidden, "t", 100, true));
-        assert!(!still_hidden(&hidden, "u", 100, false));
+        assert!(still_hidden(&hidden, "t", 100, false, false));
+        assert!(!still_hidden(&hidden, "t", 101, false, false));
+        assert!(!still_hidden(&hidden, "t", 100, false, true));
+        assert!(!still_hidden(&hidden, "u", 100, true, false));
+        // What it writes while it works is not its reply.
+        assert!(still_hidden(&hidden, "t", 101, true, false));
         assert_eq!(hide("t", 100, true), Err(WAITING_ON_YOU.into()));
         let options = ListOptions { sort: Sort::Started, by_project: false, place: Place::Never, time: true, ..Default::default() };
         let kept: Vec<_> = options.lines().iter().filter_map(|l| l.split_once('\t')).map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
