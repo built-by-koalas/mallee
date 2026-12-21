@@ -1477,7 +1477,7 @@ while True:
     assert "Fifth choice" in t.expect("Choose 5")
     assert not (repo / "keys").exists()
     t.click("Choose 5")
-    t.expect("The question redrew")
+    t.expect("The menu moved")
     assert (repo / "keys").read_bytes() == b"5"
     print("PASS  long Codex prompt, wheel, narrow Chat, preview and ignored selection never confirms the wrong option")
 
@@ -2266,7 +2266,10 @@ while True:
         t.expect("Answer in Terminal")
         t.keys("Escape")
         t.expect("More ▾")
-        time.sleep(.4)
+        # pressed while "Reconnect extension" may still be on its way: held, then sent
+        for _ in range(60):
+            if (repo / "keys").read_bytes().endswith(b"\x1b"): break
+            time.sleep(.1)
         assert (repo / "keys").read_bytes().endswith(b"\x1b"), (repo / "keys").read_bytes()
     else:
         t.click("Back to Mallee")
