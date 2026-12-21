@@ -59,6 +59,7 @@ enum Command {
     Panel,
     Shell,
     NewShell,
+    ShowPlan,
 }
 
 /// What Enter on a row does.
@@ -485,7 +486,7 @@ impl Shell {
         if let Some(data) = &self.data {
             let name = |project: Option<usize>| project.and_then(|i| data.projects.get(i)).map(|p| p.name());
             let mut add = |t: &Thread, list: Option<usize>, root: bool| {
-                let title = if root { "koala" } else { t.title() };
+                let title = if root { "koala" } else { self.marks.name(t) };
                 let meta = name(t.project.or(list)).into_iter().map(str::to_owned).chain([t.place()]).collect::<Vec<_>>();
                 let words = format!("{} {}", t.head.agent, t.head.asked);
                 let list_root = list.map(|i| data.projects[i].root.clone());
@@ -552,6 +553,9 @@ impl Shell {
         let mut commands = vec![(side, svg!("sidebar"), Command::Sidebar), (panel, svg!("inspector"), Command::Panel)];
         if self.selected.is_some() {
             commands.extend([("Open shell", svg!("term"), Command::Shell), ("New shell", svg!("term"), Command::NewShell)]);
+        }
+        if self.document.as_ref().is_some_and(|d| d.read(cx).has_plan()) {
+            commands.push(("Show Claude's plan", svg!("note"), Command::ShowPlan));
         }
         for (title, icon, command) in commands {
             let shell = matches!(command, Command::Shell | Command::NewShell);
@@ -673,6 +677,12 @@ impl Shell {
             Go::Do(Command::NewShell) => {
                 let shell = self.current_tabs().map_or(Tab::Shell(1), |t| t.next_shell());
                 self.open_tab(shell, cx);
+            }
+            Go::Do(Command::ShowPlan) => {
+                self.activate_tab(0, cx);
+                if let Some(doc) = &self.document {
+                    doc.update(cx, |v, cx| v.reopen_plan(cx));
+                }
             }
         }
     }

@@ -19,6 +19,7 @@ fn thread(pane: &str, title: &str, agent: &str, state: State) -> Thread {
         remote: None,
         subs: vec![],
         day: Day::Today,
+        started: 0,
     }
 }
 
@@ -306,4 +307,26 @@ fn open_shell_shows_a_shell_and_never_hides_it() {
         cx.run_until_parked();
         assert_eq!(view.read_with(cx, |s, _| s.active_tab().cloned()), Some(Tab::Shell(1)));
     }
+}
+
+#[test]
+fn a_new_name_shows_here_and_on_the_tab_and_clearing_it_brings_the_old_one_back() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(&mut app, None);
+    let named = |cx: &mut VisualTestContext, names: Vec<(String, String)>| {
+        view.update(cx, |s, cx| {
+            s.data.as_mut().unwrap().projects[0].threads[0].head.id = "n-1".into();
+            s.marks.names = names;
+            cx.notify();
+        });
+        cx.simulate_keystrokes(crate::PALETTE_KEY);
+        cx.run_until_parked();
+        let all = titles(&view, cx);
+        cx.simulate_keystrokes("escape");
+        all
+    };
+    assert!(named(cx, vec![("n-1".into(), "Atomic saves".into())]).contains(&"Atomic saves".to_owned()));
+    assert!(cx.debug_bounds("tab-Atomic saves").is_some());
+    assert!(named(cx, vec![]).contains(&"Make saving atomic".to_owned()));
+    assert!(cx.debug_bounds("tab-Make saving atomic").is_some());
 }

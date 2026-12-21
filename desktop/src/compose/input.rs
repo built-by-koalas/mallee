@@ -158,6 +158,10 @@ impl ThreadView {
         if self.compose.replaced {
             return;
         }
+        // Enter on a focused button in the thread or the plan presses it, never sends the draft.
+        if stroke.key == "enter" && !self.compose.focus.is_focused(window) {
+            return;
+        }
         if !self.compose.keyboard_ready && !m.modified() {
             if stroke.key == "tab" && !event.is_held {
                 self.compose.keyboard_ready = true;
@@ -198,7 +202,12 @@ impl ThreadView {
     }
 
     pub(super) fn editor(&self, agent: &str, theme: &Theme, cx: &Context<Self>) -> Div {
-        self.field(format!(" Tell {agent} more…"), 23., theme, cx)
+        let placeholder = if !self.compose.asking() && self.plan.picked_line().is_some() {
+            " Comment on this line…".into()
+        } else {
+            format!(" Tell {agent} more…")
+        };
+        self.field(placeholder, 23., theme, cx)
     }
 }
 
