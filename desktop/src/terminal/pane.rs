@@ -28,7 +28,7 @@ impl Checkout {
     }
 
     pub fn host(&self) -> &str {
-        self.machine.as_deref().unwrap_or("this Mac")
+        self.machine.as_deref().unwrap_or(crate::bars::this_host())
     }
 
     pub fn remote(&self, program: &str, args: &[&str]) -> Result<String, String> {

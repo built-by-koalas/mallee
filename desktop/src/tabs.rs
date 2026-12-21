@@ -272,7 +272,7 @@ impl Shell {
                 None if matches!(tab, Tab::Job(_)) => message(pane, "This job has no run in this checkout.", cx),
                 None => message(pane, "No checkout to open a shell in.", cx),
             },
-            _ => pane
+            Tab::Note(_) => pane
                 .flex()
                 .items_center()
                 .justify_center()

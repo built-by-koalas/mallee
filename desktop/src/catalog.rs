@@ -42,7 +42,7 @@ pub struct Checkout {
 impl Checkout {
     pub fn host(&self) -> &str {
         if self.machine.is_empty() {
-            "this Mac"
+            crate::bars::this_host()
         } else {
             &self.machine
         }
@@ -612,7 +612,7 @@ mod tests {
             .iter()
             .map(|c| (c.branch.as_str(), c.host()))
             .collect();
-        assert_eq!(other, [("main", "this Mac")]);
+        assert_eq!(other, [("main", crate::bars::this_host())]);
         // Finished remote agents stay in the thread list, on their own checkout.
         assert_eq!(project.threads.len(), 4);
         let remote: Vec<_> = project.threads.iter().filter_map(|t| t.remote.as_ref()).collect();

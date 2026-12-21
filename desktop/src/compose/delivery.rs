@@ -27,7 +27,7 @@ impl Open {
     }
 
     pub fn machine(&self) -> &str {
-        if self.pane.machine.is_empty() { "this Mac" } else { &self.pane.machine }
+        if self.pane.machine.is_empty() { crate::bars::this_host() } else { &self.pane.machine }
     }
 }
 

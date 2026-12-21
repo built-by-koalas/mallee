@@ -198,7 +198,7 @@ impl Shell {
         if selected && !root {
             let (branch, host) = match &thread.remote {
                 Some(r) => (r.branch.as_str(), r.host()),
-                None => (thread.head.worktree.as_str(), "this Mac"),
+                None => (thread.head.worktree.as_str(), crate::bars::this_host()),
             };
             let place = if branch.is_empty() {
                 host.to_owned()
