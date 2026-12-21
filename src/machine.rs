@@ -182,6 +182,9 @@ pub fn last_seen(name: &str) -> Option<u64> {
 }
 
 pub fn record_seen(name: &str, epoch: u64) {
+    // Machines answer at once, each on its own thread.
+    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let mut all = seen_all();
     all.insert(name.to_string(), epoch);
     let path = seen_file();
@@ -543,6 +546,14 @@ mod tests {
             assert_eq!(last_seen("lab"), None);
             record_seen("lab", 1_700_000_000);
             assert_eq!(last_seen("lab"), Some(1_700_000_000));
+            // Machines that answer at the same moment are all kept.
+            std::thread::scope(|s| for n in 0..16 { s.spawn(move || record_seen(&format!("m{n}"), n)); });
+            assert_eq!(seen_all().len(), 17);
+            // Each is said as it answers, with its round trip.
+            let mut said = vec![];
+            crate::alone::each_machine(env!("CARGO_MANIFEST_DIR"), |i, m| said.push((i, m)));
+            assert_eq!((said.len(), said[0].0, said[0].1.name.as_str()), (1, 0, "lab"));
+            assert!(said[0].1.latency_ms.is_some() && said[0].1.last_seen > Some(1_700_000_000));
             remove("lab").unwrap();
             assert!(list().unwrap().is_empty());
             return;

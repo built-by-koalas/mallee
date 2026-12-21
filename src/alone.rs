@@ -349,44 +349,44 @@ pub fn remove(root: &str, worktree: &places::Worktree) -> String {
 /// the mallee installed there says them: mallee to mallee, `mallee worktrees --json` run there over the
 /// machine's protocol (ssh), on the folder at the same place under its home. Read only.
 pub fn machines(root: &str) -> Vec<places::Machine> {
+    let mut all = Vec::new();
+    each_machine(root, |i, m| all.push((i, m)));
+    all.sort_by_key(|(i, _)| *i);
+    all.into_iter().map(|(_, m)| m).collect()
+}
+
+/// The same, each machine said as it answers with its place in the list: one that is away takes
+/// seconds, and holds up no other.
+pub fn each_machine(root: &str, mut say: impl FnMut(usize, places::Machine)) {
     let known = mallee_machines::machines::Store::mallee().all().unwrap_or_default();
     let guard = std::cell::OnceCell::new();
-    let asks: Vec<_> = known
-        .into_iter()
-        .filter(|m| m.name != "local")
-        .map(|m| {
-            let request = guard.get_or_init(|| hosts::project_guard(root)).clone().and_then(|guard| {
-                let dir = hosts::folder(root, &m.name)?;
-                hosts::repo_command(&m.name, &dir, &format!("{guard}; mallee worktrees --json ."))
-            });
-            std::thread::spawn(move || match request {
+    let (tx, rx) = std::sync::mpsc::channel();
+    for (i, m) in known.into_iter().filter(|m| m.name != "local").enumerate() {
+        let request = guard.get_or_init(|| hosts::project_guard(root)).clone().and_then(|guard| {
+            let dir = hosts::folder(root, &m.name)?;
+            hosts::repo_command(&m.name, &dir, &format!("{guard}; mallee worktrees --json ."))
+        });
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let mut said = match request {
                 Ok((host, command)) => {
-                    let started = std::time::Instant::now();
-                    let mut result = machine(&m.name, &m.ssh, hosts::request(&host, &command));
-                    if result.answers == Some(true) {
-                        let now = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_secs();
-                        result.latency_ms = Some(started.elapsed().as_millis() as u64);
-                        result.last_seen = Some(now);
-                        hosts::record_seen(&m.name, now);
-                    } else if result.answers == Some(false) {
-                        result.last_seen = hosts::last_seen(&m.name);
+                    let mut said = machine(&m.name, &m.ssh, hosts::request(&host, &command));
+                    if said.answers == Some(true) {
+                        // Connected now: timed on its own, without the git the list took there.
+                        let started = std::time::Instant::now();
+                        said.latency_ms = hosts::request(&host, "true").ok().map(|_| started.elapsed().as_millis() as u64);
+                        hosts::record_seen(&m.name, crate::session::now().max(0) as u64);
                     }
-                    result
+                    said
                 }
-                Err(detail) => places::Machine {
-                    name: m.name.clone(),
-                    ssh: m.ssh,
-                    detail,
-                    last_seen: hosts::last_seen(&m.name),
-                    ..Default::default()
-                },
-            })
-        })
-        .collect();
-    asks.into_iter().filter_map(|a| a.join().ok()).collect()
+                Err(detail) => places::Machine { name: m.name, ssh: m.ssh, detail, ..Default::default() },
+            };
+            said.last_seen = hosts::last_seen(&said.name);
+            let _ = tx.send((i, said));
+        });
+    }
+    drop(tx);
+    for (i, m) in rx { say(i, m); }
 }
 
 /// The version of `mallee connect`'s stream. A mallee that reads another number says so rather than
@@ -553,6 +553,7 @@ fn follow(root: &str, name: &str, woken: std::sync::mpsc::Receiver<()>, tell: im
                 Ok(None) => {}
                 Ok(Some(ws)) => {
                     wait = Duration::from_secs(5);
+                    hosts::record_seen(name, crate::session::now().max(0) as u64);
                     if !tell(&|m| heard(m, ws.clone())) { let _ = child.kill(); let _ = child.wait(); return; }
                 }
             }
@@ -589,9 +590,7 @@ fn heard(m: &mut places::Machine, ws: Vec<places::Worktree>) {
     m.answers = Some(true);
     m.detail = if ws.is_empty() { "this repository is not there".into() } else { String::new() };
     m.worktrees = ws.into_iter().map(|w| places::Worktree { machine: m.name.clone(), ..w }).collect();
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
-    m.last_seen = Some(now);
-    hosts::record_seen(&m.name, now);
+    m.last_seen = Some(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs());
 }
 
 /// A machine as its stream left it when it ended: why (a line it said that mallee does not read, else

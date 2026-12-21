@@ -91,38 +91,6 @@ pub struct WorktreeSpec {
     pub say: String,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn destination_path_uses_place_or_branch_and_from_branches_lists_base_then_checkouts() {
-        assert_eq!(destination_path("/src/mallee", "fix/login", None), "/src/mallee.fix-login");
-        assert_eq!(destination_path("/src/mallee", "fix/login", Some("bondi")), "/src/mallee.bondi");
-        assert_eq!(destination_path("/src/mallee", "", None), "/src/mallee.<branch>");
-
-        let dir = tempfile::tempdir().unwrap();
-        let main = dir.path().join("app");
-        let feat = dir.path().join("app.feat");
-        fs::create_dir(&main).unwrap();
-        let git = |at: &Path, args: &[&str]| {
-            let out = Command::new("git")
-                .current_dir(at)
-                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        };
-        git(&main, &["init", "-qb", "main"]);
-        git(&main, &["commit", "-q", "--allow-empty", "-m", "start"]);
-        git(&main, &["worktree", "add", "-qb", "feat", feat.to_str().unwrap()]);
-        let ctx = new_worktree_context(&feat).unwrap();
-        assert_eq!(ctx.from, vec!["main", "feat"]);
-        assert_eq!(ctx.current_from, Some(1));
-    }
-}
-
 /// Mallee chooses the folder. Repo::create claims that exact name under the registry lock.
 pub fn next_place(repo: &Repo) -> Result<Option<String>, String> {
     #[derive(serde::Deserialize)]
@@ -196,4 +164,36 @@ pub fn set_prefix(dir: &Path, prefix: &str) -> Result<(), String> {
     })();
     if result.is_err() { let _ = fs::remove_file(lock); }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn destination_path_uses_place_or_branch_and_from_branches_lists_base_then_checkouts() {
+        assert_eq!(destination_path("/src/mallee", "fix/login", None), "/src/mallee.fix-login");
+        assert_eq!(destination_path("/src/mallee", "fix/login", Some("bondi")), "/src/mallee.bondi");
+        assert_eq!(destination_path("/src/mallee", "", None), "/src/mallee.<branch>");
+
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("app");
+        let feat = dir.path().join("app.feat");
+        fs::create_dir(&main).unwrap();
+        let git = |at: &Path, args: &[&str]| {
+            let out = Command::new("git")
+                .current_dir(at)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&main, &["init", "-qb", "main"]);
+        git(&main, &["commit", "-q", "--allow-empty", "-m", "start"]);
+        git(&main, &["worktree", "add", "-qb", "feat", feat.to_str().unwrap()]);
+        let ctx = new_worktree_context(&feat).unwrap();
+        assert_eq!(ctx.from, vec!["main", "feat"]);
+        assert_eq!(ctx.current_from, Some(1));
+    }
 }
