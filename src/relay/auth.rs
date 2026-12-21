@@ -119,10 +119,13 @@ pub(super) fn handle(db: &mut Connection, pending: &mut Option<Pending>, request
                 return Ok(Reply::Limited);
             }
             let verifier = hash(&password)?;
+            let tomb = super::ops::tombstone_digest("account", "", &name);
             let added = db
                 .execute(
-                    "INSERT INTO accounts VALUES (?1,?2,?3) ON CONFLICT(name) DO NOTHING",
-                    params![crate::hex(&random::<16>()?), name, verifier],
+                    "INSERT INTO accounts(id,name,password_hash)
+                     SELECT ?1,?2,?3 WHERE NOT EXISTS(SELECT 1 FROM tombstones WHERE digest=?4)
+                     ON CONFLICT(name) DO NOTHING",
+                    params![crate::hex(&random::<16>()?), name, verifier, tomb],
                 )
                 .map_err(sql)?;
             Ok(if added == 1 { Reply::Registered } else { Reply::Unauthorized })
@@ -146,6 +149,10 @@ pub(super) fn handle(db: &mut Connection, pending: &mut Option<Pending>, request
                 hash(&password)?;
                 return Ok(Reply::Unauthorized);
             };
+            if verifier.starts_with('!') {
+                hash(&password)?;
+                return Ok(Reply::Unauthorized);
+            }
             let phc = PasswordHash::new(&verifier).map_err(|_| "invalid stored password hash")?;
             if Argon2::default().verify_password(password.as_bytes(), &phc).is_err() {
                 return Ok(Reply::Unauthorized);

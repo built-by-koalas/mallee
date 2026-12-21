@@ -261,9 +261,19 @@ pub(super) fn handle(db: &mut Connection, binding: &auth::Binding, request: Comm
         let Some(role) = role else { return Ok(Reply::Forbidden) };
         return list(&tx, &org, account, role, command, offset, restricted);
     }
+    if !matches!(command, Action::Create {})
+        && tx.query_row("SELECT EXISTS(SELECT 1 FROM archived_orgs WHERE org=?1)", [&org], |r| r.get::<_, bool>(0))?
+    {
+        return Ok(Reply::Forbidden);
+    }
     let changed = match command {
         Action::Create {} => {
-            if tx.execute("INSERT INTO organizations VALUES (?1) ON CONFLICT DO NOTHING", [&org])? == 0 {
+            let tomb = super::ops::tombstone_digest("org", "", &org);
+            if tx.execute(
+                "INSERT INTO organizations(name) SELECT ?1 WHERE NOT EXISTS(SELECT 1 FROM tombstones WHERE digest=?2) ON CONFLICT DO NOTHING",
+                params![org, tomb],
+            )? == 0
+            {
                 return Ok(Reply::Conflict);
             }
             tx.execute("INSERT INTO members VALUES (?1,?2,'owner')", params![org, account])?;
@@ -390,10 +400,13 @@ fn change(
     command: &Action,
 ) -> rusqlite::Result<usize> {
     if let Action::ThreadCreate { thread } = command {
+        let tomb = super::ops::tombstone_digest("thread", org, thread);
         if !auth::name_ok(thread)
             || db.execute(
-                "INSERT INTO threads(org,name,creator) VALUES (?1,?2,?3) ON CONFLICT DO NOTHING",
-                [org, thread, actor],
+                "INSERT INTO threads(org,name,creator)
+                 SELECT ?1,?2,?3 WHERE NOT EXISTS(SELECT 1 FROM tombstones WHERE digest=?4)
+                 ON CONFLICT DO NOTHING",
+                params![org, thread, actor, tomb],
             )? == 0
         {
             return Ok(0);
