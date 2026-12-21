@@ -320,6 +320,9 @@ mod device;
 #[path = "relay/login.rs"]
 mod login;
 
+#[path = "relay/ui.rs"]
+mod ui;
+
 #[test]
 fn an_empty_data_home_falls_back_to_the_private_home_store() {
     let dir = tempfile::tempdir().unwrap();

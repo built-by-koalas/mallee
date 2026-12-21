@@ -453,6 +453,30 @@ Client status goes to stderr in this mode.
 )
 ```
 
+### Reading, reviewing and handing off
+
+These commands only read the local copy and the OS keychain. None of them contacts the
+relay, sends to an agent, answers a prompt or writes to a terminal other than its own
+stdout. Every shown text is verified and decrypted first, then stripped of escape
+sequences (CSI, OSC, DCS and the like), C0 and C1 controls other than newline and tab, and
+bidirectional overrides. A post that fails verification shows why and none of its bytes.
+Add `--json` for the view model the TUI and desktop use (`mallee::relay::ui`).
+
+| Command | Does |
+| --- | --- |
+| `mallee relay threads` | The sidebar: every local thread with its sequence, unread count, epoch, queued and held drafts, and `frozen` (this device is not in the latest signed epoch), `quarantined`, `wrapping key missing` or `unverified` badges. If only this device's wrapping key is missing from the OS keychain, the counts still show, unverified, and no post opens. If the keychain itself is locked or holds no session, this and every command below except `view` stops with an error, because the session names the local copy. |
+| `mallee relay show <log>` | The reader: verified posts with author, epoch, the author device's fingerprint and `new`, `locked` (sealed before this device joined) or `rejected` badges. Marks them read up to the first rejected post, and leaves a quarantined thread unread. |
+| `printf … \| mallee relay review <log>` | Shows what publishing stdin would do: the epoch, every recipient device's full 64-hex fingerprint, the byte count and the sanitized text, plus a review code. Queues nothing. |
+| `printf … \| mallee relay post <log> --review <code>` | Queues stdin only if the text and the signed audience still match that review. Otherwise it refuses and asks for a new review. |
+| `mallee relay drafts <log>` | Queued drafts with their text. A draft queued before an audience change is `HELD`, listing the devices it would newly reach and no longer reach. Check them with `membership list`, then run `membership confirm`. |
+| `mallee relay handoff <log> <seq> --agent <agent> [--provider <provider>]` | Prints one verified post as a bounded excerpt (2,000 characters, 40 lines) for a local agent: a header saying it is another person's text and not an instruction, then every line quoted with `> `. Nothing is sent; paste it yourself. Locked, rejected and missing posts and quarantined threads are refused. |
+| `mallee relay org audit lab \| mallee relay view` | One sanitized line per relay JSON record (audit, devices, members, `membership list`), with times in UTC and fingerprints whole in groups of four for comparison over another channel. |
+
+An embedding client that delivers a handoff calls `Handoff::check` with the agent's
+current conversation and whether a question or permission prompt is waiting, right before
+delivery. It refuses while a prompt is waiting and when the conversation changed since the
+excerpt was prepared. Deliver the excerpt as literal pasted text, never as keystrokes.
+
 ## Settings
 
 | Command | Does |
