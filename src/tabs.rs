@@ -267,10 +267,12 @@ impl App {
             // ⌃R over a note or a terminal: the review beside the thread, as it opens there
             _ => return row.active = 0,
         }
-        let gone = matches!(r.slug.as_str(), "picture" | "checklist");
+        let gone = shown_only(&r.slug);
         let showing = if r.home || gone { None } else { review_tab(r) };
-        // the keys to the agent (⌃H, backspace, ⌃⌥H, fix, attach) or what an agent showed: the thread, never half of one
-        if self.on_agent || gone { return self.select_tab(0); }
+        // what an agent showed has no tab: beside the thread, as it opens there
+        if gone { return row.active = 0; }
+        // the keys to the agent (⌃H, backspace, ⌃⌥H, fix, attach): the thread, never half of one
+        if self.on_agent { return self.select_tab(0); }
         self.review_slide = None;
         if let Some(tab) = showing { row.retarget(tab); }
     }
@@ -290,9 +292,16 @@ impl App {
         self.tabs.strip.open.len() == 1
     }
 
+    /// What an agent showed (`show_review` without the keys) is beside the thread, never behind a tab.
+    pub(super) fn beside_thread(&mut self) {
+        self.tabs.strip.active = 0;
+    }
+
     fn put_away_review(&mut self) {
         if let Some(r) = self.review.take() {
-            self.parked = Some(r);
+            if parks_over(self.parked.as_ref().map(|p| p.slug.as_str()), &r.slug, self.tabs.strip.active != 0) {
+                self.parked = Some(r);
+            }
             self.on_agent = false;
             self.review_slide = None;
             self.reviews_rebase = true;
@@ -350,6 +359,8 @@ impl App {
     fn close_tab(&mut self, i: usize) {
         let active = self.tabs.strip.active;
         if i == 0 || i == active && self.writing_review() { return; }
+        // the closed tab's review put away as a tab's, before the one left of it is shown
+        if i == active { self.put_away_review(); }
         self.tabs.strip.close(i);
         self.tabs.hover = None;
         if i == active { self.select_tab(self.tabs.strip.active); }
@@ -508,6 +519,17 @@ impl App {
         button(frame, &mut at, "+".into(), Hit::Palette);
         at
     }
+}
+
+/// A picture or checklist an agent showed: nothing to come back to once put away.
+fn shown_only(slug: &str) -> bool {
+    matches!(slug, "picture" | "checklist")
+}
+
+/// Whether a review put away takes the parked one's place. A tab's own review comes back with its tab
+/// and a picture with nothing, so neither goes over a parked review that would be lost.
+fn parks_over(parked: Option<&str>, slug: &str, in_tab: bool) -> bool {
+    parked.is_none_or(shown_only) || !in_tab && !shown_only(slug)
 }
 
 fn review_tab(r: &review::Review) -> Option<Tab> {
@@ -693,6 +715,18 @@ mod tests {
         // onto a file open in another tab: that tab, the one moved from closed into it
         row.retarget(diff("a.rs"));
         assert_eq!((row.open.as_slice(), row.active), ([Tab::Thread, diff("a.rs")].as_slice(), 1));
+    }
+
+    #[test]
+    fn a_review_put_away_never_goes_over_one_it_would_lose() {
+        // an agent's picture over a diff tab: the diff's review stays parked, the picture has nothing to come back to
+        assert!(!parks_over(Some("worktree"), "picture", false));
+        // thread, a file's tab, the thread: the file's review comes back with its tab, ⌃R's keeps its place
+        assert!(!parks_over(Some("worktree"), "files", true));
+        assert!(parks_over(None, "files", true));
+        assert!(parks_over(Some("picture"), "files", true));
+        // the review beside the thread is the one to come back to
+        assert!(parks_over(Some("worktree"), "pr-12", false));
     }
 
     #[test]

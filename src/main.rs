@@ -2985,6 +2985,7 @@ impl App {
         self.review = Some(r);
         self.on_agent = !keys;
         self.review_slide = Some((Instant::now(), true));
+        if !keys { self.beside_thread(); }
         self.sync_review_tab();
         self.session.dirty = true;
     }
