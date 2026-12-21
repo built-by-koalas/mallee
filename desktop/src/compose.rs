@@ -63,6 +63,13 @@ impl Compose {
         }
     }
 
+    /// Who a message from here reaches, as "claude on fedora".
+    pub fn recipient(&self) -> String {
+        let machine = self.pane.as_ref().map_or("", |p| p.machine.as_str());
+        let machine = if machine.is_empty() { crate::bars::this_host() } else { machine };
+        format!("{} on {machine}", self.head.agent)
+    }
+
     pub fn asking(&self) -> bool {
         self.open.is_some()
     }
@@ -305,7 +312,21 @@ impl ThreadView {
             }
             Action::Say(text.clone())
         };
+        if matches!(action, Action::Say(_)) {
+            self.compose.draft = Input::default();
+        }
         self.dispatch(action, cx);
+    }
+
+    /// Words written elsewhere (a review's reply) sent to this thread's agent, as the composer sends its own.
+    /// False while it can take none: it is sending, asking, waiting or replaced.
+    pub(crate) fn say(&mut self, text: String, cx: &mut Context<Self>) -> bool {
+        let c = &self.compose;
+        if c.replaced || c.sending || c.awaiting_advance.is_some() || c.asking() || c.state == State::Waiting {
+            return false;
+        }
+        self.dispatch(Action::Say(text), cx);
+        true
     }
 
     fn dispatch(&mut self, action: Action, cx: &mut Context<Self>) {
@@ -321,7 +342,6 @@ impl ThreadView {
             let words = gpui::SharedString::from(text.clone());
             self.compose.pending.push(words.clone());
             sent = Some(words);
-            self.compose.draft = Input::default();
             if pane.is_none() {
                 self.notice(format!("Taking it up with {}…", head.agent), cx);
             }
