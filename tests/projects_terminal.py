@@ -2462,15 +2462,21 @@ mallee run web -- python3 server.py >result 2>&1 && touch started
     t.expect("web · job · running")
     probe()
     # s in the job's tab stops this run of it (its id passed), and a run that replaced it is refused that id
-    run = json.loads(subprocess.run([BIN, "jobs", "--json"], cwd=repo, env=environment(home), check=True, capture_output=True, text=True).stdout)[0]["run"]["id"]
+    run = json.loads(subprocess.run([BIN, "jobs", "--json"], cwd=repo, env=environment(home), check=True, capture_output=True, text=True).stdout)[0]["id"]
     t.keys("s")
     t.expect("KeyboardInterrupt")
     subprocess.run([BIN, "run", "web", "--", "sleep", "30"], cwd=repo, env=environment(home), check=True, capture_output=True)
     replaced = subprocess.run([BIN, "jobs", "--run-id", run, "stop", "web"], cwd=repo, env=environment(home), capture_output=True, text=True)
     assert replaced.returncode != 0 and "was replaced" in replaced.stderr, replaced
-    t.keys("Escape", "C-z", "j")
+    t.keys("q")
+    t.expect("More ▾", absent="This job was cleared")
+    t.keys("C-z")
+    t.expect("Projects & tools")
+    t.keys("j")
     t.expect("web running")
-    t.keys("Escape", "C-z")
+    t.keys("Escape")
+    t.expect("More ▾", absent="Jobs · mallee run")
+    t.keys("C-z")
     t.click("Review changes")
     t.expect("working tree")
     print(f"PASS  managed server survives {name} and TUI exit, live preview, attach, detach, stop")
