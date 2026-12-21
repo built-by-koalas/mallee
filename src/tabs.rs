@@ -57,6 +57,18 @@ impl Strip {
         if i <= self.active { self.active -= 1; }
     }
 
+    /// The active tab now shows `tab`: where it is open already, that one, the active one closed into it.
+    fn retarget(&mut self, tab: Tab) {
+        match self.open.iter().position(|t| *t == tab) {
+            Some(j) if j == self.active => {}
+            Some(j) => {
+                self.open.remove(self.active);
+                self.active = if j > self.active { j - 1 } else { j };
+            }
+            None => self.open[self.active] = tab,
+        }
+    }
+
     fn step(&self, by: isize) -> usize {
         (self.active as isize + by).rem_euclid(self.open.len() as isize) as usize
     }
@@ -234,7 +246,8 @@ impl App {
         let next = self.tabs.others.remove(&self.tabs.thread);
         // The first transcript names the pane we were already looking at.
         if next.is_none() && (matches!(&old, Thread::Pane(p) if *p == self.session.pane())
-            || old == Thread::New && self.session.sent.is_some()) { return; }
+            // started from the home: retarget clears `sent`, the words wait in `first` or `pending`
+            || old == Thread::New && (self.session.sent.is_some() || self.session.first.is_some() || self.session.pending.is_some())) { return; }
         let mut next = next.unwrap_or_default();
         std::mem::swap(&mut self.tabs.strip, &mut next.strip);
         std::mem::swap(&mut self.review, &mut next.review);
@@ -247,19 +260,30 @@ impl App {
         self.review_slide = None;
     }
 
+    /// The review beside the thread (⌃R) has no tab of its own. A file or diff tab follows the file its
+    /// review shows, in place: moving through the tree never adds a tab (Enter does, `review_entered`).
     pub(super) fn sync_review_tab(&mut self) {
         let Some(r) = &self.review else { return };
         let row = &mut self.tabs.strip;
-        if r.home || matches!(r.slug.as_str(), "picture" | "checklist") {
-            row.active = 0;
-            return;
+        match row.open[row.active] {
+            Tab::Thread => return,
+            Tab::File(_) | Tab::Diff { .. } => {}
+            // ⌃R over a note or a terminal: the review beside the thread, as it opens there
+            _ => return row.active = 0,
         }
-        let Some(f) = r.files.get(r.file) else { return };
-        let tab = if r.browse { Tab::File(f.path.clone()) }
-            else { Tab::Diff { path: f.path.clone(), slug: r.slug.clone() } };
-        let i = row.open(tab);
-        row.active = if self.on_agent { 0 } else { i };
-        if !self.on_agent { self.review_slide = None; }
+        let gone = matches!(r.slug.as_str(), "picture" | "checklist");
+        let showing = if r.home || gone { None } else { review_tab(r) };
+        // the keys to the agent (⌃H, backspace, ⌃⌥H, fix, attach) or what an agent showed: the thread, never half of one
+        if self.on_agent || gone { return self.select_tab(0); }
+        self.review_slide = None;
+        if let Some(tab) = showing { row.retarget(tab); }
+    }
+
+    /// Enter on a file in the review's tree (it went from the files to the diff): that file in a tab.
+    pub(super) fn review_entered(&mut self) {
+        let Some(r) = self.review.as_ref().filter(|r| r.side == review::Side::Diff && !r.home) else { return };
+        let Some(tab) = review_tab(r) else { return };
+        if self.tabs.strip.open[self.tabs.strip.active] != tab { self.show_tab(tab); }
     }
 
     pub(super) fn split_review(&self) -> bool {
@@ -417,12 +441,34 @@ impl App {
         } else { None }
     }
 
-    pub(super) fn tab_line(&self, frame: &mut Frame, x: u16, width: u16) {
-        let width = self.checkout_label(frame, x, width);
-        let row = &self.tabs.strip;
+    fn labels(&self) -> Vec<Label> {
         let title = self.active_title().unwrap_or(if self.is_koala() { "koala" } else { "New thread" });
         let state = self.thread_state();
-        let labels: Vec<_> = row.open.iter().map(|t| self.tabs.label(t, title, &self.session.agent, state.clone())).collect();
+        let mut labels: Vec<_> = self.tabs.strip.open.iter().map(|t| self.tabs.label(t, title, &self.session.agent, state.clone())).collect();
+        // a sub's chat: whose sub it is where both names fit (as the title row had it), and the machine
+        // it runs on when not this one
+        if let Some(t) = self.current_sub() {
+            let parent = &self.session.tabs[0].name;
+            if self.cols as usize >= parent.len() + t.name.len() + 32 {
+                labels[0].prefix.push(Span::styled(format!("{parent} ›"), DIM));
+            }
+            if t.place.starts_with('@') {
+                labels[0].detail = Some(format!(" {}{}", t.place, labels[0].detail.take().unwrap_or_default()));
+            }
+        }
+        labels
+    }
+
+    /// How wide the tabs and their + are when nothing is cut.
+    pub(super) fn tabs_width(&self) -> u16 {
+        self.labels().iter().enumerate().map(|(i, l)| l.width(i == 0)).sum::<usize>() as u16 + 2
+    }
+
+    /// The tabs from `x`; where they end, for what the title row says after them.
+    pub(super) fn tab_line(&self, frame: &mut Frame, x: u16, width: u16) -> u16 {
+        let width = self.checkout_label(frame, x, width);
+        let row = &self.tabs.strip;
+        let labels = self.labels();
         let widths: Vec<_> = labels.iter().enumerate().map(|(i, l)| l.width(i == 0)).collect();
         let plan = layout(width as usize, &widths, row.active);
         let end = x + width;
@@ -446,9 +492,6 @@ impl App {
             let room = area.width.saturating_sub(if i > 0 && area.width >= 3 { 2 } else { 0 });
             if i == 0 && active && !self.split_review() {
                 if self.session.recap.is_some() { self.hits.borrow_mut().push((area, Hit::Recap)); }
-                if let Some(mark) = label.prefix.first() {
-                    self.hits.borrow_mut().push((Rect::new(at, 0, (mark.width() as u16).min(area.width), 1), Hit::Mallee));
-                }
             } else {
                 self.hits.borrow_mut().push((area, Hit::Document(i)));
             }
@@ -458,12 +501,18 @@ impl App {
                 frame.render_widget(Span::styled("×", DIM), button);
                 self.hits.borrow_mut().push((button, Hit::CloseDocument(i)));
             }
-            at = area.right().saturating_add(1).min(end);
+            if area.width > 0 { at = area.right().saturating_add(1).min(end); }
         }
         let after = row.open.len() - plan.visible.end;
         if after > 0 { button(frame, &mut at, format!("{after} › "), Hit::Document(plan.visible.end)); }
         button(frame, &mut at, "+".into(), Hit::Palette);
+        at
     }
+}
+
+fn review_tab(r: &review::Review) -> Option<Tab> {
+    let f = r.files.get(r.file)?;
+    Some(if r.browse { Tab::File(f.path.clone()) } else { Tab::Diff { path: f.path.clone(), slug: r.slug.clone() } })
 }
 
 impl review::Review {
@@ -486,6 +535,8 @@ impl review::Review {
 impl Tabs {
     pub(super) fn clear_body(&mut self) { self.body = None; }
 
+    pub(super) fn body_width(&self) -> Option<u16> { self.body.map(|b| b.width) }
+
     pub(super) fn review_point(&self, m: MouseEvent, x: u16) -> Option<(u16, u16)> {
         match self.body {
             Some(area) => area.contains((m.column, m.row).into()).then(|| (m.column - area.x, m.row - area.y)),
@@ -501,7 +552,8 @@ impl App {
     }
 
     pub(super) fn tab_action_space(&self, width: u16) -> u16 {
-        if !self.only_thread() { return 0; }
+        // the branch and machine controls take what the tabs leave, never room they need
+        if !self.only_thread() { return (width / 2).min(width.saturating_sub(self.tabs_width())); }
         if self.opened_in.is_some() { return width.saturating_sub(76); }
         if self.host_socket.is_some() && self.canvas_on() && self.current_sub().is_none() {
             return width.saturating_sub(if self.active_title().is_some() { 42 } else { 18 });
@@ -627,6 +679,20 @@ mod tests {
         row.close(row.active);
         assert_eq!(row.open, [Tab::Thread]);
         assert_eq!(row.step(-1), 0);
+    }
+
+    #[test]
+    fn moving_through_the_tree_retargets_the_tab_and_never_adds_one() {
+        let diff = |p: &str| Tab::Diff { path: p.into(), slug: "worktree".into() };
+        let mut row = Strip::default();
+        row.open(diff("a.rs"));
+        row.active = row.open(diff("b.rs"));
+        for p in ["c.rs", "d.rs", "e.rs"] { row.retarget(diff(p)); }
+        assert_eq!(row.open, [Tab::Thread, diff("a.rs"), diff("e.rs")]);
+        assert_eq!(row.active, 2);
+        // onto a file open in another tab: that tab, the one moved from closed into it
+        row.retarget(diff("a.rs"));
+        assert_eq!((row.open.as_slice(), row.active), ([Tab::Thread, diff("a.rs")].as_slice(), 1));
     }
 
     #[test]

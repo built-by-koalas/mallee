@@ -148,7 +148,7 @@ const PANES: Defaults = &[
     ("next-tab", "Next tab", &[Char('n')]),
     ("last-tab", "Last tab", &[Char('l')]),
     ("rename-tab", "Rename tab", &[Char(',')]),
-    ("open-file", "Open file tab", &[Char('g')]),
+    ("browse-files", "Browse files", &[Char('g')]),
     ("previous-document", "Previous thread tab", &[Char('P')]),
     ("next-document", "Next thread tab", &[Char('N')]),
     ("close-document", "Close thread tab", &[Char('X')]),

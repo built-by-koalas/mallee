@@ -128,8 +128,6 @@ pub enum Hit {
     Mode,
     /// the mallee's line, saying a recap: opens it under the line, or folds it
     Recap,
-    /// the mallee's face: petted
-    Mallee,
     ModeRow(usize),
     /// an agent on the ribbon, and a model of the one in hand
     Agent(usize),
@@ -896,8 +894,6 @@ struct App {
     /// the plan's lines as drawn, and the one picked to comment on (with the plan's version)
     plan_lines: std::cell::RefCell<Vec<String>>,
     plan_line: Option<((u64, String), String)>,
-    /// when the mallee was last clicked: it is pleased a moment
-    pub(crate) petted: Option<Instant>,
     /// a wave, and what it says (hi as mallee opens, the agent that took the work over)
     pub(crate) wave: Option<(Instant, String)>,
     /// a handoff under way: the agent that starts waves once it runs
@@ -999,6 +995,7 @@ impl App {
 
     /// A note in the right panel, read by you: off home's new notes.
     fn open_note(&mut self, file: PathBuf) {
+        let mut tab = None;
         if let (Some(dir), Some(slug)) = (file.parent().map(Path::to_path_buf), file.file_stem()) {
             // a nested note's slug is its path under the notes folder: walk up to the one holding notes.db
             let mut root = dir.clone();
@@ -1007,12 +1004,15 @@ impl App {
             if let Ok(mut notes) = mallee::notes::Notes::open(&root)
                 && let Ok(Some(n)) = notes.read(&slug) {
                 let _ = notes.seen(&slug, n.version);
-                self.show_tab(tabs::Tab::Note { title: n.title, slug, mine: root == mallee::notes::global_dir() });
+                tab = Some(tabs::Tab::Note { title: n.title, slug, mine: root == mallee::notes::global_dir() });
             }
         }
         self.notes_new.retain(|(_, f)| *f != file);
         self.note_open = Some(file);
         self.plan_scroll.set(0);
+        // the right panel shows it where it fits; a tab only where it does not, so never both
+        let width = ratatui::crossterm::terminal::size().map_or(self.cols, |(w, _)| w);
+        if let Some(tab) = tab && !view::side_fits(self, width) { self.show_tab(tab); }
     }
 
     /// ⌃K's notes that say what is typed: a few files and a search of their database, as a key is pressed.
@@ -3891,7 +3891,7 @@ impl App {
             return links.iter().filter(|(label, _)| fits(label)).map(|(label, link)| Go::Link(label.clone(), link.clone())).collect();
         }
         let mut rows: Vec<Go> = COMMANDS.iter().filter(|(n, k)| fits(&format!("{n} {k} {}", self.keys.shown(k)))).map(|(n, k)| Go::Do(n, k)).collect();
-        self.tab_choices(&mut rows, &fits);
+        self.tab_choices(&mut rows, fits);
         if !self.session.home() {
             rows.extend(self.layout.buttons.iter().enumerate().filter(|(_, b)| fits(&b.label)).map(|(i, b)| Go::Button(b.label.clone(), i)));
         }
@@ -3918,7 +3918,7 @@ impl App {
             let shown: Vec<String> = rows.iter().filter_map(|r| if let Go::Thread(id) = r { Some(id.clone()) } else { None }).collect();
             rows.extend(self.found.iter().filter(|(_, _, id)| !shown.iter().any(|s| id.trim_start_matches("ses_").starts_with(s.trim_start_matches("ses_")))).map(|(l, cwd, id)| Go::Found(l.clone(), cwd.clone(), id.clone())));
             rows.extend(mallee::memory::listed().into_iter().filter(|(_, f)| fits(&f.fact)).map(|(_, f)| Go::Fact(format!("Memory · {}", f.fact), f.from)));
-            self.file_choices(&mut rows, &fits);
+            self.file_choices(&mut rows, fits);
         }
         for name in &self.reach {
             if fits(&format!("connect machine context {name}")) {
@@ -4000,7 +4000,7 @@ impl App {
             Go::Found(_, cwd, id) => self.open_checkout(cwd.into(), Some(id)),
             Go::Fact(fact, from) if from.is_empty() => self.session.note = fact,
             Go::Fact(_, from) => self.take_up(&from, false),
-            Go::File(path) => self.open_link(view::Link::File(path, 1)),
+            Go::File(path) => self.show_tab(tabs::Tab::File(path)),
             Go::Note(_, file) => self.open_note(file),
             Go::Document(_, tab) => self.show_tab(tab),
             Go::Do(name, _) => match name {
@@ -4434,7 +4434,8 @@ impl App {
             Edge::Files => if let Some(r) = &mut self.review {
                 // the review's width: the screen's past its start (cols is mallee's own beside it)
                 let screen = ratatui::crossterm::terminal::size().map_or(cols, |(w, _)| w);
-                let w = screen.saturating_sub(r.x.get());
+                // in a tab: the tab's body, which a sidebar either side narrows
+                let w = self.tabs.body_width().unwrap_or(screen.saturating_sub(r.x.get()));
                 r.tree_width = Some(w.saturating_sub(x.saturating_sub(r.x.get()) + 1).clamp(20, w.saturating_sub(50).max(20)));
             },
             Edge::Nav => {
@@ -4698,10 +4699,6 @@ impl App {
                 self.click_left(i, m.column.saturating_sub(target.map_or(0, |(area, _)| area.x)));
             }
             Some(Hit::Subs) => self.open_subs(),
-            Some(Hit::Mallee) => {
-                self.petted = Some(Instant::now());
-                self.session.dirty = true;
-            }
             Some(Hit::Dock(i)) => self.dock_to(i),
             Some(Hit::ModeRow(i)) => {
                 self.mode_pick = i;
@@ -4923,7 +4920,10 @@ impl App {
             self.leader = false;
             return;
         }
-        if self.overlay == Overlay::Palette { return self.overlay_key(key); }
+        // an overlay over a file or diff tab has the keys, not the review behind it
+        if self.overlay == Overlay::Palette || self.overlay != Overlay::None && self.review.is_some() && !self.split_review() {
+            return self.overlay_key(key);
+        }
         if self.document_input(key) { return; }
         // a thread not begun, nothing written: ⌥← ⌥→ the agent it starts with, as the dock over the card shows
         // ← → alone too: a terminal often sends ⌥← as a word's move, and with nothing written there is none
@@ -5022,7 +5022,9 @@ impl App {
             }
         }
         if let Some(r) = self.review.as_mut().filter(|_| !self.on_agent) {
+            let side = r.side;
             match r.key(key) {
+                review::Out::Stay if key.code == KeyCode::Enter && side == review::Side::Files => self.review_entered(),
                 review::Out::Stay => {}
                 review::Out::Pass => r.pick_reviewer(&self.session.agents),
                 review::Out::Split => {
@@ -6032,7 +6034,6 @@ fn run() -> Result<(), String> {
         plan_scroll: std::cell::Cell::new(0),
         plan_lines: Default::default(),
         plan_line: None,
-        petted: None,
         wave: Some((Instant::now(), "hi".into())),
         native_command: None,
         wave_next: false,

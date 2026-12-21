@@ -2703,7 +2703,7 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
         (vec![Span::styled(label, Style::new().fg(Color::Yellow))], vec![])
     } else if loading(app) && !app.session.note.starts_with("Draft ") {
         // what goes on while it works or starts: here, at the bottom, by the card (the mallee up top keeps its face)
-        let (_, says, c) = mallee(app);
+        let (_, says, c) = mood(app);
         let left = vec![Span::styled(format!("{}  {says}", spin()), Style::new().fg(c))];
         let right = if app.session.working() { vec![Span::raw(app.keys.hint("esc", "stop")).bold()] } else { vec![] };
         (left, right)
@@ -3715,17 +3715,6 @@ pub fn loading_screen(frame: &mut Frame, says: &str) {
     frame.render_widget(Paragraph::new(lines), Rect { y: area.y + top, height: area.height.saturating_sub(top).min(3), ..area });
 }
 
-/// What the mallee is doing, as design Y2 has it: its face, a word or two, their colour.
-/// Its face moves: it blinks at rest, its eyes go to the tool, its mouth while it writes.
-fn mallee(app: &App) -> (String, String, Color) {
-    let (face, says, c) = mood(app);
-    if app.petted.is_some_and(|p| p.elapsed().as_millis() < 1500) {
-        let ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
-        return (["ʕ♥ᴥ♥ʔ♡", "ʕ♥ᴥ♥ʔ ♡"][(ms / 250 % 2) as usize].into(), says, c);
-    }
-    (face, says, c)
-}
-
 /// The hour where you are (from the offset `date +%z` gives, asked once).
 fn local_hour() -> u64 {
     static OFFSET: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
@@ -4193,7 +4182,16 @@ fn title(app: &App, frame: &mut Frame, x: u16, w: u16, toolbar_y: u16) {
     } else if !app.session.branch.is_empty() {
         item(format!("{} ▾", app.session.branch), grey(), Hit::Leader('w'));
     }
-    app.tab_line(frame, x, edge.saturating_sub(x));
+    let end = app.tab_line(frame, x, edge.saturating_sub(x));
+    // its mood when it has something to say (a recap opens from it), after the tabs where there is room;
+    // while it works or starts that is said at the bottom
+    let (_, says, c) = mood(app);
+    if app.current_sub().is_none() && !(loading(app) && app.session.state.asks.is_none())
+        && !matches!(says.as_str(), "" | "at rest" | "hi") && edge >= end + 10 {
+        let w = edge - end - 2;
+        put(frame, end + 2, 0, w, Line::styled(format!("● {says}"), Style::new().fg(c)));
+        if app.session.recap.is_some() { hit(app, end + 2, 0, w, 1, Hit::Recap); }
+    }
     if bar(app, frame.area().height) == Bar::Top {
         toolbar_row(app, frame, x, toolbar_y, w);
     }
@@ -4579,7 +4577,7 @@ pub(super) fn workspace_popup(app: &App, frame: &mut Frame) {
             [(',', "Rename tab"), ('[', "Read thread")],
             [(':', "Commands"), ('w', "Worktrees")],
             [('P', "Prev thread tab"), ('N', "Next thread tab")],
-            [('g', "Open file tab"), ('X', "Close thread tab")],
+            [('g', "Browse files"), ('X', "Close thread tab")],
         ];
         for (i, pair) in pairs.iter().take((h - 2) as usize).enumerate() {
             for (j, &(key, label)) in pair.iter().enumerate() {
@@ -5822,7 +5820,7 @@ fn koala_home(app: &App, frame: &mut Frame, x: u16, w: u16, footer: u16, gap: u1
         let space = space - u16::from(space > 5);
         if space >= 4 { welcome(app, frame, x, first, w, space); }
     } else if bar(app, frame.area().height) == Bar::Top {
-        toolbar_row(app, frame, x, 0, w);
+        toolbar_row(app, frame, x, u16::from(!app.only_thread()), w);
     }
     overlays(app, frame, x, top, w, menu);
     status(app, frame, x, footer, w, menu);
