@@ -318,25 +318,27 @@ fn folder_of(p: &mux::Pane) -> String {
 /// agent's threads in its folder, begun since it started, that begins with its task and no other
 /// sub holds (not by time alone: one waiting to be trusted begins its thread late). Found again
 /// each time, not kept.
-fn place_sessions(subs: &mut [mux::Pane]) {
+pub fn place_sessions(subs: &mut [mux::Pane]) {
+    let mut folders: Vec<_> = subs.iter().filter(|p| p.agent_session.is_empty()).map(|p| p.folder().to_owned()).collect();
+    folders.sort();
+    folders.dedup();
+    if !folders.is_empty() {
+        place_sessions_with(subs, &readers::list_all(&folders));
+    }
+}
+
+/// Match against an existing timeline without starting another provider scan per sub.
+pub fn place_sessions_with(subs: &mut [mux::Pane], threads: &[readers::Conversation]) {
     let mut taken: Vec<String> = subs.iter().map(|p| p.agent_session.clone()).filter(|s| !s.is_empty()).collect();
-    let since = |p: &mux::Pane| tag(&p.id, "since").parse::<i64>().unwrap_or(0);
-    let born = |c: &crate::readers::Conversation| std::fs::metadata(&c.file).and_then(|m| m.created()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
-    let mut order: Vec<usize> = (0..subs.len()).filter(|i| subs[*i].agent_session.is_empty()).collect();
-    order.sort_by_key(|i| std::cmp::Reverse(since(&subs[*i])));
-    let threads: Vec<Vec<crate::readers::Conversation>> = order
-        .iter()
-        .map(|i| {
-            let p = &subs[*i];
-            let dir = if p.worktree.is_empty() { mux::cwd(&p.id) } else { p.worktree.clone() };
-            crate::readers::list_all(&[dir]).into_iter().filter(|c| c.agent == p.agent && born(c) >= since(p) - 5).collect()
-        })
-        .collect();
-    for (n, i) in order.iter().enumerate() {
-        let p = &mut subs[*i];
-        let task = &p.task;
-        let fits = |c: &crate::readers::Conversation| !task.is_empty() && !c.asked.is_empty() && (c.asked.starts_with(task) || task.starts_with(&c.asked));
-        if let Some(c) = threads[n].iter().filter(|c| !taken.contains(&c.id) && fits(c)).min_by_key(|c| born(c)) {
+    let born = |c: &readers::Conversation| std::fs::metadata(&c.file).and_then(|m| m.created()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+    let mut order: Vec<_> = subs.iter_mut().filter(|p| p.agent_session.is_empty()).collect();
+    order.sort_by_key(|p| std::cmp::Reverse(p.since));
+    for p in order {
+        if p.task.is_empty() { continue; }
+        let after = p.since.unwrap_or_default().saturating_sub(5);
+        let matches = threads.iter().filter(|c| c.agent == p.agent && std::path::Path::new(&c.cwd) == std::path::Path::new(p.folder())
+            && !taken.contains(&c.id) && !c.asked.is_empty() && (c.asked.starts_with(&p.task) || p.task.starts_with(&c.asked)));
+        if let Some((_, c)) = matches.map(|c| (born(c), c)).filter(|(at, _)| *at >= after).min_by_key(|(at, _)| *at) {
             taken.push(c.id.clone());
             p.agent_session = c.id.clone();
         }
@@ -921,6 +923,47 @@ fn permission(a: &Asks) -> bool {
     asks_leave || leave_options
 }
 
+/// Status in increasing order of urgency when a parent represents several agents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum State { Idle, Done, Working, Failed, Waiting }
+
+impl State {
+    pub(crate) fn hook(value: &str) -> Self {
+        match value {
+            "asks" => Self::Waiting,
+            "busy" => Self::Working,
+            "done" => Self::Done,
+            "failed" => Self::Failed,
+            _ => Self::Idle,
+        }
+    }
+}
+
+fn background_question(p: &mux::Pane, screen: &str) -> bool {
+    p.agent == "codex" && screen.lines().rev().take(12).any(|l| l.contains("⇧← to answer"))
+}
+
+fn screen_state(p: &mux::Pane, hook: &str, screen: &str, d: &crate::Detail) -> State {
+    if d.asks.is_some() || d.sign_in || background_question(p, screen) { return State::Waiting; }
+    let spinner = p.title.trim_start().starts_with(|c: char| ('\u{2800}'..='\u{28ff}').contains(&c));
+    match State::hook(hook) {
+        State::Idle if d.working || spinner => State::Working,
+        state => state,
+    }
+}
+
+/// Observe a pane without opening a background question or sending any input.
+pub fn state(p: &mux::Pane) -> State {
+    if !p.alive.unwrap_or_else(|| mux::alive(&p.id)) { return State::Failed; }
+    let hook = State::hook(&p.state);
+    if !p.stream.is_empty() {
+        return if crate::headless::pending(std::path::Path::new(&p.stream)).is_some() { State::Waiting } else { hook };
+    }
+    if hook != State::Idle { return hook; }
+    let screen = mux::capture(&p.id);
+    screen_state(p, &p.state, &screen, &crate::detail_of(&p.agent, &screen))
+}
+
 /// Where a sub is now, and its screen: its hooks say first (busy, asks, done), else its screen.
 fn phase(p: &mux::Pane) -> (Phase, String) {
     if !mux::alive(&p.id) {
@@ -934,12 +977,12 @@ fn phase(p: &mux::Pane) -> (Phase, String) {
         if let Some(q) = crate::headless::pending(std::path::Path::new(&stream)) {
             return (Phase::Asks(crate::headless::asks(&q), Some(q.id)), String::new());
         }
-        let busy = tag(&p.id, "state") == "busy";
+        let busy = State::hook(&tag(&p.id, "state")) == State::Working;
         return (if busy { Phase::Working(String::new()) } else { Phase::Resting }, String::new());
     }
     let mut screen = mux::capture(&p.id);
     // codex asks in the background until ⇧← opens its question
-    if p.agent == "codex" && screen.lines().rev().take(12).any(|l| l.contains("⇧← to answer")) {
+    if background_question(p, &screen) {
         let _ = mux::keys(&p.id, &["S-Left"]);
         std::thread::sleep(Duration::from_millis(300));
         screen = mux::capture(&p.id);
@@ -948,13 +991,7 @@ fn phase(p: &mux::Pane) -> (Phase, String) {
         return (Phase::Asks(a, None), screen);
     }
     let d = crate::detail_of(&p.agent, &screen);
-    let state = tag(&p.id, "state");
-    let spinner = p.title.trim_start().starts_with(|c: char| ('\u{2800}'..='\u{28ff}').contains(&c));
-    let working = match state.as_str() {
-        "busy" => true,
-        "" => d.working || spinner,
-        _ => false,
-    };
+    let working = screen_state(p, &tag(&p.id, "state"), &screen, &d) == State::Working;
     (if working { Phase::Working(d.doing) } else { Phase::Resting }, screen)
 }
 
@@ -1272,6 +1309,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_passive_status_rejects_stale_hooks_and_observes_background_questions() {
+        let mut pane = mux::Pane { alive: Some(false), state: "busy".into(), agent: "codex".into(), ..Default::default() };
+        assert_eq!(state(&pane), State::Failed);
+        pane.alive = Some(true);
+        assert_eq!(state(&pane), State::Working);
+        pane.state.clear();
+        assert_eq!(screen_state(&pane, "", "⇧← to answer", &Default::default()), State::Waiting);
+        pane.title = "⠇ running".into();
+        assert_eq!(screen_state(&pane, "", "", &Default::default()), State::Working);
+    }
+
+    #[test]
+    fn a_hookless_sub_uses_an_unclaimed_thread_in_its_checkout() {
+        let mut subs = [
+            mux::Pane { agent_session: "claimed".into(), ..Default::default() },
+            mux::Pane { agent: "agy".into(), cwd: "/app".into(), worktree: "/app.fix/".into(), task: "Check".into(), ..Default::default() },
+        ];
+        let thread = |id: &str, cwd: &str| readers::Conversation {
+            id: id.into(), agent: "agy", cwd: cwd.into(), asked: "Check this".into(), ..Default::default()
+        };
+        place_sessions_with(&mut subs, &[thread("wrong", "/app"), thread("claimed", "/app.fix"), thread("right", "/app.fix")]);
+        assert_eq!(subs[1].agent_session, "right");
+    }
+
+    #[test]
     fn remote_task_is_one_literal_agent_argument() {
         let tmp = tempfile::tempdir().unwrap();
         let cwd = tmp.path().join("agent's worktree");
@@ -1296,6 +1358,8 @@ mod tests {
                 {"question":"How many?", "options":[{"label":"One"},{"label":"Two"}]}
             ]}}});
         std::fs::write(dir.join("out.jsonl"), ask.to_string()).unwrap();
+        let pane = mux::Pane { alive: Some(true), state: "busy".into(), stream: dir.to_string_lossy().into_owned(), ..Default::default() };
+        assert_eq!(state(&pane), State::Waiting);
         let next = || crate::headless::asks(&crate::headless::pending(dir).unwrap());
         let first = next();
         assert!(answer_stream(dir, "old", &first, asks::Reply::Choices(vec![1])).is_err());
@@ -1305,6 +1369,7 @@ mod tests {
         let got: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("in.jsonl")).unwrap()).unwrap();
         assert_eq!(got["response"]["response"]["updatedInput"]["answers"], serde_json::json!({"Which?":"Here, There", "How many?":"2 more"}));
         assert!(crate::headless::pending(dir).is_none());
+        assert_eq!(state(&pane), State::Working);
     }
 
     #[test]

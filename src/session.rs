@@ -327,9 +327,9 @@ pub fn head(c: Conversation, panes: &[mux::Pane]) -> ConversationHead {
         agent: c.agent.into(),
         cwd: c.cwd.clone(),
         running: pane.is_some(),
-        activity: match pane.map(|p| p.state.as_str()) {
-            Some("asks") => "ask",
-            Some("busy") => "run",
+        activity: match pane.map(|p| sub::State::hook(&p.state)) {
+            Some(sub::State::Waiting) => "ask",
+            Some(sub::State::Working) => "run",
             Some(_) => "open",
             None => "",
         },
@@ -565,16 +565,24 @@ fn recent(threads: Vec<Conversation>) -> impl Iterator<Item = Conversation> {
     })
 }
 
-fn list_heads(threads: Vec<Conversation>, mut panes: Vec<mux::Pane>) -> Vec<ConversationHead> {
+/// Match the timeline to one snapshot of agent panes, keeping the latest threads per checkout.
+pub fn list_heads(threads: Vec<Conversation>, mut panes: Vec<mux::Pane>) -> Vec<ConversationHead> {
     link_terminals(&mut panes, &threads);
     recent(threads).map(|c| head(c, &panes)).collect()
 }
 
-fn project_sources(root: &str) -> (Vec<String>, Vec<mux::Pane>) {
+/// Folders included in the project timeline, also used to read several projects in one pass.
+pub fn project_roots(root: &str) -> Vec<String> {
     let trees = mallee_branches::Repo::open(Path::new(root)).and_then(|r| r.worktrees()).unwrap_or_default();
     let roots: Vec<_> = trees.into_iter().map(|w| w.path.to_string_lossy().into_owned())
         .filter(|p| !p.contains("/.claude/worktrees/")).collect();
-    if roots.len() < 2 { (vec![root.to_string()], mux::panes(root)) } else { (roots, mux::all_panes()) }
+    if roots.len() < 2 { vec![root.to_string()] } else { roots }
+}
+
+fn project_sources(root: &str) -> (Vec<String>, Vec<mux::Pane>) {
+    let roots = project_roots(root);
+    let panes = if roots.len() == 1 { mux::panes(root) } else { mux::all_panes() };
+    (roots, panes)
 }
 
 pub fn project_heads(root: &str) -> Vec<ConversationHead> {
@@ -582,14 +590,18 @@ pub fn project_heads(root: &str) -> Vec<ConversationHead> {
     list_heads(readers::list_all(&roots), panes)
 }
 
-// A slow provider must not hold back threads from the others. Keep its last snapshot
-// during refresh, with at most one outstanding read per provider.
 fn watch_heads(root: &str, tx: &Sender<Msg>) {
+    watch_histories(|| project_sources(root), |panes, all| tx.send(Msg::Heads(list_heads(all, panes.clone()))).is_ok());
+}
+
+/// Publish fast providers first, keeping each provider's last result while a read is pending.
+/// Take the caller's pane and project snapshot once per refresh. Returning false ends the watch.
+pub fn watch_histories<S>(mut sources: impl FnMut() -> (Vec<String>, S), mut publish: impl FnMut(&S, Vec<Conversation>) -> bool) {
     let (send, results) = std::sync::mpsc::channel();
     let mut pending = HashSet::new();
     let mut latest = BTreeMap::new();
     loop {
-        let (roots, panes) = project_sources(root);
+        let (roots, snapshot) = sources();
         let next = Instant::now() + Duration::from_secs(10);
         for (i, &agent) in readers::AGENTS.iter().enumerate() {
             if !pending.insert(i) { continue; }
@@ -613,7 +625,7 @@ fn watch_heads(root: &str, tx: &Sender<Msg>) {
             if changed {
                 let mut all: Vec<_> = latest.values().flatten().filter(|c| roots.contains(&c.cwd)).cloned().collect();
                 all.sort_by(|a, b| b.active.cmp(&a.active));
-                if tx.send(Msg::Heads(list_heads(all, panes.clone()))).is_err() { return; }
+                if !publish(&snapshot, all) { return; }
                 changed = false;
             }
         }

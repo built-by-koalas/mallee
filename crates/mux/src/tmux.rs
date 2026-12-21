@@ -129,7 +129,7 @@ pub fn swap(a: &str, b: &str) -> Result<(), String> {
 
 /// Every pane of every session, with the labels `keys` read.
 pub fn panes(keys: &[&str]) -> Result<Vec<crate::Pane>, String> {
-    const FIELDS: [&str; 7] = ["#{pane_id}", "#{session_name}", "#{window_index}", "#{pane_pid}", "#{window_active}#{session_attached}", "#{pane_title}", "#{window_name}"];
+    const FIELDS: [&str; 9] = ["#{pane_id}", "#{session_name}", "#{window_index}", "#{pane_pid}", "#{window_active}#{session_attached}", "#{pane_title}", "#{window_name}", "#{pane_current_path}", "#{pane_dead}"];
     let fmt = FIELDS.iter().map(|f| f.to_string()).chain(keys.iter().map(|k| format!("#{{@{k}}}"))).collect::<Vec<_>>().join("\t");
     let out = listed(&["list-panes", "-a", "-F", &fmt])?;
     Ok(out
@@ -145,6 +145,8 @@ pub fn panes(keys: &[&str]) -> Result<Vec<crate::Pane>, String> {
                 watched: f[4] == "11",
                 title: f[5].into(),
                 name: f[6].into(),
+                cwd: f[7].into(),
+                alive: match f[8] { "0" => Some(true), "1" => Some(false), _ => None },
                 labels: keys.iter().zip(&f[FIELDS.len()..]).map(|(k, v)| (k.to_string(), v.to_string())).collect(),
             })
         })

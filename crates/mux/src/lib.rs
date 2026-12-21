@@ -54,6 +54,9 @@ pub struct Pane {
     /// its window's number, 0 where there are none
     pub window: u64,
     pub pid: u32,
+    /// Current directory and process liveness when included in the pane listing.
+    pub cwd: String,
+    pub alive: Option<bool>,
     /// its window's name, "" where there are none
     pub name: String,
     pub title: String,

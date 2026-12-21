@@ -140,6 +140,8 @@ pub fn panes(keys: &[&str]) -> Result<Vec<crate::Pane>, String> {
             place: String::new(),
             window: w["tab_index"].as_u64().unwrap_or(0),
             pid: w["pid"].as_u64().unwrap_or(0) as u32,
+            cwd: s(&w["cwd"]),
+            alive: None,
             name: s(&w["tab_title"]),
             title: s(&w["title"]),
             watched: w["is_focused"] == true,

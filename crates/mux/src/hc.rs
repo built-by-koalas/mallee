@@ -86,6 +86,8 @@ pub fn panes(only: Option<(&str, &str)>, keys: &[&str]) -> Result<Vec<crate::Pan
         .map(|v| crate::Pane {
             id: v["address"].as_str().unwrap_or_default().into(),
             pid: v["pid"].as_u64().unwrap_or(0) as u32,
+            cwd: v["foreground"]["cwd"].as_str().or(v["cwd"].as_str()).unwrap_or_default().into(),
+            alive: v["state"].as_str().map(|s| s == "live"),
             name: v["name"].as_str().unwrap_or_default().into(),
             title: v["title"].as_str().unwrap_or_default().into(),
             // ponytail: hc does not say who is looking at a terminal; none is, as far as this knows

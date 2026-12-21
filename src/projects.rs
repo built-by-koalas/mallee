@@ -1,7 +1,7 @@
 //! Local projects and their checkouts. Only inspect the selected repository.
 use super::{alone, compose::Composer, config_file, places, DefaultTerminal, Path, PathBuf};
 use crate::view::{HOME_META, HOME_SELECTED, HOME_TEXT, home_key, home_path, middle, sidebar_field};
-use mallee::removal;
+use mallee::{alone::project, removal};
 use mallee::branch::{self, Names};
 use ratatui::{
     crossterm::event::{self, Event, KeyCode as K, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind},
@@ -23,10 +23,6 @@ enum Prompt {
     Branch(String, Names),
     Remove(Box<mallee::impact::Preview>),
     Forget(String),
-}
-
-fn project(path: &Path) -> String {
-    mallee_branches::Repo::open(path).map_or_else(|_| path.to_path_buf(), |r| r.root).to_string_lossy().into_owned()
 }
 
 pub fn destination(root: &str, branch: &str, place: Option<&str>, width: u16) -> String {
@@ -266,7 +262,6 @@ pub fn browse(terminal: &mut DefaultTerminal, here: &Path, start: Start, keys: &
                     let line = match r {
                         Row::Thread(id) => {
                             let Some(h) = hs.and_then(|hs| hs.iter().find(|h| h.id == *id)) else { continue };
-                            let words = if h.asked.is_empty() { h.said.clone() } else { h.asked.clone() };
                             let status = if h.running { "run".to_string() } else { crate::view::age(&h.active) };
                             let pin = if pinned.contains(id) { "▴ " } else { "  " };
                             let n = (w as usize).saturating_sub(12);
@@ -274,7 +269,7 @@ pub fn browse(terminal: &mut DefaultTerminal, here: &Path, start: Start, keys: &
                                 Span::styled(if on { "› " } else { pin }, home_key()),
                                 crate::view::agent_mark(&h.agent),
                                 Span::raw(" "),
-                                Span::styled(sidebar_field(&words, n), if archived.contains(id) { HOME_META } else { HOME_TEXT }),
+                                Span::styled(sidebar_field(h.title(), n), if archived.contains(id) { HOME_META } else { HOME_TEXT }),
                                 Span::styled(format!(" {status:>4}"), if h.running { home_key() } else { HOME_META }),
                             ])
                         }

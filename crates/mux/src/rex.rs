@@ -150,6 +150,7 @@ pub fn panes(keys: &[&str]) -> Result<Vec<crate::Pane>, String> {
                 watched: id == front,
                 labels: keys.iter().map(|k| (k.to_string(), String::new())).collect(),
                 id,
+                ..Default::default()
             });
         }
     }
