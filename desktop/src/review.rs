@@ -906,67 +906,54 @@ impl crate::Shell {
             wait(500).await;
             let window = cx.update(|cx| cx.windows()[0]);
             let mut n = 0;
-            let mut frame = |cx: &mut gpui::AsyncApp, count: usize| {
-                let Some(dir) = &frames else { return };
-                for _ in 0..count {
-                    window
-                        .update(cx, |_, w, cx| {
-                            w.draw(cx).clear(cx);
-                            w.render_to_image().expect("render").save(dir.join(format!("frame-{n:04}.png"))).expect("save");
-                        })
-                        .ok();
-                    n += 1;
-                }
-            };
+            // `count` frames 100 ms apart (or just the wait, with no frames asked for), so reads land between them.
+            macro_rules! frames {
+                ($count:expr) => {
+                    for _ in 0..$count {
+                        if let Some(dir) = &frames {
+                            window
+                                .update(cx, |_, w, cx| {
+                                    w.draw(cx).clear(cx);
+                                    w.render_to_image().expect("render").save(dir.join(format!("frame-{n:04}.png"))).expect("save");
+                                })
+                                .ok();
+                            n += 1;
+                        }
+                        wait(100).await;
+                    }
+                };
+            }
             let act = |cx: &mut gpui::AsyncApp, f: &dyn Fn(&mut ReviewView, &mut Window, &mut Context<ReviewView>)| {
                 window.update(cx, |_, w, cx| view.update(cx, |v, cx| f(v, w, cx))).ok();
             };
-            for _ in 0..6 {
-                frame(cx, 1);
-                wait(100).await;
-            }
+            frames!(6);
             for step in [1, 2] {
                 act(cx, &|v, _, cx| v.go(step, cx));
                 wait(300).await;
-                for _ in 0..6 {
-                frame(cx, 1);
-                wait(100).await;
-            }
+                frames!(6);
             }
             if frames.is_some() {
                 act(cx, &|v, _, cx| {
                     v.split = true;
                     cx.notify();
                 });
-                for _ in 0..8 {
-                frame(cx, 1);
-                wait(100).await;
-            }
+                frames!(8);
                 act(cx, &|v, _, cx| {
                     v.split = false;
                     cx.notify();
                 });
                 // Back to the first stop from the panel's path, and on to the third again.
                 this.update(cx, |s, cx| s.open_review(Some(0), cx)).ok();
-                for _ in 0..6 {
-                frame(cx, 1);
-                wait(100).await;
-            }
+                frames!(6);
                 this.update(cx, |s, cx| s.open_review(Some(2), cx)).ok();
-                for _ in 0..4 {
-                frame(cx, 1);
-                wait(100).await;
-            }
+                frames!(4);
             }
             act(cx, &|v, w, cx| {
                 v.line = v.quoted();
                 w.focus(&v.focus, cx);
                 cx.notify();
             });
-            for _ in 0..3 {
-                frame(cx, 1);
-                wait(100).await;
-            }
+            frames!(3);
             let text = "Compare the plan ID too. Add a test that switches between two plans at revision 4.";
             for c in text.chars() {
                 // ponytail: a few bytes leaked per key, once, in a proof run.
@@ -974,24 +961,12 @@ impl crate::Shell {
                 if let Ok(stroke) = gpui::Keystroke::parse(key) {
                     window.update(cx, |_, w, cx| w.dispatch_keystroke(stroke, cx)).ok();
                 }
-                for _ in 0..1 {
-                frame(cx, 1);
-                wait(100).await;
-            }
+                frames!(1);
             }
             if frames.is_some() {
-                for _ in 0..5 {
-                frame(cx, 1);
-                wait(100).await;
-            }
+                frames!(5);
                 window.update(cx, |_, w, cx| w.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx)).ok();
-                for _ in 0..15 {
-                    wait(100).await;
-                    for _ in 0..1 {
-                frame(cx, 1);
-                wait(100).await;
-            }
-                }
+                frames!(30);
             }
             window
                 .update(cx, |_, w, cx| {
