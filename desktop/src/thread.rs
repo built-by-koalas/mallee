@@ -407,7 +407,7 @@ pub struct ThreadView {
     pub(crate) file: PathBuf,
     pub(crate) list: ListState,
     doc: Document,
-    cwd: PathBuf,
+    pub(crate) cwd: PathBuf,
     toggled: HashSet<(u64, Detail)>,
     children: BTreeMap<String, Child>,
     pub(crate) mono: &'static str,
