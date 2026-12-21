@@ -528,6 +528,7 @@ impl Shell {
             .thread()
             .filter(|t| t.project == Some(self.project) && t.remote.is_none())
             .map_or(root.clone(), |t| t.head.cwd.clone());
+        self.leave_designs(cx);
         self.leave_new_thread(cx);
         let kept = self.kept_new.iter().position(|page| {
             let page = page.read(cx);
@@ -585,7 +586,7 @@ impl Shell {
     pub(crate) fn offer_new_thread(&mut self, cx: &mut Context<Self>) {
         let Some(data) = &self.data else { return };
         let koala = self.selected == Some(data.koala.key());
-        if self.document.is_none() && (koala || self.selected.is_none()) {
+        if !self.in_designs && self.document.is_none() && (koala || self.selected.is_none()) {
             self.open_new_thread(koala, "", cx);
             if let Some(page) = &self.new_thread {
                 page.update(cx, |v, _| v.offered = true);

@@ -182,7 +182,7 @@ fn heading(text: &'static str, t: &Theme) -> Div {
         .child(text)
 }
 
-fn button(row: Div, id: String, name: &str, selected: bool, t: &Theme) -> Stateful<Div> {
+pub(crate) fn button(row: Div, id: String, name: &str, selected: bool, t: &Theme) -> Stateful<Div> {
     let hover = t.hov;
     let focus = t.tint_s;
     row.id(id)
@@ -308,6 +308,7 @@ impl Shell {
                 } else {
                     this.project = i;
                     this.in_notes = false;
+                    this.leave_designs(cx);
                     this.earlier = false;
                     this.hidden_open = false;
                     this.other_checkouts = false;
@@ -347,7 +348,7 @@ impl Shell {
         let options = self.marks.options;
         let key = thread.key();
         let root = look.koala && depth == 0;
-        let selected = !self.in_notes && self.selected.as_ref() == Some(&key)
+        let selected = !self.in_notes && !self.in_designs && self.selected.as_ref() == Some(&key)
             || root && self.new_thread_view().is_some_and(|n| n.read(cx).koala);
         let folded = !thread.subs.is_empty() && self.folded.contains(&key);
         let title = if root { "koala" } else { self.marks.name(thread) };
@@ -819,7 +820,13 @@ impl Shell {
                             .child("Notes")
                             .on_click(cx.listener(|this, _, _, cx| this.open_notes(cx))),
                     )
-                    .child(row().child(icon!("design", t.t2)).child("Designs"))
+                    .child(
+                        button(row(), "sidebar-designs".into(), "Designs", self.in_designs, t)
+                            .debug_selector(|| "sidebar-designs".into())
+                            .child(icon!("design", t.t2))
+                            .child("Designs")
+                            .on_click(cx.listener(|this, _, _, cx| this.open_designs(cx))),
+                    )
                     .child(row().child(icon!("server", t.t2)).child("Machines")),
             )
             .child(

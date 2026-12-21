@@ -483,6 +483,16 @@ impl Shell {
     /// The title bar while Notes is open: where its page is, and what can be done there.
     pub fn notes_bar(&self, view: &gpui::Entity<crate::notes::NotesView>, window: &Window, cx: &mut Context<Self>) -> Div {
         let (crumbs, actions) = view.update(cx, |v, cx| (v.crumbs(cx), v.actions(cx)));
+        self.place_bar(crumbs, actions, window, cx)
+    }
+
+    /// The title bar while Designs is open: which design, whose, and what can be done with it.
+    pub fn designs_bar(&self, view: &gpui::Entity<crate::designs::DesignsView>, window: &Window, cx: &mut Context<Self>) -> Div {
+        let (crumbs, actions) = view.update(cx, |v, cx| (v.crumbs(cx), v.actions(cx)));
+        self.place_bar(crumbs, actions, window, cx)
+    }
+
+    fn place_bar(&self, crumbs: Div, actions: Div, window: &Window, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
         top_strip(t.line)
             .pl(px(if self.hidden { LIGHTS } else { 20. }))
