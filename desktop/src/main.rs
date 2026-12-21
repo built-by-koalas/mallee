@@ -317,7 +317,7 @@ impl Shell {
             self.sync_panel(cx);
         }
         let read = cx.background_executor().spawn(async move {
-            let tree = alone::checkout_status(&root, &cwd);
+            let tree = panel::checkout_status(&root, &cwd);
             (root, cwd, tree)
         });
         self.tree_read = Some(cx.spawn(async move |this, cx| {

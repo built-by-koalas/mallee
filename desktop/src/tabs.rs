@@ -10,6 +10,8 @@ mod source;
 pub(crate) enum Tab {
     File(PathBuf),
     Diff(PathBuf),
+    /// Only the file's uncommitted edits, against HEAD.
+    Uncommitted(PathBuf),
     /// An interactive shell, numbered so several can be open.
     Shell(u32),
     /// A named job (`mallee run`) in this checkout, by its name; it shows the latest run.
@@ -40,7 +42,7 @@ pub(crate) fn normalize(path: &Path) -> PathBuf {
 impl Tab {
     pub fn label(&self) -> String {
         match self {
-            Self::File(path) | Self::Diff(path) => path
+            Self::File(path) | Self::Diff(path) | Self::Uncommitted(path) => path
                 .file_name()
                 .unwrap_or(path.as_os_str())
                 .to_string_lossy()
@@ -267,7 +269,7 @@ impl Shell {
             return if empty { message(pane, "No local transcript yet.", cx) } else { pane };
         };
         match &tab {
-            Tab::File(path) | Tab::Diff(path) => {
+            Tab::File(path) | Tab::Diff(path) | Tab::Uncommitted(path) => {
                 let Some(root) = self.checkout().map(|(_, root)| root.to_owned()) else {
                     return message(pane, "No local checkout for this thread.", cx);
                 };
@@ -277,9 +279,13 @@ impl Shell {
                 let source = match tabs.sources.get(&tab) {
                     Some((read, source)) if *read == root => source.clone(),
                     _ => {
-                        let diff = matches!(tab, Tab::Diff(_));
+                        let shown = match tab {
+                            Tab::Diff(_) => source::Shown::Diff,
+                            Tab::Uncommitted(_) => source::Shown::Uncommitted,
+                            _ => source::Shown::File,
+                        };
                         let (at, path) = (root.clone().into(), path.clone());
-                        let source = cx.new(|cx| source::Source::new(at, path, diff, cx));
+                        let source = cx.new(|cx| source::Source::new(at, path, shown, cx));
                         tabs.sources.insert(tab.clone(), (root, source.clone()));
                         source
                     }

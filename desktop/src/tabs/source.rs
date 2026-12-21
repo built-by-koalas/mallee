@@ -37,6 +37,16 @@ fn inside(root: &Path, path: &Path, diff: bool) -> Result<(PathBuf, PathBuf), St
     Ok((root, path))
 }
 
+/// What a source tab shows of its file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Shown {
+    File,
+    /// The branch's changes and the uncommitted edits on top, against its base.
+    Diff,
+    /// Only the uncommitted edits, against HEAD.
+    Uncommitted,
+}
+
 /// A binary or very large file is one unnumbered row saying so.
 fn notice(rows: &[Row]) -> Option<&Row> {
     match rows {
@@ -54,13 +64,14 @@ struct Sheet {
 }
 
 impl Sheet {
-    fn read(root: &Path, path: &Path, diff: bool) -> Result<Self, String> {
+    fn read(root: &Path, path: &Path, shown: Shown) -> Result<Self, String> {
+        let diff = shown != Shown::File;
         let (root, path) = inside(root, path, diff)?;
         let name = path.to_str().ok_or("The path is not UTF-8.")?;
-        let rows = if diff {
-            alone::checkout_diff(&root, name)?
-        } else {
-            alone::checkout_file(&root, name)?
+        let rows = match shown {
+            Shown::File => alone::checkout_file(&root, name)?,
+            Shown::Diff => alone::checkout_diff(&root, name)?,
+            Shown::Uncommitted => alone::uncommitted_diff(&root, name)?,
         };
         let widest = (0..rows.len()).max_by_key(|&i| {
             rows[i]
@@ -132,7 +143,7 @@ pub(super) struct Source {
 const RECHECK: Duration = Duration::from_secs(2);
 
 impl Source {
-    pub(super) fn new(root: PathBuf, path: PathBuf, diff: bool, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(root: PathBuf, path: PathBuf, shown: Shown, cx: &mut Context<Self>) -> Self {
         let task = cx.spawn(async move |this, cx| {
             let mut seen = None;
             loop {
@@ -144,7 +155,7 @@ impl Source {
                             .ok();
                         // A diff also changes when a commit moves HEAD, even if the file did not.
                         // ponytail: one git call per open diff tab per recheck; watch the ref files if tabs pile up.
-                        let head = diff
+                        let head = (shown != Shown::File)
                             .then(|| {
                                 let out = std::process::Command::new("git")
                                     .arg("-C")
@@ -156,7 +167,7 @@ impl Source {
                             })
                             .flatten();
                         let stamp = (file, head);
-                        (last.as_ref() != Some(&stamp)).then(|| (stamp, Sheet::read(&root, &path, diff)))
+                        (last.as_ref() != Some(&stamp)).then(|| (stamp, Sheet::read(&root, &path, shown)))
                     })
                     .await;
                 if let Some((stamp, sheet)) = read {
@@ -257,13 +268,13 @@ mod tests {
         let body = format!("{}\t{}\n", "fn line() {}\n".repeat(500), "x".repeat(200));
         std::fs::write(&path, body).unwrap();
         let outside = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
-        assert!(Sheet::read(&root, &outside, false).is_err());
-        assert!(Sheet::read(&root, Path::new("../secret"), true).is_err());
+        assert!(Sheet::read(&root, &outside, Shown::File).is_err());
+        assert!(Sheet::read(&root, Path::new("../secret"), Shown::Diff).is_err());
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
-            assert!(Sheet::read(&root, Path::new("link"), false).is_err());
-            assert!(Sheet::read(&root, Path::new("link"), true).is_err());
+            assert!(Sheet::read(&root, Path::new("link"), Shown::File).is_err());
+            assert!(Sheet::read(&root, Path::new("link"), Shown::Diff).is_err());
         }
         // A deleted file named through a symlinked root (macOS's /var is /private/var) or with ./ in it.
         let real = root.canonicalize().unwrap();
@@ -280,7 +291,7 @@ mod tests {
         }
         let mut app = gpui::TestAppContext::single();
         app.set_global(Theme::light());
-        let (view, cx) = app.add_window_view(|_, cx| Source::new(root.clone(), path.clone(), false, cx));
+        let (view, cx) = app.add_window_view(|_, cx| Source::new(root.clone(), path.clone(), Shown::File, cx));
         cx.simulate_resize(gpui::size(px(600.), px(400.)));
         cx.run_until_parked();
         view.read_with(cx, |view, _| {
