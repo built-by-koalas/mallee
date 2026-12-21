@@ -104,6 +104,15 @@ fn sub_line(t: &Turn, agent: &str, own: &[Turn], running: bool) -> SubLine {
     SubLine { name, agent: agent.to_owned(), task: t.text.clone(), at: last.at.clone(), state }
 }
 
+/// A sub that has not run a tool yet is still working, not stuck at zero.
+fn progress(steps: usize) -> String {
+    match steps {
+        0 => "working".into(),
+        1 => "1 step".into(),
+        n => format!("{n} steps"),
+    }
+}
+
 fn sub_news(t: &Turn) -> Vec<SubLine> {
     transcript::sub_news(&t.text)
         .into_iter()
@@ -1064,8 +1073,7 @@ impl ThreadView {
                     .or_else(|| child.filter(|c| c.agent == agent).map(|c| c.name.as_str()))
                     .unwrap_or("Sub-agent");
                 let (mark, color, label) = match &sub.state {
-                    SubState::Working(1) => ("●", theme.tint, "1 step".into()),
-                    SubState::Working(steps) => ("●", theme.tint, format!("{steps} steps")),
+                    SubState::Working(steps) => ("●", theme.tint, progress(*steps)),
                     SubState::Replied(_) => ("✓", theme.t3, "replied".into()),
                     SubState::Asks(_) => ("◆", theme.wait, "asks".into()),
                     SubState::Failed(_) => ("✕", theme.fail, "ended".into()),
@@ -1718,6 +1726,9 @@ mod tests {
         assert_eq!(answered[0].subs.len(), 1);
         assert_eq!(answered[0].subs[0].name, "s24");
         assert_eq!(answered[1].subs[0].state, SubState::Working(0));
+        assert_eq!(progress(0), "working");
+        assert_eq!(progress(1), "1 step");
+        assert_eq!(progress(3), "3 steps");
         let replied = current_entries(entries.iter());
         assert_eq!(replied.len(), 2);
         let sub = &replied[1].subs[0];
