@@ -49,6 +49,13 @@ class Terminal:
             if "mallee-thread-v" in screen:
                 raise AssertionError("Private invitation visible in the terminal")
             if text in screen and (absent is None or absent not in screen):
+                # a frame can be read half painted: the screen once it holds still, or as it is if it never does
+                for _ in range(8):
+                    time.sleep(0.03)
+                    settled = self.tmux("capture-pane", "-pt", self.target)
+                    if settled == screen or text not in settled or absent is not None and absent in settled:
+                        return screen
+                    screen = settled
                 return screen
             time.sleep(0.06)
         missing = f"missing {text!r}" if text not in screen else f"still shows {absent!r}"
