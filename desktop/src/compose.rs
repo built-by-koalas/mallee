@@ -421,7 +421,10 @@ impl ThreadView {
                         {
                             let raw = c.pending.remove(i).to_string();
                             let mut text = match mallee::session::plan_said(&raw) {
-                                Some(mallee::session::PlanSaid::Comment { words, .. }) => words.to_owned(),
+                                Some(mallee::session::PlanSaid::Comment { line, words }) => {
+                                    this.plan.repick(&line);
+                                    words.to_owned()
+                                }
                                 _ => raw,
                             };
                             if !c.draft.buf.text.is_empty() {

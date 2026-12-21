@@ -158,6 +158,10 @@ impl ThreadView {
         if self.compose.replaced {
             return;
         }
+        // Enter on a focused button in the thread or the plan presses it, never sends the draft.
+        if stroke.key == "enter" && !self.compose.focus.is_focused(window) {
+            return;
+        }
         if !self.compose.keyboard_ready && !m.modified() {
             if stroke.key == "tab" && !event.is_held {
                 self.compose.keyboard_ready = true;

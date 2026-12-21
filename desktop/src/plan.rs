@@ -3,7 +3,7 @@ use crate::{
     Theme, ThreadView,
     thread::{code, rich},
 };
-use gpui::{Context, Div, FontWeight, Role, ScrollHandle, Window, div, prelude::*, px, relative};
+use gpui::{Context, Div, FontWeight, Role, ScrollHandle, div, prelude::*, px, relative};
 use mallee::{
     session::{PlanSaid, plan_quote, plan_said, plan_start},
     sub::State,
@@ -87,6 +87,16 @@ impl PlanState {
         self.scroll = ScrollHandle::new();
     }
 
+    /// Picks a line again by its quote, when a comment on it could not be delivered.
+    pub fn repick(&mut self, line: &str) {
+        if self.picked_entry().is_none()
+            && let Some(plan) = self.shown()
+            && let Some(idx) = plan.text.lines().position(|l| quote(l) == line)
+        {
+            self.toggle_line(idx, line.to_owned());
+        }
+    }
+
     pub fn toggle_line(&mut self, idx: usize, line: String) {
         if self.picked_entry() == Some((idx, line.as_str())) {
             self.picked = None;
@@ -94,6 +104,11 @@ impl PlanState {
             self.picked = Some(((plan.version, plan.file.clone()), idx, line));
         }
     }
+}
+
+/// A line of the plan's markdown as a comment quotes it: that line, not an earlier one like it.
+fn quote(line: &str) -> String {
+    plan_quote(line, line.trim().trim_start_matches(['#', '-', '*', '+', '>', ' ']))
 }
 
 fn is_rule(trimmed: &str) -> bool {
@@ -138,11 +153,11 @@ impl ThreadView {
         cx.spawn(async move |this, cx| {
             let result = outcome.recv().await;
             this.update(cx, |this, cx| {
-                this.plan.starting = false;
+                // Once sent, it stays starting until the thread has it (or the plan changes): claude can be busy.
                 if let Ok(Err(why)) = result {
+                    this.plan.starting = false;
                     this.notice(why, cx);
                 }
-                cx.notify();
             })
             .ok();
         })
@@ -206,7 +221,10 @@ impl ThreadView {
                     .focus_visible(move |s| s.bg(focus))
                     .child(icon!("note", t.t2).size(px(13.)))
                     .child("Plan for review")
-                    .on_click(cx.listener(|this, _, _, cx| this.reopen_plan(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        window.focus(&this.compose.focus, cx);
+                        this.reopen_plan(cx);
+                    })),
             ),
         )
     }
@@ -284,7 +302,8 @@ impl ThreadView {
                     .hover(move |s| s.bg(hover))
                     .focus_visible(move |s| s.bg(focus))
                     .child(icon!("x", t.t2).size(px(11.)))
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        window.focus(&this.compose.focus, cx);
                         this.plan.close();
                         this.update_tail(false, cx);
                     })),
@@ -319,7 +338,7 @@ impl ThreadView {
                 body = body.child(div().h(px(1.)).my(px(8.)).bg(t.line));
                 continue;
             }
-            let quote = plan_quote(&plan.text, line);
+            let quote = quote(line);
             let selected = picked.is_some_and(|(i, q)| i == idx && q == quote);
             let inner = if !fence.is_empty() {
                 div()
@@ -442,7 +461,10 @@ impl ThreadView {
                     .when(busy, |b| b.opacity(0.6))
                     .cursor_pointer()
                     .child(start_label)
-                    .on_click(cx.listener(|this, _, _, cx| this.start_plan(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        window.focus(&this.compose.focus, cx);
+                        this.start_plan(cx);
+                    })),
             )
             .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(t.t3).child(hint));
 
@@ -506,8 +528,7 @@ impl crate::Shell {
                         if let Some(plan) = v.plan.shown().cloned()
                             && let Some(line) = plan.text.lines().nth(idx)
                         {
-                            let quote = plan_quote(&plan.text, line);
-                            v.plan.toggle_line(idx, quote);
+                            v.plan.toggle_line(idx, quote(line));
                             v.compose.keyboard_ready = true;
                             v.update_tail(true, cx);
                         }

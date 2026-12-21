@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Catalog, Project, Shell, Thread, ThreadKey, catalog::Day, tabs::Tab};
+use crate::{Catalog, Project, Shell, Thread, catalog::Day, tabs::Tab};
 use gpui::{TestAppContext, VisualTestContext, size};
 use mallee::{mux, readers::Conversation, session};
 use std::{env, fs, io::Write, path::Path, process::Command, sync::Arc, time::{Duration, UNIX_EPOCH}};
@@ -50,6 +50,14 @@ fn user_turn(text: &str, at: &str) -> String {
         "message": { "role": "user", "content": text }
     })
     .to_string()
+}
+
+#[test]
+fn a_line_is_quoted_without_its_marks_and_as_itself() {
+    assert_eq!(quote("  - Use `rename` last"), "Use `rename` last");
+    assert_eq!(quote("## Risks"), "Risks");
+    assert_eq!(quote("2. Fsync"), "2. Fsync");
+    assert_eq!(quote("- "), "");
 }
 
 #[test]
@@ -152,6 +160,8 @@ fn a_plan_appears_beside_the_thread_follows_disk_edits_and_closes_when_started()
     click(cx, "plan-close");
     assert!(cx.debug_bounds("plan-panel").is_none());
     assert!(cx.debug_bounds("plan-reopen").is_some());
+    cx.simulate_input("typed on");
+    view.read_with(cx, |v, _| assert_eq!(v.compose.draft.buf.text, "typed on"));
     click(cx, "plan-reopen");
     assert!(cx.debug_bounds("plan-panel").is_some());
     assert!(cx.debug_bounds("plan-reopen").is_none());
@@ -208,6 +218,19 @@ fn palette_show_plan_reopens_closed_plan_and_returns_to_thread_tab() {
         day: Day::Today,
     };
     let key = thread.key();
+    let other = Thread {
+        head: session::head(
+            Conversation { id: "other".into(), file: dir.join("other.jsonl"), agent: "claude", ..Default::default() },
+            &[],
+        ),
+        pane: None,
+        state: State::Idle,
+        project: Some(0),
+        remote: None,
+        subs: vec![],
+        day: Day::Today,
+    };
+    let (first, second) = (key.clone(), other.key());
     let mut app = TestAppContext::single();
     app.set_global(Theme::dark());
     app.update(|cx| {
@@ -221,7 +244,7 @@ fn palette_show_plan_reopens_closed_plan_and_returns_to_thread_tab() {
                 projects: vec![Project {
                     root: dir.to_string_lossy().into_owned(),
                     other_checkouts: vec![],
-                    threads: vec![thread],
+                    threads: vec![thread, other],
                 }],
                 koala: Thread {
                     head: Default::default(),
@@ -244,6 +267,15 @@ fn palette_show_plan_reopens_closed_plan_and_returns_to_thread_tab() {
     cx.simulate_resize(size(px(1440.), px(900.)));
     tick(cx);
     assert!(cx.debug_bounds("plan-panel").is_some());
+
+    // A closed plan stays closed over a visit to another thread.
+    click(cx, "plan-close");
+    for key in [second, first] {
+        shell.update(cx, |s, cx| s.select(key, cx));
+        tick(cx);
+    }
+    assert!(cx.debug_bounds("plan-panel").is_none());
+    click(cx, "plan-reopen");
 
     // Close the plan and switch to another tab; ⌘K "Show Claude's plan" returns to tab 0 and reopens it.
     click(cx, "plan-close");
@@ -335,16 +367,57 @@ fn start_and_line_comment_deliver_to_private_agent_and_keep_draft_on_start() {
     cx.simulate_input("Why brief?");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
-    let got = wait_received("On the plan: Why brief?");
+    let got = wait_received("unless they say to.\r");
     assert!(got.contains("quoted as data: \"Keep the lock brief\""), "got: {got}");
     assert!(got.contains(&plan_str), "got: {got}");
     doc.read_with(cx, |v, _| assert_eq!(v.plan.picked_line(), None));
 
+    // A comment that cannot be delivered comes back with its line still picked.
+    let screen = |n: &str| {
+        let control = repo.join("parent.screen");
+        fs::write(&control, n).unwrap();
+        while control.exists() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    screen("4");
+    click(cx, "plan-line-2");
+    cx.simulate_input("Which lock?");
+    cx.simulate_keystrokes("enter");
+    for _ in 0..200 {
+        cx.run_until_parked();
+        if doc.read_with(cx, |v, _| !v.compose.sending) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    doc.read_with(cx, |v, _| {
+        assert_eq!(v.compose.draft.buf.text, "Which lock?");
+        assert_eq!(v.plan.picked_line(), Some("Keep the lock brief"));
+    });
+    screen("0");
+    doc.update(cx, |v, _| {
+        v.compose.draft = Default::default();
+        v.plan.picked = None;
+    });
+
     // Clicking Start sends plan_start while keeping any unsent composer draft intact.
     cx.simulate_input("unsent draft");
     cx.run_until_parked();
+    // Enter on a focused button presses it: the draft is not sent.
+    cx.update(|window, cx| window.focus_next(cx));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    doc.read_with(cx, |v, _| assert_eq!(v.compose.draft.buf.text, "unsent draft"));
     click(cx, "plan-start");
-    let got = wait_received("Start the plan");
+    let got = wait_received("have edited it.\r");
     assert!(got.contains(&format!("The plan is in {plan_str}")), "got: {got}");
     doc.read_with(cx, |v, _| assert_eq!(v.compose.draft.buf.text, "unsent draft"));
+
+    // Until the thread has it, a second click does not send it again.
+    tick(cx);
+    click(cx, "plan-start");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(fs::read_to_string(repo.join("parent")).unwrap().matches("Start the plan").count(), 1);
 }
