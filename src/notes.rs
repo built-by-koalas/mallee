@@ -84,9 +84,8 @@ pub fn slugify(title: &str) -> String {
             if sep && !slug.is_empty() {
                 slug.push('-');
             }
-            for lc in c.to_lowercase() {
-                slug.push(lc);
-            }
+            // İ lowers to i and a combining dot, which no slug may hold
+            slug.extend(c.to_lowercase().filter(|c| c.is_alphanumeric()));
             sep = false;
         } else {
             sep = true;
@@ -1143,6 +1142,7 @@ mod tests {
         assert_eq!(slugify("Sharing a thread"), "sharing-a-thread");
         assert_eq!(slugify("  Plan / v2: Notes! "), "plan-v2-notes");
         assert_eq!(slugify("..."), "note");
+        assert_eq!(slugify("İzmir"), "izmir");
         assert!(checked(&slugify("Sharing a thread")).is_ok());
         assert_eq!(body_without_title("# Sharing a thread\n\nMaya has a fix.", "Sharing a thread"), "Maya has a fix.");
         assert_eq!(body_without_title("# Sharing a thread more\n\nMaya.", "Sharing a thread"), "# Sharing a thread more\n\nMaya.");
