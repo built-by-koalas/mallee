@@ -395,6 +395,23 @@ fn appearance(window: &mut Window, cx: &mut App) {
     window.refresh();
 }
 
+/// cmd-w: closes the active tab, else the window when its thread has no other tabs.
+fn close(cx: &mut App) {
+    // The window is still handling the key: updated once it is done.
+    let Some(window) = cx.active_window().and_then(|w| w.downcast::<Shell>()) else { return };
+    cx.defer(move |cx| {
+        window
+            .update(cx, |shell, window, cx| {
+                if shell.active_tab().is_some() {
+                    shell.close_tab(cx);
+                } else if shell.current_tabs().is_none_or(|t| t.other.is_empty()) {
+                    window.remove_window();
+                }
+            })
+            .ok();
+    });
+}
+
 fn main() {
     gpui_platform::application()
         .with_quit_mode(QuitMode::LastWindowClosed)
@@ -408,19 +425,7 @@ fn main() {
                 KeyBinding::new("ctrl-`", ToggleShell, None),
             ]);
             cx.on_action(|_: &Quit, cx| cx.quit());
-            cx.on_action(|_: &Close, cx| {
-                if let Some(window) = cx.active_window().and_then(|w| w.downcast::<Shell>()) {
-                    window
-                        .update(cx, |shell, window, cx| {
-                            if shell.active_tab().is_some() {
-                                shell.close_tab(cx);
-                            } else if shell.current_tabs().is_none_or(|t| t.other.is_empty()) {
-                                window.remove_window();
-                            }
-                        })
-                        .ok();
-                }
-            });
+            cx.on_action(|_: &Close, cx| close(cx));
             let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
             cx.open_window(
                 WindowOptions {
@@ -666,6 +671,17 @@ fn sidebar_clicks_select_fold_and_restore() {
     click(cx, "sidebar-toggle");
     assert!(!view.read_with(cx, |s, _| s.hidden));
     assert!(koala.upgrade().is_some());
+    // cmd-w closes the open tab once the window has handled the key.
+    cx.update(|_, cx| {
+        cx.bind_keys([KeyBinding::new("cmd-w", Close, None)]);
+        cx.on_action(|_: &Close, cx| close(cx));
+    });
+    view.update(cx, |s, cx| s.open_tab(tabs::Tab::File("/dev/null".into()), cx));
+    assert!(view.read_with(cx, |s, _| s.active_tab().is_some()));
+    cx.update(|window, _| window.activate_window());
+    cx.simulate_keystrokes("cmd-w");
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |s, _| s.active_tab().is_none()));
     std::fs::remove_file(file).unwrap();
     std::fs::remove_file(copy).unwrap();
 }
