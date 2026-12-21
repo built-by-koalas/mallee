@@ -10,11 +10,13 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 mod auth;
 pub mod client;
 mod device;
+mod envelope;
 mod keychain;
 mod keys;
 mod membership;
 mod org;
 mod roster;
+pub use envelope::SignedCheckpoint;
 pub use membership::Membership;
 pub use roster::{Prompt, Roster, recover};
 
@@ -41,16 +43,19 @@ mallee relay thread share|unshare <org> <thread> <group|account> <name>
 mallee relay membership init|list|rotate|confirm <org> <thread>
 mallee relay membership invite <org> <thread> <account> <fingerprint>
 mallee relay membership accept <org> <thread> <issuer-fingerprint>
-mallee relay queue <log> <id>     queue raw bytes from stdin
+mallee relay post <log>           encrypt, sign and queue stdin with a random 128-bit ID
+mallee relay queue <log> [<id>]   encrypt, sign and queue stdin (random 128-bit ID if omitted)
 mallee relay sync <log> [--stdio] exchange JSON lines with a relay until caught up
-mallee relay read <log>           read the local committed copy
+mallee relay read <log>           verify and decrypt the local committed copy offline
+mallee relay checkpoint <log>     print a signed checkpoint for out-of-band comparison
+mallee relay checkpoint verify <log>  verify a peer's signed checkpoint on stdin; quarantine forks
 Use org/thread for <log>. Names start with a lowercase letter and use a-z, digits, - or _ (32 maximum).
 Event IDs use 1–128 visible ASCII characters without spaces. Add --stdio to org, group, thread or membership for a pipe.
 Without --stdio, connect to the local relay. Passwords are prompted on the terminal.
 Local signup and login can read a single password from a pipe with --password-stdin.
-Experimental. No content encryption. Use synthetic data only.";
-const VERSION: u8 = 7;
-const SCHEMA: i64 = 6;
+Posts are end-to-end encrypted and signed per epoch; routing metadata and timing remain visible to the relay.";
+const VERSION: u8 = 8;
+const SCHEMA: i64 = 7;
 const MAX_BODY: usize = 64 * 1024;
 const MAX_FRAME: u64 = 96 * 1024; // base64 plus the JSON envelope, including the newline
 
@@ -297,6 +302,37 @@ fn open(root: &std::path::Path, name: &str, schema: &str) -> Result<Connection, 
                     .map_err(|e| e.to_string())?;
             }
         }
+        if version < 7 {
+            if !fresh && version == 6 {
+                tx.execute_batch(
+                    "ALTER TABLE thread_events RENAME TO plaintext_thread_events;
+                     CREATE TABLE thread_events(
+                        log TEXT NOT NULL, seq INTEGER NOT NULL CHECK(seq>0), id TEXT NOT NULL,
+                        body BLOB NOT NULL, digest TEXT NOT NULL CHECK(length(digest)=64),
+                        PRIMARY KEY(log, seq), UNIQUE(log, id)
+                    );",
+                )
+                .map_err(|e| e.to_string())?;
+                if !server {
+                    tx.execute_batch(
+                        "DROP INDEX outbox_fifo; ALTER TABLE thread_outbox RENAME TO plaintext_thread_outbox;",
+                    )
+                    .map_err(|e| e.to_string())?;
+                    tx.execute_batch(schema).map_err(|e| e.to_string())?;
+                }
+            }
+            if !server {
+                tx.execute_batch(
+                    "ALTER TABLE thread_pin ADD COLUMN quarantined INTEGER NOT NULL DEFAULT 0;
+                     CREATE TABLE thread_membership_events(
+                        log TEXT NOT NULL, epoch INTEGER NOT NULL CHECK(epoch>0),
+                        digest TEXT NOT NULL CHECK(length(digest)=64), entry TEXT NOT NULL,
+                        PRIMARY KEY(log, epoch)
+                    );",
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
         tx.pragma_update(None, "user_version", SCHEMA).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
     }
@@ -327,6 +363,7 @@ fn checkpoint(db: &Connection, log: &str, seq: i64) -> rusqlite::Result<Option<S
 /// The write lock covers lookup and sequence assignment. Only a committed event gets a receipt.
 fn append(
     db: &mut Connection,
+    origin: &str,
     binding: &auth::Binding,
     log: String,
     id: String,
@@ -336,6 +373,15 @@ fn append(
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if let Some(reply) = membership::denied(&tx, binding, &log, Some(epoch))? {
         return Ok(reply);
+    }
+    let Some(digest) = binding else { return Ok(Reply::Unauthorized) };
+    let Some((org, thread)) = log.split_once('/') else { return Ok(Reply::Invalid) };
+    let (account, device): (String, String) =
+        tx.query_row("SELECT account, device FROM sessions WHERE digest=?1", [digest.as_slice()], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+    if envelope::verify_outer(body, origin, org, thread, &id, Some(epoch), Some((&account, &device))).is_err() {
+        return Ok(Reply::Invalid);
     }
     let seq = record(&tx, &log, &id, body)?;
     tx.commit()?;
@@ -495,7 +541,7 @@ fn serve(db: &mut Connection, input: &mut impl BufRead, out: &mut impl Write) ->
             Some(Request::Append { .. } | Request::Read { .. }) if binding.is_none() => Reply::Unauthorized,
             Some(Request::Append { log, id, body, epoch }) if org::valid_log(&log) && valid(&id) && epoch > 0 => {
                 match decode(&body) {
-                    Some(body) => append(db, &binding, log, id, &body, epoch).map_err(|e| e.to_string())?,
+                    Some(body) => append(db, &hello.origin, &binding, log, id, &body, epoch).map_err(|e| e.to_string())?,
                     None => Reply::Invalid,
                 }
             }
@@ -532,7 +578,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     let root = crate::data_dir();
     let args: Vec<_> = args.iter().map(String::as_str).collect();
-    if !matches!(args.first(), Some(&"read" | &"queue"))
+    if !matches!(args.first(), Some(&"read" | &"queue" | &"post" | &"checkpoint"))
         && args.ends_with(&["--stdio"])
         && (io::stdin().is_terminal() || io::stdout().is_terminal())
     {
@@ -552,10 +598,30 @@ pub fn run(args: &[String]) -> Result<(), String> {
             eprintln!("Local session cleared. A remote token may remain valid until it expires.");
             Ok(())
         }
-        ["queue" | "sync" | "read", log, ..] if !org::valid_log(log) => Err(format!("invalid relay log ID\n{HELP}")),
+        ["post" | "queue" | "sync" | "read", log, ..] if !org::valid_log(log) => {
+            Err(format!("invalid relay log ID\n{HELP}"))
+        }
+        ["checkpoint", "verify", log] if !org::valid_log(log) => Err(format!("invalid relay log ID\n{HELP}")),
+        ["checkpoint", log] if *log != "verify" && !org::valid_log(log) => {
+            Err(format!("invalid relay log ID\n{HELP}"))
+        }
         ["queue", _, id] if !valid(id) => Err(format!("invalid relay event ID\n{HELP}")),
+        ["post", log] | ["queue", log] => {
+            let id = keychain::load_with_device(&root)?.post(&root, log, io::stdin().lock())?;
+            println!("{id}");
+            Ok(())
+        }
         ["queue", log, id] => keychain::load_with_device(&root)?.queue(&root, log, id, io::stdin().lock()),
         ["read", log] => keychain::load_with_device(&root)?.read(&root, log, &mut io::stdout().lock()),
+        ["checkpoint", log] => {
+            let cp = keychain::load_with_device(&root)?.checkpoint(&root, log)?;
+            send(&mut io::stdout().lock(), &cp)
+        }
+        ["checkpoint", "verify", log] => {
+            let msg = keychain::load_with_device(&root)?.verify_checkpoint(&root, log, io::stdin().lock())?;
+            println!("{msg}");
+            Ok(())
+        }
         _ => client::run(&root, &args),
     }
 }
@@ -573,7 +639,9 @@ mod tests {
 
     #[test]
     fn private_mode_alone_cannot_authorize_another_owners_directory() {
+        use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let m = directory(d.path(), true).unwrap().metadata().unwrap();
         assert!(private(&m, m.uid()));
         assert!(!private(&m, m.uid().wrapping_add(1)));

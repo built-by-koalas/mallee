@@ -73,7 +73,7 @@ fn two_orgs_and_group_removal_cut_off_an_open_pipe_and_keep_the_offline_draft() 
     assert_eq!(read(&cam), read(&s.ada)); // A cached copy cannot be recalled.
     let (ok, requests) = cam.scripted("lab/l", b"{\"op\":\"forbidden\"}\n");
     assert!(!ok && requests.len() == 1 && requests[0]["op"] == "read");
-    assert_eq!(member.request(r#"{"op":"append","log":"other/l","id":"first","body":"AA==","epoch":1}"#)["seq"], 1);
+    assert_eq!(member.request(&cam.append_json("other/l", "first", &[0]))["seq"], 1);
     assert_eq!(member.manage("other", json!({"action":"group_list"}))["items"][0]["account"], "cam");
     assert_eq!(s.serve(&format!("{READ}\n")).last().unwrap()["seq"], 1);
     // Re-adding to the group does not revive cam's severed thread membership.

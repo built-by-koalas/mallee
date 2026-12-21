@@ -56,9 +56,10 @@ fn admins_cannot_grant_themselves_thread_access_and_org_grants_alone_never_issue
     }));
     // Only after current participant ada invites + ben accepts + ada rotates does ben gain access at epoch 2.
     s.ada.membership_add(s.path(), "lab", "l", "ben", &ben);
+    ben.membership_list(s.path(), "lab", "l");
     assert_eq!(b.request(READ)["op"], "end");
     assert_eq!(b.request(r#"{"op":"append","log":"lab/l","id":"old-ep","body":"AA==","epoch":1}"#)["op"], "forbidden");
-    assert_eq!(b.request(r#"{"op":"append","log":"lab/l","id":"ok","body":"AA==","epoch":2}"#)["op"], "stored");
+    assert_eq!(b.request(&ben.append_json("lab/l", "ok", &[0]))["op"], "stored");
 }
 
 #[test]
@@ -195,27 +196,18 @@ fn removal_freezes_immediately_never_revives_on_regrant_and_rotates_cleanly() {
     s.ada.changed(s.path(), "lab", json!({"action":"thread_share","thread":"l","kind":"group","target":"design"}));
     // Removing only the direct grant preserves access (overlapping group grant remains) and does NOT freeze.
     s.ada.changed(s.path(), "lab", json!({"action":"thread_unshare","thread":"l","kind":"account","target":"bo"}));
-    assert_eq!(
-        s.pipe().request(r#"{"op":"append","log":"lab/l","id":"still-open","body":"AA==","epoch":2}"#)["op"],
-        "stored"
-    );
+    assert_eq!(s.pipe().request(&s.ada.append_json("lab/l", "still-open", &[0]))["op"], "stored");
     assert_eq!(bo.pipe(s.path()).request(READ)["op"], "event");
     // Removing the last route (group unshare) freezes immediately and severs bo.
     s.ada.changed(s.path(), "lab", json!({"action":"thread_unshare","thread":"l","kind":"group","target":"design"}));
     assert_eq!(bo.pipe(s.path()).request(READ)["op"], "forbidden");
-    assert_eq!(
-        s.pipe().request(r#"{"op":"append","log":"lab/l","id":"frozen","body":"AA==","epoch":2}"#)["op"],
-        "forbidden"
-    );
+    assert_eq!(s.pipe().request(&s.ada.append_json("lab/l", "frozen", &[0]))["op"], "forbidden");
     // Surviving member ada can still read pre-freeze history.
     assert_eq!(s.pipe().request(READ)["op"], "event");
     // Re-sharing MUST NOT revive bo or unfreeze the thread!
     s.ada.changed(s.path(), "lab", json!({"action":"thread_share","thread":"l","kind":"account","target":"bo"}));
     assert_eq!(bo.pipe(s.path()).request(READ)["op"], "forbidden");
-    assert_eq!(
-        s.pipe().request(r#"{"op":"append","log":"lab/l","id":"still-frozen","body":"AA==","epoch":2}"#)["op"],
-        "forbidden"
-    );
+    assert_eq!(s.pipe().request(&s.ada.append_json("lab/l", "still-frozen", &[0]))["op"], "forbidden");
     // Cannot invite bo before rotating bo out of epoch 2.
     assert!(
         s.ada
@@ -227,10 +219,7 @@ fn removal_freezes_immediately_never_revives_on_regrant_and_rotates_cleanly() {
     );
     // Surviving participant ada rotates to epoch 3 (excluding bo, fresh key wrapped ONLY to ada).
     s.ada.membership(s.path(), Membership::Rotate { org: "lab", thread: "l" }).unwrap();
-    assert_eq!(
-        s.pipe().request(r#"{"op":"append","log":"lab/l","id":"unfrozen","body":"AA==","epoch":3}"#)["op"],
-        "stored"
-    );
+    assert_eq!(s.pipe().request(&s.ada.append_json("lab/l", "unfrozen", &[0]))["op"], "stored");
     assert_eq!(bo.pipe(s.path()).request(READ)["op"], "forbidden");
     // Verify epoch 3 key commit differs from epoch 2 and only has ada's envelope.
     let db = s.db();
@@ -267,44 +256,29 @@ fn expiry_unapprove_retire_replace_and_org_remove_all_freeze_and_last_participan
         .execute("UPDATE device_keys SET expires=unixepoch() WHERE signing=?1", [bo.session.device().unwrap()])
         .unwrap();
     assert_eq!(b.request(READ)["op"], "unauthorized");
-    assert_eq!(
-        s.pipe().request(r#"{"op":"append","log":"lab/l","id":"after-exp","body":"AA==","epoch":2}"#)["op"],
-        "forbidden"
-    );
+    assert_eq!(s.pipe().request(&s.ada.append_json("lab/l", "after-exp", &[0]))["op"], "forbidden");
     s.ada.membership(s.path(), Membership::Rotate { org: "lab", thread: "l" }).unwrap();
-    assert_eq!(
-        s.pipe().request(r#"{"op":"append","log":"lab/l","id":"after-rot","body":"AA==","epoch":3}"#)["op"],
-        "stored"
-    );
+    assert_eq!(s.pipe().request(&s.ada.append_json("lab/l", "after-rot", &[0]))["op"], "stored");
 
     // 2. Org unapprove + immediate re-approve does not revive thread membership.
     let cam = s.register("cam");
     let cam_key = cam.session.device().unwrap();
     s.ada.changed(s.path(), "lab", json!({"action":"unapprove","account":"cam","device":cam_key}));
-    assert_eq!(
-        s.pipe().request(r#"{"op":"append","log":"lab/l","id":"f1","body":"AA==","epoch":4}"#)["op"],
-        "forbidden"
-    );
+    assert_eq!(s.pipe().request(&s.ada.append_json("lab/l", "f1", &[0]))["op"], "forbidden");
     s.ada.changed(s.path(), "lab", json!({"action":"approve","account":"cam","device":cam_key}));
     assert_eq!(cam.pipe(s.path()).request(READ)["op"], "forbidden");
-    assert_eq!(
-        s.pipe().request(r#"{"op":"append","log":"lab/l","id":"f2","body":"AA==","epoch":4}"#)["op"],
-        "forbidden"
-    );
+    assert_eq!(s.pipe().request(&s.ada.append_json("lab/l", "f2", &[0]))["op"], "forbidden");
     s.ada.membership(s.path(), Membership::Rotate { org: "lab", thread: "l" }).unwrap();
-    assert_eq!(s.pipe().request(r#"{"op":"append","log":"lab/l","id":"ok5","body":"AA==","epoch":5}"#)["op"], "stored");
+    assert_eq!(s.pipe().request(&s.ada.append_json("lab/l", "ok5", &[0]))["op"], "stored");
 
     // 3. Roster retire freezes thread; surviving member rotates out retired device.
     let dan = s.register("dan");
     let dan2 = Client::login(s.path(), "dan");
     dan.enroll(s.path(), &dan2);
     dan2.roster(s.path(), Roster::Retire(&dan.fingerprint()), "", PASSWORD).unwrap();
-    assert_eq!(
-        s.pipe().request(r#"{"op":"append","log":"lab/l","id":"f3","body":"AA==","epoch":6}"#)["op"],
-        "forbidden"
-    );
+    assert_eq!(s.pipe().request(&s.ada.append_json("lab/l", "f3", &[0]))["op"], "forbidden");
     s.ada.membership(s.path(), Membership::Rotate { org: "lab", thread: "l" }).unwrap();
-    assert_eq!(s.pipe().request(r#"{"op":"append","log":"lab/l","id":"ok7","body":"AA==","epoch":7}"#)["op"], "stored");
+    assert_eq!(s.pipe().request(&s.ada.append_json("lab/l", "ok7", &[0]))["op"], "stored");
 
     // 4. Lost-key replacement of the LAST participant leaves the thread permanently frozen.
     let solo = Server::new();
@@ -379,7 +353,7 @@ fn schema_5_upgrade_archives_unsigned_thread_data_without_silent_conversion() {
     ));
     let cdb = rusqlite::Connection::open(&cpath).unwrap();
     cdb.execute_batch(
-        "DROP TABLE thread_pin;
+        "DROP TABLE thread_pin; DROP TABLE thread_membership_events;
          ALTER TABLE thread_outbox RENAME TO old_o;
          CREATE TABLE thread_outbox(ticket INTEGER PRIMARY KEY, log TEXT NOT NULL, id TEXT NOT NULL, body BLOB NOT NULL, UNIQUE(log, id));
          INSERT INTO thread_outbox SELECT ticket, log, id, body FROM old_o;
@@ -388,25 +362,25 @@ fn schema_5_upgrade_archives_unsigned_thread_data_without_silent_conversion() {
          PRAGMA user_version=5;",
     )
     .unwrap();
-    // Opening on schema 6 archives old unsigned events & drafts, restores creator from audit, and blocks non-creator init.
+    // Opening on schema 7 archives old unsigned events & drafts, restores creator from audit, and blocks non-creator init.
     let bo = Server::signup(s.path(), "bo");
     join_org(&s, &s.ada, &bo, "bo");
     s.ada.changed(s.path(), "lab", json!({"action":"thread_share","thread":"l","kind":"account","target":"bo"}));
     assert_eq!(read(&s.ada), [json!({"op":"end","log":"lab/l","seq":0})]);
-    assert_eq!(cdb.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 6);
+    assert_eq!(cdb.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 7);
     assert_eq!(
-        cdb.query_row("SELECT body FROM unsigned_thread_events", [], |r| r.get::<_, Vec<u8>>(0)).unwrap(),
-        b"old-event"
+        cdb.query_row("SELECT id FROM unsigned_thread_events", [], |r| r.get::<_, String>(0)).unwrap(),
+        "one"
     );
     assert_eq!(
-        cdb.query_row("SELECT body FROM unsigned_thread_outbox", [], |r| r.get::<_, Vec<u8>>(0)).unwrap(),
-        b"old-draft"
+        cdb.query_row("SELECT id FROM unsigned_thread_outbox", [], |r| r.get::<_, String>(0)).unwrap(),
+        "two"
     );
     assert_eq!(s.pipe().request(READ)["op"], "forbidden");
-    assert_eq!(sdb.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 6);
+    assert_eq!(sdb.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 7);
     assert_eq!(
-        sdb.query_row("SELECT body FROM unsigned_thread_events", [], |r| r.get::<_, Vec<u8>>(0)).unwrap(),
-        b"old-event"
+        sdb.query_row("SELECT id FROM unsigned_thread_events", [], |r| r.get::<_, String>(0)).unwrap(),
+        "one"
     );
     assert!(bo.membership(s.path(), Membership::Init { org: "lab", thread: "l" }).is_err());
     // Even if creator is NULL (missing audit row), only an owner may anchor init, never a regular member.
@@ -436,17 +410,15 @@ fn concurrent_removal_and_append_never_allows_writes_after_removal_commits() {
         });
         barrier.wait();
         for i in 0..8 {
-            let _ = b.request(
-                &json!({"op":"append","log":"lab/l","id":format!("r{i}"),"body":"AA==","epoch":2}).to_string(),
-            );
+            let _ = b.request(&bo.append_json("lab/l", &format!("r{i}"), &[0]));
         }
         remover.join().unwrap();
     });
     // After removal committed, neither bo nor ada can append at epoch 2 until rotation.
-    assert_eq!(b.request(r#"{"op":"append","log":"lab/l","id":"after-b","body":"AA==","epoch":2}"#)["op"], "forbidden");
-    assert_eq!(a.request(r#"{"op":"append","log":"lab/l","id":"after-a","body":"AA==","epoch":2}"#)["op"], "forbidden");
+    assert_eq!(b.request(&bo.append_json("lab/l", "after-b", &[0]))["op"], "forbidden");
+    assert_eq!(a.request(&s.ada.append_json("lab/l", "after-a", &[0]))["op"], "forbidden");
     s.ada.membership(s.path(), Membership::Rotate { org: "lab", thread: "l" }).unwrap();
-    assert_eq!(a.request(r#"{"op":"append","log":"lab/l","id":"after-rot","body":"AA==","epoch":3}"#)["op"], "stored");
+    assert_eq!(a.request(&s.ada.append_json("lab/l", "after-rot", &[0]))["op"], "stored");
 }
 
 #[test]
@@ -463,18 +435,13 @@ fn second_device_of_same_account_needs_explicit_invitation_and_survives_retiring
     // Even though second belongs to ada (thread creator) and is org-approved, it is NOT in signed thread membership yet.
     assert_eq!(second.pipe(s.path()).request(READ)["op"], "forbidden");
     s.ada.membership_add(s.path(), "lab", "l", "ada", &second);
+    second.membership_list(s.path(), "lab", "l");
     assert_eq!(second.pipe(s.path()).request(READ)["op"], "end");
     // Retiring the original device freezes the thread; second device survives and rotates to epoch 3.
     second.roster(s.path(), Roster::Retire(&s.ada.fingerprint()), "", PASSWORD).unwrap();
-    assert_eq!(
-        second.pipe(s.path()).request(r#"{"op":"append","log":"lab/l","id":"frozen","body":"AA==","epoch":2}"#)["op"],
-        "forbidden"
-    );
+    assert_eq!(second.pipe(s.path()).request(&second.append_json("lab/l", "frozen", &[0]))["op"], "forbidden");
     second.membership(s.path(), Membership::Rotate { org: "lab", thread: "l" }).unwrap();
-    assert_eq!(
-        second.pipe(s.path()).request(r#"{"op":"append","log":"lab/l","id":"ok","body":"AA==","epoch":3}"#)["op"],
-        "stored"
-    );
+    assert_eq!(second.pipe(s.path()).request(&second.append_json("lab/l", "ok", &[0]))["op"], "stored");
 }
 
 #[test]
@@ -620,7 +587,10 @@ fn rotate_cannot_evict_surviving_member_and_severed_issuer_drops_invite_and_audi
     let list_err = s.ada.membership(s.path(), Membership::List { org: "lab", thread: "l" }).unwrap_err();
     assert!(matches!(list_err, SyncError::Other(ref m) if m.contains("rolled back or diverged")), "{list_err:?}");
     let init_err = s.ada.membership(s.path(), Membership::Init { org: "lab", thread: "l" }).unwrap_err();
-    assert!(matches!(init_err, SyncError::Other(ref m) if m.contains("rolled back or diverged")), "{init_err:?}");
+    assert!(
+        matches!(init_err, SyncError::Other(ref m) if m.contains("rolled back or diverged") || m.contains("quarantined")),
+        "{init_err:?}"
+    );
     assert_eq!(
         db.query_row("SELECT count(*) FROM thread_membership_events WHERE org='lab' AND thread='l'", [], |r| r
             .get::<_, i64>(0))

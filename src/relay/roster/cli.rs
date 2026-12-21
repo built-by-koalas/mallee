@@ -404,7 +404,9 @@ mod tests {
     use super::*;
     #[test]
     fn pinned_history_rejects_a_restored_database_or_a_different_prefix() {
+        use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let save = |heads: &[&str]| {
             let chain = History { heads: heads.iter().map(|v| v.to_string()).collect(), ..Default::default() };
             pin(
@@ -425,7 +427,9 @@ mod tests {
 
     #[test]
     fn check_roster_refuses_a_rolled_back_relay_history() {
+        use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let origin = "0".repeat(32);
         let account = "1".repeat(32);
         let key = SigningKey::from_bytes(&[3; 32]);

@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod cli;
 mod store;
 pub use cli::Membership;
-pub(super) use cli::{pin_epoch, sync_pin};
+pub(super) use cli::{load_local_history, quarantine, sync_history};
 pub(super) use store::{Command, denied, handle, prune};
 
 const SKEW: i64 = 300;
@@ -230,6 +230,25 @@ pub(super) fn seal_for(
     Some((commit, envelopes))
 }
 
+pub(super) fn unwrap_epoch_key(
+    entry: &Entry,
+    me: &roster::Device,
+    wrap_seed: &keys::Secret,
+) -> Result<keys::Secret, &'static str> {
+    let c = &entry.change;
+    let mine = c.envelopes.iter().find(|w| w.account == me.account && w.signing == me.signing);
+    if !c.members.iter().any(|m| m == me) {
+        return Err(INVALID);
+    }
+    let Some(w) = mine else { return Err(INVALID) };
+    let context = wrap_context(&c.origin, &c.org, &c.thread, &c.previous, c.epoch, me);
+    let key = w.envelope.open(wrap_seed, &context).ok_or("cannot unwrap thread key envelope")?;
+    if key_commit(&c.origin, &c.org, &c.thread, c.epoch, &key) != c.key_commit {
+        return Err("thread key commitment mismatch");
+    }
+    Ok(key)
+}
+
 pub(super) fn verify_my_envelope(
     entry: &Entry,
     me: &roster::Device,
@@ -240,12 +259,8 @@ pub(super) fn verify_my_envelope(
     let in_members = c.members.iter().any(|m| m == me);
     match (in_members, mine) {
         (false, None) => Ok(false),
-        (true, Some(w)) => {
-            let context = wrap_context(&c.origin, &c.org, &c.thread, &c.previous, c.epoch, me);
-            let key = w.envelope.open(wrap_seed, &context).ok_or("cannot unwrap thread key envelope")?;
-            if key_commit(&c.origin, &c.org, &c.thread, c.epoch, &key) != c.key_commit {
-                return Err("thread key commitment mismatch");
-            }
+        (true, Some(_)) => {
+            let _ = unwrap_epoch_key(entry, me, wrap_seed)?;
             Ok(true)
         }
         _ => Err(INVALID),

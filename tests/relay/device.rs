@@ -88,7 +88,9 @@ fn upgrading_a_device_store_keeps_bound_sessions_without_reassigning_the_old_log
     assert_eq!(p.request(READ)["op"], "forbidden");
     assert_eq!(p.manage("lab", json!({"action":"create"}))["op"], "changed");
     assert_eq!(p.manage("lab", json!({"action":"thread_create","thread":"l"}))["op"], "changed");
+    use std::os::unix::fs::PermissionsExt;
     let fresh_root = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(fresh_root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let mut mp = s.ada.pipe(older.path());
     s.ada
         .session
@@ -102,7 +104,7 @@ fn upgrading_a_device_store_keeps_bound_sessions_without_reassigning_the_old_log
         .unwrap();
     assert_eq!(p.request(READ), json!({"op":"end","log":"lab/l","seq":0}));
     assert_eq!(db.query_row("SELECT body FROM unscoped_events", [], |r| r.get::<_, Vec<u8>>(0)).unwrap(), [255]);
-    assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 6);
+    assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 7);
 }
 
 #[test]
@@ -134,7 +136,7 @@ fn refusal_during_device_proof_does_not_send_a_log_or_draft() {
     let ada = &s.ada;
     queue(ada, "offline", b"private");
     let key = ada.credentials();
-    let hello = json!({"relay":7,"origin":key["origin"],"challenge":"0".repeat(64)});
+    let hello = json!({"relay":8,"origin":key["origin"],"challenge":"0".repeat(64)});
     let identity = json!({"op":"identity","user":key["user"]});
     let denied = json!({"op":"unauthorized"});
     let mut out = vec![];
