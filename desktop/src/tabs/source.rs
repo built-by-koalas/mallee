@@ -8,6 +8,7 @@ use std::{
     io::ErrorKind,
     path::{Component, Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 const LONGEST_COLOURED: usize = 2000;
@@ -126,28 +127,50 @@ pub(super) struct Source {
     _read: Task<()>,
 }
 
+/// How often an open file or diff tab checks whether its file changed on disk.
+const RECHECK: Duration = Duration::from_secs(2);
+
 impl Source {
     pub(super) fn new(root: PathBuf, path: PathBuf, diff: bool, cx: &mut Context<Self>) -> Self {
-        let read = cx.background_spawn(async move { Sheet::read(&root, &path, diff) });
         let task = cx.spawn(async move |this, cx| {
-            let sheet = read.await;
-            this.update(cx, |view, cx| {
-                if let Ok(sheet) = &sheet
-                    && let Some(i) = sheet.first_change
-                {
-                    view.scroll
-                        .scroll_to_item_strict(i.saturating_sub(5), ScrollStrategy::Top);
+            let mut seen = None;
+            loop {
+                let (root, path, last) = (root.clone(), path.clone(), seen);
+                let read = cx
+                    .background_spawn(async move {
+                        let stamp = std::fs::metadata(root.join(&path))
+                            .and_then(|m| Ok((m.modified()?, m.len())))
+                            .ok();
+                        (last != Some(stamp)).then(|| (stamp, Sheet::read(&root, &path, diff)))
+                    })
+                    .await;
+                if let Some((stamp, sheet)) = read {
+                    seen = Some(stamp);
+                    if this.update(cx, |view, cx| view.show(sheet, cx)).is_err() {
+                        break;
+                    }
                 }
-                view.sheet = Some(sheet.map(Arc::new));
-                cx.notify();
-            })
-            .ok();
+                cx.background_executor().timer(RECHECK).await;
+            }
         });
         Self {
             sheet: None,
             scroll: UniformListScrollHandle::default(),
             _read: task,
         }
+    }
+
+    /// The first read scrolls to the first change. Later reads keep the reader's place.
+    fn show(&mut self, sheet: Result<Sheet, String>, cx: &mut Context<Self>) {
+        if self.sheet.is_none()
+            && let Ok(sheet) = &sheet
+            && let Some(i) = sheet.first_change
+        {
+            self.scroll
+                .scroll_to_item_strict(i.saturating_sub(5), ScrollStrategy::Top);
+        }
+        self.sheet = Some(sheet.map(Arc::new));
+        cx.notify();
     }
 }
 
@@ -240,7 +263,7 @@ mod tests {
         }
         let mut app = gpui::TestAppContext::single();
         app.set_global(Theme::light());
-        let (view, cx) = app.add_window_view(|_, cx| Source::new(root.clone(), path, false, cx));
+        let (view, cx) = app.add_window_view(|_, cx| Source::new(root.clone(), path.clone(), false, cx));
         cx.simulate_resize(gpui::size(px(600.), px(400.)));
         cx.run_until_parked();
         view.read_with(cx, |view, _| {
@@ -250,6 +273,16 @@ mod tests {
             assert_eq!(sheet.rows[500].new, Some(501));
             let max = view.scroll.0.borrow().base_handle.max_offset();
             assert!(max.x > px(0.) && max.y > px(0.), "{max:?}");
+        });
+        // An edit on disk shows within a recheck, at the same place.
+        let place = gpui::point(px(0.), px(-230.));
+        view.read_with(cx, |view, _| view.scroll.0.borrow().base_handle.set_offset(place));
+        std::fs::write(&path, "fn line() {}\n".repeat(600)).unwrap();
+        cx.executor().advance_clock(RECHECK);
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.sheet.as_ref().unwrap().as_ref().unwrap().rows.len(), 600);
+            assert_eq!(view.scroll.0.borrow().base_handle.offset(), place);
         });
         std::fs::remove_dir_all(root).unwrap();
     }

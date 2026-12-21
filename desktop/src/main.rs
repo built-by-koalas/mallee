@@ -334,7 +334,7 @@ impl Render for Shell {
                     .flex()
                     .flex_col()
                     .child(self.title_bar(window.viewport_size().width, cx))
-                    .child(self.tab_content(window, cx))
+                    .child(self.tab_content(cx))
                     .child(self.status_bar(cx)),
             )
     }

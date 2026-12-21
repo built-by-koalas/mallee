@@ -1,11 +1,12 @@
 use crate::{Shell, Theme, ThreadKey, ThreadView};
-use gpui::{Context, Div, EventEmitter, ScrollHandle, Window, div, prelude::*, px};
+use gpui::{Context, Div, Entity, EventEmitter, ScrollHandle, div, prelude::*, px};
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
 mod source;
 
 /// The thread is always at index zero. Only these tabs can be opened or closed.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Tab {
     File(PathBuf),
     Diff(PathBuf),
@@ -56,6 +57,8 @@ pub(super) struct Tabs {
     pub active: usize,
     pub scroll: ScrollHandle,
     layout: Option<(gpui::Pixels, bool)>,
+    /// Open file and diff tabs keep reading their file, and their place, while another tab is shown.
+    sources: HashMap<Tab, (String, Entity<source::Source>)>,
 }
 
 impl Tabs {
@@ -93,7 +96,7 @@ impl Tabs {
 
     fn close(&mut self) {
         if let Some(i) = self.overflow_index() {
-            self.other.remove(i);
+            self.sources.remove(&self.other.remove(i));
             self.activate(self.active.min(self.other.len()));
         }
     }
@@ -154,22 +157,30 @@ impl Shell {
         cx.notify();
     }
 
-    pub(super) fn tab_content(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn tab_content(&mut self, cx: &mut Context<Self>) -> Div {
         let pane = div().flex_1().min_h_0().min_w_0();
-        if let Some(tab) = self.active_tab() {
-            if let Tab::File(path) | Tab::Diff(path) = tab {
-                let Some((_, root)) = self.checkout() else {
+        if let Some(tab) = self.active_tab().cloned() {
+            if let Tab::File(path) | Tab::Diff(path) = &tab {
+                let Some(root) = self.checkout().map(|(_, root)| root.to_owned()) else {
                     return pane
                         .pt(px(36.))
                         .text_center()
                         .text_color(cx.global::<Theme>().t3)
                         .child("No local checkout for this thread.");
                 };
-                // Only the visible file owns a read. Switching away drops its result and returning reads afresh.
-                let key = format!("source-{:?}-{root:?}-{tab:?}", self.selected);
-                let source = window.use_keyed_state(key, cx, |_, cx| {
-                    source::Source::new(root.into(), path.clone(), matches!(tab, Tab::Diff(_)), cx)
-                });
+                let Some(tabs) = self.selected.as_ref().and_then(|k| self.tabs.get_mut(k)) else {
+                    return pane;
+                };
+                let source = match tabs.sources.get(&tab) {
+                    Some((read, source)) if *read == root => source.clone(),
+                    _ => {
+                        let diff = matches!(tab, Tab::Diff(_));
+                        let (at, path) = (root.clone().into(), path.clone());
+                        let source = cx.new(|cx| source::Source::new(at, path, diff, cx));
+                        tabs.sources.insert(tab.clone(), (root, source.clone()));
+                        source
+                    }
+                };
                 return pane.child(source);
             }
             return pane
