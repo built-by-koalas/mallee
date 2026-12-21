@@ -279,6 +279,7 @@ fn keyboard_to_private_agent() {
     show(parent, "asks");
     tick(cx);
     doc.read_with(cx, |v, _| assert_eq!((v.compose.state, v.compose.queue.len()), (State::Waiting, 1)));
+    assert!(cx.debug_bounds("queued-0").is_some(), "still there to take back");
     show(parent, "done");
     tick(cx);
     expect("parent", b"hi\rab\rreview\r2\r\x033yes\r\x03next\rlater\rlast\r");
@@ -402,6 +403,154 @@ fn keyboard_to_private_agent() {
         assert!(err.contains("changed"), "{err}");
     });
     assert_eq!(received("parent"), [paste_only.as_slice(), b"2"].concat());
+}
+
+// A fresh process, as above. States are set by the tag mallee's hooks set, and by hand where a poll would race.
+#[test]
+fn the_queue_is_never_lost_sent_twice_or_stalled() {
+    let Some(root) = env::var_os("MALLEE_DESKTOP_FIXTURE") else {
+        let result = Command::new("python3")
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/compose.py"))
+            .arg(env::current_exe().unwrap())
+            .arg(std::thread::current().name().unwrap())
+            .status()
+            .unwrap();
+        assert!(result.success());
+        return;
+    };
+    let repo = Path::new(&root);
+    let panes = mux::all_panes();
+    let parent = Arc::new(panes.iter().find(|p| p.conversation() == "parent").unwrap().clone());
+    let child = panes.iter().find(|p| p.parent == parent.id).unwrap();
+    let state = |s: &str| mux::tag(&parent.id, "state", s);
+    let mut app = TestAppContext::single();
+    app.set_global(Theme::dark());
+    let thread = Thread {
+        head: ConversationHead {
+            agent: "claude".into(),
+            pane: parent.id.clone(),
+            id: "parent".into(),
+            cwd: repo.to_string_lossy().into(),
+            ..Default::default()
+        },
+        pane: Some(parent.clone()),
+        state: State::Idle,
+        project: None,
+        remote: None,
+        subs: vec![],
+        day: crate::catalog::Day::Today,
+        started: 0,
+    };
+    let (doc, cx) = app.add_window_view(|_, cx| {
+        let mut v = ThreadView::new(Conversation::default(), cx);
+        v.bind(&thread, cx);
+        v
+    });
+    // Before its transcript, @ reads the folder its pane is in.
+    doc.read_with(cx, |v, _| assert_eq!(v.checkout(), repo));
+    let queue = |cx: &mut VisualTestContext, words: &[&str]| {
+        doc.update(cx, |v, _| v.compose.queue.extend(words.iter().map(|w| w.to_string())))
+    };
+    let left = |cx: &mut VisualTestContext| doc.read_with(cx, |v, _| v.compose.queue.clone());
+    let ticks = |cx: &mut VisualTestContext, n| (0..n).for_each(|_| tick(cx));
+    let expect = |bytes: &[u8]| {
+        for _ in 0..100 {
+            if fs::read(repo.join("parent")).unwrap() == bytes {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(String::from_utf8_lossy(&fs::read(repo.join("parent")).unwrap()), String::from_utf8_lossy(bytes));
+    };
+
+    // The turn ends while a steering message is on its way, and each turn is too short to be seen.
+    state("busy");
+    tick(cx);
+    queue(cx, &["one", "two"]);
+    doc.update(cx, |v, cx| {
+        v.compose.draft.replace(None, "steer");
+        v.submit(cx);
+        assert!(v.compose.sending);
+        v.refresh_live(Live { state: State::Done, open: None }, cx);
+    });
+    state("done");
+    tick(cx);
+    assert_eq!(left(cx), ["one", "two"], "the steering message has its turn first");
+    ticks(cx, 12);
+    assert_eq!(left(cx), ["two"]);
+    ticks(cx, 12);
+    expect(b"steer\rone\rtwo\r");
+    assert!(left(cx).is_empty());
+
+    // A sub's question outlives the agent's own turn: the queue shows, and goes once it closes.
+    ticks(cx, 12);
+    queue(cx, &["three"]);
+    let open = Open {
+        pane: Arc::new(child.clone()),
+        question: mallee::sub::Question {
+            asks: mallee::types::Asks { text: "Which suite?".into(), ..Default::default() },
+            request: None,
+            custom: false,
+        },
+    };
+    doc.update(cx, |v, cx| v.refresh_live(Live { state: State::Done, open: Some(open) }, cx));
+    cx.run_until_parked();
+    assert_eq!(left(cx), ["three"]);
+    assert!(cx.debug_bounds("queued-0").is_some());
+    // Waiting on something only its terminal shows.
+    doc.update(cx, |v, cx| v.refresh_live(Live { state: State::Waiting, open: None }, cx));
+    cx.run_until_parked();
+    assert_eq!(left(cx), ["three"]);
+    assert!(cx.debug_bounds("queued-0").is_some());
+    doc.update(cx, |v, cx| v.refresh_live(Live { state: State::Done, open: None }, cx));
+    cx.run_until_parked();
+    expect(b"steer\rone\rtwo\rthree\r");
+
+    // Stopped by hand, it waits for the next turn.
+    state("busy");
+    tick(cx);
+    queue(cx, &["four"]);
+    doc.update(cx, |v, cx| v.stop(cx));
+    cx.run_until_parked();
+    state("done");
+    ticks(cx, 24);
+    assert_eq!(left(cx), ["four"]);
+    expect(b"steer\rone\rtwo\rthree\r\x03");
+    state("busy");
+    tick(cx);
+    state("done");
+    tick(cx);
+    expect(b"steer\rone\rtwo\rthree\r\x03four\r");
+
+    // A send that fails gives its words back beside what is being written, and the rest does not pass it.
+    ticks(cx, 12);
+    queue(cx, &["five", "six"]);
+    let pr = mallee::compose::Attachment::Pr { number: 68, title: "Release".into() };
+    state("asks");
+    doc.update(cx, |v, cx| {
+        v.compose.draft.replace(None, "mine");
+        v.compose.draft.buf.attached.push(pr.clone());
+        v.refresh_live(Live { state: State::Idle, open: None }, cx);
+    });
+    cx.run_until_parked();
+    state("done");
+    ticks(cx, 24);
+    doc.read_with(cx, |v, _| {
+        assert_eq!(v.compose.draft.buf.text, "five\nmine");
+        assert_eq!(v.compose.draft.buf.attached, [pr]);
+        assert_eq!(v.compose.queue, ["six"]);
+    });
+
+    // Nothing goes to an agent that ended.
+    state("busy");
+    tick(cx);
+    mux::close(&parent.id);
+    ticks(cx, 12);
+    doc.read_with(cx, |v, _| {
+        assert_eq!(v.compose.state, State::Failed);
+        assert_eq!(v.compose.queue, ["six"]);
+        assert_eq!(v.compose.draft.buf.text, "five\nmine");
+    });
 }
 
 fn check_draft_owner(thread: &Thread, parent: &Pane, child: &Pane) {

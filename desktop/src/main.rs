@@ -118,9 +118,7 @@ struct Shell {
     /// New thread or New koala, shown in place of the thread until its agent is in the sidebar.
     new_thread: Option<gpui::Entity<new_thread::NewThread>>,
     /// A new thread left with words on it, back when New thread is opened there again.
-    kept_new: Option<gpui::Entity<new_thread::NewThread>>,
-    /// The new thread's pane, selected once the sidebar lists it.
-    pending: Option<ThreadKey>,
+    kept_new: Vec<gpui::Entity<new_thread::NewThread>>,
     /// Every agent mallee knows, read once for the new thread's picker.
     agents: Option<std::sync::Arc<Vec<mallee::agents::AgentInfo>>>,
     agents_read: Option<gpui::Task<()>>,

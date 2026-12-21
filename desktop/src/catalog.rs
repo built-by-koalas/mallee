@@ -264,7 +264,9 @@ impl Sources {
                 Some(h) => h,
                 None => {
                     // A remote agent never has a local transcript; it keeps its thread after it finishes.
+                    // One started with a message says since when.
                     if p.parent.is_empty()
+                        && p.since.is_none()
                         && p.machine.is_empty()
                         && p.session != home_session
                         && self.states[&p.id] < State::Working
@@ -412,8 +414,10 @@ impl Catalog {
             };
             let parent = pane.map_or("", |p| p.parent.as_str());
             if parent.is_empty() && (h.cwd == *home || pane.is_some_and(is_koala)) {
-                // The one running, the newest of several: a new koala takes the row as it starts.
-                let newest = koala.head.pane.is_empty() || h.conv.active > koala.head.conv.active;
+                // The one running; of several the last started with a message here, else the last active.
+                let since = |p: Option<&mux::Pane>| p.and_then(|p| p.since);
+                let newest = koala.head.pane.is_empty()
+                    || (since(pane), h.conv.active) >= (since(koala.pane.as_deref()), koala.head.conv.active);
                 if koala.head.id.is_empty() && koala.head.pane.is_empty() || pane.is_some() && newest {
                     koala.head = h;
                     koala.pane = pane.cloned().map(Arc::new);
@@ -743,6 +747,39 @@ mod tests {
                 ("Test busy", Day::Yesterday, State::Working)
             ]
         );
+    }
+
+    #[test]
+    fn an_agent_started_with_a_message_is_listed_before_its_transcript_and_takes_koalas_row() {
+        let pane = |id: &str, path: &str, since| Pane {
+            id: id.into(),
+            cwd: path.into(),
+            session: tmux::session(path),
+            agent: "codex".into(),
+            alive: Some(true),
+            since,
+            ..Default::default()
+        };
+        let panes = vec![
+            pane("%1", "/app", None),
+            pane("%2", "/app", Some(100)),
+            pane("%3", "/agent", Some(100)),
+            pane("%4", "/agent", Some(100)),
+            pane("%5", "/agent", None),
+        ];
+        let sources = Sources {
+            roots: vec!["/app".into()],
+            folders: [("/app".into(), 0)].into(),
+            home: "/agent".into(),
+            states: panes.iter().map(|p| (p.id.clone(), State::Idle)).collect(),
+            panes,
+            ..Default::default()
+        };
+        let data = Catalog::group(&sources, sources.heads(vec![], 5000), &Zoned::now());
+        let listed: Vec<_> = data.projects[0].threads.iter().map(|t| &*t.head.pane).collect();
+        assert_eq!(listed, ["%2"], "%1 was only opened");
+        // Two in one second: the later. %5 was only opened, though it counts as active now.
+        assert_eq!(data.koala.head.pane, "%4");
     }
 
     #[test]

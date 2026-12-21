@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Catalog, Project, State, Thread, catalog::Day};
+use crate::{Catalog, Project, State, Thread, ThreadKey, catalog::Day};
 use gpui::{TestAppContext, VisualTestContext, size};
 use mallee::{agents::Model, compose::Attachment, mux, types::ConversationHead};
 use std::{env, fs, path::Path, process::Command, time::Duration};
@@ -123,7 +123,28 @@ fn the_palette_and_the_sidebar_open_a_new_thread_and_the_picker_sets_agent_model
     cx.simulate_keystrokes(crate::PALETTE_KEY);
     cx.simulate_input("new koala");
     cx.simulate_keystrokes("enter");
-    new(&view, cx).read_with(cx, |v, _| assert!(v.koala));
+    new(&view, cx).read_with(cx, |v, _| assert!(v.koala && v.blank(), "the search is not a message"));
+}
+
+#[test]
+fn a_model_never_follows_to_an_agent_that_does_not_list_it() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(&mut app, "/dev/null/mallee");
+    let agents = view.update(cx, |s, _| s.agents.take().unwrap());
+    let n = cx.new(|cx| NewThread::new(false, "/dev/null/mallee", "/dev/null/mallee", "", cx));
+    n.update(cx, |v, cx| {
+        // The last one used is not installed here: the first that is comes with its own default.
+        (v.agent, v.model) = ("grok".into(), "grok-9".into());
+        v.set_agents(agents, cx);
+        assert_eq!((&*v.agent, &*v.model), ("claude", ""));
+        // One whose models are still being read.
+        v.model = "opus".into();
+        v.agents = Some(Arc::new(vec![agent("claude", &["opus"], &[]), agent("pi", &[], &[])]));
+        v.pick_agent("claude".into());
+        assert_eq!(v.model, "opus");
+        v.pick_agent("pi".into());
+        assert_eq!(v.model, "");
+    });
 }
 
 #[test]
@@ -143,6 +164,18 @@ fn at_opens_a_picker_under_the_composer_and_the_attachment_rides_on_the_message(
     assert!(cx.debug_bounds("attach-2").is_some(), "every attachment is offered");
     cx.simulate_input("new");
     assert!(cx.debug_bounds("attach-0").is_some() && cx.debug_bounds("attach-1").is_none());
+    // Narrowing goes back to the first row.
+    cx.simulate_keystrokes("backspace backspace backspace down down");
+    cx.simulate_input("new");
+    n.read_with(cx, |v, _| assert_eq!(v.attach.picked(), 0));
+    // While it still reads, enter waits: it neither attaches nor sends.
+    let all = n.update(cx, |v, _| v.attach.take_all());
+    cx.simulate_keystrokes("enter");
+    n.update(cx, |v, _| {
+        assert!(v.starting.is_none() && v.notice.is_none());
+        assert_eq!(v.draft.buf.text, "Match @new");
+        v.attach.set_all(all);
+    });
     cx.simulate_keystrokes("enter");
     n.read_with(cx, |v, _| {
         assert_eq!(v.draft.buf.text, "Match ");
@@ -240,9 +273,10 @@ fn new_thread_starts_a_private_agent_with_the_picked_model_and_effort() {
     assert_eq!(fs::read(&said).unwrap(), b"fix the save\r");
     let started = mux::all_panes().into_iter().find(|p| !before.contains(&p.id)).expect("a new pane");
     assert_eq!(started.agent, "claude");
+    assert!(started.since.is_some(), "the sidebar lists it by this before it has a transcript");
     assert_eq!(fs::read_to_string(home.join("config/mallee/last")).unwrap(), "claude\nopus\n");
     // The page stays until the sidebar lists the new agent, then its thread is selected.
-    view.read_with(cx, |s, _| assert_eq!(s.pending, Some(ThreadKey::Pane(started.id.clone()))));
+    n.read_with(cx, |v, _| assert_eq!(v.pane.as_ref(), Some(&started.id)));
     assert!(view.read_with(cx, |s, _| s.new_thread.is_some()));
     n.read_with(cx, |v, _| assert!(v.draft.buf.text.is_empty()));
     view.update(cx, |s, cx| {
@@ -253,7 +287,7 @@ fn new_thread_starts_a_private_agent_with_the_picked_model_and_effort() {
     });
     cx.run_until_parked();
     view.read_with(cx, |s, _| {
-        assert!(s.new_thread.is_none() && s.pending.is_none());
+        assert!(s.new_thread.is_none());
         assert_eq!(s.selected, Some(ThreadKey::Pane(started.id.clone())));
     });
     mux::close(&started.id);
@@ -265,8 +299,10 @@ fn new_thread_starts_a_private_agent_with_the_picked_model_and_effort() {
     cx.simulate_input("not yet");
     n.update(cx, |v, _| (v.agent, v.model, v.effort) = ("claude".into(), "opus".into(), "guard".into()));
     cx.simulate_keystrokes("enter");
+    // Left while it starts: the page comes back with its agent, not one to start again.
+    view.update(cx, |s, cx| s.select(ThreadKey::Pane("%1".into()), cx));
     for _ in 0..300 {
-        if view.read_with(cx, |s, _| s.pending.is_some()) {
+        if n.read_with(cx, |v, _| v.pane.is_some()) {
             break;
         }
         cx.executor().advance_clock(Duration::from_millis(100));
@@ -274,6 +310,8 @@ fn new_thread_starts_a_private_agent_with_the_picked_model_and_effort() {
         std::thread::sleep(Duration::from_millis(10));
     }
     let asking = mux::all_panes().into_iter().find(|p| !before.contains(&p.id)).expect("a new pane");
+    click(cx, "New thread");
+    assert!(new(&view, cx) == n);
     n.update(cx, |v, cx| {
         assert!(v.notice.as_ref().is_some_and(|w| w.contains("asks something first")), "{:?}", v.notice);
         v.send(cx);
@@ -289,4 +327,30 @@ fn new_thread_starts_a_private_agent_with_the_picked_model_and_effort() {
     });
     assert_eq!(fs::read(repo.join("guard")).unwrap(), b"");
     mux::close(&asking.id);
+
+    // One that closes before the sidebar lists it gives the words back, to send again.
+    click(cx, "New thread");
+    let n = new(&view, cx);
+    cx.simulate_input("lost?");
+    n.update(cx, |v, _| (v.agent, v.model, v.effort) = ("claude".into(), "opus".into(), "high".into()));
+    cx.simulate_keystrokes("enter");
+    let mut closed = false;
+    for _ in 0..300 {
+        if let Some(pane) = n.read_with(cx, |v, _| v.pane.clone())
+            && !std::mem::replace(&mut closed, true)
+        {
+            mux::close(&pane);
+        }
+        if closed && n.read_with(cx, |v, _| v.starting.is_none()) {
+            break;
+        }
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    n.read_with(cx, |v, _| {
+        assert!(v.pane.is_none() && v.starting.is_none());
+        assert_eq!(v.draft.buf.text, "lost?");
+        assert!(v.notice.as_ref().is_some_and(|w| w.contains("closed")));
+    });
 }

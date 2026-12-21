@@ -159,6 +159,9 @@ pub(crate) fn start(new: Start) -> (Option<String>, Result<(), String>) {
         return (None, Err(s.note.clone()));
     }
     let id = s.pane();
+    // Told something at once: the sidebar lists it before it has a transcript, and koala's row takes the newest.
+    // Before the pane is read, for its recipient is compared with this too.
+    mux::tag(&id, "since", &mallee::now().to_string());
     let Some(p) = mux::all_panes().into_iter().find(|p| p.id == id) else {
         return (None, Err("The agent closed as it started.".into()));
     };

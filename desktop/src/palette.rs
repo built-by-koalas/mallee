@@ -224,7 +224,9 @@ impl Palette {
     }
 
     fn new_thread(&mut self, koala: bool, cx: &mut Context<Self>) {
-        cx.emit(Event::New { koala, words: self.query.buf.text.trim().to_owned() });
+        // New koala is found by its name, New thread by the words it starts with.
+        let words = if koala { String::new() } else { self.query.buf.text.trim().to_owned() };
+        cx.emit(Event::New { koala, words });
     }
 
     /// The New thread row's words: what is typed, quoted, and the project it starts in.

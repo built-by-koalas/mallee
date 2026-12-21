@@ -24,6 +24,15 @@ impl Attach {
     pub(crate) fn set_all(&mut self, all: Vec<Attachment>) {
         self.all = Some(Arc::new(all));
     }
+
+    /// As if still reading.
+    pub(crate) fn take_all(&mut self) -> Vec<Attachment> {
+        self.all.take().expect("read").to_vec()
+    }
+
+    pub(crate) fn picked(&self) -> usize {
+        self.picked
+    }
 }
 
 /// The @word the caret ends: where its @ is, in characters, and what follows it.
@@ -62,10 +71,7 @@ pub(crate) trait Attaching: Field {
     fn attach_edited(&mut self, cx: &mut Context<Self>) {
         let open = query(self.input()).is_some();
         let a = self.attach_mut();
-        if open != a.open {
-            a.picked = 0;
-        }
-        a.open = open;
+        (a.open, a.picked) = (open, 0);
         if open && a.all.is_none() && a.read.is_none() {
             let root = self.checkout();
             let read = cx.background_spawn(async move { mallee::compose::attachable(&root) });
@@ -93,7 +99,8 @@ pub(crate) trait Attaching: Field {
             .collect()
     }
 
-    /// Keys while the picker is open: ↑↓ move, ⏎ or ⇥ take, esc closes it. True when the key was its.
+    /// Keys while the picker is open: ↑↓ move, ⏎ or ⇥ take (nothing yet while it reads), esc closes it.
+    /// True when the key was its.
     fn attach_key(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         if !self.attach().open || e.keystroke.modifiers.modified() {
             return false;
@@ -107,6 +114,7 @@ pub(crate) trait Attaching: Field {
                 let i = a.picked;
                 self.take_attachment(i, cx);
             }
+            "enter" | "tab" if a.all.is_none() => {}
             "escape" => a.open = false,
             _ => return false,
         }

@@ -63,6 +63,14 @@ impl Input {
         r.start
     }
 
+    /// Words put before the rest, the caret and what is composed staying where they are in it.
+    pub(super) fn prepend(&mut self, words: &str) {
+        let n = words.chars().count();
+        self.buf.text.insert_str(0, words);
+        (self.buf.at, self.anchor) = (self.buf.at + n, self.anchor + n);
+        self.marked = self.marked.take().map(|r| r.start + n..r.end + n);
+    }
+
     /// Characters taken out, the caret where they began.
     pub(crate) fn remove(&mut self, range: Range<usize>) {
         let bytes = self.bytes(range.clone());

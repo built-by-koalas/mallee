@@ -3,7 +3,7 @@
 use crate::compose::attach::{Attach, Attaching};
 use crate::compose::delivery::{self, Start};
 use crate::compose::input::{Field, Input};
-use crate::{Shell, Theme, ThreadKey, icons::agent_icon};
+use crate::{Shell, Theme, icons::agent_icon};
 use gpui::{
     Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, Role, Stateful, Task, Window, div,
     prelude::*, px, rgb,
@@ -19,10 +19,8 @@ pub(crate) enum Menu {
     Effort,
 }
 
-pub(crate) enum Event {
-    /// The agent runs in this pane.
-    Started(String),
-}
+/// The agent runs in the page's `pane`.
+pub(crate) struct Started;
 
 pub(crate) struct NewThread {
     pub koala: bool,
@@ -39,8 +37,10 @@ pub(crate) struct NewThread {
     draft: Input,
     focus: FocusHandle,
     attach: Attach,
-    /// Set from the send until it fails; an agent that started leaves the page to the shell.
+    /// Set from the send until it fails or its agent is gone.
     starting: Option<Task<()>>,
+    /// The agent started, whether it took the words or not: its thread opens once the sidebar lists it.
+    pane: Option<String>,
     notice: Option<String>,
     focus_on_open: bool,
     /// Opened because there was nothing else to show.
@@ -48,7 +48,7 @@ pub(crate) struct NewThread {
     _read: Task<()>,
 }
 
-impl EventEmitter<Event> for NewThread {}
+impl EventEmitter<Started> for NewThread {}
 
 fn effort_label(e: &str) -> String {
     let mut c = e.chars();
@@ -89,6 +89,7 @@ impl NewThread {
             focus: cx.focus_handle(),
             attach: Attach::default(),
             starting: None,
+            pane: None,
             notice: None,
             focus_on_open: true,
             offered: false,
@@ -108,13 +109,12 @@ impl NewThread {
 
     /// The agents to pick from; the one in hand stays if it is there, else the first installed.
     pub fn set_agents(&mut self, agents: Arc<Vec<AgentInfo>>, cx: &mut Context<Self>) {
-        let installed = |name: &str| agents.iter().any(|a| a.name == name && a.installed);
-        if !installed(&self.agent)
-            && let Some(first) = agents.iter().find(|a| a.installed)
-        {
-            self.pick_agent(first.name.clone());
-        }
+        let installed = agents.iter().any(|a| a.name == self.agent && a.installed);
+        let first = agents.iter().find(|a| a.installed).map(|a| a.name.clone());
         self.agents = Some(agents);
+        if !installed && let Some(first) = first {
+            self.pick_agent(first);
+        }
         cx.notify();
     }
 
@@ -124,9 +124,10 @@ impl NewThread {
 
     /// Another agent keeps the model and effort only where it has them.
     pub fn pick_agent(&mut self, agent: String) {
+        let same = self.agent == agent;
         self.agent = agent;
         if let Some(info) = self.info() {
-            let model = info.models.is_empty() || info.models.iter().any(|m| m.id == self.model);
+            let model = same || info.models.iter().any(|m| m.id == self.model);
             let effort = info.efforts.contains(&self.effort);
             if !model {
                 self.model.clear();
@@ -190,6 +191,7 @@ impl NewThread {
             effort: self.effort.clone(),
             words: self.draft.buf.clone().sent(),
         };
+        let said = self.draft.buf.clone();
         let task = cx.background_spawn(async move { delivery::start(start) });
         self.starting = Some(cx.spawn(async move |this, cx| {
             let (pane, result) = task.await;
@@ -198,10 +200,26 @@ impl NewThread {
                     Ok(()) => v.draft = Input::default(),
                     Err(why) => v.notice = Some(why),
                 }
+                v.pane = pane.clone();
                 match pane {
-                    Some(pane) => cx.emit(Event::Started(pane)),
+                    Some(_) => cx.emit(Started),
                     None => v.starting = None,
                 }
+                cx.notify();
+            })
+            .ok();
+            let Some(pane) = pane else { return };
+            // Until its thread opens and this page goes, it may close: the words come back then.
+            let there = |pane: String| cx.background_spawn(async move { mallee::mux::there(&pane) });
+            while there(pane.clone()).await {
+                cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+            }
+            this.update(cx, |v, cx| {
+                if v.blank() {
+                    v.draft.buf = said;
+                }
+                v.notice = Some("The agent closed before its thread opened.".into());
+                (v.pane, v.starting) = (None, None);
                 cx.notify();
             })
             .ok();
@@ -511,20 +529,17 @@ impl Shell {
             .filter(|t| t.project == Some(self.project) && t.remote.is_none())
             .map_or(root.clone(), |t| t.head.cwd.clone());
         self.leave_new_thread(cx);
-        let kept = self.kept_new.take_if(|page| {
+        let kept = self.kept_new.iter().position(|page| {
             let page = page.read(cx);
             words.is_empty() && page.koala == koala && page.project == root
         });
-        let view = kept.unwrap_or_else(|| {
+        let view = kept.map(|i| self.kept_new.remove(i)).unwrap_or_else(|| {
             let view = cx.new(|cx| NewThread::new(koala, &root, &cwd, words, cx));
-            cx.subscribe(&view, |shell, view, Event::Started(pane): &Event, cx| {
+            cx.subscribe(&view, |shell, view, _: &Started, cx| {
                 if shell.new_thread.as_ref() == Some(&view) {
-                    shell.pending = Some(ThreadKey::Pane(pane.clone()));
                     shell.follow_new_thread(cx);
                 } else if view.read(cx).blank() {
-                    shell.kept_new.take_if(|kept| *kept == view);
-                } else {
-                    view.update(cx, |v, _| v.starting = None);
+                    shell.kept_new.retain(|kept| *kept != view);
                 }
             })
             .detach();
@@ -559,11 +574,10 @@ impl Shell {
 
     /// Closes the new thread page, keeping one with words on it.
     pub(crate) fn leave_new_thread(&mut self, cx: &mut Context<Self>) {
-        self.pending = None;
         if let Some(page) = self.new_thread.take()
             && !page.read(cx).blank()
         {
-            self.kept_new = Some(page);
+            self.kept_new.push(page);
         }
     }
 
@@ -585,9 +599,9 @@ impl Shell {
     pub(crate) fn follow_new_thread(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(page) = self.new_thread.clone() else { return false };
         let Some(data) = &self.data else { return true };
-        if let Some(key) = self.pending.clone() {
+        if let Some(pane) = page.read(cx).pane.clone() {
             // Its row goes by its transcript once it has one.
-            let listed = |t: &crate::Thread| matches!(&key, ThreadKey::Pane(id) if t.head.pane == *id);
+            let listed = |t: &crate::Thread| t.head.pane == pane;
             let found = data.projects.iter().enumerate().find_map(|(i, p)| Some((i, p.threads.iter().find(|t| listed(t))?.key())));
             let found = found.or_else(|| listed(&data.koala).then(|| (self.project, data.koala.key())));
             let Some((project, key)) = found else { return true };

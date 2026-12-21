@@ -11,7 +11,10 @@ use gpui::{Context, Div, EventEmitter, FocusHandle, FollowMode, FontWeight, Role
 use input::Input;
 use mallee::{mux::Pane, sub::State, types::ConversationHead};
 use stage::Stage;
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 pub(crate) struct StatusChanged;
 impl EventEmitter<StatusChanged> for ThreadView {}
@@ -41,7 +44,22 @@ pub(crate) struct Compose {
     pub(crate) attach: Attach,
     /// What waits for the agent's turn to end (⌥⏎), sent one at a time as each turn ends.
     pub(crate) queue: Vec<String>,
+    hold: Hold,
 }
+
+/// What keeps the queue back between turns.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum Hold {
+    #[default]
+    No,
+    /// Something was just sent: its turn is seen working first, or was too short to be by this time.
+    Until(Instant),
+    /// A send failed, and may yet have arrived: only the next turn, or something sent, lets the rest go.
+    Turn,
+}
+
+/// How long a sent message may take to show as a turn.
+const TURN_GRACE: Duration = Duration::from_secs(5);
 
 impl Compose {
     pub fn new(head: ConversationHead, cx: &Context<ThreadView>) -> Self {
@@ -67,6 +85,7 @@ impl Compose {
             notice: None,
             attach: Attach::default(),
             queue: vec![],
+            hold: Hold::No,
         }
     }
 
@@ -179,16 +198,17 @@ impl ThreadView {
 
     pub(crate) fn refresh_live(&mut self, live: Live, cx: &mut Context<Self>) {
         let c = &mut self.compose;
+        if live.state == State::Working {
+            c.hold = Hold::No;
+        }
         let changed = match (&c.open, &live.open) {
             (Some(a), Some(b)) => !a.same_display(b),
             (None, None) => false,
             _ => true,
         };
         if !changed && live.state == c.state {
-            return;
+            return self.send_queued(cx);
         }
-        // A turn that asked can end without being seen working again.
-        let ended = matches!(c.state, State::Working | State::Waiting) && live.state != State::Working;
         c.state = live.state;
         c.since = Some(mallee::now());
         if let Some(s) = c.session.as_mut() {
@@ -224,13 +244,22 @@ impl ThreadView {
         }
         cx.emit(StatusChanged);
         self.update_tail(false, cx);
+        self.send_queued(cx);
+    }
+
+    /// On every look at the agent: the next queued message, once it rests. Not after you stopped it, as
+    /// in the TUI, nor to one that ended: the queue waits for its next turn then.
+    fn send_queued(&mut self, cx: &mut Context<Self>) {
         let c = &mut self.compose;
-        let asking = c.asking() || c.state == State::Waiting;
-        if ended
-            && !c.replaced
-            && !c.sending
-            && let Some(next) = mallee::session::next_queued(&mut c.queue, false, asking)
-        {
+        let stopped = c.session.as_ref().is_some_and(|s| s.stopped.is_some() || s.stopping.is_some());
+        let held = match c.hold {
+            Hold::No => false,
+            Hold::Until(at) => cx.background_executor().now() < at,
+            Hold::Turn => true,
+        };
+        let busy = !matches!(c.state, State::Idle | State::Done) || stopped || held || c.sending || c.replaced;
+        let asking = c.asking();
+        if let Some(next) = mallee::session::next_queued(&mut c.queue, busy, asking) {
             self.dispatch(Action::Say(next), None, cx);
         }
     }
@@ -391,6 +420,7 @@ impl ThreadView {
         let mut pane = self.compose.pane.clone();
         let revision = self.compose.revision;
         let answering = matches!(action, Action::Answer(..));
+        let stopping = matches!(action, Action::Stop);
         let mut sent = None;
         if let Action::Say(text) = &action {
             let words = gpui::SharedString::from(text.clone());
@@ -424,6 +454,9 @@ impl ThreadView {
                 }
                 match result {
                     Ok(()) => {
+                        if !stopping {
+                            c.hold = Hold::Until(cx.background_executor().now() + TURN_GRACE);
+                        }
                         if let Some(words) = sent
                             && this.file.as_os_str().is_empty()
                             && let Some(i) = c.pending.iter().position(|text| text == &words)
@@ -469,10 +502,9 @@ impl ThreadView {
                             };
                             if !c.draft.buf.text.is_empty() {
                                 text.push('\n');
-                                text.push_str(&c.draft.buf.text);
                             }
-                            c.draft = Input::default();
-                            c.draft.replace(None, &text);
+                            c.draft.prepend(&text);
+                            c.hold = Hold::Turn;
                             if c.asking() {
                                 c.keyboard_ready = false;
                             }
@@ -503,8 +535,9 @@ impl ThreadView {
         for text in c.sent.iter().chain(&c.pending) {
             footer = footer.child(self.person().pb(px(24.)).text_color(t.t2).child(self.plan_person_body(text, &[], t)));
         }
+        let queue = || c.queue.iter().enumerate().map(|(i, words)| self.queued(i, words, t, cx));
         if let Some(q) = &c.open {
-            return footer.child(self.ask(q, t, cx));
+            return footer.children(queue()).child(self.ask(q, t, cx));
         }
         if c.working() {
             let agent = &c.head.agent;
@@ -526,15 +559,12 @@ impl ThreadView {
             );
         }
         if c.state == State::Waiting {
-            return footer.child(
+            return footer.children(queue()).child(
                 div().text_color(t.t2).text_size(px(14.)).child("Check the pending question in the agent’s terminal."),
             );
         }
-        for (i, words) in c.queue.iter().enumerate() {
-            footer = footer.child(self.queued(i, words, t, cx));
-        }
         let working = c.working();
-        footer.children(self.plan_comment_bar(t, cx)).child(
+        footer.children(queue()).children(self.plan_comment_bar(t, cx)).child(
             self.person()
                 .children(self.attached(t, cx))
                 .child(self.editor(&c.head.agent, t, cx))
@@ -695,7 +725,9 @@ impl Attaching for ThreadView {
         &mut self.compose.attach
     }
     fn checkout(&self) -> std::path::PathBuf {
-        self.cwd.clone()
+        // The transcript names no folder until there is one.
+        let cwd = &self.compose.head.cwd;
+        if cwd.is_empty() { self.cwd.clone() } else { cwd.into() }
     }
 }
 
