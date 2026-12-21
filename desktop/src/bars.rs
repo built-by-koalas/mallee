@@ -87,7 +87,10 @@ impl Shell {
     fn tab(&self, i: usize, title: String, cx: &Context<Self>) -> Stateful<Div> {
         let t = cx.global::<Theme>();
         let (hover, focus) = (t.hov, t.tint_s);
-        let active = self.current_tabs().map_or(0, |tabs| tabs.active) == i;
+        let tabs = self.current_tabs();
+        let active = tabs.map_or(0, |tabs| tabs.active) == i;
+        // The thread alone is not a choice between tabs.
+        let underline = active && tabs.is_some_and(|tabs| !tabs.other.is_empty());
         div()
             .id(("tab", i))
             .debug_selector(|| format!("tab-{i}"))
@@ -110,9 +113,10 @@ impl Shell {
             .px(px(12.))
             .text_size(px(13.))
             .text_color(if active { t.t1 } else { t.t2 })
-            .when(active, |d| {
+            .when(underline, |d| {
                 d.child(
                     div()
+                        .debug_selector(|| "tab-underline".into())
                         .absolute()
                         .left(px(12.))
                         .right(px(12.))
@@ -523,6 +527,7 @@ fn the_thread_and_plus_stay_put_as_the_active_tab_scrolls_into_view() {
     });
     cx.simulate_resize(gpui::size(px(640.), px(400.)));
     let pin = cx.debug_bounds("tab-0").unwrap();
+    assert!(cx.debug_bounds("tab-underline").is_none());
     let add = cx.debug_bounds("add-tab").unwrap();
     cx.simulate_click(add.center(), Default::default());
     cx.run_until_parked();
@@ -543,6 +548,7 @@ fn the_thread_and_plus_stay_put_as_the_active_tab_scrolls_into_view() {
         }
     });
     cx.run_until_parked();
+    assert!(cx.debug_bounds("tab-underline").is_some());
     let plus = cx.debug_bounds("add-tab").unwrap();
     assert_eq!(cx.debug_bounds("tab-0"), Some(pin));
     assert!(
