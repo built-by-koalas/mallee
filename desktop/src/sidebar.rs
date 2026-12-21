@@ -1,12 +1,163 @@
 use crate::{
     Shell, Theme,
-    catalog::{Day, Project, State, Thread, ThreadKey},
+    catalog::{Catalog, Day, Project, State, Thread, ThreadKey},
     icons::{agent_icon, state_glyph},
 };
 use gpui::{
-    Bounds, Context, Div, FontWeight, Role, ScrollHandle, Stateful, canvas, div, fill,
-    linear_color_stop, linear_gradient, point, prelude::*, px, rgb, size,
+    Bounds, Context, Div, FontWeight, MouseButton, MouseDownEvent, Role, ScrollHandle, Stateful,
+    canvas, div, fill, linear_color_stop, linear_gradient, point, prelude::*, px, rgb, size,
 };
+use mallee::kept::{self, ListOptions, Place, Sort};
+
+mod menu;
+pub(crate) use menu::{Menu, OptionsMenu, Prompt};
+
+/// What this machine keeps about threads, as `mallee::kept` reads it: read again after each change.
+#[derive(Default)]
+pub(crate) struct Marks {
+    pub pinned: Vec<String>,
+    pub archived: Vec<String>,
+    pub muted: Vec<String>,
+    pub sections: Vec<(String, String)>,
+    pub hidden: Vec<(String, String)>,
+    pub names: Vec<(String, String)>,
+    pub options: ListOptions,
+}
+
+impl Marks {
+    pub fn read() -> Self {
+        Self {
+            pinned: kept::ids("pinned"),
+            archived: kept::ids("archived"),
+            muted: kept::ids("muted"),
+            sections: kept::values("sections"),
+            hidden: kept::values("hidden"),
+            names: kept::values("names"),
+            options: ListOptions::read(),
+        }
+    }
+
+    fn has(list: &[String], t: &Thread) -> bool {
+        !t.head.id.is_empty() && list.contains(&t.head.id)
+    }
+
+    pub fn pinned(&self, t: &Thread) -> bool {
+        Self::has(&self.pinned, t)
+    }
+
+    pub fn muted(&self, t: &Thread) -> bool {
+        Self::has(&self.muted, t)
+    }
+
+    pub fn section(&self, t: &Thread) -> Option<&str> {
+        let id = &t.head.id;
+        (!id.is_empty()).then(|| self.sections.iter().find(|(i, _)| i == id).map(|(_, s)| s.as_str()))?
+    }
+
+    pub fn name<'a>(&'a self, t: &'a Thread) -> &'a str {
+        let id = &t.head.id;
+        self.names
+            .iter()
+            .find(|(i, _)| !id.is_empty() && i == id)
+            .map_or(t.title(), |(_, n)| n.as_str())
+    }
+
+    /// Hidden until it replies, and it hasn't yet: still working or not written to since, not asking.
+    pub fn hidden(&self, t: &Thread) -> bool {
+        let (working, waiting) = (t.state == State::Working, t.activity() == State::Waiting);
+        !t.head.id.is_empty()
+            && kept::still_hidden(&self.hidden, &t.head.id, t.head.conv.active, working, waiting)
+    }
+
+    /// Hidden, for good or until it replies.
+    pub fn put_away(&self, t: &Thread) -> bool {
+        Self::has(&self.archived, t) || self.hidden(t)
+    }
+
+    /// Hidden threads that replied or asked come off the list kept, so their next turn doesn't hide them again.
+    pub fn take_back(&mut self, data: &Catalog) {
+        let back = |id: &String| {
+            let (mut seen, mut hidden) = (false, false);
+            data.each(&mut |t| {
+                if t.head.id == *id {
+                    (seen, hidden) = (true, hidden || self.hidden(t));
+                }
+            });
+            seen && !hidden
+        };
+        let ids: Vec<_> = self.hidden.iter().map(|(id, _)| id).filter(|id| back(id)).cloned().collect();
+        for id in ids {
+            if let Ok(left) = kept::set_value("hidden", &id, None) {
+                self.hidden = left;
+            }
+        }
+    }
+
+    /// Each root in its one home: Pinned, a section, its day, Earlier (archived ones too) or Hidden.
+    pub fn groups<'a>(&self, roots: Vec<Listed<'a>>) -> Groups<'a> {
+        let mut g = Groups::default();
+        for l in roots {
+            let t = l.thread;
+            if Self::has(&self.archived, t) {
+                g.earlier.push(l);
+            } else if self.hidden(t) {
+                g.hidden.push(l);
+            } else if self.pinned(t) {
+                g.pinned.push(l);
+            } else if let Some(name) = self.section(t) {
+                match g.sections.iter_mut().find(|(n, _)| n == name) {
+                    Some((_, rows)) => rows.push(l),
+                    None => g.sections.push((name.to_owned(), vec![l])),
+                }
+            } else {
+                match t.day {
+                    Day::Today => g.today.push(l),
+                    Day::Yesterday => g.yesterday.push(l),
+                    Day::Earlier => g.earlier.push(l),
+                }
+            }
+        }
+        // Sections in the order you gave them: as they first appear in the list kept.
+        g.sections
+            .sort_by_key(|(name, _)| self.sections.iter().position(|(_, n)| n == name));
+        g
+    }
+}
+
+/// A root thread in the list, with its project's name when the list holds every project's.
+#[derive(Clone, Copy)]
+pub(crate) struct Listed<'a> {
+    pub thread: &'a Thread,
+    pub project: Option<&'a str>,
+}
+
+#[derive(Default)]
+pub(crate) struct Groups<'a> {
+    pub pinned: Vec<Listed<'a>>,
+    pub sections: Vec<(String, Vec<Listed<'a>>)>,
+    pub today: Vec<Listed<'a>>,
+    pub yesterday: Vec<Listed<'a>>,
+    pub earlier: Vec<Listed<'a>>,
+    pub hidden: Vec<Listed<'a>>,
+}
+
+/// "now", "8m", "5h", "2d": how long ago.
+fn ago(at: i64, now: i64) -> String {
+    match (now - at).max(0) {
+        s if s < 60 => "now".into(),
+        s if s < 3600 => format!("{}m", s / 60),
+        s if s < 86_400 => format!("{}h", s / 3600),
+        s => format!("{}d", s / 86_400),
+    }
+}
+
+/// How a row is drawn: koala's tree, the ungrouped list's project name, a dim row hidden until it replies.
+#[derive(Clone, Copy)]
+struct Look<'a> {
+    koala: bool,
+    project: Option<&'a str>,
+    hidden: bool,
+}
 
 fn row() -> Div {
     div()
@@ -118,6 +269,23 @@ fn meta(text: String, t: &Theme) -> Div {
         .child(text)
 }
 
+/// A small grey label over a group of threads: Pinned, a section, Today, Yesterday.
+fn day_label(text: &str, left: f32, t: &Theme) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(px(24.))
+        .pt(px(4.))
+        .pl(px(left))
+        .pr(px(12.))
+        .gap(px(6.))
+        .text_size(px(12.))
+        .text_color(t.t3)
+        .debug_selector(|| format!("label-{text}"))
+        .child(label(text))
+}
+
 impl Shell {
     fn project_row(&self, i: usize, project: &Project, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
@@ -140,18 +308,23 @@ impl Shell {
                 } else {
                     this.project = i;
                     this.earlier = false;
+                    this.hidden_open = false;
                     this.other_checkouts = false;
                     this.selected = None;
                     this.open_selected(cx);
                 }
             }));
-        div()
-            .child(folder)
-            .when(expanded, |d| d.child(self.threads(project, cx)))
+        div().child(folder).when(expanded, |d| {
+            let roots = project.threads.iter().map(|thread| Listed { thread, project: None }).collect();
+            d.child(self.threads(roots, Some(project), cx))
+        })
     }
 
     pub(crate) fn unread(&self, thread: &Thread, key: &ThreadKey) -> bool {
-        if thread.state != State::Done || self.selected.as_ref() == Some(key) {
+        if thread.state != State::Done
+            || self.selected.as_ref() == Some(key)
+            || self.marks.muted(thread)
+        {
             return false;
         }
         if self.finished.contains(key) {
@@ -167,15 +340,22 @@ impl Shell {
         }
     }
 
-    fn thread_row(&self, thread: &Thread, depth: usize, koala: bool, cx: &Context<Self>) -> Div {
+    fn thread_row(&self, thread: &Thread, depth: usize, look: Look, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
+        let options = self.marks.options;
         let key = thread.key();
         let selected = self.selected.as_ref() == Some(&key);
         let folded = !thread.subs.is_empty() && self.folded.contains(&key);
-        let root = koala && depth == 0;
-        let title = if root { "koala" } else { thread.title() };
+        let root = look.koala && depth == 0;
+        let title = if root { "koala" } else { self.marks.name(thread) };
         let unread = self.unread(thread, &key);
-        let gutter = if koala { 20. } else { 24. };
+        let gutter = if look.koala {
+            20.
+        } else if look.project.is_some() {
+            14.
+        } else {
+            24.
+        };
         let left = if root {
             12.
         } else {
@@ -194,8 +374,14 @@ impl Shell {
             })
             .when(!selected && !unread && !root && quiet, |l| {
                 l.text_color(t.t2)
-            });
-        if selected && !root {
+            })
+            .when(look.hidden && !selected, |l| l.text_color(t.t3));
+        let place = match options.place {
+            Place::Selected => selected,
+            Place::Every => true,
+            Place::Never => false,
+        };
+        if place && !root {
             name = div()
                 .min_w_0()
                 .flex_1()
@@ -206,29 +392,34 @@ impl Shell {
                 .child(meta(thread.place(), t).line_height(px(14.)).truncate());
         }
         let icon = if root {
-            agent_icon("koala", 16., t)
+            Some(agent_icon("koala", 16., t))
         } else {
-            agent_icon(&thread.head.agent, 14., t)
+            options.logo.then(|| agent_icon(&thread.head.agent, 14., t))
         };
         let badge = div()
             .flex()
             .flex_none()
             .items_center()
             .gap(px(2.))
-            .child(icon)
+            .children(icon)
             .when(!root, |badge| {
                 // Logo, gap and state slot, so idle titles line up with their siblings.
-                badge.w(px(25.)).debug_selector(|| format!("badge-{title}")).children(
-                    state_glyph(state, t)
-                        .map(|g| g.w(px(9.)).debug_selector(|| format!("state-{title}"))),
-                )
+                badge
+                    .w(px(if options.logo { 25. } else { 9. }))
+                    .debug_selector(|| format!("badge-{title}"))
+                    .children(
+                        state_glyph(state, t)
+                            .map(|g| g.w(px(9.)).debug_selector(|| format!("state-{title}"))),
+                    )
             });
+        let ringed = self.menu.as_ref().is_some_and(|m| m.ringed(&key));
+        let tint = t.tint;
         let mut line = button(
             row()
                 .relative()
                 .pl(px(left))
                 .when(!root, |r| r.gap(px(4.)))
-                .when(selected && !root, |r| r.h(px(44.))),
+                .when(place && !root, |r| r.h(px(44.))),
             format!("thread-{key:?}"),
             title,
             selected,
@@ -239,14 +430,57 @@ impl Shell {
             let suffix = if unread { ", unread" } else { "" };
             r.aria_label(format!("{title}, {}{suffix}", thread.head.agent))
         })
+        .children(self.spot(title))
         .child(badge)
         .child(name)
+        .when(folded && options.sub_count && !root, |r| {
+            r.child(meta(thread.subs.len().to_string(), t))
+        })
+        .when(!root && self.marks.muted(thread), |r| {
+            r.child(
+                icon!("bellslash", t.t3)
+                    .size(px(10.))
+                    .debug_selector(|| format!("muted-{title}")),
+            )
+        })
+        .when(look.hidden, |r| r.child(meta("until reply".into(), t)))
+        .when(options.time && !root && !look.hidden, |r| {
+            r.child(meta(ago(thread.head.conv.active, mallee::session::now()), t))
+        })
+        .when_some(look.project.filter(|_| depth == 0 && !look.hidden), |r, project| {
+            r.child(meta(project.to_owned(), t))
+        })
         // Koala's rollup sits at the right edge, under Inbox's.
         .when(root && state >= State::Working, |r| {
             r.children(
                 state_glyph(state, t).map(|g| g.debug_selector(|| format!("state-{title}"))),
             )
+        })
+        .when(ringed, |r| {
+            r.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(4.))
+                    .right(px(4.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(tint)
+                    .debug_selector(|| "ring".into()),
+            )
         });
+        if !root {
+            let key = key.clone();
+            let sub = depth > 0;
+            line = line.on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.open_menu(key.clone(), sub, e.position, window, cx);
+                }),
+            );
+        }
         if !thread.subs.is_empty() {
             let id = key.clone();
             let contains_selection = self
@@ -298,32 +532,116 @@ impl Shell {
                 thread
                     .subs
                     .iter()
-                    .map(|sub| self.thread_row(sub, depth + 1, koala, cx)),
+                    .map(|sub| self.thread_row(sub, depth + 1, look, cx)),
             )
         })
     }
 
-    fn threads(&self, project: &Project, cx: &Context<Self>) -> Div {
+    /// The roots of the open list: the project's, or every project's when not grouped.
+    fn listed(&self) -> Vec<Listed<'_>> {
+        if self.marks.options.by_project {
+            let threads = self.project().into_iter().flat_map(|p| &p.threads);
+            return threads.map(|thread| Listed { thread, project: None }).collect();
+        }
+        let projects = self.data.iter().flat_map(|d| &d.projects);
+        projects.flat_map(|p| p.threads.iter().map(|thread| Listed { thread, project: Some(p.name()) })).collect()
+    }
+
+    /// The roots in the order the list options ask for.
+    fn sorted<'a>(&self, mut roots: Vec<Listed<'a>>) -> Vec<Listed<'a>> {
+        match self.marks.options.sort {
+            Sort::Started => roots.sort_by_key(|l| std::cmp::Reverse(l.thread.started)),
+            // ponytail: Manual has no drag yet, so it keeps the activity order.
+            Sort::Activity | Sort::Manual => roots.sort_by_key(|l| {
+                (l.thread.day, std::cmp::Reverse(l.thread.head.conv.active))
+            }),
+        }
+        roots
+    }
+
+    /// Pinned, your sections, Today, Yesterday, Earlier ›, Hidden ›, then New thread; `project` is the one
+    /// whose threads these are, None for every project's.
+    fn threads(&self, roots: Vec<Listed>, project: Option<&Project>, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
-        let (inline, earlier) = project.groups(if self.earlier {
-            None
-        } else {
-            self.selected.as_ref()
-        });
-        let thread = |item| self.thread_row(item, 0, false, cx);
-        let mut list = div().children(inline.into_iter().map(thread));
-        if !earlier.is_empty() {
-            list = list.child(disclosure("Earlier", self.earlier, t).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.earlier = !this.earlier;
-                    cx.notify();
-                },
-            )));
-            if self.earlier {
-                list = list.children(earlier.into_iter().map(thread));
+        let groups = self.marks.groups(self.sorted(roots));
+        let ungrouped = project.is_none();
+        let inset = if ungrouped { 22. } else { 32. };
+        let selected = self.selected.as_ref();
+        let root = |l: &Listed, hidden: bool| {
+            self.thread_row(l.thread, 0, Look { koala: false, project: l.project, hidden }, cx)
+        };
+        let mut list = div();
+        if !groups.pinned.is_empty() {
+            list = list
+                .child(day_label("Pinned", inset, t))
+                .children(groups.pinned.iter().map(|l| root(l, false)));
+        }
+        for (name, rows) in &groups.sections {
+            let folded = self.folded_sections.contains(name);
+            let id = name.clone();
+            let menu_for = name.clone();
+            list = list.child(
+                day_label(name, inset, t)
+                    .id(format!("section-{name}"))
+                    .debug_selector(|| format!("section-{name}"))
+                    .role(Role::Button)
+                    .aria_expanded(!folded)
+                    .cursor_pointer()
+                    .when(folded, |l| l.child(icon!("chev", t.t3).size(px(13.))))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.folded_sections.remove(&id) {
+                            this.folded_sections.insert(id.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.open_section_menu(menu_for.clone(), e.position, window, cx);
+                        }),
+                    ),
+            );
+            list = list.children(
+                rows.iter()
+                    .filter(|l| !folded || l.thread.stays(selected))
+                    .map(|l| root(l, false)),
+            );
+        }
+        for (name, rows) in [("Today", &groups.today), ("Yesterday", &groups.yesterday)] {
+            if !rows.is_empty() {
+                list = list
+                    .child(day_label(name, inset, t))
+                    .children(rows.iter().map(|l| root(l, false)));
             }
         }
-        list = list.child(row().pl(px(32.)).text_color(t.t2).child("New thread"));
+        // Working, waiting and selected rows stay in sight under a folded Earlier or Hidden.
+        let fold = |name: &str, open: bool, rows: &[Listed], hidden: bool, list: Div| {
+            if rows.is_empty() {
+                return list;
+            }
+            let toggle = disclosure(name, open, t).pl(px(inset));
+            let toggle = if hidden {
+                toggle.on_click(cx.listener(|this, _, _, cx| {
+                    this.hidden_open = !this.hidden_open;
+                    cx.notify();
+                }))
+            } else {
+                toggle.on_click(cx.listener(|this, _, _, cx| {
+                    this.earlier = !this.earlier;
+                    cx.notify();
+                }))
+            };
+            list.child(toggle).children(
+                rows.iter()
+                    .filter(|l| open || l.thread.stays(selected))
+                    .map(|l| root(l, hidden)),
+            )
+        };
+        list = fold("Earlier", self.earlier, &groups.earlier, false, list);
+        list = fold("Hidden", self.hidden_open, &groups.hidden, true, list);
+        list = list.child(row_text("New thread", inset, t));
+        let Some(project) = project else { return list };
         let count = project.other_checkouts.len();
         if count > 0 {
             let title = if count == 1 {
@@ -354,6 +672,46 @@ impl Shell {
             }
         }
         list
+    }
+
+    /// The Projects header, or Threads when the list holds every project's, with the list options' icon.
+    fn list_header(&self, cx: &Context<Self>) -> Div {
+        let t = cx.global::<Theme>();
+        let options = self.marks.options;
+        let shown = options != ListOptions::default() || self.list_options.is_some();
+        let hover = t.hov;
+        let title = if options.by_project { "Projects" } else { "Threads" };
+        heading(title, t)
+            .group("list-header")
+            .flex()
+            .items_center()
+            .pr(px(10.))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .id("list-options")
+                    .debug_selector(|| "list-options".into())
+                    .role(Role::Button)
+                    .aria_label("List options")
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(20.))
+                    .rounded(px(5.))
+                    .hover(move |s| s.bg(hover))
+                    .when(self.list_options.is_some(), |d| d.bg(t.sel))
+                    .when(!shown, |d| d.opacity(0.).group_hover("list-header", |s| s.opacity(1.)))
+                    .children(self.spot("list-options"))
+                    .child(icon!("sliders", if shown && options != ListOptions::default() { t.tint } else { t.t2 }).size(px(14.)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.toggle_list_options(e.position.y, window, cx);
+                        }),
+                    ),
+            )
     }
 
     pub fn sidebar(&self, palette_key: String, cx: &Context<Self>) -> Div {
@@ -411,20 +769,26 @@ impl Shell {
                     .min_h_0()
                     .overflow_y_scroll()
                     .when_some(self.data.as_ref(), |list, data| {
-                        list.child(
-                            div()
-                                .pb(px(6.))
-                                .border_b_1()
-                                .border_color(t.line)
-                                .child(self.thread_row(&data.koala, 0, true, cx)),
-                        )
-                        .child(heading("Projects", t))
-                        .children(
-                            data.projects
-                                .iter()
-                                .enumerate()
-                                .map(|(i, p)| self.project_row(i, p, cx)),
-                        )
+                        let koala = Look { koala: true, project: None, hidden: false };
+                        let list = list
+                            .child(
+                                div()
+                                    .pb(px(6.))
+                                    .border_b_1()
+                                    .border_color(t.line)
+                                    .child(self.thread_row(&data.koala, 0, koala, cx)),
+                            )
+                            .child(self.list_header(cx));
+                        if self.marks.options.by_project {
+                            list.children(
+                                data.projects
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, p)| self.project_row(i, p, cx)),
+                            )
+                        } else {
+                            list.child(self.threads(self.listed(), None, cx))
+                        }
                     })
                     .when(self.data.is_none(), |list| {
                         list.child(row().text_color(t.t3).child("Reading conversations…"))
@@ -470,3 +834,27 @@ impl Shell {
             .child(scroll_hint(self.sidebar_scroll.clone()))
     }
 }
+
+impl Shell {
+    /// Records where an element was drawn, for a proof run to click it.
+    #[cfg(all(debug_assertions, feature = "proof"))]
+    fn spot(&self, name: &str) -> Option<gpui::AnyElement> {
+        let (spots, name) = (self.proof_spots.clone(), name.to_owned());
+        let record = move |bounds, _: &mut gpui::Window, _: &mut gpui::App| {
+            spots.borrow_mut().insert(name, bounds);
+        };
+        Some(canvas(record, |_, _, _, _| {}).absolute().size_full().into_any_element())
+    }
+
+    #[cfg(not(all(debug_assertions, feature = "proof")))]
+    fn spot(&self, _: &str) -> Option<gpui::AnyElement> {
+        None
+    }
+}
+
+fn row_text(text: &'static str, left: f32, t: &Theme) -> Div {
+    row().pl(px(left)).text_color(t.t2).debug_selector(move || text.into()).child(text)
+}
+
+#[cfg(test)]
+mod tests;

@@ -46,7 +46,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends tmux lsof
           cargo test --workspace --locked
           cargo build --bin mallee --locked
-          for suite in update review threads tui_terminal standalone_terminal; do
+          for suite in update review threads tui_terminal standalone_terminal projects_terminal; do
             python3 "tests/$suite.py" target/debug/mallee
           done
 

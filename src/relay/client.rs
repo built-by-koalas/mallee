@@ -9,9 +9,9 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::SigningKey;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
-use std::io::{self, BufRead, BufReader, IsTerminal, Read, Write};
+use std::io::{self, BufRead, IsTerminal, Read, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 pub(super) const OUTBOX: &str = "CREATE TABLE thread_outbox(
@@ -26,6 +26,8 @@ pub(super) fn database(origin: &str, account: &str, signing: &str) -> String {
 
 const FORBIDDEN: &str = "relay access denied or no change. Check the organization, device and thread grants";
 pub(super) const DENIED: &str = "relay session refused or expired; run mallee relay login";
+pub(super) const DROPPED: &str = "relay disconnected";
+const NEW_EPOCH: &str = "thread membership changed; reconnecting to refresh it";
 
 #[derive(Debug)]
 pub enum SyncError {
@@ -197,11 +199,16 @@ impl Session {
     }
 
     pub fn read(&self, root: &Path, log: &str, out: &mut impl Write) -> Result<(), String> {
+        self.read_from(root, log, 0, out).map(|_| ())
+    }
+
+    /// Print verified local events strictly after `after`, then `end`. Returns the last sequence printed.
+    fn read_from(&self, root: &Path, log: &str, after: i64, out: &mut impl Write) -> Result<i64, String> {
         let name = self.copy_name(log)?;
         self.warn_legacy(root);
         match super::directory(root, false).and_then(|_| root.join("relay").join(name).symlink_metadata()) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return send(out, &Reply::End { log: log.into(), seq: 0 });
+                return send(out, &Reply::End { log: log.into(), seq: 0, more: false }).map(|()| 0);
             }
             Err(e) => return Err(e.to_string()),
             Ok(metadata) if !metadata.is_file() => return Err("expected a regular relay client database".into()),
@@ -216,15 +223,16 @@ impl Session {
         let Some((org, thread)) = log.split_once('/') else { return Err("invalid relay log ID".into()) };
         let last = head(&db, log).map_err(|e| e.to_string())?;
         if last == 0 {
-            return send(out, &Reply::End { log: log.into(), seq: 0 });
+            return send(out, &Reply::End { log: log.into(), seq: 0, more: false }).map(|()| 0);
         }
         let (history, _quarantined) = membership::load_local_history(&db, &self.origin, log, &me, wrap)?;
         let mut stmt = db
-            .prepare("SELECT seq, id, body FROM thread_events WHERE log = ?1 ORDER BY seq")
+            .prepare("SELECT seq, id, body FROM thread_events WHERE log = ?1 AND seq > ?2 ORDER BY seq")
             .map_err(|e| e.to_string())?;
-        let mut rows = stmt.query([log]).map_err(|e| e.to_string())?;
-        let mut seq = 0i64;
-        let mut min_epoch = 0u32;
+        let mut rows = stmt.query(params![log, after]).map_err(|e| e.to_string())?;
+        let mut seq = after;
+        // The first new event must not step back behind the epoch already shown.
+        let mut min_epoch = last_epoch(&db, &self.origin, org, thread, log, after)?;
         while let Some(row) = rows.next().map_err(|e| e.to_string())? {
             if !self.active() {
                 return Err(DENIED.into());
@@ -274,7 +282,7 @@ impl Session {
             }
             seq = row_seq;
         }
-        send(out, &Reply::End { log: log.into(), seq })
+        send(out, &Reply::End { log: log.into(), seq, more: false }).map(|()| seq)
     }
 
     pub(in crate::relay) fn copy_name(&self, log: &str) -> Result<String, String> {
@@ -560,6 +568,9 @@ impl Session {
                     }
                     return Err(FORBIDDEN.into());
                 }
+                Reply::Quota => {
+                    return Err(format!("relay quota reached for {log}; draft {id:?} is still queued").into());
+                }
                 Reply::Conflict => {
                     catch_up_verified(
                         self,
@@ -597,6 +608,144 @@ impl Session {
                 out,
             )?;
         }
+    }
+}
+
+impl Session {
+    #[allow(clippy::too_many_arguments)]
+    /// Sync, then verify and store live events as the relay commits them, printing each like `read`.
+    /// Returns only with an error. `shown` is the last sequence printed, kept across reconnects.
+    /// `caught_up` turns true once the relay's replay boundary arrives.
+    pub fn watch(
+        &self,
+        root: &Path,
+        log: &str,
+        input: &mut impl BufRead,
+        out: &mut impl Write,
+        display: &mut impl Write,
+        shown: &mut Option<i64>,
+        caught_up: &mut bool,
+    ) -> Result<(), SyncError> {
+        self.sync(root, log, input, out)?;
+        let Some((org, thread)) = log.split_once('/') else { return Err("invalid relay log ID".into()) };
+        let me = self.device_record()?;
+        let wrap = self.wrap.as_ref().ok_or("missing relay wrapping key. Unlock the OS keychain and retry")?;
+        let mut db = self.client(root, log)?;
+        let (history, _) = membership::load_local_history(&db, &self.origin, log, &me, wrap)?;
+        let mut after = head(&db, log).map_err(|e| e.to_string())?;
+        let checkpoint = checkpoint(&db, log, after).map_err(|e| e.to_string())?;
+        send(out, &Request::Watch { log: log.into(), after, checkpoint })?;
+        loop {
+            after = match round(&mut db, &self.origin, log, org, thread, &me, wrap, &history, after, None, input)? {
+                CatchUp::Done(seq) | CatchUp::More(seq) => seq,
+                CatchUp::NeedEpoch(_) => return Err(NEW_EPOCH.into()),
+            };
+            *caught_up = true;
+            if shown.is_none_or(|seq| after > seq) {
+                // Another local sync may have stored more than this stream has delivered.
+                *shown = Some(self.read_from(root, log, shown.unwrap_or(0), display)?);
+            }
+        }
+    }
+
+    /// Announce this device for `ttl` seconds (0 leaves) and print who is here. Nothing enters the log.
+    pub fn presence(
+        &self,
+        log: &str,
+        ttl: u32,
+        input: &mut impl BufRead,
+        out: &mut impl Write,
+        display: &mut impl Write,
+    ) -> Result<(), SyncError> {
+        self.resume(input, out)?;
+        send(out, &Request::Presence { log: log.into(), ttl })?;
+        match receive(input)? {
+            Reply::Present { here } => {
+                for item in here {
+                    send(display, &item)?;
+                }
+                Ok(())
+            }
+            Reply::Unauthorized => Err(SyncError::Refused),
+            Reply::Forbidden => Err(FORBIDDEN.into()),
+            _ => Err("unexpected relay presence reply".into()),
+        }
+    }
+}
+
+/// Reconnect delays double from one second to a minute. After 15 minutes without reaching the
+/// replay boundary, give up and report the relay unreachable.
+struct Backoff {
+    delay: Duration,
+    since: Option<Instant>,
+}
+
+impl Backoff {
+    const FIRST: Duration = Duration::from_secs(1);
+    const MAX: Duration = Duration::from_secs(60);
+    const HORIZON: Duration = Duration::from_secs(15 * 60);
+
+    fn new() -> Self {
+        Self { delay: Self::FIRST, since: None }
+    }
+    fn reset(&mut self) {
+        *self = Self::new();
+    }
+    // ponytail: no jitter; add it if many clients reconnect to one relay at once.
+    fn next(&mut self, now: Instant) -> Option<Duration> {
+        let since = *self.since.get_or_insert(now);
+        if now.duration_since(since) >= Self::HORIZON {
+            return None;
+        }
+        let delay = self.delay;
+        self.delay = (delay * 2).min(Self::MAX);
+        Some(delay)
+    }
+}
+
+/// Only a lost connection or a new epoch is worth another attempt. Everything else, including a refusal,
+/// rollback, tampered post or full quota, is an answer and must stop the client.
+fn retryable(error: &str) -> bool {
+    error == DROPPED || error == super::TORN || error == NEW_EPOCH
+}
+
+/// Follow a log across connection drops, network changes and relay restarts.
+fn follow(
+    root: &Path,
+    session: &Session,
+    log: &str,
+    mut open: impl FnMut() -> Result<super::remote::Link, String>,
+) -> Result<(), String> {
+    let mut backoff = Backoff::new();
+    let mut shown = None;
+    loop {
+        let mut caught_up = false;
+        let result = open().map_err(SyncError::Other).and_then(|mut link| {
+            let (input, out) = (&mut link.input, &mut link.output);
+            let result = session.watch(root, log, input, out, &mut io::stdout(), &mut shown, &mut caught_up);
+            // The relay may still be streaming, and a watch never reads its input again.
+            drop((link.input, link.output));
+            let _ = link.child.kill();
+            let _ = link.child.wait();
+            result
+        });
+        let error = match result {
+            Ok(()) => return Ok(()),
+            Err(SyncError::Refused) => {
+                keychain::forget(root, Some(session), Forget::Session)?;
+                return Err(DENIED.into());
+            }
+            Err(SyncError::Other(e)) if retryable(&e) => e,
+            Err(SyncError::Other(e)) => return Err(e),
+        };
+        if caught_up {
+            backoff.reset();
+        }
+        let Some(delay) = backoff.next(Instant::now()) else {
+            return Err(format!("relay unreachable for 15 minutes ({error}). Your local copy and drafts are kept"));
+        };
+        eprintln!("relay connection lost ({error}); retrying in {} s", delay.as_secs());
+        std::thread::sleep(delay);
     }
 }
 
@@ -643,7 +792,7 @@ fn known_plaintext(
 }
 
 pub(super) fn receive<T: serde::de::DeserializeOwned>(input: &mut impl BufRead) -> Result<T, String> {
-    let bytes = line(input)?.ok_or("relay disconnected")?;
+    let bytes = line(input)?.ok_or(DROPPED)?;
     frame(&bytes).ok_or_else(|| "invalid relay response".into())
 }
 
@@ -671,6 +820,7 @@ fn remember(db: &mut Connection, log: &str, events: &[Event]) -> Result<(), Stri
 
 enum CatchUp {
     Done(i64),
+    More(i64),
     NeedEpoch(i64),
 }
 
@@ -691,11 +841,11 @@ fn catch_up_verified(
     out: &mut impl Write,
 ) -> Result<i64, SyncError> {
     match catch_up(db, &session.origin, log, org, thread, me, wrap, history, after, receipt.as_ref(), input, out)? {
-        CatchUp::Done(seq) => Ok(seq),
+        CatchUp::Done(seq) | CatchUp::More(seq) => Ok(seq),
         CatchUp::NeedEpoch(progress) => {
             *history = membership::sync_history(session, root, log, input, out)?;
             match catch_up(db, &session.origin, log, org, thread, me, wrap, history, progress, receipt.as_ref(), input, out)? {
-                CatchUp::Done(seq) => Ok(seq),
+                CatchUp::Done(seq) | CatchUp::More(seq) => Ok(seq),
                 CatchUp::NeedEpoch(_) => Err("relay sent post for unknown membership epoch".into()),
             }
         }
@@ -729,9 +879,35 @@ fn catch_up(
     input: &mut impl BufRead,
     out: &mut impl Write,
 ) -> Result<CatchUp, SyncError> {
+    // Each read returns one bounded page. Ask again from its end until the snapshot is complete.
+    loop {
+        let checkpoint = checkpoint(db, log, after).map_err(|e| e.to_string())?;
+        send(out, &Request::Read { log: log.into(), after, checkpoint })?;
+        match round(db, origin, log, org, thread, me, wrap, history, after, receipt, input)? {
+            CatchUp::More(seq) => after = seq,
+            done => return Ok(done),
+        }
+    }
+}
+
+/// Receive frames up to one `end`, verifying and storing each event in order.
+#[allow(clippy::too_many_arguments)]
+fn round(
+    db: &mut Connection,
+    origin: &str,
+    log: &str,
+    org: &str,
+    thread: &str,
+    me: &roster::Device,
+    wrap: &super::keys::Secret,
+    history: &membership::ThreadHistory,
+    mut after: i64,
+    receipt: Option<&Event>,
+    input: &mut impl BufRead,
+) -> Result<CatchUp, SyncError> {
+    let start = after;
+    // The rule spans pages and live bursts: start from the last stored event's epoch.
     let mut min_epoch = last_epoch(db, origin, org, thread, log, after)?;
-    let checkpoint = checkpoint(db, log, after).map_err(|e| e.to_string())?;
-    send(out, &Request::Read { log: log.into(), after, checkpoint })?;
     // Bound the buffer to 4 MiB of bodies. Never wait on a remote peer with a SQLite lock.
     let mut batch = Vec::new();
     let mut need_epoch = false;
@@ -740,16 +916,25 @@ fn catch_up(
         let Ok(Some(bytes)) = incoming else {
             // A torn final frame must not erase the complete prefix received before it.
             remember(db, log, &batch)?;
-            return Err(incoming.err().unwrap_or_else(|| "relay disconnected".into()).into());
+            return Err(incoming.err().unwrap_or_else(|| DROPPED.into()).into());
         };
         let reply = frame(&bytes).ok_or("invalid relay response")?;
         let Reply::Event { log: name, id, seq, body } = reply else {
             return match reply {
-                Reply::End { log: name, seq }
-                    if name == log && (need_epoch || seq == after && receipt.is_none_or(|e| e.seq <= seq)) =>
+                // A page that claims more must have advanced, or a relay could loop the client forever.
+                Reply::End { log: name, seq, more }
+                    if name == log
+                        && (need_epoch
+                            || seq == after && (if more { seq > start } else { receipt.is_none_or(|e| e.seq <= seq) })) =>
                 {
                     remember(db, log, &batch)?;
-                    Ok(if need_epoch { CatchUp::NeedEpoch(after) } else { CatchUp::Done(seq) })
+                    Ok(if need_epoch {
+                        CatchUp::NeedEpoch(after)
+                    } else if more {
+                        CatchUp::More(seq)
+                    } else {
+                        CatchUp::Done(seq)
+                    })
                 }
                 Reply::Unauthorized => Err(SyncError::Refused),
                 Reply::Forbidden => Err(FORBIDDEN.into()),
@@ -810,12 +995,7 @@ struct Draft {
     conflict: bool,
 }
 
-fn password(name: &str, from_stdin: bool) -> Result<String, String> {
-    if !auth::name_ok(name) {
-        return Err(
-            "account names start with a lowercase ASCII letter, then letters, digits, - or _ (32 maximum)".into()
-        );
-    }
+fn password(from_stdin: bool) -> Result<String, String> {
     let secret = if from_stdin {
         if io::stdin().is_terminal() {
             return Err("use the hidden password prompt on a terminal".into());
@@ -880,6 +1060,8 @@ enum Operation<'a> {
     Device,
     Whoami,
     Sync(&'a str),
+    Watch(&'a str),
+    Presence(&'a str),
     Manage(org::Command),
     Roster(roster::Roster<'a>),
     Membership(membership::Membership<'a>),
@@ -903,7 +1085,7 @@ fn exchange(
         }
         (Operation::Signup { name, from_stdin }, None) => {
             hello(input)?;
-            let password = password(name, from_stdin)?;
+            let password = password(from_stdin)?;
             match sign_in(Request::Signup { name: name.to_string(), password }, input, out)? {
                 Reply::Registered => Ok(format!("registered {name}")),
                 _ => Err("relay registration failed".into()),
@@ -911,7 +1093,7 @@ fn exchange(
         }
         (Operation::Login { name, from_stdin }, None) => {
             let session =
-                Session::login(DeviceSource::Keychain(root), name, || password(name, from_stdin), input, out)?;
+                Session::login(DeviceSource::Keychain(root), name, || password(from_stdin), input, out)?;
             if let Err(e) = keychain::save(root, &session) {
                 session.revoke(input, out).map_err(|_| format!("{e}. Remote session revocation unconfirmed"))?;
                 return Err(e);
@@ -936,6 +1118,12 @@ fn exchange(
                 Operation::Device => session.resume(input, out).and_then(|()| session.device().map_err(Into::into)),
                 Operation::Whoami => session.resume(input, out).map(|()| session.user.name.clone()),
                 Operation::Sync(log) => session.sync(root, log, input, out).map(|()| String::new()),
+                Operation::Watch(log) => {
+                    session.watch(root, log, input, out, display, &mut None, &mut false).map(|()| String::new())
+                }
+                Operation::Presence(log) => {
+                    session.presence(log, PRESENCE_TTL, input, out, display).map(|()| String::new())
+                }
                 _ => Err(super::HELP.into()),
             };
             match result {
@@ -951,8 +1139,17 @@ fn exchange(
     }
 }
 
+const PRESENCE_TTL: u32 = 60;
+
 pub(super) fn run(root: &Path, args: &[&str]) -> Result<(), String> {
+    let (args, remote) = match args {
+        [args @ .., "--remote", name] => (args, Some(*name)),
+        _ => (args, None),
+    };
     let (args, stdio) = args.strip_suffix(&["--stdio"]).map_or((args, false), |args| (args, true));
+    if stdio && remote.is_some() {
+        return Err(super::HELP.into());
+    }
     let op = match args {
         ["roster", rest @ ..] => Operation::Roster(roster::Roster::parse(rest).ok_or(super::HELP)?),
         ["membership", rest @ ..] => Operation::Membership(membership::Membership::parse(rest).ok_or(super::HELP)?),
@@ -967,8 +1164,19 @@ pub(super) fn run(root: &Path, args: &[&str]) -> Result<(), String> {
         ["whoami"] => Operation::Whoami,
         ["device"] => Operation::Device,
         ["sync", log] => Operation::Sync(log),
+        ["watch", log] if org::valid_log(log) => Operation::Watch(log),
+        ["presence", log] if org::valid_log(log) => Operation::Presence(log),
         _ => return Err(super::HELP.into()),
     };
+    // Refuse bad names before the keychain, the disk or the network is touched.
+    if let Operation::Login { name, .. } | Operation::Signup { name, .. } = op
+        && !auth::name_ok(name)
+    {
+        return Err(
+            "account names start with a lowercase ASCII letter, then letters, digits, - or _ (32 maximum)".into()
+        );
+    }
+    let remote = remote.map(|name| super::remote::find(root, name)).transpose()?;
     // A signed-out command must not start a local server and create an empty store.
     let session = match op {
         Operation::Login { .. } | Operation::Recover(_) => {
@@ -990,29 +1198,104 @@ pub(super) fn run(root: &Path, args: &[&str]) -> Result<(), String> {
         if !message.is_empty() {
             eprintln!("{message}");
         }
+    } else if let (Operation::Watch(log), Some(session)) = (&op, &session) {
+        follow(root, session, log, || super::remote::open(remote.as_ref()))?;
     } else {
-        let mut child = Command::new(crate::executable().map_err(|e| e.to_string())?)
-            .args(["relay", "serve", "--stdio"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        let result = exchange(
-            root,
-            op,
-            session,
-            &mut BufReader::new(child.stdout.take().unwrap()),
-            &mut child.stdin.take().unwrap(),
-            &mut io::stdout(),
-        );
-        let status = child.wait().map_err(|e| e.to_string())?;
+        let mut link = super::remote::open(remote.as_ref())?;
+        let result = exchange(root, op, session, &mut link.input, &mut link.output, &mut io::stdout());
+        // Close both ends, or a relay still replaying after a client error would block on its output.
+        drop((link.input, link.output));
+        let status = link.child.wait().map_err(|e| e.to_string())?;
         let message = result?;
         if !status.success() {
-            return Err("local relay exited unexpectedly".into());
+            return Err("relay exited unexpectedly".into());
         }
         if !message.is_empty() {
             println!("{message}");
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reconnects_back_off_to_a_minute_and_give_up_at_the_horizon() {
+        let start = Instant::now();
+        let mut b = Backoff::new();
+        let delays: Vec<u64> = (0..8).map(|_| b.next(start).unwrap().as_secs()).collect();
+        assert_eq!(delays, [1, 2, 4, 8, 16, 32, 60, 60]);
+        assert!(b.next(start + Backoff::HORIZON - Duration::from_secs(1)).is_some());
+        assert!(b.next(start + Backoff::HORIZON).is_none());
+        // Reaching the replay boundary starts a fresh horizon at one second.
+        b.reset();
+        assert_eq!(b.next(start + Backoff::HORIZON * 2), Some(Backoff::FIRST));
+    }
+
+    fn session(root: &Path) -> Session {
+        let key = SigningKey::from_bytes(&[7; 32]);
+        Session {
+            origin: "a".repeat(32),
+            user: auth::Identity {
+                account: "b".repeat(32),
+                name: "ada".into(),
+                expires: crate::notes::now() + 3600,
+            },
+            token: "c".repeat(64),
+            key: Some(key),
+            new_key: false,
+            root: Some(root.to_owned()),
+            wrap: Some(Zeroizing::new([9; 32])),
+        }
+    }
+
+    /// Follow scripted relays in turn. Returns the final error and how many connections were opened.
+    fn followed(scripts: &[&str]) -> (String, usize) {
+        let home = tempfile::tempdir().unwrap();
+        let hello = format!(r#"{{"relay":{VERSION},"origin":"{}","challenge":"{}"}}"#, "a".repeat(32), "d".repeat(64));
+        let mut opened = 0;
+        let error = follow(home.path(), &session(home.path()), "lab/l", || {
+            let script = scripts.get(opened).ok_or("no more relays")?;
+            opened += 1;
+            let mut cmd = std::process::Command::new("/bin/sh");
+            cmd.args(["-c", &format!("echo '{hello}'; read -r _; {script}")]);
+            super::super::remote::connect(cmd, None)
+        })
+        .unwrap_err();
+        (error, opened)
+    }
+
+    #[test]
+    fn an_answer_from_the_relay_stops_a_watch_even_if_the_relay_then_fails() {
+        // Only the transport may be retried, whatever status the process ends with.
+        for script in [r#"echo '{"op":"forbidden"}'; exit 1"#, "echo garbage; exit 255"] {
+            let (error, opened) = followed(&[script, "exit 0"]);
+            assert_eq!(opened, 1, "{script}: {error}");
+            assert_ne!(error, "no more relays");
+        }
+        // A lost connection and a torn frame are retried, even if the process exits cleanly.
+        for script in ["exit 0", "exit 255", r#"printf '{"op":'"#] {
+            assert_eq!(followed(&[script]), ("no more relays".into(), 1), "{script}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_or_damaged_history_is_never_retryable() {
+        for fatal in [
+            FORBIDDEN,
+            "relay is behind the local copy; thread quarantined",
+            "relay history differs from the local copy; thread quarantined",
+            "relay replayed an older epoch post after a newer epoch",
+            "relay quota reached for lab/l; draft \"x\" is still queued",
+            "oversized relay frame",
+            "invalid relay response",
+        ] {
+            assert!(!retryable(fatal), "{fatal}");
+        }
+        for lost in [DROPPED, NEW_EPOCH, super::super::TORN] {
+            assert!(retryable(lost), "{lost}");
+        }
+    }
 }
