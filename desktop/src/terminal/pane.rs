@@ -14,12 +14,13 @@ impl Checkout {
         let (cwd, machine) = match &thread.remote {
             Some(host) => {
                 let pane = thread.pane.as_ref().filter(|p| p.machine == host.machine)?;
-                // A remote sub's pane cwd is the local ssh client's, never the remote checkout.
-                let place = remote::place(&host.machine, &pane.worktree);
-                if remote::split(&place) != (Some(host.machine.as_str()), pane.worktree.as_str()) {
+                // A sub on a branch names its worktree; a root agent only its folder there.
+                let folder = pane.folder();
+                let place = remote::place(&host.machine, folder);
+                if remote::split(&place) != (Some(host.machine.as_str()), folder) {
                     return None;
                 }
-                (pane.worktree.clone(), Some(host.machine.clone()))
+                (folder.to_owned(), Some(host.machine.clone()))
             }
             None => (thread.head.cwd.clone(), None),
         };
