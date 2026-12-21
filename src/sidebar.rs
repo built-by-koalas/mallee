@@ -1,5 +1,6 @@
 //! One tree of conversations. A checkout is a destination, never a thread's parent.
 use crate::{mux, types::ConversationHead};
+use mallee::sub;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
@@ -26,30 +27,13 @@ pub enum Item {
     Machines,
 }
 
-// Declaration order is the priority of a folded row.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Glyph { Idle, Done, Working, Failed, Waiting }
-
-impl Glyph {
-    pub fn from_state(state: &str) -> Option<Self> {
-        match state {
-            "asks" | "ask" => Some(Self::Waiting),
-            "failed" | "ended" => Some(Self::Failed),
-            "working" | "busy" | "run" => Some(Self::Working),
-            "done" => Some(Self::Done),
-            "rest" | "idle" | "stopped" => Some(Self::Idle),
-            _ => None,
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct Row {
     pub item: Item,
     pub label: String,
     pub depth: usize,
     pub agent: Option<String>,
-    pub glyph: Option<Glyph>,
+    pub glyph: Option<sub::State>,
     pub unread: bool,
     pub selected: bool,
     pub subtitle: Option<String>,
@@ -63,8 +47,8 @@ impl Row {
             selected: false, subtitle: None, open: None, count: None }
     }
 
-    fn urgency(&self) -> Option<Glyph> {
-        self.glyph.filter(|g| *g > Glyph::Done).max(self.unread.then_some(Glyph::Working))
+    fn urgency(&self) -> Option<sub::State> {
+        self.glyph.filter(|g| *g > sub::State::Done).max(self.unread.then_some(sub::State::Working))
     }
 }
 
@@ -101,7 +85,7 @@ impl Thread {
         let title = h.title();
         let mut row = Row::new(Item::Thread { id: h.id.clone(), path: h.cwd.clone() }, title);
         row.agent = Some(h.agent.clone());
-        row.glyph = Some(Glyph::from_state(h.activity).unwrap_or(Glyph::Done));
+        row.glyph = Some(sub::State::word(h.activity).unwrap_or(sub::State::Done));
         Self { row, active: Some(h.conv.active), pinned, running: h.running, children: vec![] }
     }
 
@@ -119,14 +103,14 @@ impl Thread {
             row.label.clone_from(&pane.name);
         }
         row.agent = Some(pane.agent.clone());
-        row.glyph = Glyph::from_state(&pane.state).or(row.glyph).or(Some(Glyph::Done));
+        row.glyph = sub::State::word(&pane.state).or(row.glyph).or(Some(sub::State::Done));
         thread.running = true;
         thread
     }
 
     fn keep(&self) -> bool {
         self.pinned || self.running || self.row.selected
-            || matches!(self.row.glyph, Some(Glyph::Waiting | Glyph::Working))
+            || matches!(self.row.glyph, Some(sub::State::Waiting | sub::State::Working))
             || self.children.iter().any(Self::keep)
     }
 
@@ -137,7 +121,7 @@ impl Thread {
         self.children.iter_mut().find_map(|t| t.find(id))
     }
 
-    fn urgency(&self) -> Option<Glyph> {
+    fn urgency(&self) -> Option<sub::State> {
         self.row.urgency().max(self.children.iter().filter_map(Self::urgency).max())
     }
 
@@ -251,10 +235,10 @@ impl Project {
 
 pub fn rows(koala: Thread, projects: Vec<Project>, here: &str, now: i64, folds: &Folds) -> Vec<Row> {
     let mut inbox = Row::new(Item::Inbox, "Inbox");
-    if koala.urgency() == Some(Glyph::Waiting)
-        || projects.iter().flat_map(|p| &p.threads).any(|t| t.urgency() == Some(Glyph::Waiting))
+    if koala.urgency() == Some(sub::State::Waiting)
+        || projects.iter().flat_map(|p| &p.threads).any(|t| t.urgency() == Some(sub::State::Waiting))
     {
-        inbox.glyph = Some(Glyph::Waiting);
+        inbox.glyph = Some(sub::State::Waiting);
     }
     let mut rows = vec![Row::new(Item::Search, "Search"), inbox];
     koala.emit(&mut rows, 0, folds);
@@ -340,10 +324,10 @@ impl App {
         row.selected = true;
         row.unread = false;
         row.glyph = Some(if session.state.asks.is_some() || session.state.sign_in || session.hook == "asks" {
-            Glyph::Waiting
+            sub::State::Waiting
         } else if session.failed.is_some() || session.disconnected() || session.hook == "failed" {
-            Glyph::Failed
-        } else if session.working() { Glyph::Working } else { Glyph::Done });
+            sub::State::Failed
+        } else if session.working() { sub::State::Working } else { sub::State::Done });
         if pane.is_none_or(|p| p.parent.is_empty()) && let Some(title) = view::conversation_title(self) {
             row.label = title.into();
         }
@@ -414,10 +398,10 @@ impl App {
             let key = inbox_key("local", path, &p.id);
             let tab = self.session.tabs.iter().find(|tab| tab.pane == p.id);
             let detail = self.details.get(&key);
-            if detail.is_some_and(|d| d.asks.is_some() || d.sign_in) { t.row.glyph = Some(Glyph::Waiting); }
-            else if let Some(glyph) = tab.and_then(|tab| Glyph::from_state(tab.state)) {
+            if detail.is_some_and(|d| d.asks.is_some() || d.sign_in) { t.row.glyph = Some(sub::State::Waiting); }
+            else if let Some(glyph) = tab.and_then(|tab| sub::State::word(tab.state)) {
                 t.row.glyph = t.row.glyph.max(Some(glyph));
-            } else if detail.is_some_and(|d| d.working) { t.row.glyph = Some(Glyph::Working); }
+            } else if detail.is_some_and(|d| d.working) { t.row.glyph = Some(sub::State::Working); }
             t.row.unread = self.finished.contains(&key);
             if current {
                 self.selected_agent(&mut t.row, path, Some(p));
@@ -469,7 +453,7 @@ impl App {
         for job in &self.live_jobs {
             if focus.is_some_and(|f| f != job.run.wt) { continue; }
             let mut row = Row::new(Item::Job(job.run.id.clone()), format!("{} · {}", job.run.name, job.status.label()));
-            row.glyph = Some(Glyph::Working);
+            row.glyph = Some(sub::State::Working);
             project.job(job.run.thread.as_deref(), row);
         }
         if let Some(path) = focus {
@@ -497,10 +481,10 @@ impl App {
                         else { w.label.as_ref().unwrap_or(&w.name) };
                     let mut row = Row::new(Item::Remote { target, pane: win.pane.clone() }, format!("{label} @{}", m.name));
                     row.agent = Some(if win.agent.is_empty() { &win.name } else { &win.agent }.clone());
-                    row.glyph = Some(if detail.is_some_and(|d| d.asks.is_some() || d.sign_in) { Glyph::Waiting }
-                        else if win.failed { Glyph::Failed }
-                        else if win.working || detail.is_some_and(|d| d.working) { Glyph::Working }
-                        else { Glyph::Done });
+                    row.glyph = Some(if detail.is_some_and(|d| d.asks.is_some() || d.sign_in) { sub::State::Waiting }
+                        else if win.failed { sub::State::Failed }
+                        else if win.working || detail.is_some_and(|d| d.working) { sub::State::Working }
+                        else { sub::State::Done });
                     row.unread = self.finished.contains(&key);
                     let mut t = Thread::new(row);
                     t.running = true;
@@ -708,11 +692,11 @@ impl State {
     pub(super) fn window_state(&self, machine: &str, win: Option<&places::Window>) -> &'static str {
         let Some(win) = win else { return "rest" };
         let hook = self.panes.iter().find(|p| machine == "local" && p.id == win.pane)
-            .and_then(|p| Glyph::from_state(&p.state));
+            .and_then(|p| sub::State::word(&p.state));
         match hook {
-            Some(Glyph::Waiting) => "asks",
-            Some(Glyph::Failed) => "failed",
-            Some(Glyph::Working) => "working",
+            Some(sub::State::Waiting) => "asks",
+            Some(sub::State::Failed) => "failed",
+            Some(sub::State::Working) => "working",
             _ if win.failed => "failed",
             _ if win.working => "working",
             _ => "rest",
@@ -721,16 +705,16 @@ impl State {
 }
 
 pub(super) fn inbox_mark(state: &str) -> Span<'static> {
-    state_mark(Glyph::from_state(state).unwrap_or(Glyph::Idle))
+    state_mark(sub::State::word(state).unwrap_or(sub::State::Idle))
 }
 
-fn state_mark(glyph: Glyph) -> Span<'static> {
+fn state_mark(glyph: sub::State) -> Span<'static> {
     match glyph {
-        Glyph::Waiting => Span::styled("◆", Style::new().fg(Color::Yellow)),
-        Glyph::Failed => Span::styled("✕", Style::new().fg(Color::Red)),
-        Glyph::Working => Span::styled("●", home_key()),
-        Glyph::Done => Span::styled("✓", Style::new().fg(Color::Green)),
-        Glyph::Idle => Span::styled("○", HOME_META),
+        sub::State::Waiting => Span::styled("◆", Style::new().fg(Color::Yellow)),
+        sub::State::Failed => Span::styled("✕", Style::new().fg(Color::Red)),
+        sub::State::Working => Span::styled("●", home_key()),
+        sub::State::Done => Span::styled("✓", Style::new().fg(Color::Green)),
+        sub::State::Idle => Span::styled("○", HOME_META),
     }
 }
 
@@ -781,7 +765,7 @@ impl Row {
         let style = if self.selected || self.unread { HOME_TEXT.bold() }
             else if group || matches!(self.item, Item::New | Item::Checkout(_) | Item::Archived) { dim }
             else if matches!(self.item, Item::Project(_)) { HOME_TEXT.bold() }
-            else if matches!(self.glyph, Some(Glyph::Done | Glyph::Idle)) { HOME_META } else { HOME_TEXT };
+            else if matches!(self.glyph, Some(sub::State::Done | sub::State::Idle)) { HOME_META } else { HOME_TEXT };
         let cells = width.saturating_sub(name_at + right.width());
         let title = if matches!(self.item, Item::Remote { .. }) { view::middle(&self.label, cells) }
             else { cut(&self.label, cells) };
@@ -907,7 +891,7 @@ mod tests {
         t
     }
 
-    fn sub(name: &str, agent: &str, glyph: Glyph) -> Thread {
+    fn sub(name: &str, agent: &str, glyph: sub::State) -> Thread {
         let mut row = Row::new(Item::Agent(name.into()), name);
         row.agent = Some(agent.into());
         row.glyph = Some(glyph);
@@ -927,7 +911,7 @@ mod tests {
     #[test]
     fn one_tree_pinned_first_then_root_activity_and_new_last() {
         let mut old = root("Relay plan", "/mallee", 1800);
-        let mut child = sub("relay-tests", "codex", Glyph::Working);
+        let mut child = sub("relay-tests", "codex", sub::State::Working);
         child.active = Some(NOW);
         old.children.push(child);
         let mut pin = root("Review", "/mallee", 900_000);
@@ -943,23 +927,23 @@ mod tests {
 
     #[test]
     fn idle_reads_as_an_open_circle_and_never_rolls_up() {
-        assert_eq!(Glyph::from_state("rest"), Some(Glyph::Idle));
+        assert_eq!(sub::State::word("rest"), Some(sub::State::Idle));
         assert_eq!(inbox_mark("rest").content, "○");
         assert_eq!(inbox_mark("done").content, "✓");
         let mut idle = Row::new(Item::Agent("%1".into()), "relay-tests");
-        idle.glyph = Some(Glyph::Idle);
+        idle.glyph = Some(sub::State::Idle);
         assert_eq!(idle.urgency(), None);
     }
 
     #[test]
     fn folds_roll_up_descendants_in_priority_order() {
-        for (glyph, expected) in [(Glyph::Waiting, Glyph::Waiting), (Glyph::Failed, Glyph::Failed),
-            (Glyph::Working, Glyph::Working), (Glyph::Done, Glyph::Working)] {
+        for (glyph, expected) in [(sub::State::Waiting, sub::State::Waiting), (sub::State::Failed, sub::State::Failed),
+            (sub::State::Working, sub::State::Working), (sub::State::Done, sub::State::Working)] {
             let mut t = root("Save", "/mallee", 1);
-            let mut a = sub("review-50", "claude", Glyph::Done);
+            let mut a = sub("review-50", "claude", sub::State::Done);
             a.row.unread = true;
             a.children.push(sub("check-paths", "agy", glyph));
-            if glyph == Glyph::Waiting { a.children.push(sub("check-diff", "pi", Glyph::Failed)); }
+            if glyph == sub::State::Waiting { a.children.push(sub("check-diff", "pi", sub::State::Failed)); }
             t.children.push(a);
             let mut folds = Folds::default();
             folds.set(t.row.item.clone(), false);
@@ -971,8 +955,8 @@ mod tests {
             k.children.push(sub("check", "agy", glyph));
             folds.set(Item::Koala, false);
             let tree = rows(k, vec![], "/mallee", NOW, &folds);
-            assert_eq!(tree[2].glyph, (glyph != Glyph::Done).then_some(glyph));
-            assert_eq!(tree[1].glyph, (glyph == Glyph::Waiting).then_some(glyph));
+            assert_eq!(tree[2].glyph, (glyph != sub::State::Done).then_some(glyph));
+            assert_eq!(tree[1].glyph, (glyph == sub::State::Waiting).then_some(glyph));
         }
     }
 
@@ -996,11 +980,11 @@ mod tests {
     #[test]
     fn automatic_groups_never_hide_a_live_or_selected_branch() {
         let mut work = Vec::new();
-        for (name, state) in [("Waiting", Glyph::Waiting), ("Busy", Glyph::Working), ("Selected", Glyph::Done)] {
+        for (name, state) in [("Waiting", sub::State::Waiting), ("Busy", sub::State::Working), ("Selected", sub::State::Done)] {
             let mut t = root(name, "/topic", 500_000);
-            let mut a = sub("relay", "codex", Glyph::Done);
+            let mut a = sub("relay", "codex", sub::State::Done);
             let mut b = sub("relay-tests", "claude", state);
-            b.row.selected = state == Glyph::Done;
+            b.row.selected = state == sub::State::Done;
             a.children.push(b);
             t.children.push(a);
             work.push(t);
@@ -1027,21 +1011,21 @@ mod tests {
         let child = Thread::live(&pane, Some(Thread::history(&head, false)));
         let children = nest(vec![
             (&pane.id, Some(&pane.parent), child),
-            ("%3", Some("%2"), sub("fix-auth", "agy", Glyph::Waiting)),
+            ("%3", Some("%2"), sub("fix-auth", "agy", sub::State::Waiting)),
             ("%1", None, root("Review the relay", "/mallee", 5)),
         ]);
         let mut folds = Folds::default();
         folds.set(Item::Project("/mallee".into()), false);
         let folded = rows(koala(), vec![project(children.clone())], "/mallee", NOW, &folds);
         assert_eq!(folded[4].count, Some(1));
-        assert_eq!(folded[4].glyph, Some(Glyph::Waiting));
+        assert_eq!(folded[4].glyph, Some(sub::State::Waiting));
         assert_eq!(folded[5].item, Item::Notes);
         let tree = rows(koala(), vec![project(children)], "/mallee", NOW, &Folds::default());
         assert_eq!(&labels(&tree)[5..8], ["Review the relay", "relay-tests", "fix-auth"]);
         assert_eq!(tree[5..8].iter().map(|r| r.depth).collect::<Vec<_>>(), [1,2,3]);
         assert_eq!(tree[7].agent.as_deref(), Some("agy"));
-        assert_eq!(tree[7].glyph, Some(Glyph::Waiting));
+        assert_eq!(tree[7].glyph, Some(sub::State::Waiting));
         assert_eq!(tree[6].item, Item::Agent("%2".into()));
-        assert_eq!(tree[6].glyph, Some(Glyph::Working));
+        assert_eq!(tree[6].glyph, Some(sub::State::Working));
     }
 }

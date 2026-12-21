@@ -936,12 +936,18 @@ pub enum State { Idle, Done, Working, Failed, Waiting }
 
 impl State {
     pub(crate) fn hook(value: &str) -> Self {
+        Self::word(value).unwrap_or(Self::Idle)
+    }
+
+    /// A hook's, a tab's or a conversation's word for its state; `None` when it names none.
+    pub fn word(value: &str) -> Option<Self> {
         match value {
-            "asks" => Self::Waiting,
-            "busy" => Self::Working,
-            "done" => Self::Done,
-            "failed" => Self::Failed,
-            _ => Self::Idle,
+            "asks" | "ask" => Some(Self::Waiting),
+            "busy" | "working" | "run" => Some(Self::Working),
+            "done" => Some(Self::Done),
+            "failed" | "ended" => Some(Self::Failed),
+            "rest" | "idle" | "stopped" => Some(Self::Idle),
+            _ => None,
         }
     }
 }
