@@ -884,6 +884,29 @@ pub fn answer_to(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Re
     Ok(format!("{} {} answered; mallee sub wait {}", p.name, p.agent, p.name))
 }
 
+/// What `p` asks now, when it is still the question that was shown, with the ticks shown on it; else
+/// why not. A question that changed or closed since it was read is never answered.
+pub fn still_asks(p: &mux::Pane, shown: &Question, ticks: Vec<bool>) -> Result<Question, String> {
+    let mut q = observe(p).1.filter(|q| shown.same(q)).ok_or("The question changed or closed. Nothing was sent.")?;
+    if q.request.is_none() {
+        q.asks.ticked = ticks;
+    }
+    Ok(q)
+}
+
+/// Answers the question shown for `p` (an inbox's or a thread's), read again first: a sub's or a
+/// stream's request as `mallee sub answer` does, an agent's own screen by its keys. `p` may be an old
+/// reading: an agent that ended keeps its question on its screen, so the pane is looked up again too.
+pub fn answer_shown(p: &mux::Pane, shown: &Question, ticks: Vec<bool>, reply: asks::Reply) -> Result<(), String> {
+    let panes = mux::all_panes();
+    let p = p.current(&panes)?;
+    let q = still_asks(p, shown, ticks)?;
+    if !p.parent.is_empty() || q.request.is_some() {
+        return answer_to(p, &q.asks, q.request.as_deref(), reply).map(|_| ());
+    }
+    asks::reply(&p.id, &p.agent, &q.asks, &reply)
+}
+
 /// Where a sub is in its turn.
 #[derive(Debug)]
 enum Phase {
@@ -1431,6 +1454,31 @@ mod tests {
         assert_eq!(got["response"]["response"]["updatedInput"]["answers"], serde_json::json!({"Which?":"Here, There", "How many?":"2 more"}));
         assert!(crate::headless::pending(dir).is_none());
         assert_eq!(state(&pane), State::Working);
+    }
+
+    #[test]
+    fn only_the_question_still_shown_is_answered() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let request = |id: &str| serde_json::json!({"type":"control_request", "request_id":id, "request":{
+            "subtype":"can_use_tool", "tool_name":"AskUserQuestion", "input":{"questions":[
+                {"question":"Which platform first?", "options":[{"label":"iOS"},{"label":"Android"}]}
+            ]}}}).to_string();
+        std::fs::write(dir.join("out.jsonl"), request("r1")).unwrap();
+        let mut pane = mux::Pane { alive: Some(true), stream: dir.to_string_lossy().into_owned(), ..Default::default() };
+        let shown = observe(&pane).1.unwrap();
+        assert_eq!(still_asks(&pane, &shown, vec![true]).unwrap().request.as_deref(), Some("r1"));
+        // asked again under another request: the one shown is gone
+        std::fs::write(dir.join("out.jsonl"), request("r2")).unwrap();
+        let changed = still_asks(&pane, &shown, vec![]).unwrap_err();
+        assert!(changed.contains("changed or closed"), "{changed}");
+        // no pane of that id runs now, whatever the reading in hand says
+        let gone = answer_shown(&pane, &shown, vec![], asks::Reply::Choices(vec![1])).unwrap_err();
+        assert!(gone.contains("is offline"), "{gone}");
+        assert!(!dir.join("in.jsonl").exists());
+        pane.alive = Some(false);
+        let now = observe(&{ let mut live = pane.clone(); live.alive = Some(true); live }).1.unwrap();
+        assert!(still_asks(&pane, &now, vec![]).is_err());
     }
 
     #[test]
