@@ -73,6 +73,11 @@ def sidebar_actions(root: Path):
     t.expect("Split right")
     t.keys("Escape")
     t.expect("More ▾", absent="Split right")
+    # ⌃K searches from the focused sidebar too: it never moves the sidebar's cursor.
+    t.keys("C-q", "e", "C-k", "split right")
+    t.expect("Split right")
+    t.keys("Escape")
+    t.expect("More ▾", absent="Split right")
     t.keys("C-q", "e", "g", "j", "Enter")
     t.expect("Refresh")
     t.keys("C-l")

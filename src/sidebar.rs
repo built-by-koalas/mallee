@@ -580,16 +580,17 @@ impl App {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let plain = key.modifiers.is_empty();
         let pickable = |r: &&Row| r.item != Item::Projects;
+        // Plain keys arrive as their keys.toml action (j as Down); only modified keys arrive as typed.
         match key.code {
             KeyCode::Char('f') if plain => self.focus_tree(),
-            KeyCode::Down | KeyCode::Char('j') => if let Some(next) = rows[at+1..].iter().find(pickable) {
+            KeyCode::Down if plain => if let Some(next) = rows[at+1..].iter().find(pickable) {
                 self.left_at = Some(next.item.clone());
             }
-            KeyCode::Up | KeyCode::Char('k') => if let Some(prev) = rows[..at].iter().rev().find(pickable) {
+            KeyCode::Up if plain => if let Some(prev) = rows[..at].iter().rev().find(pickable) {
                 self.left_at = Some(prev.item.clone());
             }
-            KeyCode::Char('g') if !ctrl => self.left_at = Some(Item::Search),
-            KeyCode::Char('G') => self.left_at = Some(Item::Machines),
+            KeyCode::Char('g') if plain => self.left_at = Some(Item::Search),
+            KeyCode::Char('G') if plain => self.left_at = Some(Item::Machines),
             KeyCode::Char('l') if ctrl => self.left_at = None,
             KeyCode::Char('h') if ctrl => {
                 if mux::through_hc() {
@@ -601,19 +602,19 @@ impl App {
             KeyCode::Char('p') if plain => self.pending_projects = Some(projects::Start::Projects),
             KeyCode::Char('w') if plain => self.pending_projects = Some(projects::Start::Trees(self.sidebar_checkout())),
             KeyCode::Char('n') if plain => self.open_new_wt(),
-            KeyCode::Left | KeyCode::Char('h') if plain => {
+            KeyCode::Left if plain => {
                 if row.open.is_some() { self.sidebar.folds.set(row.item.clone(), false); }
             }
-            KeyCode::Right | KeyCode::Char('l') if plain => {
+            KeyCode::Right if plain => {
                 if row.open.is_some() { self.sidebar.folds.set(row.item.clone(), true); }
                 else { self.left_do(row.clone()); }
             }
             KeyCode::Char(' ') if plain => if let Some(open) = row.open {
                 self.sidebar.folds.set(row.item.clone(), !open);
             }
-            KeyCode::Enter if !ctrl => self.left_do(row.clone()),
+            KeyCode::Enter if plain => self.left_do(row.clone()),
             KeyCode::Char('q') if plain => self.toggle_left(),
-            KeyCode::Esc | KeyCode::Tab => self.left_at = None,
+            KeyCode::Esc if plain => self.left_at = None,
             KeyCode::Char('h') if key.modifiers.contains(KeyModifiers::ALT) => self.open_archived(),
             KeyCode::Char(c @ ('p' | 'a' | 'x')) if key.modifiers.contains(KeyModifiers::ALT) || c == 'a' && plain => {
                 if let Item::Thread { id, .. } = &row.item {
