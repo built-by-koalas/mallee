@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{self, BufRead, IsTerminal, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 mod auth;
 pub mod client;
@@ -14,7 +16,9 @@ mod envelope;
 mod keychain;
 mod keys;
 mod membership;
+mod ops;
 mod org;
+mod remote;
 mod roster;
 pub mod ui;
 pub use envelope::SignedCheckpoint;
@@ -50,16 +54,54 @@ mallee relay sync <log> [--stdio] exchange JSON lines with a relay until caught 
 mallee relay read <log>           verify and decrypt the local committed copy offline
 mallee relay checkpoint <log>     print a signed checkpoint for out-of-band comparison
 mallee relay checkpoint verify <log>  verify a peer's signed checkpoint on stdin; quarantine forks
+mallee relay watch <log>          sync, then follow live posts, reconnecting with backoff
+mallee relay presence <log>       announce this device for 60 s and list who is here
+mallee relay remote add <name> <ssh-target> [--command <remote command>]   pin a relay reached over SSH
+mallee relay remote list   ·   remote remove <name>
+mallee relay ops backup <dest>    online SQLite snapshot into a new 0600 file
+mallee relay ops restore <src> [--into <dir>]   restore and verify into a fresh 0700 dir
+mallee relay ops export <org> <dest>   export one org's auditable metadata and ciphertext
+mallee relay ops delete account|org|thread <target> --confirm <target>   tombstone and scrub
+mallee relay ops migrate export|verify|import ...   signed read-only archive migration
+mallee relay ops stats            print server operational sizes and counts
 Use org/thread for <log>. Names start with a lowercase letter and use a-z, digits, - or _ (32 maximum).
 Event IDs use 1–128 visible ASCII characters without spaces. Add --stdio to org, group, thread or membership for a pipe.
-Without --stdio, connect to the local relay. Passwords are prompted on the terminal.
+Without --stdio, connect to the local relay, or add --remote <name> for a pinned SSH relay. Passwords are prompted on the terminal.
 Local signup and login can read a single password from a pipe with --password-stdin.
 Posts are end-to-end encrypted and signed per epoch; routing metadata and timing remain visible to the relay.
 Offline views (no network; nothing is sent to an agent or terminal):";
-const VERSION: u8 = 8;
-const SCHEMA: i64 = 7;
+const VERSION: u8 = 9;
+const SCHEMA: i64 = 8;
 const MAX_BODY: usize = 64 * 1024;
+const TORN: &str = "incomplete relay frame";
 const MAX_FRAME: u64 = 96 * 1024; // base64 plus the JSON envelope, including the newline
+
+/// Bounds for one relay connection. Per-source and connection-count limits belong to the SSH edge.
+#[doc(hidden)]
+pub struct Limits {
+    /// Events in one `read` reply before `more`.
+    pub page: i64,
+    /// How often a watch checks the store for commits.
+    pub poll: Duration,
+    /// Longest quiet gap in a watch before an `end` heartbeat rechecks access.
+    pub heartbeat: Duration,
+    /// A connection closes after this long. Clients reconnect.
+    pub lifetime: Duration,
+    /// How long a full outgoing queue may wait for a slow reader before the connection closes.
+    pub patience: Duration,
+    pub thread_events: i64,
+    pub store_bytes: i64,
+}
+
+pub const LIMITS: Limits = Limits {
+    page: 256,
+    poll: Duration::from_millis(100),
+    heartbeat: Duration::from_secs(15),
+    lifetime: Duration::from_secs(3600),
+    patience: Duration::from_secs(30),
+    thread_events: 100_000,
+    store_bytes: 8 << 30,
+};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -105,6 +147,26 @@ enum Request {
         #[serde(default, deserialize_with = "read_checkpoint", skip_serializing_if = "Option::is_none")]
         checkpoint: Option<String>,
     },
+    /// Replay like `read`, then stream later commits. The last request on a pipe.
+    Watch {
+        log: String,
+        after: i64,
+        #[serde(default, deserialize_with = "read_checkpoint", skip_serializing_if = "Option::is_none")]
+        checkpoint: Option<String>,
+    },
+    /// Expiring presence, kept outside the ordered log. `ttl` 0 leaves.
+    Presence {
+        log: String,
+        ttl: u32,
+    },
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Here {
+    pub account: String,
+    pub device: String,
+    pub expires: i64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -169,7 +231,13 @@ enum Reply {
     End {
         log: String,
         seq: i64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        more: bool,
     },
+    Present {
+        here: Vec<Here>,
+    },
+    Quota,
     Conflict,
     Ahead,
     Diverged,
@@ -335,8 +403,23 @@ fn open(root: &std::path::Path, name: &str, schema: &str) -> Result<Connection, 
                 .map_err(|e| e.to_string())?;
             }
         }
+        if version < 8 && server {
+            // Presence expires and is never part of a thread log.
+            tx.execute_batch(
+                "CREATE TABLE presence(
+                    org TEXT NOT NULL, thread TEXT NOT NULL, account TEXT NOT NULL, device TEXT NOT NULL,
+                    expires INTEGER NOT NULL, PRIMARY KEY(org, thread, account, device)
+                );",
+            )
+            .map_err(|e| e.to_string())?;
+        }
         tx.pragma_update(None, "user_version", SCHEMA).map_err(|e| e.to_string())?;
+        if server {
+            tx.execute_batch(ops::OPS_SCHEMA).map_err(|e| e.to_string())?;
+        }
         tx.commit().map_err(|e| e.to_string())?;
+    } else if name == "relay.db" {
+        ops::ensure_ops_tables(&mut db)?;
     }
     Ok(db)
 }
@@ -362,9 +445,11 @@ fn checkpoint(db: &Connection, log: &str, seq: i64) -> rusqlite::Result<Option<S
         .map(Some)
 }
 
+#[allow(clippy::too_many_arguments)]
 /// The write lock covers lookup and sequence assignment. Only a committed event gets a receipt.
 fn append(
     db: &mut Connection,
+    limits: &Limits,
     origin: &str,
     binding: &auth::Binding,
     log: String,
@@ -384,6 +469,20 @@ fn append(
         })?;
     if envelope::verify_outer(body, origin, org, thread, &id, Some(epoch), Some((&account, &device))).is_err() {
         return Ok(Reply::Invalid);
+    }
+    // A retry of a committed ID still gets its receipt when the log is full.
+    let known: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM thread_events WHERE log=?1 AND id=?2)",
+        params![log, id],
+        |r| r.get(0),
+    )?;
+    let used: i64 = tx.query_row(
+        "SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()",
+        [],
+        |r| r.get(0),
+    )?;
+    if !known && (head(&tx, &log)? >= limits.thread_events || used >= limits.store_bytes) {
+        return Ok(Reply::Quota);
     }
     let seq = record(&tx, &log, &id, body)?;
     tx.commit()?;
@@ -434,7 +533,8 @@ fn line(input: &mut impl BufRead) -> Result<Option<Vec<u8>>, String> {
         return Ok(None);
     }
     if !bytes.ends_with(b"\n") {
-        return Err("incomplete or oversized relay frame".into());
+        // A torn frame means the connection dropped. An oversized one breaks the protocol.
+        return Err(if bytes.len() as u64 == MAX_FRAME { "oversized relay frame" } else { TORN }.into());
     }
     Ok(Some(bytes))
 }
@@ -448,23 +548,94 @@ fn frame<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Option<T> {
 }
 
 fn send(out: &mut impl Write, frame: &impl Serialize) -> Result<(), String> {
-    let text = serde_json::to_string(frame).map_err(|e| e.to_string())?;
-    writeln!(out, "{text}").and_then(|()| out.flush()).map_err(|e| e.to_string())
+    let mut text = serde_json::to_vec(frame).map_err(|e| e.to_string())?;
+    text.push(b'\n');
+    out.write_all(&text).and_then(|()| out.flush()).map_err(|e| e.to_string())
+}
+
+/// Frames queue for a writer thread. A reader that leaves the queue full past `patience` is cut off,
+/// so it cannot hold a relay worker. Memory stays under 64 frames of 96 KiB.
+struct Paced {
+    queue: Option<mpsc::SyncSender<Vec<u8>>>,
+    done: mpsc::Receiver<()>,
+    patience: Duration,
+}
+
+impl Paced {
+    fn new(mut out: impl Write + Send + 'static, patience: Duration) -> Self {
+        let (queue, frames) = mpsc::sync_channel::<Vec<u8>>(64);
+        let (finished, done) = mpsc::channel();
+        std::thread::spawn(move || {
+            for frame in frames {
+                if out.write_all(&frame).and_then(|()| out.flush()).is_err() {
+                    break;
+                }
+            }
+            let _ = finished.send(());
+        });
+        Self { queue: Some(queue), done, patience }
+    }
+}
+
+impl Write for Paced {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let queue = self.queue.as_ref().ok_or(io::ErrorKind::BrokenPipe)?;
+        let start = Instant::now();
+        let mut frame = buf.to_vec();
+        loop {
+            frame = match queue.try_send(frame) {
+                Ok(()) => return Ok(buf.len()),
+                Err(mpsc::TrySendError::Disconnected(_)) => return Err(io::ErrorKind::BrokenPipe.into()),
+                Err(mpsc::TrySendError::Full(frame)) => frame,
+            };
+            if start.elapsed() >= self.patience {
+                self.queue = None;
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "slow relay reader disconnected"));
+            }
+            // ponytail: 10 ms polling of a full queue; a waker if many workers ever stall at once.
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for Paced {
+    // Deliver queued replies before exit, but never wait on a stalled reader for longer than patience.
+    // A reader that write() already cut off has had its wait.
+    fn drop(&mut self) {
+        if self.queue.take().is_some() {
+            let _ = self.done.recv_timeout(self.patience);
+        }
+    }
 }
 
 // Freeze the end, then release each SQLite read before waiting on the pipe.
+// Returns the last sequence sent when the reply ended normally. Past the deadline it stops between
+// frames without an `end`, and the caller closes the connection.
+#[allow(clippy::too_many_arguments)]
 fn replay(
     db: &Connection,
     log: &str,
     mut after: i64,
     expected: Option<String>,
+    page: i64,
+    deadline: Instant,
     denied: impl Fn() -> Result<Option<Reply>, String>,
     out: &mut impl Write,
-) -> Result<(), String> {
+) -> Result<Option<i64>, String> {
     if let Some(reply) = denied()? {
-        return send(out, &reply);
+        return send(out, &reply).map(|()| None);
     }
-    let finish = |out: &mut _, reply: Reply| send(out, &denied()?.unwrap_or(reply));
+    let finish = |out: &mut _, reply: Reply| {
+        let reply = denied()?.unwrap_or(reply);
+        let last = match reply {
+            Reply::End { seq, .. } => Some(seq),
+            _ => None,
+        };
+        send(out, &reply).map(|()| last)
+    };
     let end = head(db, log).map_err(|e| e.to_string())?;
     if after > end {
         return finish(out, Reply::Ahead);
@@ -472,21 +643,111 @@ fn replay(
     if expected.is_some() && checkpoint(db, log, after).map_err(|e| e.to_string())? != expected {
         return finish(out, Reply::Diverged);
     }
+    let stop = end.min(after.saturating_add(page));
     let mut row =
         db.prepare("SELECT id, body FROM thread_events WHERE log = ?1 AND seq = ?2").map_err(|e| e.to_string())?;
-    while after < end {
+    while after < stop {
+        if Instant::now() >= deadline {
+            return Ok(None);
+        }
         after += 1;
         let (id, body): (String, Vec<u8>) =
             row.query_row(params![log, after], |r| Ok((r.get(0)?, r.get(1)?))).map_err(|e| e.to_string())?;
         if let Some(reply) = denied()? {
-            return send(out, &reply);
+            return send(out, &reply).map(|()| None);
         }
         send(out, &Reply::Event { log: log.into(), seq: after, id, body: STANDARD.encode(body) })?;
     }
-    finish(out, Reply::End { log: log.into(), seq: end })
+    finish(out, Reply::End { log: log.into(), seq: stop, more: stop < end })
 }
 
-fn serve(db: &mut Connection, input: &mut impl BufRead, out: &mut impl Write) -> Result<(), String> {
+fn data_version(db: &Connection) -> Result<i64, String> {
+    db.query_row("PRAGMA data_version", [], |r| r.get(0)).map_err(|e| e.to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+/// Replay to the current head, whose `end` is the boundary, then stream later commits in order.
+/// Any commit in the store, and every quiet heartbeat, rechecks access, so a removal, revocation or
+/// expiry ends the stream before another event goes out. The log is the only source, so a commit
+/// racing the boundary is sent exactly once.
+fn watch(
+    db: &Connection,
+    log: &str,
+    after: i64,
+    expected: Option<String>,
+    limits: &Limits,
+    deadline: Instant,
+    denied: impl Fn() -> Result<Option<Reply>, String>,
+    out: &mut impl Write,
+) -> Result<(), String> {
+    // Taken before the replay, so a commit that races the boundary still wakes the first poll.
+    let mut version = data_version(db)?;
+    let Some(mut last) = replay(db, log, after, expected, i64::MAX, deadline, &denied, out)? else {
+        return Ok(());
+    };
+    let mut quiet = Instant::now();
+    while Instant::now() < deadline {
+        std::thread::sleep(limits.poll);
+        let current = data_version(db)?;
+        let beat = quiet.elapsed() >= limits.heartbeat;
+        if current == version && !beat {
+            continue;
+        }
+        version = current;
+        if !beat && head(db, log).map_err(|e| e.to_string())? == last {
+            if let Some(reply) = denied()? {
+                return send(out, &reply);
+            }
+            continue;
+        }
+        match replay(db, log, last, None, i64::MAX, deadline, &denied, out)? {
+            Some(seq) => last = seq,
+            None => return Ok(()),
+        }
+        quiet = Instant::now();
+    }
+    Ok(())
+}
+
+/// Announce or leave, then list unexpired devices that are still thread members, still eligible for the
+/// thread and still signed in. EXISTS keeps a member with several grants to one row.
+fn presence(db: &mut Connection, binding: &auth::Binding, log: &str, ttl: u32) -> rusqlite::Result<Reply> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if let Some(reply) = membership::denied(&tx, binding, log, None)? {
+        return Ok(reply);
+    }
+    let (Some(digest), Some((org, thread))) = (binding, log.split_once('/')) else { return Ok(Reply::Invalid) };
+    tx.execute("DELETE FROM presence WHERE expires <= unixepoch()", [])?;
+    tx.execute(
+        "DELETE FROM presence WHERE org=?1 AND thread=?2
+         AND (account, device) IN (SELECT account, device FROM sessions WHERE digest=?3)",
+        params![org, thread, digest.as_slice()],
+    )?;
+    if ttl > 0 {
+        tx.execute(
+            "INSERT INTO presence(org, thread, account, device, expires)
+             SELECT ?1, ?2, account, device, unixepoch() + ?3 FROM sessions WHERE digest=?4",
+            params![org, thread, ttl, digest.as_slice()],
+        )?;
+    }
+    let here = tx
+        .prepare(
+            "SELECT p.account, p.device, p.expires FROM presence p JOIN thread_members m
+             USING (org, thread, account, device) WHERE p.org=?1 AND p.thread=?2
+             AND EXISTS(SELECT 1 FROM eligible_thread_devices e WHERE e.org=p.org AND e.thread=p.thread
+                        AND e.account=p.account AND e.device=p.device)
+             AND EXISTS(SELECT 1 FROM full_eligible f WHERE f.org=p.org AND f.account=p.account
+                        AND f.device=p.device)
+             ORDER BY 1, 2",
+        )?
+        .query_map(params![org, thread], |r| Ok(Here { account: r.get(0)?, device: r.get(1)?, expires: r.get(2)? }))?
+        .collect::<rusqlite::Result<_>>()?;
+    tx.commit()?;
+    Ok(Reply::Present { here })
+}
+
+fn serve(db: &mut Connection, limits: &Limits, input: &mut impl BufRead, out: &mut impl Write) -> Result<(), String> {
+    let deadline = Instant::now() + limits.lifetime;
     db.pragma_update(None, "foreign_keys", true).map_err(|e| e.to_string())?;
     let origin =
         db.query_row("SELECT origin FROM relay WHERE id=1", [], |row| row.get(0)).map_err(|e| e.to_string())?;
@@ -498,6 +759,10 @@ fn serve(db: &mut Connection, input: &mut impl BufRead, out: &mut impl Write) ->
     let mut pending: Option<auth::Pending> = None;
     let mut binding = None;
     while let Some(bytes) = line(input)? {
+        // Past its lifetime a connection serves nothing more. The client reconnects.
+        if Instant::now() >= deadline {
+            break;
+        }
         let request = frame(&bytes);
         if !matches!(request, Some(Request::Roster(_))) {
             roster_pending = None;
@@ -540,24 +805,34 @@ fn serve(db: &mut Connection, input: &mut impl BufRead, out: &mut impl Write) ->
                 membership::handle(db, &hello.origin, &binding, &mut membership_pending, command)?
             }
             Some(Request::Manage(command)) => org::handle(db, &binding, command).map_err(|e| e.to_string())?,
-            Some(Request::Append { .. } | Request::Read { .. }) if binding.is_none() => Reply::Unauthorized,
+            Some(
+                Request::Append { .. } | Request::Read { .. } | Request::Watch { .. } | Request::Presence { .. },
+            ) if binding.is_none() => Reply::Unauthorized,
             Some(Request::Append { log, id, body, epoch }) if org::valid_log(&log) && valid(&id) && epoch > 0 => {
                 match decode(&body) {
-                    Some(body) => append(db, &hello.origin, &binding, log, id, &body, epoch).map_err(|e| e.to_string())?,
+                    Some(body) => append(db, limits, &hello.origin, &binding, log, id, &body, epoch)
+                        .map_err(|e| e.to_string())?,
                     None => Reply::Invalid,
                 }
             }
-            Some(Request::Read { after: 0, checkpoint: Some(_), .. }) => Reply::Invalid,
+            Some(
+                Request::Read { after: 0, checkpoint: Some(_), .. }
+                | Request::Watch { after: 0, checkpoint: Some(_), .. },
+            ) => Reply::Invalid,
             Some(Request::Read { log, after, checkpoint }) if org::valid_log(&log) && after >= 0 => {
-                replay(
-                    db,
-                    &log,
-                    after,
-                    checkpoint,
-                    || membership::denied(db, &binding, &log, None).map_err(|e| e.to_string()),
-                    out,
-                )?;
+                let denied = || membership::denied(db, &binding, &log, None).map_err(|e| e.to_string());
+                replay(db, &log, after, checkpoint, limits.page, deadline, denied, out)?;
+                if Instant::now() >= deadline {
+                    break;
+                }
                 continue;
+            }
+            Some(Request::Watch { log, after, checkpoint }) if org::valid_log(&log) && after >= 0 => {
+                let denied = || membership::denied(db, &binding, &log, None).map_err(|e| e.to_string());
+                return watch(db, &log, after, checkpoint, limits, deadline, denied, out);
+            }
+            Some(Request::Presence { log, ttl }) if org::valid_log(&log) && ttl <= 300 => {
+                presence(db, &binding, &log, ttl).map_err(|e| e.to_string())?
             }
             Some(
                 req
@@ -573,6 +848,17 @@ fn serve(db: &mut Connection, input: &mut impl BufRead, out: &mut impl Write) ->
     Ok(())
 }
 
+/// Serve one connection with explicit limits. Tests use this to shrink them.
+#[doc(hidden)]
+pub fn serve_with(
+    root: &std::path::Path,
+    limits: &Limits,
+    mut input: impl BufRead,
+    out: impl Write + Send + 'static,
+) -> Result<(), String> {
+    serve(&mut open(root, "relay.db", auth::SCHEMA)?, limits, &mut input, &mut Paced::new(out, limits.patience))
+}
+
 pub fn run(args: &[String]) -> Result<(), String> {
     if args.is_empty() || args == ["help"] || args.iter().any(|s| matches!(s.as_str(), "-h" | "--help")) {
         println!("{HELP}\n{}", ui::HELP);
@@ -580,16 +866,24 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     let root = crate::data_dir();
     let args: Vec<_> = args.iter().map(String::as_str).collect();
-    if !matches!(args.first(), Some(&"read" | &"queue" | &"post" | &"checkpoint"))
+    if !matches!(args.first(), Some(&"read" | &"queue" | &"post" | &"checkpoint" | &"ops"))
         && args.ends_with(&["--stdio"])
         && (io::stdin().is_terminal() || io::stdout().is_terminal())
     {
         return Err("relay --stdio requires a private duplex pipe".into());
     }
     match args.as_slice() {
+        ["ops", rest @ ..] => ops::run(&root, rest),
         ["serve", "--stdio"] => {
-            serve(&mut open(&root, "relay.db", auth::SCHEMA)?, &mut io::stdin().lock(), &mut io::stdout().lock())
+            // An idle pipe blocks in read. Past its lifetime, and time to finish one slow write and drain
+            // the queue, end the worker.
+            std::thread::spawn(|| {
+                std::thread::sleep(LIMITS.lifetime + LIMITS.patience * 2 + Duration::from_secs(5));
+                std::process::exit(0);
+            });
+            serve_with(&root, &LIMITS, io::stdin().lock(), io::stdout())
         }
+        ["remote", rest @ ..] => remote::run(&root, rest),
         ["logout", "--local"] | ["logout", "--local", "--forget-device" | "--forget-all-devices"] => {
             let what = match args.get(2) {
                 Some(&"--forget-all-devices") => keychain::Forget::AllDevices,
@@ -639,6 +933,95 @@ mod tests {
         let db = Connection::open_in_memory().unwrap();
         db.pragma_update(None, "journal_mode", "WAL").unwrap();
         assert!(require_wal(&db).unwrap_err().contains("requires SQLite WAL"));
+    }
+
+    #[test]
+    fn paced_frames_arrive_in_order_and_a_stalled_reader_is_cut_off() {
+        let (mut reader, writer) = io::pipe().unwrap();
+        let mut out = Paced::new(writer, Duration::from_millis(200));
+        for i in 0..100 {
+            send(&mut out, &Reply::End { log: "lab/l".into(), seq: i, more: false }).unwrap();
+        }
+        drop(out);
+        let mut text = String::new();
+        reader.read_to_string(&mut text).unwrap();
+        let seq = |l| serde_json::from_str::<serde_json::Value>(l).unwrap()["seq"].as_i64().unwrap();
+        let seqs: Vec<i64> = text.lines().map(seq).collect();
+        assert_eq!(seqs, (0..100).collect::<Vec<_>>());
+
+        let (_stalled, writer) = io::pipe().unwrap();
+        let mut out = Paced::new(writer, Duration::from_secs(2));
+        let frame = vec![b'x'; 64 * 1024];
+        let started = Instant::now();
+        let err = (0..1000).find_map(|_| out.write_all(&frame).err()).expect("a stalled reader must be cut off");
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(out.write(b"x").unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+        // The cut-off reader has had its patience. Closing must not wait for it a second time.
+        let closing = Instant::now();
+        drop(out);
+        assert!(closing.elapsed() < Duration::from_secs(1), "{:?}", closing.elapsed());
+    }
+
+    fn store() -> (tempfile::TempDir, Connection) {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let db = open(d.path(), "relay.db", auth::SCHEMA).unwrap();
+        (d, db)
+    }
+
+    fn insert(db: &mut Connection, id: &str) {
+        let tx = db.transaction().unwrap();
+        record(&tx, "lab/l", id, b"x").unwrap().unwrap();
+        tx.commit().unwrap();
+    }
+
+    fn parsed(out: &[u8]) -> Vec<serde_json::Value> {
+        assert!(out.is_empty() || out.ends_with(b"\n"), "a frame was cut short");
+        out.split(|b| *b == b'\n').filter(|l| !l.is_empty()).map(|l| serde_json::from_slice(l).unwrap()).collect()
+    }
+
+    #[test]
+    fn a_commit_racing_the_boundary_does_not_wait_for_a_heartbeat() {
+        let (d, db) = store();
+        let writer = std::cell::RefCell::new(open(d.path(), "relay.db", auth::SCHEMA).unwrap());
+        let calls = std::cell::Cell::new(0);
+        // The second access check runs after the replay froze its end and before the boundary goes out.
+        let denied = || {
+            calls.set(calls.get() + 1);
+            if calls.get() == 2 {
+                insert(&mut writer.borrow_mut(), "raced");
+            }
+            Ok(None)
+        };
+        let limits = Limits { heartbeat: Duration::from_secs(3600), poll: Duration::from_millis(10), ..LIMITS };
+        let mut out = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        watch(&db, "lab/l", 0, None, &limits, deadline, denied, &mut out).unwrap();
+        let frames = parsed(&out);
+        assert_eq!(frames[0]["seq"], 0);
+        assert!(frames.iter().any(|f| f["id"] == "raced"), "{frames:?}");
+    }
+
+    #[test]
+    fn a_large_replay_stops_between_frames_at_the_deadline() {
+        let (_d, mut db) = store();
+        for i in 0..100 {
+            insert(&mut db, &format!("e{i}"));
+        }
+        let slow = || {
+            std::thread::sleep(Duration::from_millis(20));
+            Ok(None)
+        };
+        let mut out = Vec::new();
+        let started = Instant::now();
+        let deadline = started + Duration::from_millis(300);
+        watch(&db, "lab/l", 0, None, &LIMITS, deadline, slow, &mut out).unwrap();
+        assert!(started.elapsed() < Duration::from_millis(1500), "{:?}", started.elapsed());
+        let frames = parsed(&out);
+        assert!(!frames.is_empty() && frames.len() < 100, "{}", frames.len());
+        assert!(frames.iter().all(|f| f["op"] == "event"), "a cut replay must not claim to be complete");
     }
 
     #[test]

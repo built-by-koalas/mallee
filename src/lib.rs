@@ -48,6 +48,7 @@ pub mod design;
 pub mod show;
 pub mod slash;
 pub mod stack;
+pub mod tab;
 pub mod tex;
 pub mod vim;
 pub mod sub;

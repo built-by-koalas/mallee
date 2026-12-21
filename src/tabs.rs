@@ -1,0 +1,893 @@
+//! Documents in one conversation. Host windows and the live agent list have their own keys.
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::ops::Range;
+use std::path::Path;
+
+use mallee::job::{Job, Status};
+use ratatui::Frame;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Style, Stylize};
+use ratatui::text::{Line, Span};
+
+use crate::{App, Hit, Overlay, review, view};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Thread,
+    File(String),
+    // Two reviews can show different changes to the same path.
+    Diff { path: String, slug: String },
+    Note { title: String, slug: String, mine: bool },
+    Design(String),
+    Terminal(u32),
+    Job(String),
+    Preview(String),
+}
+
+struct Strip {
+    open: Vec<Tab>,
+    active: usize,
+}
+
+#[derive(Default)]
+struct Saved {
+    strip: Strip,
+    review: Option<review::Review>,
+    parked: Option<review::Review>,
+    on_agent: bool,
+}
+
+impl Default for Strip {
+    fn default() -> Self {
+        Self { open: vec![Tab::Thread], active: 0 }
+    }
+}
+
+impl Strip {
+    fn open(&mut self, tab: Tab) -> usize {
+        if let Some(i) = self.open.iter().position(|t| *t == tab) { return i; }
+        self.open.push(tab);
+        self.open.len() - 1
+    }
+
+    fn close(&mut self, i: usize) {
+        if i == 0 || i >= self.open.len() { return; }
+        self.open.remove(i);
+        if i <= self.active { self.active -= 1; }
+    }
+
+    /// The active tab now shows `tab`: where it is open already, that one, the active one closed into it.
+    fn retarget(&mut self, tab: Tab) {
+        match self.open.iter().position(|t| *t == tab) {
+            Some(j) if j == self.active => {}
+            Some(j) => {
+                self.open.remove(self.active);
+                self.active = if j > self.active { j - 1 } else { j };
+            }
+            None => self.open[self.active] = tab,
+        }
+    }
+
+    fn step(&self, by: isize) -> usize {
+        (self.active as isize + by).rem_euclid(self.open.len() as isize) as usize
+    }
+}
+
+#[derive(Default, PartialEq, Eq, Hash)]
+enum Thread {
+    #[default]
+    New,
+    Pane(String),
+    Conversation(String),
+}
+
+#[derive(Default)]
+pub struct Tabs {
+    thread: Thread,
+    strip: Strip,
+    others: HashMap<Thread, Saved>,
+    hover: Option<usize>,
+    body: Option<Rect>,
+    jobs: Vec<Job>,
+    ports: HashMap<String, u16>,
+    designs: Vec<String>,
+    /// ⌃Q ⏎'s list of every tab, and the row picked in it
+    list: Option<usize>,
+    /// where the tab line was drawn, for the list under its end
+    line: Cell<Rect>,
+}
+
+/// Terminal, job and preview tabs show their terminal from layer 4 on: until then none can be opened.
+const TERMINAL_TABS: bool = false;
+
+// Reserve the two counters before fitting neighbours. The pinned title yields to the active name.
+#[derive(Debug, PartialEq)]
+struct Layout {
+    pin: usize,
+    visible: Range<usize>,
+    room: usize,
+}
+
+fn counter(n: usize) -> usize {
+    if n == 0 { 0 } else { n.to_string().len() + 3 }
+}
+
+fn layout(width: usize, widths: &[usize], active: usize) -> Layout {
+    let n = widths.len();
+    let free = width.saturating_sub(2); // +
+    if widths.iter().sum::<usize>() <= free || n == 1 {
+        return Layout { pin: widths[0].min(free), visible: 1..n, room: free };
+    }
+    let mut visible = active.max(1)..active + 1;
+    let mut used = if active == 0 { 0 } else { widths[active] };
+    let available = |r: &Range<usize>| free.saturating_sub(counter(r.start - 1) + counter(n - r.end));
+    let space = available(&visible);
+    let pin = widths[0].min(if active == 0 { space } else { (space / 2).max(space.saturating_sub(used)) });
+    while visible.start > 1 && pin + used + widths[visible.start - 1] <= available(&(visible.start - 1..visible.end)) {
+        visible.start -= 1;
+        used += widths[visible.start];
+    }
+    while visible.end < n && pin + used + widths[visible.end] <= available(&(visible.start..visible.end + 1)) {
+        used += widths[visible.end];
+        visible.end += 1;
+    }
+    Layout { pin, room: available(&visible) - pin, visible }
+}
+
+fn job_status(status: &Status) -> Span<'static> {
+    match status {
+        Status::Running => Span::styled("●", view::home_key()),
+        Status::Ready => Span::raw("●").green(),
+        Status::Exited(0) => Span::raw("✓").green(),
+        Status::Exited(_) | Status::Signal(_) => Span::raw(format!("✕ {}", status.label())).red(),
+    }
+}
+
+const DIM: Style = Style::new().fg(Color::Indexed(246));
+
+#[derive(Default)]
+pub(super) struct Label {
+    prefix: Vec<Span<'static>>,
+    name: String,
+    detail: Option<String>,
+}
+
+impl Label {
+    fn width(&self, pinned: bool) -> usize {
+        self.prefix.iter().map(|s| s.width() + 1).sum::<usize>()
+            + Span::raw(&self.name).width().min(32)
+            + self.detail.as_ref().map_or(0, |s| Span::raw(s).width())
+            + if pinned { 2 } else { 3 }
+    }
+
+    fn line(self, mut room: usize, active: bool) -> Line<'static> {
+        let mut parts = vec![];
+        for mark in self.prefix {
+            if mark.width() + 1 >= room { break; }
+            room -= mark.width() + 1;
+            parts.extend([mark, Span::raw(" ")]);
+        }
+        let detail = self.detail.map(|s| Span::styled(s, DIM))
+            .filter(|s| s.width() + Span::raw(&self.name).width().min(32) <= room);
+        let name = view::cut(&self.name, room - detail.as_ref().map_or(0, Span::width));
+        parts.push(Span::styled(name, if active { view::HOME_TEXT.bold() } else { DIM }));
+        parts.extend(detail);
+        let line = Line::from(parts);
+        if active { line.underlined() } else { line }
+    }
+}
+
+// A job has no port field. Only take an explicit local address from its visible output.
+fn port(text: &str) -> Option<u16> {
+    text.split_whitespace().find_map(|word| {
+        let word = word.trim_start_matches('(');
+        let address = word.split_once("://").map_or(word, |(_, s)| s.split('/').next().unwrap_or(s));
+        let (host, number) = address.rsplit_once(':')?;
+        if !matches!(host, "localhost" | "127.0.0.1" | "0.0.0.0" | "[::1]" | "") { return None; }
+        number.trim_end_matches(['/', '.', ',', ')']).parse::<u16>().ok().filter(|p| *p != 0)
+    })
+}
+
+impl Tabs {
+    pub(super) fn update_jobs(&mut self, mut jobs: Vec<Job>) -> Vec<Job> {
+        // a live job's port from what it printed, until it prints one; a job that ended has none
+        self.ports.retain(|id, _| jobs.iter().any(|j| j.run.id == *id && j.status.live()));
+        for j in jobs.iter().filter(|j| j.status.live()) {
+            if !self.ports.contains_key(&j.run.id) && let Ok(text) = mallee::jobs::preview(j) && let Some(p) = port(&text) {
+                self.ports.insert(j.run.id.clone(), p);
+            }
+        }
+        self.jobs = jobs.clone();
+        jobs.retain(|j| j.status.live());
+        jobs
+    }
+
+    pub(super) fn read_designs(&mut self, common: &Path) {
+        let dir = common.join("mallee-designs");
+        // opening the designs makes their folder: only where there is one
+        self.designs = if !dir.is_dir() { vec![] } else {
+            mallee::design::Designs::open(&dir).and_then(|d| d.list()).unwrap_or_default().into_iter().map(|d| d.slug).collect()
+        };
+    }
+
+    fn label(&self, tab: &Tab, title: &str, agent: &str, state: Option<Span<'static>>) -> Label {
+        let icon = |s| vec![Span::styled(s, DIM)];
+        let file = |s: &str| mallee::tab::file_word(Path::new(s));
+        match tab {
+            Tab::Thread => Label {
+                prefix: std::iter::once(view::agent_mark(agent)).chain(state).collect(),
+                name: title.into(), detail: Some(format!(" · {agent}")),
+            },
+            Tab::File(path) => Label { prefix: icon("≡"), name: file(path), ..Default::default() },
+            Tab::Diff { path, .. } => Label { prefix: icon("±"), name: file(path), detail: Some(" · diff".into()) },
+            Tab::Note { title, .. } => Label { prefix: icon("▤"), name: title.clone(), ..Default::default() },
+            Tab::Design(name) => Label { prefix: icon("◫"), name: name.clone(), ..Default::default() },
+            Tab::Terminal(n) => Label { prefix: icon("$"), name: mallee::tab::shell_word(*n), ..Default::default() },
+            Tab::Preview(url) => Label {
+                prefix: icon("↗"),
+                name: url.split_once("://").map_or(url.as_str(), |(_, s)| s).trim_end_matches('/').to_owned(),
+                ..Default::default()
+            },
+            Tab::Job(id) => {
+                let Some(job) = self.jobs.iter().find(|j| j.run.id == *id) else {
+                    return Label { name: "Job removed".into(), ..Default::default() };
+                };
+                let mut prefix = vec![];
+                if let Some((owner, _)) = job.run.owner.split_once(' ')
+                    && crate::agents::AGENTS.contains(&owner) {
+                    prefix.push(view::agent_mark(owner));
+                }
+                prefix.push(job_status(&job.status));
+                let detail = self.ports.get(id).map(|port| format!(" :{port}"));
+                Label { prefix, name: job.run.name.clone(), detail }
+            }
+        }
+    }
+}
+
+impl App {
+    pub(super) fn follow_thread_tabs(&mut self) {
+        let thread = if let Some(c) = &self.session.conv {
+            Thread::Conversation(c.id.clone())
+        } else if let pane = self.session.pane() && !pane.is_empty() {
+            Thread::Pane(pane)
+        } else { Thread::New };
+        if thread == self.tabs.thread { return; }
+        let old = std::mem::replace(&mut self.tabs.thread, thread);
+        // a pane left before its first transcript: its tabs, kept under the pane, are this conversation's
+        let next = self.tabs.others.remove(&self.tabs.thread).or_else(|| match &self.tabs.thread {
+            Thread::Conversation(_) => self.tabs.others.remove(&Thread::Pane(self.session.pane())),
+            _ => None,
+        });
+        // The first transcript names the pane we were already looking at.
+        if next.is_none() && (matches!(&old, Thread::Pane(p) if *p == self.session.pane())
+            // started from the home: retarget clears `sent`, the words wait in `first` or `pending`
+            || old == Thread::New && (self.session.sent.is_some() || self.session.first.is_some() || self.session.pending.is_some())) { return; }
+        let mut next = next.unwrap_or_default();
+        std::mem::swap(&mut self.tabs.strip, &mut next.strip);
+        std::mem::swap(&mut self.review, &mut next.review);
+        std::mem::swap(&mut self.parked, &mut next.parked);
+        std::mem::swap(&mut self.on_agent, &mut next.on_agent);
+        // a new thread's tabs are its own: the next new thread starts without them
+        if old != Thread::New && (next.strip.open.len() > 1 || next.review.is_some() || next.parked.is_some()) {
+            self.tabs.others.insert(old, next);
+        }
+        self.tabs.hover = None;
+        self.review_slide = None;
+    }
+
+    /// The review beside the thread (⌃R) has no tab of its own. A file or diff tab follows the file its
+    /// review shows, in place: moving through the tree never adds a tab (Enter does, `review_entered`).
+    pub(super) fn sync_review_tab(&mut self) {
+        let Some(r) = &self.review else { return };
+        let row = &mut self.tabs.strip;
+        match row.open[row.active] {
+            Tab::Thread => return,
+            Tab::File(_) | Tab::Diff { .. } => {}
+            // ⌃R over a note or a terminal: the review beside the thread, as it opens there
+            _ => return row.active = 0,
+        }
+        let gone = shown_only(&r.slug);
+        let showing = if r.home || gone { None } else { review_tab(r) };
+        // what an agent showed has no tab: beside the thread, as it opens there
+        if gone { return row.active = 0; }
+        // the keys to the agent (⌃H, backspace, ⌃⌥H, fix, attach): the thread, never half of one
+        if self.on_agent { return self.select_tab(0); }
+        self.review_slide = None;
+        if let Some(tab) = showing { row.retarget(tab); }
+    }
+
+    /// Enter on a file in the review's tree (it went from the files to the diff): that file in a tab.
+    pub(super) fn review_entered(&mut self) {
+        let Some(r) = self.review.as_ref().filter(|r| r.side == review::Side::Diff && !r.home) else { return };
+        let Some(tab) = review_tab(r) else { return };
+        if self.tabs.strip.open[self.tabs.strip.active] != tab { self.show_tab(tab); }
+    }
+
+    pub(super) fn split_review(&self) -> bool {
+        self.review.is_some() && self.tabs.strip.active == 0
+    }
+
+    pub(super) fn only_thread(&self) -> bool {
+        self.tabs.strip.open.len() == 1
+    }
+
+    /// What an agent showed (`show_review` without the keys) is beside the thread, never behind a tab.
+    pub(super) fn beside_thread(&mut self) {
+        self.tabs.strip.active = 0;
+    }
+
+    fn put_away_review(&mut self) {
+        if let Some(r) = self.review.take() {
+            if parks_over(self.parked.as_ref().map(|p| p.slug.as_str()), &r.slug, self.tabs.strip.active != 0) {
+                self.parked = Some(r);
+            }
+            self.on_agent = false;
+            self.review_slide = None;
+            self.reviews_rebase = true;
+        }
+    }
+
+    pub(super) fn writing_review(&self) -> bool {
+        self.review.as_ref().is_some_and(|r| r.writing.is_some())
+    }
+
+    pub(super) fn show_tab(&mut self, tab: Tab) {
+        if self.writing_review() { return; }
+        let tab = match tab {
+            Tab::File(path) => Tab::File(mallee::tab::normalize(Path::new(&path)).to_string_lossy().into_owned()),
+            tab => tab,
+        };
+        let i = self.tabs.strip.open(tab);
+        self.select_tab(i);
+    }
+
+    fn select_tab(&mut self, i: usize) {
+        let Some(tab) = self.tabs.strip.open.get(i).cloned() else { return };
+        if self.writing_review() { return; }
+        self.left_at = None;
+        self.tabs.hover = None;
+        self.put_away_review();
+        self.tabs.strip.active = i;
+        match tab {
+            Tab::File(path) => {
+                if let Some(r) = self.parked.take_if(|r| r.browse && r.shown_path == path) {
+                    self.show_review(r, true);
+                } else {
+                    self.open_link(view::Link::File(path, 1));
+                    if self.review.is_none() { self.tabs.strip.active = 0; }
+                }
+            }
+            Tab::Diff { path, slug } => {
+                let mut r = self.parked.take_if(|r| !r.browse && r.slug == slug)
+                    .unwrap_or_else(|| review::Review::kept(self.checkout().to_path_buf(), &slug));
+                r.tab_file(path);
+                self.show_review(r, true);
+            }
+            _ => {}
+        }
+        self.session.dirty = true;
+    }
+
+    fn close_tab(&mut self, i: usize) {
+        let active = self.tabs.strip.active;
+        if i == 0 || i == active && self.writing_review() { return; }
+        // the closed tab's review put away as a tab's, before the one left of it is shown
+        if i == active { self.put_away_review(); }
+        self.tabs.strip.close(i);
+        self.tabs.hover = None;
+        if i == active { self.select_tab(self.tabs.strip.active); }
+    }
+
+    pub(super) fn document_key(&mut self, c: char) {
+        if self.overlay != Overlay::None || self.dash || self.writing_review() { return; }
+        self.sync_review_tab();
+        match c {
+            'X' => self.close_tab(self.tabs.strip.active),
+            'p' | 'n' => self.select_tab(self.tabs.strip.step(if c == 'n' { 1 } else { -1 })),
+            'g' => {
+                self.left_at = None;
+                self.put_away_review();
+                let r = self.unpark(true);
+                self.show_review(r, true);
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn document_input(&mut self, key: KeyEvent) -> bool {
+        if self.overlay != Overlay::None || self.review.is_some() || self.tabs.strip.active == 0 { return false; }
+        match (key.code, key.modifiers) {
+            (KeyCode::Esc | KeyCode::Char('q'), _) => self.select_tab(0),
+            (KeyCode::Char('k'), KeyModifiers::CONTROL) => self.open_palette(),
+            (_, m) if chord(m) => return false,
+            _ => {}
+        }
+        true
+    }
+
+    pub(super) fn document_hover(&mut self, m: MouseEvent) {
+        self.tabs.hover = self.hits.borrow().iter().rev().find_map(|(r, hit)| match hit {
+            Hit::Document(i) if r.contains((m.column, m.row).into()) => Some(*i),
+            _ => None,
+        });
+    }
+
+    pub(super) fn document_click(&mut self, m: MouseEvent, hit: Option<Hit>) -> bool {
+        if m.kind != MouseEventKind::Down(MouseButton::Left) || self.overlay != Overlay::None { return false; }
+        // a click off the list of tabs only puts it away
+        if self.tabs.list.take().is_some() && !matches!(hit, Some(Hit::Document(_))) {
+            self.session.dirty = true;
+            return true;
+        }
+        match hit {
+            Some(Hit::Document(i)) if i == self.tabs.strip.active && !self.split_review() => return true,
+            Some(Hit::Document(i)) => self.select_tab(i),
+            Some(Hit::CloseDocument(i)) => self.close_tab(i),
+            Some(Hit::Palette) => self.open_palette(),
+            _ => return false,
+        }
+        true
+    }
+
+    /// ⌃Q ⏎: every tab of this thread in a list, the active one picked.
+    pub(super) fn tabs_listed(&self) -> bool {
+        self.tabs.list.is_some()
+    }
+
+    pub(super) fn open_tab_list(&mut self) {
+        if self.overlay != Overlay::None || self.dash || self.writing_review() || self.only_thread() { return; }
+        self.tabs.list = Some(self.tabs.strip.active);
+    }
+
+    /// The list's keys: ↑ ↓ pick, ⏎ goes to the tab, x closes it; any other key puts the list away.
+    pub(super) fn tab_list_key(&mut self, key: KeyEvent) {
+        let Some(pick) = self.tabs.list.take() else { return };
+        let n = self.tabs.strip.open.len();
+        match key.code {
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => self.tabs.list = Some((pick + 1) % n),
+            KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => self.tabs.list = Some((pick + n - 1) % n),
+            KeyCode::Enter if pick != self.tabs.strip.active => self.select_tab(pick),
+            KeyCode::Char('x') => {
+                self.close_tab(pick);
+                self.tabs.list = Some(pick.min(self.tabs.strip.open.len() - 1));
+            }
+            _ => {}
+        }
+        self.session.dirty = true;
+    }
+
+    /// ⌃Q ⏎'s list under the tab line's end: each tab, what kind it is, and the keys.
+    pub(super) fn tab_list(&self, frame: &mut Frame) {
+        let Some(pick) = self.tabs.list else { return };
+        let line = self.tabs.line.get();
+        let row = &self.tabs.strip;
+        let rows: Vec<(Vec<Span<'static>>, Span<'static>, Vec<Span<'static>>)> = self.labels().into_iter().zip(&row.open).enumerate().map(|(i, (l, tab))| {
+            let mut left = vec![];
+            let mut right = vec![Span::styled(kind(tab), DIM)];
+            match tab {
+                Tab::Thread => for mark in l.prefix { left.extend([mark, Span::raw(" ")]); },
+                Tab::Job(_) => right.extend(l.prefix.last().cloned().map(|state| [Span::raw(" "), state]).into_iter().flatten()),
+                _ => {}
+            }
+            let name = if matches!(tab, Tab::Job(_)) { format!("{}{}", l.name, l.detail.unwrap_or_default()) } else { l.name };
+            (left, Span::styled(name, if i == row.active { view::HOME_TEXT.bold() } else { view::HOME_TEXT }), right)
+        }).collect();
+        let width = |spans: &[Span]| spans.iter().map(Span::width).sum::<usize>();
+        let kinds = rows.iter().map(|(_, _, r)| width(r)).max().unwrap_or(0);
+        let names = rows.iter().map(|(l, name, _)| width(l) + name.width()).max().unwrap_or(0);
+        let area = frame.area();
+        // as wide as its longest name, up to a long title's worth: a longer one is cut
+        let w = ((names + kinds + 7) as u16).clamp(30, 46).min(line.width.saturating_sub(1));
+        let room = area.height.saturating_sub(3);
+        let shown = (rows.len() as u16).min(room.saturating_sub(4)) as usize;
+        if w < 16 || shown == 0 { return; }
+        let rect = Rect::new(line.right().saturating_sub(w + 1), 1, w, shown as u16 + 4);
+        frame.render_widget(ratatui::widgets::Clear, rect);
+        frame.buffer_mut().set_style(rect, Style::new().bg(view::MENU_BG));
+        frame.render_widget(ratatui::widgets::Block::bordered().border_type(ratatui::widgets::BorderType::Rounded).border_style(DIM), rect);
+        let inner = rect.width - 4;
+        let x = rect.x + 2;
+        let keys = format!("{}/{} step", self.keys.shown("prefix n"), self.keys.panes.shown('p'));
+        view::put(frame, x, rect.y + 1, inner, Line::from(vec![Span::styled(format!("{} tab{}   ", rows.len(), if rows.len() == 1 { "" } else { "s" }), DIM.bold()), Span::styled(keys, DIM)]));
+        let start = (pick + 1).saturating_sub(shown);
+        for (i, (mut left, name, right)) in rows.into_iter().enumerate().skip(start).take(shown) {
+            let y = rect.y + 2 + (i - start) as u16;
+            let kind_w = width(&right) as u16;
+            let room = (inner as usize).saturating_sub(kind_w as usize + 1 + width(&left));
+            left.push(Span::styled(view::cut(&name.content, room), name.style));
+            if i == pick { frame.buffer_mut().set_style(Rect::new(rect.x + 1, y, rect.width - 2, 1), Style::new().bg(view::HOME_SELECTED)); }
+            view::put(frame, x, y, inner.saturating_sub(kind_w + 1), Line::from(left));
+            view::put(frame, x + inner - kind_w.min(inner), y, kind_w.min(inner), Line::from(right));
+            self.hits.borrow_mut().push((Rect::new(rect.x + 1, y, rect.width - 2, 1), Hit::Document(i)));
+        }
+        let footer = vec![Span::styled("⏎", view::home_key()), Span::styled(" go   ", DIM), Span::styled("x", view::home_key()), Span::styled(" close tab", DIM)];
+        view::put(frame, x, rect.bottom() - 2, inner, Line::from(footer));
+    }
+
+    pub(super) fn tab_choices(&self, rows: &mut Vec<crate::Go>, fits: impl Fn(&str) -> bool) {
+        let mut add = |label: String, tab| {
+            if fits(&label) { rows.push(crate::Go::Document(label, tab)); }
+        };
+        for name in &self.tabs.designs {
+            add(format!("Design · {name}"), Tab::Design(name.clone()));
+        }
+        if !TERMINAL_TABS { return; }
+        let n = (1..).find(|i| !self.tabs.strip.open.contains(&Tab::Terminal(*i))).unwrap();
+        add(format!("New terminal tab · {}", mallee::tab::shell_word(n)), Tab::Terminal(n));
+        for j in self.tabs.jobs.iter().filter(|j| j.status.live() && Path::new(&j.run.wt) == self.checkout()) {
+            add(format!("Job · {}  {}", j.run.name, j.status.label()), Tab::Job(j.run.id.clone()));
+            if let Some(p) = self.tabs.ports.get(&j.run.id) {
+                add(format!("Preview · localhost:{p}"), Tab::Preview(format!("http://localhost:{p}")));
+            }
+        }
+    }
+
+    pub(super) fn file_choices(&self, rows: &mut Vec<crate::Go>, fits: impl Fn(&str) -> bool) {
+        let files = self.files.lock().unwrap();
+        for path in files.iter().filter(|p| fits(p)).take(20) {
+            let row = crate::Go::File(path.clone());
+            if path == self.input.text.trim() { rows.insert(0, row); } else { rows.push(row); }
+        }
+    }
+
+    fn thread_state(&self) -> Option<Span<'static>> {
+        let sub = self.current_sub().map(|s| s.state);
+        if self.session.state.asks.is_some() || self.session.state.sign_in || sub == Some("asks") {
+            Some(Span::raw("◆").yellow())
+        } else if self.session.failed.is_some() || sub == Some("ended") {
+            Some(Span::raw("✕").red())
+        } else if self.session.working() || self.session.starting.is_some() || sub == Some("working") {
+            Some(Span::styled("●", view::home_key()))
+        } else if self.session.done.is_some() || sub == Some("done") || self.session.live.values().rev()
+            .find(|t| matches!(t.kind.as_str(), "said" | "asked")).is_some_and(|t| t.kind == "said") {
+            Some(Span::styled("✓", DIM))
+        } else { None }
+    }
+
+    pub(super) fn labels(&self) -> Vec<Label> {
+        let title = self.active_title().unwrap_or(if self.is_koala() { "koala" } else { "New thread" });
+        let state = self.thread_state();
+        let mut labels: Vec<_> = self.tabs.strip.open.iter().map(|t| self.tabs.label(t, title, &self.session.agent, state.clone())).collect();
+        // a sub's chat: whose sub it is where both names fit (as the title row had it), and the machine
+        // it runs on when not this one
+        if let Some(t) = self.current_sub() {
+            let parent = &self.session.tabs[0].name;
+            if self.cols as usize >= parent.len() + t.name.len() + 32 {
+                labels[0].prefix.push(Span::styled(format!("{parent} ›"), DIM));
+            }
+            if t.place.starts_with('@') {
+                labels[0].detail = Some(format!(" {}{}", t.place, labels[0].detail.take().unwrap_or_default()));
+            }
+        }
+        labels
+    }
+
+    /// The tabs from `x`; where they end, for what the title row says after them.
+    pub(super) fn tab_line(&self, frame: &mut Frame, x: u16, width: u16, labels: Vec<Label>) -> u16 {
+        let width = self.checkout_label(frame, x, width);
+        self.tabs.line.set(Rect::new(x, 0, width, 1));
+        let row = &self.tabs.strip;
+        let widths: Vec<_> = labels.iter().enumerate().map(|(i, l)| l.width(i == 0)).collect();
+        let plan = layout(width as usize, &widths, row.active);
+        let end = x + width;
+        let mut at = x;
+        let button = |frame: &mut Frame, at: &mut u16, text: String, hit: Hit| {
+            let text = Span::styled(text, DIM);
+            let area = Rect::new(*at, 0, (text.width() as u16).min(end - *at), 1);
+            frame.render_widget(text, area);
+            self.hits.borrow_mut().push((area, hit));
+            *at += area.width;
+        };
+        for (i, label) in labels.into_iter().enumerate() {
+            if i == 1 && plan.visible.start > 1 {
+                button(frame, &mut at, format!("‹{}  ", plan.visible.start - 1), Hit::Document(plan.visible.start - 1));
+            }
+            if i != 0 && !plan.visible.contains(&i) { continue; }
+            let w = if i == 0 { plan.pin } else { widths[i].min(plan.room) };
+            let area = Rect::new(at, 0, (w as u16).saturating_sub(1).min(end - at), 1);
+            let active = i == row.active;
+            let close = i > 0 && area.width >= 3 && (active || self.tabs.hover == Some(i));
+            let room = area.width.saturating_sub(if i > 0 && area.width >= 3 { 2 } else { 0 });
+            if i == 0 && active && !self.split_review() {
+                if self.session.recap.is_some() { self.hits.borrow_mut().push((area, Hit::Recap)); }
+            } else {
+                self.hits.borrow_mut().push((area, Hit::Document(i)));
+            }
+            frame.render_widget(label.line(room as usize, active), area);
+            if close {
+                let button = Rect::new(area.right() - 1, 0, 1, 1);
+                frame.render_widget(Span::styled("×", DIM), button);
+                self.hits.borrow_mut().push((button, Hit::CloseDocument(i)));
+            }
+            if area.width > 0 { at = area.right().saturating_add(1).min(end); }
+        }
+        let after = row.open.len() - plan.visible.end;
+        if after > 0 { button(frame, &mut at, format!("{after}›  "), Hit::Document(plan.visible.end)); }
+        button(frame, &mut at, "+".into(), Hit::Palette);
+        at
+    }
+}
+
+/// A picture or checklist an agent showed: nothing to come back to once put away.
+fn shown_only(slug: &str) -> bool {
+    matches!(slug, "picture" | "checklist")
+}
+
+/// Whether a review put away takes the parked one's place. A tab's own review comes back with its tab
+/// and a picture with nothing, so neither goes over a parked review that would be lost.
+fn parks_over(parked: Option<&str>, slug: &str, in_tab: bool) -> bool {
+    parked.is_none_or(shown_only) || !in_tab && !shown_only(slug)
+}
+
+/// A ⌃ or ⌥ key over a note, design or terminal tab: the screen's, as over the thread.
+fn chord(m: KeyModifiers) -> bool {
+    m.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+}
+
+/// What a tab is, in the list of them.
+fn kind(tab: &Tab) -> &'static str {
+    match tab {
+        Tab::Thread => "thread",
+        Tab::File(_) => "file",
+        Tab::Diff { .. } => "diff",
+        Tab::Note { .. } => "note",
+        Tab::Design(_) => "design",
+        Tab::Terminal(_) => "",
+        Tab::Job(_) => "job",
+        Tab::Preview(_) => "preview",
+    }
+}
+
+fn review_tab(r: &review::Review) -> Option<Tab> {
+    let f = r.files.get(r.file)?;
+    Some(if r.browse { Tab::File(f.path.clone()) } else { Tab::Diff { path: f.path.clone(), slug: r.slug.clone() } })
+}
+
+impl review::Review {
+    pub(super) fn tab_file(&mut self, path: String) {
+        self.home = false;
+        if self.files.is_empty() && self.waiting() {
+            self.want = Some(review::Want::File(path));
+        } else if self.shown_path != path {
+            self.opened = None;
+            self.stop = None;
+            self.anchor = None;
+            if !self.go_to(&path, 1) {
+                self.home = true;
+                self.note = format!("{path} is no longer in this review");
+            }
+        }
+    }
+}
+
+impl Tabs {
+    pub(super) fn clear_body(&mut self) { self.body = None; }
+
+    pub(super) fn body_width(&self) -> Option<u16> { self.body.map(|b| b.width) }
+
+    pub(super) fn review_point(&self, m: MouseEvent, x: u16) -> Option<(u16, u16)> {
+        match self.body {
+            Some(area) => area.contains((m.column, m.row).into()).then(|| (m.column - area.x, m.row - area.y)),
+            None if self.strip.active == 0 => Some((m.column.checked_sub(x)?, m.row)),
+            None => None,
+        }
+    }
+}
+
+impl App {
+    pub(super) fn thread_visible(&self) -> bool {
+        self.tabs.strip.active == 0 || self.overlay != Overlay::None
+    }
+
+    pub(super) fn tab_action_space(&self, width: u16, labels: &[Label]) -> u16 {
+        // the branch and machine controls take what the tabs leave, never room they need: the tabs and their +
+        if !self.only_thread() {
+            let tabs = labels.iter().enumerate().map(|(i, l)| l.width(i == 0)).sum::<usize>() as u16 + 2;
+            return (width / 2).min(width.saturating_sub(tabs));
+        }
+        if self.opened_in.is_some() { return width.saturating_sub(76); }
+        if self.host_socket.is_some() && self.canvas_on() && self.current_sub().is_none() {
+            return width.saturating_sub(if self.active_title().is_some() { 42 } else { 18 });
+        }
+        let keep = self.current_sub().map_or(20, |t| t.name.len() as u16 + 10);
+        (width / 2).min(width.saturating_sub(keep))
+    }
+
+    // The coordinator's folder and the checkout its commands act on can be different.
+    fn checkout_label(&self, frame: &mut Frame, x: u16, width: u16) -> u16 {
+        if !self.only_thread() || self.current_sub().is_some() { return width; }
+        let text = if let Some(project) = &self.opened_in {
+            let root = &self.session.root;
+            let mut text = format!("koala in {}", view::home_path(root));
+            let both = format!("{text}   Project {}", view::home_path(project));
+            if Span::raw(&both).width() + 20 <= width as usize { both }
+            else {
+                if Span::raw(&text).width() + 6 > width as usize && let Some(dir) = root.ancestors().nth(2) {
+                    text = format!("koala in …{}", root.strip_prefix(dir).unwrap_or(root).display());
+                }
+                text
+            }
+        } else if self.host_socket.is_some() && self.canvas_on() && self.active_title().is_some() {
+            view::middle(&view::home_path(&self.session.root), width.saturating_sub(22) as usize)
+        } else { return width };
+        let label = Span::styled(text, DIM);
+        let len = label.width() as u16;
+        if len + 6 > width { return width; }
+        frame.render_widget(label, Rect::new(x + width - len, 0, len, 1));
+        width - len
+    }
+
+    pub(super) fn leave_review(&mut self) {
+        if self.split_review() {
+            self.on_agent = true;
+            self.review_slide = Some((std::time::Instant::now(), false));
+        } else {
+            self.select_tab(0);
+        }
+    }
+
+    pub(super) fn open_choice(&mut self, row: crate::Go, mods: KeyModifiers) {
+        if self.tabs.strip.active != 0 || self.review.is_some() { self.select_tab(0); }
+        if let crate::Go::File(path) = &row && mods == KeyModifiers::ALT {
+            self.close_filter();
+            self.terminal(Some(&format!("nvim {}", crate::tmux::quote(path))));
+        } else {
+            self.go(row);
+        }
+    }
+
+    pub(super) fn draw_tab(&mut self, frame: &mut Frame, area: Rect) -> bool {
+        if self.overlay != Overlay::None { return false; }
+        let row = &self.tabs.strip;
+        let message = match &row.open[row.active] {
+            Tab::Thread => return false,
+            Tab::File(_) | Tab::Diff { .. } => {
+                let Some(r) = &self.review else { return false };
+                if area.width < 8 || area.height < 4 { return true; }
+                self.tabs.body = Some(area);
+                r.x.set(area.x);
+                // Review lays out both its cells and click targets relative to its own origin.
+                let (drawn, _) = view::off_screen(area.width, area.height, |f| review::draw(r, f, f.area(), self.left_at.is_none()));
+                view::paste(frame, area, &drawn);
+                if r.rule.get() > 0 {
+                    self.hits.borrow_mut().push((Rect::new(area.x + r.rule.get(), area.y, 1, area.height), Hit::Edge(crate::Edge::Files)));
+                }
+                return true;
+            }
+            Tab::Note { slug, mine, .. } => format!("Open in mallee notes   ·   mallee notes read {slug}{}", if *mine { " --mine" } else { "" }),
+            Tab::Design(name) => format!("Open in mallee design   ·   mallee design open {name}"),
+            Tab::Terminal(_) | Tab::Job(_) | Tab::Preview(_) => "terminal tabs land in layer 4".to_string(),
+        };
+        frame.render_widget(Line::styled(message, view::HOME_META), area);
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overflow_keeps_the_thread_and_active_tab_between_exact_counts() {
+        let widths = [27, 14, 12, 10, 14];
+        assert_eq!(layout(79, &widths, 2).visible, 1..5);
+        assert_eq!(layout(61, &widths, 2).visible, 1..3);
+        assert_eq!(layout(55, &widths, 2), Layout { pin: 27, visible: 2..3, room: 18 });
+        assert_eq!(layout(45, &widths, 3), Layout { pin: 25, visible: 3..4, room: 10 });
+        assert_eq!(layout(50, &widths, 0).visible, 1..2);
+        for width in 0..100 {
+            for active in 0..widths.len() {
+                let plan = layout(width, &widths, active);
+                assert!(active == 0 || plan.visible.contains(&active));
+                let used = plan.pin + counter(plan.visible.start - 1) + counter(widths.len() - plan.visible.end)
+                    + widths[plan.visible].iter().sum::<usize>().min(plan.room);
+                if width >= 12 { assert!(used + 2 <= width); }
+            }
+        }
+    }
+
+    #[test]
+    fn close_keeps_the_left_neighbour_and_never_loses_the_thread() {
+        let mut row = Strip::default();
+        let file = Tab::File("src/store.rs".into());
+        row.open(file.clone());
+        row.open(Tab::Terminal(1));
+        row.active = row.open(Tab::Terminal(2));
+        assert_eq!(row.open(file.clone()), 1);
+        assert_eq!(row.step(1), 0);
+        row.close(0);
+        row.close(2);
+        assert_eq!(row.open[row.active], Tab::Terminal(2));
+        row.close(row.active);
+        assert_eq!(row.open[row.active], file);
+        row.close(row.active);
+        assert_eq!(row.open, [Tab::Thread]);
+        assert_eq!(row.step(-1), 0);
+    }
+
+    #[test]
+    fn moving_through_the_tree_retargets_the_tab_and_never_adds_one() {
+        let diff = |p: &str| Tab::Diff { path: p.into(), slug: "worktree".into() };
+        let mut row = Strip::default();
+        row.open(diff("a.rs"));
+        row.active = row.open(diff("b.rs"));
+        for p in ["c.rs", "d.rs", "e.rs"] { row.retarget(diff(p)); }
+        assert_eq!(row.open, [Tab::Thread, diff("a.rs"), diff("e.rs")]);
+        assert_eq!(row.active, 2);
+        // onto a file open in another tab: that tab, the one moved from closed into it
+        row.retarget(diff("a.rs"));
+        assert_eq!((row.open.as_slice(), row.active), ([Tab::Thread, diff("a.rs")].as_slice(), 1));
+    }
+
+    #[test]
+    fn a_review_put_away_never_goes_over_one_it_would_lose() {
+        // an agent's picture over a diff tab: the diff's review stays parked, the picture has nothing to come back to
+        assert!(!parks_over(Some("worktree"), "picture", false));
+        // thread, a file's tab, the thread: the file's review comes back with its tab, ⌃R's keeps its place
+        assert!(!parks_over(Some("worktree"), "files", true));
+        assert!(parks_over(None, "files", true));
+        assert!(parks_over(Some("picture"), "files", true));
+        // the review beside the thread is the one to come back to
+        assert!(parks_over(Some("worktree"), "pr-12", false));
+    }
+
+    #[test]
+    fn ctrl_and_alt_keys_pass_a_document_tab_alone_or_together() {
+        assert!(chord(KeyModifiers::CONTROL));
+        assert!(chord(KeyModifiers::ALT));
+        assert!(chord(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT));
+        assert!(!chord(KeyModifiers::SHIFT));
+        assert!(!chord(KeyModifiers::NONE));
+    }
+
+    #[test]
+    fn jobs_show_state_and_only_a_local_port() {
+        assert_eq!(job_status(&Status::Running), Span::styled("●", view::home_key()));
+        assert_eq!(job_status(&Status::Ready), Span::raw("●").green());
+        assert_eq!(job_status(&Status::Exited(0)), Span::raw("✓").green());
+        assert_eq!(job_status(&Status::Exited(2)), Span::raw("✕ exit 2").red());
+        assert_eq!(job_status(&Status::Signal("TERM".into())).content, "✕ stopped TERM");
+        assert_eq!(port("Local: http://localhost:5173/"), Some(5173));
+        assert_eq!(port("listening on :3000"), Some(3000));
+        assert_eq!(port("10:00 https://example.com:443 localhost:0 localhost:70000"), None);
+    }
+
+    #[test]
+    fn tab_words_match_the_mac_app() {
+        let mut tabs = Tabs::default();
+        for (name, status) in [("save", Status::Running), ("web", Status::Ready)] {
+            tabs.jobs.push(Job {
+                run: mallee::job::Run {
+                    id: name.into(), name: name.into(), wt: "/work".into(), cwd: "/work".into(),
+                    owner: "sam".into(), thread: None, program: "npm".into(), head: "abc".into(), branch: None, started: 1,
+                },
+                session: name.into(), pane: "%1".into(), status,
+            });
+        }
+        tabs.ports.insert("web".into(), 5173);
+        let words = |tab| tabs.label(&tab, "Make saving atomic", "codex", None).line(80, true).to_string();
+        assert_eq!(words(Tab::Thread), format!("{} Make saving atomic · codex", view::agent_mark("codex").content));
+        assert_eq!(words(Tab::Diff { path: "src/store.rs".into(), slug: "worktree".into() }), "± store.rs · diff");
+        assert_eq!(words(Tab::File("src/store.rs".into())), "≡ store.rs");
+        assert_eq!(words(Tab::Terminal(1)), "$ shell");
+        assert_eq!(words(Tab::Terminal(2)), "$ shell 2");
+        assert_eq!(words(Tab::Job("save".into())), "● save");
+        assert_eq!(words(Tab::Job("web".into())), "● web :5173");
+        assert_eq!(words(Tab::Note { title: "Atomic saves".into(), slug: "plan/save".into(), mine: false }), "▤ Atomic saves");
+        assert_eq!(words(Tab::Design("phone".into())), "◫ phone");
+        assert_eq!(words(Tab::Preview("http://localhost:5173/".into())), "↗ localhost:5173");
+    }
+
+    #[test]
+    fn logo_width_includes_both_kitty_cells_not_the_combining_marks() {
+        let mark = Span::raw("\u{10eeee}\u{305}\u{305}\u{10eeee}\u{305}\u{30d}");
+        let label = Label { prefix: vec![mark, Span::raw("◆")], name: "界".into(), detail: None };
+        assert_eq!(label.width(true), 9);
+        let line = label.line(7, true);
+        assert_eq!(line.width(), 7);
+        assert!(line.to_string().ends_with(" ◆ 界"));
+    }
+}

@@ -147,7 +147,8 @@ The relay creates a private `relay/` directory on first use. It must be owned by
 effective user with mode 0700. Use a trusted data root on a local filesystem that supports
 SQLite WAL. Startup refuses a linked `mallee/` or `relay/` directory and verifies WAL mode.
 The parent `mallee/` must have the same owner and cannot be group- or world-writable.
-Stop older workers and back up both ends before upgrading. Schema 7 keeps schema 2–6
+Stop older workers and back up both ends before upgrading. Schema 8 adds expiring presence
+and keeps everything in schema 7. Schema 7 keeps schema 2–6
 accounts. Schema 2 sessions lack device keys and are revoked. Clear the earlier credential
 with `mallee relay logout` (or `logout --local` if unreachable) and sign in again.
 The upgrade preserves schema 4–6 organizations, device rosters, thread definitions and signed
@@ -347,7 +348,7 @@ bytes, previously unwrapped keys, screenshots, local copies, backups or in-fligh
 
 ### Stdio protocol
 
-The greeting is `{"relay":8,"origin":"<32 lowercase hex digits>","challenge":"<64 lowercase hex digits>"}`.
+The greeting is `{"relay":9,"origin":"<32 lowercase hex digits>","challenge":"<64 lowercase hex digits>"}`.
 Send one JSON object per line and read its full reply before sending another. Event IDs are 1–128 visible ASCII
 characters without spaces. The body is standard base64 for up to 64 KiB containing a signed,
 encrypted post envelope (up to 44 KiB plaintext per post).
@@ -365,7 +366,9 @@ Each line including its newline fits in 96 KiB.
 | `{"op":"manage","org":"lab","command":{"action":"audit"},"offset":0}` | `page` with up to 64 `items`. If `more` is true, increment `offset` by 64. Each page checks permissions again. |
 | `{"op":"membership","cmd":"read","org":"lab","thread":"demo","after":0}` | One signed `membership` entry after the epoch, or null at the end. Use the CLI for init, invite, accept, rotate and confirm. |
 | `{"op":"append","log":"lab/demo","id":"z","body":"AP8K","epoch":1}` | `{"op":"stored","log":"lab/demo","id":"z","seq":1}` after commit. Retrying the same bytes returns the same sequence. Different bytes under that ID return `{"op":"conflict"}`. |
-| `{"op":"read","log":"lab/demo","after":0}` | One `{"op":"event","log":"lab/demo","id":"z","seq":1,"body":"AP8K"}` per event strictly after the cursor, then `{"op":"end","log":"lab/demo","seq":1}` at the snapshot's end. A cursor past that end returns `{"op":"ahead"}`. |
+| `{"op":"read","log":"lab/demo","after":0}` | One `{"op":"event","log":"lab/demo","id":"z","seq":1,"body":"AP8K"}` per event strictly after the cursor, then `{"op":"end","log":"lab/demo","seq":1}`. A page holds at most 256 events: `"more":true` on `end` means read again from its `seq`. A cursor past the end returns `{"op":"ahead"}`. |
+| `{"op":"watch","log":"lab/demo","after":0}` | The same replay through the current head, ending in `end` (the boundary), then each later commit as an `event` followed by `end`. A quiet stream repeats `end` every 15 seconds. Access is checked again after every commit, on every heartbeat and before every event. A removal, revocation or expiry ends the stream with `forbidden` or `unauthorized`, normally within a fraction of a second. Frames already queued for a slow reader cannot be recalled. A watch is the last request on a pipe. |
+| `{"op":"presence","log":"lab/demo","ttl":60}` | `present` with `here`, the `account`, `device` and Unix `expires` of each current member seen within its own TTL. `ttl` is 1–300 seconds, or 0 to leave. Presence never enters the log, and members who lose access, sign out, are revoked or hold an expired device disappear from it immediately. |
 
 Use one proof per pipe. Sign the ASCII strings `mallee-device-v1`, origin, challenge,
 account ID, SHA-256 of the token as lowercase hex, and public key, in that order with
@@ -380,6 +383,13 @@ operation or a change that would have no effect also returns `forbidden`. The se
 stays active for other organizations.
 A refused login also returns `unauthorized`. Wait a minute after `limited`.
 Malformed frames return `invalid` and can clear the binding. A torn or oversized line closes the connection.
+An append that would grow a thread past 100,000 events, or a relay store past 8 GiB, returns
+`{"op":"quota"}`. A retry of an event already committed still returns its receipt.
+
+**Connection limits.** A connection closes after one hour. Replies queue for up to 64 frames.
+A reader that leaves the queue full for 30 seconds is disconnected, so a stalled client cannot
+hold a worker or a database lock. Limit connection counts and sources at the SSH edge, for example
+with `MaxStartups`, `MaxSessions` and a restricted key per person for the service user.
 
 For a nonzero cursor, a read may include the `checkpoint` of the events through that cursor.
 Only omission skips the check. Explicit null, a checkpoint at zero and anything other than
@@ -407,6 +417,8 @@ a database. Use a stable, unique ID for each post. The CLI reserves
 | `mallee relay read <log>` | Verify the local membership chain and every committed envelope offline, decrypting readable epochs with the OS keychain and marking verified pre-join epochs `"locked":true`. |
 | `mallee relay checkpoint <log>` | Emit an Ed25519-signed checkpoint of the local membership head and log digest for out-of-band peer comparison. |
 | `mallee relay checkpoint verify <log>` | Verify a peer's signed checkpoint JSON on stdin against the verified thread roster; quarantines the local thread if a split view or fork is detected. |
+| `mallee relay watch <log>` | Sync, print the verified local copy like `read`, then verify, store and print each live post as it arrives. Reconnects after a drop. |
+| `mallee relay presence <log>` | Announce this device in the thread for 60 seconds and print who is here. |
 
 Sync checks the greeting before sending. It removes a queued post in the same transaction
 that saves its matching replay. It commits at most 64 replay events together, without
@@ -419,7 +431,44 @@ retains the draft and reports the log and ID. Later sends stay behind that draft
 order. Sync still fetches new events before reporting the conflict, so offline reads show
 the committed history. There is no discard command. Use fresh random event IDs.
 
-Try both ends locally with disposable credentials. To try SSH, replace just the server
+`watch` keeps the same order and checks as `sync`: the relay's replay ends at a boundary, and
+later commits come from the same ordered log, so nothing is skipped or repeated. Live events
+are verified and committed locally before they print. When the connection drops, the network
+changes or the relay restarts, `watch` reconnects after 1, 2, 4… seconds up to one minute and
+resumes from the last local sequence. Reaching the boundary resets the delay. After 15 minutes
+without reaching it, `watch` exits and keeps the local copy and drafts. A rollback or divergence
+quarantines the thread and stops instead of retrying. A refusal, a full quota or a post that
+fails verification also stops at once. Only a lost connection is retried. A new membership epoch
+reconnects to fetch its keys. Drafts are sent when `watch` connects or reconnects; run `sync`
+to send one queued while it is running. Under `--stdio`, `watch` runs once and exits on a drop.
+
+### Remote relays over SSH
+
+```sh
+mallee relay remote add lab relay@relay.example.net
+mallee relay login ada --remote lab
+mallee relay watch lab/demo --remote lab
+```
+
+| Command | Does |
+| --- | --- |
+| `mallee relay remote add <name> <ssh-target> [--command <cmd>]` | Connect once, read the relay's greeting and pin its origin under `<name>`. `--command` replaces the default remote command, `mallee relay serve --stdio`. Prints the origin to compare out of band. |
+| `mallee relay remote list` | Print each name, SSH target and pinned origin. |
+| `mallee relay remote remove <name>` | Forget a remote. Remove and add it again to pin a new origin. |
+
+`--remote <name>` works on every command that talks to a relay and replaces `--stdio`.
+It runs `/usr/bin/ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ForwardAgent=no
+-o ClearAllForwardings=yes -o ControlMaster=no -o ControlPath=none -o ForwardX11=no
+-o PermitLocalCommand=no` with keepalives, so the host key must already be in `known_hosts`,
+nothing is prompted, and no agent, port or display is forwarded. Settings in `~/.ssh/config`
+cannot turn on a shared connection or a local command. Host aliases there still work. A greeting from any
+other origin ends the connection before a credential is sent. `remotes.json` in the private
+relay directory holds names, SSH targets, commands and origins, never a password, token or key.
+It must be a regular file with mode 0600, and a link or an invalid entry is refused.
+On the relay host, restrict the service user's keys to the relay command, for example
+`restrict,command="mallee relay serve --stdio" ssh-ed25519 …` in `authorized_keys`.
+
+Try both ends locally with disposable credentials. To try SSH by hand, replace just the server
 command before `<"$d/requests"` with `ssh -T host mallee relay serve --stdio` on a private
 test host. Point the remote command at its own scratch data directory too. The FIFO carries
 requests and the pipe carries replies. Password prompts use the controlling terminal.
@@ -476,6 +525,21 @@ An embedding client that delivers a handoff calls `Handoff::check` with the agen
 current conversation and whether a question or permission prompt is waiting, right before
 delivery. It refuses while a prompt is waiting and when the conversation changed since the
 excerpt was prepared. Deliver the excerpt as literal pasted text, never as keystrokes.
+
+### Self-hosted operations and restore drill
+
+Run `mallee relay ops ...` on the host that owns the server store (`$XDG_DATA_HOME/mallee/relay/relay.db`). Every command validates arguments before touching disk and prints a JSON summary to stdout. Commands that open the local store (`backup`, `export`, `delete`, `migrate export`, `migrate import`, `stats`) require a non-symlinked user-owned `mallee/` parent (`mode & 0o022 == 0`), a `0700` `relay/` directory, and a regular `relay.db` file. Output-writing commands (`backup`, `export`, `migrate export`) refuse existing destinations, symlinks, and group/world-writable parent directories, and write `0600` files. `restore` validates that `<src>` is a regular non-symlinked non-WAL snapshot without a sibling `-wal` file before touching the fresh `0700` target directory. `migrate verify` runs offline without opening a local relay store and refuses symlinked bundle files.
+
+| After `mallee relay ops` | Effect |
+| --- | --- |
+| `backup <dest>` | Stage a consistent online SQLite snapshot (`VACUUM INTO`) inside the relay's own verified `0700` directory, verify `PRAGMA integrity_check`, schema and foreign keys, publish atomically as a new `0600` file, and print `origin`, `schema`, `bytes`, `sha256` and `elapsed_ms`. |
+| `restore <src> [--into <dir>]` | Validate integrity, schema, foreign keys and non-WAL self-contained format, restore into a fresh `0700` directory (`<dir>/mallee/relay/relay.db` when `--into` is set, or the active root when fresh), enable WAL, delete **all** restored `sessions` and ephemeral `presence` rows so every client must re-authenticate, keep retired devices and frozen threads present in the snapshot retired/frozen, and report `origin`, `schema`, `bytes` and `elapsed_ms`. Post-backup revocations, retirements, freezes or deletions are not in an older snapshot — compare signed checkpoints and roster heads before resuming. |
+| `export <org> <dest>` | Export one organization's metadata and ciphertext envelopes (`members`, `devices`, `groups`, `threads`, `thread_membership_events`, `thread_events`, `org_audit`, plus `archived_source_origin` for imported archives) as deterministic JSON with a SHA-256 digest (`0600`). Never exports password hashes, session digests, recovery verifiers or other organizations. |
+| `delete account\|org\|thread <target> --confirm <target>` | Delete the target's rows in one transaction, revoke affected sessions, record a permanent domain-separated SHA-256 tombstone blocking name reuse, leave other organizations intact, and run `VACUUM` + `PRAGMA wal_checkpoint(TRUNCATE)` so removed ciphertext and metadata are scrubbed from `relay.db` and `relay.db-wal`. Refuses to delete an account that is the sole remaining owner of any organization. Account deletion preserves surviving organizations' `org audit` entries (their action payloads and device key) under an anonymized `deleted:<8-hex>` actor marker. If `VACUUM` or WAL truncation fails while another worker is active, retrying the same command after stopping workers recognizes the tombstone and completes the scrub. |
+| `migrate export <org> <dest> --key <key-file> --target-origin <origin>` | Acquire the single-writer lock, atomically freeze all threads in `<org>` on the source relay to cut over writes, enforce the 64 MiB bundle size cap, and export an Ed25519-signed bundle (`0600`) binding `(source_origin, target_origin, org, manifest_sha256, signer_pubkey, issued_at)` between distinct authorities. `--key` must be a non-symlinked `0600`/`0400` file owned by the relay user. |
+| `migrate verify <bundle> --signer <hex-pubkey>` | Verify offline the Ed25519 manifest signature, bundle SHA-256 digest, single-org isolation, full signed thread membership chains, `PostEnvelope` outer signatures and epoch membership, checkpoint chains, and `org_audit` action schemas. |
+| `migrate import <bundle> --signer <hex-pubkey>` | Verify and import into the matching target authority under a single-writer lock as a **verified read-only archive** (`archived_orgs` preserves `source_origin`, all threads are frozen, and migrated accounts are locked as `!migrated` with zero imported passwords or sessions). Refuses conflicting or tombstoned org/account/thread names. Inspect/export the archive with `ops export`; active participation on a new authority requires fresh participant enrollment and re-keying because an operator cannot forge participant Ed25519 signatures for a new origin. |
+| `stats` | Print `origin`, `schema`, `db_bytes`, `wal_bytes` and counts of live `accounts`, `orgs`, `archived_orgs`, `groups`, `threads`, `events` and `active_sessions`. |
 
 ## Settings
 

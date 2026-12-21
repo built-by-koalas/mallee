@@ -34,7 +34,7 @@ fn raw(data: &Path, input: &str) -> Vec<Value> {
     let text = String::from_utf8(result.stdout).unwrap();
     let mut lines = text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap());
     let hello = lines.next().unwrap();
-    assert_eq!(hello["relay"], 8);
+    assert_eq!(hello["relay"], 9);
     assert_eq!(hello["origin"].as_str().unwrap().len(), 32);
     lines.collect()
 }
@@ -201,7 +201,7 @@ impl Client {
     // Send a scripted suffix after a matching handshake and signed membership history.
     fn scripted_result(&self, log: &str, tail: &[u8]) -> (Result<(), mallee::relay::client::SyncError>, Vec<Value>) {
         let key = self.credentials();
-        let hello = json!({"relay":8,"origin":key["origin"],"challenge":"0".repeat(64)});
+        let hello = json!({"relay":9,"origin":key["origin"],"challenge":"0".repeat(64)});
         let user = json!({"op":"identity","user":key["user"]});
         let ready = json!({"op":"ready"});
         let mut input = format!("{hello}\n{user}\n{ready}\n").into_bytes();
@@ -308,6 +308,9 @@ impl Server {
 #[path = "relay/envelope.rs"]
 mod envelope;
 
+#[path = "relay/ops.rs"]
+mod ops;
+
 #[path = "relay/membership.rs"]
 mod membership;
 
@@ -322,6 +325,9 @@ mod login;
 
 #[path = "relay/ui.rs"]
 mod ui;
+
+#[path = "relay/live.rs"]
+mod live;
 
 #[test]
 fn an_empty_data_home_falls_back_to_the_private_home_store() {

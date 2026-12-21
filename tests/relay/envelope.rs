@@ -237,7 +237,7 @@ fn schema_6_upgrade_archives_plaintext_thread_data_without_silent_conversion() {
         rusqlite::params![b"old-plaintext".as_slice(), "1".repeat(64)],
     )
     .unwrap();
-    sdb.pragma_update(None, "user_version", 6).unwrap();
+    sdb.execute_batch("DROP TABLE presence; PRAGMA user_version=6;").unwrap();
 
     let cdb = Connection::open(copy_path(&s.ada)).unwrap();
     cdb.execute_batch(
@@ -248,15 +248,15 @@ fn schema_6_upgrade_archives_plaintext_thread_data_without_silent_conversion() {
          PRAGMA user_version=6;",
     )
     .unwrap();
-    // Opening on Schema 7 archives both plaintext tables without importing or sending old drafts.
+    // Opening on the current schema archives both plaintext tables without importing or sending old drafts.
     assert_eq!(read(&s.ada), [json!({"op":"end","log":"lab/l","seq":0})]);
-    assert_eq!(cdb.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 7);
+    assert_eq!(cdb.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 8);
     assert_eq!(
         cdb.query_row("SELECT id FROM plaintext_thread_outbox", [], |r| r.get::<_, String>(0)).unwrap(),
         "old-draft"
     );
     sync(&s.ada, &s);
-    assert_eq!(sdb.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 7);
+    assert_eq!(sdb.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 8);
     assert_eq!(
         sdb.query_row("SELECT body FROM plaintext_thread_events", [], |r| r.get::<_, Vec<u8>>(0)).unwrap(),
         b"old-plaintext"
