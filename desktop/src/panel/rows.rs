@@ -33,8 +33,15 @@ impl Panel {
                     .when_some(added, |r, n| r.child(div().text_color(t.addt).child(n)))
                     .when_some(deleted, |r, n| r.child(div().text_color(t.delt).child(n))))
             }
+            Section::Review if self.stops > 0 => {
+                let at = match &self.walk {
+                    Some((step, _)) => format!("{} of {}", step + 1, self.stops),
+                    None => format!("{} stops", self.stops),
+                };
+                Some(row.child(format!("Reading path · {at}")))
+            }
             Section::Review if !self.entries.is_empty() => {
-                let count = self.entries.len();
+                let count = self.entries.iter().filter(|e| matches!(e, Entry::Finding { .. })).count();
                 Some(row.child(format!("{count} {} · {} open", if count == 1 { "finding" } else { "findings" }, self.open)))
             }
             _ => None,
@@ -50,7 +57,8 @@ impl Panel {
         let mut row = div().id(("panel-row", i)).debug_selector(move || format!("panel-row-{i}"))
             .flex().items_center().w_full().h(px(26.)).px(px(12.)).gap(px(7.)).whitespace_nowrap().overflow_hidden()
             .aria_label(entry.description()).when(active, |d| d.bg(t.sel));
-        if !matches!(entry, Entry::Finding { file, .. } if file.is_empty()) {
+        let still = matches!(entry, Entry::Finding { file, .. } if file.is_empty()) || matches!(entry, Entry::Heading { .. } | Entry::Gate { .. });
+        if !still {
             let target = entry.clone();
             row = row.role(Role::Button).focusable().tab_stop(true).focus_visible(move |s| s.bg(focus))
                 .cursor_pointer().hover(move |s| s.bg(hover)).on_click(cx.listener(move |panel, _, _, cx| {
@@ -90,8 +98,7 @@ impl Panel {
                 };
                 let place = if file.is_empty() { "Review".into() } else if *line == 0 { file.clone() } else { format!("{file}:{line}") };
                 // As the frame: the severity in amber and capitalised, then its state.
-                let mut chars = severity.chars();
-                let severity: String = chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default();
+                let severity = crate::review::severity(severity);
                 row.h(px(51.)).items_start().pt(px(7.)).gap(px(8.))
                     .child(div().w(px(12.)).text_color(color).child(glyph))
                     .child(div().flex_1().min_w_0().child(div().truncate().child(title.clone()))
@@ -101,6 +108,33 @@ impl Panel {
                                 d.child(div().flex_none().text_color(t.wait).font_weight(gpui::FontWeight::MEDIUM).child(format!("· {severity}")))
                             })
                             .child(div().flex_none().child(format!("· {state}")))))
+            }
+            Entry::Stop { n, why, file, line, read } => {
+                let (current, seen) = match &self.walk {
+                    Some((step, seen)) => (step == n, seen.contains(n) || *read),
+                    None => (false, *read),
+                };
+                let mark = if seen && !current { "✓".to_owned() } else { (n + 1).to_string() };
+                row.h(px(51.)).items_start().pt(px(7.)).gap(px(6.)).when(current, |d| d.bg(t.sel))
+                    .child(div().min_w(px(14.)).text_color(t.t3).child(mark))
+                    .child(div().flex_1().min_w_0()
+                        .child(div().truncate().when(current, |d| d.font_weight(FontWeight::MEDIUM)).child(crate::review::title(why).0.to_owned()))
+                        .child(div().mt(px(2.)).truncate().text_size(px(12.)).line_height(px(17.)).text_color(t.t2).child(format!("{file}:{line}"))))
+            }
+            Entry::Heading { text, by } => row.h(px(51.)).items_end().pb(px(6.)).gap(px(5.)).border_t_1().border_color(t.line)
+                .text_size(px(12.)).text_color(t.t3).child(text.clone())
+                .when(!by.is_empty(), |r| r.child("·").child(crate::icons::agent_icon(by, 14., t)).child(by.clone())),
+            Entry::Gate { name, state, note } => {
+                let (glyph, color) = match state.as_str() {
+                    "pass" => ("✓", t.addt),
+                    "warn" => ("!", t.wait),
+                    "fail" => ("✕", t.fail),
+                    _ => ("·", t.t3),
+                };
+                row.h(px(51.)).items_start().pt(px(7.)).gap(px(8.))
+                    .child(div().w(px(12.)).text_color(color).child(glyph))
+                    .child(div().flex_1().min_w_0().child(div().truncate().child(name.clone()))
+                        .child(div().mt(px(1.)).truncate().text_size(px(12.)).text_color(t.t3).child(note.clone())))
             }
             Entry::Note { slug, title } => row.child(icon!("note", t.t3).size(px(13.)))
                 .child(div().flex_1().min_w_0().truncate().child(if title.is_empty() { slug } else { title }.clone()))

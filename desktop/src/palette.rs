@@ -521,6 +521,7 @@ impl Shell {
                 Tab::File(_) => ("file", svg!("file"), "Tab"),
                 Tab::Diff(_) => ("diff", svg!("split"), "Tab"),
                 Tab::Note(_) => ("note", svg!("note"), "Tab"),
+                Tab::Review => ("review", svg!("review"), "Tab"),
                 Tab::Shell(_) => ("shell", svg!("term"), "Terminal"),
                 Tab::Job(_) => ("job", svg!("term"), "Terminal"),
             };

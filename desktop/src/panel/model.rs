@@ -36,6 +36,12 @@ pub(super) enum Entry {
     Changed(ChangedFile),
     Finding { title: String, file: String, line: u64, state: String, severity: String },
     Note { slug: String, title: String },
+    /// A stop on the review's reading path, `n` from zero.
+    Stop { n: usize, why: String, file: String, line: u64, read: bool },
+    /// A group's heading among the review's rows, and the agent it is by.
+    Heading { text: String, by: String },
+    /// What must hold before merging, and what was judged of it (pass, warn, fail; empty when not yet).
+    Gate { name: String, state: String, note: String },
 }
 
 impl Entry {
@@ -45,6 +51,9 @@ impl Entry {
             Self::Changed(f) => format!("{} +{} −{}", f.path.display(), f.added, f.deleted),
             Self::Finding { title, file, line, state, severity } => format!("{title} {file}:{line} {state} {severity}"),
             Self::Note { slug, title } => format!("{title} {slug}"),
+            Self::Stop { why, file, line, .. } => format!("{why} {file}:{line}"),
+            Self::Heading { text, by } => format!("{text} {by}"),
+            Self::Gate { name, state, note } => format!("{name} {state} {note}"),
         }
     }
 
@@ -57,6 +66,7 @@ impl Entry {
             Self::Finding { file, .. } if file.is_empty() => None,
             Self::Finding { file, .. } => Some(Tab::Diff(root.join(file))),
             Self::Note { slug, .. } => Some(Tab::Note(slug.clone())),
+            Self::Stop { .. } | Self::Heading { .. } | Self::Gate { .. } => None,
         }
     }
 }
@@ -69,6 +79,8 @@ pub(super) struct Listing {
     pub marks: HashMap<PathBuf, Change>,
     /// Review's open findings, as mallee-review counts them.
     pub open: u64,
+    /// The stops on Review's reading path.
+    pub stops: usize,
 }
 
 pub(super) fn filter(entries: &[Entry], query: &str) -> Vec<usize> {
@@ -145,7 +157,7 @@ pub(super) fn read(
             } else {
                 tree_rows(root, Path::new(""), expanded, &marks)?
             };
-            Ok(Listing { entries, marks, open: 0 })
+            Ok(Listing { entries, marks, ..Default::default() })
         }
         Section::Changes => Ok(Listing {
             entries: alone::checkout_changes(tree)?.into_iter().map(Entry::Changed).collect(),
@@ -155,10 +167,26 @@ pub(super) fn read(
             let Some(review) = Reviews::at(root).checkout_state().map_err(|e| e.to_string())? else {
                 return Ok(Listing::default());
             };
-            let entries = review.threads.into_iter().map(|t| Entry::Finding {
-                title: t.first, file: t.file, line: t.line, state: t.state, severity: t.severity,
+            let mut entries: Vec<Entry> = review.path.iter().enumerate().map(|(n, s)| Entry::Stop {
+                n, why: s.why.clone(), file: s.file.clone(), line: s.line, read: s.read,
             }).collect();
-            Ok(Listing { entries, open: review.verdict.open, ..Default::default() })
+            let stops = entries.len();
+            if stops > 0 && !review.threads.is_empty() {
+                let by = review.threads.iter().find(|t| crate::review::by_agent(t)).map(|t| t.sender.clone());
+                let text = if by.is_some() { "First pass" } else { "Findings" };
+                entries.push(Entry::Heading { text: text.into(), by: by.unwrap_or_default() });
+            }
+            entries.extend(review.threads.into_iter().map(|t| Entry::Finding {
+                title: t.first, file: t.file, line: t.line, state: t.state, severity: t.severity,
+            }));
+            if !review.gates.is_empty() {
+                entries.push(Entry::Heading { text: "Gates".into(), by: String::new() });
+                entries.extend(review.gates.into_iter().map(|g| {
+                    let (state, note) = g.gate.map(|j| (j.state, j.note)).unwrap_or_default();
+                    Entry::Gate { name: g.name, state, note: if note.is_empty() { g.text } else { note } }
+                }));
+            }
+            Ok(Listing { entries, open: review.verdict.open, stops, ..Default::default() })
         }
         Section::Notes => {
             let dir = notes::repo_dir_in(root).ok_or("No notes folder for this checkout.")?;

@@ -38,6 +38,7 @@ mod icons;
 mod palette;
 mod panel;
 mod jobs;
+mod review;
 mod terminal;
 mod sidebar;
 mod tabs;
