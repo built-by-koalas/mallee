@@ -935,6 +935,22 @@ pub fn config_file(name: &str) -> PathBuf {
     base.join("mallee").join(name)
 }
 
+/// koala's home, made ready: a folder of its own, its instructions there for whichever agent reads them.
+pub fn koala_home() -> Result<PathBuf, String> {
+    use std::io::Write;
+    let dir = config_file("agent");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    // The phone, terminal and desktop share this directory. Never expose a partial file to a starting agent.
+    for (name, text) in [("AGENTS.md", include_str!("agent/AGENTS.md")), ("CLAUDE.md", include_str!("agent/CLAUDE.md"))] {
+        let file = dir.join(name);
+        if std::fs::read_to_string(&file).is_ok_and(|old| old == text) { continue; }
+        let mut tmp = tempfile::NamedTempFile::new_in(&dir).map_err(|e| e.to_string())?;
+        tmp.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+        tmp.persist(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    }
+    Ok(dir)
+}
+
 pub fn launch(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>) {
     launch_as(root, agent, argv, tx, Msg::Started);
 }
@@ -1096,7 +1112,7 @@ pub struct Starting {
 pub struct Session {
     pub root: PathBuf,
     /// The checkout on koala's home screen. Its conversation directory is shared across projects.
-    pub(crate) koala_project: Option<PathBuf>,
+    pub koala_project: Option<PathBuf>,
     pub(crate) phone_lease: Option<std::fs::File>,
     /// panes this session followed and moved on from without releasing them
     left: HashSet<String>,

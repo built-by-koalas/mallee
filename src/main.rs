@@ -5520,21 +5520,10 @@ fn shell_style(host: &mut Command, layout: &tui::Layout) {
                ";", "set", "-gwq", "pane-scrollbars", "on"]);
 }
 
-/// koala's home, made ready: a folder of its own, its instructions there for whichever agent reads them,
-/// and the repository mallee was run in, so work said without a place is done there.
+/// koala's home, made ready, entered; the repository mallee was run in, so work said without a place is done there.
 fn enter_koala() -> Result<PathBuf, String> {
-    use std::io::Write;
     let repo = PathBuf::from(sub::root()?);
-    let dir = config_file("agent");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    // The phone and terminal share this directory. Never expose a partial file to a starting agent.
-    for (name, text) in [("AGENTS.md", include_str!("agent/AGENTS.md")), ("CLAUDE.md", include_str!("agent/CLAUDE.md"))] {
-        let file = dir.join(name);
-        if std::fs::read_to_string(&file).is_ok_and(|old| old == text) { continue; }
-        let mut tmp = tempfile::NamedTempFile::new_in(&dir).map_err(|e| e.to_string())?;
-        tmp.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
-        tmp.persist(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-    }
+    let dir = mallee::session::koala_home()?;
     std::env::set_current_dir(&dir).map_err(|e| format!("mallee: koala's home: {e}"))?;
     Ok(repo)
 }
