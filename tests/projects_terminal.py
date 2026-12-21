@@ -541,7 +541,8 @@ def spacing(root: Path):
                 assert 2 <= status - draft <= 3, rows
             else:
                 assert "Chat" in rows[1] and draft <= height // 2 + 2 and draft < status, rows
-            assert all(not rows[i].strip(" │─╰╯╭╮") for i in range(draft + 1, status)), rows
+            # (the sidebar beside the thread keeps its own rows: only the thread's side is blank)
+            assert all(not rows[i].split("│", 1)[-1].strip(" │─╰╯╭╮") for i in range(draft + 1, status)), rows
             t.keys("C-n")
     print("PASS  chat and canvas activity spacing")
 
