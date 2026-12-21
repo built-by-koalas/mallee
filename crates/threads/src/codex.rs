@@ -92,6 +92,11 @@ fn files() -> Vec<PathBuf> {
     out
 }
 
+/// The working folders codex has conversations of, each with when one was last written (ms).
+pub fn folders() -> Vec<(String, u128)> {
+    files().iter().map(|f| (meta_of(f).cwd, crate::mtime_ms(f))).filter(|(c, _)| !c.is_empty()).collect()
+}
+
 /// What follows rollout-<2026-01-02T03-04-05>- in the name.
 fn id_of(path: &Path) -> String {
     let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
