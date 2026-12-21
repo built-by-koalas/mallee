@@ -19,6 +19,7 @@ mod review;
 mod right;
 mod sidebar;
 mod tabs;
+mod terminals;
 mod tui;
 mod update;
 mod view;
@@ -97,6 +98,8 @@ pub enum Hit {
     More,
     Tool(usize),
     Job(usize),
+    /// a terminal, job or preview tab's button, or the jobs popup's
+    Term(terminals::Act),
     Shortcut(char),
     Terminal,
     Native,
@@ -3212,15 +3215,6 @@ impl App {
         }
     }
 
-    fn open_job(&mut self, i: usize) {
-        let Some(menu) = self.jobs.take() else { return };
-        let Some(job) = menu.rows.get(i) else { return };
-        match mallee::jobs::preview(job) {
-            Ok(_) => self.show_terminal(&job.pane),
-            Err(e) => self.session.note = e,
-        }
-    }
-
     fn leader_key(&mut self, c: char) {
         self.leader = false;
         if !matches!(c, 'i' | 'v' | 'b') { self.close_right(); }
@@ -4532,6 +4526,7 @@ impl App {
             match (m.kind, hit) {
                 (MouseEventKind::Down(MouseButton::Left), Some(Hit::Shortcut(c))) => self.leader_key(c),
                 (MouseEventKind::Down(MouseButton::Left), Some(Hit::Job(i))) => self.open_job(i),
+                (MouseEventKind::Down(MouseButton::Left), Some(Hit::Term(act))) => self.term_act(act),
                 (MouseEventKind::ScrollDown | MouseEventKind::ScrollUp, _) if self.jobs.is_some() =>
                     self.key(KeyEvent::from(if m.kind == MouseEventKind::ScrollDown { KeyCode::Down } else { KeyCode::Up })),
                 (MouseEventKind::Down(_), _) => { self.jobs = None; self.leader = false; }
@@ -4784,6 +4779,7 @@ impl App {
             // the thread's tabs; with only the thread, the host's tabs as before
             Char(c @ ('n' | 'p')) if !self.only_thread() => self.document_key(c),
             Enter => self.open_tab_list(),
+            Char(c @ ('C' | 'T')) => self.terminal_key(c),
             Char(':') => self.open_palette(),
             Char('c') if std::env::var_os("TMUX").is_none() => self.terminal(None),
             // in mallee's own host, the + menu: an agent, a terminal or a tool of yours in the new tab
@@ -4875,6 +4871,7 @@ impl App {
                 KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => menu.selected = (i + 1).min(menu.rows.len().saturating_sub(1)),
                 KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => menu.selected = i.saturating_sub(1),
                 KeyCode::Enter if !menu.rows.is_empty() => return self.open_job(i),
+                KeyCode::Char('s') if !menu.rows.is_empty() => return self.term_act(terminals::Act::StopRow(i)),
                 KeyCode::Esc | KeyCode::Char('q') => self.jobs = None,
                 _ => {}
             }
@@ -6148,7 +6145,6 @@ fn foreground(terminal: &mut DefaultTerminal, root: &Path, mut command: Command)
 struct JobMenu {
     rows: Vec<mallee::job::Job>,
     selected: usize,
-    preview: String,
     updated: Option<(usize, Instant)>,
 }
 
@@ -6160,7 +6156,7 @@ impl JobMenu {
             Err(e) => {
                 self.rows.clear();
                 self.selected = 0;
-                self.preview = e;
+                log(format!("jobs: {e}"));
                 self.updated = Some((0, Instant::now()));
                 return;
             }
@@ -6171,10 +6167,6 @@ impl JobMenu {
             .and_then(|old| rows.iter().position(|j| j.run.id == old.run.id))
             .or_else(|| rows.iter().position(|j| j.status.live())).unwrap_or(0);
         self.rows = rows;
-        self.preview = match self.rows.get(self.selected) {
-            Some(job) => mallee::jobs::preview(job).unwrap_or_else(|e| e),
-            None => "No jobs here. Start one with mallee run web -- npm run dev".into(),
-        };
         self.updated = Some((self.selected, Instant::now()));
     }
 }
@@ -6248,6 +6240,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         }
         app.drain();
         app.follow_thread_tabs();
+        app.sync_job_tabs();
         if let Some((path, _)) = &app.switch_to {
             if !path.is_dir() || !mallee::executable().is_ok_and(|exe| exe.is_file()) {
                 app.session.note = format!("Cannot switch to {} · check the folder and Mallee installation", path.display());

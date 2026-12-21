@@ -335,7 +335,7 @@ pub(super) fn width(cols: u16) -> u16 {
 pub(super) fn main_width(app: &App, cols: u16) -> u16 {
     if app.right.is_some() {
         if cols < DOCKED { cols } else { cols - width(cols) }
-    } else if app.split_review() && cols >= view::SPLIT_MIN {
+    } else if (app.split_review() || app.split_terminal()) && cols >= view::SPLIT_MIN {
         view::split_side(app, cols)
     } else {
         cols

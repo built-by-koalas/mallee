@@ -1,0 +1,470 @@
+//! Shells, `mallee run` jobs and previews as tabs over the main pane, or one beside the thread; the
+//! checkout's jobs in the status line and its popup. A shell is a tmux session of its own in the thread's
+//! checkout, on the thread's machine. A job tab closed is only hidden: the job keeps running.
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use mallee::job::{Job, Status};
+use ratatui::Frame;
+use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Style, Stylize};
+use ratatui::text::{Line, Span};
+use sha2::{Digest, Sha256};
+
+use crate::tabs::{Strip, Tab};
+use crate::{App, Hit, tmux, view};
+
+// TODO(host_label): mallee::places::host_label(machine) once it is in this branch.
+const HERE: &str = "this Mac";
+const DIM: Style = Style::new().fg(Color::Indexed(246));
+
+/// What a click on a terminal, job or preview tab, or a row of the jobs popup, does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Act {
+    /// the shown tab's terminal in front, to type in (a preview: its page in the browser)
+    Attach,
+    /// Ctrl-C to the shown job
+    Stop,
+    /// the shown tab put away: beside the thread, closed there; a job tab, hidden
+    Hide,
+    /// Ctrl-C to the popup's i-th job
+    StopRow(usize),
+    Open(u16),
+    Copy(u16),
+}
+
+/// The last screen read from a tab's pane, read again at most a few times a second.
+#[derive(Default)]
+pub struct Screen {
+    of: String,
+    at: Option<Instant>,
+    lines: Vec<String>,
+}
+
+fn shell_session(checkout: &Path, n: usize) -> String {
+    let hash = Sha256::digest(checkout.as_os_str().as_encoded_bytes());
+    format!("mallee-shell-{}-{n}", hash[..6].iter().map(|b| format!("{b:02x}")).collect::<String>())
+}
+
+fn agent_of(job: &Job) -> Option<&str> {
+    job.run.owner.split_once(' ').map(|(a, _)| a).filter(|a| crate::agents::AGENTS.contains(a))
+}
+
+fn state(status: &Status) -> Span<'static> {
+    match status {
+        Status::Exited(c) if *c != 0 => Span::raw(status.label()).red(),
+        Status::Signal(_) => Span::raw(status.label()).red(),
+        _ => Span::styled(status.label(), DIM),
+    }
+}
+
+/// The status line's words: each job and its state, then the ports it serves on this machine.
+fn summary(jobs: &[(Option<&str>, &str, &Status)], ports: &[u16]) -> Vec<Span<'static>> {
+    let mut out = vec![];
+    for (i, (agent, name, status)) in jobs.iter().enumerate() {
+        if i > 0 { out.push(Span::styled(" · ", DIM)); }
+        if let Some(a) = agent { out.extend([view::agent_mark(a), Span::raw(" ")]); }
+        out.extend([Span::styled(name.to_string(), view::HOME_TEXT), Span::raw(" "), state(status)]);
+    }
+    if !ports.is_empty() {
+        let ports: Vec<_> = ports.iter().map(|p| format!(":{p}")).collect();
+        out.push(Span::styled(format!("   {} → {HERE}", ports.join(" ")), DIM));
+    }
+    out
+}
+
+impl Strip {
+    /// Every job of the checkout has a tab, unless it was closed; a job gone takes its tab with it.
+    pub(super) fn keep_jobs(&mut self, ids: &[&str]) {
+        let shown = self.open.get(self.active).cloned();
+        let gone = |t: &Tab| matches!(t, Tab::Job(id) if !ids.contains(&id.as_str()));
+        self.open.retain(|t| !gone(t));
+        self.hidden.retain(|id| ids.contains(&id.as_str()));
+        if self.split.as_ref().is_some_and(gone) { self.split = None; }
+        for id in ids {
+            let tab = Tab::Job(id.to_string());
+            if !self.hidden.contains(*id) && !self.open.contains(&tab) { self.open.push(tab); }
+        }
+        self.active = shown.and_then(|t| self.open.iter().position(|o| *o == t)).unwrap_or(0);
+    }
+}
+
+impl App {
+    fn checkout_jobs(&self) -> impl Iterator<Item = &Job> {
+        let here = self.checkout();
+        self.tabs.jobs.iter().filter(move |j| Path::new(&j.run.wt) == here)
+    }
+
+    pub(super) fn sync_job_tabs(&mut self) {
+        if !self.tabs.has_thread() { return; }
+        let ids: Vec<String> = self.checkout_jobs().map(|j| j.run.id.clone()).collect();
+        let before = self.tabs.strip.active;
+        self.tabs.strip.keep_jobs(&ids.iter().map(String::as_str).collect::<Vec<_>>());
+        if self.tabs.strip.active != before { self.session.dirty = true; }
+    }
+
+    pub(super) fn jobs_status(&self) -> Vec<Span<'static>> {
+        let jobs: Vec<_> = self.checkout_jobs().map(|j| (agent_of(j), j.run.name.as_str(), &j.status)).collect();
+        let ports: Vec<u16> = self.checkout_jobs().filter(|j| j.status.live())
+            .filter_map(|j| self.tabs.ports.get(&j.run.id).copied()).collect();
+        summary(&jobs, &ports)
+    }
+
+    /// The machine the thread's agent runs on, None for this one, and the checkout's folder there.
+    fn place(&self) -> (Option<String>, String) {
+        let pane = self.session.pane();
+        let tag = |k| if pane.is_empty() { String::new() } else { crate::mux::tagged(&pane, k) };
+        let machine = Some(tag("machine")).filter(|m| !m.is_empty());
+        let dir = Some(tag("worktree")).filter(|d| machine.is_some() && !d.is_empty())
+            .unwrap_or_else(|| self.checkout().to_string_lossy().into_owned());
+        (machine, dir)
+    }
+
+    /// The tab's shell running, started where the thread works if it is not: its session.
+    pub(super) fn ensure_shell(&mut self, n: usize) -> Result<String, String> {
+        let session = shell_session(self.checkout(), n);
+        if tmux::run(&["has-session", "-t", &format!("={session}")]).is_ok() { return Ok(session); }
+        let (machine, dir) = self.place();
+        let mut args: Vec<String> = ["new-session", "-d", "-s", &session, "-x", "140", "-y", "40"].map(String::from).into();
+        match &machine {
+            None => args.extend(["-c".into(), dir]),
+            Some(m) => {
+                let mut ssh = mallee::remote::prefix(m).ok_or_else(|| format!("{m} is not a machine mallee knows"))?;
+                ssh.insert(1, "-t".into());
+                args.extend(ssh);
+                args.push(format!("cd {} && exec \"$SHELL\" -l", mallee::remote::quote(&dir)));
+            }
+        }
+        args.extend([";", "set-option", "-t", &session, "@mallee_host"].map(String::from));
+        args.push(machine.unwrap_or_default());
+        tmux::run(&args.iter().map(String::as_str).collect::<Vec<_>>())?;
+        Ok(session)
+    }
+
+    pub(super) fn close_shell(&self, n: usize) {
+        let _ = tmux::run(&["kill-session", "-t", &format!("={}", shell_session(self.checkout(), n))]);
+    }
+
+    /// The tab beside the thread: the thread in front, a terminal or job tab put there.
+    fn split_tab(&self) -> Option<&Tab> {
+        if self.tabs.strip.active != 0 || self.review.is_some() { return None; }
+        self.tabs.strip.split.as_ref()
+    }
+
+    /// A terminal beside the thread, unless the right sidebar has that side.
+    pub(super) fn split_terminal(&self) -> bool {
+        self.split_tab().is_some() && self.right.is_none()
+    }
+
+    /// The tab shown, the one in front, else the one beside the thread.
+    fn shown_tab(&self) -> Option<Tab> {
+        let row = &self.tabs.strip;
+        match &row.open[row.active] {
+            t @ (Tab::Terminal(_) | Tab::Job(_) | Tab::Preview(_)) => Some(t.clone()),
+            _ => self.split_tab().cloned(),
+        }
+    }
+
+    fn shown_job(&self) -> Option<&Job> {
+        let Some(Tab::Job(id)) = self.shown_tab() else { return None };
+        self.tabs.jobs.iter().find(|j| j.run.id == id)
+    }
+
+    /// C: a new shell tab. T: the shown terminal beside the thread, or back from beside it.
+    pub(super) fn terminal_key(&mut self, c: char) {
+        let row = &self.tabs.strip;
+        let shell = || {
+            let n = (1..).find(|i| !row.open.contains(&Tab::Terminal(*i))).unwrap();
+            Tab::Terminal(n)
+        };
+        match c {
+            'C' => { let tab = shell(); self.show_tab(tab); }
+            'T' => {
+                let front = &row.open[row.active];
+                let tab = if matches!(front, Tab::Terminal(_) | Tab::Job(_)) { front.clone() }
+                    else if self.split_terminal() { self.tabs.strip.split = None; return self.session.dirty = true; }
+                    else if let Some(t) = row.open.iter().rev().find(|t| matches!(t, Tab::Terminal(_) | Tab::Job(_))) { t.clone() }
+                    else {
+                        let tab = shell();
+                        if let Tab::Terminal(n) = tab && let Err(e) = self.ensure_shell(n) { return self.session.note = e; }
+                        self.tabs.strip.open(tab.clone());
+                        tab
+                    };
+                self.tabs.strip.split = Some(tab);
+                self.show_tab(Tab::Thread);
+            }
+            _ => {}
+        }
+    }
+
+    /// A key in a terminal, job or preview tab: ⏎ types in it (opens a preview), s stops a job.
+    pub(super) fn terminal_input(&mut self, key: KeyEvent) -> bool {
+        let row = &self.tabs.strip;
+        if !matches!(row.open[row.active], Tab::Terminal(_) | Tab::Job(_) | Tab::Preview(_)) || !key.modifiers.is_empty() { return false; }
+        match key.code {
+            KeyCode::Enter => self.term_act(Act::Attach),
+            KeyCode::Char('s') if self.shown_job().is_some() => self.term_act(Act::Stop),
+            _ => return false,
+        }
+        true
+    }
+
+    pub(super) fn term_act(&mut self, act: Act) {
+        let browse = |url: &str| {
+            let open = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+            std::process::Command::new(open).arg(url).stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map(|_| ()).map_err(|e| e.to_string())
+        };
+        let done = match act {
+            Act::Attach => match self.shown_tab() {
+                Some(Tab::Terminal(n)) => self.ensure_shell(n)
+                    .and_then(|s| tmux::run(&["display-message", "-p", "-t", &format!("={s}:"), "#{pane_id}"]))
+                    .map(|pane| self.show_terminal(pane.trim())),
+                Some(Tab::Job(_)) => match self.shown_job().map(|j| j.pane.clone()) {
+                    Some(pane) => { self.show_terminal(&pane); Ok(()) }
+                    None => Err("That job was cleared".into()),
+                },
+                Some(Tab::Preview(url)) => browse(&url),
+                _ => Ok(()),
+            },
+            Act::Stop => self.shown_job().map_or(Ok(()), |j| mallee::jobs::stop(&j.run.wt, &j.run.name, Some(&j.run.id))),
+            Act::StopRow(i) => match self.jobs.as_mut() {
+                Some(menu) => {
+                    menu.updated = None;
+                    menu.rows.get(i).map_or(Ok(()), |j| mallee::jobs::stop(&j.run.wt, &j.run.name, Some(&j.run.id)))
+                }
+                None => Ok(()),
+            },
+            Act::Hide => {
+                if self.tabs.strip.active == 0 { self.tabs.strip.split = None; }
+                else { self.close_tab(self.tabs.strip.active); }
+                Ok(())
+            }
+            Act::Open(port) => browse(&format!("http://localhost:{port}")),
+            Act::Copy(port) => crate::compose::copy(&format!("localhost:{port}")).map(|_| self.session.note = format!("Copied localhost:{port}")),
+        };
+        if let Err(e) = done { self.session.note = e; }
+        self.session.dirty = true;
+    }
+
+    /// The popup's i-th job: its tab shown again, in front.
+    pub(super) fn open_job(&mut self, i: usize) {
+        let Some(menu) = self.jobs.take() else { return };
+        let Some(job) = menu.rows.get(i) else { return };
+        self.tabs.strip.hidden.remove(&job.run.id);
+        self.show_tab(Tab::Job(job.run.id.clone()));
+    }
+
+    /// The thread at the left, the tab beside it at the right, when there is room.
+    pub(super) fn draw_split(&mut self, frame: &mut Frame, screen: fn(&mut App, &mut Frame)) -> bool {
+        let full = frame.area();
+        if !self.split_terminal() || full.width < view::SPLIT_MIN { return false; }
+        let Some(tab) = self.split_tab().cloned() else { return false };
+        let side = view::split_side(self, full.width);
+        let mut off = ratatui::Terminal::new(ratatui::backend::TestBackend::new(side, full.height)).expect("a buffer to draw on");
+        let _ = off.draw(|f| screen(self, f));
+        let cursor = off.get_cursor_position().ok();
+        let buf = frame.buffer_mut();
+        for y in 0..full.height {
+            for x in 0..side {
+                buf[(x, y)] = off.backend().buffer()[(x, y)].clone();
+            }
+            buf[(side, y)].set_symbol("│").set_style(DIM);
+        }
+        self.draw_terminal(frame, Rect::new(side + 2, 0, full.width - side - 2, full.height), &tab);
+        if let Some(p) = cursor { frame.set_cursor_position(p); }
+        true
+    }
+
+    fn read_screen(&mut self, of: &str, read: impl FnOnce() -> Result<String, String>) -> &[String] {
+        let s = &mut self.tabs.term;
+        if s.of != of || s.at.is_none_or(|t| t.elapsed() > Duration::from_millis(300)) {
+            s.lines = read().unwrap_or_else(|e| e).lines().map(String::from).collect::<Vec<_>>();
+            while s.lines.last().is_some_and(|l| l.trim().is_empty()) { s.lines.pop(); }
+            s.of = of.into();
+            s.at = Some(Instant::now());
+        }
+        &s.lines
+    }
+
+    /// A terminal, job or preview tab: a header row (what it is, Stop, ×), then its live screen.
+    pub(super) fn draw_terminal(&mut self, frame: &mut Frame, area: Rect, tab: &Tab) {
+        if area.height < 3 || area.width < 12 { return; }
+        let mut head = vec![];
+        let mut stop = false;
+        let mut hits = vec![];
+        let lines: Vec<String> = match tab {
+            Tab::Terminal(n) => {
+                let session = shell_session(self.checkout(), *n);
+                head.push(Span::styled(if *n == 1 { "shell".into() } else { format!("shell {n}") }, view::HOME_TEXT));
+                let target = format!("={session}:");
+                // its machine first, one line, then its screen
+                let lines = self.read_screen(&target, || {
+                    tmux::run(&["display-message", "-p", "-t", &target, "host:#{@mallee_host}", ";", "capture-pane", "-p", "-t", &target])
+                }).to_vec();
+                let mut lines = lines.into_iter();
+                let host = lines.next().and_then(|h| h.strip_prefix("host:").map(String::from));
+                let ended = host.is_none();
+                let place = view::home_path(Path::new(&self.place().1));
+                head.push(Span::styled(format!(" · {place}{}", host.filter(|h| !h.is_empty()).map_or(String::new(), |h| format!(" · {h}"))), DIM));
+                if ended { vec![format!("The shell ended · {}", self.keys.hint("enter", "start it again"))] } else { lines.collect() }
+            }
+            Tab::Job(id) => {
+                let Some(job) = self.tabs.jobs.iter().find(|j| j.run.id == *id).cloned() else {
+                    frame.render_widget(Line::styled("This job was cleared", view::HOME_META), area);
+                    return;
+                };
+                if let Some(a) = agent_of(&job) { head.extend([view::agent_mark(a), Span::raw(" ")]); }
+                head.extend([Span::styled(job.run.name.clone(), view::HOME_TEXT), Span::styled(" · job · ", DIM), state(&job.status)]);
+                if let Some(p) = self.tabs.ports.get(id).filter(|_| job.status.live()) {
+                    head.push(Span::styled(format!(" · :{p} → {HERE} localhost:{p}"), DIM));
+                }
+                stop = job.status.live();
+                self.read_screen(&job.pane, || mallee::jobs::preview(&job)).to_vec()
+            }
+            Tab::Preview(url) => {
+                head.extend([Span::styled("Preview", view::HOME_TEXT), Span::styled(format!(" · {url}"), DIM)]);
+                vec![url.clone(), String::new(), self.keys.hint("enter", "open it in your browser")]
+            }
+            _ => return,
+        };
+        // the header's right: Stop for a live job, × to put it away
+        let mut right = area.right();
+        let mut button = |text: &str, act: Act| {
+            let w = Span::raw(text).width() as u16;
+            right = right.saturating_sub(w);
+            frame.render_widget(Span::styled(text.to_string(), DIM), Rect::new(right, area.y, w, 1));
+            hits.push((Rect::new(right, area.y, w, 1), Hit::Term(act)));
+            right = right.saturating_sub(3);
+        };
+        button("×", Act::Hide);
+        if stop { button("Stop", Act::Stop); }
+        let head_w = right.saturating_sub(area.x);
+        frame.render_widget(Line::from(head), Rect::new(area.x, area.y, head_w, 1));
+        let body = Rect::new(area.x, area.y + 2, area.width, area.height - 2);
+        for (i, l) in lines[lines.len().saturating_sub(body.height as usize)..].iter().enumerate() {
+            frame.render_widget(Span::raw(view::cut(l, body.width as usize)), Rect::new(body.x, body.y + i as u16, body.width, 1));
+        }
+        hits.push((body, Hit::Term(Act::Attach)));
+        self.hits.borrow_mut().extend(hits);
+    }
+}
+
+/// The jobs popup's height for this many jobs and forwarded ports.
+pub(super) fn popup_height(app: &App) -> u16 {
+    let Some(menu) = &app.jobs else { return 0 };
+    let ports = ports(app).len() as u16;
+    2 + 2 * menu.rows.len().clamp(1, 6) as u16 + 2 + if ports > 0 { 2 + ports } else { 0 } + 2
+}
+
+fn ports(app: &App) -> Vec<(String, u16)> {
+    let Some(menu) = &app.jobs else { return vec![] };
+    menu.rows.iter().filter(|j| j.status.live())
+        .filter_map(|j| app.tabs.ports.get(&j.run.id).map(|p| (j.run.name.clone(), *p))).collect()
+}
+
+/// "Jobs · mallee run": each job (name, state, machine, command; Open, Stop), then the ports they serve.
+pub(super) fn jobs_popup(app: &App, frame: &mut Frame, rect: Rect) {
+    let Some(menu) = &app.jobs else { return };
+    let (x, w) = (rect.x + 2, rect.width.saturating_sub(4));
+    let mut y = rect.y + 1;
+    let mut hits = app.hits.borrow_mut();
+    let put = |frame: &mut Frame, y: u16, line: Line| frame.render_widget(line, Rect::new(x, y, w, 1));
+    let buttons = |frame: &mut Frame, hits: &mut Vec<(Rect, Hit)>, y: u16, items: &[(&str, Hit)]| {
+        let mut at = x + w;
+        for (text, hit) in items.iter().rev() {
+            let n = Span::raw(*text).width() as u16;
+            at = at.saturating_sub(n);
+            frame.render_widget(Span::styled(text.to_string(), view::HOME_TEXT), Rect::new(at, y, n, 1));
+            hits.push((Rect::new(at, y, n, 1), *hit));
+            at = at.saturating_sub(2);
+        }
+    };
+    if menu.rows.is_empty() {
+        put(frame, y, Line::styled("No jobs here. Start one with mallee run web -- npm run dev", DIM));
+        y += 2;
+    }
+    let count = menu.rows.len().min(6);
+    let start = (menu.selected + 1).saturating_sub(count);
+    for (i, job) in menu.rows.iter().enumerate().skip(start).take(count) {
+        let mut l = vec![];
+        if let Some(a) = agent_of(job) { l.extend([view::agent_mark(a), Span::raw(" ")]); }
+        let name = if i == menu.selected { Style::new().fg(Color::Cyan).bold() } else { view::HOME_TEXT };
+        l.extend([crate::tabs::job_status(&job.status), Span::raw(" "), Span::styled(job.run.name.clone(), name), Span::raw(" "), state(&job.status)]);
+        let port = app.tabs.ports.get(&job.run.id).filter(|_| job.status.live()).map_or(String::new(), |p| format!(" :{p}"));
+        l.push(Span::styled(format!(" · {HERE}{port}"), DIM));
+        put(frame, y, Line::from(l));
+        hits.push((Rect::new(x, y, w, 2), Hit::Job(i)));
+        let mut acts = vec![("Open", Hit::Job(i))];
+        if job.status.live() { acts.push(("Stop", Hit::Term(Act::StopRow(i)))); }
+        buttons(frame, &mut hits, y, &acts);
+        put(frame, y + 1, Line::styled(format!("  {}", job.run.program), DIM));
+        y += 2;
+    }
+    put(frame, y + 1, Line::styled(view::cut("Open reveals the job's terminal tab. Closing a tab hides it; Stop sends Ctrl-C.", w as usize), DIM));
+    y += 2;
+    let ports = ports(app);
+    if !ports.is_empty() {
+        y += 1;
+        put(frame, y, Line::styled("Forwarded ports", view::HOME_META));
+        frame.render_widget(Line::styled(HERE, DIM).right_aligned(), Rect::new(x, y, w, 1));
+        // ponytail: jobs run here, so each port is already this machine's; Stop forwarding comes with remote jobs.
+        for (name, p) in ports {
+            y += 1;
+            put(frame, y, Line::from(vec![Span::raw(format!(":{p} → localhost:{p}")), Span::styled(format!("  {name}"), DIM)]));
+            buttons(frame, &mut hits, y, &[("Open", Hit::Term(Act::Open(p))), ("Copy", Hit::Term(Act::Copy(p)))]);
+        }
+        y += 1;
+    }
+    let keys = format!("{} · {} · {} · {}", app.keys.hint("enter", "open"), app.keys.hint("s", "stop"), app.keys.shown("up / down"), app.keys.hint("esc", "close"));
+    put(frame, (y + 1).min(rect.bottom().saturating_sub(2)), Line::styled(view::cut(&keys, w as usize), DIM));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_line_names_each_job_then_its_ports() {
+        let words = |jobs: &[(Option<&str>, &str, &Status)], ports: &[u16]| Line::from(summary(jobs, ports)).to_string();
+        assert_eq!(words(&[(None, "save", &Status::Running), (None, "web", &Status::Ready)], &[5173]), "save running · web ready   :5173 → this Mac");
+        assert_eq!(words(&[(None, "save", &Status::Exited(0)), (None, "lint", &Status::Exited(1))], &[]), "save passed · lint exit 1");
+        assert_eq!(words(&[], &[]), "");
+        assert_eq!(state(&Status::Exited(1)), Span::raw("exit 1").red());
+    }
+
+    #[test]
+    fn closed_job_tabs_stay_hidden_until_the_job_is_gone() {
+        let mut row = Strip::default();
+        row.open(Tab::Terminal(1));
+        row.keep_jobs(&["save", "web"]);
+        assert_eq!(row.open, [Tab::Thread, Tab::Terminal(1), Tab::Job("save".into()), Tab::Job("web".into())]);
+        row.active = 3;
+        row.close(3);
+        assert!(row.hidden.contains("web"));
+        row.keep_jobs(&["save", "web"]);
+        assert_eq!(row.open, [Tab::Thread, Tab::Terminal(1), Tab::Job("save".into())]);
+        assert_eq!(row.open[row.active], Tab::Job("save".into()));
+        // shown again from the popup
+        row.hidden.remove("web");
+        row.keep_jobs(&["save", "web"]);
+        assert_eq!(row.open.len(), 4);
+        // a job cleared takes its tab, its hiding and its place beside the thread with it
+        row.split = Some(Tab::Job("save".into()));
+        row.close(3);
+        row.keep_jobs(&["save"]);
+        assert!(row.hidden.is_empty());
+        row.keep_jobs(&[]);
+        assert_eq!(row.open, [Tab::Thread, Tab::Terminal(1)]);
+        assert_eq!((row.active, row.split.clone()), (0, None));
+    }
+
+    #[test]
+    fn shells_are_named_by_checkout_and_number() {
+        let a = shell_session(Path::new("/work/a"), 1);
+        assert!(a.starts_with("mallee-shell-") && a.ends_with("-1"));
+        assert_ne!(a, shell_session(Path::new("/work/b"), 1));
+        assert_ne!(a, shell_session(Path::new("/work/a"), 2));
+    }
+}

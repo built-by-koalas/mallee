@@ -1,6 +1,6 @@
 //! Documents in one conversation. Host windows and the live agent list have their own keys.
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::Path;
 
@@ -26,9 +26,13 @@ pub enum Tab {
     Preview(String),
 }
 
-struct Strip {
-    open: Vec<Tab>,
-    active: usize,
+pub(super) struct Strip {
+    pub(super) open: Vec<Tab>,
+    pub(super) active: usize,
+    // job tabs closed: the jobs still run, shown again from the popup
+    pub(super) hidden: HashSet<String>,
+    // a terminal or job tab beside the thread
+    pub(super) split: Option<Tab>,
 }
 
 #[derive(Default)]
@@ -41,20 +45,22 @@ struct Saved {
 
 impl Default for Strip {
     fn default() -> Self {
-        Self { open: vec![Tab::Thread], active: 0 }
+        Self { open: vec![Tab::Thread], active: 0, hidden: HashSet::new(), split: None }
     }
 }
 
 impl Strip {
-    fn open(&mut self, tab: Tab) -> usize {
+    pub(super) fn open(&mut self, tab: Tab) -> usize {
         if let Some(i) = self.open.iter().position(|t| *t == tab) { return i; }
         self.open.push(tab);
         self.open.len() - 1
     }
 
-    fn close(&mut self, i: usize) {
+    pub(super) fn close(&mut self, i: usize) {
         if i == 0 || i >= self.open.len() { return; }
-        self.open.remove(i);
+        let tab = self.open.remove(i);
+        if self.split.as_ref() == Some(&tab) { self.split = None; }
+        if let Tab::Job(id) = tab { self.hidden.insert(id); }
         if i <= self.active { self.active -= 1; }
     }
 
@@ -86,21 +92,22 @@ enum Thread {
 #[derive(Default)]
 pub struct Tabs {
     thread: Thread,
-    strip: Strip,
+    pub(super) strip: Strip,
     others: HashMap<Thread, Saved>,
     hover: Option<usize>,
     body: Option<Rect>,
-    jobs: Vec<Job>,
-    ports: HashMap<String, u16>,
+    pub(super) jobs: Vec<Job>,
+    pub(super) ports: HashMap<String, u16>,
     designs: Vec<String>,
     /// ⌃Q ⏎'s list of every tab, and the row picked in it
     list: Option<usize>,
     /// where the tab line was drawn, for the list under its end
     line: Cell<Rect>,
+    pub(super) term: crate::terminals::Screen,
 }
 
-/// Terminal, job and preview tabs show their terminal from layer 4 on: until then none can be opened.
-const TERMINAL_TABS: bool = false;
+/// Terminal, job and preview tabs show their terminal (layer 4).
+const TERMINAL_TABS: bool = true;
 
 // Reserve the two counters before fitting neighbours. The pinned title yields to the active name.
 #[derive(Debug, PartialEq)]
@@ -136,7 +143,7 @@ fn layout(width: usize, widths: &[usize], active: usize) -> Layout {
     Layout { pin, room: available(&visible) - pin, visible }
 }
 
-fn job_status(status: &Status) -> Span<'static> {
+pub(super) fn job_status(status: &Status) -> Span<'static> {
     match status {
         Status::Running => Span::styled("●", view::home_key()),
         Status::Ready => Span::raw("●").green(),
@@ -202,6 +209,10 @@ impl Tabs {
         self.jobs = jobs.clone();
         jobs.retain(|j| j.status.live());
         jobs
+    }
+
+    pub(super) fn has_thread(&self) -> bool {
+        self.thread != Thread::New
     }
 
     pub(super) fn read_designs(&mut self, common: &Path) {
@@ -274,7 +285,7 @@ impl App {
         std::mem::swap(&mut self.parked, &mut next.parked);
         std::mem::swap(&mut self.on_agent, &mut next.on_agent);
         // a new thread's tabs are its own: the next new thread starts without them
-        if old != Thread::New && (next.strip.open.len() > 1 || next.review.is_some() || next.parked.is_some()) {
+        if old != Thread::New && (next.strip.open.len() > 1 || !next.strip.hidden.is_empty() || next.review.is_some() || next.parked.is_some()) {
             self.tabs.others.insert(old, next);
         }
         self.tabs.hover = None;
@@ -371,14 +382,16 @@ impl App {
                 r.tab_file(path);
                 self.show_review(r, true);
             }
+            Tab::Terminal(n) => if let Err(e) = self.ensure_shell(n) { self.session.note = e; },
             _ => {}
         }
         self.session.dirty = true;
     }
 
-    fn close_tab(&mut self, i: usize) {
+    pub(super) fn close_tab(&mut self, i: usize) {
         let active = self.tabs.strip.active;
         if i == 0 || i == active && self.writing_review() { return; }
+        if let Some(Tab::Terminal(n)) = self.tabs.strip.open.get(i) { self.close_shell(*n); }
         // the closed tab's review put away as a tab's, before the one left of it is shown
         if i == active { self.put_away_review(); }
         self.tabs.strip.close(i);
@@ -404,6 +417,7 @@ impl App {
 
     pub(super) fn document_input(&mut self, key: KeyEvent) -> bool {
         if self.overlay != Overlay::None || self.review.is_some() || self.tabs.strip.active == 0 { return false; }
+        if self.terminal_input(key) { return true; }
         match (key.code, key.modifiers) {
             (KeyCode::Esc | KeyCode::Char('q'), _) => self.select_tab(0),
             (KeyCode::Char('k'), KeyModifiers::CONTROL) => self.open_palette(),
@@ -432,6 +446,7 @@ impl App {
             Some(Hit::Document(i)) => self.select_tab(i),
             Some(Hit::CloseDocument(i)) => self.close_tab(i),
             Some(Hit::Palette) => self.open_palette(),
+            Some(Hit::Term(act)) => self.term_act(act),
             _ => return false,
         }
         true
@@ -749,7 +764,7 @@ impl App {
     pub(super) fn draw_tab(&mut self, frame: &mut Frame, area: Rect) -> bool {
         if self.overlay != Overlay::None { return false; }
         let row = &self.tabs.strip;
-        let message = match &row.open[row.active] {
+        let message = match &row.open[row.active].clone() {
             Tab::Thread => return false,
             Tab::File(_) | Tab::Diff { .. } => {
                 let Some(r) = &self.review else { return false };
@@ -766,7 +781,10 @@ impl App {
             }
             Tab::Note { slug, mine, .. } => format!("Open in mallee notes   ·   mallee notes read {slug}{}", if *mine { " --mine" } else { "" }),
             Tab::Design(name) => format!("Open in mallee design   ·   mallee design open {name}"),
-            Tab::Terminal(_) | Tab::Job(_) | Tab::Preview(_) => "terminal tabs land in layer 4".to_string(),
+            tab @ (Tab::Terminal(_) | Tab::Job(_) | Tab::Preview(_)) => {
+                self.draw_terminal(frame, area, tab);
+                return true;
+            }
         };
         frame.render_widget(Line::styled(message, view::HOME_META), area);
         true
