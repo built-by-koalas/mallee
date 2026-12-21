@@ -1,5 +1,8 @@
 //! Threads you set apart, kept as the terminal mallee's conversations read
-//! them: pinned, archived, deleted (taken back from, never removed).
+//! them: pinned, archived (hidden for good), muted, deleted (taken back from,
+//! never removed); one value a thread beside them: its section, when it was
+//! hidden until it replies, its name; and how the sidebar lists them. All of
+//! it is local to this machine.
 
 use std::path::PathBuf;
 
@@ -22,6 +25,156 @@ pub fn keep_ids(list: &str, ids: &[String]) -> Result<(), String> {
         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
     }
     std::fs::write(file, ids.iter().map(|i| format!("{i}\n")).collect::<String>()).map_err(|e| e.to_string())
+}
+
+/// One thread put first on a list ("pinned", "archived", "muted"), or taken off it. The list is
+/// read again first: another mallee may have changed it since.
+pub fn set(list: &str, id: &str, on: bool) -> Result<Vec<String>, String> {
+    let mut ids = ids(list);
+    ids.retain(|i| i != id);
+    if on {
+        ids.insert(0, id.to_owned());
+    }
+    keep_ids(list, &ids).map(|()| ids)
+}
+
+/// A value a thread, one "id\tvalue" a line, in ~/.config/mallee/<list>: "sections" (its section's
+/// name; a project's sections are ordered as they first appear), "hidden" (when it was last
+/// active, hidden until it replies), "names" (what you renamed it to), "sidebar" (list options).
+pub fn values(list: &str) -> Vec<(String, String)> {
+    ids(list).iter().filter_map(|l| l.split_once('\t')).map(|(id, v)| (id.to_owned(), v.to_owned())).collect()
+}
+
+/// One thread's value set, last in the list, or taken off with None (or nothing but spaces).
+fn put(all: &mut Vec<(String, String)>, id: &str, value: Option<&str>) {
+    all.retain(|(i, _)| i != id);
+    let value = value.map(|v| v.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|v| !v.is_empty());
+    all.extend(value.map(|v| (id.to_owned(), v)));
+}
+
+fn keep_values(list: &str, all: Vec<(String, String)>) -> Result<Vec<(String, String)>, String> {
+    keep_ids(list, &all.iter().map(|(i, v)| format!("{i}\t{v}")).collect::<Vec<_>>()).map(|()| all)
+}
+
+/// One thread's value set or taken off, the list read again first.
+pub fn set_value(list: &str, id: &str, value: Option<&str>) -> Result<Vec<(String, String)>, String> {
+    let mut all = values(list);
+    put(&mut all, id, value);
+    keep_values(list, all)
+}
+
+/// Every thread of one value (a section) moved to just before the first of another, as sections
+/// are ordered by hand.
+pub fn move_before(list: &str, value: &str, other: &str) -> Result<Vec<(String, String)>, String> {
+    let mut all = values(list);
+    before(&mut all, value, other);
+    keep_values(list, all)
+}
+
+fn before(all: &mut Vec<(String, String)>, value: &str, other: &str) {
+    let (moving, mut rest): (Vec<_>, Vec<_>) = all.drain(..).partition(|(_, v)| v == value);
+    let at = rest.iter().position(|(_, v)| v == other).unwrap_or(rest.len());
+    rest.splice(at..at, moving);
+    *all = rest;
+}
+
+/// Why a thread that waits on you can't be hidden.
+pub const WAITING_ON_YOU: &str = "It's waiting on you: answer or stop it first.";
+
+/// A thread hidden until it replies, kept with when it was last active. Never one waiting on you.
+pub fn hide(id: &str, active: i64, waiting: bool) -> Result<(), String> {
+    if waiting {
+        return Err(WAITING_ON_YOU.into());
+    }
+    set_value("hidden", id, Some(&active.to_string())).map(drop)
+}
+
+/// Whether a thread hidden until it replies still is: not once it was written to since, or asks.
+pub fn still_hidden(hidden: &[(String, String)], id: &str, active: i64, waiting: bool) -> bool {
+    !waiting && hidden.iter().any(|(i, at)| i == id && at.parse::<i64>().is_ok_and(|at| active <= at))
+}
+
+/// How the sidebar orders its threads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sort {
+    #[default]
+    Activity,
+    Started,
+    Manual,
+}
+
+/// Which rows show their worktree and machine.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Place {
+    #[default]
+    Selected,
+    Every,
+    Never,
+}
+
+/// The sidebar's list options, kept in ~/.config/mallee/sidebar; what isn't there is the default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ListOptions {
+    pub sort: Sort,
+    /// Threads under their projects, else one list of every project's.
+    pub by_project: bool,
+    pub logo: bool,
+    pub place: Place,
+    pub time: bool,
+    pub sub_count: bool,
+}
+
+impl Default for ListOptions {
+    fn default() -> Self {
+        Self { sort: Sort::Activity, by_project: true, logo: true, place: Place::Selected, time: false, sub_count: true }
+    }
+}
+
+impl ListOptions {
+    pub fn read() -> Self {
+        Self::from(&values("sidebar"))
+    }
+
+    fn from(lines: &[(String, String)]) -> Self {
+        let mut o = Self::default();
+        for (key, v) in lines {
+            let on = v == "on";
+            match (key.as_str(), v.as_str()) {
+                ("sort", "started") => o.sort = Sort::Started,
+                ("sort", "manual") => o.sort = Sort::Manual,
+                ("group", "none") => o.by_project = false,
+                ("place", "every") => o.place = Place::Every,
+                ("place", "never") => o.place = Place::Never,
+                ("logo", _) => o.logo = on,
+                ("time", _) => o.time = on,
+                ("subs", _) => o.sub_count = on,
+                _ => {}
+            }
+        }
+        o
+    }
+
+    fn lines(&self) -> Vec<String> {
+        let on = |b: bool| if b { "on" } else { "off" };
+        let sort = match self.sort {
+            Sort::Activity => "activity",
+            Sort::Started => "started",
+            Sort::Manual => "manual",
+        };
+        let place = match self.place {
+            Place::Selected => "selected",
+            Place::Every => "every",
+            Place::Never => "never",
+        };
+        let group = if self.by_project { "project" } else { "none" };
+        [("sort", sort), ("group", group), ("logo", on(self.logo)), ("place", place), ("time", on(self.time)), ("subs", on(self.sub_count))]
+            .map(|(k, v)| format!("{k}\t{v}"))
+            .into()
+    }
+
+    pub fn keep(&self) -> Result<(), String> {
+        keep_ids("sidebar", &self.lines())
+    }
 }
 
 fn deleted_dir(agent: &str) -> Result<PathBuf, String> {
@@ -62,4 +215,31 @@ pub fn delete(c: &Conversation) -> Result<(), String> {
     std::fs::rename(&c.file, dir.join(&name)).map_err(|e| format!("{}: {e}", c.file.display()))?;
     // where it was, to be put back
     std::fs::write(dir.join(format!("{name}.from")), c.file.to_string_lossy().as_bytes()).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_value_moves_last_or_comes_off_and_a_hidden_thread_returns_when_it_replies_or_asks() {
+        let mut all = vec![("a".into(), "Release 0.3".into()), ("b".into(), "Phone".into())];
+        put(&mut all, "a", Some(" Phone\tapp "));
+        assert_eq!(all, [("b".into(), "Phone".into()), ("a".into(), "Phone app".into())]);
+        put(&mut all, "b", Some("  "));
+        assert_eq!(all, [("a".to_owned(), "Phone app".to_owned())]);
+        let mut sections: Vec<_> = [("a", "Release"), ("b", "Phone"), ("c", "Release"), ("d", "Docs")].map(|(i, v)| (i.to_owned(), v.to_owned())).into();
+        before(&mut sections, "Docs", "Phone");
+        assert_eq!(sections.iter().map(|(i, _)| i.as_str()).collect::<String>(), "adbc");
+        let hidden = [("t".to_owned(), "100".to_owned())];
+        assert!(still_hidden(&hidden, "t", 100, false));
+        assert!(!still_hidden(&hidden, "t", 101, false));
+        assert!(!still_hidden(&hidden, "t", 100, true));
+        assert!(!still_hidden(&hidden, "u", 100, false));
+        assert_eq!(hide("t", 100, true), Err(WAITING_ON_YOU.into()));
+        let options = ListOptions { sort: Sort::Started, by_project: false, place: Place::Never, time: true, ..Default::default() };
+        let kept: Vec<_> = options.lines().iter().filter_map(|l| l.split_once('\t')).map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
+        assert_eq!(ListOptions::from(&kept), options);
+        assert_eq!(ListOptions::from(&[]), ListOptions::default());
+    }
 }
