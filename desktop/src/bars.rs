@@ -215,7 +215,8 @@ impl Shell {
     fn thread_tab(&self, cx: &Context<Self>) -> Stateful<Div> {
         let t = cx.global::<Theme>();
         let thread = self.thread();
-        let title = thread.map_or("New Thread", |thread| self.marks.name(thread));
+        let koala = self.new_thread_view().is_some_and(|n| n.read(cx).koala);
+        let title = thread.map_or(if koala { "New koala" } else { "New Thread" }, |thread| self.marks.name(thread));
         let parents = thread.and_then(|selected| {
             std::iter::once(&self.data.as_ref()?.koala)
                 .chain(self.project().into_iter().flat_map(|p| &p.threads))
@@ -261,6 +262,7 @@ impl Shell {
             Tab::Job(_) => None,
             Tab::Note(_) => Some(icon!("note", t.t3)),
             Tab::Review => Some(icon!("review", t.t3)),
+            Tab::Preview(_) => Some(icon!("globe", t.t3)),
         };
         let kind = match tab {
             Tab::Diff(_) => Some("· diff"),
@@ -354,7 +356,7 @@ impl Shell {
                 cx.notify();
             }))
             .when(open, |d| {
-                // ponytail: Note and Design join when their pickers exist, preview with ports.
+                // ponytail: Note and Design join when their pickers exist; a preview opens from its port in the jobs menu.
                 let choices = [
                     (
                         "Terminal",

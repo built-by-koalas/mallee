@@ -270,8 +270,7 @@ impl Target {
         let _input = mux::input(&self.pane)?;
         self.check_input()?;
         let screen = mux::capture(&self.pane);
-        if !(asks::auto_notice(expected) || screen.lines().rev().filter(|l| !l.trim().is_empty()).take(4)
-            .any(|l| l.to_lowercase().contains("esc to close")))
+        if !(asks::auto_notice(expected) || closes_with_esc(&screen))
             || !asks::on_pane(&self.pane, &self.agent, &screen).is_some_and(|a| asks::same(&a, expected))
         {
             return Err("Open Terminal to check this prompt".into());
@@ -935,6 +934,22 @@ pub fn config_file(name: &str) -> PathBuf {
     base.join("mallee").join(name)
 }
 
+/// koala's home, made ready: a folder of its own, its instructions there for whichever agent reads them.
+pub fn koala_home() -> Result<PathBuf, String> {
+    use std::io::Write;
+    let dir = config_file("agent");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    // The phone, terminal and desktop share this directory. Never expose a partial file to a starting agent.
+    for (name, text) in [("AGENTS.md", include_str!("agent/AGENTS.md")), ("CLAUDE.md", include_str!("agent/CLAUDE.md"))] {
+        let file = dir.join(name);
+        if std::fs::read_to_string(&file).is_ok_and(|old| old == text) { continue; }
+        let mut tmp = tempfile::NamedTempFile::new_in(&dir).map_err(|e| e.to_string())?;
+        tmp.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+        tmp.persist(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    }
+    Ok(dir)
+}
+
 pub fn launch(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>) {
     launch_as(root, agent, argv, tx, Msg::Started);
 }
@@ -967,6 +982,11 @@ fn launch_pane(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, 
         log(format!("launched {agent} {argv:?} -> {result:?}"));
         let _ = tx.send(done(result));
     });
+}
+
+/// A menu that says so at its foot.
+fn closes_with_esc(screen: &str) -> bool {
+    screen.lines().rev().filter(|l| !l.trim().is_empty()).take(4).any(|l| l.to_lowercase().contains("esc to close"))
 }
 
 pub(crate) const CODEX_LOCKED: &str = "Codex has this conversation open in another app. Close it there, then resume here.";
@@ -1096,7 +1116,7 @@ pub struct Starting {
 pub struct Session {
     pub root: PathBuf,
     /// The checkout on koala's home screen. Its conversation directory is shared across projects.
-    pub(crate) koala_project: Option<PathBuf>,
+    pub koala_project: Option<PathBuf>,
     pub(crate) phone_lease: Option<std::fs::File>,
     /// panes this session followed and moved on from without releasing them
     left: HashSet<String>,
@@ -1722,7 +1742,8 @@ impl Session {
             Msg::InterruptFailed(at, sent, why) => {
                 if at == epoch && self.stopping == Some(sent) {
                     self.stopping = None;
-                    self.note = format!("Couldn't stop {} · {why}", self.agent);
+                    // no reason given: it was a menu, and it is closed
+                    if !why.is_empty() { self.note = format!("Couldn't stop {} · {why}", self.agent); }
                 }
             }
             Msg::SendFailed(at, e) if at == epoch => {
@@ -2110,6 +2131,13 @@ impl Session {
             let stop = || {
                 let _input = mux::input(&t.pane)?;
                 t.check_input()?;
+                // a menu the last look missed closes, as its own words say; anything else is a turn to stop
+                let screen = mux::capture(&t.pane);
+                if t.observing.is_none() && t.recipient.is_none() && closes_with_esc(&screen)
+                    && asks::on_pane(&t.pane, &t.agent, &screen).is_some_and(|a| !asks::auto_notice(&a)) {
+                    mux::keys(&t.pane, &["Escape"])?;
+                    return Err(String::new());
+                }
                 if t.observing.is_some() {
                     let screen = mux::capture(&t.pane);
                     let detail = detail_of(&t.agent, &screen);
@@ -2589,9 +2617,7 @@ impl Session {
                 self.awaiting = false;
                 self.why_no_reply();
             }
-            // the turn ended: what was queued for it goes now, one at a time
-            if !self.phone() && !self.busy && self.state.asks.is_none() && !self.queue.is_empty() {
-                let next = self.queue.remove(0);
+            if !self.phone() && let Some(next) = next_queued(&mut self.queue, self.busy, self.state.asks.is_some()) {
                 self.send(&next);
             }
         }
@@ -2900,6 +2926,24 @@ pub fn plan_said(text: &str) -> Option<PlanSaid<'_>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_menu_that_says_so_closes_with_esc() {
+        assert!(closes_with_esc("  ❯ Manage permissions\n    Turn off\n\n  ↑/↓ to navigate · enter to select · Esc to close\n\n"));
+        assert!(!closes_with_esc("  ❯ 1. Yes\n    2. No\n  Esc to cancel"));
+        assert!(!closes_with_esc("press esc to close it\none\ntwo\nthree\n● Working… (esc to interrupt)"));
+    }
+
+    #[test]
+    fn the_queue_goes_one_at_a_time_once_the_turn_ends_and_nothing_is_asked() {
+        let mut queue = vec!["first".to_string(), "second".to_string()];
+        assert_eq!(next_queued(&mut queue, true, false), None);
+        assert_eq!(next_queued(&mut queue, false, true), None);
+        assert_eq!(next_queued(&mut queue, false, false).as_deref(), Some("first"));
+        assert_eq!(queue, ["second"]);
+        assert_eq!(next_queued(&mut queue, false, false).as_deref(), Some("second"));
+        assert_eq!(next_queued(&mut queue, false, false), None);
+    }
+
     use super::*;
 
     #[test]
@@ -3290,6 +3334,12 @@ pub const AWAITS: Duration = Duration::from_secs(90);
 const SENT_GRACE: Duration = Duration::from_millis(1500);
 const STOP_TIMEOUT: Duration = Duration::from_secs(6);
 const STALLED: Duration = Duration::from_secs(10);
+
+/// What waits for the agent's turn to end (alt enter in the TUI, ⌥⏎ on the desktop) goes once the turn
+/// has ended and the agent asks nothing: the first queued, one at a time.
+pub fn next_queued(queue: &mut Vec<String>, busy: bool, asking: bool) -> Option<String> {
+    (!busy && !asking && !queue.is_empty()).then(|| queue.remove(0))
+}
 
 /// The agent and model last chosen, kept as two lines, for mallee started with none named.
 pub fn remember(agent: &str, model: &str) {
