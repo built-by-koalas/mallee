@@ -271,9 +271,13 @@ fn part_tool(part: &Value, at: &str, ctx: &mut Ctx) {
         Some("error") => "error",
         _ => "",
     };
-    ctx.push(Turn { status: status.into(), ..t });
-    // the commits it made, as git commit printed them
+    let mut t = Turn { status: status.into(), ..t };
     let output: String = part["state"]["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).collect();
+    if t.shell_command().is_some() {
+        super::preview(&mut t, part["state"]["output"].as_str().filter(|s| !s.is_empty()).unwrap_or(&output));
+    }
+    ctx.push(t);
+    // the commits it made, as git commit printed them
     for c in crate::commits(&output, at) {
         ctx.push(c);
     }
@@ -367,7 +371,7 @@ mod tests {
              "tokens": {"input": 3, "output": 9, "cache": {"read": 100, "write": 5}}, "content": [
                 {"type": "reasoning", "text": "look first", "time": {"created": 1000, "completed": 3600}},
                 {"type": "tool", "name": "read", "state": {"status": "completed", "input": {"filePath": "/w/a.txt"}}},
-                {"type": "tool", "name": "bash", "state": {"status": "error", "input": {"command": "go test"}}},
+                {"type": "tool", "name": "bash", "state": {"status": "error", "input": {"command": "go test"}, "output": "failed"}},
                 {"type": "tool", "id": "p1", "name": "question", "state": {"status": "completed", "input": {"questions": [{"question": "Which?", "options": [{"label": "A"}]}]}, "metadata": {"answers": [["A"]]}}},
                 {"type": "tool", "name": "bash", "state": {"status": "completed", "input": {"command": "git commit -m x"}, "content": [{"text": "[main 0abc1234] x"}]}},
                 {"type": "tool", "name": "apply_patch", "state": {"status": "completed", "input": {"patchText": "*** Update File: x.go\n+a"}}},
@@ -381,6 +385,8 @@ mod tests {
         assert_eq!(t.iter().map(|t| t.n).collect::<Vec<_>>(), (1..=11).collect::<Vec<_>>());
         assert_eq!(t[1].seconds, 3, "it thought 2.6s");
         assert_eq!((t[4].answer.as_str(), t[5].question, t[7].hash.as_str()), ("A", 5, "0abc123"));
+        assert_eq!(t[6].output, "[main 0abc1234] x");
+        assert_eq!(t[3].output, "failed");
         assert_eq!((t[2].name.as_str(), t[2].file.as_str()), ("read", "/w/a.txt"));
         assert_eq!((t[0].at.as_str(), at_ms(1_796_000_000_042)), ("1970-01-01T00:00:01.000Z", "2026-11-30T00:53:20.042Z".to_string()));
         assert_eq!((t[2].text.as_str(), t[2].status.as_str()), ("Read a.txt", "ok"));

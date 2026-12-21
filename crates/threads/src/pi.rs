@@ -131,8 +131,10 @@ fn message(m: &Value, live: bool, at: String, ctx: &mut Ctx) {
             }
         }
         Some("toolResult") => {
+            let id = m["toolCallId"].as_str().unwrap_or("");
+            ctx.command_output(id, &said, &at);
             if let Some(failed) = m["isError"].as_bool() {
-                ctx.result(m["toolCallId"].as_str().unwrap_or(""), failed);
+                ctx.result(id, failed);
             }
             for c in crate::commits(&said, &at) {
                 ctx.push(c);
@@ -267,6 +269,14 @@ mod tests {
     }
 
     #[test]
+    fn command_results_keep_the_last_lines_and_the_total() {
+        let mut ctx = Ctx::default();
+        line(&json!({"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","name":"bash","id":"b","arguments":{"command":"cargo test"}}]}}), &mut ctx);
+        line(&json!({"type":"message","message":{"role":"toolResult","toolCallId":"b","content":"1\n2\n3\n4\n5\n6\n7\n8\n9","isError":false}}), &mut ctx);
+        assert_eq!((ctx.turns[0].lines, ctx.turns[0].output.as_str()), (9, "2\n3\n4\n5\n6\n7\n8\n9"));
+    }
+
+    #[test]
     fn following_pi_tracks_only_changes_to_pending_text_and_tool_results() {
         let file = std::env::temp_dir().join(format!("mallee-pi-follow-{}.jsonl", std::process::id()));
         let live = live_of(&file);
@@ -291,7 +301,9 @@ mod tests {
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].text, "two");
         std::fs::remove_file(&live).unwrap();
-        assert!(follower.changes()[0].status.is_empty());
+        let (changes, keep) = follower.changes_with_truncation();
+        assert!(changes[0].status.is_empty());
+        assert_eq!(keep, Some(2));
         show("two");
         assert_eq!(follower.changes().len(), 2);
         std::fs::write(&file, format!("{body}{result}\n{}\n", reply("done"))).unwrap();

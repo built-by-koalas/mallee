@@ -191,6 +191,20 @@ fn item(p: &Value, at: String, ctx: &mut Ctx) {
         "function_call_output" | "custom_tool_call_output" => {
             let (output, exit) = output(&p["output"]);
             let id = p["call_id"].as_str().unwrap_or("");
+            let body = output.strip_prefix("Script completed\nWall time ")
+                .and_then(|s| s.split_once("\nOutput:\n")).map(|(_, body)| body);
+            // exec can print multiple command results back to back, each with its own chunk metadata.
+            let results = body.filter(|s| s.starts_with('{')).and_then(|s| {
+                let mut text = String::new();
+                for value in serde_json::Deserializer::from_str(s).into_iter::<Value>() {
+                    let chunk = value.ok()?;
+                    chunk["chunk_id"].as_str()?;
+                    if !text.is_empty() && !text.ends_with('\n') { text.push('\n'); }
+                    text.push_str(chunk["output"].as_str()?);
+                }
+                Some(text)
+            });
+            ctx.command_output(id, results.as_deref().or(body).unwrap_or(&output), &at);
             if output.starts_with("aborted by user") {
                 ctx.outcome(id, "interrupted");
             } else if let Some(failed) = status(&output, exit) {
@@ -263,7 +277,6 @@ fn call(p: &Value, at: &str) -> Turn {
 
 /// A codex exec, a script of calls of its tools, in a line: the files its
 /// patches change, else the commands it runs, else the first tool it uses.
-/// A command in single quotes or backticks is not read, as mallee does not.
 fn script(s: &str, at: &str) -> Option<Turn> {
     let mut patches: Vec<String> = Vec::new();
     let mut commands: Vec<String> = Vec::new();
@@ -292,10 +305,11 @@ fn script(s: &str, at: &str) -> Option<Turn> {
         let Some(rest) = rest.trim_start().strip_prefix("cmd") else { continue };
         let Some(rest) = rest.trim_start().strip_prefix(':') else { continue };
         let rest = rest.trim_start();
-        if rest.starts_with('"')
-            && let Some(end) = closing(rest, 1, b'"') {
-                commands.extend(js_string(&rest[..=end]));
-            }
+        if rest.starts_with('"') && let Some(end) = closing(rest, 1, b'"') {
+            commands.extend(js_string(&rest[..=end]));
+        } else if rest.starts_with(['\'', '`']) && let Some(Tok::Str(command)) = js_tokens(rest).next() {
+            commands.push(command);
+        }
     }
     if !commands.is_empty() {
         return Some(tool_turn("shell", &json!({ "command": commands.join("; ") }), at));
@@ -454,7 +468,7 @@ fn output(raw: &Value) -> (String, Option<i64>) {
     match raw {
         Value::String(text) => {
             let inner: Value = serde_json::from_str(text).unwrap_or_default();
-            let out = inner["output"].as_str().filter(|o| !o.is_empty()).unwrap_or(text);
+            let out = inner["output"].as_str().unwrap_or(text);
             (out.to_string(), inner["metadata"]["exit_code"].as_i64())
         }
         Value::Array(_) => (texts(raw).concat(), None),
@@ -491,15 +505,14 @@ fn status(output: &str, exit: Option<i64>) -> Option<bool> {
 /// apply_patch writes the same).
 pub(super) fn patch(p: &str, at: &str) -> Turn {
     let mut files: Vec<&str> = Vec::new();
-    let (mut added, mut removed) = (0, 0);
     let mut wrote: Vec<String> = vec![];
     // its hunks as written (no line numbers in a codex patch): a *** line naming each file, @@ heads, and the lines
-    let mut hunks: Vec<String> = vec![];
+    let mut hunks = super::Patch::default();
     for l in p.split('\n') {
         if l.starts_with("*** ") {
             for verb in ["*** Update File: ", "*** Add File: ", "*** Delete File: "] {
                 if let Some(f) = l.strip_prefix(verb).map(str::trim) {
-                    hunks.push(format!("*** {f}"));
+                    hunks.push(&format!("*** {f}"));
                     if !files.contains(&f) {
                         files.push(f);
                     }
@@ -508,19 +521,15 @@ pub(super) fn patch(p: &str, at: &str) -> Turn {
             continue;
         }
         if l.starts_with("@@") || l.starts_with([' ', '-', '+']) {
-            hunks.push(l.chars().take(400).collect());
+            hunks.push(l);
         }
-        if let Some(put) = l.strip_prefix('+') {
-            added += 1;
-            if !put.trim().is_empty() {
-                wrote.push(put.trim().to_string());
-            }
-        } else if l.starts_with('-') {
-            removed += 1;
+        if let Some(put) = l.strip_prefix('+').map(str::trim).filter(|s| !s.is_empty()) {
+            wrote.push(put.to_string());
         }
     }
-    hunks.truncate(400);
-    let mut t = Turn { kind: "tool".into(), at: at.into(), name: "apply_patch".into(), wrote, patch: hunks.join("\n"), ..Default::default() };
+    let (added, removed) = (hunks.added, hunks.removed);
+    let mut t = Turn { kind: "tool".into(), at: at.into(), name: "apply_patch".into(), wrote, ..Default::default() };
+    hunks.store(&mut t);
     match files.as_slice() {
         [] => t.text = "Edited files".into(),
         [f] => {
@@ -652,6 +661,16 @@ mod tests {
     }
 
     #[test]
+    fn patch_totals_cover_files_beyond_the_preview() {
+        let patch = format!("*** Update File: a.rs\n{}*** Update File: b.rs\n-old\n+new", "+a\n".repeat(crate::PATCH_LINES - 1));
+        let t = super::patch(&patch, "");
+        assert_eq!(t.patch.lines().count(), crate::PATCH_LINES);
+        assert_eq!(t.files, ["a.rs", "b.rs"]);
+        assert!(!t.patch.contains("b.rs"));
+        assert_eq!(t.truncated_patch_totals.as_deref(), Some(&(400, 1)));
+    }
+
+    #[test]
     fn codex_helpers_are_read_as_edits_and_commands() {
         let replace = "await eval(load(\"replace\"))({\"src/a.rs\":[[\"fn a() {}\",`fn a() {\n    b()\n}`],['x', 'y']]})";
         let t = super::script(replace, "t").unwrap();
@@ -688,6 +707,35 @@ mod tests {
     }
 
     #[test]
+    fn a_command_inside_exec_keeps_its_text_and_output() {
+        let mut ctx = Ctx::default();
+        let input = "text(await tools.exec_command({cmd:`cargo test\ngit diff --check`}))";
+        let output = "Script completed\nWall time 1.2 seconds\nOutput:\n{\"chunk_id\":\"abc\",\"output\":\"passed\\nclean\"}";
+        line(&json!({"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"a","input":input}}), &mut ctx);
+        let next = r#"{"output":"finished","chunk_id":"def"}"#;
+        line(&json!({"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"a","output":[{"type":"text","text":output},{"type":"text","text":next}]}}), &mut ctx);
+        let t = &ctx.turns[0];
+        assert_eq!(t.shell_command(), Some("cargo test\ngit diff --check"));
+        assert_eq!((t.output.as_str(), t.lines, t.status.as_str()), ("passed\nclean\nfinished", 3, "ok"));
+        assert_eq!(script("tools.exec_command({cmd:'pwd'})", "").unwrap().text, "Ran pwd");
+    }
+
+    #[test]
+    fn an_empty_command_result_does_not_print_its_envelope() {
+        let mut ctx = Ctx::default();
+        let args = json!({"cmd":"true"}).to_string();
+        line(&json!({"type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"c","arguments":args}}), &mut ctx);
+        let empty = json!({"output":"","metadata":{"exit_code":0}}).to_string();
+        line(&json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"c","output":empty}}), &mut ctx);
+        let t = &ctx.turns[0];
+        assert_eq!(t.shell_command(), Some("true"));
+        assert_eq!((t.output.as_str(), t.lines, t.status.as_str()), ("", 0, "ok"));
+        for text in [r#"{"other":true}"#, "not JSON"] {
+            assert_eq!(output(&json!(text)), (text.to_string(), None));
+        }
+    }
+
+    #[test]
     fn an_interrupted_wait_does_not_mean_the_command_failed() {
         let mut ctx = Ctx::default();
         ctx.call("c", Turn::default());
@@ -719,6 +767,8 @@ mod tests {
         assert_eq!(kinds, ["asked", "thought", "tool", "tool", "tool", "said"]);
         assert_eq!(ctx.turns[0].text, "fix it");
         assert_eq!((ctx.turns[2].text.as_str(), ctx.turns[2].status.as_str()), ("Ran go test ./...", "error"));
+        assert_eq!((ctx.turns[2].output.as_str(), ctx.turns[2].lines), ("ok", 1));
+        assert!(ctx.turns[3].output.is_empty(), "a patch acknowledgement is not command output");
         assert_eq!((ctx.turns[3].text.as_str(), ctx.turns[3].status.as_str()), ("Edited a.rs +2 −1", "ok"));
         assert_eq!((ctx.turns[4].text.as_str(), ctx.turns[4].status.as_str()), ("Ran rg -n \"x\" a.go", "error"));
         let u = ctx.turns[5].usage.as_ref().unwrap();

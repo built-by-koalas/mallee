@@ -1,6 +1,8 @@
 //! Run from a repository with `cargo run --manifest-path <mallee>/desktop/Cargo.toml`.
 //! A debug build with `--features proof` saves the first loaded frame to `MALLEE_DESKTOP_SHOT`
-//! and quits. For that frame only, `MALLEE_DESKTOP_THEME` can be `light` or `dark`.
+//! and quits. Use `MALLEE_DESKTOP_THEME` (light or dark) and `MALLEE_DESKTOP_THREAD`
+//! (a full sidebar thread id or koala) to choose the frame. `MALLEE_DESKTOP_AT`
+//! optionally scrolls to a zero-based block index instead of the end.
 use gpui::{
     App, Bounds, Context, KeyBinding, QuitMode, TitlebarOptions, Window, WindowAppearance,
     WindowBounds, WindowOptions, actions, div, point, prelude::*, px, size,
@@ -8,8 +10,9 @@ use gpui::{
 use mallee::{alone, places::Worktree};
 use std::collections::HashSet;
 
-use catalog::{Catalog, Project, Thread};
+use catalog::{Catalog, Project, Thread, ThreadKey};
 use theme::Theme;
+use thread::ThreadView;
 
 macro_rules! icon {
     ($name:literal, $color:expr) => {
@@ -25,6 +28,7 @@ mod bars;
 mod catalog;
 mod sidebar;
 pub mod theme;
+mod thread;
 
 actions!(desktop, [Next, Previous, Close, Quit]);
 
@@ -32,10 +36,11 @@ actions!(desktop, [Next, Previous, Close, Quit]);
 struct Shell {
     data: Option<Catalog>,
     project: usize,
-    selected: Option<String>,
+    selected: Option<ThreadKey>,
+    document: Option<gpui::Entity<ThreadView>>,
     tree: Option<Worktree>,
     tree_read: Option<gpui::Task<()>>,
-    folded: HashSet<String>,
+    folded: HashSet<ThreadKey>,
     earlier: bool,
     hidden: bool,
 }
@@ -50,6 +55,8 @@ impl Shell {
             })
             .detach();
         cx.spawn(async move |this, cx| {
+            #[cfg(all(debug_assertions, feature = "proof"))]
+            let start = std::time::Instant::now();
             while let Ok(data) = updates.recv().await {
                 if this
                     .update(cx, |shell, cx| {
@@ -59,12 +66,27 @@ impl Shell {
                             .iter()
                             .position(|p| Some(p.root.as_str()) == root)
                             .unwrap_or(0);
-                        shell.data = Some(data);
-                        if shell.thread().is_none() {
-                            shell.select_first();
+                        #[cfg(all(debug_assertions, feature = "proof"))]
+                        if shell.data.is_none()
+                            && std::env::var_os("MALLEE_DESKTOP_SHOT").is_some()
+                            && let Ok(id) = std::env::var("MALLEE_DESKTOP_THREAD")
+                        {
+                            // Early snapshots can contain only a pane, or omit a slow provider.
+                            let Some((i, thread)) = data
+                                .proof_thread(&id)
+                                .filter(|(_, t)| t.conversation().is_some())
+                            else {
+                                if start.elapsed().as_secs() >= 30 {
+                                    eprintln!("No local transcript for sidebar thread {id}");
+                                    cx.quit();
+                                }
+                                return;
+                            };
+                            shell.project = i;
+                            shell.selected = Some(thread.key());
                         }
-                        shell.read_trees(cx);
-                        cx.notify();
+                        shell.data = Some(data);
+                        shell.open_selected(cx);
                     })
                     .is_err()
                 {
@@ -81,21 +103,30 @@ impl Shell {
     }
 
     fn thread(&self) -> Option<&Thread> {
-        let key = self.selected.as_deref()?;
+        let key = self.selected.as_ref()?;
         let data = self.data.as_ref()?;
-        data.koala.find(key).or_else(|| {
-            self.project()?
-                .threads
-                .iter()
-                .find_map(|thread| thread.find(key))
-        })
+        data.koala.find(key).or_else(|| self.project()?.find(key))
     }
 
-    fn select_first(&mut self) {
-        self.selected = self
-            .project()
-            .and_then(|p| p.threads.first())
-            .map(|t| t.key().into());
+    fn open_selected(&mut self, cx: &mut Context<Self>) {
+        let thread = self.thread().or_else(|| self.project()?.threads.first());
+        // A live pane can acquire a transcript and its session id on a later refresh.
+        let key = thread.map(|t| t.key().to_owned());
+        let source = thread.and_then(Thread::conversation);
+        if !self
+            .document
+            .as_ref()
+            .zip(source)
+            .is_some_and(|(v, c)| v.read(cx).follows(c))
+        {
+            self.document = source.map(|c| cx.new(|cx| ThreadView::new(c.clone(), cx)));
+        }
+        self.selected = key;
+        if let (Some(doc), Some(thread)) = (&self.document, self.thread()) {
+            doc.update(cx, |view, cx| view.set_children(&thread.subs, cx));
+        }
+        self.read_trees(cx);
+        cx.notify();
     }
 
     fn checkout_project(&self) -> usize {
@@ -108,10 +139,9 @@ impl Shell {
         self.data.as_ref()?.projects.get(self.checkout_project())
     }
 
-    fn select(&mut self, key: String, cx: &mut Context<Self>) {
+    fn select(&mut self, key: ThreadKey, cx: &mut Context<Self>) {
         self.selected = Some(key);
-        self.read_trees(cx);
-        cx.notify();
+        self.open_selected(cx);
     }
 
     fn checkout(&self) -> Option<(&str, &str)> {
@@ -152,7 +182,7 @@ impl Shell {
         self.tree = tree;
         #[cfg(all(debug_assertions, feature = "proof"))]
         if let Some(path) = std::env::var_os("MALLEE_DESKTOP_SHOT") {
-            cx.defer(move |cx| {
+            let capture = move |cx: &mut App| {
                 let Some(window) = cx.windows().first().copied() else {
                     return;
                 };
@@ -167,7 +197,17 @@ impl Shell {
                         cx.quit();
                     })
                     .expect("open window");
-            });
+            };
+            if let Some(doc) = self.document.as_ref().filter(|v| !v.read(cx).loaded) {
+                cx.observe(doc, move |_, view, cx| {
+                    if view.read(cx).loaded {
+                        cx.defer(capture.clone());
+                    }
+                })
+                .detach();
+            } else {
+                cx.defer(capture);
+            }
         }
         cx.notify();
     }
@@ -193,7 +233,18 @@ impl Render for Shell {
                     .flex()
                     .flex_col()
                     .child(self.title_bar(cx))
-                    .child(div().flex_1().min_h_0())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .children(self.document.clone())
+                            .when(self.selected.is_some() && self.document.is_none(), |d| {
+                                d.pt(px(36.))
+                                    .text_center()
+                                    .text_color(theme.t3)
+                                    .child("No local transcript yet.")
+                            }),
+                    )
                     .child(self.status_bar(theme)),
             )
     }
@@ -260,26 +311,43 @@ fn main() {
 #[test]
 fn sidebar_clicks_select_fold_and_restore() {
     use catalog::{Day, State};
-    use mallee::types::ConversationHead;
+    use mallee::{readers::Conversation, session};
+    use std::{io::Write, time::Duration};
 
+    let file = std::env::temp_dir().join(format!("mallee-sidebar-{}.jsonl", std::process::id()));
+    let mut log = std::fs::File::create_new(&file).unwrap();
+    let message = r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"text":"hello"}]}}"#;
+    writeln!(log, "{message}").unwrap();
+    // Different session ids can share one file.
     let thread = |name: &str, subs| Thread {
-        head: ConversationHead {
-            id: name.into(),
-            asked: name.into(),
-            agent: "codex".into(),
-            ..Default::default()
-        },
+        head: session::head(
+            Conversation {
+                id: name.into(),
+                asked: name.into(),
+                agent: "codex",
+                file: file.clone(),
+                ..Default::default()
+            },
+            &[],
+        ),
         state: State::Idle,
         project: None,
         remote: None,
         day: Day::Today,
         subs,
     };
+    // A resumed transcript in a second worktree keeps its original session id.
+    let copy = file.with_extension("copy.jsonl");
+    std::fs::copy(&file, &copy).unwrap();
+    let mut another = thread("another", vec![]);
+    another.head.id = "parent".into();
+    another.head.conv.id = "parent".into();
+    another.head.conv.file = copy.clone();
     let project = Project {
         root: "/dev/null/mallee".into(),
         threads: vec![
             thread("parent", vec![thread("sub", vec![])]),
-            thread("another", vec![]),
+            another,
             Thread {
                 day: Day::Earlier,
                 ..thread("old", vec![])
@@ -295,10 +363,11 @@ fn sidebar_clicks_select_fold_and_restore() {
         root: "/dev/null/other".into(),
         threads: vec![thread("other thread", vec![])],
     };
-    let helper = Thread {
-        project: Some(0),
-        ..thread("helper", vec![])
-    };
+    let mut helper = thread("helper", vec![]);
+    helper.project = Some(0);
+    helper.head.pane = "%12".into();
+    helper.head.id.clear();
+    let pending = std::mem::take(&mut helper.head.conv);
     let mut cx = gpui::TestAppContext::single();
     cx.set_global(Theme::dark());
     let (view, cx) = cx.add_window_view(|_, _| Shell {
@@ -315,20 +384,43 @@ fn sidebar_clicks_select_fold_and_restore() {
         cx.run_until_parked();
     };
     let selected = |cx: &mut gpui::VisualTestContext, title: &str| {
-        view.read_with(cx, |s, _| assert_eq!(s.thread().unwrap().title(), title));
+        view.read_with(cx, |s, cx| {
+            let thread = s.thread().unwrap();
+            assert_eq!(thread.title(), title);
+            assert_eq!(s.selected, Some(thread.key()));
+            let doc = s.document.as_ref().unwrap();
+            assert!(doc.read(cx).follows(&thread.head.conv));
+            assert!(doc.read(cx).loaded);
+            doc.downgrade()
+        })
     };
+    click(cx, 80., 377.);
+    let sub = selected(cx, "sub");
+    let list = sub.read_with(cx, |v, _| v.list.clone()).unwrap();
+    assert_eq!(list.item_count(), 1);
+    writeln!(log, "{message}").unwrap();
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    assert_eq!(list.item_count(), 2);
     // Folding a selected sub returns to the parent. Folding a sibling leaves selection alone.
     click(cx, 80., 377.);
-    selected(cx, "sub");
+    assert!(sub.upgrade().is_some());
     click(cx, 22., 349.);
-    selected(cx, "parent");
+    assert!(sub.upgrade().is_none());
+    let parent = selected(cx, "parent");
+    writeln!(log, "{message}").unwrap();
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    assert_eq!(list.item_count(), 2);
+    assert_eq!(parent.read_with(cx, |v, _| v.list.item_count()).unwrap(), 3);
     click(cx, 80., 377.);
     click(cx, 22., 349.);
     click(cx, 22., 349.);
     view.read_with(cx, |s, _| {
-        assert!(s.folded.contains("parent"));
-        assert_eq!(s.thread().unwrap().key(), "another");
+        assert!(s.folded.contains(&s.project().unwrap().threads[0].key()));
+        assert_eq!(s.thread().unwrap().head.conv.file, copy);
     });
+    selected(cx, "another");
     click(cx, 85., 405.);
     selected(cx, "still waiting");
     click(cx, 85., 433.);
@@ -336,18 +428,30 @@ fn sidebar_clicks_select_fold_and_restore() {
     click(cx, 85., 461.);
     selected(cx, "old");
     click(cx, 65., 252.);
-    view.read_with(cx, |s, _| {
-        assert!(!s.earlier);
-        assert_eq!(s.thread().unwrap().title(), "other thread");
-    });
+    selected(cx, "other thread");
+    assert!(!view.read_with(cx, |s, _| s.earlier));
     // Koala's helper works in the first project while the sidebar browses the second.
     click(cx, 80., 148.);
-    view.read_with(cx, |s, _| {
+    view.update(cx, |s, cx| {
         assert_eq!(s.project().unwrap().name(), "other");
         assert_eq!(s.status_project().unwrap().name(), "mallee");
+        assert!(s.document.is_none());
+        // The pane was selected before its first transcript arrived.
+        let head = &mut s.data.as_mut().unwrap().koala.subs[0].head;
+        head.id = pending.id.clone();
+        head.conv = pending;
+        s.open_selected(cx);
     });
+    cx.run_until_parked();
+    let helper = selected(cx, "helper");
+    click(cx, 80., 120.);
+    assert!(helper.upgrade().is_none());
+    let koala = selected(cx, "koala");
     click(cx, 95., 19.);
     assert!(view.read_with(cx, |s, _| s.hidden));
     click(cx, 95., 19.);
     assert!(!view.read_with(cx, |s, _| s.hidden));
+    assert!(koala.upgrade().is_some());
+    std::fs::remove_file(file).unwrap();
+    std::fs::remove_file(copy).unwrap();
 }

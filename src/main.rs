@@ -9,6 +9,7 @@
 // what has no screen is mallee's library (src/lib.rs); named here as it was, for the screen's modules
 pub use mallee::{agents, alone, asks, board, commands, compose, handoff, hc, headless, herdr, hooks, live, mcp, memory, places, mux, readers, recap, show, slash, sub, threads, tmux, types};
 pub use mallee::session::*;
+use mallee::transcript::dropped_image;
 mod drafts;
 mod keys;
 mod nav;
@@ -6921,24 +6922,6 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
     Ok(())
 }
 
-
-fn dropped_image(text: &str) -> Option<String> {
-    let t = text.trim();
-    let t = t.strip_prefix('\'').and_then(|t| t.strip_suffix('\'')).or_else(|| t.strip_prefix('"').and_then(|t| t.strip_suffix('"'))).unwrap_or(t);
-    let path = if let Some(uri) = t.strip_prefix("file://").filter(|u| u.starts_with('/')) {
-        let mut bytes = uri.bytes();
-        let mut path = Vec::new();
-        while let Some(byte) = bytes.next() {
-            path.push(if byte == b'%' {
-                let hi = (bytes.next()? as char).to_digit(16)?;
-                let lo = (bytes.next()? as char).to_digit(16)?;
-                (hi * 16 + lo) as u8
-            } else { byte });
-        }
-        String::from_utf8(path).ok()?
-    } else { t.replace("\\ ", " ") };
-    (!path.contains('\n') && review::is_image(&path) && Path::new(&path).is_file()).then_some(path)
-}
 
 /// Whether a file in the reviews' folder is a review of `root`'s: a review (a pull request's
 /// description is kept there too), opened in this worktree, as every worktree's reviews share one folder.

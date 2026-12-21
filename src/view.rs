@@ -14,6 +14,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 
 use crate::types::{ConversationHead, Turn};
+use mallee::transcript::{self, Inline, fence_info, numbered, reply_image};
 use crate::slash::{self, Item};
 use crate::tui::{Bar, Button, Detail, Output};
 use crate::{App, Go, Hit, Overlay};
@@ -717,33 +718,19 @@ fn tool_spans(text: &str) -> Vec<Span<'static>> {
     out
 }
 
-/// Inline markdown in a line: `code` in grey, **bold** as bold.
 fn inline(l: &str, base: Style) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
-    // bold runs across code: **`a` b** is bold throughout, the code in it too
-    let mut bold = false;
-    for (i, part) in l.split('`').enumerate() {
-        if i % 2 == 1 {
-            // a file of the repository's, or a review kept here: a link, ↵ on its line opens it
-            // code in a colour of its own, no box (as Agent View draws it)
-            let style = if link(part).is_some() { Style::new().fg(LINK).underlined() } else { Style::new().fg(Color::Magenta) };
-            spans.push(Span::styled(part.to_string(), if bold { style.bold() } else { style }));
-        } else {
-            for (j, p) in part.split("**").enumerate() {
-                bold ^= j > 0;
-                let style = if bold { base.bold() } else { base };
-                // a link [words](where) is its words, underlined
-                let mut rest = p;
-                while let Some(mid) = rest.find("](") {
-                    let (Some(open), Some(close)) = (rest[..mid].rfind('['), rest[mid..].find(')')) else { break };
-                    spans.push(Span::styled(rest[..open].to_string(), style));
-                    spans.push(Span::styled(rest[open + 1..mid].to_string(), style.underlined()));
-                    rest = &rest[mid + close + 1..];
-                }
-                spans.extend(math(rest, style));
+    transcript::inline(l, |part, kind, bold| {
+        let style = if bold { base.bold() } else { base };
+        match kind {
+            Inline::Text => spans.extend(math(part, style)),
+            Inline::Link => spans.push(Span::styled(part.to_string(), style.underlined())),
+            Inline::Code => {
+                let code = if link(part).is_some() { Style::new().fg(LINK).underlined() } else { Style::new().fg(Color::Magenta) };
+                spans.push(Span::styled(part.to_string(), if bold { code.bold() } else { code }));
             }
         }
-    }
+    });
     spans
 }
 
@@ -946,24 +933,6 @@ fn laid(kind: &'static str, text: &str, width: usize, out: &mut Vec<Line<'static
     LAID.with(|l| { l.borrow_mut().1.insert(key, out[from..].to_vec()); });
 }
 
-// A longer outer fence can contain shorter examples, even during streaming.
-fn fence_info<'a>(line: &'a str, open: &mut String) -> Option<&'a str> {
-    let t = line.trim_start();
-    let marker = t.chars().next().filter(|c| matches!(c, '`' | '~'))?;
-    let rest = t.trim_start_matches(marker);
-    let run = &t[..t.len() - rest.len()];
-    if run.len() < 3 { return None; }
-    if open.is_empty() {
-        if marker == '`' && rest.contains('`') { return None; }
-        open.push_str(run);
-    } else if run.starts_with(open.as_str()) && rest.trim().is_empty() {
-        open.clear();
-    } else {
-        return None;
-    }
-    Some(rest.trim())
-}
-
 fn reply_lines(style: Content<'_>, text: &str, width: usize, out: &mut Vec<Line<'static>>) {
     let words = |t: &str, out: &mut Vec<Line<'static>>| {
         if style.thread.markdown { said_lines(style, t, width, out); }
@@ -983,15 +952,6 @@ fn reply_lines(style: Content<'_>, text: &str, width: usize, out: &mut Vec<Line<
         }
     }
     if !part.is_empty() { words(&part, out); }
-}
-
-/// The image a reply's line is, alone on it: its path bare or in backticks, or a markdown link or image to it.
-fn reply_image(line: &str) -> Option<String> {
-    let t = line.trim().trim_matches('`');
-    let t = t.strip_suffix(')').and_then(|r| r.rsplit_once("](")).map_or(t, |(text, path)| {
-        if text.trim_start_matches('!').starts_with('[') { path } else { t }
-    });
-    crate::dropped_image(t)
 }
 
 fn said_lines(style: Content<'_>, text: &str, width: usize, out: &mut Vec<Line<'static>>) {
@@ -1126,13 +1086,6 @@ fn said_lines(style: Content<'_>, text: &str, width: usize, out: &mut Vec<Line<'
     }
 }
 
-/// "12. text" or "3) text": its number and its text.
-fn numbered(t: &str) -> Option<(&str, &str)> {
-    let digits = t.chars().take_while(char::is_ascii_digit).count();
-    let rest = &t[digits..];
-    (digits > 0 && (rest.starts_with(". ") || rest.starts_with(") "))).then(|| (&t[..digits + 1], &rest[2..]))
-}
-
 /// A list item wrapped to `width` by words, its later rows starting under its text, not under its bullet.
 /// An empty span closing a row that a paragraph goes on from (drawn as nothing): copied, the rows are
 /// one paragraph again.
@@ -1190,20 +1143,6 @@ fn rows_of(spans: Vec<Span<'static>>, width: usize) -> Vec<Vec<Span<'static>>> {
     rows
 }
 
-/// Words a language keeps for itself, across the languages replies show most.
-const KEYWORDS: &[&str] = &[
-    "fn", "let", "mut", "pub", "use", "mod", "impl", "struct", "enum", "trait", "match", "if", "else", "for", "while", "loop", "in",
-    "return", "break", "continue", "def", "class", "import", "from", "as", "with", "try", "except", "finally", "raise", "lambda",
-    "pass", "yield", "async", "await", "func", "package", "go", "defer", "chan", "select", "case", "switch", "default", "type",
-    "interface", "var", "const", "function", "new", "this", "self", "export", "extends", "of", "do", "true", "false", "nil",
-    "null", "None", "True", "False", "undefined", "static", "where", "dyn", "ref", "move", "unsafe", "and", "or", "not", "is",
-    "then", "fi", "done", "echo", "local", "elif", "range", "map", "struct", "throw", "catch", "void", "int", "string", "bool",
-];
-
-/// A line of code coloured as an editor would: keywords, strings, numbers,
-/// calls and comments.
-// ponytail: one word list for every language and no state across lines (a block comment
-// colours its first line only); a real grammar (syntect) when that falls short.
 pub fn highlight(line: &str, lang: &str) -> Vec<Span<'static>> {
     // Keep the sign in the copied text. Only the marker gets the change colour.
     if matches!(lang, "diff" | "patch") {
@@ -1217,68 +1156,19 @@ pub fn highlight(line: &str, lang: &str) -> Vec<Span<'static>> {
             return spans;
         }
     }
-    // prose has no keywords: "from" in a .txt or .md is a word
-    if matches!(lang, "txt" | "text" | "md" | "markdown") {
-        return vec![Span::from(line.to_string())];
-    }
-    let hash = matches!(lang, "python" | "py" | "sh" | "bash" | "zsh" | "shell" | "ruby" | "rb" | "yaml" | "yml" | "toml" | "r" | "perl");
-    let (kw, st, num, call, com) = (
-        Style::new().fg(Color::Magenta),
-        Style::new().fg(Color::Green),
-        Style::new().fg(Color::Yellow),
-        Style::new().fg(Color::Blue),
-        Style::new().fg(Color::DarkGray).add_modifier(Modifier::ITALIC),
-    );
-    let cs: Vec<char> = line.chars().collect();
-    let mut out: Vec<Span<'static>> = Vec::new();
-    let mut plain = String::new();
-    let mut i = 0;
-    let push = |out: &mut Vec<Span<'static>>, plain: &mut String, s: String, st: Style| {
-        if !plain.is_empty() {
-            out.push(Span::from(std::mem::take(plain)));
-        }
-        out.push(Span::styled(s, st));
-    };
-    while i < cs.len() {
-        let c = cs[i];
-        let rest = &cs[i..];
-        // (// after a letter or a colon is a path's or an address's, not a comment's)
-        let free = i == 0 || cs[i - 1].is_whitespace();
-        if (free && rest.starts_with(&['/', '/'])) || (hash && c == '#') || rest.starts_with(&['-', '-', ' ']) && matches!(lang, "sql" | "lua" | "haskell") {
-            push(&mut out, &mut plain, rest.iter().collect(), com);
-            break;
-        }
-        if matches!(c, '"' | '\'' | '`') {
-            let end = cs[i + 1..].iter().enumerate().find(|(k, ch)| **ch == c && cs[i + k] != '\\').map_or(cs.len(), |(k, _)| i + 2 + k);
-            push(&mut out, &mut plain, cs[i..end].iter().collect(), st);
-            i = end;
-            continue;
-        }
-        if c.is_ascii_digit() && (i == 0 || !(cs[i - 1].is_alphanumeric() || cs[i - 1] == '_')) {
-            let end = cs[i..].iter().position(|ch| !(ch.is_ascii_alphanumeric() || *ch == '.' || *ch == '_')).map_or(cs.len(), |k| i + k);
-            push(&mut out, &mut plain, cs[i..end].iter().collect(), num);
-            i = end;
-            continue;
-        }
-        if c.is_alphabetic() || c == '_' {
-            let end = cs[i..].iter().position(|ch| !(ch.is_alphanumeric() || *ch == '_')).map_or(cs.len(), |k| i + k);
-            let word: String = cs[i..end].iter().collect();
-            if KEYWORDS.contains(&word.as_str()) {
-                push(&mut out, &mut plain, word, kw);
-            } else if cs.get(end).is_some_and(|ch| *ch == '(' || *ch == '!') {
-                push(&mut out, &mut plain, word, call);
-            } else {
-                plain.push_str(&word);
-            }
-            i = end;
-            continue;
-        }
-        plain.push(c);
-        i += 1;
-    }
-    if !plain.is_empty() {
-        out.push(Span::from(plain));
-    }
+    let mut out = Vec::new();
+    transcript::code(line, lang, |s, token| {
+        use transcript::Token;
+        let style = match token {
+            Token::Plain => Style::new(),
+            Token::Keyword => Style::new().fg(Color::Magenta),
+            Token::String => Style::new().fg(Color::Green),
+            Token::Number => Style::new().fg(Color::Yellow),
+            Token::Call => Style::new().fg(Color::Blue),
+            Token::Comment => Style::new().fg(Color::DarkGray).add_modifier(Modifier::ITALIC),
+        };
+        out.push(Span::styled(s, style));
+    });
     out
 }
 
@@ -1413,58 +1303,7 @@ pub const READING: u16 = 100;
 /// Steps counted by kind, each its sign and a word: ≡ 1 read  ✎ 2 edited +7 −3
 /// $ 3 ran  ⌕ 2 searched  ◇ claude-in-chrome ×5; a tool of no kind here by its own name.
 fn counted(steps: &[&Turn]) -> Vec<Span<'static>> {
-    let mut kinds: Vec<(String, &str, &str, usize)> = Vec::new(); // (key, one, many, how many)
-    let (mut add, mut del, mut failed, mut thought, mut edits) = (0i64, 0i64, 0, false, false);
-    let mut count = |key: String, one: &'static str, many: &'static str| match kinds.iter_mut().find(|k| k.0 == key) {
-        Some(k) => k.3 += 1,
-        None => kinds.push((key, one, many, 1)),
-    };
-    for t in steps {
-        if t.kind == "thought" {
-            thought = true;
-            continue;
-        }
-        // what a tool showed (a browser's screenshot): counted, drawn only when the fold is opened
-        if t.kind == "image" {
-            count("showed".into(), "picture", "pictures");
-            continue;
-        }
-        if matches!(t.status.as_str(), "rejected" | "interrupted") {
-            count(t.status.clone(), "", "");
-            continue;
-        }
-        failed += usize::from(t.status == "error");
-        let verb = t.text.split(' ').next().unwrap_or("");
-        for w in t.text.split(' ') {
-            if let Some(n) = w.strip_prefix('+').and_then(|n| n.parse::<i64>().ok()) {
-                add += n;
-            } else if let Some(n) = w.strip_prefix('−').and_then(|n| n.parse::<i64>().ok()) {
-                del += n;
-            }
-        }
-        match verb {
-            "Read" => count("read".into(), "file", "files"),
-            "Edited" | "Wrote" | "Updated" | "Created" => {
-                edits |= matches!(verb, "Edited" | "Updated");
-                count("edited".into(), "file", "files")
-            }
-            "Ran" => count("ran".into(), "shell command", "shell commands"),
-            "Searched" | "Grep" | "Glob" => count("searched".into(), "time", "times"),
-            "Listed" => count("listed".into(), "folder", "folders"),
-            "Fetched" => count("fetched".into(), "page", "pages"),
-            "Used" => {
-                // "Used the skill mallee-sub" is the mallee-sub skill
-                if let Some(skill) = t.text.strip_prefix("Used the skill ") {
-                    count(format!("used the {} skill", skill.trim()), "", "")
-                } else {
-                    let what = t.text.rsplit(" of ").next().filter(|_| t.text.contains(" of ")).unwrap_or_else(|| t.text.trim_start_matches("Used ").split(' ').next().unwrap_or(""));
-                    count(format!("used {what}"), "", "")
-                }
-            }
-            "" => {}
-            other => count(format!("used {other}"), "", ""),
-        }
-    }
+    let transcript::ToolCounts { kinds, add, del, failed, thought, edits } = transcript::tool_counts(steps);
     let mut parts: Vec<Span<'static>> = Vec::new();
     let said = |text: String, style: Style, parts: &mut Vec<Span<'static>>| {
         if !parts.is_empty() {
@@ -1476,7 +1315,7 @@ fn counted(steps: &[&Turn]) -> Vec<Span<'static>> {
     if failed > 0 {
         said(format!("{failed} failed"), Style::new().fg(Color::Red), &mut parts);
     }
-    for (key, _, _, n) in &kinds {
+    for (key, n) in &kinds {
         if matches!(key.as_str(), "rejected" | "interrupted") {
             said(format!("{n} {key}"), Style::new().fg(Color::Yellow), &mut parts);
         }
@@ -1484,7 +1323,7 @@ fn counted(steps: &[&Turn]) -> Vec<Span<'static>> {
     if thought {
         said("∴ thought".into(), grey(), &mut parts);
     }
-    for (key, _, _, n) in &kinds {
+    for (key, n) in &kinds {
         let text = match key.as_str() {
             "read" => format!("≡ {n} read"),
             // files only written (made whole) say so; any edited among them, edited
@@ -2184,18 +2023,14 @@ fn sub_card(style: Content<'_>, t: &Turn, who: &str, width: usize, out: &mut Vec
         }
         out.push(Line::styled("╰─ Open thread", dim()));
     } else {
-        // what it found: its last words, else what came back to its caller (not that it was sent off)
-        let words = own.iter().rev().find(|x| x.kind == "said").map(|x| x.text.clone()).filter(|w| !w.trim().is_empty());
-        // claude's answer to the call is what it found; another agent's says only that it was sent
-        let words = words.unwrap_or_else(|| if t.note.contains(':') || t.output.starts_with("Async agent launched") { String::new() } else { t.output.clone() });
+        let words = transcript::sub_reply(t, &own);
         // its first line with words in it: a report's heading, without the marks
         let found = words.lines().find(|l| l.chars().any(char::is_alphanumeric)).unwrap_or("").trim_start_matches(['#', ' ']).replace("**", "").replace('`', "");
         let failed = t.status == "error";
         // the mark is a logo of 2 cells where pictures are drawn, else a glyph of 1
         let head = mark.width() + format!(" {} · {}", t.from, t.text).chars().count();
         // stopped: its call cut short, or sent off to run on its own and never handing back
-        let stopped = matches!(t.status.as_str(), "rejected" | "interrupted")
-            || (t.output.starts_with("Async agent launched") && !t.note.is_empty() && !own.iter().any(|x| x.note == "handback"));
+        let stopped = transcript::sub_stopped(t, &own);
         let tail = format!("  {} {n} step{}{}", if failed { "✕ failed ·" } else if stopped { "⏹ stopped ·" } else { "✓" }, if n == 1 { "" } else { "s" }, if found.is_empty() { "" } else { " · " });
         let room = width.saturating_sub(head + tail.chars().count() + 4);
         // one row however narrow: what it found where there is room for some of it, the task cut before the count
@@ -2270,39 +2105,33 @@ fn expanded_step(style: Content<'_>, t: &Turn, output: Option<Output>, width: us
 /// green, hunks apart by ⋮; a patch of several files (codex's) names each.
 fn said_patch(patch: &str, width: usize, out: &mut Vec<Line<'static>>) {
     const MOST: usize = 24;
-    let (mut old, mut new, mut drawn, mut left, mut hunk) = (0u64, 0u64, 0usize, 0usize, false);
+    use transcript::PatchLine;
+    let (mut drawn, mut left) = (0, 0);
     let many = patch.lines().filter(|l| l.starts_with("*** ")).count() > 1;
-    // the widest number: the last line a hunk reaches (its start and count, less one)
-    let digits = patch.lines().filter_map(|l| l.strip_prefix("@@ -")).filter_map(|h| {
-        let (o, rest) = h.split_once(' ')?;
-        let n = |x: &str| x.split(',').map(|v| v.trim_start_matches('+').parse::<u64>().unwrap_or(0)).sum::<u64>().saturating_sub(1);
-        Some(n(o).max(n(rest.split_once(' ')?.0)).to_string().len() + 1)
-    }).max().unwrap_or(0);
+    let rows = transcript::patch_lines(patch);
+    let digits = rows.iter().filter_map(|r| match r {
+        PatchLine::Line { number, .. } => *number,
+        _ => None,
+    }).max().map_or(0, |n| n.to_string().len() + 1);
     let mut push = |line: Line<'static>, out: &mut Vec<Line<'static>>| {
         if drawn == MOST { left += 1 } else { drawn += 1; out.push(line) }
     };
-    for l in patch.lines() {
-        if let Some(file) = l.strip_prefix("*** ") {
-            hunk = false;
-            if many { push(Line::styled(format!("    {file}"), grey()), out); }
-            continue;
-        }
-        if let Some(h) = l.strip_prefix("@@") {
-            if hunk { push(Line::styled(format!("    {:>w$}", "⋮", w = digits.saturating_sub(1)), dim()), out); }
-            hunk = true;
-            if let Some((o, rest)) = h.strip_prefix(" -").and_then(|h| h.split_once(' ')) {
-                let start = |x: &str| x.split(',').next().and_then(|v| v.trim_start_matches('+').parse::<u64>().ok()).unwrap_or(1);
-                (old, new) = (start(o), start(rest));
+    for row in rows {
+        let (number, sign, body) = match row {
+            PatchLine::File(file) => {
+                if many { push(Line::styled(format!("    {file}"), grey()), out); }
+                continue;
             }
-            continue;
-        }
-        hunk = true;
-        let (sign, body) = l.split_at(l.char_indices().nth(1).map_or(l.len(), |(i, _)| i));
-        let n = match sign { "-" => { old += 1; old - 1 } "+" => { new += 1; new - 1 } _ => { old += 1; new += 1; new - 1 } };
+            PatchLine::Gap => {
+                push(Line::styled(format!("    {:>w$}", "⋮", w = digits.saturating_sub(1)), dim()), out);
+                continue;
+            }
+            PatchLine::Line { number, sign, body } => (number, sign, body),
+        };
         let style = match sign { "-" => Style::new().fg(Color::Red), "+" => Style::new().fg(Color::Green), _ => Style::new() };
         let mut body = body.replace('\t', "    ");
         body.retain(|c| !c.is_control());
-        let number = if digits > 0 { format!("{n:>w$} ", w = digits - 1) } else { String::new() };
+        let number = number.map_or_else(String::new, |n| format!("{n:>w$} ", w = digits - 1));
         // a long line wrapped under itself, as claude wraps it, not cut
         let room = width.saturating_sub(digits + 6).max(8);
         let chars: Vec<char> = body.chars().collect();
@@ -4526,49 +4355,23 @@ fn places_menu(app: &App, frame: &mut Frame) {
 /// What mallee told the agent its subs came to, as a card of its own: each sub, how it came out
 /// (replied, asks, ended, answered by you), and its words under it.
 fn subs_news(style: Content<'_>, text: &str, width: usize, out: &mut Vec<Line<'static>>) {
-    // "[s12] save codex replied:" carries a stable ID for the agent. Old transcripts say "s12 codex replied:".
-    let head = |l: &str| -> Option<(String, String, String)> {
-        let (id, rest) = l.split_once(' ')?;
-        let (name, rest) = if let Some(raw) = id.strip_prefix("[s").and_then(|s| s.strip_suffix(']')) {
-            let hc = raw.strip_prefix('t').is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit()));
-            if raw.is_empty() || !(raw.bytes().all(|b| b.is_ascii_digit()) || hc || raw.contains(':')) { return None; }
-            rest.split_once(' ')?
-        } else if id.starts_with('s') && id.len() > 1 && id[1..].chars().all(|c| c.is_ascii_digit()) {
-            (id, rest)
-        } else { return None };
-        let (agent, how) = rest.split_once([' ', ':'])?;
-        let how = how.trim_start_matches(':').trim();
-        if !crate::mux::AGENTS.contains(&agent) || !["replied:", "asks:", "ended:", "the person answered"].iter().any(|s| how.starts_with(s)) { return None; }
-        Some((name.to_string(), agent.to_string(), how.to_string()))
-    };
-    let mut blocks: Vec<((String, String, String), Vec<&str>)> = Vec::new();
-    for l in text.lines().skip(1) {
-        match head(l) {
-            Some(h) => blocks.push((h, Vec::new())),
-            None => {
-                if let Some(b) = blocks.last_mut() {
-                    b.1.push(l);
-                }
-            }
-        }
-    }
     out.push(Line::default());
     // mallee's own logo; ◆ is kept for "waits on you"
     let mallee = agent_mark("mallee");
     out.push(Line::from(vec![mallee, Span::raw(" "), Span::styled("mallee", Style::new().bold()), Span::styled(" told it what its subs came to", dim())]));
-    for ((name, agent, how), body) in blocks {
+    for transcript::SubNews { name, agent, how, body } in transcript::sub_news(text) {
         let (mark, c, label) = if how.starts_with("replied") {
             ("✓", Color::Green, "replied".to_string())
         } else if how.starts_with("asks") {
             ("◆", Color::Yellow, "asks".to_string())
         } else if how.starts_with("ended") {
-            ("✕", Color::Red, how.clone())
+            ("✕", Color::Red, how.to_string())
         } else {
-            ("·", Color::Gray, how.clone())
+            ("·", Color::Gray, how.to_string())
         };
         let mut row = vec![Span::raw("  ")];
-        row.extend(logo(&agent));
-        row.extend([Span::styled(name, Style::new().fg(color(&agent)).bold()), Span::styled(format!(" {agent}  "), dim()), Span::styled(format!("{mark} {label}"), Style::new().fg(c))]);
+        row.extend(logo(agent));
+        row.extend([Span::styled(name.to_string(), Style::new().fg(color(&agent)).bold()), Span::styled(format!(" {agent}  "), dim()), Span::styled(format!("{mark} {label}"), Style::new().fg(c))]);
         out.push(Line::from(row));
         // The last instruction is addressed to the parent agent, not part of the question.
         let words = if how.starts_with("asks") {

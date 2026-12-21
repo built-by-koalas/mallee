@@ -99,17 +99,16 @@ impl Shell {
                 if this.project != i {
                     this.project = i;
                     this.earlier = false;
-                    this.select_first();
-                    this.read_trees(cx);
-                    cx.notify();
+                    this.selected = None;
+                    this.open_selected(cx);
                 }
             }))
     }
 
     fn thread_row(&self, thread: &Thread, depth: usize, koala: bool, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
-        let key = thread.key().to_owned();
-        let selected = self.selected.as_deref() == Some(key.as_str());
+        let key = thread.key();
+        let selected = self.selected.as_ref() == Some(&key);
         let folded = !thread.subs.is_empty() && self.folded.contains(&key);
         let root = koala && depth == 0;
         let title = if root { "koala" } else { thread.title() };
@@ -125,7 +124,7 @@ impl Shell {
         };
         let mut line = button(
             row().relative().pl(px(left)),
-            format!("thread-{key}"),
+            format!("thread-{key:?}"),
             title,
             selected,
             t,
@@ -164,7 +163,7 @@ impl Shell {
             let id = key.clone();
             let contains_selection = self
                 .selected
-                .as_deref()
+                .as_ref()
                 .is_some_and(|s| !selected && thread.find(s).is_some());
             let focus = t.tint_s;
             let chevron = if folded {
@@ -226,7 +225,7 @@ impl Shell {
                         thread.activity() >= State::Working
                             || self
                                 .selected
-                                .as_deref()
+                                .as_ref()
                                 .is_some_and(|key| thread.find(key).is_some())
                     });
                     let row_for = |thread| self.thread_row(thread, 0, false, cx);

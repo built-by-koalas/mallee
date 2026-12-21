@@ -1,12 +1,12 @@
 use crate::{Shell, Theme, Thread};
 use gpui::{Context, Div, Hsla, Role, div, prelude::*, px, relative};
 
-fn parent_path(parent: &Thread, key: &str) -> Option<String> {
+fn parent_path(parent: &Thread, selected: &Thread) -> Option<String> {
     parent.subs.iter().find_map(|sub| {
-        if sub.key() == key {
+        if std::ptr::eq(sub, selected) {
             Some(parent.title().to_owned())
         } else {
-            parent_path(sub, key).map(|path| format!("{}  ›  {path}", parent.title()))
+            parent_path(sub, selected).map(|path| format!("{}  ›  {path}", parent.title()))
         }
     })
 }
@@ -85,7 +85,7 @@ impl Shell {
         let parents = thread.and_then(|selected| {
             std::iter::once(&self.data.as_ref()?.koala)
                 .chain(self.project().into_iter().flat_map(|p| &p.threads))
-                .find_map(|root| parent_path(root, selected.key()))
+                .find_map(|root| parent_path(root, selected))
         });
         top_strip(t.line)
             .pl(px(if self.hidden { 82. } else { 20. }))
