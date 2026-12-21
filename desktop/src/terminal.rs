@@ -10,7 +10,6 @@ use gpui::{
 };
 use mallee::job::Job;
 pub(crate) use pane::Checkout;
-pub(crate) use wire::Terminals;
 use pane::{Screen, ShellPane};
 use std::{path::Path, sync::mpsc, time::Duration};
 

@@ -56,8 +56,6 @@ struct Shell {
     adding_tab: Option<ThreadKey>,
     panel: Option<gpui::Entity<panel::Panel>>,
     tree: Option<Worktree>,
-    /// This machine's named jobs, read with the checkout while a job tab is open.
-    jobs: Vec<mallee::job::Job>,
     tree_read: Option<gpui::Task<()>>,
     folded: HashSet<ThreadKey>,
     sidebar_scroll: gpui::ScrollHandle,
@@ -70,7 +68,8 @@ struct Shell {
     finished: HashSet<ThreadKey>,
     hidden: bool,
     job_list: Option<gpui::Entity<jobs::Jobs>>,
-    terminals: terminal::Terminals,
+    #[cfg(all(debug_assertions, feature = "proof"))]
+    proof_terminal_started: bool,
 }
 
 impl Shell {
@@ -281,19 +280,14 @@ impl Shell {
             self.tree = None;
             self.sync_panel(cx);
         }
-        let jobs = self
-            .current_tabs()
-            .is_some_and(|tabs| tabs.other.iter().any(|t| matches!(t, tabs::Tab::Job(_))));
         let read = cx.background_executor().spawn(async move {
             let tree = alone::checkout_status(&root, &cwd);
-            let jobs = jobs.then(mallee::jobs::list).and_then(Result::ok);
-            (root, cwd, tree, jobs)
+            (root, cwd, tree)
         });
         self.tree_read = Some(cx.spawn(async move |this, cx| {
-            let (root, cwd, tree, jobs) = read.await;
+            let (root, cwd, tree) = read.await;
             this.update(cx, |shell, cx| {
                 if shell.checkout() == Some((&root, &cwd)) {
-                    shell.jobs = jobs.unwrap_or_default();
                     shell.set_tree(tree, cx);
                 }
             })
@@ -303,6 +297,7 @@ impl Shell {
 
     fn set_tree(&mut self, tree: Option<Worktree>, cx: &mut Context<Self>) {
         self.tree = tree;
+        self.bind_jobs(cx);
         self.sync_panel(cx);
         #[cfg(all(debug_assertions, feature = "proof"))]
         if let Some(path) = std::env::var_os("MALLEE_DESKTOP_SHOT") {
@@ -353,7 +348,7 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let wide = window.viewport_size().width >= px(1100.);
-        let content = self.tab_content(cx);
+        let content = self.tab_content(wide, cx);
         let theme = cx.global::<Theme>();
         div()
             .size_full()
@@ -376,7 +371,7 @@ impl Render for Shell {
                     .child(self.title_bar(window.viewport_size().width, cx))
                     .child(
                         div().flex().flex_1().min_h_0()
-                            .child(self.centre(content, wide, cx))
+                            .child(content)
                             .children(self.panel.clone()),
                     )
                     .child(self.status_bar(cx)),

@@ -1,24 +1,25 @@
-//! The shell's terminals until the tab layer owns them.
-// ponytail: one terminal shown in the centre, split beside the thread; tabs replace this after the restack.
+//! Shells and jobs are tabs of the thread whose checkout they run in. Hiding a tab keeps its shell or job;
+//! closing a shell's tab ends that shell.
 use super::{Action, Checkout, TerminalView};
 use crate::{
     Shell, Theme,
     jobs::{JobInfo, Jobs},
+    tabs::Tab,
 };
 use gpui::{Context, Div, Entity, div, prelude::*, px, relative};
-
-#[derive(Default)]
-pub(crate) struct Terminals {
-    views: Vec<Entity<TerminalView>>,
-    shown: Option<usize>,
-    split: bool,
-    #[cfg(all(debug_assertions, feature = "proof"))]
-    proof: bool,
-}
+use std::path::Path;
 
 impl Shell {
+    /// Where this thread's shells and jobs run: its remote checkout, or the local worktree it is in.
     pub(crate) fn checkout_here(&self) -> Option<Checkout> {
-        self.thread().and_then(Checkout::for_thread)
+        let thread = self.thread()?;
+        if thread.remote.is_some() {
+            return Checkout::for_thread(thread);
+        }
+        let (_, cwd) = self.checkout()?;
+        let tree = self.tree.as_ref()?;
+        mallee::alone::checkout_path(cwd, std::iter::once(Path::new(&tree.path)))?;
+        Some(Checkout { cwd: tree.path.clone(), machine: None })
     }
 
     /// Follows the selected thread's checkout. Never starts a shell.
@@ -38,7 +39,7 @@ impl Shell {
                 .detach();
                 cx.subscribe(&jobs, |s, source, row: &JobInfo, cx| {
                     if s.job_list.as_ref() == Some(&source) {
-                        s.open_terminal(Some(row.clone()), cx);
+                        s.open_tab(Tab::Job(row.job.run.name.clone()), cx);
                     }
                 })
                 .detach();
@@ -48,101 +49,120 @@ impl Shell {
         self.sync_terminals(cx);
     }
 
-    /// A shell (None) or a job's read-only screen. Reuses the open one for the same checkout.
-    pub(crate) fn open_terminal(&mut self, job: Option<JobInfo>, cx: &mut Context<Self>) {
-        let Some(checkout) = self.job_list.as_ref().map(|j| j.read(cx).checkout.clone()) else { return };
-        let run = job.as_ref().map(|j| j.job.run.clone());
-        let found = self.terminals.views.iter().position(|v| {
-            let v = v.read(cx);
-            v.checkout == checkout && v.job.as_ref().map(|j| &j.job.run) == run.as_ref()
-        });
-        let i = found.unwrap_or_else(|| {
-            let view = cx.new(|cx| TerminalView::new(checkout, job, cx));
-            cx.subscribe(&view, |s, source, action: &Action, cx| {
-                match action {
-                    Action::Stop => {
-                        let view = source.read(cx);
-                        if let Some(jobs) = &s.job_list
-                            && jobs.read(cx).checkout == view.checkout
-                            && let Some(job) = view.job.as_ref().map(|j| j.job.clone())
-                        {
-                            jobs.update(cx, |jobs, cx| jobs.stop(job, cx));
-                        }
+    /// The latest run of a job by its name in the selected checkout.
+    pub(crate) fn job_row(&self, name: &str, cx: &gpui::App) -> Option<JobInfo> {
+        let jobs = self.job_list.as_ref()?.read(cx);
+        jobs.rows.iter().rev().find(|j| j.job.run.name == name).cloned()
+    }
+
+    /// The view of a shell or job tab of the selected thread, made the first time it is shown.
+    pub(crate) fn terminal(&mut self, tab: &Tab, cx: &mut Context<Self>) -> Option<Entity<TerminalView>> {
+        let checkout = self.job_list.as_ref()?.read(cx).checkout.clone();
+        let job = match tab {
+            Tab::Shell(_) => None,
+            Tab::Job(name) => Some(self.job_row(name, cx)?),
+            _ => return None,
+        };
+        let tabs = self.tabs.get_mut(self.selected.as_ref()?)?;
+        if let Some(view) = tabs.terminals.get(tab) {
+            return Some(view.clone());
+        }
+        let view = cx.new(|cx| TerminalView::new(checkout, job, cx));
+        cx.subscribe(&view, |s, source, action: &Action, cx| {
+            match action {
+                Action::Stop => {
+                    let view = source.read(cx);
+                    if let Some(jobs) = &s.job_list
+                        && jobs.read(cx).checkout == view.checkout
+                        && let Some(job) = view.job.as_ref().map(|j| j.job.clone())
+                    {
+                        jobs.update(cx, |jobs, cx| jobs.stop(job, cx));
                     }
-                    Action::Split => s.terminals.split = true,
-                    Action::Unsplit => s.terminals.split = false,
                 }
-                s.sync_terminals(cx);
-                cx.notify();
-            })
-            .detach();
-            self.terminals.views.push(view);
-            self.terminals.views.len() - 1
-        });
-        self.terminals.shown = Some(i);
-        self.sync_terminals(cx);
-        cx.notify();
-    }
-
-    /// ctrl-`: hide the shown terminal (its shell or job keeps running), or show this checkout's shell.
-    pub(crate) fn toggle_shell(&mut self, cx: &mut Context<Self>) {
-        if self.shown_terminal(cx).is_some() {
-            self.terminals.shown = None;
-            self.sync_terminals(cx);
+                Action::Split | Action::Unsplit => {
+                    let split = matches!(action, Action::Split);
+                    if let Some(tabs) = s.selected.as_ref().and_then(|k| s.tabs.get_mut(k)) {
+                        tabs.split = split.then_some(tabs.previous);
+                    }
+                }
+            }
+            s.sync_terminals(cx);
             cx.notify();
-        } else {
-            self.open_terminal(None, cx);
+        })
+        .detach();
+        tabs.terminals.insert(tab.clone(), view.clone());
+        Some(view)
+    }
+
+    /// ctrl-`: hide the shown terminal (its shell or job keeps running), or show this thread's shell.
+    pub(crate) fn toggle_shell(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.active_tab(), Some(Tab::Shell(_) | Tab::Job(_))) {
+            return self.activate_tab(0, cx);
+        }
+        let Some(tabs) = self.current_tabs() else {
+            return self.open_tab(Tab::Shell(1), cx);
+        };
+        match tabs.other.iter().position(|t| matches!(t, Tab::Shell(_))) {
+            Some(i) => self.activate_tab(i + 1, cx),
+            None => {
+                let shell = tabs.next_shell();
+                self.open_tab(shell, cx)
+            }
         }
     }
 
-    fn shown_terminal(&self, cx: &gpui::App) -> Option<&Entity<TerminalView>> {
-        let here = &self.job_list.as_ref()?.read(cx).checkout;
-        self.terminals.views.get(self.terminals.shown?).filter(|v| &v.read(cx).checkout == here)
-    }
-
-    fn sync_terminals(&mut self, cx: &mut Context<Self>) {
-        let shown = self.shown_terminal(cx).cloned();
-        let split = self.terminals.split;
+    /// Shown terminals read their screen; hidden ones pause. Job tabs follow their job's latest run.
+    pub(crate) fn sync_terminals(&mut self, cx: &mut Context<Self>) {
+        let selected = self.selected.clone();
         let rows = self.job_list.as_ref().map(|j| j.read(cx).rows.clone()).unwrap_or_default();
-        for view in &self.terminals.views {
-            view.update(cx, |v, cx| {
-                v.show(shown.as_ref().is_some_and(|s| s.entity_id() == cx.entity_id()), cx);
-                if v.split != split {
-                    v.split = split;
-                    cx.notify();
+        let here = self.job_list.as_ref().map(|j| j.read(cx).checkout.clone());
+        for (key, tabs) in &mut self.tabs {
+            let this = Some(key) == selected.as_ref();
+            let shown = |tabs: &crate::tabs::Tabs, tab: &Tab| {
+                let i = tabs.other.iter().position(|t| t == tab).map(|i| i + 1);
+                this && i.is_some() && (i == Some(tabs.active) || i == tabs.split)
+            };
+            // A job run again under the same name gets a fresh screen.
+            tabs.terminals.retain(|tab, view| match tab {
+                Tab::Job(name) if this && here.as_ref() == Some(&view.read(cx).checkout) => {
+                    let latest = rows.iter().rev().find(|j| j.job.run.name == *name);
+                    latest.is_none_or(|j| view.read(cx).job.as_ref().is_some_and(|v| v.job.run == j.job.run))
                 }
-                if let Some(old) = &v.job
-                    && let Some(row) = rows.iter().find(|r| r.job.run == old.job.run)
-                    && old != row
-                {
-                    v.job = Some(row.clone());
-                    cx.notify();
-                }
+                _ => true,
             });
+            let split = tabs.split.is_some();
+            for (tab, view) in &tabs.terminals {
+                let visible = shown(tabs, tab);
+                view.update(cx, |v, cx| {
+                    v.show(visible, cx);
+                    if v.split != (visible && split) {
+                        v.split = visible && split;
+                        cx.notify();
+                    }
+                    if let Some(old) = &v.job
+                        && let Some(row) = rows.iter().find(|r| r.job.run == old.job.run)
+                        && old != row
+                    {
+                        v.job = Some(row.clone());
+                        cx.notify();
+                    }
+                });
+            }
         }
     }
 
-    /// The centre pane: the thread, a terminal, or both split (side by side when wide, stacked when narrow).
-    pub(crate) fn centre(&self, document: Div, wide: bool, cx: &Context<Self>) -> Div {
-        let Some(view) = self.shown_terminal(cx) else { return document };
-        let pane = div().flex().size_full().min_h_0().min_w_0().overflow_hidden();
-        let terminal = div().flex_1().min_h_0().min_w_0().overflow_hidden().child(view.clone());
-        if !self.terminals.split {
-            return pane.child(terminal);
-        }
+    /// Two tabs at once: side by side when wide, stacked when narrow. The first is the one shown before.
+    pub(crate) fn split_panes(&self, first: Div, second: Div, wide: bool, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
+        let pane = div().flex().flex_1().size_full().min_h_0().min_w_0().overflow_hidden();
         let rule = div().relative().flex_none().flex().items_center().justify_center().bg(t.line);
         let grip = div().flex_none().rounded_full().bg(t.line2);
-        let document = document.flex_none().min_h_0().min_w_0().overflow_hidden();
+        let first = first.flex_none().min_h_0().min_w_0().overflow_hidden();
+        let second = second.flex_1().min_h_0().min_w_0().overflow_hidden();
         if wide {
-            pane.child(document.w(relative(0.55)))
-                .child(rule.w(px(1.)).child(grip.w(px(5.)).h(px(28.))))
-                .child(terminal)
+            pane.child(first.w(relative(0.55))).child(rule.w(px(1.)).child(grip.w(px(5.)).h(px(28.)))).child(second)
         } else {
-            pane.flex_col()
-                .child(document.h(relative(0.525)))
-                .child(rule.h(px(1.)).child(grip.w(px(28.)).h(px(5.))))
-                .child(terminal)
+            pane.flex_col().child(first.h(relative(0.525))).child(rule.h(px(1.)).child(grip.w(px(28.)).h(px(5.)))).child(second)
         }
     }
 }
@@ -153,7 +173,7 @@ impl Shell {
     /// With `MALLEE_DESKTOP_FRAMES=<dir>` it types `ls` and `cargo --version` into the shell and saves a frame every 100 ms.
     pub(crate) fn proof_terminal(&mut self, cx: &mut Context<Self>) -> bool {
         let Ok(open) = std::env::var("MALLEE_DESKTOP_OPEN") else { return false };
-        if std::mem::replace(&mut self.terminals.proof, true) {
+        if std::mem::replace(&mut self.proof_terminal_started, true) {
             return true;
         }
         let shot = std::env::var_os("MALLEE_DESKTOP_SHOT").unwrap();
@@ -172,12 +192,14 @@ impl Shell {
                     }
                 }
                 name => {
-                    let job = name.strip_prefix("job:").and_then(|n| {
-                        s.job_list.as_ref()?.read(cx).rows.iter().find(|j| j.job.run.name == n).cloned()
-                    });
-                    s.open_terminal(job, cx);
-                    s.terminals.split = name == "split" || name.starts_with("job:");
-                    s.sync_terminals(cx);
+                    let tab = name.strip_prefix("job:").map_or(Tab::Shell(1), |n| Tab::Job(n.into()));
+                    s.open_tab(tab, cx);
+                    if name == "split" || name.starts_with("job:") {
+                        if let Some(tabs) = s.selected.as_ref().and_then(|k| s.tabs.get_mut(k)) {
+                            tabs.split = Some(0);
+                        }
+                        s.sync_terminals(cx);
+                    }
                 }
             })
             .ok();
