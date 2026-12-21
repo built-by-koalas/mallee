@@ -497,26 +497,20 @@ fn watch_details(watch: Arc<Mutex<(bool, String, Vec<Watched>)>>, tx: Sender<Msg
     });
 }
 
-/// Words said to a dashboard row's agent, alone: by its pane here, as the dashboard's reader found
-/// it, or on another machine by the mallee there. Whether they were (there: whether they went).
+/// Words said to a dashboard row's agent, alone, off the screen's thread: by its pane here, as the
+/// dashboard's reader found it, or on another machine by the mallee there. How it went comes as
+/// `Msg::Told`; false when there is no agent to tell.
 fn tell(details: &HashMap<String, Detail>, tx: &Sender<Msg>, root: &str, r: &DashRow, words: &str) -> bool {
-    if r.machine != "local" {
-        if r.pane.is_empty() || !details.contains_key(&r.key) { return false; }
-        ask_there(tx, root, &r.target, "inbox-tell", vec![r.pane.clone(), r.agent.clone(), words.to_string()]);
-        return true;
-    }
-    details.get(&r.key).is_some_and(|d| !d.pane.is_empty() && mux::say(&d.pane, &r.agent, words).is_ok())
-}
-
-/// Something asked of a worktree on another machine by the mallee there (alone), in the background:
-/// what it said it did, or why it could not, shown as the note.
-fn ask_there(tx: &Sender<Msg>, root: &str, target: &str, verb: &'static str, more: Vec<String>) {
-    let (tx, root, target) = (tx.clone(), root.to_string(), target.to_string());
+    let Some(d) = details.get(&r.key) else { return false };
+    let pane = if r.machine == "local" { d.pane.clone() } else { r.pane.clone() };
+    if pane.is_empty() { return false; }
+    let (tx, root, r, words) = (tx.clone(), root.to_string(), r.clone(), words.to_string());
     thread::spawn(move || {
-        let more: Vec<&str> = more.iter().map(String::as_str).collect();
-        let said = alone::ask(&target, &root, verb, &more).unwrap_or_else(|e| format!("{target}: {e}"));
-        let _ = tx.send(Msg::Failed(said));
+        let said = if r.machine == "local" { mux::say(&pane, &r.agent, &words) }
+            else { alone::ask(&r.target, &root, "inbox-tell", &[&pane, &r.agent, &words]).map(|_| ()) };
+        let _ = tx.send(Msg::Told(r.target, words, said));
     });
+    true
 }
 
 /// Starts an agent in a new pane and waits, off the screen's thread, until
@@ -816,6 +810,8 @@ struct App {
     answered: HashMap<String, (String, Instant)>,
     /// what is said to a worktree's agent once it stops working: (target, words)
     pub queued: Vec<(String, String)>,
+    /// Those being told now (None), or when one that could not be is tried again.
+    telling: HashMap<String, Option<Instant>>,
     place_pick: PlaceRow,
     drawn_places: std::cell::RefCell<Vec<PlaceRow>>,
     pub place_height: std::cell::Cell<usize>,
@@ -1339,14 +1335,17 @@ impl App {
         if !row.up || !asks::quick_choice(a, &row.agent, n) {
             return Err("Open this conversation to answer".into());
         }
-        if !d.pane.is_empty() {
-            return asks::reply(&d.pane, &row.agent, a, &asks::Reply::Choices(vec![n]));
-        }
-        if row.machine == "local" || row.pane.is_empty() { return Err("Refresh to find the agent's terminal".into()); }
-        let id = d.prompt.clone().ok_or("Open this conversation to answer")?;
+        let here = (!d.pane.is_empty()).then(|| (d.pane.clone(), a.clone()));
+        if here.is_none() && (row.machine == "local" || row.pane.is_empty()) { return Err("Refresh to find the agent's terminal".into()); }
+        let id = if here.is_some() { String::new() } else { d.prompt.clone().ok_or("Open this conversation to answer")? };
         if !self.sending_choice.insert(row.key.clone()) { return Err("An answer is already on its way".into()); }
         let (tx, root) = (self.session.tx.clone(), self.checkout().to_string_lossy().into_owned());
         thread::spawn(move || {
+            if let Some((pane, a)) = here {
+                let sent = asks::reply(&pane, &row.agent, &a, &asks::Reply::Choices(vec![n]))
+                    .map(|()| format!("Answered {} in {}", row.actor(), row.name));
+                return drop(tx.send(Msg::InboxAnswered(row.key, sent)));
+            }
             // what its machine says it did, and which machine that is
             let sent = alone::ask(&row.target, &root, "inbox-answer", &[&row.pane, &id, &n.to_string()])
                 .map(|said| format!("{} on {}", said.trim(), row.machine));
@@ -1372,8 +1371,8 @@ impl App {
             if self.answered.get(&t).is_some_and(|(q, at)| *q == text && at.elapsed() < Duration::from_secs(10)) {
                 continue;
             }
-            if self.answer_row(&row.key, n).is_ok() && !self.sending_choice.contains(&row.key) {
-                self.session.note = format!("answered yes in {t}: {text}");
+            if self.answer_row(&row.key, n).is_ok() {
+                self.session.note = format!("answering yes in {t}: {text}");
             }
             self.answered.insert(t, (text, Instant::now()));
         }
@@ -1385,32 +1384,40 @@ impl App {
             return;
         }
         let rows = self.dash_rows();
-        let root = self.checkout().to_path_buf();
-        let mut said = Vec::new();
-        let (details, tx) = (&self.details, &self.session.tx);
-        self.queued.retain(|(target, words)| {
-            let Some(r) = rows.iter().find(|r| !r.foreign && r.target == *target && matches!(r.state, "rest" | "done")) else { return true };
-            if r.window.is_empty() || !r.up { return true; }
-            if !tell(details, tx, &root.to_string_lossy(), r, words) {
-                return true;
+        let root = self.checkout().to_string_lossy().into_owned();
+        // each target's first, which stays here until it is told
+        for (i, (target, words)) in self.queued.iter().enumerate() {
+            if self.queued[..i].iter().any(|(t, _)| t == target) { continue; }
+            if self.telling.get(target).is_some_and(|again| again.is_none_or(|t| Instant::now() < t)) { continue; }
+            let Some(r) = rows.iter().find(|r| !r.foreign && r.target == *target && matches!(r.state, "rest" | "done")) else { continue };
+            if r.window.is_empty() || !r.up { continue; }
+            if tell(&self.details, &self.session.tx, &root, r, words) { self.telling.insert(target.clone(), None); }
+        }
+    }
+
+    /// Words said to a row's agent went, or did not: then they wait for it, tried again in a while.
+    fn told(&mut self, target: String, words: String, said: Result<(), String>) {
+        let at = self.queued.iter().position(|(t, w)| *t == target && *w == words);
+        self.session.dirty = true;
+        match said {
+            Ok(()) => {
+                if let Some(i) = at { self.queued.remove(i); self.telling.remove(&target); }
+                self.session.note = format!("told {target}");
+                self.run_queue();
             }
-            said.push(target.clone());
-            false
-        });
-        if !said.is_empty() {
-            self.session.note = format!("said what waited to {}", said.join(", "));
+            Err(e) => {
+                if at.is_none() { self.queued.push((target.clone(), words)); }
+                // some of it may be there: not said again until you have looked
+                let again = (!mallee::sub::maybe_sent(&e)).then(|| Instant::now() + Duration::from_secs(30));
+                self.session.note = format!("{target}: {e} {}", if again.is_some() { "Kept, to send later." } else { "Look there, then alt ↑ takes it back." });
+                self.telling.insert(target, again);
+            }
         }
     }
 
     fn send_inbox(&mut self, r: &DashRow, n: u64) {
         self.session.note = match self.answer_row(&r.key, n) {
-            Ok(()) if self.sending_choice.contains(&r.key) => format!("Sending to {}…", r.target),
-            Ok(()) => {
-                if let Some(d) = self.details.get_mut(&r.key) { d.asks = None; }
-                self.dash_pick = 0;
-                self.inbox_choices.set(0);
-                format!("Answered {} in {}", r.actor(), r.name)
-            }
+            Ok(()) => format!("Sending to {}…", r.target),
             Err(e) => format!("could not answer: {e}"),
         };
     }
@@ -1700,7 +1707,7 @@ impl App {
                     return Some(());
                 }
                 let told = to.iter().filter(|r| tell(&self.details, &self.session.tx, &self.checkout().to_string_lossy(), r, &said.join(" "))).count();
-                self.session.note = format!("told {told} agent{}", if told == 1 { "" } else { "s" });
+                self.session.note = format!("telling {told} agent{}", if told == 1 { "" } else { "s" });
             }
             // said to one agent once it has stopped working
             ["next", target, said @ ..] if !said.is_empty() => {
@@ -2069,6 +2076,11 @@ impl App {
                 }
                 Msg::InboxAnswered(key, result) => {
                     self.sending_choice.remove(&key);
+                    if result.is_ok() && let Some(d) = self.details.get_mut(&key).filter(|d| !d.pane.is_empty()) {
+                        d.asks = None;
+                        self.dash_pick = 0;
+                        self.inbox_choices.set(0);
+                    }
                     self.session.note = match result {
                         Ok(s) => s.trim().into(),
                         Err(e) => format!("Answer unconfirmed · {e}"),
@@ -2076,6 +2088,7 @@ impl App {
                     if self.dash { self.refresh_inbox(); }
                     self.session.dirty = true;
                 }
+                Msg::Told(target, words, said) => self.told(target, words, said),
                 Msg::Details(d) if self.dash || self.session.home() => self.update_details(&self.dash_rows(), d, false),
                 _ => {}
             }
@@ -4087,6 +4100,9 @@ impl App {
     fn take_back(&mut self) {
         if let Some(q) = self.session.queue.pop() {
             self.input.set(q);
+        } else if let Some((target, words)) = self.queued.pop() {
+            self.telling.remove(&target);
+            self.input.set(format!("/next {target} {words}"));
         }
     }
 
@@ -5961,6 +5977,7 @@ fn run() -> Result<(), String> {
         auto: Vec::new(),
         answered: HashMap::new(),
         queued: Vec::new(),
+        telling: HashMap::new(),
         place_pick: PlaceRow::Machine("local".into(), 0),
         drawn_places: Default::default(),
         place_height: std::cell::Cell::new(1),

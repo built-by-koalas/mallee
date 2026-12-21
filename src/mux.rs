@@ -42,6 +42,8 @@ pub struct Pane {
     /// the worktree a sub was given as its own, "" for one in its parent's
     pub worktree: String,
     pub machine: String,
+    /// the ssh target it was opened on: its machine's name may be another host's since
+    pub ssh: String,
     pub since: Option<u64>,
     pub cwd: String,
     pub alive: Option<bool>,
@@ -49,6 +51,12 @@ pub struct Pane {
 }
 
 impl Pane {
+    /// Whether its machine can take a message now, else why not: never waits, as `machine::can_send`.
+    pub fn can_send(&self) -> Result<(), crate::remote::machine::Offline> {
+        if self.machine.is_empty() { return Ok(()); }
+        crate::remote::machine::known(&self.machine, &self.ssh)
+    }
+
     pub(crate) fn actor(&self) -> &str {
         if !self.name.is_empty() { &self.name }
         else if self.session == tmux::session(&crate::config_file("agent").to_string_lossy()) { "koala" }
@@ -146,11 +154,32 @@ pub(crate) fn pane_lock(pane: &str, purpose: &str) -> Result<Option<std::fs::Fil
     }
 }
 
+/// Whether the machine a pane's agent runs on is there to take what is typed, asked now: into a dead
+/// ssh it would be lost without a word. Every way in goes through here; an agent here is not asked of.
+pub(crate) fn reach(pane: &str) -> Result<(), String> {
+    let machine = tagged(pane, "machine");
+    if machine.is_empty() { return Ok(()); }
+    Ok(crate::remote::machine::ask_now(&machine, &tagged(pane, "ssh"))?)
+}
+
 pub(crate) fn input(pane: &str) -> Result<std::fs::File, String> {
+    reach(pane)?;
+    free_input(pane)
+}
+
+/// As `input`, for a key pressed on a screen's thread: by what is known of its machine, without waiting on ssh.
+pub(crate) fn input_known(pane: &str) -> Result<std::fs::File, String> {
+    let machine = tagged(pane, "machine");
+    if !machine.is_empty() { crate::remote::machine::known(&machine, &tagged(pane, "ssh"))?; }
+    free_input(pane)
+}
+
+fn free_input(pane: &str) -> Result<std::fs::File, String> {
     pane_lock(pane, "input")?.ok_or_else(|| "Another input is being delivered. Check the conversation and try again.".into())
 }
 
 pub(crate) fn queued_input(pane: &str) -> Result<std::fs::File, String> {
+    reach(pane)?;
     let file = pane_file(pane, "input")?;
     file.lock().map_err(|e| e.to_string())?;
     Ok(file)
@@ -359,7 +388,7 @@ pub(crate) fn try_all_panes() -> Result<Vec<Pane>, String> {
 pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result<Vec<Pane>, String> {
     let mux = under();
     // Keep task last: a headline may itself contain a tab.
-    let names = ["agent", "conv", "state", "parent", "follower", "session", "space", "worktree", "started", "machine", "since", "model", "effort", "name", "branch", "from", "stream", "task"].map(key);
+    let names = ["agent", "conv", "state", "parent", "follower", "session", "space", "worktree", "started", "machine", "since", "model", "effort", "name", "branch", "from", "stream", "ssh", "task"].map(key);
     let keys: Vec<&str> = names.iter().map(String::as_str).collect();
     // mallee's are labelled mallee=1; tmux's are every pane (its panes from before, and mallee's
     // agents' windows, carry no such label), and cheap to list
@@ -404,7 +433,8 @@ pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result
                 branch: l(14),
                 from: l(15),
                 stream: l(16),
-                task: l(17),
+                ssh: l(17),
+                task: l(18),
                 follower: l(4),
                 agent_session: terminal.as_ref().map_or_else(|| l(5), |sh| sh.session.clone()),
                 terminal,
@@ -457,6 +487,7 @@ pub fn say(pane: &str, agent: &str, text: &str) -> Result<(), String> {
 /// Desktop input already runs off the UI thread. Wait through a phone paste
 /// instead of dropping a queued message or sub report on lock contention.
 fn input_lock(pane: &str, agent: &str) -> Result<std::fs::File, String> {
+    reach(pane)?;
     let file = pane_file(pane, "input")?;
     if let Err(e) = file.try_lock() {
         if let std::fs::TryLockError::Error(e) = e { return Err(e.to_string()); }

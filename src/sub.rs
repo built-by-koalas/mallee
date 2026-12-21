@@ -365,13 +365,17 @@ fn board(root: &str, rest: &[String]) -> Result<(), String> {
         }
         "give" => {
             let (n, id) = (num(words.first()).ok_or(HELP)?, words.get(1).ok_or(HELP)?);
+            // a sub that cannot be told is not given it (asked with no one waiting on the names)
+            drop(claim);
+            mux::reach(&names::resolve(&mux::try_all_panes()?, id)?.id)?;
+            let claim = names::lock()?;
             let panes = mux::try_all_panes()?;
             let p = names::resolve(&panes, id)?;
             let t = board::take(&f, Some(n), &id_of(&p.id), &panes)?;
             remember_board(&p.id, root);
             drop(claim);
             assign(p, &t.what)?;
-            tell(p, &format!("Your task, number {n} on the board mallee keeps for us: {}\n\nWhen it is done, run: mallee sub board done {n} \"<what it came to, in one line>\"", t.what))?;
+            tell_or_hold(p, &format!("Your task, number {n} on the board mallee keeps for us: {}\n\nWhen it is done, run: mallee sub board done {n} \"<what it came to, in one line>\"", t.what))?;
             println!("{} {} has task {n} and was told; mallee sub wait {}", p.name, p.agent, p.name);
         }
         "take" => {
@@ -401,6 +405,7 @@ fn stream_dir() -> Result<std::path::PathBuf, String> {
 
 pub fn interrupt(p: &mux::Pane) -> Result<(), String> {
     p.current(&mux::all_panes())?;
+    mux::reach(&p.id)?;
     match p.stream.as_str() {
         s if !s.is_empty() => crate::headless::interrupt(std::path::Path::new(s), &format!("mallee-{}", now())),
         _ => mux::keys(&p.id, &["Escape"]),
@@ -411,17 +416,40 @@ pub fn interrupt(p: &mux::Pane) -> Result<(), String> {
 pub fn tell(p: &mux::Pane, words: &str) -> Result<(), String> {
     p.current(&mux::all_panes())?;
     match p.stream.as_str() {
-        s if !s.is_empty() => crate::headless::say(std::path::Path::new(s), words)?,
+        s if !s.is_empty() => {
+            mux::reach(&p.id)?;
+            crate::headless::say(std::path::Path::new(s), words)?;
+        }
         _ => mux::say_to(p, words)?,
     }
     mux::tag(&p.id, "sent", &now().to_string());
     Ok(())
 }
 
-/// Gives a sub the task held while it asked, now its question is answered.
+/// Gives a sub the task held while it asked, now its question is answered. Held until it is told, so
+/// a machine offline keeps it; by one mallee at a time, so it is told once.
 fn give_held(p: &mux::Pane, task: &str) -> Result<(), String> {
-    mux::untag(&p.id, "pending");
-    tell(p, task)
+    let Some(_giving) = mux::pane_lock(&p.id, "held")? else { return Ok(()) };
+    if tag(&p.id, "pending") != task { return Ok(()); }
+    let told = tell(p, task);
+    // (some of it typed: it is on its screen, not to be typed again)
+    if told.as_ref().is_ok() || told.as_ref().is_err_and(|e| maybe_sent(e)) { mux::untag(&p.id, "pending"); }
+    told
+}
+
+/// Whether a send that failed may have left words there all the same.
+pub fn maybe_sent(e: &str) -> bool {
+    e.contains(crate::remote::machine::MAYBE_SENT)
+}
+
+/// Told now, or held for when its machine is back.
+fn tell_or_hold(p: &mux::Pane, task: &str) -> Result<(), String> {
+    tell(p, task).map_err(|e| {
+        if maybe_sent(&e) { return e; }
+        let held = tag(&p.id, "pending");
+        mux::tag(&p.id, "pending", &if held.is_empty() { task.to_string() } else { format!("{held}\n\n{task}") });
+        format!("{e} {} is given it once it can be.", p.name)
+    })
 }
 
 fn interactive_argv(mut argv: Vec<String>, task: Option<&str>, on: &str, cwd: &str) -> Vec<String> {
@@ -556,8 +584,8 @@ fn start(root: &str, rest: &[String], group: Option<names::Preparing>) -> Result
     // a sub of yours of that agent (and model, where one is named) at rest, its last reply told: it takes the task
     let compare = group.is_some();
     if !new && !compare && let Some(p) = subs(&mux::try_all_panes()?, root, false).into_iter().find(|p| p.agent == *agent && idle(p) && (model.is_empty() || tag(&p.id, "model") == model)) {
-        assign(&p, &task)?;
         tell(&p, &task)?;
+        assign(&p, &task)?;
         let _ = writeln!(out, "{} {} was idle and took the task (its conversation goes on; --new starts another); mallee sub wait {} for its reply", p.name, agent, p.name);
         return Ok(out);
     }
@@ -724,7 +752,7 @@ fn start(root: &str, rest: &[String], group: Option<names::Preparing>) -> Result
         return Ok(held(a));
     }
     crate::trace("sub listed");
-    tell(&p, &task)?;
+    tell_or_hold(&p, &task)?;
     crate::trace("sub told");
     if let Some(a) = asks_now(1500 * late)? {
         return Ok(held(a));
@@ -867,6 +895,7 @@ pub fn answer_to(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Re
     p.current(&mux::all_panes())?;
     if let Some(request) = request {
         if p.stream.is_empty() { return Err("The agent changed streams.".into()); }
+        mux::reach(&p.id)?;
         let dir = std::path::PathBuf::from(&p.stream);
         let said = answer_stream(&dir, request, a, reply).map_err(|e| format!("mallee sub answer {}: {e}", p.name))?;
         mux::tag(&p.id, "sent", &now().to_string());
@@ -1245,7 +1274,7 @@ impl Watch {
                 // it is given its task once it rests
                 let pending = tag(&p.id, "pending");
                 if !pending.is_empty() {
-                    if rest.elapsed() >= Duration::from_secs(2) {
+                    if rest.elapsed() >= Duration::from_secs(2) && p.can_send().is_ok() {
                         let _ = give_held(p, &pending);
                     }
                     self.state = "resting";
