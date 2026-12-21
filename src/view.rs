@@ -24,7 +24,7 @@ const SPIN: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", 
 pub fn color(agent: &str) -> Color {
     Color::Indexed(mallee::icons::of(agent).ansi)
 }
-fn dim() -> Style {
+pub(super) fn dim() -> Style {
     Style::new().fg(Color::DarkGray)
 }
 fn grey() -> Style {
@@ -760,7 +760,7 @@ pub fn use_accent(hex: &str) {
     ACCENT.set(mallee::look::rgb(hex).map(|(r, g, b)| Color::Rgb(r, g, b)).unwrap_or(Color::Cyan));
 }
 
-fn accent() -> Color { ACCENT.get() }
+pub(super) fn accent() -> Color { ACCENT.get() }
 
 const LINK: Color = Color::Indexed(117);
 
@@ -2792,8 +2792,18 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
         right.clear();
     }
     let rw = width(&right);
-    let lw = if rw == 0 { w } else { w.saturating_sub(rw + 3) };
+    let jobs = app.jobs_status();
+    let jw = width(&jobs);
+    // the jobs before the key hints, as the Mac app's status bar; a note or question keeps its room
+    let keep = if idle { 0 } else { width(&left).min(30) };
+    let jw = if jw > 0 && keep + rw + jw + 6 <= w { jw + 3 } else { 0 };
+    let lw = if rw == 0 { w - jw } else { w.saturating_sub(rw + 3 + jw) };
     put(frame, x, y, lw, one_row(left, lw as usize));
+    if jw > 0 {
+        let at = x + lw + 3;
+        put(frame, at, y, jw - 3, Line::from(jobs));
+        hit(app, at, y, jw - 3, 1, Hit::Leader('j'));
+    }
     if !right.is_empty() {
         // Esc stop, first on the right while it works, is also where a click stops it
         if matches!(app.overlay, Overlay::Ribbon | Overlay::Palette) {
@@ -3598,7 +3608,7 @@ fn lit_words(text: &str, q: &str, style: Style) -> Vec<Span<'static>> {
 pub const SLIDE: std::time::Duration = std::time::Duration::from_millis(180);
 
 /// How far the review is in: 0 to 1, eased out (fast, then settling).
-fn slide(app: &App) -> f32 {
+pub(super) fn slide(app: &App) -> f32 {
     let Some((at, opening)) = app.review_slide else { return 1.0 };
     let t = (at.elapsed().as_secs_f32() / SLIDE.as_secs_f32()).min(1.0);
     let e = 1.0 - (1.0 - t).powi(3);
@@ -4553,12 +4563,12 @@ pub(super) fn workspace_popup(app: &App, frame: &mut Frame) {
     let pane_title;
     let (title, width, height) = if app.prefix {
         pane_title = format!(" Tabs and panes · {} ", sidebar_prefix(app));
-        (pane_title.as_str(), 46, 12)
-    } else if let Some(menu) = &app.jobs {
-        (" Jobs · this checkout ", 66, 8 + menu.rows.len().min(6) as u16)
+        (pane_title.as_str(), 46, 13)
+    } else if app.jobs.is_some() {
+        (" Jobs · mallee run ", 72, crate::terminals::popup_height(app))
     } else {
         pane_title = format!(" Projects & tools · {} ", app.keys.shown("ctrl-z"));
-        (pane_title.as_str(), 32, 13)
+        (pane_title.as_str(), 32, 14)
     };
     let (w, h) = (width.min(area.width), height.min(area.height));
     let rect = Rect::new((area.width - w) / 2, (area.height - h) / 2, w, h);
@@ -4578,6 +4588,7 @@ pub(super) fn workspace_popup(app: &App, frame: &mut Frame) {
             [(',', "Rename tab"), ('[', "Read thread")],
             [(':', "Commands"), ('w', "Worktrees")],
             [('g', "Browse files"), ('X', "Close thread tab")],
+            [('C', "New shell tab"), ('T', "Terminal beside")],
         ];
         for (i, pair) in pairs.iter().take((h - 2) as usize).enumerate() {
             for (j, &(key, label)) in pair.iter().enumerate() {
@@ -4590,34 +4601,12 @@ pub(super) fn workspace_popup(app: &App, frame: &mut Frame) {
                 hit(app, at, row, col, 1, Hit::Shortcut(key));
             }
         }
-    } else if let Some(menu) = &app.jobs {
-        let count = menu.rows.len().min(h.saturating_sub(6).max(1) as usize);
-        let start = (menu.selected + 1).saturating_sub(count);
-        for (i, job) in menu.rows.iter().enumerate().skip(start).take(count) {
-            let row = y + (i - start) as u16;
-            let label = format!("{}  {}  ·  {}", job.status.label(), job.run.name, job.run.program);
-            let style = if i == menu.selected { Style::new().fg(accent()).bold() } else { grey() };
-            put(frame, x, row, w, Line::styled(cut(&label, w as usize), style));
-            hit(app, x, row, w, 1, Hit::Job(i));
-        }
-        let bottom = rect.bottom() - 2;
-        let lines = menu.preview.trim_end().lines().rev().take(h.saturating_sub(count as u16 + 4) as usize);
-        for (i, text) in lines.enumerate() {
-            put(frame, x, bottom - 1 - i as u16, w, Line::from(text));
-        }
-        let close = app.keys.hint("esc", "close");
-        if menu.rows.is_empty() {
-            put(frame, x, bottom, w, Line::styled(close, grey()));
-        } else {
-            let open = app.keys.hint("enter", "open terminal");
-            let offset = shown(&open) as u16 + 2;
-            actions(app, frame, x, bottom, w, &[(&open, Hit::Job(menu.selected))]);
-            put(frame, x + offset, bottom, w.saturating_sub(offset), Line::styled(format!("{} select   {close}", app.keys.shown("up / down")), grey()));
-        }
+    } else if app.jobs.is_some() {
+        crate::terminals::jobs_popup(app, frame, rect);
     } else {
         for (i, (key, label)) in [('p', "Projects"), ('w', "Switch worktree"), ('n', "New worktree"),
             ('s', "Branch stack"), ('b', if app.left_at.is_some() || left_open(app, app.cols) { "Hide sidebar" } else { "Show sidebar" }),
-            ('e', "Focus sidebar"), ('v', "Review changes"), ('j', "Jobs and servers"), ('o', "Agent terminal"),
+            ('e', "Focus sidebar"), ('i', "Right sidebar"), ('v', "Review changes"), ('j', "Jobs and servers"), ('o', "Agent terminal"),
             (',', "Layout"), ('?', "Keyboard shortcuts")].into_iter().take((h - 2) as usize).enumerate() {
             let row = y + i as u16;
             let suffix = app.keys.workspace.shown(key);
@@ -4731,12 +4720,12 @@ pub fn side_fits(app: &App, width: u16) -> bool {
 
 /// Whether it shows: it can, and ⌃S has not closed it.
 pub fn side_open(app: &App, width: u16) -> bool {
-    side_fits(app, width) && (plan_shown(app).is_some() || app.note_open.is_some() || app.right.unwrap_or(app.session.tabs.len() >= 2))
+    app.right.is_none() && side_fits(app, width) && (plan_shown(app).is_some() || app.note_open.is_some() || app.agents_open.unwrap_or(app.session.tabs.len() >= 2))
 }
 
 /// Claude's plan for review beside the thread, as claude's own sidebar has it: the plan, Start under it.
 /// A note beside the thread, as the plan is: its title, version and writer, its text.
-fn note_side(app: &App, frame: &mut Frame, file: &std::path::Path) {
+pub(super) fn note_side(app: &App, frame: &mut Frame, file: &std::path::Path) {
     let (title, said, body) = mallee::notes::shown(file).unwrap_or_else(|| (String::new(), String::new(), format!("{} is gone", file.display())));
     doc_side(app, frame, &title, &said, &body, None);
 }
@@ -4750,12 +4739,12 @@ fn plan_side(app: &App, frame: &mut Frame, file: &str) {
 /// A document in the right panel: a title, a word after it, its markdown, an action at its foot.
 fn doc_side(app: &App, frame: &mut Frame, title: &str, said: &str, text: &str, act: Option<(&str, Hit, &str)>) {
     let full = frame.area();
-    let side = side_w(app);
+    let side = if app.right.is_some() { crate::right::width(full.width) } else { side_w(app) };
     let x0 = full.width - side;
     let (x, w) = (x0 + 2, side - 4);
     let bottom = full.height.saturating_sub(1);
-    for y in 2..=bottom {
-        put(frame, x0, y, 1, Line::styled("│", branch()));
+    if app.right.is_none() {
+        for y in 2..=bottom { put(frame, x0, y, 1, Line::styled("│", branch())); }
     }
     put(frame, x, 2, w.saturating_sub(2), Line::from(vec![Span::styled(cut(title, (w as usize).saturating_sub(4)), Style::new().bold()), Span::styled(format!("  {said}"), dim())]));
     put(frame, x + w - 1, 2, 1, Line::styled("×", dim()));
@@ -5249,39 +5238,7 @@ pub fn draw(app: &mut App, frame: &mut Frame) {
     if let Some(says) = opening(app) {
         return loading_screen(frame, &says);
     }
-    let Some(r) = app.review.as_ref().filter(|_| app.split_review()) else { return screen(app, frame) };
-    // mallee (the thread and its card) at the left, drawn at its own width and put there; the review at the
-    // right, sliding in from the screen's edge as it opens and out as it closes
-    let full = frame.area();
-    if full.width < SPLIT_MIN {
-        r.x.set(0);
-        if app.on_agent { return screen(app, frame); }
-        return crate::review::draw(r, frame, full, true);
-    }
-    let side = split_side(app, full.width);
-    let rw = full.width - side;
-    let shown = (rw as f32 * slide(app)).round() as u16;
-    let rx = full.width - shown;
-    r.x.set(rx);
-    let (mallee, cursor) = off_screen(side, full.height, |f| screen(app, f));
-    let Some(r) = &app.review else { return };
-    let (review, _) = off_screen(rw, full.height, |f| crate::review::draw(r, f, f.area(), !app.on_agent));
-    // the rules: mallee's beside the review (a column either side of it, easier to take), the review's files
-    if shown == rw {
-        hit(app, rx.saturating_sub(1), 0, 2, full.height, Hit::Edge(crate::Edge::Review));
-        if r.rule.get() > 0 { hit(app, rx + r.rule.get(), 0, 1, full.height, Hit::Edge(crate::Edge::Files)); }
-    }
-    paste(frame, Rect::new(0, 0, side, full.height), &mallee);
-    paste(frame, Rect::new(rx, 0, shown, full.height), &review);
-    // a rule at the review's edge
-    for y in (0..full.height).filter(|_| shown > 0) {
-        if let Some(c) = frame.buffer_mut().cell_mut((rx, y)) {
-            c.set_symbol("│").set_style(dim());
-        }
-    }
-    if app.on_agent && let Some(p) = cursor {
-        frame.set_cursor_position(p);
-    }
+    crate::right::draw(app, frame);
 }
 
 /// Something drawn on a screen of its own, `w`×`h`, laid out (and its click targets) from its own
@@ -5305,7 +5262,7 @@ pub(super) fn paste(frame: &mut Frame, area: Rect, from: &ratatui::buffer::Buffe
     }
 }
 
-fn screen(app: &mut App, frame: &mut Frame) {
+pub(super) fn screen(app: &mut App, frame: &mut Frame) {
     if app.left_at.is_some() && !left_open(app, frame.area().width) {
         return crate::sidebar::draw(app, frame);
     }
