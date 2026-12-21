@@ -103,6 +103,20 @@ impl Compose {
         self.replaced = false;
     }
 
+    /// Whether a word about the agent's plan can go now: nothing asked, or the plan's own approval.
+    pub(crate) fn takes_plan(&self, agent: &str) -> bool {
+        let approval = self.open.as_ref().map(|q| q.pane.parent.is_empty() && mallee::plan::approval(agent, &q.question.asks));
+        !self.replaced && !self.sending && self.awaiting_advance.is_none() && approval.unwrap_or(self.state != State::Waiting)
+    }
+
+    /// At the plan's own approval, a line picked opens the words for a comment on it.
+    pub(crate) fn comment_on_plan(&mut self, on: bool) {
+        let agent = self.head.agent.clone();
+        if self.asking() && self.takes_plan(&agent) {
+            self.stage.writing = on;
+        }
+    }
+
     fn reset_stage(&mut self) {
         self.stage = self
             .open
@@ -299,7 +313,13 @@ impl ThreadView {
         if c.editable() && c.input().buf.text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t')) {
             return self.notice("Remove control characters before sending.".into(), cx);
         }
-        let action = if let Some(q) = &c.open {
+        let action = if c.asking() && c.stage.writing && c.takes_plan(&c.head.agent)
+            && !c.words.buf.text.trim().is_empty()
+            && let Some((plan, reply)) = self.plan.comment(&c.words.buf.text)
+        {
+            self.plan.picked = None;
+            Action::Plan(Box::new(plan), reply)
+        } else if let Some(q) = &c.open {
             if !q.question.verified() {
                 return self.notice("Cannot verify this question. Answer it in Terminal.".into(), cx);
             }
@@ -314,11 +334,11 @@ impl ThreadView {
                 return;
             }
             if !text.trim_start().starts_with('/')
-                && let Some((file, line)) = self.plan.comment_target()
+                && let Some((plan, reply)) = self.plan.comment(text)
             {
-                let words = text.clone();
                 self.plan.picked = None;
-                Action::Say(mallee::session::plan_comment(&file, &line, &words))
+                self.compose.draft = Input::default();
+                Action::Plan(Box::new(plan), reply)
             } else {
                 Action::Say(text.clone())
             }
@@ -342,6 +362,22 @@ impl ThreadView {
         Some(outcome)
     }
 
+    /// A word about the agent's plan, sent through its own approval where that is what it asks.
+    /// The outcome arrives as `say`'s does; None while it can take none.
+    pub(crate) fn reply_plan(
+        &mut self,
+        plan: mallee::plan::Plan,
+        reply: mallee::plan::Reply,
+        cx: &mut Context<Self>,
+    ) -> Option<async_channel::Receiver<Result<(), String>>> {
+        if !self.compose.takes_plan(&plan.agent) {
+            return None;
+        }
+        let (tell, outcome) = async_channel::bounded(1);
+        self.dispatch(Action::Plan(Box::new(plan), reply), Some(tell), cx);
+        Some(outcome)
+    }
+
     /// `tell`, when given, hears how the delivery ended, and a failed message is its sender's to keep.
     fn dispatch(&mut self, action: Action, tell: Option<async_channel::Sender<Result<(), String>>>, cx: &mut Context<Self>) {
         if self.compose.replaced || self.compose.sending {
@@ -352,8 +388,20 @@ impl ThreadView {
         let revision = self.compose.revision;
         let answering = matches!(action, Action::Answer(..));
         let mut sent = None;
-        if let Action::Say(text) = &action {
-            let words = gpui::SharedString::from(text.clone());
+        let mut commented = None;
+        let said = match &action {
+            Action::Say(text) => Some(text.clone()),
+            Action::Plan(plan, reply) => {
+                if let mallee::plan::Reply::Comment { line, words } = reply {
+                    commented = Some((line.clone(), words.clone()));
+                }
+                // An approval answered is no message in the thread.
+                (!self.compose.asking()).then(|| plan.words(reply))
+            }
+            _ => None,
+        };
+        if let Some(text) = said {
+            let words = gpui::SharedString::from(text);
             self.compose.pending.push(words.clone());
             sent = Some(words);
             if pane.is_none() {
@@ -416,17 +464,14 @@ impl ThreadView {
                         }
                     }
                     Err(why) => {
-                        if let Some(sent) = sent
-                            && let Some(i) = c.pending.iter().rposition(|text| text == &sent)
-                        {
-                            let raw = c.pending.remove(i).to_string();
-                            let mut text = match mallee::session::plan_said(&raw) {
-                                Some(mallee::session::PlanSaid::Comment { line, words }) => {
-                                    this.plan.repick(&line);
-                                    words.to_owned()
-                                }
-                                _ => raw,
-                            };
+                        let raw = sent
+                            .and_then(|sent| c.pending.iter().rposition(|text| text == &sent))
+                            .map(|i| c.pending.remove(i).to_string());
+                        if let Some((line, _)) = &commented {
+                            this.plan.repick(line);
+                        }
+                        // Words refused by an open question stay in its own field, where they were typed.
+                        if !answering && let Some(mut text) = commented.map(|(_, words)| words).filter(|_| raw.is_some()).or(raw) {
                             if !c.draft.buf.text.is_empty() {
                                 text.push('\n');
                                 text.push_str(&c.draft.buf.text);

@@ -1796,7 +1796,14 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
             "asked" if t.text.trim().is_empty() => {}
             "asked" => {
                 out.push(Line::default());
-                laid("asked", &t.text, width, &mut out, |o| yours(style, &t.text, width, o));
+                // a word about a plan is shown without what mallee told the agent with it
+                let text = match mallee::plan::said(&t.text) {
+                    Some(mallee::plan::Said::Start) => "Start the plan".into(),
+                    Some(mallee::plan::Said::Comment { line, words }) => format!("On the plan, “{line}”:\n{words}"),
+                    Some(mallee::plan::Said::Asked(words)) => words.to_string(),
+                    None => t.text.clone(),
+                };
+                laid("asked", &text, width, &mut out, |o| yours(style, &text, width, o));
                 sent_images = t.text.lines().filter_map(crate::dropped_image).filter_map(|p| p.rsplit('/').next().map(String::from)).collect();
             }
             "said" => {
@@ -4798,9 +4805,9 @@ pub fn side_w(app: &App) -> u16 {
     app.agents_width.unwrap_or(SIDE)
 }
 
-/// Claude's plan for review, while it is not started nor closed: its file, shown in the right sidebar.
-pub fn plan_shown(app: &App) -> Option<String> {
-    app.session.plan().filter(|(n, _)| app.plan_closed != Some(*n)).map(|(_, file)| file)
+/// The agent's plan for review, while it is not started nor closed: shown in the right sidebar.
+pub fn plan_shown(app: &App) -> Option<mallee::plan::Plan> {
+    app.session.plan().filter(|p| app.plan_closed.as_ref() != Some(&p.key()))
 }
 
 /// Whether the right sidebar can show: a conversation (not the home or the dash), room for it.
@@ -4814,21 +4821,20 @@ pub fn side_open(app: &App, width: u16) -> bool {
     side_fits(app, width) && (plan_shown(app).is_some() || app.note_open.is_some() || app.right.unwrap_or(app.session.tabs.len() >= 2))
 }
 
-/// Claude's plan for review beside the thread, as claude's own sidebar has it: the plan, Start under it.
 /// A note beside the thread, as the plan is: its title, version and writer, its text.
 fn note_side(app: &App, frame: &mut Frame, file: &std::path::Path) {
     let (title, said, body) = mallee::notes::shown(file).unwrap_or_else(|| (String::new(), String::new(), format!("{} is gone", file.display())));
-    doc_side(app, frame, &title, &said, &body, None);
+    doc_side(app, frame, vec![], &title, &said, &body, None);
 }
 
-fn plan_side(app: &App, frame: &mut Frame, file: &str) {
+/// The agent's plan for review beside the thread, as claude's own sidebar has it: the plan, Start under it.
+fn plan_side(app: &App, frame: &mut Frame, plan: &mallee::plan::Plan) {
     // ponytail: read and laid out at each draw (a plan is a page or two); kept if one grows long
-    let text = std::fs::read_to_string(file).unwrap_or_else(|_| format!("{file} is gone"));
-    doc_side(app, frame, "plan", "for review", &text, Some(("[ Start ]", Hit::PlanStart, "click a line to comment on it")));
+    doc_side(app, frame, logo(&plan.agent), &format!("{}'s plan", plan.agent), "for review", &plan.text(), Some(("[ Start ]", Hit::PlanStart, "click a line to comment on it")));
 }
 
-/// A document in the right panel: a title, a word after it, its markdown, an action at its foot.
-fn doc_side(app: &App, frame: &mut Frame, title: &str, said: &str, text: &str, act: Option<(&str, Hit, &str)>) {
+/// A document in the right panel: a title (an agent's mark before it), a word after it, its markdown, an action at its foot.
+fn doc_side(app: &App, frame: &mut Frame, mut head: Vec<Span<'static>>, title: &str, said: &str, text: &str, act: Option<(&str, Hit, &str)>) {
     let full = frame.area();
     let side = side_w(app);
     let x0 = full.width - side;
@@ -4837,14 +4843,17 @@ fn doc_side(app: &App, frame: &mut Frame, title: &str, said: &str, text: &str, a
     for y in 2..=bottom {
         put(frame, x0, y, 1, Line::styled("│", branch()));
     }
-    put(frame, x, 2, w.saturating_sub(2), Line::from(vec![Span::styled(cut(title, (w as usize).saturating_sub(4)), Style::new().bold()), Span::styled(format!("  {said}"), dim())]));
+    put(frame, x, 2, w.saturating_sub(2), {
+        head.extend([Span::styled(cut(title, (w as usize).saturating_sub(6)), Style::new().bold()), Span::styled(format!("  {said}"), dim())]);
+        Line::from(head)
+    });
     put(frame, x + w - 1, 2, 1, Line::styled("×", dim()));
     hit(app, x + w - 1, 2, 1, 1, Hit::PlanClose);
     let mut lines = Vec::new();
     said_lines(Content { chat: false, thread: app.layout.thread(), copy: "" }, text, w as usize, &mut lines);
     // the plan's lines, as said, for a click to comment on one; the one commented on lit
     let pick = act.is_some();
-    let said: Vec<String> = if pick { lines.iter().map(|l| mallee::session::plan_quote(text, &l.spans.iter().map(|s| s.content.as_ref()).collect::<String>())).collect() } else { vec![] };
+    let said: Vec<String> = if pick { lines.iter().map(|l| mallee::plan::quote(text, &l.spans.iter().map(|s| s.content.as_ref()).collect::<String>())).collect() } else { vec![] };
     let tall: Vec<usize> = if pick { lines.iter().map(|l| Paragraph::new(l.clone()).wrap(Wrap { trim: false }).line_count(w).max(1)).collect() } else { vec![] };
     if let Some(on) = app.plan_pick().filter(|_| pick) {
         for (l, t) in lines.iter_mut().zip(&said) {
@@ -4889,8 +4898,8 @@ fn sidebar(app: &App, frame: &mut Frame) {
     if let Some(file) = &app.note_open {
         return note_side(app, frame, file);
     }
-    if let Some(file) = plan_shown(app) {
-        return plan_side(app, frame, &file);
+    if let Some(plan) = plan_shown(app) {
+        return plan_side(app, frame, &plan);
     }
     let full = frame.area();
     let side = side_w(app);

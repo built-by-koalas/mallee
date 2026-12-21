@@ -2,6 +2,7 @@
 use mallee::{
     asks::Reply,
     mux::{self, Pane},
+    plan::{self, Plan},
     session::{Msg, Session, Target, resume_recipient},
     sub::{self, Question, State},
     types::ConversationHead,
@@ -57,6 +58,8 @@ pub(crate) fn observe(pane: &Pane) -> Live {
 
 pub(super) enum Action {
     Say(String),
+    /// A word about the agent's plan.
+    Plan(Box<Plan>, plan::Reply),
     Answer(Box<Open>, Reply, Vec<bool>),
     Stop,
 }
@@ -126,6 +129,15 @@ fn resume(s: &mut Session, head: &ConversationHead, pane: &mut Option<Arc<Pane>>
     result
 }
 
+fn say(p: &Pane, saved: &mut Option<Box<Session>>, create: impl FnOnce() -> Box<Session>, words: &str) -> Result<(), String> {
+    if !p.parent.is_empty() || !p.stream.is_empty() {
+        return sub::tell(p, words);
+    }
+    let s = saved.get_or_insert_with(create);
+    s.say(words);
+    finish(s)
+}
+
 pub(super) fn deliver(
     head: &ConversationHead,
     pane: &mut Option<Arc<Pane>>,
@@ -133,7 +145,11 @@ pub(super) fn deliver(
     action: Action,
 ) -> Result<(), String> {
     let Some(bound) = pane.as_ref() else {
-        let Action::Say(words) = action else { return Err("The agent is offline. Nothing was sent.".into()) };
+        let words = match action {
+            Action::Say(words) => words,
+            Action::Plan(plan, reply) => plan.words(&reply),
+            _ => return Err("The agent is offline. Nothing was sent.".into()),
+        };
         let mut s = session(head, None);
         let result = resume(&mut s, head, pane, words);
         if pane.is_some() {
@@ -156,16 +172,12 @@ pub(super) fn deliver(
             }
             saved.get_or_insert_with(create).reply(&q.asks, &reply, None)
         }
+        Action::Plan(plan, reply) => plan::deliver(p, &plan, &reply, |words| say(p, saved, create, words)),
         Action::Say(words) => {
             if sub::observe(p).0 == State::Waiting {
                 return Err("The agent is waiting for an answer. Your message was not sent.".into());
             }
-            if !p.parent.is_empty() || !p.stream.is_empty() {
-                return sub::tell(p, &words);
-            }
-            let s = saved.get_or_insert_with(create);
-            s.say(&words);
-            finish(s)
+            say(p, saved, create, &words)
         }
         Action::Stop => {
             let state = sub::observe(p).0;
