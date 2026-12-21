@@ -67,7 +67,8 @@ fn shell(app: &mut TestAppContext, tree: Option<mallee::places::Worktree>) -> (g
 fn titles(view: &gpui::Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
     view.read_with(cx, |s, cx| {
         let p = s.palette.as_ref().expect("palette open").read(cx);
-        p.shown.iter().map(|&i| p.get(i).title.clone()).collect()
+        // New thread is always last; its own test reads it.
+        p.shown.iter().map(|&i| p.get(i)).filter(|r| r.group != Group::New).map(|r| r.title.clone()).collect()
     })
 }
 
@@ -89,7 +90,7 @@ fn keys_filter_move_open_a_thread_and_close() {
     assert!(cx.debug_bounds("icon-mallee").is_some() && cx.debug_bounds("icon-agy").is_some());
     cx.simulate_input("RELAY");
     assert_eq!(titles(&view, cx), ["relay-tests", "Rotate relay keys"]);
-    cx.simulate_keystrokes("down down up up up");
+    cx.simulate_keystrokes("down down up up down");
     assert_eq!(picked(&view, cx), 1);
     // Typing more keeps the picked row while it still fits.
     cx.simulate_input(" keys");
@@ -329,4 +330,26 @@ fn a_new_name_shows_here_and_on_the_tab_and_clearing_it_brings_the_old_one_back(
     assert!(cx.debug_bounds("tab-Atomic saves").is_some());
     assert!(named(cx, vec![]).contains(&"Make saving atomic".to_owned()));
     assert!(cx.debug_bounds("tab-Make saving atomic").is_some());
+}
+
+#[test]
+fn new_thread_is_always_last_and_says_what_is_typed() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(&mut app, None);
+    let last = |view: &gpui::Entity<Shell>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |s, cx| {
+            let p = s.palette.as_ref().unwrap().read(cx);
+            p.title(p.get(*p.shown.last().unwrap()))
+        })
+    };
+    cx.simulate_keystrokes(crate::PALETTE_KEY);
+    assert_eq!(last(&view, cx), "New thread in mallee");
+    cx.simulate_input("zzz nothing");
+    assert_eq!(titles(&view, cx), Vec::<String>::new());
+    assert_eq!(last(&view, cx), "New thread “zzz nothing” in mallee");
+    cx.simulate_keystrokes("enter");
+    view.read_with(cx, |s, cx| {
+        assert!(s.palette.is_none());
+        assert_eq!(s.new_thread.as_ref().unwrap().read(cx).draft_text(), "zzz nothing");
+    });
 }

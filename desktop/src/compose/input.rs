@@ -1,5 +1,5 @@
 //! GPUI and the Mac text input system use UTF-16, the layout uses bytes and mallee edits characters.
-use super::{Theme, ThreadView};
+use super::{Attaching, Theme, ThreadView};
 use gpui::{
     App, Bounds, ClipboardItem, Context, Div, Entity, FocusHandle, HighlightStyle, InputHandler, KeyDownEvent,
     ListState, MouseButton, Pixels, Point, StyledText, TextLayout, UTF16Selection, Window, canvas, div, fill, point, prelude::*,
@@ -54,13 +54,28 @@ impl Input {
         chars(&self.buf.text, range.start)..chars(&self.buf.text, range.end)
     }
 
-    pub(super) fn replace(&mut self, range: Option<Range<usize>>, words: &str) -> usize {
+    pub(crate) fn replace(&mut self, range: Option<Range<usize>>, words: &str) -> usize {
         let r = range.map(|r| self.char_range(r)).or(self.marked.take()).unwrap_or_else(|| self.selection());
         let bytes = self.bytes(r.clone());
         self.buf.text.replace_range(bytes, words);
         self.buf.at = r.start + words.chars().count();
         self.anchor = self.buf.at;
         r.start
+    }
+
+    /// Words put before the rest, the caret and what is composed staying where they are in it.
+    pub(super) fn prepend(&mut self, words: &str) {
+        let n = words.chars().count();
+        self.buf.text.insert_str(0, words);
+        (self.buf.at, self.anchor) = (self.buf.at + n, self.anchor + n);
+        self.marked = self.marked.take().map(|r| r.start + n..r.end + n);
+    }
+
+    /// Characters taken out, the caret where they began.
+    pub(crate) fn remove(&mut self, range: Range<usize>) {
+        let bytes = self.bytes(range.clone());
+        self.buf.text.replace_range(bytes, "");
+        (self.buf.at, self.anchor, self.marked) = (range.start, range.start, None);
     }
 
     fn at_point(&self, pos: Point<Pixels>) -> Option<usize> {
@@ -177,7 +192,14 @@ impl ThreadView {
         if self.compose.editable() && self.compose.input().marked.is_some() {
             return;
         }
-        if !m.platform && !m.shift && !m.control && !m.alt && stroke.key == "escape" {
+        if self.compose.editable() && !self.compose.asking() && self.attach_key(event, cx) {
+            return cx.stop_propagation();
+        }
+        if !m.platform && !m.shift && !m.control && m.alt && stroke.key == "enter" {
+            if !event.is_held {
+                self.queue_draft(cx);
+            }
+        } else if !m.platform && !m.shift && !m.control && !m.alt && stroke.key == "escape" {
             if !event.is_held {
                 self.escape(cx);
             }
@@ -245,6 +267,9 @@ impl Field for ThreadView {
             input.reveal.set(true);
         }
         self.update_tail(at_end, cx);
+        if !self.compose.asking() {
+            self.attach_edited(cx);
+        }
     }
 }
 
