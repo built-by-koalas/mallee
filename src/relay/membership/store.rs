@@ -34,10 +34,15 @@ fn sql(e: rusqlite::Error) -> String {
 }
 
 /// Immediately freeze affected threads and sever any device that lost eligibility or its last route.
-pub(in crate::relay) fn prune(db: &Connection, actor: &str, actor_device: &str) -> rusqlite::Result<()> {
-    let severed: Vec<(String, String, String, String)> = {
+pub(in crate::relay) fn prune(
+    db: &Connection,
+    trigger_org: Option<&str>,
+    actor: &str,
+    actor_device: &str,
+) -> rusqlite::Result<()> {
+    let severed: Vec<(String, String, String, String, String)> = {
         let mut stmt = db.prepare(
-            "SELECT tm.org, tm.thread, a.name, tm.device
+            "SELECT tm.org, tm.thread, tm.account, a.name, tm.device
              FROM thread_members tm
              JOIN accounts a ON a.id=tm.account
              WHERE NOT EXISTS(
@@ -46,7 +51,7 @@ pub(in crate::relay) fn prune(db: &Connection, actor: &str, actor_device: &str) 
              )
              ORDER BY tm.org, tm.thread, a.name, tm.device",
         )?;
-        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?
     };
     db.execute(
@@ -82,8 +87,20 @@ pub(in crate::relay) fn prune(db: &Connection, actor: &str, actor_device: &str) 
          )",
         [],
     )?;
-    for (org, thread, account, device) in severed {
-        org::audit(db, &org, actor, actor_device, &org::Action::MembershipSevered { thread, account, device })?;
+    for (org, thread, account_id, account_name, device) in severed {
+        let same_context = match trigger_org {
+            Some(t) => t == org,
+            None => account_id == actor,
+        };
+        let (audit_actor, audit_device) =
+            if same_context { (actor, actor_device) } else { (account_id.as_str(), device.as_str()) };
+        org::audit(
+            db,
+            &org,
+            audit_actor,
+            audit_device,
+            &org::Action::MembershipSevered { thread, account: account_name, device: device.clone() },
+        )?;
     }
     Ok(())
 }
@@ -285,7 +302,7 @@ pub(in crate::relay) fn handle(
                 return Ok(Reply::Invalid);
             }
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql)?;
-            prune(&tx, &actor_account, &actor_device).map_err(sql)?;
+            prune(&tx, Some(&org), &actor_account, &actor_device).map_err(sql)?;
             let Some(me) = caller_device(&tx, origin, &org, &thread, binding)? else {
                 return Ok(Reply::Forbidden);
             };
@@ -294,13 +311,23 @@ pub(in crate::relay) fn handle(
             }
             let chain = history(&tx, origin, &org, &thread)?;
             let i = &invite.invite;
+            let pending_other = tx
+                .query_row(
+                    "SELECT count(*) FROM thread_invites
+                     WHERE org=?1 AND thread=?2 AND until>unixepoch()
+                       AND NOT (target_account=?3 AND target_device=?4)",
+                    params![org, thread, i.target.account, i.target.signing],
+                    |r| r.get::<_, u32>(0),
+                )
+                .map_err(sql)? as usize;
             if !invite.valid(origin, &org, &thread)
                 || i.issuer != me
                 || i.previous != chain.head()
                 || i.epoch != chain.epoch()
                 || i.expires <= now
                 || i.expires > now + INVITE_TTL + SKEW
-                || chain.members.len() >= MAX_MEMBERS
+                || chain.members.len() + pending_other >= MAX_MEMBERS
+                || pending_other >= MAX_JOINS
                 || chain.members.contains_key(&(i.target.account.clone(), i.target.signing.clone()))
             {
                 return Ok(Reply::Forbidden);
@@ -444,7 +471,7 @@ pub(in crate::relay) fn handle(
                 return Ok(Reply::Forbidden);
             }
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql)?;
-            prune(&tx, &actor_account, &actor_device).map_err(sql)?;
+            prune(&tx, Some(&org), &actor_account, &actor_device).map_err(sql)?;
             let Some(me) = caller_device(&tx, origin, &org, &thread, binding)? else {
                 return Ok(Reply::Forbidden);
             };
@@ -503,7 +530,7 @@ pub(in crate::relay) fn handle(
                 return Ok(Reply::Invalid);
             }
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql)?;
-            prune(&tx, &actor_account, &actor_device).map_err(sql)?;
+            prune(&tx, Some(&org), &actor_account, &actor_device).map_err(sql)?;
             let Some(me) = caller_device(&tx, origin, &org, &thread, binding)? else {
                 return Ok(Reply::Forbidden);
             };
@@ -587,7 +614,7 @@ pub(in crate::relay) fn handle(
                 return Ok(Reply::Invalid);
             }
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql)?;
-            prune(&tx, &actor_account, &actor_device).map_err(sql)?;
+            prune(&tx, Some(&org), &actor_account, &actor_device).map_err(sql)?;
             let Some(me) = caller_device(&tx, origin, &org, &thread, binding)? else {
                 return Ok(Reply::Forbidden);
             };

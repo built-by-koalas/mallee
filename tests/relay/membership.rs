@@ -651,3 +651,33 @@ fn confirm_refuses_if_audience_advanced_after_last_inspection() {
     sync(&s.ada, &s);
     assert_eq!(read(&s.ada)[0]["id"], "held");
 }
+
+#[test]
+fn global_prune_never_leaks_triggering_actor_across_organizations() {
+    let s = Server::new();
+    let bo = s.register("bo");
+    let cam = Server::signup(s.path(), "cam");
+    cam.changed(s.path(), "other", json!({"action":"create"}));
+    cam.changed(s.path(), "other", json!({"action":"thread_create","thread":"priv"}));
+    cam.membership_init(s.path(), "other", "priv");
+    cam.changed(s.path(), "other", json!({"action":"invite","account":"bo"}));
+    bo.changed(s.path(), "other", json!({"action":"accept"}));
+    cam.changed(s.path(), "other", json!({"action":"approve","account":"bo","device":bo.session.device().unwrap()}));
+    cam.changed(s.path(), "other", json!({"action":"thread_share","thread":"priv","kind":"account","target":"bo"}));
+    cam.membership_add(s.path(), "other", "priv", "bo", &bo);
+    // Bo's device expires; ada (not in `other`) triggers global prune by unsharing bo in `lab`.
+    s.db()
+        .execute("UPDATE device_keys SET expires=unixepoch() WHERE signing=?1", [bo.session.device().unwrap()])
+        .unwrap();
+    s.ada.changed(s.path(), "lab", json!({"action":"thread_unshare","thread":"l","kind":"account","target":"bo"}));
+    // `other`'s audit must record bo's severance attributed to bo's own expired device, NEVER leaking ada!
+    let other_audit = cam.pipe(s.path()).manage("other", json!({"action":"audit"}));
+    let items = other_audit["items"].as_array().unwrap();
+    let severed = items
+        .iter()
+        .find(|row| row["change"]["action"] == "membership_severed")
+        .expect("missing membership_severed in other");
+    assert_eq!(severed["actor"], "bo");
+    assert_eq!(severed["device"], bo.session.device().unwrap());
+    assert!(items.iter().all(|row| row["actor"] != "ada"));
+}

@@ -303,9 +303,9 @@ including during replay.
 After `thread create <org> <thread>`, the creator anchors signed membership with
 `mallee relay membership init <org> <thread>` (epoch 1) before any read or write. On upgraded
 schema 4–5 threads, the creator is restored from `org audit` (falling back to an organization owner
-if no `thread_create` audit row exists). Every append carries its membership `epoch`. Each epoch
-carries a signed device roster (capped at 64 devices to stay within the 96 KiB frame limit),
-predecessor digest, SHA-256 key commitment and one HPKE-wrapped 32-byte key per member device.
+if no `thread_create` audit row exists). Every append carries its membership `epoch`. Each epoch carries a signed device roster (capped at 64 devices and 16 joins per rotation to stay
+within the 96 KiB frame limit), predecessor digest, SHA-256 key commitment and one HPKE-wrapped
+32-byte key per member device.
 Clients verify the chain, pin `(log, epoch, head)` locally against rollback or divergence,
 and unwrap their own epoch key in memory without writing plaintext thread keys to disk.
 
@@ -316,7 +316,7 @@ and unwrap their own epoch key in memory without writing plaintext thread keys t
 | `membership invite <org> <thread> <account> <fingerprint>` | As a current participant, verify `<fingerprint>` independently and sign a single-use 15-minute invitation bound to this thread and head. |
 | `membership accept <org> <thread> <issuer-fingerprint>` | On the invited device, verify the issuer's full fingerprint, prove X25519 key possession and sign an acceptance. |
 | `membership rotate <org> <thread>` | As a surviving participant, advance the epoch with a fresh random 32-byte key wrapped to all surviving verified members and newly accepted devices. |
-| `membership confirm <org> <thread>` | After inspecting a changed audience with `membership list`, confirm held drafts in the local outbox so `sync` can publish them at the inspected epoch. |
+| `membership confirm <org> <thread>` | After inspecting a changed audience with `membership list`, confirm held drafts in the local outbox at the current pinned epoch (refusing if the audience advanced since your last `sync` or `membership list`). |
 
 Losing the last effective grant (`thread unshare`, `group remove`, `org remove`), withdrawing
 device approval (`org unapprove`), or retiring or replacing a key (`roster retire`, `roster replace`)

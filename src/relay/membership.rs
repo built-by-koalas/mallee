@@ -13,6 +13,7 @@ pub(super) use store::{Command, denied, handle, prune};
 const SKEW: i64 = 300;
 const INVITE_TTL: i64 = 15 * 60;
 pub(super) const MAX_MEMBERS: usize = 64;
+pub(super) const MAX_JOINS: usize = 16;
 const THREAD_CHANGE: &str = "mallee-thread-membership-v1";
 const THREAD_ENTRY: &str = "mallee-thread-entry-v1";
 const THREAD_INVITE: &str = "mallee-thread-invite-v1";
@@ -324,7 +325,10 @@ impl ThreadHistory {
                 self.creator = Some(creator.clone());
             }
             Action::Rotate { joins } => {
-                if self.heads.is_empty() || !self.members.values().any(|m| m.signing == c.signer) {
+                if self.heads.is_empty()
+                    || joins.len() > MAX_JOINS
+                    || !self.members.values().any(|m| m.signing == c.signer)
+                {
                     return Err(INVALID);
                 }
                 // Signer must remain in the rotated roster.
@@ -575,14 +579,34 @@ mod tests {
         );
         assert!(h.apply(&origin, "lab", "w", &no_issuer_rot, 1006).is_err());
 
-        // Member cap rejects > MAX_MEMBERS, while MAX_MEMBERS serialized fits well within MAX_FRAME (96 KiB).
-        let mut too_many = Vec::with_capacity(MAX_MEMBERS + 1);
-        for i in 0..=MAX_MEMBERS {
-            let (d, _, _) = mk_device(&origin, &format!("{:032x}", i + 1), (i as u8) + 10);
-            too_many.push(d);
+        // Member + join caps: MAX_MEMBERS (64) with MAX_JOINS (16) serialized fits well within MAX_FRAME (96 KiB),
+        // while > MAX_MEMBERS or > MAX_JOINS is rejected.
+        let mut all_devs = Vec::with_capacity(MAX_MEMBERS + 1);
+        all_devs.push((ada.clone(), ada_sk.clone()));
+        for i in 1..=MAX_MEMBERS {
+            let (d, sk, _) = mk_device(&origin, &format!("{:032x}", i + 10), (i as u8) + 20);
+            all_devs.push((d, sk));
         }
-        too_many.sort_by(|a, b| (&a.account, &a.signing).cmp(&(&b.account, &b.signing)));
-        let (c_cap, env_cap) = seal_for(&origin, "lab", "w", h.head(), 3, &too_many[..MAX_MEMBERS], &k3).unwrap();
+        let mut max_joins = Vec::with_capacity(MAX_JOINS + 1);
+        for (d, sk) in &all_devs[1..=MAX_JOINS + 1] {
+            let inv = SignedInvite::sign(
+                Invite {
+                    origin: origin.clone(),
+                    org: "lab".into(),
+                    thread: "w".into(),
+                    previous: h.head().into(),
+                    epoch: 2,
+                    issuer: ada.clone(),
+                    target: d.clone(),
+                    expires: 1900,
+                },
+                &ada_sk,
+            );
+            max_joins.push(SignedAcceptance::sign(inv, 1006, sk));
+        }
+        let mut at_cap_members: Vec<_> = all_devs[..MAX_MEMBERS].iter().map(|(d, _)| d.clone()).collect();
+        at_cap_members.sort_by(|a, b| (&a.account, &a.signing).cmp(&(&b.account, &b.signing)));
+        let (c_cap, env_cap) = seal_for(&origin, "lab", "w", h.head(), 3, &at_cap_members, &k3).unwrap();
         let at_cap = Entry::signed(
             Change {
                 origin: origin.clone(),
@@ -592,14 +616,33 @@ mod tests {
                 epoch: 3,
                 signer: ada.signing.clone(),
                 at: 1006,
-                action: Action::Rotate { joins: vec![] },
-                members: too_many[..MAX_MEMBERS].to_vec(),
+                action: Action::Rotate { joins: max_joins[..MAX_JOINS].to_vec() },
+                members: at_cap_members.clone(),
+                key_commit: c_cap.clone(),
+                envelopes: env_cap.clone(),
+            },
+            &ada_sk,
+        );
+        assert!(serde_json::to_vec(&at_cap).unwrap().len() < 72 * 1024);
+        let over_joins = Entry::signed(
+            Change {
+                origin: origin.clone(),
+                org: "lab".into(),
+                thread: "w".into(),
+                previous: h.head().into(),
+                epoch: 3,
+                signer: ada.signing.clone(),
+                at: 1006,
+                action: Action::Rotate { joins: max_joins },
+                members: at_cap_members,
                 key_commit: c_cap,
                 envelopes: env_cap,
             },
             &ada_sk,
         );
-        assert!(serde_json::to_vec(&at_cap).unwrap().len() < 48 * 1024);
+        assert!(h.apply(&origin, "lab", "w", &over_joins, 1006).is_err());
+        let mut too_many: Vec<_> = all_devs.iter().map(|(d, _)| d.clone()).collect();
+        too_many.sort_by(|a, b| (&a.account, &a.signing).cmp(&(&b.account, &b.signing)));
         let (c_over, env_over) = seal_for(&origin, "lab", "w", h.head(), 3, &too_many, &k3).unwrap();
         let over_cap = Entry::signed(
             Change {

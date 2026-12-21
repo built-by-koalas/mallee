@@ -426,7 +426,7 @@ fn change(
                 [org, group, account],
             )?;
             if n > 0 {
-                super::membership::prune(db, actor, actor_device)?;
+                super::membership::prune(db, Some(org), actor, actor_device)?;
             }
             Ok(n)
         }
@@ -449,7 +449,7 @@ fn change(
                 [org, thread, target],
             )?;
             if n > 0 {
-                super::membership::prune(db, actor, actor_device)?;
+                super::membership::prune(db, Some(org), actor, actor_device)?;
             }
             Ok(n)
         }
@@ -457,7 +457,7 @@ fn change(
             let n =
                 db.execute("DELETE FROM group_grants WHERE org=?1 AND thread=?2 AND team=?3", [org, thread, target])?;
             if n > 0 {
-                super::membership::prune(db, actor, actor_device)?;
+                super::membership::prune(db, Some(org), actor, actor_device)?;
             }
             Ok(n)
         }
@@ -501,7 +501,7 @@ fn change(
                 Action::Remove { .. } => {
                     let n = db.execute("DELETE FROM members WHERE org=?1 AND account=?2", [org, &id])?;
                     if n > 0 {
-                        super::membership::prune(db, actor, actor_device)?;
+                        super::membership::prune(db, Some(org), actor, actor_device)?;
                     }
                     Ok(n)
                 }
@@ -528,7 +528,7 @@ fn change(
                         params![org, id, device, current != Role::Owner, id == actor, OWNER_RECOVERY_SECONDS],
                     )?;
                     if n > 0 {
-                        super::membership::prune(db, actor, actor_device)?;
+                        super::membership::prune(db, Some(org), actor, actor_device)?;
                     }
                     Ok(n)
                 }
