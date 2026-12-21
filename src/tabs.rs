@@ -386,7 +386,7 @@ impl App {
         self.sync_review_tab();
         match c {
             'X' => self.close_tab(self.tabs.strip.active),
-            'P' | 'N' if !self.only_thread() => self.select_tab(self.tabs.strip.step(if c == 'N' { 1 } else { -1 })),
+            'p' | 'n' => self.select_tab(self.tabs.strip.step(if c == 'n' { 1 } else { -1 })),
             'g' => {
                 self.left_at = None;
                 self.put_away_review();
@@ -490,7 +490,7 @@ impl App {
         frame.render_widget(ratatui::widgets::Block::bordered().border_type(ratatui::widgets::BorderType::Rounded).border_style(DIM), rect);
         let inner = rect.width - 4;
         let x = rect.x + 2;
-        let keys = format!("{}/{} step", self.keys.shown("prefix P"), self.keys.panes.shown('N'));
+        let keys = format!("{}/{} step", self.keys.shown("prefix n"), self.keys.panes.shown('p'));
         view::put(frame, x, rect.y + 1, inner, Line::from(vec![Span::styled(format!("{} tab{}   ", rows.len(), if rows.len() == 1 { "" } else { "s" }), DIM.bold()), Span::styled(keys, DIM)]));
         let start = (pick + 1).saturating_sub(shown);
         for (i, (mut left, name, right)) in rows.into_iter().enumerate().skip(start).take(shown) {

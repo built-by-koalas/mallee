@@ -402,7 +402,7 @@ def tabs():
         choose(path, path)
         s.wait("≡ " + path.rsplit("/", 1)[-1])
     choose("design search", "Design · search-page"); s.wait("◫ search-page")
-    s.keys("C-q", "P", "C-q", "P", "C-q", "P"); s.wait("≡ products.js ×"); s.shot("tabs")
+    s.keys("C-q", "p", "C-q", "p", "C-q", "p"); s.wait("≡ products.js ×"); s.shot("tabs")
     s.keys("C-q", "Enter"); s.wait("x close tab"); s.shot("tabs-list")
     s.keys("Up", "Up", "Enter"); s.wait(" · diff ×", gone="x close tab"); s.shot("tabs-diff")
     s.keys("q"); s.wait("Both tests pass")

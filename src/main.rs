@@ -4770,7 +4770,9 @@ impl App {
         let dir = self.checkout().to_string_lossy().into_owned();
         match key {
             Char(c @ ('b' | 'e' | 'f' | 'w')) => self.leader_key(c),
-            Char(c @ ('g' | 'P' | 'N' | 'X')) => self.document_key(c),
+            Char(c @ ('g' | 'X')) => self.document_key(c),
+            // the thread's tabs; with only the thread, the host's tabs as before
+            Char(c @ ('n' | 'p')) if !self.only_thread() => self.document_key(c),
             Enter => self.open_tab_list(),
             Char(':') => self.open_palette(),
             Char('c') if std::env::var_os("TMUX").is_none() => self.terminal(None),

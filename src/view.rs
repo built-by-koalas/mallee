@@ -4553,7 +4553,7 @@ pub(super) fn workspace_popup(app: &App, frame: &mut Frame) {
     let pane_title;
     let (title, width, height) = if app.prefix {
         pane_title = format!(" Tabs and panes · {} ", sidebar_prefix(app));
-        (pane_title.as_str(), 46, 13)
+        (pane_title.as_str(), 46, 12)
     } else if let Some(menu) = &app.jobs {
         (" Jobs · this checkout ", 66, 8 + menu.rows.len().min(6) as u16)
     } else {
@@ -4577,7 +4577,6 @@ pub(super) fn workspace_popup(app: &App, frame: &mut Frame) {
             [('l', "Last tab"), ('v', "Agent terminal")],
             [(',', "Rename tab"), ('[', "Read thread")],
             [(':', "Commands"), ('w', "Worktrees")],
-            [('P', "Prev thread tab"), ('N', "Next thread tab")],
             [('g', "Browse files"), ('X', "Close thread tab")],
         ];
         for (i, pair) in pairs.iter().take((h - 2) as usize).enumerate() {

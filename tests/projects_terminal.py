@@ -1400,7 +1400,7 @@ def document_tabs(root: Path):
     t.keys("Enter")
     t.expect("≡ fruit ×")
     t.expect("pears", absent="apples")
-    t.keys("C-b", "P")
+    t.keys("C-b", "p")
     t.expect("draft for later", absent="pears")
     t.keys("C-r")
     t.expect("READ NEXT")
@@ -1418,11 +1418,11 @@ def document_tabs(root: Path):
     t.expect("apples")
     t.click("≡ fruit")
     t.expect("pears", absent="apples")
-    t.keys("C-b", "N")
+    t.keys("C-b", "n")
     t.expect("apples")
     t.click("×")
     t.expect("≡ fruit ×", absent=" · diff")
-    t.keys("C-b", "P", "C-b", "x")
+    t.keys("C-b", "p", "C-b", "x")
     row = t.expect("draft for later").splitlines()[0]
     assert "×" not in row and "fruit" in row, row
     hover = f"\033[<35;{row.index('fruit') + 1};1M"
@@ -1446,7 +1446,8 @@ def document_tabs(root: Path):
     t.expect("READ NEXT")
     assert "draft for later" in t.expect("READ NEXT")
     t.keys("Escape")
-    t.expect("draft for later", absent="READ NEXT")
+    # the review slid away: the tabs back where a click finds them
+    t.expect("garden ▾", absent="READ NEXT")
     t.click("phone")
     t.expect("mallee design open phone")
     t.paste("do not add this")
