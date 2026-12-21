@@ -571,11 +571,15 @@ impl App {
     }
 
     pub(super) fn left_key(&mut self, key: KeyEvent) {
-        let rows = self.left_rows();
-        let Some(at) = rows.iter().position(|r| Some(&r.item) == self.left_at.as_ref()) else {
+        let mut rows = self.left_rows();
+        let mut at = rows.iter().position(|r| Some(&r.item) == self.left_at.as_ref());
+        if at.is_none() {
+            // The cursor's row went away (archived, say): land on the selected row and still take the key.
             self.focus_left();
-            return;
-        };
+            rows = self.left_rows();
+            at = rows.iter().position(|r| Some(&r.item) == self.left_at.as_ref());
+        }
+        let Some(at) = at else { return };
         let row = &rows[at];
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let plain = key.modifiers.is_empty();
