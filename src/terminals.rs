@@ -317,11 +317,14 @@ impl App {
                 };
                 if let Some(a) = agent_of(&job) { head.extend([view::agent_mark(a), Span::raw(" ")]); }
                 head.extend([Span::styled(job.run.name.clone(), view::HOME_TEXT), Span::styled(" · job · ", DIM), state(&job.status)]);
-                if let Some(p) = self.tabs.ports.get(id).filter(|_| job.status.live()) {
+                let lines = self.read_screen(&job.pane, || mallee::jobs::preview(&job)).to_vec();
+                stop = job.status.live();
+                // the port it serves on now: the last it said, read again as its screen is
+                if stop && let Some(p) = mallee::jobs::port_in(&lines.join("\n")) { self.tabs.ports.insert(id.clone(), p); }
+                if let Some(p) = self.tabs.ports.get(id).filter(|_| stop) {
                     head.push(Span::styled(format!(" · :{p} → {HERE} localhost:{p}"), DIM));
                 }
-                stop = job.status.live();
-                self.read_screen(&job.pane, || mallee::jobs::preview(&job)).to_vec()
+                lines
             }
             Tab::Preview(url) => {
                 head.extend([Span::styled("Preview", view::HOME_TEXT), Span::styled(format!(" · {url}"), DIM)]);

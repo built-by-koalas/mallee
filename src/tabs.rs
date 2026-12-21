@@ -186,23 +186,12 @@ impl Label {
     }
 }
 
-// A job has no port field. Only take an explicit local address from its visible output.
-fn port(text: &str) -> Option<u16> {
-    text.split_whitespace().find_map(|word| {
-        let word = word.trim_start_matches('(');
-        let address = word.split_once("://").map_or(word, |(_, s)| s.split('/').next().unwrap_or(s));
-        let (host, number) = address.rsplit_once(':')?;
-        if !matches!(host, "localhost" | "127.0.0.1" | "0.0.0.0" | "[::1]" | "") { return None; }
-        number.trim_end_matches(['/', '.', ',', ')']).parse::<u16>().ok().filter(|p| *p != 0)
-    })
-}
-
 impl Tabs {
     pub(super) fn update_jobs(&mut self, mut jobs: Vec<Job>) -> Vec<Job> {
-        // a live job's port from what it printed, until it prints one; a job that ended has none
+        // a live job's port: the last local address it printed; a job that ended has none
         self.ports.retain(|id, _| jobs.iter().any(|j| j.run.id == *id && j.status.live()));
         for j in jobs.iter().filter(|j| j.status.live()) {
-            if !self.ports.contains_key(&j.run.id) && let Ok(text) = mallee::jobs::preview(j) && let Some(p) = port(&text) {
+            if let Ok(text) = mallee::jobs::preview(j) && let Some(p) = mallee::jobs::port_in(&text) {
                 self.ports.insert(j.run.id.clone(), p);
             }
         }
@@ -871,15 +860,12 @@ mod tests {
     }
 
     #[test]
-    fn jobs_show_state_and_only_a_local_port() {
+    fn jobs_show_their_state() {
         assert_eq!(job_status(&Status::Running), Span::styled("●", view::home_key()));
         assert_eq!(job_status(&Status::Ready), Span::raw("●").green());
         assert_eq!(job_status(&Status::Exited(0)), Span::raw("✓").green());
         assert_eq!(job_status(&Status::Exited(2)), Span::raw("✕ exit 2").red());
         assert_eq!(job_status(&Status::Signal("TERM".into())).content, "✕ stopped TERM");
-        assert_eq!(port("Local: http://localhost:5173/"), Some(5173));
-        assert_eq!(port("listening on :3000"), Some(3000));
-        assert_eq!(port("10:00 https://example.com:443 localhost:0 localhost:70000"), None);
     }
 
     #[test]

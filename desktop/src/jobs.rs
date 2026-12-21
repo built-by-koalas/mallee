@@ -42,25 +42,6 @@ impl JobInfo {
     }
 }
 
-// Never use arbitrary job output as a URL or ssh destination. The last one advertised is the current one:
-// a URL, or an address on a line that says it listens, so `ECONNREFUSED 127.0.0.1:8080` is not one.
-fn port_in(output: &str) -> Option<u16> {
-    let says = |line: &str| {
-        let line = line.to_lowercase();
-        ["listen", "ready", "running", "serving", "started", "local:"].iter().any(|w| line.contains(w))
-    };
-    output
-        .lines()
-        .flat_map(|line| line.split_whitespace().filter(move |w| w.contains("://") || says(line)))
-        .filter_map(|word| {
-            let url = word.strip_prefix("http://").or_else(|| word.strip_prefix("https://")).unwrap_or(word);
-            let (host, number) = url.split('/').next()?.rsplit_once(':')?;
-            let port = number.parse::<u16>().ok().filter(|&p| p != 0)?;
-            matches!(host, "localhost" | "127.0.0.1" | "0.0.0.0" | "[::1]" | "[::]").then_some(port)
-        })
-        .next_back()
-}
-
 fn list(here: &Checkout, previous: &[JobInfo]) -> Result<Vec<JobInfo>, String> {
     let jobs: Vec<Job> = if here.machine.is_some() {
         let json = here.remote("mallee", &["jobs", "--json"])?;
@@ -81,7 +62,7 @@ fn list(here: &Checkout, previous: &[JobInfo]) -> Result<Vec<JobInfo>, String> {
                 } else {
                     jobs::preview(&job)
                 };
-                port = preview.ok().and_then(|s| port_in(&s)).or_else(|| {
+                port = preview.ok().and_then(|s| jobs::port_in(&s)).or_else(|| {
                     previous.iter().find(|j| j.job.run == job.run).and_then(|j| j.port)
                 });
             }
@@ -236,19 +217,5 @@ mod tests {
         assert_eq!(info(Status::Exited(0)).color(&t), t.t3);
         assert_eq!(info(Status::Ready).color(&t), t.tint);
         assert_eq!(info(Status::Exited(2)).color(&t), t.fail);
-    }
-
-    #[test]
-    fn ports_come_only_from_local_addresses() {
-        assert_eq!(port_in("Local: http://localhost:5173/"), Some(5173));
-        assert_eq!(port_in("ready on [::1]:8080"), Some(8080));
-        assert_eq!(port_in("Local: http://localhost:5173/\nrestarted\nLocal: http://localhost:5174/"), Some(5174));
-        assert_eq!(port_in("Local: http://localhost:5173/\nError: connect ECONNREFUSED 127.0.0.1:8080\npostgres at localhost:5432"), Some(5173));
-        assert_eq!(
-            port_in(
-                "http://other:8000/localhost:9999 127.0.0.1:0 localhost:65536 evil.localhost:88 localhost:4555@host"
-            ),
-            None
-        );
     }
 }
