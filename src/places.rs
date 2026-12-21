@@ -70,6 +70,9 @@ pub struct Window {
     pub index: u64,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub pane: String,
+    /// Parent pane on this machine, even when the sub has its own checkout.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
     /// A locally owned pane may run its agent over SSH.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub machine: String,

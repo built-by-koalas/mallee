@@ -16,6 +16,7 @@ mod nav;
 mod popups;
 mod projects;
 mod review;
+pub mod sidebar;
 mod tui;
 mod update;
 mod view;
