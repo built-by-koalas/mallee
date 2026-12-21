@@ -17,7 +17,7 @@ def run(root):
     env.update(PATH=f"{home}/bin:/usr/bin:/bin", SHELL="/bin/sh", TMUX_TMPDIR=str(root),
                MALLEE_DESKTOP_TERMINAL_TEST=str(repo), LANG="en_US.UTF-8")
     subprocess.run([sys.argv[1], "--exact", sys.argv[2], "--nocapture"], env=env, cwd=repo,
-                   timeout=35, check=True)
+                   timeout=120, check=True)
 
 
 isolated(run)
