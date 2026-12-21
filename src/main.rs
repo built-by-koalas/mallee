@@ -665,6 +665,8 @@ struct Question {
     offset: std::cell::Cell<usize>,
     overflow: std::cell::Cell<usize>,
     offscreen: std::cell::Cell<bool>,
+    /// room for a blank row between its choices, as its height was measured with
+    airy: std::cell::Cell<bool>,
     missing_since: Option<Instant>,
     follow: std::cell::Cell<bool>,
     sending: bool,

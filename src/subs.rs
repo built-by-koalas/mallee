@@ -1,6 +1,6 @@
 //! A thread's subs, drawn in the thread: each in one place, where the agent started it, changing there.
 
-use crate::view::{self, FOLD, KEYED, OPENED, SINCE, SPINNING};
+use crate::view::{self, ASKS, FOLD, KEYED, OPENED, SINCE, SPINNING};
 use crate::{App, Turn, mux, sub};
 use mallee::places::host_label;
 use mallee::transcript::{self, SubStanding};
@@ -11,7 +11,6 @@ use ratatui::text::{Line, Span};
 const FOLDED: usize = 3;
 /// The narrowest thread two replies are read side by side in.
 const BESIDE: usize = 90;
-const ASKS: Color = Color::from_u32(0x2b1f10);
 
 /// How a sub stands now, as its line says it.
 #[derive(Clone, Debug, PartialEq)]
@@ -303,6 +302,7 @@ fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
     let asked = question.map_or_else(|| crate::types::Asks { text: text.into(), ..Default::default() }, |q| q.asks.clone());
     let pick = picked.unwrap_or(asked.selected.max(1) as usize);
     let form = crate::Question { pick: Some(pick - 1), ..Default::default() };
+    form.airy.set(asked.options.len() <= 5);
     for (line, hit) in view::question_body(&form, &asked, None, inner as u16, crate::tui::Notes::All, usize::MAX) {
         let key = match (hit, pane, quick) { (Some(crate::Hit::Answer(n)), Some(p), Some(_)) => Some(format!("pick|{}|{n}", p.id)), _ => None };
         rows.push((line, key));

@@ -117,7 +117,8 @@ pub(super) fn actions(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, item
         if at + width > x + w { continue; }
         let style = match action {
             Hit::Stop => Style::new().fg(Color::Yellow),
-            Hit::Send | Hit::Terminal | Hit::Submit | Hit::PlanStart => Style::new().fg(accent()).bold(),
+            Hit::Submit => Style::new().fg(Color::Black).bg(accent()).bold(),
+            Hit::Send | Hit::Terminal | Hit::PlanStart => Style::new().fg(accent()).bold(),
             _ => grey(),
         };
         put(frame, at, y, width, Line::styled(text, style));
@@ -209,6 +210,20 @@ fn diff_row(l: &str) -> Option<(usize, char)> {
     (rest.is_empty() || rest.starts_with("  ") || rest.starts_with(" +") || rest.starts_with(" -")).then(|| (at + 2 + if sign == ' ' { 0 } else { 1 } + rest.get(2 + usize::from(sign != ' ')..).map_or(0, |r| r.len() - r.trim_start().len()), sign))
 }
 
+/// The ground a question is asked on, and the choice in hand on it.
+pub(super) const ASKS: Color = Color::from_u32(0x2b1f10);
+const PICKED: Color = Color::from_u32(0x12302c);
+const RECOMMENDED: &str = "  recommended";
+
+/// An option as it reads, and whether its agent recommends it: only where its words say so.
+fn recommended(option: &str) -> (&str, bool) {
+    let at = option.len().saturating_sub("(recommended)".len());
+    match option.get(at..) {
+        Some(end) if end.eq_ignore_ascii_case("(recommended)") => (option[..at].trim_end(), true),
+        _ => (option, false),
+    }
+}
+
 /// The approval text, answers and click targets must wrap identically when measuring and drawing.
 pub(super) fn question_body(q: &crate::Question, a: &crate::types::Asks, own: Option<String>, w: u16, notes: crate::tui::Notes, room: usize) -> Vec<(Line<'static>, Option<Hit>)> {
     let mut rows = Vec::new();
@@ -241,18 +256,31 @@ pub(super) fn question_body(q: &crate::Question, a: &crate::types::Asks, own: Op
             Some(false) => Span::styled("[ ] ", grey()),
             None => Span::raw(""),
         };
-        let marker = format!("{} {n}  ", if on { "›" } else { " " });
+        let marker = format!("{} {n}  ", if on { "❯" } else { " " });
         let indent = marker.chars().count() + tick.width();
-        for (j, part) in question_lines(option, (w as usize).saturating_sub(indent)).into_iter().enumerate() {
-            let mut spans = if j == 0 { vec![Span::styled(marker.clone(), amber.bold()), tick.clone()] } else { vec![Span::raw(" ".repeat(indent))] };
-            spans.push(Span::styled(part, if on { Style::new().bold() } else { grey() }));
+        let (option, advised) = recommended(option);
+        let mut parts = question_lines(option, (w as usize).saturating_sub(indent));
+        let said = parts.last().map_or(0, |p| shown(p)) + if advised { RECOMMENDED.len() } else { 0 };
+        // its detail at the right of it where both fit on the row, else under it
+        let beside = a.notes.get(i).filter(|note| notes == crate::tui::Notes::All && parts.len() == 1 && !note.is_empty() && !note.contains('\n')
+            && indent + said + 3 + shown(note) <= w as usize);
+        if parts.is_empty() { parts.push(String::new()); }
+        let last = parts.len() - 1;
+        for (j, part) in parts.into_iter().enumerate() {
+            let mut spans = if j == 0 { vec![Span::styled(marker.clone(), if on { Style::new().fg(accent()).bold() } else { grey() }), tick.clone()] } else { vec![Span::raw(" ".repeat(indent))] };
+            spans.push(Span::styled(part, if on { Style::new().bold() } else { Style::new() }));
+            if j == last && advised { spans.push(Span::styled(RECOMMENDED, Style::new().fg(accent()))); }
+            if let Some(note) = beside {
+                spans.push(Span::raw(" ".repeat((w as usize) - indent - said - shown(note))));
+                spans.push(Span::styled(note.clone(), grey()));
+            }
             let line = Line::from(spans);
-            rows.push((if on { line.bg(Color::Indexed(236)) } else { line }, Some(Hit::Answer(n))));
+            rows.push((if on { filled(line, w as usize, PICKED) } else { line }, Some(Hit::Answer(n))));
         }
         if own == Some(n) && q.paused.is_some() {
             rows.push((Line::styled(cut("     Resume typed answer", w as usize), amber), Some(Hit::Answer(n))));
         }
-        if let Some(note) = a.notes.get(i) {
+        if let Some(note) = a.notes.get(i).filter(|_| beside.is_none()) {
             let parts = question_lines(note, (w as usize).saturating_sub(indent));
             let focused = notes == crate::tui::Notes::Focused;
             let target = if focused {
@@ -266,6 +294,13 @@ pub(super) fn question_body(q: &crate::Question, a: &crate::types::Asks, own: Op
                 target.push((Line::styled(format!("{label:indent$}{part}"), grey()), Some(Hit::Answer(n))));
             }
         }
+    }
+    if q.airy.get() {
+        // a blank row between the choices, where the screen has room for them
+        for n in (2..=a.options.len() as u64).rev() {
+            if let Some(at) = rows.iter().position(|(_, h)| *h == Some(Hit::Answer(n))) { rows.insert(at, (Line::default(), None)); }
+        }
+        if after > 0 { after += q.pick.unwrap_or(pick).min(a.options.len() - 1); }
     }
     // Keep mouse targets still. If the note won't fit below the list, scroll it with its option.
     let reserve = longest.min(room.saturating_sub(rows.len()));
@@ -366,7 +401,7 @@ fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a:
         else if last { format!("Submit all · {pick}") }
         else if !a.tabs.is_empty() && a.tab < a.tabs.len() { format!("Next · {pick}") }
         else if !a.tabs.is_empty() && a.options.get(pick as usize - 1).is_some_and(|s| s == "Submit answers") { "Submit answers".into() }
-        else { format!("Choose {pick}") };
+        else { format!(" ⏎ Send to {}{} ", app.agent_name(), if w >= 60 { on_host(app) } else { String::new() }) };
     let terminal = if w >= 42 { app.keys.button("Answer in Terminal", "ctrl-\\") } else { "Terminal".into() };
     let mut items = vec![(choose.as_str(), Hit::Submit)];
     if q.words.is_some() { items.push(("Back", Hit::AnswerBack)); }
@@ -2587,8 +2622,10 @@ fn footer_spacing(height: u16) -> (u16, u16) {
 /// How many rows the composer takes now.
 fn composer_rows(app: &App, w: u16, height: u16) -> u16 {
     if let Some(a) = asking(app) {
-        let w = w.saturating_sub(6);
         let prefs = app.layout.questions;
+        app.question.airy.set(height >= 28 && a.options.len() <= 5);
+        // laid out as wide as it is drawn: inside its bar and margins
+        let w = w.saturating_sub(4);
         let room = height.saturating_sub(5 + composer_chips(app));
         let limit = if prefs.rows == 0 { room } else { room.min(prefs.rows) } as usize;
         let fixed = 1 + (!a.tabs.is_empty()) as usize + answer_rows(&app.question, w);
@@ -2701,6 +2738,7 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
             let mut add = |label: String| {
                 if shown(&help) + shown(&label) + 3 <= w as usize { help.push_str(" · "); help.push_str(&label); }
             };
+            add(app.keys.hint("ctrl-l", "inbox"));
             if app.session.state.asks.as_ref().is_some_and(|a| app.question.edited_checks(a)) {
                 add(hint(KeyCode::Backspace, "reset"));
             }
@@ -5270,7 +5308,7 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     let bottom = footer.saturating_sub(margin + if editing { gap } else { 0 });
     // the thread's text keeps its readable width; the card and the status line run to the margins
     let wide = editing && !inline && !app.layout.centered && split_rule(app, full.width).is_none();
-    let (cx, cw) = if wide || !editing { (px, pw) } else { (x, w) };
+    let (cx, cw) = if wide || !editing && asking(app).is_none() { (px, pw) } else { (x, w) };
     let field = editing.then(|| draft(app, cw));
     let rows = field.as_ref().map_or(0, |d| d.lines.len().max(1));
     let turn = if app.short_window || app.layout.thread().compact { 3 } else if inline { TURN_ROWS } else { TURN_ROWS - 2 };
@@ -5282,7 +5320,7 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     let limit = if modes { room.saturating_sub(turn + options + 1).max(2) } else { room.max(1) };
     let limit = if inline { limit } else { limit.saturating_sub(1).clamp(2, COMPOSER_ROWS) } as usize;
     let skip = field.as_ref().map_or(0, |d| (d.cursor.0 + 1).saturating_sub(limit));
-    let n = if editing { (rows - skip).min(limit) as u16 } else { composer_rows(app, pw, full.height) };
+    let n = if editing { (rows - skip).min(limit) as u16 } else { composer_rows(app, cw, full.height) };
     let py = bottom.saturating_sub(n + u16::from(!editing));
     let top = py.saturating_sub(if editing { gap + chips } else { 1 + chips });
     let mut end = if inline { bottom } else { top };
@@ -5356,7 +5394,7 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
         draw_chips(app, frame, queue, first_chip);
         field.draw(app, frame, input, first, gap, quiet);
     } else {
-        composer(app, frame, px, py, pw, n);
+        composer(app, frame, cx, py, cw, n);
     }
     if app.scroll > 0 {
         let more = Line::styled(format!("↓ {} lines below · pgdn", app.scroll), HOME_META);
@@ -5402,12 +5440,23 @@ fn composer(app: &App, frame: &mut Frame, x: u16, py: u16, w: u16, n: u16) -> u1
     let height = py + n + 1 - top;
     wipe(frame, top, py + n + 1);
     // a card with sides stands inside the margins
-    let (x, w) = if asking(app).is_some() || app.review.is_some() { (x + grid::MARGIN, w.saturating_sub(grid::MARGIN * 2)) } else { (x, w) };
+    let (x, w) = if asking(app).is_none() && app.review.is_some() { (x + grid::MARGIN, w.saturating_sub(grid::MARGIN * 2)) } else { (x, w) };
     match asking(app) {
-        // a question takes the card: its edge amber, who asks in it
+        // a question takes the card: who asks, for how long, on a ground of its own
         Some(_) => {
-            edged(frame, x, top, w, height, Style::new().fg(Color::Yellow));
-            put(frame, x, top, w, Line::styled(format!(" {} asks ", app.agent_name()), Style::new().fg(Color::Yellow).bold()));
+            let amber = Style::new().fg(Color::Yellow);
+            frame.render_widget(Block::default().style(Style::new().bg(ASKS)), Rect::new(x, top, w, height).intersection(frame.area()));
+            for y in top..top + height { put(frame, x, y, 1, Line::styled("▌", amber)); }
+            let mut head = vec![Span::styled("◆ ", amber), Span::styled(format!("{} asks you", app.agent_name()), amber.bold())];
+            let mut more = Vec::new();
+            if app.current_sub().is_some() { more.push(format!("sub of {}", app.session.tabs[0].name)); }
+            if let Some(p) = app.thread_pane() { more.push(mallee::places::host_label(&p.machine)); }
+            if let Some(since) = app.session.asked_at { more.push(format!("waiting {}", waited(since.elapsed().as_secs()))); }
+            head.push(Span::styled(more.iter().map(|m| format!(" · {m}")).collect::<String>(), grey()));
+            put(frame, x + 2, top, w.saturating_sub(4), one_row(head, w.saturating_sub(4) as usize));
+            draw_chips(app, frame, Rect::new(x + 2, top + 1, w.saturating_sub(4), composer_chips(app)), 0);
+            prompt(app, frame, x + 2, py, w.saturating_sub(4), n);
+            return top;
         }
         // beside a review, the card's edge says who has the keys: lit on the agent, faint on the review
         None if app.review.is_some() => {
@@ -5422,6 +5471,16 @@ fn composer(app: &App, frame: &mut Frame, x: u16, py: u16, w: u16, n: u16) -> u1
     // a column of room inside the card on each side, so the icon and Send don't touch its edges
     prompt(app, frame, x + 1, py, w.saturating_sub(2), n);
     top
+}
+
+/// Which machine the agent in front runs on, as " on box"; nothing until that is known.
+fn on_host(app: &App) -> String {
+    app.thread_pane().map_or(String::new(), |p| format!(" on {}", mallee::places::host_label(&p.machine)))
+}
+
+/// How long something has waited, to the minute once it has: 40s, 6 min, 2h.
+fn waited(secs: u64) -> String {
+    match secs { 0..60 => format!("{secs}s"), 60..3600 => format!("{} min", secs / 60), _ => format!("{}h", secs / 3600) }
 }
 
 /// Keep the part of a long checkout or branch that distinguishes it from its siblings.
@@ -5998,6 +6057,26 @@ mod tests {
         assert!(first.last().unwrap().0.to_string().contains("worktree"));
         let short = super::question_body(&q, &a, None, 24, crate::tui::Notes::Focused, 5);
         assert_eq!(short.last().unwrap().1, Some(Hit::Answer(2)));
+    }
+
+    #[test]
+    fn a_choice_has_its_detail_at_the_right_and_says_it_is_recommended_once() {
+        let a = crate::types::Asks {
+            text: "Which platform?".into(),
+            options: vec!["iOS (Recommended)".into(), "Android".into()],
+            notes: vec!["SwiftUI".into(), "needs the emulator on box, or a phone".into()],
+            ..Default::default()
+        };
+        let q = crate::Question::default();
+        let rows = |w| super::question_body(&q, &a, None, w, crate::tui::Notes::All, 40).into_iter().map(|(l, _)| l.to_string()).collect::<Vec<_>>();
+        let wide = rows(60);
+        assert_eq!(wide[2], format!("❯ 1  iOS  recommended{}SwiftUI", " ".repeat(32)));
+        assert!(wide[3].starts_with("  2  Android") && wide[3].ends_with("a phone") && wide[3].chars().count() == 60, "{wide:?}");
+        assert_eq!(rows(44)[3..], ["  2  Android", "     needs the emulator on box, or a phone"]);
+        // only an option that says so is recommended
+        assert_eq!(super::recommended("Recommended by nobody"), ("Recommended by nobody", false));
+        q.airy.set(true);
+        assert_eq!(rows(60)[3], "");
     }
 
     #[test]
