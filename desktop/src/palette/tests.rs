@@ -183,3 +183,18 @@ fn files_and_notes_are_read_in_the_background_and_open_as_tabs() {
     assert_eq!(titles(&view, cx), ["store.rs · file"]);
     fs::remove_dir_all(top).unwrap();
 }
+
+#[test]
+fn a_click_on_the_scrim_over_a_sidebar_row_only_dismisses() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(&mut app, None);
+    let row = cx.debug_bounds("review-50").unwrap().center();
+    cx.simulate_keystrokes(crate::PALETTE_KEY);
+    cx.run_until_parked();
+    cx.simulate_click(row, Default::default());
+    cx.run_until_parked();
+    view.read_with(cx, |s, _| {
+        assert!(s.palette.is_none());
+        assert_eq!(s.selected, Some(ThreadKey::Pane("%1".into())));
+    });
+}

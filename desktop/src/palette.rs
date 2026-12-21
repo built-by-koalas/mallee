@@ -408,6 +408,7 @@ impl Render for Palette {
             .items_start()
             .pt(px(114.))
             .bg(gpui::black().opacity(if dark { 0.46 } else { 0.2 }))
+            .occlude()
             .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(Event::Dismiss)))
             .child(
                 div()
