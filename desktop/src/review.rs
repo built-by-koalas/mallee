@@ -570,9 +570,10 @@ impl ReviewView {
                     "add" => (None, Some((row, i))),
                     _ => (Some((row, i)), Some((row, i))),
                 };
-                let side = |s: Option<(&Row, usize)>| match s {
-                    Some((r, j)) => self.side(Some(r), j, lang, t),
-                    None => self.side(None, i, lang, t),
+                // Each half is half the card, whatever its line holds.
+                let side = |s: Option<(&Row, usize)>| {
+                    let (row, j) = s.map_or((None, i), |(r, j)| (Some(r), j));
+                    div().w_1_2().flex_none().overflow_hidden().flex().child(self.side(row, j, lang, t))
                 };
                 div().flex().child(side(left)).child(div().w(px(1.)).bg(t.line)).child(side(right))
             } else {
@@ -816,34 +817,52 @@ impl crate::Shell {
             let act = |cx: &mut gpui::AsyncApp, f: &dyn Fn(&mut ReviewView, &mut Window, &mut Context<ReviewView>)| {
                 window.update(cx, |_, w, cx| view.update(cx, |v, cx| f(v, w, cx))).ok();
             };
-            frame(cx, 6);
+            for _ in 0..6 {
+                frame(cx, 1);
+                wait(100).await;
+            }
             for step in [1, 2] {
                 act(cx, &|v, _, cx| v.go(step, cx));
                 wait(300).await;
-                frame(cx, 6);
+                for _ in 0..6 {
+                frame(cx, 1);
+                wait(100).await;
+            }
             }
             if frames.is_some() {
                 act(cx, &|v, _, cx| {
                     v.split = true;
                     cx.notify();
                 });
-                frame(cx, 8);
+                for _ in 0..8 {
+                frame(cx, 1);
+                wait(100).await;
+            }
                 act(cx, &|v, _, cx| {
                     v.split = false;
                     cx.notify();
                 });
                 // Back to the first stop from the panel's path, and on to the third again.
                 this.update(cx, |s, cx| s.open_review(Some(0), cx)).ok();
-                frame(cx, 6);
+                for _ in 0..6 {
+                frame(cx, 1);
+                wait(100).await;
+            }
                 this.update(cx, |s, cx| s.open_review(Some(2), cx)).ok();
-                frame(cx, 4);
+                for _ in 0..4 {
+                frame(cx, 1);
+                wait(100).await;
+            }
             }
             act(cx, &|v, w, cx| {
                 v.line = v.stop_rows().map(|r| r.1);
                 w.focus(&v.focus, cx);
                 cx.notify();
             });
-            frame(cx, 3);
+            for _ in 0..3 {
+                frame(cx, 1);
+                wait(100).await;
+            }
             let text = "Compare the plan ID too. Add a test that switches between two plans at revision 4.";
             for c in text.chars() {
                 // ponytail: a few bytes leaked per key, once, in a proof run.
@@ -851,14 +870,23 @@ impl crate::Shell {
                 if let Ok(stroke) = gpui::Keystroke::parse(key) {
                     window.update(cx, |_, w, cx| w.dispatch_keystroke(stroke, cx)).ok();
                 }
+                for _ in 0..1 {
                 frame(cx, 1);
+                wait(100).await;
+            }
             }
             if frames.is_some() {
-                frame(cx, 5);
+                for _ in 0..5 {
+                frame(cx, 1);
+                wait(100).await;
+            }
                 window.update(cx, |_, w, cx| w.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx)).ok();
                 for _ in 0..15 {
                     wait(100).await;
-                    frame(cx, 1);
+                    for _ in 0..1 {
+                frame(cx, 1);
+                wait(100).await;
+            }
                 }
             }
             window
