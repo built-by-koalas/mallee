@@ -327,6 +327,8 @@ enum Job {
     Say(String, Vec<String>),
     /// the review opens something to review (the worktree, a commit, a pull request); it is then its current one
     Open(mallee_review::Open),
+    /// An uncommitted file selected in Changes, even when reviews default to a branch.
+    Changes,
     /// what there is to review
     Pick,
     /// the review looks at the worktree again (an agent is changing it), then its state
@@ -800,6 +802,8 @@ fn work(root: PathBuf, jobs: Receiver<Job>, done: Sender<Done>) {
                 vec![Done::Said(said), Done::State(slug.clone(), state(&slug))]
             }
             Job::Open(what) => vec![Done::Opened(reviews.open(&what).map_err(|e| e.to_string()))],
+            Job::Changes => vec![Done::Opened(mallee_review::engine::Repo::open(&root)
+                .and_then(|repo| repo.open_review(None)).map_err(|e| e.to_string()).and_then(|slug| state(&slug)))],
             Job::Pick => vec![Done::Picked(targets(&reviews))],
             Job::Propose(slug, map) => vec![Done::Path(slug.clone(), reviews.on(&slug).propose_path().map(|p| stops(&p)).unwrap_or_default(), map)],
             Job::Refresh(slug, force) => {
@@ -914,7 +918,7 @@ pub enum Want {
 
 #[derive(Debug)]
 pub struct Review {
-    root: PathBuf,
+    pub(super) root: PathBuf,
     pub slug: String,
     pub label: String,
     /// what was judged of it, as the review says (no verdict, approved…)
@@ -1164,8 +1168,18 @@ impl Review {
 
     /// What the review opens (a pull request: its checkout beside the repository), as the review shown.
     pub fn opening(root: PathBuf, what: mallee_review::Open) -> Self {
+        Self::opening_job(root, Job::Open(what))
+    }
+
+    pub(super) fn changed(root: PathBuf, path: String) -> Self {
+        let mut r = Self::opening_job(root, Job::Changes);
+        r.want = Some(Want::File(path));
+        r
+    }
+
+    fn opening_job(root: PathBuf, job: Job) -> Self {
         let mut r = Review::new(root, "");
-        r.ask(Job::Open(what));
+        r.ask(job);
         r
     }
 
@@ -2354,7 +2368,7 @@ impl Review {
     fn tree_move(&mut self, by: isize) {
         let shown = tree(&self.files, &self.folded, &self.filter, !self.path.is_empty());
         let at = here(&shown, self);
-        let to = (at as isize).saturating_add(by).clamp(0, shown.len() as isize - 1) as usize;
+        let to = (at as isize).saturating_add(by).clamp(0, shown.len().saturating_sub(1) as isize) as usize;
         match shown.get(to) {
             Some(Entry { file: Some(i), .. }) => {
                 if *i != self.file || self.dir.is_some() {
@@ -3311,7 +3325,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         assert!(Command::new("git").args(["init", "-q"]).current_dir(root).status().unwrap().success());
-        std::fs::write(root.join("茶.rs"), "").unwrap();
+        std::fs::write(root.join("old.rs"), "").unwrap();
+        assert!(Command::new("git").args(["add", "old.rs"]).current_dir(root).status().unwrap().success());
+        std::fs::rename(root.join("old.rs"), root.join("茶.rs")).unwrap();
         std::fs::write(root.join("two\nlines"), "").unwrap();
         let paths: Vec<_> = checkout_files(root).unwrap().into_iter().map(|f| f.path).collect();
         assert_eq!(paths, ["two\nlines", "茶.rs"]);

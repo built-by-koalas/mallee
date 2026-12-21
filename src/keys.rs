@@ -180,6 +180,7 @@ const WORKSPACE: Defaults = &[
     ("stack", "Branch stack", &[Char('s')]),
     ("sidebar", "Toggle sidebar", &[Char('b')]),
     ("enter-sidebar", "Focus sidebar", &[Char('e')]),
+    ("right-sidebar", "Toggle right sidebar", &[Char('i')]),
     ("focus-tree", "Focus worktree / show all", &[Char('f')]),
     ("jobs", "Jobs and servers", &[Char('j')]),
     ("review", "Review", &[Char('v')]),
@@ -312,6 +313,11 @@ impl Chords {
             if section.contains_key(*name) { continue; }
             let taken: Vec<KeyCode> = next.keys.iter().filter(|(a, _)| **a != codes[0]).flat_map(|(_, k)| k.clone()).collect();
             if let Some(keys) = next.keys.get_mut(&codes[0]) { keys.retain(|k| !taken.contains(k)); }
+        }
+        // Existing workspace bindings could already use i, before the right sidebar.
+        if group == "workspace" && !section.contains_key("right-sidebar")
+            && next.keys.iter().any(|(&action, keys)| action != Char('i') && keys.contains(&Char('i'))) {
+            next.keys.insert(Char('i'), vec![]);
         }
         let mut used = HashMap::new();
         for (name, _, codes) in self.defaults {
@@ -660,6 +666,19 @@ mod tests {
         assert_eq!(keys.sidebar.action(Char('h')), Some(Left));
         assert!(effective(text).is_ok());
         assert_eq!(Keys::default().sidebar.action(Char('l')), Some(Right));
+    }
+
+    #[test]
+    fn right_sidebar_yields_to_an_existing_workspace_binding() {
+        assert_eq!(Keys::default().shown("ctrl-z i"), "⌃Z i");
+        let text = "[workspace]\nlayout='i'";
+        let (keys, errors) = Keys::from(text);
+        assert!(errors.is_empty());
+        assert_eq!(keys.shown("ctrl-z i"), "");
+        assert_eq!(keys.workspace.action(Char('i')), Some(Char(',')));
+        assert_eq!(Keys::from(&effective(text).unwrap()).0.shown("ctrl-z i"), "");
+        assert_eq!(Keys::from("[workspace]\nright-sidebar='g'").0.shown("ctrl-z i"), "⌃Z g");
+        assert!(effective("[workspace]\nlayout='i'\nright-sidebar='i'").is_err());
     }
 
     #[test]

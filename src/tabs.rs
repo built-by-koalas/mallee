@@ -668,10 +668,11 @@ impl Tabs {
 
     pub(super) fn body_width(&self) -> Option<u16> { self.body.map(|b| b.width) }
 
-    pub(super) fn review_point(&self, m: MouseEvent, x: u16) -> Option<(u16, u16)> {
+    /// Where a click lands in the review: in its tab's body, or beside the thread from (x, top).
+    pub(super) fn review_point(&self, m: MouseEvent, x: u16, top: u16) -> Option<(u16, u16)> {
         match self.body {
             Some(area) => area.contains((m.column, m.row).into()).then(|| (m.column - area.x, m.row - area.y)),
-            None if self.strip.active == 0 => Some((m.column.checked_sub(x)?, m.row)),
+            None if self.strip.active == 0 => Some((m.column.checked_sub(x)?, m.row.checked_sub(top)?)),
             None => None,
         }
     }

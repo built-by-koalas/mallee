@@ -43,7 +43,7 @@ const HELP: &str = "↑ on an empty prompt: up into the thread, line by line (on
 ⌃K on an empty prompt: every command, with its keys, and the conversations here · / mallee's commands, the agent's own, skills, and two letters on, every agent's models\n\
 enter sends, and steers it while it works · alt enter waits for its turn to end · alt ↑ takes the queue back · ⇧↩ or ⌃J a new line\n\
 ⌃Q by default, then c new tab · p/n previous/next · l last · | right · - down · arrows move · z zoom · b sidebar · e enter sidebar · f focus tree · v agent terminal\n\
-⌃L Inbox · ↑↓ and enter choose an answer · space toggles checkboxes · ⌃Z L conversations · ⌃Z D recover draft · ⌃Z R reconnect\n\
+⌃L Inbox · ↑↓ and enter choose an answer · space toggles checkboxes · ⌃Z L conversations · ⌃Z D recover draft · ⌃Z R reconnect · ⌃Z i right sidebar (1–4 files, changes, review, notes)\n\
 esc stops it · ⌃G reads it (v chooses, y copies, c comments, m remembers) · ⌃S its subs · ⌃F forks its thread to a sub · ⌃←→ goes between it and them · ⌃O tool calls · ⌃T thinking · ⌃\\ its own screen and back\n\
 ⌃R review (O pick a review or pull request · R first pass · s side by side · /fix send findings) · ⌃⌥H the chat, ⌃⌥L the review · ⌃P the / menu · F2 the next model you used · @ a file · ⌃Z then: p projects · w worktrees · n new worktree · j jobs · s stack · b toggle sidebar · e focus sidebar · v review · a agent · m model · o own screen · q queue · ? this\n\
 Branch stack · ↑↓ select · Enter switch · n new layer · i insert · r restack · v review · p copy PR commands · x twice take out · Esc back\n\
@@ -150,6 +150,9 @@ pub enum Hit {
     Sub(usize),
     /// a row of the left sidebar: picked and opened
     Left(usize),
+    RightSection(right::Section),
+    RightRow(usize),
+    RightBody,
     Tab(usize),
     /// the subs' count on the title line: their panel
     Subs,
@@ -210,7 +213,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("Terminal", "/terminal"),
     ("Split right: a pane beside", "/split"),
     ("Split down: a pane under", "/split down"),
-    ("Right sidebar: agents, board, memory", "ctrl-s"),
+    ("Right sidebar · Files, Changes, Review, Notes", "ctrl-z i"),
+    ("Agents, board, memory", "ctrl-s"),
     ("Places on every machine", "ctrl-w"),
     ("The agent's own screen", "ctrl-\\"),
     ("Fork this thread", "ctrl-f"),
@@ -874,9 +878,9 @@ struct App {
     sidebar: sidebar::State,
     /// the recent threads on home, as last drawn (Hit::RecentThread is a place in it)
     pub recent: std::cell::RefCell<Vec<String>>,
-    /// the subs' sidebar closed with ⌃S (it opens by itself while there are subs and room)
-    /// the right sidebar opened or closed with ⌃S; None: open while there are subs
-    pub(crate) right: Option<bool>,
+    right: Option<right::Sidebar>,
+    /// ⌃S toggles the agents. None opens them while there are subs.
+    agents_open: Option<bool>,
     /// the terminal's width, as last drawn
     cols: u16,
     short_window: bool,
@@ -1815,6 +1819,7 @@ impl App {
             self.session.note = format!("Cannot switch · draft not saved: {e}");
             return false;
         }
+        self.close_right();
         self.input.clear();
         self.draft = None;
         self.outgoing = None;
@@ -2175,7 +2180,7 @@ impl App {
                 return self.toggle_left();
             }
             if let ["right"] = words.as_slice() {
-                return self.open_subs();
+                return self.toggle_right();
             }
             // /worktree: the new-worktree card; /worktree <branch> with the branch written in it
             if let ["worktree", rest @ ..] = words.as_slice() {
@@ -2376,10 +2381,11 @@ impl App {
     /// The subs: their sidebar opened or closed where there is room for it, else their
     /// panel, the main agent and its subs, the one shown in hand.
     fn open_subs(&mut self) {
+        self.close_right();
         let has_subagents = self.session.before.iter().chain(self.session.live.values().map(|t| &**t)).any(|t| t.kind == "sub");
         // where there is room: the right sidebar opened or closed, subs or none
         if view::side_fits(self, self.cols) {
-            self.right = Some(!view::side_open(self, self.cols));
+            self.agents_open = Some(!view::side_open(self, self.cols));
             self.session.dirty = true;
             return;
         }
@@ -2966,7 +2972,7 @@ impl App {
     fn unpark(&mut self, browse: bool) -> review::Review {
         match self.parked.take() {
             // a picture or checklist an agent showed is no files browser
-            Some(mut p) if p.browse == browse && !matches!(p.slug.as_str(), "picture" | "checklist") => {
+            Some(mut p) if p.root == self.checkout() && p.browse == browse && !matches!(p.slug.as_str(), "picture" | "checklist") => {
                 p.refresh();
                 p
             }
@@ -2979,6 +2985,7 @@ impl App {
 
     /// A review opened beside the agent, sliding in; with the keys, or leaving them with the agent.
     fn show_review(&mut self, mut r: review::Review, keys: bool) {
+        self.close_right();
         r.agent = self.session.agent.clone();
         self.review = Some(r);
         self.on_agent = !keys;
@@ -3216,6 +3223,7 @@ impl App {
 
     fn leader_key(&mut self, c: char) {
         self.leader = false;
+        if !matches!(c, 'i' | 'v' | 'b') { self.close_right(); }
         match c {
             'r' if self.session.disconnected() && self.session.starting.is_none() => {
                 if let Some(c) = self.session.conv.clone() {
@@ -3244,6 +3252,7 @@ impl App {
             'q' => self.take_back(),
             'b' => self.toggle_left(),
             'e' => self.focus_left(),
+            'i' => self.toggle_right(),
             'f' => self.focus_tree(),
             't' => { self.unfold_tools = !self.unfold_tools; self.session.dirty = true; }
             'h' => { self.unfold_thought = !self.unfold_thought; self.session.dirty = true; }
@@ -4037,7 +4046,8 @@ impl App {
                 "Recover private draft" => self.recover_draft(),
                 "Inbox · agents needing attention" => if !self.dash { self.toggle_dash(); },
                 "Links and bookmarked files" => self.thread_links(),
-                "Right sidebar: agents, board, memory" => self.open_subs(),
+                "Right sidebar · Files, Changes, Review, Notes" => self.toggle_right(),
+                "Agents, board, memory" => self.open_subs(),
                 "Places on every machine" => self.open_places(),
                 "The agent's own screen" => self.own_screen(),
                 "Fork this thread" => self.session.fork_thread(),
@@ -4554,10 +4564,11 @@ impl App {
             return;
         }
         if self.document_click(m, hit) { return; }
+        if self.right_mouse(m, hit) { return; }
         // beside a review: what lands on it is the review's (and gives it the keys); on mallee, mallee's
         if let Some(r) = self.review.as_mut().filter(|_| self.review_slide.is_none() && self.overlay == Overlay::None) {
             let rx = r.x.get();
-            if let Some((x, y)) = self.tabs.review_point(m, rx) {
+            if let Some((x, y)) = self.tabs.review_point(m, rx, right::review_top(self.right.as_ref())) {
                 let out = match m.kind {
                     MouseEventKind::ScrollUp => {
                         r.wheel(false);
@@ -4765,6 +4776,7 @@ impl App {
     /// Chords belong to the host of this TUI. Never bind keys in the agent's tmux or the user's editor.
     fn pane_key(&mut self, key: KeyCode) {
         use KeyCode::*;
+        if matches!(key, Char(':' | '[')) { self.close_right(); }
         let dir = self.checkout().to_string_lossy().into_owned();
         match key {
             Char(c @ ('b' | 'e' | 'f' | 'w')) => self.leader_key(c),
@@ -4900,7 +4912,7 @@ impl App {
             return;
         }
         if !self.leader && self.keys.starts_workspace(key) && self.overlay == Overlay::None
-            && (self.left_at.is_some() || self.nav.is_none() && !self.vim && (self.review.is_none() || self.on_agent)) {
+            && (self.left_at.is_some() || self.right.is_some() || self.nav.is_none() && !self.vim && (self.on_agent || self.review.as_ref().is_none_or(|r| r.writing.is_none() && !r.filtering))) {
             self.leader = true;
             return;
         }
@@ -4927,6 +4939,7 @@ impl App {
         if self.overlay == Overlay::Palette || self.overlay != Overlay::None && self.review.is_some() && !self.split_review() {
             return self.overlay_key(key);
         }
+        if self.right_key(key) { return; }
         if self.document_input(key) { return; }
         // a thread not begun, nothing written: ⌥← ⌥→ the agent it starts with, as the dock over the card shows
         // ← → alone too: a terminal often sends ⌥← as a word's move, and with nothing written there is none
@@ -5036,6 +5049,7 @@ impl App {
                     }
                 }
                 review::Out::Leave => {
+                    if self.right.is_some() { return self.close_right(); }
                     let open = r.open_count();
                     let key = self.keys.hint("ctrl-r", "reopen review");
                     self.session.note = if open > 0 { format!("{open} open · {key} · /fix sends them to {}", self.session.agent) } else { key };
@@ -6017,6 +6031,7 @@ fn run() -> Result<(), String> {
         home_pick: None,
         logo_visible: Default::default(),
         right: None,
+        agents_open: None,
         // the sidebar: open at the start unless tui.toml says otherwise
         left: layout.sidebar_open,
         layout,
@@ -6256,6 +6271,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         app.went_down(sent);
         app.watch_reviews();
         app.watch_show();
+        app.poll_right();
         // Changes can come from another terminal or editor even when the agent is idle.
         if let Some(r) = app.review.as_mut() {
             r.poll();
@@ -6333,7 +6349,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         }
         // Measure after a layout reload so the thread and its hit targets change together.
         let size = terminal.size().unwrap_or_default();
-        let width = if app.split_review() && size.width >= view::SPLIT_MIN { view::split_side(app, size.width) } else { size.width };
+        let width = right::main_width(app, size.width);
         app.cols = width;
         let reading = view::column(app, width).1;
         let short = size.height < 14;
@@ -6517,6 +6533,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                         app.input.insert(text.lines().next().unwrap_or_default());
                     }
                 }
+                Term::Paste(text) if app.paste_right(&text) => {}
                 Term::Paste(_) if app.dash && !app.dash_card && app.overlay == Overlay::None => {
                     app.session.note = "Open a conversation before pasting".into();
                 }
