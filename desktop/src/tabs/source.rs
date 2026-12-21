@@ -189,6 +189,7 @@ impl Render for Source {
         }
         let head = sheet.header(t);
         let widest = sheet.widest;
+        let diff = sheet.changes.is_some();
         let mono = theme::mono(cx);
         let lines = uniform_list("source-lines", sheet.rows.len(), move |range, _, cx| {
             let t = cx.global::<Theme>();
@@ -196,11 +197,11 @@ impl Render for Source {
             sheet.rows[range]
                 .iter()
                 .map(|r| {
-                    let sign = match r.kind.as_str() {
+                    let sign = diff.then_some(match r.kind.as_str() {
                         "add" => "+",
                         "del" => "-",
                         _ => "",
-                    };
+                    });
                     // Colouring a minified line costs more than it shows.
                     let text = div().flex_none().text_size(px(13.5));
                     let text = if r.text.len() > LONGEST_COLOURED {

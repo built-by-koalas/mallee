@@ -761,8 +761,9 @@ impl ThreadView {
     }
 }
 
-pub(crate) fn code_row(number: Option<u64>, sign: &str, text: Div, theme: &Theme) -> Div {
-    let (bg, fg) = match sign {
+/// A numbered line. A diff line has a sign column; a plain file's line (`None`) does not.
+pub(crate) fn code_row(number: Option<u64>, sign: Option<&str>, text: Div, theme: &Theme) -> Div {
+    let (bg, fg) = match sign.unwrap_or_default() {
         "-" => (Some(theme.del), theme.delt),
         "+" => (Some(theme.add), theme.addt),
         _ => (None, theme.t3),
@@ -780,7 +781,7 @@ pub(crate) fn code_row(number: Option<u64>, sign: &str, text: Div, theme: &Theme
                 .text_color(theme.t3)
                 .child(number.map(|n| n.to_string()).unwrap_or_default()),
         )
-        .child(div().w(px(14.)).flex_none().text_color(fg).child(sign.to_string()))
+        .when_some(sign, |d, sign| d.child(div().w(px(14.)).flex_none().text_color(fg).child(sign.to_string())))
         .child(text)
 }
 
@@ -920,7 +921,7 @@ impl ThreadView {
                     let long = body.len() > 76 || body.contains('\t');
                     wide |= long;
                     let text = div().flex_1().min_w_0().when(long && !open, |d| d.truncate()).child(code(body, lang, theme));
-                    code_row(*number, sign, text, theme)
+                    code_row(*number, Some(sign), text, theme)
                 }
             };
             body = body.child(row);
