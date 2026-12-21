@@ -473,7 +473,8 @@ impl App {
             project.job(job.run.thread.as_deref(), row);
         }
         if let Some(path) = focus {
-            let name = path.rsplit('/').next().unwrap_or(path);
+            let name = trees.iter().find(|w| w.path == path).map(|w| w.name.as_str()).unwrap_or(path);
+            let name = name.strip_prefix(&format!("{}.", project.path.rsplit('/').next().unwrap_or(&project.path))).unwrap_or(name);
             project.extra.push(Row::new(Item::AllTrees, format!("‹ All worktrees · {name}")));
         } else {
             if archived > 0 { project.extra.push(Row::new(Item::Archived, format!("Archived {archived}"))); }

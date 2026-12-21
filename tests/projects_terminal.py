@@ -2062,7 +2062,7 @@ def places(root: Path):
     t = Terminal(home, cwd=repo)
     def place(name):
         screen = t.expect("other checkout")
-        if "⑂ " + name not in screen:
+        if "›" in next(line for line in screen.splitlines() if "other checkout" in line).split("│")[0]:
             t.click("other checkout")
         return t.expect("⑂ " + name)
     assert "team/cart" not in place("CRM UI")
@@ -2071,7 +2071,7 @@ def places(root: Path):
     t.keys("q")
     place("CRM UI")
     run(BIN, "worktree", "rename", "sydney", "Client checkout review")
-    t.expect("Client checkout")
+    assert "…" in next(line for line in t.expect("⑂ Client check").splitlines() if "⑂ Client check" in line)
     t.tmux("resize-window", "-t", t.target, "-x", "46", "-y", "12")
     t.keys("C-w")
     t.expect("review  team/cart")
@@ -2085,7 +2085,7 @@ def places(root: Path):
     t.click("‹ All worktrees")
     place("sydney")
     t.keys("g", "j", "j", "j", "j", "j", "f")
-    assert "shop.sydney" in t.expect("‹ All worktrees")
+    assert "sydney" in t.expect("‹ All worktrees")
     t.keys("f", "Escape")
     t.expect("keep draft")
     time.sleep(.15)
