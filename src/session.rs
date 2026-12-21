@@ -270,8 +270,7 @@ impl Target {
         let _input = mux::input(&self.pane)?;
         self.check_input()?;
         let screen = mux::capture(&self.pane);
-        if !(asks::auto_notice(expected) || screen.lines().rev().filter(|l| !l.trim().is_empty()).take(4)
-            .any(|l| l.to_lowercase().contains("esc to close")))
+        if !(asks::auto_notice(expected) || closes_with_esc(&screen))
             || !asks::on_pane(&self.pane, &self.agent, &screen).is_some_and(|a| asks::same(&a, expected))
         {
             return Err("Open Terminal to check this prompt".into());
@@ -983,6 +982,11 @@ fn launch_pane(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, 
         log(format!("launched {agent} {argv:?} -> {result:?}"));
         let _ = tx.send(done(result));
     });
+}
+
+/// A menu that says so at its foot.
+fn closes_with_esc(screen: &str) -> bool {
+    screen.lines().rev().filter(|l| !l.trim().is_empty()).take(4).any(|l| l.to_lowercase().contains("esc to close"))
 }
 
 pub(crate) const CODEX_LOCKED: &str = "Codex has this conversation open in another app. Close it there, then resume here.";
@@ -2125,14 +2129,15 @@ impl Session {
         let (tx, sent) = (self.tx.clone(), Instant::now());
         thread::spawn(move || {
             let stop = || {
-                // a menu or question the last look missed: Esc closes a menu, and nothing interrupts a question
-                if t.observing.is_none() && t.recipient.is_none()
-                    && let Some(a) = asks::on_pane(&t.pane, &t.agent, &mux::capture(&t.pane)) {
-                    t.close_menu(&a)?;
-                    return Err(String::new());
-                }
                 let _input = mux::input(&t.pane)?;
                 t.check_input()?;
+                // a menu the last look missed closes, as its own words say; anything else is a turn to stop
+                let screen = mux::capture(&t.pane);
+                if t.observing.is_none() && t.recipient.is_none() && closes_with_esc(&screen)
+                    && asks::on_pane(&t.pane, &t.agent, &screen).is_some_and(|a| !asks::auto_notice(&a)) {
+                    mux::keys(&t.pane, &["Escape"])?;
+                    return Err(String::new());
+                }
                 if t.observing.is_some() {
                     let screen = mux::capture(&t.pane);
                     let detail = detail_of(&t.agent, &screen);
@@ -2921,6 +2926,13 @@ pub fn plan_said(text: &str) -> Option<PlanSaid<'_>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_menu_that_says_so_closes_with_esc() {
+        assert!(closes_with_esc("  ❯ Manage permissions\n    Turn off\n\n  ↑/↓ to navigate · enter to select · Esc to close\n\n"));
+        assert!(!closes_with_esc("  ❯ 1. Yes\n    2. No\n  Esc to cancel"));
+        assert!(!closes_with_esc("press esc to close it\none\ntwo\nthree\n● Working… (esc to interrupt)"));
+    }
+
     #[test]
     fn the_queue_goes_one_at_a_time_once_the_turn_ends_and_nothing_is_asked() {
         let mut queue = vec!["first".to_string(), "second".to_string()];
