@@ -1,0 +1,778 @@
+//! New thread and New koala: the composer first, the agent · model · effort and checkout picked in the
+//! status bar under it (frame `new-agent`). Nothing starts until the person sends the first message.
+use crate::compose::attach::{Attach, Attaching};
+use crate::compose::delivery::{self, Start};
+use crate::compose::input::{Field, Input};
+use crate::{Shell, Theme, icons::agent_icon};
+use gpui::{
+    Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, Role, Stateful, Task, Window, div,
+    prelude::*, px, rgb,
+};
+use mallee::agents::AgentInfo;
+use std::{path::PathBuf, sync::Arc};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Menu {
+    Checkout,
+    Agent,
+    Model,
+    Effort,
+}
+
+/// The agent runs in the page's `pane`.
+pub(crate) struct Started;
+
+pub(crate) struct NewThread {
+    pub koala: bool,
+    project: String,
+    /// The project's checkouts on this machine, path and branch, read in the background.
+    checkouts: Vec<(String, String)>,
+    pub cwd: String,
+    /// Every agent mallee knows, read once by the shell; None until then.
+    agents: Option<Arc<Vec<AgentInfo>>>,
+    pub agent: String,
+    pub model: String,
+    pub effort: String,
+    pub menu: Option<Menu>,
+    draft: Input,
+    focus: FocusHandle,
+    attach: Attach,
+    /// Set from the send until it fails or its agent is gone.
+    starting: Option<Task<()>>,
+    /// The agent started, whether it took the words or not: its thread opens once the sidebar lists it.
+    pane: Option<String>,
+    notice: Option<String>,
+    focus_on_open: bool,
+    /// Opened because there was nothing else to show.
+    offered: bool,
+    _read: Task<()>,
+}
+
+impl EventEmitter<Started> for NewThread {}
+
+fn effort_label(e: &str) -> String {
+    let mut c = e.chars();
+    c.next().map_or("Default effort".into(), |f| f.to_uppercase().chain(c).collect())
+}
+
+fn model_label(m: &str) -> String {
+    if m.is_empty() { "Default model".into() } else { mallee::session::model_name(m) }
+}
+
+impl NewThread {
+    /// In `root`'s project, at the checkout `cwd`; koala's runs in its own home, on that project.
+    pub fn new(koala: bool, root: &str, cwd: &str, words: &str, cx: &mut Context<Self>) -> Self {
+        let (agent, model) = mallee::session::last_chosen().unwrap_or_else(|| ("claude".into(), String::new()));
+        let mut draft = Input::default();
+        draft.replace(None, words);
+        let project = root.to_owned();
+        let read = cx.background_spawn(async move { mallee::session::project_checkouts(&project) });
+        let _read = cx.spawn(async move |this, cx| {
+            let checkouts = read.await;
+            this.update(cx, |v, cx| {
+                v.checkouts = checkouts;
+                cx.notify();
+            })
+            .ok();
+        });
+        Self {
+            koala,
+            project: root.to_owned(),
+            checkouts: vec![],
+            cwd: cwd.to_owned(),
+            agents: None,
+            agent,
+            model,
+            effort: String::new(),
+            menu: None,
+            draft,
+            focus: cx.focus_handle(),
+            attach: Attach::default(),
+            starting: None,
+            pane: None,
+            notice: None,
+            focus_on_open: true,
+            offered: false,
+            _read,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn draft_text(&self) -> &str {
+        &self.draft.buf.text
+    }
+
+    /// Nothing written or attached.
+    fn blank(&self) -> bool {
+        self.draft.buf.text.trim().is_empty() && self.draft.buf.attached.is_empty()
+    }
+
+    /// The agents to pick from; the one in hand stays if it is there, else the first installed.
+    pub fn set_agents(&mut self, agents: Arc<Vec<AgentInfo>>, cx: &mut Context<Self>) {
+        let installed = agents.iter().any(|a| a.name == self.agent && a.installed);
+        let first = agents.iter().find(|a| a.installed).map(|a| a.name.clone());
+        self.agents = Some(agents);
+        if !installed && let Some(first) = first {
+            self.pick_agent(first);
+        }
+        cx.notify();
+    }
+
+    fn info(&self) -> Option<&AgentInfo> {
+        self.agents.as_ref()?.iter().find(|a| a.name == self.agent)
+    }
+
+    /// Another agent keeps the model and effort only where it has them.
+    pub fn pick_agent(&mut self, agent: String) {
+        let same = self.agent == agent;
+        self.agent = agent;
+        if let Some(info) = self.info() {
+            let model = same || info.models.iter().any(|m| m.id == self.model);
+            let effort = info.efforts.contains(&self.effort);
+            if !model {
+                self.model.clear();
+            }
+            if !effort {
+                self.effort.clear();
+            }
+        }
+    }
+
+    /// The options a menu lists, each as its value and its words.
+    fn options(&self, menu: Menu) -> Vec<(String, String)> {
+        match menu {
+            Menu::Checkout => self.checkouts.iter().map(|(p, b)| (p.clone(), branch_word(p, b))).collect(),
+            Menu::Agent => {
+                let all = self.agents.iter().flat_map(|a| a.iter()).filter(|a| a.installed);
+                all.map(|a| (a.name.clone(), a.name.clone())).collect()
+            }
+            Menu::Model => std::iter::once((String::new(), model_label("")))
+                .chain(self.info().into_iter().flat_map(|i| &i.models).map(|m| {
+                    let label = if m.label.is_empty() { model_label(&m.id) } else { m.label.clone() };
+                    (m.id.clone(), label)
+                }))
+                .collect(),
+            Menu::Effort => std::iter::once((String::new(), effort_label("")))
+                .chain(self.info().into_iter().flat_map(|i| &i.efforts).map(|e| (e.clone(), effort_label(e))))
+                .collect(),
+        }
+    }
+
+    pub fn choose(&mut self, menu: Menu, value: String, cx: &mut Context<Self>) {
+        match menu {
+            Menu::Checkout => self.cwd = value,
+            Menu::Agent => self.pick_agent(value),
+            Menu::Model => self.model = value,
+            Menu::Effort => self.effort = value,
+        }
+        self.menu = None;
+        cx.notify();
+    }
+
+    fn toggle(&mut self, menu: Menu, cx: &mut Context<Self>) {
+        self.menu = if self.menu == Some(menu) { None } else { Some(menu) };
+        cx.notify();
+    }
+
+    /// Starts the agent with the first message; the draft stays here when that fails.
+    pub fn send(&mut self, cx: &mut Context<Self>) {
+        if self.starting.is_some() || self.draft.marked.is_some() {
+            return;
+        }
+        if self.blank() {
+            self.notice = Some("Say what to do first.".into());
+            return cx.notify();
+        }
+        let start = Start {
+            cwd: PathBuf::from(&self.cwd),
+            koala: self.koala.then(|| PathBuf::from(&self.project)),
+            agent: self.agent.clone(),
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+            words: self.draft.buf.clone().sent(),
+        };
+        let said = self.draft.buf.clone();
+        let task = cx.background_spawn(async move { delivery::start(start) });
+        self.starting = Some(cx.spawn(async move |this, cx| {
+            let (pane, result) = task.await;
+            this.update(cx, |v, cx| {
+                match result {
+                    Ok(()) => v.draft = Input::default(),
+                    Err(why) => v.notice = Some(why),
+                }
+                v.pane = pane.clone();
+                match pane {
+                    Some(_) => cx.emit(Started),
+                    None => v.starting = None,
+                }
+                cx.notify();
+            })
+            .ok();
+            let Some(pane) = pane else { return };
+            // Until its thread opens and this page goes, it may close: the words come back then.
+            let there = |pane: String| cx.background_spawn(async move { mallee::mux::there(&pane) });
+            while there(pane.clone()).await {
+                cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+            }
+            this.update(cx, |v, cx| {
+                if v.blank() {
+                    v.draft.buf = said;
+                }
+                v.notice = Some("The agent closed before its thread opened.".into());
+                (v.pane, v.starting) = (None, None);
+                cx.notify();
+            })
+            .ok();
+        }));
+        self.notice = None;
+        self.menu = None;
+        cx.notify();
+    }
+
+    fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.draft.marked.is_some() || self.attach_key(e, cx) {
+            return cx.stop_propagation();
+        }
+        let m = e.keystroke.modifiers;
+        match e.keystroke.key.as_str() {
+            "enter" if !m.modified() => {
+                if !e.is_held {
+                    self.send(cx);
+                }
+            }
+            "escape" if !m.modified() && self.menu.is_some() => {
+                self.menu = None;
+                cx.notify();
+            }
+            _ if self.starting.is_none() && self.draft.edit(e, cx) => self.edited(window, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    fn chip(&self, id: &'static str, menu: Menu, cx: &Context<Self>) -> Stateful<Div> {
+        let t = cx.global::<Theme>();
+        let on = self.menu == Some(menu);
+        let hover = t.hov;
+        div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .role(Role::Button)
+            .aria_expanded(on)
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(5.))
+            .px(px(7.))
+            .py(px(3.))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .when(on, |c| c.bg(t.sel).text_color(t.t1))
+            .when(!on, |c| c.hover(move |s| s.bg(hover)))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle(menu, cx)))
+    }
+
+    fn bar(&self, cx: &Context<Self>) -> Div {
+        let t = cx.global::<Theme>();
+        let name = std::path::Path::new(&self.project).file_name().map_or(String::new(), |n| n.to_string_lossy().into());
+        let branch = self.checkouts.iter().find(|(p, _)| *p == self.cwd).map(|(p, b)| branch_word(p, b));
+        let updown = || icon!("updown", t.t3).size(px(11.));
+        let checkout = div()
+            .flex()
+            .gap(px(4.))
+            .child(name)
+            .when_some(branch.filter(|_| !self.koala), |d, b| d.child(div().text_color(t.t3).child("/")).child(b));
+        let ready = !self.blank();
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(36.))
+            .border_t_1()
+            .border_color(t.line)
+            .pl(px(14.))
+            .pr(px(10.))
+            .gap(px(4.))
+            .text_size(px(13.))
+            .text_color(t.t2)
+            .child(
+                self.chip("chip-checkout", Menu::Checkout, cx)
+                    .child(icon!("folder", t.t2).size(px(13.)))
+                    .child(checkout)
+                    .when(!self.koala, |c| c.child(updown())),
+            )
+            .child(div().flex_1())
+            .child(
+                self.chip("chip-agent", Menu::Agent, cx)
+                    .child(agent_icon(&self.agent, 14., t))
+                    .child(self.agent.clone())
+                    .child(updown()),
+            )
+            .child(self.chip("chip-model", Menu::Model, cx).child(model_label(&self.model)).child(updown()))
+            .child(self.chip("chip-effort", Menu::Effort, cx).child(effort_label(&self.effort)).child(updown()))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .px(px(7.))
+                    .child(icon!("laptop", t.t2).size(px(13.)))
+                    .child(mallee::places::this_host()),
+            )
+            .child(
+                div()
+                    .id("new-send")
+                    .debug_selector(|| "new-send".into())
+                    .role(Role::Button)
+                    .aria_label(if self.koala { "Start koala" } else { "Start the agent" })
+                    .ml(px(4.))
+                    .size(px(24.))
+                    .rounded(px(6.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .bg(if ready && self.starting.is_none() { t.pri } else { t.sel })
+                    .child(icon!("send", if ready { t.on_pri } else { t.t3 }).size(px(14.)))
+                    .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
+            )
+    }
+
+    fn menu(&self, menu: Menu, cx: &Context<Self>) -> Div {
+        let t = cx.global::<Theme>();
+        let (title, current) = match menu {
+            Menu::Checkout => ("Checkout", &self.cwd),
+            Menu::Agent => ("Agent", &self.agent),
+            Menu::Model => ("Model", &self.model),
+            Menu::Effort => ("Effort", &self.effort),
+        };
+        let options = self.options(menu);
+        let pop = div()
+            .debug_selector(|| "new-menu".into())
+            .absolute()
+            .bottom(px(44.))
+            .w(px(300.))
+            .p(px(6.))
+            .rounded(px(12.))
+            .bg(t.pop)
+            .border_1()
+            .border_color(t.line2)
+            .shadow_lg()
+            .text_size(px(13.5))
+            .text_color(t.t1)
+            .child(div().px(px(10.)).pt(px(8.)).pb(px(4.)).text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(t.t3).child(title));
+        let pop = if menu == Menu::Checkout { pop.left(px(14.)) } else { pop.right(px(10.)) };
+        if options.is_empty() {
+            let why = if menu == Menu::Agent && self.agents.is_none() { "Looking for agents…" } else { "Reading…" };
+            return pop.child(div().px(px(10.)).h(px(30.)).flex().items_center().text_color(t.t3).child(why));
+        }
+        let hover = t.hov;
+        pop.children(options.into_iter().enumerate().map(|(i, (value, words))| {
+            let on = value == *current;
+            let pick = value.clone();
+            div()
+                .id(("new-option", i))
+                .debug_selector({
+                    let words = words.clone();
+                    move || format!("option-{words}")
+                })
+                .role(Role::MenuItem)
+                .aria_selected(on)
+                .h(px(30.))
+                .px(px(10.))
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .cursor_pointer()
+                .when(on, |r| r.bg(t.sel))
+                .when(!on, |r| r.hover(move |s| s.bg(hover)))
+                .when(menu == Menu::Agent, |r| r.child(agent_icon(&value, 14., t)))
+                .when(menu == Menu::Checkout, |r| r.child(icon!("branch", t.t2).size(px(15.))))
+                .child(div().flex_1().min_w_0().truncate().child(words))
+                .when(menu == Menu::Checkout, |r| r.child(div().text_size(px(12.)).text_color(t.t3).child(mallee::places::this_host())))
+                .when(on, |r| r.child(div().text_size(px(12.)).text_color(t.t2).child("✓")))
+                .on_click(cx.listener(move |this, _, _, cx| this.choose(menu, pick.clone(), cx)))
+        }))
+    }
+}
+
+/// A checkout's branch, or its folder's name when it has none.
+fn branch_word(path: &str, branch: &str) -> String {
+    if !branch.is_empty() {
+        return branch.into();
+    }
+    std::path::Path::new(path).file_name().map_or(path.into(), |n| n.to_string_lossy().into())
+}
+
+impl Field for NewThread {
+    fn input(&self) -> &Input {
+        &self.draft
+    }
+    fn input_mut(&mut self) -> &mut Input {
+        &mut self.draft
+    }
+    fn field_focus(&self) -> &FocusHandle {
+        &self.focus
+    }
+    fn editable(&self) -> bool {
+        self.starting.is_none()
+    }
+    fn edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.notify_text_input_changed(&self.focus);
+        self.notice = None;
+        self.attach_edited(cx);
+        cx.notify();
+    }
+}
+
+impl Attaching for NewThread {
+    fn attach(&self) -> &Attach {
+        &self.attach
+    }
+    fn attach_mut(&mut self) -> &mut Attach {
+        &mut self.attach
+    }
+    fn checkout(&self) -> PathBuf {
+        PathBuf::from(&self.cwd)
+    }
+}
+
+impl Render for NewThread {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.focus_on_open) {
+            window.focus(&self.focus, cx);
+        }
+        let t = cx.global::<Theme>().clone();
+        let initial = std::env::var("USER").ok().and_then(|u| u.chars().next()).unwrap_or('Y').to_uppercase().to_string();
+        let who = if self.koala { "koala".to_owned() } else { self.agent.clone() };
+        let hint = format!("@ attaches a note, design frame or PR · ⏎ starts {who}");
+        let person = div()
+            .absolute()
+            .left(px(-40.))
+            .top_0()
+            .size(px(22.))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgb(0x5e6ad2))
+            .text_color(rgb(0xffffff))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(px(10.))
+            .line_height(px(12.))
+            .child(initial);
+        let column = div()
+            .w_full()
+            .max_w(px(720.))
+            .min_w_0()
+            .child(
+                div()
+                    .relative()
+                    .mt(px(6.))
+                    .child(person)
+                    .children(self.attached(&t, cx))
+                    .child(self.field(format!(" Tell {who} what to do…"), 23., &t, cx)),
+            )
+            .child(div().mt(px(16.)).text_size(px(12.)).line_height(px(16.)).text_color(t.t3).child(hint))
+            .children(self.attach_menu(&t, cx))
+            .when_some(self.starting.as_ref(), |d, _| {
+                d.child(
+                    div()
+                        .mt(px(14.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .text_size(px(14.))
+                        .text_color(t.t2)
+                        .child(agent_icon(&self.agent, 18., &t))
+                        .child(format!("Starting {}…", self.agent)),
+                )
+            })
+            .when_some(self.notice.clone(), |d, why| {
+                d.child(div().debug_selector(|| "new-notice".into()).mt(px(14.)).text_size(px(14.)).text_color(t.t2).child(why))
+            });
+        let page = div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .justify_center()
+            .pt(px(30.))
+            .px(px(52.))
+            .text_size(px(16.))
+            .line_height(px(23.))
+            .child(column);
+        let root = div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(t.bg)
+            .font_family(".SystemUIFont")
+            .text_color(t.t1)
+            .on_key_down(cx.listener(Self::key_down))
+            .child(page)
+            .child(self.bar(cx))
+            .children(self.menu.map(|m| self.menu(m, cx)));
+        self.bind_field(root, cx)
+    }
+}
+
+impl Shell {
+    /// Opens a new thread in the sidebar's project (koala's, on that project), at the selected thread's
+    /// checkout when it is there, with `words` already written.
+    pub(crate) fn open_new_thread(&mut self, koala: bool, words: &str, cx: &mut Context<Self>) {
+        let Some(project) = self.project() else { return };
+        let root = project.root.clone();
+        let cwd = self
+            .thread()
+            .filter(|t| t.project == Some(self.project) && t.remote.is_none())
+            .map_or(root.clone(), |t| t.head.cwd.clone());
+        self.leave_new_thread(cx);
+        let kept = self.kept_new.iter().position(|page| {
+            let page = page.read(cx);
+            words.is_empty() && page.koala == koala && page.project == root
+        });
+        let view = kept.map(|i| self.kept_new.remove(i)).unwrap_or_else(|| {
+            let view = cx.new(|cx| NewThread::new(koala, &root, &cwd, words, cx));
+            cx.subscribe(&view, |shell, view, _: &Started, cx| {
+                if shell.new_thread.as_ref() == Some(&view) {
+                    shell.follow_new_thread(cx);
+                } else if view.read(cx).blank() {
+                    shell.kept_new.retain(|kept| *kept != view);
+                }
+            })
+            .detach();
+            view
+        });
+        view.update(cx, |v, _| v.focus_on_open = true);
+        if let Some(agents) = self.agents.clone() {
+            view.update(cx, |v, cx| v.set_agents(agents, cx));
+        } else if self.agents_read.is_none() {
+            // The agents known without asking any come first; each installed one's own list replaces them as it answers.
+            let (send, found) = async_channel::unbounded();
+            cx.background_spawn(async move { mallee::agents::discover(|list| drop(send.send_blocking(list))) }).detach();
+            self.agents_read = Some(cx.spawn(async move |this, cx| {
+                while let Ok(list) = found.recv().await {
+                    let agents = Arc::new(list);
+                    let alive = this.update(cx, |shell, cx| {
+                        shell.agents = Some(agents.clone());
+                        if let Some(view) = &shell.new_thread {
+                            view.update(cx, |v, cx| v.set_agents(agents, cx));
+                        }
+                    });
+                    if alive.is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
+        self.new_thread = Some(view);
+        self.selected = None;
+        cx.notify();
+    }
+
+    /// Closes the new thread page, keeping one with words on it.
+    pub(crate) fn leave_new_thread(&mut self, cx: &mut Context<Self>) {
+        if let Some(page) = self.new_thread.take()
+            && !page.read(cx).blank()
+        {
+            self.kept_new.push(page);
+        }
+    }
+
+    /// Where there is nothing to open, a project with no threads or koala before its first, a composer to start it.
+    pub(crate) fn offer_new_thread(&mut self, cx: &mut Context<Self>) {
+        let Some(data) = &self.data else { return };
+        let koala = self.selected == Some(data.koala.key());
+        if self.document.is_none() && (koala || self.selected.is_none()) {
+            self.open_new_thread(koala, "", cx);
+            if let Some(page) = &self.new_thread {
+                page.update(cx, |v, _| v.offered = true);
+            }
+        }
+    }
+
+    /// The new thread's agent once the sidebar lists it: selected, and the new thread page closed, with what
+    /// could not be sent in its composer. An offered page also gives way to a thread that turns up, while
+    /// nothing is written on it. True while the page stays up.
+    pub(crate) fn follow_new_thread(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(page) = self.new_thread.clone() else { return false };
+        let Some(data) = &self.data else { return true };
+        if let Some(pane) = page.read(cx).pane.clone() {
+            // Its row goes by its transcript once it has one.
+            let listed = |t: &crate::Thread| t.head.pane == pane;
+            let found = data.projects.iter().enumerate().find_map(|(i, p)| Some((i, p.threads.iter().find(|t| listed(t))?.key())));
+            let found = found.or_else(|| listed(&data.koala).then(|| (self.project, data.koala.key())));
+            let Some((project, key)) = found else { return true };
+            let (draft, notice) = page.update(cx, |v, _| (std::mem::take(&mut v.draft), v.notice.take()));
+            self.project = project;
+            self.select(key, cx);
+            if let Some(doc) = &self.document {
+                doc.update(cx, |v, cx| {
+                    v.compose.focus_on_open = true;
+                    if !draft.buf.text.is_empty() || !draft.buf.attached.is_empty() {
+                        v.compose.draft = draft;
+                    }
+                    if let Some(why) = notice {
+                        v.notice(why, cx);
+                    }
+                });
+            }
+            return false;
+        }
+        let v = page.read(cx);
+        if v.offered && v.blank() {
+            let koala = Some(&data.koala).filter(|k| k.conversation().is_some() || k.pane.is_some());
+            let there = if v.koala { koala } else { self.project().and_then(|p| p.threads.first()) };
+            if let Some(key) = there.map(crate::Thread::key) {
+                self.select(key, cx);
+                return false;
+            }
+        }
+        true
+    }
+
+    pub(crate) fn new_thread_view(&self) -> Option<&Entity<NewThread>> {
+        self.new_thread.as_ref()
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "proof"))]
+impl Shell {
+    /// `MALLEE_DESKTOP_NEW=new|picker|checkout|attach|koala|empty|record`: opens New thread with the frame's
+    /// words and the named menu, or koala or the first project with no threads as a click does, then saves `MALLEE_DESKTOP_SHOT`. `record` (with `MALLEE_DESKTOP_FRAMES=<dir>`, a frame every
+    /// 100 ms) goes ⌘K → ⌘⏎ → agent, model and effort → more words → ⏎, then on the new thread queues two
+    /// messages with ⌥⏎ while it works and takes one back.
+    pub(crate) fn proof_new(&mut self, cx: &mut Context<Self>) -> bool {
+        let Ok(step) = std::env::var("MALLEE_DESKTOP_NEW") else { return false };
+        if std::mem::replace(&mut self.proof_started, true) {
+            return true;
+        }
+        const WORDS: &str = "Add a Machines pane to Settings: list each machine with its SSH target, folder map and mallee version, and a Check button.";
+        let shot = std::env::var_os("MALLEE_DESKTOP_SHOT").unwrap();
+        let frames = std::env::var_os("MALLEE_DESKTOP_FRAMES").map(PathBuf::from);
+        cx.spawn(async move |_, cx| {
+            let executor = cx.background_executor().clone();
+            let wait = |ms| executor.timer(std::time::Duration::from_millis(ms));
+            let window = cx.update(|cx| cx.windows()[0]);
+            let shell = window.downcast::<Shell>().expect("shell");
+            let mut n = 0;
+            let mut save = |cx: &mut gpui::AsyncApp, path: Option<PathBuf>| {
+                let path = path.or_else(|| frames.as_ref().map(|dir| dir.join(format!("frame-{n:04}.png"))));
+                n += 1;
+                window
+                    .update(cx, |_, w, cx| {
+                        w.draw(cx).clear(cx);
+                        if let Some(path) = path {
+                            w.render_to_image().expect("render").save(path).expect("save");
+                        }
+                    })
+                    .ok();
+            };
+            let key = |cx: &mut gpui::AsyncApp, key: &str| {
+                let stroke = gpui::Keystroke::parse_with_os(key, cx.update(|cx| cx.platform_info().os));
+                window.update(cx, |_, w, cx| w.dispatch_keystroke(stroke.expect("key"), cx)).ok();
+            };
+            let new = |cx: &mut gpui::AsyncApp| shell.read_with(cx, |s, _| s.new_thread.clone()).ok().flatten();
+            wait(2500).await;
+            if step == "koala" || step == "empty" {
+                shell
+                    .update(cx, |s, _, cx| {
+                        let data = s.data.as_ref().expect("read");
+                        let koala = data.koala.key();
+                        let empty = data.projects.iter().position(|p| p.threads.is_empty());
+                        if step == "koala" {
+                            return s.select(koala, cx);
+                        }
+                        s.project = empty.expect("a project with no threads");
+                        s.selected = None;
+                        s.open_selected(cx);
+                    })
+                    .ok();
+                wait(9000).await;
+                save(cx, Some(PathBuf::from(shot)));
+                return cx.update(|cx| cx.quit());
+            }
+            if step != "record" {
+                shell.update(cx, |s, _, cx| s.open_new_thread(false, WORDS, cx)).ok();
+                wait(1500).await;
+                let view = new(cx).expect("new thread");
+                view.update(cx, |v, cx| v.choose(Menu::Effort, "high".into(), cx));
+                match step.as_str() {
+                    "picker" => view.update(cx, |v, cx| v.toggle(Menu::Agent, cx)),
+                    "checkout" => view.update(cx, |v, cx| v.toggle(Menu::Checkout, cx)),
+                    "attach" => {
+                        for k in ["space", "@", "m"] {
+                            key(cx, k);
+                            wait(150).await;
+                        }
+                    }
+                    _ => {}
+                }
+                wait(2500).await;
+                save(cx, Some(PathBuf::from(shot)));
+                return cx.update(|cx| cx.quit());
+            }
+            let mut pause = async |cx: &mut gpui::AsyncApp, frames: usize| {
+                for _ in 0..frames {
+                    wait(100).await;
+                    save(cx, None);
+                }
+            };
+            pause(cx, 5).await;
+            shell.update(cx, |s, w, cx| s.toggle_palette(w, cx)).ok();
+            pause(cx, 4).await;
+            for c in "Add a Machines pane".chars() {
+                key(cx, &if c == ' ' { "space".into() } else { c.to_string() });
+                pause(cx, 1).await;
+            }
+            pause(cx, 8).await;
+            key(cx, "cmd-enter");
+            pause(cx, 8).await;
+            let view = new(cx).expect("new thread");
+            for (menu, value) in [(Menu::Agent, "claude"), (Menu::Model, "opus"), (Menu::Effort, "high")] {
+                view.update(cx, |v, cx| v.toggle(menu, cx));
+                pause(cx, 10).await;
+                view.update(cx, |v, cx| v.choose(menu, value.into(), cx));
+                pause(cx, 5).await;
+            }
+            for c in " to Settings, with a Check button".chars() {
+                key(cx, &if c == ' ' { "space".into() } else { c.to_string() });
+                pause(cx, 1).await;
+            }
+            pause(cx, 8).await;
+            key(cx, "enter");
+            // Started, then the sidebar lists it and its thread opens.
+            for _ in 0..200 {
+                pause(cx, 1).await;
+                if new(cx).is_none() {
+                    break;
+                }
+            }
+            pause(cx, 30).await;
+            for words in ["Then run the settings tests", "And open a pull request"] {
+                for c in words.chars() {
+                    key(cx, &if c == ' ' { "space".into() } else { c.to_string() });
+                    pause(cx, 1).await;
+                }
+                pause(cx, 4).await;
+                key(cx, "alt-enter");
+                pause(cx, 8).await;
+            }
+            pause(cx, 12).await;
+            let doc = shell.read_with(cx, |s, _| s.document.clone()).ok().flatten();
+            if let Some(doc) = doc {
+                doc.update(cx, |v, cx| v.unqueue(1, cx));
+            }
+            pause(cx, 300).await;
+            save(cx, Some(PathBuf::from(shot)));
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests;
