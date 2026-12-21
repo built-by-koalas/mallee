@@ -79,7 +79,7 @@ impl PreviewView {
         }
     }
 
-    fn run(&self, script: &str) {
+    pub(crate) fn run(&self, script: &str) {
         if let Some(page) = &self.page {
             (page.run)(script);
         }
@@ -192,6 +192,8 @@ fn system(url: &str, loaded: async_channel::Sender<String>, window: &Window) -> 
         .build_as_child(window)
         .map_err(|e| format!("No web view: {e}."))?;
     let view = web.webview();
+    #[cfg(all(debug_assertions, feature = "proof"))]
+    proof::WEB.set(Some((web.ns_window(), view.clone())));
     view.removeFromSuperview();
     let view = NonNull::from(&*view).cast();
     Ok((
@@ -205,6 +207,143 @@ fn system(url: &str, loaded: async_channel::Sender<String>, window: &Window) -> 
 #[cfg(not(target_os = "macos"))]
 fn system(_: &str, _: async_channel::Sender<String>, _: &Window) -> Result<(NonNull<c_void>, Run), String> {
     Err("This build has no web view inside the window.".into())
+}
+
+/// `MALLEE_DESKTOP_OPEN=preview:<port>`: opens the port's preview and saves `MALLEE_DESKTOP_SHOT` as the screen shows it
+/// (the web view is drawn by AppKit, not gpui). With `MALLEE_DESKTOP_FRAMES=<dir>` it saves frames while it clicks the
+/// page's first link, clicks Back, and goes to the thread tab and back.
+#[cfg(all(debug_assertions, feature = "proof", target_os = "macos"))]
+mod proof {
+    use crate::{Shell, tabs::Tab};
+    use gpui::Context;
+    use objc2::rc::Retained;
+    use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType, NSFloatingWindowLevel, NSWindow};
+    use objc2_foundation::NSPoint;
+    use std::{cell::Cell, fs, path::{Path, PathBuf}};
+
+    thread_local! {
+        pub(super) static WEB: Cell<Option<(Retained<NSWindow>, Retained<wry::WryWebView>)>> = const { Cell::new(None) };
+    }
+
+    fn web() -> Option<(Retained<NSWindow>, Retained<wry::WryWebView>)> {
+        let web = WEB.take();
+        WEB.set(web.clone());
+        web
+    }
+
+    /// A press and release at a point in the web view, `from_top` below its top edge (negative is above it).
+    fn click(x: f64, from_top: f64) {
+        let Some((window, view)) = web() else { return };
+        let frame = view.convertRect_toView(view.bounds(), None);
+        let at = NSPoint::new(frame.origin.x + x, frame.origin.y + frame.size.height - from_top);
+        for kind in [NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
+            let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                kind,
+                at,
+                NSEventModifierFlags::empty(),
+                0.,
+                window.windowNumber(),
+                None,
+                0,
+                1,
+                1.,
+            );
+            if let Some(event) = event {
+                window.sendEvent(&event);
+            }
+        }
+    }
+
+    /// The app can't record the screen itself, so it asks the proof script to: it writes the window number and the
+    /// path to `<shot>.want`, and the script removes that file once the window is saved there.
+    async fn capture(path: PathBuf, want: &Path, window: gpui::AnyWindowHandle, cx: &mut gpui::AsyncApp) {
+        let Some((w, _)) = web() else { return };
+        // The script saves the screen where the window is, so the window floats above the others while it does,
+        // without taking the keyboard from the app in front.
+        w.setLevel(NSFloatingWindowLevel);
+        w.orderFrontRegardless();
+        let _ = fs::write(want, format!("{} {}", w.windowNumber(), path.display()));
+        while want.exists() {
+            // A window behind others gets no frames of its own.
+            window.update(cx, |_, w, cx| w.draw(cx).clear(cx)).ok();
+            cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+        }
+    }
+
+    impl Shell {
+        pub(crate) fn proof_preview(&mut self, cx: &mut Context<Self>) -> bool {
+            let open = std::env::var("MALLEE_DESKTOP_OPEN").unwrap_or_default();
+            let Some(port) = open.strip_prefix("preview:").and_then(|p| p.parse().ok()) else { return false };
+            if std::mem::replace(&mut self.proof_started, true) {
+                return true;
+            }
+            let shot = PathBuf::from(std::env::var_os("MALLEE_DESKTOP_SHOT").unwrap());
+            let want = shot.with_extension("want");
+            let frames = std::env::var_os("MALLEE_DESKTOP_FRAMES").map(PathBuf::from);
+            let theme = std::env::var("MALLEE_DESKTOP_THEME").unwrap_or_default();
+            cx.spawn(async move |this, cx| {
+                let executor = cx.background_executor().clone();
+                let wait = |ms| executor.timer(std::time::Duration::from_millis(ms));
+                wait(1500).await;
+                this.update(cx, |s, cx| s.open_tab(Tab::Preview(port), cx)).ok();
+                let window = cx.update(|cx| cx.windows()[0]);
+                // A window behind others gets no frames of its own, so draw it while the page loads.
+                for _ in 0..25 {
+                    window.update(cx, |_, w, cx| w.draw(cx).clear(cx)).ok();
+                    wait(100).await;
+                }
+                let run = |cx: &mut gpui::AsyncApp, script: String| {
+                    this.update(cx, |s, cx| {
+                        if let Some(view) = s.current_tabs().and_then(|t| t.previews.get(&port)) {
+                            view.read(cx).run(&script);
+                        }
+                    })
+                    .ok();
+                };
+                run(cx, format!("document.documentElement.dataset.theme = '{theme}'"));
+                wait(500).await;
+                if let Some(dir) = frames {
+                    let mut n = 0;
+                    macro_rules! frames {
+                        ($count:expr) => {
+                            for _ in 0..$count {
+                                capture(dir.join(format!("frame-{n:04}.png")), &want, window, cx).await;
+                                n += 1;
+                            }
+                        };
+                    }
+                    frames!(4);
+                    // The fixture's first link sits 60 px in and 210 px down.
+                    click(60., 210.);
+                    frames!(6);
+                    // Back, in the toolbar above the page.
+                    click(21., -15.);
+                    frames!(6);
+                    this.update(cx, |s, cx| s.activate_tab(0, cx)).ok();
+                    frames!(4);
+                    this.update(cx, |s, cx| {
+                        let i = s.current_tabs().and_then(|t| t.other.iter().position(|t| *t == Tab::Preview(port)));
+                        s.activate_tab(i.map_or(0, |i| i + 1), cx);
+                    })
+                    .ok();
+                    frames!(5);
+                }
+                capture(shot, &want, window, cx).await;
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+            true
+        }
+    }
+}
+
+
+#[cfg(all(debug_assertions, feature = "proof", not(target_os = "macos")))]
+impl crate::Shell {
+    /// No web view to show off macOS: the other proofs run.
+    pub(crate) fn proof_preview(&mut self, _: &mut Context<Self>) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]
