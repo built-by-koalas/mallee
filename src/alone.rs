@@ -69,6 +69,12 @@ pub fn checkout_diff(root: &std::path::Path, path: &str) -> Result<Vec<Row>, Str
     let path = full.strip_prefix(&tree.path).ok().and_then(|p| p.to_str()).ok_or(format!("{path} is outside this worktree"))?;
     // As checkout_status: the main checkout has no branch diff, only its uncommitted edits.
     let base = if tree.main || tree.base.is_empty() { "HEAD" } else { &tree.base };
+    // A deleted file, or one that was large before, is measured as it was in git.
+    // ponytail: sized at the base branch's tip, not the merge base; close enough for a guard.
+    let was = std::process::Command::new("git").arg("-C").arg(&tree.path).args(["cat-file", "-s", &format!("{base}:{path}")]).output();
+    if let Some(len) = was.ok().and_then(|o| String::from_utf8(o.stdout).ok()?.trim().parse::<u64>().ok()).filter(|&len| len > LARGEST) {
+        return Ok(vec![Row::notice(&format!("too large to show: {:.1} MB", len as f64 / (1 << 20) as f64))]);
+    }
     mallee_review::Reviews::at(&tree.path).checkout_diff(base, path).map_err(|e| e.to_string())
 }
 
@@ -992,6 +998,13 @@ mod tests {
         std::fs::write(root.join("big.log"), "line\n".repeat(1 << 20)).unwrap();
         let large = [Row::notice("too large to show: 5.0 MB")];
         assert_eq!(checkout_file(root, "big.log").unwrap(), large);
+        assert_eq!(checkout_diff(root, "big.log").unwrap(), large);
+        // Committed large, then deleted: measured as it was in git.
+        run(&["add", "big.log"]);
+        commit();
+        run(&["checkout", "-qb", "after", "feature"]);
+        std::fs::write(root.join(".mallee.toml"), "base = 'feature'").unwrap();
+        std::fs::remove_file(root.join("big.log")).unwrap();
         assert_eq!(checkout_diff(root, "big.log").unwrap(), large);
     }
 
