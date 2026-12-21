@@ -5238,7 +5238,6 @@ pub fn draw(app: &mut App, frame: &mut Frame) {
     if let Some(says) = opening(app) {
         return loading_screen(frame, &says);
     }
-    if app.draw_split(frame, screen) { return; }
     crate::right::draw(app, frame);
 }
 

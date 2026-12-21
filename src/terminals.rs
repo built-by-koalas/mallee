@@ -163,7 +163,7 @@ impl App {
     }
 
     /// The tab beside the thread: the thread in front, a terminal or job tab put there.
-    fn split_tab(&self) -> Option<&Tab> {
+    pub(super) fn split_tab(&self) -> Option<&Tab> {
         if self.tabs.strip.active != 0 || self.review.is_some() { return None; }
         self.tabs.strip.split.as_ref()
     }
@@ -270,27 +270,6 @@ impl App {
         let Some(job) = menu.rows.get(i) else { return };
         self.tabs.strip.hidden.remove(&job.run.id);
         self.show_tab(Tab::Job(job.run.id.clone()));
-    }
-
-    /// The thread at the left, the tab beside it at the right, when there is room.
-    pub(super) fn draw_split(&mut self, frame: &mut Frame, screen: fn(&mut App, &mut Frame)) -> bool {
-        let full = frame.area();
-        if !self.split_terminal() || full.width < view::SPLIT_MIN { return false; }
-        let Some(tab) = self.split_tab().cloned() else { return false };
-        let side = view::split_side(self, full.width);
-        let mut off = ratatui::Terminal::new(ratatui::backend::TestBackend::new(side, full.height)).expect("a buffer to draw on");
-        let _ = off.draw(|f| screen(self, f));
-        let cursor = off.get_cursor_position().ok();
-        let buf = frame.buffer_mut();
-        for y in 0..full.height {
-            for x in 0..side {
-                buf[(x, y)] = off.backend().buffer()[(x, y)].clone();
-            }
-            buf[(side, y)].set_symbol("│").set_style(DIM);
-        }
-        self.draw_terminal(frame, Rect::new(side + 2, 0, full.width - side - 2, full.height), &tab);
-        if let Some(p) = cursor { frame.set_cursor_position(p); }
-        true
     }
 
     fn read_screen(&mut self, of: &str, read: impl FnOnce() -> Result<String, String>) -> &[String] {
