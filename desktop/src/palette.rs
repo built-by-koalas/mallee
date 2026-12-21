@@ -471,7 +471,7 @@ impl Render for Palette {
 /// ⌘K from anywhere in the window, a focused field or none.
 pub(crate) fn open(_: &crate::OpenPalette, cx: &mut gpui::App) {
     // The window is still dispatching the key; open it once that is done.
-    if let Some(window) = cx.active_window().and_then(|w| w.downcast::<Shell>()) {
+    if let Some(window) = crate::shell_window(cx) {
         cx.defer(move |cx| {
             window.update(cx, |shell, window, cx| shell.toggle_palette(window, cx)).ok();
         });

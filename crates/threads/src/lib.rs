@@ -288,6 +288,14 @@ pub(crate) fn mtime(path: &Path) -> i64 {
     std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64)
 }
 
+/// Every folder claude or codex has worked in, the latest first, once each.
+pub fn folders() -> Vec<String> {
+    let mut all: Vec<_> = claude::folders().into_iter().chain(codex::folders()).collect();
+    all.sort_by(|a, b| b.1.cmp(&a.1));
+    let mut seen = std::collections::HashSet::new();
+    all.into_iter().map(|(c, _)| c).filter(|c| seen.insert(c.clone())).collect()
+}
+
 /// A file's modification time in ms, 0 when it cannot be said: what show --follow looks for.
 pub fn mtime_ms(path: &Path) -> u128 {
     std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis())
