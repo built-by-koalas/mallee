@@ -28,6 +28,7 @@ pub(super) struct Pending {
 pub(super) struct Login {
     pub expires: i64,
     pub generation: i64,
+    pub reset: i64,
 }
 
 pub(super) const SCHEMA: &str = "CREATE TABLE relay(id INTEGER PRIMARY KEY CHECK(id=1), origin TEXT NOT NULL);
@@ -61,7 +62,8 @@ pub(super) fn current(db: &Connection, binding: &Binding) -> rusqlite::Result<Op
     let Some(digest) = binding else { return Ok(None) };
     db.query_row(
         "SELECT a.id, a.name, s.expires FROM sessions s JOIN accounts a ON s.account=a.id
-         WHERE s.digest=?1 AND s.device IS NOT NULL AND s.expires > unixepoch()",
+         WHERE s.digest=?1 AND s.device IS NOT NULL AND s.expires > unixepoch()
+         AND NOT EXISTS(SELECT 1 FROM disabled k WHERE k.account=s.account AND k.signing=s.device)",
         [digest.as_slice()],
         |row| Ok(Identity { account: row.get(0)?, name: row.get(1)?, expires: row.get(2)? }),
     )
@@ -69,10 +71,11 @@ pub(super) fn current(db: &Connection, binding: &Binding) -> rusqlite::Result<Op
 }
 
 // Reserve before hashing, even for unknown names. Another stdio worker cannot race the limit.
-fn admit(db: &mut Connection, bucket: &str) -> rusqlite::Result<bool> {
+pub(super) fn admit(db: &mut Connection, bucket: &str) -> rusqlite::Result<bool> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute("DELETE FROM attempts WHERE until<=unixepoch()", [])?;
-    for (key, limit) in [("*", 60), (bucket, 5)] {
+    let global = if bucket.starts_with('!') { "!*" } else { "*" };
+    for (key, limit) in [(global, 60), (bucket, 5)] {
         if tx.execute(
             "INSERT INTO attempts VALUES (?1,unixepoch()+60,1)
              ON CONFLICT(bucket) DO UPDATE SET count=count+1,
@@ -94,7 +97,7 @@ pub(super) fn random<const N: usize>() -> Result<[u8; N], String> {
     Ok(bytes)
 }
 
-fn hash(password: &str) -> Result<String, String> {
+pub(super) fn hash(password: &str) -> Result<String, String> {
     let salt = SaltString::encode_b64(&random::<16>()?).map_err(|_| "salt generation failed")?;
     Argon2::default()
         .hash_password(password.as_bytes(), &salt)
@@ -129,16 +132,17 @@ pub(super) fn handle(db: &mut Connection, pending: &mut Option<Pending>, request
             if !admit(db, &name).map_err(sql)? {
                 return Ok(Reply::Limited);
             }
-            let row: Option<(String, String, i64)> = db
+            let row: Option<(String, String, i64, i64)> = db
                 .query_row(
-                    "SELECT id,password_hash,(SELECT coalesce(max(generation),0) FROM revocations)
+                    "SELECT id,password_hash,(SELECT coalesce(max(generation),0) FROM revocations),
+                     (SELECT coalesce(max(seq),0) FROM roster_events WHERE account=accounts.id AND reset)
                      FROM accounts WHERE name=?1",
                     [&name],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .optional()
                 .map_err(sql)?;
-            let Some((account, verifier, generation)) = row else {
+            let Some((account, verifier, generation, reset)) = row else {
                 hash(&password)?;
                 return Ok(Reply::Unauthorized);
             };
@@ -153,8 +157,11 @@ pub(super) fn handle(db: &mut Connection, pending: &mut Option<Pending>, request
             tx.execute("DELETE FROM attempts WHERE bucket=?1", [&name]).map_err(sql)?;
             let expires = tx.query_row("SELECT unixepoch()+?1", [LIFETIME], |row| row.get(0)).map_err(sql)?;
             tx.commit().map_err(sql)?;
-            *pending =
-                Some(Pending { digest: key, account: account.clone(), login: Some(Login { expires, generation }) });
+            *pending = Some(Pending {
+                digest: key,
+                account: account.clone(),
+                login: Some(Login { expires, generation, reset }),
+            });
             Ok(Reply::Session { token, user: Identity { account, name, expires } })
         }
         Request::Whoami { token } => {

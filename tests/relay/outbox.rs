@@ -8,7 +8,7 @@ fn copy(data: &Client) -> std::path::PathBuf {
     let key = data.credentials();
     let origin = key["origin"].as_str().unwrap();
     let account = key["user"]["account"].as_str().unwrap();
-    data.root().join(format!("relay/client-{origin}-{account}.db"))
+    data.root().join(format!("relay/client-{origin}-{account}-{}.db", data.session.device().unwrap()))
 }
 
 fn local(data: &Client) -> Connection {
@@ -94,7 +94,7 @@ fn reading_a_missing_copy_creates_nothing_and_a_wrong_version_is_refused() {
     assert!(!data.root().join("relay").exists());
     queue(data, "draft", b"waiting");
     let db = local(data);
-    assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0)).unwrap(), 4);
+    assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0)).unwrap(), 5);
     db.pragma_update(None, "user_version", 920).unwrap();
     assert!(data.session.read(data.root(), "lab/l", &mut vec![]).unwrap_err().contains("relay schema"));
 }
@@ -269,11 +269,11 @@ fn upgrade_archives_unscoped_history_and_never_sends_old_drafts_to_a_matching_th
         sync(a, &s);
         queue(a, "two", b"pending");
         let db = local(a);
-        db.execute_batch("ALTER TABLE thread_events RENAME TO events; ALTER TABLE thread_outbox RENAME TO outbox;")
+        db.execute_batch("DROP TABLE roster_pin; ALTER TABLE thread_events RENAME TO events; ALTER TABLE thread_outbox RENAME TO outbox;")
             .unwrap();
         db.pragma_update(None, "user_version", version).unwrap();
         assert_eq!(read(a), [json!({"op":"end","log":"lab/l","seq":0})]);
-        assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 4);
+        assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 5);
         assert_eq!(
             db.query_row("SELECT body FROM unscoped_events", [], |r| r.get::<_, Vec<u8>>(0)).unwrap(),
             b"committed"

@@ -147,10 +147,10 @@ The relay creates a private `relay/` directory on first use. It must be owned by
 effective user with mode 0700. Use a trusted data root on a local filesystem that supports
 SQLite WAL. Startup refuses a linked `mallee/` or `relay/` directory and verifies WAL mode.
 The parent `mallee/` must have the same owner and cannot be group- or world-writable.
-Stop older workers and back up both ends before upgrading. Schema 4 keeps schema 2 and 3
+Stop older workers and back up both ends before upgrading. Schema 5 keeps schema 2–4
 accounts. Schema 2 sessions lack device keys and are revoked. Clear the earlier credential
 with `mallee relay logout` (or `logout --local` if unreachable) and sign in again.
-The upgrade archives earlier events and drafts in `unscoped_events` and `unscoped_outbox`
+The upgrade preserves schema 4 threads and archives schema 2–3 events and drafts in `unscoped_events` and `unscoped_outbox`
 in their respective databases. It never imports them into a thread, even if the old log
 name matches. Earlier schema 1 and unversioned stores need a separate data directory.
 
@@ -169,7 +169,7 @@ and restrict its SSH keys to the relay command before admitting other people.
 | `mallee relay whoami` | Check the session and device with the relay and print the account name. |
 | `mallee relay device` | Print this account's verified device public key. |
 | `mallee relay logout` | Revoke this session, then forget the token. Retry on the original relay if disconnected. |
-| `mallee relay logout --forget-device` | Also erase this device's local signing key. The next login uses a new key. |
+| `mallee relay logout --forget-device` | Also erase this device's local signing and wrapping keys. The next login uses a new key. |
 
 By default these commands and `sync` start the local relay over private pipes. For a remote
 relay add `--stdio` to each one and connect both directions over trusted transport as below.
@@ -191,12 +191,64 @@ of each random 256-bit token and checks expiry and revocation even on an open co
 
 The first login generates an Ed25519 device key per local data root, relay and account.
 Its private key stays in a separate OS keychain entry across ordinary logout and login.
-A password permits a new key to sign in. Each organization must then approve it.
+A password permits a new key to sign in. Enroll it on the account before requesting organization approval.
 Using a copied token for data access requires its matching key.
 If the relay is gone, `logout --local --forget-device` can also remove a key after
-sign-out when only one key remains. With several keys, sign in to select the account.
+sign-out when only one unenrolled key remains. With enrolled keys, sign in to select the account.
 Use `logout --local --forget-all-devices` only to erase every local device key for this
 data root, including after keychain corruption. Neither local command revokes a remote token.
+
+### Verified devices and recovery
+
+Use a private terminal without recording. Run `mallee relay roster fingerprint` to
+prepare the separate X25519 wrapping key and display a fingerprint of both public
+keys, the relay and the account. Protect both OS keychain entries. Verify the complete
+64-digit fingerprint on a trusted screen or through a separate authenticated channel.
+Do not take the fingerprint from the relay directory alone.
+
+| After `mallee relay` | Effect |
+| --- | --- |
+| `roster init <own-fingerprint>` | Pin the first key after checking your own display. Write down the single-use kit offline and confirm it at the hidden prompt. Keep it separate from the password and devices. |
+| `roster list` | Verify the signed history and list device fingerprints, expiration times, latest kit change, revision and head. Compare heads independently before trusting a restored service. |
+| `roster request <trusted-fingerprint>` | On another signed-in device, check a trusted device's fingerprint and prove both new keys. |
+| `roster approve <new-fingerprint>` | Within 15 minutes, compare the new device's fingerprint and cross-sign it on the trusted device. Then request separate approval in each organization. |
+| `roster renew` | Before the one-year expiration, prove the same keys and sign a new expiration. |
+| `roster retire <lost-fingerprint>` | Permanently retire a different key and its sessions. Run this on a trusted replacement already approved for each affected owner seat. |
+| `roster backup` | Rotate the kit on a trusted device with your current kit and password. |
+| `roster check` | Check a kit against the signed roster locally after a lost confirmation. Keep both until one matches. |
+| `recover <name>` | If you forgot your password, sign out and use a previously verified device and your kit. Enter and confirm the new password and save a fresh kit. |
+| `roster replace <lost-fingerprint>` | Without a spare, log in on a **new** device. Use `roster fingerprint` and `roster list`, then identify the lost device. Supply your kit and current password. Prove the new keys and save a fresh kit before the change. |
+
+All these commands accept `--stdio`. A recovery kit contains a random 256-bit signing
+seed. Only its public verifier and signatures go to the relay. A reset or replacement
+consumes the kit and revokes all sessions for that account, including pending logins.
+Sign in again. If interrupted during confirmation, keep both kits until you verify the
+result with `roster check` after reconnecting. Invalid signatures do not spend the
+recovery password budget. The two recovery operations have separate per-account
+limits and a shared limit. Finish a password reset within 15 minutes. Recovery cannot
+supply missing private keys. Without the independent proofs, use a newly verified account
+and fresh invitations.
+
+On upgrade, begin on a previously approved owner device, or an approved admin or member
+key for an account without ownership. Run `roster init` before retiring that hardware.
+Losing the last approved owner key before enrollment leaves no independent proof,
+even with a co-owner. Use a new account and fresh invitations in that case. The new credential binds the signing key to its own wrapping key. A new login
+alone cannot bootstrap a second time. Only an independently approved account device can
+manage an organization. The first device of a new organization is approved at creation.
+
+After lost-key recovery, request fresh organizational approval. For an approved owner
+key the relay already requested it. A different owner must approve the recovery
+device. If no such owner is available the replacement gets limited administration.
+It can remove members, revoke sessions and manage removals. It cannot create or
+expand threads, approve devices, assign roles or read thread bytes. The
+`requires_owner` flag in `org devices` survives unapproval. Keep a second owner
+and approved spare to avoid permanent restrictions. Check `org audit` for the
+retirement and `roster list` for kit changes.
+
+A device rejects a truncated or divergent history relative to its last local checkpoint.
+Keep the latest account and revocation state when restoring backups. Stop all workers,
+invalidate restored sessions and compare signed heads with independent copies before
+resuming. Restoring all state to an older snapshot can revive retired credentials.
 
 ### Organizations, devices and threads
 
@@ -211,7 +263,7 @@ Lists print one JSON object per line to stdout locally or stderr in pipe mode.
 | `org list` | Your memberships and pending invitations. A null role means you can accept. |
 | `org invite lab bo` · `org accept lab` | An owner or admin invites an existing account. Bo accepts and registers the current key for approval. |
 | `org request-device lab` · `org devices lab` | Request approval for the current key after a new device signs in. From an approved device, list your devices or, for administrators, all devices. |
-| `org approve lab bo <key>` · `org unapprove lab bo <key>` | Grant or withdraw access for one proven device. First compare the entire public key with Bo's `mallee relay device` over an independent channel. |
+| `org approve lab bo <key>` · `org unapprove lab bo <key>` | Grant or withdraw access for one proven device. Compare the fingerprint in `org devices` with Bo's `roster fingerprint` independently. Use the corresponding signing key. |
 | `org revoke lab bo` | Block all of Bo's current sessions in this organization only. A fresh login can use an approved device. Also unapprove a lost device. |
 | `org members lab` · `org role lab bo admin` | Administrators can list roles. Only owners can assign `member`, `admin` or `owner`. Review approved devices before promoting someone. |
 | `org remove lab bo` | Cancel an invitation or remove membership, device approvals, group memberships and individual grants. |
@@ -234,7 +286,6 @@ Every owner must retain a signed-in approved device when disabling a key. Revoca
 logins that already passed the password check and are still waiting for device proof.
 Keep a second owner and a spare approved device. No one can recover a lost signing key.
 Erasing the last local device key can leave you dependent on another owner.
-There is no recovery command for a forgotten password or the loss of all owner devices.
 
 A direct grant or any granted group gives the member access to the full thread, including
 past posts in this pilot. Roles alone grant no read or append access. Losing the last
@@ -244,7 +295,7 @@ Restoring access and syncing again can publish those drafts.
 
 ### Stdio protocol
 
-The greeting is `{"relay":5,"origin":"<32 lowercase hex digits>","challenge":"<64 lowercase hex digits>"}`.
+The greeting is `{"relay":6,"origin":"<32 lowercase hex digits>","challenge":"<64 lowercase hex digits>"}`.
 Send one JSON object per line and read its full reply before sending another. Event IDs are 1–128 visible ASCII
 characters without spaces. The body is standard base64 for up to 64 KiB of arbitrary bytes.
 Each line including its newline fits in 96 KiB.
@@ -255,6 +306,7 @@ Each line including its newline fits in 96 KiB.
 | `{"op":"login","name":"ada","password":"<secret>"}` | `session` with a secret `token` and `user` containing immutable `account`, `name` and Unix `expires` in seconds. Follow with device proof. |
 | `{"op":"whoami","token":"<secret>"}` | `identity` with `user`. Follow with device proof on this fresh pipe. |
 | `{"op":"prove","device":"<public key>","signature":"<signature>"}` | `ready` authorizes the pipe. A failed or repeated proof returns `unauthorized`. |
+| `{"op":"roster","cmd":"read","after":0}` | One signed `roster` entry after the revision, or null at the end. Verify each link. Use the CLI for the challenge, approval and recovery flows. |
 | `{"op":"logout","token":"<secret>"}` | `{"op":"loggedout"}` even if already revoked. |
 | `{"op":"manage","org":"lab","command":{"action":"thread_share","thread":"demo","kind":"group","target":"backend"}}` | `changed` once the change and audit row commit. |
 | `{"op":"manage","org":"lab","command":{"action":"audit"},"offset":0}` | `page` with up to 64 `items`. If `more` is true, increment `offset` by 64. Each page checks permissions again. |
@@ -285,8 +337,9 @@ It cannot authenticate the relay.
 
 ### Offline clients
 
-Each machine keeps a separate `client-<origin>-<account>.db` per identity. The old unscoped
-`client.db` stays untouched. Offline commands require an unexpired local session. A remote
+Each machine keeps a separate `client-<origin>-<account>-<signing-key>.db` per device.
+Previous account-only files and unscoped `client.db` remain untouched. Never rename an old
+file to adopt earlier drafts. Offline commands require an unexpired local session. A remote
 revocation takes effect locally on the next contact. Logout leaves the local copy and outbox
 in place for the same account. Reading a missing copy returns an empty log without creating
 a database. Use a stable, unique ID for each post. The CLI reserves
@@ -329,6 +382,10 @@ Client status goes to stderr in this mode.
   relay_exchange signup ada
   relay_exchange login ada
   relay_exchange whoami
+  relay_exchange roster fingerprint
+  printf 'Confirm your own fingerprint: '
+  read -r fingerprint
+  relay_exchange roster init "$fingerprint"
   relay_exchange org create lab
   relay_exchange thread create lab demo
   printf demo | mallee relay queue lab/demo first

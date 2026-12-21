@@ -14,7 +14,7 @@ pub(super) fn denied(db: &Connection, binding: &auth::Binding, log: &str) -> rus
     let Some(digest) = binding else { return Ok(Some(Reply::Unauthorized)) };
     let Some((org, thread)) = log.split_once('/') else { return Ok(Some(Reply::Invalid)) };
     let allowed: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM eligible e JOIN audience a ON a.org=e.org AND a.account=e.account
+        "SELECT EXISTS(SELECT 1 FROM full_eligible e JOIN audience a ON a.org=e.org AND a.account=e.account
          WHERE e.digest=?1 AND e.org=?2 AND a.thread=?3)",
         params![digest.as_slice(), org, thread],
         |r| r.get(0),
@@ -83,6 +83,7 @@ pub(super) enum Action {
     Approve { account: String, device: String },
     Unapprove { account: String, device: String },
     Revoke { account: String },
+    Retired { account: String, device: String, replacement: Option<String> },
     Audit {},
     GroupCreate { group: String },
     GroupAdd { group: String, account: String },
@@ -170,7 +171,7 @@ impl Command {
 pub(super) enum Item {
     Organization { org: String, role: Option<Role>, approved: bool },
     Member { account: String, role: Role },
-    Device { account: String, device: String, approved: bool },
+    Device { account: String, device: String, approved: bool, fingerprint: Option<String>, requires_owner: bool },
     Group { group: String, account: Option<String> },
     Thread { thread: String, access: bool },
     Audit { seq: i64, at: i64, actor: String, device: String, change: Action },
@@ -198,6 +199,13 @@ pub(super) fn handle(db: &mut Connection, binding: &auth::Binding, request: Comm
         TransactionBehavior::Immediate
     })?;
     let Some(user) = auth::current(&tx, binding)? else { return Ok(Reply::Unauthorized) };
+    if !tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sessions s JOIN trusted k ON k.account=s.account AND k.signing=s.device WHERE s.digest=?1)",
+        [digest.as_slice()],
+        |r| r.get::<_,bool>(0),
+    )? {
+        return Ok(Reply::Forbidden);
+    }
     let account = &user.account;
     let digest = digest.as_slice();
     if matches!(command, Action::List {}) && org.is_none() {
@@ -226,9 +234,27 @@ pub(super) fn handle(db: &mut Connection, binding: &auth::Binding, request: Comm
         )
         .optional()?;
     let Some((device, role)) = actor else { return Ok(Reply::Forbidden) };
+    let restricted: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM recovery_owners WHERE org=?1 AND account=?2 AND device=?3)",
+        params![org, account, device],
+        |r| r.get(0),
+    )?;
+    // An emergency owner cannot manufacture a second approver or expand a thread's audience.
+    if restricted
+        && matches!(
+            command,
+            Action::ThreadCreate { .. }
+                | Action::ThreadShare { .. }
+                | Action::GroupAdd { .. }
+                | Action::Approve { .. }
+                | Action::Role { .. }
+        )
+    {
+        return Ok(Reply::Forbidden);
+    }
     if query {
         let Some(role) = role else { return Ok(Reply::Forbidden) };
-        return list(&tx, &org, account, role, command, offset);
+        return list(&tx, &org, account, role, command, offset, restricted);
     }
     let changed = match command {
         Action::Create {} => {
@@ -251,19 +277,32 @@ pub(super) fn handle(db: &mut Connection, binding: &auth::Binding, request: Comm
         )?,
         _ => {
             let Some(role) = role else { return Ok(Reply::Forbidden) };
-            change(&tx, &org, account, role, &command)?
+            change(&tx, &org, account, role, restricted, &command)?
         }
     };
     if changed == 0 {
         return Ok(Reply::Forbidden);
     }
-    let entry = serde_json::to_string(&command).map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?;
-    tx.execute(
+    if let Action::Approve { account: target, device: key } = &command
+        && target != &user.name
+    {
+        tx.execute(
+            "DELETE FROM recovery_owners WHERE org=?1 AND account=(SELECT id FROM accounts WHERE name=?2) AND device=?3",
+            params![org, target, key],
+        )?;
+    }
+    audit(&tx, &org, account, &device, &command)?;
+    tx.commit()?;
+    Ok(Reply::Changed)
+}
+
+pub(super) fn audit(db: &Connection, org: &str, account: &str, device: &str, command: &Action) -> rusqlite::Result<()> {
+    let entry = serde_json::to_string(command).map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?;
+    db.execute(
         "INSERT INTO audit SELECT ?1,coalesce(max(seq),0)+1,?2,?3,unixepoch(),?4 FROM audit WHERE org=?1",
         params![org, account, device, entry],
     )?;
-    tx.commit()?;
-    Ok(Reply::Changed)
+    Ok(())
 }
 
 fn list(
@@ -273,6 +312,7 @@ fn list(
     role: Role,
     command: Action,
     offset: u32,
+    restricted: bool,
 ) -> rusqlite::Result<Reply> {
     let admin = role != Role::Member;
     match command {
@@ -285,10 +325,25 @@ fn list(
         ),
         Action::Devices {} => page(
             db,
-            "SELECT a.name,d.device,d.approved FROM devices d JOIN accounts a ON a.id=d.account
+            "SELECT a.name,d.device,d.approved AND k.signing IS NOT NULL,r.origin,d.account,k.wrapping,
+             EXISTS(SELECT 1 FROM recovery_owners o WHERE o.org=d.org AND o.account=d.account AND o.device=d.device)
+             FROM devices d JOIN accounts a ON a.id=d.account CROSS JOIN relay r
+             LEFT JOIN trusted k ON k.account=d.account AND k.signing=d.device
              WHERE d.org=?1 AND (?2 OR d.account=?3) ORDER BY a.name,d.device LIMIT 65 OFFSET ?4",
             params![org, admin, account, offset],
-            |r| Ok(Item::Device { account: r.get(0)?, device: r.get(1)?, approved: r.get(2)? }),
+            |r| {
+                let device: String = r.get(1)?;
+                let fingerprint = match r.get::<_, Option<String>>(5)? {
+                    Some(wrapping) => {
+                        let d = super::roster::Device {
+                            origin: r.get(3)?, account: r.get(4)?, signing: device.clone(), wrapping,
+                        };
+                        Some(d.fingerprint())
+                    }
+                    None => None,
+                };
+                Ok(Item::Device { account: r.get(0)?, device, approved: r.get(2)?, fingerprint, requires_owner:r.get(6)? })
+            },
         ),
         Action::GroupList {} => page(
             db,
@@ -300,9 +355,9 @@ fn list(
         ),
         Action::ThreadList {} => page(
             db,
-            "SELECT t.name,EXISTS(SELECT 1 FROM audience WHERE org=t.org AND thread=t.name AND account=?3) AS access
+            "SELECT t.name,NOT ?5 AND EXISTS(SELECT 1 FROM audience WHERE org=t.org AND thread=t.name AND account=?3) AS access
              FROM threads t WHERE t.org=?1 AND (?2 OR access) ORDER BY t.name LIMIT 65 OFFSET ?4",
-            params![org, admin, account, offset],
+            params![org, admin, account, offset, restricted],
             |r| Ok(Item::Thread { thread: r.get(0)?, access: r.get(1)? }),
         ),
         Action::Audit {} if admin => page(
@@ -320,7 +375,14 @@ fn list(
     }
 }
 
-fn change(db: &Connection, org: &str, actor: &str, role: Role, command: &Action) -> rusqlite::Result<usize> {
+fn change(
+    db: &Connection,
+    org: &str,
+    actor: &str,
+    role: Role,
+    restricted: bool,
+    command: &Action,
+) -> rusqlite::Result<usize> {
     if let Action::ThreadCreate { thread } = command {
         if !auth::name_ok(thread)
             || db.execute("INSERT INTO threads VALUES (?1,?2) ON CONFLICT DO NOTHING", [org, thread])? == 0
@@ -390,12 +452,15 @@ fn change(db: &Connection, org: &str, actor: &str, role: Role, command: &Action)
             if role != Role::Owner && current != Role::Member {
                 return Ok(0);
             }
+            if restricted && current == Role::Owner {
+                return Ok(0);
+            }
             // A co-owner may contain a stolen device, never remove or demote its owner.
             if current == Role::Owner
                 && matches!(command, Action::Remove { .. } | Action::Role { .. })
                 && (id != actor
                     || !db.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM eligible WHERE org=?1 AND role='owner' AND account<>?2)",
+                        "SELECT EXISTS(SELECT 1 FROM full_eligible WHERE org=?1 AND role='owner' AND account<>?2)",
                         [org, actor],
                         |r| r.get::<_, bool>(0),
                     )?)
@@ -406,20 +471,23 @@ fn change(db: &Connection, org: &str, actor: &str, role: Role, command: &Action)
                 Action::Remove { .. } => db.execute("DELETE FROM members WHERE org=?1 AND account=?2", [org, &id]),
                 Action::Role { role: new_role, .. } if role == Role::Owner => db.execute(
                     "UPDATE members SET role=?3 WHERE org=?1 AND account=?2 AND role<>?3 AND
-                     (?3='member' OR EXISTS(SELECT 1 FROM devices WHERE org=?1 AND account=?2 AND approved=1))",
+                     (?3='member' OR EXISTS(SELECT 1 FROM devices d JOIN trusted k ON k.account=d.account AND k.signing=d.device WHERE org=?1 AND d.account=?2 AND approved=1))",
                     [org, &id, new_role.name()],
                 ),
                 Action::Approve { device, .. } => db.execute(
-                    "UPDATE devices SET approved=1 WHERE org=?1 AND account=?2 AND device=?3 AND approved=0",
-                    [org, &id, device],
+                    "UPDATE devices SET approved=1 WHERE org=?1 AND account=?2 AND device=?3
+                     AND CASE WHEN EXISTS(SELECT 1 FROM recovery_owners WHERE org=?1 AND account=?2 AND device=?3)
+                         THEN ?4 ELSE approved=0 END
+                     AND EXISTS(SELECT 1 FROM trusted WHERE account=?2 AND signing=?3)",
+                    params![org, id, device, id != actor && role == Role::Owner],
                 ),
                 // A stale approval is not proof that the owner still holds a second key.
                 // For a co-owner require a fresh login after revocation, within the recovery window.
                 Action::Unapprove { device, .. } => db.execute(
                     "UPDATE devices SET approved=0 WHERE org=?1 AND account=?2 AND device=?3 AND approved=1 AND
-                     (?4 OR EXISTS(SELECT 1 FROM eligible e JOIN sessions s ON s.digest=e.digest
+                     (?4 OR EXISTS(SELECT 1 FROM full_eligible e
                       LEFT JOIN revocations r ON r.org=e.org AND r.account=e.account
-                      WHERE e.org=?1 AND e.account=?2 AND s.device<>?3 AND (?5 OR r.at>unixepoch()-?6)))",
+                      WHERE e.org=?1 AND e.account=?2 AND e.device<>?3 AND (?5 OR r.at>unixepoch()-?6)))",
                     params![org, id, device, current != Role::Owner, id == actor, OWNER_RECOVERY_SECONDS],
                 ),
                 Action::Revoke { .. } => db.execute(

@@ -47,17 +47,20 @@ pub(super) fn verify(
     if key.verify_strict(text.as_bytes(), &sig).is_err() {
         return Ok(false);
     }
-    if let Some(auth::Login { expires, generation }) = login {
+    if let Some(auth::Login { expires, generation, reset }) = login {
         return db
             .execute(
                 "INSERT INTO sessions(digest,account,expires,device,generation)
-                 SELECT ?1,?2,?3,?4,?5 WHERE ?3>unixepoch()",
-                params![digest.as_slice(), account, expires, device, generation],
+                 SELECT ?1,?2,?3,?4,?5 WHERE ?3>unixepoch()
+                   AND ?6=(SELECT coalesce(max(seq),0) FROM roster_events WHERE account=?2 AND reset)
+                   AND NOT EXISTS(SELECT 1 FROM disabled WHERE account=?2 AND signing=?4)",
+                params![digest.as_slice(), account, expires, device, generation, reset],
             )
             .map(|n| n == 1);
     }
     db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sessions WHERE device=?1 AND digest=?2 AND expires>unixepoch())",
+        "SELECT EXISTS(SELECT 1 FROM sessions WHERE device=?1 AND digest=?2 AND expires>unixepoch()
+         AND NOT EXISTS(SELECT 1 FROM disabled k WHERE k.account=sessions.account AND signing=?1))",
         params![device, digest.as_slice()],
         |r| r.get(0),
     )

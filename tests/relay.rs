@@ -1,5 +1,7 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
+use mallee::relay::{Prompt, Roster, client::DeviceSource};
 use serde_json::{Value, json};
+use sha2::Digest as _;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -32,7 +34,7 @@ fn raw(data: &Path, input: &str) -> Vec<Value> {
     let text = String::from_utf8(result.stdout).unwrap();
     let mut lines = text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap());
     let hello = lines.next().unwrap();
-    assert_eq!(hello["relay"], 5);
+    assert_eq!(hello["relay"], 6);
     assert_eq!(hello["origin"].as_str().unwrap().len(), 32);
     lines.collect()
 }
@@ -76,22 +78,61 @@ impl Drop for Pipe {
 // The real client protocol, with synthetic sessions held in memory instead of touching the user's OS keychain.
 struct Client {
     home: tempfile::TempDir,
+    seed: [u8; 32],
+    kit: String,
     session: mallee::relay::client::Session,
 }
 
 impl Client {
     fn login(dir: &Path, name: &str) -> Self {
+        let mut seed = [0; 32];
+        getrandom::fill(&mut seed).unwrap();
+        Self::login_as(dir, name, PASSWORD, seed).unwrap()
+    }
+    fn login_as(dir: &Path, name: &str, password: &str, seed: [u8; 32]) -> Result<Self, String> {
         let mut p = Pipe::open(dir);
+        let key = ed25519_dalek::SigningKey::from_bytes(&seed);
         let session = mallee::relay::client::Session::login(
-            None,
+            DeviceSource::Memory(&key, &sha2::Sha256::digest(seed).into()),
             name,
-            || Ok(PASSWORD.into()),
+            || Ok(password.into()),
             &mut p.output,
             p.child.stdin.as_mut().unwrap(),
-        )
-        .unwrap();
-        Self { home: tempfile::tempdir().unwrap(), session }
+        )?;
+        Ok(Self { home: tempfile::tempdir().unwrap(), session, seed, kit: String::new() })
     }
+    fn fingerprint(&self) -> String {
+        self.session.fingerprint().unwrap()
+    }
+    fn roster(
+        &self,
+        dir: &Path,
+        op: Roster<'_>,
+        code: &str,
+        password: &str,
+    ) -> Result<String, mallee::relay::client::SyncError> {
+        let mut p = self.pipe(dir);
+        let mut next = String::new();
+        self.session.roster(op, &mut p.output, p.child.stdin.as_mut().unwrap(), &mut Vec::new(), |q| {
+            Ok(match q {
+                Prompt::Save(value) => {
+                    next = value.into();
+                    next.clone()
+                }
+                Prompt::Password | Prompt::ConfirmPassword | Prompt::NewPassword => password.to_owned(),
+                Prompt::Code => code.to_owned(),
+            })
+        })?;
+        Ok(next)
+    }
+    fn init(&self, dir: &Path) -> String {
+        self.roster(dir, Roster::Init(&self.fingerprint()), "", PASSWORD).unwrap()
+    }
+    fn enroll(&self, dir: &Path, other: &Client) {
+        other.roster(dir, Roster::Request(&self.fingerprint()), "", PASSWORD).unwrap();
+        self.roster(dir, Roster::Approve(&other.fingerprint()), "", PASSWORD).unwrap();
+    }
+
     fn pipe(&self, dir: &Path) -> Pipe {
         let mut p = Pipe::open(dir);
         self.session.resume(&mut p.output, p.child.stdin.as_mut().unwrap()).unwrap();
@@ -121,7 +162,7 @@ impl Client {
     // Send a scripted suffix after a matching handshake. Never include the whoami token in an assertion.
     fn scripted_result(&self, log: &str, tail: &[u8]) -> (Result<(), mallee::relay::client::SyncError>, Vec<Value>) {
         let key = self.credentials();
-        let hello = json!({"relay":5,"origin":key["origin"],"challenge":"0".repeat(64)});
+        let hello = json!({"relay":6,"origin":key["origin"],"challenge":"0".repeat(64)});
         let user = json!({"op":"identity","user":key["user"]});
         let ready = json!({"op":"ready"});
         let mut input = format!("{hello}\n{user}\n{ready}\n").into_bytes();
@@ -161,7 +202,9 @@ impl Server {
     fn signup(dir: &Path, name: &str) -> Client {
         let result = run(dir, &["signup", name, "--password-stdin"], PASSWORD.as_bytes());
         assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
-        Client::login(dir, name)
+        let mut client = Client::login(dir, name);
+        client.kit = client.init(dir);
+        client
     }
     fn register(&self, name: &str) -> Client {
         let client = Self::signup(self.path(), name);
@@ -186,6 +229,7 @@ impl Server {
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&store).unwrap();
         self.db().execute("VACUUM INTO ?1", [store.join("relay.db").to_str().unwrap()]).unwrap();
         let ada = Client::login(dir.path(), "ada");
+        self.ada.enroll(dir.path(), &ada);
         ada.changed(dir.path(), "lab", json!({"action":"request_device"}));
         self.ada.changed(
             dir.path(),
@@ -209,6 +253,9 @@ impl Server {
         rows
     }
 }
+
+#[path = "relay/roster.rs"]
+mod roster;
 
 #[path = "relay/device.rs"]
 mod device;

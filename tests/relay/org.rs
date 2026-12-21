@@ -126,6 +126,7 @@ fn an_admin_cannot_promote_a_member_or_disable_an_owner_or_peer() {
     denied(p.manage("lab", json!({"action":"role","account":"cam","role":"owner"})));
     s.ada.changed(s.path(), "lab", json!({"action":"role","account":"cam","role":"admin"}));
     let replacement = Client::login(s.path(), "ada");
+    s.ada.enroll(s.path(), &replacement);
     replacement.changed(s.path(), "lab", json!({"action":"request_device"}));
     denied(p.manage("lab", json!({"action":"approve","account":"ada","device":replacement.session.device().unwrap()})));
     for (account, client) in [("ada", &s.ada), ("cam", &cam), ("ben", &ben)] {
@@ -167,6 +168,7 @@ fn invitations_and_approvals_use_the_target_account_and_proven_key() {
     s.ada.changed(s.path(), "lab", json!({"action":"approve","account":"bo","device":key}));
     assert_eq!(b.request(READ)["op"], "end");
     let second = Client::login(s.path(), "bo");
+    bo.enroll(s.path(), &second);
     denied(second.pipe(s.path()).request(READ));
     denied(owner.manage("lab", json!({"action":"approve","account":"bo","device":second.session.device().unwrap()})));
     second.changed(s.path(), "lab", json!({"action":"request_device"}));
@@ -187,6 +189,8 @@ fn a_departing_owner_cannot_rely_on_a_signed_out_or_revoked_coowner() {
         let s = Server::new();
         let bo = s.register("bo");
         s.ada.changed(s.path(), "lab", json!({"action":"role","account":"bo","role":"owner"}));
+        let fresh = Client::login(s.path(), "bo");
+        bo.enroll(s.path(), &fresh);
         if revoked {
             s.ada.changed(s.path(), "lab", json!({"action":"revoke","account":"bo"}));
         } else {
@@ -195,9 +199,9 @@ fn a_departing_owner_cannot_rely_on_a_signed_out_or_revoked_coowner() {
         }
         let mut owner = s.pipe();
         denied(owner.manage("lab", json!({"action":"role","account":"ada","role":"admin"})));
-        let fresh = Client::login(s.path(), "bo");
         denied(owner.manage("lab", json!({"action":"remove","account":"ada"})));
         assert_eq!(owner.request(LIST)["items"][0]["role"], "owner");
+        let fresh = Client::login_as(s.path(), "bo", PASSWORD, fresh.seed).unwrap();
         fresh.changed(s.path(), "lab", json!({"action":"request_device"}));
         let key = fresh.session.device().unwrap();
         s.ada.changed(s.path(), "lab", json!({"action":"approve","account":"bo","device":key}));
@@ -251,6 +255,7 @@ fn revocation_is_limited_to_one_organization_and_all_current_sessions_of_the_mem
     cam.changed(s.path(), "other", json!({"action":"create"}));
     cam.changed(s.path(), "other", json!({"action":"thread_create","thread":"l"}));
     let second = Client::login(s.path(), "cam");
+    cam.enroll(s.path(), &second);
     second.changed(s.path(), "lab", json!({"action":"request_device"}));
     ben.changed(s.path(), "lab", json!({"action":"approve","account":"cam","device":second.session.device().unwrap()}));
     let mut old = cam.pipe(s.path());
@@ -272,6 +277,7 @@ fn revocation_is_limited_to_one_organization_and_all_current_sessions_of_the_mem
     assert_eq!(old.request(r#"{"op":"read","log":"other/l","after":0}"#)["op"], "end");
     assert_eq!(s.pipe().request(READ)["op"], "end");
     let new = Client::login(s.path(), "cam");
+    cam.enroll(s.path(), &new);
     new.changed(s.path(), "lab", json!({"action":"request_device"}));
     ben.changed(s.path(), "lab", json!({"action":"approve","account":"cam","device":new.session.device().unwrap()}));
     assert_eq!(new.pipe(s.path()).request(READ)["op"], "end");
@@ -412,6 +418,7 @@ fn a_coowner_can_contain_a_lost_device_without_stripping_ownership() {
     let bo = s.register("bo");
     s.ada.changed(s.path(), "lab", json!({"action":"role","account":"bo","role":"owner"}));
     let spare = Client::login(s.path(), "bo");
+    bo.enroll(s.path(), &spare);
     spare.changed(s.path(), "lab", json!({"action":"request_device"}));
     s.ada.changed(s.path(), "lab", json!({"action":"approve","account":"bo","device":spare.session.device().unwrap()}));
     let mut old = bo.pipe(s.path());
@@ -423,6 +430,7 @@ fn a_coowner_can_contain_a_lost_device_without_stripping_ownership() {
     // A long-lost key still marked approved cannot stand in for a verified replacement.
     denied(s.pipe().manage("lab", disable.clone()));
     let fresh = Client::login(s.path(), "bo");
+    bo.enroll(s.path(), &fresh);
     fresh.changed(s.path(), "lab", json!({"action":"request_device"}));
     s.ada.changed(s.path(), "lab", json!({"action":"approve","account":"bo","device":fresh.session.device().unwrap()}));
     s.db().execute("UPDATE revocations SET at=unixepoch()-900", []).unwrap();
