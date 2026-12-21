@@ -31,6 +31,12 @@ jobs:
           actual=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "mallee").version')
           test "$actual" = "$VERSION"
           test -s "docs/releases/v$actual.md"
+      - name: Check the desktop lock file
+        run: |
+          (cd desktop && cargo metadata --locked --format-version 1 >/dev/null) || {
+            echo "::error::desktop/Cargo.lock is out of date: run (cd desktop && cargo metadata --format-version 1 >/dev/null) and commit it"
+            exit 1
+          }
       - name: Run workspace and terminal checks
         env:
           MALLEE_MUX_TMUX_SOCKET: ${{ runner.temp }}/mallee.sock
@@ -45,17 +51,45 @@ jobs:
           done
 
   desktop:
-    # the gpui desktop app, its own workspace, on Linux
+    # the gpui desktop app, its own workspace, on Linux; on pull requests and pushes
+    # only when something it builds from changed, still reporting a status when it doesn't
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Check what changed
+        id: changes
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          # a pull request's merge commit has the base as its first parent; a push compares with
+          # the commit before it; a manual run, a new branch or a lost before commit runs everything
+          case "$EVENT" in
+            pull_request) base=HEAD^1 ;;
+            push) base=$BEFORE ;;
+            *) base= ;;
+          esac
+          if [ -n "$base" ] && git cat-file -e "$base^{commit}" 2>/dev/null; then
+            if git diff --name-only "$base" HEAD | grep -qE '^(desktop/|src/|crates/|Cargo\.(toml|lock)$|linux/(package-desktop\.sh|desktop-build-deps|mallee-desktop\..*)$|\.github/workflows/check\.yml$)'; then
+              run=true
+            else
+              run=false
+            fi
+          else
+            run=true
+          fi
+          echo "desktop checks: $run"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.changes.outputs.run == 'true'
         with:
           workspaces: desktop
       - name: Lint and test the desktop app
+        if: steps.changes.outputs.run == 'true'
         env:
           MALLEE_MUX_TMUX_SOCKET: ${{ runner.temp }}/mallee.sock
           TMUX_TMPDIR: ${{ runner.temp }}
@@ -68,7 +102,7 @@ jobs:
 
   package:
     if: github.event_name == 'workflow_dispatch' && inputs.version != ''
-    needs: [check, desktop]
+    needs: check
     timeout-minutes: ${{ startsWith(matrix.platform, 'linux-') && 60 || 35 }}
     strategy:
       fail-fast: false
@@ -93,6 +127,7 @@ jobs:
           export RUSTFLAGS="--remap-path-prefix=$PWD=/mallee --remap-path-prefix=$HOME=/builder"
           name="mallee-$PLATFORM"
           mkdir dist
+          without_desktop=
           if [[ "$RUNNER_OS" == Linux ]]; then
             sudo apt-get update
             xargs sudo apt-get install -y --no-install-recommends musl-tools binutils dpkg-dev rpm rpm2cpio cpio < linux/desktop-build-deps
@@ -100,8 +135,15 @@ jobs:
             rustup target add "$target"
             CC=musl-gcc cargo build --locked --release --bin mallee --target "$target"
             ./linux/package.sh "$VERSION" "target/$target/release/mallee" dist
-            cargo build --locked --release --manifest-path desktop/Cargo.toml
-            ./linux/package-desktop.sh "$VERSION" desktop/target/release/mallee-desktop dist
+            # the CLI ships without the desktop app rather than not at all
+            if ! (cargo build --locked --release --manifest-path desktop/Cargo.toml &&
+                  ./linux/package-desktop.sh "$VERSION" desktop/target/release/mallee-desktop dist); then
+              echo "::warning::mallee-desktop was not packaged for $PLATFORM"
+              rm -f dist/mallee-desktop-*
+              without_desktop=--without-desktop
+              mkdir missing
+              echo "$PLATFORM" > "missing/$PLATFORM"
+            fi
           else
             arch=$(uname -m | sed 's/^arm64$/aarch64/')
             test "$PLATFORM" = "macos-$arch"
@@ -112,12 +154,17 @@ jobs:
           fi
           "dist/$name" --version | grep -Fx "mallee $VERSION"
           python3 tests/update.py "dist/$name"
-          python3 tests/release_assets.py dist --platform "$PLATFORM"
+          python3 tests/release_assets.py dist --platform "$PLATFORM" $without_desktop
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mallee-${{ inputs.version }}-${{ matrix.platform }}-${{ github.sha }}
           path: dist/
           if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: hashFiles('missing/*') != ''
+        with:
+          name: desktop-missing-${{ inputs.version }}-${{ matrix.platform }}-${{ github.sha }}
+          path: missing/
 
   release:
     # every platform's assets, checked together, as a draft release v<version> for you to publish
@@ -139,8 +186,25 @@ jobs:
           pattern: mallee-${{ inputs.version }}-*-${{ github.sha }}
           path: dist
           merge-multiple: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        # usually there is nothing to download; that must never stop the release
+        continue-on-error: true
+        with:
+          # one marker per Linux platform whose desktop package failed; usually none
+          pattern: desktop-missing-${{ inputs.version }}-*-${{ github.sha }}
+          path: missing
+          merge-multiple: true
       - name: Check every asset and draft the release
         run: |
-          python3 tests/release_assets.py dist
+          notes="docs/releases/v$VERSION.md"
+          without_desktop=
+          if ls missing/* >/dev/null 2>&1; then
+            # leave the desktop app out everywhere rather than ship it for some platforms
+            rm -f dist/mallee-desktop-*
+            without_desktop=--without-desktop
+            { cat "$notes"; echo; echo "The mallee-desktop package was left out of this release: it failed to build or package on $(cat missing/* | sort | paste -sd, -)."; } > "$RUNNER_TEMP/notes.md"
+            notes="$RUNNER_TEMP/notes.md"
+          fi
+          python3 tests/release_assets.py dist $without_desktop
           gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "Mallee $VERSION" --notes-file "docs/releases/v$VERSION.md" --draft
+            --title "Mallee $VERSION" --notes-file "$notes" --draft
