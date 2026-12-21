@@ -28,7 +28,7 @@ pub enum Item {
 
 // Declaration order is the priority of a folded row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Glyph { Done, Working, Failed, Waiting }
+pub enum Glyph { Idle, Done, Working, Failed, Waiting }
 
 impl Glyph {
     pub fn from_state(state: &str) -> Option<Self> {
@@ -37,6 +37,7 @@ impl Glyph {
             "failed" | "ended" => Some(Self::Failed),
             "working" | "busy" | "run" => Some(Self::Working),
             "done" => Some(Self::Done),
+            "rest" | "idle" | "stopped" => Some(Self::Idle),
             _ => None,
         }
     }
@@ -63,7 +64,7 @@ impl Row {
     }
 
     fn urgency(&self) -> Option<Glyph> {
-        self.glyph.filter(|g| *g != Glyph::Done).max(self.unread.then_some(Glyph::Working))
+        self.glyph.filter(|g| *g > Glyph::Done).max(self.unread.then_some(Glyph::Working))
     }
 }
 
@@ -723,7 +724,7 @@ impl State {
 }
 
 pub(super) fn inbox_mark(state: &str) -> Span<'static> {
-    state_mark(Glyph::from_state(state).unwrap_or(Glyph::Done))
+    state_mark(Glyph::from_state(state).unwrap_or(Glyph::Idle))
 }
 
 fn state_mark(glyph: Glyph) -> Span<'static> {
@@ -732,6 +733,7 @@ fn state_mark(glyph: Glyph) -> Span<'static> {
         Glyph::Failed => Span::styled("✕", Style::new().fg(Color::Red)),
         Glyph::Working => Span::styled("●", home_key()),
         Glyph::Done => Span::styled("✓", Style::new().fg(Color::Green)),
+        Glyph::Idle => Span::styled("○", HOME_META),
     }
 }
 
@@ -782,7 +784,7 @@ impl Row {
         let style = if self.selected || self.unread { HOME_TEXT.bold() }
             else if group || matches!(self.item, Item::New | Item::Checkout(_) | Item::Archived) { dim }
             else if matches!(self.item, Item::Project(_)) { HOME_TEXT.bold() }
-            else if self.glyph == Some(Glyph::Done) { HOME_META } else { HOME_TEXT };
+            else if matches!(self.glyph, Some(Glyph::Done | Glyph::Idle)) { HOME_META } else { HOME_TEXT };
         let cells = width.saturating_sub(name_at + right.width());
         let title = if matches!(self.item, Item::Remote { .. }) { view::middle(&self.label, cells) }
             else { cut(&self.label, cells) };
@@ -940,6 +942,16 @@ mod tests {
         assert_eq!(labels(&tree), ["Search", "Inbox", "koala", "Projects", "mallee", "Review",
             "Save", "Relay plan", "relay-tests", "New thread", "wazo", "Notes", "Designs", "Machines"]);
         assert_eq!(tree[10].count, Some(1));
+    }
+
+    #[test]
+    fn idle_reads_as_an_open_circle_and_never_rolls_up() {
+        assert_eq!(Glyph::from_state("rest"), Some(Glyph::Idle));
+        assert_eq!(inbox_mark("rest").content, "○");
+        assert_eq!(inbox_mark("done").content, "✓");
+        let mut idle = Row::new(Item::Agent("%1".into()), "relay-tests");
+        idle.glyph = Some(Glyph::Idle);
+        assert_eq!(idle.urgency(), None);
     }
 
     #[test]
