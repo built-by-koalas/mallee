@@ -391,6 +391,7 @@ impl Render for TerminalView {
             .min_w_0()
             .overflow_hidden()
             .bg(t.code)
+            .key_context("Terminal")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
             .on_action(cx.listener(

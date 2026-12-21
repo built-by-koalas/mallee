@@ -356,7 +356,7 @@ impl Shell {
         list
     }
 
-    pub fn sidebar(&self, cx: &Context<Self>) -> Div {
+    pub fn sidebar(&self, palette_key: String, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
         let initial = std::env::var("USER")
             .ok()
@@ -387,7 +387,7 @@ impl Shell {
                 button(row().mt(px(4.)), "sidebar-search".into(), "Search", false, t)
                     .child(icon!("search", t.t2))
                     .child(label("Search"))
-                    .child(meta("⌘K".into(), t))
+                    .child(meta(palette_key, t))
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_palette(window, cx))),
             )
             .child(

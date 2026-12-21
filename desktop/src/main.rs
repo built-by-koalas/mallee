@@ -49,6 +49,15 @@ actions!(desktop, [Next, Previous, Close, Quit, TogglePanel, ToggleShell, OpenPa
 /// gpui's `secondary-`: ⌘K on macOS, Ctrl-K on Linux.
 const PALETTE_KEY: &str = if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" };
 
+/// Off macOS, Ctrl-K inside a terminal stays readline's (kill to the end of the line).
+fn palette_bindings(mac: bool) -> Vec<KeyBinding> {
+    if mac {
+        vec![KeyBinding::new("cmd-k", OpenPalette, None)]
+    } else {
+        vec![KeyBinding::new("ctrl-k", OpenPalette, None), KeyBinding::new("ctrl-k", gpui::NoAction, Some("Terminal"))]
+    }
+}
+
 #[derive(Default)]
 struct Shell {
     data: Option<Catalog>,
@@ -368,7 +377,7 @@ impl Render for Shell {
             .on_action(cx.listener(|_, _: &Previous, window, cx| window.focus_prev(cx)))
             .on_action(cx.listener(|shell, _: &TogglePanel, _, cx| shell.toggle_panel(cx)))
             .on_action(cx.listener(|shell, _: &ToggleShell, _, cx| shell.toggle_shell(cx)))
-            .when(!self.hidden, |root| root.child(self.sidebar(cx)))
+            .when(!self.hidden, |root| root.child(self.sidebar(window.keystroke_text_for(&OpenPalette, cx), cx)))
             .child(
                 div()
                     .flex_1()
@@ -431,8 +440,8 @@ fn main() {
                 KeyBinding::new("cmd-q", Quit, None),
                 KeyBinding::new("cmd-alt-b", TogglePanel, None),
                 KeyBinding::new("ctrl-`", ToggleShell, None),
-                KeyBinding::new(PALETTE_KEY, OpenPalette, None),
             ]);
+            cx.bind_keys(palette_bindings(cfg!(target_os = "macos")));
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.on_action(palette::open);
             cx.on_action(|_: &Close, cx| close(cx));

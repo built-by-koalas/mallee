@@ -265,3 +265,22 @@ fn closing_gives_focus_back_to_what_had_it() {
     cx.run_until_parked();
     assert!(back(cx), "Enter on a command");
 }
+
+#[test]
+fn ctrl_k_on_linux_opens_the_palette_but_stays_a_terminals_key() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(&mut app, None);
+    cx.update(|_, cx| cx.bind_keys(crate::palette_bindings(false)));
+    cx.simulate_keystrokes("ctrl-k");
+    assert!(view.read_with(cx, |s, _| s.palette.is_some()));
+    let ctrl_k = [gpui::Keystroke::parse("ctrl-k").unwrap()];
+    let opens = |stack: &[&str], cx: &mut VisualTestContext| {
+        let stack: Vec<_> = stack.iter().map(|c| gpui::KeyContext::parse(c).unwrap()).collect();
+        cx.update(|_, cx| {
+            let (found, _) = cx.key_bindings().borrow().bindings_for_input(&ctrl_k, &stack);
+            found.iter().any(|b| b.action().partial_eq(&OpenPalette))
+        })
+    };
+    assert!(opens(&["Palette"], cx));
+    assert!(!opens(&["Terminal"], cx));
+}
