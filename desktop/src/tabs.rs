@@ -42,7 +42,7 @@ impl Tab {
         match self {
             Self::File(path) | Self::Diff(path) => path
                 .file_name()
-                .unwrap_or_default()
+                .unwrap_or(path.as_os_str())
                 .to_string_lossy()
                 .into_owned(),
             Self::Shell(1) => "shell".into(),
@@ -125,6 +125,17 @@ impl Shell {
         {
             self.tabs.entry(new.clone()).or_insert(tabs);
         }
+    }
+
+    /// Tabs of threads the catalog no longer lists go with them.
+    pub(super) fn prune_tabs(&mut self) {
+        let Some(data) = &self.data else { return };
+        let mut listed = std::collections::HashSet::new();
+        data.each(&mut |t| {
+            listed.insert(t.key());
+        });
+        let selected = self.selected.as_ref();
+        self.tabs.retain(|key, _| listed.contains(key) || Some(key) == selected);
     }
 
     pub(super) fn current_tabs(&self) -> Option<&Tabs> {
@@ -255,6 +266,39 @@ mod tests {
         }
         assert_eq!(tabs.other, [Tab::File("/repo/src/store.rs".into())]);
         assert_eq!(normalize(Path::new("../a/./b/..")), Path::new("../a"));
+    }
+
+    #[test]
+    fn a_path_without_a_file_name_is_its_own_label() {
+        assert_eq!(Tab::File("/repo/src/..".into()).label(), "/repo/src/..");
+        assert_eq!(Tab::Diff("/repo/src/store.rs".into()).label(), "store.rs");
+    }
+
+    #[test]
+    fn tabs_of_threads_no_longer_listed_are_dropped() {
+        let mut shell = Shell {
+            data: Some(crate::Catalog {
+                projects: vec![],
+                koala: crate::Thread {
+                    head: Default::default(),
+                    pane: None,
+                    state: crate::State::Idle,
+                    project: None,
+                    remote: None,
+                    subs: vec![],
+                    day: crate::catalog::Day::Today,
+                },
+                waiting: false,
+                unread: Default::default(),
+            }),
+            selected: Some(ThreadKey::Pane("open".into())),
+            ..Default::default()
+        };
+        for key in ["open", "gone"] {
+            shell.tabs.entry(ThreadKey::Pane(key.into())).or_default().open(Tab::Note(key.into()));
+        }
+        shell.prune_tabs();
+        assert_eq!(shell.tabs.keys().collect::<Vec<_>>(), [&ThreadKey::Pane("open".into())]);
     }
 
     #[test]

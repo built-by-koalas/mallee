@@ -109,6 +109,7 @@ impl Shell {
                         shell.finished_since(&data);
                         shell.data = Some(data);
                         shell.open_selected(cx);
+                        shell.prune_tabs();
                     })
                     .is_err()
                 {
