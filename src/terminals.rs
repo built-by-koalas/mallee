@@ -198,8 +198,15 @@ impl App {
             'C' => { let tab = shell(); self.show_tab(tab); }
             'T' => {
                 let front = &row.open[row.active];
-                let tab = if matches!(front, Tab::Terminal(_) | Tab::Job(_)) { front.clone() }
-                    else if self.split_terminal() { self.tabs.strip.split = None; return self.session.dirty = true; }
+                let in_front = matches!(front, Tab::Terminal(_) | Tab::Job(_));
+                if !in_front && self.split_terminal() { self.tabs.strip.split = None; return self.session.dirty = true; }
+                // nothing put beside the thread without a word: the side taken, or too narrow a window
+                let cols = ratatui::crossterm::terminal::size().map_or(self.cols, |(w, _)| w);
+                if self.right.is_some() { return self.session.note = "Close the right sidebar to have a terminal beside the thread".into(); }
+                if cols < view::SPLIT_MIN {
+                    return self.session.note = format!("A terminal beside the thread needs {} columns · {} opens one as a tab", view::SPLIT_MIN, self.keys.shown("prefix C"));
+                }
+                let tab = if in_front { front.clone() }
                     else if let Some(t) = row.open.iter().rev().find(|t| matches!(t, Tab::Terminal(_) | Tab::Job(_))) { t.clone() }
                     else {
                         let tab = shell();
