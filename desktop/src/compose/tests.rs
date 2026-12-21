@@ -331,7 +331,7 @@ fn keyboard_to_private_agent() {
     let mut head = session::head(nested, &[]);
     head.cwd = repo.to_string_lossy().into_owned();
     delivery::deliver(&head, &mut None, &mut None, Action::Say("local".into())).unwrap();
-    assert_eq!(received("feature/nested"), b"local\r");
+    expect("feature/nested", b"local\r");
     assert!(!repo.join("nested").exists());
 
     // A startup question gets no text. Answering it leaves the draft for an explicit retry.

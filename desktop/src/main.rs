@@ -40,6 +40,7 @@ mod icons;
 mod inbox;
 mod palette;
 mod panel;
+mod plan;
 mod jobs;
 mod review;
 mod terminal;
@@ -111,6 +112,8 @@ struct Shell {
     palette: Option<gpui::Entity<palette::Palette>>,
     inbox: Option<gpui::Entity<inbox::Inbox>>,
     found: palette::Found,
+    /// The plan closed last, kept closed over a change of thread as the TUI does.
+    plan_closed: Option<(u64, String)>,
     #[cfg(all(debug_assertions, feature = "proof"))]
     proof_started: bool,
     /// Where the sidebar's rows were last drawn, by title, for a proof run's right-clicks.
@@ -209,6 +212,9 @@ impl Shell {
         let mut drafts = std::mem::take(&mut self.drafts);
         drafts.retain(|doc| doc.read(cx).compose.unfinished());
         let current = self.document.take();
+        if let Some(doc) = &current {
+            self.plan_closed = doc.read(cx).plan.closed.clone();
+        }
         let thread = self.thread().or_else(|| self.project()?.threads.first());
         let mut current = current.filter(|doc| {
             let same = thread.is_some_and(|t| doc.read(cx).belongs_to(t));
@@ -238,7 +244,12 @@ impl Shell {
                         .detach();
                         doc
                     });
-                doc.update(cx, |v, cx| v.reopen(t, cx));
+                doc.update(cx, |v, cx| {
+                    if v.plan.closed.is_none() {
+                        v.plan.closed = self.plan_closed.clone();
+                    }
+                    v.reopen(t, cx);
+                });
                 doc
             });
         self.drafts = drafts;
@@ -372,7 +383,7 @@ impl Shell {
                     panel.update(cx, |p, cx| p.proof_section(&section, cx));
                 }
             }
-            if self.proof_review(cx) || self.proof_terminal(cx) || self.proof_palette(cx) || self.proof_inbox(cx) || self.proof_sidebar(cx) {
+            if self.proof_review(cx) || self.proof_terminal(cx) || self.proof_palette(cx) || self.proof_inbox(cx) || self.proof_sidebar(cx) || self.proof_plan(cx) {
                 return cx.notify();
             }
             // ponytail: polls until the thread and the panel have read, fine for a one-shot proof.
