@@ -965,6 +965,7 @@ mod tests {
         let w = worktrees(&root.to_string_lossy());
         let said: Vec<_> = w.iter().map(|w| (w.name.as_str(), w.branch.as_str(), w.main, w.machine.as_str())).collect();
         assert_eq!(said, [("shop", "main", true, "local"), ("bondi", "fix", false, "local")]);
+        assert_eq!(crate::session::project_checkouts(&root.to_string_lossy()), [(w[0].path.clone(), "main".into()), (w[1].path.clone(), "fix".into())]);
         assert_eq!((w[1].dirty, w[1].added, w[1].deleted), (false, 0, 0));
         // a commit of two lines on its branch, and a file not yet committed
         let fix = top.join("shop.bondi");

@@ -586,12 +586,22 @@ pub fn list_heads(threads: Vec<Conversation>, mut panes: Vec<mux::Pane>) -> Vec<
     recent(threads).map(|c| head(c, &panes)).collect()
 }
 
-/// Folders included in the project timeline, also used to read several projects in one pass.
-pub fn project_roots(root: &str) -> Vec<String> {
+/// Timeline folders and their branches (checkout name when detached), from the same Git listing.
+pub fn project_checkouts(root: &str) -> Vec<(String, String)> {
     let trees = mallee_branches::Repo::open(Path::new(root)).and_then(|r| r.worktrees()).unwrap_or_default();
-    let roots: Vec<_> = trees.into_iter().map(|w| w.path.to_string_lossy().into_owned())
-        .filter(|p| !p.contains("/.claude/worktrees/")).collect();
-    if roots.len() < 2 { vec![root.to_string()] } else { roots }
+    let mut roots: Vec<_> = trees.into_iter().map(|w| (w.path.to_string_lossy().into_owned(), w.branch.unwrap_or(w.name)))
+        .filter(|(p, _)| !p.contains("/.claude/worktrees/")).collect();
+    match roots.as_mut_slice() {
+        [] => roots.push((root.to_owned(), String::new())),
+        [(path, _)] => root.clone_into(path),
+        _ => {}
+    }
+    roots
+}
+
+/// Folders included in the project timeline, also used to read several projects in one pass.
+fn project_roots(root: &str) -> Vec<String> {
+    project_checkouts(root).into_iter().map(|(path, _)| path).collect()
 }
 
 fn project_sources(root: &str) -> (Vec<String>, Vec<mux::Pane>) {

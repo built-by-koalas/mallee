@@ -1,11 +1,12 @@
 use crate::{
     Shell, Theme,
-    catalog::{Day, Project, State, Thread},
+    catalog::{Day, Project, State, Thread, ThreadKey},
+    icons::{agent_icon, state_glyph},
 };
-use gpui::{Context, Div, FontWeight, RenderImage, Role, Stateful, div, img, prelude::*, px, rgb};
-use std::sync::{Arc, OnceLock};
-
-static MARK: OnceLock<Arc<RenderImage>> = OnceLock::new();
+use gpui::{
+    Bounds, Context, Div, FontWeight, Role, ScrollHandle, Stateful, canvas, div, fill,
+    linear_color_stop, linear_gradient, point, prelude::*, px, rgb, size,
+};
 
 fn row() -> Div {
     div()
@@ -34,6 +35,7 @@ fn button(row: Div, id: String, name: &str, selected: bool, t: &Theme) -> Statef
     let hover = t.hov;
     let focus = t.tint_s;
     row.id(id)
+        .debug_selector(|| name.to_owned())
         .role(Role::Button)
         .aria_label(name.to_owned())
         .aria_selected(selected)
@@ -45,64 +47,124 @@ fn button(row: Div, id: String, name: &str, selected: bool, t: &Theme) -> Statef
         .when(!selected, |r| r.hover(move |s| s.bg(hover)))
 }
 
-fn glyph(state: State, t: &Theme) -> Option<Stateful<Div>> {
-    let (sign, color, name) = match state {
-        State::Working => ("●", t.tint, "Working"),
-        State::Waiting => ("◆", t.wait, "Waiting"),
-        State::Done => ("✓", t.t3, "Done"),
-        State::Failed => ("✕", t.fail, "Failed"),
-        State::Idle => return None,
+fn disclosure(name: &str, expanded: bool, t: &Theme) -> Stateful<Div> {
+    let arrow = if expanded {
+        icon!("down", t.t2)
+    } else {
+        icon!("chev", t.t2)
     };
-    Some(
-        div()
-            .flex_none()
-            .w(px(12.))
-            .text_center()
-            .text_size(px(10.))
-            .line_height(px(12.))
-            .text_color(color)
-            .id("status")
-            .role(Role::Label)
-            .aria_label(name)
-            .child(sign),
+    button(row().pl(px(32.)), name.into(), name, false, t)
+        .text_color(t.t2)
+        .aria_expanded(expanded)
+        .child(label(name))
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .justify_center()
+                .w(px(12.))
+                .child(arrow.size(px(13.))),
+        )
+}
+
+fn guide(x: f32, t: &Theme) -> Div {
+    div()
+        .absolute()
+        .left(px(x))
+        .top_0()
+        .bottom_0()
+        .w(px(1.))
+        .bg(t.line2)
+}
+
+fn scroll_hint(scroll: ScrollHandle) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |_, _, window, cx| {
+            let max = scroll.max_offset().y;
+            if max <= px(0.) {
+                return;
+            }
+            let t = cx.global::<Theme>();
+            let bounds = scroll.bounds();
+            let top = -scroll.offset().y;
+            if top < max {
+                let fade = linear_gradient(
+                    180.,
+                    linear_color_stop(t.side.opacity(0.), 0.),
+                    linear_color_stop(t.side, 0.7),
+                );
+                let origin = point(bounds.left(), bounds.bottom() - px(28.));
+                window.paint_quad(fill(
+                    Bounds::new(origin, size(bounds.size.width, px(28.))),
+                    fade,
+                ));
+            }
+            let height = px(64.).min(bounds.size.height);
+            let y = bounds.top() + (bounds.size.height - height) * (top / max);
+            let thumb = Bounds::new(point(bounds.right() - px(3.), y), size(px(2.), height));
+            window.paint_quad(fill(thumb, t.line2));
+        },
     )
+    .absolute()
+    .size_full()
+}
+
+fn meta(text: String, t: &Theme) -> Div {
+    div()
+        .flex_none()
+        .text_size(px(12.))
+        .text_color(t.t3)
+        .child(text)
 }
 
 impl Shell {
-    fn project_row(&self, i: usize, project: &Project, cx: &Context<Self>) -> Stateful<Div> {
+    fn project_row(&self, i: usize, project: &Project, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
-        let selected = i == self.project;
-        let activity = project
-            .threads
-            .iter()
-            .map(Thread::activity)
-            .max()
-            .unwrap_or(State::Idle);
-        button(row(), format!("project-{i}"), project.name(), selected, t)
+        let expanded = i == self.project && !self.project_folded;
+        let folder = button(row(), format!("project-{i}"), project.name(), false, t)
+            .aria_expanded(expanded)
             .child(icon!("folder", t.t2))
-            .child(div().min_w_0().truncate().child(project.name().to_owned()))
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(t.t3)
-                    .child(project.threads.len().to_string()),
-            )
-            .child(div().flex_1())
-            .when(selected, |r| {
-                r.child(div().text_color(t.t2).child("···"))
-                    .child(icon!("plus", t.t2).size(px(13.)))
-            })
-            .when(activity >= State::Working, |r| {
-                r.children(glyph(activity, t))
+            .child(label(project.name()))
+            .when(!expanded, |r| {
+                let state = project.activity();
+                r.child(meta(project.threads.len().to_string(), t))
+                    .when(state >= State::Working, |r| {
+                        r.children(state_glyph(state, t))
+                    })
             })
             .on_click(cx.listener(move |this, _, _, cx| {
-                if this.project != i {
+                this.project_folded = expanded;
+                if this.project == i {
+                    cx.notify();
+                } else {
                     this.project = i;
                     this.earlier = false;
+                    this.other_checkouts = false;
                     this.selected = None;
                     this.open_selected(cx);
                 }
-            }))
+            }));
+        div()
+            .child(folder)
+            .when(expanded, |d| d.child(self.threads(project, cx)))
+    }
+
+    pub(crate) fn unread(&self, thread: &Thread, key: &ThreadKey) -> bool {
+        if thread.state != State::Done || self.selected.as_ref() == Some(key) {
+            return false;
+        }
+        if self.finished.contains(key) {
+            return true;
+        }
+        let active = thread.head.conv.active;
+        match self.read.get(key) {
+            Some(&seen) => active > seen,
+            None => {
+                active > self.opened_at
+                    || self.data.as_ref().is_some_and(|d| d.unread.contains_key(key))
+            }
+        }
     }
 
     fn thread_row(&self, thread: &Thread, depth: usize, koala: bool, cx: &Context<Self>) -> Div {
@@ -112,52 +174,87 @@ impl Shell {
         let folded = !thread.subs.is_empty() && self.folded.contains(&key);
         let root = koala && depth == 0;
         let title = if root { "koala" } else { thread.title() };
+        let unread = self.unread(thread, &key);
+        let gutter = if koala { 20. } else { 24. };
         let left = if root {
             12.
         } else {
-            (if koala { 30. } else { 32. }) + 14. * depth as f32
+            gutter + 8. + 16. * depth as f32
         };
         let state = if folded {
             thread.activity()
         } else {
             thread.state
         };
+        let quiet = state == State::Done || state == State::Idle && thread.day >= Day::Yesterday;
+        let mut name = label(title)
+            .when(unread, |l| {
+                l.font_weight(FontWeight::SEMIBOLD)
+                    .debug_selector(|| format!("unread-{title}"))
+            })
+            .when(!selected && !unread && !root && quiet, |l| {
+                l.text_color(t.t2)
+            });
+        if selected && !root {
+            let (branch, host) = match &thread.remote {
+                Some(r) => (r.branch.as_str(), r.host()),
+                None => (thread.head.worktree.as_str(), "this Mac"),
+            };
+            let place = if branch.is_empty() {
+                host.to_owned()
+            } else {
+                format!("{branch} · {host}")
+            };
+            name = div()
+                .min_w_0()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap(px(1.))
+                .child(name.flex_none())
+                .child(meta(place, t).line_height(px(14.)).truncate());
+        }
+        let icon = if root {
+            agent_icon("koala", 16., t)
+        } else {
+            agent_icon(&thread.head.agent, 14., t)
+        };
+        let badge = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(2.))
+            .child(icon)
+            .when(!root, |badge| {
+                // Logo, gap and state slot, so idle titles line up with their siblings.
+                badge.w(px(25.)).debug_selector(|| format!("badge-{title}")).children(
+                    state_glyph(state, t)
+                        .map(|g| g.w(px(9.)).debug_selector(|| format!("state-{title}"))),
+                )
+            });
         let mut line = button(
-            row().relative().pl(px(left)),
+            row()
+                .relative()
+                .pl(px(left))
+                .when(!root, |r| r.gap(px(4.)))
+                .when(selected && !root, |r| r.h(px(44.))),
             format!("thread-{key:?}"),
             title,
             selected,
             t,
         )
-        .children((0..depth).map(|n| {
-            let x = if koala { 20. } else { 24. };
-            div()
-                .absolute()
-                .left(px(x + n as f32 * 14.))
-                .top_0()
-                .bottom_0()
-                .w(px(1.))
-                .bg(t.line2)
-        }))
-        .when(root, |r| {
-            let mark = MARK.get_or_init(|| {
-                cx.svg_renderer()
-                    .render_single_frame(include_bytes!("../../design/mallee-mark.svg"), 1.)
-                    .expect("embedded mallee mark")
-            });
-            r.child(img(mark.clone()).size(px(16.)).flex_none())
+        .children((0..depth).map(|n| guide(gutter + n as f32 * 16., t)))
+        .when(!root, |r| {
+            let suffix = if unread { ", unread" } else { "" };
+            r.aria_label(format!("{title}, {}{suffix}", thread.head.agent))
         })
-        .child(label(title).when(!root && state <= State::Done, |l| l.text_color(t.t2)))
-        .when(folded, |r| {
-            r.child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(t.t3)
-                    .child(thread.subs.len().to_string()),
+        .child(badge)
+        .child(name)
+        // Koala's rollup sits at the right edge, under Inbox's.
+        .when(root && state >= State::Working, |r| {
+            r.children(
+                state_glyph(state, t).map(|g| g.debug_selector(|| format!("state-{title}"))),
             )
-        })
-        .when(!root || folded || state >= State::Working, |r| {
-            r.children(glyph(state, t))
         });
         if !thread.subs.is_empty() {
             let id = key.clone();
@@ -174,6 +271,7 @@ impl Shell {
             line = line.child(
                 div()
                     .id("disclosure")
+                    .debug_selector(|| format!("toggle-{title}"))
                     .role(Role::Button)
                     .aria_label(format!("Toggle subs of {title}"))
                     .aria_expanded(!folded)
@@ -183,10 +281,12 @@ impl Shell {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .w(px(if root { 12. } else { 18. }))
-                    .h(px(28.))
-                    .when(!root, |d| d.absolute().left(px(left - 19.)))
-                    .child(chevron.size(px(12.)))
+                    .absolute()
+                    .left(px(if root { 8. } else { left - 19. }))
+                    .w(px(if root { 24. } else { 18. }))
+                    .top_0()
+                    .bottom_0()
+                    .when(!root, |d| d.child(chevron.size(px(12.))))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         if !this.folded.remove(&id) {
@@ -214,85 +314,70 @@ impl Shell {
 
     fn threads(&self, project: &Project, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
-        let mut list = div().flex_none().child(heading("Threads", t));
-        for group in project.threads.chunk_by(|a, b| a.day == b.day) {
-            let name = match group[0].day {
-                Day::Pinned => "Pinned",
-                Day::Today => "Today",
-                Day::Yesterday => "Yesterday",
-                Day::Earlier => {
-                    let (visible, quiet): (Vec<_>, Vec<_>) = group.iter().partition(|thread| {
-                        thread.activity() >= State::Working
-                            || self
-                                .selected
-                                .as_ref()
-                                .is_some_and(|key| thread.find(key).is_some())
-                    });
-                    let row_for = |thread| self.thread_row(thread, 0, false, cx);
-                    list = list.children(visible.into_iter().map(row_for));
-                    if quiet.is_empty() {
-                        continue;
-                    }
-                    let arrow = if self.earlier {
-                        icon!("down", t.t2)
-                    } else {
-                        icon!("chev", t.t2)
-                    };
-                    list = list.child(
-                        button(row().pl(px(32.)), "earlier".into(), "Earlier", false, t)
-                            .text_color(t.t2)
-                            .aria_expanded(self.earlier)
-                            .child(label("Earlier"))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .w(px(12.))
-                                    .child(arrow.size(px(13.))),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.earlier = !this.earlier;
-                                cx.notify();
-                            })),
-                    );
-                    if self.earlier {
-                        list = list.children(quiet.into_iter().map(row_for));
-                    }
-                    continue;
-                }
-            };
-            list = list
-                .child(
-                    div()
-                        .pt(px(8.))
-                        .pb(px(3.))
-                        .pl(px(32.))
-                        .text_size(px(12.))
-                        .line_height(px(16.))
-                        .text_color(t.t3)
-                        .child(name),
-                )
-                .children(
-                    group
-                        .iter()
-                        .map(|thread| self.thread_row(thread, 0, false, cx)),
-                );
+        let (inline, earlier) = project.groups(if self.earlier {
+            None
+        } else {
+            self.selected.as_ref()
+        });
+        let thread = |item| self.thread_row(item, 0, false, cx);
+        let mut list = div().children(inline.into_iter().map(thread));
+        if !earlier.is_empty() {
+            list = list.child(disclosure("Earlier", self.earlier, t).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.earlier = !this.earlier;
+                    cx.notify();
+                },
+            )));
+            if self.earlier {
+                list = list.children(earlier.into_iter().map(thread));
+            }
         }
-        list.child(row().pl(px(32.)).text_color(t.t2).child("New Thread"))
+        list = list.child(row().pl(px(32.)).text_color(t.t2).child("New thread"));
+        let count = project.other_checkouts.len();
+        if count > 0 {
+            let title = if count == 1 {
+                "1 other checkout".into()
+            } else {
+                format!("{count} other checkouts")
+            };
+            list = list.child(
+                disclosure(&title, self.other_checkouts, t).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.other_checkouts = !this.other_checkouts;
+                        cx.notify();
+                    },
+                )),
+            );
+            if self.other_checkouts {
+                list = list.children(project.other_checkouts.iter().map(|c| {
+                    row()
+                        .relative()
+                        .debug_selector(|| format!("checkout-{}", c.branch))
+                        .pl(px(44.))
+                        .text_color(t.t2)
+                        .child(guide(24., t))
+                        .child(icon!("branch", t.t3).size(px(13.)))
+                        .child(label(&c.branch))
+                        .child(meta(c.host().into(), t))
+                }));
+            }
+        }
+        list
     }
 
     pub fn sidebar(&self, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
-        let user = std::env::var("USER").unwrap_or_else(|_| "Mallee account".into());
-        let initial = user
-            .chars()
-            .next()
+        let initial = std::env::var("USER")
+            .ok()
+            .and_then(|name| name.chars().next())
             .unwrap_or('M')
             .to_uppercase()
             .to_string();
         div()
             .w(px(240.))
+            .when(cfg!(target_os = "macos"), |bar| {
+                bar.font_weight(FontWeight::LIGHT)
+            })
             .flex_none()
             .flex()
             .flex_col()
@@ -302,7 +387,7 @@ impl Shell {
             .child(self.sidebar_top(cx))
             .child(
                 row()
-                    .h(px(36.))
+                    .h(px(37.))
                     .text_color(t.t2)
                     .child(label("koalas"))
                     .child(icon!("updown", t.t2)),
@@ -310,15 +395,25 @@ impl Shell {
             .child(
                 row()
                     .mt(px(4.))
+                    .child(icon!("search", t.t2))
+                    .child(label("Search"))
+                    .child(meta("⌘K".into(), t)),
+            )
+            .child(
+                row()
                     .child(icon!("inbox", t.t2))
                     .child(label("Inbox"))
                     .when(self.data.as_ref().is_some_and(|d| d.waiting), |r| {
-                        r.children(glyph(State::Waiting, t))
+                        r.children(
+                            state_glyph(State::Waiting, t)
+                                .map(|g| g.debug_selector(|| "state-inbox".into())),
+                        )
                     }),
             )
             .child(
                 div()
                     .id("sidebar")
+                    .track_scroll(&self.sidebar_scroll)
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -337,9 +432,6 @@ impl Shell {
                                 .enumerate()
                                 .map(|(i, p)| self.project_row(i, p, cx)),
                         )
-                        .when_some(self.project(), |list, project| {
-                            list.child(self.threads(project, cx))
-                        })
                     })
                     .when(self.data.is_none(), |list| {
                         list.child(row().text_color(t.t3).child("Reading conversations…"))
@@ -351,13 +443,18 @@ impl Shell {
                     .border_t_1()
                     .border_color(t.line)
                     .py(px(4.))
-                    .child(row().child(icon!("note", t.t2)).child("Notes"))
+                    .child(
+                        row()
+                            .debug_selector(|| "sidebar-notes".into())
+                            .child(icon!("note", t.t2))
+                            .child("Notes"),
+                    )
                     .child(row().child(icon!("design", t.t2)).child("Designs"))
                     .child(row().child(icon!("server", t.t2)).child("Machines")),
             )
             .child(
                 row()
-                    .h(px(36.))
+                    .h(px(37.))
                     .border_t_1()
                     .border_color(t.line)
                     .child(
@@ -375,7 +472,8 @@ impl Shell {
                             .line_height(px(10.))
                             .child(initial),
                     )
-                    .child(label(&user)),
+                    .child(label("Mallee account")),
             )
+            .child(scroll_hint(self.sidebar_scroll.clone()))
     }
 }

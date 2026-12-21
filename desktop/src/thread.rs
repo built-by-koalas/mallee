@@ -1,9 +1,11 @@
 //! A conversation is one document. Only the visible blocks are laid out.
 use crate::{
     compose::{Compose, delivery},
+    icons::agent_icon,
     theme::Theme,
 };
 use gpui::{
+    Animation, AnimationExt,
     Context, Div, FollowMode, FontWeight, HighlightStyle, ListAlignment, ListState, ObjectFit, Role, SharedString,
     Stateful, StyledImage, StyledText, Task, Window, div, font, img, list, prelude::*, px, rgb,
 };
@@ -60,6 +62,7 @@ struct SubLine {
 
 #[derive(PartialEq)]
 struct Child {
+    name: String,
     agent: String,
     machine: String,
 }
@@ -99,6 +102,15 @@ fn sub_line(t: &Turn, agent: &str, own: &[Turn], running: bool) -> SubLine {
         if words.is_empty() { SubState::Done } else { SubState::Replied(words.into()) }
     };
     SubLine { name, agent: agent.to_owned(), task: t.text.clone(), at: last.at.clone(), state }
+}
+
+/// A sub that has not run a tool yet is still working, not stuck at zero.
+fn progress(steps: usize) -> String {
+    match steps {
+        0 => "working".into(),
+        1 => "1 step".into(),
+        n => format!("{n} steps"),
+    }
 }
 
 fn sub_news(t: &Turn) -> Vec<SubLine> {
@@ -1010,33 +1022,6 @@ pub(crate) fn elapsed(at: Option<i64>) -> Option<String> {
     }
 }
 
-pub(crate) fn agent_mark(agent: &str, mono: &'static str) -> Div {
-    let (label, bg, fg) = match agent {
-        "claude" => ("cl", 0xd97757, 0x2a0f05),
-        "codex" => ("cx", 0xf2f2f2, 0x111111),
-        "agy" => ("ag", 0x6fa3ff, 0x0b1f44),
-        "pi" => ("pi", 0xf4a2c2, 0x381025),
-        "opencode" => ("oc", 0x303337, 0xffffff),
-        "grok" => ("gr", 0x252629, 0xffffff),
-        _ => ("·", 0x717479, 0xffffff),
-    };
-    div()
-        .size(px(18.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(5.))
-        .font_family(mono)
-        .font_weight(FontWeight::BOLD)
-        .text_size(px(8.5))
-        .line_height(px(10.))
-        .bg(rgb(bg))
-        .text_color(rgb(fg))
-        .when(agent == "codex", |d| d.border(px(0.5)).border_color(rgb(0).alpha(0.25)))
-        .child(label)
-}
-
 fn marker(t: &Turn) -> String {
     match t.kind.as_str() {
         "commit" => format!("Committed {} {}", t.hash, if t.subject.is_empty() { &t.text } else { &t.subject }),
@@ -1061,13 +1046,27 @@ impl ThreadView {
             .filter(|s| !s.head.pane.is_empty())
             .map(|s| {
                 let machine = s.remote.as_ref().map_or("this Mac", |r| &r.machine);
-                (s.head.pane.clone(), Child { agent: s.head.agent.clone(), machine: machine.into() })
+                (s.head.pane.clone(), Child { name: s.title().into(), agent: s.head.agent.clone(), machine: machine.into() })
             })
             .collect();
         if self.children != children {
             self.children = children;
             cx.notify();
         }
+    }
+
+    /// A sub's work name, else its live pane's, else its agent: never a pane id.
+    fn sub_name<'a>(&'a self, entry: &Entry, sub: &'a SubLine) -> (&'a str, Option<&'a Child>) {
+        let agent = sub.agent.split_once('@').map_or(sub.agent.as_str(), |(a, _)| a);
+        let child = if entry.turn.kind == "asked" {
+            self.children.get(&mallee::mux::pane_of(&sub.name))
+        } else {
+            None
+        };
+        let name = crate::catalog::work_name(&sub.name)
+            .or_else(|| child.filter(|c| c.agent == agent).map(|c| c.name.as_str()))
+            .unwrap_or(agent);
+        (name, child)
     }
 
     fn subs(&self, i: usize, theme: &Theme, cx: &Context<Self>) -> Div {
@@ -1079,67 +1078,56 @@ impl ThreadView {
             for (j, sub) in entry.subs.iter().enumerate() {
                 let key = (entry.turn.n, Detail::Sub(j));
                 let agent = sub.agent.split_once('@').map_or(sub.agent.as_str(), |(a, _)| a);
-                let child = if entry.turn.kind == "asked" {
-                    self.children.get(&mallee::mux::pane_of(&sub.name))
-                } else {
-                    None
-                };
-                let name = if sub.name.is_empty() { agent } else { &sub.name };
+                let (name, child) = self.sub_name(entry, sub);
                 let (mark, color, label) = match &sub.state {
-                    SubState::Working(steps) => (
-                        "●",
-                        theme.tint,
-                        match steps {
-                            0 => "working".into(),
-                            1 => "1 step".into(),
-                            n => format!("{n} steps"),
-                        },
-                    ),
+                    SubState::Working(steps) => ("●", theme.tint, progress(*steps)),
                     SubState::Replied(_) => ("✓", theme.t3, "replied".into()),
                     SubState::Asks(_) => ("◆", theme.wait, "asks".into()),
-                    SubState::Failed(why) => {
-                        ("✕", theme.fail, if why.is_empty() { "failed".into() } else { why.clone() })
-                    }
+                    SubState::Failed(_) => ("✕", theme.fail, "ended".into()),
                     SubState::Stopped => ("○", theme.t3, "stopped".into()),
                     SubState::Done => ("✓", theme.t3, "done".into()),
                 };
+                let mut task = div().flex_1().min_w_0().truncate().text_color(theme.t2);
+                if !sub.task.is_empty() {
+                    task = task.child(format!("— {}", sub.task));
+                }
+                if let SubState::Failed(why) = &sub.state && !why.is_empty() {
+                    task = task.child(format!(" — {why}"));
+                }
                 let mut line = div()
                     .h(px(32.))
                     .flex()
                     .items_center()
                     .gap(px(8.))
                     .whitespace_nowrap()
-                    .child(div().w(px(12.)).text_center().text_color(color).text_size(px(11.)).child(mark))
-                    .child(agent_mark(agent, self.mono))
-                    .child(div().max_w(px(150.)).truncate().text_size(px(12.)).child(name.to_owned()))
+                    .child(agent_icon(agent, 18., theme))
+                    .child(div().max_w(px(150.)).truncate().child(name.to_owned()))
                     .child(div().text_color(theme.t3).min_w_0().truncate().child(sub.byline(child)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(theme.t2)
-                            .when(!sub.task.is_empty(), |d| d.child(format!("— {}", sub.task))),
-                    );
+                    .child(task);
+                let glyph = div().w(px(12.)).text_center().text_color(color).text_size(px(11.));
+                let mut status = div().flex().flex_none().items_center().gap(px(5.)).text_size(px(13.));
+                if matches!(sub.state, SubState::Working(_)) && !cx.reduce_motion() {
+                    const SPIN: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+                    status = status.child(glyph.text_size(px(15.)).with_animation(
+                        format!("spin-{}-{j}", entry.turn.n),
+                        Animation::new(Duration::from_millis(900)).repeat_synced().with_steps(SPIN.len()),
+                        |d, phase| d.child(SPIN[(phase * SPIN.len() as f32) as usize % SPIN.len()]),
+                    ));
+                } else {
+                    status = status.child(glyph.child(mark));
+                }
                 if matches!(sub.state, SubState::Replied(_) | SubState::Asks(_)) {
                     line = line.child(
                         self.disclosure(i, key, cx)
                             .aria_label(format!("{name} {label}"))
-                            .text_size(px(13.))
                             .flex_none()
-                            .text_color(theme.tint_t)
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(label)
-                            .child(div().text_color(theme.t3).child("›")),
+                            .child(status.text_color(theme.tint_t).child(label)),
                     );
                 } else {
-                    line = line
-                        .child(div().text_size(px(13.)).text_color(theme.t3).max_w(px(220.)).truncate().child(label));
                     if matches!(sub.state, SubState::Failed(_)) {
                         line = line.child(div().text_size(px(13.)).text_color(theme.tint_t).child("Retry on…"));
                     }
+                    line = line.child(status.text_color(theme.t3).child(label));
                 }
                 rows = rows.child(line);
                 if !self.open(key) {
@@ -1158,8 +1146,12 @@ impl ThreadView {
                         let age = readers::seconds(&sub.at).map(readers::cli::ago).map_or(String::new(), |age| {
                             if age == "now" { " · just now".into() } else { format!(" · {age} ago") }
                         });
-                        let same_role =
-                            entries.iter().flat_map(|e| &e.subs).filter(|s| s.name == sub.name).nth(1).is_some();
+                        let same_role = entries
+                            .iter()
+                            .flat_map(|e| e.subs.iter().map(move |s| (e, s)))
+                            .filter(|(e, s)| self.sub_name(e, s).0 == name)
+                            .nth(1)
+                            .is_some();
                         let title = if same_role && !sub.task.is_empty() {
                             format!("✓  {name} replied · {}{age}", sub.task)
                         } else {
@@ -1745,11 +1737,14 @@ mod tests {
         assert_eq!(answered[0].subs.len(), 1);
         assert_eq!(answered[0].subs[0].name, "s24");
         assert_eq!(answered[1].subs[0].state, SubState::Working(0));
+        assert_eq!(progress(0), "working");
+        assert_eq!(progress(1), "1 step");
+        assert_eq!(progress(3), "3 steps");
         let replied = current_entries(entries.iter());
         assert_eq!(replied.len(), 2);
         let sub = &replied[1].subs[0];
         assert_eq!(sub.state, SubState::Replied("Done.".into()));
-        let child = Child { agent: "codex".into(), machine: "box".into() };
+        let child = Child { name: "relay-tests".into(), agent: "codex".into(), machine: "box".into() };
         assert_eq!(sub.byline(None), "codex");
         assert_eq!(sub.byline(Some(&child)), "codex on box");
         assert_eq!(replied[0].subs[0].byline(Some(&child)), "agy");

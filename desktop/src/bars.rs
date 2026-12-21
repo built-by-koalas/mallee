@@ -1,4 +1,7 @@
-use crate::{Shell, Theme, Thread};
+use crate::{
+    Shell, Theme, Thread,
+    icons::{agent_icon, state_glyph},
+};
 use gpui::{Context, Div, Hsla, Role, div, prelude::*, px, relative};
 
 fn parent_path(parent: &Thread, selected: &Thread) -> Option<String> {
@@ -47,6 +50,7 @@ impl Shell {
         let focus = theme.tint_s;
         tool()
             .id("sidebar-toggle")
+            .debug_selector(|| "sidebar-toggle".into())
             .focusable()
             .tab_stop(true)
             .focus_visible(move |r| r.bg(focus))
@@ -73,7 +77,6 @@ impl Shell {
             .pr(px(10.))
             .gap(px(2.))
             .child(self.toggle(cx))
-            .child(tool().child(icon!("search", t.t2)))
             .child(div().flex_1())
             .child(tool().child(icon!("clock", t.t2)))
     }
@@ -102,6 +105,9 @@ impl Shell {
                         .child(parents),
                 )
                 .child(div().flex_none().text_color(t.t3).child(" › "))
+            })
+            .when_some(thread.filter(|s| !s.head.agent.is_empty()), |bar, s| {
+                bar.child(div().mr(px(3.)).child(agent_icon(&s.head.agent, 14., t)))
             })
             .child(div().min_w_0().truncate().child(title.to_owned()))
             .when_some(thread.filter(|s| !s.head.agent.is_empty()), |bar, s| {
@@ -179,7 +185,22 @@ impl Shell {
             )
             .when_some(thread, |bar, s| {
                 let agent = agent_label(&s.head.agent, &s.head.model);
-                bar.child(div().ml(px(13.)).min_w_0().truncate().child(agent))
+                // The catalog polls every few seconds; an open thread's composer watches its pane live.
+                let compose = self.document.as_ref().map(|doc| &doc.read(cx).compose);
+                let state = compose
+                    .filter(|c| !c.replaced && c.pane.is_some())
+                    .map_or(s.state, |c| c.state);
+                bar.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .ml(px(13.))
+                        .gap(px(5.))
+                        .min_w_0()
+                        .child(agent_icon(&s.head.agent, 14., t))
+                        .children(state_glyph(state, t))
+                        .child(div().min_w_0().truncate().child(agent)),
+                )
             })
             .when_some(self.document.as_ref(), |bar, doc| {
                 let compose = &doc.read(cx).compose;

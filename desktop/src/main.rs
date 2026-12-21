@@ -8,9 +8,9 @@ use gpui::{
     WindowBounds, WindowOptions, actions, div, point, prelude::*, px, size,
 };
 use mallee::{alone, places::Worktree};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use catalog::{Catalog, Project, Thread, ThreadKey};
+use catalog::{Catalog, Project, State, Thread, ThreadKey};
 use theme::Theme;
 use thread::ThreadView;
 
@@ -27,6 +27,7 @@ macro_rules! icon {
 mod bars;
 mod catalog;
 mod compose;
+mod icons;
 mod sidebar;
 pub mod theme;
 mod thread;
@@ -43,7 +44,14 @@ struct Shell {
     tree: Option<Worktree>,
     tree_read: Option<gpui::Task<()>>,
     folded: HashSet<ThreadKey>,
+    sidebar_scroll: gpui::ScrollHandle,
+    project_folded: bool,
     earlier: bool,
+    other_checkouts: bool,
+    opened_at: i64,
+    read: HashMap<ThreadKey, i64>,
+    /// Threads seen working that have finished since, until they are opened.
+    finished: HashSet<ThreadKey>,
     hidden: bool,
 }
 
@@ -87,6 +95,7 @@ impl Shell {
                             shell.project = i;
                             shell.selected = Some(thread.key());
                         }
+                        shell.finished_since(&data);
                         shell.data = Some(data);
                         shell.open_selected(cx);
                     })
@@ -97,7 +106,10 @@ impl Shell {
             }
         })
         .detach();
-        Self::default()
+        Self {
+            opened_at: mallee::session::now(),
+            ..Default::default()
+        }
     }
 
     fn project(&self) -> Option<&Project> {
@@ -138,7 +150,8 @@ impl Shell {
             }
             same
         });
-        let key = thread.map(|t| t.key().to_owned());
+        let key = thread.map(Thread::key);
+        let active = thread.map(|t| t.head.conv.active);
         self.document = thread
             .filter(|t| t.conversation().is_some() || t.pane.is_some())
             .map(|t| {
@@ -160,7 +173,46 @@ impl Shell {
             doc.update(cx, |view, cx| view.set_children(&thread.subs, cx));
         }
         self.read_trees(cx);
+        self.read.extend(self.selected.clone().zip(active));
+        if let Some(key) = self.selected.clone() {
+            self.mark_read(&key, cx);
+        }
         cx.notify();
+    }
+
+    fn finished_since(&mut self, data: &Catalog) {
+        let Some(old) = &self.data else { return };
+        let mut was = HashMap::new();
+        old.each(&mut |t| {
+            was.insert(t.key(), t.state);
+        });
+        data.each(&mut |t| {
+            if t.state == State::Done
+                && was.get(&t.key()) == Some(&State::Working)
+                && self.selected.as_ref() != Some(&t.key())
+            {
+                self.finished.insert(t.key());
+            }
+        });
+    }
+
+    /// Opening a thread reads it, for the TUI too.
+    fn mark_read(&mut self, key: &ThreadKey, cx: &mut Context<Self>) {
+        self.finished.remove(key);
+        let Some(lines) = self.data.as_mut().and_then(|d| d.unread.remove(key)) else {
+            return;
+        };
+        cx.background_executor()
+            .spawn(async move {
+                let file = mallee::config_file("unread");
+                for (root, target) in lines {
+                    let mut now = alone::unread(&file, &root);
+                    if now.remove(&target) {
+                        alone::keep_unread(&file, &root, &now);
+                    }
+                }
+            })
+            .detach();
     }
 
     fn checkout_project(&self) -> usize {
@@ -344,7 +396,7 @@ fn main() {
 #[cfg(test)]
 #[test]
 fn sidebar_clicks_select_fold_and_restore() {
-    use catalog::{Day, State};
+    use catalog::{Checkout, Day};
     use mallee::{readers::Conversation, session};
     use std::{io::Write, time::Duration};
 
@@ -378,8 +430,14 @@ fn sidebar_clicks_select_fold_and_restore() {
     another.head.id = "parent".into();
     another.head.conv.id = "parent".into();
     another.head.conv.file = copy.clone();
+    another.state = State::Done;
+    let unread = HashMap::from([(another.key(), vec![])]);
     let project = Project {
         root: "/dev/null/mallee".into(),
+        other_checkouts: vec![Checkout {
+            branch: "main".into(),
+            machine: String::new(),
+        }],
         threads: vec![
             thread("parent", vec![thread("sub", vec![])]),
             another,
@@ -396,6 +454,7 @@ fn sidebar_clicks_select_fold_and_restore() {
     };
     let other = Project {
         root: "/dev/null/other".into(),
+        other_checkouts: vec![],
         threads: vec![thread("other thread", vec![])],
     };
     let mut helper = thread("helper", vec![]);
@@ -410,12 +469,16 @@ fn sidebar_clicks_select_fold_and_restore() {
             projects: vec![project, other],
             koala: thread("koala", vec![helper]),
             waiting: false,
+            unread,
         }),
         ..Default::default()
     });
     cx.simulate_resize(size(px(1440.), px(900.)));
-    let click = |cx: &mut gpui::VisualTestContext, x, y| {
-        cx.simulate_click(point(px(x), px(y)), Default::default());
+    let click = |cx: &mut gpui::VisualTestContext, name| {
+        let row = cx
+            .debug_bounds(name)
+            .unwrap_or_else(|| panic!("missing {name}"));
+        cx.simulate_click(row.center(), Default::default());
         cx.run_until_parked();
     };
     let selected = |cx: &mut gpui::VisualTestContext, title: &str| {
@@ -429,8 +492,22 @@ fn sidebar_clicks_select_fold_and_restore() {
             doc.downgrade()
         })
     };
-    click(cx, 80., 377.);
+    assert!(cx.debug_bounds("mallee").unwrap().top() < cx.debug_bounds("parent").unwrap().top());
+    assert!(cx.debug_bounds("parent").unwrap().top() < cx.debug_bounds("other").unwrap().top());
+    assert!(cx.debug_bounds("other thread").is_none());
+    assert_eq!(cx.debug_bounds("icon-mallee").unwrap().size.width, px(16.));
+    assert_eq!(cx.debug_bounds("icon-codex").unwrap().size.width, px(14.));
+    let idle = cx.debug_bounds("badge-parent").unwrap();
+    assert_eq!(idle.size.width, cx.debug_bounds("badge-another").unwrap().size.width);
+    assert_eq!(idle.size.width, px(25.));
+    let state = cx.debug_bounds("state-another").unwrap();
+    assert!(state.right() <= cx.debug_bounds("unread-another").unwrap().left());
+    assert!(cx.debug_bounds("old").is_none());
+    assert!(cx.debug_bounds("checkout-main").is_none());
+    click(cx, "sub");
     let sub = selected(cx, "sub");
+    assert_eq!(cx.debug_bounds("sub").unwrap().size.height, px(44.));
+    assert_eq!(cx.debug_bounds("parent").unwrap().size.height, px(28.));
     let list = sub.read_with(cx, |v, _| v.list.clone()).unwrap();
     // The composer is the last item in the same scrolling document.
     assert_eq!(list.item_count(), 2);
@@ -439,9 +516,9 @@ fn sidebar_clicks_select_fold_and_restore() {
     cx.run_until_parked();
     assert_eq!(list.item_count(), 3);
     // Folding a selected sub returns to the parent. Folding a sibling leaves selection alone.
-    click(cx, 80., 377.);
+    click(cx, "sub");
     assert!(sub.upgrade().is_some());
-    click(cx, 22., 349.);
+    click(cx, "toggle-parent");
     assert!(sub.upgrade().is_none());
     let parent = selected(cx, "parent");
     writeln!(log, "{message}").unwrap();
@@ -449,25 +526,59 @@ fn sidebar_clicks_select_fold_and_restore() {
     cx.run_until_parked();
     assert_eq!(list.item_count(), 3);
     assert_eq!(parent.read_with(cx, |v, _| v.list.item_count()).unwrap(), 4);
-    click(cx, 80., 377.);
-    click(cx, 22., 349.);
-    click(cx, 22., 349.);
+    click(cx, "another");
+    click(cx, "toggle-parent");
+    click(cx, "toggle-parent");
     view.read_with(cx, |s, _| {
         assert!(s.folded.contains(&s.project().unwrap().threads[0].key()));
         assert_eq!(s.thread().unwrap().head.conv.file, copy);
     });
     selected(cx, "another");
-    click(cx, 85., 405.);
+    click(cx, "still waiting");
     selected(cx, "still waiting");
-    click(cx, 85., 433.);
+    assert!(cx.debug_bounds("unread-another").is_none());
+    view.update(cx, |s, cx| {
+        s.data.as_mut().unwrap().projects[0].threads[1]
+            .head
+            .conv
+            .active += 1;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("unread-another").is_some());
+    click(cx, "Earlier");
     assert!(view.read_with(cx, |s, _| s.earlier));
-    click(cx, 85., 461.);
+    click(cx, "old");
     selected(cx, "old");
-    click(cx, 65., 252.);
+    click(cx, "1 other checkout");
+    assert!(cx.debug_bounds("checkout-main").is_some());
+    selected(cx, "old");
+    // The project list scrolls independently of the fixed utility rows.
+    cx.simulate_resize(size(px(800.), px(400.)));
+    let notes = cx.debug_bounds("sidebar-notes").unwrap();
+    let scroll = view.read_with(cx, |s, _| s.sidebar_scroll.clone());
+    assert!(scroll.max_offset().y > px(0.));
+    cx.simulate_event(gpui::ScrollEvent {
+        position: scroll.bounds().center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-2000.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    assert_eq!(-scroll.offset().y, scroll.max_offset().y);
+    assert!(cx.debug_bounds("other").unwrap().bottom() <= notes.top());
+    assert_eq!(cx.debug_bounds("sidebar-notes").unwrap(), notes);
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    click(cx, "mallee");
+    assert!(cx.debug_bounds("parent").is_none());
+    selected(cx, "old");
+    click(cx, "mallee");
+    assert!(cx.debug_bounds("old").is_some());
+    click(cx, "other");
     selected(cx, "other thread");
-    assert!(!view.read_with(cx, |s, _| s.earlier));
+    assert!(!view.read_with(cx, |s, _| s.earlier || s.other_checkouts));
+    assert!(cx.debug_bounds("parent").is_none());
     // Koala's helper works in the first project while the sidebar browses the second.
-    click(cx, 80., 148.);
+    click(cx, "helper");
     view.update(cx, |s, cx| {
         assert_eq!(s.project().unwrap().name(), "other");
         assert_eq!(s.status_project().unwrap().name(), "mallee");
@@ -480,14 +591,81 @@ fn sidebar_clicks_select_fold_and_restore() {
     });
     cx.run_until_parked();
     let helper = selected(cx, "helper");
-    click(cx, 80., 120.);
+    click(cx, "toggle-koala");
+    assert!(cx.debug_bounds("helper").is_none());
     assert!(helper.upgrade().is_none());
     let koala = selected(cx, "koala");
-    click(cx, 95., 19.);
+    // A folded row shows no count; koala's rollup lines up under Inbox's.
+    view.update(cx, |s, cx| {
+        let data = s.data.as_mut().unwrap();
+        data.waiting = true;
+        data.koala.subs[0].state = State::Waiting;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let inbox = cx.debug_bounds("state-inbox").unwrap();
+    let rollup = cx.debug_bounds("state-koala").unwrap();
+    assert_eq!(rollup.right(), inbox.right());
+    assert!(rollup.left() > cx.debug_bounds("icon-mallee").unwrap().right() + px(100.));
+    click(cx, "toggle-koala");
+    assert!(cx.debug_bounds("helper").is_some());
+    click(cx, "koala");
+    click(cx, "sidebar-toggle");
     assert!(view.read_with(cx, |s, _| s.hidden));
-    click(cx, 95., 19.);
+    click(cx, "sidebar-toggle");
     assert!(!view.read_with(cx, |s, _| s.hidden));
     assert!(koala.upgrade().is_some());
     std::fs::remove_file(file).unwrap();
     std::fs::remove_file(copy).unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn a_thread_that_finishes_unopened_stays_unread_until_opened() {
+    use catalog::Day;
+    let catalog = |state, at| {
+        let mut head = mallee::types::ConversationHead {
+            pane: "%4".into(),
+            ..Default::default()
+        };
+        // Finishing within the second the thread was last seen must still count.
+        head.conv.active = at;
+        Catalog {
+            projects: vec![Project {
+                root: "/dev/null/app".into(),
+                other_checkouts: vec![],
+                threads: vec![Thread {
+                    head,
+                    pane: None,
+                    state,
+                    project: Some(0),
+                    remote: None,
+                    subs: vec![],
+                    day: Day::Today,
+                }],
+            }],
+            koala: Thread {
+                head: Default::default(),
+                pane: None,
+                state: State::Idle,
+                project: None,
+                remote: None,
+                subs: vec![],
+                day: Day::Today,
+            },
+            waiting: false,
+            unread: HashMap::new(),
+        }
+    };
+    let mut shell = Shell::default();
+    let key = ThreadKey::Pane("%4".into());
+    shell.read.insert(key.clone(), 5);
+    shell.data = Some(catalog(State::Working, 5));
+    let done = catalog(State::Done, 5);
+    shell.finished_since(&done);
+    shell.data = Some(done);
+    let thread = &shell.data.as_ref().unwrap().projects[0].threads[0];
+    assert!(shell.unread(thread, &key));
+    shell.selected = Some(key.clone());
+    assert!(!shell.unread(thread, &key));
 }

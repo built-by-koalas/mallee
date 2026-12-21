@@ -1,7 +1,11 @@
 //! A single read of the agent histories for all local projects and koala.
 use jiff::{Timestamp, Zoned};
 use mallee::{alone, config_file, kept, mux, readers, session, sub, tmux, types::ConversationHead};
-use std::{collections::HashMap, path::Path, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+    sync::Arc,
+};
 
 pub use mallee::sub::State;
 
@@ -24,14 +28,42 @@ pub struct Thread {
     pub pane: Option<Arc<mux::Pane>>,
     pub state: State,
     pub project: Option<usize>,
-    pub remote: Option<Remote>,
+    pub remote: Option<Checkout>,
     pub subs: Vec<Thread>,
     pub day: Day,
 }
 
-pub struct Remote {
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Checkout {
     pub machine: String,
     pub branch: String,
+}
+
+impl Checkout {
+    pub fn host(&self) -> &str {
+        if self.machine.is_empty() {
+            "this Mac"
+        } else {
+            &self.machine
+        }
+    }
+
+    fn remote(pane: &mux::Pane) -> Option<Self> {
+        (!pane.machine.is_empty()).then(|| Self {
+            machine: pane.machine.clone(),
+            branch: pane.branch.clone(),
+        })
+    }
+}
+
+/// Old sub IDs still address panes, but are not names for the UI.
+pub(crate) fn work_name(label: &str) -> Option<&str> {
+    let label = label.trim();
+    let (first, rest) = label.split_once(" · ").unwrap_or((label, ""));
+    let pane =
+        first.len() > 1 && first.starts_with(['s', '%']) && mux::pane_of(first).starts_with('%');
+    let name = if pane { rest } else { label };
+    (!name.is_empty()).then_some(name)
 }
 
 impl Thread {
@@ -43,12 +75,7 @@ impl Thread {
     }
 
     pub fn title(&self) -> &str {
-        let title = self.head.title();
-        if title.is_empty() {
-            "New Thread"
-        } else {
-            title
-        }
+        work_name(self.head.title()).unwrap_or("New Thread")
     }
 
     fn matching(&self, test: impl Fn(&Thread) -> bool + Copy) -> Option<&Self> {
@@ -92,6 +119,7 @@ impl Thread {
 pub struct Project {
     pub root: String,
     pub threads: Vec<Thread>,
+    pub other_checkouts: Vec<Checkout>,
 }
 
 impl Project {
@@ -105,18 +133,38 @@ impl Project {
             .and_then(|name| name.to_str())
             .unwrap_or(&self.root)
     }
+
+    pub fn activity(&self) -> State {
+        self.threads
+            .iter()
+            .map(Thread::activity)
+            .max()
+            .unwrap_or(State::Idle)
+    }
+
+    pub fn groups(&self, selected: Option<&ThreadKey>) -> (Vec<&Thread>, Vec<&Thread>) {
+        self.threads.iter().partition(|t| {
+            t.day != Day::Earlier
+                || t.activity() >= State::Working
+                || selected.is_some_and(|key| t.find(key).is_some())
+        })
+    }
 }
 
 pub struct Catalog {
     pub projects: Vec<Project>,
     pub koala: Thread,
     pub waiting: bool,
+    /// Each finished thread not looked at yet, with the `(checkout, target)` lines that say so on disk.
+    pub unread: HashMap<ThreadKey, Vec<(String, String)>>,
 }
 
 #[derive(Default)]
 struct Sources {
     roots: Vec<String>,
     folders: HashMap<String, usize>,
+    branches: HashMap<String, String>,
+    unread: Vec<(String, String)>,
     home: String,
     panes: Vec<mux::Pane>,
     states: HashMap<String, State>,
@@ -135,8 +183,15 @@ impl Sources {
             }
         }
         let mut folders = HashMap::new();
+        let mut branches = HashMap::new();
+        let mut unread = Vec::new();
+        let file = config_file("unread");
         for (i, root) in roots.iter().enumerate() {
-            for path in session::project_roots(root) {
+            for (path, branch) in session::project_checkouts(root) {
+                unread.extend(alone::unread(&file, &path).into_iter().map(|t| (path.clone(), t)));
+                if !branch.is_empty() {
+                    branches.insert(path.clone(), branch);
+                }
                 folders.insert(path, i);
             }
         }
@@ -165,6 +220,8 @@ impl Sources {
             Self {
                 roots,
                 folders,
+                branches,
+                unread,
                 home,
                 panes,
                 states,
@@ -193,7 +250,9 @@ impl Sources {
             let h = match heads.iter_mut().find(|h| h.pane == p.id) {
                 Some(h) => h,
                 None => {
+                    // A remote agent never has a local transcript; it keeps its thread after it finishes.
                     if p.parent.is_empty()
+                        && p.machine.is_empty()
                         && p.session != home_session
                         && self.states[&p.id] < State::Working
                         && !self.panes.iter().any(|s| s.parent == p.id)
@@ -222,7 +281,7 @@ impl Sources {
                     heads.last_mut().unwrap()
                 }
             };
-            if (!p.parent.is_empty() || h.title().is_empty())
+            if (!p.parent.is_empty() || work_name(h.title()).is_none())
                 && let Some(name) = [&p.name, &p.task].into_iter().find(|s| !s.is_empty())
             {
                 h.asked.clone_from(name);
@@ -247,6 +306,19 @@ impl Sources {
 }
 
 impl Catalog {
+    pub fn each(&self, visit: &mut impl FnMut(&Thread)) {
+        fn walk(t: &Thread, visit: &mut impl FnMut(&Thread)) {
+            visit(t);
+            for sub in &t.subs {
+                walk(sub, visit);
+            }
+        }
+        walk(&self.koala, visit);
+        for t in self.projects.iter().flat_map(|p| &p.threads) {
+            walk(t, visit);
+        }
+    }
+
     #[cfg(all(debug_assertions, feature = "proof"))]
     pub fn proof_thread(&self, id: &str) -> Option<(usize, &Thread)> {
         if id == "koala" {
@@ -289,6 +361,7 @@ impl Catalog {
             .map(|root| Project {
                 root,
                 threads: vec![],
+                other_checkouts: vec![],
             })
             .collect();
         let mut children: HashMap<String, Vec<Thread>> = HashMap::new();
@@ -312,6 +385,12 @@ impl Catalog {
             .map(|(path, &index)| (tmux::session(path), (path, index)))
             .collect();
         let by_id: HashMap<_, _> = panes.iter().map(|p| (p.id.as_str(), p)).collect();
+        let mut occupied = HashSet::new();
+        let mut unread = HashMap::new();
+        let local_checkout = |branch: &str| Checkout {
+            machine: String::new(),
+            branch: branch.to_owned(),
+        };
         for mut h in heads {
             let pane = by_id.get(h.pane.as_str()).copied();
             let state = match states.get(&h.pane) {
@@ -341,10 +420,7 @@ impl Catalog {
             } else {
                 Day::Earlier
             };
-            let remote = pane.filter(|p| !p.machine.is_empty()).map(|p| Remote {
-                machine: p.machine.clone(),
-                branch: p.branch.clone(),
-            });
+            let remote = pane.and_then(Checkout::remote);
             let local = folders.get(&h.cwd).copied().filter(|_| remote.is_none());
             let project = local.or_else(|| {
                 let (path, index) = sessions.get(&pane?.session)?;
@@ -353,6 +429,14 @@ impl Catalog {
                 }
                 Some(*index)
             });
+            if let Some(i) = project {
+                if let Some(checkout) = &remote {
+                    occupied.insert((i, checkout.clone()));
+                } else if let Some(branch) = sources.branches.get(&h.cwd) {
+                    h.worktree.clone_from(branch);
+                    occupied.insert((i, local_checkout(branch)));
+                }
+            }
             let thread = Thread {
                 head: h,
                 pane: pane.cloned().map(Arc::new),
@@ -362,6 +446,30 @@ impl Catalog {
                 day,
                 subs: vec![],
             };
+            if state == State::Done
+                && let Some(p) = pane
+            {
+                // The TUI keys a remote agent by its own machine's pane, which this Mac never sees.
+                let host = thread.remote.as_ref().map_or("local", |r| &r.machine);
+                let seen: Vec<_> = sources
+                    .unread
+                    .iter()
+                    .filter(|(_, target)| {
+                        let Some((path, id)) = target
+                            .split_once(':')
+                            .filter(|(machine, _)| *machine == host)
+                            .and_then(|(_, rest)| rest.rsplit_once('#'))
+                        else {
+                            return false;
+                        };
+                        path == thread.head.cwd && (thread.remote.is_some() || id == p.id)
+                    })
+                    .cloned()
+                    .collect();
+                if !seen.is_empty() {
+                    unread.insert(thread.key(), seen);
+                }
+            }
             if !parent.is_empty() && parent != "-" {
                 children.entry(parent.into()).or_default().push(thread);
             } else if let Some(project) = project {
@@ -377,6 +485,10 @@ impl Catalog {
             siblings.sort_by_key(order);
         }
         for pane in panes.iter().filter(|p| is_koala(p)) {
+            // Any koala pane asking or working shows on koala's row, not only the one it opens.
+            if let Some(&state) = states.get(&pane.id) {
+                koala.state = koala.state.max(state);
+            }
             for mut sub in children.remove(&pane.id).unwrap_or_default() {
                 sub.nest(&mut children);
                 koala.subs.push(sub);
@@ -392,7 +504,18 @@ impl Catalog {
                 projects[i].threads.push(orphan);
             }
         }
+        // A checkout with a thread or sub already has a home in the tree. Every remote pane does.
+        let local = sources
+            .branches
+            .iter()
+            .map(|(path, branch)| (folders[path], local_checkout(branch)));
+        for (i, checkout) in local {
+            if !checkout.branch.is_empty() && occupied.insert((i, checkout.clone())) {
+                projects[i].other_checkouts.push(checkout);
+            }
+        }
         for project in &mut projects {
+            project.other_checkouts.sort();
             project
                 .threads
                 .sort_by_key(|t| (t.day, std::cmp::Reverse(t.head.conv.active)));
@@ -401,6 +524,7 @@ impl Catalog {
             projects,
             koala,
             waiting,
+            unread,
         }
     }
 }
@@ -409,6 +533,100 @@ impl Catalog {
 mod tests {
     use super::*;
     use mallee::{mux::Pane, readers::Conversation};
+
+    #[test]
+    fn pane_ids_never_replace_work_names() {
+        assert_eq!(work_name("s23"), None);
+        assert_eq!(work_name("%23"), None);
+        assert_eq!(work_name("s23 · relay-tests"), Some("relay-tests"));
+        assert_eq!(work_name("s3-checks"), Some("s3-checks"));
+    }
+
+    #[test]
+    fn only_unrepresented_checkouts_are_offered_and_unread_follows_the_pane() {
+        let pane = |id: &str, path: &str| Pane {
+            id: id.into(),
+            cwd: path.into(),
+            session: tmux::session(path),
+            agent: "codex".into(),
+            agent_session: id.into(),
+            ..Default::default()
+        };
+        let remote = |id: &str| Pane {
+            session: tmux::session("/app"),
+            branch: "connect-ssh".into(),
+            machine: "fedora".into(),
+            ..pane(id, "/server/app")
+        };
+        let sources = Sources {
+            roots: vec!["/app".into()],
+            folders: ["/app", "/fix", "/tests", "/copy"]
+                .map(|p| (p.into(), 0))
+                .into(),
+            branches: [
+                ("/app".into(), "main".into()),
+                ("/fix".into(), "save".into()),
+                ("/tests".into(), "check".into()),
+            ]
+            .into(),
+            panes: vec![
+                pane("parent", "/fix"),
+                Pane {
+                    parent: "parent".into(),
+                    name: "relay-tests".into(),
+                    task: "Run the relay tests".into(),
+                    ..pane("child", "/tests")
+                },
+                remote("one"),
+                remote("two"),
+            ],
+            states: ["parent", "child", "one", "two"]
+                .map(|id| (id.into(), State::Done))
+                .into(),
+            unread: vec![
+                ("/fix".into(), "local:/fix#parent".into()),
+                ("/app".into(), "fedora:/server/app#%7".into()),
+            ],
+            ..Default::default()
+        };
+        let saved = |id: &str, cwd: &str| Conversation {
+            id: id.into(),
+            cwd: cwd.into(),
+            agent: "codex",
+            file: Path::new(cwd).join(id),
+            said: "Done".into(),
+            ..Default::default()
+        };
+        let heads = sources.heads(
+            vec![
+                saved("parent", "/fix"),
+                saved("parent", "/copy"),
+                saved("child", "/tests"),
+            ],
+            1,
+        );
+        let data = Catalog::group(&sources, heads, &Zoned::now());
+        let project = &data.projects[0];
+        let other: Vec<_> = project
+            .other_checkouts
+            .iter()
+            .map(|c| (c.branch.as_str(), c.host()))
+            .collect();
+        assert_eq!(other, [("main", "this Mac")]);
+        // Finished remote agents stay in the thread list, on their own checkout.
+        assert_eq!(project.threads.len(), 4);
+        let remote: Vec<_> = project.threads.iter().filter_map(|t| t.remote.as_ref()).collect();
+        assert_eq!(remote.len(), 2);
+        assert!(remote.iter().all(|r| r.host() == "fedora" && r.branch == "connect-ssh"));
+        let parent = project.threads.iter().find(|t| t.head.pane == "parent").unwrap();
+        assert_eq!(parent.subs.len(), 1);
+        assert_eq!(parent.subs[0].title(), "relay-tests");
+        assert_eq!(parent.head.worktree, "save");
+        assert_eq!(data.unread[&parent.key()], [("/fix".into(), "local:/fix#parent".into())]);
+        // The remote pane id is the remote machine's own; both agents there are unread.
+        assert_eq!(data.unread.len(), 3);
+        assert!(project.threads.iter().filter(|t| t.remote.is_some()).all(|t| data.unread.contains_key(&t.key())));
+    }
 
     #[test]
     fn worktree_sessions_and_orphaned_subs_keep_their_projects() {
@@ -539,6 +757,10 @@ mod tests {
                 session: tmux::session("/agent"),
                 ..pane("koala", "", "done")
             },
+            Pane {
+                session: tmux::session("/agent"),
+                ..pane("koala-2", "", "asks")
+            },
             pane("helper", "koala", "done"),
             pane("parent", "", "done"),
             pane("child", "parent", "busy"),
@@ -573,7 +795,7 @@ mod tests {
             pinned: vec!["pin".into()],
             ..Default::default()
         };
-        let data = Catalog::group(
+        let mut data = Catalog::group(
             &sources,
             vec![
                 head("grandchild", "/tree", 1),
@@ -603,6 +825,7 @@ mod tests {
             ]
         );
         assert_eq!(data.koala.subs[0].head.id, "helper");
+        assert_eq!(data.koala.state, State::Waiting);
         assert_eq!(data.koala.subs[0].project, Some(1));
         assert!(data.projects[1].threads.is_empty());
         assert_eq!(roots[3].subs[0].head.id, "child");
@@ -610,5 +833,24 @@ mod tests {
         assert_eq!(roots[3].state, State::Done);
         assert_eq!(roots[3].activity(), State::Waiting);
         assert!(data.waiting);
+        let project = &mut data.projects[0];
+        let parent = &mut project.threads[3];
+        parent.day = Day::Earlier;
+        parent.state = State::Failed;
+        assert_eq!(project.activity(), State::Waiting);
+        assert_eq!(project.groups(None).0.len(), 4);
+        project.threads[3].subs[0].subs[0].state = State::Done;
+        assert_eq!(project.activity(), State::Failed);
+        project.threads[3].state = State::Done;
+        assert_eq!(project.activity(), State::Working);
+        project.threads[3].subs[0].state = State::Done;
+        assert_eq!(project.groups(None).0.len(), 3);
+        let selected = project.threads[3].subs[0].subs[0].key();
+        let (inline, earlier) = project.groups(Some(&selected));
+        assert_eq!(
+            inline.iter().map(|t| t.title()).collect::<Vec<_>>(),
+            ["pin", "first", "second", "parent"]
+        );
+        assert_eq!(earlier[0].title(), "old");
     }
 }
