@@ -11,11 +11,12 @@ use std::{
     collections::{HashMap, HashSet},
     ops::Range,
     path::PathBuf,
+    time::Duration,
 };
 
 /// Words for the thread's agent, quoting the line they are about.
 pub(crate) struct Reply(pub String);
-/// The review was written to (a finding resolved): the panel reads it again.
+/// The review shown changed, here or outside: the panel reads it again.
 pub(crate) struct Wrote;
 
 impl EventEmitter<Reply> for ReviewView {}
@@ -73,6 +74,10 @@ fn live(f: &Finding) -> bool {
     matches!(f.state.as_str(), "open" | "addressed")
 }
 
+/// How often an open Review tab checks whether its review changed: an agent files, answers and lays out the path.
+// ponytail: a few git calls per open Review tab per recheck; watch the review's file if tabs pile up.
+const RECHECK: Duration = Duration::from_secs(2);
+
 pub(crate) struct ReviewView {
     root: PathBuf,
     /// The review chosen under "Against …"; none is the checkout's own.
@@ -84,6 +89,8 @@ pub(crate) struct ReviewView {
     pub step: usize,
     /// Asked for before the review that has it was read.
     want: Option<Step>,
+    /// The person went to this step or clicked a line on it: a path written meanwhile leaves them there.
+    chosen: bool,
     /// Stops passed on the way to this one.
     pub seen: HashSet<usize>,
     pub split: bool,
@@ -202,6 +209,7 @@ impl ReviewView {
             base: String::new(),
             step: 0,
             want: None,
+            chosen: false,
             seen: HashSet::new(),
             split: false,
             rows: HashMap::new(),
@@ -221,6 +229,15 @@ impl ReviewView {
             rows_read: None,
         };
         view.read(cx);
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(RECHECK).await;
+                if this.update(cx, |view, cx| view.refresh(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         view
     }
 
@@ -248,6 +265,9 @@ impl ReviewView {
         }
         let first = if new.path.is_empty() { new.threads.iter().position(live).unwrap_or(0) } else { 0 };
         let Some(old) = self.state().filter(|s| s.slug == new.slug) else { return first };
+        if old.path.is_empty() && !new.path.is_empty() && !self.chosen && self.reply.buf.text.is_empty() {
+            return first;
+        }
         match finding_at(old, self.step) {
             Some(f) => index(new, &Step::Finding(f.id.clone())).unwrap_or(first),
             None if old.path.is_empty() || new.path.is_empty() => first,
@@ -273,7 +293,11 @@ impl ReviewView {
             let (state, kept, base) = task.await;
             this.update(cx, |view, cx| {
                 view.read = None;
+                let same = view.state.as_ref() == Some(&state) && view.kept == kept && view.base == base;
                 (view.kept, view.base) = (kept, base);
+                if view.state.as_ref().is_some_and(|s| *s != state) {
+                    cx.emit(Wrote);
+                }
                 if let Ok(s) = &state {
                     view.step = view.place(s);
                 }
@@ -282,15 +306,18 @@ impl ReviewView {
                 let file = view.stop().map(|s| s.file);
                 view.rows.retain(|f, _| Some(f) == file.as_ref());
                 view.read_rows(true, cx);
-                cx.notify();
+                if !same {
+                    cx.notify();
+                }
             })
             .ok();
         }));
     }
 
-    /// The review read again unless a read is under way: the tab shown again, or another view wrote to it.
+    /// The review read again unless a read is under way: on every recheck, the tab shown again, or another view
+    /// wrote to it.
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.read.is_none() {
+        if self.read.is_none() && self.rows_read.is_none() {
             self.read(cx);
         }
     }
@@ -316,12 +343,25 @@ impl ReviewView {
             let (file, rows) = task.await;
             this.update(cx, |view, cx| {
                 view.rows_read = None;
-                view.rows.insert(file, rows);
+                if view.rows.get(&file) != Some(&rows) {
+                    view.follow_line(&file, &rows);
+                    view.rows.insert(file, rows);
+                    cx.notify();
+                }
                 view.read_rows(false, cx);
-                cx.notify();
             })
             .ok();
         }));
+    }
+
+    /// The line clicked keeps its text as the file changes around it; one that is gone is no longer quoted.
+    fn follow_line(&mut self, file: &str, new: &Result<Vec<Row>, String>) {
+        let Some(i) = self.line.filter(|_| self.stop().is_some_and(|s| s.file == file)) else { return };
+        let Some(Ok(old)) = self.rows.get(file) else { return };
+        let same = |r: &Row| old.get(i).is_some_and(|o| (&o.kind, &o.text) == (&r.kind, &r.text));
+        let rows = new.as_deref().unwrap_or_default();
+        self.line = (0..rows.len()).filter(|&j| same(&rows[j])).min_by_key(|j| j.abs_diff(i));
+        self.quoting &= self.line.is_some();
     }
 
     /// The stop `step` of the path shown; the one left counts as seen.
@@ -332,7 +372,7 @@ impl ReviewView {
         if self.state().is_some_and(|s| self.step < s.path.len()) {
             self.seen.insert(self.step);
         }
-        self.step = step;
+        (self.step, self.chosen) = (step, true);
         (self.line, self.quoting, self.menu) = (None, true, None);
         self.read_rows(false, cx);
         cx.notify();
@@ -346,7 +386,7 @@ impl ReviewView {
         if self.slug.take().is_some() {
             self.seen.clear();
         }
-        (self.want, self.line, self.quoting, self.menu) = (Some(to), None, true, None);
+        (self.want, self.chosen, self.line, self.quoting, self.menu) = (Some(to), true, None, true, None);
         self.read(cx);
         cx.notify();
     }
@@ -363,7 +403,6 @@ impl ReviewView {
             this.update(cx, |view, cx| {
                 view.write_note = result.as_ref().err().map(|e| e.to_string());
                 view.read(cx);
-                cx.emit(Wrote);
             })
             .ok();
             // Resolve comes back, if it failed, once the review has been read again.
@@ -732,7 +771,7 @@ impl ReviewView {
                 .cursor_pointer()
                 .child(line)
                 .on_click(cx.listener(move |view, _, window, cx| {
-                    (view.line, view.quoting) = (Some(i), true);
+                    (view.line, view.quoting, view.chosen) = (Some(i), true, true);
                     window.focus(&view.focus, cx);
                     cx.notify();
                 }))

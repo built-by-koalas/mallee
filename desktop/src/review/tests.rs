@@ -347,3 +347,53 @@ fn a_review_with_no_reading_path_is_read_by_its_findings() {
     cx.run_until_parked();
     view.read_with(cx, |v, _| assert_eq!((v.slug.clone(), v.stop().unwrap().id), (None, ids[1].clone())));
 }
+
+#[test]
+fn an_open_review_follows_what_an_agent_writes() {
+    let f = fixture("follow");
+    let on = Reviews::at(&f.repo).on(&f.slug);
+    let path = |stops: &[&str]| {
+        let stops: Vec<_> = stops.iter().map(|why| NewStop { file: "src/plan.rs".into(), line: 20, why: (*why).into(), ..Default::default() }).collect();
+        on.set_path(&stops).unwrap();
+    };
+    path(&[]);
+    on.resolve(&on.state().unwrap().threads[0].id).unwrap();
+    let mut app = TestAppContext::single();
+    let (_, view, cx) = open(&f, &mut app);
+    let writes = std::rc::Rc::new(std::cell::Cell::new(0));
+    let wrote = writes.clone();
+    cx.update(|_, cx| cx.subscribe(&view, move |_, _: &Wrote, _| wrote.set(wrote.get() + 1)).detach());
+    let recheck = |cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(RECHECK);
+        cx.run_until_parked();
+    };
+    recheck(cx);
+    assert_eq!(writes.get(), 0, "nothing changed");
+    // A path and a finding written outside show with nothing clicked, and the panel hears of it.
+    path(&["Send the text", "Then again"]);
+    on.as_agent(true).add(&Add { file: "src/plan.rs".into(), line: 20, body: "Sent twice".into(), ..Default::default() }).unwrap();
+    recheck(cx);
+    assert_eq!(writes.get(), 1);
+    let id = Reviews::at(&f.repo).on(&f.slug).state().unwrap().threads[1].id.clone();
+    assert!(cx.debug_bounds(selector(format!("resolve-{id}"))).is_some());
+    view.read_with(cx, |v, _| assert_eq!(v.state().unwrap().path.len(), 2));
+}
+
+#[test]
+fn a_quoted_line_is_followed_as_its_file_changes() {
+    let f = fixture("follow-line");
+    let mut app = TestAppContext::single();
+    let (_, view, cx) = open(&f, &mut app);
+    let row = |kind: &str, text: &str| Row { kind: kind.into(), text: text.into(), ..Default::default() };
+    view.update(cx, |v, _| {
+        let file = "src/plan.rs".to_owned();
+        v.rows.insert(file.clone(), Ok(vec![row("add", "a"), row("add", "b")]));
+        v.line = Some(1);
+        let rows = Ok(vec![row("add", "new"), row("add", "a"), row("add", "b")]);
+        v.follow_line(&file, &rows);
+        assert_eq!((v.line, v.quoting), (Some(2), true));
+        v.rows.insert(file.clone(), rows);
+        v.follow_line(&file, &Ok(vec![row("add", "a")]));
+        assert_eq!((v.line, v.quoting), (None, false));
+    });
+}
