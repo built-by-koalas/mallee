@@ -54,6 +54,9 @@ pub struct Turn {
     /// how long a thought took, in seconds, where the agent says (opencode)
     #[serde(skip_serializing_if = "is_zero")]
     pub seconds: u64,
+    /// the plan it gives the person to approve, whole, where the agent says one is (never a to-do list)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<Box<str>>,
 }
 
 impl Turn {
