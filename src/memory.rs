@@ -26,7 +26,12 @@ pub struct Fact {
 
 /// This repository's file: in the git folder its worktrees share. None outside git.
 pub fn repo_file() -> Option<PathBuf> {
-    let out = std::process::Command::new("git").args(["rev-parse", "--path-format=absolute", "--git-common-dir"]).output().ok()?;
+    repo_file_in(Path::new("."))
+}
+
+/// The file of the repository `dir` is in.
+pub fn repo_file_in(dir: &Path) -> Option<PathBuf> {
+    let out = std::process::Command::new("git").current_dir(dir).args(["rev-parse", "--path-format=absolute", "--git-common-dir"]).output().ok()?;
     let dir = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (out.status.success() && !dir.is_empty()).then(|| Path::new(&dir).join("mallee-memory.json"))
 }
