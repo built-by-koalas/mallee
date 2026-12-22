@@ -1526,7 +1526,6 @@ impl Row {
     fn name_at(&self) -> u16 {
         match self.item {
             Item::Thread { .. } | Item::Agent(_) | Item::Run(_) | Item::Remote { .. } => grid::TITLE + self.deeper(),
-            Item::Only(_) => grid::LOGO + 2,
             Item::Worktree { .. } | Item::MoreWorktrees(_) | Item::Earlier(_) | Item::Hidden(_) | Item::Label | Item::Section { .. } | Item::New | Item::NewIn(_)
                 | Item::Elsewhere(_) | Item::Archived | Item::Pane(_) => grid::LOGO,
             _ => grid::NAME,
