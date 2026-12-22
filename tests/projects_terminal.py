@@ -3260,6 +3260,8 @@ while True:
     t.expect("Yes, delete it")
     time.sleep(.5)
     assert not (root / "sent").exists(), (root / "sent").read_bytes()
+    # (claude at rest: while it works the card moves as its last line comes and goes, and one click goes beside it)
+    t.expect("Message claude", absent="Waiting for claude")
     t.click("Keep it")
     t.expect("❯ 2")
     t.click("Send to docs")
