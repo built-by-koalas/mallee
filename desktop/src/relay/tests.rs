@@ -1,11 +1,12 @@
 use super::{
     api::{Ask, DeviceStep, NewKey, Secret, Step, ThreadStep, Watching},
+    post::Posting,
     team::{Link, UNSIGNED},
     *,
 };
 use gpui::{TestAppContext, VisualTestContext, size};
 use mallee::relay::ui::{
-    AuditRow, Group, Index, LiveUpdate, Member, Name, Org, OrgAction, OrgDevice, OwnDevice, Post, PresencePeer, Reader, Refreshed, RemoteInfo,
+    AuditRow, Drafts, Group, HeldDraft, Index, LiveUpdate, Member, Name, Org, OrgAction, OrgDevice, OwnDevice, Post, PresencePeer, PublishOutcome, Reader, Recipient, Refreshed, Review, RemoteInfo, Since,
     Role as Rank, ShareWith, Text, ThreadDevice, ThreadInvite, ThreadInvited, ThreadPeople, Zeroizing,
 };
 use std::{
@@ -49,6 +50,10 @@ struct World {
     /// Feeds the newest subscription, and how many there were.
     live: Option<mpsc::Sender<LiveUpdate>>,
     watched: usize,
+    /// How the next post ends. Sent, unless it says otherwise.
+    publish: Option<Result<PublishOutcome, String>>,
+    drafts: Vec<HeldDraft>,
+    since: Option<Since>,
     calls: Vec<String>,
     /// Each keeps one answer back until its other end is dropped, the next to be asked for first.
     stalls: VecDeque<mpsc::Receiver<()>>,
@@ -212,6 +217,26 @@ impl Api for FakeApi {
     }
     fn invite(&self, _: &str) -> Result<Option<ThreadInvite>, String> {
         Ok(self.world.lock().unwrap().invite.clone())
+    }
+    fn review(&self, log: &str, text: &str) -> Result<Review, String> {
+        let (recipients, since) = {
+            let world = self.world.lock().unwrap();
+            (recipients(world.people.as_ref().unwrap()), world.since.clone())
+        };
+        self.late(Ok(Review { log: log.into(), epoch: 1, recipients, since, text: Text::new(text.as_bytes(), 4000, 80), code: format!("code of {text}") }))
+    }
+    fn publish(&self, _: &str, text: &str, code: &str) -> Result<PublishOutcome, String> {
+        let done = {
+            let mut world = self.world.lock().unwrap();
+            world.calls.push(format!("publish {text:?} {code:?}"));
+            world.publish.take().unwrap_or_else(|| Ok(PublishOutcome::Sent { id: "p9".into(), seq: 9, row: row("lab/plans", 0) }))
+        };
+        self.late(done)
+    }
+    fn drafts(&self, log: &str) -> Result<Drafts, String> {
+        let world = self.world.lock().unwrap();
+        let recipients = world.people.as_ref().map(recipients).unwrap_or_default();
+        Ok(Drafts { log: log.into(), epoch: 1, recipients, drafts: world.drafts.clone() })
     }
     fn act(&self, step: &Step, mut ask: Ask) -> Result<(), String> {
         if let Step::Devices(DeviceStep::Init(_)) = step {
@@ -1549,4 +1574,220 @@ fn the_next_account_never_gets_the_threads_the_one_before_asked_for() {
     pause(cx);
     relay.read_with(cx, |r, _| assert!(r.threads(&[]).is_empty(), "ada's"));
     drop(second);
+}
+
+fn recipients(people: &ThreadPeople) -> Vec<Recipient> {
+    let one = |m: &ThreadDevice| Recipient { account: m.account.clone(), fingerprint: m.fingerprint.clone(), you: m.you };
+    people.members.iter().map(one).collect()
+}
+
+fn published(fake: &Fake) -> Vec<String> {
+    calls(fake).into_iter().filter(|c| c.starts_with("publish")).collect()
+}
+
+#[test]
+fn a_post_is_reviewed_as_it_will_be_sent_before_it_goes() {
+    let mut app = TestAppContext::single();
+    let (fake, view, cx) = signed_in(plans(Rank::Member), &mut app);
+    let team = open_plans(&fake, row("lab/plans", 0), vec![], &view, cx);
+    let reviewed = |cx: &mut VisualTestContext| {
+        until(cx, "a review", |cx| cx.debug_bounds("post-reviewed").is_some());
+        team.read_with(cx, |v, _| match &v.posting {
+            Posting::Review(r, text) => (text.clone(), r.recipients.len()),
+            _ => unreachable!(),
+        })
+    };
+    click(cx, "team-draft");
+    // A control sequence would go out unseen, so it does not go out.
+    team.update(cx, |v, _| v.draft.replace(None, "all\u{1b}[31m good"));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(reviewed(cx), ("all good".into(), 2));
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("x");
+    cx.run_until_parked();
+    assert_eq!(published(&fake), [""; 0], "a second enter sends nothing unseen");
+    click(cx, "post-back");
+    cx.simulate_input("!");
+    click(cx, "post-review");
+    assert_eq!(reviewed(cx), ("all good!".into(), 2));
+
+    // Someone joins while it is on screen: what was reviewed no longer holds.
+    let mut next = row("lab/plans", 0);
+    next.epoch = 2;
+    feed(&fake, LiveUpdate::StateChanged { log: "lab/plans".into(), row: next });
+    until(cx, "back to writing", |cx| team.read_with(cx, |v, _| v.posting == Posting::Writing));
+    assert!(cx.debug_bounds("post-note").is_some());
+    click(cx, "post-review");
+    reviewed(cx);
+    click(cx, "post-publish");
+    until(cx, "it is sent", |cx| team.read_with(cx, |v, _| v.posting == Posting::Writing));
+    assert_eq!(published(&fake), [r#"publish "all good!" "code of all good!""#]);
+    assert_eq!(team.read_with(cx, |v, _| v.draft.buf.text.clone()), "");
+}
+
+#[test]
+fn a_refused_post_keeps_its_words_and_a_queued_one_is_never_offered_again() {
+    let offline = || PublishOutcome::QueuedOffline { id: "p1".into(), row: row("lab/plans", 0), reason: "no route".into() };
+    let kept = "refused. Draft \"p1\" is kept on this device and was not confirmed as sent";
+    for (answer, words) in [(Err("the review is out of date".to_owned()), "hello"), (Err(kept.to_owned()), ""), (Ok(offline()), "")] {
+        let mut app = TestAppContext::single();
+        let (fake, view, cx) = signed_in(plans(Rank::Member), &mut app);
+        fake.world.lock().unwrap().publish = Some(answer);
+        let team = open_plans(&fake, row("lab/plans", 0), vec![], &view, cx);
+        click(cx, "team-draft");
+        cx.simulate_input("hello");
+        click(cx, "post-review");
+        until(cx, "a review", |cx| cx.debug_bounds("post-reviewed").is_some());
+        click(cx, "post-publish");
+        until(cx, "an answer", |cx| cx.debug_bounds("post-note").is_some());
+        assert_eq!(team.read_with(cx, |v, _| v.draft.buf.text.clone()), words);
+        // Nor when the thread is opened again.
+        click(cx, "org-row");
+        click(cx, "team-lab/plans");
+        let again = self::team(&view, cx);
+        assert_eq!(again.read_with(cx, |v, _| v.draft.buf.text.clone()), words);
+        assert_eq!(published(&fake).len(), 1);
+    }
+}
+
+#[test]
+fn a_held_draft_says_who_joined_and_goes_only_after_a_yes() {
+    let mut app = TestAppContext::single();
+    let mut world = plans(Rank::Member);
+    let bo = recipients(world.people.as_ref().unwrap()).remove(1);
+    let text = Some(Text::new(b"from before", 4000, 80));
+    world.drafts = vec![HeldDraft { id: "p1".into(), queued_epoch: 1, held: true, text, added: vec![bo], removed: vec![], problem: None }];
+    let (fake, view, cx) = signed_in(world, &mut app);
+    open_plans(&fake, row("lab/plans", 0), vec![], &view, cx);
+    until(cx, "the draft", |cx| cx.debug_bounds("draft-p1").is_some());
+    click(cx, "drafts-confirm");
+    assert!(cx.debug_bounds("offer").is_some() && steps(&fake).is_empty());
+    click(cx, "offer-yes");
+    assert_eq!(steps(&fake), [Step::Thread("lab/plans".into(), ThreadStep::Confirm)]);
+}
+
+#[test]
+fn nobody_writes_where_this_device_cannot_post() {
+    let mut app = TestAppContext::single();
+    let (fake, view, cx) = signed_in(plans(Rank::Member), &mut app);
+    let mut frozen = row("lab/plans", 0);
+    frozen.frozen = true;
+    let team = open_plans(&fake, frozen, vec![], &view, cx);
+    assert!(cx.debug_bounds("team-draft").is_none());
+    feed(&fake, LiveUpdate::StateChanged { log: "lab/plans".into(), row: row("lab/plans", 0) });
+    until(cx, "let in", |cx| cx.debug_bounds("team-draft").is_some());
+    fake.world.lock().unwrap().people.as_mut().unwrap().frozen = true;
+    team.update(cx, |v, cx| v.look(cx));
+    until(cx, "paused", |cx| !team.read_with(cx, |v, _| v.can_post()));
+}
+
+#[test]
+fn typed_words_leave_with_the_account() {
+    let mut app = TestAppContext::single();
+    let (fake, view, cx) = signed_in(plans(Rank::Member), &mut app);
+    let relay = view.read_with(cx, |s, _| s.relay.clone().unwrap());
+    open_plans(&fake, row("lab/plans", 0), vec![], &view, cx);
+    click(cx, "team-draft");
+    cx.simulate_input("private words");
+    relay.read_with(cx, |r, _| assert_eq!(r.unsent.get("lab/plans").unwrap(), "private words"));
+    relay.update(cx, |r, cx| r.leave(None, cx));
+    relay.read_with(cx, |r, _| assert!(r.unsent.is_empty(), "the next account never sees them"));
+}
+
+#[test]
+fn a_review_names_the_people_and_opens_the_devices_by_itself_only_when_they_are_news() {
+    let mut app = TestAppContext::single();
+    let mut world = plans(Rank::Member);
+    world.names = Some(BTreeMap::from([("b2".into(), named("bo"))]));
+    let (fake, view, cx) = signed_in(world, &mut app);
+    let team = open_plans(&fake, row("lab/plans", 0), vec![], &view, cx);
+    let bo = Recipient { account: "b2".into(), fingerprint: OTHER.into(), you: false };
+    let review = |since: Option<Since>, cx: &mut VisualTestContext| {
+        fake.world.lock().unwrap().since = since;
+        click(cx, "team-draft");
+        cx.simulate_input("x");
+        click(cx, "post-review");
+        until(cx, "a review", |cx| cx.debug_bounds("post-reviewed").is_some());
+        let said = team.read_with(cx, |v, _| match &v.posting {
+            Posting::Review(r, _) => (v.readers(&r.recipients), v.news(r.since.as_ref())),
+            _ => unreachable!(),
+        });
+        let open = cx.debug_bounds("post-devices").is_some();
+        // Asked for or put away, whichever it was not.
+        click(cx, "post-show-devices");
+        assert_eq!(cx.debug_bounds("post-devices").is_some(), !open);
+        click(cx, "post-back");
+        (said.0, said.1, open)
+    };
+    let who = || "ada and bo can read it".to_owned();
+    assert_eq!(review(None, cx), (who(), Some("Your first post here from this device.".into()), true));
+    assert_eq!(review(Some(Since::default()), cx), (who(), None, false));
+    let added = Since { added: vec![bo.clone()], removed: vec![] };
+    assert_eq!(review(Some(added), cx), (who(), Some("Since your last post: a device of bo was added.".into()), true));
+    let both = Since { added: vec![bo.clone(), bo.clone()], removed: vec![Recipient { account: "c3".into(), fingerprint: "c".repeat(64), you: false }] };
+    let news = "Since your last post: 2 devices of bo were added, a device of account c3… was removed.";
+    assert_eq!(review(Some(both), cx), (who(), Some(news.into()), true));
+}
+
+#[test]
+fn words_refused_after_signing_out_never_reach_the_next_account() {
+    let mut app = TestAppContext::single();
+    let (fake, view, cx) = signed_in(plans(Rank::Member), &mut app);
+    fake.world.lock().unwrap().publish = Some(Err("the review is out of date".into()));
+    open_plans(&fake, row("lab/plans", 0), vec![], &view, cx);
+    click(cx, "team-draft");
+    cx.simulate_input("private words");
+    click(cx, "post-review");
+    let answer = fake.stall();
+    press(cx, "post-publish");
+    until(cx, "it is on its way", |_| fake.stalled() == 0);
+    let relay = next_account(&fake, &view, cx);
+    drop(answer);
+    pause(cx);
+    relay.read_with(cx, |r, _| assert!(r.unsent.is_empty()));
+}
+
+#[test]
+fn a_refused_post_does_not_write_over_newer_words() {
+    let mut app = TestAppContext::single();
+    let (fake, view, cx) = signed_in(plans(Rank::Member), &mut app);
+    fake.world.lock().unwrap().publish = Some(Err("the review is out of date".into()));
+    open_plans(&fake, row("lab/plans", 0), vec![], &view, cx);
+    click(cx, "team-draft");
+    cx.simulate_input("first");
+    click(cx, "post-review");
+    let answer = fake.stall();
+    press(cx, "post-publish");
+    until(cx, "it is on its way", |_| fake.stalled() == 0);
+    let relay = view.read_with(cx, |s, _| s.relay.clone().unwrap());
+    relay.update(cx, |r, _| r.unsent.insert("lab/plans".into(), "newer".into()));
+    drop(answer);
+    until(cx, "both are kept", |cx| relay.read_with(cx, |r, _| r.unsent["lab/plans"] == "first\n\nnewer"));
+}
+
+#[test]
+fn a_review_read_before_the_devices_changed_never_shows() {
+    let mut app = TestAppContext::single();
+    let (fake, view, cx) = signed_in(plans(Rank::Member), &mut app);
+    let team = open_plans(&fake, row("lab/plans", 0), vec![], &view, cx);
+    click(cx, "team-draft");
+    cx.simulate_input("one");
+    let (first, second) = (fake.stall(), fake.stall());
+    press(cx, "post-review");
+    until(cx, "the first is asked for", |_| fake.stalled() == 1);
+    let mut next = row("lab/plans", 0);
+    next.epoch = 2;
+    feed(&fake, LiveUpdate::StateChanged { log: "lab/plans".into(), row: next });
+    until(cx, "back to writing", |cx| team.read_with(cx, |v, _| v.posting == Posting::Writing));
+    team.update(cx, |v, cx| {
+        v.draft.replace(None, " two");
+        cx.notify();
+    });
+    press(cx, "post-review");
+    until(cx, "the second too", |_| fake.stalled() == 0);
+    drop(first);
+    pause(cx);
+    team.read_with(cx, |v, _| assert_eq!(v.posting, Posting::Preparing, "the first is out of date"));
+    drop(second);
+    until(cx, "the second shows", |cx| team.read_with(cx, |v, _| matches!(&v.posting, Posting::Review(_, text) if text == "one two")));
 }
