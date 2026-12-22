@@ -82,6 +82,10 @@ pub enum Did {
 pub trait Page {
     /// Under the tab line, `area` wide and high; its clicks with `view::hit` as Hit::Page(n), n its own.
     fn draw(&mut self, app: &App, frame: &mut Frame, area: Rect);
+    /// A top line of its own in place of the tabs, `area` high with the rule and the blank row under it: true where it
+    /// drew one, or wants none. It still says how to get back (Esc); its clicks are Hit::Page, as `draw`'s are.
+    /// view::rule_under_tabs draws the rule, view::right_button the ◨ and gives the width left of it.
+    fn top(&mut self, _app: &App, _frame: &mut Frame, _area: Rect) -> bool { false }
     /// The name on its tab, where its kind doesn't say it: a run's title, the design shown. From memory, as it draws.
     fn title(&self) -> Option<String> { None }
     fn key(&mut self, app: &mut App, key: KeyEvent) -> Did;
@@ -261,6 +265,19 @@ impl App {
     }
 }
 
+/// Whether the page shown drew the top line itself.
+pub fn top(app: &mut App, frame: &mut Frame, area: Rect) -> bool {
+    let Some(mut page) = app.page.take() else { return false };
+    let hits = app.hits.borrow().len();
+    let own = page.1.top(app, frame, area);
+    // (under ⌃K it takes no clicks, as the rest of the page)
+    if app.overlay != crate::Overlay::None { app.hits.borrow_mut().truncate(hits); }
+    // where the list of tabs opens
+    if own { app.tabs.line.set(Rect { height: 1, ..area }); }
+    app.page = Some(page);
+    own
+}
+
 pub fn draw(app: &mut App, frame: &mut Frame, area: Rect) {
     let Some(mut page) = app.page.take() else { return };
     page.1.draw(app, frame, area);
@@ -274,12 +291,19 @@ mod tests {
 
     /// A page with a field, which keeps its words unless told it can't.
     #[derive(Default)]
-    struct Field { folder: Option<PathBuf>, words: String, stuck: bool, done: bool, said: std::rc::Rc<std::cell::RefCell<Vec<String>>> }
+    struct Field { own: bool, folder: Option<PathBuf>, words: String, stuck: bool, done: bool, said: std::rc::Rc<std::cell::RefCell<Vec<String>>> }
 
     impl Page for Field {
         fn draw(&mut self, app: &App, frame: &mut Frame, area: Rect) {
             frame.render_widget("the page's words", area);
             crate::view::hit(app, area.x, area.y, area.width, 1, Hit::Page(7));
+        }
+        fn top(&mut self, app: &App, frame: &mut Frame, area: Rect) -> bool {
+            if self.own {
+                frame.render_widget("Window  Keys  esc back", area);
+                crate::view::hit(app, area.x, area.y, 6, 1, Hit::Page(9));
+            }
+            self.own
         }
         fn key(&mut self, _app: &mut App, key: KeyEvent) -> Did {
             match key.code {
@@ -603,6 +627,22 @@ mod tests {
             }
             let args: Vec<_> = app.foreground.as_ref().unwrap().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
             assert_eq!(args, ["go", "shop@box", "--pane", "%7"]);
+        });
+    }
+
+    #[test]
+    fn a_page_can_draw_the_top_line_itself() {
+        crate::plan_comments::alone("pages::tests::a_page_can_draw_the_top_line_itself", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            app.page = Some((Kind::Designs, Box::new(Field { own: true, ..Default::default() })));
+            let screen = drawn(&mut app);
+            assert!(screen.contains("Window  Keys  esc back") && screen.contains("the page's words"));
+            let has = |app: &App, what: fn(&Hit) -> bool| app.hits.borrow().iter().any(|(_, h)| what(h));
+            assert!(!has(&app, |h| matches!(h, Hit::Document(_) | Hit::CloseDocument(_))), "no tabs beside it");
+            assert!(has(&app, |h| *h == Hit::Page(9)));
+            app.open_palette();
+            drawn(&mut app);
+            assert!(!has(&app, |h| matches!(h, Hit::Page(_))), "it takes no click under a list");
         });
     }
 

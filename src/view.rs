@@ -4410,7 +4410,7 @@ fn title(app: &App, frame: &mut Frame, x: u16, w: u16) {
 }
 
 /// ◨ at the tab line's right end opens and closes the right sidebar, as ⌃Z i; the width left of it.
-fn right_button(app: &App, frame: &mut Frame, x: u16, w: u16) -> u16 {
+pub(super) fn right_button(app: &App, frame: &mut Frame, x: u16, w: u16) -> u16 {
     if w < 24 { return w; }
     let style = if app.right.is_some() { Style::new().fg(accent()) } else { grey() };
     put(frame, x + w - 1, 0, 1, Line::styled("◨", style));
@@ -4419,7 +4419,7 @@ fn right_button(app: &App, frame: &mut Frame, x: u16, w: u16) -> u16 {
 }
 
 /// The rule from the sidebar's to the edge, level with the sidebar's own; the tab line lights the part under its tab.
-fn rule_under_tabs(frame: &mut Frame, x: u16, w: u16) {
+pub(super) fn rule_under_tabs(frame: &mut Frame, x: u16, w: u16) {
     let w = w + grid::MARGIN * 2;
     put(frame, x - grid::MARGIN, grid::RULE, w, Line::styled("─".repeat(w as usize), branch()));
 }
@@ -5405,7 +5405,7 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     let (px, pw) = workspace(app, full.width);
     let side = side_open(app, full.width);
     let top_y = if full.height >= 8 { grid::top(full.height) } else { 0 };
-    if top_y > 0 { title(app, frame, px, pw); }
+    if top_y > 0 && !crate::pages::top(app, frame, Rect::new(px, 0, pw, top_y)) { title(app, frame, px, pw); }
     if app.page.is_some() {
         let hits = app.hits.borrow().len();
         crate::pages::draw(app, frame, Rect::new(px, top_y, pw, full.height.saturating_sub(top_y)));
