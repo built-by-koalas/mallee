@@ -4260,6 +4260,14 @@ impl App {
         self.session.dirty = true;
     }
 
+    /// The review that was closing is put away: the slide is over, or ⌃R didn't wait for it.
+    fn slid_out(&mut self) {
+        self.review_slide = None;
+        self.parked = self.review.take();
+        self.on_agent = false;
+        self.reviews_rebase = true;
+    }
+
     /// What the agent asked to be shown (mallee show): the review beside the thread moved to it, the keys
     /// left with you; what it is and why said in the note.
     fn watch_show(&mut self) {
@@ -6472,13 +6480,16 @@ impl App {
                 return;
             }
         }
+        // one still sliding out has gone already: ⌃R opens the review as ever, and no key goes back to what closes
+        let closing = matches!(self.review_slide, Some((_, false)));
+        if closing && ctrl && key.code == KeyCode::Char('r') { self.slid_out(); }
         // beside a review, the agent's card has the keys until ⌃R, or esc on it empty, gives them back
         if self.review.is_some() && self.on_agent {
             // a question's own Esc first: out of its note, or closing it
             let asks = self.session.state.asks.as_ref().is_some_and(|a| !a.options.is_empty());
             let back = (ctrl && key.code == KeyCode::Char('r')) || (key.code == KeyCode::Esc && self.input.text.is_empty() && !self.session.working() && !asks);
             if back {
-                self.on_agent = false;
+                self.on_agent = closing;
                 return;
             }
         }
@@ -7937,11 +7948,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             && at.elapsed() >= view::SLIDE
         {
             app.review_slide = None;
-            if !opening {
-                app.parked = app.review.take();
-                app.on_agent = false;
-                app.reviews_rebase = true;
-            }
+            if !opening { app.slid_out(); }
             app.session.dirty = true;
         }
         // the conversation is built again only when it changed, or for the
