@@ -82,8 +82,32 @@ fn fetch(
     }
 }
 
-fn pin(root: &Path, session: &Session, log: &str, history: &ThreadHistory) -> Result<(), String> {
+fn pinned_epoch(root: &Path, session: &Session, log: &str) -> Result<u32, String> {
     let name = session.copy_name(log)?;
+    if !root.join("relay").join(&name).exists() {
+        return Ok(0);
+    }
+    let db = open(root, &name, client::OUTBOX)?;
+    db.query_row("SELECT epoch FROM thread_pin WHERE log=?1", [log], |r| r.get(0))
+        .optional()
+        .map_err(|e| e.to_string())
+        .map(|e| e.unwrap_or(0))
+}
+
+/// Pin `history` if it extends the local chain. Returns `Ok(false)` when another local connection
+/// advanced `thread_pin` while this fetch was in flight and `history` is a verified prefix at or
+/// past `observed_before`, leaving the newer local pin intact instead of falsely quarantining.
+fn pin(
+    root: &Path,
+    session: &Session,
+    log: &str,
+    observed_before: u32,
+    history: &ThreadHistory,
+) -> Result<bool, String> {
+    let name = session.copy_name(log)?;
+    if history.heads.is_empty() && !root.join("relay").join(&name).exists() {
+        return Ok(true);
+    }
     let mut db = open(root, &name, client::OUTBOX)?;
     let sql = |e: rusqlite::Error| e.to_string();
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql)?;
@@ -98,6 +122,29 @@ fn pin(root: &Path, session: &Session, log: &str, history: &ThreadHistory) -> Re
             return Err(format!(
                 "thread {log} is quarantined after a rollback or split view. Preserve the database and inspect before resuming"
             ));
+        }
+        if history.epoch() < epoch {
+            let is_prefix = history.epoch() >= observed_before
+                && (history.heads.is_empty()
+                    || tx
+                        .query_row(
+                            "SELECT digest FROM thread_membership_events WHERE log=?1 AND epoch=?2",
+                            params![log, history.epoch()],
+                            |r| r.get::<_, String>(0),
+                        )
+                        .optional()
+                        .map_err(sql)?
+                        .as_deref()
+                        == Some(history.head()));
+            if is_prefix {
+                return Ok(false);
+            }
+            tx.execute("UPDATE thread_pin SET quarantined=1 WHERE log=?1", [log]).map_err(sql)?;
+            tx.commit().map_err(sql)?;
+            return Err(
+                "thread membership rolled back or diverged; thread quarantined. Preserve the database and verify the relay"
+                    .into(),
+            );
         }
         if epoch == 0 || history.heads.get(epoch as usize - 1) != Some(&digest) {
             tx.execute("UPDATE thread_pin SET quarantined=1 WHERE log=?1", [log]).map_err(sql)?;
@@ -124,7 +171,36 @@ fn pin(root: &Path, session: &Session, log: &str, history: &ThreadHistory) -> Re
         )
         .map_err(sql)?;
     }
-    tx.commit().map_err(sql)
+    tx.commit().map_err(sql)?;
+    Ok(true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fetch_and_pin(
+    session: &Session,
+    root: &Path,
+    org: &str,
+    thread: &str,
+    log: &str,
+    me: &roster::Device,
+    wrap: &keys::Secret,
+    input: &mut impl BufRead,
+    out: &mut impl Write,
+) -> Result<(u32, ThreadHistory), SyncError> {
+    let before = pinned_epoch(root, session, log)?;
+    let history = fetch(&session.origin, org, thread, me, wrap, input, out)?;
+    if !pin(root, session, log, before, &history)? {
+        let db = open(root, &session.copy_name(log)?, client::OUTBOX)?;
+        let (newer, quarantined) = load_local_history(&db, &session.origin, log, me, wrap)?;
+        if quarantined {
+            return Err(format!(
+                "thread {log} is quarantined after a rollback or split view. Preserve the database and inspect before resuming"
+            )
+            .into());
+        }
+        return Ok((before, newer));
+    }
+    Ok((before, history))
 }
 
 pub(in crate::relay) fn quarantine(db: &mut rusqlite::Connection, log: &str) -> Result<(), String> {
@@ -192,7 +268,7 @@ pub(in crate::relay) fn sync_history(
     let Some((org, thread)) = log.split_once('/') else { return Err("invalid relay log ID".into()) };
     let me = session.device_record()?;
     let wrap = session.wrap.as_ref().ok_or(NO_KEY)?;
-    let history = fetch(&session.origin, org, thread, &me, wrap, input, out)?;
+    let (_, history) = fetch_and_pin(session, root, org, thread, log, &me, wrap, input, out)?;
     if history.epoch() == 0 {
         return Err(format!(
             "thread {log} has no signed membership yet; creator must run mallee relay membership init {org} {thread}"
@@ -202,7 +278,6 @@ pub(in crate::relay) fn sync_history(
     if !history.members.contains_key(&(me.account.clone(), me.signing.clone())) {
         return Err(DENIED.into());
     }
-    pin(root, session, log, &history)?;
     Ok(history)
 }
 
@@ -222,8 +297,7 @@ impl Session {
         match command {
             Membership::Init { org, thread } => {
                 let log = format!("{org}/{thread}");
-                let mut history = fetch(&self.origin, org, thread, &me, wrap, input, out)?;
-                pin(root, self, &log, &history)?;
+                let (before, mut history) = fetch_and_pin(self, root, org, thread, &log, &me, wrap, input, out)?;
                 if !history.heads.is_empty() {
                     return Err("thread membership already initialized".into());
                 }
@@ -253,13 +327,12 @@ impl Session {
                 ) {
                     return Err(DENIED.into());
                 }
-                pin(root, self, &log, &history)?;
+                pin(root, self, &log, before, &history)?;
                 Ok(format!("thread membership epoch {}  {}", history.epoch(), history.head()))
             }
             Membership::List { org, thread } => {
                 let log = format!("{org}/{thread}");
-                let history = fetch(&self.origin, org, thread, &me, wrap, input, out)?;
-                pin(root, self, &log, &history)?;
+                let (_, history) = fetch_and_pin(self, root, org, thread, &log, &me, wrap, input, out)?;
                 let Reply::ThreadState { frozen, pending, .. } =
                     ask(Command::State { org: org.into(), thread: thread.into() }, input, out)?
                 else {
@@ -304,11 +377,10 @@ impl Session {
             }
             Membership::Invite { org, thread, account, fingerprint } => {
                 let log = format!("{org}/{thread}");
-                let history = fetch(&self.origin, org, thread, &me, wrap, input, out)?;
+                let (_, history) = fetch_and_pin(self, root, org, thread, &log, &me, wrap, input, out)?;
                 if history.heads.is_empty() {
                     return Err("thread membership not initialized".into());
                 }
-                pin(root, self, &log, &history)?;
                 let Reply::MemberDevice { device: target } = ask(
                     Command::LookupDevice {
                         org: org.into(),
@@ -398,11 +470,10 @@ impl Session {
             }
             Membership::Rotate { org, thread } => {
                 let log = format!("{org}/{thread}");
-                let mut history = fetch(&self.origin, org, thread, &me, wrap, input, out)?;
+                let (before, mut history) = fetch_and_pin(self, root, org, thread, &log, &me, wrap, input, out)?;
                 if history.heads.is_empty() {
                     return Err("thread membership not initialized".into());
                 }
-                pin(root, self, &log, &history)?;
                 let Reply::ThreadState { surviving, accepted, .. } =
                     ask(Command::State { org: org.into(), thread: thread.into() }, input, out)?
                 else {
@@ -477,7 +548,7 @@ impl Session {
                 ) {
                     return Err(DENIED.into());
                 }
-                pin(root, self, &log, &history)?;
+                pin(root, self, &log, before, &history)?;
                 let suffix = if removed.is_empty() {
                     String::new()
                 } else {
@@ -557,5 +628,133 @@ impl Session {
                 Ok(format!("confirmed {updated} held draft(s) for {log} at epoch {epoch}"))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ed25519_dalek::SigningKey;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn make_session(seed: u8) -> (Session, SigningKey, roster::Device, keys::Secret) {
+        let key = SigningKey::from_bytes(&[seed; 32]);
+        let wrap = Zeroizing::new([seed.wrapping_add(10); 32]);
+        let origin = "a".repeat(32);
+        let account = "b".repeat(32);
+        let me = roster::Device {
+            origin: origin.clone(),
+            account: account.clone(),
+            signing: crate::relay::device::public(&key),
+            wrapping: keys::public(&wrap),
+        };
+        let session = Session {
+            origin,
+            user: crate::relay::auth::Identity { account, name: "ada".into(), expires: i64::MAX },
+            token: "c".repeat(64),
+            key: Some(key.clone()),
+            new_key: false,
+            root: None,
+            wrap: Some(wrap.clone()),
+        };
+        (session, key, me, wrap)
+    }
+
+    fn extend(
+        history: &mut ThreadHistory,
+        session: &Session,
+        key: &SigningKey,
+        me: &roster::Device,
+        wrap: &keys::Secret,
+        thread_key: [u8; 32],
+        at: i64,
+    ) {
+        let epoch = history.epoch() + 1;
+        let members = vec![me.clone()];
+        let (key_commit, envelopes) =
+            seal_for(&session.origin, "lab", "l", history.head(), epoch, &members, &Zeroizing::new(thread_key)).unwrap();
+        let action = if epoch == 1 { Action::Init { creator: me.clone() } } else { Action::Rotate { joins: vec![] } };
+        let change = Change {
+            origin: session.origin.clone(),
+            org: "lab".into(),
+            thread: "l".into(),
+            previous: history.head().to_owned(),
+            epoch,
+            signer: me.signing.clone(),
+            at,
+            action,
+            members,
+            key_commit,
+            envelopes,
+        };
+        let entry = Entry::signed(change, key);
+        history.apply(&session.origin, "lab", "l", &entry, at).unwrap();
+        verify_my_envelope(&entry, me, wrap).unwrap();
+    }
+
+    fn pin_state(root: &Path, session: &Session, log: &str) -> (u32, bool) {
+        let db = open(root, &session.copy_name(log).unwrap(), client::OUTBOX).unwrap();
+        db.query_row("SELECT epoch,quarantined FROM thread_pin WHERE log=?1", [log], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+    }
+
+    #[test]
+    fn pin_allows_stale_concurrent_prefix_but_quarantines_rollbacks_and_forks() {
+        let (session, key, me, wrap) = make_session(7);
+        let now = crate::notes::now();
+        let mut e3 = ThreadHistory::default();
+        extend(&mut e3, &session, &key, &me, &wrap, [1; 32], now - 30);
+        extend(&mut e3, &session, &key, &me, &wrap, [2; 32], now - 20);
+        extend(&mut e3, &session, &key, &me, &wrap, [3; 32], now - 10);
+        let prefix = |n: usize| {
+            let mut h = ThreadHistory::default();
+            for entry in &e3.entries[..n] {
+                let raw = serde_json::to_string(entry).unwrap();
+                let copy: Entry = serde_json::from_str(&raw).unwrap();
+                h.apply(&session.origin, "lab", "l", &copy, now).unwrap();
+            }
+            h
+        };
+        let e1 = prefix(1);
+        let e2 = prefix(2);
+        let mut fork2 = prefix(1);
+        extend(&mut fork2, &session, &key, &me, &wrap, [9; 32], now - 19);
+
+        let dir = || {
+            let d = tempfile::tempdir().unwrap();
+            std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+            d
+        };
+
+        // 1. Concurrent stale fetch (observed epoch 1, another connection pinned epoch 2): keep epoch 2, no quarantine.
+        let home = dir();
+        assert!(pin(home.path(), &session, "lab/l", 0, &e1).unwrap());
+        assert!(pin(home.path(), &session, "lab/l", 1, &e2).unwrap());
+        assert!(!pin(home.path(), &session, "lab/l", 1, &e1).unwrap());
+        assert_eq!(pin_state(home.path(), &session, "lab/l"), (2, false));
+
+        // 2. Concurrent pre-init fetch (observed epoch 0, another connection pinned epoch 1): keep epoch 1, no quarantine.
+        let home = dir();
+        assert!(pin(home.path(), &session, "lab/l", 0, &e1).unwrap());
+        assert!(!pin(home.path(), &session, "lab/l", 0, &ThreadHistory::default()).unwrap());
+        assert_eq!(pin_state(home.path(), &session, "lab/l"), (1, false));
+
+        // 3. Genuine rollback (observed epoch 2 before fetch, relay returns epoch 1): quarantine.
+        let home = dir();
+        assert!(pin(home.path(), &session, "lab/l", 0, &e2).unwrap());
+        assert!(pin(home.path(), &session, "lab/l", 2, &e1).unwrap_err().contains("quarantined"));
+        assert_eq!(pin_state(home.path(), &session, "lab/l"), (2, true));
+
+        // 4. Genuine rollback to epoch 0 (observed epoch 1 before fetch, relay returns empty): quarantine.
+        let home = dir();
+        assert!(pin(home.path(), &session, "lab/l", 0, &e1).unwrap());
+        assert!(pin(home.path(), &session, "lab/l", 1, &ThreadHistory::default()).unwrap_err().contains("quarantined"));
+        assert_eq!(pin_state(home.path(), &session, "lab/l"), (1, true));
+
+        // 5. Concurrent divergent fork (observed epoch 1, local pin at honest e3, stale fetch returns fork2): quarantine.
+        let home = dir();
+        assert!(pin(home.path(), &session, "lab/l", 0, &e3).unwrap());
+        assert!(pin(home.path(), &session, "lab/l", 1, &fork2).unwrap_err().contains("quarantined"));
+        assert_eq!(pin_state(home.path(), &session, "lab/l"), (3, true));
     }
 }
