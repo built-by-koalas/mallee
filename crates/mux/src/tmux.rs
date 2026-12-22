@@ -248,12 +248,14 @@ pub fn keys(pane: &str, keys: &[&str]) -> Result<(), String> {
 
 /// Types one message into the pane's agent and presses Enter.
 pub fn say(pane: &str, agent: &str, text: &str) -> Result<(), String> {
-    say_checked(pane, agent, text, |_| Ok(()))
+    say_checked(pane, agent, text, "1", |_| Ok(()))
 }
 
 /// Recheck the destination after each paste has settled, before any more input: the last time with the words its
-/// editor has to have.
-pub fn say_checked(pane: &str, agent: &str, text: &str, check: impl Fn(Option<&str>) -> Result<(), String>) -> Result<(), String> {
+/// editor has to have. `quiet` is a tmux format that says the agent hasn't asked anything: tmux looks and presses Enter in
+/// one step, for a question that comes up after the last check would take that Enter as its answer.
+// ponytail: a question drawn before any hook said so can still come between; tmux can't read the screen in that step
+pub fn say_checked(pane: &str, agent: &str, text: &str, quiet: &str, check: impl Fn(Option<&str>) -> Result<(), String>) -> Result<(), String> {
     let (images, text) = images(text);
     let mut pasted = false;
     let partial = |why: String| format!("Text may already be in Terminal. Check it before retrying. {why}");
@@ -278,7 +280,12 @@ pub fn say_checked(pane: &str, agent: &str, text: &str, check: impl Fn(Option<&s
         std::thread::sleep(std::time::Duration::from_millis(if bracketed { 400 } else { 80 }));
         check(Some(&text).filter(|t| !t.is_empty()).map(|t| t.as_str())).map_err(partial)?;
     }
-    keys(pane, &["Enter"]).map_err(partial)
+    let enter = format!("send-keys -t {pane} Enter ; display-message -p -t {pane} pressed");
+    match run(&["if-shell", "-F", "-t", pane, quiet, &enter]) {
+        Ok(said) if said.trim() == "pressed" => Ok(()),
+        Ok(_) => Err(partial("The agent asks something now.".into())),
+        Err(e) => Err(partial(e)),
+    }
 }
 
 /// Whether a word is an image's path, there or not.
@@ -927,11 +934,17 @@ mod tests {
             capture(editor)
         };
         assert!(wait_for("ready").contains("ready"));
-        let error = say_checked(editor, "claude", "unconfirmed", |_| {
+        let error = say_checked(editor, "claude", "unconfirmed", "1", |_| {
             if capture(editor).contains("unconfirmed") { return Err("new question".into()); }
             Ok(())
         }).unwrap_err();
         assert!(error.contains("new question"));
+        // it asks right after the last look
+        let error = say_checked(editor, "claude", "too late", "#{!=:#{@mallee_state},asks}", |typed| {
+            if typed.is_some() { label(editor, "mallee_state", "asks"); }
+            Ok(())
+        }).unwrap_err();
+        assert!(error.starts_with("Text may already be in Terminal."), "{error}");
         assert!(!capture(editor).contains("^M"));
         say(editor, "claude", "--message;").unwrap();
         let received = wait_for("^M");
@@ -955,7 +968,7 @@ mod tests {
         }
         let _ = std::fs::remove_dir(dir);
         assert!(streamed.len() > 1 && streamed.iter().any(|s| s.contains("hello; there")), "{streamed:?}");
-        assert_eq!(received.trim(), "ready\n^[[200~unconfirmed^[[201~^[[200~--message;^[[201~^M");
+        assert_eq!(received.trim(), "ready\n^[[200~unconfirmed^[[201~^[[200~too late^[[201~^[[200~--message;^[[201~^M");
         // cat echoes each line as typed and again as it reads it at Enter (a pasted line break too)
         assert_eq!((screen.matches("hello; there").count(), screen.matches("ends;").count(), screen.matches("lines").count()), (2, 2, 2), "{screen}");
     }

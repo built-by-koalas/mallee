@@ -821,7 +821,7 @@ fn say_to_locked(owner: &Pane, text: &str) -> Result<(), String> {
     crate::sub::at_prompt(owner)?;
     // a terminal that takes whole lines echoes them, and has no editor to look in
     let lines = !matches!(tmux::line_input(pane), Ok(false));
-    mallee_mux::tmux::say_checked(pane, agent, text, |typed| {
+    mallee_mux::tmux::say_checked(pane, agent, text, &not_asked_since(&asked), |typed| {
         ready()?;
         let Some(typed) = typed.filter(|_| !lines) else { return Ok(()) };
         // a slow agent draws the words late: Enter before that would be part of them
@@ -848,6 +848,17 @@ fn asked(pane: &str) -> (String, bool) { (tagged(pane, "permission"), tagged(pan
 fn asked_since(pane: &str, before: &(String, bool)) -> bool {
     let now = asked(pane);
     now.0 != before.0 || (now.1 && !before.1)
+}
+
+/// The opposite of `asked_since`, as a tmux format.
+fn not_asked_since(before: &(String, bool)) -> String {
+    let mut request = String::new();
+    for c in before.0.chars() {
+        if matches!(c, '#' | ',' | '}') { request.push('#'); }
+        request.push(c);
+    }
+    let rests = if before.1 { "1".into() } else { format!("#{{!=:#{{@{}}},asks}}", key("state")) };
+    format!("#{{&&:#{{==:#{{@{}}},{request}}},{rests}}}", key("permission"))
 }
 
 /// How long to wait before a second look where the hooks say it asks and its screen that it rests: no hook tells a request
@@ -1035,6 +1046,28 @@ mod tests {
             // they are in its editor, once, and whoever sent them hears that
             assert!(said.as_ref().is_err_and(|e| crate::sub::maybe_sent(e)), "{said:?}");
             assert_eq!(typed, "go on");
+        });
+    }
+
+    #[test]
+    fn tmux_is_asked_the_same_of_a_new_request_as_the_last_look() {
+        apart("tmux_is_asked_the_same_of_a_new_request_as_the_last_look", || {
+            let pane = tmux::run(&["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "own", "sleep 60"]).unwrap().trim().to_string();
+            for was in ["", "7-2000", "a,b}#{c}"] {
+                for asks in [false, true] {
+                    let state = |asks: bool| tag(&pane, "state", if asks { "asks" } else { "done" });
+                    tag(&pane, "permission", was);
+                    state(asks);
+                    let before = asked(&pane);
+                    for (now, asks_now) in [(was, false), (was, true), ("8-2000", asks), ("8-2000", true)] {
+                        tag(&pane, "permission", now);
+                        state(asks_now);
+                        let said = tmux::run(&["display-message", "-p", "-t", &pane, &format!("#{{?{},goes,}}", not_asked_since(&before))]).unwrap();
+                        assert_eq!(said.trim() == "goes", !asked_since(&pane, &before), "{was} {asks} then {now} {asks_now}");
+                    }
+                }
+            }
+            let _ = tmux::run(&["kill-server"]);
         });
     }
 
