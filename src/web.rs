@@ -183,9 +183,10 @@ pub fn open(thread: Option<&str>, away: bool) -> Result<Opened, String> {
         overtaken()?;
         let mut told = own(&ask, Duration::from_secs(10));
         // ponytail: its tabs have to be opened again. The old one can hand its socket and key on instead (SHARING.md)
-        match told.as_ref().and_then(|t| crate::update::version(t["version"].as_str()?).ok()).map(|there| crate::update::version(VERSION).map(|here| there.cmp(&here))) {
-            Some(Ok(std::cmp::Ordering::Greater)) => return Err("Mallee was updated: close and open it once.".into()),
-            Some(Ok(std::cmp::Ordering::Less)) => {
+        let numbers = |version: &str| version.split('.').map(|n| n.parse::<u32>().ok()).collect::<Option<Vec<_>>>();
+        match told.as_ref().and_then(|t| Some(numbers(t["version"].as_str()?)?.cmp(&numbers(VERSION)?))) {
+            Some(std::cmp::Ordering::Greater) => return Err("Mallee was updated: close and open it once.".into()),
+            Some(std::cmp::Ordering::Less) => {
                 own(&json!({"ask": "stop"}), OWN);
                 told = None;
             }
@@ -648,7 +649,7 @@ impl Server {
             });
             let mut looked = Instant::now();
             let mut was = here(&stream.agents.lock().unwrap());
-            let mut write = |line: &str| (&socket).write_all(format!("{line}\n").as_bytes()).is_ok();
+            let write = |line: &str| (&socket).write_all(format!("{line}\n").as_bytes()).is_ok();
             loop {
                 let ok = match lines.recv_timeout(STILL) {
                     Ok(line) => write(&line),
