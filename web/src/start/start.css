@@ -40,8 +40,17 @@
   animation: ws-idle 4.5s steps(90) infinite;
 }
 
+.ws-koala.thinks {
+  background-image: url("../../../desktop/icons/koala-small-think.png");
+  animation: ws-think 5s steps(100) infinite;
+}
+
 @keyframes ws-idle {
   to { background-position-x: -3060px; }
+}
+
+@keyframes ws-think {
+  to { background-position-x: -3400px; }
 }
 
 @media (prefers-color-scheme: light) {
@@ -422,6 +431,220 @@
   to { opacity: 1; }
 }
 
+/* New thread composer */
+.ws-sm {
+  width: 12px;
+  height: 12px;
+}
+
+.ws-box {
+  margin-top: 22px;
+  max-width: 620px;
+  border: 1px solid var(--line2);
+  border-radius: 10px;
+  background: var(--bg);
+  padding: 10px 10px 8px 14px;
+}
+
+.ws-box:focus-within {
+  border-color: var(--tint);
+}
+
+.ws-box textarea {
+  display: block;
+  width: 100%;
+  resize: none;
+  outline: none;
+  border: 0;
+  background: none;
+  color: var(--t1);
+  font: 16px/23px var(--sans);
+  min-height: 46px;
+  max-height: 230px;
+  field-sizing: content;
+}
+
+.ws-box textarea::placeholder {
+  color: var(--t3);
+  opacity: 1;
+}
+
+.ws-un {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  color: var(--t3);
+  font-size: 12px;
+}
+
+.ws-hint {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-hint.must {
+  color: var(--t2);
+}
+
+.ws-st {
+  max-width: 620px;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--t3);
+  margin-top: 8px;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.ws-st.bad {
+  color: var(--delt);
+}
+
+.ws-st button {
+  color: var(--tint-t);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.ws-st button:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* Pickers & menus */
+.ws-pickers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 8px 0 0 6px;
+  position: relative;
+  max-width: 620px;
+}
+
+.ws-sel {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  color: var(--t2);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.ws-sel:hover,
+.ws-sel[aria-expanded="true"] {
+  background: var(--sel);
+  color: var(--t1);
+}
+
+.ws-sel:focus-visible {
+  outline: 2px solid var(--tint);
+  outline-offset: 2px;
+}
+
+.ws-sel .logo {
+  width: 14px;
+  height: 14px;
+}
+
+.ws-menu {
+  position: absolute;
+  z-index: 5;
+  top: calc(100% + 6px);
+  left: 0;
+  background: var(--pop);
+  border: 1px solid var(--line2);
+  border-radius: 10px;
+  box-shadow: 0 12px 36px rgb(0 0 0 / 28%);
+  padding: 6px;
+  width: min(380px, calc(100vw - 32px));
+  transform-origin: 12px 0;
+}
+
+.ws-menu button {
+  display: flex;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 6px;
+  align-items: flex-start;
+  color: var(--t1);
+  cursor: pointer;
+}
+
+.ws-menu button:hover,
+.ws-menu button:focus-visible {
+  background: var(--sel);
+  outline: none;
+}
+
+.ws-menu small {
+  display: block;
+  color: var(--t3);
+  font-size: 12px;
+  line-height: 17px;
+}
+
+.ws-menu .ws-ck {
+  margin-left: auto;
+  color: var(--tint-t);
+}
+
+.ws-menu hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 6px 4px;
+}
+
+.ws-menu p {
+  padding: 6px 10px;
+  color: var(--t2);
+  font-size: 12.5px;
+  line-height: 19px;
+}
+
+/* Starter ideas */
+.ws-starts {
+  display: flex;
+  flex-direction: column;
+  margin-top: 22px;
+  max-width: 620px;
+}
+
+.ws-starts p {
+  color: var(--t3);
+  font-size: 13px;
+  padding-bottom: 5px;
+}
+
+.ws-starts button {
+  text-align: left;
+  padding: 9px 0;
+  border-top: 1px solid var(--line);
+  font-size: 14px;
+  color: var(--t2);
+  cursor: pointer;
+}
+
+.ws-starts button:hover {
+  color: var(--t1);
+}
+
+.ws-starts button:focus-visible {
+  outline: 2px solid var(--tint);
+  outline-offset: -2px;
+  border-radius: 4px;
+}
+
 /* Subtle, fast motion; instant under reduced motion */
 @media (prefers-reduced-motion: no-preference) {
   .ws-b {
@@ -429,6 +652,9 @@
   }
   .ws-b:not([aria-disabled="true"]):active {
     transform: scale(0.97);
+  }
+  .ws-menu {
+    animation: ws-pop 0.15s cubic-bezier(0.23, 1, 0.32, 1);
   }
   .ws-dlg[open] {
     animation: ws-pop 0.2s cubic-bezier(0.23, 1, 0.32, 1);
@@ -440,7 +666,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ws-koala {
+  .ws-koala,
+  .ws-koala.thinks {
     animation: none;
   }
   .ws-late,
@@ -480,5 +707,17 @@
   }
   .ws-dlg li button {
     height: 46px;
+  }
+  .ws-pickers {
+    margin-left: 0;
+  }
+  .ws-sel {
+    height: 44px;
+  }
+  .ws-starts button {
+    min-height: 44px;
+  }
+  .ws-hint:not(.must) {
+    display: none;
   }
 }
