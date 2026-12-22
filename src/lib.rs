@@ -9,7 +9,7 @@
 pub use mallee_threads as readers;
 pub use mallee_review as review;
 // starting and driving each agent (its line, / commands, screen read, claude headless) is mallee-driver's
-pub use mallee_driver::{commands, headless, live};
+pub use mallee_driver::{accounts, commands, headless, live};
 
 pub mod agents;
 pub mod alone;
@@ -20,6 +20,7 @@ pub mod branch;
 pub mod carry;
 pub mod compose;
 pub mod env;
+mod files;
 pub mod handoff;
 pub mod hc;
 pub mod herdr;
@@ -35,6 +36,7 @@ pub mod look;
 pub mod memory;
 pub mod notes;
 pub mod notes_page;
+pub mod notify;
 pub mod serve;
 pub mod places;
 pub mod plan;

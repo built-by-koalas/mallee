@@ -3,13 +3,15 @@
 use crate::compose::attach::{Attach, Attaching};
 use crate::compose::delivery::{self, Start};
 use crate::compose::input::{Field, Input};
-use crate::{Shell, Theme, icons::agent_icon};
+use crate::{Shell, Theme, icons::agent_icon, settings::prose};
 use gpui::{
     Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, Role, Stateful, Task, Window, div,
     prelude::*, px, rgb,
 };
-use mallee::agents::AgentInfo;
+use mallee::{accounts::{self, Account}, agents::AgentInfo};
 use std::{path::PathBuf, sync::Arc};
+
+pub(crate) mod welcome;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Menu {
@@ -24,12 +26,15 @@ pub(crate) struct Started;
 
 pub(crate) struct NewThread {
     pub koala: bool,
+    /// Its project's folder; "" where there is none, and what is sent goes to koala, who needs none.
     project: String,
     /// The project's checkouts on this machine, path and branch, read in the background.
     checkouts: Vec<(String, String)>,
     pub cwd: String,
     /// Every agent mallee knows, read once by the shell; None until then.
     agents: Option<Arc<Vec<AgentInfo>>>,
+    /// Who is signed in, for the first page.
+    accounts: Vec<Account>,
     pub agent: String,
     pub model: String,
     pub effort: String,
@@ -66,7 +71,9 @@ impl NewThread {
         let mut draft = Input::default();
         draft.replace(None, words);
         let project = root.to_owned();
-        let read = cx.background_spawn(async move { mallee::session::project_checkouts(&project) });
+        let read = cx.background_spawn(async move {
+            if project.is_empty() { vec![] } else { mallee::session::project_checkouts(&project) }
+        });
         let _read = cx.spawn(async move |this, cx| {
             let checkouts = read.await;
             this.update(cx, |v, cx| {
@@ -81,6 +88,7 @@ impl NewThread {
             checkouts: vec![],
             cwd: cwd.to_owned(),
             agents: None,
+            accounts: vec![],
             agent,
             model,
             effort: String::new(),
@@ -108,10 +116,10 @@ impl NewThread {
     }
 
     /// The agents to pick from; the one in hand stays if it is there, else the first installed.
-    pub fn set_agents(&mut self, agents: Arc<Vec<AgentInfo>>, cx: &mut Context<Self>) {
+    pub fn set_agents(&mut self, agents: Arc<Vec<AgentInfo>>, accounts: Vec<Account>, cx: &mut Context<Self>) {
         let installed = agents.iter().any(|a| a.name == self.agent && a.installed);
         let first = agents.iter().find(|a| a.installed).map(|a| a.name.clone());
-        self.agents = Some(agents);
+        (self.agents, self.accounts) = (Some(agents), accounts);
         if !installed && let Some(first) = first {
             self.pick_agent(first);
         }
@@ -183,9 +191,13 @@ impl NewThread {
             self.notice = Some("Say what to do first.".into());
             return cx.notify();
         }
+        if self.agents.as_ref().is_some_and(|all| !all.iter().any(|a| a.installed)) {
+            self.notice = Some("No agent is installed here yet. Install one, then send this.".into());
+            return cx.notify();
+        }
         let start = Start {
             cwd: PathBuf::from(&self.cwd),
-            koala: self.koala.then(|| PathBuf::from(&self.project)),
+            koala: (self.koala || self.project.is_empty()).then(|| PathBuf::from(&self.project)),
             agent: self.agent.clone(),
             model: self.model.clone(),
             effort: self.effort.clone(),
@@ -295,12 +307,24 @@ impl NewThread {
             .gap(px(4.))
             .text_size(px(13.))
             .text_color(t.t2)
-            .child(
+            .when(self.project.is_empty(), |bar| {
+                bar.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .px(px(7.))
+                        .text_color(t.t3)
+                        .child(icon!("folder", t.t3).size(px(13.)))
+                        .child("No folder"),
+                )
+            })
+            .when(!self.project.is_empty(), |bar| bar.child(
                 self.chip("chip-checkout", Menu::Checkout, cx)
                     .child(icon!("folder", t.t2).size(px(13.)))
                     .child(checkout)
                     .when(!self.koala, |c| c.child(updown())),
-            )
+            ))
             .child(div().flex_1())
             .child(
                 self.chip("chip-agent", Menu::Agent, cx)
@@ -363,7 +387,11 @@ impl NewThread {
             .child(div().px(px(10.)).pt(px(8.)).pb(px(4.)).text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(t.t3).child(title));
         let pop = if menu == Menu::Checkout { pop.left(px(14.)) } else { pop.right(px(10.)) };
         if options.is_empty() {
-            let why = if menu == Menu::Agent && self.agents.is_none() { "Looking for agents…" } else { "Reading…" };
+            let why = match menu {
+                Menu::Agent if self.agents.is_none() => "Looking for agents…",
+                Menu::Agent => "No agent is installed here",
+                _ => "Reading…",
+            };
             return pop.child(div().px(px(10.)).h(px(30.)).flex().items_center().text_color(t.t3).child(why));
         }
         let hover = t.hov;
@@ -421,7 +449,10 @@ impl Field for NewThread {
     fn edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.notify_text_input_changed(&self.focus);
         self.notice = None;
-        self.attach_edited(cx);
+        // Notes, frames and pull requests are a project's.
+        if !self.project.is_empty() {
+            self.attach_edited(cx);
+        }
         cx.notify();
     }
 }
@@ -446,7 +477,12 @@ impl Render for NewThread {
         let t = cx.global::<Theme>().clone();
         let initial = std::env::var("USER").ok().and_then(|u| u.chars().next()).unwrap_or('Y').to_uppercase().to_string();
         let who = if self.koala { "koala".to_owned() } else { self.agent.clone() };
-        let hint = format!("@ attaches a note, design frame or PR · ⏎ starts {who}");
+        let first = self.project.is_empty();
+        let hint = match first {
+            true => "⏎ asks koala, who can work without a folder".to_owned(),
+            false => format!("@ attaches a note, design frame or PR · ⏎ starts {who}"),
+        };
+        let ask = if first { " What are we working on?".to_owned() } else { format!(" Tell {who} what to do…") };
         let person = div()
             .absolute()
             .left(px(-40.))
@@ -472,7 +508,7 @@ impl Render for NewThread {
                     .mt(px(6.))
                     .child(person)
                     .children(self.attached(&t, cx))
-                    .child(self.field(format!(" Tell {who} what to do…"), 23., &t, cx)),
+                    .child(self.field(ask, 23., &t, cx)),
             )
             .child(div().mt(px(16.)).text_size(px(12.)).line_height(px(16.)).text_color(t.t3).child(hint))
             .children(self.attach_menu(&t, cx))
@@ -492,15 +528,18 @@ impl Render for NewThread {
             .when_some(self.notice.clone(), |d, why| {
                 d.child(div().debug_selector(|| "new-notice".into()).mt(px(14.)).text_size(px(14.)).text_color(t.t2).child(why))
             });
+        let welcome = first.then(|| {
+            let page = div().id("welcome").flex_1().min_h_0().overflow_y_scroll().flex().justify_center().px(px(52.));
+            page.child(self.welcome(window, cx))
+        });
         let page = div()
-            .flex_1()
-            .min_h_0()
+            .when(!first, |page| page.flex_1().min_h_0().pt(px(30.)))
+            .when(first, |page| page.flex_none().pt(px(8.)).pb(px(10.)))
             .flex()
             .justify_center()
-            .pt(px(30.))
             .px(px(52.))
-            .text_size(px(16.))
-            .line_height(px(23.))
+            .text_size(prose(16., cx))
+            .line_height(prose(23., cx))
             .child(column);
         let root = div()
             .relative()
@@ -511,6 +550,7 @@ impl Render for NewThread {
             .font_family(".SystemUIFont")
             .text_color(t.t1)
             .on_key_down(cx.listener(Self::key_down))
+            .children(welcome)
             .child(page)
             .child(self.bar(cx))
             .children(self.menu.map(|m| self.menu(m, cx)));
@@ -522,8 +562,8 @@ impl Shell {
     /// Opens a new thread in the sidebar's project (koala's, on that project), at the selected thread's
     /// checkout when it is there, with `words` already written.
     pub(crate) fn open_new_thread(&mut self, koala: bool, words: &str, cx: &mut Context<Self>) {
-        let Some(project) = self.project() else { return };
-        let root = project.root.clone();
+        // With no project at all, the first page: open a folder, or ask koala.
+        let root = self.project().map(|p| p.root.clone()).unwrap_or_default();
         self.page = None;
         let cwd = self
             .thread()
@@ -549,29 +589,57 @@ impl Shell {
         });
         view.update(cx, |v, _| v.focus_on_open = true);
         if let Some(agents) = self.agents.clone() {
-            view.update(cx, |v, cx| v.set_agents(agents, cx));
-        } else if self.agents_read.is_none() {
-            // The agents known without asking any come first; each installed one's own list replaces them as it answers.
-            let (send, found) = async_channel::unbounded();
-            cx.background_spawn(async move { mallee::agents::discover(|list| drop(send.send_blocking(list))) }).detach();
-            self.agents_read = Some(cx.spawn(async move |this, cx| {
-                while let Ok(list) = found.recv().await {
-                    let agents = Arc::new(list);
-                    let alive = this.update(cx, |shell, cx| {
-                        shell.agents = Some(agents.clone());
-                        if let Some(view) = &shell.new_thread {
-                            view.update(cx, |v, cx| v.set_agents(agents, cx));
-                        }
-                    });
-                    if alive.is_err() {
-                        break;
-                    }
-                }
-            }));
+            let accounts = self.accounts.clone();
+            view.update(cx, |v, cx| v.set_agents(agents, accounts, cx));
+        }
+        if self.agents.is_none() || self.project().is_none() {
+            self.read_agents(cx);
         }
         self.new_thread = Some(view);
         self.selected = None;
         cx.notify();
+    }
+
+    /// Every agent, its models and accounts, read again unless they are being read; and again every few seconds
+    /// while there is no project, for one installed or signed in meanwhile.
+    pub(crate) fn read_agents(&mut self, cx: &mut Context<Self>) {
+        if self.agents_read.is_some() {
+            return;
+        }
+        let known = self.agents.is_some();
+        let (send, found) = async_channel::unbounded();
+        cx.background_spawn(async move {
+            let report = |list| drop(send.send_blocking((list, accounts::all(&accounts::builtin()))));
+            // The first time, those known without asking any come first; each installed one's own list replaces them
+            // as it answers.
+            if known { report(mallee::agents::all()) } else { mallee::agents::discover(report) }
+        })
+        .detach();
+        self.agents_read = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let (list, accounts) = match found.recv().await {
+                    Ok(read) => read,
+                    Err(_) if this.read_with(cx, |s, _| s.project().is_none()).unwrap_or(false) => {
+                        cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
+                        cx.background_spawn(async { (mallee::agents::all(), accounts::all(&accounts::builtin())) }).await
+                    }
+                    Err(_) => break,
+                };
+                let agents = Arc::new(list);
+                let alive = this.update(cx, |shell, cx| {
+                    shell.agents = Some(agents.clone());
+                    shell.accounts.clone_from(&accounts);
+                    if let Some(view) = &shell.new_thread {
+                        view.update(cx, |v, cx| v.set_agents(agents, accounts, cx));
+                    }
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+            this.update(cx, |shell, _| shell.agents_read = None).ok();
+        }));
     }
 
     /// Closes the new thread page, keeping one with words on it.
@@ -588,7 +656,10 @@ impl Shell {
         let Some(data) = &self.data else { return };
         let koala = self.selected == Some(data.koala.key());
         if !self.in_designs && self.document.is_none() && (koala || self.selected.is_none()) {
+            // Behind the relay's page, when that is open: a reading of the sidebar must not close it.
+            let page = self.page.take();
             self.open_new_thread(koala, "", cx);
+            self.page = page;
             if let Some(page) = &self.new_thread {
                 page.update(cx, |v, _| v.offered = true);
             }
@@ -601,8 +672,8 @@ impl Shell {
     pub(crate) fn follow_new_thread(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(page) = self.new_thread.clone() else { return false };
         let Some(data) = &self.data else { return true };
-        // Its thread may turn up while Notes is open: it is selected behind it, not shown over it.
-        let in_notes = self.in_notes;
+        // Its thread may turn up while Notes or the relay's page is open: it is selected behind it, not shown over it.
+        let (in_notes, over) = (self.in_notes, self.page.clone());
         if let Some(pane) = page.read(cx).pane.clone() {
             // Its row goes by its transcript once it has one.
             let listed = |t: &crate::Thread| t.head.pane == pane;
@@ -612,7 +683,7 @@ impl Shell {
             let (draft, notice) = page.update(cx, |v, _| (std::mem::take(&mut v.draft), v.notice.take()));
             self.project = project;
             self.select(key, cx);
-            self.in_notes = in_notes;
+            (self.in_notes, self.page) = (in_notes, over);
             if let Some(doc) = &self.document {
                 doc.update(cx, |v, cx| {
                     v.compose.focus_on_open = true;
@@ -627,12 +698,16 @@ impl Shell {
             return false;
         }
         let v = page.read(cx);
+        if v.project.is_empty() {
+            // A project turned up: its threads take the first page's place, unless words are on it.
+            return self.project().is_none() || !v.blank();
+        }
         if v.offered && v.blank() {
             let koala = Some(&data.koala).filter(|k| k.conversation().is_some() || k.pane.is_some());
             let there = if v.koala { koala } else { self.project().and_then(|p| p.threads.first()) };
             if let Some(key) = there.map(crate::Thread::key) {
                 self.select(key, cx);
-                self.in_notes = in_notes;
+                (self.in_notes, self.page) = (in_notes, over);
                 return false;
             }
         }
@@ -640,7 +715,7 @@ impl Shell {
     }
 
     pub(crate) fn new_thread_view(&self) -> Option<&Entity<NewThread>> {
-        self.new_thread.as_ref().filter(|_| !self.in_notes)
+        self.new_thread.as_ref().filter(|_| !self.in_notes && self.page.is_none())
     }
 }
 
