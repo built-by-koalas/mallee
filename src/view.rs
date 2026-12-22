@@ -2897,7 +2897,7 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
         (vec![Span::styled(format!("{} Stopping {}", spin(), app.session.agent), Style::new().fg(Color::Yellow))], vec![])
     } else if app.session.state.sign_in {
         (vec![Span::styled("Sign in from the agent's terminal", Style::new().fg(Color::Yellow))], vec![])
-    } else if app.session.note.starts_with("Stop not confirmed") || app.session.note.starts_with("Couldn't stop") {
+    } else if app.session.note.starts_with("Stop not confirmed") || app.session.note.starts_with("Couldn't stop") || app.refused_card() {
         (vec![Span::styled(app.session.note.clone(), Style::new().fg(Color::Yellow))], vec![])
     } else if app.session.unconfirmed() && app.session.failed.is_none() && !app.session.note.starts_with("Draft ") {
         let mut label = "Delivery unconfirmed · check Terminal".to_string();

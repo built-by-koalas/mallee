@@ -290,7 +290,8 @@ fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
             let refused = crate::CARD_REFUSED.into_iter().find(|w| app.session.note == *w);
             let keys = |action, label| app.keys.questions.hint(&app.keys, action, label);
             use ratatui::crossterm::event::KeyCode;
-            let how = if app.session.state.asks.is_some() { "Click to answer".to_string() }
+            // (reading as vim does, Tab goes from fold to fold)
+            let how = if app.session.state.asks.is_some() || app.nav.is_some() { "Click to answer".to_string() }
                 else if app.sub_card.as_ref().is_some_and(|(pane, _)| *pane == p.id) {
                     format!("{}{} or number · {} · {}", keys(KeyCode::Up, ""), keys(KeyCode::Down, ""), keys(KeyCode::Enter, if sends || stale { "sends" } else { "opens its thread" }), keys(KeyCode::Esc, "back"))
                 } else { app.keys.hint("tab", if sends || stale || fits { "or click to answer" } else { "or click to answer · a yes needs all of it shown" }) };
@@ -666,6 +667,13 @@ mod tests {
             app.input.set("my draft");
             for _ in 0..5 { app.key(KeyCode::Enter.into()); }
             assert!(app.input.text == "my draft" && app.session.pending.is_none() && app.session.note == crate::CARD_GONE);
+            // (said while the agent works, too)
+            app.session.busy = true;
+            let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 60)).unwrap();
+            t.draw(|f| view::draw(&mut app, f)).unwrap();
+            let seen = t.backend().buffer().content.iter().map(|c| c.symbol()).collect::<String>();
+            assert!(app.session.working() && seen.contains("That question is gone"), "{seen}");
+            app.session.busy = false;
             app.key(KeyCode::Tab.into());
             app.key(KeyCode::Enter.into());
             assert!(app.input.text == "my draft" && app.session.pending.is_none());
@@ -715,10 +723,17 @@ mod tests {
             app.open_row(&format!("send|%docs|{}|2", question("three").key()));
             app.key(KeyCode::Enter.into());
             assert!(app.input.text == "n" && app.session.pending.is_none() && app.sending_choice.is_empty(), "{}", app.session.note);
-            // nor does a command begun in the box take that Enter for its menu
+            // nor does a command begun in the box take that Enter for its menu, nor Tab, a number and Enter
             app.sending_choice.clear();
             app.input.set("/comp");
+            (app.sub_card, app.scroll) = (None, 0);
+            app.sub_answer.clear();
             draw(&mut app, "four");
+            app.key(KeyCode::Tab.into());
+            app.key(KeyCode::Char('2').into());
+            app.key(KeyCode::Enter.into());
+            assert!(app.input.text == "/comp" && app.session.pending.is_none(), "{} {}", app.input.text, app.session.note);
+            app.sending_choice.clear();
             app.open_row(&format!("pick|%docs|{}|2", question("four").key()));
             draw(&mut app, "four");
             app.key(KeyCode::Enter.into());
