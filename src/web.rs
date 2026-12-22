@@ -10,9 +10,10 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
-use std::process::{ChildStdin, Command, Stdio};
+use std::os::unix::process::CommandExt;
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex, atomic::{AtomicU64, Ordering::Relaxed}, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The built page: `npm run build` in `web`.
 const PAGE: &[u8] = include_bytes!("../web/dist/index.html");
@@ -21,7 +22,7 @@ const FILES: &[(&str, &str, &[u8])] = &[
     ("/app.css", "text/css; charset=utf-8", include_bytes!("../web/dist/app.css")),
 ];
 const HEADERS: &str = "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; \
-base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'\r\n\
+base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'\r\n\
 X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Resource-Policy: same-origin\r\n";
 
 /// A browser keeps six connections to one address, and each window's stream holds one.
@@ -144,17 +145,19 @@ impl Server {
     /// A window's stream, for as long as the window reads it.
     fn stream(&self, socket: TcpStream) -> std::io::Result<()> {
         let name = http::key().map_err(std::io::Error::other)?;
-        let over = |error: &str| json!({"event": "over", "error": error}).to_string();
         write!(&socket, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\n{HEADERS}Cache-Control: no-store\r\nConnection: close\r\n\r\n")?;
         let started = {
             let mut streams = self.streams.lock().unwrap();
-            if streams.len() >= WINDOWS { Err(format!("Mallee is open in {WINDOWS} windows already. Close one of them first.")) } else {
-                begin().map(|(child, stream)| { streams.insert(name.clone(), stream.clone()); (child, stream) }).map_err(|e| format!("Mallee could not start: {e}"))
+            if streams.len() >= WINDOWS {
+                // (tried again by itself it would be refused for ever)
+                Err(json!({"event": "over", "code": "windows", "error": format!("Mallee is open in {WINDOWS} windows already. Close one of them first.")}))
+            } else {
+                begin().map(|(child, stream)| { streams.insert(name.clone(), stream.clone()); (child, stream) }).map_err(|e| json!({"event": "over", "error": format!("Mallee could not start: {e}")}))
             }
         };
         let (mut child, stream) = match started {
             Ok(started) => started,
-            Err(why) => return writeln!(&socket, "{}", over(&why)),
+            Err(over) => return writeln!(&socket, "{over}"),
         };
         let (out, err) = (child.stdout.take().expect("piped"), alone::last_words(child.stderr.take().expect("piped")));
         // a window that reads slowly holds its child up, and nothing piles up here
@@ -176,9 +179,10 @@ impl Server {
                     Ok(line) => write(&line),
                     Err(mpsc::RecvTimeoutError::Timeout) => write(r#"{"event":"still"}"#),
                     Err(mpsc::RecvTimeoutError::Disconnected) => {
-                        let _ = child.wait();
+                        ended(&mut child);
                         let said = err.read();
-                        write(&over(said.lines().last().filter(|l| !l.trim().is_empty()).unwrap_or("Mallee stopped.")));
+                        let why = said.lines().last().filter(|l| !l.trim().is_empty()).unwrap_or("Mallee stopped.");
+                        write(&json!({"event": "over", "error": why}).to_string());
                         break;
                     }
                 };
@@ -187,9 +191,8 @@ impl Server {
             drop(lines);
             self.gone(&name, &stream);
             let _ = socket.shutdown(Shutdown::Both);
+            ended(&mut child);
         });
-        // (words on their way are said first)
-        let _ = child.wait();
         Ok(())
     }
 
@@ -200,12 +203,25 @@ impl Server {
     }
 }
 
-fn begin() -> Result<(std::process::Child, Arc<Stream>), String> {
+fn begin() -> Result<(Child, Arc<Stream>), String> {
     let exe = crate::executable().map_err(|e| e.to_string())?;
-    let mut child = Command::new(exe).args(["connect", "--koala", "--sessions"])
+    // in a group of its own: ⌃C at the terminal, or closing it, ends `mallee web`, and the child by its stdin, once words
+    // on their way are said. In the terminal's group they could stay half typed
+    let mut child = Command::new(exe).args(["connect", "--koala", "--sessions"]).process_group(0)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
     let stream = Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1) };
     Ok((child, Arc::new(stream)))
+}
+
+/// Waits for a child whose stdin is closed. Never ended by force: words can be on their way to an agent.
+fn ended(child: &mut Child) {
+    let late = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < late {
+        if !matches!(child.try_wait(), Ok(None)) { return; }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    eprintln!("A closed window's process ({}) does not end. The thread it had can't be opened in the browser until it does.", child.id());
+    let _ = child.wait();
 }
 
 /// All the child says, until it ends or nobody takes it.

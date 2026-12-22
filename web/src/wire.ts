@@ -197,8 +197,8 @@ export type FromServer =
   | { event: "taken"; thread: ThreadId }
   /** nothing; at least every 5 s. After 12 s without a line the connection counts as lost */
   | { event: "still" }
-  /** the last line: why this stream ends. The page connects again */
-  | { event: "over"; error: string };
+  /** the last line: why this stream ends. The page connects again, but with `windows` (too many are open) only when pressed */
+  | { event: "over"; error: string; code?: "windows" };
 
 export interface DiffRow { kind: "same" | "add" | "del" | "skip"; old?: number; new?: number; text: string }
 export interface Changes {

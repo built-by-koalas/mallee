@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::{fs::PermissionsExt, process::CommandExt};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -23,6 +23,9 @@ impl Web {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path().canonicalize().unwrap();
         for d in ["bin", "shop"] { std::fs::create_dir(dir.join(d)).unwrap(); }
+        // an agent at rest, which keeps all that is typed to it
+        std::fs::write(dir.join("bin/agent"), "#!/bin/sh\nstty raw -echo\nprintf '\\033[2J\\033[H──────────\\r\\n❯ \\r\\n──────────\\r\\n? for shortcuts'\nexec cat > \"$HOME/typed\"\n").unwrap();
+        std::fs::set_permissions(dir.join("bin/agent"), std::fs::Permissions::from_mode(0o700)).unwrap();
         for program in ["open", "xdg-open", "claude"] {
             let file = dir.join("bin").join(program);
             std::fs::write(&file, format!("#!/bin/sh\necho \"$*\" >> \"$HOME/ran-{program}\"\n")).unwrap();
@@ -35,7 +38,8 @@ impl Web {
         let line = |role: &str, text: &str| json!({"type": role, "cwd": shop, "sessionId": "c1", "timestamp": "2026-12-01T10:00:00Z", "message": {"role": role, "content": text}}).to_string();
         std::fs::write(kept.join("c1.jsonl"), format!("{}\n{}\n", line("user", "Fix the empty search"), line("assistant", "<script>alert(1)</script> is fixed"))).unwrap();
         let mut c = Command::new(env!("CARGO_BIN_EXE_mallee"));
-        c.arg("web").current_dir(&shop).env("HOME", &dir).env("MALLEE_MUX", "tmux").env("MALLEE_MUX_TMUX_SOCKET", dir.join("mux")).env("TMUX_TMPDIR", &dir)
+        // its own group, as at a terminal
+        c.arg("web").process_group(0).current_dir(&shop).env("HOME", &dir).env("MALLEE_MUX", "tmux").env("MALLEE_MUX_TMUX_SOCKET", dir.join("mux")).env("TMUX_TMPDIR", &dir)
             .env("PATH", format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").unwrap())).stdout(Stdio::piped());
         for k in ["TMUX", "TMUX_PANE", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"] { c.env_remove(k); }
         assert!(Command::new("git").args(["init", "-q"]).arg(&shop).status().unwrap().success());
@@ -49,8 +53,34 @@ impl Web {
     fn send(&self, head: &str, body: &str) -> TcpStream {
         let mut s = TcpStream::connect(&self.host).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
-        write!(s, "{head}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        s.write_all(format!("{head}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).unwrap();
         s
+    }
+
+    fn tmux(&self, args: &[&str]) -> String {
+        let out = Command::new("tmux").arg("-S").arg(self.dir.join("mux")).args(["-f", "/dev/null"]).args(args).env("HOME", &self.dir).env_remove("TMUX").output().unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    /// The kept thread's agent, running in a pane as mallee starts one.
+    fn agent(&self) {
+        let (shop, agent) = (self.dir.join("shop"), self.dir.join("bin/agent"));
+        let pane = self.tmux(&["new-session", "-dP", "-F", "#{pane_id}", "-s", "mallee-shop", "-x", "120", "-y", "40", "-c", shop.to_str().unwrap(), agent.to_str().unwrap()]);
+        self.tmux(&["set", "-t", "mallee-shop", "@mallee", "1"]);
+        for (key, value) in [("@mallee", "1"), ("@mallee_started", "1"), ("@mallee_space", "mallee-shop"), ("@mallee_agent", "claude"), ("@mallee_session", "c1"), ("@mallee_state", "done")] {
+            self.tmux(&["set", "-p", "-t", &pane, key, value]);
+        }
+        soon("the agent did not start", || self.tmux(&["capture-pane", "-pt", &pane]).contains('❯') && self.dir.join("typed").exists());
+    }
+
+    /// The windows' processes, each with its group.
+    fn children(&self) -> Vec<(String, String)> {
+        let all = Command::new("ps").args(["-ax", "-o", "ppid=", "-o", "pid=", "-o", "pgid=", "-o", "args="]).output().unwrap().stdout;
+        String::from_utf8_lossy(&all).lines().filter(|l| l.contains("connect --koala")).filter_map(|l| {
+            let mut n = l.split_whitespace();
+            (n.next()? == self.mallee.id().to_string()).then_some((n.next()?.to_owned(), n.next()?.to_owned()))
+        }).collect()
     }
 
     /// The status, and all that was said.
@@ -74,6 +104,14 @@ impl Web {
         while line != "\r\n" { line.clear(); assert!(lines.read_line(&mut line).unwrap() > 0); }
         Window(lines)
     }
+}
+
+fn soon(what: &str, ok: impl Fn() -> bool) {
+    for _ in 0..150 {
+        if ok() { return; }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("{what}");
 }
 
 struct Window(BufReader<TcpStream>);
@@ -114,6 +152,8 @@ fn only_its_own_page_with_the_key_is_answered_and_the_key_is_in_no_ones_argument
     ] {
         assert_eq!(post(&own.replace(&from, &to)), status, "{from} -> {to}");
     }
+    let (status, long) = web.status(&format!("POST /api/do HTTP/1.1\r\n{own}"), &"a".repeat(3 << 20));
+    assert!(status == 413 && long.contains("too long"), "{status}: {long}");
     let get = |path: &str, headers: &str| web.status(&format!("GET {path} HTTP/1.1\r\n{headers}"), "");
     for path in ["/", "/app.js", "/t/claude:c1", "/api/stream"] {
         assert_eq!(get(path, &format!("Host: shop.example:{port}\r\nX-Mallee-Key: {key}")).0, 403, "{path}");
@@ -165,15 +205,52 @@ fn a_window_gets_the_list_then_a_thread_and_can_do_nothing_more() {
     let asked_for_a_start = std::fs::read_to_string(web.dir.join("ran-claude")).unwrap_or_default();
     assert!(!asked_for_a_start.contains("--resume"), "looking starts nobody: {asked_for_a_start}");
 
-    // its child ends with it, and with mallee web all of them
-    let children = || String::from_utf8(Command::new("pgrep").args(["-P", &web.mallee.id().to_string(), "-f", "connect --koala"]).output().unwrap().stdout).unwrap().lines().count();
-    let soon = |n: usize| (0..100).any(|_| children() == n || { std::thread::sleep(Duration::from_millis(100)); false });
-    assert!(soon(1));
+    // asked at once, each is told its own
+    std::thread::scope(|s| {
+        let (there, nobody) = (s.spawn(|| web.call(stream, "open", json!({"thread": "claude:c1"}))), s.spawn(|| web.call(stream, "open", json!({"thread": "claude:nobody"}))));
+        assert_eq!((&there.join().unwrap()["result"], &nobody.join().unwrap()["code"]), (&json!(true), &json!("gone")));
+    });
+
+    // its child ends with it
+    let left = |n: usize| soon(&format!("not {n} children"), || web.children().len() == n);
+    left(1);
     drop(window);
-    assert!(soon(0), "a window that is gone keeps no child");
+    left(0);
     let windows: Vec<Window> = (0..4).map(|_| { let mut w = web.window(); assert_eq!(w.next()["event"], "hello"); w }).collect();
     let mut one_more = web.window();
-    assert_eq!(one_more.next()["event"], "over");
+    let over = one_more.next();
+    assert_eq!((&over["event"], &over["code"]), (&json!("over"), &json!("windows")));
     drop(windows);
-    assert!(soon(0));
+    left(0);
+}
+
+#[test]
+fn a_running_agent_is_one_windows_at_a_time_and_nothing_is_typed_to_it() {
+    let mut web = Web::new();
+    web.agent();
+    let live = |w: &mut Window| {
+        let hello = w.next();
+        w.until(|v| v["event"] == "home" && v["threads"].as_array().is_some_and(|t| t.iter().any(|t| t["thread"] == "claude:c1" && t["live"] == true)));
+        hello["stream"].clone()
+    };
+    let (mut one, mut two) = (web.window(), web.window());
+    let (first, second) = (live(&mut one), live(&mut two));
+    let open = |stream: &Value| web.call(stream, "open", json!({"thread": "claude:c1"}));
+    assert_eq!(open(&first), json!({"result": true}));
+    let state = one.until(|v| v["event"] == "state" && v["thread"] == "claude:c1");
+    assert!(state["target"].is_object(), "{state}");
+    assert_eq!(open(&second)["code"], "occupied");
+    drop(one);
+    soon("it is still the first window's", || open(&second)["result"] == true);
+
+    // what is sent to the group, as ⌃C is, reaches mallee web alone. The window's process ends by its stdin.
+    // (not -INT itself, which a test run started with & has ignored)
+    let children = web.children();
+    assert_eq!(children.len(), 1, "{children:?}");
+    let (child, group) = &children[0];
+    assert_eq!(child, group, "in a group of its own");
+    assert!(Command::new("kill").args(["-TERM", "--", &format!("-{}", web.mallee.id())]).status().unwrap().success());
+    web.mallee.wait().unwrap();
+    soon("the window's process is left", || !Command::new("kill").args(["-0", child]).stderr(Stdio::null()).status().unwrap().success());
+    assert_eq!(std::fs::read_to_string(web.dir.join("typed")).unwrap(), "", "looking types nothing");
 }

@@ -1,15 +1,15 @@
 //! The small HTTP server on 127.0.0.1 that mallee's pages in the browser are read from: the notes, the designs, `mallee web`.
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::{Arc, atomic::{AtomicUsize, Ordering::SeqCst}};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// All of a request before its body.
 const HEAD: u64 = 32 * 1024;
 /// Requests answered at once. More wait for nothing: they are turned away.
 const AT_ONCE: usize = 64;
-/// How long a request may take to come, and a reader to take what it is sent.
+/// How long all of a request's head may take to come, then all of its body; and a reader to take any of what it is sent.
 const SLOW: Duration = Duration::from_secs(20);
 
 pub(crate) struct Request {
@@ -18,16 +18,31 @@ pub(crate) struct Request {
     pub query: String,
     headers: Vec<(String, String)>,
     pub len: usize,
-    rest: BufReader<std::io::Take<TcpStream>>,
+    rest: BufReader<std::io::Take<Until>>,
+}
+
+/// Reads until then, however little comes at a time.
+struct Until { stream: TcpStream, end: Instant }
+
+impl Until {
+    fn new(stream: &TcpStream, time: Duration) -> std::io::Result<Self> { Ok(Self { stream: stream.try_clone()?, end: Instant::now() + time }) }
+}
+
+impl Read for Until {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.end.saturating_duration_since(Instant::now());
+        if left.is_zero() { return Err(std::io::ErrorKind::TimedOut.into()); }
+        self.stream.set_read_timeout(Some(left))?;
+        self.stream.read(buf)
+    }
 }
 
 impl Request {
     /// None, and it is answered already: what came is no request of a browser's to this computer. A name of another's
     /// that leads here (DNS rebinding) is told by its Host, and another site's page by its Origin.
     pub fn read(stream: &TcpStream) -> std::io::Result<Option<Self>> {
-        stream.set_read_timeout(Some(SLOW))?;
         stream.set_write_timeout(Some(SLOW))?;
-        let mut rest = BufReader::new(stream.try_clone()?.take(HEAD));
+        let mut rest = BufReader::new(Until::new(stream, SLOW)?.take(HEAD));
         let refuse = |status, why: &str| reply(stream, status, "", &serde_json::json!({"error": why})).map(|()| None);
         let mut line = String::new();
         rest.read_line(&mut line)?;
@@ -65,7 +80,9 @@ impl Request {
 
     /// Its body, `len` long, which its caller has looked at.
     pub fn body(&mut self) -> std::io::Result<Vec<u8>> {
-        self.rest.get_mut().set_limit(self.len as u64);
+        let rest = self.rest.get_mut();
+        rest.set_limit(self.len as u64);
+        rest.get_mut().end = Instant::now() + SLOW;
         let mut body = vec![0; self.len];
         self.rest.read_exact(&mut body)?;
         Ok(body)
@@ -126,7 +143,13 @@ pub(crate) fn open_browser(url: &str) -> std::io::Result<()> {
 /// `more`: headers of its own, each with its line end.
 pub(crate) fn send(mut s: &TcpStream, status: u16, kind: &str, more: &str, body: &[u8]) -> std::io::Result<()> {
     write!(s, "HTTP/1.1 {status} {}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n{more}Connection: close\r\n\r\n", if status == 200 { "OK" } else { "Error" }, body.len())?;
-    s.write_all(body)
+    s.write_all(body)?;
+    if status != 200 {
+        // closed with some of the request unread, the connection is reset, and this answer can go with it
+        s.shutdown(Shutdown::Write)?;
+        let _ = std::io::copy(&mut Until::new(s, Duration::from_secs(2))?.take(8 << 20), &mut std::io::sink());
+    }
+    Ok(())
 }
 
 pub(crate) fn reply(s: &TcpStream, status: u16, more: &str, v: &Value) -> std::io::Result<()> {
@@ -196,8 +219,18 @@ mod tests {
             "Host: 127.0.0.1:1\r\nContent-Length: 1\r\nContent-Length: 2\r\n", "Host: 127.0.0.1:1\r\nContent-Length: +1\r\n"] {
             assert_eq!(get(refused), 400, "{refused:?}");
         }
-        // exactly as much as is read of it: what is left unread would take the answer with it
-        let endless = format!("GET / HTTP/1.1\r\nX: {}", "a".repeat(HEAD as usize));
-        assert_eq!(status(&endless.as_bytes()[..HEAD as usize]), 431);
+        // much of it is never read, and the answer comes all the same
+        assert_eq!(status(format!("GET / HTTP/1.1\r\nX: {}", "a".repeat(20 * HEAD as usize)).as_bytes()), 431);
+    }
+
+    #[test]
+    fn a_request_that_drips_in_has_one_time_for_all_of_it() {
+        let (listener, port) = listen(0..1).unwrap();
+        let mut drips = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        std::thread::spawn(move || while drips.write_all(b"a").is_ok() { std::thread::sleep(Duration::from_millis(20)); });
+        let began = Instant::now();
+        let read = Until::new(&stream, Duration::from_millis(300)).unwrap().read_to_end(&mut vec![]);
+        assert!(read.is_err() && began.elapsed() < Duration::from_secs(5), "{read:?} after {:?}", began.elapsed());
     }
 }
