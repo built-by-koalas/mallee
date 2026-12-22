@@ -108,6 +108,19 @@ fn keyboard_to_private_agent() {
         assert!(received("parent").is_empty());
     }
     mux::untag(&parent.id, "follower");
+    // opencode draws several lines folded: they go all the same, once
+    let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/opencode_box.py");
+    let id = mallee::tmux::run(&["new-window", "-dP", "-F", "#{pane_id}", "-c", &repo.to_string_lossy(), "python3", fake, "folded"]).unwrap();
+    for _ in 0..500 {
+        if mux::capture(id.trim()).contains("Build") { break; }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for (k, v) in [("agent", "opencode"), ("started", "1"), ("session", "folded")] { mux::tag(id.trim(), k, v); }
+    let folded = mux::all_panes().into_iter().find(|p| p.id == id.trim()).unwrap();
+    let head = session::head(Conversation { id: "folded".into(), agent: "opencode".into(), ..thread.head.conv.clone() }, &[folded.clone()]);
+    delivery::deliver(&head, &mut Some(Arc::new(folded)), &mut None, Action::Say("Which?\n\nThe red\nor the blue".into())).unwrap();
+    expect("folded", b"\"Which?\\n\\nThe red\\nor the blue\"\n");
+    mux::close(id.trim());
     // A copy resumed in another worktree keeps the session id, and its sub can sit in this
     // checkout's tmux session. Sending to the offline local copy starts it here instead.
     mux::tag(&child.id, "session", "copied");
@@ -401,10 +414,10 @@ fn keyboard_to_private_agent() {
     seen(cx);
     cx.simulate_keystrokes("2");
     click(cx, "send-answer");
-    expect("guard", b"2\r");
+    expect("guard", b"2");
     tick(cx);
     cx.simulate_keystrokes("enter");
-    expect("guard", b"2\rrun\r");
+    expect("guard", b"2run\r");
 
     // The agent replaces the chat field with a question as soon as it sees the paste.
     let error = mux::say(&parent.id, "claude", "yes!").unwrap_err();

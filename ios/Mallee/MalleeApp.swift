@@ -2,24 +2,14 @@ import SwiftUI
 
 @main
 struct MalleeApp: App {
-    @State private var chat = Chat()
-    @State private var resume = true
+    @State private var chat = Chat.launch()
+    @State private var notices = Notices()
     @Environment(\.scenePhase) private var phase
 
     var body: some Scene {
         WindowGroup {
             ChatView(chat: chat)
-                .onChange(of: phase, initial: true) {
-                    if phase == .background {
-                        resume = true
-                        chat.suspend()
-                    }
-                    // Cancelling Face ID also returns to active. Reconnect only after a real background.
-                    if phase == .active && resume {
-                        resume = false
-                        chat.connect()
-                    }
-                }
+                .onChange(of: phase, initial: true) { notices.moved(to: phase, chat) }
         }
     }
 }

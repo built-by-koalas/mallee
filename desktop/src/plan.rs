@@ -94,7 +94,7 @@ impl PlanState {
     pub fn repick(&mut self, line: &str) {
         if self.picked_entry().is_none()
             && let Some(plan) = self.shown()
-            && let Some(idx) = plan.text.lines().position(|l| quote(l) == line)
+            && let Some(idx) = plan.text.lines().position(|l| plan::quote_line(l) == line)
         {
             self.toggle_line(idx, line.to_owned());
         }
@@ -107,11 +107,6 @@ impl PlanState {
             self.picked = Some((plan.key(), idx, line));
         }
     }
-}
-
-/// A line of the plan's markdown as a comment quotes it: that line, not an earlier one like it.
-fn quote(line: &str) -> String {
-    plan::quote(line, line.trim().trim_start_matches(['#', '-', '*', '+', '>', ' ']))
 }
 
 fn is_rule(trimmed: &str) -> bool {
@@ -348,7 +343,7 @@ impl ThreadView {
                 body = body.child(div().h(px(1.)).my(px(8.)).bg(t.line));
                 continue;
             }
-            let quote = quote(line);
+            let quote = plan::quote_line(line);
             let selected = picked.is_some_and(|(i, q)| i == idx && q == quote);
             let inner = if !fence.is_empty() {
                 div()
@@ -539,7 +534,7 @@ impl crate::Shell {
                         if let Some(plan) = v.plan.shown().cloned()
                             && let Some(line) = plan.text.lines().nth(idx)
                         {
-                            v.plan.toggle_line(idx, quote(line));
+                            v.plan.toggle_line(idx, plan::quote_line(line));
                             v.compose.keyboard_ready = true;
                             v.update_tail(true, cx);
                         }
