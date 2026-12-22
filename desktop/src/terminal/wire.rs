@@ -38,6 +38,7 @@ impl Shell {
                     cx.notify();
                 })
                 .detach();
+                cx.subscribe(&jobs, |s, _, _: &crate::jobs::Closed, cx| s.focus_composer(cx)).detach();
                 cx.subscribe(&jobs, |s, source, &crate::jobs::OpenPreview(port), cx| {
                     if s.job_list.as_ref() == Some(&source) {
                         s.open_tab(Tab::Preview(port), cx);

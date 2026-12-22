@@ -843,3 +843,15 @@ fn an_ended_session_takes_the_account_off_the_screen() {
     click(cx, "account-row");
     assert_eq!(note(&view, cx), "Your session ended. Sign in again.");
 }
+
+#[test]
+fn escape_leaves_the_sign_in_page_as_skip_for_now_does() {
+    let fake = pinned();
+    let mut app = TestAppContext::single();
+    let (_, cx) = shell(&fake, &mut app);
+    click(cx, "account-row");
+    assert!(cx.debug_bounds("sign-in-page").is_some());
+    cx.simulate_keystrokes("a escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("sign-in-page").is_none());
+}

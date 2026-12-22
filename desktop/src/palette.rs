@@ -698,13 +698,19 @@ impl Shell {
     pub(crate) fn focus_back(&mut self, back: Option<FocusHandle>, window: &mut Window, cx: &mut Context<Self>) {
         match back {
             Some(back) => window.focus(&back, cx),
-            None => {
-                if let Some(doc) = self.document.as_ref().filter(|_| self.active_tab().is_none()) {
-                    doc.update(cx, |v, _| v.compose.focus_on_open = true);
-                }
-            }
+            None => self.focus_composer(cx),
         }
         cx.notify();
+    }
+
+    /// The open thread's composer has the keyboard, when it is what is shown.
+    pub(crate) fn focus_composer(&mut self, cx: &mut Context<Self>) {
+        if let Some(doc) = self.document.as_ref().filter(|_| self.active_tab().is_none()) {
+            doc.update(cx, |v, cx| {
+                v.compose.focus_on_open = true;
+                cx.notify();
+            });
+        }
     }
 
     /// Opens a thread in the project list that holds it (None: koala's), its composer focused.

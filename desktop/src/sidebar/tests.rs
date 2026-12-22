@@ -1,4 +1,6 @@
 use super::*;
+use super::menu::{Act, Opt, Sub};
+use mallee::kept::Place;
 use crate::{Catalog, catalog::Day};
 use gpui::{Modifiers, TestAppContext, VisualTestContext, size};
 use mallee::types::ConversationHead;
@@ -543,4 +545,39 @@ fn menu_keys_leave_shortcuts_and_threads_without_an_id_alone_and_esc_closes_the_
     assert!(cx.debug_bounds("options-menu").is_some());
     cx.simulate_keystrokes("escape");
     assert!(cx.debug_bounds("options-menu").is_none());
+}
+
+#[test]
+fn a_menu_and_its_submenu_are_used_by_arrow_keys() {
+    let _home = private_home();
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(&mut app, vec![thread("k-1", "Rotate relay keys", State::Idle, Day::Today)], vec![]);
+    let at = |cx: &mut VisualTestContext| view.read_with(cx, |s, _| s.menu.as_ref().map(|m| (m.open, m.picked.clone())));
+    right_click(cx, "label-Today");
+    assert!(at(cx).is_none(), "a day has no menu");
+    right_click(cx, "Rotate relay keys");
+    // Up from none is the last row, down from it the first.
+    cx.simulate_keystrokes("up");
+    assert_eq!(at(cx), Some((None, Some(Act::Delete))));
+    cx.simulate_keystrokes("down down down right");
+    assert_eq!(at(cx), Some((Some(Sub::Section), Some(Act::NewSection))));
+    // Left and Esc go back to the row, and Esc there closes the menu.
+    cx.simulate_keystrokes("left");
+    assert_eq!(at(cx), Some((None, Some(Act::Open(Sub::Section)))));
+    cx.simulate_keystrokes("enter escape");
+    assert_eq!(at(cx), Some((None, Some(Act::Open(Sub::Section)))));
+    cx.simulate_keystrokes("down down enter down down up");
+    assert_eq!(at(cx), Some((Some(Sub::Hide), Some(Act::ForGood))), "two rows, round and back");
+    cx.simulate_keystrokes("enter");
+    assert!(at(cx).is_none());
+    assert_eq!(kept::ids("archived"), ["k-1"]);
+
+    click(cx, "list-options");
+    cx.simulate_keystrokes("down down down");
+    let option = |cx: &mut VisualTestContext| view.read_with(cx, |s, _| s.list_options.as_ref().map(|m| (m.place_open, m.picked.clone())));
+    assert_eq!(option(cx), Some((false, Some(Opt::ByProject(true)))), "Manual is passed over");
+    cx.simulate_keystrokes("down down down right down");
+    assert_eq!(option(cx), Some((true, Some(Opt::Place(Place::Every)))));
+    cx.simulate_keystrokes("enter");
+    assert!(option(cx).is_none() && view.read_with(cx, |s, _| s.marks.options.place == Place::Every));
 }

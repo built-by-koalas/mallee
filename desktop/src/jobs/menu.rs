@@ -274,6 +274,16 @@ impl Render for Jobs {
             .relative()
             .min_w_0()
             .mr(px(8.))
+            .when(open, |d| {
+                d.capture_key_down(cx.listener(|jobs, e: &gpui::KeyDownEvent, _, cx| {
+                    if e.keystroke.key == "escape" {
+                        cx.stop_propagation();
+                        jobs.open = false;
+                        cx.emit(super::Closed);
+                        cx.notify();
+                    }
+                }))
+            })
             .child(
                 div()
                     .id("jobs-summary")
