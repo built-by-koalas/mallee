@@ -469,7 +469,7 @@ pub fn stop_turn(p: &mux::Pane) -> Result<(), String> {
     if observe(live).0 != State::Working { return Err("The turn has ended".into()); }
     if !live.stream.is_empty() { return interrupt(live); }
     mux::reach(&live.id)?;
-    mux::keys(&live.id, crate::slash::stop_keys(&live.agent))
+    mux::stop(&live.id, &live.agent)
 }
 
 /// The subs an agent started, and those they started: no other agent's.
