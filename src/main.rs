@@ -6880,6 +6880,35 @@ fn tmux_tab_format(current: bool, accent: &str) -> String {
     format!("  {zoomed}#{{?@mallee_tab,{mallee_tab},{other}}}")
 }
 
+/// tmux 3.4's top row with dim ‹ and › list markers when windows clip past the edge.
+/// (tmux 3.4 has no format variable for the number of clipped windows.)
+const STATUS_ROW: &str = "\
+#[align=left range=left #{E:status-left-style}]#[push-default]#{T;=/#{status-left-length}:status-left}#[pop-default]#[norange default]\
+#[list=on align=#{status-justify}]#[list=left-marker]#[fg=colour246]‹ #[list=right-marker]#[fg=colour246] ›\
+#[list=on]#{W:#[range=window|#{window_index} #{E:window-status-style}]#[push-default]#{T:window-status-format}#[pop-default]#[norange default],\
+#[range=window|#{window_index} list=focus #{E:window-status-current-style}]#[push-default]#{T:window-status-current-format}#[pop-default]#[norange list=on default]}\
+#[nolist align=right range=right #{E:status-right-style}]#[push-default]#{T;=/#{status-right-length}:status-right}#[pop-default]#[norange default]";
+
+/// State shown on the host tab: asking (it or a sub), its own failure, working (it or a sub), a sub's failure, done, idle.
+fn host_tab_state(own: Option<sub::State>, subs: &[&str]) -> &'static str {
+    if own == Some(sub::State::Waiting) || subs.contains(&"asks") { "blocked" }
+    else if own == Some(sub::State::Failed) { "failed" }
+    else if own == Some(sub::State::Working) || subs.contains(&"working") { "working" }
+    else if subs.contains(&"failed") || subs.contains(&"ended") { "failed" }
+    else if own == Some(sub::State::Done) { "done" }
+    else { "idle" }
+}
+
+/// Arguments for updating a pane's host tab options; `@mallee_tab` stays last so a trailing ';' never splits a command.
+fn host_tab_args(socket: &str, pane: &str, checkout: &std::ffi::OsStr, tab_state: &str, agent: &str, tab: &str) -> Vec<std::ffi::OsString> {
+    vec![
+        "-S".into(), socket.into(), "set".into(), "-pq".into(), "-t".into(), pane.into(), "@mallee_checkout".into(), checkout.to_os_string(),
+        ";".into(), "set".into(), "-pq".into(), "-t".into(), pane.into(), "@mallee_tab_state".into(), tab_state.into(),
+        ";".into(), "set".into(), "-pq".into(), "-t".into(), pane.into(), "@mallee_tab_agent".into(), agent.into(),
+        ";".into(), "set".into(), "-pq".into(), "-t".into(), pane.into(), "@mallee_tab".into(), tab.into(),
+    ]
+}
+
 /// The strip, shell and Mallee all open the same chooser. A popup can handle a click
 /// without tmux's display-menu treating the opening button release as a selection.
 fn new_tab_menu(exe: &str) -> String {
@@ -6901,6 +6930,7 @@ fn shell_style(host: &mut Command, layout: &tui::Layout) {
     let rows = match layout.tabs { Bar::Top => "2", Bar::Bottom => "on", Bar::Hidden => "off" };
     host.args(["set", "-g", "status-position", position,
                ";", "set", "-g", "status", rows,
+               ";", "set", "-g", "status-format[0]", STATUS_ROW,
                ";", "set", "-g", "status-format[1]", " ",
                ";", "set", "-g", "status-style", &base,
                ";", "set", "-g", "status-left", "",
@@ -7794,22 +7824,15 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         }
         // its tab on mallee's own strip: state sign, title words, agent name
         if let Some(socket) = &app.host_socket {
-            let tab_state = if state == "blocked" { "blocked" }
-                else if app.session.failed.is_some() || app.session.hook == "failed"
-                    || app.session.disconnected() && app.session.starting.is_none()
-                    || subs.contains(&"failed") || subs.contains(&"ended") { "failed" }
-                else { state };
+            let tab_state = host_tab_state(app.thread_state(), &subs);
             let tab = tab_label(app);
             let agent = unstyled(app.session.agent.clone());
             let key = format!("{tab_state}\0{agent}\0{tab}");
             if key != tabbed {
                 // on its pane: closed, the tab goes back to the window's own name
                 if let Ok(pane) = std::env::var("TMUX_PANE") {
-                    let _ = Command::new("tmux").args(["-S", socket, "set", "-pq", "-t", &pane, "@mallee_checkout"])
-                        .arg(app.checkout())
-                        .args([";", "set", "-pq", "-t", &pane, "@mallee_tab", &tab])
-                        .args([";", "set", "-pq", "-t", &pane, "@mallee_tab_state", tab_state])
-                        .args([";", "set", "-pq", "-t", &pane, "@mallee_tab_agent", &agent])
+                    let _ = Command::new("tmux")
+                        .args(host_tab_args(socket, &pane, app.checkout().as_os_str(), tab_state, &agent, &tab))
                         .output();
                 }
                 tabbed = key;
@@ -8048,6 +8071,40 @@ mod tests {
         let right = super::status_right_format("Ctrl+Q then C");
         balanced(&right);
         assert!(right.contains("+ New tab ▾") && right.contains("+ ▾"));
+        balanced(super::STATUS_ROW);
+        for marker in ["#[list=left-marker]", "#[list=right-marker]", "‹", "›"] {
+            assert!(super::STATUS_ROW.contains(marker), "missing {marker:?} in STATUS_ROW");
+        }
+    }
+
+    #[test]
+    fn host_tab_state_follows_thread_and_sub_precedence() {
+        use mallee::sub::State;
+        let s = super::host_tab_state;
+        // 1. Asking (own or sub) always wins.
+        assert_eq!(s(Some(State::Waiting), &[]), "blocked");
+        assert_eq!(s(Some(State::Failed), &["asks"]), "blocked");
+        assert_eq!(s(Some(State::Working), &["asks"]), "blocked");
+        // 2. Own failure beats a working sub.
+        assert_eq!(s(Some(State::Failed), &["working"]), "failed");
+        // 3. Working (own or sub) beats a failed or ended sub.
+        assert_eq!(s(Some(State::Working), &["failed"]), "working");
+        assert_eq!(s(Some(State::Working), &["ended"]), "working");
+        assert_eq!(s(Some(State::Done), &["working", "failed"]), "working");
+        // 4. Sub failure/end when thread itself is not working.
+        assert_eq!(s(Some(State::Done), &["failed"]), "failed");
+        assert_eq!(s(Some(State::Done), &["ended"]), "failed");
+        // 5. Done, else idle.
+        assert_eq!(s(Some(State::Done), &[]), "done");
+        assert_eq!(s(None, &[]), "idle");
+    }
+
+    #[test]
+    fn host_tab_sends_title_last_so_trailing_semicolon_cannot_split_commands() {
+        let args = super::host_tab_args("/tmp/s", "%1", std::ffi::OsStr::new("/w"), "done", "claude", "fix a; b;");
+        assert_eq!(args.len(), 29);
+        assert_eq!(args[args.len() - 2], "@mallee_tab");
+        assert_eq!(args[args.len() - 1], "fix a; b;");
     }
 
     #[test]
