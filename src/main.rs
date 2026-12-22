@@ -872,6 +872,9 @@ struct App {
     pub dash: bool,
     /// a page in the thread's place (pages.rs)
     pub(crate) page: Option<Box<dyn pages::Page>>,
+    pub(crate) factory: pages::factory::Runs,
+    /// the review `switch_to`'s checkout opens on, by its name
+    pub(crate) next_review: Option<String>,
     /// the line of it in hand
     /// the card is typed in; else keys are the list's
     pub dash_card: bool,
@@ -1063,6 +1066,8 @@ impl App {
             world: None,
             dash: false,
             page: None,
+            factory: Default::default(),
+            next_review: None,
             dash_card: false,
             dash_all: false,
             inbox_checking: false,
@@ -1962,6 +1967,7 @@ impl App {
                 }
                 let mut command = format!("exec {} --here", tmux::quote(&exe.to_string_lossy()));
                 if let Some(id) = thread { command.push_str(&format!(" --thread {}", tmux::quote(&id))); }
+                if let Some(slug) = self.next_review.take() { command.push_str(&format!(" --review {}", tmux::quote(&slug))); }
                 self.host(&["new-window", "-c", &dir, &command], &[]);
             }
         }
@@ -6396,6 +6402,8 @@ struct Args {
     /// --say: words said to the agent once mallee is open (a worktree made with its first task)
     say: Option<String>,
     thread: Option<String>,
+    /// --review: the review shown once this checkout is open, by its name
+    review: Option<String>,
     /// --new: a thread of its own, joining no agent running here
     new: bool,
     /// --here: open on this folder, not koala's home first
@@ -6403,7 +6411,7 @@ struct Args {
 }
 
 fn args() -> Result<Args, String> {
-    let mut a = Args { dash: false, agent: None, model: None, effort: None, say: None, thread: None, new: false, here: false };
+    let mut a = Args { dash: false, agent: None, model: None, effort: None, say: None, thread: None, review: None, new: false, here: false };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -6411,6 +6419,7 @@ fn args() -> Result<Args, String> {
             "--effort" | "-e" => a.effort = it.next(),
             "--say" => a.say = it.next(),
             "--thread" => a.thread = Some(it.next().ok_or("--thread needs a conversation id")?),
+            "--review" => a.review = Some(it.next().ok_or("--review needs a review's name")?),
             "--new" => a.new = true,
             "--here" => a.here = true,
             "-h" | "--help" => {
@@ -7018,6 +7027,7 @@ fn run() -> Result<(), String> {
     } else if !args.dash && args.agent.is_some() {
         app.session.warm_up();
     }
+    if let Some(slug) = &args.review { app.show_named_review(slug); }
     // a first task: said as you would say it, which starts the agent with it
     if (args.thread.is_none() || app.session.starting.is_some() || app.session.conv.is_some())
         && let Some(say) = args.say.clone().filter(|s| !s.trim().is_empty())
@@ -7095,6 +7105,7 @@ fn run() -> Result<(), String> {
             cmd.current_dir(path).arg("--here");
         }
         if let Some(id) = thread { cmd.args(["--thread", &id]); }
+        if let Some(slug) = app.next_review.take() { cmd.args(["--review", &slug]); }
         return Err(cmd.exec().to_string());
     }
     result
@@ -7251,6 +7262,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         }
         app.drain();
         app.page_tick();
+        if pages::factory::turn(app) { app.session.dirty = true; }
         app.put_words_back();
         app.follow_thread_tabs();
         app.sync_job_tabs();

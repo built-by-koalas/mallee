@@ -3,4 +3,5 @@
 use super::Page;
 use crate::App;
 
-pub fn open(_app: &mut App, _slug: Option<&str>) -> Option<Box<dyn Page>> { None }
+/// The list, or one note by its slug and maybe its version.
+pub fn open(_app: &mut App, _note: Option<(&str, Option<u64>)>) -> Option<Box<dyn Page>> { None }

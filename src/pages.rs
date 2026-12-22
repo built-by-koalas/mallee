@@ -5,10 +5,13 @@ use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 
+use std::path::{Path, PathBuf};
+
 use crate::App;
+use crate::tabs::Tab;
 
 mod designs;
-mod factory;
+pub mod factory;
 mod inbox;
 mod machines;
 mod notes;
@@ -25,8 +28,9 @@ pub enum Kind {
     Factory,
     /// one run, by its id
     Run(String),
-    /// the list of notes, or one of them by its slug
-    Notes(Option<String>),
+    Notes,
+    /// one note by its slug, at a version
+    Note(String, Option<u64>),
     Designs,
     Machines,
     Settings,
@@ -61,6 +65,9 @@ pub trait Page {
     /// Before it goes: its words are kept (drafts::keep), so that they are there again. false, with a note that
     /// says why, where that failed: it stays.
     fn leave(&mut self, _app: &mut App) -> bool { true }
+    /// The checkout the right sidebar shows beside it, where that is not the thread's behind it. From memory: it is
+    /// asked while drawing.
+    fn checkout(&self, _app: &App) -> Option<PathBuf> { None }
 }
 
 impl App {
@@ -70,7 +77,8 @@ impl App {
             Kind::Inbox => inbox::open(self),
             Kind::Factory => factory::open(self, None),
             Kind::Run(id) => factory::open(self, Some(id)),
-            Kind::Notes(slug) => notes::open(self, slug.as_deref()),
+            Kind::Notes => notes::open(self, None),
+            Kind::Note(slug, version) => notes::open(self, Some((slug, *version))),
             Kind::Designs => designs::open(self),
             Kind::Machines => machines::open(self),
             Kind::Settings => settings::open(self),
@@ -81,6 +89,8 @@ impl App {
         let Some(page) = made else { return false };
         if !self.leave_page() { return true; }
         if self.dash { self.toggle_dash(); }
+        // (it showed the thread's checkout, or another page's)
+        self.close_right();
         self.overlay = crate::Overlay::None;
         self.left_at = None;
         self.page = Some(page);
@@ -92,7 +102,7 @@ impl App {
     pub(super) fn leave_page(&mut self) -> bool {
         let Some(mut page) = self.page.take() else { return true };
         let goes = page.leave(self);
-        if !goes { self.page = Some(page); }
+        if !goes { self.page = Some(page); } else if page.checkout(self).is_some() { self.close_right(); }
         self.session.dirty = true;
         goes
     }
@@ -113,6 +123,12 @@ impl App {
     /// Whether the page took the key: all but those that go between the parts of the screen.
     pub(super) fn page_key(&mut self, key: KeyEvent) -> bool {
         if self.page.is_none() || self.overlay != crate::Overlay::None { return false; }
+        // The right sidebar beside it has the keys once it was clicked or opened. What it leaves is the page's, never
+        // the message box's behind it.
+        if self.right.is_some() && !self.on_agent {
+            if self.right_key(key) { return true; }
+            if self.split_review() { return false; }
+        }
         let did = self.with_page(|page, app| page.key(app, key));
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match (did, key.code) {
@@ -126,14 +142,49 @@ impl App {
         true
     }
 
+    /// For a page, which closes then: a sub's thread, by its pane while that lives, else its conversation.
+    pub(super) fn page_thread(&mut self, pane: &str, conversation: &str, folder: &str) {
+        if let Some(i) = self.session.tabs.iter().position(|t| !pane.is_empty() && t.pane == pane) { return self.to_tab(i); }
+        if self.session.heads.iter().any(|h| !conversation.is_empty() && h.id == conversation) { return self.take_up(conversation, false); }
+        if !conversation.is_empty() { return self.open_checkout(folder.into(), Some(conversation.into())); }
+        if !pane.is_empty() { return self.show_terminal(pane); }
+        self.session.note = "This agent left no conversation to open".into();
+    }
+
+    /// A note, at a version where its page can show one.
+    pub(super) fn page_note(&mut self, slug: &str, version: Option<u64>) {
+        if self.open_page(&Kind::Note(slug.into(), version)) { return; }
+        self.show_tab(Tab::Note { title: slug.into(), slug: slug.into(), mine: false });
+        if let Some(v) = version { self.session.note = format!("Its newest version, not v{v}"); }
+    }
+
+    /// Review in a checkout, at this review and no other: the name travels with the switch.
+    pub(super) fn page_review(&mut self, checkout: &Path, slug: &str) {
+        if checkout == self.session.root { return self.show_named_review(slug); }
+        if !checkout.is_dir() { return self.session.note = format!("Missing folder: {}", checkout.display()); }
+        self.next_review = Some(slug.into());
+        self.open_checkout(checkout.into(), None);
+        // (it went to a window that was open there, or not at all: no later switch takes the name)
+        if self.switch_to.is_none() { self.next_review = None; }
+    }
+
+    pub(super) fn show_named_review(&mut self, slug: &str) {
+        // (no name would mean the checkout's current one)
+        if slug.is_empty() { return self.session.note = "That review has no name to open it by".into(); }
+        self.show_review(crate::review::Review::named(self.session.root.clone(), slug), true);
+    }
+
     pub(super) fn page_click(&mut self, n: u32) {
+        self.on_agent = self.right.is_some();
         let did = self.with_page(|page, app| page.click(app, n));
         self.did(did);
     }
 
     pub(super) fn page_scroll(&mut self, down: bool) { self.with_page(|page, app| page.scroll(app, down)); }
 
-    pub(super) fn page_paste(&mut self, text: &str) { self.with_page(|page, app| page.paste(app, text)); }
+    pub(super) fn page_paste(&mut self, text: &str) {
+        if !self.paste_right(text) { self.with_page(|page, app| page.paste(app, text)); }
+    }
 
     pub(super) fn page_tick(&mut self) {
         let dirty = self.session.dirty;
@@ -221,6 +272,22 @@ mod tests {
             key(&mut app, KeyCode::F(2), KeyModifiers::NONE);
             assert!(!app.page.as_ref().unwrap().unsaved(), "the new one");
             assert_eq!(*said.borrow(), ["kept old"], "the one that went kept its words");
+        });
+    }
+
+    #[test]
+    fn what_the_right_sidebar_leaves_is_the_pages() {
+        crate::plan_comments::alone("pages::tests::what_the_right_sidebar_leaves_is_the_pages", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            app.input.set("a draft");
+            app.page = Some(Box::<Field>::default());
+            app.toggle_right();
+            assert!(app.right.is_some() && !app.on_agent);
+            for c in "qxz".chars() { assert!(app.page_key(KeyCode::Char(c).into()), "{c} went on to the message box"); }
+            app.page_click(7);
+            key(&mut app, KeyCode::Char('b'), KeyModifiers::NONE);
+            assert!(app.page.as_ref().unwrap().unsaved(), "a click gives the page the keys");
+            assert_eq!(app.input.text, "a draft");
         });
     }
 }

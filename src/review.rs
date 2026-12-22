@@ -1264,6 +1264,13 @@ impl Review {
         Self::opening_job(root, Job::Open(what))
     }
 
+    /// The review of this name, read off the screen's thread. Where it is gone it stays empty and its note says so.
+    pub fn named(root: PathBuf, slug: &str) -> Self {
+        let mut r = Review::new(root, slug);
+        r.load();
+        r
+    }
+
     pub(super) fn current(root: PathBuf) -> Self {
         Self::opening_job(root, Job::Current)
     }
@@ -1299,6 +1306,8 @@ impl Review {
                 Done::State(slug, r) => {
                     self.busy = self.busy.saturating_sub(1);
                     match r {
+                        // (a name that is gone can match another review's label: that one isn't shown for it)
+                        Ok(v) if slug == self.slug && !slug.is_empty() && v.slug != slug => self.note = format!("The review {slug} is not here any more"),
                         Ok(v) if slug == self.slug => {
                             self.state(&v);
                             self.wanted();

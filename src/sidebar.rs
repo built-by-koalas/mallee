@@ -20,6 +20,8 @@ pub enum Item {
     Project(String),
     Thread { id: String, path: String },
     Agent(String),
+    /// A factory run, its agents under it.
+    Run(String),
     Remote { target: String, pane: String },
     Earlier(String),
     /// A grey label over a group: Pinned, Today, Yesterday.
@@ -667,6 +669,17 @@ impl App {
         }
         let mut agents = Vec::new();
         let mut owners = HashMap::new();
+        let runs: Vec<_> = projects.iter().enumerate()
+            .flat_map(|(i, p)| crate::pages::factory::rows(self, &p.path).into_iter().map(move |r| (i, r))).collect();
+        for (i, run) in &runs {
+            let mut row = Row::new(Item::Run(run.id.clone()), &run.title);
+            row.glyph = Some(run.state);
+            let mut t = Thread::new(row);
+            t.at.path = crate::pages::factory::checkout(self, &run.id)
+                .map_or_else(|| projects[*i].path.clone(), |at| at.to_string_lossy().into_owned());
+            owners.insert(t.row.item.clone(), *i);
+            agents.push((run.id.as_str(), None, t));
+        }
         let koala_space = tmux::session(&config_file("agent").to_string_lossy());
         let mut selected = false;
         for p in &state.panes {
@@ -702,7 +715,10 @@ impl App {
                 let i = source.map_or_else(|| owner(&projects, [&p.worktree, &p.cwd]), |(i, _)| i);
                 owners.insert(t.row.item.clone(), i);
             }
-            agents.push((p.id.as_str(), (!p.parent.is_empty()).then_some(p.parent.as_str()), t));
+            // A run's agents are under it, but one started by another of them stays under that one.
+            let run = runs.iter().map(|(_, r)| r).find(|r| r.agents.contains(&p.id) && !r.agents.contains(&p.parent));
+            let parent = run.map(|r| r.id.as_str()).or((!p.parent.is_empty()).then_some(p.parent.as_str()));
+            agents.push((p.id.as_str(), parent, t));
         }
         for mut t in nest(agents) {
             if t.row.item == Item::Koala {
@@ -991,10 +1007,11 @@ impl App {
                 if let Some(i) = self.session.tabs.iter().position(|t| t.pane == pane) { self.to_tab(i); }
                 else { self.show_terminal(&pane); }
             }
+            Item::Run(id) => if !self.open_page(&Kind::Run(id)) { self.session.note = "That run can't be shown".into(); },
             Item::Remote { target, pane } => self.go_pane(&target, &pane),
             Item::Pane(id) => self.host(&["select-pane", "-t", &id], &[]),
             Item::New => self.new_thread(self.checkout().to_string_lossy().into_owned()),
-            Item::Notes if self.open_page(&Kind::Notes(None)) => {}
+            Item::Notes if self.open_page(&Kind::Notes) => {}
             Item::Designs if self.open_page(&Kind::Designs) => {}
             Item::Machines if self.open_page(&Kind::Machines) => {}
             Item::Notes | Item::Designs => {
@@ -1061,7 +1078,7 @@ impl Row {
     /// Where the label starts, on the grid.
     fn name_at(&self) -> u16 {
         match self.item {
-            Item::Thread { .. } | Item::Agent(_) | Item::Remote { .. } => grid::TITLE + self.deeper(),
+            Item::Thread { .. } | Item::Agent(_) | Item::Run(_) | Item::Remote { .. } => grid::TITLE + self.deeper(),
             Item::Only(_) => grid::LOGO + 2,
             Item::Earlier(_) | Item::Hidden(_) | Item::Label | Item::Section { .. } | Item::New | Item::NewIn(_)
                 | Item::Elsewhere(_) | Item::Archived | Item::Pane(_) => grid::LOGO,
@@ -1086,7 +1103,7 @@ impl Row {
         let dim = Style::new().fg(Color::Indexed(245));
         let group = matches!(self.item, Item::Earlier(_) | Item::Hidden(_) | Item::Elsewhere(_));
         let section = matches!(self.item, Item::Section { .. });
-        let thread = matches!(self.item, Item::Thread { .. } | Item::Agent(_) | Item::Remote { .. });
+        let thread = matches!(self.item, Item::Thread { .. } | Item::Agent(_) | Item::Run(_) | Item::Remote { .. });
         let name_at = self.name_in(width);
         let shift = (self.name_at() as usize).saturating_sub(name_at);
 
