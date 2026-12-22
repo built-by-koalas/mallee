@@ -672,3 +672,67 @@ fn tab(name: &str, state: &'static str) -> mallee::sub::Tab {
     mallee::sub::Tab { pane: format!("%{name}"), pid: 0, agent: "codex".into(), name: name.into(), children: vec![], task: String::new(), state, doing: String::new(),
         said: String::new(), question: None, model: String::new(), place: String::new(), from: String::new(), thread: String::new() }
 }
+
+/// The agent ended, another picked: the next message starts that one, and only that one.
+#[test]
+fn an_agent_picked_once_the_other_ended_has_the_next_message() {
+    alone("an_agent_picked_once_the_other_ended_has_the_next_message", || {
+        let gone = std::env::current_dir().unwrap().join("gone").to_string_lossy().into_owned();
+        for typed in [true, false] {
+            let (mut app, tx) = app();
+            app.session.clear_turns();
+            // (nothing can be started there)
+            app.session.root = gone.clone().into();
+            app.session.conv = Some(mallee::readers::Conversation { agent: "codex", id: "c1".into(), cwd: gone.clone(), ..Default::default() });
+            hear(&mut app, &tx, Msg::Ended(0, String::new()));
+            assert!(app.session.disconnected());
+            if typed {
+                app.input.set("/harness claude");
+                app.submit();
+            } else {
+                app.ribbon = (app.ribbon_agents().iter().position(|a| a == "claude").unwrap(), 0);
+                app.take_ribbon();
+            }
+            assert!(app.session.hand_next.is_some(), "typed: {typed}, {}", app.session.note);
+            app.input.set("go on");
+            app.submit();
+            let s = app.session.starting.as_ref().expect("one starts");
+            assert_eq!((s.agent.as_str(), s.words.as_deref(), s.conv.is_none()), ("claude", Some("go on"), true), "typed: {typed}");
+            // no second one while it starts
+            app.session.hand("pi", None, None);
+            app.session.fork(None, None, None, None);
+            assert!(app.session.hand_next.is_none());
+            // it could not start: the words are back, and the agent shown is the one they would go to
+            hear(&mut app, &tx, Msg::Started(Err("not installed".into())));
+            assert_eq!((app.input.text.as_str(), app.session.agent.as_str()), ("go on", "codex"));
+        }
+        // picked, then another thread gone to: that thread's words are its own
+        let (mut app, _tx) = app();
+        app.session.hand("claude", None, None);
+        assert!(app.session.hand_next.is_some());
+        app.session.tabs = vec![mallee::sub::Tab { agent: "codex".into(), name: "docs".into(), ..Default::default() }];
+        app.to_tab(0);
+        assert!(app.session.hand_next.is_none());
+    });
+}
+
+/// grok's turns have no time. The same words sent again: the old turn, read again as the thread is taken up, is not them.
+#[test]
+fn an_old_turn_read_again_does_not_take_a_draft_for_sent() {
+    alone("an_old_turn_read_again_does_not_take_a_draft_for_sent", || {
+        let (mut app, tx) = app();
+        app.session.target.lock().unwrap().conversation = "c1".into();
+        app.session.sent_after = 8;
+        app.input.set("go on");
+        let mut draft = None;
+        drafts::checkpoint(&mut draft, &app.draft_path(), &app.input).unwrap();
+        app.outgoing = Some((draft.unwrap(), std::mem::take(&mut app.input)));
+        app.session.clear_turns();
+        let asked = |n| Msg::Turns(0, vec![Turn { n, kind: "asked".into(), text: "go on".into(), ..Default::default() }]);
+        hear(&mut app, &tx, asked(9));
+        assert!(app.outgoing.is_some(), "the only copy went");
+        app.session.sent_after = 9;
+        hear(&mut app, &tx, asked(10));
+        assert!(app.outgoing.is_none());
+    });
+}

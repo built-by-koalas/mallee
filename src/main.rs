@@ -2104,7 +2104,8 @@ impl App {
         let agents = self.ribbon_agents();
         let Some(agent) = agents.get(self.ribbon.0).cloned() else { return };
         let model = self.session.models_of(&agent).get(self.ribbon.1).cloned().filter(|m| !m.is_empty());
-        if self.session.home() {
+        // (one that ended here still has its conversation: another agent takes that over)
+        if self.session.home() && !(self.session.disconnected() && agent != self.session.agent) {
             self.session.skills = slash::skills(&agent, &self.session.root);
             self.session.agent = agent;
             self.session.model = model.unwrap_or_default();
@@ -2704,6 +2705,10 @@ impl App {
                 match words.as_slice() {
                     ["quit" | "q" | "exit"] => return self.quit = true,
                     ["help" | "h"] => return self.help = Some(Help::default()),
+                    // it ended here: its conversation goes to that one
+                    ["agent" | "harness" | "switch", agent, rest @ ..] if self.session.disconnected() => {
+                        return self.session.hand(agent, rest.first().copied(), rest.get(1).copied());
+                    }
                     ["agent" | "harness" | "switch", agent, rest @ ..] => {
                         self.session.agent = agent.to_string();
                         self.session.model = rest.first().map(|m| m.to_string()).unwrap_or_default();
@@ -2833,6 +2838,7 @@ impl App {
         self.session.before.clear();
         self.session.clear_turns();
         self.session.live_from = None;
+        self.session.hand_next = None;
         self.session.agent = t.agent.clone();
         self.session.model.clear();
         self.session.skills = slash::skills(&self.session.agent, &self.session.root);
