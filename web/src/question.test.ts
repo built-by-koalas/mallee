@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { drawable, identity, offer, signs, Steady, STILL, understood } from "./question.ts";
+import { blanks, changeOf, drawable, identity, offer, onlyBlanks, signs, Steady, STILL, understood } from "./question.ts";
 import type { Question } from "./wire.ts";
 
 const asks = (more: Partial<Question> = {}): Question => ({
@@ -20,11 +20,48 @@ test("what may approve a plan gets no yes, as the server has it", () => {
   assert.deepEqual(offer({ ...question, no_plan: "yes" } as unknown as Question), none);
 });
 
+const tall = (change: unknown): Question => ({ ...without("command"), whole: false, change } as unknown as Question);
+const edit = { id: "c1", tool: "Edit", path: "till.ts", old: "a", new: "b", all: false };
+
+test("an edit that isn't whole on its screen gets a yes for this once, only with a change that is known in all its parts", () => {
+  assert.deepEqual(offer(tall(edit)), { choices: [1, 3], words: false });
+  assert.deepEqual(offer(tall({ id: "c1", tool: "Write", path: "till.ts", new: "b", replaces: true })), { choices: [1, 3], words: false });
+  const no = { choices: [3], words: false };
+  for (const wrong of [undefined, null, "c1", { ...edit, id: "" }, { ...edit, id: undefined }, { ...edit, path: 7 }, { ...edit, old: undefined }, { ...edit, all: "no" }, { ...edit, tool: "MultiEdit" },
+    { ...edit, also: "something nobody is shown" }, { ...edit, tool: "Write" }, { id: "c1", tool: "Write", path: "till.ts", new: "b" }]) assert.deepEqual(offer(tall(wrong)), no, JSON.stringify(wrong));
+  assert.deepEqual(offer({ ...tall(edit), command: "npm test" }), no, "a command that isn't whole stands beside it");
+  assert.deepEqual(offer({ ...tall(edit), no_plan: false }), no);
+  const { once: _, ...never } = tall(edit);
+  assert.deepEqual(offer(never), no);
+  const { deny: __, ...unsure } = tall(edit);
+  assert.deepEqual(offer(unsure), { choices: [], words: false });
+  assert.equal(changeOf(tall(edit))?.path, "till.ts");
+  assert.notEqual(identity({}, tall(edit)), identity({}, tall({ ...edit, id: "c2" })));
+});
+
+test("a question that is held takes nothing, not even a no, and is the same one before and after", () => {
+  assert.deepEqual(offer(asks({ held: true })), { choices: [], words: false });
+  assert.deepEqual(offer(asks({ kind: "question", no_plan: true, custom: true, held: true })), { choices: [], words: false });
+  assert.equal(identity({}, asks({ held: true })), identity({}, asks()));
+});
+
+test("each tab and each blank at a line's end is marked, and none is lost", () => {
+  const [tab, space] = [{ blank: "tab" }, { blank: "space" }];
+  assert.deepEqual(blanks("\ta b\tc \\ \n \t\r\nend"), [tab, { text: "a b" }, tab, { text: "c \\" }, space, { text: "\n" }, space, tab, { text: "\r" }, { text: "\n" }, { text: "end" }]);
+  assert.deepEqual(blanks("a b\nc"), [{ text: "a b" }, { text: "\n" }, { text: "c" }]);
+  const change = { id: "c1", tool: "Edit" as const, path: "p", all: false };
+  assert.equal(onlyBlanks({ ...change, old: "\ta\r\n", new: "    a \n" }), true);
+  assert.equal(onlyBlanks({ ...change, old: "\ta", new: "  b" }), false);
+  assert.equal(onlyBlanks({ id: "c1", tool: "Write", path: "p", new: " ", replaces: true }), false);
+});
+
 test("it is the same question before and after it is known to be no plan", () => {
   const is = (q: Question): string => identity({}, q);
   assert.equal(is(asks({ no_plan: false })), is(asks({ no_plan: true })));
   assert.equal(is(asks()), is(asks({ no_plan: true })));
   assert.notEqual(is(asks({ plan: true })), is(asks()));
+  assert.equal(is(asks({ whole: false })), is(asks()));
+  assert.notEqual(is(without("command")), is(asks()), "what it shows is another");
 });
 
 test("a yes is offered only where all of what it allows is known", () => {
@@ -54,7 +91,7 @@ test("the agent's cursor moves in the same question; all else makes it another",
   const at = { target: { pane: "%1", pid: 7, agent: "claude", conv: "c1" } };
   const id = identity(at, asks());
   assert.equal(identity(at, asks({ selected: 2, ticked: [true] })), id);
-  for (const other of [asks({ request: "r2" }), asks({ command: "npm start" }), asks({ whole: false }), without("command")]) assert.notEqual(identity(at, other), id);
+  for (const other of [asks({ request: "r2" }), asks({ command: "npm start" }), without("command")]) assert.notEqual(identity(at, other), id);
   assert.notEqual(identity({ ...at, target: { ...at.target, pid: 8 } }, asks()), id);
   assert.equal(identity({ ...at, target: { ...at.target, conv: "" } }, asks()), id, "it got its name while it asked");
 });

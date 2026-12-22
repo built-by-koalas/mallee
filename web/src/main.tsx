@@ -6,30 +6,13 @@ import { connect, type Connect, type Link, type Status } from "./link.ts";
 import { href, route, threadOf, type Route } from "./route.ts";
 import { read, type Enter, type Entered, type FromServer, type ThreadId } from "./wire.ts";
 import { apply, ask, close, find, refuse, type World } from "./world.ts";
+import { dresses } from "./looks.ts";
+import { drawn } from "./motion.ts";
+import { local, session } from "./store.ts";
 import "./theme.css";
 import "./page.css";
 
 const KEY = "mallee-key";
-
-/** What the browser keeps for this page. It can be blocked: then nothing is remembered, and all else goes on. */
-const store = (area: () => Storage) => ({
-  get(name: string): string | undefined {
-    try {
-      return area().getItem(name) ?? undefined;
-    } catch {
-      return undefined;
-    }
-  },
-  set(name: string, text: string): void {
-    try {
-      area().setItem(name, text);
-    } catch {
-      // (as above)
-    }
-  },
-});
-const local = store(() => localStorage);
-const session = store(() => sessionStorage);
 
 /** The key for the code in the address, which leaves it at once, then the one that was good before: any page can open
  *  this address with a code of its own making, so that one stays until a new one was given. */
@@ -72,14 +55,20 @@ class Page implements Does {
   private readonly link: Link;
   readonly desk = new Desk((method, params, key) => this.link.ask(method, params, key), (now) => (now ? this.shows() : this.draw()), SENT);
   private readonly root: Element;
+  private projects: readonly string[] = [];
   private drawing = false;
+  private went = false;
   private looked = "";
   /** Where a link was just followed from. */
   private left: string | undefined;
 
   constructor(root: Element, connect: Connect) {
     this.root = root;
-    addEventListener("popstate", () => this.show(route(location.pathname)));
+    addEventListener("popstate", () => {
+      // In a narrow window Back takes away the page that had the keyboard, as a link does.
+      if (matchMedia("(max-width: 720px)").matches) this.left = href(this.route);
+      this.show(route(location.pathname));
+    });
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) this.desk.flush();
       else this.look();
@@ -136,9 +125,23 @@ class Page implements Does {
     void this.link.ask("visible", { visible: !document.hidden });
   }
 
+  private places(): void {
+    void this.link.ask("places", {}).then((told) => {
+      if ("error" in told) return;
+      this.projects = told.result.machines.find((m) => m.name === this.world.host)?.projects.map((p) => p.name) ?? [];
+      this.draw();
+    });
+  }
+
   private show(to: Route): void {
+    // Another project only changes the list.
+    if (href(to) !== href(this.route) && (to.at !== "list" || this.route.at !== "list")) this.went = true;
     this.route = to;
-    if (to.at === "new") void this.desk.load(NEW);
+    // (one that was just added is come to like this)
+    if (to.at === "new") {
+      void this.desk.load(NEW);
+      this.places();
+    }
     const id = threadOf(to);
     if (id !== undefined) {
       const thread = find(this.world.threads, id)?.thread ?? id;
@@ -152,7 +155,10 @@ class Page implements Does {
 
   private stands(status: Status): void {
     this.status = status;
-    if (status.at === "up") this.visible();
+    if (status.at === "up") {
+      this.visible();
+      this.places();
+    }
     const thread = this.world.open?.thread ?? threadOf(this.route);
     if (status.at === "up" && thread !== undefined) this.open(thread, false);
     if (status.at === "up" && this.route.at === "new") void this.desk.load(NEW);
@@ -176,7 +182,10 @@ class Page implements Does {
       const thread = line.thread === undefined ? open?.thread : (find(this.world.threads, line.thread)?.thread ?? line.thread);
       if (thread !== undefined) this.desk.failed(thread, line.error, line.key, line.typed);
     }
-    if (open) this.desk.look(open, find(this.world.threads, open.thread)?.state === "failed");
+    if (open) {
+      const row = find(this.world.threads, open.thread);
+      this.desk.look(open, row && row.state === "failed");
+    }
     // Its agent named the conversation: the address follows, without a step of its own for Back.
     if (open && (this.route.at === "thread" || this.route.at === "changes") && line.event === "state" && line.thread === open.thread && this.route.thread !== open.thread) {
       this.route = { ...this.route, thread: open.thread };
@@ -214,14 +223,17 @@ class Page implements Does {
     this.drawing = true;
     setTimeout(() => {
       this.drawing = false;
-      this.shows();
+      const { went } = this;
+      this.went = false;
+      this.shows(went);
     }, 16);
   }
 
-  private shows(): void {
-    const shown: Shown = { world: this.world, status: this.status, route: this.route, now: Date.now() };
+  /** At once. `went`: to another page. */
+  private shows(went = false): void {
+    const shown: Shown = { world: this.world, status: this.status, route: this.route, projects: this.projects, now: Date.now() };
     document.title = titleOf(shown);
-    render(<App {...shown} does={this} />, this.root);
+    drawn(() => render(<App {...shown} does={this} />, this.root), went);
     this.focus();
   }
 }
@@ -239,6 +251,7 @@ async function made(): Promise<Connect | undefined> {
   return sample(kind);
 }
 
+dresses();
 const root = document.getElementById("page");
 if (root) {
   const start = (link: Connect): void => {

@@ -23,6 +23,10 @@ export interface Sent {
   unsure?: true;
   /** Not sent, and mallee has it as that. */
   there?: true;
+  /** "Go on": the time of the turn it goes on from. Nobody wrote these words, so no draft gets them. */
+  from?: string;
+  /** It went by itself as its agent was done: nobody has to be taken to it. */
+  alone?: true;
 }
 
 export interface Box {
@@ -31,8 +35,12 @@ export interface Box {
   queue: readonly Waiting[];
   /** Stop was pressed, and not answered yet. */
   stops?: true | undefined;
-  /** A Stop, here or in the terminal, holds what waits until the person sends something. */
-  holds?: true | undefined;
+  /** Why what waits doesn't go by itself now: a Stop, here or in the terminal, holds it, or it isn't sure that its agent is
+   *  done. The person can still send it. */
+  holds?: string | undefined;
+  /** Words went to an agent that had ended, and the list still says that it did: "Go on from here" would send more behind
+   *  them. The keys of those that surely weren't refused. */
+  goes?: readonly string[] | undefined;
   /** Why something here could not be done. */
   error?: string | undefined;
 }
@@ -106,8 +114,9 @@ const UNREAD = "Mallee can’t read what is kept for this thread now. Nothing wa
 const PAUSE = 500;
 /** Until words with no sign of them are said to have none. */
 const LATE = 4000;
-/** Until one that waits is tried again where its agent was busy after all. */
+/** Until one that waits is tried again where its agent was busy after all, or perhaps isn't done. */
 const BUSY = 5000;
+const UNSURE = 30_000;
 
 const has = (draft: string, text: string): boolean => text !== "" && `\n\n${draft}\n\n`.includes(`\n\n${text}\n\n`);
 
@@ -191,7 +200,7 @@ export class Desk {
   private mine = new Set<ThreadId>([NEW]);
   /** Threads whose first waiting one is tried again later. */
   private pausing = new Set<ThreadId>();
-  private last: { open: Open; failed: boolean } | undefined;
+  private last: { open: Open; failed: boolean | undefined } | undefined;
   private notes: Record<ThreadId, Note[]>;
   private typed: Record<ThreadId, Typed>;
   /** What a window before this one noted, until it is compared with what mallee has. */
@@ -242,7 +251,7 @@ export class Desk {
     // (over a reload, and not compared yet with what mallee has)
     const noted = box.saved === undefined ? (this.prior[this.at(thread)]?.text ?? "") : "";
     const going = [...box.sent.filter((s) => alone && s.at !== "waits" && s.at !== "failed"), ...box.queue].filter((w) => this.out.has("key" in w ? w.key : w.id));
-    const own = [...box.sent.filter((s) => s.at === "waits" || s.at === "failed"), ...box.queue.filter((w) => this.soon.has(w.id)), { text: box.text }];
+    const own = [...box.sent.filter((s) => s.from === undefined && (s.at === "waits" || s.at === "failed")), ...box.queue.filter((w) => this.soon.has(w.id)), { text: box.text }];
     return [
       ...going.map(({ text }) => ({ text, maybe: true, going: true as const })),
       ...(noted.trim() === "" ? [] : [{ text: noted, maybe: true }]),
@@ -449,7 +458,7 @@ export class Desk {
 
   /** The draft: what surely wasn't sent, and nothing else. */
   private unsent(box: Kept): string {
-    return words(...box.sent.filter((s) => s.at === "waits" || s.at === "failed").map((s) => s.text), ...box.queue.filter((w) => this.soon.has(w.id)).map((w) => w.text), box.text);
+    return words(...box.sent.filter((s) => s.from === undefined && (s.at === "waits" || s.at === "failed")).map((s) => s.text), ...box.queue.filter((w) => this.soon.has(w.id)).map((w) => w.text), box.text);
   }
 
   private save(thread: ThreadId, wait: number): void {
@@ -593,12 +602,36 @@ export class Desk {
     return true;
   }
 
+  /** Its agent ended before it was done: these words start it again where it was. */
+  goOn(open: Open): void {
+    const { sent, goes } = this.kept(open.thread);
+    const from = goesFrom(open);
+    if (from !== undefined && mayWrite(open) && sent.length === 0 && !goes?.length) void this.say(open, "Go on from where you stopped.", undefined, from);
+  }
+
+  /** What the person wrote in it that no agent is known to have, for where it can't be sent from any more. `sure`: none of
+   *  it was sent. Else it says so, or the person sends it twice. */
+  unsaid(thread: ThreadId): { text: string; sure: boolean } {
+    const { sent, queue, text, saved } = this.kept(thread);
+    const left = sent.filter((s) => s.from === undefined);
+    // (over a reload, and not compared yet with what mallee has)
+    const noted = saved === undefined ? (this.prior[this.at(thread)]?.text ?? "") : "";
+    return {
+      text: words(noted, ...left.map((s) => s.text), ...queue.map((w) => w.text), text),
+      sure: noted.trim() === "" && left.every((s) => s.at === "waits" || s.at === "failed") && queue.every((w) => w.held === undefined && !this.out.has(w.id)),
+    };
+  }
+
+  private goes(thread: ThreadId, key: string): Pick<Kept, "goes"> {
+    return this.last?.failed && this.at(this.last.open.thread) === this.at(thread) ? { goes: [...(this.kept(thread).goes ?? []), key] } : {};
+  }
+
   /** `old`: the one these words were sent as before, which goes in the same write as they are sent. */
-  private async say(open: Open, text: string, old?: Sent): Promise<void> {
+  private async say(open: Open, text: string, old?: Sent, from = old?.from): Promise<void> {
     const { thread } = open;
-    const sent: Sent = { key: crypto.randomUUID(), text, at: old?.at === "maybe" ? "sending" : "waits", through: lastOf(open), ...(old && { instead: old.key }), ...(old?.at === "maybe" && { unsure: true as const }) };
+    const sent: Sent = { key: crypto.randomUUID(), text, at: old?.at === "maybe" ? "sending" : "waits", through: lastOf(open), ...(old && { instead: old.key }), ...(old?.at === "maybe" && { unsure: true as const }), ...(from !== undefined && { from }) };
     this.note(thread, sent.key, text, sent.unsure);
-    this.set(thread, { sent: [...this.kept(thread).sent, sent] });
+    this.set(thread, { sent: [...this.kept(thread).sent, sent], ...this.goes(thread, sent.key) });
     await this.inLine(thread, () => this.says(open, sent, old));
   }
 
@@ -613,7 +646,7 @@ export class Desk {
     const box = this.kept(thread);
     const draft = this.leavesDraft(thread);
     const done = [...box.done, ...(old ? [old.key] : [])];
-    const told = await this.ask("say", { thread: this.at(thread), text, draft, seen: sent.through, ...(done.length > 0 && { done }), ...(target && { target }), ...(state?.busy && { steer: true as const }), n: ++this.n }, sent.key);
+    const told = await this.ask("say", { thread: this.at(thread), text, draft, seen: sent.through, ...(done.length > 0 && { done }), ...(target && { target }), ...(state?.busy && { steer: true as const }), ...(sent.from !== undefined && { goes_on: sent.from }), n: ++this.n }, sent.key);
     // (refused before it was kept as sent, the draft is still the one before)
     if ("result" in told) this.set(thread, { saved: draft, asked: [], done: this.kept(thread).done.filter((k) => !done.includes(k)) });
     this.settle(thread, sent, told);
@@ -656,11 +689,17 @@ export class Desk {
     this.remember();
   }
 
-  private settle(thread: ThreadId, { key, unsure }: Sent, told: { result: { through: number } } | { error: string; code?: Code }): void {
+  private settle(thread: ThreadId, { key, unsure, from }: Sent, told: { result: { through: number } } | { error: string; code?: Code }): void {
     if ("error" in told) {
       const why = told.code !== "maybe" && { error: told.error };
       if (nothingSent(told.code) && !unsure) {
         this.out.delete(key);
+        if (from !== undefined) {
+          // Said by the button: it goes, and comes back where nobody has gone on from there.
+          this.forget([key]);
+          const { sent, done, goes } = this.kept(thread);
+          return this.set(thread, { sent: sent.filter((s) => s.key !== key), done: [...done, key], error: told.error, ...(told.code !== "went_on" && { goes: goes?.filter((k) => k !== key) }) });
+        }
         return this.mark(key, { at: "failed", ...(told.code !== undefined && !UNKEPT.includes(told.code) && { there: true }), ...why });
       }
       // Nobody knows, or not of the one before. Whether mallee has the words at all it says itself.
@@ -683,7 +722,7 @@ export class Desk {
   private mark(key: string, more: Partial<Sent>): void {
     for (const [thread, box] of this.boxes) {
       if (!box.sent.some((s) => s.key === key)) continue;
-      this.set(thread, { sent: box.sent.map((s) => (s.key === key ? { ...s, ...more } : s)), ...(more.at === "failed" && { done: [...box.done, key] }) });
+      this.set(thread, { sent: box.sent.map((s) => (s.key === key ? { ...s, ...more } : s)), ...(more.at === "failed" && { done: [...box.done, key], goes: box.goes?.filter((k) => k !== key) }) });
       if (more.at === "failed") this.forget([key]); // (its words are the draft's again, and noted with it)
       this.save(thread, 0);
     }
@@ -774,8 +813,8 @@ export class Desk {
     const box = this.kept(thread);
     const [first] = box.queue;
     if (!target || !first || first.held !== undefined || box.taking.includes(first.id) || this.soon.has(first.id) || this.out.has(first.id) || box.sent.some((s) => s.at === "waits" || s.at === "sending" || (s.at === "sent" && !s.late))) return;
-    const sent: Sent = { key: crypto.randomUUID(), text: first.text, at: "sending", through: lastOf(open) };
-    this.set(thread, { worked: false, queue: box.queue.slice(1), sent: [...box.sent, sent] });
+    const sent: Sent = { key: crypto.randomUUID(), text: first.text, at: "sending", through: lastOf(open), ...(!pressed && { alone: true as const }) };
+    this.set(thread, { worked: false, queue: box.queue.slice(1), sent: [...box.sent, sent], ...this.goes(thread, sent.key) });
     this.out.add(sent.key);
     const told = await this.ask("say", { thread: this.at(thread), target, queued: first.id, ...(pressed && { pressed: true as const }) }, sent.key);
     if ("result" in told) {
@@ -785,16 +824,17 @@ export class Desk {
     }
     this.out.delete(sent.key);
     // It is still mallee's: held there with its reason, or waiting as before.
-    const busy = told.code === "busy";
+    const later = told.code === "busy" ? BUSY : told.code === "unsure" ? UNSURE : undefined;
+    const holds = told.code === "held" ? "Stopped: it waits until you send something" : told.code === "unsure" ? told.error : undefined;
     const now = this.kept(thread);
-    this.set(thread, { sent: now.sent.filter((s) => s.key !== sent.key), queue: [{ ...first, ...(!nothingSent(told.code) && { held: told.error, maybe: true as const }) }, ...now.queue.filter((w) => w.id !== first.id)], ...(busy ? { worked: true } : told.code === "held" ? { holds: true } : { error: told.error }) });
+    this.set(thread, { sent: now.sent.filter((s) => s.key !== sent.key), queue: [{ ...first, ...(!nothingSent(told.code) && { held: told.error, maybe: true as const }) }, ...now.queue.filter((w) => w.id !== first.id)], holds, ...(nothingSent(told.code) && { goes: now.goes?.filter((k) => k !== sent.key) }), ...(later !== undefined && { worked: true }), ...(later === undefined && holds === undefined && { error: told.error }) });
     this.save(thread, 0); // (none was saved while it was on its way)
-    if (busy) {
+    if (later !== undefined) {
       this.pausing.add(this.at(thread));
       setTimeout(() => {
         this.pausing.delete(this.at(thread));
         this.looksAgain(thread);
-      }, BUSY);
+      }, later);
       return;
     }
     return this.read(thread);
@@ -869,10 +909,13 @@ export class Desk {
   // --- What the open thread says of it
 
   /** After each change of the open thread: which words have arrived, and whether the next can go. Not by itself after a
-   *  stop, nor where the last turn `failed`: then the person looks first. */
-  look(open: Open, failed = false): void {
+   *  stop, nor where the last turn `failed`: then the person looks first. `failed`: whether the list
+   *  says that its agent ended before it was done. Missing: it isn't in the list now. */
+  look(open: Open, failed?: boolean): void {
     this.last = { open, failed };
     const { thread, state } = open;
+    // (seen in the list, not in the agent at work: that can come and go before the list says anything else)
+    if (failed === false && this.kept(thread).goes) this.set(thread, { goes: undefined });
     if (open.refused) this.mine.delete(this.at(thread));
     if (open.asked || open.refused) return;
     if (this.kept(thread).sent.length > 0) this.arrived(open);
@@ -911,6 +954,9 @@ export class Desk {
     this.save(open.thread, 0);
   }
 }
+
+/** From where "Go on" would go on: the last that was asked, by its time. Missing where that isn't known. */
+export const goesFrom = (open: Open): string | undefined => open.entries?.findLast((e) => e.turn.kind === "asked")?.turn.at || undefined;
 
 /** Whether words can go to it now. */
 export function mayWrite(open: Open): boolean {

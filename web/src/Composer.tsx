@@ -1,5 +1,5 @@
 import type { ComponentChildren, ComponentProps } from "preact";
-import { useLayoutEffect, useRef } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { mayWrite, type Box, type Desk } from "./desk.ts";
 import { Icon, Logo } from "./Marks.tsx";
 import { modeOf } from "./modes.ts";
@@ -37,18 +37,29 @@ export function Field(props: { text: string; label: string; hint: string; rows?:
 }
 
 /** Stop and Send take each other's place: a press meant for the one must not land on the other that has just come. */
-function Fresh({ onPress, ...of }: { onPress: () => void } & Omit<ComponentProps<"button">, "onClick">) {
-  const since = useRef(performance.now());
-  return <button {...of} onClick={() => performance.now() - since.current > 500 && onPress()} />;
+function Fresh({ onPress, since, ...of }: { onPress: () => void; /** when they last did */ since: number } & Omit<ComponentProps<"button">, "onClick">) {
+  return <button {...of} onClick={() => performance.now() - since > 500 && onPress()} />;
 }
 
 export function Composer({ open, box, desk, up, name }: { open: Open; box: Box; desk: Desk; up: boolean; name: string }) {
   const { state, thread } = open;
   const works = state?.busy === true;
+  const turned = useRef({ works, at: -Infinity });
+  if (turned.current.works !== works) turned.current = { works, at: performance.now() };
+  // A second click of the one that sent must not stop what it began: Stop looks at that press alone, for it is wanted at once.
+  const sent = useRef(-Infinity);
   // The button that had the keyboard is gone, or can't be pressed any more: it goes on in the box. A finger's keyboard
   // would only cover the page.
   const dock = useRef<HTMLDivElement>(null);
   const had = useRef<Element | undefined>(undefined);
+  useEffect(() => {
+    // (pressed elsewhere, also on nothing that takes the focus: the person has gone on)
+    const aside = (e: PointerEvent): void => {
+      if (e.target instanceof Node && !dock.current?.contains(e.target)) had.current = undefined;
+    };
+    addEventListener("pointerdown", aside);
+    return () => removeEventListener("pointerdown", aside);
+  }, []);
   useLayoutEffect(() => {
     const e = had.current;
     if (!e || (e.isConnected && !e.matches(":disabled"))) return;
@@ -91,7 +102,7 @@ export function Composer({ open, box, desk, up, name }: { open: Open; box: Box; 
             <li key={w.id}>
               <Icon of="stack" />
               <span class="cut" title={w.text}>{w.text}</span>
-              <span class={w.held === undefined ? "why" : "why bad"}>{w.held ?? (works ? `Goes out when ${name} is done, while this window has the thread open` : w === next ? (box.holds || state?.interrupted ? "Stopped: it waits until you send something" : "Waits for you") : "Waits for the one before")}</span>
+              <span class={w.held === undefined ? "why" : "why bad"}>{w.held ?? (works ? `Goes out when ${name} is done, while this window has the thread open` : w === next ? (box.holds ?? (state?.interrupted ? "Stopped: it waits until you send something" : "Waits for you")) : "Waits for the one before")}</span>
               {w === next && w.held === undefined && !works && <button class="b" disabled={!may || !state?.target} onClick={() => void desk.next(open)}>Send now</button>}
               <button class="tic" aria-label="Take it back into the message box" title="Take it back" onClick={() => void desk.takeBack(thread, w.id)}><Icon of="close" /></button>
             </li>
@@ -105,11 +116,11 @@ export function Composer({ open, box, desk, up, name }: { open: Open; box: Box; 
           {mode && <span class={mode.free === undefined ? "mode" : "mode free"} title={mode.free}>{mode.name}<span class="hidden">{mode.free}</span></span>}
           <span class="hint" role={up ? undefined : "status"}>{says}</span>
           {works && typed && <button class="b" disabled={!up || !state.target} onClick={wait}>Send when done</button>}
-          {works && typed && <button class="b pri" disabled={!may} onClick={send}>Send now</button>}
+          {works && typed && <button class="b pri" disabled={!may} onClick={() => { sent.current = performance.now(); send(); }}>Send now</button>}
           {works ? (
-            <Fresh key="stop" class="b sq stop" disabled={!up || state.stopping || box.stops || !state.target} aria-label={`Stop ${name}`} title={`Stop ${name}`} onPress={() => void desk.stop(open)}><i /></Fresh>
+            <Fresh key="stop" since={sent.current} class="b sq stop" disabled={!up || state.stopping || box.stops || !state.target} aria-label={`Stop ${name}`} title={`Stop ${name}`} onPress={() => void desk.stop(open)}><i /></Fresh>
           ) : (
-            <Fresh key="send" class={typed && may ? "b sq pri" : "b sq"} disabled={!may || !typed} aria-label="Send" title="Send" onPress={send}><Icon of="send" /></Fresh>
+            <Fresh key="send" since={turned.current.at} class={typed && may ? "b sq pri" : "b sq"} disabled={!may || !typed} aria-label="Send" title="Send" onPress={() => { sent.current = performance.now(); send(); }}><Icon of="send" /></Fresh>
           )}
         </div>
       </div>

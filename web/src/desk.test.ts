@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { Desk, type Memory } from "./desk.ts";
+import { Desk, goesFrom, type Memory } from "./desk.ts";
 import { Keeps } from "./keeps.ts";
 import type { Link } from "./link.ts";
 import { read, type Calls, type OpenState, type Waiting } from "./wire.ts";
@@ -53,7 +53,7 @@ const target = { pane: "%1", pid: 1, agent: "claude", conv: "c" };
 const open = (state: Partial<OpenState> = {}, asked: [n: number, text: string][] = []): Open => ({
   thread: "a", by: "a", view: 1, asked: false,
   state: { event: "state", thread: "a", agent: "claude", busy: false, stopping: false, interrupted: false, starting: false, sign_in: false, unconfirmed: false, ...state } as OpenState,
-  entries: asked.map(([n, text]) => ({ id: `${n}`, before: false, turn: read(JSON.stringify({ n, kind: "asked", text })) })),
+  entries: asked.map(([n, text]) => ({ id: `${n}`, before: false, turn: read(JSON.stringify({ n, kind: "asked", text, at: `t${n}` })) })),
 });
 
 const memory = (): Memory => {
@@ -429,7 +429,7 @@ test("what a Stop holds is not tried again by the page, only pressed, or after t
   await pass(20_000);
   desk.look(open({ target }));
   await pass(20_000);
-  assert.deepEqual([mallee.of("say").length, mallee.of("say")[0]?.["pressed"], desk.box("a").holds, desk.box("a").sent.length], [1, undefined, true, 0]);
+  assert.deepEqual([mallee.of("say").length, mallee.of("say")[0]?.["pressed"], desk.box("a").holds, desk.box("a").sent.length], [1, undefined, "Stopped: it waits until you send something", 0]);
   assert.deepEqual(desk.box("a").queue.map((w) => [w.id, w.held]), [["q1", undefined]], "still first, and it can be sent");
   mallee.said = { result: { through: 3 } };
   await desk.next(open({ target, interrupted: true }));
@@ -1300,4 +1300,152 @@ test("typed while what is kept is read, and that is lost on the way: it is read 
   line["kept"] = undefined;
   for (let i = 0; i < 20; i++) await pass(1000);
   assert.equal(mallee.draft, "Typed");
+});
+
+test("where it isn't sure that the agent is done, what waits says so, can be sent, and is tried now and then", async (t) => {
+  const { desk, mallee, pass } = await setup(t, { queue: [{ id: "q1", text: "first" }], said: { error: "It isn't sure.", code: "unsure" } });
+  desk.look(open({ target, busy: true }));
+  desk.look(open({ target }));
+  await pass(20_000);
+  assert.deepEqual([mallee.of("say").length, desk.box("a").holds, desk.box("a").queue[0]?.held, desk.box("a").error], [1, "It isn't sure.", undefined, undefined]);
+  await pass(12_000);
+  assert.equal(mallee.of("say").length, 2);
+  mallee.said = { result: { through: 3 } };
+  await desk.next(open({ target }));
+  assert.deepEqual([mallee.of("say").length, mallee.of("say")[2]?.["pressed"], desk.box("a").holds, desk.box("a").queue.length], [3, true, undefined, 0]);
+});
+
+test("words given back where a thread is gone are called unsent only if that is sure, and stand there once", async (t) => {
+  const { desk, pass } = await setup(t, { queue: [{ id: "q1", text: "Then the prices" }] });
+  assert.deepEqual(desk.unsaid("a"), { text: "Then the prices", sure: true });
+  void desk.takeBack("a", "q1");
+  assert.equal(desk.unsaid("a").text, "Then the prices", "on its way back it is in the box already");
+  await pass(1000);
+  desk.type("a", "");
+  await pass(1000);
+  desk.type("a", "Count the till");
+  desk.send(open());
+  await pass(500);
+  desk.type("a", "And the shelves");
+  await pass(5000);
+  assert.deepEqual(desk.unsaid("a"), { text: "Count the till\n\nAnd the shelves", sure: false }, "sent, and no sign of it");
+});
+
+test("one that waits and may be half typed isn't called unsent", async (t) => {
+  const { desk } = await setup(t, { queue: [{ id: "q1", text: "Then the prices", held: "It may be half typed." }] });
+  assert.deepEqual(desk.unsaid("a"), { text: "Then the prices", sure: false });
+});
+
+const GO = "Go on from where you stopped.";
+const FIRST: [number, string][] = [[2, "Count the till"]];
+test("C21: an agent that ended goes on once: the list may still say that it ended as the words are there", async (t) => {
+  const { desk, mallee, pass } = await setup(t);
+  desk.look(open({}, FIRST), true);
+  desk.goOn(open({}, FIRST));
+  desk.goOn(open({}, FIRST));
+  await pass(1000);
+  desk.look(open({}, [[4, GO]]), true);
+  assert.deepEqual([desk.box("a").sent.length, desk.box("a").goes?.length], [0, 1]);
+  desk.goOn(open({}, FIRST));
+  desk.look(open({ target, busy: true }, [[4, GO]]), true); // at work, and the list still lags
+  desk.look(open({}, [[4, GO]]), true);
+  desk.look(open({}, [[4, GO]])); // not in the list for a moment
+  desk.goOn(open({}, FIRST));
+  await pass(1000);
+  assert.equal(mallee.of("say").length, 1);
+  desk.look(open({}, [[4, GO]]), false);
+  desk.look(open({}, [[4, GO]]), true);
+  desk.goOn(open({}, [[4, GO]]));
+  await pass(1000);
+  assert.equal(mallee.of("say").length, 2, "seen to go on, and ended once more");
+});
+
+test("C21: nor does it go on behind words that were typed; where these surely weren't sent, it can", async (t) => {
+  const { desk, mallee, pass } = await setup(t);
+  desk.look(open({}, FIRST), true);
+  desk.type("a", "Try the other shelf");
+  desk.send(open({}, FIRST));
+  await pass(1000);
+  desk.look(open({}, [[4, "Try the other shelf"]]), true);
+  desk.goOn(open({}, FIRST));
+  await pass(1000);
+  assert.equal(mallee.of("say").length, 1);
+  desk.look(open({}, [[4, "Try the other shelf"]]), false);
+  desk.look(open({}, [[4, "Try the other shelf"]]), true);
+  desk.goOn(open({}, FIRST));
+  await pass(1000);
+  desk.failed("a", "It did not start.");
+  assert.equal(desk.box("a").goes?.length, 0);
+  desk.back("a", desk.box("a").sent[0]?.key ?? "");
+  desk.goOn(open({}, FIRST));
+  await pass(1000);
+  assert.equal(mallee.of("say").length, 3);
+});
+
+test("C22: words that began a thread are given back at once where it is gone", async (t) => {
+  const { desk, pass } = await setup(t);
+  desk.type("a", "Count the till");
+  desk.send(open());
+  await pass(500);
+  assert.deepEqual(desk.unsaid("a"), { text: "Count the till", sure: false });
+});
+
+test("C21: a second message that was refused doesn't bring the button back while the first one went", async (t) => {
+  const { desk, mallee, pass } = await setup(t);
+  desk.look(open({}, FIRST), true);
+  desk.goOn(open({}, FIRST));
+  await pass(1000);
+  desk.look(open({}, [[4, GO]]), true);
+  mallee.said = { error: "It works.", code: "busy" };
+  desk.type("a", "And the lamps");
+  desk.send(open({}, FIRST));
+  await pass(1000);
+  assert.equal(desk.box("a").sent[0]?.at, "failed");
+  desk.back("a", desk.box("a").sent[0]?.key ?? "");
+  desk.goOn(open({}, FIRST));
+  await pass(1000);
+  assert.equal(mallee.of("say").length, 2);
+});
+
+test("Go on names the turn it goes on from, and isn't offered where that isn't known", async (t) => {
+  const { desk, mallee, pass } = await setup(t);
+  const begins = open({}, FIRST);
+  assert.deepEqual([goesFrom(begins), goesFrom(open())], ["t2", undefined]);
+  const bare = open({}, FIRST);
+  for (const e of bare.entries ?? []) e.turn.at = "";
+  assert.equal(goesFrom(bare), undefined);
+  desk.look(bare, true);
+  desk.goOn(bare);
+  await pass(1000);
+  assert.equal(mallee.of("say").length, 0);
+  desk.look(begins, true);
+  desk.goOn(begins);
+  await pass(1000);
+  assert.deepEqual(mallee.of("say").map((s) => [s["text"], s["goes_on"]]), [[GO, "t2"]]);
+});
+
+test("Go on that is refused leaves none of its words behind; the button stays away only where another was quicker", async (t) => {
+  for (const [code, again] of [["busy", 2], ["went_on", 1]] as const) await t.test(code, async (t) => {
+    const { desk, mallee, pass } = await setup(t, { said: { error: "No.", code } });
+    const begins = open({}, FIRST);
+    desk.look(begins, true);
+    desk.type("a", "my own");
+    desk.goOn(begins);
+    await pass(1000);
+    assert.deepEqual([desk.box("a").sent, desk.box("a").text, desk.box("a").error, mallee.draft], [[], "my own", "No.", "my own"]);
+    desk.goOn(begins);
+    await pass(1000);
+    assert.equal(mallee.of("say").length, again);
+  });
+});
+
+test("Go on of which nobody knows, pressed again, names the same turn, and isn't given back as the person's words", async (t) => {
+  const { desk, mallee, pass } = await setup(t, { said: { error: "lost", code: "maybe" } });
+  const begins = open({}, FIRST);
+  desk.goOn(begins);
+  await pass(1000);
+  assert.deepEqual([desk.box("a").sent[0]?.at, desk.unsaid("a").text], ["maybe", ""]);
+  desk.again(begins, desk.box("a").sent[0]?.key ?? "");
+  await pass(1000);
+  assert.deepEqual(mallee.of("say").map((s) => s["goes_on"]), ["t2", "t2"]);
 });

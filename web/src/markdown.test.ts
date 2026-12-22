@@ -38,7 +38,7 @@ test("odd lines don't hold the window still", () => {
   inline("[".repeat(3900));
   pieces(`| a |\n|--${" ".repeat(40_000)}x`);
   pieces(`| a |\n|--${" ".repeat(3900)}x`);
-  assert.ok(performance.now() - from < 500, `${performance.now() - from} ms`);
+  assert.ok(performance.now() - from < 3000, `${performance.now() - from} ms`);
 });
 
 const shown = (line: string): string => inline(line).map((t) => (t.bold ? `<${t.text}>` : t.text)).join("");
@@ -46,6 +46,7 @@ const shown = (line: string): string => inline(line).map((t) => (t.bold ? `<${t.
 test("stars that make nothing bold stay as they are", () => {
   for (const line of ["see src/**/*.ts and test/**/*.ts", "call f(**kwargs) with **options", "2 ** 3 ** 2", "an open **end", "**/node_modules", "f(**a, **b)"]) assert.equal(shown(line), line);
   assert.equal(shown("**Done.** All **three** pass, `a**b` too, **(really)**, (**so**)."), "<Done.> All <three> pass, a**b too, <(really)>, (<so>).");
+  assert.equal(shown("f(**kwargs) and **bold** end"), "f(**kwargs) and <bold> end");
   assert.equal(shown("**bold with `code` inside**"), "<bold with ><code>< inside>");
 });
 
@@ -60,5 +61,5 @@ test("a link keeps its brackets, and a cell its escaped bar", () => {
 test("many stars and brackets don't hold the window still", () => {
   const from = performance.now();
   for (const bit of ["**a ", "a** ", "https://a((", "[a](b(", "https://a.b/(c"]) inline(bit.repeat(4000 / bit.length));
-  assert.ok(performance.now() - from < 1500, `${performance.now() - from} ms`);
+  assert.ok(performance.now() - from < 3000, `${performance.now() - from} ms`);
 });

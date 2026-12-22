@@ -1,0 +1,450 @@
+// The message box, Stop, what waits and a new thread, played in a browser on made-up data. With `npm run dev` running:
+// PW=<path of playwright-core> [AT=http://127.0.0.1:5173] node src/check.mjs [part of a rule's name]
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+
+const pw = createRequire(import.meta.url)(process.env.PW ?? "playwright-core");
+const AT = process.env.AT ?? "http://127.0.0.1:5173";
+const browser = await pw[process.env.BROWSER ?? "chromium"].launch();
+
+async function open(path) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+  page.setDefaultTimeout(6000);
+  page.on("pageerror", (e) => { console.error(e); process.exitCode = 1; });
+  await page.goto(`${AT}${path}`);
+  await box(page).waitFor();
+  // (its agent stands under the box once the thread is open)
+  if (path.startsWith("/t/")) await page.locator(".runs").waitFor();
+  return page;
+}
+const box = (p) => p.getByRole("textbox");
+const stop = (p) => p.getByRole("button", { name: /^Stop/ });
+const send = (p) => p.getByRole("button", { name: "Send", exact: true });
+const said = (p, text) => p.locator(".person", { hasText: text });
+const project = (p) => p.getByLabel("Project").evaluate((e) => e.selectedOptions[0].textContent);
+
+/** A thread whose agent works for some seconds, with words half written. */
+async function working() {
+  const p = await open("/t/window?sample=shop");
+  await box(p).fill("Go");
+  await box(p).press("Enter");
+  await stop(p).waitFor();
+  return p;
+}
+
+const rules = {
+  async "words are said once, and leave the box"() {
+    const p = await open("/t/window?sample=shop");
+    await box(p).fill("Dress it");
+    await box(p).press("Enter");
+    await p.getByText("Done: Dress it").waitFor();
+    assert.equal(await box(p).inputValue(), "");
+    assert.equal(await said(p, "Dress it").count(), 1);
+  },
+  async "a press begun on Stop sends nothing where the turn ends under it, nor does a click right after"() {
+    const p = await working();
+    await box(p).fill("half wri");
+    const at = await stop(p).boundingBox();
+    await p.mouse.move(at.x + 8, at.y + 8);
+    await p.mouse.down();
+    await send(p).waitFor();
+    await p.mouse.up();
+    await p.mouse.click(at.x + 8, at.y + 8);
+    await p.waitForTimeout(200);
+    assert.equal(await box(p).inputValue(), "half wri");
+    assert.equal(await said(p, "half wri").count(), 0);
+    await p.waitForTimeout(500);
+    await p.mouse.click(at.x + 8, at.y + 8);
+    await said(p, "half wri").waitFor();
+  },
+  async "a second click on Send doesn't stop what it began"() {
+    const p = await open("/t/window?sample=shop");
+    await box(p).fill("Go");
+    await p.evaluate(() => {
+      const watch = new MutationObserver(() => {
+        const stop = document.querySelector(".stop");
+        if (!stop) return;
+        watch.disconnect();
+        stop.click();
+      });
+      watch.observe(document.body, { subtree: true, childList: true, attributes: true });
+    });
+    await send(p).click();
+    await p.getByText("Done: Go").waitFor();
+    assert.equal(await p.getByText("You stopped").count(), 0);
+  },
+  async "the keyboard goes on in the message box when its button is gone"() {
+    const p = await open("/t/window?sample=shop");
+    const at = () => p.evaluate(() => document.activeElement.tagName);
+    await box(p).fill("Go");
+    await send(p).focus();
+    await p.keyboard.press("Enter");
+    await stop(p).waitFor();
+    assert.equal(await at(), "TEXTAREA", "after Send");
+    await stop(p).focus();
+    await p.getByText("Done: Go").waitFor();
+    await p.waitForTimeout(100);
+    assert.equal(await at(), "TEXTAREA", "after a turn that ended under Stop");
+    await box(p).fill("Again");
+    await box(p).press("Enter");
+    await stop(p).waitFor();
+    await stop(p).focus();
+    await p.keyboard.press("Enter");
+    await p.getByText("You stopped").waitFor();
+    await p.waitForTimeout(100);
+    assert.equal(await at(), "TEXTAREA", "after Stop, pressed at once");
+    await box(p).fill("Once more");
+    await box(p).press("Enter");
+    await stop(p).waitFor();
+    await box(p).fill("Later");
+    await box(p).press("Alt+Enter");
+    await stop(p).click();
+    await p.getByText(/Stopped: it waits/).waitFor();
+    await p.getByRole("button", { name: "Send now" }).focus();
+    await p.keyboard.press("Enter");
+    await said(p, "Later").waitFor();
+    await stop(p).waitFor();
+    assert.equal(await at(), "TEXTAREA", "after Send now");
+    await stop(p).focus();
+    await said(p, "Later").click();
+    await p.getByText("Done: Later").waitFor();
+    await p.waitForTimeout(100);
+    assert.notEqual(await at(), "TEXTAREA", "a click in the conversation is a wish to be there");
+  },
+  async "its changes looked at, a thread stands where it was left"() {
+    const p = await open("/t/till?sample=shop");
+    const top = () => p.evaluate(() => document.querySelector(".log .scroll").scrollTop);
+    await p.locator(".log .scroll").hover();
+    await p.mouse.wheel(0, -80);
+    await p.waitForTimeout(200);
+    const was = await top();
+    await p.getByRole("link", { name: /^Changes/ }).click();
+    await p.waitForTimeout(200);
+    await p.goBack();
+    await p.locator(".log .scroll").waitFor();
+    await p.waitForTimeout(200);
+    assert.ok(was > 0 && Math.abs(await top() - was) <= 1, `${was}, then ${await top()}`);
+  },
+  async "the Enter that ends a word in Korean, Japanese or Chinese sends nothing"() {
+    const p = await open("/t/window?sample=shop");
+    await box(p).fill("안녕");
+    // (made events: Safari itself, which says it by 229 alone, has to be tried by hand)
+    for (const [isComposing, keyCode] of [[false, 229], [true, 13]]) {
+      await box(p).evaluate((e, [isComposing, keyCode]) => {
+        const key = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, isComposing });
+        Object.defineProperty(key, "keyCode", { value: keyCode });
+        e.dispatchEvent(key);
+      }, [isComposing, keyCode]);
+      await p.waitForTimeout(100);
+      assert.equal(await box(p).inputValue(), "안녕");
+    }
+  },
+  async "what waits can be taken back, and goes once when its agent is done"() {
+    const p = await working();
+    for (const text of ["Then this", "And that"]) {
+      await box(p).fill(text);
+      await box(p).press("Alt+Enter");
+    }
+    await p.getByRole("button", { name: /Take it back/ }).nth(1).click();
+    // (mallee takes it out of what waits first)
+    await p.waitForFunction(() => document.querySelector("textarea").value !== "");
+    assert.equal(await box(p).inputValue(), "And that");
+    await p.getByText("Done: Then this").waitFor();
+    assert.equal(await said(p, "Then this").count(), 1);
+    assert.equal(await p.locator(".queue li").count(), 0);
+  },
+  async "words that weren't typed, or perhaps were, say so and can come back"() {
+    let p = await open("/t/window?sample=deaf");
+    await box(p).fill("Hello");
+    await box(p).press("Enter");
+    await p.getByText(/Not sent. The agent did not start/).waitFor();
+    await p.getByRole("button", { name: "Change it" }).click();
+    await p.waitForTimeout(100);
+    assert.equal(await box(p).inputValue(), "Hello");
+    p = await open("/t/window?sample=unsure");
+    await box(p).fill("Hello");
+    await box(p).press("Enter");
+    await p.getByText(/may or may not have arrived/).waitFor();
+  },
+  async "a new thread begins at a quick Enter, and no project that isn't there is taken for another"() {
+    let p = await open("/new/shop?sample=shop");
+    await p.getByLabel("Agent").waitFor();
+    await box(p).fill("Paint the door");
+    await p.keyboard.press("Enter");
+    await p.waitForURL(/\/t\/new/);
+    await said(p, "Paint the door").waitFor();
+    p = await open("/new/nowhere?sample=shop");
+    await p.getByText(/not in mallee/).waitFor();
+    await box(p).fill("Hello");
+    await p.keyboard.press("Enter");
+    await p.waitForTimeout(1500);
+    assert.match(p.url(), /nowhere/);
+  },
+  async "a start nobody knows of stays in its own project"() {
+    const p = await open("/new/garden?sample=lostStart");
+    await p.getByLabel("Agent").waitFor();
+    await box(p).fill("Weed it");
+    await p.keyboard.press("Enter");
+    await p.getByText(/Nobody knows yet/).waitFor();
+    await p.getByRole("region", { name: "shop" }).getByRole("link", { name: "New thread" }).click();
+    await p.getByRole("heading", { name: "What should we do in shop?" }).waitFor();
+    assert.equal(await project(p), "shop");
+    assert.equal(await p.getByText(/Nobody knows yet/).count(), 0);
+  },
+  async "the list can be hidden, and light or dark chosen, by keys and over a reload"() {
+    const p = await open("/t/window?sample=shop");
+    const at = () => p.evaluate(() => document.activeElement.getAttribute("aria-label"));
+    const ground = () => p.evaluate(() => getComputedStyle(document.body).backgroundColor);
+    await p.emulateMedia({ colorScheme: "dark" });
+    await p.waitForTimeout(100);
+    const dark = await ground();
+    await p.getByRole("button", { name: "Hide the list" }).press("Enter");
+    assert.equal(await at(), "Show the list");
+    await p.reload();
+    await box(p).waitFor();
+    assert.equal(await p.getByRole("navigation").isVisible(), false);
+    await p.getByRole("button", { name: "Show the list" }).press("Enter");
+    assert.equal(await at(), "Hide the list");
+    await p.getByRole("button", { name: "Light or dark" }).press("Enter");
+    const light = await ground();
+    assert.notEqual(light, dark);
+    await p.reload();
+    await box(p).waitFor();
+    assert.equal(await ground(), light);
+    await p.emulateMedia({ colorScheme: "light" });
+    await p.waitForTimeout(100);
+    await p.getByRole("button", { name: "Light or dark" }).press("Enter");
+    assert.equal(await ground(), dark);
+    await p.getByRole("button", { name: "Light or dark" }).press("Enter");
+    await p.emulateMedia({ colorScheme: "dark" });
+    await p.waitForTimeout(100);
+    assert.equal(await ground(), dark, "the computer's own again, so it goes along with it");
+  },
+  async "where a thread is gone, or this page's key, the words written there come back"() {
+    for (const [kind, title, way] of [["goes", "This thread isn’t there any more", "New thread"], ["ends", "Go on in the new page", "Copy"]]) {
+      const p = await open(`/t/window?sample=${kind}`);
+      await box(p).fill("And put it at the top right.");
+      await p.getByRole("heading", { name: title }).waitFor();
+      await p.getByRole("region", { name: "Not sent" }).getByText("And put it at the top right.").waitFor();
+      await p.getByRole("button", { name: "Copy the words" }).waitFor();
+      assert.equal(await p.evaluate(() => document.activeElement.textContent), title, "the keyboard goes on at what came");
+      assert.ok(await p.locator(".sheet, .gone").getByText(way, { exact: true }).isVisible());
+    }
+  },
+  async "an agent that ended goes on at one press, once"() {
+    const p = await open("/t/labels?sample=shop");
+    await p.getByRole("button", { name: "Go on from here" }).dblclick();
+    await p.getByText("Done: Go on from where you stopped.").waitFor();
+    assert.equal(await said(p, "Go on from where you stopped.").count(), 1);
+    assert.equal(await p.getByRole("button", { name: "Go on from here" }).count(), 0);
+  },
+  async "a lost connection says so without moving anything, and not for a blink"() {
+    const p = await open("/t/till?sample=lost");
+    const top = () => p.evaluate(() => document.querySelector(".log").getBoundingClientRect().top);
+    const was = await top();
+    await p.getByText(/^Connection lost at/).waitFor();
+    assert.equal(await top(), was);
+    await p.getByRole("button", { name: "How to start it" }).click();
+    await p.getByText("mallee web").waitFor();
+    await p.getByRole("button", { name: "Try now" }).click();
+    await p.waitForTimeout(200);
+    assert.equal(await p.getByText(/^Connection lost at/).count(), 0);
+    const q = await open("/t/window?sample=goes");
+    await q.getByRole("heading", { name: "This thread isn’t there any more" }).waitFor();
+    assert.equal(await q.locator(".lost").count(), 0);
+  },
+  async "every project shows its threads, and the earlier ones come some at a time"() {
+    const p = await open("/t/window?sample=many");
+    const shop = p.getByRole("region", { name: "shop" });
+    await p.getByRole("region", { name: "garden" }).getByRole("link", { name: /Rake the paths/ }).waitFor();
+    await p.getByRole("region", { name: "bakery" }).getByRole("link", { name: "New thread" }).waitFor();
+    const count = () => shop.getByRole("link", { name: /Count shelf/ }).count();
+    const was = await count();
+    await shop.getByRole("button", { name: /^Earlier/ }).click();
+    assert.ok(await count() <= was + 50, `${was}, then ${await count()}`);
+    await shop.getByRole("button", { name: /^Show 50 more/ }).click();
+    assert.ok(await count() > was + 50);
+    await p.getByRole("button", { name: /Add a folder/ }).click();
+    await p.getByRole("dialog").waitFor();
+    await p.keyboard.press("Escape");
+    await p.waitForTimeout(100);
+    assert.equal(await p.evaluate(() => document.activeElement.innerText.trim()), "Add a folder…");
+  },
+  async "a reply comes evenly, its beginning stays in sight, and the page never jumps"() {
+    const p = await open("/t/window?sample=writes");
+    await box(p).fill("Tell me about the shelves");
+    await box(p).press("Enter");
+    await p.locator("[data-writing]").waitFor();
+    const got = await p.evaluate(async () => {
+      const scroll = document.querySelector(".log .scroll");
+      const asked = [...document.querySelectorAll(".person")].at(-1);
+      const top = scroll.getBoundingClientRect().top;
+      const out = { frames: 0, most: 0, jump: 0, hidden: 0, back: 0 };
+      let words = 0;
+      let at = asked.getBoundingClientRect().top;
+      for (;;) {
+        await new Promise(requestAnimationFrame);
+        const reply = document.querySelector("[data-writing]");
+        if (!reply) break;
+        const now = reply.innerText.split(/\s+/).length;
+        const y = asked.getBoundingClientRect().top;
+        out.frames++;
+        if (words > 0) out.most = Math.max(out.most, now - words); // (what is there at first is shown at once)
+        if (now < words) out.back++;
+        out.jump = Math.max(out.jump, Math.abs(y - at));
+        if (reply.getBoundingClientRect().top < top) out.hidden++;
+        words = now;
+        at = y;
+      }
+      return { ...out, words };
+    });
+    assert.ok(got.words > 390 && got.back === 0 && got.hidden === 0 && got.jump < 60, JSON.stringify(got));
+    assert.ok(got.most <= 16 || got.frames < 150, JSON.stringify(got)); // (a computer that draws seldom draws more at once)
+  },
+  async "somebody who reads further up stays there while a reply comes"() {
+    const p = await open("/t/window?sample=writes");
+    await p.setViewportSize({ width: 1280, height: 420 });
+    await box(p).fill("Tell me");
+    await box(p).press("Enter");
+    await p.locator("[data-writing]").waitFor();
+    await p.waitForTimeout(1500);
+    await p.locator(".log .scroll").hover();
+    await p.mouse.wheel(0, -60);
+    await p.waitForTimeout(300);
+    const top = () => p.evaluate(() => document.querySelector(".log .scroll").scrollTop);
+    const was = await top();
+    await p.waitForTimeout(1500);
+    assert.equal(await top(), was);
+    assert.ok(await p.getByRole("button", { name: /To the latest/ }).isVisible());
+  },
+  async "what the person sends is in sight, also under a reply taller than the window"() {
+    const p = await open("/t/window?sample=writes");
+    await p.setViewportSize({ width: 1280, height: 420 });
+    const seen = (text) => p.evaluate((text) => {
+      const own = [...document.querySelectorAll(".person")].filter((e) => e.textContent.includes(text)).at(-1)?.getBoundingClientRect();
+      const log = document.querySelector(".log .scroll").getBoundingClientRect();
+      return own !== undefined && own.top >= log.top - 1 && own.bottom <= log.bottom + 1;
+    }, text);
+    await box(p).fill("Tell me");
+    await box(p).press("Enter");
+    await p.locator("[data-writing]").waitFor();
+    await p.waitForTimeout(2500);
+    await box(p).fill("And the lamps");
+    await box(p).press("Enter");
+    await said(p, "And the lamps").waitFor();
+    assert.ok(await seen("And the lamps"), "while it is written");
+    const q = await open("/t/window?sample=writes");
+    await q.setViewportSize({ width: 1280, height: 420 });
+    await box(q).fill("Tell me");
+    await box(q).press("Enter");
+    await q.locator("[data-writing]").waitFor();
+    await q.locator("[data-writing]").waitFor({ state: "detached", timeout: 12000 });
+    await box(q).fill("And the lamps");
+    await box(q).press("Enter");
+    await said(q, "And the lamps").waitFor();
+    assert.ok(await q.evaluate(() => {
+      const own = [...document.querySelectorAll(".person")].at(-1).getBoundingClientRect();
+      const log = document.querySelector(".log .scroll").getBoundingClientRect();
+      return own.top >= log.top - 1 && own.bottom <= log.bottom + 1;
+    }), "after it");
+  },
+  async "to the latest stays at the end until somebody scrolls up"() {
+    const p = await open("/t/window?sample=writes");
+    await p.setViewportSize({ width: 1280, height: 420 });
+    await box(p).fill("Tell me");
+    await box(p).press("Enter");
+    await p.locator("[data-writing]").waitFor();
+    const latest = p.getByRole("button", { name: /To the latest/ });
+    await latest.click();
+    const gap = () => p.evaluate(() => { const s = document.querySelector(".log .scroll"); return s.scrollHeight - s.scrollTop - s.clientHeight; });
+    assert.equal(await p.evaluate(() => document.activeElement.className), "scroll", "the button's keyboard");
+    for (let i = 0; i < 8; i++) {
+      await p.waitForTimeout(200);
+      assert.ok(await gap() < 60 && await latest.count() === 0, `${await gap()} from the end`);
+    }
+    await p.locator(".log .scroll").hover();
+    await p.mouse.wheel(0, -120);
+    await latest.waitFor();
+  },
+  async "a question is told where the end of the thread isn't drawn"() {
+    const p = await open("/t/till?sample=asksLate");
+    await p.evaluate(async () => {
+      const s = document.querySelector(".log .scroll");
+      for (let i = 0; i < 12; i++) { s.scrollTop = 0; await new Promise((r) => setTimeout(r, 60)); }
+    });
+    assert.equal(await p.locator(".rest").isVisible(), false);
+    await p.getByRole("status").filter({ hasText: "claude asks you something" }).waitFor({ state: "attached" });
+    await p.getByRole("button", { name: /claude asks you something/ }).press("Enter");
+    await p.locator("#q-title").waitFor();
+    await p.waitForTimeout(200);
+    assert.equal(await p.evaluate(() => document.activeElement.id), "q-title");
+  },
+  async "with reduced motion nothing moves"() {
+    const p = await open("/t/window?sample=writes");
+    await p.emulateMedia({ reducedMotion: "reduce" });
+    await p.evaluate(() => {
+      window.moves = 0;
+      const { animate } = Element.prototype;
+      Element.prototype.animate = function (...a) { window.moves++; return animate.apply(this, a); };
+    });
+    await box(p).fill("Tell me");
+    await box(p).press("Enter");
+    await p.locator("[data-writing]").waitFor();
+    await p.waitForTimeout(800);
+    await p.getByRole("link", { name: /^Inbox/ }).click();
+    await p.waitForTimeout(200);
+    assert.equal(await p.evaluate(() => window.moves + document.getAnimations().filter((a) => a.playState === "running").length), 0);
+  },
+  async "a long thread read back and down again keeps its place, and never draws all of it"() {
+    const p = await open("/t/till?sample=long");
+    await p.locator(".log .scroll").waitFor();
+    // Each step scrolls as a wheel does. What stood in the window must have moved by just that much.
+    const walk = (by, steps) => p.evaluate(async ([by, steps]) => {
+      const scroll = document.querySelector(".log .scroll");
+      const column = scroll.querySelector(".column");
+      const frame = () => new Promise(requestAnimationFrame);
+      let most = 0;
+      const jumps = [];
+      for (let i = 0; i < steps; i++) {
+        const top = scroll.getBoundingClientRect().top;
+        const seen = [...column.children].find((e) => !e.matches(".more, .rest") && e.getBoundingClientRect().bottom > top + 200);
+        const was = seen.getBoundingClientRect().top;
+        const at = scroll.scrollTop;
+        scroll.scrollTop += by;
+        const went = scroll.scrollTop - at;
+        await frame();
+        await frame();
+        await new Promise((done) => setTimeout(done));
+        if (Math.abs(was - went - seen.getBoundingClientRect().top) > 1.5) jumps.push([i, by, went, Math.round(seen.getBoundingClientRect().top - was + went), seen.isConnected, seen.className]);
+        most = Math.max(most, column.children.length);
+        if (went === 0 && !column.querySelector(".more") && by < 0) break;
+      }
+      return { most, jumps, more: column.querySelector(".more") !== null, end: scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight, rest: !column.querySelector(".rest").hidden };
+    }, [by, steps]);
+    const up = await walk(-700, 250);
+    assert.deepEqual([up.jumps.length, up.most <= 320], [0, true], JSON.stringify(up));
+    const down = await walk(700, 80);
+    assert.deepEqual([down.jumps.length, down.most <= 320], [0, true], JSON.stringify(down));
+    await p.getByRole("button", { name: /To the latest/ }).click();
+    await p.waitForTimeout(200);
+    const end = await walk(0, 1);
+    assert.ok(end.end <= 1 && end.rest && end.most <= 130, JSON.stringify(end));
+  },
+};
+
+const only = process.argv[2] ?? "";
+const left = Object.entries(rules).filter(([name]) => name.includes(only));
+// Five at a time: all at once a full computer doesn't even load the pages.
+await Promise.all(Array.from({ length: 5 }, async () => {
+  for (let next = left.shift(); next; next = left.shift()) {
+    const [name, play] = next;
+    try {
+      await play();
+      console.log("ok    ", name);
+    } catch (e) {
+      process.exitCode = 1;
+      console.log("FAILED", name, "\n", e.message);
+    }
+  }
+}));
+await browser.close();

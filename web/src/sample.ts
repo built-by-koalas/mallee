@@ -4,7 +4,7 @@ import { CARDS, said } from "./cards/made-up.ts";
 import type { Calls, Method, OpenState, Places, Question, Row, Told, Turn } from "./wire.ts";
 import { Keeps } from "./keeps.ts";
 
-export const KINDS = ["shop", "deaf", "unsure", "lostStart", "empty", "many", "long", "slow", "lost", "off", "key", "taken", "gone", "quiet", "cards"] as const;
+export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "off", "key", "taken", "gone", "quiet", "cards"] as const;
 export type Kind = (typeof KINDS)[number];
 
 const now = (): number => Math.floor(Date.now() / 1000);
@@ -33,7 +33,7 @@ function shop(): Row[] {
 }
 
 const turn = (n: number, kind: string, text: string, more: Partial<Turn> = {}): Turn => ({
-  n, kind, text, at: "", status: "ok", options: [], from: "", to: "", note: "", output: "", lines: 0, took: 0, ...more,
+  n, kind, text, at: kind === "asked" ? new Date(Date.UTC(2026, 0, 1, 9, n)).toISOString() : "", status: "ok", options: [], from: "", to: "", note: "", output: "", lines: 0, took: 0, ...more,
 });
 
 const PATCH = `@@ -11,7 +11,8 @@
@@ -85,7 +85,7 @@ const agent = (name: string, installed: boolean, models: string[], efforts: stri
 const PLACES: Places = {
   machines: [{
     name: "macbook", state: "ok",
-    projects: [{ id: "p1", name: "shop", worktrees: [{ name: "", branch: "main" }] }, { id: "p2", name: "garden", worktrees: [{ name: "", branch: "main" }] }],
+    projects: [{ id: "p1", name: "shop", worktrees: [{ name: "", branch: "main" }] }, { id: "p2", name: "garden", worktrees: [{ name: "", branch: "main" }] }, { id: "p3", name: "bakery", worktrees: [{ name: "", branch: "main" }] }],
     agents: [agent("claude", true, ["opus", "sonnet"], ["low", "high"]), agent("codex", true, ["gpt-6"], ["low", "medium", "high"]), agent("pi", false, [], [])],
   }],
 };
@@ -118,6 +118,8 @@ class Host {
   private kept = new Map<string, Keeps>();
   private said = new Map<string, Turn[]>();
   private stopped = false;
+  private takes = 0;
+  private writing = "";
   private planned = false;
   private readonly kind: Kind;
   private readonly hears: Hears;
@@ -140,6 +142,24 @@ class Host {
     if (this.kind === "key") return this.hears.status({ at: "key" });
     if (this.kind === "off") return this.hears.status({ at: "lost", since: Date.now() });
     this.after(this.kind === "slow" ? 2500 : 30, () => this.connected());
+    if (this.kind === "ends") this.after(2500, () => this.hears.status({ at: "key", why: "Mallee in the browser was stopped. Your agents go on." }));
+    if (this.kind === "asksLate") {
+      this.after(5000, () => {
+        this.rows = this.rows.map((r) => (r.thread === "till" ? { ...r, state: "asks", asks: "Which bed comes first?" } : r));
+        this.home();
+        this.state();
+      });
+    }
+    if (this.kind === "goes") {
+      this.after(2500, () => {
+        this.up = false;
+        this.hears.status({ at: "lost", since: Date.now() });
+      });
+      this.after(2700, () => {
+        this.rows = this.rows.filter((r) => r.thread !== "window");
+        this.connected();
+      });
+    }
     if (this.kind === "lost") {
       this.after(3000, () => {
         this.up = false;
@@ -190,15 +210,17 @@ class Host {
     const r = this.rows.find((t) => t.thread === this.open);
     if (!r) return;
     const asked = this.asked.get(r.thread);
+    const card = this.kind === "cards" ? CARDS.find((c) => c.thread === r.thread) : undefined;
     const state: OpenState = {
       event: "state", thread: r.thread, ...(r.was !== undefined && { was: r.was }), title: r.title || r.name, machine: r.machine, project: r.project, worktree: r.worktree, cwd: "~/src/shop",
       agent: r.agent, model: r.model, effort: r.effort, mode: r.agent === "claude" ? "auto" : "", busy: r.state === "working", stopping: false, interrupted: this.stopped && r.state !== "working", starting: false,
-      sign_in: false, background: 0, writing: "", doing: r.state === "working" ? r.doing : "", unconfirmed: false,
+      sign_in: false, background: 0, writing: this.open === "window" ? this.writing : "", doing: r.state === "working" ? r.doing : "", unconfirmed: false,
       ...(r.since !== undefined && { since: r.since }),
       ...(r.live && { target: { pane: "%1", pid: 1, agent: r.agent, conv: r.thread } }),
       ...(r.thread === "till" && { files: [{ path: "src/till.ts", added: 38, removed: 9 }, { path: "src/till.test.ts", added: 58, removed: 3 }] }),
       ...(this.kind === "cards" && { target: { pane: "%1", pid: 7, agent: "claude", conv: r.thread, machine: "macbook" } }),
       ...(asked && { asks: asked }),
+      ...(card?.where !== undefined && card.asks.request !== undefined && { answered: { request: card.asks.request, where: card.where } }),
       ...(this.kind !== "cards" && r.state === "asks" && {
         asks: {
           request: "q1", kind: "question", text: "Which bed comes first?", options: ["The long bed", "The round bed"], notes: [], selected: 1, multi: false,
@@ -227,21 +249,37 @@ class Host {
       if (this.open === thread) this.state();
     };
     this.stopped = false;
+    const mine = ++this.takes;
     const n = through + 1 + (Date.now() % 1000);
-    this.after(600, () => {
+    this.after(300, () => {
       add(turn(n, "asked", text));
       be({ state: "working", since: now(), live: true, doing: "Reading" });
     });
+    if (this.kind === "writes") return this.write(add, be, n + 1), { through };
     this.after(3000, () => {
-      if (this.stopped) return;
+      if (this.stopped || mine !== this.takes) return;
       add(turn(n + 1, "said", `Done: ${text}`));
       be({ state: "idle", doing: "" });
     });
     return { through };
   }
 
+  /** A long reply that comes in bursts, as an agent's does. */
+  private write(add: (t: Turn) => void, be: (more: Partial<Row>) => void, n: number): void {
+    const words = Array.from({ length: 420 }, (_, i) => (i % 60 === 59 ? `shelf${i}.\n\n` : `word${i} `));
+    for (let at = 0, ms = 500; at < words.length; at += 21, ms += 260) this.after(ms, () => {
+      this.writing = words.slice(0, at + 21).join("");
+      this.state();
+    });
+    this.after(500 + 260 * 21, () => {
+      this.writing = "";
+      add(turn(n, "said", words.join("")));
+      be({ state: "idle", doing: "" });
+    });
+  }
+
   private turns(thread: string): Turn[] {
-    const first = this.kind === "long" ? long() : thread === "till" ? TILL : thread === "seeds" ? SEEDS : thread === "shed" || thread.startsWith("new") ? [] : words(thread);
+    const first = this.kind === "long" || this.kind === "asksLate" ? long() : thread === "till" ? TILL : thread === "seeds" ? SEEDS : thread === "shed" || thread.startsWith("new") ? [] : words(thread);
     return [...first, ...(this.said.get(thread) ?? [])];
   }
 
@@ -253,6 +291,10 @@ class Host {
     switch (ask.method) {
       case "places":
         return PLACES;
+      case "folders":
+        return { path: "/home/jo/src", folders: ["shop", "garden", "bakery"].map((name) => ({ id: name, name, git: name !== "bakery", project: name !== "bakery" })) };
+      case "add":
+        return { project: PLACES.machines[0]?.projects.find((p) => p.name === ask.params.folder)?.id ?? "p1" };
       case "kept":
         return kept.kept(ask.params.mine);
       case "draft":
@@ -361,6 +403,7 @@ class Host {
       for (const turn of turns) this.hears.line({ event: "turn", turn });
       this.state();
       if (card.then?.ms !== undefined) this.after(card.then.ms, () => this.asks(thread, card.then?.asks));
+      if (card.then?.back !== undefined) this.after((card.then.ms ?? 0) + card.then.back, () => this.asks(thread, card.asks));
       return;
     }
     this.hears.line({ event: "opened", thread });

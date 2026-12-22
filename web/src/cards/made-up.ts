@@ -6,7 +6,10 @@ export interface MadeUp {
   title: string;
   asks: Question;
   /** What stands in its place after so many ms, by itself or `after` an answer. Missing: nothing is asked any more. */
-  then?: { ms?: number; asks?: Question };
+  /** `back`: gone, and after so long the same is asked again. */
+  then?: { ms?: number; asks?: Question; back?: number };
+  /** Where it was answered: told also while it still stands, as by an agent that is slow. */
+  where?: "terminal" | "elsewhere";
   /** What an answer gets. */
   told?: { error: string; code?: "changed" | "maybe" | "answered" };
   /** It gets this id as its answer arrives. */
@@ -29,8 +32,12 @@ const asks = (request: string, text: string, options: string[], more: Partial<Qu
 const leave = (request: string, command: string, more: Partial<Question> = {}): Question =>
   asks(request, "Bash command\nDo you want to proceed?", ["Yes", "Yes, and don’t ask again for npm test", "No"], { kind: "permission", custom: false, command, whole: true, once: 1, deny: 3, ...more });
 
+const { request: __, ...comes } = leave("", "npm test");
+const { command: ___, ...edit } = leave("r30", "", { text: "Edit file\nDo you want to make this edit to till.ts?" });
 const water = leave("r31", "make water");
 const { request: _r, command: _c, ...bare } = water;
+const lines = (word: string, n: number): string => Array.from({ length: n }, (_, i) => `${word} line ${i + 1}`).join("\n");
+const small: Question = { ...edit, request: "r39", whole: false, change: { id: "c4", tool: "Edit", path: "src/till.ts", old: "a", new: "b", all: false } };
 const first = (no_plan: boolean): Question => asks("r23", "Which one first?", ["The till", "The search"], { no_plan });
 const which = asks("r1", "Which file should the bookkeeper get?", ["One table with every order", "One PDF for each month", "Both"], { notes: ["Opens in Excel and Numbers", "Good for printing", "Takes longer to build"] });
 const back = asks("r2", "Should the table include orders that were sent back?", ["Yes, marked as sent back", "No, leave them out"]);
@@ -79,7 +86,22 @@ export const CARDS: MadeUp[] = [
   { thread: "ask-older", title: "A plan of another version", version: "v1", plan: "## The older one", asks: asks("r13", "Would you like to proceed?", ["Yes", "No"], { plan: true, plan_version: "v2", custom: false }) },
   { thread: "ask-perhaps", title: "It may be a plan", asks: first(false), then: { ms: 2500, asks: first(true) } },
   { thread: "ask-perhaps-leave", title: "A permission that may be a plan", asks: leave("r24", "npm test", { no_plan: false }) },
-  { thread: "ask-redrawn", title: "A permission drawn again", asks: water, then: { ms: 2500, asks: { ...bare, whole: false } } },
+  { thread: "ask-row", title: "Two permissions in a row", asks: leave("r25", "npm test"), then: { ms: 2500, asks: leave("r26", "npm publish") } },
+  { thread: "ask-twice", title: "The same permission twice", asks: leave("r27", "npm test"), then: { ms: 2500, asks: leave("r28", "npm test") } },
+  { thread: "ask-comes", title: "A permission that comes late", asks: comes, then: { ms: 2500, asks: leave("r29", "npm test") } },
+  { thread: "ask-edit", title: "An edit taller than its window", asks: { ...edit, whole: false }, then: { ms: 2500, asks: edit } },
+  { thread: "ask-redrawn", title: "A permission drawn again", asks: water, then: { ms: 2500, asks: { ...bare, whole: false }, back: 1500 } },
+  { thread: "ask-blinks", title: "A permission that blinks", asks: leave("r32", "make bread"), then: { ms: 2500, back: 100 } },
+  { thread: "ask-terminal", title: "Answered in the terminal", asks: leave("r33", "make water"), then: { ms: 2500 }, where: "terminal" },
+  { thread: "ask-phone", title: "Answered on a phone", asks: leave("r34", "make water"), then: { ms: 2500 }, where: "elsewhere" },
+  { thread: "ask-tall-edit", title: "A tall edit shown whole", asks: { ...edit, request: "r35", whole: false, change: { id: "c1", tool: "Edit", path: "src/till\u200b.ts", old: "const \u2066total = 0;", new: `const total = 1;\u202e\n${"x".repeat(300)}\n`, all: true } } },
+  { thread: "ask-change-late", title: "An edit whose change comes late", asks: { ...edit, request: "r39", whole: false }, then: { ms: 2500, asks: small } },
+  { thread: "ask-change-early", title: "A change that goes before the answer", asks: small, then: { ms: 2500, asks: { ...edit, request: "r39", whole: false } } },
+  { thread: "ask-change-goes", title: "An edit whose change goes", asks: small, then: { asks: { ...edit, request: "r39", whole: false } } },
+  { thread: "ask-blanks", title: "An edit of blanks only", asks: { ...edit, request: "r40", whole: false, change: { id: "c5", tool: "Edit", path: "src/till.ts", old: "\tadd();\nrun \\", new: "    add();\nrun \\ ", all: false } } },
+  { thread: "ask-taller", title: "A longer edit", asks: { ...edit, request: "r36", whole: false, change: { id: "c2", tool: "Edit", path: "src/till.ts", old: lines("old", 60), new: lines("new", 60), all: false } } },
+  { thread: "ask-anew", title: "A file written anew", asks: { ...edit, request: "r37", whole: false, change: { id: "c3", tool: "Write", path: "src/till.ts", new: "", replaces: true } } },
+  { thread: "ask-held", title: "A permission that is held", asks: { ...leave("r38", "make water"), held: true }, then: { ms: 2500, asks: leave("r38", "make water") } },
   { thread: "ask-changes", title: "A question that changes", asks: which, then: { ms: 2500, asks: back } },
   { thread: "ask-goes", title: "Answered somewhere else", asks: which, then: { ms: 2500 } },
   { thread: "ask-refused", title: "An answer that is refused", asks: which, told: { error: "The question changed or closed. Nothing was sent.", code: "changed" } },

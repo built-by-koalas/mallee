@@ -1,4 +1,4 @@
-// The sidebar's order: koala, the projects, and one project's threads by their day, helpers under who started them.
+// The sidebar's order: koala, then each project with its threads by their day, helpers under who started them.
 import type { Row, RowState, ThreadId } from "./wire.ts";
 
 export interface Node {
@@ -8,20 +8,17 @@ export interface Node {
 
 export interface Project {
   name: string;
-  threads: number;
-  /** What most wants to be seen of its threads. */
-  state: RowState;
+  days: { name: "Today" | "Yesterday" | "Earlier"; threads: Node[] }[];
 }
 
 export interface List {
   /** The one that is current first, then every other that runs, wants something, or has helpers that do. */
   koalas: Node[];
   projects: Project[];
-  days: { name: "Today" | "Yesterday" | "Earlier"; threads: Node[] }[];
 }
 
 /** What wants to be looked at first. */
-export const URGENT: readonly RowState[] = ["asks", "failed", "working", "unread", "idle"];
+const URGENT: readonly RowState[] = ["asks", "failed", "working", "unread", "idle"];
 const most = (states: RowState[]): RowState => URGENT.find((s) => states.includes(s)) ?? "idle";
 
 /** What a row and all under it want. */
@@ -32,7 +29,8 @@ const at = (row: Row): number => (row.state === "working" ? (row.since ?? row.ac
 
 export const nameOf = (row: Row): string => (row.parent && row.name) || row.title || "New thread";
 
-export function list(rows: readonly Row[], project: string | undefined, now: Date): List {
+/** `names`: projects that are known, also without a thread. */
+export function list(rows: readonly Row[], now: Date, names: readonly string[] = []): List {
   const nodes = new Map(rows.map((row): [ThreadId, Node] => [row.thread, { row, subs: [] }]));
   const roots: Node[] = [];
   for (const node of nodes.values()) {
@@ -46,23 +44,26 @@ export function list(rows: readonly Row[], project: string | undefined, now: Dat
   const koalas = roots.filter((n) => n.row.koala);
   const first = koalas.find((n) => n.row.current) ?? koalas[0];
   const own = roots.filter((n) => !n.row.koala);
-  const projects = [...Map.groupBy(own, (n) => n.row.project)]
-    .map(([name, of]): Project => ({ name, threads: of.length, state: most(of.map(wants)) }))
-    .sort((a, b) => a.name.localeCompare(b.name));
-
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() / 1000;
   const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime() / 1000;
-  const dayOf = (n: Node): List["days"][number]["name"] => {
+  const dayOf = (n: Node): Project["days"][number]["name"] => {
     // What wants something is never put away under an earlier day.
     if (wants(n) !== "idle" || at(n.row) >= today) return "Today";
     return at(n.row) >= yesterday ? "Yesterday" : "Earlier";
   };
-  const by = Map.groupBy(own.filter((n) => n.row.project === project), dayOf);
-  const days = (["Today", "Yesterday", "Earlier"] as const).flatMap((name) => {
-    const threads = by.get(name);
-    return threads ? [{ name, threads }] : [];
-  });
-  return { koalas: koalas.filter((n) => n === first || n.row.live || wants(n) !== "idle").sort((a, b) => Number(b === first) - Number(a === first)), projects, days };
+  const its = Map.groupBy(own, (n) => n.row.project);
+  for (const name of names) if (!its.has(name)) its.set(name, []);
+  const projects = [...its]
+    .map(([name, of]): Project => {
+      const by = Map.groupBy(of, dayOf);
+      return { name, days: (["Today", "Yesterday", "Earlier"] as const).flatMap((day) => {
+        const threads = by.get(day);
+        return threads ? [{ name: day, threads }] : [];
+      }) };
+    })
+    // (the one of no project last)
+    .sort((a, b) => Number(a.name === "") - Number(b.name === "") || a.name.localeCompare(b.name));
+  return { koalas: koalas.filter((n) => n === first || n.row.live || wants(n) !== "idle").sort((a, b) => Number(b === first) - Number(a === first)), projects };
 }
 
 export const holds = (node: Node, thread: ThreadId | undefined): boolean =>

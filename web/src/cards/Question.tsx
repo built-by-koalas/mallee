@@ -3,9 +3,11 @@
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "preact/hooks";
 import type { Link } from "../link.ts";
 import { Logo } from "../Marks.tsx";
-import { drawable, mayBePlan, offer, signs, Steady } from "../question.ts";
+import { IN_OUT, move, useOpening } from "../motion.ts";
+import { blanks, changeOf, drawable, mayBePlan, offer, ONLY_BLANKS, onlyBlanks, signs, Steady } from "../question.ts";
 import type { OpenState, Question, ThreadId } from "../wire.ts";
-import { flies, folds, leaves, meets, open, params, pick, reply, settles, Sight, stands, told, touched, write, type Draft, type Note } from "./answer.ts";
+import { answeredAt, flies, folds, leaves, meets, open, params, pick, reply, settles, Sight, stands, told, touched, write, type Draft, type Note } from "./answer.ts";
+import { spoken, title, who } from "./aloud.ts";
 import { planFor } from "./plan.ts";
 import { change, draft, listen, moved, settle } from "./drafts.ts";
 import "./question.css";
@@ -27,6 +29,8 @@ const PLANS = import.meta.env.DEV && new URLSearchParams(location.search).has("p
 const OPENS = 300;
 /** A plan can come after its question: so often it is asked for until it is there. */
 const AGAIN = 2000;
+/** So long the line for a screen reader is empty before the next question comes into it. */
+const EMPTY = 100;
 /** An agent that draws its screen again can be without its question for a moment. */
 const REDRAWN = 500;
 /** So long it is said that a question closed which nobody was at. */
@@ -47,6 +51,7 @@ export function QuestionCard(props: QuestionProps) {
   // The keyboard was in the card: it goes on in the conversation, not at the top of the page.
   const place = useRef<HTMLDivElement>(null);
   const inside = useRef(false);
+  const last = useRef<Opened | undefined>(undefined);
   useLayoutEffect(() => {
     if (question || !inside.current) return;
     inside.current = false;
@@ -67,32 +72,42 @@ export function QuestionCard(props: QuestionProps) {
         }
       }}
     >
-      {question && now && <Card {...props} question={question} now={now} inside={inside} />}
-      {!question && now?.over && <Over key={thread} now={now} close={() => change(thread, () => undefined)} />}
-      <Says text={question && now ? spoken(drawable(question, state.agent), now) : ""} />
+      {question && now && <Card {...props} question={question} now={now} inside={inside} last={last} />}
+      {!question && now?.over && <Over key={thread} now={now} at={answeredAt(now, state)} close={() => change(thread, () => undefined)} />}
+      <Says request={question?.request} text={question && now ? spoken(drawable(question, state.agent), now, state.target !== undefined && question.request !== undefined && !question.held && !mayBePlan(question)) : ""} />
     </div>
   );
 }
 
-/** For a screen reader. Its place is there first: what comes into it later is read out. */
-function Says({ text }: { text: string }) {
+/** For a screen reader. Its place is there first: what comes into it later is read out. The same words again are no change to
+ *  it, so for another question (`request`; one that comes late is none) the line is emptied first. */
+function Says({ request, text }: { request: string | undefined; text: string }) {
   const [said, say] = useState("");
-  useEffect(() => say(text), [text]);
+  const last = useRef(request);
+  useEffect(() => {
+    const another = request !== undefined && last.current !== undefined && request !== last.current;
+    last.current = request ?? last.current;
+    if (!another) return say(text);
+    say("");
+    const timer = setTimeout(() => say(text), EMPTY);
+    return () => clearTimeout(timer);
+  }, [request, text]);
   return <p class="hidden" role="status">{said}</p>;
 }
 
-const who = (q: Question): string => q.asked_by.name || q.asked_by.agent;
+/** The question whose card opened last, kept outside of the card: it can be gone for a moment as its agent draws again. */
+interface Opened { request: string | undefined; words: string; n: number }
+const NOWHERE = { current: null };
 
-function spoken(q: Question, d: Draft): string {
-  if (d.sent !== undefined) return "Answer sent";
-  if (d.flies) return "Sending your answer";
-  return `${d.note?.of === "new" ? "This is a new question. " : ""}${who(q)} asks: ${q.kind === "permission" ? title(q) : q.text}`;
-}
-
-function title(q: Question): string {
-  if (q.plan) return `${who(q)} has a plan. May it start?`;
-  if (q.kind === "permission") return q.command === undefined ? `${who(q)} asks for your permission` : `${who(q)} wants to run a command`;
-  return q.text.split("\n")[0] ?? "";
+/** Opens the card for each question once: not for the same one drawn again, nor where its `request` comes late. */
+function useOpens(card: { current: HTMLElement | null }, last: { current: Opened | undefined }, d: Draft, q: Question): void {
+  const was = last.current;
+  const words = JSON.stringify([q.tab, q.text]);
+  const same = was !== undefined && was.words === words && (was.request === undefined || was.request === d.request);
+  const n = was === undefined ? 0 : same ? was.n : was.n + 1;
+  last.current = { request: d.request, words, n };
+  const opened = useRef(same ? n : undefined);
+  useOpening(opened.current === n ? NOWHERE : card, `${n}`);
 }
 
 /** An agent's text, with a sign for each character that can't be seen. */
@@ -104,10 +119,21 @@ function Exact({ of }: { of: string }) {
   );
 }
 
+/** What an edit takes out or puts in. A line's end that nothing follows can't be seen: it is said. */
+function Part({ name, text }: { name: string; text: string }) {
+  return (
+    <>
+      <p class="q-part">{name}</p>
+      {text === "" ? <p class="q-nothing">Nothing</p>
+        : <pre role="group" tabIndex={0} aria-label={name}><bdo dir="ltr">{blanks(text).map((p) => ("text" in p ? <Exact of={p.text} /> : <span class="q-blank">{p.blank === "tab" ? "→\t" : "·"}</span>))}</bdo>{text.endsWith("\n") && <span class="q-sign">ends with a new line</span>}</pre>}
+    </>
+  );
+}
+
 /** `inside`: the keyboard is in the card, or was as what had it was taken away. */
-function Card({ thread, state, question, ask, up, now: d, inside }: QuestionProps & { question: Question; now: Draft; inside: { current: boolean } }) {
+function Card({ thread, state, question, ask, up, now: d, inside, last }: QuestionProps & { question: Question; now: Draft; inside: { current: boolean }; last: { current: Opened | undefined } }) {
   const q = drawable(question, state.agent);
-  const answered = useRef<HTMLElement>(null);
+  const card = useRef<HTMLElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const send = useRef<HTMLButtonElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -177,8 +203,8 @@ function Card({ thread, state, question, ask, up, now: d, inside }: QuestionProp
   useLayoutEffect(() => {
     born.current = performance.now();
     // Another question in the place of the one before, or the same after an answer that didn't go through: who was in it begins at its beginning.
-    if (inside.current) (heading.current ?? answered.current)?.focus({ preventScroll: true });
-  }, [d.id, d.round, d.sent === undefined]);
+    if (inside.current) (heading.current ?? card.current)?.focus({ preventScroll: true });
+  }, [d.asked, d.round, d.sent === undefined]);
   useEffect(() => steady.moved(performance.now()), [up]);
   useEffect(() => {
     const box = body.current?.closest(".scroll");
@@ -214,16 +240,41 @@ function Card({ thread, state, question, ask, up, now: d, inside }: QuestionProp
     return () => clearTimeout(timer);
   }, [early]);
 
+  useOpens(card, last, d, q);
+  // An answer folds: from the row that was picked to where "You answered" stands. Both are measured within the card.
+  const row = useRef<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    const top = card.current?.getBoundingClientRect().top ?? 0;
+    if (d.flies) {
+      const picked = card.current?.querySelector(".q-option:has(input:checked)");
+      row.current = picked ? picked.getBoundingClientRect().top - top : undefined;
+      return;
+    }
+    const line = card.current?.querySelector(".q-sent");
+    if (line && row.current !== undefined) move(line, { transform: `translateY(${row.current - (line.getBoundingClientRect().top - top)}px)` }, 220, IN_OUT);
+    row.current = undefined;
+  }, [d.flies, d.sent]);
+
   const alter = (to: (was: Draft) => Draft): void => change(thread, (was) => (was?.id === d.id ? to(was) : was));
   const answerable = state.target !== undefined && (q.plan !== true || Boolean(plan));
   const may = open(question, d, answerable);
   const whole = offer(question);
   const none = !answerable || (whole.choices.length === 0 && !whole.words);
-  // Shut for a moment (drawn again), and what had the keyboard with it: it goes back to the choice.
+  // Shut for a moment (drawn again, held), and what had the keyboard with it: it goes back to the choice.
   useLayoutEffect(() => {
     if (none || !inside.current || document.activeElement !== document.body) return;
     (body.current?.querySelector<HTMLElement>("input:checked:enabled") ?? heading.current)?.focus({ preventScroll: true });
   }, [none]);
+  const edit = q.kind === "permission" ? changeOf(question) : undefined;
+  // A change that comes or goes can shut or take away what had the keyboard.
+  useLayoutEffect(() => {
+    const at = document.activeElement;
+    if (inside.current && (at === document.body || at?.matches(":disabled"))) heading.current?.focus({ preventScroll: true });
+  }, [edit?.id]);
+  // "Show the whole…" is gone once it was pressed: the keyboard goes on at what it opened.
+  useLayoutEffect(() => {
+    if (d.opened && inside.current && document.activeElement === document.body) body.current?.querySelector<HTMLElement>(".q-command pre")?.focus({ preventScroll: true });
+  }, [d.opened]);
   const folded = folds(q) && !d.opened;
   const ready = up && reply(question, d, answerable) !== undefined;
 
@@ -243,14 +294,14 @@ function Card({ thread, state, question, ask, up, now: d, inside }: QuestionProp
     void ask("answer", what, key).then((was) => settle(key, (then) => settles(then, key, was, says)));
   };
 
-  if (d.sent !== undefined) return <section class="q" ref={answered} tabIndex={-1} aria-label="Your answer"><p class="q-sent"><span aria-hidden="true">✓</span> You answered: <b><Exact of={d.sent} /></b></p></section>;
+  if (d.sent !== undefined) return <section class="q" ref={card} tabIndex={-1} aria-label="Your answer"><p class="q-sent"><span aria-hidden="true">✓</span> You answered: <b><Exact of={d.sent} /></b></p></section>;
 
   const [, ...more] = q.text.split("\n");
   const under = q.kind === "permission" || q.plan ? q.text : more.join("\n").trim();
   const kind = q.multi ? "checkbox" : "radio";
   const mark = (n: number, on: boolean) => (q.multi ? <span class="q-tick" aria-hidden="true">{on ? "✓" : ""}</span> : <span class="q-num" aria-hidden="true">{n}</span>);
   return (
-    <section class="q" aria-labelledby="q-title">
+    <section class="q" ref={card} aria-labelledby="q-title">
       {d.note && <Noted note={d.note} agent={who(q)} text={d.text} />}
       <div
         onClickCapture={(e) => {
@@ -273,6 +324,20 @@ function Card({ thread, state, question, ask, up, now: d, inside }: QuestionProp
             <div class={folded ? "q-command q-folded" : "q-command"}>
               <pre role="group" tabIndex={0} aria-label="The command"><bdo dir="ltr"><Exact of={q.command} /></bdo></pre>
               {folded && <button type="button" onClick={() => alter((was) => ({ ...was, opened: true }))}>Show the whole command</button>}
+            </div>
+          )}
+          {edit && (
+            <div class={folded ? "q-command q-change q-folded" : "q-command q-change"}>
+              <p class="q-file"><bdo dir="ltr"><Exact of={edit.path} /></bdo></p>
+              {edit.tool === "Edit" ? (
+                <>
+                  {onlyBlanks(edit) && <p class="q-part q-only">{ONLY_BLANKS}</p>}
+                  {edit.all && <p class="q-part">In every place of the file that reads so</p>}
+                  <Part name="Takes out" text={edit.old} />
+                  <Part name="Puts in" text={edit.new} />
+                </>
+              ) : <Part name={edit.replaces ? "Writes the whole file anew. All that is in it now goes. It will read" : "Writes a new file. It will read"} text={edit.new} />}
+              {folded && <button type="button" onClick={() => alter((was) => ({ ...was, opened: true }))}>Show the whole change</button>}
             </div>
           )}
           <fieldset class="q-options" aria-labelledby="q-title">
@@ -304,11 +369,12 @@ function Card({ thread, state, question, ask, up, now: d, inside }: QuestionProp
             )}
           </fieldset>
         </div>
-        {none ? <Elsewhere agent={who(q)} why={q.request === undefined ? "drawn" : mayBePlan(q) ? "unsure" : q.plan ? (version !== undefined && read?.version !== version ? "reading" : "plan") : undefined} /> : (
+        {none ? <Elsewhere agent={who(q)} why={q.request === undefined ? "drawn" : q.held ? "held" : mayBePlan(q) ? "unsure" : q.plan ? (version !== undefined && read?.version !== version ? "reading" : "plan") : undefined} /> : (
           <>
-            {folded ? <p class="q-why">Read all of the command first. {q.deny !== undefined ? "Until then you can only say no." : ""}</p>
-              : mayBePlan(q) ? <p class="q-why">This may approve a plan, so here you can only say no. That can change within a few seconds. If it stays so, answer this in its own terminal.</p>
-              : q.kind === "permission" && q.whole !== true && <p class="q-why">mallee can’t show all that this would run, so here you can only say no. To allow it, answer in mallee in the terminal.</p>}
+            {folded ? <p class="q-why">Read all of the {edit ? "change" : "command"} first. {q.deny !== undefined ? "Until then you can only say no." : ""}</p>
+              : mayBePlan(q) ? <p class="q-why">This may approve a plan, so here you can only say no. That can change within a few seconds. If it stays so, open this thread in mallee in the terminal.</p>
+              : edit && q.whole !== true && whole.choices.length > 1 ? <p class="q-why">Here you can allow this one edit, or say no. For another choice, open this thread in mallee in the terminal.</p>
+              : q.kind === "permission" && q.whole !== true && <p class="q-why">mallee can’t show all of this request here, so you can only say no. To allow it, open this thread in mallee in the terminal.</p>}
             <div class="q-send">
               <button
                 type="button" ref={send} aria-disabled={!ready} aria-describedby="q-hint"
@@ -343,16 +409,18 @@ function Noted({ note, agent, text }: { note: Note; agent: string; text: string 
     note.of === "new" ? `This is a new question. The one before is gone, and nothing was sent.${text.trim() === "" ? "" : " What you wrote is still in the last line, but not picked."}`
     : note.of === "maybe" ? `The connection was lost on the way. Nobody knows whether ${answer.toLowerCase()} arrived. Look at the conversation before you answer again.`
     : note.of === "answered" ? note.error
+    : note.of === "taken" ? "What can be shown of this change is different now, so your choice was taken back. Read it before you choose again."
     : note.of === "still" ? `Your answer was given to ${agent}, but it still asks this, or asks it again. Read it before you answer again.`
     : note.sure ? `${answer} was not sent. ${note.error}${note.before ? "" : " Read the question as it stands now, then press Send again."}` : `${answer} may have arrived. ${note.error} Look in the thread before you answer again.`;
-  return <p class="q-noted" role={note.of === "failed" || note.of === "maybe" || note.of === "answered" ? "alert" : undefined}><span class="glyph asks" aria-hidden="true">◆</span><span><Exact of={says} /></span></p>;
+  return <p class="q-noted" role={note.of === "failed" || note.of === "maybe" || note.of === "answered" || note.of === "taken" ? "alert" : undefined}><span class="glyph asks" aria-hidden="true">◆</span><span><Exact of={says} /></span></p>;
 }
 
-function Elsewhere({ agent, why }: { agent: string; why: "drawn" | "unsure" | "plan" | "reading" | undefined }) {
+function Elsewhere({ agent, why }: { agent: string; why: "drawn" | "held" | "unsure" | "plan" | "reading" | undefined }) {
   if (why === "reading") return <p class="q-why">Reading the plan…</p>;
+  if (why === "held") return <p class="q-why">One like this was answered already, and <Exact of={agent} /> hasn’t shown yet that it took the answer. Until then nothing can be sent from here. If it stays so, open this thread in mallee in the terminal.</p>;
   return (
     <div class="q-why">
-      <p>{why === "unsure" ? <>This may approve a plan, so it can’t be answered here yet. That can change within a few seconds. If it stays so, answer this in its own terminal.</> : <>{why === "drawn" ? "This can’t be answered here yet. That can change within a few seconds. If it stays so, it" : why === "plan" ? "Its plan can’t be shown here, so this" : "This"} can only be answered in <Exact of={agent} />’s own window.</>}</p>
+      <p>{why === "unsure" ? <>This may approve a plan, so it can’t be answered here yet. That can change within a few seconds. If it stays so, open this thread in mallee in the terminal.</> : <>{why === "drawn" ? "This can’t be answered here yet. That can change within a few seconds. If it stays so, it" : why === "plan" ? "Its plan can’t be shown here, so this" : "This"} can only be answered in <Exact of={agent} />’s own window.</>}</p>
       <details>
         <summary>How to get there</summary>
         <p>Open a terminal and run <code>mallee</code>. Choose this thread in its list, then “Answer in Terminal”.</p>
@@ -362,7 +430,7 @@ function Elsewhere({ agent, why }: { agent: string; why: "drawn" | "unsure" | "p
 }
 
 /** The question went away, without an answer from here. */
-function Over({ now: d, close }: { now: Draft; close: () => void }) {
+function Over({ now: d, at, close }: { now: Draft; at: "terminal" | "elsewhere" | undefined; close: () => void }) {
   const [there, show] = useState(false);
   const stays = touched(d) || d.flies !== undefined;
   useEffect(() => {
@@ -391,6 +459,8 @@ function Over({ now: d, close }: { now: Draft; close: () => void }) {
     : d.note?.of === "failed" ? `${d.note.sure ? "Your answer was not sent." : "Your answer may have arrived."} ${d.note.error}`
     : d.went === "maybe" ? "Nobody knows whether your answer arrived, but the question is closed now."
     : d.went === "given" ? "This question has closed."
+    : at === "terminal" ? "This was answered in the terminal. Nothing was sent from here."
+    : at === "elsewhere" ? "This was answered somewhere else, such as another window or a phone. Nothing was sent from here."
     : "This question has closed: it was answered somewhere else, or taken back. Nothing was sent from here.";
   return (
     <div role="status">

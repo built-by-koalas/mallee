@@ -1,69 +1,95 @@
-import { useRef, useState } from "preact/hooks";
-import { holds, list, nameOf, URGENT, wants, type Node } from "./list.ts";
-import { Glyph, Icon, Koala } from "./Marks.tsx";
+import { useState } from "preact/hooks";
+import { holds, list, nameOf, wants, type Node, type Project } from "./list.ts";
+import { turnList, turnTheme } from "./looks.ts";
+import { Glyph, Icon, Koala, Logo } from "./Marks.tsx";
 import { Rows } from "./pieces/Empty.tsx";
 import { Go } from "./Go.tsx";
 import type { Route } from "./route.ts";
 import type { Row, ThreadId } from "./wire.ts";
 
-export function Sidebar(props: { threads: readonly Row[] | undefined; project: string | undefined; open: ThreadId | undefined; host: string | undefined; now: Date; at: Route["at"] }) {
-  const { threads, open, host, now, at } = props;
-  // Where nothing says which one, as in the koala's thread, the list stays at the one it had.
-  const was = useRef(props.project);
-  if (props.project !== undefined && props.project !== "") was.current = props.project;
-  if (!threads) return <nav class="side" aria-label="Threads"><Rows count={8} label="Reading your threads" /></nav>;
-  const waits = threads.filter((t) => t.state === "asks").length;
-  const all = list(threads, was.current, now);
-  // Nothing chosen yet: the project that most wants to be looked at has its threads shown.
-  const project = all.projects.some((p) => p.name === was.current) ? was.current : all.projects.toSorted((a, b) => URGENT.indexOf(a.state) - URGENT.indexOf(b.state) || b.threads - a.threads)[0]?.name;
-  const shown = project === was.current ? all : list(threads, project, now);
+/** So many of the earlier threads are drawn at first, and with each press more. */
+const SOME = 50;
+
+export function Sidebar(props: { threads: readonly Row[] | undefined; projects: readonly string[]; open: ThreadId | undefined; host: string | undefined; now: Date; route: Route; onAdd: () => void }) {
+  const { threads, open, host, now, route } = props;
+  const waits = threads?.filter((t) => t.state === "asks").length ?? 0;
+  const all = threads && list(threads, now, props.projects);
   return (
     <nav class="side" aria-label="Threads">
-      <div class="part">
-        <Go class="row" to={{ at: "inbox" }} current={at === "inbox" && "page"}>
-          <Icon of="inbox" /><span class="name">Inbox</span>
-          {waits > 0 && <span class="count">{waits}</span>}
-          <Glyph state={waits > 0 ? "asks" : "idle"} />
-        </Go>
-        {all.koalas.map((n) => <ThreadRow key={n.row.thread} node={n} open={open} host={host} depth={0} koala />)}
+      <div class="head">
+        <b class="name">mallee</b>
+        <button type="button" class="tic hide" aria-label="Hide the list" title="Hide the list" onClick={turnList}><Icon of="sidebar" /></button>
       </div>
-      {all.projects.length > 0 && (
-        <>
-          <h2>Projects</h2>
-          <ul>
-            {all.projects.map((p) => (
-              <li key={p.name}>
-                <Go class="row" to={{ at: "list", project: p.name }} current={p.name === project && "true"}>
-                  <Icon of="folder" />
-                  <span class="name">{p.name || "Other folders"} <span class="count">{p.threads}</span></span>
-                  <Glyph state={p.state} />
-                </Go>
-              </li>
-            ))}
-          </ul>
-          <h2>Threads</h2>
-          {shown.days.map((day) => {
-            const rows = <ul>{day.threads.map((n) => <li key={n.row.thread}><ThreadRow node={n} open={open} host={host} depth={0} /></li>)}</ul>;
-            return day.name === "Earlier" ? (
-              <details key={day.name} open={day.threads.some((n) => holds(n, open)) || shown.days.length === 1}>
-                <summary class="row"><span class="name">Earlier</span><Icon of="right" /></summary>
-                {rows}
-              </details>
-            ) : (
-              <section key={day.name}><h3>{day.name}</h3>{rows}</section>
-            );
-          })}
-          <Go class="row thread" to={{ at: "new", ...(project !== undefined && { project }) }} current={at === "new" && "page"}><Icon of="plus" /><span class="name">New thread</span></Go>
-        </>
-      )}
+      <div class="list">
+        {!all && <Rows count={8} label="Reading your threads" />}
+        {all && threads && threads.length > 0 && (
+          <div class="part">
+            <Go class="row" to={{ at: "inbox" }} current={route.at === "inbox" && "page"}>
+              <Icon of="inbox" /><span class="name">Inbox</span>
+              {waits > 0 && <><span class="count">{waits}</span><Glyph state="asks" /></>}
+            </Go>
+            {all.koalas.map((n) => <ThreadRow key={n.row.thread} node={n} open={open} host={host} depth={0} koala />)}
+          </div>
+        )}
+        {all && (
+          <>
+            <h2>Projects</h2>
+            {all.projects.map((p) => <Its key={p.name} project={p} open={open} host={host} anew={route.at === "new" && route.project === p.name} />)}
+            <button type="button" class="row quiet" aria-haspopup="dialog" onClick={props.onAdd}><Icon of="plus" /><span class="name">Add a folder…</span></button>
+          </>
+        )}
+      </div>
+      <div class="foot">
+        <button type="button" class="tic" aria-label="Light or dark" title="Light or dark" onClick={turnTheme}><Icon of="sun" /></button>
+      </div>
     </nav>
   );
 }
+
+function Its({ project, open, host, anew }: { project: Project; open: ThreadId | undefined; host: string | undefined; anew: boolean }) {
+  const name = project.name || "Other folders";
+  return (
+    <section aria-label={name}>
+      <div class="row folder"><Icon of="folder" /><h3 class="name" title={name}>{name}</h3></div>
+      {project.days.map((day) => (
+        day.name === "Earlier" ? <Earlier key={day.name} threads={day.threads} open={open} host={host} /> : (
+          <div key={day.name}>
+            <h4>{day.name}</h4>
+            <ul>{day.threads.map((n) => <li key={n.row.thread}><ThreadRow node={n} open={open} host={host} depth={0} /></li>)}</ul>
+          </div>
+        )
+      ))}
+      {project.name !== "" && <Go class="row thread new" to={{ at: "new", project: project.name }} current={anew && "page"}><Icon of="plus" /><span class="name">New thread</span></Go>}
+    </section>
+  );
+}
+
+/** Folded, unless the open thread is one of them. */
+function Earlier({ threads, open, host }: { threads: Node[]; open: ThreadId | undefined; host: string | undefined }) {
+  const [unfolded, unfold] = useState<boolean>();
+  const [some, setSome] = useState(SOME);
+  const its = open === undefined ? -1 : threads.findIndex((n) => holds(n, open));
+  const shown = unfolded ?? its >= 0;
+  const to = Math.max(some, its + 1);
+  return (
+    <>
+      <button type="button" class="row earlier" aria-expanded={shown} onClick={() => unfold(!shown)}>
+        <span class="name">Earlier</span><span class="count">{threads.length}</span><Icon of="right" />
+      </button>
+      {shown && <ul>{threads.slice(0, to).map((n) => <li key={n.row.thread}><ThreadRow node={n} open={open} host={host} depth={0} /></li>)}</ul>}
+      {shown && to < threads.length && <button type="button" class="row earlier" onClick={() => setSome(to + SOME)}><span class="name">Show {Math.min(SOME, threads.length - to)} more</span></button>}
+    </>
+  );
+}
+
+/** Where a thread's agent works, as New thread says it. */
+export const placeOf = (row: Row): string => (row.worktree === "" ? `In ${row.project} itself` : `Own copy of ${row.project}`);
 
 function ThreadRow({ node, open, host, depth, koala = false }: { node: Node; open: ThreadId | undefined; host: string | undefined; depth: number; koala?: boolean }) {
   const [folded, fold] = useState(false);
   const { row, subs } = node;
   const name = koala ? "koala" : nameOf(row);
+  const glyph = <Glyph state={folded ? wants(node) : row.state} />;
   return (
     <>
       <div class="line" style={{ paddingLeft: `${depth * 16}px` }}>
@@ -73,10 +99,13 @@ function ThreadRow({ node, open, host, depth, koala = false }: { node: Node; ope
           </button>
         )}
         <Go class={`row thread ${row.state}`} to={{ at: "thread", thread: row.thread }} current={row.thread === open && "page"}>
-          {koala && <Koala thinks={row.state === "working"} />}
-          <span class="name" title={name}>{name}{koala && row.project !== "" && <span class="count"> {row.project}</span>}</span>
+          {koala ? <Koala thinks={row.state === "working"} /> : <><Logo agent={row.agent} />{glyph}</>}
+          <span class="name" title={name}>
+            {name}{koala && row.project !== "" && <span class="count"> {row.project}</span>}
+            {row.thread === open && !koala && row.parent === undefined && row.project !== "" && <small title={row.worktree || undefined}>{placeOf(row)}</small>}
+          </span>
           {host !== undefined && row.machine !== host && <span class="count">{row.machine}</span>}
-          <Glyph state={folded ? wants(node) : row.state} />
+          {koala && glyph}
         </Go>
       </div>
       {subs.length > 0 && !folded && (

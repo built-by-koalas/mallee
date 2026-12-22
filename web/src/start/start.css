@@ -29,7 +29,7 @@
   min-width: 0;
 }
 
-/* 34 px pixel koala from the approved sprite strip already bundled in web/dist (dark above light, 50 ms frames). */
+/* 34 px pixel koala from the approved sprite strip already bundled in web/dist (dark above light, 90 frames × 50 ms = 4.5 s, then 13.5 s rest). */
 .ws-koala {
   display: block;
   width: 34px;
@@ -37,15 +37,22 @@
   flex: none;
   background: url("../../../desktop/icons/koala-small-idle.png") 0 0 / auto 68px;
   image-rendering: pixelated;
-  animation: ws-idle 4.5s steps(90) infinite;
+  animation: ws-idle 18s infinite;
 }
 
 @keyframes ws-idle {
-  to { background-position-x: -3060px; }
+  0% {
+    background-position-x: 0;
+    animation-timing-function: steps(90, end);
+  }
+  25%,
+  100% {
+    background-position-x: -3060px;
+  }
 }
 
-@media (prefers-color-scheme: light) {
-  .ws-koala { background-position-y: -34px; }
+[data-theme="light"] .ws-koala {
+  background-position-y: -34px;
 }
 
 .ws-col h2 {

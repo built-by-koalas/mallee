@@ -33,9 +33,18 @@ function bolds(line: string): Set<number> {
   });
   const last = all.findLastIndex((m) => m.ends);
   const out = new Set<number>();
-  all.forEach((m, i) => (out.size % 2 === 1 ? m.ends : m.begins && i < last) && out.add(m.at));
+  let open: number | undefined;
+  all.forEach((m, i) => {
+    if (open !== undefined && m.ends) open = undefined;
+    else if (m.begins && i < last) {
+      // (one that begins inside another: the first was none)
+      if (open !== undefined) out.delete(open);
+      open = m.at;
+    } else return;
+    out.add(m.at);
+  });
   // (one that is still open at the end was none)
-  if (out.size % 2 === 1) out.delete([...out].at(-1) ?? -1);
+  if (open !== undefined) out.delete(open);
   return out;
 }
 

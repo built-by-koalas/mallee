@@ -1,12 +1,13 @@
 import type { ComponentChildren } from "preact";
 import { memo } from "preact/compat";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { Koala, Logo } from "./Marks.tsx";
+import { Icon, Koala, Logo } from "./Marks.tsx";
 import { Markdown } from "./Markdown.tsx";
+import { follow, shiftOf, usePaced } from "./motion.ts";
 import { Diff, Terminal } from "./pieces/Cards.tsx";
 import { Empty, Rows } from "./pieces/Empty.tsx";
 import type { Desk, Sent } from "./desk.ts";
-import { mayWrite } from "./desk.ts";
+import { goesFrom, mayWrite } from "./desk.ts";
 import { Answered } from "./cards/Answered.tsx";
 import { Plan } from "./cards/Plan.tsx";
 import { QuestionCard } from "./cards/Question.tsx";
@@ -17,11 +18,13 @@ import type { Open } from "./world.ts";
 
 /** How many blocks are drawn at first, and how many more each time the top comes near. */
 const PAGE = 60;
+/** As many are drawn at most, around what is read: a long thread read back to its beginning stays light. */
+const MOST = 4 * PAGE;
 
-export function Thread({ open, koala, now, ask, up, desk }: { open: Open; koala: boolean; now: number; ask: Link["ask"]; up: boolean; desk: Desk }) {
+export function Thread({ open, koala, now, ask, up, desk, failed }: { open: Open; koala: boolean; now: number; ask: Link["ask"]; up: boolean; desk: Desk; /** its agent ended before it was done */ failed: boolean }) {
   const { entries, state } = open;
   const told = useMemo(() => blocks(entries ?? []), [entries]);
-  const { sent } = desk.box(open.thread);
+  const { sent, goes } = desk.box(open.thread);
   // What is asked now stands in its card, not twice.
   const all = state?.asks && told.at(-1)?.kind === "question" && !told.at(-1)?.turns[0]?.answer ? told.slice(0, -1) : told;
   const going = sent.map((s) => <Going key={s.key} sent={s} open={open} up={up} desk={desk} />);
@@ -33,16 +36,25 @@ export function Thread({ open, koala, now, ask, up, desk }: { open: Open; koala:
   const last = all.at(-1);
   const folder = state?.cwd ?? "";
   return (
-    <Log all={all} draw={(b) => <BlockView key={b.id} block={b} folder={folder} live={b === last && state?.busy === true} agent={state?.agent ?? ""} />}>
+    <Log view={open.view} all={all} own={sent.findLast((s) => !s.alone)?.key} asks={state?.asks && !open.asked && !open.refused ? state.agent : undefined} draw={(b) => <BlockView key={b.id} block={b} folder={folder} live={b === last && state?.busy === true} agent={state?.agent ?? ""} />}>
       {all.length === 0 && sent.length === 0 && state?.pending === undefined && <Nothing kept={state?.transcript !== false} />}
       {going}
       {sent.length === 0 && state?.pending !== undefined && <Person text={state.pending} note={state.unconfirmed ? "Sent, but no sign of it yet" : "Sending…"} />}
-      {state?.writing && <Markdown text={state.writing} />}
+      {state?.writing && <Writing text={state.writing} />}
       {state && !open.asked && !open.refused && <QuestionCard thread={open.thread} state={state} question={state.asks} ask={ask} up={up} />}
       {state && <Now open={open} koala={koala} now={now} live={up && !open.refused} />}
+      {failed && state?.busy === false && !open.refused && (
+        <div class="ending">
+          <p><b><span class="failed" aria-hidden="true">✕</span> {state.agent} ended before it was done</b></p>
+          <p>The files it changed are kept.</p>
+          {sent.length === 0 && !goes?.length && state.pending === undefined && goesFrom(open) !== undefined && <button class="b pri" disabled={!up || !mayWrite(open)} onClick={() => desk.goOn(open)}>Go on from here</button>}
+        </div>
+      )}
     </Log>
   );
 }
+
+const Writing = ({ text }: { text: string }) => <div data-writing><Markdown text={usePaced(text)} /></div>;
 
 const Nothing = ({ kept }: { kept: boolean }) =>
   kept ? <Empty title="Nothing said yet" /> : <Empty title="This conversation is on another machine">Open it there to read it. This window shows only what its agent does.</Empty>;
@@ -73,55 +85,115 @@ function Now({ open, koala, now, live }: { open: Open; koala: boolean; now: numb
   );
 }
 
+/** Where the reader of a thread was. Only of the last one: another view of it begins at its end. */
+let left: { view: number; first: number; top: number; follows: boolean } | undefined;
+
 /** The conversation, at its end as long as nobody scrolls away from it. The earlier part is drawn as it is come to. */
-function Log({ all, draw, children }: { all: Block[]; draw: (block: Block) => ComponentChildren; children: ComponentChildren }) {
+function Log({ view, all, own, asks, draw, children }: {
+  view: number;
+  all: Block[];
+  /** The words that the person sent last, as long as they are on their way. */
+  own: string | undefined;
+  /** The agent that asks something now. */
+  asks: string | undefined;
+  draw: (block: Block) => ComponentChildren;
+  children: ComponentChildren;
+}) {
+  // (the same thread again, after its changes or the inbox: where it was left)
+  const kept = left?.view === view ? left : undefined;
   const box = useRef<HTMLDivElement>(null);
   const column = useRef<HTMLDivElement>(null);
-  const follows = useRef(true);
+  const follows = useRef(kept?.follows ?? true);
   const was = useRef(0);
-  /** How far the end was before more was drawn above. */
-  const fromEnd = useRef<number | undefined>(undefined);
-  const [away, setAway] = useState(false);
-  const [first, setFirst] = useState(() => Math.max(0, all.length - PAGE));
+  /** What is read, and where it stood, before others are drawn above it. */
+  const place = useRef<{ at: Element; top: number } | undefined>(undefined);
+  const [away, setAway] = useState(!follows.current);
+  const drawnOnce = useRef(false);
+  /** The end was asked for: it is followed until somebody scrolls up, also past the beginning of a reply. */
+  const whole = useRef(false);
+  const shown = useRef(own);
+  /** The end was asked for by a press, and the keyboard goes there with it. */
+  const lands = useRef(false);
+  const [first, setFirst] = useState(() => kept?.first ?? Math.max(0, all.length - PAGE));
 
   // A conversation told anew can be shorter than it was.
   const from = Math.min(first, Math.max(0, all.length - PAGE));
 
-  const earlier = (): void => {
-    if (!box.current || from === 0) return;
-    fromEnd.current = box.current.scrollHeight - box.current.scrollTop;
-    setFirst(Math.max(0, from - PAGE));
+  const to = Math.min(all.length, from + MOST);
+
+  const draws = (next: number): void => {
+    if (!box.current || next === from) return;
+    const top = box.current.getBoundingClientRect().top;
+    const at = [...(column.current?.children ?? [])].find((e) => !e.matches(".more, .rest") && e.getBoundingClientRect().bottom > top);
+    place.current = at && { at, top: at.getBoundingClientRect().top };
+    setFirst(next);
   };
+  const earlier = (): void => draws(Math.max(0, from - PAGE));
   const toEnd = (): void => {
     follows.current = true;
+    whole.current = true;
+    lands.current = true;
     setAway(false);
+    setFirst(Math.max(0, all.length - PAGE));
     box.current?.scrollTo({ top: box.current.scrollHeight });
   };
 
-  const gap = (): number => (box.current ? box.current.scrollHeight - box.current.scrollTop - box.current.clientHeight : 0);
+  const goOn = (): void => {
+    if (!box.current || !column.current || follow(box.current, column.current, !drawnOnce.current, whole.current)) return;
+    follows.current = false;
+    setAway(true);
+  };
+  const gap = (): number => (box.current && column.current ? column.current.clientHeight - box.current.scrollTop - box.current.clientHeight : 0);
   /** Something was pressed: it stays where it is, and what it opens is below it. */
   const pressed = (e: MouseEvent): void => {
     if (!(e.target instanceof Element) || !e.target.closest("button")) return;
     follows.current = false;
     requestAnimationFrame(() => {
-      follows.current ||= gap() <= 1;
+      follows.current ||= to === all.length && gap() <= 1;
       setAway(!follows.current);
     });
   };
 
   useLayoutEffect(() => {
+    if (!box.current || own === shown.current) return;
+    // What the person just sent is in sight, wherever they were, and what is written after it as far as there is room.
+    if (own !== undefined && to < all.length) return setFirst(Math.max(0, all.length - PAGE));
+    shown.current = own;
+    const words = own === undefined ? undefined : [...box.current.querySelectorAll(".rest > .person")].at(-1);
+    if (!words) return;
+    place.current = undefined;
+    whole.current = false;
+    const top = box.current.scrollTop + words.getBoundingClientRect().top - box.current.getBoundingClientRect().top - (column.current ? shiftOf(column.current) : 0) - 16;
+    const end = box.current.scrollHeight - box.current.clientHeight;
+    box.current.scrollTop = Math.min(top, end);
+    follows.current = top >= end;
+    setAway(!follows.current);
+  });
+  useLayoutEffect(() => {
+    if (!lands.current || to < all.length) return;
+    lands.current = false;
+    // (the button that had it is gone)
+    if (document.activeElement === document.body) (box.current?.querySelector<HTMLElement>(asks === undefined ? ":scope" : "#q-title") ?? box.current)?.focus({ preventScroll: true });
+  });
+  useLayoutEffect(() => {
     if (!box.current) return;
-    if (fromEnd.current !== undefined) box.current.scrollTop = box.current.scrollHeight - fromEnd.current;
-    else if (follows.current) box.current.scrollTop = box.current.scrollHeight;
-    fromEnd.current = undefined;
+    if (place.current) box.current.scrollTop += place.current.at.getBoundingClientRect().top - place.current.top;
+    else if (follows.current) {
+      // A window left open at the end lets go of what has long gone by.
+      if (all.length - from > 2 * PAGE) setFirst(all.length - PAGE);
+      goOn();
+    }
+    place.current = undefined;
+    drawnOnce.current = true;
   });
   useEffect(() => {
     // The window's size changes, or a card opens: the end stays the end.
     const watch = new ResizeObserver(() => {
-      if (follows.current && box.current) box.current.scrollTop = box.current.scrollHeight;
+      if (follows.current) goOn();
     });
     if (box.current) watch.observe(box.current);
     if (column.current) watch.observe(column.current);
+    if (kept && !kept.follows) box.current?.scrollTo({ top: kept.top });
     return () => watch.disconnect();
   }, []);
 
@@ -136,19 +208,25 @@ function Log({ all, draw, children }: { all: Block[]; draw: (block: Block) => Co
         onScroll={(e) => {
           const { scrollTop, clientHeight } = e.currentTarget;
           // Up is always somebody's wish, however little; down to near the end is one to follow it again.
-          follows.current = gap() <= 1 || (gap() < 40 && scrollTop > was.current);
+          if (scrollTop < was.current && gap() > 1) whole.current = false;
+          follows.current = to === all.length && (whole.current || gap() <= 1 || (gap() < 40 && scrollTop > was.current));
+          const down = scrollTop > was.current;
           was.current = scrollTop;
           setAway(!follows.current);
-          if (scrollTop < clientHeight) earlier();
+          left = { view, first: from, top: scrollTop, follows: follows.current };
+          if (down && to < all.length && gap() < clientHeight) draws(from + PAGE);
+          else if (!down && scrollTop < clientHeight) earlier();
         }}
       >
         <div class="column" ref={column} onClick={pressed}>
           {from > 0 && <button class="more" onClick={earlier}>Show earlier messages</button>}
-          {all.slice(from).map(draw)}
-          {children}
+          {all.slice(from, to).map(draw)}
+          <div class="rest" hidden={to < all.length}>{children}</div>
         </div>
       </div>
-      {away && <button class="end" onClick={toEnd}>↓ To the latest</button>}
+      {away && <button class="end" onClick={toEnd}>{asks === undefined ? "↓ To the latest" : `◆ ${asks} asks you something`}</button>}
+      {/* Its card says so itself, but not while the end isn't drawn. */}
+      <p class="hidden" role="status">{asks !== undefined && to < all.length ? `${asks} asks you something, at the end of the conversation.` : ""}</p>
     </div>
   );
 }
@@ -214,7 +292,7 @@ function Going({ sent, open, up, desk }: { sent: Sent; open: Open; up: boolean; 
 function Person({ text, note, bad = false }: { text: string; note?: ComponentChildren; bad?: boolean }) {
   return (
     <div class="person">
-      <span class="avatar" aria-hidden="true">Y</span>
+      <span class="avatar" aria-hidden="true"><Icon of="person" /></span>
       <span class="hidden">You:</span>
       <Markdown text={text} />
       {note && <p class={bad ? "note bad" : "note"} role={bad ? "alert" : "status"}>{note}</p>}

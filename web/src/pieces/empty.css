@@ -46,7 +46,7 @@
   flex-direction: column;
   gap: 6px;
   opacity: 0;
-  animation: me-show 300ms steps(1, end) forwards;
+  animation: me-show 150ms steps(1, end) forwards;
 }
 
 .me-row {

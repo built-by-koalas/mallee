@@ -1,19 +1,23 @@
-import { useState } from "preact/hooks";
+import type { VNode } from "preact";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Changes } from "./changes/Changes.tsx";
 import { Go, Going } from "./Go.tsx";
 import { Inbox } from "./inbox/Inbox.tsx";
 import type { Link, Status } from "./link.ts";
 import { Composer } from "./Composer.tsx";
-import type { Desk, Held, Start as Params } from "./desk.ts";
+import { NEW, type Desk, type Held, type Start as Params } from "./desk.ts";
 import { nameOf } from "./list.ts";
 import { Live, Logo } from "./Marks.tsx";
 import { New } from "./New.tsx";
 import { Empty } from "./pieces/Empty.tsx";
 import { threadOf, type Route } from "./route.ts";
-import { Sidebar } from "./Sidebar.tsx";
+import { placeOf, Sidebar } from "./Sidebar.tsx";
+import { FolderDialog } from "./start/FolderDialog.tsx";
 import { Start } from "./start/Start.tsx";
+import { resolveOs, terminalSteps } from "./start/logic.ts";
 import { Thread } from "./Thread.tsx";
 import { Top } from "./Top.tsx";
+import { Copy, Unsaid } from "./Unsaid.tsx";
 import type { Row, ThreadId } from "./wire.ts";
 import { find, type Open, type World, unasked } from "./world.ts";
 
@@ -21,6 +25,8 @@ export interface Shown {
   world: World;
   status: Status;
   route: Route;
+  /** Those of this computer, also without a thread. */
+  projects: readonly string[];
   now: number;
 }
 
@@ -34,28 +40,34 @@ export interface Does {
   open(thread: ThreadId, take: boolean): void;
 }
 
-export function App({ world, status, route, now, does }: Shown & { does: Does }) {
+export function App({ world, status, route, projects, now, does }: Shown & { does: Does }) {
+  const [adds, setAdds] = useState(false);
   if (status.at === "key") {
+    const terminal = terminalSteps(resolveOs(world.os));
     return (
-      <main class="whole">
-        <h1 class="hidden">mallee</h1>
-        <Empty title="Open mallee again">
-          {status.why ?? "mallee in the browser was stopped or started again since, or this address was already used."} Open it from mallee again: that opens the right one. Your threads and agents go on.
-        </Empty>
+      <main class="whole sheet">
+        <Lands><h1 tabIndex={-1}>Go on in the new page</h1></Lands>
+        <p class="lead">{status.why ?? "mallee was started again, or this address was already used. This page can’t reach it any more."}</p>
+        <Unsaid of={does.desk.unsaid(threadOf(route) ?? (route.at === "new" ? NEW : ""))} />
+        <p class="lead">To open the new page:</p>
+        <ol class="ways">
+          <li><span>{terminal.lead}<b>{terminal.app}</b>. <small>{terminal.detail}</small></span></li>
+          <li><span>Paste this into it and press Return.</span><code>mallee web</code><Copy text="mallee web" says="Copy" /></li>
+          <li><span>Your browser opens it. <small>You can close this one.</small></span></li>
+        </ol>
       </main>
     );
   }
   const open = world.open;
   const row = open && find(world.threads, open.thread);
-  const project = route.at === "list" || route.at === "new" ? route.project : row?.project;
   const up = status.at === "up";
   const none = world.threads?.length === 0;
   return (
     <Going.Provider value={does.go}>
       <Live.Provider value={up}>
-      <div class="frame" data-at={none && route.at === "list" ? "none" : route.at}>
+      <div class="frame" data-at={none && (route.at === "list" || route.at === "start") ? "none" : route.at} data-lost={status.at === "lost" || status.at === "full" || undefined}>
         <button class="skip" onClick={() => document.querySelector<HTMLElement>(".main .scroll, .main h1, .main")?.focus()}>Skip the list</button>
-        <Sidebar threads={world.threads} project={project} open={open?.thread} host={world.host} now={new Date(now)} at={route.at} />
+        <Sidebar threads={world.threads} projects={projects} open={open?.thread} host={world.host} now={new Date(now)} route={route} onAdd={() => setAdds(true)} />
         <main class="main" tabIndex={-1}>
           {route.at === "thread" ? <Page {...{ world, now, does, up }} thread={route.thread} />
             : route.at === "changes" ? <Changes thread={open?.thread ?? route.thread} title={row ? nameOf(row) : ""} ask={does.ask} up={up && open?.asked === false} mark={JSON.stringify(open?.state?.files ?? [])} />
@@ -64,7 +76,8 @@ export function App({ world, status, route, now, does }: Shown & { does: Does })
             : route.at === "start" || (none && route.at === "list") ? <Start {...(world.os && { os: world.os })} agents={world.agents} ask={does.ask} up={up} go={does.go} />
             : <Choose world={world} />}
         </main>
-        <Lost status={status} known={world.threads !== undefined} retry={does.retry} />
+        <FolderDialog open={adds} ask={does.ask} up={up} onClose={() => setAdds(false)} onAdded={(project) => { setAdds(false); does.go({ at: "new", project }); }} />
+        <Lost status={status} known={world.threads !== undefined} os={world.os} retry={does.retry} />
         <p class="hidden" role="status">{up && open && !open.refused ? hears(open, row) : ""}</p>
       </div>
       </Live.Provider>
@@ -84,7 +97,7 @@ function Choose({ world }: { world: World }) {
   return (
     <>
       <div class="top"><h1 class="hidden" tabIndex={-1}>mallee</h1></div>
-      {world.threads && world.threads.length > 0 && <Empty title="Choose a thread">Your threads stand on the left. What one says there shows here as it comes.</Empty>}
+      {world.threads && world.threads.length > 0 && <Empty title="Choose a thread" />}
     </>
   );
 }
@@ -99,15 +112,23 @@ function Page({ world, now, does, thread, up }: { world: World; now: number; doe
   const total = state?.files?.reduce((sum, f) => ({ added: sum.added + (f.added ?? 0), removed: sum.removed + (f.removed ?? 0) }), { added: 0, removed: 0 });
   return (
     <>
-      <Top title={title} back={{ at: "list", ...(row && !koala && { project: row.project }) }} pic={agent && <Logo agent={agent} />} who={koala ? undefined : [agent, row?.worktree].filter(Boolean).join(" · ") || undefined}>
-        {total && total.added + total.removed > 0 && <Go class="nums" to={{ at: "changes", thread }}>Changes <ins>+{total.added}</ins> <del>−{total.removed}</del></Go>}
+      <Top title={title} back={{ at: "list", ...(row && !koala && { project: row.project }) }} pic={agent && <Logo agent={agent} />} who={koala || !agent ? undefined : <>{agent}{row && row.project !== "" && <span class="wide"> · {placeOf(row)}</span>}</>}>
+        {total && total.added + total.removed > 0 && <Go class="nums" to={{ at: "changes", thread }} label={`Changes, ${total.added} lines added, ${total.removed} removed`}><span class="wide">Changes </span><ins>+{total.added}</ins> <del>−{total.removed}</del></Go>}
       </Top>
-      {open.refused && !open.entries ? <Refused open={open} does={does} whole /> : <Thread key={open.view} open={open} koala={koala} now={now} ask={does.ask} up={up} desk={does.desk} />}
+      {open.refused && !open.entries ? <Refused open={open} does={does} whole /> : <Thread key={open.view} open={open} koala={koala} now={now} ask={does.ask} up={up} desk={does.desk} failed={row?.state === "failed"} />}
       {open.refused && open.entries && <Refused open={open} does={does} />}
-      {row?.state === "failed" && state?.busy === false && !open.refused && <p class="band"><b>✕ {agent} ended before it was done.</b> What it wrote is kept. A message starts it again from here.</p>}
       {shut(open) === undefined && <Composer key={`box ${open.view}`} open={open} box={does.desk.box(open.thread)} desk={does.desk} up={up} name={koala ? "koala" : (agent ?? "the agent")} />}
     </>
   );
+}
+
+/** What had the keyboard is gone with the message box: it goes on here, at what came instead. */
+function Lands({ children }: { children: VNode }) {
+  const here = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    if (document.activeElement === document.body) here.current?.querySelector<HTMLElement>("[tabindex]")?.focus();
+  }, []);
+  return <span class="lands" ref={here}>{children}</span>;
 }
 
 /** Why there is nothing here to write to. */
@@ -116,13 +137,24 @@ const shut = (open: Open): string | undefined => (open.refused?.code === "gone" 
 function Refused({ open, does, whole = false }: { open: Open; does: Does; whole?: boolean }) {
   const code = open.refused?.code;
   const [title, why, button] =
-    code === "gone" ? ["This thread is no longer here", "Its conversation or its folder was removed, or it moved. Your other threads are in the list.", undefined]
+    code === "gone" ? ["This thread isn’t there any more", "Its conversation or its folder was removed or moved.", undefined]
     : open.refused?.taken ? ["This thread is open on your phone or in another app", "Close it there to go on here.", "Try again"]
-    : code === "occupied" ? ["This thread is open in another window", "Or on your phone. Only one of them can follow it at a time.", "Use it here"]
+    : code === "occupied" ? ["This thread is open in another window", "Only one of them can follow it at a time.", "Use it here"]
     : ["This thread can’t be shown now", open.refused?.error, "Try again"];
   const act = button && <button class="plain" onClick={() => does.open(open.thread, code === "occupied" && !open.refused?.taken)}>{button}</button>;
+  // Nothing can be written to it any more: the words come back, and there is a way on.
+  if (code === "gone") {
+    return (
+      <div class={whole ? "scroll sheet" : "band gone"} role="status">
+        <Lands><h2 tabIndex={-1}>{title}</h2></Lands>
+        <p class="lead">{why}</p>
+        <Unsaid of={does.desk.unsaid(open.thread)} />
+        <Go class="b" to={{ at: "new" }}>New thread</Go>
+      </div>
+    );
+  }
   const held = does.desk.held(open.thread, whole).map((h) => <Left key={h.text} {...h} />);
-  return whole ? <Empty title={title ?? ""}><p>{why}</p>{act}{held}</Empty> : <div class="band"><div role="status"><b>{title}.</b> {why} {act}</div>{held}</div>;
+  return whole ? <Empty title={title ?? ""}><p>{why}</p>{act}{held}</Empty> : <div class="band"><div role="status"><Lands><b tabIndex={-1}>{title}.</b></Lands> {why} {act}</div>{held}</div>;
 }
 
 /** Words that stand only in this window, to take along: not in a box, for nothing can be written here. */
@@ -140,15 +172,28 @@ function Left({ text, maybe, going }: Held) {
   );
 }
 
-function Lost({ status, known, retry }: { status: Status; known: boolean; retry: () => void }) {
-  if (status.at === "full") return <div class="notice" role="status">{status.why} <button class="plain" onClick={retry}>Use this window</button></div>;
-  if (status.at !== "lost") return null;
-  const since = new Date(status.since).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+function Lost({ status, known, os, retry }: { status: Status; known: boolean; os: World["os"]; retry: () => void }) {
+  const since = status.at === "lost" ? status.since : undefined;
+  // A blink of the connection is nobody's business.
+  const [late, setLate] = useState(false);
+  const [how, setHow] = useState(false);
+  useEffect(() => {
+    setLate(false);
+    setHow(false);
+    if (since === undefined) return;
+    const timer = setTimeout(() => setLate(true), 1000);
+    return () => clearTimeout(timer);
+  }, [since]);
+  if (status.at === "full") return <div class="lost" role="status"><span class="tells"><b>This window rests.</b> {status.why}</span><button class="b" onClick={retry}>Use this window</button></div>;
+  if (status.at !== "lost" || !late) return null;
+  const at = new Date(status.since).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   return (
-    <div class={known ? "notice late" : "notice"} role="status">
-      {known ? <><b>Connection lost.</b> What you see is from {since}. </> : <b>Not connected. </b>}
-      {status.why ?? <>What you write is kept here. It comes back by itself.</>}{" "}
-      <button class="plain" onClick={retry}>Try now</button>
+    <div class="lost" role="status">
+      <span class="tells">
+        <b>{known ? `Connection lost at ${at}.` : "Not connected."}</b> {status.why} Trying again.{" "}
+        {how ? <>If it stays so, open {resolveOs(os) === "mac" ? "Terminal" : "a terminal"} and run <code>mallee web</code>. Your agents go on.</> : <button class="link" onClick={() => setHow(true)}>How to start it</button>}
+      </span>
+      <button class="b" onClick={retry}>Try now</button>
     </div>
   );
 }

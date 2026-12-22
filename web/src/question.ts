@@ -40,18 +40,34 @@ export interface Offer {
  *  but for what is known to be a plan (`plan`), which the card shows or refuses by itself. */
 export const mayBePlan = (q: Question): boolean => q.plan !== true && (q.no_plan === false || (q.kind === "question" && q.no_plan !== true));
 
+/** The change an edit asks leave for, where the card can show all of it. One with anything in it that isn't known here is none:
+ *  nobody would have read that. */
+export function changeOf(q: Question): Question["change"] {
+  const c = q.change;
+  if (!c || !isText(c.id) || c.id === "" || !isText(c.path) || !isText(c.new)) return undefined;
+  const known = c.tool === "Edit" ? isText(c.old) && typeof c.all === "boolean" && Object.keys(c).length === 6
+    : c.tool === "Write" && typeof c.replaces === "boolean" && Object.keys(c).length === 5;
+  return known ? c : undefined;
+}
+
 /** What can be answered from here. Nothing at all: "Answer in its terminal". */
 export function offer(q: Question): Offer {
-  if (!isText(q.request) || !understood(q)) return { choices: [], words: false };
+  // (held: whatever is pressed now would be refused)
+  if (!isText(q.request) || !understood(q) || q.held) return { choices: [], words: false };
+  // An edit taller than its window: with its change beside it, a yes for this one time and no other.
+  if (!mayBePlan(q) && q.kind === "permission" && q.whole !== true && q.command === undefined && q.once !== undefined && q.deny !== undefined && changeOf(q)) {
+    return { choices: [q.once, q.deny], words: false };
+  }
   if (mayBePlan(q) || (q.kind === "permission" && q.whole !== true)) return { choices: q.deny === undefined ? [] : [q.deny], words: false };
   return { choices: q.options.map((_, i) => i + 1).filter((n) => !(q.custom && n === q.write_in)), words: q.custom };
 }
 
 /** Two are the same question of a thread while this is: a change of it clears the choice. The agent's cursor and ticks may
  *  move, and its conversation can get its name while it asks: it is the same process that asks the same.
- *  `no_plan` comes a moment after the question, and goes as its answer is written down: `offer` looks at the newest. */
+ *  `no_plan` comes a moment after the question, and goes as its answer is written down; `whole` comes and goes with the
+ *  height of its window; `held` until its agent has shown that it took an answer: `offer` looks at the newest. */
 export function identity(state: Pick<OpenState, "target">, q: Question): string {
-  const { selected: _, ticked: __, no_plan: ___, ...rest } = q;
+  const { selected: _, ticked: __, no_plan: ___, whole: ____, held: _____, ...rest } = q;
   const { pane, pid, agent, machine } = state.target ?? {};
   return JSON.stringify([pane, pid, agent, machine, Object.entries(rest).sort(([a], [b]) => (a < b ? -1 : 1))]);
 }
@@ -74,6 +90,22 @@ export function signs(text: string): Piece[] {
   if (from < text.length) pieces.push({ text: text.slice(from) });
   return pieces;
 }
+
+/** The blanks of an edit that can be all it changes and can't be seen: each tab, and what stands at a line's end. */
+export function blanks(text: string): ({ text: string } | { blank: "tab" | "space" })[] {
+  return text.split("\n").flatMap((line, i, all) => {
+    let end = line.length;
+    while (end > 0 && " \t\r".includes(line[end - 1] ?? "")) end--;
+    const parts = line.slice(0, end).split("\t").flatMap((part, k) => [...(k > 0 ? [{ blank: "tab" as const }] : []), { text: part }]);
+    const last = [...line.slice(end)].map((c) => (c === "\t" ? { blank: "tab" as const } : c === " " ? { blank: "space" as const } : { text: c }));
+    return [...parts, ...last, ...(i < all.length - 1 ? [{ text: "\n" }] : [])].filter((p) => !("text" in p) || p.text !== "");
+  });
+}
+
+/** Whether an edit changes nothing but these: both parts can look alike. */
+export const onlyBlanks = (change: NonNullable<Question["change"]>): boolean =>
+  change.tool === "Edit" && change.old !== change.new && change.old.replace(/[ \t\r\n]/g, "") === change.new.replace(/[ \t\r\n]/g, "");
+export const ONLY_BLANKS = "Only spaces, tabs or line ends change. That can still change what it does.";
 
 /** As in the terminal: this long after the question came, or Send appeared, moved or grew, a press does nothing. */
 export const STILL = 700;
