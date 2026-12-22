@@ -808,6 +808,7 @@ impl App {
     }
 }
 
+use crate::pages::Kind;
 use crate::{KeyCode, KeyEvent, KeyModifiers, Overlay};
 use std::process::Command;
 
@@ -958,6 +959,8 @@ impl App {
     fn left_do(&mut self, row: Row) {
         let focused = self.left_at.take().is_some();
         if let Item::Thread { id, .. } = &row.item { self.sidebar.returned.remove(id); }
+        if matches!(row.item, Item::Koala | Item::Project(_) | Item::Thread { .. } | Item::Agent(_) | Item::Remote { .. } | Item::Pane(_) | Item::New | Item::NewIn(_) | Item::Archived)
+            && !self.leave_page() { return; }
         match row.item {
             Item::Search => self.open_palette(),
             Item::Inbox => self.toggle_dash(),
@@ -991,6 +994,9 @@ impl App {
             Item::Remote { target, pane } => self.go_pane(&target, &pane),
             Item::Pane(id) => self.host(&["select-pane", "-t", &id], &[]),
             Item::New => self.new_thread(self.checkout().to_string_lossy().into_owned()),
+            Item::Notes if self.open_page(&Kind::Notes(None)) => {}
+            Item::Designs if self.open_page(&Kind::Designs) => {}
+            Item::Machines if self.open_page(&Kind::Machines) => {}
             Item::Notes | Item::Designs => {
                 let args = if row.item == Item::Notes { ["notes", "open"] } else { ["design", "open"] };
                 self.in_window(self.checkout().to_string_lossy().into_owned(), args);

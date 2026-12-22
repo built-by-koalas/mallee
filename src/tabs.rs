@@ -359,7 +359,7 @@ impl App {
     }
 
     pub(super) fn show_tab(&mut self, tab: Tab) {
-        if self.writing_review() { return; }
+        if self.writing_review() || !self.leave_page() { return; }
         let tab = match tab {
             Tab::File(path) => Tab::File(mallee::tab::normalize(Path::new(&path)).to_string_lossy().into_owned()),
             tab => tab,
@@ -730,7 +730,7 @@ impl Tabs {
 
 impl App {
     pub(super) fn thread_visible(&self) -> bool {
-        self.tabs.strip.active == 0 || self.overlay != Overlay::None
+        self.tabs.strip.active == 0 && self.page.is_none() || self.overlay != Overlay::None
     }
 
     pub(super) fn tab_action_space(&self, width: u16, labels: &[Label]) -> u16 {

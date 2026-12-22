@@ -16,6 +16,7 @@ mod grid;
 mod hosted;
 mod keys;
 mod nav;
+mod pages;
 mod popups;
 mod projects;
 mod review;
@@ -122,6 +123,8 @@ pub enum Hit {
     StopAct(stop::Act),
     Latest,
     Question(usize),
+    /// a place on the page shown, by its own number
+    Page(u32),
     Inbox(usize),
     InboxAnswer(u64),
     InboxConfirm,
@@ -867,6 +870,8 @@ struct App {
     pub world: Option<PlaceState>,
     /// the dashboard is up: every worktree's agent, in place of the conversation
     pub dash: bool,
+    /// a page in the thread's place (pages.rs)
+    pub(crate) page: Option<Box<dyn pages::Page>>,
     /// the line of it in hand
     /// the card is typed in; else keys are the list's
     pub dash_card: bool,
@@ -1057,6 +1062,7 @@ impl App {
             selection: None,
             world: None,
             dash: false,
+            page: None,
             dash_card: false,
             dash_all: false,
             inbox_checking: false,
@@ -1524,6 +1530,7 @@ impl App {
 
     /// ⌃L, /dash: the dashboard, or back to the conversation.
     fn toggle_dash(&mut self) {
+        if !self.dash && (self.open_page(&pages::Kind::Inbox) || !self.leave_page()) { return; }
         self.inbox_pick = None;
         if self.world.is_none() {
             return self.session.note = "the dashboard is still reading the worktrees".into();
@@ -2799,6 +2806,7 @@ impl App {
     /// Goes to a tab: the main agent, or a sub of it; its conversation shown, what you say said to it.
     pub(crate) fn to_tab(&mut self, i: usize) {
         let Some(t) = self.session.tabs.get(i).cloned() else { return };
+        if !self.leave_page() { return; }
         if t.pane == self.session.pane() {
             return;
         }
@@ -3262,7 +3270,7 @@ impl App {
     /// Whether this mallee may end by itself (`hosted`): nothing of yours is lost with it. What you were
     /// writing is kept first, to be recovered in the next one.
     fn can_end(&mut self) -> bool {
-        let sending = self.outgoing.is_some() || self.answering()
+        let sending = self.outgoing.is_some() || self.answering() || self.page.as_ref().is_some_and(|p| p.unsaved())
             || !self.sending_choice.is_empty() || !self.queued.is_empty() || self.later.is_some() || self.new_wt.busy;
         // written where no draft is kept
         let written = |c: &compose::Composer| !c.text.trim().is_empty();
@@ -5597,6 +5605,7 @@ impl App {
             if let Some(Hit::Left(i)) = hit {
                 return self.scroll_left(i, key);
             }
+            if self.page.is_some() { return self.page_scroll(key == KeyCode::Down); }
             if matches!(hit, Some(Hit::Menu(_))) { return self.key(key.into()); }
             if matches!(hit, Some(Hit::PlanBody | Hit::PlanLine(_))) {
                 let at = self.plan_scroll.get();
@@ -5688,6 +5697,7 @@ impl App {
                 }
             }
             Some(Hit::Question(i)) => self.question_tab(i),
+            Some(Hit::Page(n)) => self.page_click(n),
             Some(Hit::Inbox(i)) => {
                 self.inbox_pick = None;
                 self.dash_card = false;
@@ -5980,6 +5990,7 @@ impl App {
         if self.overlay == Overlay::Palette || self.overlay != Overlay::None && self.review.is_some() && !self.split_review() {
             return self.overlay_key(key);
         }
+        if self.page_key(key) { return; }
         // (over the thread the right sidebar closes for a chord: ⌃K is still not the draft's)
         let elsewhere = !self.on_agent && (self.right.is_some() || self.review.is_some()) && self.review.as_ref().is_none_or(|r| !r.filtering);
         if self.right_key(key) { return; }
@@ -7239,6 +7250,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             app.session.dirty = true;
         }
         app.drain();
+        app.page_tick();
         app.put_words_back();
         app.follow_thread_tabs();
         app.sync_job_tabs();
@@ -7560,6 +7572,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                         app.input.insert(text.lines().next().unwrap_or_default());
                     }
                 }
+                Term::Paste(text) if app.page.is_some() && app.overlay == Overlay::None => app.page_paste(&text),
                 Term::Paste(text) if app.paste_right(&text) => {}
                 Term::Paste(_) if app.dash && !app.dash_card && app.overlay == Overlay::None => {
                     app.session.note = "Open a conversation before pasting".into();

@@ -5321,6 +5321,11 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     let side = side_open(app, full.width);
     let top_y = if full.height >= 8 { grid::top(full.height) } else { 0 };
     if top_y > 0 { title(app, frame, px, pw); }
+    if app.page.is_some() && app.overlay == Overlay::None {
+        crate::pages::draw(app, frame, Rect::new(px, top_y, pw, full.height.saturating_sub(top_y)));
+        if side { sidebar(app, frame); }
+        return;
+    }
     if app.draw_tab(frame, Rect::new(px, top_y, pw, full.height.saturating_sub(top_y))) {
         if side { sidebar(app, frame); }
         return;
