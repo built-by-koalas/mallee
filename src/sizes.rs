@@ -11,7 +11,7 @@ use ratatui::{Terminal, backend::TestBackend, crossterm::event::{KeyCode, KeyEve
 use super::{App, JobMenu, Overlay, review, tabs::Tab, view};
 
 const VIEWS: &[&str] = &["home", "thread", "canvas", "question", "note beside", "files", "changes", "notes", "the thread by the files",
-    "review beside", "the thread by a review", "review section", "file tab", "diff tab", "terminal beside", "terminal tab", "sidebar", "thread menu", "list options", "agents",
+    "review beside", "the thread by a review", "review section", "file tab", "diff tab", "terminal beside", "terminal tab", "sidebar", "thread menu", "list options", "worktree picker", "one worktree", "agents",
     "inbox", "jobs", "leader", "prefix", "help", "palette", "timeline", "ribbon", "modes", "places", "subs", "memory", "stack", "new worktree", "split"];
 
 /// A thread under way in a checkout with subs three deep, its names wide ones.
@@ -80,6 +80,18 @@ fn show(app: &mut App, view: &str) {
             app.menu_key(KeyCode::Char('c').into());
         }
         "list options" => { app.focus_left(); app.open_menu(crate::sidebar::Item::Projects); }
+        "worktree picker" | "one worktree" => {
+            let here = app.checkout().to_string_lossy().into_owned();
+            let tree = |n: usize| mallee::places::Worktree { name: format!("修正-tree-{n}"), path: if n == 0 { here.clone() } else { format!("{here}.{n}") },
+                branch: "fix/空の検索-returns-nothing".into(), main: n == 0, ..Default::default() };
+            app.world = Some(super::PlaceState { worktrees: (0..9).map(tree).collect(), ..Default::default() });
+            app.focus_left();
+            if view == "one worktree" { app.focus_tree(); } else {
+                app.open_picker(None);
+                app.menu_key(KeyCode::Down.into());
+                app.menu_key(KeyCode::Char('.').into());
+            }
+        }
         "agents" => app.agents_open = Some(true),
         "inbox" => app.dash = true,
         "jobs" => app.jobs = Some(JobMenu { rows: vec![], selected: 0, updated: Some((0, Instant::now())) }),
@@ -264,5 +276,43 @@ fn menus_fit_wide_names_and_narrow_screens() {
             drawn(&mut app, w, h);
             assert_eq!(subs(&app) + mains(&app), 0, "{w}x{h}");
         }
+    });
+}
+
+/// 70 worktrees: the picker says how many more, and keeps its head and foot while they scroll.
+#[test]
+fn seventy_worktrees_scroll_under_the_pickers_head_and_over_its_foot() {
+    super::plan_comments::alone("sizes::seventy_worktrees_scroll_under_the_pickers_head_and_over_its_foot", || {
+        let mut app = app("sidebar");
+        let here = app.checkout().to_string_lossy().into_owned();
+        let tree = |n: usize| mallee::places::Worktree { name: format!("tree-{n:02}"), path: if n == 0 { here.clone() } else { format!("{here}.{n}") },
+            branch: format!("fix/{n:02}"), main: n == 0, ..Default::default() };
+        // Opened in a linked worktree before they were read: the project is the main one's once they are.
+        app.focus_left();
+        app.open_picker(None);
+        let mut trees: Vec<_> = (0..70).map(tree).collect();
+        trees[0].main = false;
+        trees[1].main = true;
+        app.world = Some(super::PlaceState { worktrees: trees, ..Default::default() });
+        app.places_read();
+        let screen = |app: &mut App| {
+            let b = drawn(app, 160, 30);
+            (0..30).map(|y| (0..160).map(|x| b[(x, y)].symbol()).collect::<String>()).collect::<Vec<_>>().join("\n")
+        };
+        let first = screen(&mut app);
+        assert!(first.contains(" more  ›") && first.contains("+ New worktree…"), "{first}");
+        for c in "fix/6".chars() { app.menu_key(KeyCode::Char(c).into()); }
+        let found = screen(&mut app);
+        assert!(found.contains("tree-69") && !found.contains("tree-59"), "{found}");
+        for _ in 0..5 { app.menu_key(KeyCode::Backspace.into()); }
+        // "more" is the last but one of its rows.
+        screen(&mut app);
+        let rows = app.hits.borrow().iter().filter(|(_, h)| matches!(h, super::Hit::SideMenu(false, _))).count();
+        for _ in 0..rows - 2 { app.menu_key(KeyCode::Down.into()); }
+        app.menu_key(KeyCode::Enter.into());
+        assert!(!screen(&mut app).contains(" more  ›"));
+        for _ in 0..80 { app.menu_key(KeyCode::Down.into()); drawn(&mut app, 160, 30); }
+        let last = screen(&mut app);
+        assert!(last.contains("+ New worktree…") && last.contains("Show one worktree") && !last.contains("tree-05"), "{last}");
     });
 }

@@ -26,6 +26,8 @@ enum Act {
     Time,
     SubCount,
     MarkRead,
+    /// One worktree of the project alone.
+    Worktree,
     /// A grey heading, or with no words a rule.
     Header,
 }
@@ -125,6 +127,7 @@ impl App {
                     check("Last activity time", o.time, Act::Time),
                     check("Sub count when folded", o.sub_count, Act::SubCount),
                     rule(),
+                    Entry { key: Some('w'), ..check("One worktree…", self.sidebar.only.contains_key(&self.project_at(&rows, self.left_at.as_ref())), Act::Worktree) },
                     check("Mark all read", false, Act::MarkRead),
                 ]
             }
@@ -189,6 +192,7 @@ impl App {
 
     /// Keys while a sidebar menu is open: they never reach the thread.
     pub(crate) fn menu_key(&mut self, key: KeyEvent) {
+        if self.sidebar.pick.is_some() { return self.pick_key(key); }
         let Some(menu) = self.sidebar.menu.as_mut() else { return };
         self.session.dirty = true;
         if let Some((_, text)) = menu.typing.as_mut() {
@@ -258,6 +262,7 @@ impl App {
     }
 
     pub(crate) fn click_menu(&mut self, sub: bool, i: usize) {
+        if self.sidebar.pick.is_some() { return self.click_pick(sub, i); }
         let Some(menu) = self.sidebar.menu.as_mut() else { return };
         // A name being typed and a question asked are answered by keys.
         if menu.typing.is_some() || menu.asking.is_some() { return; }
@@ -283,6 +288,7 @@ impl App {
         let option = |change: &mut dyn FnMut(&mut ListOptions)| ListOptions::change(change).map(|()| String::new());
         let done: Result<String, String> = match act {
             Act::Header => return,
+            Act::Worktree => return self.open_picker(None),
             Act::Sections | Act::Copy | Act::Hide if !in_sub => {
                 if act == Act::Hide && self.waits(&id) {
                     Err(kept::WAITING_ON_YOU.into())
@@ -452,6 +458,8 @@ impl App {
                 }
                 _ => return,
             },
+            // Past one it can't see, it would land where nobody put it.
+            Item::Thread { .. } if self.sidebar.only.contains_key(&self.project_at(rows, Some(&row.item))) => Err("Show all worktrees to move a thread".into()),
             Item::Thread { id, .. } if row.depth == 1 => {
                 let Some(Item::Thread { id: other, .. }) = next(|i| matches!(i, Item::Thread { .. })) else { return };
                 let drawn: Vec<String> = rows.iter().filter(|r| r.depth == 1).filter_map(|r| match &r.item {
@@ -473,6 +481,14 @@ impl App {
     }
 }
 
+/// A menu's box, over what was drawn and could be clicked there.
+pub(super) fn boxed(app: &App, frame: &mut Frame, rect: Rect) {
+    app.hits.borrow_mut().retain(|(r, _)| !rect.intersects(*r));
+    frame.render_widget(ratatui::widgets::Clear, rect);
+    frame.render_widget(ratatui::widgets::Block::bordered().border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(Style::new().fg(Color::Indexed(245))).style(Style::new().bg(view::MENU_BG)), rect);
+}
+
 /// The hand order `kept` with one thread moved just past another. Threads not in it yet lead it, as drawn; when
 /// the list was in another sort, it is as drawn that they are first put in order.
 pub(super) fn by_hand(kept: Vec<String>, manual: bool, drawn: Vec<String>, rest: Vec<String>, (id, past): (&str, &str), down: bool) -> Vec<String> {
@@ -492,7 +508,6 @@ pub(super) fn draw_menu(app: &App, frame: &mut Frame, side: (u16, bool), y: u16)
     let Some(menu) = &app.sidebar.menu else { return };
     let area = frame.area();
     let grey = Style::new().fg(Color::Indexed(245));
-    let bg = Style::new().bg(view::MENU_BG);
     let options = menu.item == Item::Projects;
     let lines = |entries: &[Entry], at: usize| -> Vec<Line<'static>> {
         let checks = entries.iter().any(|e| e.check.is_some());
@@ -559,9 +574,7 @@ pub(super) fn draw_menu(app: &App, frame: &mut Frame, side: (u16, bool), y: u16)
         let left = if rightwards { x.min(area.width.saturating_sub(w)) } else { x.saturating_sub(w) };
         let at_y = top.min(area.height.saturating_sub(h));
         let rect = Rect { x: left, y: at_y, width: w.min(area.width), height: h };
-        app.hits.borrow_mut().retain(|(r, _)| !rect.intersects(*r));
-        frame.render_widget(ratatui::widgets::Clear, rect);
-        frame.render_widget(ratatui::widgets::Block::bordered().border_type(ratatui::widgets::BorderType::Rounded).border_style(grey).style(bg), rect);
+        boxed(app, frame, rect);
         for (i, line) in lines.into_iter().enumerate().skip(skip).take(room) {
             let ly = at_y + 1 + (i - skip) as u16;
             put(frame, left + 1, ly, w - 2, line);
