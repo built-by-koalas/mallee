@@ -126,8 +126,11 @@ def palette(root: Path):
     run(BIN, "worktree", "new", "team/cart")
     run(BIN, "worktree", "rename", "team-cart", "Checkout UI")
     t = Terminal(home, cwd=repo)
-    t.click("1 other checkout")
-    t.expect("⑂ Checkout UI")
+    t.keys("C-b", "e", "w")
+    t.expect("Checkout UI")
+    t.keys("Escape")
+    t.expect("PROJECTS", absent="Show one worktree")
+    t.keys("Tab")
     t.keys("unsent words", "C-b", ":", "toggle sidebar")
     assert "⌃B b" in t.expect("Toggle sidebar")
     t.keys("Escape")
@@ -187,14 +190,14 @@ def canvas(root: Path):
         assert y < rows // 2 + 1 and "─" not in screen[y - 2] + screen[y + 1], screen
         assert "Send F4" in screen[y] and sum("Send" in line for line in screen) == 1, screen
         ansi = t.tmux("capture-pane", "-pe", "-t", t.target).splitlines()
-        assert "48;2;44;59;73" not in ansi[y], ansi[y]
+        assert "48;2;42;42;44" not in ansi[y], ansi[y]
         assert screen[y - 1].index("❯") == x and screen[y].index("second line") == x + 3, screen
         assert screen[y].index("Send F4") + len("Send F4 ") == x + min(48, cols) - 4, screen
         t.keys("C-n")
         chat = t.expect("Chat ·").splitlines()
         assert "second line" in chat[rows - 4] and "Send F4" in chat[rows - 4], chat
         ansi = t.tmux("capture-pane", "-pe", "-t", t.target).splitlines()
-        assert "48;2;44;59;73" in ansi[rows - 4], ansi
+        assert "48;2;42;42;44" in ansi[rows - 4], ansi
         t.keys("C-n")
         assert "second line" in t.expect("Canvas ·").splitlines()[y]
         t.click("first line")
@@ -332,7 +335,7 @@ def check_modes(t, first, last):
             assert at("First line") + 1 == at(draft)
             assert rows[at("First line")].index("❯") == rows[at("❯  You")].index("❯")
         colors = t.tmux("capture-pane", "-peN", "-t", t.target).splitlines()
-        assert all("48;2;44;59;73" not in row.split("│")[-1] for row in colors[at(draft):title + 6]), screen
+        assert all("48;2;42;42;44" not in row.split("│")[-1] for row in colors[at(draft):title + 6]), screen
         t.click(draft)
         t.expect(draft, absent="its modes")
     t.keys("C-u")
@@ -361,7 +364,7 @@ def stats(root: Path):
     t.click("sample request 0")
     rows = t.expect("sample reply 23").splitlines()
     assert any(row.rstrip().endswith("❯  You") for row in rows)
-    assert any(row.rstrip().endswith("✳  claude") for row in rows)
+    assert any(re.search(r"✳  claude  (this computer · )?\d", row) for row in rows)
     t.expect(READY)
     # the status line says how full memory is, never a reply's token count (each reply's own footer may)
     assert not any("3% memory" in row and "tokens" in row for row in t.expect("3% memory").splitlines())
@@ -396,7 +399,8 @@ def stats(root: Path):
     reading = t.expect("lines below", absent="sample reply 23")
     assert "draft lines" in reading
     t.keys("C-n")
-    assert bottom(t.expect("❯  You", absent="draft lines")) == bottom(reading)
+    page = t.expect("❯  You", absent="draft lines")
+    assert bottom(page) == bottom(reading), reading + "\n=====\n" + page
     t.keys("C-n")
     assert bottom(t.expect("draft lines", absent="❯  You")) == bottom(reading)
     t.keys("PageDown")
@@ -703,7 +707,7 @@ def exercise(root: Path):
     t.expect("⌃Q B hide")
     t.keys("C-z", "d")
     t.expect("my unsent words")
-    t.keys("C-c", "C-z", "p")
+    t.keys("C-u", "C-z", "p")
     t.expect("f forget")
     t.keys("Down", "f")
     t.expect("type forget")
@@ -1400,6 +1404,36 @@ def review_pass(root: Path):
     print("PASS  cancel a first pass, start the chosen agent on the displayed review and show launch failures")
 
 
+def review_outdated(root: Path):
+    """A finding whose line has changed: open, on its file, in the list at any size, and handed over with that line."""
+    home, repo = review_change(root)
+    review = lambda *args: subprocess.check_output([BIN, "review", *args], cwd=repo, env=environment(home), text=True)
+    review("open")
+    review("add", "-f", "fruit", "-l", "1", "--type", "issue", "why these")
+    t = Terminal(home, cwd=repo)
+    t.expect(READY)
+    t.keys("C-r")
+    t.expect("1 open")
+    t.keys("Tab")
+    t.expect("why these")
+    (repo / "fruit").write_text("quinces\n")
+    screen = t.expect("outdated")
+    assert "quinces" in screen and "why these" in screen and "1 open" in screen, screen
+    for x, y in ((80, 24), (100, 30), (160, 48)):
+        t.tmux("resize-window", "-t", t.target, "-x", str(x), "-y", str(y))
+        time.sleep(.3)
+        t.keys("I")
+        t.expect("going out  1")
+        t.keys("Enter")
+        t.expect("its line was  pears")
+        t.keys("I")
+        t.expect("quinces", absent="going out")
+    t.keys("F")
+    screen = t.expect("t1 is outdated")
+    assert "> pears" in screen, screen
+    print("PASS  a finding whose line changed stays open, in sight and an agent's to fix")
+
+
 def review_split(root: Path):
     home, repo = review_change(root)
     def open_diff(user, name, split):
@@ -1512,7 +1546,7 @@ def document_tabs(root: Path):
     t.keys("C-u", "phone")
     t.expect("Design · phone")
     t.keys("Enter")
-    t.expect("◫ phone ×")
+    t.expect("⧉ phone ×")
     # Ctrl-R over a tab the review is not: the review beside the thread, never hidden behind the tab
     t.keys("C-r")
     t.expect("READ NEXT")
@@ -1535,7 +1569,7 @@ def document_tabs(root: Path):
     t.keys("Up", "Enter")
     t.expect("draft for later", absent="x close tab")
     t.keys("C-b", "Enter", "Down", "x")
-    t.expect("1 tab ", absent="◫ phone")
+    t.expect("1 tab ", absent="⧉ phone")
     t.keys("Escape")
     t.expect("draft for later", absent="do not add this")
     print("PASS  pinned thread, palette, file, diff and design tabs, the list of tabs, remaps, mouse, hover close and draft")
@@ -1561,6 +1595,7 @@ def thread_tabs(root: Path):
     t.keys("C-q", ":", "terminal tab")
     t.expect("New terminal tab")
     t.keys("Enter")
+    t.expect("‹ Back  F12")
     t.expect("shell ×")
     t.expect("shell · ")
     def shells():
@@ -1575,6 +1610,7 @@ def thread_tabs(root: Path):
     t.keys("C-q", ":", "terminal tab")
     t.expect("New terminal tab")
     t.keys("Enter")
+    t.expect("‹ Back  F12")
     t.expect("shell · ")
     both = shells()
     assert len(both) == 2 and first < both, both
@@ -1601,7 +1637,7 @@ def thread_tabs(root: Path):
     t.keys("Enter")
     t.expect(" · job · ")
     t.keys("C-q", "T")
-    t.expect("needs 96 columns")
+    t.expect("needs 96 columns · the terminal is a tab")
     t.tmux("resize-window", "-t", t.target, "-x", "112", "-y", "32")
     t.expect("⌃Z W trees")
     t.keys("C-q", "T")
@@ -1728,12 +1764,12 @@ while True:
     t.expect("Final choice")
     t.expect("Show #1")
     t.keys("Enter")
-    t.expect("Choose 1")
+    t.expect("Send to", absent="Show #1")
     t.tmux("resize-window", "-t", t.target, "-x", "46", "-y", "12")
     t.keys("5")
-    assert "Fifth choice" in t.expect("Choose 5")
+    assert "Fifth choice" in t.expect("❯ 5")
     assert not (repo / "keys").exists()
-    t.click("Choose 5")
+    t.click("Send to")
     t.expect("The menu moved")
     assert (repo / "keys").read_bytes() == b"5"
     print("PASS  long Codex prompt, wheel, narrow Chat, preview and ignored selection never confirms the wrong option")
@@ -2148,9 +2184,9 @@ def sidebar_mouse(root: Path):
     t.expect("⌃Z E sidebar", absent="PROJECTS")
     t.keys("C-z")
     t.click("Show sidebar")
-    assert "1 other checkout" in t.expect("PROJECTS")
+    assert "    New thread" in t.expect("PROJECTS")
     t.click("▾ grove")
-    t.expect("▸ grove", absent="1 other checkout")
+    t.expect("▸ grove", absent="    New thread")
     t.keys("Space")
     t.expect("▾ grove")
     subprocess.run([BIN, "layout", "set", "sidebar", "right"], cwd=repo, env=environment(home), check=True, capture_output=True)
@@ -2161,19 +2197,21 @@ def sidebar_mouse(root: Path):
     t.keys("C-q", "e", "l")
     t.expect("▾ grove")
     def switch(name, path):
-        screen = t.expect("1 other checkout")
-        if "⑂ " + name not in screen:
-            t.click("1 other checkout")
-        t.click("⑂ " + name)
+        t.keys("C-q", "e", "w")
+        t.expect("Show one worktree   grove ")
+        t.expect("No agents")
+        t.keys(name, ".", "o")
         active(path)
+        t.expect(f"{path.name} ▾")   # the folder changes before the mallee there reads keys
     for _ in range(4):
         switch("feature", feature)
         switch("main", repo)
-    t.expect("1 other checkout")
+    t.expect("⌃Q B hide")
     t.tmux("resize-window", "-t", t.target, "-x", "46", "-y", "12")
+    t.expect("⌃Z E sidebar")   # drawn narrow, or the key would hide the wide one
     t.keys("C-z", "b")
     t.expect("Esc back")
-    t.keys("Down", "Enter", "Down", "Enter")
+    t.keys("w", "feature", ".", "o")
     active(feature)
     t.expect(READY)
     t.keys("C-z", "b")
@@ -2340,17 +2378,20 @@ def places(root: Path):
     assert cart["label"] == "CRM UI" and cart["branch"] == "team/cart"
     t = Terminal(home, cwd=repo)
     def place(name):
-        screen = t.expect("other checkout")
-        if "›" in next(line for line in screen.splitlines() if "other checkout" in line).split("│")[0]:
-            t.click("other checkout")
-        return t.expect("⑂ " + name)
-    assert "team/cart" not in place("CRM UI")
+        t.keys("C-q", "e", "w")
+        screen = t.expect(name)
+        t.keys("Escape")
+        t.expect("PROJECTS", absent="Show one worktree")
+        t.keys("Tab")
+        t.expect("⌃Q B hide")
+        return screen
+    assert "team/cart" in next(line for line in place("CRM UI").splitlines() if "CRM UI" in line)
     t.keys("C-z", "w")
     t.expect("CRM UI   team/cart")
     t.keys("q")
     place("CRM UI")
     run(BIN, "worktree", "rename", "sydney", "Client checkout review")
-    t.expect("⑂ Client checkout review")  # whole: the host gives way
+    place("Client checkou")
     t.tmux("resize-window", "-t", t.target, "-x", "46", "-y", "12")
     t.keys("C-w")
     t.expect("review  team/cart")
@@ -2360,12 +2401,10 @@ def places(root: Path):
     assert before == run("git", "worktree", "list", "--porcelain")
     place("team/cart")
     t.keys("keep draft", "C-q", "f")
-    assert "⑂ team/cart" not in t.expect("‹ All worktrees")
-    t.click("‹ All worktrees")
-    place("team/cart")
-    t.keys("g", "j", "j", "j", "j", "j", "f")
-    assert "sydney" in t.expect("‹ All worktrees")
-    t.keys("f", "Escape")
+    t.expect("New thread in shop")
+    t.keys("f")
+    t.expect("    New thread", absent="New thread in")
+    t.keys("Escape")
     t.expect("keep draft")
     time.sleep(.15)
     t.keys("C-u", "C-q", "b")
@@ -2388,9 +2427,13 @@ def places(root: Path):
     t.keys("C-u", "C-z", "n")
     t.expect("shop.perth")
     t.keys("checkout", "Enter")
+    t.expect("perth ▾")
+    t.expect("⌃Q B hide")
     place("team/cart")
     assert (root / "shop.perth/.git").exists()
-    t.click("⑂ team/cart")
+    t.keys("C-q", "e", "w")
+    t.expect("Show one worktree")
+    t.keys("cart", ".", "o")
     t.expect("sydney ▾")
     t.keys("C-z", "s")
     screen = t.expect("p copy PRs")
@@ -2567,13 +2610,683 @@ while True:
     print("PASS ", name, "native picker, input and menu routing")
 
 
+def sidebar_menus(root: Path):
+    """`.` a thread's menu: into a new section, muted, hidden until it replies; `o` the list options."""
+    import re
+    home, repo = root / "home", root / "orchard"
+    repo.mkdir(parents=True)
+    history = home / ".claude/projects" / re.sub("[^a-zA-Z0-9]", "-", str(repo))
+    history.mkdir(parents=True)
+    for sid, asked in (("s-ready", "Ready thread"), ("s-other", "Other thread")):
+        (history / f"{sid}.jsonl").write_text(json.dumps(dict(type="user", cwd=str(repo), sessionId=sid, message=dict(content=asked))) + "\n")
+    kept = home / "config/mallee"
+    kept.mkdir(parents=True)
+    (kept / "sidebar").write_text("place\tevery\n")
+    t = Terminal(home, cwd=repo)
+    t.tmux("resize-window", "-t", t.target, "-x", "176", "-y", "40")
+    t.expect("Ready thread")
+    t.expect("Other thread")
+    t.keys("C-q", "e", "Down", ".")
+    t.expect("Add to section")
+    assert "Delete…" in t.expect("Hide")
+    t.keys("s")
+    t.expect("New section…")
+    t.keys("Enter", "Release", "Enter")
+    screen = t.expect("Release", absent="New section")
+    assert screen.index("Release") < screen.index("Today"), screen
+    assert (kept / "sections").read_text().endswith("\tRelease\n")
+    t.keys(".", "m")
+    t.expect("· muted")
+    assert (kept / "muted").read_text().strip()
+    t.keys(".", "h")
+    t.expect("Until it replies")
+    t.keys("Enter")
+    t.expect("Hidden")
+    assert (kept / "hidden").read_text().strip()
+    # Delete… asks first, and Esc keeps it. The hidden row went: the cursor lands on the project.
+    t.keys("Down", ".", "d")
+    t.expect("keep it")
+    t.keys("Escape")
+    t.expect("orchard", absent="keep it")
+    assert {f.name for f in history.glob("*.jsonl")} == {"s-ready.jsonl", "s-other.jsonl"}
+    # K takes a section past the one above it, threads between them or not.
+    (kept / "hidden").write_text("")
+    (kept / "sections").write_text("s-ready\tRelease\ns-other\tPhone\n")
+    screen = t.expect("Phone", absent="Hidden")
+    assert screen.index("Release") < screen.index("Phone"), screen
+    to(t, "Phone")
+    t.keys("K")
+    for _ in range(40):
+        screen = t.expect("Release")
+        if screen.index("Phone") < screen.index("Release"): break
+        time.sleep(.1)
+    else: raise AssertionError(screen)
+    t.keys("o")
+    t.expect("Mark all read")
+    assert "Last activity" in t.expect("Sub count when folded")
+    t.keys("Down", "Down", "Down", "Down", "Enter")
+    t.expect("THREADS")
+    assert "group\tnone" in (kept / "sidebar").read_text()
+    t.keys("o")
+    t.expect("THREADS", absent="Mark all read")
+    print("PASS  sidebar thread menu (section, mute, hide, delete asks) and list options")
+
+
+def to(t, label, cursor="›"):
+    """The sidebar's cursor on a row, from the top."""
+    t.keys("g")
+    for _ in range(40):
+        time.sleep(.15)
+        if any(cursor in line[:2] and label in line for line in t.expect("Machines").splitlines()): return
+        t.keys("Down")
+    raise AssertionError("the cursor never came to " + label + "\n" + t.expect("Machines"))
+
+
+def wheel(t, label):
+    """The wheel turned down over a row."""
+    y = next(y for y, line in enumerate(t.expect(label).splitlines(), 1) if label in line)
+    t.tmux("send-keys", "-H", "-t", t.target, *(f"{b:02x}" for b in f"\033[<65;12;{y}M".encode()))
+    time.sleep(.2)
+
+
+def private(home, *args):
+    return subprocess.run(["tmux", "-S", str(home / "private.sock"), "-f", "/dev/null", *args], env=environment(home),
+                          check=True, capture_output=True, text=True).stdout.strip()
+
+
+def pane_of(home, cwd, state, **tags):
+    """An agent's pane, as mallee labels one, that only sleeps."""
+    new = ["new-window", "-dP", "-t", "agents:"] if (home / "private.sock").exists() else ["new-session", "-dP", "-s", "agents"]
+    pane = private(home, *new, "-F", "#{pane_id}", "-c", str(cwd), "-n", "work", "sleep", "600")
+    for key, value in {"started": "1", "agent": "claude", "state": state, **tags}.items():
+        private(home, "set-option", "-p", "-t", pane, "@mallee_" + key, value)
+    private(home, "set-option", "-p", "-t", pane, "remain-on-exit", "on")
+    return pane
+
+
+def exits(home, *panes):
+    """Their agents gone, the panes left as mallee leaves them."""
+    for pane in panes:
+        os.kill(int(private(home, "display-message", "-pt", pane, "#{pane_pid}")), signal.SIGTERM)
+    for _ in range(60):
+        if all(private(home, "display-message", "-pt", pane, "#{pane_dead}") == "1" for pane in panes): return
+        time.sleep(.05)
+    raise AssertionError("an agent lived on")
+
+
+def mouse(t, button, label):
+    y, line = next((y, line) for y, line in enumerate(t.expect(label).splitlines(), 1) if label in line)
+    x = line.index(label) + 2
+    t.tmux("send-keys", "-H", "-t", t.target, *(f"{b:02x}" for b in f"\033[<{button};{x};{y}M\033[<{button};{x};{y}m".encode()))
+
+
+def live(home):
+    return set(private(home, "list-panes", "-a", "-F", "#{pane_id}").split())
+
+
+def threads(home, repo, *said):
+    """Claude threads of a project, the first the most recent; each (id, words, seconds ago)."""
+    import re
+    history = home / ".claude/projects" / re.sub("[^a-zA-Z0-9]", "-", str(repo))
+    history.mkdir(parents=True)
+    for sid, words, ago in said:
+        file = history / f"{sid}.jsonl"
+        file.write_text(json.dumps(dict(type="user", cwd=str(repo), sessionId=sid, message=dict(content=words))) + "\n")
+        os.utime(file, (time.time() - ago,) * 2)
+    return history
+
+
+def sidebar_agents(root: Path):
+    """Delete… stops the agents it named and no others; a thread waiting on you is not hidden."""
+    home, repo = root / "home", root / "orchard"
+    repo.mkdir(parents=True)
+    history = threads(home, repo, ("s-other", "Other thread", 0), ("s-doomed", "Doomed thread", 60), ("s-waits", "Waiting thread", 120))
+    other = pane_of(home, repo, "done", session="s-other")
+    auth = pane_of(home, repo, "busy", name="fix-auth", parent=other)
+    kept = {other, auth, pane_of(home, repo, "asks", session="s-waits")}
+    doomed = pane_of(home, repo, "done", session="s-doomed")
+    tests = pane_of(home, repo, "busy", name="relay-tests", parent=doomed)
+    gone = {doomed, tests, pane_of(home, repo, "done", name="relay-docs", parent=tests)}
+    alive = lambda: live(home)
+
+    t = Terminal(home, cwd=repo)
+    for name in ("Other thread", "Doomed thread", "Waiting thread", "fix-auth", "relay-tests", "relay-docs"):
+        t.expect(name)
+    t.keys("C-q", "e")
+    to(t, "Waiting thread")
+    t.keys(".", "h")
+    screen = t.expect("waiting on you")
+    assert "Until it replies" not in screen and "Hidden" not in screen, screen
+    assert not (home / "config/mallee/hidden").exists()
+
+    # Rename names the thread its menu was opened on, wherever the wheel is turned meanwhile.
+    to(t, "Other thread")
+    t.keys(".", "r")
+    t.expect("⏎ keep")
+    wheel(t, "Doomed thread")
+    t.keys(" two", "Enter")
+    t.expect("Other thread two", absent="⏎ keep")
+    assert (home / "config/mallee/names").read_text() == "s-other\tOther thread two\n"
+    # → and l go into a submenu, and never run Stop or Delete….
+    to(t, "fix-auth")
+    t.keys(".")
+    t.expect("Stop")
+    for key in ("Down", "Down", "Right", "l", "Down", "Right", "l"): t.keys(key)
+    time.sleep(.4)
+    assert "keep it" not in t.expect("Delete…") and auth in alive()
+    t.keys("r", "-2", "Enter")
+    t.expect("fix-auth-2", absent="⏎ keep")
+    assert private(home, "display-message", "-pt", auth, "#{@mallee_name}") == "fix-auth-2"
+
+    # Its own agent running, Delete only says to stop it; once it has exited, its subs are named.
+    to(t, "Doomed thread")
+    t.keys(".", "d")
+    t.expect("its agent is running: stop it first", absent="keep it")
+    assert kept | gone <= alive() and (history / "s-doomed.jsonl").exists()
+    exits(home, doomed)
+    t.keys(".", "d")
+    screen = t.expect("keep it")
+    assert "Delete “Doomed thread”?" in screen and "Stops 2 running subs (relay-tests, relay-docs)" in screen, screen
+    # A sub begun since was not named: asked again, with nothing stopped. The wheel changes nothing.
+    late = pane_of(home, repo, "busy", name="late-sub", parent=doomed)
+    wheel(t, "Other thread")
+    t.keys("Enter")
+    t.expect("3 running subs")
+    assert kept | gone | {late} <= alive()
+    gone.add(late)
+    t.keys("Enter")
+    screen = t.expect("Other thread", absent="Doomed thread")
+    for _ in range(60):
+        if not gone & alive(): break
+        time.sleep(.1)
+    assert not gone & alive() and kept <= alive(), (gone, kept, alive())
+    assert "fix-auth" in screen and "Waiting thread" in screen, screen
+    assert not (history / "s-doomed.jsonl").exists() and (history / "s-other.jsonl").exists() and (history / "s-waits.jsonl").exists()
+    assert (home / "data/mallee/deleted/claude/s-doomed.jsonl").exists()
+    print("PASS  Delete stops the thread it named and its subs only, and a waiting thread is not hidden")
+
+
+def sidebar_menu_mouse(root: Path):
+    """A right-click opens the menu of the row under it; a section takes a pinned thread out of Pinned."""
+    home, repo = root / "home", root / "orchard"
+    repo.mkdir(parents=True)
+    threads(home, repo, ("s-first", "First thread", 0), ("s-second", "Second thread", 60))
+    kept = home / "config/mallee"
+    t = Terminal(home, cwd=repo)
+    t.expect("Second thread")
+    t.keys("C-q", "e")
+    to(t, "First thread")
+    mouse(t, 2, "Second thread")
+    t.expect("Add to section")
+    mouse(t, 0, "Pin ")
+    screen = t.expect("Pinned", absent="Add to section")
+    assert (kept / "pinned").read_text() == "s-second\n"
+    assert screen.index("Pinned") < screen.index("Second thread") < screen.index("First thread"), screen
+    mouse(t, 2, "Second thread")
+    t.expect("Unpin")
+    t.keys("s", "Enter", "Release", "Enter")
+    screen = t.expect("Release", absent="Pinned")
+    assert screen.index("Release") < screen.index("Second thread") < screen.index("First thread"), screen
+    assert not (kept / "pinned").read_text() and (kept / "sections").read_text() == "s-second\tRelease\n"
+    mouse(t, 2, "First thread")
+    t.keys("m")
+    t.expect("muted: no unread mark", absent="Add to section")
+    assert (kept / "muted").read_text() == "s-first\n"
+    print("PASS  a right-click opens the menu of its row, and a section unpins a thread")
+
+
+def sidebar_delete(root: Path):
+    """Delete… of a thread that can't be moved stops nothing; another project's sub is put away in its own."""
+    from urllib.parse import quote
+    home, orchard, berry = root / "home", root / "orchard", root / "berry"
+    config = home / "config/mallee"
+    config.mkdir(parents=True)
+    (config / "tui.toml").write_text("projects = true\n")
+    (config / "projects").write_text(f"{orchard}\n{berry}\n")
+
+    def git(repo, *args):
+        return subprocess.run(["git", "-C", str(repo), *args], env=environment(home), check=True, capture_output=True, text=True).stdout.strip()
+
+    for repo in (orchard, berry):
+        repo.mkdir()
+        git(repo, "init", "-q", "-b", "main")
+        git(repo, "-c", "user.email=test@example.org", "-c", "user.name=Test", "commit", "-qm", "base", "--allow-empty")
+    git(orchard, "branch", "fix")
+    subprocess.run([BIN, "worktree", "new", str(berry), "fix"], env=environment(home), cwd=berry, check=True, capture_output=True)
+    tree = next(line[9:] for line in git(berry, "worktree", "list", "--porcelain").splitlines() if line.startswith("worktree ") and line[9:] != str(berry.resolve()))
+    # grok keeps a folder's threads in one file.
+    shared = home / ".grok/sessions" / quote(str(orchard), safe="") / "prompt_history.jsonl"
+    shared.parent.mkdir(parents=True)
+    shared.write_text(json.dumps(dict(session_id="g-shared", prompt="Shared thread", timestamp="2026-12-20T10:00:00Z")) + "\n")
+    history = threads(home, berry, ("s-berry", "Berry thread", 5))
+    held = pane_of(home, orchard, "done", agent="grok", session="g-shared")
+    sub = pane_of(home, orchard, "busy", name="relay-tests", parent=held)
+    doomed = pane_of(home, berry, "done", session="s-berry")
+    fix = pane_of(home, tree, "done", name="fix-berry", parent=doomed, worktree=tree, base=git(berry, "rev-parse", "HEAD"), branch="fix")
+
+    exits(home, held, doomed)
+    t = Terminal(home, cwd=orchard)
+    t.tmux("resize-window", "-t", t.target, "-x", "176", "-y", "40")
+    t.expect("Shared thread")
+    t.keys("C-q", "e")
+    to(t, "Shared thread")
+    t.keys(".", "d")
+    t.expect("1 running sub (relay-tests)")
+    t.keys("Enter")
+    t.expect("keeps its threads together", absent="keep it ")
+    time.sleep(.5)
+    assert {held, sub} <= live(home) and shared.exists()
+    to(t, "berry")
+    t.keys("Space")
+    t.expect("fix-berry")
+    to(t, "Berry thread")
+    t.keys(".", "d")
+    t.expect("1 running sub (fix-berry)")
+    t.keys("Enter")
+    for _ in range(80):
+        if not git(berry, "branch", "--list", "fix") and not {doomed, fix} & live(home): break
+        time.sleep(.1)
+    assert not (history / "s-berry.jsonl").exists() and not {doomed, fix} & live(home)
+    assert not Path(tree).exists() and not git(berry, "branch", "--list", "fix"), git(berry, "branch")
+    assert git(orchard, "branch", "--list", "fix"), "another project's branch of the same name went"
+    print("PASS  Delete is refused before anything stops, and ends a sub in its own project")
+
+
+def sidebar_hidden(root: Path):
+    """A thread whose sub waits isn't hidden; hidden, a sub that asks, Unhide or a section brings it back for good."""
+    home, repo = root / "home", root / "orchard"
+    repo.mkdir(parents=True)
+    (home / "bin").mkdir(parents=True)
+    claude = home / "bin/claude"
+    claude.write_text("#!/bin/sh\nexec sleep 600\n")
+    claude.chmod(0o700)
+    threads(home, repo, ("s-parent", "Parent thread", 60), ("s-other", "Other thread", 90))
+    parent = pane_of(home, repo, "done", session="s-parent")
+    sub = pane_of(home, repo, "asks", name="relay-tests", parent=parent)
+    state = lambda word: private(home, "set-option", "-p", "-t", sub, "@mallee_state", word)
+    kept = home / "config/mallee/hidden"
+    t = Terminal(home, cwd=repo)
+    t.tmux("resize-window", "-t", t.target, "-x", "176", "-y", "40")
+    t.expect("relay-tests")
+    t.keys("C-q", "e")
+    to(t, "Parent thread")
+    t.keys(".", "h")
+    assert "Until it replies" not in t.expect("waiting on you") and not kept.exists()
+    state("busy")
+    time.sleep(4.5)
+    t.keys(".", "h")
+    t.expect("Until it replies")
+    t.keys("Enter")
+    t.expect("Hidden", absent="Parent thread")
+    state("asks")
+    t.expect("Parent thread", absent="Hidden")
+    time.sleep(2.5)
+    state("done")
+    time.sleep(4.5)
+    t.expect("Parent thread", absent="Hidden")
+    assert not kept.read_text()
+    # Unhide, from its menu, and a section of its own bring it back too.
+    to(t, "Parent thread")
+    for back in (("h",), ("s", "Enter", "Release", "Enter")):
+        t.keys(".", "h")
+        t.expect("Until it replies")
+        t.keys("Enter")
+        if back == ("h",):
+            t.expect("Hidden", absent="Parent thread")
+            to(t, "Hidden")
+            t.keys("Space")
+        to(t, "Parent thread")   # whole: only its menu says until when
+        assert "until reply" not in t.expect("Parent thread")
+        t.keys(".")
+        t.expect("Unhide · until reply")
+        t.keys(*back)
+        t.expect("Parent thread", absent="Hidden")
+        assert not kept.read_text()
+        to(t, "Parent thread")
+    assert "\tRelease" in (home / "config/mallee/sections").read_text()
+    print("PASS  a waiting sub keeps its thread from being hidden, and brings a hidden one back for good")
+
+
+def sidebar_by_hand(root: Path):
+    """J in a project with many old threads folded away moves one thread, and leaves the days as they were."""
+    home, repo = root / "home", root / "orchard"
+    repo.mkdir(parents=True)
+    threads(home, repo, *((f"s-new{i}", f"Recent {i}", 60 * i) for i in range(10)),
+            *((f"s-old{i}", f"Old {i}", 86400 * (5 + i)) for i in range(9)))
+    t = Terminal(home, cwd=repo)
+    t.tmux("resize-window", "-t", t.target, "-x", "112", "-y", "44")
+    t.expect("Recent 7", absent="Recent 8")
+    t.keys("C-q", "e")
+    to(t, "Recent 0")
+    t.keys("J")
+    for _ in range(40):
+        screen = t.expect("Recent 1")
+        if "Recent 0" in screen and screen.index("Recent 1") < screen.index("Recent 0"): break
+        time.sleep(.1)
+    else: raise AssertionError(screen)
+    time.sleep(2.5)
+    screen = t.expect("Earlier")
+    assert all(f"Recent {i}" in screen for i in range(8)) and "Recent 8" not in screen and "Old" not in screen, screen
+    # Another mallee's list options are kept when this one changes its own.
+    options = home / "config/mallee/sidebar"
+    t.keys("o")
+    t.expect("Mark all read")
+    options.write_text(options.read_text().replace("time\toff", "time\ton"))
+    t.keys("Up", "Up", "Enter")
+    for _ in range(40):
+        if "sort\tactivity" in options.read_text(): break
+        time.sleep(.1)
+    assert "sort\tactivity" in options.read_text() and "time\ton" in options.read_text(), options.read_text()
+    print("PASS  a thread moved by hand among many, and options changed elsewhere kept")
+
+
+def sidebar_ungrouped(root: Path):
+    """One list with no thread in hand still takes the keys; its menu goes with it, on the keys you chose."""
+    home, repo = root / "home", root / "orchard"
+    config = home / "config/mallee"
+    config.mkdir(parents=True)
+    repo.mkdir()
+    (config / "sidebar").write_text("group\tnone\n")
+    (config / "keys.toml").write_text("[sidebar]\noptions = 'x'\ndown = ['t', 'down']\n")
+    t = Terminal(home, cwd=repo)
+    t.tmux("resize-window", "-t", t.target, "-x", "80", "-y", "16")
+    t.expect(READY, absent="THREADS")
+    t.keys("C-q", "e")
+    t.expect("THREADS")
+    t.keys("x")
+    t.expect("Last activity")
+    t.keys("x")
+    t.expect("THREADS", absent="Last activity")
+    t.keys("x")
+    t.expect("Last activity")
+    # A short screen scrolls to the last entry.
+    t.keys(*"tttttttttt")
+    t.expect("Mark all read")
+    t.keys("C-q", "b")
+    t.expect(READY, absent="THREADS")
+    t.keys("typed")
+    t.expect("❯  typed")
+    print("PASS  one list focused with no thread in hand, and no menu left on keys once it is hidden")
+
+
+def sidebar_overlay(root: Path):
+    """On 80 columns the sidebar lies over the thread, which a click or a key goes back to."""
+    home, repo = root / "home", root / "orchard"
+    repo.mkdir(parents=True)
+    t = Terminal(home, cwd=repo)
+    t.expect(READY)
+    t.tmux("resize-window", "-t", t.target, "-x", "80", "-y", "24")
+    t.expect(READY, absent="PROJECTS")
+
+    def opened():
+        t.keys("C-q", "e")
+        t.expect("Esc close")
+        time.sleep(.2)
+        screen = t.expect("PROJECTS")
+        lines = screen.splitlines()
+        assert all(line[32:33] == "│" for line in lines[:23]) and READY in screen and "Esc close" in lines[23], screen
+
+    opened()
+    t.keys("Escape")
+    t.expect(READY, absent="PROJECTS")
+    opened()
+    click = b"\033[<0;78;1M\033[<0;78;1m"  # on ◨, which only goes back
+    t.tmux("send-keys", "-H", "-t", t.target, *(f"{b:02x}" for b in click))
+    assert "Changes" not in t.expect(READY, absent="PROJECTS")
+    opened()
+    t.keys("z")
+    t.expect("❯  z", absent="PROJECTS")
+    t.tmux("resize-window", "-t", t.target, "-x", "46", "-y", "16")
+    t.keys("C-q", "e")
+    assert "│" not in t.expect("Esc back")
+    print("PASS  the sidebar over the thread on 80 columns, closed by Esc, a click and a key; the whole screen on 46")
+
+
+def home_button(root: Path):
+    """A button that says something on Home leaves the draft there, on the screen and on disk, sent or refused."""
+    home, repo = root / "home", root / "orchard"
+    config, drafts = home / "config/mallee", home / "config/mallee/terminal-drafts"
+    config.mkdir(parents=True)
+    (home / "bin").mkdir()
+    repo.mkdir()
+    agent = home / "bin/claude"
+    agent.write_text("#!/bin/sh\necho '? for shortcuts'\nwhile read line; do echo \"$line\" >> received; done\n")
+    agent.chmod(0o700)
+    (config / "tui.toml").write_text("[[buttons]]\nlabel = 'Mend'\nsend = 'fix the tests'\n")
+    t = Terminal(home, cwd=repo)
+    t.expect(READY)
+    t.keys("/agent claude", "Enter", "half a thought")
+    t.expect("half a thought")
+
+    def kept():
+        return [f.read_text() for f in drafts.iterdir() if "half a thought" in f.read_text()]
+
+    for _ in range(60):
+        if drafts.is_dir() and kept(): break
+        time.sleep(.05)
+    assert len(kept()) == 1
+    drafts.chmod(0o500)   # nothing can be saved, so nothing is sent
+    t.keys("C-z", ":", "mend", "Enter")
+    assert "half a thought" in t.expect("Cannot send"), "refused"
+    drafts.chmod(0o700)
+    assert len(kept()) == 1 and not (repo / "received").exists()
+    t.keys("C-z", ":", "mend", "Enter")
+    for _ in range(200):
+        if (repo / "received").exists(): break
+        time.sleep(.05)
+    assert (repo / "received").read_text().splitlines() == ["fix the tests"]
+    t.expect("half a thought")
+    assert len(kept()) == 1, [f.read_text() for f in drafts.iterdir()]
+    print("PASS  a button's words start a thread from Home, and the draft there stays, refused or sent")
+
+
+def one_worktree(root: Path):
+    """`w`: one worktree of a project alone, found by typing, until Esc or ×; its thread, name and folder from there."""
+    home, repo = root / "home", root / "orchard"
+    repo.mkdir(parents=True)
+    def run(*args):
+        return subprocess.run(args, cwd=repo, env=environment(home), check=True, capture_output=True, text=True).stdout
+    run("git", "init", "-q", "-b", "main")
+    run("git", "-c", "user.email=test@example.org", "-c", "user.name=Test", "commit", "-qm", "base", "--allow-empty")
+    for name in ("quince", "medlar", "loquat", "damson"):
+        run("git", "worktree", "add", "-q", "-b", f"fix/{name}", str(root / f"orchard.{name}"))
+    t = Terminal(home, cwd=repo)
+    t.expect("⌃Z P projects")
+    t.keys("half a thought", "C-q", "e", "w")
+    screen = t.expect("3 more")   # none has an agent: two, then how many more
+    for words in ("Show one worktree   orchard", "✓ All worktrees", "0 agents", "No agents", "+ New worktree…", "⏎ show"):
+        assert words in screen, (words, screen)
+    t.keys("nothing like it")
+    t.expect("No worktree has that", absent="All worktrees")
+    t.keys(*["BSpace"] * 15)
+    t.expect("All worktrees")
+    t.keys("medl")
+    t.expect("fix/medlar", absent="fix/quince")
+    t.keys("Enter")
+    screen = t.expect("New thread in", absent="Show one worktree")
+    row = next(line for line in screen.splitlines() if "⑂ " in line.split("│")[0])
+    assert "medlar" in row and row.split("│")[0].rstrip().endswith("×"), row
+    for words in ("fix/medlar", "No threads here yet", "all worktrees"):
+        assert words in screen, f"{words}\n{screen}"
+    t.keys("Tab")   # back to the draft, the list as it is
+    assert "half a thought" in t.expect("⌃Q B hide") and "New thread in" in t.expect("PROJECTS")
+    t.keys("C-q", "e", "Escape")
+    assert "all worktrees" not in t.expect("    New thread", absent="New thread in")
+    t.keys("w", "quin", "Enter")
+    lines = t.expect("New thread in").splitlines()
+    y = next(i for i, line in enumerate(lines) if "×" in line.split("│")[0])
+    click = f"\033[<0;{lines[y].index('×') + 1};{y + 1}M\033[<0;{lines[y].index('×') + 1};{y + 1}m".encode()
+    t.tmux("send-keys", "-H", "-t", t.target, *(f"{b:02x}" for b in click))
+    t.expect("    New thread", absent="New thread in")
+    t.keys("w", "quin", ".")
+    screen = t.expect("Delete…")
+    assert "Open" in screen and "Rename…" in screen and "Stack" not in screen, screen
+    t.keys("r", *["BSpace"] * 20, "Hedge", "Enter", *["BSpace"] * 4)
+    t.expect("Hedge")
+    assert (repo / ".git").is_dir() and "Hedge" in run(BIN, "worktrees", "--json")
+    t.keys("damson", ".", "d")
+    t.expect("Worktrees   /   ")
+    assert "damson" in t.expect("damson")
+    t.keys("Escape")
+    t.expect("Projects   ·")
+    t.keys("Escape")
+    t.expect("PROJECTS")
+    assert (root / "orchard.damson").is_dir()
+    t.keys("C-q", "e", "w", "damson", "Enter")
+    t.click("New thread in")
+    for _ in range(100):
+        paths = t.tmux("list-panes", "-s", "-t", t.target, "-F", "#{pane_current_path}").splitlines()
+        if str(root / "orchard.damson") in paths: break
+        time.sleep(.05)
+    else: raise AssertionError(paths)
+    print("PASS  one worktree shown alone: found, left by Esc and ×, renamed, its folder asked about, a thread begun there")
+
+
+def stops_and_answers(root: Path):
+    """The stop menu ends only what it named, and an answer goes only to the question it was given for."""
+    from tui_terminal import prepare
+    home, repo, config, agent = prepare(root)
+    (config / "hooks-off").touch()
+    history = home / ".claude/projects" / re.sub("[^a-zA-Z0-9]", "-", str(repo))
+    history.mkdir(parents=True)
+    said = lambda who, text: json.dumps(dict(type=who, cwd=str(repo), message=dict(role=who, stop_reason="end_turn", content=[dict(type="text", text=text)]))) + "\n"
+    (history / "First.jsonl").write_text(said("user", "First thread\nFirst message") + said("assistant", "All said."))
+    # a turn of its own ends at once: esc in the stop menu would stop one that runs
+    agent.write_text(f"#!{sys.executable}" + r'''
+import json, os, subprocess, sys, tty
+from pathlib import Path
+for key, value in (("session", sys.argv[2]), ("state", "done")):
+    subprocess.run(["tmux", "-S", os.environ["MALLEE_MUX_TMUX_SOCKET"], "set", "-pt", os.environ["TMUX_PANE"], "@mallee_" + key, value], check=True)
+thread = next(Path.home().glob(".claude/projects/*/First.jsonl"))
+tty.setraw(0)
+got = b""
+print("? for shortcuts\r\n\u276f ", end="", flush=True)
+while True:
+    got += os.read(0, 4096)
+    if not got.endswith(b"\r") or got.count(b"\x1b[200~") != got.count(b"\x1b[201~"): continue
+    text = got.replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"").decode()[:-1].replace("\r", "\n")
+    got = b""
+    with thread.open("a") as f:
+        for who, words in (("user", text), ("assistant", "Noted.")):
+            f.write(json.dumps(dict(type=who, cwd=os.getcwd(), message=dict(role=who, stop_reason="end_turn", content=[dict(type="text", text=words)]))) + "\n")
+''')
+    agent.chmod(0o700)
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    def private(*args):
+        return subprocess.run(["tmux", "-S", str(home / "private.sock"), *args], env=environment(home), capture_output=True, text=True, check=True).stdout.strip()
+    def alive():
+        return set(private("list-panes", "-a", "-F", "#{pane_id}").split())
+    # a sub that asks as agy does: what is on its screen is in a file, and what it is sent is kept
+    asker = root / "asker.py"
+    asker.write_text(r'''
+import os, select, sys, time, tty
+from pathlib import Path
+here = Path(sys.argv[1])
+tty.setraw(0)
+shown = ""
+while True:
+    now = (here / "screen").read_text()
+    if now != shown:
+        os.write(1, ("\033[2J\033[H" + now.replace("\n", "\r\n")).encode()); shown = now
+    if select.select([0], [], [], .02)[0]:
+        with (here / "sent").open("ab") as f: f.write(os.read(0, 64))
+''')
+    ask = lambda text, a, b: (root / "screen").write_text(f"{text}\n> {a}\n  {b}\n  ↑/↓ Navigate · enter Confirm\n")
+    def sub(parent, name, who, state, *command):
+        pane = private("new-window", "-dP", "-F", "#{pane_id}", "-t", host + ":", "-n", name, *(command or ("sleep", "300")))
+        for key, value in dict(started="1", parent=parent, name=name, agent=who, state=state).items():
+            private("set-option", "-p", "-t", pane, "@mallee_" + key, value)
+        return pane
+    t = Terminal(home, cwd=repo, args=("claude", "--thread", "First"))
+    t.tmux("resize-window", "-t", t.target, "-x", "130", "-y", "44")
+    t.expect("First message")
+    host, main = next(p.split()[:2] for p in private("list-panes", "-a", "-F", "#{session_name} #{pane_id} #{@mallee_session}").splitlines() if "First" in p)
+    ask("Keep the log append-only?", "Yes, append-only", "Allow checkpoints")
+    docs = sub(main, "docs", "agy", "asks", sys.executable, str(asker), str(root))
+    t.expect("Yes, append-only")
+    assert "⏎ Send to docs" not in t.expect("Send to docs")
+    # clicked just as it asks something else: that is not answered, and its card says so
+    ask("Delete the old log?", "Yes, delete it", "Keep it")
+    t.click("Send to docs")
+    t.expect("The question changed. Nothing was sent.")
+    t.expect("Yes, delete it")
+    time.sleep(.5)
+    assert not (root / "sent").exists(), (root / "sent").read_bytes()
+    t.click("Keep it")
+    t.expect("❯ 2")
+    t.click("Send to docs")
+    for _ in range(100):
+        if (root / "sent").exists(): break
+        time.sleep(.05)
+    else: raise AssertionError("the sub was not answered\n" + t.tmux("capture-pane", "-pt", t.target))
+    print("PASS  a sub's question answered from the thread, and never the one that took its place")
+    # windows too small for a sub, its question or the menu
+    size = lambda x, y: (t.tmux("resize-window", "-t", t.target, "-x", str(x), "-y", str(y)), time.sleep(.3))
+    for x, y in ((40, 12), (9, 9), (5, 5), (3, 3), (1, 1)): size(x, y)
+    size(130, 44)
+    t.keys("C-x")
+    t.expect("With docs")
+    for x, y in ((40, 6), (12, 5), (3, 3), (1, 1)): size(x, y)
+    size(130, 44)
+    t.expect("With docs")
+    t.keys("Escape")
+    t.expect("First message", absent="With docs")
+    print("PASS  a sub's question and the stop menu live through any window")
+    # a queued message stays with its thread, and the menu says so before it is ended
+    t.expect("Noted.")
+    private("set-option", "-p", "-t", main, "@mallee_state", "busy")
+    t.expect("Esc stop")
+    t.keys("later words", "M-Enter")
+    t.expect("later words")
+    t.keys("C-x")
+    t.expect("End the thread: it goes to the archive, 1 message stays waiting")
+    t.keys("x")
+    t.expect("later words", absent="End the thread")
+    assert {main, docs} <= alive()
+    private("set-option", "-p", "-t", main, "@mallee_state", "done")
+    for _ in range(100):
+        if "later words" in (history / "First.jsonl").read_text(): break
+        time.sleep(.05)
+    else: raise AssertionError(t.tmux("capture-pane", "-pt", t.target))
+    print("PASS  the stop menu says a queued message stays with its thread")
+    # another sub since the menu opened: named, and nothing stopped until that is confirmed
+    other = sub("", "bystander", "codex", "busy")
+    t.keys("C-x")
+    assert "goes to the archive" in t.expect("With docs")
+    tests = sub(main, "tests", "codex", "busy")
+    t.keys("C-x")
+    t.expect("Changed since: now docs, tests")
+    assert {main, docs, tests, other} <= alive()
+    t.keys("Escape")
+    t.expect("First message", absent="Changed since")
+    # a sub's thread is not ended from its menu
+    t.expect("Noted.")  # it has heard of docs: nothing is on its way
+    t.keys("C-Right")
+    t.expect("docs asks you")
+    t.keys("C-x")
+    t.expect("Stop docs", absent="goes to the archive")
+    t.keys("C-x")
+    for _ in range(100):
+        if docs not in alive(): break
+        time.sleep(.05)
+    assert {main, tests, other} <= alive() and docs not in alive()
+    t.keys("C-Left")
+    t.expect("First message")
+    t.keys("C-x")
+    t.expect("Stop claude?")
+    t.keys("C-x")
+    screen = t.expect("claude ended")
+    assert "✕" in screen.splitlines()[0], screen
+    print("PASS  the stop menu ends the agent it names and only the subs it named, and its tab says so")
+
+
 ends_cleanly()
 for check in (lambda r: agent_menu(r, "claude", "chrome", "❯"),
               lambda r: agent_menu(r, "codex", "keymap", "›"),
               lambda r: agent_menu(r, "agy", "artifact", ">"),
               lambda r: servers(r, "claude"), lambda r: servers(r, "codex"),
-              shortcuts, sidebar_actions, palette, canvas, menus, stats, recovery, spacing, split_inbox, lambda r: split_inbox(r, True), remote_inbox, layout, thread_config,
-              live_layout_request, right_sidebar, review_layout, review_pass, review_split, document_tabs, thread_tabs, action_keys, long_question, late_thread, hook_health, interrupted_layout, checkout_branch, branch_stack, places, sidebar_mouse, exercise, create, inbox):
+              shortcuts, sidebar_actions, sidebar_menus, sidebar_agents, sidebar_menu_mouse, sidebar_delete, sidebar_hidden, sidebar_by_hand, sidebar_ungrouped, sidebar_overlay, home_button, one_worktree, palette, canvas, menus, stats, recovery, spacing, split_inbox, lambda r: split_inbox(r, True), remote_inbox, layout, thread_config,
+              live_layout_request, right_sidebar, review_layout, review_pass, review_outdated, review_split, document_tabs, thread_tabs, action_keys, long_question, stops_and_answers, late_thread, hook_health, interrupted_layout, checkout_branch, branch_stack, places, sidebar_mouse, exercise, create, inbox):
     with tempfile.TemporaryDirectory(prefix="mallee-projects-", dir="/tmp") as directory:
         root = Path(directory).resolve()
         path = os.environ["PATH"]

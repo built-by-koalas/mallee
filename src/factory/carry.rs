@@ -120,13 +120,13 @@ fn look(run: &Run) -> Result<Live, String> {
 fn blockers(state: &crate::review::State) -> Vec<Finding> {
     let gates = state.gates.iter().filter(|g| g.gate.as_ref().is_some_and(|j| j.state == "fail"))
         .map(|g| Finding { review: state.slug.clone(), file: ".mallee/gates.md".into(), line: 0, what: first_line(&format!("{} fails: {}", g.name, g.gate.as_ref().map_or("", |j| &j.note))) });
-    state.threads.iter().filter(|t| t.severity == "blocker" && t.state != "resolved")
+    state.threads.iter().filter(|t| t.severity == "blocker" && t.standing != "resolved")
         .map(|t| Finding { review: state.slug.clone(), file: t.file.clone(), line: t.line, what: first_line(&t.first) }).chain(gates).collect()
 }
 
 /// What does not block, and is not settled by a person either.
 fn warnings(state: &crate::review::State) -> usize {
-    state.threads.iter().filter(|t| t.severity != "blocker" && t.state != "resolved" && (!t.severity.is_empty() || !["praise", "note"].contains(&t.kind.as_str()))).count()
+    state.threads.iter().filter(|t| t.severity != "blocker" && t.standing != "resolved" && (!t.severity.is_empty() || !["praise", "note"].contains(&t.kind.as_str()))).count()
         + state.gates.iter().filter(|g| g.gate.as_ref().is_some_and(|j| j.state == "warn")).count()
 }
 
@@ -700,7 +700,7 @@ impl Carrier {
         let watch = &mut self.watch.as_mut().expect("just set").1;
         let outcome = watch.step(run.worktree.as_deref().unwrap_or(&run.root), p, &s.name);
         // From its hooks, else the transcript the watch just matched. Saved now: its pane may be gone at the next look.
-        let id = Some(p.conversation().to_owned()).filter(|c| !c.is_empty()).unwrap_or_else(|| mux::tagged(&p.id, "conv"));
+        let id = Some(p.conversation().to_owned()).filter(|c| !c.is_empty()).unwrap_or_else(|| mux::last_conv(&p.id, &p.agent));
         // One that its hooks do not say, and that has not answered yet: its process may.
         let id = if id.is_empty() && s.conversation.is_none() { crate::session::said_session(p.pid, &p.agent).unwrap_or_default() } else { id };
         if !id.is_empty() && s.conversation.as_ref() != Some(&id) {
@@ -1195,4 +1195,19 @@ fn evidence_dir(run: &Run, step: &str, attempt: u32) -> Result<std::path::PathBu
     let dir = Store::at(Path::new(&run.root), &run.id)?.dir.join("evidence").join(format!("{step}-{attempt}"));
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     Ok(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_finding_settled_by_a_person_holds_nothing_back_once_its_line_goes() {
+        let count = |standing: &str| {
+            let thread = |severity: &str| serde_json::json!({ "state": "detached", "standing": standing, "severity": severity });
+            let state = serde_json::from_value(serde_json::json!({ "threads": [thread("blocker"), thread("minor")] })).unwrap();
+            (blockers(&state).len(), warnings(&state))
+        };
+        assert_eq!((count("open"), count("wontfix"), count("resolved")), ((1, 1), (1, 1), (0, 0)));
+    }
 }

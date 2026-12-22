@@ -71,6 +71,8 @@ pub(crate) trait Attaching: Field {
     fn attach_mut(&mut self) -> &mut Attach;
     /// The checkout whose notes, frames and pull requests @ offers.
     fn checkout(&self) -> PathBuf;
+    /// After something is attached or taken off.
+    fn attached_changed(&mut self, _: &mut Context<Self>) {}
 
     /// After an edit: the picker opens on an @word, follows it and closes after it. The first reads
     /// what can be attached, off the main thread (pull requests ask the forge).
@@ -151,6 +153,7 @@ pub(crate) trait Attaching: Field {
         input.remove(at..input.buf.at);
         input.buf.attached.push(picked);
         self.attach_mut().open = false;
+        self.attached_changed(cx);
         cx.notify();
     }
 
@@ -244,6 +247,7 @@ pub(crate) trait Attaching: Field {
                             if i < all.len() {
                                 all.remove(i);
                             }
+                            this.attached_changed(cx);
                             cx.notify();
                         })),
                 )

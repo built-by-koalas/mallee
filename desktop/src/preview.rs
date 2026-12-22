@@ -250,11 +250,14 @@ impl Render for PreviewView {
         }
         #[cfg(not(target_os = "macos"))]
         let own = self.window.clone().filter(|_| self.failed.is_none()).map(|window| {
-            let label = if window.read(cx).is_open() { "Bring forward" } else { "Open again" };
+            let open = window.read(cx).is_open();
+            let label = if open { "Bring forward" } else { "Open again" };
             let button = crate::jobs::menu::button(label, cx.global::<Theme>())
                 .debug_selector(|| "preview-forward-window".into())
                 .on_click(cx.listener(|p, _, _, cx| p.show_window(cx)));
-            (format!("Opened localhost:{} in its own window.", self.port), button)
+            let port = self.port;
+            let words = if open { format!("Opened localhost:{port} in its own window.") } else { format!("The window of localhost:{port} is closed.") };
+            (words, button)
         });
         #[cfg(target_os = "macos")]
         let own: Option<(String, Div)> = None;

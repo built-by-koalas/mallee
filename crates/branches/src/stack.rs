@@ -6,7 +6,7 @@ use crate::records::write;
 use crate::{Repo, git};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Serialize, Deserialize, Default)]
 struct File {
@@ -65,7 +65,7 @@ pub fn forget(path: &Path, branch: &str) -> Result<(), String> {
 }
 
 /// A layer of a stack, bottom first, as mallee's stack package says one.
-#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Layer {
     pub branch: String,
     /// the layer under it; the base for the bottom one
@@ -78,12 +78,12 @@ pub struct Layer {
     pub needs_restack: bool,
     /// the bottom layer is behind the base, which moved on: a restack takes it, but nothing in the
     /// stack is out of step
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub base_moved: bool,
     /// the branch asked about
     pub current: bool,
     /// the worktree it is checked out in, by mallee's name for it
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<String>,
 }
 
@@ -162,12 +162,21 @@ fn checkout(dir: &Path, branch: &str) -> Result<(), String> {
 }
 
 /// What a rebase stopped by a conflict says.
-pub const REBASE_STOPPED: &str = "the rebase stopped for a conflict — resolve it, `git rebase --continue`, then restack again";
+pub const REBASE_STOPPED: &str = "Resolve it, `git add` it, `git rebase --continue`, then restack again";
 
-/// Whether a rebase is under way in the worktree at `dir`.
-fn rebasing(dir: &Path) -> bool {
-    ["rebase-merge", "rebase-apply"].iter().any(|p| git(dir, &["rev-parse", "--git-path", p]).is_ok_and(|at| crate::at::exists(&dir.join(at))))
+/// The folder git keeps a rebase in while it is under way in the worktree at `dir`.
+fn rebasing(dir: &Path) -> Option<PathBuf> {
+    ["rebase-merge", "rebase-apply"].iter().find_map(|p| git(dir, &["rev-parse", "--git-path", p]).ok().map(|at| dir.join(at)).filter(|at| crate::at::exists(at)))
 }
+
+/// The branch whose rebase stopped halfway in the worktree at `dir`: git has none checked out until it goes on.
+pub fn stopped(dir: &Path) -> Option<String> {
+    let head = crate::at::read(&rebasing(dir)?.join("head-name")).ok()?;
+    String::from_utf8_lossy(&head).trim().strip_prefix("refs/heads/").map(String::from)
+}
+
+/// Kept in git's own folder of the rebase, so it goes with it: the branch the worktree was on before.
+const FROM: &str = "mallee-restack-from";
 
 impl Repo {
     /// The stack of `branch`, as checked out at `dir`, each layer with the worktree it is in: on
@@ -210,13 +219,27 @@ impl Repo {
             };
             checkout(dir, &l.branch)?;
             if let Err(e) = git(dir, &["rebase", "--onto", &l.parent, &old, &l.branch]) {
-                let e = format!("restack {} onto {}: {}", l.branch, l.parent, first_line(&e));
-                return Err(if rebasing(dir) { format!("{REBASE_STOPPED}: {e}") } else { e });
+                let Some(at) = rebasing(dir) else { return Err(format!("restack {} onto {}: {}", l.branch, l.parent, first_line(&e))) };
+                // ponytail: only here; undone on another machine through a prefix, it stays on the layer it stopped at
+                if crate::at::At::now().is_here() { let _ = std::fs::write(at.join(FROM), branch); }
+                let files = git(dir, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default().lines().collect::<Vec<_>>().join(", ");
+                let files = if files.is_empty() { String::new() } else { format!(" in {files}") };
+                return Err(format!("Stopped at {}, on its way onto {}: a conflict{files}. {REBASE_STOPPED}; or undo it with `mallee stack restack --abort`", l.branch, l.parent));
             }
             moved.push(l.clone());
         }
         checkout(dir, branch)?;
         Ok(moved)
+    }
+
+    /// A restack stopped by a conflict in the worktree at `dir` undone: the layer it stopped at as it was, and the
+    /// worktree back on the branch it was on. What was resolved so far is lost; layers restacked before it stay so.
+    pub fn undo_restack(&self, dir: &Path) -> Result<String, String> {
+        let layer = stopped(dir).ok_or("no restack is stopped here")?;
+        let from = rebasing(dir).and_then(|at| crate::at::read(&at.join(FROM)).ok()).map(|b| String::from_utf8_lossy(&b).into_owned());
+        git(dir, &["rebase", "--abort"]).map_err(|e| format!("undo the restack of {layer}: {}", first_line(&e)))?;
+        if let Some(from) = from.filter(|b| *b != layer) { checkout(dir, &from)?; }
+        Ok(layer)
     }
 
     /// The worktree at `dir` moved, in place, to the layer above its branch (`up`) or below it: the

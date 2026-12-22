@@ -229,7 +229,7 @@ def gone_folder(root):
         servers = [p for p in root.rglob("*") if p.is_socket()]
         return sorted(line for s in servers for line in subprocess.run(
             ["tmux", "-S", str(s), "list-panes", "-a", "-F", "#{pane_id} #{session_name}"],
-            env=environment(home), text=True, capture_output=True).stdout.splitlines() if "_watch" not in line)
+            env=environment(home), text=True, capture_output=True).stdout.splitlines() if "mallee-watch" not in line)
 
     before = panes()
     for name, keys in [("/terminal", ["/terminal", "Enter"]), ("/popup", ["/popup type", "Enter"]),
@@ -303,7 +303,8 @@ def exercise(root):
             return screen.rpartition("\n")[2] if bottom else screen.partition("\n")[0]
         wait_for(lambda: "a user's check" in bar() and "×" in bar(), True)
         assert "🐨" not in bar() and "0:" not in bar() and bar().index("×") == 28, bar()
-        assert tmux(outer, "capture-pane", "-p").splitlines()[1] == ""
+        # tmux draws the bar and the screen under it one after the other: until both are there, no row follows the bar
+        wait_for(lambda: tmux(outer, "capture-pane", "-p").splitlines()[1:2], [""])
         assert "\033[48;2;53;65;77m" in tmux(outer, "capture-pane", "-pe").splitlines()[0]
         layout = root / "config/mallee/tui.toml"
         layout.write_text("tabs = 'bottom'\naccent = '#87c0ba'\nbackground = 'solid'\n")

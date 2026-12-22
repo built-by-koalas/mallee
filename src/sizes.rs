@@ -11,11 +11,11 @@ use ratatui::{Terminal, backend::TestBackend, crossterm::event::{KeyCode, KeyEve
 use super::{App, JobMenu, Overlay, review, tabs::Tab, view};
 
 const VIEWS: &[&str] = &["home", "thread", "canvas", "question", "note beside", "files", "changes", "notes", "the thread by the files",
-    "review beside", "the thread by a review", "review section", "file tab", "diff tab", "terminal beside", "terminal tab", "sidebar", "agents",
+    "review beside", "the thread by a review", "review section", "file tab", "diff tab", "terminal beside", "terminal tab", "sidebar", "thread menu", "list options", "worktree picker", "one worktree", "agents",
     "inbox", "jobs", "leader", "prefix", "help", "palette", "timeline", "ribbon", "modes", "places", "subs", "memory", "stack", "new worktree", "split"];
 
 /// A thread under way in a checkout with subs three deep, its names wide ones.
-fn app(view: &str) -> App {
+pub(super) fn app(view: &str) -> App {
     let (tx, rx) = mpsc::channel();
     let pane = if view == "home" { "" } else { "%1" };
     let target = Target { pane: pane.into(), agent: "codex".into(), conversation: "c1".into(), ..Default::default() };
@@ -29,7 +29,7 @@ fn app(view: &str) -> App {
     let turn = |n, kind: &str, text: &str| (n, Box::new(Turn { n, kind: kind.into(), text: text.into(), ..Default::default() }));
     session.live.extend([turn(1, "asked", "make an empty search return nothing, and test it"),
         turn(2, "said", "Done. 空の検索 now:\n\n- trims `query`\n\n```js\nif (!q) return [];\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |")]);
-    let tab = |pane: &str, name: &str, state| mallee::sub::Tab { pane: pane.into(), name: name.into(), agent: "codex".into(), state, task: "Look".into(), place: "@fedora".into(), pid: 0, children: vec![], doing: String::new(), said: String::new(), model: String::new(), from: String::new(), thread: String::new() };
+    let tab = |pane: &str, name: &str, state| mallee::sub::Tab { pane: pane.into(), name: name.into(), agent: "codex".into(), state, question: None, task: "Look".into(), place: "@fedora".into(), pid: 0, children: vec![], doing: String::new(), said: String::new(), model: String::new(), from: String::new(), thread: String::new() };
     if view == "agents" || view == "subs" { session.tabs = vec![tab("%1", "codex", ""), tab("%2", "見直し-review-🐨", "working"), tab("%3", "docs", "asks")]; }
     let mut app = App::new(session, Default::default(), Default::default(), Default::default(), mpsc::sync_channel(1).0, mpsc::channel().0);
     app.sidebar.nested(&["%1", "%2", "%3", "%4", "%5"]);
@@ -74,6 +74,24 @@ fn show(app: &mut App, view: &str) {
         "terminal beside" => app.tabs.strip.split = Some(Tab::Preview("http://localhost:5173".into())),
         "terminal tab" => { app.tabs.strip.open.push(Tab::Preview("http://localhost:5173".into())); app.tabs.strip.active = 1; }
         "sidebar" => app.focus_left(),
+        "thread menu" => {
+            app.focus_left();
+            app.open_menu(crate::sidebar::Item::Agent("%2".into()));
+            app.menu_key(KeyCode::Char('c').into());
+        }
+        "list options" => { app.focus_left(); app.open_menu(crate::sidebar::Item::Projects); }
+        "worktree picker" | "one worktree" => {
+            let here = app.checkout().to_string_lossy().into_owned();
+            let tree = |n: usize| mallee::places::Worktree { name: format!("修正-tree-{n}"), path: if n == 0 { here.clone() } else { format!("{here}.{n}") },
+                branch: "fix/空の検索-returns-nothing".into(), main: n == 0, ..Default::default() };
+            app.world = Some(super::PlaceState { worktrees: (0..9).map(tree).collect(), ..Default::default() });
+            app.focus_left();
+            if view == "one worktree" { app.focus_tree(); } else {
+                app.open_picker(None);
+                app.menu_key(KeyCode::Down.into());
+                app.menu_key(KeyCode::Char('.').into());
+            }
+        }
         "agents" => app.agents_open = Some(true),
         "inbox" => app.dash = true,
         "jobs" => app.jobs = Some(JobMenu { rows: vec![], selected: 0, updated: Some((0, Instant::now())) }),
@@ -145,12 +163,185 @@ fn every_view_draws_at_every_size() {
 fn numbers_are_the_buttons_and_every_button_is_in_the_palette() {
     super::plan_comments::alone("sizes::numbers_are_the_buttons_and_every_button_is_in_the_palette", || {
         assert!(!crate::keys::Keys::from("[workspace]\nsidebar = '3'\n").1.is_empty());
+        let mut home = app("home");
         let mut app = app("thread");
         let buttons: String = (1..=12).map(|n| format!("[[buttons]]\nlabel = 'Mine {n}'\naction = 'tools'\n")).collect();
         app.layout = crate::tui::parse(&buttons).unwrap();
-        let mine = app.palette().into_iter().filter(|g| matches!(g, super::Go::Button(l, _) if l.starts_with("Mine"))).count();
-        assert_eq!(mine, 12);
+        home.layout = app.layout.clone();
+        assert!(home.session.home());
+        for app in [&home, &app] {
+            assert_eq!(app.palette().into_iter().filter(|g| matches!(g, super::Go::Button(l, _) if l.starts_with("Mine"))).count(), 12);
+        }
         app.input.set("terminal split");
         assert!(app.palette().iter().any(|g| matches!(g, super::Go::Do(n, _) if *n == super::SPLIT_TERMINAL)));
+    });
+}
+
+fn wheel(app: &mut App, column: u16, row: u16) {
+    use ratatui::crossterm::event::{MouseEvent, MouseEventKind};
+    app.mouse(MouseEvent { kind: MouseEventKind::ScrollUp, column, row, modifiers: KeyModifiers::NONE });
+}
+
+fn drawn(app: &mut App, w: u16, h: u16) -> ratatui::buffer::Buffer {
+    app.cols = w;
+    let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+    terminal.draw(|f| view::draw(app, f)).unwrap();
+    terminal.backend().buffer().clone()
+}
+
+fn what(app: &App, x: u16, y: u16) -> Option<super::Hit> {
+    app.hits.borrow().iter().rev().find(|(r, _)| r.contains((x, y).into())).map(|(_, h)| *h)
+}
+
+/// The wheel over the thread the sidebar covers moves nothing; a click anywhere beside the sidebar goes back.
+#[test]
+fn two_texts_never_share_a_place_on_the_top_line() {
+    let mut told = false;
+    for w in 60..=160 {
+        // koala's home: how the turn went, or the folder's end where both don't fit
+        let mut app = app("thread");
+        app.opened_in = Some("/tmp/garden".into());
+        app.session.done = Some((Instant::now(), 1));
+        app.session.done_quiet = false;
+        app.wave = None;
+        app.session.branch.clear();
+        app.session.heads[0].asked = "hi".into();
+        for t in app.session.live.values_mut() { t.text = "hi".into(); }
+        let screen = drawn(&mut app, w, 30);
+        let line: String = (0..w).map(|x| screen[(x, 0)].symbol()).collect();
+        if let Some((_, after)) = line.split_once("koala in ") { assert!(!after.contains('●'), "{w}: {line}"); }
+        if let Some((_, after)) = line.split_once("● done in 1s") { assert!(after.starts_with(' ') && line.contains("koala in "), "{w}: {line}"); }
+        told |= line.contains("● done in 1s");
+        // a review: where one is in it, and how far through
+        let mut app = self::app("diff tab");
+        show(&mut app, "diff tab");
+        app.review.as_mut().unwrap().stop = Some(0);
+        let screen = drawn(&mut app, w, 30);
+        let lines: Vec<String> = (0..30).map(|y| (0..w).map(|x| screen[(x, y)].symbol()).collect()).collect();
+        if let Some(line) = lines.iter().find(|l| l.contains("stop 1 of 3")) { assert!(line.contains("  stop 1 of 3"), "{w}: {line}"); }
+    }
+    assert!(told, "it is said where there is room");
+}
+
+#[test]
+fn nothing_under_the_sidebar_is_reached() {
+    super::plan_comments::alone("sizes::nothing_under_the_sidebar_is_reached", || {
+        let mut long = app("sidebar");
+        (long.shown, long.reading) = ((0..200).map(|n| format!("line {n}").into()).collect(), 80);
+        drawn(&mut long, 80, 24);
+        wheel(&mut long, 60, 10);
+        assert!(long.scroll > 0, "the thread itself scrolls");
+        long.scroll = 0;
+        long.focus_left();
+        drawn(&mut long, 80, 24);
+        assert!(view::left_over(&long, 80));
+        for x in [32, 60, 79] { wheel(&mut long, x, 10); }
+        assert_eq!(long.scroll, 0);
+
+        // At the right, with the agents' panel open past it.
+        let mut app = app("agents");
+        (app.agents_open, app.layout.sidebar) = (Some(true), crate::tui::Side::Right);
+        app.focus_left();
+        let width = (100..140).find(|&w| { app.cols = w; view::left_over(&app, w) && view::side_open(&app, w) }).expect("both at one width");
+        drawn(&mut app, width, 30);
+        let from = width - view::side_w(&app) - view::LEFT_OVER;
+        for x in 0..width {
+            let back = matches!(what(&app, x, 15), Some(super::Hit::SideKey(KeyCode::Esc)));
+            assert_eq!(back, !(from..from + view::LEFT_OVER).contains(&x), "column {x} of {width}, the sidebar from {from}");
+        }
+    });
+}
+
+/// The arrow folds a sub however deep it hangs, and its logo opens it.
+#[test]
+fn a_click_on_the_arrow_folds_at_every_depth() {
+    super::plan_comments::alone("sizes::a_click_on_the_arrow_folds_at_every_depth", || {
+        let mut app = app("sidebar");
+        app.sidebar.nested(&["%1", "%2", "%3", "%4", "%5", "%6", "%7"]);
+        app.focus_left();
+        let screen = drawn(&mut app, 160, 40);
+        let mut depths = 0;
+        for y in 0..40 {
+            let Some(x) = (0..31).find(|&x| screen[(x, y)].symbol() == "▾") else { continue };
+            let Some(super::Hit::Left(i)) = what(&app, x, y) else { continue };
+            if !matches!(app.sidebar_row(i), Some(crate::sidebar::Item::Agent(_) | crate::sidebar::Item::Thread { .. })) { continue; }
+            depths += 1;
+            app.click_left(i, x, 32);
+            assert_eq!(drawn(&mut app, 160, 40)[(x, y)].symbol(), "▸", "row {y}, the arrow at {x}");
+            app.click_left(i, x, 32);
+            drawn(&mut app, 160, 40);
+        }
+        assert!(depths >= 5, "{depths} arrows");
+    });
+}
+
+/// A menu is as wide as its words are drawn, and a submenu without room beside it takes its place. A screen too
+/// small for a menu (under 8 columns or 7 rows) shows only the way back, so none is drawn at width 1.
+#[test]
+fn menus_fit_wide_names_and_narrow_screens() {
+    super::plan_comments::alone("sizes::menus_fit_wide_names_and_narrow_screens", || {
+        let dir = std::path::PathBuf::from(std::env::var("XDG_CONFIG_HOME").unwrap()).join("mallee");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("sections"), "c1\t検索の空の結果を直す\n").unwrap();
+        let mut app = app("sidebar");
+        app.sidebar.nested(&[]);
+        app.sidebar.marks = crate::sidebar::Marks::read();
+        app.focus_left();
+        let path = app.session.heads[0].cwd.clone();
+        app.open_menu(crate::sidebar::Item::Thread { id: "c1".into(), path });
+        app.menu_key(KeyCode::Char('s').into());
+        let text = |b: &ratatui::buffer::Buffer, w: u16, y: u16| (0..w).map(|x| b[(x, y)].symbol()).collect::<String>().replace(' ', "");
+        let wide = drawn(&mut app, 160, 30);
+        let all: Vec<_> = (0..30).map(|y| text(&wide, 160, y)).collect();
+        assert!(all.iter().any(|l| l.contains("✓検索の空の結果を直す│")), "the whole name, then the border: {all:#?}");
+        assert!(all.iter().any(|l| l.contains("Rename…r│")), "{all:#?}");
+        let subs = |app: &App| app.hits.borrow().iter().filter(|(_, h)| matches!(h, super::Hit::SideMenu(true, _))).count();
+        let mains = |app: &App| app.hits.borrow().iter().filter(|(_, h)| matches!(h, super::Hit::SideMenu(false, _))).count();
+        assert!(subs(&app) == 3 && mains(&app) == 8, "both, whole: {} {}", subs(&app), mains(&app));
+        let narrow = drawn(&mut app, 40, 30);
+        assert!(subs(&app) == 3 && mains(&app) == 0, "the submenu alone");
+        assert_eq!((0..30).filter(|&y| text(&narrow, 40, y).contains('╭')).count(), 1);
+        for (w, h) in [(1, 30), (7, 30), (40, 6)] {
+            drawn(&mut app, w, h);
+            assert_eq!(subs(&app) + mains(&app), 0, "{w}x{h}");
+        }
+    });
+}
+
+/// 70 worktrees: the picker says how many more, and keeps its head and foot while they scroll.
+#[test]
+fn seventy_worktrees_scroll_under_the_pickers_head_and_over_its_foot() {
+    super::plan_comments::alone("sizes::seventy_worktrees_scroll_under_the_pickers_head_and_over_its_foot", || {
+        let mut app = app("sidebar");
+        let here = app.checkout().to_string_lossy().into_owned();
+        let tree = |n: usize| mallee::places::Worktree { name: format!("tree-{n:02}"), path: if n == 0 { here.clone() } else { format!("{here}.{n}") },
+            branch: format!("fix/{n:02}"), main: n == 0, ..Default::default() };
+        // Opened in a linked worktree before they were read: the project is the main one's once they are.
+        app.focus_left();
+        app.open_picker(None);
+        let mut trees: Vec<_> = (0..70).map(tree).collect();
+        trees[0].main = false;
+        trees[1].main = true;
+        app.world = Some(super::PlaceState { worktrees: trees, ..Default::default() });
+        app.places_read();
+        let screen = |app: &mut App| {
+            let b = drawn(app, 160, 30);
+            (0..30).map(|y| (0..160).map(|x| b[(x, y)].symbol()).collect::<String>()).collect::<Vec<_>>().join("\n")
+        };
+        let first = screen(&mut app);
+        assert!(first.contains(" more  ›") && first.contains("+ New worktree…"), "{first}");
+        for c in "fix/6".chars() { app.menu_key(KeyCode::Char(c).into()); }
+        let found = screen(&mut app);
+        assert!(found.contains("tree-69") && !found.contains("tree-59"), "{found}");
+        for _ in 0..5 { app.menu_key(KeyCode::Backspace.into()); }
+        // "more" is the last but one of its rows.
+        screen(&mut app);
+        let rows = app.hits.borrow().iter().filter(|(_, h)| matches!(h, super::Hit::SideMenu(false, _))).count();
+        for _ in 0..rows - 2 { app.menu_key(KeyCode::Down.into()); }
+        app.menu_key(KeyCode::Enter.into());
+        assert!(!screen(&mut app).contains(" more  ›"));
+        for _ in 0..80 { app.menu_key(KeyCode::Down.into()); drawn(&mut app, 160, 30); }
+        let last = screen(&mut app);
+        assert!(last.contains("+ New worktree…") && last.contains("Show one worktree") && !last.contains("tree-05"), "{last}");
     });
 }

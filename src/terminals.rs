@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use mallee::job::{Job, Status};
 use mallee::places::host_label;
 use ratatui::Frame;
-use ratatui::crossterm::event::{KeyCode, KeyEvent};
-use ratatui::layout::Rect;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
 use sha2::{Digest, Sha256};
@@ -23,6 +23,8 @@ const DIM: Style = Style::new().fg(Color::Indexed(246));
 pub enum Act {
     /// the shown tab's terminal in front, to type in (a preview: its page in the browser)
     Attach,
+    /// the keys back from the shell to the thread
+    Leave,
     /// Ctrl-C to the shown job
     Stop,
     /// the shown tab put away: beside the thread, closed there; a job tab, hidden
@@ -39,6 +41,100 @@ pub struct Screen {
     of: String,
     at: Option<Instant>,
     lines: Vec<String>,
+}
+
+/// The shell that has the keys, while it is on the screen.
+pub struct Typing {
+    pub(super) session: String,
+    /// when a key last went to it: read at once for a while after
+    pub(super) at: Instant,
+    /// the room it was last given
+    pub(super) size: (u16, u16),
+    /// its cursor, as last drawn; None when it was not
+    pub(super) cursor: Option<Position>,
+}
+
+/// A key as `tmux send-keys` is told it. None for one it has no name for.
+fn tmux_key(key: KeyEvent) -> Option<Vec<String>> {
+    let mods = key.modifiers;
+    let held = |shift: bool| [(KeyModifiers::CONTROL, "C-"), (KeyModifiers::ALT, "M-"), (KeyModifiers::SHIFT, "S-")].into_iter()
+        .filter(|(m, _)| mods.contains(*m) && (shift || *m != KeyModifiers::SHIFT)).map(|(_, s)| s).collect::<String>();
+    let name = match key.code {
+        KeyCode::Char(c) => {
+            // tmux takes a ; at an argument's end for its own
+            let c = match c { ';' => "\\;".to_string(), c => c.to_string() };
+            if !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) { return Some(vec!["-l".into(), "--".into(), c]); }
+            return Some(vec!["--".into(), format!("{}{}", held(false), if c == " " { "Space" } else { &c })]);
+        }
+        KeyCode::Enter => "Enter",
+        KeyCode::Tab => "Tab",
+        KeyCode::BackTab => return Some(vec!["BTab".into()]),
+        KeyCode::Backspace => "BSpace",
+        KeyCode::Delete => "DC",
+        KeyCode::Insert => "IC",
+        KeyCode::Esc => "Escape",
+        KeyCode::Up => "Up",
+        KeyCode::Down => "Down",
+        KeyCode::Left => "Left",
+        KeyCode::Right => "Right",
+        KeyCode::Home => "Home",
+        KeyCode::End => "End",
+        KeyCode::PageUp => "PPage",
+        KeyCode::PageDown => "NPage",
+        KeyCode::F(n) => return Some(vec![format!("{}F{n}", held(true))]),
+        _ => return None,
+    };
+    Some(vec![format!("{}{name}", held(true))])
+}
+
+/// On a shell tab's tmux session: the mark of the mallee it is of, then the session's own id. So one that a
+/// session only inherits (`set -g`) is no mark of it.
+const OWNER: &str = "@mallee_shell";
+
+/// This mallee's mark: its process id and a word no other has by chance.
+pub(super) fn mark() -> &'static str {
+    static MARK: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    MARK.get_or_init(|| format!("{}.{:x}", std::process::id(), getrandom::u64().unwrap_or_else(|_| {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64)
+    })))
+}
+
+fn marked(mark: &str) -> String { format!("#{{==:#{{{OWNER}}},{mark} #{{session_id}}}}") }
+
+/// The session, by its name alone and with this mark of its own, runs.
+fn has(session: &str, mark: &str) -> bool {
+    // (both go into a command of tmux's, and can come from a file)
+    let plain = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.');
+    if !session.starts_with("mallee-shell-") || !plain(session) || !plain(mark) { return false; }
+    let to = format!("={session}:");
+    // show-options without -A tells a session's own; the format, that it was made for this one
+    let own = tmux::run(&["show-options", "-qv", "-t", &to, OWNER]).unwrap_or_default();
+    own.trim().strip_prefix(mark).is_some_and(|id| id.starts_with(" $"))
+        && tmux::run(&["display-message", "-p", "-t", &to, &marked(mark)]).is_ok_and(|s| s.trim() == "1")
+}
+
+/// This mallee's shell, by its name and its mark, and it runs.
+pub(super) fn mine(session: &str) -> bool { has(session, mark()) }
+
+/// tmux ends it only as it finds this mallee's mark on it: never a session of anyone else's.
+fn end(session: &str) {
+    if !mine(session) { return; }
+    let _ = tmux::run(&["if-shell", "-F", "-t", &format!("={session}:"), &marked(mark()), &format!("kill-session -t '={session}'")]);
+}
+
+/// A shell of a mallee that has ended, by the mark written down beside its name: this one's from now on. Of two
+/// that take it, one has it.
+pub(super) fn take(shell: &crate::in_hand::Shell) -> bool {
+    let (session, was) = (&shell.session, &shell.mark);
+    if !has(session, was) || was.split('.').next().is_none_or(crate::mux::followed_elsewhere) { return false; }
+    let to = format!("={session}:");
+    let _ = tmux::run(&["if-shell", "-F", "-t", &to, &marked(was), &format!("set-option -F -t '{to}' {OWNER} '{} #{{session_id}}'", mark())]);
+    mine(session)
+}
+
+/// The tmux server the shells run on, another after the computer starts again.
+pub(super) fn server() -> String {
+    tmux::run(&["display-message", "-p", "#{pid} #{start_time}"]).unwrap_or_default().trim().to_string()
 }
 
 /// A shell tab's tmux session: this mallee's, for this thread's tabs in this checkout. Each is ended
@@ -132,12 +228,19 @@ impl App {
         (machine, dir)
     }
 
+    /// The tmux session of this thread's n-th terminal.
+    pub(super) fn shell(&self, n: u32) -> String { self.shell_of(&self.tabs.strip, n) }
+
+    pub(super) fn shell_of(&self, row: &Strip, n: u32) -> String {
+        row.shells.get(&n).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| shell_session(self.checkout(), row.id, n))
+    }
+
     /// The tab's shell running, started where the thread works if it is not: its session.
     pub(super) fn ensure_shell(&mut self, n: u32) -> Result<String, String> {
-        let session = shell_session(self.checkout(), self.tabs.strip.id, n);
-        if tmux::run(&["has-session", "-t", &format!("={session}")]).is_ok() { return Ok(session); }
+        let session = self.shell(n);
+        if mine(&session) { return Ok(session); }
         let (machine, dir) = self.place();
-        let mut args: Vec<String> = ["new-session", "-d", "-s", &session, "-x", "140", "-y", "40"].map(String::from).into();
+        let mut args: Vec<String> = ["new-session", "-d", "-P", "-F", "#{session_id}", "-s", &session, "-x", "140", "-y", "40"].map(String::from).into();
         match &machine {
             None => { crate::mux::folder(&dir)?; args.extend(["-c".into(), dir.clone()]) }
             Some(m) => {
@@ -147,28 +250,37 @@ impl App {
                 args.push(format!("cd {} && exec \"$SHELL\" -l", mallee::remote::quote(&dir)));
             }
         }
+        // Refused where the name is taken: only the session it made, by its id, is marked, and ended if it can't be.
+        let id = tmux::run(&args.iter().map(String::as_str).collect::<Vec<_>>())?.trim().to_string();
+        let to = format!("{id}:");
         // where it is, said once: its tab's header reads it with the screen
-        args.extend([";", "set-option", "-t", &session, "@mallee_host"].map(String::from));
-        args.push(machine.unwrap_or_default());
-        args.extend([";", "set-option", "-t", &session, "@mallee_dir"].map(String::from));
-        args.push(dir);
-        tmux::run(&args.iter().map(String::as_str).collect::<Vec<_>>())?;
+        let marks = ["set-option", "-t", &to, OWNER, &format!("{} {id}", mark()), ";", "set-option", "-t", &to, "@mallee_host", &machine.unwrap_or_default(),
+            ";", "set-option", "-t", &to, "@mallee_dir", &dir].map(String::from);
+        if let Err(e) = tmux::run(&marks.iter().map(String::as_str).collect::<Vec<_>>()) {
+            if id.starts_with('$') { let _ = tmux::run(&["kill-session", "-t", &id]); }
+            return Err(e);
+        }
+        self.tabs.server = server();
+        self.tabs.strip.shells.remove(&n);
+        self.tabs.shells.retain(|s| *s != session);
         self.tabs.shells.push(session.clone());
         Ok(session)
     }
 
     /// The tab's shell ended, and only its own.
     pub(super) fn close_shell(&mut self, n: u32) {
-        let session = shell_session(self.checkout(), self.tabs.strip.id, n);
-        let _ = tmux::run(&["kill-session", "-t", &format!("={session}")]);
+        let session = self.shell(n);
+        end(&session);
         self.tabs.shells.retain(|s| *s != session);
+        self.tabs.strip.shells.remove(&n);
     }
 
     /// As mallee quits: the shells it started, every thread's, and no one else's session.
     pub(super) fn close_shells(&mut self) {
-        for session in std::mem::take(&mut self.tabs.shells) {
-            let _ = tmux::run(&["kill-session", "-t", &format!("={session}")]);
-        }
+        self.tabs.shells.retain(|s| mine(s));
+        self.keep_in_hand();
+        self.start_again();
+        for session in std::mem::take(&mut self.tabs.shells) { end(&session); }
     }
 
     /// The tab beside the thread: the thread in front, a terminal or job tab put there.
@@ -204,17 +316,15 @@ impl App {
             Tab::Terminal(n)
         };
         match c {
-            'C' => { let tab = shell(); self.show_tab(tab); }
+            'C' => { let tab = shell(); self.show_tab(tab); self.term_act(Act::Attach); }
             'T' => {
                 let front = &row.open[row.active];
                 let in_front = matches!(front, Tab::Terminal(_) | Tab::Job(_));
                 if !in_front && self.split_terminal() { self.tabs.strip.split = None; return self.session.dirty = true; }
-                // nothing put beside the thread without a word: the side taken, or too narrow a window
+                // no room beside the thread: a tab instead, in front already or opened now
                 let cols = ratatui::crossterm::terminal::size().map_or(self.cols, |(w, _)| w);
-                if self.right.is_some() { return self.session.note = "Close the right sidebar to have a terminal beside the thread".into(); }
-                if cols < view::SPLIT_MIN {
-                    return self.session.note = format!("A terminal beside the thread needs {} columns · {} opens one as a tab", view::SPLIT_MIN, self.keys.shown("prefix C"));
-                }
+                let none = if self.right.is_some() { Some("The right sidebar is open · the terminal is a tab".to_string()) }
+                    else { (cols < view::SPLIT_MIN).then(|| format!("Beside the thread needs {} columns · the terminal is a tab", view::SPLIT_MIN)) };
                 let tab = if in_front { front.clone() }
                     else if let Some(t) = row.open.iter().rev().find(|t| matches!(t, Tab::Terminal(_) | Tab::Job(_))) { t.clone() }
                     else {
@@ -223,9 +333,17 @@ impl App {
                         self.tabs.strip.open(tab.clone());
                         tab
                     };
-                self.tabs.strip.split = Some(tab);
-                self.session.note.clear();
-                self.show_tab(Tab::Thread);
+                let shell = matches!(tab, Tab::Terminal(_));
+                if none.is_some() { self.show_tab(tab); } else {
+                    self.tabs.strip.split = Some(tab);
+                    self.show_tab(Tab::Thread);
+                }
+                self.session.note = none.clone().unwrap_or_default();
+                // what is typed next is for the shell, not for the agent
+                if shell {
+                    self.term_act(Act::Attach);
+                    if let (Some(command), Some(why)) = (&mut self.foreground, none) { command.args([";", "display-message", "-d", "4000", &why]); }
+                }
             }
             _ => {}
         }
@@ -243,6 +361,39 @@ impl App {
         true
     }
 
+    /// A key for the shell that has them: F12, or ⌃\\ as in an agent's own screen, gives them back.
+    pub(super) fn shell_key(&mut self, key: KeyEvent) -> bool {
+        if self.tabs.typing.is_none() { return false; }
+        if key.code == KeyCode::F(12) || key.modifiers == KeyModifiers::CONTROL && matches!(key.code, KeyCode::Char('\\' | '4')) {
+            self.term_act(Act::Leave);
+        } else if let Some(name) = tmux_key(key) {
+            self.to_shell(|target| [vec!["send-keys".into(), "-t".into(), target], name].concat());
+        }
+        true
+    }
+
+    pub(super) fn shell_paste(&mut self, text: &str) -> bool {
+        if self.tabs.typing.is_none() { return false; }
+        let text = text.strip_suffix(';').map_or(text.to_string(), |t| format!("{t}\\;"));
+        self.to_shell(|target| ["set-buffer", "-b", "mallee-paste", "--", &text, ";", "paste-buffer", "-dp", "-b", "mallee-paste", "-t", &target].map(String::from).into());
+        true
+    }
+
+    fn to_shell(&mut self, args: impl FnOnce(String) -> Vec<String>) {
+        let Some(typing) = &mut self.tabs.typing else { return };
+        typing.at = Instant::now();
+        let args = args(format!("={}:", typing.session));
+        if let Err(e) = tmux::run(&args.iter().map(String::as_str).collect::<Vec<_>>()) {
+            self.tabs.typing = None;
+            self.session.note = e;
+        }
+    }
+
+    /// Whether what is typed in the shell is still being answered: its screen is read at once.
+    pub(super) fn shell_busy(&self) -> bool {
+        self.tabs.typing.as_ref().is_some_and(|t| t.at.elapsed() < Duration::from_secs(2))
+    }
+
     pub(super) fn term_act(&mut self, act: Act) {
         let browse = |url: &str| {
             let open = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
@@ -251,9 +402,18 @@ impl App {
         };
         let done = match act {
             Act::Attach => match self.shown_tab() {
-                Some(Tab::Terminal(n)) => self.ensure_shell(n)
-                    .and_then(|s| tmux::run(&["display-message", "-p", "-t", &format!("={s}:"), "#{pane_id}"]))
-                    .map(|pane| self.show_terminal(pane.trim())),
+                Some(Tab::Terminal(n)) => self.ensure_shell(n).and_then(|session| {
+                    let cols = ratatui::crossterm::terminal::size().map_or(self.cols, |(w, _)| w);
+                    if cols >= view::SPLIT_MIN {
+                        let (size, cursor) = self.tabs.typing.take().filter(|t| t.session == session).map_or(Default::default(), |t| (t.size, t.cursor));
+                        self.tabs.typing = Some(Typing { session, at: Instant::now(), size, cursor });
+                        return Ok(());
+                    }
+                    // the whole window's again, if it was given a side's room
+                    let target = format!("={session}:");
+                    tmux::run(&["set-option", "-wu", "-t", &target, "window-size", ";", "display-message", "-p", "-t", &target, "#{pane_id}"])
+                        .map(|pane| self.show_terminal(pane.trim()))
+                }),
                 Some(Tab::Job(_)) => match self.shown_job().map(|j| j.pane.clone()) {
                     Some(pane) => { self.show_terminal(&pane); Ok(()) }
                     None => Err("That job was cleared".into()),
@@ -261,6 +421,11 @@ impl App {
                 Some(Tab::Preview(url)) => browse(&url),
                 _ => Ok(()),
             },
+            Act::Leave => {
+                self.tabs.typing = None;
+                if self.tabs.strip.active != 0 { self.show_tab(Tab::Thread); }
+                Ok(())
+            }
             Act::Stop => self.shown_job().map_or(Ok(()), |j| mallee::jobs::stop(&j.run.wt, &j.run.name, Some(&j.run.id))),
             Act::StopRow(i) => match self.jobs.as_mut() {
                 Some(menu) => {
@@ -290,8 +455,9 @@ impl App {
     }
 
     fn read_screen(&mut self, of: &str, read: impl FnOnce() -> Result<String, String>) -> &[String] {
+        let every = if self.shell_busy() { 30 } else { 300 };
         let s = &mut self.tabs.term;
-        if s.of != of || s.at.is_none_or(|t| t.elapsed() > Duration::from_millis(300)) {
+        if s.of != of || s.at.is_none_or(|t| t.elapsed() > Duration::from_millis(every)) {
             s.lines = read().unwrap_or_else(|e| e).lines().map(String::from).collect::<Vec<_>>();
             while s.lines.last().is_some_and(|l| l.trim().is_empty()) { s.lines.pop(); }
             s.of = of.into();
@@ -306,17 +472,31 @@ impl App {
         let mut head = vec![];
         let mut stop = false;
         let mut hits = vec![];
+        // has the keys: as wide and high as its room, its cursor drawn
+        let mut typing = false;
+        let mut cursor = None;
         let lines: Vec<String> = match tab {
             Tab::Terminal(n) => {
-                let session = shell_session(self.checkout(), self.tabs.strip.id, *n);
+                let session = self.shell(*n);
                 head.push(Span::styled(if *n == 1 { "shell".into() } else { format!("shell {n}") }, view::HOME_TEXT));
                 let target = format!("={session}:");
-                // its machine and folder first, one line, then its screen
+                if let Some(t) = self.tabs.typing.as_mut().filter(|t| t.session == session) {
+                    typing = true;
+                    let size = (area.width, area.height - 2);
+                    if t.size != size && tmux::run(&["resize-window", "-t", &target, "-x", &size.0.to_string(), "-y", &size.1.to_string()]).is_ok() { t.size = size; }
+                }
+                // its machine, folder and cursor first, one line, then its screen
                 let lines = self.read_screen(&target, || {
-                    tmux::run(&["display-message", "-p", "-t", &target, "host:#{@mallee_host}\t#{@mallee_dir}", ";", "capture-pane", "-p", "-t", &target])
+                    tmux::run(&["display-message", "-p", "-t", &target, "host:#{@mallee_host}\t#{@mallee_dir}\t#{cursor_x}\t#{cursor_y}", ";", "capture-pane", "-p", "-t", &target])
                 }).to_vec();
                 let mut lines = lines.into_iter();
-                let place = lines.next().and_then(|h| h.strip_prefix("host:").and_then(|h| h.split_once('\t')).map(|(h, d)| (h.to_string(), d.to_string())));
+                let place = lines.next().and_then(|h| {
+                    let mut cols = h.strip_prefix("host:")?.split('\t');
+                    let place = (cols.next()?.to_string(), cols.next()?.to_string());
+                    cursor = cols.next().and_then(|x| x.parse::<u16>().ok()).zip(cols.next().and_then(|y| y.parse::<usize>().ok()));
+                    Some(place)
+                });
+                if place.is_none() { typing = false; }
                 match place {
                     Some((host, dir)) => {
                         head.extend([format!(" · {}", view::home_path(Path::new(&dir))), format!(" · {}", host_label(&host))].map(|s| Span::styled(s, DIM)));
@@ -358,6 +538,7 @@ impl App {
         };
         button("×", Act::Hide);
         if stop { button("Stop", Act::Stop); }
+        if typing { button("‹ Back  F12", Act::Leave); }
         let head_w = right.saturating_sub(area.x);
         // a piece that has no room is left out whole, from the end
         let mut used = 0;
@@ -366,9 +547,13 @@ impl App {
         // the tab has no status line of its own: what a key here said goes under its header
         frame.render_widget(Line::styled(view::cut(&self.session.note, area.width as usize), Style::new().fg(Color::Yellow)), Rect::new(area.x, area.y + 1, area.width, 1));
         // one blank row under the header, not a program's own besides
-        let lines = &lines[lines.iter().position(|l| !l.trim().is_empty()).unwrap_or(0)..];
         let body = Rect::new(area.x, area.y + 2, area.width, area.height - 2);
-        for (i, l) in lines[lines.len().saturating_sub(body.height as usize)..].iter().enumerate() {
+        let blank = lines.iter().position(|l| !l.trim().is_empty()).unwrap_or(0);
+        let from = if typing { 0 } else { blank.max(lines.len().saturating_sub(body.height as usize)) };
+        if typing && let Some(t) = &mut self.tabs.typing {
+            t.cursor = cursor.map(|(x, y)| Position::new(body.x + x.min(body.width - 1), body.y + (y as u16).min(body.height - 1)));
+        }
+        for (i, l) in lines[from..].iter().take(body.height as usize).enumerate() {
             frame.render_widget(Span::raw(view::cut(l, body.width as usize)), Rect::new(body.x, body.y + i as u16, body.width, 1));
         }
         hits.push((body, Hit::Term(Act::Attach)));
@@ -460,6 +645,20 @@ pub(super) fn jobs_popup(app: &App, frame: &mut Frame, rect: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_are_told_to_tmux_by_its_names() {
+        let told = |code, mods| tmux_key(KeyEvent::new(code, mods)).map(|k| k.join(" "));
+        let none = KeyModifiers::NONE;
+        for (code, mods, want) in [
+            (KeyCode::Char('A'), KeyModifiers::SHIFT, "-l -- A"), (KeyCode::Char(';'), none, "-l -- \\;"), (KeyCode::Char('-'), none, "-l -- -"),
+            (KeyCode::Char('c'), KeyModifiers::CONTROL, "-- C-c"), (KeyCode::Char(' '), KeyModifiers::CONTROL, "-- C-Space"),
+            (KeyCode::Char('b'), KeyModifiers::ALT, "-- M-b"), (KeyCode::Left, KeyModifiers::ALT, "M-Left"),
+            (KeyCode::BackTab, KeyModifiers::SHIFT, "BTab"), (KeyCode::Backspace, none, "BSpace"), (KeyCode::F(5), none, "F5"),
+        ] {
+            assert_eq!(told(code, mods).as_deref(), Some(want));
+        }
+    }
 
     #[test]
     fn status_line_names_each_job_then_its_ports() {

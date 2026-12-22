@@ -263,12 +263,10 @@ impl Review {
     }
 
     /// A fix claimed: the note said, the diff from what was filed on to now kept as its evidence, and the
-    /// finding anchored on the code as the fix leaves it.
+    /// finding anchored on the code as the fix leaves it. One whose line was gone already keeps what it was
+    /// written on: its old line number is some other line's now.
     pub fn address(&mut self, repo: &Repo, id: &str, author: &Author, note: &str) -> Result<Thread> {
         let t = self.thread_mut(id)?.clone();
-        if t.state == "detached" {
-            return Err(refuse(format!("{id} lost the code it was written about; restore its anchor first"), ""));
-        }
         if note.is_empty() {
             return Err(refuse(format!("say what you changed: `mallee review address {id} -m \"…\"`"), ""));
         }
@@ -276,9 +274,9 @@ impl Review {
         let now_text = if t.file.is_empty() { None } else { self.content(repo, &t.file, &t.side).ok() };
         let t = self.thread_mut(id)?;
         t.posts.push(post(author, note));
-        t.state = "addressed".into();
+        t.stand("addressed");
         t.claim = claim;
-        if let Some(text) = now_text && t.line > 0 {
+        if let Some(text) = now_text && t.line > 0 && t.state != "detached" {
             let now = lines(&text);
             if find(&now, &t.anchor, t.line) == 0 {
                 t.anchor = anchor_at(&now, t.line);
@@ -304,17 +302,17 @@ impl Review {
         let t = self.thread_mut(id)?;
         match verb {
             "resolve" if author.agent => return Err(refuse("an agent claims a fix with `address`; a person confirms it with `resolve`", "")),
-            "resolve" => t.state = "resolved".into(),
+            "resolve" => t.stand("resolved"),
             "reopen" => {
                 if !note.is_empty() {
                     t.posts.push(post(author, note));
                 }
-                t.state = "open".into();
+                t.stand("open");
             }
             "wontfix" if note.is_empty() => return Err(refuse("a decision not to fix needs a reason: `-m \"…\"`", "")),
             "wontfix" => {
                 t.posts.push(post(author, note));
-                t.state = "wontfix".into();
+                t.stand("wontfix");
             }
             _ => return Err(refuse(format!("no such verb `{verb}`"), "")),
         }

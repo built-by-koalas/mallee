@@ -25,7 +25,10 @@ pub struct Finding {
     pub id: String,
     pub file: String,
     pub line: u64,
+    /// open, addressed, resolved or wontfix: how it stands, its line there or not
     pub state: String,
+    /// its line has changed since, and reads so no more: what it was
+    pub outdated: Option<String>,
     pub kind: String,
     pub first: String,
     /// who said it first
@@ -53,7 +56,8 @@ impl From<&mallee_review::Thread> for Finding {
             id: t.id.clone(),
             file: t.file.clone(),
             line: t.line,
-            state: t.state.clone(),
+            state: t.standing.clone(),
+            outdated: (t.state == "detached").then(|| t.anchor_text.clone()),
             kind: t.kind.clone(),
             first: t.first.clone(),
             by: t.posts.first().map(|p| p.author.clone()).unwrap_or_default(),
@@ -184,8 +188,8 @@ fn draw_home(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
         _ => Line::from(vec![Span::styled("  ↑↓ ", Style::new().bold()), Span::styled("choose   ", dim()), Span::styled("↵ ", Style::new().bold()), Span::styled("open   ", dim()), Span::styled("R ", Style::new().bold()), Span::styled("first pass   ", dim()), Span::styled("tab ", Style::new().bold()), Span::styled("the files   ", dim()), Span::styled("esc", Style::new().bold())]),
     };
     frame.render_widget(Paragraph::new(hint), at(area.height.saturating_sub(1)));
-    if !r.note.is_empty() {
-        frame.render_widget(Paragraph::new(Line::styled(format!("  {}", r.note), Style::new().fg(Color::Yellow))), at(area.height.saturating_sub(2)));
+    if !r.foot().is_empty() {
+        frame.render_widget(Paragraph::new(Line::styled(format!("  {}", r.foot()), Style::new().fg(Color::Yellow))), at(area.height.saturating_sub(2)));
     }
 }
 
@@ -223,8 +227,8 @@ fn draw_checklist(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
     }
     let hint = Line::from(vec![Span::styled("  ↑↓ ", Style::new().bold()), Span::styled("an item   ", Style::new().fg(Color::DarkGray)), Span::styled("↵ ", Style::new().bold()), Span::styled("where it says so   ", Style::new().fg(Color::DarkGray)), Span::styled("esc", Style::new().bold())]);
     frame.render_widget(Paragraph::new(hint), at(area.height.saturating_sub(1)));
-    if !r.note.is_empty() {
-        frame.render_widget(Paragraph::new(Line::styled(format!("  {}", r.note), Style::new().fg(Color::Yellow))), at(area.height.saturating_sub(2)));
+    if !r.foot().is_empty() {
+        frame.render_widget(Paragraph::new(Line::styled(format!("  {}", r.foot()), Style::new().fg(Color::Yellow))), at(area.height.saturating_sub(2)));
     }
 }
 
@@ -284,10 +288,12 @@ enum Land {
     End,
     /// a line of the file, on its old side (true) or its new
     Line(u64, bool),
+    /// the opened finding, where its line was
+    Opened,
 }
 
 /// What the words being written become.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Mode {
     /// a finding on the lines in hand, or a reply to the finding in hand
     Comment,
@@ -948,7 +954,7 @@ pub enum Out {
     /// the keys to the agent beside it (i or a, as vim goes to insert)
     Agent,
     /// words to the agent: a change asked of it at the lines in hand
-    Ask(String),
+    Ask(String, String),
     /// one finding to the agent, to fix (its id)
     FixOne(String),
     /// lines of a file browsed, for the draft: where they are and their code
@@ -995,7 +1001,14 @@ pub struct Review {
     pub side: Side,
     /// words being written: a finding on the line in hand, or a reply to the finding in hand
     pub writing: Option<String>,
-    pub held_comment: String,
+    /// a comment put aside, and the place it was on: `c` on a line goes on with it
+    held_comment: String,
+    held_at: String,
+    /// replies and judgements put aside, each for its own finding or gate
+    aside: Vec<(Mode, String)>,
+    /// words on their way to the review, back here where it does not take them: `said` until `act` has them
+    said: Option<(Mode, String)>,
+    saying: Vec<Option<(Mode, String)>>,
     picking: Option<(Choices, usize)>,
     /// the finding being filed is for the agent: its note says how it is handed over
     pub for_agent: bool,
@@ -1085,7 +1098,7 @@ impl Review {
         let (done_tx, done) = channel();
         let (r, d) = (root.clone(), done_tx.clone());
         std::thread::spawn(move || work(r, rx, d));
-        Review { root, slug: slug.into(), label: String::new(), verdict: String::new(), summary: String::new(), gates: vec![], rules: vec![], description: None, extras_of: String::new(), evidence: HashMap::new(), files: vec![], findings: vec![], file: 0, rows: vec![], at: 0, side: Side::Files, writing: None, held_comment: String::new(), picking: None, for_agent: false, note: String::new(), pending: None, dir: None, folded: Default::default(), filter: String::new(), filtering: false, page: std::cell::Cell::new(20), hits: Default::default(), x: Default::default(), jobs, done, done_tx, cache: HashMap::new(), fetching: HashSet::new(), busy: 0, land: None, unfolded: HashSet::new(), all_open: false, shown_path: String::new(), anchor: None, mode: Mode::Comment, kind: 0, severity: 0, chips: true, split: false, path: vec![], stop: None, map: None, drafted: String::new(), want: None, checks: vec![], home: false, home_at: 0, opened: None, tree_shown: std::cell::Cell::new(true), tree_width: None, rule: Default::default(), checkout: PathBuf::new(), head: String::new(), base: String::new(), images: HashMap::new(), browse: false, issues: false, issue_at: 0, agent: String::new(), to: 0, on_forge: false }
+        Review { root, slug: slug.into(), label: String::new(), verdict: String::new(), summary: String::new(), gates: vec![], rules: vec![], description: None, extras_of: String::new(), evidence: HashMap::new(), files: vec![], findings: vec![], file: 0, rows: vec![], at: 0, side: Side::Files, writing: None, held_comment: String::new(), held_at: String::new(), aside: vec![], said: None, saying: vec![], picking: None, for_agent: false, note: String::new(), pending: None, dir: None, folded: Default::default(), filter: String::new(), filtering: false, page: std::cell::Cell::new(20), hits: Default::default(), x: Default::default(), jobs, done, done_tx, cache: HashMap::new(), fetching: HashSet::new(), busy: 0, land: None, unfolded: HashSet::new(), all_open: false, shown_path: String::new(), anchor: None, mode: Mode::Comment, kind: 0, severity: 0, chips: true, split: false, path: vec![], stop: None, map: None, drafted: String::new(), want: None, checks: vec![], home: false, home_at: 0, opened: None, tree_shown: std::cell::Cell::new(true), tree_width: None, rule: Default::default(), checkout: PathBuf::new(), head: String::new(), base: String::new(), images: HashMap::new(), browse: false, issues: false, issue_at: 0, agent: String::new(), to: 0, on_forge: false }
     }
 
     fn ask(&mut self, job: Job) {
@@ -1213,8 +1226,7 @@ impl Review {
             // judged here, on the overview
             Home::Gate(name) => {
                 self.home = true;
-                self.mode = Mode::Gate(name);
-                self.writing = Some(String::new());
+                self.write(Mode::Gate(name));
             }
             Home::Rule(i) => {
                 self.home = true;
@@ -1296,6 +1308,8 @@ impl Review {
                     }
                 }
                 Done::Said(r) => {
+                    let words = if self.saying.is_empty() { None } else { self.saying.remove(0) };
+                    if r.is_err() && let Some((mode, words)) = words { self.put_aside(mode, &words); }
                     self.note = r.unwrap_or_else(|e| e);
                     // a finding for the agent: how it gets there
                     if std::mem::take(&mut self.for_agent) {
@@ -1309,6 +1323,12 @@ impl Review {
                             if v.slug != self.slug {
                                 (self.path, self.stop) = (vec![], None);
                                 self.picking = None;
+                            }
+                            // one put aside is the other review's, kept under it
+                            if v.slug != self.slug && !self.slug.is_empty() {
+                                self.held_comment.clear();
+                                self.aside.clear();
+                                self.saying.fill(None);
                             }
                             self.slug = v.slug.clone();
                             self.note.clear();
@@ -1382,7 +1402,7 @@ impl Review {
                     match r {
                         Ok(rows) => {
                             if self.files.get(self.file).is_some_and(|f| f.path == path) {
-                                self.rows = rows.clone();
+                                self.rows = self.with_outdated(&path, rows.clone());
                                 self.landing();
                                 self.at = self.at.min(self.items().len().saturating_sub(1));
                             }
@@ -1494,7 +1514,7 @@ impl Review {
             self.anchor = None;
             self.shown_path = path.clone();
         }
-        self.rows = self.cache.get(&path).map(|c| c.0.clone()).unwrap_or_default();
+        self.rows = self.with_outdated(&path, self.cache.get(&path).map(|c| c.0.clone()).unwrap_or_default());
         self.landing();
         self.fetch(&path);
         for k in [1, -1, 2, -2] {
@@ -1503,6 +1523,17 @@ impl Review {
             }
         }
         self.at = self.at.min(self.items().len().saturating_sub(1));
+    }
+
+    /// A file's rows with the findings whose line is gone put where it was: the review names none of them on a
+    /// row. One settled before that is left out, unless it is the one opened.
+    fn with_outdated(&self, path: &str, mut rows: Vec<Row>) -> Vec<Row> {
+        for f in self.findings.iter().filter(|f| f.outdated.is_some() && f.file == path) {
+            if !matches!(f.state.as_str(), "open" | "addressed") && self.opened.as_ref() != Some(&f.id) { continue; }
+            let at = rows.iter().rposition(|r| r.new.is_some_and(|n| n <= f.line)).unwrap_or(0);
+            if let Some(row) = rows.get_mut(at) { row.threads.push(f.id.clone()); }
+        }
+        rows
     }
 
     /// A file reached by n or N: its first (or last) finding in hand, once there are rows to find it in.
@@ -1527,6 +1558,10 @@ impl Review {
             return;
         }
         let items = self.items();
+        if land == Land::Opened {
+            self.at = items.iter().position(|i| matches!(i, Item::Finding(id) if self.opened.as_ref() == Some(id))).unwrap_or(0);
+            return;
+        }
         if land == Land::End {
             self.at = items.len().saturating_sub(1);
             return;
@@ -1722,6 +1757,98 @@ impl Review {
         Some(format!("{at}\n```{}\n{}\n```", lang_of(&f.path), code.join("\n")))
     }
 
+    /// What is written here and not said: a comment as where it is and its words, replies each with what they are for.
+    pub fn unsent(&self) -> crate::compose::Composer {
+        let written = self.writing.iter().map(|w| (&self.mode, w)).filter(|(_, w)| !w.trim().is_empty());
+        let (mut comments, mut replies) = (Vec::new(), self.aside.clone());
+        for (mode, words) in written {
+            if *mode == Mode::Comment { comments.push(words.clone()); } else { replies.push((mode.clone(), words.clone())); }
+        }
+        let of_lines = |mode: &Mode| matches!(mode, Mode::Comment | Mode::Ask);
+        let at = if self.writing.as_ref().is_some_and(|w| !w.trim().is_empty()) && of_lines(&self.mode) { self.place() } else { self.held_at.clone() };
+        if !self.held_comment.is_empty() { comments.push(self.held_comment.clone()); }
+        if !comments.is_empty() || replies.iter().any(|(m, _)| of_lines(m)) { comments.insert(0, at); }
+        let mut kept = crate::compose::Composer { images: comments, ..Default::default() };
+        if !replies.is_empty() { kept.text = serde_json::to_string(&replies).unwrap_or_default(); }
+        kept
+    }
+
+    fn place(&self) -> String {
+        self.files.get(self.file).zip(self.passage_lines()).map_or(String::new(), |(f, (line, _))| format!("{}:{line}", f.path))
+    }
+
+    /// Begins to write, with what was put aside for the same: a comment's on any line, a reply's on its finding alone.
+    fn write(&mut self, mode: Mode) {
+        // its finding is gone: its words are a comment's now
+        if mode == Mode::Comment {
+            let (gone, aside) = std::mem::take(&mut self.aside).into_iter().partition(|(m, _)| self.gone(m));
+            self.aside = aside;
+            for (_, words) in gone { self.put_aside(Mode::Comment, &words); }
+        }
+        self.writing = Some(match &mode {
+            Mode::Comment => std::mem::take(&mut self.held_comment),
+            _ => self.aside.iter().position(|(m, _)| *m == mode).map_or(String::new(), |i| self.aside.remove(i).1),
+        });
+        self.mode = mode;
+    }
+
+    /// Words not said, kept with any put aside for the same.
+    pub fn put_aside(&mut self, mode: Mode, words: &str) {
+        let words = words.trim();
+        if words.is_empty() { return; }
+        if matches!(mode, Mode::Comment | Mode::Ask) { self.held_at = self.place(); }
+        let to = if mode == Mode::Comment { &mut self.held_comment } else {
+            let i = self.aside.iter().position(|(m, _)| *m == mode).unwrap_or_else(|| { self.aside.push((mode, String::new())); self.aside.len() - 1 });
+            &mut self.aside[i].1
+        };
+        if !to.is_empty() { to.push_str("\n\n"); }
+        to.push_str(words);
+    }
+
+    /// Whether what a reply is for can't be replied to any more.
+    fn gone(&self, mode: &Mode) -> bool {
+        !self.files.is_empty() && match mode {
+            Mode::Comment | Mode::Ask => false,
+            Mode::Reply(id) | Mode::WontFix(id) => self.finding(id).is_none_or(|f| f.state == "detached"),
+            Mode::SendBack(id) => self.finding(id).is_none_or(|f| f.state != "addressed"),
+            Mode::Gate(name) => !self.gates.iter().any(|g| g.name == *name),
+        }
+    }
+
+    /// What the foot says: what was done, else what is put aside.
+    fn foot(&self) -> String {
+        if !self.note.is_empty() || self.writing.is_some() { return self.note.clone(); }
+        let (gone, replies): (Vec<_>, Vec<_>) = self.aside.iter().map(|(m, _)| m).partition(|m| self.gone(m));
+        let comment = !self.held_comment.is_empty() || !gone.is_empty();
+        let on = |at: &str| if at.is_empty() { String::new() } else { format!(" on {at}") };
+        let reply = |id: &str, key: char| format!("Unsent reply{} · press {key} on the finding to go on", on(&self.finding(id).map_or(String::new(), |f| format!("{}:{}", f.file, f.line))));
+        let first = match replies.first() {
+            _ if comment => format!("Unsent comment{} · select the line and press c to go on", on(&self.held_at)),
+            Some(Mode::Reply(id)) => reply(id, 'p'),
+            Some(Mode::WontFix(id)) => reply(id, 'w'),
+            Some(Mode::SendBack(id)) => reply(id, 'o'),
+            Some(Mode::Ask) => format!("Unsent change to ask for{} · select the line and press e to go on", on(&self.held_at)),
+            Some(Mode::Gate(name)) => format!("Unsent judgement of {name} · press ↵ on it to go on"),
+            _ => return String::new(),
+        };
+        match replies.len() + usize::from(comment) - 1 { 0 => first, more => format!("{first} · {more} more") }
+    }
+
+    /// The files these words were taken from as they became one, a name a line before the replies.
+    pub fn made_of(kept: &crate::compose::Composer) -> impl Iterator<Item = &str> {
+        kept.text.lines().filter(|l| !l.starts_with('['))
+    }
+
+    /// Words kept from before, offered.
+    pub fn offer(&mut self, kept: &crate::compose::Composer) {
+        if let Some((place, words)) = kept.images.split_first() {
+            for words in words { self.put_aside(Mode::Comment, words); }
+            self.held_at = place.clone();
+        }
+        let replies: Vec<(Mode, String)> = serde_json::from_str(kept.text.lines().last().unwrap_or_default()).unwrap_or_default();
+        for (mode, words) in replies { self.put_aside(mode, &words); }
+    }
+
     /// The lines in hand (or chosen with v), first and last, as numbered in the file.
     /// (in the new file's numbers when any line chosen is in it, as a comment on them is said of it)
     fn passage_lines(&self) -> Option<(u64, u64)> {
@@ -1768,15 +1895,14 @@ impl Review {
             Err(_) => Some(which.to_string()),
         };
         let Some(f) = id.and_then(|id| self.finding(&id)) else { return Err(format!("no finding {which} in this review")) };
-        if f.state == "detached" { return Err(format!("{} is outdated · its original line is gone or ambiguous", f.id)); }
-        let (id, file, line) = (f.id.clone(), f.file.clone(), f.line);
+        let (id, file, land) = (f.id.clone(), f.file.clone(), if f.outdated.is_some() { Land::Opened } else { Land::Line(f.line, false) });
         let Some(i) = self.files.iter().position(|f| f.path == file) else { return Err(format!("{file} is not in this review")) };
         self.file = i;
         self.at = 0;
         self.chips = false;
-        self.land = Some(Land::Line(line, false));
-        self.open_file();
+        self.land = Some(land);
         self.opened = Some(id);
+        self.open_file();
         self.side = Side::Diff;
         Ok(())
     }
@@ -1894,6 +2020,7 @@ impl Review {
     /// A verb of the review's, said off the keys; the review follows when it is done.
     fn act(&mut self, args: Vec<String>) {
         let slug = self.slug.clone();
+        self.saying.push(self.said.take());
         self.ask(Job::Say(slug, args));
     }
 
@@ -1927,7 +2054,6 @@ impl Review {
                 }))
             });
             if !current {
-                self.held_comment = words.into();
                 self.anchor = None;
                 self.note = "File changed · select the line and press c to resume your comment".into();
                 return self.load_target();
@@ -2113,8 +2239,9 @@ impl Review {
         if let Some(w) = self.writing.as_mut() {
             match key.code {
                 KeyCode::Esc => {
-                    self.writing = None;
-                    self.mode = Mode::Comment;
+                    let words = self.writing.take().unwrap_or_default();
+                    let mode = std::mem::replace(&mut self.mode, Mode::Comment);
+                    self.put_aside(mode, &words);
                 }
                 // in the composer: ⌃T the type, ⌃G the severity, ⌃S (or enter) sends
                 KeyCode::Char('t') if ctrl && self.mode == Mode::Comment => self.kind = (self.kind + 1) % TYPES.len(),
@@ -2131,6 +2258,7 @@ impl Review {
                 KeyCode::Enter | KeyCode::Char('s') if key.code == KeyCode::Enter || ctrl => {
                     let words = self.writing.take().unwrap_or_default();
                     let words = words.trim();
+                    self.said = Some((self.mode.clone(), words.to_string()));
                     match std::mem::replace(&mut self.mode, Mode::Comment) {
                         Mode::WontFix(id) if !words.is_empty() => self.act(vec!["wontfix".into(), id, "-m".into(), words.to_string()]),
                         // a finding is not let go without why: the composer stays
@@ -2162,13 +2290,16 @@ impl Review {
                             }
                         },
                         Mode::Ask if !words.is_empty() => {
-                            let Some(at) = self.passage() else { return Out::Stay };
-                            self.anchor = None;
-                            return Out::Ask(format!("{words}\n\n{at}"));
+                            if let Some(at) = self.passage() {
+                                (self.said, self.anchor) = (None, None);
+                                return Out::Ask(words.to_string(), at);
+                            }
                         }
                         Mode::Comment if !words.is_empty() => self.say(words),
                         _ => {}
                     }
+                    // they did not go
+                    if let Some((mode, words)) = self.said.take() && self.writing.is_none() { self.put_aside(mode, &words); }
                 }
                 KeyCode::Backspace => {
                     w.pop();
@@ -2299,7 +2430,6 @@ impl Review {
             (_, _, KeyCode::Char('J')) => self.step_file(1),
             (_, _, KeyCode::Char('K')) => self.step_file(-1),
             (_, _, KeyCode::Char('j')) if ctrl => self.step_file(1),
-            (_, _, KeyCode::Char('k')) if ctrl => self.step_file(-1),
             (_, _, KeyCode::Char('n')) => self.next_finding(true),
             (_, _, KeyCode::Char('N')) => self.next_finding(false),
 
@@ -2307,7 +2437,8 @@ impl Review {
             // the panel at the right: the files, or every issue to go straight to one
             (_, _, KeyCode::Char('I')) if !self.browse => {
                 self.issues = !self.issues;
-                self.side = Side::Files;
+                // with no room beside the diff the list takes its place, and gives it back
+                self.side = if self.issues || self.tree_shown.get() { Side::Files } else { Side::Diff };
                 self.issue_at = self.issue_at.min(self.findings.len().saturating_sub(1));
             }
             (Side::Files, _, KeyCode::Char('j') | KeyCode::Down) if self.issues => self.issue_at = (self.issue_at + 1).min(self.findings.len().saturating_sub(1)),
@@ -2399,14 +2530,10 @@ impl Review {
             }
             (Side::Diff, _, KeyCode::Char('c')) if let Some(id) = self.finding_here().filter(|_| !self.chips) => {
                 self.opened = Some(id.clone());
-                self.mode = Mode::Reply(id);
-                self.writing = Some(String::new());
+                self.write(Mode::Reply(id));
             }
-            (Side::Diff, _, KeyCode::Char('c') | KeyCode::Enter) => self.writing = Some(std::mem::take(&mut self.held_comment)),
-            (Side::Diff, _, KeyCode::Char('e')) => {
-                self.mode = Mode::Ask;
-                self.writing = Some(String::new());
-            }
+            (Side::Diff, _, KeyCode::Char('c') | KeyCode::Enter) => self.write(Mode::Comment),
+            (Side::Diff, _, KeyCode::Char('e')) => self.write(Mode::Ask),
             // E: the file in hand in the person's editor, at the line in hand
             (Side::Diff, _, KeyCode::Char('E')) => {
                 if let (Some(f), Some((lo, _))) = (self.files.get(self.file), self.passage_lines()) {
@@ -2420,28 +2547,22 @@ impl Review {
                 (Some(id), KeyCode::Char('p' | 'w')) if self.chips => {
                     self.chips = false;
                     self.opened = Some(id.clone());
-                    self.mode = if key.code == KeyCode::Char('p') { Mode::Reply(id) } else { Mode::WontFix(id) };
-                    self.writing = Some(String::new());
+                    self.write(if key.code == KeyCode::Char('p') { Mode::Reply(id) } else { Mode::WontFix(id) });
                 }
                 (Some(id), KeyCode::Char('p')) => {
                     self.opened = Some(id.clone());
-                    self.mode = Mode::Reply(id);
-                    self.writing = Some(String::new());
+                    self.write(Mode::Reply(id));
                 }
                 (Some(id), _) => {
                     self.opened = Some(id.clone());
-                    self.mode = Mode::WontFix(id);
-                    self.writing = Some(String::new());
+                    self.write(Mode::WontFix(id));
                 }
                 (None, _) => self.note = "on a finding (]t goes to the next)".into(),
             },
             (Side::Diff, _, KeyCode::Char('r')) => self.verb("resolve"),
             // a claimed fix goes back to the agent with why; anything else just opens again
             (Side::Diff, _, KeyCode::Char('o')) => match self.finding_here().filter(|id| self.finding(id).is_some_and(|f| f.state == "addressed")) {
-                Some(id) => {
-                    self.mode = Mode::SendBack(id);
-                    self.writing = Some(String::new());
-                }
+                Some(id) => self.write(Mode::SendBack(id)),
                 None => self.verb("reopen"),
             },
             (Side::Diff, _, KeyCode::Char('A')) => self.verb("apply"),
@@ -2518,7 +2639,7 @@ impl Review {
             }
             Some(Hit::Item(k)) if self.side == Side::Diff && self.at == k => match self.finding_here() {
                 Some(id) => self.opened = if self.opened.as_ref() == Some(&id) { None } else { Some(id) },
-                None => self.writing = Some(std::mem::take(&mut self.held_comment)),
+                None => self.write(Mode::Comment),
             },
             Some(Hit::Item(k)) => {
                 self.side = Side::Diff;
@@ -2841,7 +2962,8 @@ fn finding_line(f: &Finding, w: usize) -> Line<'static> {
     if f.state != "open" {
         tail.push_str(&format!("  ✓ {}", f.state));
     }
-    let room = w.saturating_sub(9 + kind.chars().count() + tail.chars().count());
+    let gone = if f.outdated.is_some() { "  outdated" } else { "" };
+    let room = w.saturating_sub(9 + kind.chars().count() + tail.chars().count() + gone.len());
     // its writer's sign in the gutter (you, yourself alone, an agent, GitHub), bright when it waits for you
     let who = if f.to.as_str() == "me" { "me" } else { f.sender.as_str() };
     let st = Style::new().fg(who_colour(who));
@@ -2851,6 +2973,7 @@ fn finding_line(f: &Finding, w: usize) -> Line<'static> {
         Span::styled(format!("{kind}  "), Style::new().fg(c)),
         Span::styled(cut(&f.first.replace('\n', " "), room), dim()),
         Span::styled(tail, Style::new().fg(if f.state == "open" { Color::DarkGray } else { Color::Green })),
+        Span::styled(gone, Style::new().fg(Color::Yellow)),
     ])
 }
 
@@ -2903,7 +3026,6 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
         Line::from(l)
     };
     hits.push((Rect { x: 0, y: 0, width: Span::raw(&r.label).width() as u16 + 4, height: 1 }, Hit::Picker));
-    put(frame, 0, 0, reviews, head);
     // how far through: a bar of the files read, then the count, and what is open (yellow while any is)
     let counts = if picture {
         Line::styled("esc back", dim())
@@ -2920,9 +3042,9 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
     let cw = counts.width() as u16;
     // where the head and its rule end: a column short of the files' rule
     let inner = reviews - u16::from(tw > 0);
-    if inner > cw + 30 {
-        put(frame, inner - cw, 0, cw, counts);
-    }
+    let counted = inner > cw + 30;
+    put(frame, 0, 0, if counted { inner - cw - 2 } else { reviews }, head);
+    if counted { put(frame, inner - cw, 0, cw, counts); }
     // under it, a thin line of how far through: the stops passed while walking, else the files read
     let bar = u16::from(!picture && !r.browse);
     if bar == 1 && reviews > 2 {
@@ -2999,7 +3121,7 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
                 let on: Vec<&String> = r.threads_at(*i, &pairs).collect();
                 let bubble = on.first().and_then(|t| r.finding(t)).filter(|_| r.chips).map(|f| {
                     let more = if on.len() > 1 { format!(" +{}", on.len() - 1) } else { String::new() };
-                    (format!("◉ {}{more}", cut(&f.first.replace('\n', " "), (dw / if r.split { 6 } else { 3 }).clamp(8, 48))), kind_colour(&f.kind))
+                    (format!("◉ {}{}{more}", if f.outdated.is_some() { "outdated · " } else { "" }, cut(&f.first.replace('\n', " "), (dw / if r.split { 6 } else { 3 }).clamp(8, 48))), kind_colour(&f.kind))
                 });
                 let room = dw.saturating_sub(bubble.as_ref().map_or(0, |b| b.0.chars().count() + 2));
                 let (mut line, bg) = if r.split { (split_line(&r.rows, *i, &pairs, dw, room, &lang_of(&r.shown_path)), None) } else { code_line(row, room, &lang_of(&r.shown_path), wash) };
@@ -3019,7 +3141,7 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
                 let c = kind_colour(&f.kind);
                 let tw_ = dw.saturating_sub(10);
                 let sev = if f.severity.is_empty() { String::new() } else { format!(" · {}", f.severity) };
-                let kind = if f.state == "detached" { "outdated" } else if f.kind.is_empty() { "note" } else { f.kind.as_str() };
+                let kind = if f.outdated.is_some() { "outdated" } else if f.kind.is_empty() { "note" } else { f.kind.as_str() };
                 let mut head = vec![bar(c)];
                 head.extend(from_to(f));
                 head.extend([Span::raw("   "), Span::styled(kind.to_string(), Style::new().fg(c).bold())]);
@@ -3027,6 +3149,9 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
                 let used: usize = head.iter().map(Span::width).sum();
                 head.push(Span::styled(crate::view::parts(&more, dw.saturating_sub(used)).to_owned(), dim()));
                 push(&mut drawn, Some(k), true, Line::from(head), Some(SHADE));
+                if let Some(was) = f.outdated.as_ref().filter(|was| !was.is_empty()) {
+                    push(&mut drawn, Some(k), false, Line::from(vec![bar(c), Span::styled(cut(&format!("its line was  {}", was.trim()), tw_), dim())]), Some(SHADE));
+                }
                 let mut said = vec![(f.by.clone(), f.first.clone())];
                 said.extend(f.replies.iter().cloned());
                 for (who, words) in said {
@@ -3130,6 +3255,8 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
             break;
         }
         let Some((rows, _)) = r.cache.get(&f.path) else { break };
+        let placed;
+        let rows = if r.findings.iter().any(|g| g.outdated.is_some() && g.file == f.path) { placed = r.with_outdated(&f.path, rows.clone()); &placed } else { rows };
         drawn.push(Drawn { item: None, lead: false, line: Line::raw(""), bg: None });
         previews.insert(drawn.len(), Hit::Preview(file, Item::Row(0)));
         drawn.push(Drawn { item: None, lead: false, line: file_head(f), bg: Some(SHADE) });
@@ -3211,11 +3338,15 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
             }
         }
     }
-    // the files, at the right
-    if tw > 0 {
-        let tx = reviews + 1;
-        for y in 0..h {
-            put(frame, reviews, y, 1, Line::styled("│", dim()));
+    // the files, at the right; with no room for them there, the issues in place of the diff while they have the keys
+    let alone = tw == 0 && r.issues && r.side == Side::Files && !picture;
+    if tw > 0 || alone {
+        let (tx, tw, h) = if alone { (0, w, h - 1) } else { (reviews + 1, tw, h) };
+        if alone {
+            frame.render_widget(ratatui::widgets::Clear, area);
+            hits.clear();
+        } else {
+            for y in 0..h { put(frame, reviews, y, 1, Line::styled("│", dim())); }
         }
         // its head: what it lists, the other a key away (I)
         let head = if r.browse {
@@ -3262,7 +3393,7 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
                 }
                 let c = kind_colour(&f.kind);
                 let open = f.state == "open";
-                let kind = if f.state == "detached" { "outdated" } else if f.kind.is_empty() { "note" } else { f.kind.as_str() };
+                let kind = if f.outdated.is_some() { "outdated" } else if f.kind.is_empty() { "note" } else { f.kind.as_str() };
                 let name = f.file.rsplit('/').next().unwrap_or(&f.file);
                 // waiting for you: who from; going out: who for (posted or not, for GitHub); else the type's dot
                 let who = match f.tray_at() {
@@ -3270,7 +3401,7 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
                     1 => f.to.as_str(),
                     _ => "",
                 };
-                let lead = if f.state == "detached" { Span::styled("? ", dim()) }
+                let lead = if f.outdated.is_some() { Span::styled("? ", dim()) }
                     else if who.is_empty() { Span::styled(if open { "● " } else { "✓ " }, Style::new().fg(if open { c } else { Color::Green })) } else { Span::styled(format!("{}{} {who}  ", if f.tray_at() == 1 { "→ " } else { "" }, sign(who)), Style::new().fg(who_colour(who))) };
                 let lw = lead.width();
                 let mut spans = vec![lead, Span::styled(kind.to_string(), if open { Style::new().fg(c) } else { dim() })];
@@ -3326,7 +3457,7 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
         }
     }
     // the foot: what was done
-    put(frame, 1, h.saturating_sub(1), reviews.saturating_sub(2), Line::styled(r.note.clone(), dim()));
+    put(frame, 1, h.saturating_sub(1), reviews.saturating_sub(2), Line::styled(r.foot(), dim()));
     // the walk's map: the change in its parts, each stop with why it is one
     if let Some(at) = r.map {
         let pw = (w * 3 / 4).max(40).min(w);
@@ -3525,8 +3656,127 @@ mod tests {
         assert!(r.note.contains("File changed") && r.writing.is_none());
         r.key(KeyCode::Char('c').into());
         assert_eq!(r.writing.as_deref(), Some("Check normalization"));
-        r.findings.push(Finding { id: "t2".into(), file: "a.rs".into(), state: "detached".into(), ..Default::default() });
-        assert!(r.show_finding("t2").unwrap_err().contains("outdated"));
+    }
+
+    #[test]
+    fn a_finding_whose_line_is_gone_stays_open_where_it_was() {
+        let mut r = Review::new(PathBuf::new(), "w");
+        let thread = |id: &str, standing: &str, line| mallee_review::Thread { id: id.into(), file: "a.rs".into(), line, state: "detached".into(), standing: standing.into(),
+            first: format!("words of {id}"), anchor_text: "  corn();".into(), kind: "issue".into(), ..Default::default() };
+        r.findings = [thread("t1", "open", 2), thread("t2", "resolved", 1), thread("t3", "open", 90)].iter().map(Finding::from).collect();
+        r.files = vec![File { path: "a.rs".into(), threads: 2, ..Default::default() }];
+        r.home = false;
+        r.chips = false;
+        r.side = Side::Diff;
+        let row = |n, text: &str| Row { new: Some(n), kind: "add".into(), text: text.into(), ..Default::default() };
+        r.done_tx.send(Done::File("w".into(), "a.rs".into(), Ok(vec![row(1, "one"), row(2, "maize"), row(3, "three")]))).unwrap();
+        r.poll();
+        // under the row its line had, or the last where the file is shorter now; one settled before is not back
+        assert_eq!(r.items(), [Item::Row(0), Item::Row(1), Item::Finding("t1".into()), Item::Row(2), Item::Finding("t3".into())]);
+        assert_eq!(r.open_count(), 2);
+        r.next_finding(true);
+        assert_eq!(r.at, 2);
+        r.show_finding("t3").unwrap();
+        assert_eq!(r.finding_here().as_deref(), Some("t3"));
+        let shown = |r: &Review, w| {
+            let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, 24)).unwrap();
+            t.draw(|f| draw(r, f, f.area(), true)).unwrap();
+            t.backend().to_string()
+        };
+        let screen = shown(&r, 80);
+        assert!(screen.contains("2 open") && screen.contains("words of t1  ") && screen.contains("outdated") && screen.contains("its line was  corn();"), "{screen}");
+        r.show_finding("t2").unwrap();
+        assert_eq!(r.finding_here().as_deref(), Some("t2"), "one settled opens from the list");
+        // the list, with room beside the diff or none
+        for w in [80, 120] {
+            shown(&r, w);
+            r.key(KeyCode::Char('I').into());
+            let screen = shown(&r, w);
+            assert!(["going out  2", "done  1", "words of t1", "words of t3"].iter().all(|s| screen.contains(s)), "{screen}");
+            assert_eq!(screen.contains("maize"), w == 120, "{screen}");
+            r.issue_at = 0;
+            r.key(KeyCode::Enter.into());
+            assert_eq!((r.side, r.finding_here().as_deref()), (Side::Diff, Some("t1")));
+            assert!(shown(&r, w).contains("maize"));
+            if w == 80 {
+                r.key(KeyCode::Char('I').into());
+                assert!(r.side == Side::Diff && !r.issues, "the list put away gives the diff its keys");
+            }
+        }
+    }
+
+    #[test]
+    fn a_comment_put_aside_is_offered_until_it_is_gone_on_with_and_is_never_a_reply() {
+        let mut r = Review::new(PathBuf::new(), "worktree");
+        r.files = vec![File { path: "a.rs".into(), threads: 1, ..Default::default() }];
+        r.rows = [1, 2].map(|n| Row { new: Some(n), text: "x".into(), kind: "add".into(), ..Default::default() }).into();
+        r.side = Side::Diff;
+        r.key(KeyCode::Char('c').into());
+        for c in "why".chars() { r.key(KeyCode::Char(c).into()); }
+        r.key(KeyCode::Esc.into());
+        assert!(r.writing.is_none() && r.foot().contains("Unsent comment on a.rs:1"), "{}", r.foot());
+        r.key(KeyCode::Char('j').into());
+        assert_eq!(r.unsent().images, ["a.rs:1", "why"]);
+        assert!(r.foot().contains("Unsent comment on a.rs:1"), "{}", r.foot());
+        r.findings = vec![Finding { id: "t1".into(), file: "a.rs".into(), line: 2, state: "open".into(), ..Default::default() }];
+        r.rows[1].threads = vec!["t1".into()];
+        r.chips = false;
+        r.at = r.items().iter().position(|i| *i == Item::Finding("t1".into())).unwrap();
+        r.key(KeyCode::Char('c').into());
+        assert_eq!((&r.mode, r.writing.as_deref()), (&Mode::Reply("t1".into()), Some("")));
+        // a reply put aside is that finding's, also for a mallee opened later
+        for c in "so".chars() { r.key(KeyCode::Char(c).into()); }
+        r.key(KeyCode::Esc.into());
+        assert!(r.foot().ends_with("1 more"), "{}", r.foot());
+        let kept = r.unsent();
+        (r.held_comment, r.aside) = (String::new(), vec![]);
+        r.offer(&kept);
+        assert_eq!(r.unsent(), kept);
+        r.key(KeyCode::Char('w').into());
+        assert_eq!(r.writing.as_deref(), Some(""));
+        r.key(KeyCode::Esc.into());
+        r.key(KeyCode::Char('p').into());
+        assert_eq!((&r.mode, r.writing.as_deref()), (&Mode::Reply("t1".into()), Some("so")));
+        r.key(KeyCode::Esc.into());
+        r.at = 0;
+        r.key(KeyCode::Char('c').into());
+        assert_eq!(r.writing.as_deref(), Some("why"));
+        // a change to ask for is not the comment, also for a mallee opened later
+        r.key(KeyCode::Esc.into());
+        r.key(KeyCode::Char('e').into());
+        assert_eq!((&r.mode, r.writing.as_deref()), (&Mode::Ask, Some("")));
+        for c in "rename it".chars() { r.key(KeyCode::Char(c).into()); }
+        r.key(KeyCode::Esc.into());
+        let kept = r.unsent();
+        (r.held_comment, r.aside) = (String::new(), vec![]);
+        r.offer(&kept);
+        assert_eq!(r.unsent(), kept);
+        r.key(KeyCode::Char('e').into());
+        assert_eq!((&r.mode, r.writing.as_deref()), (&Mode::Ask, Some("rename it")));
+        for _ in 0..9 { r.key(KeyCode::Backspace.into()); }
+        r.key(KeyCode::Esc.into());
+        r.key(KeyCode::Char('c').into());
+        assert_eq!((&r.mode, r.writing.as_deref()), (&Mode::Comment, Some("why")));
+        // the same words again are not the same comment
+        r.put_aside(Mode::Comment, "a\n\nfix");
+        r.put_aside(Mode::Comment, "fix");
+        assert_eq!(std::mem::take(&mut r.held_comment), "a\n\nfix\n\nfix");
+        // no longer wanted: emptied, then Esc
+        for _ in 0..3 { r.key(KeyCode::Backspace.into()); }
+        r.key(KeyCode::Esc.into());
+        assert!(r.foot().contains("Unsent reply on a.rs:2 · press p"), "{}", r.foot());
+        // its finding went away: the words are a comment's
+        r.findings.clear();
+        assert!(r.foot().contains("Unsent comment"), "{}", r.foot());
+        r.key(KeyCode::Char('c').into());
+        assert_eq!(r.writing.as_deref(), Some("so"));
+        // the review does not take it: it is put aside again
+        r.slug = "w".into();
+        r.key(KeyCode::Enter.into());
+        assert!(r.writing.is_none() && r.unsent().images.is_empty());
+        r.done_tx.send(Done::Said(Err("locked".into()))).unwrap();
+        while r.unsent().images.is_empty() { r.poll(); }
+        assert_eq!(r.unsent().images[1], "so");
     }
 
     #[test]

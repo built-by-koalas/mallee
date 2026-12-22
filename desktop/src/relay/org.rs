@@ -328,7 +328,7 @@ impl OrgPage {
                 }
                 let ask = format!("Make {account} {}?", if role == Role::Member { "a member".into() } else { format!("an {}", role.name()) });
                 let about = match role {
-                    Role::Owner => "An owner can change every role, member, group and thread share, and remove you.",
+                    Role::Owner => "An owner changes roles, members, groups and thread shares. No other owner can take that back: only they can step down.",
                     Role::Admin => "An administrator invites people, approves devices and shares threads. Check their approved devices first.",
                     Role::Member => "They keep their groups and threads.",
                 };

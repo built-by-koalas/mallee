@@ -167,6 +167,8 @@ pub struct Layout {
     pub background: Background,
     pub hints: bool,
     pub mode: Mode,
+    /// Esc at rest reads the thread, or edits the message, with vim's keys
+    pub vim_keys: bool,
     pub width: u16,
     pub centered: bool,
     pub accent: String,
@@ -194,7 +196,7 @@ impl Layout {
 impl Default for Layout {
     fn default() -> Self {
         let width = fs::read_to_string(config_file("width")).ok()
-            .and_then(|s| s.trim().parse().ok()).filter(|n| *n == 0 || *n >= 40).unwrap_or(100);
+            .and_then(|s| s.trim().parse().ok()).filter(|n| *n == 0 || *n >= 40).unwrap_or(0);
         Self {
             sidebar: Side::Left,
             sidebar_open: true,
@@ -205,6 +207,7 @@ impl Default for Layout {
             background: Background::Black,
             hints: true,
             mode: if fs::read_to_string(config_file("write")).is_ok_and(|s| s.trim() == "canvas") { Mode::Canvas } else { Mode::Chat },
+            vim_keys: false,
             width,
             centered: false,
             canvas: Thread::default(),
@@ -370,6 +373,7 @@ mallee layout set chat.thoughts hidden chat.output-lines 6
 mallee layout set questions.confirm true questions.notes focused questions.rows 12
 mallee layout set canvas.tool.claude:Edit inherit
 
+vim-keys true lets Esc at rest read the thread, or edit your message, with vim's keys.
 Background is black by default, transparent (use the terminal background) or solid (dark grey).
 Questions in both modes accept confirm (true to preview before sending), notes
 (all or focused) and rows (6–40 or 0 for auto). Focused notes require confirmation.
@@ -470,6 +474,7 @@ const WINDOW: &[Field] = &[
     ("tabs", "Standalone tabs", &["top", "bottom", "hidden"]),
     ("hints", "Home hints", TOGGLE),
     ("mode", "Composer", &["canvas", "chat"]),
+    ("vim-keys", "Vim keys", TOGGLE),
     ("width", "Thread width", &["0", "40", "60", "80", "90", "100", "120", "140", "160", "200"]),
     ("centered", "Center thread", TOGGLE),
     ("accent", "Accent", &["", "#68b3ae", "#f09871", "#d4b168", "#84c395", "#88aff8", "#bc99ef"]),

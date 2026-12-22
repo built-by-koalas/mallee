@@ -10,6 +10,13 @@ fn click(cx: &mut VisualTestContext, id: &'static str) {
     cx.run_until_parked();
 }
 
+/// The open question is on the screen, and stays there long enough to be read.
+fn seen(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.executor().advance_clock(crate::compose::sight::READ);
+    cx.run_until_parked();
+}
+
 /// One transcript for every thread of a test: different session ids can share a file.
 fn transcript() -> std::path::PathBuf {
     let file = env::temp_dir().join(format!("mallee-inbox-{}.jsonl", std::process::id()));
@@ -75,7 +82,6 @@ fn the_inbox_lists_who_waits_newest_first_then_unread_ones_and_opens_their_threa
     let read_key = read.key();
     let project = Project {
         root: "/dev/null/mallee".into(),
-        other_checkouts: vec![],
         threads: vec![
             thread("Start the phone app", "codex", State::Waiting, 360, Some(gone("%1"))),
             done,
@@ -84,7 +90,7 @@ fn the_inbox_lists_who_waits_newest_first_then_unread_ones_and_opens_their_threa
         ],
     };
     let mut app = TestAppContext::single();
-    let data = Catalog { projects: vec![project], koala, waiting: true, unread };
+    let data = Catalog { projects: vec![project], koala, unread };
     let (view, cx) = shell(data, &mut app);
     view.update(cx, |s, _| s.read.insert(read_key, i64::MAX));
     // Names you gave show here as they do in the sidebar.
@@ -155,7 +161,6 @@ fn an_open_line_shows_all_it_asks_and_only_the_picked_line_takes_a_digit() {
     let waits = |name: &str, id: &str, ago| thread(name, "codex", State::Waiting, ago, Some(gone(id)));
     let project = Project {
         root: "/dev/null/mallee".into(),
-        other_checkouts: vec![],
         threads: vec![
             waits("Permission", "%1", 10),
             waits("Write-in", "%2", 20),
@@ -165,7 +170,7 @@ fn an_open_line_shows_all_it_asks_and_only_the_picked_line_takes_a_digit() {
     };
     let mut app = TestAppContext::single();
     let koala = thread("koala", "claude", State::Idle, 0, None);
-    let (view, cx) = shell(Catalog { projects: vec![project], koala, waiting: true, unread: HashMap::new() }, &mut app);
+    let (view, cx) = shell(Catalog { projects: vec![project], koala, unread: HashMap::new() }, &mut app);
     // A thread is open behind the Inbox, so a shell could open too.
     view.update(cx, |s, cx| {
         let key = s.data.as_ref().unwrap().projects[0].threads[3].key();
@@ -204,8 +209,11 @@ fn an_open_line_shows_all_it_asks_and_only_the_picked_line_takes_a_digit() {
     cx.simulate_keystrokes("down down 1");
     assert_eq!(open(cx), Some(("%1".into(), None)));
     assert!(view.read_with(cx, |s, _| s.inbox.is_some()));
-    // On a line that can be answered it opens that line and stages the choice there.
+    // On a line that can be answered it opens that line to be read, and then stages the choice there.
     cx.simulate_keystrokes("up 1");
+    assert_eq!(open(cx), Some(("%2".into(), None)));
+    seen(cx);
+    cx.simulate_keystrokes("1");
     assert_eq!(open(cx), Some(("%2".into(), Some(1))));
     assert!(cx.debug_bounds("inbox-answer-3").is_some(), "the write-in after codex's options");
     // The line above leaves, with a choice staged on this one: Enter and a digit are not for the line in its
@@ -233,17 +241,18 @@ fn an_open_line_shows_all_it_asks_and_only_the_picked_line_takes_a_digit() {
         i.asked_now(vec![("%2".to_owned(), ask("Delete it all?", true, Some("d")))], cx);
         press(i, &["2", "enter"], window, cx);
         assert_eq!(i.open.as_ref().map(|(id, stage)| (id.as_str(), stage.pick)), Some(("%2", None)));
-        assert!(i.sending.is_none() && i.note.is_none());
-        // chosen in the same breath as it opened, it waits to be seen
+        assert!(i.sending.is_none() && i.note.is_some());
         i.collapse(cx);
     });
-    cx.run_until_parked();
-    inbox.update_in(cx, |i, window, cx| {
-        press(i, &["2", "enter"], window, cx);
-        assert_eq!(i.open.as_ref().map(|(id, stage)| (id.as_str(), stage.pick)), Some(("%2", Some(2))));
-        assert!(i.sending.is_none() && i.note.is_none());
+    // The window draws it before each key, and still nobody has read it.
+    cx.simulate_keystrokes("2 enter 2 enter");
+    assert_eq!(open(cx), Some(("%2".into(), None)));
+    inbox.read_with(cx, |i, _| {
+        assert!(i.sending.is_none() && i.note.as_ref().is_some_and(|(_, why)| why.contains("is new")));
     });
-    cx.run_until_parked();
+    seen(cx);
+    cx.simulate_keystrokes("2");
+    assert_eq!(open(cx), Some(("%2".into(), Some(2))));
     inbox.update_in(cx, |i, window, cx| {
         press(i, &["enter"], window, cx);
         assert!(i.sending.is_some(), "seen, it goes");
@@ -275,12 +284,19 @@ fn an_open_line_shows_all_it_asks_and_only_the_picked_line_takes_a_digit() {
     assert!(view.read_with(cx, |s, _| s.inbox.is_none() && s.active_tab().is_none()));
 }
 
-/// Shows `state` on a scripted agent of `tests/compose.py`: a question (asks), a prompt (busy, done).
-fn show(repo: &Path, p: &Pane, state: &str) {
-    mux::tag(&p.id, "state", state);
+/// Shows `state` on a scripted agent of `tests/compose.py`: a question (asks), codex's approval of a command (ls, then
+/// rm, or one cut off), a prompt (busy, done).
+pub(crate) fn show(repo: &Path, p: &Pane, state: &str) {
+    let (code, marker) = match state {
+        "asks" => ("1", "Which suite?"),
+        "ls" => ("5", "$ ls build"),
+        "rm" => ("6", "$ rm -rf build"),
+        "cut" => ("7", "$ cargo test"),
+        _ => ("0", "? for shortcuts"),
+    };
+    mux::tag(&p.id, "state", if code == "0" { state } else { "asks" });
     mux::tag(&p.id, "permission", "one");
     let path = repo.join(&p.name).with_extension("screen");
-    let (code, marker) = if state == "asks" { ("1", "Which suite?") } else { ("0", "? for shortcuts") };
     fs::write(path.with_extension("tmp"), code).unwrap();
     fs::rename(path.with_extension("tmp"), &path).unwrap();
     for _ in 0..100 {
@@ -326,9 +342,9 @@ fn the_inbox_answers_a_private_agent_and_its_sub_only_while_the_question_stands(
     };
     let mut top = thread("Pick the suite", "claude", State::Waiting, 300, Some(parent.clone()));
     top.subs.push(thread("tests", "claude", State::Waiting, 60, Some(child.clone())));
-    let project = Project { root: repo.to_string_lossy().into_owned(), other_checkouts: vec![], threads: vec![top] };
+    let project = Project { root: repo.to_string_lossy().into_owned(), threads: vec![top] };
     let mut app = TestAppContext::single();
-    let (view, cx) = shell(Catalog { projects: vec![project], koala: thread("koala", "claude", State::Idle, 0, None), waiting: true, unread: HashMap::new() }, &mut app);
+    let (view, cx) = shell(Catalog { projects: vec![project], koala: thread("koala", "claude", State::Idle, 0, None), unread: HashMap::new() }, &mut app);
     click(cx, "sidebar-inbox");
     assert_eq!(places(&view, cx)[0].0, "Pick the suite › tests");
     until(cx, &view, |i| i.asked.values().flatten().count() == 2);
@@ -339,6 +355,7 @@ fn the_inbox_answers_a_private_agent_and_its_sub_only_while_the_question_stands(
         let inbox = s.inbox.as_ref().unwrap().read(cx);
         assert_eq!(inbox.open.as_ref().unwrap().0, parent.id);
     });
+    seen(cx);
     click(cx, "inbox-send");
     view.read_with(cx, |s, cx| {
         let inbox = s.inbox.as_ref().unwrap().read(cx);
@@ -351,7 +368,9 @@ fn the_inbox_answers_a_private_agent_and_its_sub_only_while_the_question_stands(
     until(cx, &view, |i| i.sending.is_none() && i.sent.is_some());
     assert!(received("tests").is_empty());
     // The sub's question closes while a choice is staged: nothing is typed into what comes next.
-    cx.simulate_keystrokes("up enter 1");
+    cx.simulate_keystrokes("up enter");
+    seen(cx);
+    cx.simulate_keystrokes("1");
     show(repo, &child, "busy");
     click(cx, "inbox-send");
     until(cx, &view, |i| i.sending.is_none() && i.note.as_ref().is_some_and(|(_, why)| why.contains("changed or closed")));
@@ -361,6 +380,7 @@ fn the_inbox_answers_a_private_agent_and_its_sub_only_while_the_question_stands(
     view.update(cx, |s, cx| s.sync_inbox(cx));
     until(cx, &view, |i| matches!(i.asked.get(&child.id), Some(Some(_))));
     click(cx, "inbox-row-0");
+    seen(cx);
     click(cx, "inbox-answer-1");
     click(cx, "inbox-send");
     expect("tests", b"1\r");
@@ -372,7 +392,9 @@ fn the_inbox_answers_a_private_agent_and_its_sub_only_while_the_question_stands(
     show(repo, &parent, "asks");
     view.update(cx, |s, cx| s.sync_inbox(cx));
     until(cx, &view, |i| matches!(i.asked.get(&parent.id), Some(Some(_))));
-    cx.simulate_keystrokes("down 1");
+    cx.simulate_keystrokes("down enter");
+    seen(cx);
+    cx.simulate_keystrokes("1");
     let tmux = |args: &[&str]| {
         let out = Command::new("tmux").arg("-S").arg(env::var_os("MALLEE_MUX_TMUX_SOCKET").unwrap()).args(args).output().unwrap();
         assert!(out.status.success(), "{out:?}");
@@ -391,4 +413,231 @@ fn the_inbox_answers_a_private_agent_and_its_sub_only_while_the_question_stands(
     click(cx, "inbox-send");
     until(cx, &view, |i| i.sending.is_none() && i.note.as_ref().is_some_and(|(_, why)| why.contains("is offline")));
     show(repo, &child, "done");
+}
+
+#[test]
+fn the_mark_beside_inbox_is_on_only_and_always_when_a_line_waits() {
+    let pane = || Some(Pane { id: "%1".into(), agent: "codex".into(), alive: Some(false), ..Default::default() });
+    let mut top = thread("Rotate relay keys", "claude", State::Idle, 30, None);
+    top.subs.push(thread("relay-tests", "codex", State::Waiting, 60, pane()));
+    let done = thread("Match comments to plans", "claude", State::Done, 720, None);
+    let unread = HashMap::from([(done.key(), vec![])]);
+    let project = Project { root: "/dev/null/mallee".into(), threads: vec![top, done] };
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(Catalog { projects: vec![project], koala: thread("koala", "claude", State::Idle, 0, None), unread }, &mut app);
+    let marked = |cx: &mut VisualTestContext| {
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        let lines = view.read_with(cx, |s, _| s.inbox_items().iter().filter(|i| i.state == State::Waiting).count());
+        let on = cx.debug_bounds("state-inbox").is_some();
+        assert_eq!(on, lines > 0);
+        on
+    };
+    assert!(marked(cx));
+    // Nothing done to the sidebar puts it out.
+    view.update(cx, |s, _| s.project_folded = true);
+    assert!(marked(cx), "in a folded project");
+    view.update(cx, |s, _| s.project = 1);
+    assert!(marked(cx), "in a project not shown");
+    let ids = || vec!["Rotate relay keys".to_owned(), "relay-tests".to_owned()];
+    view.update(cx, |s, _| s.marks.muted = ids());
+    assert!(marked(cx), "muted");
+    view.update(cx, |s, _| s.marks.hidden = ids().into_iter().map(|id| (id, i64::MAX.to_string())).collect());
+    assert!(marked(cx), "hidden");
+    view.update(cx, |s, _| s.marks.archived = ids());
+    assert!(marked(cx), "archived");
+    // Nor is it out of sight with the sidebar: its button in the title bar has it then.
+    let toggle = |cx: &mut VisualTestContext| cx.debug_bounds("state-toggle").is_some();
+    assert!(!toggle(cx));
+    view.update(cx, |s, cx| s.toggle_sidebar(cx));
+    cx.run_until_parked();
+    assert!(toggle(cx));
+    view.update(cx, |s, cx| s.toggle_sidebar(cx));
+    cx.run_until_parked();
+    assert!(!toggle(cx));
+    // One the list cannot show waits without a line, and a line that only finished waits for nothing.
+    let sub = |s: &mut Shell, change: &dyn Fn(&mut Thread)| change(&mut s.data.as_mut().unwrap().projects[0].threads[0].subs[0]);
+    view.update(cx, |s, _| sub(s, &|t| t.pane = None));
+    assert!(!marked(cx), "no line");
+    view.update(cx, |s, _| sub(s, &|t| (t.pane, t.state) = (pane().map(Arc::new), State::Done)));
+    assert!(!marked(cx), "answered");
+    view.update(cx, |s, cx| s.toggle_sidebar(cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("sidebar-toggle").is_some() && !toggle(cx));
+}
+
+/// codex asks for one command after another in the same words, under one hook: only the one that was read is answered.
+#[test]
+fn the_inbox_answers_only_the_command_it_showed() {
+    let Some(root) = env::var_os("MALLEE_DESKTOP_FIXTURE") else {
+        let result = Command::new("python3")
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/compose.py"))
+            .arg(env::current_exe().unwrap())
+            .arg(std::thread::current().name().unwrap())
+            .status()
+            .unwrap();
+        assert!(result.success());
+        return;
+    };
+    let repo = Path::new(&root);
+    let id = mux::all_panes().into_iter().find(|p| p.name == "parent").unwrap().id;
+    mux::tag(&id, "agent", "codex");
+    let pane = mux::all_panes().into_iter().find(|p| p.id == id).unwrap();
+    show(repo, &pane, "ls");
+    let received = || fs::read(repo.join("parent")).unwrap();
+    let waits = thread("Clean up", "codex", State::Waiting, 60, Some(pane.clone()));
+    let project = Project { root: repo.to_string_lossy().into_owned(), threads: vec![waits] };
+    let mut app = TestAppContext::single();
+    let koala = thread("koala", "claude", State::Idle, 0, None);
+    let (view, cx) = shell(Catalog { projects: vec![project], koala, unread: HashMap::new() }, &mut app);
+    click(cx, "sidebar-inbox");
+    let asks = |i: &Inbox, command: &str| i.question(&pane.id).is_some_and(|q| q.asks.text.ends_with(command));
+    let read = |cx: &mut VisualTestContext, command: &str| {
+        view.update(cx, |s, cx| s.sync_inbox(cx));
+        until(cx, &view, |i| asks(i, command));
+    };
+    let picked = |cx: &mut VisualTestContext| view.read_with(cx, |s, cx| s.inbox.as_ref().unwrap().read(cx).open.as_ref().map(|(_, stage)| stage.pick));
+    let told = |cx: &mut VisualTestContext, why: &str| {
+        until(cx, &view, |i| i.sending.is_none() && i.note.as_ref().is_some_and(|(_, note)| note.contains(why)));
+    };
+
+    // The command is on the open line, above what approves it, which nothing before that does.
+    until(cx, &view, |i| asks(i, "$ ls build"));
+    assert!(cx.debug_bounds("inbox-send").is_none() && cx.debug_bounds("inbox-question-rest").is_none());
+    cx.simulate_keystrokes("enter");
+    let (command, yes) = (cx.debug_bounds("inbox-question-rest").unwrap(), cx.debug_bounds("inbox-answer-1").unwrap());
+    assert!(command.size.height > px(0.) && command.bottom() <= yes.top());
+
+    // Another command comes with the first one's choice staged, before the list has read it.
+    seen(cx);
+    cx.simulate_keystrokes("1");
+    assert_eq!(picked(cx), Some(Some(1)));
+    show(repo, &pane, "rm");
+    cx.simulate_keystrokes("enter");
+    told(cx, "changed or closed");
+    assert!(received().is_empty());
+    // Read, the choice is gone with its question; keys meant for the first open the second to be read, no more.
+    read(cx, "$ rm -rf build");
+    assert_ne!(picked(cx), Some(Some(1)));
+    show(repo, &pane, "ls");
+    read(cx, "$ ls build");
+    if picked(cx).is_none() {
+        cx.simulate_keystrokes("enter");
+    }
+    show(repo, &pane, "rm");
+    let (_, now) = sub::observe(&mux::all_panes().into_iter().find(|p| p.id == id).unwrap());
+    let inbox = view.read_with(cx, |s, _| s.inbox.clone().unwrap());
+    inbox.update_in(cx, |i, window, cx| {
+        i.reading = None;
+        i.asked_now(vec![(id.clone(), now)], cx);
+        press(i, &["1", "enter"], window, cx);
+        assert!(i.open.as_ref().is_none_or(|(_, stage)| stage.pick.is_none()) && i.sending.is_none());
+    });
+    assert!(received().is_empty());
+
+    // Answered, the next box is there at once: it gets neither the first one's Enter nor its choice.
+    show(repo, &pane, "ls");
+    read(cx, "$ ls build");
+    if picked(cx).is_none() {
+        cx.simulate_keystrokes("enter");
+    }
+    seen(cx);
+    cx.simulate_keystrokes("1");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    until(cx, &view, |i| i.sending.is_none() && (i.sent.is_some() || i.note.is_some()));
+    read(cx, "$ rm -rf build");
+    assert_ne!(picked(cx), Some(Some(1)));
+    assert_eq!(received(), b"1");
+
+    // One whose heading is off the screen says so, and gets nothing.
+    show(repo, &pane, "cut");
+    view.update(cx, |s, cx| s.sync_inbox(cx));
+    until(cx, &view, |i| i.question(&pane.id).is_some_and(|q| !q.asks.text.contains("rm -rf")));
+    if picked(cx).is_none() {
+        cx.simulate_keystrokes("enter");
+    }
+    seen(cx);
+    cx.simulate_keystrokes("1");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    told(cx, "The whole command isn't on the screen. Open this conversation in Terminal to answer.");
+    assert_eq!(received(), b"1");
+}
+
+/// The last of a full list opens where its command and choices can be read, and one taller than the list is read
+/// to its end before it takes an answer.
+#[test]
+fn an_answer_counts_once_all_of_the_question_was_on_the_screen() {
+    let waits = |id: &str, ago| {
+        let pane = Pane { id: id.into(), agent: "codex".into(), alive: Some(false), ..Default::default() };
+        thread(id, "codex", State::Waiting, ago, Some(pane))
+    };
+    let threads = vec![waits("%1", 10), waits("%2", 20), waits("%3", 30), waits("%4", 40)];
+    let project = Project { root: "/dev/null/mallee".into(), threads };
+    let mut app = TestAppContext::single();
+    let koala = thread("koala", "claude", State::Idle, 0, None);
+    let (view, cx) = shell(Catalog { projects: vec![project], koala, unread: HashMap::new() }, &mut app);
+    cx.simulate_resize(size(px(1440.), px(430.)));
+    click(cx, "sidebar-inbox");
+    until(cx, &view, |i| i.asked.len() == 4);
+    let inbox = view.read_with(cx, |s, _| s.inbox.clone().unwrap());
+    let ask = |cx: &mut VisualTestContext, text: &str| {
+        let read = ["%1", "%2", "%3", "%4"].map(|id| {
+            let options = vec!["Yes".to_owned(), "No".to_owned()];
+            let asks = mallee::types::Asks { text: text.into(), options, prompt: Some(id.into()), ..Default::default() };
+            (id.to_owned(), Some(Question { asks, request: None, custom: false }))
+        });
+        inbox.update(cx, |i, cx| i.asked_now(read.into(), cx));
+        cx.run_until_parked();
+    };
+    let pick = |cx: &mut VisualTestContext| inbox.read_with(cx, |i, _| i.open.as_ref().map(|(id, stage)| (id.clone(), stage.pick)));
+    let inside = |cx: &mut VisualTestContext, id: &'static str| {
+        let (list, part) = (cx.debug_bounds("inbox-rows").unwrap(), cx.debug_bounds(id).unwrap());
+        part.top() >= list.top() - px(1.) && part.bottom() <= list.bottom() + px(1.)
+    };
+
+    ask(cx, "Would you like to run the following command?\n\n$ rm -rf build");
+    assert!(!inside(cx, "inbox-row-3"), "the list is full");
+    cx.simulate_keystrokes("up enter");
+    cx.run_until_parked();
+    assert!(inside(cx, "inbox-question-rest") && inside(cx, "inbox-answer-2") && inside(cx, "inbox-send"));
+    seen(cx);
+    cx.simulate_keystrokes("1");
+    assert_eq!(pick(cx), Some(("%4".into(), Some(1))));
+
+    // Two commands of one approval are two lines, and closed the line says that there is a second.
+    assert_eq!(in_short("Allow it? Ran echo\nrm -rf ~"), "Allow it? Ran echo …");
+    assert_eq!(in_short("\nAllow it? Ran ec\u{200b}ho\n"), "Allow it? Ran ec\\u{200b}ho");
+    let mut under = |text: &str| {
+        ask(cx, text);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.debug_bounds("inbox-question-rest").unwrap().size.height
+    };
+    let one = under("Allow it? Ran echo\nrm -rf ~");
+    assert_eq!(under("Allow it? Ran echo\nrm -rf ~\nls"), one + px(18.));
+
+    // Forty lines: a digit moves on through them, and chooses only when the last choice was in view too.
+    let lines = (0..40).map(|n| format!("echo {n}")).collect::<Vec<_>>().join("\n");
+    ask(cx, &format!("Run this?\n{lines}"));
+    assert_eq!(pick(cx), None);
+    cx.simulate_keystrokes("enter");
+    seen(cx);
+    let (list, row) = (cx.debug_bounds("inbox-rows").unwrap(), cx.debug_bounds("inbox-row-3").unwrap());
+    assert!((row.top() - list.top()).abs() <= px(1.), "from its top");
+    cx.simulate_keystrokes("1 enter");
+    assert_eq!(pick(cx), Some(("%4".into(), None)));
+    inbox.read_with(cx, |i, _| {
+        assert!(i.sending.is_none() && i.note.as_ref().is_some_and(|(_, why)| why.contains("whole question")));
+    });
+    for _ in 0..20 {
+        seen(cx);
+        cx.simulate_keystrokes("1");
+        if pick(cx) == Some(("%4".into(), Some(1))) {
+            break;
+        }
+    }
+    assert_eq!(pick(cx), Some(("%4".into(), Some(1))));
+    assert!(inside(cx, "inbox-answer-2"));
 }

@@ -8,14 +8,14 @@ The defaults. **F1** searches them in mallee, and `mallee keys show` prints your
 
 | Key | Does |
 | --- | --- |
-| **Ctrl+K** | On an empty prompt: every command and conversation |
+| **Ctrl+K** | On an empty prompt: every command and conversation. From a file or a diff too |
 | **F1** | Search the shortcuts |
 | **Ctrl+L** | Inbox: what's waiting on you |
 | **Ctrl+R** | Review |
 | **Ctrl+W** | Every machine and its worktrees |
 | **Ctrl+N** | Switch Canvas and Chat |
 | **Ctrl+P** | The / menu |
-| **Ctrl+C** | Clear, stop, or twice to leave |
+| **Ctrl+C** | Clear (**Ctrl+Z** then **D** brings it back), stop, or twice to leave |
 | **PgUp** **PgDn** | Scroll |
 
 ## Writing
@@ -25,8 +25,9 @@ The defaults. **F1** searches them in mallee, and `mallee keys show` prints your
 | **Enter** | Send; while the agent works, steer it |
 | **Alt+Enter** | Send when its turn ends |
 | **Alt+↑** | Take queued messages back |
+| **Enter** | On an empty prompt, the agent at rest: send the first queued message |
 | **Shift+Enter** or **Ctrl+J** | New line |
-| **↑** | On an empty prompt: back through the conversation (on the home: this project's conversations) |
+| **↑** **↓** | On an empty prompt: back through the conversation (on the home: this project's conversations) |
 | **Tab** | On an empty prompt: agents and models |
 | **Shift+Tab** | The agent's modes |
 | **/** | Commands and skills |
@@ -39,6 +40,7 @@ The defaults. **F1** searches them in mallee, and `mallee keys show` prints your
 | Key | Does |
 | --- | --- |
 | **Esc** | Stop its current turn |
+| **Ctrl+X** | Stop menu: its turn, the agent and its subs, or the thread, whose queue waits with it; checkouts always stay |
 | **Ctrl+G** | Read the conversation: **v** select, **y** copy, **c** comment, **m** remember |
 | **Ctrl+O** | Show or hide tool calls |
 | **Ctrl+T** | Show or hide thinking |
@@ -47,6 +49,8 @@ The defaults. **F1** searches them in mallee, and `mallee keys show` prints your
 | **Ctrl+←** **Ctrl+→** | Between it and its subs |
 | **Ctrl+\\** | Its own terminal, and back |
 | **Ctrl+Alt+H** **Ctrl+Alt+L** | The conversation, the review |
+
+With **Vim keys** on (**Ctrl+Z** then **,**, or `mallee layout set vim-keys true`), **Esc** at rest reads the conversation, or edits your message in vim's normal mode. The message box says which mode you are in.
 
 ## Ctrl+Z, then
 
@@ -81,6 +85,7 @@ The defaults. **F1** searches them in mallee, and `mallee keys show` prints your
 | **L** | Last tab |
 | **Enter** | Every tab of the thread: Enter goes to one, X closes it |
 | **G** | Browse files |
+| **T** | A shell beside the thread, with the keys in it; **F12** or a click goes back |
 | **Shift+X** | Close the thread's tab |
 | **0**–**9** | Tab by number |
 | **\|** or **%** | Split right with a shell |

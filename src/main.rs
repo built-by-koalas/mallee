@@ -7,27 +7,31 @@
 //! with /harness. tmux.rs, readers/, asks.rs and handoff.rs are mallee's.
 
 // what has no screen is mallee's library (src/lib.rs); named here as it was, for the screen's modules
-pub use mallee::{agents, alone, asks, board, commands, compose, handoff, hc, headless, herdr, hooks, live, mcp, memory, places, mux, readers, recap, show, slash, sub, threads, tmux, types};
+pub use mallee::{agents, alone, asks, board, commands, compose, drafts, handoff, hc, headless, herdr, hooks, live, mcp, memory, places, mux, readers, recap, show, slash, sub, threads, tmux, types};
 pub use mallee::session::*;
 use mallee::plan::{Reply, Said};
 use mallee::transcript::dropped_image;
-mod drafts;
 mod factory_cli;
 mod grid;
 mod hosted;
+mod in_hand;
 mod keys;
 mod nav;
+mod next;
 mod popups;
 mod projects;
 mod review;
 mod right;
 mod sidebar;
+mod stop;
+mod subs;
 mod tabs;
 mod terminals;
 mod tui;
 mod update;
 mod view;
 
+use next::{Queued, Telling};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -35,7 +39,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use ratatui::crossterm::event::{self, Event as Term, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::DefaultTerminal;
@@ -64,6 +68,12 @@ pub enum HomeAction { Inbox, Resume, NewWorktree, Projects, Commands }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hit {
+    /// a sidebar menu's row: in its submenu, and which
+    SideMenu(bool, usize),
+    /// × on the row of the one worktree a project shows
+    SideAll(usize),
+    /// a key of the focused sidebar's, as a button
+    SideKey(KeyCode),
     /// a rule between two parts, to drag
     Edge(Edge),
     /// home's "needs you": an agent of a worktree, by its place in App::dash_rows
@@ -110,7 +120,9 @@ pub enum Hit {
     Shell,
     Draft(usize, usize),
     Send,
+    /// the stop menu, and what is chosen in it
     Stop,
+    StopAct(stop::Act),
     Latest,
     Question(usize),
     Inbox(usize),
@@ -132,6 +144,9 @@ pub enum Hit {
     Archive,
     /// what was done before an answer, folded to a ▸ line: opens them all, or folds them again
     Fold,
+    /// a line of the thread that does its own thing: a sub's, an answer to it, what is under it; by its
+    /// key (view::row_id), which names the question an answer is for
+    Row(u64),
     /// the agent's mode, as a chip in the card: its modes; a mode of them: taken
     Mode,
     /// the mallee's line, saying a recap: opens it under the line, or folds it
@@ -210,6 +225,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("Toggle sidebar", "prefix b"),
     ("Focus sidebar", "prefix e"),
     ("Focus worktree / show all", "prefix f"),
+    ("Show one worktree", ""),
     ("Jobs and servers", "ctrl-z j"),
     ("Popups", "/popup"),
     ("Agent commands", "ctrl-z /"),
@@ -226,6 +242,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("Split down: a pane under", "/split down"),
     ("Right sidebar · Files, Changes, Review, Notes", "ctrl-z i"),
     ("Agents, board, memory", "ctrl-s"),
+    ("Stop the turn, the agent or the thread", "ctrl-x"),
     ("Places on every machine", "ctrl-w"),
     ("The agent's own screen", "ctrl-\\"),
     (SPLIT_TERMINAL, ""),
@@ -241,6 +258,15 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("Edit keys…", ""),
     ("Quit", "ctrl-d"),
 ];
+
+/// Another mallee is asked for this thread; the one in hand stays usable until it answers.
+struct Asking {
+    thread: String,
+    /// the pane in hand as it was asked for
+    from: String,
+    /// keys went somewhere since
+    typed: bool,
+}
 
 #[derive(Default)]
 struct Help {
@@ -506,28 +532,6 @@ fn watch_details(watch: Arc<Mutex<(bool, String, Vec<Watched>)>>, tx: Sender<Msg
     });
 }
 
-/// Words said to a dashboard row's agent, alone: by its pane here, as the dashboard's reader found
-/// it, or on another machine by the mallee there. Whether they were (there: whether they went).
-fn tell(details: &HashMap<String, Detail>, tx: &Sender<Msg>, root: &str, r: &DashRow, words: &str) -> bool {
-    if r.machine != "local" {
-        if r.pane.is_empty() || !details.contains_key(&r.key) { return false; }
-        ask_there(tx, root, &r.target, "inbox-tell", vec![r.pane.clone(), r.agent.clone(), words.to_string()]);
-        return true;
-    }
-    details.get(&r.key).is_some_and(|d| !d.pane.is_empty() && mux::say(&d.pane, &r.agent, words).is_ok())
-}
-
-/// Something asked of a worktree on another machine by the mallee there (alone), in the background:
-/// what it said it did, or why it could not, shown as the note.
-fn ask_there(tx: &Sender<Msg>, root: &str, target: &str, verb: &'static str, more: Vec<String>) {
-    let (tx, root, target) = (tx.clone(), root.to_string(), target.to_string());
-    thread::spawn(move || {
-        let more: Vec<&str> = more.iter().map(String::as_str).collect();
-        let said = alone::ask(&target, &root, verb, &more).unwrap_or_else(|e| format!("{target}: {e}"));
-        let _ = tx.send(Msg::Failed(said));
-    });
-}
-
 /// Starts an agent in a new pane and waits, off the screen's thread, until
 /// its screen has settled: drawn, and the same for a moment.
 /// How well a query matches: its letters in order, case aside; the lower the
@@ -652,12 +656,25 @@ struct Question {
     /// its words have gone to the agent
     sent: bool,
     paused: Option<compose::Composer>,
+    /// the number typed that marks its choice, or begins words of your own
     digit: Option<char>,
     offset: std::cell::Cell<usize>,
     overflow: std::cell::Cell<usize>,
     offscreen: std::cell::Cell<bool>,
+    /// rows PageUp and PageDown go: all but one of those its text has
+    page: std::cell::Cell<usize>,
+    /// how far its text was shown, row after row from the first, at that width; and that all of it was, once
+    read: std::cell::Cell<(u16, usize)>,
+    whole: std::cell::Cell<bool>,
+    /// blank rows its card has room for: 1 over what sends the answer, 2 between the choices as well
+    air: std::cell::Cell<u8>,
     missing_since: Option<Instant>,
     follow: std::cell::Cell<bool>,
+    /// the question last drawn, of which pane, and the choice in hand on it: what a key or a click answers
+    shown: std::cell::RefCell<Option<(String, types::Asks, u64)>>,
+    /// the card was given the keys, by an arrow or a click; the message box had words in it, or took a key since
+    given: bool,
+    typing: bool,
     sending: bool,
     /// Esc pressed while an answer was on its way: for this question, if it is still up once that lands
     closing: Option<KeyCode>,
@@ -676,13 +693,20 @@ impl Question {
 
     fn scroll(&self, rows: isize) {
         self.follow.set(false);
-        self.offset.set(self.offset.get().saturating_add_signed(rows).min(self.overflow.get()));
+        // several keys before one drawing pass no row by unshown
+        let far = if self.whole.get() { self.overflow.get() } else { self.overflow.get().min(self.read.get().1) };
+        self.offset.set(self.offset.get().saturating_add_signed(rows).min(far));
+    }
+
+    fn turn_page(&self, up: bool) {
+        let rows = self.page.get().max(1) as isize;
+        self.scroll(if up { -rows } else { rows });
     }
 
     fn back(&mut self) {
         self.on_plan = false;
-        if let Some(field) = self.words.take() { self.paused = (!field.text.is_empty()).then_some(field); }
         self.digit = None;
+        if let Some(field) = self.words.take() { self.paused = (!field.text.is_empty()).then_some(field); }
         self.error = None;
     }
 
@@ -727,12 +751,21 @@ struct App {
     pub opened_folds: std::collections::HashSet<String>,
     /// a subagent's thread shown in place of the agent's (its call's id); esc goes back
     pub sub_open: Option<String>,
+    /// the choice in hand for a sub's question in the thread: its pane, the question, which
+    pub sub_answer: Option<(String, u64, u64)>,
+    /// a sub's question last answered, kept where another had taken its place: its pane, which
+    pub sub_changed: Option<(String, u64)>,
+    /// the Send buttons of subs' questions last drawn as such, by their keys: the others open the sub's thread
+    pub sub_sends: std::cell::RefCell<std::collections::HashSet<String>>,
+    /// the pane followed, and since when (seconds)
+    pub followed: (String, i64),
     pub folds: Vec<(usize, String)>,
     /// ⌃Z was pressed: the next key is mallee's
     leader: bool,
     prefix: bool,
     /// the worktree's files, as git lists them, for @
     files: Arc<Mutex<Vec<String>>>,
+    files_read: std::cell::Cell<Instant>,
     /// the footer: the worktree's folder from home, and its branch
     place: String,
     /// the repository's name
@@ -742,6 +775,14 @@ struct App {
     /// threads set apart (mallee::kept, the window's too): pinned first, archived out of the list
     /// unless shown; the one ⌥X was pressed on once, to be deleted on the second
     pub pinned: Vec<String>,
+    /// what another mallee is asked for
+    asking: Option<Asking>,
+    /// the terminal ⌃\ opens while the note that offers it stands: its pane, and the note
+    offered: Option<(String, String)>,
+    /// the thread in hand and its tabs, as last written (in_hand.rs)
+    kept_in_hand: Option<in_hand::Thread>,
+    /// when opencode's window last didn't say the thread in hand
+    unsaid: Option<Instant>,
     pub archived: Vec<String>,
     pub show_archived: bool,
     /// the machines mallee reaches (mallee-machines' list), read as ⌃K opens
@@ -764,6 +805,23 @@ struct App {
     draft: Option<drafts::Draft>,
     /// Keep the autosave locked while waiting for the agent's transcript.
     outgoing: Option<(drafts::Draft, compose::Composer)>,
+    /// it was the first of its thread, as far as was known
+    outgoing_new: bool,
+    /// the pane of a thread with no id yet, and the run of its agent there (App::run), None while not known
+    pane_run: std::cell::RefCell<(String, Option<String>)>,
+    /// what is kept while that is not known is this mallee's alone
+    own_run: String,
+    /// the conversation whose kept words were looked for, and those put in the field by themselves
+    kept_for: Option<PathBuf>,
+    put_back: Option<compose::Composer>,
+    /// what waits in the queue as it is on disk, and under which conversation
+    queue_draft: Option<drafts::Draft>,
+    queue_kept: (PathBuf, Vec<drafts::Queued>),
+    /// the files its words were taken from
+    queue_took: Vec<String>,
+    /// the comment half written in the review shown, as it is on disk
+    comment_draft: Option<drafts::Draft>,
+    comment_kept: (Option<PathBuf>, compose::Composer),
     picker_draft: Option<compose::Composer>,
     draft_choices: Vec<(String, PathBuf)>,
     popup_choices: Vec<popups::Popup>,
@@ -774,6 +832,9 @@ struct App {
     question: Question,
     /// the recap opened under the title line
     pub recap_open: bool,
+    stop: Option<stop::Menu>,
+    /// the composer's first row and the one after its last, as drawn: the stop menu keeps off them
+    composer_at: std::cell::Cell<(u16, u16)>,
     help: Option<Help>,
     jobs: Option<JobMenu>,
     /// where each thing a click can land on was drawn, as the screen was last drawn
@@ -808,7 +869,6 @@ struct App {
     /// the dashboard is up: every worktree's agent, in place of the conversation
     pub dash: bool,
     /// the line of it in hand
-    pub dash_pick: usize,
     /// the card is typed in; else keys are the list's
     pub dash_card: bool,
     /// worktrees with no agent are listed too (a)
@@ -817,7 +877,20 @@ struct App {
     pub checking_machines: bool,
     refresh_machines: mpsc::SyncSender<()>,
     pub sending_choice: std::collections::HashSet<String>,
-    pub inbox_choices: std::cell::Cell<usize>,
+    /// The question last drawn with choices a digit takes, and the row that asks it.
+    pub dash_shown: std::cell::RefCell<Option<(String, types::Asks)>>,
+    /// The row you answered last, till the answer is through: it alone moves you on to the next question.
+    inbox_answered: Option<String>,
+    /// The row in hand, known by its key (`held_at`).
+    dash_held: Option<DashRow>,
+    /// A row asked when the row in hand was last placed.
+    dash_asked: bool,
+    /// The rows as last drawn, which a click is on.
+    pub dash_drawn: std::cell::RefCell<Vec<DashRow>>,
+    /// You have moved on the dashboard since it opened.
+    dash_moved: bool,
+    /// The row you were on left the list: the one in hand is not one you picked, and takes no digit.
+    dash_lost: bool,
     inbox_pick: Option<(String, types::Asks, u64)>,
     pub details: HashMap<String, Detail>,
     watch: Arc<Mutex<(bool, String, Vec<Watched>)>>,
@@ -827,8 +900,12 @@ struct App {
     /// worktrees whose agent is answered yes without you (/auto), and what was last answered there
     pub auto: Vec<String>,
     answered: HashMap<String, (String, Instant)>,
-    /// what is said to a worktree's agent once it stops working: (target, words)
-    pub queued: Vec<(String, String)>,
+    /// what is said to a worktree's agent once it stops working
+    pub queued: Vec<Queued>,
+    /// what waited before was looked for
+    next_read: bool,
+    /// the file of one taken back into the field
+    next_taken: Option<drafts::Draft>,
     place_pick: PlaceRow,
     drawn_places: std::cell::RefCell<Vec<PlaceRow>>,
     pub place_height: std::cell::Cell<usize>,
@@ -889,7 +966,6 @@ struct App {
     /// the left sidebar open (⌃Z B), and its picked row while it has the keys
     pub left: bool,
     pub left_at: Option<sidebar::Item>,
-    only_tree: Option<String>,
     sidebar: sidebar::State,
     /// the recent threads on home, as last drawn (Hit::RecentThread is a place in it)
     pub recent: std::cell::RefCell<Vec<String>>,
@@ -918,6 +994,10 @@ struct App {
     plan_sent: Option<((u64, String), String)>,
     /// the comment on it, sent through the agent's own approval: put in the message box if it does not arrive
     plan_words: Option<String>,
+    /// an answer of your own on its way, and to which agent (its epoch): yours again should it fail
+    answer_words: Option<(u64, String)>,
+    /// how much was typed in the message box while a question could not take it
+    ahead: usize,
     /// a wave, and what it says (hi as mallee opens, the agent that took the work over)
     pub(crate) wave: Option<(Instant, String)>,
     /// a handoff under way: the agent that starts waves once it runs
@@ -938,6 +1018,10 @@ impl App {
             repo: String::new(),
             heads_read: false,
             pinned: mallee::kept::ids("pinned"),
+            asking: None,
+            offered: None,
+            kept_in_hand: None,
+            unsaid: None,
             archived: mallee::kept::ids("archived"),
             show_archived: false,
             reach: vec![],
@@ -950,6 +1034,16 @@ impl App {
             overlay: Overlay::None,
             draft: None,
             outgoing: None,
+            outgoing_new: false,
+            pane_run: Default::default(),
+            own_run: format!("{} {:?}", std::process::id(), SystemTime::now()),
+            kept_for: None,
+            put_back: None,
+            queue_draft: None,
+            queue_kept: Default::default(),
+            queue_took: vec![],
+            comment_draft: None,
+            comment_kept: Default::default(),
             picker_draft: None,
             draft_choices: Vec::new(),
             popup_choices: Vec::new(),
@@ -972,14 +1066,19 @@ impl App {
             selection: None,
             world: None,
             dash: false,
-            dash_pick: 0,
             dash_card: false,
             dash_all: false,
             inbox_checking: false,
             checking_machines: false,
             refresh_machines,
             sending_choice: Default::default(),
-            inbox_choices: std::cell::Cell::new(0),
+            dash_shown: Default::default(),
+            inbox_answered: None,
+            dash_held: None,
+            dash_asked: false,
+            dash_drawn: Default::default(),
+            dash_moved: false,
+            dash_lost: false,
             inbox_pick: None,
             details: HashMap::new(),
             watch,
@@ -988,6 +1087,8 @@ impl App {
             auto: Vec::new(),
             answered: HashMap::new(),
             queued: Vec::new(),
+            next_read: false,
+            next_taken: None,
             place_pick: PlaceRow::Machine("local".into(), 0),
             drawn_places: Default::default(),
             place_height: std::cell::Cell::new(1),
@@ -999,7 +1100,14 @@ impl App {
             host_panes: Default::default(),
             later: None,
             files,
+            files_read: std::cell::Cell::new(Instant::now()),
             unfold_tools: false,
+            sub_answer: None,
+            stop: None,
+            composer_at: Default::default(),
+            sub_changed: None,
+            sub_sends: Default::default(),
+            followed: Default::default(),
             opened_folds: Default::default(),
             sub_open: None,
             folds: Default::default(),
@@ -1050,7 +1158,6 @@ impl App {
             layout,
             layout_edit: None,
             left_at: None,
-            only_tree: None,
             sidebar: Default::default(),
             recent: Default::default(),
             cols: 0,
@@ -1066,6 +1173,8 @@ impl App {
             plan_line: None,
             plan_sent: None,
             plan_words: None,
+            answer_words: None,
+            ahead: 0,
             wave: Some((Instant::now(), "hi".into())),
             native_command: None,
             wave_next: false,
@@ -1099,6 +1208,15 @@ impl App {
         self.set_apart_head(c, h);
     }
 
+    /// A thread's transcript kept aside, and the thread off every list here.
+    fn delete_thread(&mut self, h: &ConversationHead) -> Result<(), String> {
+        mallee::kept::delete(&h.conv)?;
+        self.session.heads.retain(|x| x.id != h.id);
+        self.sidebar.forget(&h.id);
+        self.session.note = "deleted: kept in ~/.local/share/mallee/deleted".into();
+        Ok(())
+    }
+
     /// set_apart on one thread, from this project or another the sidebar shows.
     fn set_apart_head(&mut self, c: char, h: ConversationHead) {
         let (list, selected, said) = match c {
@@ -1115,14 +1233,7 @@ impl App {
                 if h.running {
                     return self.session.note = "its agent is running: stop it first".into();
                 }
-                self.session.note = match mallee::kept::delete(&h.conv) {
-                    Ok(()) => {
-                        self.session.heads.retain(|x| x.id != h.id);
-                        self.sidebar.forget(&h.id);
-                        "deleted: kept in ~/.local/share/mallee/deleted".into()
-                    }
-                    Err(e) => e,
-                };
+                if let Err(e) = self.delete_thread(&h) { self.session.note = e; }
                 return;
             }
             _ => return,
@@ -1430,17 +1541,23 @@ impl App {
             return self.session.note = "the dashboard is still reading the worktrees".into();
         }
         let waiting = if self.koala_welcome() {
-            self.dash_rows().into_iter().find(DashRow::needs_you).map(|row| row.key)
+            self.dash_rows().into_iter().find(DashRow::needs_you)
         } else { None };
         self.dash = !self.dash;
         self.dash_card = false;
-        self.dash_pick = 0;
         self.sync_watch();
         if self.dash {
             self.details.clear();
-            self.hold(waiting);
+            self.hold(waiting.as_ref());
+            (self.dash_moved, self.dash_asked) = (false, waiting.is_some());
+            self.settle();
             self.refresh_inbox();
         }
+    }
+
+    /// Gone to another tab from it: this one shows its thread again, with what was typed there.
+    fn leave_inbox(&mut self) {
+        if self.dash && self.session.note.is_empty() { self.toggle_dash(); }
     }
 
     fn refresh_inbox(&mut self) {
@@ -1453,19 +1570,63 @@ impl App {
         let places = self.dash_rows().into_iter()
             .filter(|r| (!r.foreign || !r.pane.is_empty()) && r.up && r.machine == "local")
             .map(|r| Watched { remote: r.machine != "local", pane: r.pane, target: r.key, path: r.path, window: r.window, agent: r.agent }).collect();
-        // home lists the agents that need you, as the dashboard does: read while either shows
-        *self.watch.lock().unwrap() = (self.dash || self.session.home(), self.checkout().to_string_lossy().into_owned(), places);
+        // home lists the agents that need you, as the dashboard does: read while either shows, or words wait for one
+        *self.watch.lock().unwrap() = (self.dash || self.session.home() || !self.queued.is_empty(), self.checkout().to_string_lossy().into_owned(), places);
     }
 
-    /// The line in hand stays the one it was when the lines change their order.
-    fn hold(&mut self, target: Option<String>) {
-        self.dash_pick = target.and_then(|t| self.dash_rows().iter().position(|r| r.key == t)).unwrap_or(0);
+    /// Where the row in hand stands among `rows`: the one place it is given a number, for the rows sort
+    /// anew with every state.
+    pub fn held_at(&self, rows: &[DashRow]) -> Option<usize> {
+        let h = self.dash_held.as_ref()?;
+        rows.iter().position(|r| r.key == h.key).or_else(|| {
+            // a slow machine can list it without its pane, which its key goes by
+            let mut like = (0..rows.len()).filter(|&i| {
+                let r = &rows[i];
+                r.pane.is_empty() != h.pane.is_empty() && (&r.machine, &r.path, &r.agent) == (&h.machine, &h.path, &h.agent)
+            });
+            like.next().filter(|_| like.next().is_none())
+        })
+    }
+
+    /// The row in hand as it is now: before each draw, key and click, as a state can change with nothing said
+    /// here. The first question to come is in hand, unless you have moved: then nothing but your own answer
+    /// moves you to one. Of a row that left, the nearest drawn beside it is shown, for no digit until you move.
+    fn settle(&mut self) {
+        let rows = self.dash_rows();
+        let asks = rows.iter().any(|r| r.state == "asks");
+        let first = !self.dash_moved && asks && !std::mem::replace(&mut self.dash_asked, asks);
+        self.dash_asked = asks;
+        self.dash_held = if first || self.dash_held.is_none() {
+            self.dash_lost &= !first;
+            rows.first()
+        } else if let Some(i) = self.held_at(&rows) {
+            rows.get(i)
+        } else {
+            self.dash_lost = true;
+            let drawn = self.dash_drawn.borrow();
+            let at = self.held_at(&drawn).unwrap_or(0);
+            let (above, below) = drawn.split_at(at);
+            below.iter().chain(above.iter().rev()).find_map(|d| rows.iter().find(|r| r.key == d.key)).or(rows.first())
+        }.cloned();
+    }
+
+    /// The row you moved to, or your answer moved you to.
+    fn hold(&mut self, row: Option<&DashRow>) {
+        self.dash_held = row.cloned();
+        self.dash_lost = false;
+    }
+
+    /// The question last drawn with its choices, while it is still the one the row in hand asks.
+    fn shown_question(&self) -> Option<&types::Asks> {
+        let shown = self.dash_shown.borrow();
+        let (key, was) = shown.as_ref()?;
+        let held = self.dash_held.as_ref().filter(|h| !self.dash_lost && h.key == *key)?;
+        self.details.get(&held.key)?.asks.as_ref().filter(|a| asks::same(a, was))
     }
 
     /// Local pane reads and remote inbox snapshots arrive independently. Replace only the
     /// polled set so a disconnected host loses its stale questions without losing local ones.
-    fn update_details(&mut self, before: &[DashRow], mut fresh: HashMap<String, Detail>, remote: bool) {
-        let held = before.get(self.dash_pick);
+    fn update_details(&mut self, mut fresh: HashMap<String, Detail>, remote: bool) {
         let unread_was = self.finished.clone();
         for (key, now) in &fresh {
             if now.working {
@@ -1484,11 +1645,9 @@ impl App {
         }
         self.was_working.retain(|key| fresh.contains_key(key));
         self.details = fresh;
-        self.auto_answer();
-        let waiting: Vec<_> = self.dash_rows().into_iter().take_while(|r| r.state == "asks").collect();
-        let advance = !waiting.is_empty() && (!before.iter().any(|r| r.state == "asks")
-            || held.is_some_and(|old| old.state == "asks" && !waiting.iter().any(|r| r.key == old.key)));
-        self.hold(held.filter(|_| !advance).map(|r| r.key.clone()));
+        // (read for what waits too: yes is given for you only while you see it)
+        if self.dash || self.session.home() { self.auto_answer(); }
+        self.settle();
         self.run_queue();
         self.session.dirty = true;
     }
@@ -1501,14 +1660,17 @@ impl App {
         if !row.up || !asks::quick_choice(a, &row.agent, n) {
             return Err("Open this conversation to answer".into());
         }
-        if !d.pane.is_empty() {
-            return asks::reply(&d.pane, &row.agent, a, &asks::Reply::Choices(vec![n]));
-        }
-        if row.machine == "local" || row.pane.is_empty() { return Err("Refresh to find the agent's terminal".into()); }
-        let id = d.prompt.clone().ok_or("Open this conversation to answer")?;
+        let here = (!d.pane.is_empty()).then(|| (d.pane.clone(), a.clone()));
+        if here.is_none() && (row.machine == "local" || row.pane.is_empty()) { return Err("Refresh to find the agent's terminal".into()); }
+        let id = if here.is_some() { String::new() } else { d.prompt.clone().ok_or("Open this conversation to answer")? };
         if !self.sending_choice.insert(row.key.clone()) { return Err("An answer is already on its way".into()); }
         let (tx, root) = (self.session.tx.clone(), self.checkout().to_string_lossy().into_owned());
         thread::spawn(move || {
+            if let Some((pane, a)) = here {
+                let sent = asks::reply(&pane, &row.agent, &a, &asks::Reply::Choices(vec![n]))
+                    .map(|()| format!("Answered {} in {}", row.actor(), row.name));
+                return drop(tx.send(Msg::InboxAnswered(row.key, sent)));
+            }
             // what its machine says it did, and which machine that is
             let sent = alone::ask(&row.target, &root, "inbox-answer", &[&row.pane, &id, &n.to_string()])
                 .map(|said| format!("{} on {}", said.trim(), row.machine));
@@ -1534,54 +1696,34 @@ impl App {
             if self.answered.get(&t).is_some_and(|(q, at)| *q == text && at.elapsed() < Duration::from_secs(10)) {
                 continue;
             }
-            if self.answer_row(&row.key, n).is_ok() && !self.sending_choice.contains(&row.key) {
-                self.session.note = format!("answered yes in {t}: {text}");
+            if self.answer_row(&row.key, n).is_ok() {
+                self.session.note = format!("answering yes in {t}: {}", sub::on_one_row(&text));
             }
             self.answered.insert(t, (text, Instant::now()));
         }
     }
 
-    /// What waits for a worktree's agent to stop is said to it once it has.
-    fn run_queue(&mut self) {
-        if self.queued.is_empty() {
-            return;
-        }
-        let rows = self.dash_rows();
-        let root = self.checkout().to_path_buf();
-        let mut said = Vec::new();
-        let (details, tx) = (&self.details, &self.session.tx);
-        self.queued.retain(|(target, words)| {
-            let Some(r) = rows.iter().find(|r| !r.foreign && r.target == *target && matches!(r.state, "rest" | "done")) else { return true };
-            if r.window.is_empty() || !r.up { return true; }
-            if !tell(details, tx, &root.to_string_lossy(), r, words) {
-                return true;
-            }
-            said.push(target.clone());
-            false
-        });
-        if !said.is_empty() {
-            self.session.note = format!("said what waited to {}", said.join(", "));
-        }
-    }
-
     fn send_inbox(&mut self, r: &DashRow, n: u64) {
         self.session.note = match self.answer_row(&r.key, n) {
-            Ok(()) if self.sending_choice.contains(&r.key) => format!("Sending to {}…", r.target),
             Ok(()) => {
-                if let Some(d) = self.details.get_mut(&r.key) { d.asks = None; }
-                self.dash_pick = 0;
-                self.inbox_choices.set(0);
-                format!("Answered {} in {}", r.actor(), r.name)
+                self.inbox_answered = Some(r.key.clone());
+                format!("Sending to {}…", r.target)
             }
             Err(e) => format!("could not answer: {e}"),
         };
     }
 
+    /// Whether a number typed for this row's question marks its choice, for ↵ to send: choices are confirmed, or it
+    /// could begin words of your own.
+    pub fn marks_first(&self, r: &DashRow) -> bool {
+        self.layout.questions.preview() || self.details.get(&r.key).and_then(|d| d.asks.as_ref()).is_some_and(|a| asks::own_key(a, &r.agent).is_some())
+    }
+
     fn confirm_inbox(&mut self) {
         let Some((key, expected, n)) = self.inbox_pick.take() else { return };
-        if self.inbox_choices.get() > 0 && let Some(row) = self.dash_rows().get(self.dash_pick)
-            && row.key == key && self.details.get(&key).and_then(|d| d.asks.as_ref()).is_some_and(|a| asks::same(a, &expected)) {
-            self.send_inbox(row, n);
+        self.settle();
+        if let Some(row) = self.dash_held.clone().filter(|r| r.key == key) && self.shown_question().is_some_and(|a| asks::same(a, &expected)) {
+            self.send_inbox(&row, n);
         } else {
             self.session.note = "The question changed. Review the choices again.".into();
         }
@@ -1596,25 +1738,35 @@ impl App {
         if self.inbox_pick.take().is_some() && self.keys.questions.action(key.code) == Some(KeyCode::Esc) {
             return;
         }
+        self.settle();
         let rows = self.dash_rows();
-        let held = rows.get(self.dash_pick).cloned();
+        let held = self.dash_held.clone();
         self.session.note.clear();
+        self.dash_moved |= matches!(key.code, KeyCode::Down | KeyCode::Up | KeyCode::Char('j' | 'k' | 'g' | 'G'));
+        // what is typed for a row is never for the one shown in its place
+        if self.dash_lost && matches!(key.code, KeyCode::Char('1'..='9' | 'x' | 't')) {
+            return self.session.note = "The agent you were on left the list. Pick one first".into();
+        }
         match key.code {
             KeyCode::Down | KeyCode::Char('j') | KeyCode::Up | KeyCode::Char('k') => {
-                let to = if matches!(key.code, KeyCode::Down | KeyCode::Char('j')) { (self.dash_pick + 1).min(rows.len().saturating_sub(1)) } else { self.dash_pick.saturating_sub(1) };
+                let at = self.held_at(&rows).unwrap_or(0);
+                // the first press after your row left takes the one shown for it
+                let to = if self.dash_lost { at }
+                    else if matches!(key.code, KeyCode::Down | KeyCode::Char('j')) { (at + 1).min(rows.len().saturating_sub(1)) }
+                    else { at.saturating_sub(1) };
                 // what finished has been looked at once it is left
-                if let Some(r) = held.filter(|_| to != self.dash_pick) {
+                if let Some(r) = held.filter(|_| to != at) {
                     self.finished.remove(&r.key);
                     self.keep_unread();
                 }
-                self.hold(rows.get(to).map(|r| r.key.clone()));
+                self.hold(rows.get(to));
             }
             KeyCode::Char('a') => {
                 self.dash_all = !self.dash_all;
-                self.hold(held.map(|r| r.key));
+                self.settle();
             }
-            KeyCode::Char('g') => self.dash_pick = 0,
-            KeyCode::Char('G') => self.dash_pick = rows.len().saturating_sub(1),
+            KeyCode::Char('g') => self.hold(rows.first()),
+            KeyCode::Char('G') => self.hold(rows.last()),
             KeyCode::Char('i') | KeyCode::Tab => self.dash_card = true,
             KeyCode::Char('r') => self.refresh_inbox(),
             KeyCode::Char('/') => {
@@ -1629,7 +1781,10 @@ impl App {
                 Some(r) if !r.pane.is_empty() && r.machine != "local" && r.up => self.go_pane(&r.target, &r.pane),
                 Some(r) if !r.pane.is_empty() && r.machine == "local" => {
                     match self.details.get(&r.key) {
-                        Some(d) if !d.thread.is_empty() => self.open_checkout(r.path.into(), Some(d.thread.clone())),
+                        Some(d) if !d.thread.is_empty() => {
+                            self.open_checkout(r.path.into(), Some(d.thread.clone()));
+                            self.leave_inbox();
+                        }
                         // Trust and sign-in prompts can precede the first transcript.
                         Some(d) if !d.pane.is_empty() && mux::under() == mallee_mux::Mux::Tmux => self.show_terminal(&d.pane.clone()),
                         _ => self.session.note = "Waiting for this agent's terminal · r to refresh".into(),
@@ -1646,28 +1801,28 @@ impl App {
                 Some(r) => {
                     self.finished.remove(&r.key);
                     self.keep_unread();
-                    self.go_there(&r.target)
+                    self.go_there(&r.target);
+                    self.leave_inbox();
                 }
                 None => {}
             },
             KeyCode::Char(c) if c.is_ascii_digit() && c != '0' => {
                 let Some(r) = held else { return };
                 let n = c.to_digit(10).unwrap() as u64;
-                if n <= self.inbox_choices.get() as u64 {
-                    if let Some(a) = self.details.get(&r.key).and_then(|d| d.asks.as_ref())
-                        && asks::own_key(a, &r.agent) == Some(c.to_string())
-                    {
-                        if r.here && self.session.state.asks.as_ref().is_some_and(|q| asks::same(a, q)) {
+                if let Some(a) = self.shown_question().filter(|a| n <= a.options.len() as u64).cloned() {
+                    if asks::own_key(&a, &r.agent) == Some(c.to_string()) {
+                        if r.here && self.session.state.asks.as_ref().is_some_and(|q| asks::same(&a, q)) {
                             self.toggle_dash();
                             return self.answer(n);
                         }
                         return self.dash_key(KeyCode::Enter.into());
                     }
-                    if self.layout.questions.preview() {
-                        if let Some(a) = self.details.get(&r.key).and_then(|d| d.asks.clone()) {
-                            self.inbox_pick = Some((r.key, a, n));
-                        }
+                    if self.marks_first(&r) {
+                        self.inbox_pick = Some((r.key, a, n));
                     } else { self.send_inbox(&r, n); }
+                } else if self.dash_shown.borrow().is_some() && self.shown_question().is_none() {
+                    self.session.note = "The question changed. Review the choices again.".into();
+                    self.session.dirty = true;
                 } else if r.state == "asks" {
                     self.session.note = format!("{} asks in {} · {}", r.actor(), r.name, self.keys.hint("enter", "open to answer"));
                 }
@@ -1740,10 +1895,10 @@ impl App {
             }
             let dir = path.to_string_lossy();
             let hosted = std::env::var_os("TMUX").is_some();
+            let agent = thread.as_ref().and_then(|id| mux::panes(&dir).into_iter()
+                .find(|p| p.alive != Some(false) && if p.agent_session.is_empty() { &p.conv == id } else { &p.agent_session == id }));
             if hosted {
-                let pid = thread.as_ref().and_then(|id| mux::panes(&dir).into_iter()
-                    .find(|p| if p.agent_session.is_empty() { &p.conv == id } else { &p.agent_session == id })
-                    .map(|p| p.follower));
+                let pid = agent.as_ref().map(|p| p.follower.clone());
                 if let Ok(out) = Command::new("tmux").args(["list-panes", "-s", "-F",
                     "#{pane_id}\t#{pane_pid}\t#{pane_current_command}\t#{pane_current_path}"]).output()
                     && let Some(id) = checkout_pane(&String::from_utf8_lossy(&out.stdout), &dir, thread.as_ref().map(|_| pid.as_deref().unwrap_or("")))
@@ -1751,6 +1906,7 @@ impl App {
                     return self.host(&["select-window", "-t", &id, ";", "select-pane", "-t", &id], &[]);
                 }
             }
+            if let (Some(id), Some(p)) = (&thread, &agent) && self.asks_for(&p.id, &path, id) { return; }
             if thread.is_none() && mux::under() == mallee_mux::Mux::Tmux {
                 let space = tmux::session(&dir);
                 if tmux::run(&["list-panes", "-s", "-t", &format!("={space}:"), "-F", "#{pane_dead}\t#{pane_current_command}"])
@@ -1831,7 +1987,10 @@ impl App {
         if !matches!(cmd, "places" | "go" | "dash" | "remove" | "all" | "next" | "auto") {
             return None;
         }
-        if self.world.is_none() {
+        let says = matches!(cmd, "all" | "next");
+        if self.world.is_none() || says && !self.next_read {
+            // its words are not lost
+            if says { self.input.set(format!("/{}", words.join(" "))); }
             self.session.note = format!("/{cmd}: the worktrees are still being read");
             return Some(());
         }
@@ -1858,20 +2017,19 @@ impl App {
             ["all", said @ ..] if !said.is_empty() => {
                 let to: Vec<DashRow> = self.dash_rows().into_iter().filter(|r| !r.here && !r.foreign && r.up && !r.window.is_empty()).collect();
                 if to.is_empty() {
+                    self.input.set(format!("/{}", words.join(" ")));
                     self.session.note = "no other agent to tell".into();
                     return Some(());
                 }
-                let told = to.iter().filter(|r| tell(&self.details, &self.session.tx, &self.checkout().to_string_lossy(), r, &said.join(" "))).count();
-                self.session.note = format!("told {told} agent{}", if told == 1 { "" } else { "s" });
+                self.say_all(to, &said.join(" "));
             }
             // said to one agent once it has stopped working
-            ["next", target, said @ ..] if !said.is_empty() => {
-                self.queued.push((target.to_string(), said.join(" ")));
-                self.session.note = format!("{target} is told once it stops working");
-                self.run_queue();
-            }
+            ["next", target, said @ ..] if !said.is_empty() => self.say_next(target, said.join(" ")),
             ["go", target] => self.go_there(target),
-            _ => self.session.note = "/go <worktree>[@<machine>] · /places · /dash · /all · /next · /remove · /auto".into(),
+            _ => {
+                if says { self.input.set(format!("/{}", words.join(" "))); }
+                self.session.note = "/go <worktree>[@<machine>] · /places · /dash · /all <words> · /next <worktree> <words> · /remove · /auto".into();
+            }
         }
         Some(())
     }
@@ -1935,7 +2093,8 @@ impl App {
         let agents = self.ribbon_agents();
         let Some(agent) = agents.get(self.ribbon.0).cloned() else { return };
         let model = self.session.models_of(&agent).get(self.ribbon.1).cloned().filter(|m| !m.is_empty());
-        if self.session.home() {
+        // (one that ended here still has its conversation: another agent takes that over)
+        if self.session.home() && !(self.session.disconnected() && agent != self.session.agent) {
             self.session.skills = slash::skills(&agent, &self.session.root);
             self.session.agent = agent;
             self.session.model = model.unwrap_or_default();
@@ -1967,35 +2126,62 @@ impl App {
         }
         // refused before the draft here is put away
         if !hand_to_mine && h.pane.is_empty() && let Err(e) = mux::folder(&h.cwd) { return self.session.note = e; }
-        if !self.leave_thread() { return; }
+        if !hand_to_mine && (h.pane.is_empty() || !mux::alive(&h.pane)) && self.offers_terminal(&h.conv) { return; }
+        // in another window here, or to be asked for
+        if !hand_to_mine && !h.pane.is_empty() && mux::held_elsewhere(&h.pane) { return self.open_checkout(h.cwd.into(), Some(h.id)); }
+        let Some(draft) = self.put_away() else { return };
+        let epoch = self.session.target().epoch;
         self.session.take_up(h, hand_to_mine);
+        // refused all the same: this thread stays, and what was written in it
+        if !hand_to_mine && self.session.starting.is_none() && self.session.target().epoch == epoch && let Some(path) = draft {
+            let why = std::mem::take(&mut self.session.note);
+            self.load_draft(&path);
+            self.session.note = why;
+        }
+    }
+
+    /// Where no agent may be started on this conversation, as one that runs may have it (`mux::can_resume`): says why,
+    /// and offers that one's own terminal.
+    fn offers_terminal(&mut self, c: &Conversation) -> bool {
+        let mut panes = mux::all_panes();
+        panes.retain(|p| !self.session.is_warm(p) && p.agent == c.agent && p.alive != Some(false) && p.in_directory(&c.cwd));
+        let Err(why) = mux::can_resume(c.agent, &c.id, &c.cwd, &panes) else { return false };
+        self.session.note = why;
+        // (one that says it has it is joined by its thread, not by its terminal)
+        if let Some(p) = panes.iter().find(|p| p.conversation().is_empty()) {
+            self.session.note = format!("⌃\\ opens the terminal of the {} that runs here · {}", c.agent, self.session.note);
+            self.offered = Some((p.id.clone(), self.session.note.clone()));
+        }
+        self.session.dirty = true;
+        true
+    }
+
+    /// The terminal offered, while the note on the screen says so.
+    fn takes_offer(&mut self) -> Option<String> {
+        self.offered.take().filter(|(_, note)| self.session.note.starts_with(note.as_str())).map(|(pane, _)| pane)
     }
 
     /// A draft stays with the conversation it was written for, including across subagent tabs.
-    fn leave_thread(&mut self) -> bool {
-        if self.session.pending.is_some() || self.session.starting.is_some() || self.session.first.is_some() || !self.session.queue.is_empty() {
-            self.session.note = "Wait for delivery or clear your queue before switching".into();
-            return false;
-        }
-        if self.input.text.trim_start().starts_with('/') {
-            self.session.note = "Finish or clear the command before switching".into();
-            return false;
-        }
-        let path = self.draft_path();
-        if (!self.input.text.is_empty() || !self.input.images.is_empty()) && let Err(e) = drafts::checkpoint(&mut self.draft, &path, &self.input) {
-            self.session.note = format!("Cannot switch · draft not saved: {e}");
-            return false;
+    fn leave_thread(&mut self) -> bool { self.put_away().is_some() }
+
+    /// Leaves the thread: the file of the draft left with it, if there was one. None where it can't be left.
+    fn put_away(&mut self) -> Option<Option<PathBuf>> {
+        // it would wait where nobody sends it
+        let kept = if self.session.queue.is_empty() { self.keep_yours() } else { Err("send or clear your queue first".into()) };
+        if let Err(e) = kept {
+            self.session.note = format!("Cannot switch · {e}");
+            return None;
         }
         self.close_right();
         self.input.clear();
-        self.draft = None;
+        let draft = self.draft.take().map(|d| d.path().to_path_buf());
         self.outgoing = None;
         self.question = Question::default();
         (self.plan_sent, self.plan_words) = (None, None);
         self.session.plan_left();
         self.nav = None;
         self.vim = false;
-        true
+        Some(draft)
     }
 
     fn menu(&self) -> Vec<Item> {
@@ -2020,8 +2206,17 @@ impl App {
             }
             slash::complete(&self.input.text, &self.session.agent, &self.session.model, &self.session.agents, &self.session.skills)
         } else {
+            if slash::naming(&self.input.text).is_some_and(|(_, q)| !q.contains(char::is_whitespace)) { self.read_files(); }
             slash::files(&self.input.text, &self.files.lock().unwrap())
         }
+    }
+
+    /// The files @ offers, read again while one is being named: those made since are among them.
+    fn read_files(&self) {
+        // (whoever reads them holds them too: one at a time)
+        if self.files_read.get().elapsed() < Duration::from_secs(2) || Arc::strong_count(&self.files) > 1 { return; }
+        self.files_read.set(Instant::now());
+        list_files(self.files.clone(), self.session.root.clone());
     }
 
     /// /stop: the agent in hand and its subs ended (each sub's worktree as mallee sub stop leaves it),
@@ -2070,22 +2265,36 @@ impl App {
         self.ask_notes_new();
         self.refresh_sidebar();
         while let Ok(msg) = self.session.rx.try_recv() {
-            if let Some((_, input)) = &self.outgoing {
+            let mut unconfirmed = None;
+            if let Some((draft, input)) = &self.outgoing {
                 let epoch = self.session.target().epoch;
                 match &msg {
                     Msg::Turns(e, turns) if *e == epoch => {
-                        let body = input.clone().sent();
-                        // a comment on the plan, or an ask for one, is said with its words first
-                        if turns.iter().any(|t| t.kind == "asked" && !self.session.live.contains_key(&t.n)
-                            && (t.text.trim() == body.trim() || matches!(mallee::plan::said(&t.text), Some(Said::Comment { words, .. } | Said::Asked(words)) if words.trim() == body.trim()) || t.text.split_once(handoff::SAID).is_some_and(|(_, words)| words.trim() == body.trim())))
+                        // A conversation taken up again is read from its start: a turn with no time is this one only
+                        // where the thread was new, or the turns before it were here when it was sent.
+                        let since = if self.outgoing_new { Some(0) } else { Some(self.session.sent_after).filter(|n| *n > 0) };
+                        if has_turn(draft, input, turns.iter().filter(|t| !self.session.live.contains_key(&t.n)), since)
                             && let Some((draft, _)) = self.outgoing.take()
                             && let Err(e) = draft.delivered()
                         {
                             self.session.note = format!("Sent · cannot clear saved draft: {e}");
                         }
                     }
-                    Msg::SendFailed(e, _) | Msg::Ended(e, _) if *e == epoch => self.return_draft(),
+                    Msg::SendFailed(e, _) if *e == epoch => self.return_draft(),
+                    // held for an agent that was starting, it was never said to it
+                    Msg::Ended(e, _) if *e == epoch && self.session.first.is_some() => self.return_draft(),
+                    // typed to one that is gone: it has it or not, and you choose
+                    Msg::Ended(e, last) if *e == epoch => {
+                        // (read again from its end, a long one's turns are not numbered as those here)
+                        let arrived = has_turn(draft, input, self.session.read_again().iter(), self.outgoing_new.then_some(0));
+                        self.session.rested = false;
+                        if let Some((draft, _)) = self.outgoing.take() && !(arrived && draft.delivered().is_ok()) { unconfirmed = Some(last.clone()); }
+                    }
                     Msg::Started(Err(_)) => self.return_draft(),
+                    // a command has no turn of its own
+                    Msg::Delivered(e) if *e == epoch && input.text.trim_start().starts_with('/') => {
+                        if let Some((draft, _)) = self.outgoing.take() { let _ = draft.delivered(); }
+                    }
                     // the one started as mallee opened, which these words wait for
                     Msg::Warmed(Err(_)) if self.session.warm_awaited() => self.return_draft(),
                     _ => {}
@@ -2111,6 +2320,7 @@ impl App {
                 self.question.error = result.as_ref().err().cloned();
             }
             let mine = self.session.target().epoch;
+            let answered = matches!(&msg, Msg::Answered(e, ..) if *e == mine).then(|| matches!(msg, Msg::Answered(_, _, Err(_))));
             let failed = matches!(&msg, Msg::SendFailed(e, _) | Msg::Answered(e, _, Err(_)) if *e == mine);
             // it arrived: a later failure is not this comment's
             if matches!(&msg, Msg::Delivered(e) | Msg::Answered(e, _, Ok(_)) if *e == mine) {
@@ -2121,16 +2331,34 @@ impl App {
                 self.plan_line = self.plan_sent.take();
             }
             let (starts, pane) = (matches!(msg, Msg::Started(_) | Msg::Warmed(_)), self.session.pane());
+            let refused = if let Msg::Unsent(_, _, mallee::session::Held::Queued(q, ..), _) = &msg { Some(q.clone()) } else { None };
             let msg = self.session.take(msg);
+            // words for a thread whose agent ended, and none may be started for them
+            if failed && self.session.disconnected() && let Some(c) = self.session.conv.clone() { self.offers_terminal(&c); }
+            if let Some(last) = unconfirmed {
+                self.session.note = format!("Delivery unconfirmed · {} ended · {}", self.session.agent, self.keys.hint("ctrl-z d", "recover private draft"));
+                // what it last said is why
+                if !last.is_empty() { self.session.note += &format!(" · {last}"); }
+            }
+            if let Some(q) = refused { self.back_in_queue(&q); }
             if starts && self.session.starting.is_none() && let Some(command) = self.native_command.take() && !self.session.home() {
                 self.native_menu(command);
             }
             if asked.as_ref().is_some_and(|old| self.session.state.asks.as_ref().is_none_or(|q| !asks::same(old, q))) {
                 // an answer being written outlives its question
-                let old = std::mem::take(&mut self.question);
+                // the card keeps the keys for the next one, till the message box takes one
+                let given = self.question.given;
+                let old = std::mem::replace(&mut self.question, Question { given, ..Default::default() });
                 if !old.sent && !old.sending && let Some(words) = old.words.or(old.paused) { self.keep_words(&words.text); }
             }
             if failed && let Some(words) = self.plan_words.take() && self.question.words.as_ref().is_none_or(|w| w.text != words) {
+                self.keep_words(&words);
+            }
+            // the question may be gone, and its field with it
+            // (an agent that ended meanwhile says nothing of the answer: the words are yours to send or not)
+            let failed = answered.or(self.answer_words.as_ref().and_then(|(epoch, _)| (*epoch != self.session.target().epoch).then_some(true)));
+            if let Some(failed) = failed && let Some((_, words)) = self.answer_words.take()
+                && failed && self.question.words.as_ref().is_none_or(|w| w.text != words) {
                 self.keep_words(&words);
             }
             // a menu that stays up after a choice: the Esc pressed meanwhile closes it
@@ -2204,15 +2432,15 @@ impl App {
                 Msg::Everywhere(..) => {}
                 Msg::NotesNew(new) => self.notes_new = new,
                 Msg::Recap(kind, text) => self.recap_open = text.is_some() && kind == recap::Kind::Whole,
+                Msg::Freed(path, thread, said) => self.freed(path, thread, said),
                 Msg::Place(q, v) => {
-                    let before = self.dash_rows();
-                    let held_before = before.get(self.dash_pick).map(|r| r.key.clone());
                     let m = self.world.get_or_insert_with(Default::default);
                     if q == "checking" {
                         self.checking_machines = true;
                     } else if q.starts_with("worktrees") {
                         m.worktrees = serde_json::from_value(v).unwrap_or_default();
-                        if self.only_tree.as_ref().is_some_and(|p| m.here(p).is_none()) { self.only_tree = None; }
+                        self.places_read();
+                        if !self.next_read { self.next_back(); }
                         if let Some(here) = self.world.as_ref().and_then(|m| m.here(&self.checkout().to_string_lossy())) {
                             if self.opened_in.is_none() { self.session.branch.clone_from(&here.branch); }
                             if self.overlay == Overlay::Stack && !self.stack.iter().any(|l| l.current && l.branch == here.branch) {
@@ -2235,7 +2463,7 @@ impl App {
                                 }
                             }
                             // the sidebar shows them too: kept current whatever shows
-                            self.update_details(&before, fresh, true);
+                            self.update_details(fresh, true);
                         }
                     } else if q.starts_with("projects") {
                         m.projects = serde_json::from_value(v).unwrap_or_default();
@@ -2243,15 +2471,27 @@ impl App {
                         m.inbox = serde_json::from_value(v).unwrap_or_default();
                         self.inbox_checking = false;
                     }
+                    if q.starts_with("machines") { self.places_read(); }
                     self.session.dirty = true;
                     self.sync_watch();
                     if q != "machines-inbox" {
-                        self.hold(held_before);
+                        self.settle();
                         self.run_queue();
                     }
                 }
                 Msg::InboxAnswered(key, result) => {
                     self.sending_choice.remove(&key);
+                    if !result.as_ref().is_err_and(|e| e.contains("question changed")) { self.sub_changed = None; }
+                    self.settle();
+                    let yours = self.inbox_answered.take_if(|k| *k == key).is_some();
+                    if result.is_ok() {
+                        if let Some(d) = self.details.get_mut(&key).filter(|d| !d.pane.is_empty()) { d.asks = None; }
+                        // on to the next one, unless you have moved on yourself meanwhile
+                        if yours && self.dash_held.as_ref().is_some_and(|r| r.key == key) {
+                            let rows = self.dash_rows();
+                            self.hold(rows.iter().find(|r| r.state == "asks" && r.key != key).or(rows.first()));
+                        }
+                    }
                     self.session.note = match result {
                         Ok(s) => s.trim().into(),
                         Err(e) => format!("Answer unconfirmed · {e}"),
@@ -2259,7 +2499,8 @@ impl App {
                     if self.dash { self.refresh_inbox(); }
                     self.session.dirty = true;
                 }
-                Msg::Details(d) if self.dash || self.session.home() => self.update_details(&self.dash_rows(), d, false),
+                Msg::Told(id, target, said) => self.told(id, target, said),
+                Msg::Details(d) if self.dash || self.session.home() || !self.queued.is_empty() => self.update_details(d, false),
                 _ => {}
             }
         }
@@ -2275,10 +2516,17 @@ impl App {
     }
 
     fn submit(&mut self) {
+        // words taken back are kept by no other command
+        let first = self.input.text.split_whitespace().next().unwrap_or_default();
+        if self.next_taken.is_some() && first.starts_with('/') && !matches!(first, "/next" | "/all") {
+            return self.session.note = "What you took back is still here: send it with /next or /all, or clear it first".into();
+        }
+        if self.queue_waits_for_you() && !self.unqueue(0) { return; }
         // a command is what was typed starting with /, not a message an image's path begins once sent
         let command = self.input.text.trim_start().starts_with('/');
         if !command && self.session.state.asks.is_some() {
-            return self.session.note = "Answer the question before sending another message".into();
+            // said where the note's place is the question's keys
+            return self.question.error = Some("Answer the question before sending another message".into());
         }
         if !command && !self.input.text.trim().is_empty() {
             if self.outgoing.is_some() && self.session.pending.is_some() {
@@ -2288,8 +2536,14 @@ impl App {
             if let Err(e) = drafts::checkpoint(&mut self.draft, &scope, &self.input) {
                 return self.session.note = format!("Cannot send · draft not saved: {e}");
             }
-            self.outgoing = self.draft.take().map(|d| (d, self.input.clone()));
+            self.outgoing_new = self.session.target().conversation.is_empty();
+            self.outgoing = self.draft.take().map(|mut d| {
+                if let Err(e) = d.mark(drafts::Kept::Sent) { log(format!("mark a sent draft: {e}")); }
+                (d, self.input.clone())
+            });
         }
+        // one taken from the queue is off it before it goes
+        self.keep_queue();
         let typed = std::mem::take(&mut self.input).sent();
         let text = typed.trim();
         self.menu_shut = false;
@@ -2445,6 +2699,10 @@ impl App {
                 match words.as_slice() {
                     ["quit" | "q" | "exit"] => return self.quit = true,
                     ["help" | "h"] => return self.help = Some(Help::default()),
+                    // it ended here: its conversation goes to that one
+                    ["agent" | "harness" | "switch", agent, rest @ ..] if self.session.disconnected() => {
+                        return self.session.hand(agent, rest.first().copied(), rest.get(1).copied());
+                    }
                     ["agent" | "harness" | "switch", agent, rest @ ..] => {
                         self.session.agent = agent.to_string();
                         self.session.model = rest.first().map(|m| m.to_string()).unwrap_or_default();
@@ -2560,14 +2818,25 @@ impl App {
         if t.pane == self.session.pane() {
             return;
         }
-        if !self.leave_thread() { return; }
+        // another mallee may have it in hand: said before anything here changes
+        let had = mux::tagged(&t.pane, "follower") == std::process::id().to_string();
+        match if t.pane.is_empty() { Ok(true) } else { mux::claim(&t.pane, None) } {
+            Ok(true) => {}
+            Ok(false) => return self.session.note = format!("{} is open in another Mallee", t.name),
+            Err(why) => return self.session.note = why,
+        }
+        if !self.leave_thread() {
+            if !had { mux::release(&t.pane); }
+            return;
+        }
         self.session.before.clear();
         self.session.clear_turns();
         self.session.live_from = None;
+        self.session.hand_next = None;
         self.session.agent = t.agent.clone();
         self.session.model.clear();
         self.session.skills = slash::skills(&self.session.agent, &self.session.root);
-        let conv = mux::tagged(&t.pane, "conv");
+        let conv = mux::last_conv(&t.pane, &t.agent);
         self.session.retarget(t.pane.clone());
         // its conversation as tagged on its pane; else looked for from when it began
         let root = self.session.root.to_string_lossy().to_string();
@@ -2761,10 +3030,21 @@ impl App {
 
     fn reply(&mut self, answer: asks::Reply) {
         if self.question.sending { return; }
+        if let asks::Reply::Choices(ns) = &answer && ns.iter().any(|&n| self.unread(n)) { return; }
         self.question.sending = true;
         self.question.error = None;
         self.session.note.clear();
         self.session.answer(answer, self.question.ticks.clone());
+    }
+
+    /// Whether `n` is a yes to more than was shown of the question; its card says so then, and shows where it left off.
+    fn unread(&mut self, n: u64) -> bool {
+        let q = &mut self.question;
+        if q.whole.get() || !self.session.state.asks.as_ref().is_some_and(|a| sub::grants(a, n)) { return false; }
+        q.follow.set(false);
+        q.offset.set(q.offset.get().min(q.read.get().1));
+        q.error = Some(self.keys.questions.hint(&self.keys, KeyCode::PageDown, "shows the rest. A yes is only to what was shown whole"));
+        true
     }
 
     fn answer(&mut self, n: u64) {
@@ -2791,7 +3071,9 @@ impl App {
     fn submit_question(&mut self) {
         let Some(a) = self.session.state.asks.as_ref() else { return };
         if self.question.sending || a.options.is_empty() { return; }
-        let n = self.question.pick.map_or(a.selected.max(1), |i| i as u64 + 1);
+        // the choice as it was drawn: the agent's own cursor may have moved since
+        let drawn = self.question.shown.borrow().as_ref().map(|(_, _, n)| *n);
+        let n = self.question.pick.map_or(drawn.unwrap_or(a.selected.max(1)), |i| i as u64 + 1);
         if let Some(words) = &self.question.words {
             if words.text.trim().is_empty() { return self.question.error = Some("Type your answer first".into()); }
             // the agent's own approval of its plan, a line of the plan picked: a comment on that line
@@ -2808,11 +3090,13 @@ impl App {
                 }
                 return;
             }
-            if asks::takes_note(a) { return self.reply(asks::Reply::Note(n, words.text.clone())); }
-            return self.reply(asks::Reply::Words(words.text.clone()));
+            let (note, words) = (asks::takes_note(a), words.text.clone());
+            if note && self.unread(n) { return; }
+            self.answer_words = Some((self.session.target().epoch, words.clone()));
+            return self.reply(if note { asks::Reply::Note(n, words) } else { asks::Reply::Words(words) });
         }
         if !a.ticked.is_empty() { return self.submit_ticks(); }
-        if self.question.offscreen.get() {
+        if self.question.offscreen.get() && sub::grants(a, n) {
             self.question.pick = Some(n as usize - 1);
             self.question.follow.set(true);
             return;
@@ -2841,16 +3125,67 @@ impl App {
         self.question.error = self.session.question_tab(i).err();
     }
 
+    /// The message box keeps the keys it had as a question came, until the card is given them.
+    fn box_has_keys(&self) -> bool {
+        let q = &self.question;
+        self.session.state.asks.is_some() && !q.given && !q.sending && q.words.is_none() && (q.typing || !self.input.text.is_empty())
+    }
+
+    /// Whether the question answered is the one on the screen; else nothing is sent, and its card says so.
+    fn question_shown(&mut self) -> bool {
+        let same = self.question_drawn();
+        if !same { self.question.error = Some(subs::CHANGED.into()); }
+        same
+    }
+
+    fn question_drawn(&self) -> bool {
+        self.question.shown.borrow().as_ref().zip(self.session.state.asks.as_ref())
+            .is_some_and(|((pane, shown, _), a)| *pane == self.session.pane() && asks::same(shown, a))
+    }
+
+    /// Whether what is typed now is for the message box, as no question can take it. A draft begun before the
+    /// question came has its keys as ever.
+    fn typing_ahead(&self) -> bool {
+        self.question.sending || !self.question_drawn() && (self.ahead > 0 || !self.box_has_keys())
+    }
+
+    /// Whether an answer is on its way, its question still up or not.
+    fn answering(&self) -> bool {
+        self.question.sending || self.answer_words.as_ref().is_some_and(|(epoch, _)| *epoch == self.session.target().epoch)
+    }
+
+    /// Typed while an answer is on its way, or before the question that came next was on the screen: words for the
+    /// message box, never sent by the ↵ among them.
+    fn type_ahead(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Char(c) if (key.modifiers - KeyModifiers::SHIFT).is_empty() => self.paste_ahead(c.encode_utf8(&mut [0; 4])),
+            KeyCode::Enter if self.ahead > 0 => self.paste_ahead("\n"),
+            // only what was typed here: not a draft from before
+            KeyCode::Backspace if self.ahead > 0 => {
+                self.ahead -= 1;
+                self.input.back();
+                self.edited();
+            }
+            _ => {}
+        }
+    }
+
+    fn paste_ahead(&mut self, text: &str) {
+        self.input.insert(text);
+        self.ahead += text.chars().count();
+        self.edited();
+    }
+
     fn question_key(&mut self, key: KeyCode) {
+        if self.question.sending || self.session.state.asks.is_none() || !self.question_shown() { return; }
         let Some(a) = self.session.state.asks.as_ref() else { return };
-        if self.question.sending { return; }
         self.question.error = None;
         if let Some(field) = &mut self.question.words {
             match key {
                 KeyCode::Esc => self.question.back(),
                 KeyCode::Enter => self.submit_question(),
                 KeyCode::Up | KeyCode::Down => { field.vertical(key == KeyCode::Up); }
-                KeyCode::PageUp | KeyCode::PageDown => self.question.scroll(if key == KeyCode::PageUp { -4 } else { 4 }),
+                KeyCode::PageUp | KeyCode::PageDown => self.question.turn_page(key == KeyCode::PageUp),
                 _ => field.field_key(key),
             }
             return;
@@ -2859,12 +3194,15 @@ impl App {
         let multi = !a.ticked.is_empty();
         let own = self.session.own_key().is_some();
         let action = self.keys.questions.action(key);
-        if action.is_some() { self.question.digit = None; }
+        if let KeyCode::Char(c) = key && self.question.digit.is_some() && matches!(action, None | Some(KeyCode::Char(' '))) {
+            return self.question.type_words(&c.to_string());
+        }
+        self.question.digit = None;
         self.question.follow.set(true);
         match action.unwrap_or(KeyCode::Null) {
             KeyCode::Up => self.question.pick = Some(i.saturating_sub(1)),
             KeyCode::Down => self.question.pick = Some((i + 1).min(a.options.len() - 1)),
-            KeyCode::PageUp | KeyCode::PageDown => self.question.scroll(if action == Some(KeyCode::PageUp) { -4 } else { 4 }),
+            KeyCode::PageUp | KeyCode::PageDown => self.question.turn_page(action == Some(KeyCode::PageUp)),
             KeyCode::Left if !a.tabs.is_empty() => self.question_tab(a.tab.saturating_sub(1)),
             KeyCode::Tab if asks::takes_note(a) => self.question.type_words(""),
             KeyCode::Right | KeyCode::Tab if !a.tabs.is_empty() => self.question_tab(a.tab + 1),
@@ -2873,13 +3211,17 @@ impl App {
             KeyCode::Backspace if multi => self.question.reset_checks(),
             KeyCode::Esc => self.question.error = self.session.target().close_menu(a).err(),
             _ => if let KeyCode::Char(c) = key {
-                // A single digit highlights a choice. The next character can make it "12 hours".
-                if self.question.digit.is_none() && let Some(n) = c.to_digit(10).filter(|&n| n > 0 && n as usize <= a.options.len()) {
-                    if own && !multi {
-                        self.question.digit = Some(c);
+                // a number answers, as in the Inbox: at once only where it can be nothing else ("10 minutes")
+                if let Some(n) = c.to_digit(10).filter(|&n| n > 0 && n as usize <= a.options.len()) {
+                    if own && !multi && self.question.paused.is_some() {
+                        // the words begun before are in the field at once: what is seen there is what goes
+                        self.question.type_words(&c.to_string());
+                    } else if own && !multi {
                         self.question.pick = Some(n as usize - 1);
+                        self.question.digit = Some(c);
                     } else { self.answer(n.into()); }
-                } else if own { self.question.type_words(&c.to_string()); }
+                }
+                else if own { self.question.type_words(&c.to_string()); }
             }
         }
     }
@@ -2920,6 +3262,15 @@ impl App {
         self.edited();
     }
 
+    /// An answer half written goes to the message box, so it is kept as the draft is; one on its way has to land first.
+    pub(crate) fn keep_answer(&mut self) -> Result<(), String> {
+        let q = &mut self.question;
+        if q.sent || q.words.is_none() && q.paused.is_none() { return Ok(()); }
+        if q.sending { return Err("your answer is still on its way".into()); }
+        if let Some(words) = q.words.take().or_else(|| q.paused.take()) { self.keep_words(&words.text); }
+        Ok(())
+    }
+
     /// The line of the plan picked to comment on, while that version of it is shown.
     pub(crate) fn plan_pick(&self) -> Option<&str> {
         let (plan, line) = self.plan_line.as_ref()?;
@@ -2947,12 +3298,30 @@ impl App {
         }
     }
 
-    /// Whether this mallee may end by itself (`hosted`): nothing of yours is lost with it. What you were
-    /// writing is kept first, to be recovered in the next one.
-    fn can_end(&mut self) -> bool {
-        let sending = self.outgoing.is_some() || self.question.sending
-            || !self.sending_choice.is_empty() || !self.queued.is_empty() || self.later.is_some() || self.new_wt.busy;
-        // written where no draft is kept
+    /// Something is on its way out of here this moment: nothing here ends, or gives its agent up, before it has gone.
+    fn sending(&self) -> bool {
+        self.outgoing.is_some() || self.answering() || !self.sending_choice.is_empty() || self.later.is_some() || self.new_wt.busy
+    }
+
+    /// What must hold before the thread here is left or stopped, or this mallee ends: nothing of yours is on its way, and
+    /// what waits or is half written is kept with the thread. Else why not. (One sent whose turn is not known here, as
+    /// the agent may have dropped a letter of it, is on the disk as sent: offered when the thread opens again.)
+    pub(crate) fn keep_yours(&mut self) -> Result<(), String> {
+        let s = &self.session;
+        if s.pending.is_some() || s.first.is_some() || s.starting.is_some() { return Err("a message is on its way. Let it go first".into()); }
+        if self.answering() { return Err("your answer is still on its way".into()); }
+        // a picker's filter stands in the draft's place
+        if self.picker_draft.is_some() { self.close_filter(); }
+        if !self.keep_queue() { return Err("its queue is not saved".into()); }
+        self.keep_answer()?;
+        // (one is kept nowhere)
+        if self.input.text.trim_start().starts_with('/') { return Err("finish or clear the command first".into()); }
+        let scope = self.draft_path();
+        drafts::checkpoint(&mut self.draft, &scope, &self.input).map_err(|e| format!("the draft is not saved: {e}"))
+    }
+
+    /// Words are written where no draft is kept.
+    fn unsaved(&self) -> bool {
         let written = |c: &compose::Composer| !c.text.trim().is_empty();
         let command = |c: &compose::Composer| c.text.trim().len() > 1 && c.text.trim_start().starts_with('/');
         let field = match self.overlay {
@@ -2961,23 +3330,145 @@ impl App {
             Overlay::Memory => written(&self.input),
             _ => written(&self.new_wt.task),
         };
-        let unsaved = field || [&self.question.words, &self.question.paused].into_iter().flatten().any(written)
+        field || [&self.question.words, &self.question.paused].into_iter().flatten().any(written)
             || command(self.picker_draft.as_ref().unwrap_or(&self.input))
-            || [&self.review, &self.parked].into_iter().flatten().any(|r| r.writing.as_ref().is_some_and(|w| !w.trim().is_empty()) || !r.held_comment.is_empty());
+    }
+
+    /// A comment is half written in this review.
+    fn commenting(r: &Option<review::Review>) -> bool {
+        r.as_ref().is_some_and(|r| r.unsent() != compose::Composer::default())
+    }
+
+    /// These words are the comment on disk. Where it was said of counts, not where you are now.
+    fn comment_is_kept(&self, unsent: &compose::Composer) -> bool {
+        let kept = &self.comment_kept.1;
+        (&unsent.text, unsent.images.get(1..)) == (&kept.text, kept.images.get(1..))
+    }
+
+    /// Whether this mallee may end by itself (`hosted`): nothing of yours is lost with it. What you were
+    /// writing is kept first, to be recovered in the next one.
+    fn can_end(&mut self) -> bool {
         // /auto's answers are this mallee's to give
-        if self.session.unfinished() || sending || !self.auto.is_empty() || self.tabs.shells.iter().any(|s| tmux::run(&["has-session", "-t", &format!("={s}")]).is_ok()) { return false; }
+        if self.session.unfinished() || self.sending() || !self.queued.is_empty() || !self.auto.is_empty() || self.tabs.shells.iter().any(|s| tmux::run(&["has-session", "-t", &format!("={s}")]).is_ok()) { return false; }
         // nowhere is left to keep a draft, and nothing here to come back to
         if !hosted::home_there() { return true; }
-        if unsaved { return false; }
-        // a picker's filter stands in the draft's place
-        if self.picker_draft.is_some() { self.close_filter(); }
+        if self.unsaved() || Self::commenting(&self.review) || Self::commenting(&self.parked) { return false; }
+        // (a lone / says nothing)
+        if self.picker_draft.as_ref().unwrap_or(&self.input).text.trim() == "/" { return true; }
+        self.keep_yours().is_ok()
+    }
+
+    /// The draft written down as it is now, in a mallee that may stay as it is.
+    fn save_draft(&mut self) -> std::io::Result<()> {
         let scope = self.draft_path();
-        drafts::checkpoint(&mut self.draft, &scope, &self.input).is_ok()
+        // a picker's filter stands in the draft's place
+        drafts::checkpoint(&mut self.draft, &scope, self.picker_draft.as_ref().unwrap_or(&self.input))
+    }
+
+    /// Another mallee asks for this one's agent, and no terminal shows this one: whether to end for it, with what
+    /// was written kept. None while a message is on its way. (An agent at work, its subs and their news need no
+    /// mallee: the next one follows them.)
+    fn lets_go(&mut self) -> Option<Result<(), String>> {
+        let s = &self.session;
+        if self.sending() || s.sending() || s.recapping || matches!(s.warm, Some(Warm::Starting(..))) { return None; }
+        let back = self.host_socket.as_deref().map_or(String::new(), hosted::back);
+        let queue = self.keep_queue();
+        self.keep_comment();
+        let comment = Self::commenting(&self.parked) || Self::commenting(&self.review)
+            && self.review.as_ref().is_some_and(|r| r.browse || !self.comment_is_kept(&r.unsent()));
+        // (those for other agents, from the dashboard, are this mallee's to send)
+        Some(if !queue || !self.queued.is_empty() { Err(format!("{back}queued messages wait there")) }
+            else if self.unsaved() || comment { Err(format!("{back}half-written words are there")) }
+            else if !self.auto.is_empty() { Err(format!("{back}/auto answers for you there")) }
+            else if self.save_draft().is_err() { Err(format!("{back}the draft there can't be saved")) }
+            else if !self.keep_shells() { Err(format!("{back}a shell there would end with it")) }
+            else { Ok(()) })
+    }
+
+    /// Another mallee asks for this agent, and no terminal shows this one. The one in hand: this mallee ends for
+    /// it. One it left for another thread: only that is given up, once nothing here is meant for it.
+    fn asked_for(&mut self, pane: &str) {
+        if pane == self.session.pane() {
+            match self.lets_go() {
+                Some(Ok(())) => {
+                    let Some(socket) = self.host_socket.clone() else { return };
+                    self.goes(&socket, false, None);
+                    // it stays: someone came, or it is asked again a second from now
+                    hosted::answer(pane, hosted::reached(Some(&socket)).as_deref());
+                }
+                Some(Err(why)) => hosted::answer(pane, Some(&why)),
+                None => {}
+            }
+        } else if self.sending() || self.session.sending() {
+        } else if !self.queued.is_empty() || Self::commenting(&self.parked) {
+            let back = self.host_socket.as_deref().map_or(String::new(), hosted::back);
+            hosted::answer(pane, Some(&format!("{back}half-written words are there")));
+        } else if self.left_shell(pane) {
+            // the next mallee can't take it from one that runs, and here no tab would show it
+            let back = self.host_socket.as_deref().map_or(String::new(), hosted::back);
+            hosted::answer(pane, Some(&format!("{back}a shell of that thread runs there")));
+        } else if let Some(why) = hosted::reached(self.host_socket.as_deref()) {
+            // someone came since it was asked for
+            hosted::answer(pane, Some(&why));
+        } else {
+            let given = self.session.gives_up(pane);
+            hosted::answer(pane, (!given).then_some("Another Mallee still has this thread · try again in a moment"));
+        }
+    }
+
+    /// Ends by the one way out (`hosted::leave`). Returns where this mallee stays, all in it as it was.
+    fn goes(&mut self, socket: &str, gone: bool, since: Option<u64>) {
+        self.save_place();
+        // the agent ready for a first message has none: it ends with this mallee
+        let warm = if let Some(Warm::Ready(.., pane)) = &self.session.warm { Some(pane.clone()) } else { None };
+        if warm.is_none() || mux::under() == mallee_mux::Mux::Tmux { return hosted::leave(socket, gone, since, warm.as_deref()); }
+        // (another multiplexer's is ended before, as nothing runs here after, and started again)
+        if let Some(pane) = &warm { mux::close(pane); }
+        self.session.warm = None;
+        hosted::leave(socket, gone, since, None);
+        self.session.warm_up();
+    }
+
+    /// Ends this mallee where no one is left to see it, or another asks for its agent. Returns where it stays.
+    fn gives_way(&mut self) {
+        self.ends();
+        for pane in hosted::asked() { self.asked_for(&pane); }
+    }
+
+    /// Whether another mallee has this thread's agent: that one is asked for it, off the screen's thread, before
+    /// anything here changes (Msg::Freed).
+    fn asks_for(&mut self, pane: &str, path: &Path, thread: &str) -> bool {
+        if pane.is_empty() || !mux::held_elsewhere(pane) { return false; }
+        let (pane, path, thread, tx) = (pane.to_string(), path.to_path_buf(), thread.to_string(), self.session.tx.clone());
+        // (picked once more, what was typed since the first time is still the thread's here)
+        let typed = self.asking.as_ref().is_some_and(|a| a.thread == thread && a.typed);
+        let was = self.asking.replace(Asking { thread: thread.clone(), from: self.session.pane(), typed });
+        if was.is_none_or(|a| a.thread != thread) {
+            self.session.note = "Taking it over from the window you closed…".into();
+            std::thread::spawn(move || { let said = mux::ask_free(&pane); let _ = tx.send(Msg::Freed(path, thread, said)); });
+        }
+        true
+    }
+
+    fn freed(&mut self, path: PathBuf, thread: String, said: Result<(), String>) {
+        // another was picked since
+        let Some(asked) = self.asking.take_if(|a| a.thread == thread) else { return };
+        match said {
+            Err(why) => self.session.note = why,
+            // the rest of a sentence would go to the other thread's agent
+            Ok(()) if asked.typed || asked.from != self.session.pane() => self.session.note = "That thread is free now, open it again".into(),
+            Ok(()) if path == self.session.root && self.session.heads.iter().any(|h| h.id == thread) => self.take_up(&thread, false),
+            Ok(()) => self.open_checkout(path, Some(thread)),
+        }
+        self.session.dirty = true;
     }
 
     /// It ends itself now.
-    fn ends(&mut self) -> bool {
-        hosted::over() && self.can_end() && self.host_socket.as_ref().is_some_and(|s| hosted::ends(s, &self.session.root))
+    fn ends(&mut self) {
+        if !hosted::over() || !self.can_end() { return; }
+        let Some(socket) = self.host_socket.clone() else { return };
+        let Some(since) = hosted::ready(&socket, &self.session.root) else { return };
+        self.goes(&socket, hosted::gone(&self.session.root), Some(since));
     }
 
     /// The terminal's word on whether anyone looks here.
@@ -3000,13 +3491,69 @@ impl App {
     }
 
     fn draft_path(&self) -> PathBuf {
-        self.thread_path("terminal-drafts", &self.session.target().conversation)
+        self.here("terminal-drafts")
+    }
+
+    /// Where what is kept of the thread here is. Before it has an id, it is its agent's: this process in this pane.
+    fn here(&self, folder: &str) -> PathBuf {
+        let t = self.session.target();
+        if !t.conversation.is_empty() || t.pane.is_empty() { return self.thread_path(folder, &t.conversation); }
+        self.unnamed(folder, self.run(&t.pane).as_ref().unwrap_or(&self.own_run))
+    }
+
+    /// The run of the agent in this pane, as no other is ever named; None when its process is not known.
+    fn run(&self, pane: &str) -> Option<String> {
+        let mut known = self.pane_run.borrow_mut();
+        if known.0 != pane || known.1.is_none() {
+            let run = mux::pid(pane).filter(|&pid| pid != 0).and_then(|pid| Some(Self::run_of(pane, pid, &mux::server_began()?)));
+            *known = (pane.into(), run);
+        }
+        known.1.clone()
+    }
+
+    fn run_of(pane: &str, pid: u32, began: &str) -> String { format!("{pane} {pid} {began}") }
+
+    fn unnamed(&self, folder: &str, run: &str) -> PathBuf {
+        let mut name = self.thread_path(folder, "").into_os_string();
+        name.push(format!("@{}", Self::path_of(&self.session.root, "", run).file_name().unwrap_or_default().to_string_lossy()));
+        name.into()
+    }
+
+    /// On the page of a new thread: what is kept of threads whose agent is gone and whose id was never known.
+    fn left(&self, folder: &str) -> Vec<PathBuf> {
+        if !self.session.home() || !self.session.target().conversation.is_empty() { return vec![]; }
+        let mut scopes = drafts::under(&self.thread_path(folder, ""));
+        if scopes.is_empty() { return scopes; }
+        let Ok(panes) = mux::try_all_panes() else { return vec![] };
+        // (no panes, no server: none of them runs)
+        let Some(began) = mux::server_began().or(panes.is_empty().then(String::new)) else { return vec![] };
+        // a pane kept open after its program ended runs nothing
+        let run: Vec<PathBuf> = panes.iter().filter(|p| p.alive != Some(false)).map(|p| self.unnamed(folder, &Self::run_of(&p.id, p.pid, &began))).collect();
+        scopes.retain(|s| !run.contains(s));
+        scopes
+    }
+
+    /// Another tab writing in the conversation this draft path is of: its pane, and what its tab says.
+    fn held_in(path: &Path) -> Option<(String, String)> {
+        let name = path.file_name()?.to_str()?;
+        let mine = std::env::var("TMUX_PANE").ok()?;
+        let out = Command::new("tmux").args(["list-panes", "-s", "-F", "#{?pane_dead,,#{@mallee_draft}}\t#{pane_id}\t#{?@mallee_tab,#{@mallee_tab},#{window_index}:#{window_name}}"]).output().ok()?;
+        String::from_utf8_lossy(&out.stdout).lines().find_map(|l| {
+            let mut cols = l.splitn(3, '\t');
+            let (draft, pane, tab) = (cols.next()?, cols.next()?, cols.next()?);
+            (draft == name && pane != mine).then(|| (pane.to_string(), tab.to_string()))
+        })
     }
 
     fn thread_path(&self, folder: &str, id: &str) -> PathBuf {
+        Self::path_of(&self.session.root, folder, id)
+    }
+
+    /// Where what is kept of one conversation in a checkout is; "" is a new thread's.
+    fn path_of(root: &Path, folder: &str, id: &str) -> PathBuf {
         use sha2::{Digest, Sha256};
         let mut hash = Sha256::new();
-        hash.update(self.session.root.as_os_str().as_encoded_bytes());
+        hash.update(root.as_os_str().as_encoded_bytes());
         hash.update([0]);
         hash.update(id.as_bytes());
         let name: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
@@ -3119,6 +3666,8 @@ impl App {
                 std::fs::read(self.thread_path("terminal-scroll", id)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok())
             }
         };
+        let pane = self.session.pane();
+        if pane != self.followed.0 { self.followed = (pane, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)); }
         self.session.fit(self.depth);
         let next = view::lines(self);
         if same && let Some(mark) = &mut place { mark.reflow(&self.shown, &next.0); }
@@ -3150,13 +3699,21 @@ impl App {
             }.into();
             return;
         }
+        // sent, and its turn never seen (an agent stopped before it began can let go of it)
+        if self.outgoing.is_some() {
+            self.return_draft();
+            return self.session.note = "Draft recovered · check Terminal before sending again".into();
+        }
         let scope = self.draft_path();
-        match drafts::available(&scope) {
-            Ok(paths) if paths.is_empty() => self.session.note = "No saved draft here".into(),
+        match self.kept() {
+            Ok(paths) if paths.is_empty() => self.session.note = match Self::held_in(&scope) {
+                Some((_, tab)) => format!("The draft is in another tab · {tab}"),
+                None => "No saved draft here".into(),
+            },
             Ok(paths) if paths.len() == 1 => self.load_draft(&paths[0]),
             Ok(paths) => {
                 self.draft_choices = paths.into_iter().enumerate().map(|(i, path)| {
-                    let preview = drafts::read(&scope, &path).map_or_else(|e| e.to_string(), |(_, input)| {
+                    let preview = drafts::read(&path.with_extension(""), &path).map_or_else(|e| e.to_string(), |(_, input)| {
                         if input.text.is_empty() { return format!("{} attachments", input.images.len()); }
                         input.text.chars().take(80).map(|c| if c.is_control() { ' ' } else { c }).collect()
                     });
@@ -3172,8 +3729,10 @@ impl App {
     fn return_draft(&mut self) {
         // Never overwrite a follow-up typed while the send was in flight.
         // Dropping the lock leaves that earlier draft available through ⌃Z d.
-        if let Some((draft, input)) = self.outgoing.take()
-            && self.overlay == Overlay::None && self.input == compose::Composer::default()
+        // what waits behind it waits for you too
+        self.session.rested = false;
+        if let Some((mut draft, input)) = self.outgoing.take()
+            && draft.mark(drafts::Kept::Unsent).is_ok() && self.overlay == Overlay::None && self.input == compose::Composer::default()
         {
             self.input = input;
             self.draft = Some(draft);
@@ -3181,19 +3740,276 @@ impl App {
         }
     }
 
+    /// The words put in the field by themselves are there as they came, with nothing attached since.
+    fn untouched(&self) -> bool {
+        let input = &self.input;
+        self.put_back.as_ref().is_some_and(|w| (&w.text, &w.images, &w.attached) == (&input.text, &input.images, &input.attached))
+    }
+
+    /// A thread, or the page of a new one, opened: what was typed there and not sent is in the field again.
+    /// Several of them, or one that may have been sent, are chosen by you (⌃Z D).
+    fn put_words_back(&mut self) {
+        let scope = self.draft_path();
+        // sent before its thread was there: with that thread now
+        if let Some((draft, _)) = &mut self.outgoing && !draft.is_of(&scope) && let Err(e) = draft.move_to(&scope) { log(format!("move a sent draft: {e}")); }
+        // typed before the conversation was found: saved as its words now, not at the next letter
+        if self.draft.as_ref().is_some_and(|d| !d.is_of(&scope)) && !self.untouched()
+            && let Err(e) = drafts::checkpoint(&mut self.draft, &scope, &self.input)
+        {
+            self.session.note = format!("Draft not saved: {e}");
+        }
+        // its conversation is not known yet: its words come back with that
+        // (an opencode whose window never says it: they are its process's)
+        let unnamed = self.session.target().conversation.is_empty() && !self.session.home();
+        if unnamed && self.session.agent != "opencode" { return; }
+        if self.kept_for.as_ref() == Some(&scope) {
+            // its turn came after all
+            if !self.session.home() && self.session.note.starts_with("Delivery unconfirmed") && self.kept().is_ok_and(|p| p.iter().all(|p| drafts::kind(p) != drafts::Kept::Sent)) {
+                self.session.note.clear();
+                self.session.dirty = true;
+            }
+            return;
+        }
+        // what was sent is told by its turn
+        if !self.session.home() && !unnamed && self.session.live.is_empty() { return; }
+        // another conversation came: words nobody touched stay with their own
+        let untouched = self.untouched();
+        self.put_back = None;
+        if untouched {
+            self.input.clear();
+            self.draft = None;
+        }
+        self.kept_for = Some(scope.clone());
+        let t = self.session.target();
+        if !t.conversation.is_empty() && !t.pane.is_empty() {
+            for run in self.run(&t.pane).iter().chain([&self.own_run]) {
+                for folder in ["terminal-drafts", "terminal-queues"] {
+                    if let Err(e) = drafts::move_all(&self.unnamed(folder, run), &self.here(folder)) { log(format!("move what was kept: {e}")); }
+                }
+            }
+            self.pane_run.take();
+        }
+        self.queue_back();
+        let mut paths = self.kept().unwrap_or_default();
+        paths.retain(|path| drafts::kind(path) != drafts::Kept::Cleared);
+        let unconfirmed = paths.iter().any(|p| drafts::kind(p) == drafts::Kept::Sent);
+        let (own, left): (Vec<_>, Vec<_>) = paths.iter().partition(|p| p.file_stem() == scope.file_name());
+        if let [path] = own[..] && drafts::kind(path) == drafts::Kept::Unsent && self.input == compose::Composer::default()
+            && self.session.starting.is_none() && self.session.pending.is_none() && self.session.first.is_none() {
+            self.load_draft(path);
+            self.put_back = Some(self.input.clone());
+            if !left.is_empty() { self.session.note = self.keys.hint("ctrl-z d", "recover private draft"); }
+        } else if unconfirmed || !paths.is_empty() && self.session.note.is_empty() {
+            let hint = self.keys.hint("ctrl-z d", "recover private draft");
+            self.session.note = if unconfirmed { format!("Delivery unconfirmed · {hint}") } else { hint };
+        }
+    }
+
+    /// What waited when Mallee ended waits again. It goes by itself once the agent was at work and rests, or by ⏎.
+    fn queue_back(&mut self) {
+        let mut files: Vec<(drafts::Draft, _)> = Vec::new();
+        for scope in std::iter::once(self.here("terminal-queues")).chain(self.left("terminal-queues")) {
+            // each window's own file, held while it is open: no two send the same message
+            for path in drafts::available(&scope).unwrap_or_default().iter().rev() {
+                files.extend(drafts::read(&scope, path).map(|(file, kept)| (file, drafts::queued(kept))));
+            }
+        }
+        // a file names those its words were taken from, should they be here still
+        let taken: Vec<String> = files.iter().flat_map(|(_, (took, _))| took.clone()).collect();
+        let (mut merged, mut waits) = (Vec::new(), Vec::new());
+        for (file, (_, queue)) in files {
+            if !taken.contains(&file.name()) { waits.extend(queue.into_iter().filter(|q| !self.off_queue(&file, &q.id))); }
+            merged.push(file);
+        }
+        if merged.is_empty() { return; }
+        if self.session.home() && self.session.target().conversation.is_empty() {
+            // its agent is gone and its conversation never known: yours to send or not (⌃Z D), never by itself to another
+            let page = self.draft_path();
+            for q in waits {
+                if let Err(e) = drafts::unqueued(&page, &q, true) { return self.session.note = format!("Queue not read: {e}"); }
+            }
+        } else { self.session.queue.extend(waits); }
+        self.session.dirty = true;
+        self.queue_took.extend(merged.iter().map(drafts::Draft::name));
+        if self.keep_queue() {
+            for file in merged { let _ = file.delivered(); }
+        }
+    }
+
+    /// Mallee ended between writing a message down as sent or as yours again and taking it off its queue, or before the
+    /// field's own copy of it went: the draft is the message, beside the queue's file or on this page already.
+    fn off_queue(&self, file: &drafts::Draft, id: &str) -> bool {
+        let beside = config_file("terminal-drafts").join(file.scope().file_name().unwrap_or_default());
+        [beside, self.draft_path()].into_iter().chain(self.left("terminal-drafts")).any(|scope| drafts::has(&scope, id))
+    }
+
+    /// The queue written down as it is now; false when it could not be.
+    fn keep_queue(&mut self) -> bool {
+        self.let_next_go();
+        let queue = self.session.queue.clone();
+        if queue.is_empty() && self.queue_kept.1.is_empty() { return true; }
+        let scope = self.here("terminal-queues");
+        if self.queue_kept == (scope.clone(), queue.clone()) { return true; }
+        // /new in an opencode: what waited for the conversation before stays with that
+        let before = self.queue_kept.0.clone();
+        let named = before != self.thread_path("terminal-queues", "") && !before.file_name().unwrap_or_default().to_string_lossy().contains('@');
+        if self.session.agent == "opencode" && !self.queue_kept.1.is_empty() && before != scope && named {
+            if let Err(e) = drafts::checkpoint(&mut self.queue_draft, &before, &drafts::queue_file(&self.queue_took, &queue)) {
+                self.session.note = format!("Queue not saved: {e}");
+                return false;
+            }
+            (self.queue_draft, self.queue_kept) = (None, Default::default());
+            self.queue_took.clear();
+            self.session.queue.clear();
+            self.session.note = "What waited stays with the conversation before".into();
+            return true;
+        }
+        let words = if queue.is_empty() { self.queue_took.clear(); Default::default() } else {
+            self.queue_took.extend(self.queue_draft.iter().filter(|d| !d.is_of(&scope)).map(drafts::Draft::name));
+            drafts::queue_file(&self.queue_took, &queue)
+        };
+        match drafts::checkpoint(&mut self.queue_draft, &scope, &words) {
+            Ok(()) => { self.queue_kept = (scope, queue); true }
+            Err(e) => { self.session.note = format!("Queue not saved: {e}"); false }
+        }
+    }
+
+    /// The queue let go of here, as last written down: it waits with its thread.
+    fn leave_queue(&mut self) {
+        self.session.queue.clear();
+        self.queue_took.clear();
+        (self.queue_draft, self.queue_kept) = (None, Default::default());
+    }
+
+    /// A comment half written in a review, kept as a message's draft is, and offered when that review opens again.
+    fn keep_comment(&mut self) {
+        let open = self.review.as_mut().filter(|r| !r.browse && !r.slug.is_empty());
+        let scope = open.as_ref().map(|r| Self::path_of(&r.root, "terminal-reviews", &r.slug));
+        if self.comment_kept.0 != scope {
+            self.comment_draft = None;
+            self.comment_kept = (scope.clone(), Default::default());
+            // never over what is written there now
+            if let (Some(r), Some(scope)) = (&mut self.review, &scope) && r.unsent() == compose::Composer::default()
+            {
+                // of every window closed here, the newest first
+                let mut files: Vec<_> = drafts::available(scope).unwrap_or_default().iter().filter_map(|p| drafts::read(scope, p).ok()).collect();
+                if files.is_empty() { return; }
+                // killed as they became one: that one names those it has the words of
+                let taken: Vec<String> = files.iter().flat_map(|(_, w)| review::Review::made_of(w).map(String::from)).collect();
+                files.sort_by_key(|(file, _)| taken.contains(&file.name()));
+                for (_, words) in files.iter().filter(|(file, _)| !taken.contains(&file.name())) { r.offer(words); }
+                let words = r.unsent();
+                let mut files = files.into_iter().map(|(file, _)| file).collect::<Vec<_>>().into_iter();
+                self.comment_draft = files.next();
+                if files.len() > 0 {
+                    let mut one = words.clone();
+                    for file in files.as_slice() { one.text.insert_str(0, &format!("{}\n", file.name())); }
+                    match drafts::checkpoint(&mut self.comment_draft, scope, &one) {
+                        Ok(()) => for file in files { let _ = file.delivered(); },
+                        Err(e) => self.session.note = format!("Comment not saved: {e}"),
+                    }
+                }
+                self.comment_kept.1 = words;
+                return self.session.dirty = true;
+            }
+        }
+        let (Some(r), Some(scope)) = (&self.review, scope) else { return };
+        let unsent = r.unsent();
+        if self.comment_is_kept(&unsent) { return; }
+        match drafts::checkpoint(&mut self.comment_draft, &scope, &unsent) {
+            Ok(()) => self.comment_kept.1 = unsent,
+            Err(e) => self.session.note = format!("Comment not saved: {e}"),
+        }
+    }
+
+    /// The first that waits, when nothing but you sends it: the agent rests, or has ended.
+    pub fn queue_waits_for_you(&self) -> bool {
+        let s = &self.session;
+        !s.queue.is_empty() && self.input == compose::Composer::default() && !s.working() && s.state.asks.is_none()
+            && s.pending.is_none() && s.starting.is_none() && s.first.is_none()
+    }
+
+    fn session_settles(&mut self) {
+        self.session.settle();
+        self.send_queued();
+    }
+
+    /// A turn ended: the first that waits goes, unless one sent before it is still unconfirmed. Written down as sent,
+    /// then off the queue, then sent: after a kill anywhere between it is never sent again by itself.
+    fn send_queued(&mut self) {
+        if self.session.stopped.is_some() { self.session.rested = false; }
+        if !self.session.rested || self.session.home() || self.session.tries_later() || self.outgoing.is_some() || self.session.state.asks.is_some() { return; }
+        let Some(q) = self.session.queue.first().cloned() else { return };
+        self.session.rested = false;
+        // an opencode is in the conversation its window says, after /new another: not known to be this one, you send it
+        let t = self.session.target();
+        if t.agent == "opencode" && (t.conversation.is_empty() || mux::tagged(&t.pane, "session") != t.conversation) {
+            return self.session.note = format!("opencode does not say which conversation it is in · {}", self.keys.hint("enter", "sends what waits"));
+        }
+        self.outgoing_new = self.session.target().conversation.is_empty();
+        match drafts::unqueued(&self.draft_path(), &q, true) {
+            Ok(sent) => self.outgoing = Some(sent),
+            Err(e) => return self.session.note = format!("Queue not sent: {e}"),
+        }
+        self.session.queue.remove(0);
+        if !self.keep_queue() {
+            self.session.queue.insert(0, q);
+            if let Some((draft, _)) = self.outgoing.take() { let _ = draft.delivered(); }
+            return;
+        }
+        self.session.send_queued(q);
+    }
+
+    /// One from the queue was refused and is first there again, its draft let go of; or it stays a draft alone, where
+    /// its agent ended first and it is offered already. In one place wherever Mallee is killed.
+    fn back_in_queue(&mut self, back: &drafts::Queued) {
+        if self.session.queue.first().is_none_or(|q| q.id != back.id) { return; }
+        match self.outgoing.take_if(|(draft, _)| draft.id() == back.id) {
+            Some((mut draft, _)) => if draft.mark(drafts::Kept::Unsent).is_ok() && self.keep_queue() { let _ = draft.delivered(); },
+            None => {
+                self.session.queue.remove(0);
+                // it is known now that it never went
+                if drafts::not_sent(&self.draft_path(), &back.id).is_ok_and(|yours| yours) {
+                    let why = self.session.note.trim_end_matches("Kept, to send later.").trim_end();
+                    self.session.note = format!("{why} {}", self.keys.hint("ctrl-z d", "recover private draft"));
+                }
+                self.keep_queue();
+            }
+        }
+    }
+
+    /// The words kept here, less those whose turn is seen.
+    fn kept(&self) -> std::io::Result<Vec<PathBuf>> {
+        let mut paths = Vec::new();
+        for scope in std::iter::once(self.draft_path()).chain(self.left("terminal-drafts")) { paths.extend(drafts::available(&scope)?); }
+        paths.retain(|path| drafts::kind(path) != drafts::Kept::Sent || !self.arrived(path));
+        Ok(paths)
+    }
+
+    /// Whether a sent draft has its turn in the conversation: it is let go of then.
+    fn arrived(&self, path: &Path) -> bool {
+        let Ok((draft, input)) = drafts::read(&path.with_extension(""), path) else { return false };
+        has_turn(&draft, &input, self.session.live.values().map(|t| &**t), None) && draft.delivered().is_ok()
+    }
+
     fn load_draft(&mut self, path: &Path) {
-        match drafts::read(&self.draft_path(), path) {
-            Ok((draft, input)) => {
+        let scope = path.with_extension("");
+        if scope != self.draft_path() && !self.left("terminal-drafts").contains(&scope) { return self.session.note = "Cannot recover draft: Conversation changed".into(); }
+        match drafts::read(&scope, path) {
+            Ok((mut draft, input)) => {
+                if drafts::kind(path) != drafts::Kept::Unsent && let Err(e) = draft.mark(drafts::Kept::Unsent) {
+                    return self.session.note = format!("Cannot recover draft: {e}");
+                }
                 self.draft = Some(draft);
                 self.input = input;
-                self.session.note = "Draft recovered · review before sending".into();
+                self.session.note = if drafts::kind(path) == drafts::Kept::Sent { "Draft recovered · check Terminal before sending again" } else { "Draft recovered · review before sending" }.into();
             }
             Err(e) => self.session.note = format!("Cannot recover draft: {e}"),
         }
     }
 
     fn edited(&mut self) {
-        if self.session.note.starts_with("Send or clear your queue") || self.session.note.starts_with("Finish or clear the command") || self.session.note.starts_with("No saved draft") || self.session.note.starts_with("Draft recovered") || self.session.note.starts_with("Draft kept") || self.session.note.ends_with("recover private draft") { self.session.note.clear(); }
+        if self.session.note.starts_with("Send or clear your queue") || self.session.note.starts_with("Finish or clear the command") || self.session.note.starts_with("Cannot switch · ") || self.session.note.starts_with("No saved draft") || self.session.note.starts_with("Draft recovered") || self.session.note.starts_with("Draft kept") || self.session.note.ends_with("brings it back") || self.session.note.contains("recover private draft") { self.session.note.clear(); }
         self.menu_shut = false;
         self.pick = 0;
         self.quit_armed = None;
@@ -3220,7 +4036,7 @@ impl App {
     }
 
     fn own_screen(&mut self) {
-        let agent = self.session.pane();
+        let agent = self.takes_offer().unwrap_or_else(|| self.session.pane());
         if agent.is_empty() {
             return self.session.note = "no agent runs yet".into();
         }
@@ -3543,6 +4359,68 @@ impl App {
         self.follow_nav();
     }
 
+    /// The key of the fold or action on a line of the thread (they are in the lines' order).
+    fn fold_at(&self, line: usize) -> Option<&str> {
+        self.folds.binary_search_by_key(&line, |(row, _)| *row).ok().map(|i| self.folds[i].1.as_str())
+    }
+
+    /// The sub a Send button is for, and whether it sends a plain no.
+    pub fn sends(&self, key: &str) -> Option<(String, bool)> {
+        let (rest, n) = key.strip_prefix("send|")?.rsplit_once('|')?;
+        let (pane, asked) = rest.rsplit_once('|')?;
+        let (p, tab) = self.running_subs().into_iter().find(|(p, _)| p.id == pane)?;
+        let no = tab.and_then(|t| t.question).is_some_and(|q| q.key().to_string() == asked && n.parse::<u64>().is_ok_and(|n| !sub::grants(&q.asks, n)));
+        Some((p.name, no))
+    }
+
+    /// A line's key as the line was drawn: a Send button drawn as one that opens the sub's thread does that.
+    fn drawn_key(&self, key: &str) -> String {
+        match key.strip_prefix("send|").and_then(|rest| rest.rsplitn(3, '|').nth(2)) {
+            Some(pane) if !self.sub_sends.borrow().contains(key) => format!("tab|{pane}"),
+            _ => key.into(),
+        }
+    }
+
+    /// What a line of the thread does, by its key: a fold opens or closes; a sub's line goes into it,
+    /// answers it, or puts words about it in the message box.
+    fn open_row(&mut self, key: &str) {
+        self.session.dirty = true;
+        match key.split_once('|') {
+            Some(("sub", id)) => self.sub_open = Some(id.into()),
+            Some(("tab", pane)) => if let Some(i) = self.session.tabs.iter().position(|t| t.pane == pane) { self.to_tab(i) },
+            Some(("stage", words)) => {
+                if !self.input.text.trim().is_empty() { return self.session.note = "Send or clear your draft first".into(); }
+                self.input.set(words.to_owned());
+                self.session.note = "Not sent yet: enter sends it".into();
+            }
+            Some(("pick", rest)) => if let Some((pane, n)) = rest.rsplit_once('|') && let Ok(n) = n.parse()
+                && let Some((pane, asked)) = pane.rsplit_once('|') && let Ok(asked) = asked.parse() {
+                self.sub_answer = Some((pane.into(), asked, n));
+                self.sub_changed = None;
+            },
+            Some(("send", rest)) => if let [pane, asked, n] = rest.rsplitn(3, '|').collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>()[..]
+                && let (Ok(asked), Ok(n)) = (asked.parse(), n.parse()) { self.answer_sub(pane, asked, n) },
+            _ => if !self.opened_folds.remove(key) { self.opened_folds.insert(key.into()); },
+        }
+    }
+
+    /// An option of the question a sub asks (`asked`, its key), sent to the sub itself as `mallee sub answer` does.
+    fn answer_sub(&mut self, pane: &str, asked: u64, n: u64) {
+        let now = self.running_subs().into_iter().find(|(p, _)| p.id == pane).and_then(|(p, t)| Some((p, t?.question?)));
+        self.sub_changed = Some((pane.into(), asked));
+        let Some((p, question)) = now.filter(|(_, q)| q.key() == asked) else {
+            return self.session.note = subs::CHANGED.into();
+        };
+        if !self.sending_choice.insert(p.id.clone()) { return; }
+        self.session.note = format!("Sending to {}…", p.name);
+        let tx = self.session.tx.clone();
+        thread::spawn(move || {
+            let ticks = question.asks.ticked.clone();
+            let sent = sub::answer_shown(&p, &question, ticks, asks::Reply::Choices(vec![n])).map(|()| format!("Answered {}", p.name));
+            let _ = tx.send(Msg::InboxAnswered(p.id, sent));
+        });
+    }
+
     fn nav_key(&mut self, key: KeyEvent) {
         // looking for words: in the whole thread, not only its laid-out end
         let searching = self.nav.as_ref().is_some_and(|n| n.finding.is_some()) && key.code == KeyCode::Enter
@@ -3556,18 +4434,18 @@ impl App {
         let Some(mut n) = self.nav.take() else { return };
         n.at = n.at.min(lines.len().saturating_sub(1));
         // ↵ or o on a fold (thinking, tool calls): opens it in place, or closes it again
-        let fold = self.folds.iter().find(|(row, _)| *row == n.at).map(|(_, k)| k.clone());
+        let fold = self.fold_at(n.at).map(|k| self.drawn_key(k));
         if n.anchor.is_none() && matches!(key.code, KeyCode::Enter | KeyCode::Char('o')) && let Some(f) = fold {
             // a subagent's card: its thread, in place of this one
-            if let Some(id) = f.strip_prefix("sub|") {
-                self.sub_open = Some(id.to_string());
+            if f.starts_with("sub|") {
+                self.open_row(&f);
                 (self.shown, self.folds) = view::lines(self);
                 self.nav = Some(nav::Nav::at_end(self.shown.len()));
                 return self.follow_nav();
             }
-            if !self.opened_folds.remove(&f) {
-                self.opened_folds.insert(f);
-            }
+            self.open_row(&f);
+            // gone into a sub, or words put in the message box: reading is over
+            if f.starts_with("tab|") || f.starts_with("stage|") { return; }
             (self.shown, self.folds) = view::lines(self);
             self.nav = Some(n);
             return self.follow_nav();
@@ -3762,30 +4640,14 @@ impl App {
     fn open_new_wt(&mut self) {
         let selected = self.sidebar_checkout();
         let source = selected.as_deref().map(Path::new).unwrap_or_else(|| self.checkout());
-        let repo = match mallee_branches::Repo::open(source) {
-            Ok(repo) => repo,
-            Err(_) => return self.session.note = "Open a Git repository to create a worktree".into(),
-        };
-        let trees = match repo.worktrees() {
-            Ok(trees) => trees,
+        let ctx = match mallee::branch::new_worktree_context(source) {
+            Ok(ctx) => ctx,
             Err(e) => return self.session.note = e,
         };
-        let mut from = vec![repo.base()];
-        if from[0].is_empty() {
-            from[0] = trees.first().and_then(|w| w.branch.clone()).unwrap_or_else(|| "HEAD".into());
-        }
-        let current = trees.iter().find(|w| w.path == source).and_then(|w| w.branch.as_ref());
-        for branch in current.into_iter().chain(trees.iter().filter_map(|w| w.branch.as_ref())) {
-            if !branch.is_empty() && !from.contains(branch) { from.push(branch.clone()); }
-        }
-        let from_i = current.filter(|_| selected.is_some() || self.opened_in.is_some()).and_then(|b| from.iter().position(|item| item == b)).unwrap_or(0);
-        let names = match mallee::branch::Names::load(&repo) {
-            Ok(names) => names,
-            Err(e) => return self.session.note = e,
-        };
+        let from_i = ctx.current_from.filter(|_| selected.is_some() || self.opened_in.is_some()).unwrap_or(0);
         let mut w = NewWt {
-            root: repo.root.to_string_lossy().into_owned(), checkout: source.to_string_lossy().into_owned(),
-            names, from, from_i, ..Default::default()
+            root: ctx.root, checkout: ctx.checkout,
+            names: ctx.names, from: ctx.from, from_i, ..Default::default()
         };
         w.on.push("Local".into());
         w.on.extend(threads::machines().into_iter().map(|(name, _)| name));
@@ -3850,28 +4712,24 @@ impl App {
             w.row = 0;
             return w.error = "Enter a branch name".into();
         }
-        let from = (w.from_i > 0).then(|| w.from[w.from_i].clone());
-        let on = (w.on_i > 0).then(|| w.on[w.on_i].clone());
-        let mut words = vec!["new".into(), w.checkout.clone(), branch];
-        words.extend(from);
-        if on.is_some() && !w.names.prefix.is_empty() {
-            words.push(format!("--prefix={}", w.names.prefix));
-        }
-        if w.with_i > 0 {
-            let task = if w.shell() { &w.command } else { &w.task };
-            words.extend(["--with".into(), w.with[w.with_i].clone(), "--say".into(), task.text.trim().into()]);
-        }
+        let spec = mallee::branch::WorktreeSpec {
+            checkout: w.checkout.clone(),
+            branch,
+            from: (w.from_i > 0).then(|| w.from[w.from_i].clone()),
+            prefix: (!w.names.prefix.is_empty()).then(|| w.names.prefix.clone()),
+            machine: (w.on_i > 0).then(|| w.on[w.on_i].clone()),
+            with: (w.with_i > 0).then(|| w.with[w.with_i].clone()),
+            say: if w.with_i > 0 {
+                let task = if w.shell() { &w.command } else { &w.task };
+                task.text.trim().to_string()
+            } else {
+                String::new()
+            },
+        };
         w.busy = true;
         let tx = self.session.tx.clone();
         thread::spawn(move || {
-            let result = match on {
-                None => alone::run(&words),
-                Some(machine) => {
-                    let more: Vec<&str> = words[3..].iter().map(String::as_str).collect();
-                    alone::ask_new(&words[1], &machine, &words[2], &more)
-                }
-            };
-            let _ = tx.send(Msg::Worktree(result));
+            let _ = tx.send(Msg::Worktree(alone::create_worktree(&spec)));
         });
     }
 
@@ -4067,6 +4925,7 @@ impl App {
     }
 
     fn toggle_left(&mut self) {
+        (self.sidebar.menu, self.sidebar.pick) = (None, None);
         if self.left_at.is_some() || view::left_open(self, self.cols) {
             self.left = false;
             self.left_at = None;
@@ -4182,9 +5041,7 @@ impl App {
         }
         let mut rows: Vec<Go> = COMMANDS.iter().filter(|(n, k)| fits(&format!("{n} {k} {}", self.keys.shown(k)))).map(|(n, k)| Go::Do(n, k)).collect();
         self.tab_choices(&mut rows, fits);
-        if !self.session.home() {
-            rows.extend(self.layout.buttons.iter().enumerate().filter(|(_, b)| fits(&b.label)).map(|(i, b)| Go::Button(b.label.clone(), i)));
-        }
+        rows.extend(self.layout.buttons.iter().enumerate().filter(|(_, b)| fits(&b.label)).map(|(i, b)| Go::Button(b.label.clone(), i)));
         rows.extend(popups::list(self.checkout()).into_iter().filter(popup_fits).map(Go::Popup));
         if !q.trim().is_empty() {
             if let Some(m) = &self.world {
@@ -4292,7 +5149,11 @@ impl App {
             Go::Fact(_, from) => self.take_up(&from, false),
             Go::File(path) => self.show_tab(tabs::Tab::File(path)),
             Go::Note(_, file) => self.open_note(file),
-            Go::Document(_, tab) => self.show_tab(tab),
+            Go::Document(_, tab) => {
+                let shell = matches!(tab, tabs::Tab::Terminal(_));
+                self.show_tab(tab);
+                if shell { self.term_act(terminals::Act::Attach); }
+            }
             Go::Do(name, _) => match name {
                 "Conversations here" => self.open_filter(Overlay::Timeline),
                 "Popups" => self.popup(""),
@@ -4321,6 +5182,7 @@ impl App {
                 "Toggle sidebar" => self.toggle_left(),
                 "Focus sidebar" => self.focus_left(),
                 "Focus worktree / show all" => self.focus_tree(),
+                "Show one worktree" => self.open_picker(None),
                 "Jobs and servers" => self.leader_key('j'),
                 "Keyboard shortcuts" => self.leader_key('?'),
                 keys::SETTINGS => self.open_layout(),
@@ -4332,6 +5194,7 @@ impl App {
                 "Links and bookmarked files" => self.thread_links(),
                 "Right sidebar · Files, Changes, Review, Notes" => self.toggle_right(),
                 "Agents, board, memory" => self.open_subs(),
+                "Stop the turn, the agent or the thread" => self.open_stop(),
                 "Places on every machine" => self.open_places(),
                 "The agent's own screen" => self.own_screen(),
                 SPLIT_TERMINAL => self.tool(Hit::Terminal),
@@ -4376,9 +5239,39 @@ impl App {
 
     /// alt ↑: the last thing queued comes back into the field.
     fn take_back(&mut self) {
-        if let Some(q) = self.session.queue.pop() {
-            self.input.set(q);
+        if let Some(last) = self.session.queue.len().checked_sub(1) { self.unqueue(last); }
+        else if let Some(i) = self.queued.iter().rposition(|q| q.telling != Telling::Now) {
+            self.take_next_back(i);
+        } else if let Some(q) = self.queued.last() {
+            self.session.note = format!("{} is being told now", q.target);
         }
+    }
+
+    /// One that waits, in the field instead. What was written there is kept as a draft of its own.
+    fn unqueue(&mut self, i: usize) -> bool {
+        let written = !self.input.text.trim().is_empty() || !self.input.images.is_empty();
+        if written && self.input.text.trim_start().starts_with('/') {
+            self.session.note = "Finish or clear the command first".into();
+            return false;
+        }
+        let (scope, q) = (self.draft_path(), self.session.queue[i].clone());
+        // a command is kept nowhere, as when it is typed
+        let kept = drafts::checkpoint(&mut self.draft, &scope, &self.input)
+            .and_then(|()| if q.words.trim_start().starts_with('/') { Ok(None) } else { drafts::unqueued(&scope, &q, false).map(|(d, _)| Some(d)) });
+        match kept {
+            Ok(draft) => self.draft = draft,
+            Err(e) => {
+                self.session.note = format!("Still queued · draft not saved: {e}");
+                return false;
+            }
+        }
+        self.session.queue.remove(i);
+        self.input.clear();
+        self.input.set(q.words);
+        self.edited();
+        self.keep_queue();
+        if written { self.session.note = format!("Draft kept · {}", self.keys.hint("ctrl-z d", "recover private draft")); }
+        true
     }
 
     /// Keys while the timeline or the ribbon is open.
@@ -4671,6 +5564,7 @@ impl App {
 
     fn tool(&mut self, action: Hit) {
         match action {
+            Hit::Leader('i') => self.click_right(),
             Hit::Leader(c) => self.leader_key(c),
             Hit::Control(c) => {
                 self.left_at = None;
@@ -4698,8 +5592,11 @@ impl App {
     /// A button of your own: what it sends goes as the draft would, its action as its key, its run as a job.
     fn custom(&mut self, i: usize) {
         let Some(b) = self.layout.buttons.get(i).cloned() else { return };
-        if b.send.starts_with('/') {
-            // a command runs as typed; the draft in hand waits for it
+        if !b.send.is_empty() && !b.send.starts_with('/') && self.session.home() {
+            // words start a thread; the draft in hand, and its recovery, wait
+            self.tell(&b.send);
+        } else if b.send.starts_with('/') {
+            // a command runs as typed; the draft in hand waits
             let kept = std::mem::take(&mut self.input);
             self.input.text = b.send.clone();
             self.submit();
@@ -4777,6 +5674,7 @@ impl App {
         let at = ratatui::layout::Position { x: m.column, y: m.row };
         let target = self.hits.borrow().iter().rev().find(|(r, _)| r.contains(at)).copied();
         let hit = target.map(|(_, h)| h);
+        if matches!(m.kind, MouseEventKind::Down(_)) && !matches!(hit, Some(Hit::Term(terminals::Act::Attach) | Hit::Leader('i'))) { self.tabs.typing = None; }
         // a rule held: what it parts as wide as where it is let go
         if let Some(edge) = self.drag {
             match m.kind {
@@ -4827,6 +5725,15 @@ impl App {
             }
             return;
         }
+        if self.stop.is_some() {
+            if let MouseEventKind::Down(button) = m.kind {
+                match hit {
+                    Some(Hit::StopAct(act)) if button == MouseButton::Left => self.stop_act(act),
+                    _ => self.stop = None,
+                }
+            }
+            return;
+        }
         if self.overlay == Overlay::NewWorktree {
             if let Some(Hit::Worktree(row, key)) = hit
                 && m.kind == MouseEventKind::Down(MouseButton::Left) && !self.new_wt.busy
@@ -4841,10 +5748,15 @@ impl App {
             }
             return;
         }
-        if self.document_click(m, hit) { return; }
-        if self.right_mouse(m, hit) { return; }
+        // The sidebar over the thread, or the whole screen: the wheel moves its cursor, and nothing under it is reached.
+        let over = self.left_at.is_some() && self.overlay == Overlay::None && !view::left_open(self, self.cols);
+        if over && let Some(key) = match m.kind { MouseEventKind::ScrollUp => Some(KeyCode::Up), MouseEventKind::ScrollDown => Some(KeyCode::Down), _ => None } {
+            if let Some(Hit::Left(i)) = hit { self.scroll_left(i, key); }
+            return;
+        }
+        if !over && (self.document_click(m, hit) || self.right_mouse(m, hit)) { return; }
         // beside a review: what lands on it is the review's (and gives it the keys); on mallee, mallee's
-        if let Some(r) = self.review.as_mut().filter(|_| self.review_slide.is_none() && self.overlay == Overlay::None) {
+        if let Some(r) = self.review.as_mut().filter(|_| !over && self.review_slide.is_none() && self.overlay == Overlay::None) {
             let rx = r.x.get();
             if let Some((x, y)) = self.tabs.review_point(m, rx, right::review_top(self.right.as_ref())) {
                 let out = match m.kind {
@@ -4893,15 +5805,27 @@ impl App {
             MouseEventKind::ScrollUp => return self.scroll_up(3),
             MouseEventKind::ScrollDown => return self.scroll = self.scroll.saturating_sub(3),
             MouseEventKind::Down(MouseButton::Left) => {}
+            // A thread's menu, from its row in the sidebar.
+            MouseEventKind::Down(MouseButton::Right) => {
+                if let Some(Hit::Left(i)) = hit && let Some(row) = self.sidebar_row(i) { self.open_menu(row); }
+                return;
+            }
             _ => return,
         }
+        // A click off an open sidebar menu closes it.
+        if !matches!(hit, Some(Hit::SideMenu(..))) && (self.sidebar.menu.take().is_some() || self.sidebar.pick.take().is_some()) {
+            return self.session.dirty = true;
+        }
         let enter = KeyEvent::from(KeyCode::Enter);
+        // a question's card clicked: it has the keys now, and answers only what it showed
+        let answers = matches!(hit, Some(Hit::Question(_) | Hit::Answer(_) | Hit::Submit | Hit::AddNote | Hit::ResetChecks));
+        if answers || matches!(hit, Some(Hit::QuestionBody)) { self.question.given = true; }
+        if answers && !self.question.sending && !self.question_shown() { return; }
         match hit {
             Some(Hit::Picker) if self.overlay == Overlay::Ribbon => self.overlay_key(KeyCode::Esc.into()),
             Some(Hit::Picker) => self.open_ribbon(),
             Some(Hit::Chip(i)) if i < self.session.queue.len() => {
-                let q = self.session.queue.remove(i);
-                self.input.set(q);
+                self.unqueue(i);
             }
             Some(Hit::Menu(i)) => {
                 self.pick = i;
@@ -4923,7 +5847,7 @@ impl App {
                 self.left_at = None;
                 self.submit();
             }
-            Some(Hit::Stop) if self.session.working() => self.session.interrupt(),
+            Some(Hit::Stop) => self.open_stop(),
             // what you were writing kept, and the line it comments on
             Some(Hit::PlanStart) => if view::plan_shown(self).is_some() {
                 (self.plan_sent, self.plan_words) = (None, None);
@@ -4962,16 +5886,28 @@ impl App {
             Some(Hit::Inbox(i)) => {
                 self.inbox_pick = None;
                 self.dash_card = false;
-                if self.dash_pick == i { self.dash_key(KeyCode::Enter.into()); } else { self.dash_pick = i; }
+                let Some(row) = self.dash_drawn.borrow().get(i).cloned() else { return };
+                if !self.dash_lost && self.dash_held.as_ref().is_some_and(|r| r.key == row.key) { return self.dash_key(KeyCode::Enter.into()); }
+                self.dash_moved = true;
+                self.hold(Some(&row));
+                self.settle();
             }
-            Some(Hit::InboxAnswer(n)) => self.dash_key(KeyCode::Char(char::from_digit(n as u32, 10).unwrap()).into()),
+            Some(Hit::InboxAnswer(n)) => {
+                self.dash_key(KeyCode::Char(char::from_digit(n as u32, 10).unwrap()).into());
+                // a click can be nothing but the choice
+                if self.inbox_pick.is_some() && !self.layout.questions.preview() { self.confirm_inbox(); }
+            }
             Some(Hit::InboxConfirm) => self.confirm_inbox(),
             Some(Hit::RefreshInbox) => self.refresh_inbox(),
             Some(Hit::MalleeAgent) => self.koala_agent(),
             Some(Hit::Home(row)) => self.open_home_row(row),
             Some(Hit::NoteNew(i)) => if let Some((_, f)) = self.notes_new.get(i).cloned() { self.open_note(f) },
             Some(Hit::Needs(i)) => {
-                self.dash_pick = i;
+                let Some(row) = self.dash_drawn.borrow().get(i).cloned() else { return };
+                self.dash_moved = true;
+                self.hold(Some(&row));
+                self.settle();
+                if self.dash_lost { return; }
                 self.dash_key(KeyCode::Enter.into());
             }
             Some(Hit::RecentThread(i)) => {
@@ -4991,9 +5927,13 @@ impl App {
                 } else { self.pick = i; }
                 self.overlay_key(enter);
             }
+            Some(Hit::SideMenu(sub, i)) => self.click_menu(sub, i),
+            Some(Hit::SideAll(i)) => self.show_all(i),
+            Some(Hit::SideKey(c)) => self.left_key(c.into()),
             Some(Hit::Left(i)) => {
                 if self.overlay != Overlay::None { self.overlay_key(KeyCode::Esc.into()); }
-                self.click_left(i, m.column.saturating_sub(target.map_or(0, |(area, _)| area.x)));
+                let area = target.map_or_else(Default::default, |(area, _)| area);
+                self.click_left(i, m.column.saturating_sub(area.x), area.width);
             }
             Some(Hit::Subs) => self.open_subs(),
             Some(Hit::Dock(i)) => self.dock_to(i),
@@ -5001,6 +5941,10 @@ impl App {
                 self.mode_pick = i;
                 self.overlay_key(enter);
             }
+            Some(Hit::Row(id)) => match self.folds.iter().find(|(_, k)| view::row_id(k) == id).map(|(_, k)| self.drawn_key(k)) {
+                Some(key) => self.open_row(&key),
+                None => self.session.note = "That line changed. Nothing was done.".into(),
+            },
             Some(Hit::Fold) => {
                 self.unfold_tools = !self.unfold_tools;
                 self.unfold_thought = self.unfold_tools;
@@ -5040,7 +5984,9 @@ impl App {
             }
             Some(Hit::ResetChecks) if !self.question.sending => self.question.reset_checks(),
             Some(Hit::AnswerText(start, len)) => {
-                if let Some(field) = &mut self.question.words && let Some((rect, _)) = target {
+                let mine = self.question.words.is_none();
+                if let Some(field) = self.question.words.as_mut().or(Some(&mut self.input)) && let Some((rect, _)) = target {
+                    if mine { (self.question.given, self.question.typing) = (false, true); }
                     let text = field.text.chars().skip(start).take(len).collect::<String>();
                     field.at = start + compose::chars_at(&text, m.column - rect.x);
                 }
@@ -5170,6 +6116,7 @@ impl App {
             return;
         }
         if self.tabs_listed() { return self.tab_list_key(key); }
+        if self.stop.is_some() { return self.stop_key(key); }
         if std::mem::take(&mut self.prefix) {
             // CSI u can report the base key plus Shift instead of the printed symbol.
             let code = match (key.code, key.modifiers.contains(KeyModifiers::SHIFT)) {
@@ -5200,8 +6147,18 @@ impl App {
         if self.overlay == Overlay::Stack { return self.overlay_key(key); }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
+        if (self.sidebar.menu.is_some() || self.sidebar.pick.is_some()) && self.overlay == Overlay::None && !self.leader {
+            if self.left_at.is_some() || view::left_open(self, self.cols) { return self.menu_key(key); }
+            // Its sidebar went (a narrower screen): a menu not on the screen takes no keys.
+            (self.sidebar.menu, self.sidebar.pick) = (None, None);
+        }
         if self.left_at.is_some() && self.overlay == Overlay::None && !self.leader {
             if !(key.modifiers - KeyModifiers::SHIFT).is_empty() { return self.left_key(key); }
+            // Tab always goes back to the draft; Esc first shows a project's other worktrees again.
+            if key.code == KeyCode::Tab && self.keys.sidebar.action(key.code) == Some(KeyCode::Esc) {
+                self.left_at = None;
+                return self.session.dirty = true;
+            }
             if let Some(action) = self.keys.sidebar.action(key.code) { return self.left_key(action.into()); }
             self.left_at = None;
             return self.key(key);
@@ -5218,6 +6175,8 @@ impl App {
         if self.overlay == Overlay::Palette || self.overlay != Overlay::None && self.review.is_some() && !self.split_review() {
             return self.overlay_key(key);
         }
+        // (over the thread the right sidebar closes for a chord: ⌃K is still not the draft's)
+        let elsewhere = !self.on_agent && (self.right.is_some() || self.review.is_some()) && self.review.as_ref().is_none_or(|r| !r.filtering);
         if self.right_key(key) { return; }
         if self.document_input(key) { return; }
         // a thread not begun, nothing written: ⌥← ⌥→ the agent it starts with, as the dock over the card shows
@@ -5272,6 +6231,11 @@ impl App {
         if ctrl && key.code == KeyCode::Char('h') && (self.review.is_none() || matches!(self.review_slide, Some((_, false))) || self.on_agent) {
             return self.focus_left();
         }
+        // ⌃K finds from a file, a diff or the right sidebar too, not only from the thread
+        if key == KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL) && self.overlay == Overlay::None && elsewhere && !self.dash && !self.writing_review()
+        {
+            return self.open_palette();
+        }
         // in Herdr ⌃H ⌃J ⌃K ⌃L come to mallee (its nav mod hands them on), and go back to Herdr at mallee's edge:
         // with no review all of them, beside one ⌃H from the agent, ⌃L from the diff, ⌃J ⌃K from the agent
         if ctrl && mux::through_hc() && let KeyCode::Char(c @ ('h' | 'j' | 'k' | 'l')) = key.code {
@@ -5310,7 +6274,9 @@ impl App {
         }
         // beside a review, the agent's card has the keys until ⌃R, or esc on it empty, gives them back
         if self.review.is_some() && self.on_agent {
-            let back = (ctrl && key.code == KeyCode::Char('r')) || (key.code == KeyCode::Esc && self.input.text.is_empty() && !self.session.working());
+            // a question's own Esc first: out of its note, or closing it
+            let asks = self.session.state.asks.as_ref().is_some_and(|a| !a.options.is_empty());
+            let back = (ctrl && key.code == KeyCode::Char('r')) || (key.code == KeyCode::Esc && self.input.text.is_empty() && !self.session.working() && !asks);
             if back {
                 self.on_agent = false;
                 return;
@@ -5358,9 +6324,11 @@ impl App {
                     self.session.note = format!("Attached · {}", self.keys.hint("ctrl-alt-l", "back to the files"));
                 }
                 // a change asked at the lines chosen: to the agent, the review kept in front to watch it come
-                review::Out::Ask(words) => {
-                    if self.tell(&words) {
+                review::Out::Ask(words, at) => {
+                    if self.tell(&format!("{words}\n\n{at}")) {
                         self.session.note = format!("asked {}: the review follows its changes", self.session.agent);
+                    } else if let Some(r) = &mut self.review {
+                        r.put_aside(review::Mode::Ask, &words);
                     }
                 }
                 review::Out::FixOne(id) => {
@@ -5389,16 +6357,25 @@ impl App {
             }
         }
         if self.session.state.asks.as_ref().is_some_and(|a| !a.options.is_empty()) {
-            if self.question.sending {
-                if !ctrl && self.keys.questions.action(key.code) == Some(KeyCode::Esc) { self.question.closing = Some(key.code); }
+            if self.question.sending && !ctrl && self.keys.questions.action(key.code) == Some(KeyCode::Esc) {
+                return self.question.closing = Some(key.code);
+            }
+            if self.typing_ahead() { return self.type_ahead(key); }
+            // its first arrow gives the card the keys; every other key is still the message box's
+            let boxed = self.box_has_keys();
+            if boxed && key.modifiers.is_empty() && matches!(key.code, KeyCode::Up | KeyCode::Down) {
+                if !self.input.vertical(key.code == KeyCode::Up) { self.question.given = true; }
                 return;
             }
-            if (key.code == KeyCode::Enter && key.modifiers.contains(KeyModifiers::SHIFT)
+            self.question.typing = boxed;
+            if boxed { self.question.error = None; }
+            if !boxed && (key.code == KeyCode::Enter && key.modifiers.contains(KeyModifiers::SHIFT)
                 || ctrl && key.code == KeyCode::Char('j')) && self.session.own_key().is_some() {
                 return self.question.type_words("\n");
             }
-            if !ctrl { return self.question_key(key.code); }
+            if !ctrl && !boxed { return self.question_key(key.code); }
             match key.code {
+                _ if boxed => {}
                 KeyCode::Char('c') => return self.question.back(),
                 KeyCode::Char('u' | 'a' | 'e' | 'k' | 'w') if self.question.words.is_some() => {
                     if let Some(field) = &mut self.question.words {
@@ -5417,6 +6394,8 @@ impl App {
                 _ => {}
             }
         }
+        if self.session.state.asks.is_none() { self.question.given = false; }
+        self.ahead = 0;
         let menu = self.menu();
         match key.code {
             // ↑ on an empty card goes up into the thread, line by line as Delta's; on the home, the conversations here
@@ -5434,7 +6413,10 @@ impl App {
                 if self.home_rows().contains(&row) { self.open_home_row(row); }
             }
             KeyCode::Esc if self.home_pick.is_some() => self.home_pick = None,
-            KeyCode::Up if self.input.text.is_empty() && menu.is_empty() && !alt && self.session.state.asks.is_none() && !self.shown.is_empty() => self.enter_nav(),
+            KeyCode::Up if self.input.text.is_empty() && menu.is_empty() && !alt && self.session.state.asks.is_none() && !self.shown.is_empty() => {
+                if self.layout.vim_keys { self.enter_nav(); } else { self.scroll_up(3); }
+            }
+            KeyCode::Down if self.input.text.is_empty() && menu.is_empty() && !alt && self.scroll > 0 => self.scroll = self.scroll.saturating_sub(3),
             KeyCode::Up if self.input.text.is_empty() && menu.is_empty() && !alt && self.session.state.asks.is_none() => {
                 self.pick = 0;
                 self.overlay = Overlay::Timeline;
@@ -5463,7 +6445,12 @@ impl App {
                     if self.session.working() {
                         let reply = if text.starts_with('/') { None } else { self.plan_commented(&text) };
                         let plan = self.session.plan();
-                        self.session.queue.push(reply.zip(plan).map_or(text, |(r, p)| p.words(&r)));
+                        let mut q = drafts::Queued::from(reply.zip(plan).map_or(text, |(r, p)| p.words(&r)));
+                        // the field's own copy, till it goes
+                        if let Some(draft) = self.draft.as_ref().filter(|d| !d.id().is_empty()) { q.id = draft.id(); }
+                        self.session.queue.push(q);
+                        // before the field's own copy goes
+                        self.keep_queue();
                         self.plan_sent = None;
                         self.session.dirty = true;
                     } else {
@@ -5474,8 +6461,12 @@ impl App {
             }
             KeyCode::Char('c') if ctrl => {
                 if !self.input.text.is_empty() {
+                    let scope = self.draft_path();
+                    let kept = drafts::checkpoint(&mut self.draft, &scope, &self.input).is_ok()
+                        && self.draft.take().is_some_and(|mut d| d.mark(drafts::Kept::Cleared).is_ok());
                     self.input.clear();
                     self.edited();
+                    if kept { self.session.note = self.keys.hint("ctrl-z d", "brings it back"); }
                 } else if self.session.working() {
                     self.session.interrupt();
                 } else if self.quit_armed.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
@@ -5498,9 +6489,9 @@ impl App {
             }
             KeyCode::Esc if self.recap_open => self.recap_open = false,
             KeyCode::Esc if self.session.working() => self.session.interrupt(),
-            // at rest: esc reads the conversation as vim does, or edits the card's words so
-            KeyCode::Esc if self.input.text.is_empty() && !self.shown.is_empty() => self.enter_nav(),
-            KeyCode::Esc if !self.input.text.is_empty() => {
+            // at rest, with vim's keys on: esc reads the conversation as vim does, or edits the card's words so
+            KeyCode::Esc if self.layout.vim_keys && self.input.text.is_empty() && !self.shown.is_empty() => self.enter_nav(),
+            KeyCode::Esc if self.layout.vim_keys && !self.input.text.is_empty() => {
                 let mut at = self.input.text.char_indices().nth(self.input.at).map_or(self.input.text.len(), |(i, _)| i);
                 self.vim_ed.leave_insert(&self.input.text, &mut at);
                 self.input.at = self.input.text[..at].chars().count();
@@ -5514,10 +6505,11 @@ impl App {
                 self.show_review(r, true);
             }
             KeyCode::Char('s') if ctrl => self.open_subs(),
+            KeyCode::Char('x') if ctrl => self.open_stop(),
             KeyCode::Char('f') if ctrl => self.session.fork_thread(),
             KeyCode::Char('l') if ctrl => self.toggle_dash(),
             // esc with nothing typed or said: back to koala, the work left running
-            KeyCode::Esc if self.koala_first && !self.is_koala() && self.input.text.is_empty() && self.session.note.is_empty() && menu.is_empty() => self.koala_agent(),
+            KeyCode::Esc if self.koala_first && !self.is_koala() && self.shown.is_empty() && self.input.text.is_empty() && self.session.note.is_empty() && menu.is_empty() => self.koala_agent(),
             KeyCode::Esc => self.session.note.clear(),
             KeyCode::Up if !menu.is_empty() => self.pick = self.pick.checked_sub(1).unwrap_or(menu.len() - 1),
             KeyCode::Down if !menu.is_empty() => self.pick = (self.pick + 1) % menu.len(),
@@ -5618,7 +6610,7 @@ mallee [agent] [--here] [--model <m>] [--effort <e>] [--say <words>]  ·  mallee
                      mallee context [connect [machine] | list [words…] | show machine key | open machine key | pull machine key --with-files | refresh | disconnect [machine]]\n\
                      mallee machine [list | add <name> <ssh-target> | check <name> | map <name> <folder> | unmap <name>]\n\
                      mallee worktree rename [<worktree>] <display-name|--clear>  ·  mallee worktree new <branch> [--from <base>]  ·  mallee worktree prefix [<prefix> | --clear]  ·  mallee worktrees [--json] [<dir>]  ·  mallee connect [<dir> | --koala [--new | --sessions]]  ·  mallee stack [show|new <name>|go <branch>|restack] [--json]  ·  mallee projects [--json]  ·  mallee env <show|up|down|rm|shell|host …> [-C <worktree>]\n\
-                     mallee relay <serve|signup|login|whoami|device|logout|org|group|thread|queue|sync|read> …  ·  experimental (synthetic data only)\n\
+                     mallee relay …  ·  team threads over a relay, experimental (mallee relay --help)\n\
                      mallee review <verb> [args…]  ·  code review (mallee review help)\n\n\
                      mallee keeps its own worktrees, projects, and other machines' mallee, reached over ssh.\n\
                      mallee dash is the platform: every agent in every worktree on every machine,\n\
@@ -5872,6 +6864,7 @@ fn standalone_host(args: &[String]) -> Result<bool, String> {
                ";", "set", "-g", "mouse", "on",
                ";", "set", "-gwq", "allow-passthrough", "on",
                ";", "set", "-s", "escape-time", "10",
+               ";", "set", "-g", hosted::OPENER, &std::process::id().to_string(),
                // a mallee behind asks for less (attention.rs)
                ";", "set", "-s", "focus-events", "on",
                ";", "set", "-s", "extended-keys", "on",
@@ -5903,11 +6896,14 @@ fn standalone_host(args: &[String]) -> Result<bool, String> {
         match std::os::unix::net::UnixStream::connect(&socket) {
             Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => { let _ = std::fs::remove_file(socket); }
             // it stays for as long as it was told how to come back: not when the terminal is what went. Marked
-            // only after the words, as a mark left by one that died before them would keep the host for good
-            Ok(_) => if std::io::Write::write_all(&mut std::io::stderr(), format!("Resume with tmux -L {name} attach\n").as_bytes()).is_ok()
-                && std::io::IsTerminal::is_terminal(&std::io::stdin())
-            {
-                let _ = Command::new("tmux").arg("-S").arg(&socket).args(["set", "-g", hosted::TOLD, "1"]).status();
+            // before the words, so none reads them of a host that may end; taken off where they weren't said
+            Ok(_) => if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                let mark = |args: &[&str]| Command::new("tmux").arg("-S").arg(&socket).args(args).status().is_ok_and(|s| s.success());
+                if mark(&["set", "-g", hosted::TOLD, "1"])
+                    && std::io::Write::write_all(&mut std::io::stderr(), format!("Resume with tmux -L {name} attach\n").as_bytes()).is_err()
+                {
+                    mark(&["set", "-gu", hosted::TOLD]);
+                }
             },
             _ => {}
         }
@@ -5945,12 +6941,13 @@ fn run() -> Result<(), String> {
             },
             ["add", name, ssh] => println!("{}", machine::add(name, ssh)?),
             ["map", name, path] => println!("{}", machine::map(&repo()?, name, Some(path))?),
+            ["remove", name] => println!("{}", machine::remove(name)?),
             ["unmap", name] => println!("{}", machine::map(&repo()?, name, None)?),
             ["check", name] => {
                 let root = repo()?;
                 println!("{}", machine::check(&root, name, &machine::folder(&root, name)?)?);
             }
-            _ => return Err("mallee machine [list | add NAME SSH | check NAME | map NAME PATH | unmap NAME]".into()),
+            _ => return Err("mallee machine [list | add NAME SSH | check NAME | map NAME PATH | unmap NAME | remove NAME]".into()),
         }
         return Ok(());
     }
@@ -6107,14 +7104,21 @@ fn run() -> Result<(), String> {
         None
     };
     let mut terminal = ratatui::init();
-    let open = mallee::Open { agent: args.agent.clone(), model: args.model.clone(), effort: args.effort.clone(), new: args.new || args.thread.is_some() };
+    let mut open = mallee::Open { agent: args.agent.clone(), model: args.model.clone(), effort: args.effort.clone(), new: args.new || args.thread.is_some() };
     let project = opened_in.clone();
-    let opening = thread::spawn(move || mallee::Session::open_in_project(open, project));
+    // `mallee claude`, no more said: its thread last in hand here
+    let again = args.agent.clone().filter(|_| !open.new && !args.dash && args.say.is_none() && args.model.is_none() && args.effort.is_none()
+        && std::env::var_os("MALLEE_JOIN").is_none());
+    let opening = thread::spawn(move || {
+        let last = again.map_or(Ok(None), |a| in_hand::last(&a));
+        open.new |= matches!(last, Ok(Some(_)));
+        mallee::Session::open_in_project(open, project).map(|s| (s, last))
+    });
     while !opening.is_finished() {
         let _ = terminal.draw(|f| view::loading_screen(f, "opening"));
         thread::sleep(Duration::from_millis(40));
     }
-    let opened = match opening.join().unwrap_or_else(|_| Err("mallee: opening it failed".into())) {
+    let (opened, last) = match opening.join().unwrap_or_else(|_| Err("mallee: opening it failed".into())) {
         Ok(s) => s,
         Err(e) => {
             ratatui::restore();
@@ -6189,14 +7193,7 @@ fn run() -> Result<(), String> {
     };
     // the repository's files, for @: read after mallee is up, not before
     let files = Arc::new(Mutex::new(Vec::new()));
-    {
-        let (files, root) = (files.clone(), root.clone());
-        thread::spawn(move || {
-            let root = Path::new(&root);
-            let listed = alone::checkout_files(root).unwrap_or_else(|_| files_under(root));
-            *files.lock().unwrap() = listed;
-        });
-    }
+    list_files(files.clone(), PathBuf::from(&root));
     let repo = root.rsplit('/').next().unwrap_or("").split('.').next().unwrap_or("").to_string();
     let root = PathBuf::from(root);
     // links in the thread: the repository's files and its reviews
@@ -6212,11 +7209,43 @@ fn run() -> Result<(), String> {
     if let Some(id) = &args.thread {
         let roots = [app.session.root.to_string_lossy().into_owned()];
         match readers::find(args.agent.as_deref(), &roots, id) {
-            Some(c) => app.session.take_up(head(c, &[]), false),
+            Some(c) => {
+                let conv = c.clone();
+                // never an empty chat that takes the words meant for it
+                match in_hand::free(c) {
+                    Ok(h) => app.session.take_up(h, false),
+                    Err(e) => app.session.note = e,
+                }
+                // (another that asked at the same moment may have it)
+                match std::mem::take(&mut app.session.note) {
+                    note if !app.session.home() || app.session.starting.is_some() => app.session.note = note,
+                    e => {
+                        ratatui::restore();
+                        if app.offers_terminal(&conv) && let Some((pane, _)) = app.offered.take() {
+                            // (⌃C closes this)
+                            eprintln!("mallee: {e}\n\n↵ opens that {}'s terminal · ⌃C closes this", conv.agent);
+                            if std::io::stdin().read_line(&mut String::new()).is_ok_and(|n| n > 0) {
+                                tmux::agent_screen(&pane, false)?.status().map_err(|e| format!("mallee: {e}"))?;
+                            }
+                        // its own tmux would close over the reason
+                        } else if app.host_socket.is_some() {
+                            eprintln!("mallee: {e}\n\n↵ closes this");
+                            let _ = std::io::stdin().read_line(&mut String::new());
+                        }
+                        return Err(format!("mallee: {e}"));
+                    }
+                }
+            }
             None => app.session.note = "That thread is no longer in this checkout".into(),
         }
+    } else if let Ok(Some(h)) = last {
+        let conv = h.conv.clone();
+        app.session.take_up(h, false);
+        if app.session.home() && app.session.starting.is_none() { app.offers_terminal(&conv); }
+        if app.session.home() && app.session.starting.is_none() { app.session.note.push_str(" · a new thread here"); }
     } else if !args.dash && args.agent.is_some() {
         app.session.warm_up();
+        if let Err(why) = last { app.session.note = format!("{why} · a new thread here"); }
     }
     // a first task: said as you would say it, which starts the agent with it
     if (args.thread.is_none() || app.session.starting.is_some() || app.session.conv.is_some())
@@ -6234,6 +7263,7 @@ fn run() -> Result<(), String> {
         app.dash = true;
     }
     watch_details(app.watch.clone(), app.session.tx.clone());
+    hosted::listen(app.host_socket.clone());
     if let Some(socket) = &app.host_socket {
         hosted::sweep(socket);
         hosted::watch(socket.clone(), app.session.root.clone());
@@ -6249,9 +7279,14 @@ fn run() -> Result<(), String> {
     print!("\x1b[>4;1m");
     let result = ui(&mut app, &mut terminal);
     // it ended among keys just taken: what they wrote is kept too
-    if result.is_err() && app.overlay == Overlay::None && !app.input.text.is_empty() && !app.input.text.trim_start().starts_with('/') {
-        let scope = app.draft_path();
-        let _ = drafts::checkpoint(&mut app.draft, &scope, &app.input);
+    if result.is_err() {
+        let _ = app.keep_answer();
+        if app.overlay == Overlay::None && !app.input.text.is_empty() && !app.input.text.trim_start().starts_with('/') {
+            let scope = app.draft_path();
+            let _ = drafts::checkpoint(&mut app.draft, &scope, &app.input);
+        }
+        app.keep_queue();
+        app.keep_comment();
     }
     app.save_place();
     // its terminal went and no hang-up was heard: nothing can be put back or said there, where print! would abort
@@ -6301,20 +7336,27 @@ const NOW: Duration = Duration::from_micros(100);
 /// How often an open review or file list is read again, looked at and not.
 const REFRESH: (Duration, Duration) = (Duration::from_secs(3), Duration::from_secs(30));
 
+fn list_files(files: Arc<Mutex<Vec<String>>>, root: PathBuf) {
+    thread::spawn(move || {
+        let listed = alone::checkout_files(&root).unwrap_or_else(|_| files_under(&root));
+        *files.lock().unwrap() = listed;
+    });
+}
+
 /// Lend this terminal to an editor, shell or Git client until it exits.
-fn foreground(terminal: &mut DefaultTerminal, root: &Path, host: Option<&str>, mut command: Command) -> Result<(), String> {
+fn foreground(terminal: &mut DefaultTerminal, app: &mut App, mut command: Command) -> Result<(), String> {
     use ratatui::crossterm::{event, execute};
     print!("\x1b[>4;0m");
     let _ = execute!(std::io::stdout(), event::DisableMouseCapture, event::DisableBracketedPaste, event::DisableFocusChange, event::PopKeyboardEnhancementFlags);
     ratatui::restore();
-    if command.get_current_dir().is_none() { command.current_dir(root); }
+    if command.get_current_dir().is_none() { command.current_dir(&app.session.root); }
     mallee::attention::looked(false); // the focus is told to it, not here
-    // a view of an agent's terminal, not a program of yours: it goes when no one can come back to it
+    // a view of an agent's terminal, not a program of yours: it goes with mallee when no one can come back to
+    // it, as both lose their pane, and is never closed by itself
     let view = command.get_program() == "tmux";
     let result = command.spawn().and_then(|mut child| {
         while view && child.try_wait()?.is_none() {
-            // told to detach: the agent it shows runs on
-            if hosted::over() && host.is_some_and(hosted::deserted) { let _ = Command::new("kill").arg(child.id().to_string()).status(); break; }
+            app.gives_way();
             thread::sleep(Duration::from_millis(50));
         }
         child.wait()
@@ -6385,16 +7427,14 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
     // what the terminal was last told (state and title): told again only when it changes
     let mut told = String::new();
     let mut tabbed = String::new();
+    let mut writing = String::new();
     // the picture the review shows: another in the same cells is written whole (see below)
     let mut pictured = String::new();
     let in_tmux = std::env::var_os("TMUX").is_some(); // tmux would take the title for its window's name
     let in_herdr = mux::through_hc();
-    if app.session.note.is_empty() && drafts::available(&app.draft_path()).is_ok_and(|paths| !paths.is_empty()) {
-        app.session.note = app.keys.hint("ctrl-z d", "recover private draft");
-    }
     let mut looks = mallee::attention::looks();
     while !app.quit {
-        if app.ends() { break; }
+        app.gives_way();
         app.pace();
         // someone looks again: what waited is read now
         if looks != mallee::attention::looks() {
@@ -6403,7 +7443,8 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             let _ = app.refresh_projects.send(());
         }
         if let Some(start) = app.pending_projects.take() {
-            match projects::browse(terminal, app.checkout(), start, &app.keys, app.host_socket.is_none().then(|| view::background(app.layout.background)).flatten()) {
+            let (here, keys, fill) = (app.checkout().to_path_buf(), app.keys.clone(), app.host_socket.is_none().then(|| view::background(app.layout.background)).flatten());
+            match projects::browse(terminal, &here, start, &keys, fill, &mut || app.gives_way()) {
                 Ok(Some((path, thread))) => {
                     // pinned and archived may have changed on the page
                     app.pinned = mallee::kept::ids("pinned");
@@ -6431,8 +7472,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             app.foreground = Some(command);
         }
         if let Some(command) = app.foreground.take() {
-            if let Err(e) = foreground(terminal, &app.session.root, app.host_socket.as_deref(), command) { app.session.note = e; }
-            if app.ends() { break; }
+            if let Err(e) = foreground(terminal, app, command) { app.session.note = e; }
             if app.dash { app.refresh_inbox(); }
             if let Some(r) = app.review.as_mut() {
                 r.refresh();
@@ -6440,15 +7480,16 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             app.session.dirty = true;
         }
         app.drain();
+        app.put_words_back();
         app.follow_thread_tabs();
         app.sync_job_tabs();
         if let Some((path, _)) = &app.switch_to {
             if !path.is_dir() || !mallee::executable().is_ok_and(|exe| exe.is_file()) {
                 app.session.note = format!("Cannot switch to {} · check the folder and Mallee installation", path.display());
                 app.switch_to = None;
-            } else if app.session.starting.is_some() || app.session.pending.is_some() || app.session.first.is_some() {
+            } else if let Err(e) = app.keep_yours() {
                 app.switch_to = None;
-                app.session.note = "Wait for your message to reach the agent before switching".into();
+                app.session.note = format!("Cannot switch · {e}");
             } else if matches!(app.session.warm, Some(Warm::Starting(..))) {
                 // Keep receiving Warmed so the unused pane can be closed before exec.
                 terminal.draw(|f| f.render_widget("Switching checkout…   Esc cancel", f.area())).map_err(|e| e.to_string())?;
@@ -6462,7 +7503,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             }
         }
         let sent = app.session.sent;
-        app.session.settle();
+        app.session_settles();
         app.went_down(sent);
         app.watch_reviews();
         app.watch_show();
@@ -6476,6 +7517,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             }
         }
         app.sync_review_tab();
+        app.keep_in_hand();
         if let Some((at, opening)) = app.review_slide
             && at.elapsed() >= view::SLIDE
         {
@@ -6592,7 +7634,13 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             terminal.resize(size.into()).map_err(|e| e.to_string())?;
         }
         if due { terminal.draw(|f| {
+            if let Some(t) = &mut app.tabs.typing { t.cursor = None; }
             view::draw(app, f);
+            // a shell no longer on the screen has the keys no more
+            match app.tabs.typing.as_ref().map(|t| t.cursor) {
+                Some(Some(at)) if app.help.is_none() && app.layout_edit.is_none() => f.set_cursor_position(at),
+                _ => app.tabs.typing = None,
+            }
             if let Some(pick) = app.home_pick && !app.home_rows().contains(&pick) { app.home_pick = None; }
             if app.prefix || app.leader || app.jobs.is_some() { view::workspace_popup(app, f); }
             if let Some(help) = &mut app.help { view::help(help, &app.keys, f); }
@@ -6665,6 +7713,15 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                 tabbed = tab;
             }
         }
+        // where unsent words are, for mallee in another tab
+        if let Ok(pane) = std::env::var("TMUX_PANE") {
+            let words = !app.input.text.trim_start().starts_with('/') && (!app.input.text.trim().is_empty() || !app.input.images.is_empty());
+            let now = words.then(|| app.draft_path()).and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned())).unwrap_or_default();
+            if now != writing {
+                let _ = Command::new("tmux").args(["set", "-pq", "-t", &pane, "@mallee_draft", &now]).output();
+                writing = now;
+            }
+        }
         if let Some(slow) = app.later.take() {
             slow(app);
             continue;
@@ -6677,21 +7734,25 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         // wakes it at once, and what changes meanwhile shows within a quarter second
         // Keep the home logo moving at 10 fps only while it is on screen and may move.
         let rest = if !app.logo_visible.get() && touched.elapsed() > Duration::from_secs(2) { 250 } else { 100 };
-        let mut waiting = event::poll(Duration::from_millis(if quick { 12 } else { rest })).map_err(|e| e.to_string())?;
+        let mut waiting = event::poll(Duration::from_millis(if quick { 12 } else if app.shell_busy() { 30 } else { rest })).map_err(|e| e.to_string())?;
         if waiting {
             touched = Instant::now();
         }
         let before = (waiting && app.overlay == Overlay::None).then(|| (app.draft_path(), app.input.clone()));
         let scroll_before = app.scroll;
         let places_open = app.overlay == Overlay::Places;
+        let inbox_row = app.dash_held.as_ref().map(|r| r.key.clone());
         let mut taken = 0;
-        while waiting && taken < 256 && app.switch_to.is_none() && app.pending_projects.is_none() {
+        // (a program about to take the window takes the keys after the one that opened it)
+        while waiting && taken < 256 && app.switch_to.is_none() && app.pending_projects.is_none() && app.foreground.is_none() {
             taken += 1;
             let mut ev = event::read().map_err(|e| e.to_string())?;
             if let Term::Paste(text) = &mut ev && text.contains('\r') {
                 *text = text.replace("\r\n", "\n").replace('\r', "\n");
             }
             App::attend(&ev);
+            if let Some(asked) = &mut app.asking
+                && (matches!(ev, Term::Paste(_)) || matches!(ev, Term::Key(key) if key.kind == KeyEventKind::Press)) { asked.typed = true; }
             // back in sight, or another size: the terminal may have let go of the pictures; sent again
             if matches!(ev, Term::FocusGained | Term::Resize(..)) {
                 review::send_again();
@@ -6701,6 +7762,8 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             if matches!(ev, Term::Paste(_) | Term::FocusLost) { app.home_pick = None; }
             if matches!(ev, Term::Paste(_) | Term::Resize(..) | Term::FocusLost) { app.jobs = None; app.leader = false; app.selection = None; }
             match ev {
+                Term::Key(key) if key.kind == KeyEventKind::Press && app.shell_key(key) => {}
+                Term::Paste(text) if app.shell_paste(&text) => {}
                 Term::Key(key) if key.kind == KeyEventKind::Press => {
                     if app.selection.take().is_some() && key.code == KeyCode::Esc { break; }
                     if app.prefix || app.leader {
@@ -6746,9 +7809,10 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                     app.session.note = "Open a conversation before pasting".into();
                 }
                 Term::Paste(_) if !app.thread_visible() && !app.writing_review() => {}
-                Term::Paste(text) if app.overlay == Overlay::None && (app.review.is_none() || app.on_agent) && app.session.state.asks.is_some() => {
-                    if app.question.sending { continue; }
-                    if text.is_empty() || dropped_image(&text).is_some() {
+                Term::Paste(text) if app.overlay == Overlay::None && (app.review.is_none() || app.on_agent) && app.session.state.asks.is_some() && (app.typing_ahead() || !app.box_has_keys()) => {
+                    if app.typing_ahead() {
+                        if text.is_empty() { app.paste_image(); } else if let Some(image) = dropped_image(&text) { app.input.attach(image); app.edited(); } else { app.paste_ahead(&text); }
+                    } else if text.is_empty() || dropped_image(&text).is_some() {
                         app.question.error = Some("Attach images in the next message".into());
                     } else if app.session.own_key().is_some() {
                         app.question.type_words(&text);
@@ -6766,11 +7830,14 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                     app.edited();
                 }
                 Term::Paste(text) => {
+                    if app.session.state.asks.is_none() { app.question.given = false; }
                     app.input.insert(&text);
                     app.edited();
                 }
                 _ => {}
             }
+            // a digit in the Inbox answers what was last drawn: the row just moved to is drawn before the next key
+            if app.dash && app.dash_held.as_ref().map(|r| &r.key) != inbox_row.as_ref() { break; }
             // Measure wrapped rows before handling a navigation key queued with Ctrl+W.
             if !places_open && app.overlay == Overlay::Places { break; }
             waiting = event::poll(NOW).map_err(|e| e.to_string())?;
@@ -6795,10 +7862,26 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         {
             app.session.note = format!("Draft not saved: {e}");
         }
+        app.keep_queue();
+        app.keep_comment();
     }
     Ok(())
 }
 
+
+/// Whether a sent draft has its turn among these. One with no time is it only where it is known to have come `since`:
+/// with a higher number than that. Else it can't be known, and you choose.
+fn has_turn<'a>(draft: &drafts::Draft, input: &compose::Composer, mut turns: impl Iterator<Item = &'a Turn>, since: Option<u64>) -> bool {
+    let body = input.clone().sent();
+    turns.any(|t| t.kind == "asked" && draft.before(&t.at).unwrap_or(since.is_some_and(|n| t.n > n)) && says(&t.text, &body))
+}
+
+/// Whether a message is these words. A comment on the plan, an ask for one and a handoff are said with more around them.
+fn says(message: &str, words: &str) -> bool {
+    let is = |said: &str| said.trim() == words.trim();
+    is(message) || matches!(mallee::plan::said(message), Some(Said::Comment { words, .. } | Said::Asked(words)) if is(words))
+        || message.split_once(handoff::SAID).is_some_and(|(_, words)| is(words))
+}
 
 /// Whether a file in the reviews' folder is a review of `root`'s: a review (a pull request's
 /// description is kept there too), opened in this worktree, as every worktree's reviews share one folder.
@@ -6816,7 +7899,11 @@ fn near(said: &str, word: &str) -> String {
 }
 
 #[cfg(test)]
+mod killed;
+#[cfg(test)]
 mod plan_comments;
+#[cfg(test)]
+mod dash_moves;
 
 #[cfg(test)]
 mod sizes;
@@ -6824,19 +7911,30 @@ mod sizes;
 #[cfg(test)]
 mod tests {
     #[test]
+    fn what_waits_is_taken_back_past_what_is_being_sent() {
+        use super::{Queued, Telling};
+        let (mut app, _tx) = super::plan_comments::app();
+        let q = |target: &str, telling| Queued::new(target, "go on".into(), telling);
+        // one waiting, then /all to two agents
+        app.queued = vec![q("side", Telling::Waits(std::time::Instant::now())), q("side", Telling::Now), q("near", Telling::Now)];
+        app.take_back();
+        assert_eq!((app.input.text.as_str(), app.queued.len()), ("/next side go on", 2));
+        app.input.clear();
+        app.take_back();
+        assert_eq!((app.input.text.as_str(), app.queued.len(), app.session.note.as_str()), ("", 2, "near is being told now"));
+        // one that may have arrived stays, to be looked at, and is taken back in its turn
+        app.told(app.queued[1].id, "near".into(), Err(format!("mini is slow. It {} there.", mallee::remote::machine::MAYBE_SENT)));
+        app.queued.push(q("near", Telling::Waits(std::time::Instant::now())));
+        assert!(app.session.note.ends_with("alt ↑ takes back what waits, the last first."), "{}", app.session.note);
+        app.take_back();
+        assert!(app.queued.len() == 2 && app.queued[1].telling == Telling::Look);
+    }
+
+    #[test]
     fn a_match_far_in_is_shown_from_a_little_before_it() {
         assert_eq!(super::near("short and sweet", "sweet"), "short and sweet");
         let long = format!("{} the Release notes are here", "x".repeat(60));
         assert_eq!(super::near(&long, "release"), format!("…{} the Release notes are here", "x".repeat(19)));
-    }
-
-    #[test]
-    fn a_leading_choice_digit_stays_in_a_typed_answer() {
-        let mut q = super::Question { digit: Some('1'), ..Default::default() };
-        q.type_words("2");
-        q.type_words(" hours");
-        assert_eq!(q.words.unwrap().text, "12 hours");
-        assert_eq!(q.digit, None);
     }
 
     #[test]

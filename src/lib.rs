@@ -19,9 +19,10 @@ pub mod board;
 pub mod branch;
 pub mod carry;
 pub mod compose;
+pub mod drafts;
 pub mod env;
 pub mod factory;
-mod files;
+pub mod files;
 pub mod handoff;
 pub mod hc;
 pub mod herdr;
@@ -63,6 +64,7 @@ pub mod transcript;
 pub mod terminal_link;
 pub mod tmux;
 pub mod types;
+pub mod worktrees;
 
 pub use session::*;
 

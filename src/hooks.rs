@@ -137,8 +137,11 @@ const say = (state) => {
 };
 // the session it is in, so mallee knows the pane's conversation for certain
 const session = (id) => {
-  if (!pane || !id) return;
-  try { execFile("tmux", ["set-option", "-p", "-t", pane, "@mallee_session", id], { timeout: 3000 }, () => {}); } catch {}
+  if (!id) return;
+  try {
+    if (hc) execFile("hc", ["label", hc, "mallee_session=" + id], { timeout: 3000 }, () => {});
+    else if (pane) execFile("tmux", ["set-option", "-p", "-t", pane, "@mallee_session", id], { timeout: 3000 }, () => {});
+  } catch {}
 };
 
 export const MalleeStatePlugin = async ({ directory } = {}) => {
@@ -201,6 +204,49 @@ export default {
       }
     });
     return async () => { try { await hooked?.dispose?.(); } catch {} };
+  },
+};
+"#;
+
+/// opencode 2 loads a plugin folder's tui.js in each window, where its pane and what it shows are known: the server
+/// its windows share knows neither. opencode 1 reads only the files beside it, and says its session by itself.
+const OPENCODE_WINDOW: &str = r#"// mallee-state: written by `mallee hooks on`; `mallee hooks off` takes it out.
+// Says on this opencode window's tmux pane which session it shows, as @mallee_session, and takes it off on its
+// start page (/new): all mallee knows of the pane's conversation. A subagent's session looked at is its root's
+// still. One this window has not read yet is not known: a wrong one is worse than none.
+import { execFile } from "node:child_process";
+
+const pane = process.env.TMUX_PANE;
+const hc = process.env.MALLEE_MUX === "hc" ? process.env.HC_TERMINAL_ID : undefined;
+const say = (id) => new Promise((done, fail) => {
+  const [cmd, ...args] = hc ? ["hc", "label", hc, "mallee_session=" + id]
+    : id ? ["tmux", "set-option", "-p", "-t", pane, "@mallee_session", id] : ["tmux", "set-option", "-p", "-u", "-t", pane, "@mallee_session"];
+  execFile(cmd, args, { timeout: 3000 }, (e) => e ? fail(e) : done());
+});
+
+export default {
+  id: "mallee-window",
+  setup: async (ctx) => {
+    if ((!pane && !hc) || typeof ctx?.ui?.router?.current !== "function") return;
+    let said, saying = false;
+    const look = async () => {
+      if (saying) return;
+      saying = true;
+      try {
+        const at = ctx.ui.router.current();
+        if (at?.type !== "session" && at?.type !== "home") return;
+        const get = (id) => ctx.data?.session?.get?.(id);
+        let shown = at.type === "session" ? get(at.sessionID) : undefined;
+        while (shown?.parentID) shown = get(shown.parentID);
+        const id = shown?.id ?? "";
+        // said once tmux has it: one that failed is said again at the next look
+        if (id !== said) { await say(id); said = id; }
+      } catch {} finally { saying = false; }
+    };
+    look();
+    const every = setInterval(look, 250);
+    every.unref?.();
+    return () => clearInterval(every);
   },
 };
 "#;
@@ -387,6 +433,7 @@ fn places() -> Vec<(&'static str, Place)> {
     }
     if opencode.is_dir() {
         out.push(("opencode", Place::File(opencode.join("plugins/mallee-state.js"), OPENCODE)));
+        out.push(("opencode windows", Place::File(opencode.join("plugins/mallee-window/tui.js"), OPENCODE_WINDOW)));
     }
     if pi.is_dir() {
         out.push(("pi", Place::File(pi.join("extensions/mallee-state.ts"), PI)));
@@ -470,7 +517,7 @@ impl Place {
             Self::File(_, expected) => on.then(|| expected.to_string()),
         };
         replace(path, old.as_deref(), new.as_deref())?;
-        if new.is_none() && path.ends_with("mallee-sub/SKILL.md") {
+        if new.is_none() && (path.ends_with("mallee-sub/SKILL.md") || path.ends_with("mallee-window/tui.js")) {
             let _ = path.parent().map(fs::remove_dir);
         }
         Ok(true)
@@ -711,7 +758,7 @@ mod tests {
         assert_eq!(said("busy", &[("HC_TERMINAL_ID", "t5f")]), "");
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(current(&apply(json!({}), CLAUDE, true), CLAUDE) && !current(&json!({}), CLAUDE));
-        assert!(OPENCODE.starts_with(FILE_MARK) && PI.starts_with(FILE_MARK));
+        assert!(OPENCODE.starts_with(FILE_MARK) && OPENCODE_WINDOW.starts_with(FILE_MARK) && PI.starts_with(FILE_MARK));
         // the skill opens with its frontmatter, and says mallee wrote it, so mallee hooks off takes it out
         assert!(SKILL.starts_with("---\nname: mallee-sub\n") && SKILL.contains("written by `mallee hooks on`"));
     }
