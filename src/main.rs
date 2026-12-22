@@ -4695,14 +4695,16 @@ impl App {
         any
     }
 
-    /// How far up a sub's card stands: 0 where the end of the thread shows it, else its last row is the last shown.
+    /// How far up a sub's card stands: 0 where the end of the thread shows it, else the row under it is the last shown.
     fn card_scroll(&self, pane: &str) -> usize {
         let start = format!("pick|{pane}|");
         let Some(card) = self.folds.iter().find(|(_, k)| k.starts_with(&start)).and_then(|(row, _)| subs::card_at(&self.shown, *row)) else { return 0 };
         // (in Canvas the draft stands under it, and may cover it)
         if self.inline_rows == 0 && subs::last_card(&self.shown).is_some_and(|last| last == card) { return 0; }
         let rows = |lines: std::ops::Range<usize>| lines.map(|i| self.height(i, self.reading) as usize).sum::<usize>();
-        let after = self.inline_rows + rows(card.end..self.shown.len());
+        // (the row under it, for a new layout keeps the page by its last line's words: the card's own change as it gets the keys,
+        // and another card's foot has the ones it had)
+        let after = self.inline_rows + rows((card.end + 1).min(self.shown.len())..self.shown.len());
         if after + rows(card) <= self.body_rows as usize { 0 } else { after }
     }
 
