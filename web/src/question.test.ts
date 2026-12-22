@@ -42,6 +42,8 @@ test("what can't be seen in a command is said", () => {
   assert.deepEqual(signs("npm test\n\t--all"), [{ text: "npm test\n\t--all" }]);
   assert.deepEqual(signs("ls \u202ebuild\u200b"), [{ text: "ls " }, { sign: "U+202E" }, { text: "build" }, { sign: "U+200B" }]);
   assert.deepEqual(signs("a\u00a0b\u001b\u{e0041}\u3164").filter((p) => "sign" in p), [{ sign: "U+00A0" }, { sign: "U+001B" }, { sign: "U+E0041" }, { sign: "U+3164" }]);
+  // words can be hidden in the marks that choose how the letter before them is drawn
+  assert.deepEqual(signs("ls\u{e0100}\u2800\ufe0f\u034f\u180b").slice(1), ["U+E0100", "U+2800", "U+FE0F", "U+034F", "U+180B"].map((sign) => ({ sign })));
   assert.deepEqual(signs("grüße 日本 🐨"), [{ text: "grüße 日本 🐨" }]);
 });
 

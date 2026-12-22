@@ -31,6 +31,9 @@ const WAITS = [300, 1000, 2000, 5000];
 /** A stream that ends sooner has not stood: one that says hello and fails each time is asked less and less often. */
 const STOOD = 10_000;
 
+/** How many half seconds a press waits for the connection to come back before it asks again. */
+const AGAIN = 20;
+
 /** `keys`: tried in turn until one is taken, which `good` hears. */
 export function connect(keys: string[], good: (key: string) => void): Connect {
   return (hears) => {
@@ -114,17 +117,25 @@ export function connect(keys: string[], good: (key: string) => void): Connect {
       retry: () => wake(),
       async ask<M extends Method>(method: M, params: Calls[M]["params"], once?: string): Promise<Told<M>> {
         if (stream === undefined) return { error: "Not connected. Nothing was sent.", code: "stream" };
-        const body: Ask<M> = { stream, method, params, ...(once && { key: once }) };
+        let on = stream;
+        const post = async (): Promise<Told<M>> => {
+          const body: Ask<M> = { stream: on, method, params, ...(once && { key: once }) };
+          const text = JSON.stringify(body);
+          const headers = { "content-type": "application/json", "x-mallee-key": key };
+          // (what is written as the window closes still goes: a browser allows that up to 64 KiB)
+          return read<Told<M>>(await (await fetch("/api/do", { method: "POST", headers, body: text, keepalive: text.length < 20_000 })).text());
+        };
         try {
-          const got = await fetch("/api/do", {
-            method: "POST",
-            headers: { "content-type": "application/json", "x-mallee-key": key },
-            body: JSON.stringify(body),
-          });
-          return read<Told<M>>(await got.text());
+          return await post();
         } catch {
-          return { error: "The connection was lost before mallee answered.", code: "maybe" };
+          if (once === undefined) return { error: "The connection was lost.", code: "stream" };
         }
+        // Whether it arrived isn't known. Under the same key it is done once: asked again, mallee gives the answer there was.
+        for (let i = 0; i < AGAIN && (stream === undefined || i === 0); i++) await new Promise((done) => setTimeout(done, 500));
+        on = stream ?? on;
+        const told = await post().catch(() => undefined);
+        // One that was started again since doesn't know the key, nor what was done.
+        return told === undefined || ("code" in told && told.code === "key") ? { error: "The connection was lost on the way.", code: "maybe" } : told;
       },
     };
   };
