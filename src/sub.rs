@@ -520,15 +520,169 @@ fn tell_or_hold(p: &mux::Pane, task: &str) -> Result<(), String> {
     })
 }
 
-fn interactive_argv(mut argv: Vec<String>, task: Option<&str>, on: &str, cwd: &str) -> Vec<String> {
+/// `own`: the session a claude on another machine is started as, "" for none: what `last_session` reads is noted by it.
+pub fn interactive_argv(mut argv: Vec<String>, task: Option<&str>, on: &str, cwd: &str, own: &str) -> Vec<String> {
+    if !own.is_empty() {
+        // at its start, after /clear or /resume, and with each message
+        let note = format!(r#"s=$(tr -d '\n' | sed -n 's/.*"session_id" *: *"\([^"]*\)".*/\1/p'); echo "$s" > "$HOME/.cache/mallee/own-{own}""#);
+        let on = serde_json::json!([{ "hooks": [{ "type": "command", "command": note }] }]);
+        argv.extend(["--settings".into(), serde_json::json!({ "hooks": { "SessionStart": on, "UserPromptSubmit": on } }).to_string()]);
+    }
     // ssh joins its trailing arguments as shell text. The task belongs inside the agent's argv.
     if let Some(task) = task {
         argv.extend(["--".into(), task.into()]);
     }
     if on.is_empty() { return argv; }
+    if !own.is_empty() {
+        let line = format!(r#"{}; mkdir -p "${{f%/*}}"; echo "$$ $(born $$)" > "$f.pid"; exec "$@""#, noted(own));
+        argv.splice(0..0, ["sh".into(), "-c".into(), line, "sh".into()]);
+    }
     // Keep the interactive PATH without oh-my-zsh's update question taking the first paste.
     let line = format!("cd {} && exec {}", tmux::quote(cwd), mallee_machines::run::shell_join(&argv));
     vec!["ssh".into(), "-t".into(), on.into(), "--".into(), format!(r#"exec env DISABLE_AUTO_UPDATE=true "$SHELL" -lic {}"#, tmux::quote(&line))]
+}
+
+/// An id for a session of claude's: a random uuid.
+fn session_id() -> Result<String, String> {
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).map_err(|e| e.to_string())?;
+    (b[6], b[8]) = (b[6] & 0x0f | 0x40, b[8] & 0x3f | 0x80);
+    let hex: String = b.iter().map(|b| format!("{b:02x}")).collect();
+    Ok(format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]))
+}
+
+/// Whether it is an id as `session_id` makes them and claude names its sessions: it goes into a command and a file's name.
+fn is_session(id: &str) -> bool {
+    id.len() == 36 && id.char_indices().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { c == '-' } else { c.is_ascii_hexdigit() })
+}
+
+/// Where a claude on another machine has its session noted, and in `.pid` its process and when that began.
+fn noted(own: &str) -> String {
+    format!(r#"born() {{ echo $(ps -o lstart= -p "$1"); }}; f="$HOME/.cache/mallee/own-{own}""#)
+}
+
+/// The session a sub's claude was in last on its machine, its process there ended if it runs on without its
+/// connection: two would write to one session.
+fn last_session(p: &mux::Pane) -> Result<String, String> {
+    let line = format!(r#"{}; read -r p at < "$f.pid" && [ -n "$at" ] || {{ echo "mallee-own none"; exit; }}
+if [ "$(born "$p")" = "$at" ]; then kill "$p"; n=0; while kill -0 "$p" 2>/dev/null && [ $n -lt 50 ]; do sleep .1; n=$((n + 1)); done; fi
+case "$(ps -o args= -p "$p")" in *claude*) echo "mallee-own running" ;; *) s=$(cat "$f"); echo "mallee-own ${{s:-none}}" ;; esac"#, noted(&p.own));
+    use crate::remote::machine as hosts;
+    let m = hosts::Machine { name: p.machine.clone(), ssh: p.ssh.clone(), ..Default::default() };
+    match hosts::request(&m, &line).unwrap_or_default().lines().find_map(|l| l.strip_prefix("mallee-own ")) {
+        Some("running") => Err(format!("{} is still running on {}. Nothing was sent.", p.agent, p.machine)),
+        Some(id) if is_session(id) => Ok(id.into()),
+        // not a word of it: the connection went meanwhile
+        None => Err(format!("{} didn't answer. Nothing was sent. {} may still be running there. Send it again once {} answers.", p.machine, p.agent, p.machine)),
+        Some(_) => Err(format!("{} doesn't say which conversation {} had there. Nothing was sent. Start a new thread with these words.", p.machine, p.agent)),
+    }
+}
+
+/// What claude's own line under its message box says, from its sign on: the box stands between two rules drawn from the
+/// screen's edge. The same words anywhere else are the conversation's, or a draft's.
+fn mode_line(screen: &str) -> Option<&str> {
+    let lines: Vec<&str> = screen.lines().collect();
+    let rule = |l: &&str| l.starts_with("────");
+    let foot = lines.iter().rposition(rule)?;
+    let top = lines[..foot].iter().rposition(rule)?;
+    if !lines[top + 1..foot].first()?.starts_with(['❯', '!']) { return None; }
+    lines[foot + 1..].iter().find_map(|l| {
+        let l = l.trim_start();
+        let l = ["-- INSERT -- ", "-- NORMAL -- "].iter().find_map(|vim| l.strip_prefix(vim)).unwrap_or(l);
+        ["⏵⏵ ", "⏸ "].iter().find_map(|sign| l.strip_prefix(sign))
+    })
+}
+
+/// The mode a claude is started again in: the one its last screen shows, for the person may have changed it there, and
+/// never one that asks less than it was started with. One that asks where the screen doesn't say.
+fn mode_again(started: &str, screen: &str) -> &'static str {
+    const STRICTEST: [(&str, &str); 4] = [("plan mode on", "plan"), ("manual mode on", "ask"), ("accept edits on", "edits"), ("auto mode on", "auto")];
+    let Some(shown) = mode_line(screen).and_then(|l| STRICTEST.iter().position(|(says, _)| l.starts_with(says))) else { return "ask" };
+    STRICTEST[STRICTEST.iter().position(|(_, mode)| *mode == started).unwrap_or(shown).min(shown)].1
+}
+
+/// Whether `again` can start it once it ended: a sub on another machine, its agent gone with the connection to it, and
+/// its session noted there. The last one in its folder may be another agent's.
+// ponytail: claude alone, which is told its session's id as it starts; codex and pi would have to say theirs from there.
+pub fn can_go_on(p: &mux::Pane) -> bool {
+    !p.parent.is_empty() && !p.ssh.is_empty() && !p.worktree.is_empty() && p.stream.is_empty() && is_session(&p.own)
+}
+
+/// Starts a sub whose connection to its machine was lost again: there, in its worktree and its terminal here, on the
+/// session it was in last; then says these words to it. Its name, parent and tasks stay. An error that is
+/// `maybe_sent` leaves it open whether it has them; after any other it has not.
+pub fn again(p: &mux::Pane, words: &str) -> Result<(), String> {
+    let _starting = mux::pane_lock(&p.id, "again")?.ok_or("It is being started already. Nothing was sent.")?;
+    let now_there = |alive| Ok::<_, String>(mux::try_all_panes()?.into_iter().find(|now| now.id == p.id && now.since == p.since && (now.alive != Some(false)) == alive));
+    let p = &now_there(false)?.filter(can_go_on).ok_or("The agent changed. Nothing was sent.")?;
+    mux::reach(&p.id)?;
+    let then = [p.agent.clone(), "--resume".into(), last_session(p)?];
+    let mode = mode_again(&tag(&p.id, "mode"), &mux::capture(&p.id));
+    let argv = crate::agents::with_mode(&p.agent, mode, crate::agents::argv(&p.agent, &p.model, &p.effort, &then))?;
+    let mut argv = interactive_argv(argv, None, &p.ssh, &p.worktree, &p.own);
+    argv.splice(0..0, ["env".to_string(), "MALLEE_REVIEW_AGENT=1".into(), format!("MALLEE_REVIEW_AUTHOR={}", p.agent)]);
+    let dir = mux::cwd(&p.id);
+    mux::under().restart_pane(&p.session, &p.id, &dir, None, &argv)?;
+    up(p)?;
+    let p = &now_there(true)?.ok_or("The agent changed. Nothing was sent.")?;
+    let shown = |screen: &str| shows(screen, words);
+    // (its title can be the lost one's still, a spinner in it)
+    let (before, busy) = (shown(&mux::capture(&p.id)), observe(p).0 == State::Working);
+    tell(p, words)?;
+    // Typed is not taken: only its turn, or the words gone from its prompt and into the thread, say so.
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_secs(5) {
+        let works = !busy && now_there(true).ok().flatten().is_some_and(|p| observe(&p).0 == State::Working);
+        if works || shown(&mux::capture(&p.id)) > before && tmux::check_draft(&p.id, &p.agent).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err(format!("{} doesn't show that it took your message. It {} there.", p.agent, crate::remote::machine::MAYBE_SENT))
+}
+
+/// Whether an agent's screen is its own prompt. Its message box is enough: in vim mode claude's line under it can say no
+/// mode and no hint.
+fn prompts(agent: &str, screen: &str) -> bool {
+    crate::session::takes_words(agent, screen) || mallee_driver::asks::beside_box(agent, screen).is_none()
+}
+
+/// Before anything is typed for a message to a claude on another machine: that it shows its prompt, or is at work.
+/// Until then what is typed goes to ssh, a login shell or a greeting. Not to be asked once words are typed: they
+/// take its hint away.
+pub(crate) fn at_prompt(p: &mux::Pane) -> Result<(), String> {
+    if p.machine.is_empty() || p.agent != "claude" { return Ok(()); }
+    let screen = mux::capture(&p.id);
+    if prompts(&p.agent, &screen) || crate::detail_of(&p.agent, &screen).working { return Ok(()); }
+    Err(format!("{} is not at its prompt on {}. Nothing was sent. Check Terminal.", p.agent, p.machine))
+}
+
+/// Waits until an agent started again shows its own prompt: a greeting on the way there is not one.
+fn up(p: &mux::Pane) -> Result<(), String> {
+    let (mut seen, mut same, began) = (String::new(), 0, Instant::now());
+    while began.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(100));
+        let screen = mux::capture(&p.id);
+        if !mux::alive(&p.id) {
+            let last = screen.lines().rev().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("Pane is dead")).unwrap_or("");
+            return Err(format!("{} could not be started again on {}. Nothing was sent. {last}", p.agent, p.machine));
+        }
+        same = if screen == seen { same + 1 } else { 0 };
+        seen = screen;
+        if same < 2 { continue; }
+        if asking(&p.id, &p.agent, &seen).is_some() || crate::live::sign_in(&seen) {
+            return Err(format!("{} asks something before it goes on. Nothing was sent.", p.agent));
+        }
+        if prompts(&p.agent, &seen) { return Ok(()); }
+    }
+    Err(format!("{} is not up yet on {}. Nothing was sent.", p.agent, p.machine))
+}
+
+/// How often a screen shows how these words begin, however it wraps them: never for a few letters, which any line has.
+fn shows(screen: &str, words: &str) -> usize {
+    let bare = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    let begins: String = bare(words).chars().take(40).collect();
+    if begins.chars().count() < 8 { 0 } else { bare(screen).matches(&begins).count() }
 }
 
 /// Starts a sub (or several, side by side), and says how it went: its lines, for the caller to print.
@@ -717,6 +871,9 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         task = format!("{memory}\n{task}");
     }
     let mut argv = crate::agents::with_mode(agent, &mode, crate::agents::argv(agent, &model, &effort, &then)).map_err(|e| format!("mallee sub: {e}"))?;
+    // On another machine its hooks don't reach this one: its session is known by being given one.
+    let own = if agent == "claude" && !machine.is_empty() && !headless { session_id()? } else { String::new() };
+    if !own.is_empty() { argv.extend(["--session-id".into(), own.clone()]); }
     if mode == "plan" {
         if agent == "opencode" { argv = crate::agents::opencode_as(argv, &model, "plan"); }
         if agent == "codex" { task = format!("/plan {task}"); }
@@ -751,7 +908,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
             let line = format!("echo 'mallee: {agent} headless; its thread is in mallee'; {}", crate::headless::pipe(dir, &run));
             argv = vec!["sh".into(), "-c".into(), line];
         } else {
-            argv = interactive_argv(argv, given, &on, &cwd);
+            argv = interactive_argv(argv, given, &on, &cwd, &own);
             // a sub is an agent: the review takes what it says as the agent's, and keeps a person's verbs from it
             argv.splice(0..0, ["env".to_string(), "MALLEE_REVIEW_AGENT=1".into(), format!("MALLEE_REVIEW_AUTHOR={agent}")]);
         }
@@ -768,7 +925,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
                 mux::tag(&pane, k, v);
             }
         }
-        for (k, v) in [("task", shown), ("since", now().to_string()), ("model", model.clone()), ("forked", forked)] {
+        for (k, v) in [("task", shown), ("since", now().to_string()), ("model", model.clone()), ("effort", effort.clone()), ("mode", mode.clone()), ("own", own.clone()), ("forked", forked)] {
             mux::tag(&pane, k, &v);
         }
         if let Some(dir) = &stream {
@@ -1072,7 +1229,9 @@ fn said_asks(target: &str, p: &mux::Pane, a: &Asks, request: Option<&str>) -> St
 /// leave that say none of these are taken as a question about the task.
 pub(crate) fn permission(a: &Asks) -> bool {
     let t = a.text.to_lowercase();
-    let asks_leave = ["trust", "proceed", "allow", "permission", "approve", "run this", "make this edit", "do you want to"].iter().any(|w| t.contains(w));
+    let asks_leave = ["trust", "proceed", "allow", "permission", "approve", "run this", "make this edit", "do you want to"].iter().any(|w| t.contains(w))
+        // grok's step in its own words, and never its plan ("grok asks: …")
+        || t.starts_with("grok asks to");
     let leave_options = a.options.iter().any(|o| {
         let o = o.to_lowercase();
         o.starts_with("allow") || o.starts_with("always") || o.contains("don't ask again") || o.starts_with("reject") || o.contains("trust")
@@ -1770,6 +1929,45 @@ mod tests {
     }
 
     #[test]
+    fn a_sub_started_again_asks_no_less_than_it_did() {
+        let shows = |line: &str| format!("⏺ auto mode on is what I'd pick\n\n\n\n\n────\n❯ \n────\n  {line}\nPane is dead (status 255)");
+        for (started, line, mode) in [
+            ("auto", "⏵⏵ auto mode on (shift+tab to cycle)", "auto"), ("auto", "⏸ manual mode on", "ask"), ("auto", "? for shortcuts", "ask"),
+            ("ask", "⏵⏵ auto mode on", "ask"), ("edits", "⏸ plan mode on", "plan"), ("", "⏵⏵ accept edits on", "edits"), ("", "", "ask"),
+        ] {
+            assert_eq!(mode_again(started, &shows(line)), mode, "{started} {line}");
+        }
+        // the same words said, in a table's end or in a draft, are not its line
+        let rule = "─".repeat(40);
+        for screen in [format!("{rule}\n❯ leave auto mode on for now?\n{rule}\n  ? for shortcuts\nPane is dead (status 255)"), format!("{rule}\n❯ \n{rule}\n  ? for shortcuts\n  auto mode on"), format!("⏺ It says\n{rule}\n  ⏵⏵ auto mode on"),
+            format!("⏺ A table\n{rule}\n  a\n{rule}\n  ⏵⏵ auto mode on"), format!("{rule}\n❯ why is\n  ⏵⏵ auto mode on\n{rule}\n"), "  ⏵⏵ auto mode on (shift+tab to cycle)".into()] {
+            assert_eq!((mode_again("auto", &screen), mode_again("", &screen)), ("ask", "ask"), "{screen}");
+        }
+        assert_eq!(mode_again("auto", &shows("-- INSERT -- ⏵⏵ auto mode on (shift+tab to cycle)")), "auto");
+        assert_eq!((super::shows("❯ go on and ok", "ok"), super::shows("❯ check the\n  relay", "check the relay")), (0, 1));
+    }
+
+    #[test]
+    fn a_message_box_alone_is_a_prompt_and_a_greeting_is_not() {
+        let rule = "─".repeat(40);
+        assert!(prompts("claude", &format!("❯ say ok\n● ok\n✻ Churned for 1s · done 1:32 AM\n{rule}\n❯ \n{rule}\n  -- INSERT --\n")));
+        assert!(prompts("claude", &format!("{rule}\n❯ \n{rule}\n")) && prompts("claude", "❯ \n  ? for shortcuts"));
+        for screen in ["", "Welcome to box\n$ ", "Press Enter to continue", "me@box's password: ", &format!("{rule}\nWelcome to box\n{rule}\n$ ")] {
+            assert!(!prompts("claude", screen), "{screen}");
+        }
+    }
+
+    #[test]
+    fn only_a_sessions_own_id_goes_into_a_command() {
+        let p = |own: &str| mux::Pane { parent: "%1".into(), ssh: "box".into(), worktree: "/w".into(), own: own.into(), ..Default::default() };
+        let id = session_id().unwrap();
+        assert!(is_session(&id) && can_go_on(&p(&id)));
+        for own in ["", "x\"; touch /tmp/a; \"", &id[1..], &id.replace('-', "a"), &"-".repeat(36), &format!("{}$(a)", &id[..32]), &id.replacen('-', "é", 1)] {
+            assert!(!can_go_on(&p(own)), "{own}");
+        }
+    }
+
+    #[test]
     fn a_hookless_sub_uses_an_unclaimed_thread_in_its_checkout() {
         let mut subs = [
             mux::Pane { agent_session: "claimed".into(), ..Default::default() },
@@ -1794,7 +1992,7 @@ mod tests {
         std::fs::create_dir(&cwd).unwrap();
         let task = "keep `printf tick` $(printf dollar) 'single' \"double\"; : < /dev/null > /dev/null\n:";
         let agent = ["sh", "-c", r#"printf '%s\0' "$@" > received"#, "agent", "--model", "a b"];
-        let ssh = interactive_argv(agent.map(String::from).into(), Some(task), "host", cwd.to_str().unwrap());
+        let ssh = interactive_argv(agent.map(String::from).into(), Some(task), "host", cwd.to_str().unwrap(), "");
         // ssh joins all words after the host and -- into one command for the remote shell.
         let out = std::process::Command::new("sh").args(["-c", &ssh[4..].join(" ")])
             .env("SHELL", "/bin/sh").env("HOME", tmp.path()).output().unwrap();
@@ -1873,6 +2071,8 @@ mod tests {
         assert!(permission(&ask("Do you want to proceed?", &["Yes", "Yes, and don't ask again", "No"])));
         assert!(permission(&ask("Is this a project you created or one you trust?", &["No, exit", "Yes, I trust this folder"])));
         assert!(permission(&ask("Allow $ ls -la?", &["Allow once", "Always allow", "Reject"])));
+        assert!(permission(&ask("grok asks to: Tidy up\nrm -rf build", &["Yes, proceed", "No, reject"])));
+        assert!(!permission(&ask(mallee_driver::asks::GROK_PLAN, &["Approve and build", "Quit the plan"])));
         assert!(!permission(&ask("Put the tests in tests.rs, or beside each reader?", &["tests.rs", "beside", "Type something."])));
         assert!(!permission(&ask("Which fruits do you like?", &["Apple", "Banana"])));
     }

@@ -94,8 +94,12 @@ fn finish(s: &mut Session) -> Result<(), String> {
     }
 }
 
-/// Whether a message can start the thread's agent again: one of yours here, with its conversation kept.
+/// Whether a message can start the thread's agent again: one of yours here, with its conversation kept, or a sub
+/// whose connection to its machine was lost.
 pub(crate) fn resumable(head: &ConversationHead, pane: Option<&Pane>) -> bool {
+    if pane.is_some_and(sub::can_go_on) {
+        return true;
+    }
     let kept = !head.conv.file.as_os_str().is_empty() && !head.conv.id.is_empty() && !head.agent.is_empty();
     kept && pane.is_none_or(|p| p.parent.is_empty() && p.machine.is_empty() && p.stream.is_empty())
 }
@@ -244,6 +248,15 @@ pub(super) fn deliver(
     let Some(bound) = bound else {
         if !message {
             return Err("The agent is offline. Nothing was sent.".into());
+        }
+        let ended = pane.as_ref().and_then(|p| panes.iter().find(|now| now.id == p.id && now.since == p.since && sub::can_go_on(now)));
+        if let (Some(p), Action::Say(words)) = (ended, &action) {
+            let result = sub::again(p, words);
+            // It can be up though it did not take the words.
+            if let Some(now) = mux::all_panes().into_iter().find(|now| now.id == p.id) {
+                *pane = Some(Arc::new(now));
+            }
+            return result.map(|()| true);
         }
         if !resumable(head, None) {
             return Err("No conversation to resume. Nothing was sent. Start a new thread with these words.".into());

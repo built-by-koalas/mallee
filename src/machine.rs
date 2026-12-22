@@ -110,19 +110,29 @@ pub fn can_send(machine: &str) -> Result<(), Offline> {
 }
 
 pub(crate) fn known(machine: &str, ssh: &str) -> Result<(), Offline> {
-    static LOOKED: std::sync::Mutex<BTreeMap<String, std::time::Instant>> = std::sync::Mutex::new(BTreeMap::new());
-    const AGAIN: Duration = Duration::from_secs(30);
     let Some(off) = offline(machine, ssh) else { return Ok(()) };
-    if now().saturating_sub(off.checked) >= AGAIN.as_secs() {
-        // one look at a time, and no sooner after one that came to nothing
-        let mut looked = LOOKED.lock().unwrap_or_else(|e| e.into_inner());
-        if looked.get(ssh).is_none_or(|t| t.elapsed() >= AGAIN) {
-            looked.insert(ssh.into(), std::time::Instant::now());
-            let ssh = ssh.to_string();
-            std::thread::spawn(move || drop(probe(&ssh)));
-        }
-    }
+    look_again(ssh, off.checked, Duration::from_secs(30));
     Err(off)
+}
+
+/// As `known`, for a page open on it: one that answered is looked at again too, 15 s after it last did.
+pub(crate) fn watched(machine: &str, ssh: &str) -> Result<(), Offline> {
+    let f = found(ssh);
+    look_again(ssh, f.seen.max(f.lost).unwrap_or(0) / 1000, Duration::from_secs(15));
+    offline(machine, ssh).map_or(Ok(()), Err)
+}
+
+/// Looks at a machine in the background when the last look (seconds since 1970) is `after` ago.
+fn look_again(ssh: &str, last: u64, after: Duration) {
+    static LOOKED: std::sync::Mutex<BTreeMap<String, std::time::Instant>> = std::sync::Mutex::new(BTreeMap::new());
+    if now().saturating_sub(last) < after.as_secs() { return; }
+    // one look at a time, and no sooner after one that came to nothing
+    let mut looked = LOOKED.lock().unwrap_or_else(|e| e.into_inner());
+    if looked.get(ssh).is_none_or(|t| t.elapsed() >= after) {
+        looked.insert(ssh.into(), std::time::Instant::now());
+        let ssh = ssh.to_string();
+        std::thread::spawn(move || drop(probe(&ssh)));
+    }
 }
 
 /// The same, asked of ssh now: for a send, off any screen's thread. A slow answer changes nothing.
@@ -352,7 +362,8 @@ fn word(path: &str) -> Result<String, String> {
 
 pub(crate) fn cd(path: &str) -> Result<String, String> {
     let word = word(path)?;
-    Ok(format!("cd {word} || exit 2; prefix=$(git rev-parse --show-prefix) && [ -z \"$prefix\" ] && git rev-parse --is-inside-work-tree | grep -qx true || {{ echo 'Choose the root of a Git checkout' >&2; exit 3; }}"))
+    let gone = super::quote(&format!("This project is not in {path} there. Clone it to that folder, or say where it is with `mallee machine map`"));
+    Ok(format!("cd {word} 2>/dev/null || {{ echo {gone} >&2; exit 2; }}; prefix=$(git rev-parse --show-prefix) && [ -z \"$prefix\" ] && git rev-parse --is-inside-work-tree | grep -qx true || {{ echo 'Choose the root of a Git checkout' >&2; exit 3; }}"))
 }
 
 pub fn in_repo(name: &str, path: &str, line: &str) -> Result<String, String> {
@@ -467,9 +478,13 @@ mod tests {
     use super::*;
     #[test]
     fn remote_paths_are_literal_after_expanding_only_home() {
-        assert!(cd("~/Code/Jo's $app").unwrap().starts_with("cd \"$HOME\"/'Code/Jo'\\''s $app' || exit"));
-        assert!(cd("/one two").unwrap().starts_with("cd '/one two' || exit"));
+        assert!(cd("~/Code/Jo's $app").unwrap().starts_with("cd \"$HOME\"/'Code/Jo'\\''s $app' 2>/dev/null || {"));
+        assert!(cd("/one two").unwrap().starts_with("cd '/one two' 2>/dev/null || {"));
         assert!(cd("other").is_err());
+        // a folder that is not there is said in words, not the shell's
+        let gone = std::process::Command::new("sh").args(["-c", &cd("/no such/Jo's shop").unwrap()]).output().unwrap();
+        let said = String::from_utf8_lossy(&gone.stderr);
+        assert!(gone.status.code() == Some(2) && said.starts_with("This project is not in /no such/Jo's shop there. Clone it") && said.lines().count() == 1, "{said}");
         assert_eq!(without_login("https://me:secret@example.com/a@b.git"), "https://example.com/a@b.git");
         assert_eq!(without_login("git@example.com:a/b.git"), "git@example.com:a/b.git");
         assert!(add("local", "somewhere").is_err());

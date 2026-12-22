@@ -339,6 +339,36 @@ fn an_open_menu_has_the_keyboard_and_nothing_reaches_the_draft_or_is_sent() {
     assert_eq!(fs::read(repo.join("parent")).unwrap(), b"");
 }
 
+/// A new thread that is listed while the Inbox or ⌘K is open opens behind it, and takes no key from it.
+#[test]
+fn a_thread_that_opens_behind_the_inbox_or_the_palette_gets_none_of_its_keys() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(&mut app, "/dev/null/mallee");
+    for inbox in [true, false] {
+        click(cx, "New thread");
+        new(&view, cx).update(cx, |v, _| v.pane = Some("%1".into()));
+        view.update_in(cx, |s, window, cx| if inbox { s.toggle_inbox(window, cx) } else { s.toggle_palette(window, cx) });
+        cx.run_until_parked();
+        view.update(cx, |s, cx| {
+            assert!(!s.follow_new_thread(cx));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("2");
+        cx.run_until_parked();
+        let doc = view.read_with(cx, |s, _| {
+            assert_eq!((s.inbox.is_some(), s.palette.is_some()), (inbox, !inbox));
+            s.document.clone().unwrap()
+        });
+        assert!(!cx.update(|window, cx| doc.read(cx).compose.focus.is_focused(window)));
+        doc.read_with(cx, |v, _| assert!(v.compose.draft.buf.text.is_empty() && !v.compose.sending));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        // Closed, the thread that came has the keyboard, not the page it took the place of.
+        assert!(cx.update(|window, cx| doc.read(cx).compose.focus.is_focused(window)));
+    }
+}
+
 #[test]
 fn words_typed_while_the_agent_starts_wait_in_its_threads_composer() {
     let Some(repo) = fixture() else { return };
@@ -651,7 +681,7 @@ fn a_thread_starts_in_the_worktree_picked_or_in_a_new_one_made_when_it_is_sent()
         });
         assert!(cx.debug_bounds("worktree-picker").is_some(), "{after} keeps it open");
     };
-    // With the list in hand, naming a new worktree, and with the keyboard back on the page behind it.
+    // With the list in hand, naming a new worktree, and once the page behind it took the keyboard: the list takes it back.
     for part in ["list", "name", "page"] {
         match part {
             "name" => click(cx, "worktrees-new"),
@@ -670,9 +700,7 @@ fn a_thread_starts_in_the_worktree_picked_or_in_a_new_one_made_when_it_is_sent()
     }
     cx.simulate_keystrokes("enter");
     quiet(cx, "enter on the page");
-    let list = n.read_with(cx, |v, cx| v.places.as_ref().unwrap().read(cx).focus.clone());
-    cx.update(|window, cx| window.focus(&list, cx));
-    cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes("escape escape");
     assert!(cx.debug_bounds("worktree-picker").is_none());
     cx.simulate_input(" now");
     assert_eq!(typed(cx), "fix the save now");
@@ -719,7 +747,7 @@ fn a_thread_starts_in_the_worktree_picked_or_in_a_new_one_made_when_it_is_sent()
         assert!(note(cx).unwrap().contains(&format!("me/{bad}")));
         cx.simulate_keystrokes("escape escape");
     }
-    assert!(name(cx, "kept").starts_with("me/kept · "));
+    assert!(name(cx, "kept").starts_with("me/kept exists already · "));
     until(cx, "the branch", |cx| at(cx).1.as_deref() == Some("me/kept"));
     // Another worktree picked after all.
     click(cx, "chip-checkout");
@@ -1073,5 +1101,193 @@ fn a_draft_comes_back_with_its_new_worktree_or_its_workflow_and_branch() {
         cx.run_until_parked();
         let n = new(&view, cx);
         n.read_with(cx, |v, cx| assert_eq!((v.unsent(cx), v.starting.is_none()), (Some(was), true)));
+    }
+}
+
+/// Each state of the checkout chip's list from the click that opens it until a pick, Escape or a click beside it
+/// closes it, reached with everything it reads held back. The list has the keyboard in all of them, also once the
+/// page behind it took it: nothing typed is the message's, and nothing is sent.
+#[test]
+fn no_key_reaches_the_message_from_the_opening_of_the_list_to_its_close() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(&mut app, "/dev/null/app");
+    let tree = |name: &str| Entry {
+        key: Key { machine: String::new(), path: format!("/dev/null/{name}") },
+        name: name.into(),
+        branch: format!("{name}-work"),
+        main: false,
+        running: 0,
+        waiting: 0,
+        unreachable: false,
+        agents: vec![("codex".into(), State::Working)],
+    };
+    click(cx, "New thread");
+    let n = new(&view, cx);
+    // Read by hand from here on.
+    n.update(cx, |v, _| v.read = gpui::Task::ready(()));
+    cx.simulate_input("fix the save");
+    let list = |cx: &mut VisualTestContext| n.read_with(cx, |v, _| v.places.clone());
+    // As fast as they can come: nothing that was asked for in the background answers between two keys.
+    let press = |cx: &mut VisualTestContext, keys: &'static str| {
+        for key in keys.split(' ') {
+            let key = gpui::Keystroke::parse(key).unwrap();
+            cx.update(|window, cx| window.dispatch_keystroke(key, cx));
+        }
+    };
+    let rows = |cx: &mut VisualTestContext, names: &[&str]| n.update(cx, |v, cx| v.set_entries(names.iter().map(|n| tree(n)).collect(), cx));
+    let quiet = |cx: &mut VisualTestContext, state: &str| {
+        assert!(list(cx).is_some(), "{state}: still open");
+        n.read_with(cx, |v, _| {
+            assert_eq!(v.draft.buf.text, "fix the save", "{state}");
+            assert!(v.starting.is_none() && v.sent.is_none() && v.notice.is_none(), "{state}: nothing is sent");
+        });
+    };
+    let branches = || {
+        let names = mallee::branch::Names::default();
+        Some(Ok(mallee::branch::NewWorktreeContext { root: "/dev/null/app".into(), checkout: String::new(), names, from: vec!["main".into()], current_from: None }))
+    };
+    // What is reached, the keys that lead there from an open list, and whether its rows and the branches were read.
+    let states = [
+        ("nothing read yet", "", false, false),
+        ("searching before anything is read", "t a x", false, false),
+        ("rows listed", "down", true, false),
+        ("searching", "a", true, false),
+        ("nothing found", "q q q", true, false),
+        ("naming, no branches read", "a enter", false, false),
+        ("naming", "q q q enter", true, true),
+        ("its name being checked", "q q q enter enter", true, true),
+        ("a name refused", "q . . q enter enter", true, true),
+    ];
+    for (state, keys, listed, read) in states {
+        for stolen in [false, true] {
+            click(cx, "chip-checkout");
+            rows(cx, if listed { &["arusha", "moshi"] } else { &[] });
+            for key in keys.split(' ').filter(|k| !k.is_empty()) {
+                press(cx, key);
+                if read {
+                    list(cx).unwrap().update(cx, |p, _| p.branches_for_test(branches()));
+                }
+            }
+            if state == "a name refused" {
+                assert!(cx.debug_bounds("worktree-place").is_some());
+                until(cx, "why not", |cx| list(cx).unwrap().read_with(cx, |p, _| p.note.is_some()));
+                assert!(cx.debug_bounds("worktree-place").is_none(), "no folder, and no Enter, for a name that is refused");
+            }
+            quiet(cx, state);
+            if stolen {
+                let page = n.read_with(cx, |v, _| v.focus.clone());
+                cx.update(|window, cx| window.focus(&page, cx));
+            }
+            let before = list(cx).unwrap().read_with(cx, |p, _| p.input().buf.text.clone());
+            press(cx, "z left right home end up down backspace z shift-enter y");
+            quiet(cx, &format!("{state}, stolen: {stolen}"));
+            let after = list(cx).unwrap().read_with(cx, |p, _| p.input().buf.text.clone());
+            assert!(after != before && after.contains('y'), "{state}, stolen: {stolen}: the list has the keyboard, {after:?}");
+            // What was asked for answers late: what was typed since is not lost to it.
+            rows(cx, &["arusha", "moshi", "tax"]);
+            cx.run_until_parked();
+            quiet(cx, state);
+            press(cx, "escape");
+            if list(cx).is_some() {
+                press(cx, "escape");
+            }
+            assert!(list(cx).is_none(), "{state}: Escape closes it");
+        }
+    }
+
+    // In the smallest window it is as wide as there is room.
+    let wide = cx.update(|window, _| window.viewport_size());
+    cx.simulate_resize(gpui::size(px(640.), px(400.)));
+    click(cx, "chip-checkout");
+    let at = cx.debug_bounds("worktree-picker").unwrap();
+    assert!(at.right() <= px(640.) && at.size.width > px(300.), "{at:?}");
+    press(cx, "escape");
+    cx.simulate_resize(wide);
+
+    // The row picked by hand goes before Enter comes: Enter takes no other in its place, and the words after it are
+    // the search's.
+    let cwd = |cx: &mut VisualTestContext| n.read_with(cx, |v, _| v.cwd.clone());
+    let was = cwd(cx);
+    click(cx, "chip-checkout");
+    rows(cx, &["arusha", "moshi"]);
+    press(cx, "down");
+    rows(cx, &["arusha"]);
+    press(cx, "enter");
+    quiet(cx, "its row gone");
+    assert!(cx.debug_bounds("worktree-list").is_some(), "nothing was picked");
+    press(cx, "t a x enter");
+    quiet(cx, "its row gone, and more typed");
+    assert_eq!(cwd(cx), was);
+    press(cx, "escape escape");
+
+    // The panels that open over it by a key, and a click anywhere else, close it, and have the keyboard.
+    let focused = |cx: &mut VisualTestContext| {
+        let page = n.read_with(cx, |v, _| v.focus.clone());
+        cx.update(|window, _| page.is_focused(window))
+    };
+    for palette in [true, false] {
+        click(cx, "chip-checkout");
+        let toggle = |cx: &mut VisualTestContext| {
+            view.update_in(cx, |s, window, cx| if palette { s.toggle_palette(window, cx) } else { s.toggle_inbox(window, cx) });
+            cx.run_until_parked();
+        };
+        toggle(cx);
+        press(cx, "t a x");
+        assert!(list(cx).is_none() && !focused(cx));
+        n.read_with(cx, |v, _| assert_eq!(v.draft.buf.text, "fix the save"));
+        toggle(cx);
+        assert!(focused(cx), "the message has the keyboard again");
+    }
+    click(cx, "chip-checkout");
+    click(cx, "list-options");
+    assert!(list(cx).is_none() && !focused(cx) && view.read_with(cx, |s, _| s.list_options.is_some()));
+    press(cx, "escape");
+    click(cx, "chip-checkout");
+    view.update_in(cx, |s, window, cx| s.open_told("", window, cx));
+    assert!(list(cx).is_none() && focused(cx), "and a notification that was clicked");
+    click(cx, "chip-checkout");
+    click(cx, "chip-checkout");
+    assert!(list(cx).is_none() && focused(cx), "its own chip closes it");
+
+    // Offered for want of a thread, it gives way to one that turns up, but not with its list open.
+    n.update(cx, |v, _| (v.offered, v.draft) = (true, Input::default()));
+    click(cx, "chip-checkout");
+    view.update(cx, |s, cx| assert!(s.follow_new_thread(cx)));
+    press(cx, "t a x");
+    assert!(list(cx).is_some() && n.read_with(cx, |v, _| v.blank()));
+    press(cx, "escape");
+    view.update(cx, |s, cx| assert!(!s.follow_new_thread(cx)));
+}
+
+/// In the smallest window the chips take another line and what sends stays in it, with the lists above them; with room
+/// they are on one. A long branch is cut short.
+#[test]
+fn the_bars_chips_and_what_sends_fit_the_smallest_window() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(&mut app, "/dev/null/app");
+    click(cx, "New thread");
+    let n = new(&view, cx);
+    let all = ["chip-checkout", "chip-workflow", "chip-agent", "chip-model", "chip-effort", "new-send"];
+    let at = |cx: &mut VisualTestContext, id: &'static str| cx.debug_bounds(id).unwrap_or_else(|| panic!("missing {id}"));
+    cx.simulate_resize(gpui::size(px(1200.), px(700.)));
+    cx.run_until_parked();
+    assert!(all.iter().all(|id| at(cx, id).center().y == at(cx, "new-send").center().y));
+    cx.simulate_resize(gpui::size(px(640.), px(400.)));
+    for branch in [None, Some("a-very-long-branch-name-that-says-everything-about-the-change-and-then-more".to_owned())] {
+        n.update(cx, |v, cx| {
+            v.tree = branch;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        for id in all {
+            let b = at(cx, id);
+            assert!(b.right() <= px(640.) && b.bottom() <= px(400.), "{id}: {b:?}");
+        }
+        for (chip, list) in [("chip-checkout", "worktree-picker"), ("chip-agent", "new-menu")] {
+            click(cx, chip);
+            let (list, top) = (at(cx, list), at(cx, "chip-checkout").top());
+            assert!(list.bottom() <= top && list.top() >= px(0.) && list.right() <= px(640.), "{chip}: {list:?}, {top:?}");
+            cx.simulate_keystrokes("escape");
+        }
     }
 }
