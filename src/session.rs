@@ -174,6 +174,9 @@ pub struct InboxPreview {
     options: Vec<String>,
     notes: Vec<String>,
     own: String,
+    /// the conversation it is in, "" where not known (or from an older Mallee)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    thread: String,
 }
 
 impl InboxPreview {
@@ -182,7 +185,7 @@ impl InboxPreview {
         if screen.trim().is_empty() { return; }
         let d = detail_of(&win.agent, &screen);
         win.working = d.working;
-        let mut preview = Self { said: d.said, doing: d.doing, sign_in: d.sign_in, ..Default::default() };
+        let mut preview = Self { said: d.said, doing: d.doing, sign_in: d.sign_in, thread: mux::in_conversation(&win.pane, &win.agent), ..Default::default() };
         if let Some(a) = asks::on_pane(&win.pane, &win.agent, &screen) {
             if a.tabs.is_empty() && a.ticked.is_empty() {
                 if (1..=a.options.len()).any(|n| asks::quick_choice(&a, &win.agent, n as u64)) {
@@ -202,7 +205,7 @@ impl InboxPreview {
         let asks = self.question.map(|text| types::Asks {
             text, options: self.options, notes: self.notes, own: self.own, ..Default::default()
         });
-        Detail { said: self.said, doing: self.doing, sign_in: self.sign_in, working, asks, prompt: self.prompt, ..Default::default() }
+        Detail { said: self.said, doing: self.doing, sign_in: self.sign_in, working, asks, prompt: self.prompt, thread: self.thread, ..Default::default() }
     }
 }
 

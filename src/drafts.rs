@@ -51,6 +51,16 @@ pub fn has(scope: &Path, id: &str) -> bool {
     [id.to_string(), format!("{SENT}{id}")].iter().any(|name| scope.with_extension(name).exists())
 }
 
+/// A message known never to have gone: its draft, if there is one marked as sent, is yours again. Whether there was.
+pub fn not_sent(scope: &Path, id: &str) -> io::Result<bool> {
+    let name = format!("{SENT}{id}");
+    // you may have gone to another thread since: an id is one message's, whatever its scope
+    let Some(path) = fs::read_dir(scope.parent().expect("draft directory"))?.flatten().map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|e| *e == *name)) else { return Ok(false) };
+    claim(&path.with_extension(""), &path)?.mark(Kept::Unsent)?;
+    Ok(true)
+}
+
 const SENT: &str = "sent-";
 const CLEARED: &str = "cleared";
 
