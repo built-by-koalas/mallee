@@ -504,7 +504,7 @@ impl Server {
         };
         // (what is kept with it is no part of what is done)
         let mut what = ask.params.clone();
-        if let Some(what) = what.as_object_mut() { for k in ["draft", "seen", "done", "n"] { what.remove(k); } }
+        if let Some(what) = what.as_object_mut() { for k in ["draft", "seen", "done", "left", "n"] { what.remove(k); } }
         self.once(key, format!("{} {what}", ask.method), || self.act(ask, key))
     }
 
