@@ -4,6 +4,7 @@
 //! through mallee's plugins (pi's system prompt, an instruction of opencode's session), grok as the
 //! --rules mallee starts it with; agy, as mallee's sub, at the top of its first task.
 
+use crate::files;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -41,20 +42,26 @@ pub fn global_file() -> PathBuf {
 }
 
 pub fn read(file: &Path) -> Vec<Fact> {
-    std::fs::read_to_string(file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    kept(file).unwrap_or_default()
+}
+
+/// The facts to write back with one more or less: a file that can't be read is not taken for an empty one.
+fn kept(file: &Path) -> Result<Vec<Fact>, String> {
+    let text = files::read(file).map_err(|e| format!("mallee memory: {e}"))?;
+    if text.trim().is_empty() {
+        return Ok(vec![]);
+    }
+    serde_json::from_str(&text).map_err(|e| format!("mallee memory: {} is not as mallee writes it, and was left alone: {e}", file.display()))
 }
 
 fn write(file: &Path, facts: &[Fact]) -> Result<(), String> {
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("mallee memory: {e}"))?;
-    }
     let text = serde_json::to_string_pretty(facts).map_err(|e| e.to_string())?;
-    let tmp = file.with_extension("json.tmp");
-    std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, file)).map_err(|e| format!("mallee memory: {e}"))
+    files::write(file, &text).map_err(|e| format!("mallee memory: {e}"))
 }
 
 pub fn add(file: &Path, fact: &str, from: &str) -> Result<u32, String> {
-    let mut facts = read(file);
+    let _turn = files::turn(file)?;
+    let mut facts = kept(file)?;
     let n = facts.iter().map(|f| f.n).max().unwrap_or(0) + 1;
     facts.push(Fact { n, fact: fact.to_string(), from: from.to_string() });
     write(file, &facts)?;
@@ -62,7 +69,8 @@ pub fn add(file: &Path, fact: &str, from: &str) -> Result<u32, String> {
 }
 
 pub fn rm(file: &Path, n: u32) -> Result<Fact, String> {
-    let mut facts = read(file);
+    let _turn = files::turn(file)?;
+    let mut facts = kept(file)?;
     let i = facts.iter().position(|f| f.n == n).ok_or(format!("mallee memory: no fact {n}"))?;
     let gone = facts.remove(i);
     write(file, &facts)?;
@@ -222,5 +230,19 @@ mod tests {
         assert!(given.contains("Everywhere:\n- Rust 2024\n") && given.contains("- never push\n") && !given.contains("beside each reader"));
         assert_eq!(context(&[], &[]), "", "none: an agent is given nothing");
         std::fs::remove_file(&f).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_left_alone_and_facts_added_at_once_are_all_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("memory.json");
+        for broken in ["[{\"n\": 1, \"fact\": \"never push\"},]", "\u{feff}[]"] {
+            std::fs::write(&f, broken).unwrap();
+            assert!(add(&f, "one more", "").unwrap_err().contains("left alone") && rm(&f, 1).is_err());
+            assert_eq!(std::fs::read_to_string(&f).unwrap(), broken);
+        }
+        std::fs::remove_file(&f).unwrap();
+        std::thread::scope(|s| (0..8).for_each(|_| drop(s.spawn(|| (0..5).for_each(|_| { add(&f, "a fact", "").unwrap(); })))));
+        assert_eq!(read(&f).iter().map(|x| x.n).collect::<Vec<_>>(), (1..=40).collect::<Vec<_>>());
     }
 }
