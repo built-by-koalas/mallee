@@ -24,7 +24,7 @@ Keep the [OpenSSH restrictions](https://man.openbsd.org/sshd.8#restrict) on the 
 restrict,command="exec env \"PATH=$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\" mallee connect --koala --sessions --phone" ssh-ed25519 YOUR_PUBLIC_KEY mallee-iphone
 ```
 
-With this line the key can run only mallee: of what the phone asks for, mallee reads the project folder and refuses anything else. Through mallee the phone can still start agents and answer them, and they run commands as you. A line from before, with `restrict` alone, lets the key run any command until you replace it. Use an account with only the access your agents need. A connected app stays usable until it disconnects. After you leave the app the link closes at once, or with notifications on, when iOS ends the short time it gives. To revoke access, remove the line on the host and close any active session. **Forget connection** only clears the saved host and conversation on the phone.
+With this line the key can run only mallee: of what the phone asks for, mallee reads the project folder and refuses anything else. Through mallee the phone can still start agents and answer them, and they run commands as you. A line from before, with `restrict` alone, lets the key run any command until you replace it. Home then says so and shows how. Use an account with only the access your agents need. A connected app stays usable until it disconnects. After you leave the app the link closes at once, or with notifications on, when iOS ends the short time it gives. To revoke access, remove the line on the host and close any active session. **Forget connection** only clears the saved host and conversation on the phone.
 
 ## Threads
 

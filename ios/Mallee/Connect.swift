@@ -38,6 +38,50 @@ extension ConnectionError {
     }
 }
 
+// How to replace a line from before, with which the key can run any command.
+struct OpenKeyView: View {
+    let chat: Chat
+    @State private var copied = false
+    @State private var problem: String?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let host = chat.machine?.host ?? "the machine"
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Limit this phone’s key").sized(28, .bold).accessibilityAddTraits(.isHeader)
+                Text("The phone needs its key only for mallee, so the key should not be able to run anything else on \(host).")
+                    .sized(16).lineSpacing(3).foregroundStyle(Color.second)
+                WideButton(copied ? "Copied" : "Copy new key line", main: !copied) { Task { await copy() } }
+                if let problem { Text(problem).sized(15).foregroundStyle(Color.amber) }
+                step(1, "On \(host), open ~/.ssh/authorized_keys.")
+                step(2, "Replace the line ending in \(Identity.comment) with the one you copied.")
+                step(3, "Come back and tap Reconnect.")
+                WideButton("Reconnect", main: copied) { chat.connect(); dismiss() }
+                WideButton("Not now") { chat.openKeyLater = chat.machine?.host; dismiss() }
+            }
+            .fixedSize(horizontal: false, vertical: true).padding(24)
+        }
+        .foregroundStyle(Color.ink).presentationDetents([.large]).presentationBackground(Color.page)
+    }
+
+    private func step(_ number: Int, _ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text("\(number).").sized(16, .semibold)
+            Text(text).sized(16).lineSpacing(3)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func copy() async {
+        problem = nil
+        do {
+            UIPasteboard.general.string = try await Identity.line()
+            copied = true
+        } catch { problem = error.localizedDescription }
+    }
+}
+
 struct ConnectView: View {
     enum Page { case welcome, key, host }
     @Bindable var chat: Chat

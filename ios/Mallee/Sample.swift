@@ -23,7 +23,7 @@ extension Identity {
 #if DEBUG
 // Made-up data that follows the wire contract. It answers over the same decoder a real host goes through.
 @MainActor final class SampleHost: ChatTransport {
-    enum Kind: String { case home, trouble, old, asks, changing, first, lively, approval, many, growing }
+    enum Kind: String { case home, trouble, old, asks, changing, first, lively, approval, many, growing, openkey }
 
     static func chat(_ kind: Kind) -> Chat {
         let suite = "sample"
@@ -63,7 +63,7 @@ extension Identity {
         if machine.host == "locked.example" { throw ConnectionError.unauthorized }
         if machine.fingerprint == nil { throw ConnectionError.verify("SHA256:z53rvefBJA/Li0ZG9wFS4bmz3usohJpguqln0KQTGkM") }
         emit(kind == .old ? #"{"connect":1,"koala":1,"sessions":true}"#
-                          : #"{"connect":1,"koala":1,"sessions":true,"home":1,"host":"MacBook"}"#)
+                          : #"{"connect":1,"koala":1,"sessions":true,"only_mallee":\#(kind != .openkey),"home":1,"host":"MacBook"}"#)
         emit(#"{"event":"opened"}"#)
         emit(#"{"event":"agents","agents":\#(Self.agents)}"#)
         emit(#"{"event":"koalas","koalas":[{"target":{"pane":"%1","pid":11,"agent":"claude","conv":"k1"},"model":"opus","effort":"high","title":"Plan the release","doing":"Reading the notes","busy":false,"waiting":false,"current":false}]}"#)
