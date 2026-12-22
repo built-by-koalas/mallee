@@ -65,7 +65,7 @@ fn told(files: &[File], path: &[Stop], threads: &[Thread]) -> Value {
         let agent = crate::agents::AGENTS.iter().find(|a| **a == t.sender);
         let mut severity = t.severity.clone();
         if let Some(first) = severity.get_mut(..1) { first.make_ascii_uppercase(); }
-        json!({"id": t.id, "by": t.sender, "agent": agent, "severity": severity, "line": t.line,
+        json!({"id": t.id, "by": t.sender, "agent": agent, "severity": severity, "line": t.line, "fixable": t.fixable,
             "text": t.posts.first().map_or(t.first.as_str(), |p| p.body.as_str()),
             // one that lost its line is still open; one that will not be fixed is settled
             "state": match t.state.as_str() { "addressed" => "addressed", "resolved" | "wontfix" => "resolved", _ => "open" }})
@@ -159,7 +159,8 @@ pub(crate) fn sample() -> Value {
     ];
     let path = [Stop { file: "src/store.rs".into(), line: 4, side: "new".into(), part: "Keep each run".into(), why: "A failed write is told now.".into(), ..Default::default() }];
     let t = |id: &str, state: &str, line, text: &str| Thread { id: id.into(), file: "src/store.rs".into(), line, side: "new".into(), state: state.into(), kind: "issue".into(), severity: "major".into(), first: text.into(), sender: "codex".into(), ..Default::default() };
-    told(&files, &path, &[t("t1", "open", 20, "Sync the folder as well."), t("t2", "addressed", 4, "Say which file failed.")])
+    told(&files, &path, &[Thread { fixable: true, ..t("t1", "open", 20, "Sync the folder as well.") }, t("t2", "addressed", 4, "Say which file failed."),
+        Thread { kind: "note".into(), severity: String::new(), ..t("t3", "open", 4, "The caller logs it already.") }])
 }
 
 #[cfg(test)]

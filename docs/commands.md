@@ -86,7 +86,7 @@ When `state.review` is true the open thread has changes to read, its own edits o
 
 - Send `{"id":10,"method":"review","params":{"thread":"…"}}` for the checkout’s changes: `added`, `removed`, `files` and `stops`, in reading order. The stops are the review’s path, else one drafted from it. Without a review each changed file is a stop. Each has a `title`, `why`, `file`, counts, `rows` (`kind` is `same`, `add`, `del` or `skip`, `old` and `new` are line numbers) and `findings`. A `skip` row stands for lines not sent, its `text` says which. `cut` means more rows were left out than that: a stop holds 400 at most, all of them 3,000, and a file over 4 MB none.
 - A finding has an `id`, who it is `by`, that `agent` when known, `severity`, `text`, `line` and `state`: `open`, `addressed` or `resolved`.
-- Send `{"id":11,"method":"fix","params":{"thread":"…","findings":["…"],"text":"…"}}` to have the thread’s agent fix open issues and suggestions. `text` is optional and is added to the task. It is sent as `say` is, `steer` included. If one of them was settled since, the answer is `"code":"changed"` and nothing is sent.
+- Send `{"id":11,"method":"fix","params":{"thread":"…","findings":["…"],"text":"…"}}` to have the thread’s agent fix open issues and suggestions. `text` is optional and is added to the task. It is sent as `say` is, `steer` included. Send only findings whose `fixable` is true: an open issue or suggestion on a file. Any other, such as a note, is refused and nothing is sent. If one of them was settled since, the answer is `"code":"changed"` and nothing is sent.
 - For a thread whose agent runs on another machine from a pane here, both answer `"code":"unsupported"`: open it on that machine.
 
 To start a thread:
