@@ -603,6 +603,42 @@ fn two_threads(lab: &Lab, first: impl FnOnce()) -> PathBuf {
     host
 }
 
+/// The agent of "fix it" is killed, and the mallee that has it in hand says so.
+fn agent_ends(lab: &Lab) {
+    let pid = lab.tmux(&lab.root.join("agents"), &["list-panes", "-a", "-f", "#{m:*0001,#{@mallee_conv}}", "-F", "#{pane_pid}"]);
+    assert!(Command::new("kill").arg(pid.trim()).status().unwrap().success(), "{pid}");
+    lab.sees("claude ended");
+}
+
+/// The terminal closed after the agent ended: the next mallee has the thread at once, and starts one agent for it.
+#[test]
+fn a_thread_whose_agent_ended_comes_to_the_next_mallee_at_once() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    let host = lab.open("claude --here --say 'fix it'");
+    lab.sees("All done here.");
+    lab.settles("");
+    agent_ends(&lab);
+    lab.close();
+    lab.open(TAKE_UP);
+    lab.ends(&host);
+    until("its agent", || (lab.agents().len() == 1).then_some(()));
+    lab.sees("All done here.");
+}
+
+/// Its agent ended and another thread picked, in a terminal that stays: the first is anyone's.
+#[test]
+fn a_thread_left_after_its_agent_ended_is_no_longer_that_terminals() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    let host = two_threads(&lab, || agent_ends(&lab));
+    lab.tmux(&lab.terminal(), &["new-window", "env", "-u", "TMUX", "-u", "TMUX_PANE", "/bin/sh"]);
+    lab.open(TAKE_UP);
+    until("its agent", || { LAST.set(lab.screen()); (lab.agents().len() == 2).then_some(()) });
+    lab.sees("All done here.");
+    assert!(lab.hosts().contains(&host), "the first mallee ended");
+}
+
 /// Which mallee follows each agent.
 fn owners(lab: &Lab) -> String {
     lab.tmux(&lab.root.join("agents"), &["list-panes", "-a", "-f", "#{==:#{@mallee_agent},claude}", "-F", "#{@mallee_follower}"])
@@ -863,6 +899,32 @@ fn of_two_mallees_that_ask_at_once_one_has_the_thread_and_the_other_says_so() {
     });
     lab.ends(&host);
     assert_eq!(lab.agents(), agents);
+    for t in &two { lab.tmux(t, &["kill-server"]); }
+}
+
+/// No agent runs in the thread: the two would each start one on its conversation.
+#[test]
+fn of_two_mallees_that_go_on_with_an_ended_thread_one_starts_its_agent() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    let host = lab.open("claude --here --say 'fix it'");
+    lab.sees("All done here.");
+    lab.settles("");
+    agent_ends(&lab);
+    lab.keys(&["/quit", "Enter"]);
+    lab.ends(&host);
+    lab.close();
+    let two = [lab.root.join("one"), lab.root.join("two")];
+    std::thread::scope(|s| for t in &two {
+        let lab = &lab;
+        s.spawn(move || lab.tmux(t, &["new-session", "-d", "-x", "120", "-y", "34", &format!("env -u TMUX -u TMUX_PANE {} {TAKE_UP}; sleep 60", env!("CARGO_BIN_EXE_mallee"))]));
+    });
+    until("one with it, one refused", || {
+        let all: Vec<_> = two.iter().map(|t| lab.tmux(t, &["capture-pane", "-p"])).collect();
+        LAST.set(all.join("\n"));
+        (all.iter().filter(|s| s.contains("All done here.")).count() == 1 && all.iter().filter(|s| s.contains("↵ closes this")).count() == 1).then_some(())
+    });
+    assert_eq!(lab.agents().len(), 1);
     for t in &two { lab.tmux(t, &["kill-server"]); }
 }
 

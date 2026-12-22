@@ -586,6 +586,13 @@ pub fn tagged(pane: &str, k: &str) -> String {
     under().labelled(pane, &key(k))
 }
 
+/// Whether this pane's agent is a sub of the one in `main`, or a sub of its sub.
+pub fn is_sub_of(pane: &str, main: &str) -> bool {
+    // (tmux takes no name for the pane it is asked from)
+    let parent = |p: &String| Some(p).filter(|p| !p.is_empty()).map(|p| tagged(p, "parent"));
+    std::iter::successors(Some(pane.to_string()), parent).skip(1).take(8).any(|p| p == main)
+}
+
 /// The conversation its agent is in, as its terminal's labels say, "" while they do not. An opencode's hooks alone say it:
 /// one remembered from before may be another by now.
 pub fn in_conversation(pane: &str, agent: &str) -> String {
@@ -597,20 +604,47 @@ pub fn in_conversation(pane: &str, agent: &str) -> String {
 /// one mallee last saw there (`conv`) says nothing of it, for /new leaves that; where none is said, none is known.
 pub(crate) fn says_itself(agent: &str) -> bool { agent == "opencode" }
 
-/// The turn to start an agent that says its own conversation, until dropped: held till its pane is there, whoever
-/// asks next sees it. None for the others.
+/// The turn to start an agent, until dropped: held till its pane is there and says its conversation, whoever asks next
+/// sees it.
+/// Not waited for long: threads are opened on the screen's thread.
+pub(crate) fn start_turn() -> Result<std::fs::File, String> {
+    // (the lock files::turn takes for that folder, as a mallee before this does)
+    let lock = crate::config_file("locks").join(".mallee.lock");
+    let failed = |e: std::io::Error| format!("{}: {e}", lock.display());
+    std::fs::create_dir_all(crate::config_file("locks")).map_err(failed)?;
+    let file = std::fs::File::options().write(true).create(true).truncate(false).open(&lock).map_err(failed)?;
+    let began = std::time::Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::Error(e)) => return Err(failed(e)),
+            Err(std::fs::TryLockError::WouldBlock) if began.elapsed().as_secs() >= 3 => return Err("Another Mallee is starting an agent · try again".into()),
+            Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
+    }
+}
+
+/// The turn for a new conversation: only where the agent alone will say which it is.
 pub(crate) fn starts(agent: &str) -> Result<Option<std::fs::File>, String> {
-    says_itself(agent).then(|| crate::files::turn(&crate::config_file("locks/start"))).transpose()
+    says_itself(agent).then(start_turn).transpose()
 }
 
 /// `can_resume` of the panes there are now, but for those that are closed for it, and the turn to start it: to be
-/// held until `open` has returned, so that of two who ask at once one starts it.
-pub fn resuming(agent: &str, id: &str, cwd: &str, closed: impl Fn(&Pane) -> bool) -> Result<Option<std::fs::File>, String> {
-    let Some(turn) = starts(agent)? else { return Ok(None) };
+/// held until `open` has returned and its pane is tagged with it (`conv`), so that of two who ask at once one starts it.
+pub fn resuming(agent: &str, id: &str, cwd: &str, closed: impl Fn(&Pane) -> bool) -> Result<std::fs::File, String> {
+    let turn = start_turn()?;
+    unopened(agent, id, cwd, closed)?;
+    Ok(turn)
+}
+
+/// The look of `resuming`, for one that has the turn.
+pub(crate) fn unopened(agent: &str, id: &str, cwd: &str, closed: impl Fn(&Pane) -> bool) -> Result<(), String> {
     let mut now = try_all_panes()?;
     now.retain(|p| !closed(p));
     can_resume(agent, id, cwd, &now)?;
-    Ok(Some(turn))
+    let has = |p: &Pane| p.agent == agent && p.conversation() == id && p.in_directory(cwd) && p.alive.unwrap_or_else(|| alive(&p.id));
+    if now.iter().any(has) { return Err(format!("Another {agent} has this conversation open. Nothing was sent. Send again.")); }
+    Ok(())
 }
 
 /// The conversation mallee last saw a terminal's agent in, "" for one that says its own.
@@ -686,10 +720,33 @@ pub fn say_in(pane: &str, agent: &str, conversation: &str, text: &str) -> Result
     say_to_locked(&owner, text)
 }
 
+/// How many seconds an agent has to come up (`session::ready`).
+const STARTING: i64 = 30;
+
+/// Says that whoever opened this pane still waits for its agent to take words. Taken off (`untag`) once it does.
+pub(crate) fn starts_up(pane: &str) { tag(pane, "starting", &crate::session::now().to_string()) }
+
+/// Whether its agent is still starting: what is typed now it may drop, or take for something else. One left behind by a
+/// mallee that was killed counts for no longer than an agent has.
+pub(crate) fn starting(pane: &str) -> bool {
+    tagged(pane, "starting").parse::<i64>().is_ok_and(|at| (0..STARTING).contains(&(crate::session::now() - at)))
+}
+
+/// Before words are typed, never on a screen's thread: waits while the agent starts, or until they are called `off`.
+/// Refused where it never said it was up.
+pub(crate) fn wait_started(pane: &str, off: impl Fn() -> bool) -> Result<(), String> {
+    if !starting(pane) { return Ok(()); }
+    while !off() && starting(pane) { std::thread::sleep(std::time::Duration::from_millis(100)); }
+    if tagged(pane, "starting").is_empty() { Ok(()) } else { Err(STILL_STARTING.into()) }
+}
+
+pub(crate) const STILL_STARTING: &str = "The agent is still starting. Nothing was sent. Send again.";
+
 /// Desktop input already runs off the UI thread. Wait through a phone paste
 /// instead of dropping a queued message or sub report on lock contention.
 fn input_lock(pane: &str, agent: &str) -> Result<std::fs::File, String> {
     reach(pane)?;
+    wait_started(pane, || false)?;
     let file = pane_file(pane, "input")?;
     if let Err(e) = file.try_lock() {
         if let std::fs::TryLockError::Error(e) = e { return Err(e.to_string()); }

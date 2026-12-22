@@ -3388,10 +3388,11 @@ impl App {
             else { Ok(()) })
     }
 
-    /// Another mallee asks for this agent, and no terminal shows this one. The one in hand: this mallee ends for
-    /// it. One it left for another thread: only that is given up, once nothing here is meant for it.
+    /// Another mallee asks for this agent, and no terminal shows this one. The one in hand, though it ended, or one
+    /// whose sub is in hand: this mallee ends for it, as its subs go with it. One it left for another thread: only that is given up, once nothing here is meant for it.
     fn asked_for(&mut self, pane: &str) {
-        if pane == self.session.pane() {
+        let mine = self.session.in_hand();
+        if pane == mine || mux::is_sub_of(&mine, pane) {
             match self.lets_go() {
                 Some(Ok(())) => {
                     let Some(socket) = self.host_socket.clone() else { return };
@@ -3691,6 +3692,8 @@ impl App {
             return;
         }
         if self.outgoing.is_some() && self.session.pending.is_some() {
+            // not typed yet: it comes back in a moment, and only then can be sent again
+            if self.session.call_off() { return; }
             self.return_draft();
             self.session.note = if self.session.withdraw_prompt() {
                 "Draft recovered · send cancelled"
