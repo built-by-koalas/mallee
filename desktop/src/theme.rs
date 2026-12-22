@@ -28,8 +28,8 @@ pub struct Theme {
 
 impl Global for Theme {}
 
-/// The font gpui names its system font on Linux, a file for each weight. Fedora's Adwaita Sans and Ubuntu's own
-/// font since 24.04 are one variable file, whose bold gpui does not draw.
+/// The font gpui names its system font on Linux, a file for each weight. Without it gpui falls back to a font of the
+/// system's, always at its regular weight, and it draws a variable font (Fedora's, Ubuntu's since 24.04) regular too.
 #[cfg(target_os = "linux")]
 pub(crate) fn add_fonts(cx: &gpui::App) {
     macro_rules! plex {
