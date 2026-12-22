@@ -13,6 +13,7 @@ use mallee::plan::{Reply, Said};
 use mallee::transcript::dropped_image;
 mod grid;
 mod hosted;
+mod in_hand;
 mod keys;
 mod nav;
 mod popups;
@@ -751,6 +752,8 @@ struct App {
     asking: Option<String>,
     /// this one ends as another asked for its thread
     let_go: bool,
+    /// the thread in hand and its tabs, as last written (in_hand.rs)
+    kept_in_hand: Option<in_hand::Thread>,
     pub archived: Vec<String>,
     pub show_archived: bool,
     /// the machines mallee reaches (mallee-machines' list), read as ⌃K opens
@@ -957,6 +960,7 @@ impl App {
             pinned: mallee::kept::ids("pinned"),
             asking: None,
             let_go: false,
+            kept_in_hand: None,
             archived: mallee::kept::ids("archived"),
             show_archived: false,
             reach: vec![],
@@ -6384,14 +6388,21 @@ fn run() -> Result<(), String> {
         None
     };
     let mut terminal = ratatui::init();
-    let open = mallee::Open { agent: args.agent.clone(), model: args.model.clone(), effort: args.effort.clone(), new: args.new || args.thread.is_some() };
+    let mut open = mallee::Open { agent: args.agent.clone(), model: args.model.clone(), effort: args.effort.clone(), new: args.new || args.thread.is_some() };
     let project = opened_in.clone();
-    let opening = thread::spawn(move || mallee::Session::open_in_project(open, project));
+    // `mallee claude`, no more said: its thread last in hand here
+    let again = args.agent.clone().filter(|_| !open.new && !args.dash && args.say.is_none() && args.model.is_none() && args.effort.is_none()
+        && std::env::var_os("MALLEE_JOIN").is_none());
+    let opening = thread::spawn(move || {
+        let last = again.map_or(Ok(None), |a| in_hand::last(&a));
+        open.new |= matches!(last, Ok(Some(_)));
+        mallee::Session::open_in_project(open, project).map(|s| (s, last))
+    });
     while !opening.is_finished() {
         let _ = terminal.draw(|f| view::loading_screen(f, "opening"));
         thread::sleep(Duration::from_millis(40));
     }
-    let opened = match opening.join().unwrap_or_else(|_| Err("mallee: opening it failed".into())) {
+    let (opened, last) = match opening.join().unwrap_or_else(|_| Err("mallee: opening it failed".into())) {
         Ok(s) => s,
         Err(e) => {
             ratatui::restore();
@@ -6490,19 +6501,27 @@ fn run() -> Result<(), String> {
         let roots = [app.session.root.to_string_lossy().into_owned()];
         match readers::find(args.agent.as_deref(), &roots, id) {
             Some(c) => {
-                let here = mux::panes(&c.cwd);
-                let h = head(c, &here);
                 // never an empty chat that takes the words meant for it
-                if let Err(e) = mux::ask_free(&h.pane) {
-                    ratatui::restore();
-                    return Err(format!("mallee: {e}"));
+                match in_hand::free(c) {
+                    Ok(h) => app.session.take_up(h, false),
+                    Err(e) => {
+                        ratatui::restore();
+                        // its own tmux would close over the reason
+                        if app.host_socket.is_some() {
+                            eprintln!("mallee: {e}\n\n↵ closes this");
+                            let _ = std::io::stdin().read_line(&mut String::new());
+                        }
+                        return Err(format!("mallee: {e}"));
+                    }
                 }
-                app.session.take_up(ConversationHead { pane: String::new(), ..h }, false);
             }
             None => app.session.note = "That thread is no longer in this checkout".into(),
         }
+    } else if let Ok(Some(h)) = last {
+        app.session.take_up(h, false);
     } else if !args.dash && args.agent.is_some() {
         app.session.warm_up();
+        if let Err(why) = last { app.session.note = format!("{why} · a new thread here"); }
     }
     // a first task: said as you would say it, which starts the agent with it
     if (args.thread.is_none() || app.session.starting.is_some() || app.session.conv.is_some())
@@ -6544,8 +6563,9 @@ fn run() -> Result<(), String> {
     if let Some(Warm::Ready(.., pane)) = app.session.warm.take() {
         mux::close(&pane);
     }
-    // those of a thread let go of are the next mallee's
-    if !app.let_go { app.close_shells(); }
+    app.keep_in_hand();
+    if app.let_go { app.leave_shells(); }
+    app.close_shells();
     // tmux's client let go of as a client asks (one lost as mallee ends crashes the server of tmux 3.4 to 3.7b)
     mallee_mux::tmux::let_go();
     for l in &app.session.said_at_end {
@@ -6752,6 +6772,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             }
         }
         app.sync_review_tab();
+        app.keep_in_hand();
         if let Some((at, opening)) = app.review_slide
             && at.elapsed() >= view::SLIDE
         {

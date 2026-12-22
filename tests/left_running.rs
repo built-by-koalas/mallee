@@ -191,6 +191,75 @@ fn a_host_with_nothing_to_lose_ends_and_its_agent_and_draft_stay() {
     lab.sees("half a thought");
 }
 
+/// A thread with a file and a shell open, the file in front, and a command said in the shell.
+fn with_tabs(lab: &Lab) -> String {
+    std::fs::write(lab.root.join("shop/peas.txt"), "sow them in rows\n").unwrap();
+    lab.open("claude --here --say 'fix it'");
+    lab.sees("All done here.");
+    lab.settles("");
+    lab.keys(&["C-q", "C"]);
+    let agents = lab.root.join("agents");
+    let shell = until("a shell", || lab.tmux(&agents, &["list-panes", "-a", "-F", "#{session_name}"]).lines().find(|s| s.starts_with("mallee-shell-")).map(String::from));
+    lab.tmux(&agents, &["send-keys", "-t", &shell, "echo said-$((40+2))", "Enter"]);
+    lab.sees("said-42");
+    lab.keys(&["C-q", "g"]);
+    lab.sees("sow them in rows");
+    lab.keys(&["Enter"]);
+    lab.settles("");
+    shell
+}
+
+#[test]
+fn claude_opens_its_last_thread_with_its_tabs_after_a_kill() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    let shell = with_tabs(&lab);
+    let agents = lab.agents();
+    for h in lab.hosts() { lab.tmux(&h, &["kill-server"]); }
+    lab.close();
+    lab.open("claude");
+    // the file in front, the shell as it was left behind
+    lab.sees("sow them in rows");
+    lab.sees("shell");
+    lab.keys(&["C-q", "p"]);
+    lab.settles("");
+    if !lab.screen().contains("said-42") { lab.keys(&["C-q", "p"]); }
+    lab.sees("said-42");
+    lab.keys(&["C-q", "p"]);
+    assert_eq!(lab.agents(), agents, "another agent was started");
+    let shells = lab.tmux(&lab.root.join("agents"), &["list-sessions", "-F", "#{session_name}"]);
+    assert_eq!(shells.lines().filter(|s| s.starts_with("mallee-shell-")).collect::<Vec<_>>(), [shell]);
+}
+
+#[test]
+fn claude_opens_its_last_thread_with_its_tabs_after_the_computer_restarts() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    with_tabs(&lab);
+    for h in lab.hosts().iter().chain([&lab.root.join("agents")]) { lab.tmux(h, &["kill-server"]); }
+    lab.close();
+    lab.open("claude");
+    lab.sees("sow them in rows");
+    // a new shell in the old one's tab
+    lab.keys(&["C-q", "p"]);
+    lab.sees("this computer");
+    assert!(!lab.screen().contains("said-42"));
+}
+
+#[test]
+fn a_shell_open_as_its_terminal_was_closed_goes_on_in_the_next_mallee() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    let shell = with_tabs(&lab);
+    let host = lab.hosts().remove(0);
+    lab.close();
+    lab.open(TAKE_UP);
+    lab.sees("sow them in rows");
+    lab.ends(&host);
+    let shells = lab.tmux(&lab.root.join("agents"), &["list-sessions", "-F", "#{session_name}"]);
+    assert_eq!(shells.lines().filter(|s| s.starts_with("mallee-shell-")).collect::<Vec<_>>(), [shell]);
+}
+
 const TAKE_UP: &str = "claude --here --thread a1b2c3d4-0000-4000-8000-000000000001";
 
 #[test]

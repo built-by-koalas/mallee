@@ -115,7 +115,8 @@ impl Pane {
     }
 }
 
-fn followed_elsewhere(pid: &str) -> bool {
+/// Another mallee, by its process id, still runs.
+pub fn followed_elsewhere(pid: &str) -> bool {
     !pid.is_empty() && pid != std::process::id().to_string() && std::process::Command::new("kill").args(["-0", pid]).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
 }
 

@@ -132,9 +132,15 @@ impl App {
         (machine, dir)
     }
 
+    /// The tmux session of this thread's n-th terminal.
+    pub(super) fn shell(&self, n: u32) -> String {
+        let row = &self.tabs.strip;
+        row.shells.get(&n).cloned().unwrap_or_else(|| shell_session(self.checkout(), row.id, n))
+    }
+
     /// The tab's shell running, started where the thread works if it is not: its session.
     pub(super) fn ensure_shell(&mut self, n: u32) -> Result<String, String> {
-        let session = shell_session(self.checkout(), self.tabs.strip.id, n);
+        let session = self.shell(n);
         if tmux::run(&["has-session", "-t", &format!("={session}")]).is_ok() { return Ok(session); }
         let (machine, dir) = self.place();
         let mut args: Vec<String> = ["new-session", "-d", "-s", &session, "-x", "140", "-y", "40"].map(String::from).into();
@@ -159,9 +165,10 @@ impl App {
 
     /// The tab's shell ended, and only its own.
     pub(super) fn close_shell(&mut self, n: u32) {
-        let session = shell_session(self.checkout(), self.tabs.strip.id, n);
+        let session = self.shell(n);
         let _ = tmux::run(&["kill-session", "-t", &format!("={session}")]);
         self.tabs.shells.retain(|s| *s != session);
+        self.tabs.strip.shells.remove(&n);
     }
 
     /// As mallee quits: the shells it started, every thread's, and no one else's session.
@@ -314,7 +321,7 @@ impl App {
         let mut hits = vec![];
         let lines: Vec<String> = match tab {
             Tab::Terminal(n) => {
-                let session = shell_session(self.checkout(), self.tabs.strip.id, *n);
+                let session = self.shell(*n);
                 head.push(Span::styled(if *n == 1 { "shell".into() } else { format!("shell {n}") }, view::HOME_TEXT));
                 let target = format!("={session}:");
                 // its machine and folder first, one line, then its screen
