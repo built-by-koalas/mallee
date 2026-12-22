@@ -318,7 +318,7 @@ export interface Calls {
    *  window has the thread, or one to unqueue is gone, or `maybe` and not `anyway`.
    *  `left`: only in the last save of a window that closes: the words of each say, queue or start that has no answer yet, in
    *  their order. Those that didn't arrive are put before `text`, and never go: a later `kept` has their keys as `never`,
-   *  and their words in `draft` */
+   *  and their words in `draft`. Not a `say` with `queued`, whose words still wait, nor one whose `done` names the same words */
   draft: { params: { thread: ThreadId | "new"; text: string; left?: { key: string; text: string }[]; done?: string[]; unqueue?: string[]; anyway?: true; n?: number }; result: true };
   /** 3. One more at the end, for the agent that runs now: for another, or after `mallee web` was started again, it is held.
    *  Its `key` is its id. `draft`: what is left in the box, in the same write; `n` as in `say` */

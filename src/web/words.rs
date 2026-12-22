@@ -14,7 +14,7 @@ pub(super) struct Words {
     /// the names threads have now, by those they had. Held while a thread's words are written: none under one just gone
     pub names: Mutex<HashMap<String, String>>,
     /// the last number of each window's stream in each thread, for as long as this runs: what hung on its way can come
-    /// after its window, and what goes to two threads in any order
+    /// after its window, and what goes to two threads in any order. A page of an earlier start hasn't this one's key
     pub counts: Mutex<HashMap<(String, String), u64>>,
 }
 
@@ -630,6 +630,8 @@ mod tests {
         let start = |page: &Page| page.ask("a", "say", "start-one", json!({"text": "Plan the shop", "n": 2}));
         page.ask("a", "draft", "", json!({"text": "Plan the shop", "n": 1})).unwrap();
         assert_eq!(start(&page), Ok(GO));
+        // what hung on its way stays out. (Not over a start of mallee: that has another key, and takes nothing of an older page's)
+        assert_eq!(page.ask("a", "draft", "", json!({"text": "Plan the sh", "n": 1})).unwrap_err()["code"], "changed");
         // loaded again while it starts, or looked at from a browser that knows of nothing; and mallee started again as well
         let one = json!({"key": "start-one", "text": "Plan the shop", "seen": 0});
         for mine in [json!(["start-one"]), Value::Null] {
@@ -643,10 +645,9 @@ mod tests {
         page.words.heard("new", "start-one", &json!({"error": "It did not start.", "code": "not_started"}), true).unwrap();
         assert_eq!(page.kept("sent")[0]["failed"], "It did not start.");
         assert_eq!((start(&page), page.kept("sent")), (Ok(GO), json!([one])));
-        // what another window writes for its own new thread stays, and what hung on its way stays out
+        // what another window writes for its own new thread stays
         page.ask("c", "draft", "", json!({"text": "Another"})).unwrap();
         page.words.began("claude:c3", "start-one", "Plan the shop").unwrap();
-        assert_eq!(page.ask("a", "draft", "", json!({"text": "Plan the sh", "n": 1})).unwrap_err()["code"], "changed");
         assert_eq!((page.kept("draft"), page.kept("sent")), (json!("Another"), json!([])));
         let sent = |page: &Page| page.words.asked("kept", &json!({"thread": "claude:c3"}), "", "", ANY).unwrap().unwrap()["sent"].clone();
         assert_eq!(sent(&page), json!([one]));
