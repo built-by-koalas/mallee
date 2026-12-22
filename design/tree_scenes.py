@@ -1,6 +1,6 @@
 """Screenshots of the folder tree in a 100-file review in deep folders, at 160x48, 100x30 and 80x24.
 
-  python3 design/scenes_tree.py target/debug/mallee
+  python3 design/tree_scenes.py target/debug/mallee
 
 Captures for each size:
   - tree-alone-<COLSxROWS>: the review alone in a tab
