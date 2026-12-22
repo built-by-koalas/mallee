@@ -3,7 +3,7 @@ use super::ui::{ATTACK, controls, local};
 use super::*;
 use mallee::relay::client::Session;
 use mallee::relay::ui::{
-    AgentState, EXCERPT_CHARS, EXCERPT_LINES, Handoff, LiveSubscription, LiveUpdate, PublishOutcome, Render, Route,
+    AgentState, Calls, EXCERPT_CHARS, EXCERPT_LINES, Handoff, LiveSubscription, LiveUpdate, PublishOutcome, Render, Route,
     remotes, watch_thread, watch_thread_over,
 };
 use std::sync::Arc;
@@ -96,6 +96,30 @@ fn send(c: &Client, s: &Server, body: &[u8]) -> i64 {
 }
 fn unshare(s: &Server) {
     s.ada.changed(s.path(), "lab", json!({"action":"thread_unshare","thread":"l","kind":"account","target":"bo"}));
+}
+
+#[test]
+fn ending_the_calls_of_some_work_kills_its_relay_process_and_starts_no_other() {
+    let s = Server::new();
+    // It connects and never says a word.
+    let silent = scripted(&s, "exec sleep 20");
+    let calls = Arc::new(Calls::default());
+    let own = calls.clone();
+    let (session, root) = (again(&s, "ada", &s.ada), s.ada.root().to_owned());
+    let work = std::thread::spawn(move || {
+        own.within(|| [(); 2].map(|()| session.org_over(&root, "lab", &silent).unwrap_err()))
+    });
+    let end = Instant::now() + Duration::from_secs(20);
+    while started(&s).is_empty() {
+        assert!(Instant::now() < end, "it never started");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let asked = Instant::now();
+    calls.end();
+    work.join().unwrap();
+    assert!(asked.elapsed() < Duration::from_secs(10), "{:?}", asked.elapsed());
+    assert_eq!(started(&s).len(), 1);
+    assert_reaped(&s);
 }
 
 #[test]

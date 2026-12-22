@@ -70,15 +70,41 @@ fn a_member_sees_their_own_devices_and_an_admin_sees_everyones_with_groups_gathe
     let told: Vec<_> = log.iter().take(3).map(|r| (r.actor.as_str(), r.what.as_str())).collect();
     assert_eq!(told, [("ada", "added bo to #core"), ("ada", "added ada to #core"), ("ada", "created #mac")]);
     assert!(bo.session.org_audit_over(bo.root(), "lab", &route(&s)).is_err());
-    // An admin's list names a member's device. A member falls back to a short ID, never to a guess.
+    // Without a name it is a short ID, never a guess.
     let (ada_id, bo_id) = (me(&s.ada).account, me(&bo).account);
-    let names = Names::new(Some(&me(&s.ada)), &[all]);
-    assert_eq!(names.who(&bo_id, &bo.fingerprint()), "bo");
-    let names = Names::new(Some(&me(&bo)), std::slice::from_ref(&own));
-    assert_eq!(names.who(&bo_id, "any device"), "bo");
-    assert_eq!(names.who(&ada_id, &s.ada.fingerprint()), format!("account {}…", &ada_id[..4]));
-    let names = names.with(bo.session.thread_names_over(bo.root(), "lab/l", &route(&s)).unwrap());
-    assert_eq!(names.who(&ada_id, &s.ada.fingerprint()), "ada");
+    let mut names = Names::new(&me(&bo));
+    assert_eq!((names.who(&bo_id), names.who(&ada_id)), ("bo".into(), format!("account {}…", &ada_id[..4])));
+    names.learn(bo.session.thread_names_over(bo.root(), "lab/l", &route(&s)).unwrap());
+    assert_eq!((names.who(&bo_id), names.who(&ada_id)), ("bo".into(), "ada".into()));
+}
+
+#[test]
+fn two_accounts_with_one_name_never_read_as_one() {
+    let s = Server::new();
+    let ada = me(&s.ada);
+    let mut names = Names::new(&ada);
+    let learn = |names: &mut Names, id: &str, name: &str| names.learn([(id.to_owned(), name.to_owned())]);
+    learn(&mut names, "b2aa", "bo");
+    assert_eq!(names.who("b2aa"), "bo");
+    // The relay picks the IDs too, here alike for as long as it can.
+    let (one, two) = (format!("{}1", "c".repeat(31)), format!("{}2", "c".repeat(31)));
+    learn(&mut names, &one, "cy");
+    learn(&mut names, &two, "cy");
+    assert_eq!((names.who(&one), names.who(&two)), (format!("cy ({one}…)"), format!("cy ({two}…)")));
+    // Nor as the person, whatever the relay calls them.
+    learn(&mut names, "d3dddd", "ada");
+    learn(&mut names, &ada.account, "mallory");
+    learn(&mut names, "e4eeee", "you");
+    assert_eq!(names.who("d3dddd"), "ada (d3dd…)");
+    assert_eq!(names.who(&ada.account), format!("ada ({}…)", &ada.account[..4]));
+    assert_eq!(names.who("e4eeee"), "you (e4ee…)");
+    // Two without a name are two as well, and one met again keeps the name it had.
+    let (three, four) = ("f5f5f5f5a", "f5f5f5f5b");
+    learn(&mut names, three, "");
+    learn(&mut names, four, "");
+    learn(&mut names, "b2aa", "");
+    assert_ne!(names.who(three), names.who(four));
+    assert_eq!(names.who("b2aa"), "bo");
 }
 
 #[test]
@@ -104,13 +130,17 @@ fn nothing_a_hostile_relay_says_reaches_a_screen_raw() {
     let org = ada.org_over(root, "lab", &route(&s)).unwrap();
     let people = ada.thread_people_over(root, "lab/l", &route(&s)).unwrap();
     let audit = ada.org_audit_over(root, "lab", &route(&s)).unwrap();
-    assert!(org.members.iter().any(|m| m.name.starts_with("bo")) && people.invited[0].device.account.starts_with("cy"));
+    // Beside the app's own words only a plain name will do.
     let names = org.members.iter().map(|m| &m.name).chain(org.devices.iter().map(|d| &d.name));
-    let names = names.chain(org.groups.iter().flat_map(|g| &g.members)).chain([&people.invited[0].device.account]);
-    for said in names.chain(audit.iter().map(|a| &a.actor)) {
+    assert_eq!(names.collect::<Vec<_>>(), ["ada", "ada"]);
+    assert!(org.groups.iter().all(|g| g.members.is_empty()));
+    // The invited device still shows, by its fingerprint.
+    let invited = &people.invited[0];
+    assert_eq!((&*invited.name, &*invited.device.account, &invited.device.fingerprint), ("", "", &cy.fingerprint()));
+    assert!(audit.iter().any(|a| a.actor == "someone without a proper name"));
+    for said in audit.iter().flat_map(|a| [&a.actor, &a.what]) {
         assert!(!controls(said) && !said.contains('\n'), "{said:?}");
     }
-    // Beside the app's own words only a plain name will do.
     let known = ada.thread_names_over(root, "lab/l", &route(&s)).unwrap();
     assert_eq!(known.into_values().collect::<Vec<_>>(), ["ada"]);
     // An answer that makes no sense is told in our words, not in its own.

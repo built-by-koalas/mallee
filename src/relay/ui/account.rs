@@ -256,6 +256,13 @@ pub struct AuditRow {
 }
 
 fn told(change: &Action) -> String {
+    let said = serde_json::to_value(change).unwrap_or_default();
+    let named = |key| said.get(key).and_then(|v| v.as_str()).is_none_or(auth::name_ok);
+    if !["account", "group", "thread"].into_iter().all(named)
+        || matches!(change, Action::ThreadShare { target, .. } | Action::ThreadUnshare { target, .. } if !auth::name_ok(target))
+    {
+        return "made a change to something without a proper name".into();
+    }
     let kind = |k: &Target| if *k == Target::Group { "#" } else { "" };
     let said = match change {
         Action::Create {} => "created the organization".into(),
@@ -299,7 +306,10 @@ pub struct ThreadDevice {
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct ThreadInvited {
+    /// Its account is known, and compared with the fingerprint, once it accepted. Empty before.
     pub device: ThreadDevice,
+    /// What the relay calls that account. Empty if that is no name.
+    pub name: String,
     /// It took the invitation and waits for [`Membership::Rotate`].
     pub accepted: bool,
     pub expires: i64,
@@ -312,6 +322,8 @@ pub struct ThreadPeople {
     /// Someone left: nobody can post until a participant rotates the key.
     pub frozen: bool,
     pub members: Vec<ThreadDevice>,
+    /// Fingerprints of the members that the relay says are out. The next key leaves them out.
+    pub leaving: Vec<String>,
     pub invited: Vec<ThreadInvited>,
 }
 
@@ -333,41 +345,46 @@ pub struct Refreshed {
     pub readable: Vec<String>,
 }
 
-/// Names for the devices of signed memberships. A name is the relay's word and is not signed, so show the
-/// fingerprint beside it wherever the person decides something.
-#[derive(Debug, Clone, Default, PartialEq)]
+/// Names for account IDs. A name is the relay's word and is not signed, so show the fingerprint beside it wherever
+/// the person decides something. Accounts that share a name, or have none, are told apart by their IDs.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Names {
-    devices: BTreeMap<String, String>,
-    accounts: BTreeMap<String, String>,
-    me: Option<(String, String)>,
+    me: String,
+    /// Empty for an account met without a name.
+    known: BTreeMap<String, String>,
 }
 
 impl Names {
-    pub fn new(me: Option<&AccountInfo>, orgs: &[Org]) -> Self {
-        let mut devices = BTreeMap::new();
-        for d in orgs.iter().flat_map(|o| &o.devices) {
-            devices.insert(d.signing.clone(), d.name.clone());
-            devices.extend(d.fingerprint.clone().map(|f| (f, d.name.clone())));
+    pub fn new(me: &AccountInfo) -> Self {
+        Self { me: me.account.clone(), known: [(me.account.clone(), me.name.clone())].into() }
+    }
+
+    /// Add what the relay calls some accounts, or `""` for one only met. It has no say in the person's own name.
+    pub fn learn(&mut self, names: impl IntoIterator<Item = (String, String)>) {
+        for (id, name) in names {
+            if id != self.me && (!name.is_empty() || !self.known.contains_key(&id)) {
+                self.known.insert(id, name);
+            }
         }
-        Self { devices, accounts: BTreeMap::new(), me: me.map(|a| (a.account.clone(), a.name.clone())) }
     }
 
-    /// With what [`Session::thread_names`] read, which an ordinary member can too.
-    pub fn with(mut self, accounts: BTreeMap<String, String>) -> Self {
-        self.accounts = accounts;
-        self
+    /// Someone here goes by `name` already.
+    pub fn taken(&self, name: &str) -> bool {
+        self.known.values().any(|n| n == name)
     }
 
-    /// The name for `account` by its `device` (a fingerprint or a signing key), or its short account ID.
-    pub fn who(&self, account: &str, device: &str) -> String {
-        match &self.me {
-            Some((id, name)) if id == account => name.clone(),
-            _ => self
-                .devices
-                .get(device)
-                .or_else(|| self.accounts.get(account))
-                .cloned()
-                .unwrap_or_else(|| format!("account {}…", account.chars().take(4).collect::<String>())),
+    /// The name for `account`, with as much of its ID as tells it from others of that name, or that alone.
+    pub fn who(&self, account: &str) -> String {
+        let name = self.known.get(account).map_or("", |n| n);
+        let alike = self.known.iter().filter(|(id, n)| *n == name && *id != account);
+        // The relay picks the IDs too, so a fixed part of them could be the same.
+        let shared = alike.map(|(id, _)| id.chars().zip(account.chars()).take_while(|(a, b)| a == b).count()).max();
+        let short: String = account.chars().take(shared.map_or(4, |n| (n + 1).max(4))).collect();
+        match (name, shared) {
+            ("", _) => format!("account {short}…"),
+            // "you" would read as the person themself.
+            (_, Some(_)) | ("you", _) => format!("{name} ({short}…)"),
+            _ => name.into(),
         }
     }
 }
@@ -382,8 +399,8 @@ enum RosterLine {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 enum PeopleLine {
-    Member { account: String, signing: String, fingerprint: String, current: bool },
-    Invite { account: String, signing: String, fingerprint: String, accepted: bool, expires: i64 },
+    Member { account: String, signing: String, fingerprint: String, current: bool, stays: bool },
+    Invite { account: String, id: Option<String>, signing: String, fingerprint: String, accepted: bool, expires: i64 },
     Summary { epoch: u32, frozen: bool },
 }
 
@@ -397,7 +414,21 @@ fn lines<T: DeserializeOwned>(raw: &[u8]) -> Result<Vec<T>, SyncError> {
 fn ask(org: Option<&str>, command: Action, input: &mut Input, out: &mut Output) -> Result<Vec<org::Item>, SyncError> {
     let mut raw = Vec::new();
     client::manage(org::Command { org: org.map(Into::into), command, offset: 0 }, input, out, &mut raw)?;
-    lines(&raw)
+    let mut items = lines(&raw)?;
+    items.retain(named);
+    Ok(items)
+}
+
+/// Every name in it is one. Anything else could pass for words of the app beside it, so it never gets further.
+fn named(item: &org::Item) -> bool {
+    use org::Item::*;
+    match item {
+        Organization { org: name, .. } | Thread { thread: name, .. } | Name { name, .. } => auth::name_ok(name),
+        Member { account, .. } | Device { account, .. } => auth::name_ok(account),
+        Group { group, account } => auth::name_ok(group) && account.as_deref().is_none_or(auth::name_ok),
+        // Nothing is left out of the log. `told` and its caller say what they cannot name.
+        Audit { .. } => true,
+    }
 }
 
 fn org_rows(input: &mut Input, out: &mut Output) -> Result<Vec<OrgRow>, SyncError> {
@@ -582,7 +613,8 @@ impl Session {
                 .into_iter()
                 .filter_map(|i| match i {
                     org::Item::Audit { seq, at, actor, device, change } => {
-                        Some(AuditRow { seq, at, actor: one_line(&actor), device: one_line(&device), what: told(&change) })
+                        let actor = if auth::name_ok(&actor) { actor } else { "someone without a proper name".into() };
+                        Some(AuditRow { seq, at, actor, device: one_line(&device), what: told(&change) })
                     }
                     _ => None,
                 })
@@ -616,11 +648,10 @@ impl Session {
         self.once(root, route, |input, out| {
             self.resume(input, out)?;
             let items = ask(Some(org), Action::ThreadNames { thread: thread.into() }, input, out)?;
-            // Anything but a plain name could pass for words of the app beside it.
             Ok(items
                 .into_iter()
                 .filter_map(|i| match i {
-                    org::Item::Name { account, name } if auth::name_ok(&name) => Some((account, name)),
+                    org::Item::Name { account, name } => Some((account, name)),
                     _ => None,
                 })
                 .collect())
@@ -664,22 +695,29 @@ impl Session {
             let mut raw = Vec::new();
             self.membership(root, Membership::List { org, thread }, input, out, &mut raw)?;
             let mut people =
-                ThreadPeople { log: log.into(), epoch: 0, frozen: false, members: vec![], invited: vec![] };
+                ThreadPeople { log: log.into(), epoch: 0, frozen: false, members: vec![], leaving: vec![], invited: vec![] };
             for line in lines(&raw)? {
                 match line {
-                    PeopleLine::Member { account, signing, fingerprint, current } => {
+                    PeopleLine::Member { account, signing, fingerprint, current, stays } => {
+                        if !stays {
+                            people.leaving.push(fingerprint.clone());
+                        }
                         people.members.push(ThreadDevice { account, signing, fingerprint, you: current });
                     }
-                    PeopleLine::Invite { account, signing, fingerprint, accepted, expires } => {
+                    PeopleLine::Invite { account, id, signing, fingerprint, accepted, expires }
+                        if client::hex(&fingerprint, 64) =>
+                    {
                         // The relay's summary, not signed: the invitation itself is checked when the key rotates.
                         let device = ThreadDevice {
-                            account: one_line(&account),
+                            account: id.unwrap_or_default(),
                             signing: one_line(&signing),
-                            fingerprint: one_line(&fingerprint),
+                            fingerprint,
                             you: false,
                         };
-                        people.invited.push(ThreadInvited { device, accepted, expires });
+                        let name = if auth::name_ok(&account) { account } else { String::new() };
+                        people.invited.push(ThreadInvited { device, name, accepted, expires });
                     }
+                    PeopleLine::Invite { .. } => {}
                     PeopleLine::Summary { epoch, frozen } => (people.epoch, people.frozen) = (epoch, frozen),
                 }
             }
