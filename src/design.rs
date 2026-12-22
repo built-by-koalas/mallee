@@ -1128,7 +1128,7 @@ mod tests {
         let (host, asked) = url.strip_prefix("http://").unwrap().split_once("/design?k=").unwrap();
         let key = asked.strip_suffix("&design=systems/home").unwrap();
         let mut s = std::net::TcpStream::connect(host).unwrap();
-        write!(s, "GET /api/designs HTTP/1.1\r\nX-Mallee-Key: {key}\r\n\r\n").unwrap();
+        write!(s, "GET /api/designs HTTP/1.1\r\nHost: {host}\r\nX-Mallee-Key: {key}\r\n\r\n").unwrap();
         let mut said = String::new();
         s.read_to_string(&mut said).unwrap();
         assert!(said.contains("\"slug\":\"systems/home\""), "{said}");
