@@ -612,6 +612,13 @@ pub fn pid(pane: &str) -> Option<u32> {
     under().pid(pane)
 }
 
+/// When the server the panes are in began: a later one counts its panes from the start again. "" where only tmux
+/// would say, None when it cannot.
+pub fn server_began() -> Option<String> {
+    if under() != Mux::Tmux { return Some(String::new()); }
+    tmux::run(&["display-message", "-p", "#{start_time}"]).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
 /// The folder the terminal is in now, "" when it cannot say.
 pub fn cwd(pane: &str) -> String {
     under().cwd(pane)

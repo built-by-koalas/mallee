@@ -107,8 +107,10 @@ class Garden:
         self.runs = 0
         self.open()
         self.t.expect("What should claude work on?")
-        self.say("Plant the peas")
+        # (its reply is on the screen before its turn is read, and till then no other message goes)
+        self.works("Plant the peas")
         self.t.expect("Done: Plant the peas")
+        self.heard("Plant the peas")
 
     def git(self, *args):
         subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.org", *args], cwd=self.repo, check=True)
@@ -121,6 +123,8 @@ class Garden:
         """Mallee ended (killed, or by these keys) and opened again in the same thread."""
         pid = self.t.tmux("display-message", "-pt", self.t.target, "#{pane_pid}").strip()
         self.t.tmux("set-option", "-t", self.t.target, "remain-on-exit", "on")
+        # its last session closed, a tmux on its way out takes no new one
+        self.t.tmux("set-option", "-s", "exit-empty", "off")
         if quit: self.t.keys(*quit)
         else: os.kill(int(pid), signal.SIGKILL)
         until(lambda: self.t.tmux("display-message", "-pt", self.t.target, "#{pane_dead}").strip() == "1", "mallee's end")
@@ -137,6 +141,9 @@ class Garden:
         """Said, and its turn seen here: the next message can go."""
         self.say(words)
         until(lambda: words in self.told(), words)
+        self.heard(words)
+
+    def heard(self, words):
         drafts = self.home / "config/mallee/terminal-drafts"
         until(lambda: not any(words in f.read_text() for f in drafts.iterdir()), "its turn")
 
@@ -560,7 +567,7 @@ def search(root: Path):
         g.t.keys("Escape")
         time.sleep(.5)
         g.t.keys("Escape")
-        g.t.expect("Message claude")
+        g.t.expect("Message claude", absent="runner beans" if shown == "seeds.txt" else shown)
     assert g.told() == ["Plant the peas"], g.told()
     print("PASS  ⌃K looks from a file and from a diff")
 
@@ -593,26 +600,68 @@ def new_file(root: Path):
 
 def number(root: Path):
     g = Garden(root)
+    def unsent(): return "Chosen" not in g.t.expect("")
     g.say("ask which suite")
     g.t.expect("Type something")
+    # It could begin words of your own: marked, and sent by Enter.
     g.t.keys("2")
-    g.t.expect("Chosen 2")
-    # A choice to confirm first, asked for: the number picks, and is no part of words of your own.
-    subprocess.run([Path(sys.argv[1]).resolve(), "layout", "set", "questions.confirm", "true"], env=environment(g.home), check=True, capture_output=True)
-    time.sleep(1.5)
+    g.t.expect("Choose 2")
+    time.sleep(.5)
+    assert unsent()
+    g.t.keys("Enter")
+    g.t.expect("Chosen 2", absent="Type something")
+    g.t.expect("Message claude")
     g.say("ask again")
     g.t.expect("Type something")
+    g.t.keys("-l", "10 minutes")
+    g.t.expect("10 minutes")
+    assert "Chosen 1" not in g.t.expect("")
+    g.t.keys("Escape")
+    g.t.expect("Resume typed answer")
+    g.t.keys("1", "Enter")
+    g.t.expect("Chosen 1", absent="Type something")
+    g.t.expect("Message claude")
+    g.say("ask a third time")
+    g.t.expect("Type something")
+    # A space is a character too.
+    g.t.keys("-l", "2 beds")
+    g.t.expect("2 beds")
+    g.t.keys(*["BSpace"] * 6, "Escape")
+    g.t.expect("Type something", absent="2 beds")
+    # The same from the Inbox; a click is the choice.
+    for typed in (True, False):
+        g.t.keys("C-l")
+        g.t.expect("1–3 preview")
+        before = len(answers(g))
+        if not typed: g.t.click("Integration")
+        else:
+            g.t.keys("2")
+            g.t.expect("Confirm choice 2")
+            time.sleep(.5)
+            assert len(answers(g)) == before
+            g.t.keys("Enter")
+        until(lambda: answers(g)[before:] == ["Chosen 2"], "the answer from the Inbox")
+        g.t.keys("Escape")
+        g.t.expect("Message claude")
+        g.say("ask once more")
+        g.t.expect("Type something")
+    # "Confirm before sending" is the same there.
+    subprocess.run([Path(sys.argv[1]).resolve(), "layout", "set", "questions.confirm", "true"], env=environment(g.home), check=True, capture_output=True)
+    time.sleep(1.5)
+    before = len(answers(g))
     g.t.keys("1")
     time.sleep(1)
-    assert "Chosen 1" not in g.t.expect("Type something")
-    g.t.keys("-l", "only the beds")
-    screen = g.t.expect("only the beds")
-    assert "1only" not in screen, screen
-    g.t.keys("Escape")
-    g.t.expect("Type something", absent="only the beds")
-    g.t.keys("1", "Enter")
-    g.t.expect("Chosen 1")
-    print("PASS  a number answers in the thread as in the Inbox, and stays out of your own words")
+    assert len(answers(g)) == before
+    g.t.keys("Enter")
+    until(lambda: answers(g)[before:] == ["Chosen 1"], "the answer")
+    print("PASS  a number marks a choice where it could begin your own words, in the thread and in the Inbox")
+
+
+def answers(g):
+    """What the agent said was chosen."""
+    logs = (g.home / ".claude/projects").rglob("*.jsonl")
+    texts = [c.get("text", "") for log in logs for line in log.read_text().splitlines() for c in json.loads(line)["message"]["content"] if isinstance(c, dict)]
+    return [t for t in texts if t.startswith("Chosen")]
 
 
 CHECKS = [steered, esc, shell, inbox, unsent, queued, ends, killed, ended, comment, search, panel, new_file, number]

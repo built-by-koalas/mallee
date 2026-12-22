@@ -381,10 +381,13 @@ impl App {
         self.right = Some(Sidebar::new(root, section));
     }
 
-    /// ◨ clicked: opened beside the thread, what you type next still goes where it went.
+    /// ◨ clicked: opened beside the thread, or beside a shell, what you type next still goes where it went.
     pub(super) fn click_right(&mut self) {
+        let written = self.on_agent;
         self.toggle_right();
-        self.on_agent = self.right.is_some() && self.review.is_none() && self.cols >= DOCKED;
+        let beside = self.cols >= DOCKED;
+        self.on_agent = self.right.is_some() && beside && (written || self.review.is_none());
+        if self.right.is_some() && !beside { self.tabs.typing = None; }
     }
 
     pub(super) fn close_right(&mut self) {
@@ -731,6 +734,67 @@ impl Sidebar {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn the_button_and_ctrl_k_leave_what_is_typed_where_it_is() {
+        crate::plan_comments::alone("right::tests::the_button_and_ctrl_k_leave_what_is_typed_where_it_is", || {
+            use crate::{sizes, terminals::Typing, review::{Review, Side}};
+            let find = KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL);
+            let click = |app: &mut App| {
+                app.hits.borrow_mut().push((Rect::new(5, 0, 1, 1), Hit::Leader('i')));
+                app.mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: 5, row: 0, modifiers: KeyModifiers::NONE });
+            };
+            let review = || Review::kept(std::env::current_dir().unwrap(), "worktree");
+            // over the thread the panel closes for ⌃K, and the draft is whole
+            let mut app = sizes::app("thread");
+            app.cols = 80;
+            app.input.set("a draft");
+            app.input.at = 2;
+            app.toggle_right();
+            app.right.as_ref().unwrap().docked.set(false);
+            app.key(find);
+            assert!(app.overlay == Overlay::Palette && app.right.is_none());
+            app.key(KeyCode::Esc.into());
+            assert_eq!((app.input.text.as_str(), app.overlay == Overlay::None), ("a draft", true));
+            // the review's search keeps its keys
+            let mut app = sizes::app("thread");
+            app.cols = 160;
+            let mut r = review();
+            (r.filtering, r.side) = (true, Side::Files);
+            app.review = Some(r);
+            app.key(find);
+            assert!(app.overlay == Overlay::None && app.review.as_ref().unwrap().filtering);
+            // the agent's card beside a review
+            app.review = Some(review());
+            app.review.as_ref().unwrap().x.set(80);
+            app.on_agent = true;
+            click(&mut app);
+            assert!(app.right.is_some() && app.on_agent);
+            // a shell
+            for (cols, kept) in [(160, true), (80, false)] {
+                let mut app = sizes::app("thread");
+                app.cols = cols;
+                app.tabs.typing = Some(Typing { session: "sh".into(), at: std::time::Instant::now(), size: Default::default(), cursor: None });
+                click(&mut app);
+                assert_eq!((app.right.is_some(), app.tabs.typing.is_some()), (true, kept), "{cols}");
+            }
+        });
+    }
+
+    #[test]
+    fn files_are_read_again_only_while_one_is_named() {
+        crate::plan_comments::alone("right::tests::files_are_read_again_only_while_one_is_named", || {
+            let app = &mut crate::sizes::app("thread");
+            for (text, reads) in [("mail a@b.com", false), ("read @compost.md ", false), ("read @compost.md and water", false), ("read @comp", true), ("@", true)] {
+                let before = std::time::Instant::now() - std::time::Duration::from_secs(3);
+                while std::sync::Arc::strong_count(&app.files) > 1 { std::thread::sleep(std::time::Duration::from_millis(5)); }
+                app.files_read.set(before);
+                app.input.set(text);
+                app.menu();
+                assert_eq!(app.files_read.get() != before, reads, "{text}");
+            }
+        });
+    }
 
     #[test]
     fn a_sidebar_docks_at_full_size_and_covers_a_small_terminal() {

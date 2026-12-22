@@ -36,7 +36,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use ratatui::crossterm::event::{self, Event as Term, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::DefaultTerminal;
@@ -660,6 +660,8 @@ struct Question {
     /// its words have gone to the agent
     sent: bool,
     paused: Option<compose::Composer>,
+    /// the number typed that marks its choice, or begins words of your own
+    digit: Option<char>,
     offset: std::cell::Cell<usize>,
     overflow: std::cell::Cell<usize>,
     offscreen: std::cell::Cell<bool>,
@@ -695,6 +697,7 @@ impl Question {
 
     fn back(&mut self) {
         self.on_plan = false;
+        self.digit = None;
         if let Some(field) = self.words.take() { self.paused = (!field.text.is_empty()).then_some(field); }
         self.error = None;
     }
@@ -702,6 +705,7 @@ impl Question {
     fn type_words(&mut self, text: &str) {
         let field = self.words.get_or_insert_with(|| self.paused.take().unwrap_or_default());
         self.error = None;
+        if let Some(c) = self.digit.take() { field.insert(&c.to_string()); }
         field.insert(text);
     }
 }
@@ -803,7 +807,10 @@ struct App {
     /// it was the first of its thread, as far as was known
     outgoing_new: bool,
     /// the process of the pane followed, asked once
-    pane_pid: std::cell::RefCell<(String, u32)>,
+    /// the pane of a thread with no id yet, and the run of its agent there (App::run), None while not known
+    pane_run: std::cell::RefCell<(String, Option<String>)>,
+    /// what is kept while that is not known is this mallee's alone
+    own_run: String,
     /// the conversation whose kept words were looked for, and those put in the field by themselves
     kept_for: Option<PathBuf>,
     put_back: Option<compose::Composer>,
@@ -1016,7 +1023,8 @@ impl App {
             draft: None,
             outgoing: None,
             outgoing_new: false,
-            pane_pid: Default::default(),
+            pane_run: Default::default(),
+            own_run: format!("{} {:?}", std::process::id(), SystemTime::now()),
             kept_for: None,
             put_back: None,
             queue_draft: None,
@@ -1725,6 +1733,12 @@ impl App {
         };
     }
 
+    /// Whether a number typed for this row's question marks its choice, for ↵ to send: choices are confirmed, or it
+    /// could begin words of your own.
+    pub fn marks_first(&self, r: &DashRow) -> bool {
+        self.layout.questions.preview() || self.details.get(&r.key).and_then(|d| d.asks.as_ref()).is_some_and(|a| asks::own_key(a, &r.agent).is_some())
+    }
+
     fn confirm_inbox(&mut self) {
         let Some((key, expected, n)) = self.inbox_pick.take() else { return };
         self.settle();
@@ -1820,7 +1834,7 @@ impl App {
                         }
                         return self.dash_key(KeyCode::Enter.into());
                     }
-                    if self.layout.questions.preview() {
+                    if self.marks_first(&r) {
                         self.inbox_pick = Some((r.key, a, n));
                     } else { self.send_inbox(&r, n); }
                 } else if r.state == "asks" {
@@ -2182,7 +2196,7 @@ impl App {
             }
             slash::complete(&self.input.text, &self.session.agent, &self.session.model, &self.session.agents, &self.session.skills)
         } else {
-            if self.input.text.contains('@') { self.read_files(); }
+            if slash::naming(&self.input.text).is_some_and(|(_, q)| !q.contains(char::is_whitespace)) { self.read_files(); }
             slash::files(&self.input.text, &self.files.lock().unwrap())
         }
     }
@@ -2976,6 +2990,7 @@ impl App {
         self.question.pick = Some(i);
         self.question.follow.set(true);
         self.question.error = None;
+        self.question.digit = None;
         if self.session.own_key() == Some(n.to_string()) {
             self.question.type_words("");
             self.question.on_plan = false;
@@ -3076,6 +3091,10 @@ impl App {
         let multi = !a.ticked.is_empty();
         let own = self.session.own_key().is_some();
         let action = self.keys.questions.action(key);
+        if let KeyCode::Char(c) = key && self.question.digit.is_some() && action != Some(KeyCode::Enter) {
+            return self.question.type_words(&c.to_string());
+        }
+        self.question.digit = None;
         self.question.follow.set(true);
         match action.unwrap_or(KeyCode::Null) {
             KeyCode::Up => self.question.pick = Some(i.saturating_sub(1)),
@@ -3089,8 +3108,13 @@ impl App {
             KeyCode::Backspace if multi => self.question.reset_checks(),
             KeyCode::Esc => self.question.error = self.session.target().close_menu(a).err(),
             _ => if let KeyCode::Char(c) = key {
-                // a number answers, as in the Inbox: at once, or picked first where a choice is confirmed
-                if let Some(n) = c.to_digit(10).filter(|&n| n > 0 && n as usize <= a.options.len()) { self.answer(n.into()); }
+                // a number answers, as in the Inbox: at once only where it can be nothing else ("10 minutes")
+                if let Some(n) = c.to_digit(10).filter(|&n| n > 0 && n as usize <= a.options.len()) {
+                    if own && !multi {
+                        self.question.pick = Some(n as usize - 1);
+                        self.question.digit = Some(c);
+                    } else { self.answer(n.into()); }
+                }
                 else if own { self.question.type_words(&c.to_string()); }
             }
         }
@@ -3228,14 +3252,24 @@ impl App {
     fn here(&self, folder: &str) -> PathBuf {
         let t = self.session.target();
         if !t.conversation.is_empty() || t.pane.is_empty() { return self.thread_path(folder, &t.conversation); }
-        let mut known = self.pane_pid.borrow_mut();
-        if known.0 != t.pane || known.1 == 0 { *known = (t.pane.clone(), mux::pid(&t.pane).unwrap_or(0)); }
-        self.unnamed(folder, &t.pane, known.1)
+        self.unnamed(folder, self.run(&t.pane).as_ref().unwrap_or(&self.own_run))
     }
 
-    fn unnamed(&self, folder: &str, pane: &str, pid: u32) -> PathBuf {
+    /// The run of the agent in this pane, as no other is ever named; None when its process is not known.
+    fn run(&self, pane: &str) -> Option<String> {
+        let mut known = self.pane_run.borrow_mut();
+        if known.0 != pane || known.1.is_none() {
+            let run = mux::pid(pane).filter(|&pid| pid != 0).and_then(|pid| Some(Self::run_of(pane, pid, &mux::server_began()?)));
+            *known = (pane.into(), run);
+        }
+        known.1.clone()
+    }
+
+    fn run_of(pane: &str, pid: u32, began: &str) -> String { format!("{pane} {pid} {began}") }
+
+    fn unnamed(&self, folder: &str, run: &str) -> PathBuf {
         let mut name = self.thread_path(folder, "").into_os_string();
-        name.push(format!("@{}", Self::path_of(&self.session.root, "", &format!("{pane} {pid}")).file_name().unwrap_or_default().to_string_lossy()));
+        name.push(format!("@{}", Self::path_of(&self.session.root, "", run).file_name().unwrap_or_default().to_string_lossy()));
         name.into()
     }
 
@@ -3245,7 +3279,10 @@ impl App {
         let mut scopes = drafts::under(&self.thread_path(folder, ""));
         if scopes.is_empty() { return scopes; }
         let Ok(panes) = mux::try_all_panes() else { return vec![] };
-        let run: Vec<PathBuf> = panes.iter().map(|p| self.unnamed(folder, &p.id, p.pid)).collect();
+        // (no panes, no server: none of them runs)
+        let Some(began) = mux::server_began().or(panes.is_empty().then(String::new)) else { return vec![] };
+        // a pane kept open after its program ended runs nothing
+        let run: Vec<PathBuf> = panes.iter().filter(|p| p.alive != Some(false)).map(|p| self.unnamed(folder, &Self::run_of(&p.id, p.pid, &began))).collect();
         scopes.retain(|s| !run.contains(s));
         scopes
     }
@@ -3497,10 +3534,12 @@ impl App {
         self.kept_for = Some(scope.clone());
         let t = self.session.target();
         if !t.conversation.is_empty() && !t.pane.is_empty() {
-            let pid = mux::pid(&t.pane).unwrap_or(0);
-            for folder in ["terminal-drafts", "terminal-queues"] {
-                if let Err(e) = drafts::move_all(&self.unnamed(folder, &t.pane, pid), &self.here(folder)) { log(format!("move what was kept: {e}")); }
+            for run in self.run(&t.pane).iter().chain([&self.own_run]) {
+                for folder in ["terminal-drafts", "terminal-queues"] {
+                    if let Err(e) = drafts::move_all(&self.unnamed(folder, run), &self.here(folder)) { log(format!("move what was kept: {e}")); }
+                }
             }
+            self.pane_run.take();
         }
         self.queue_back();
         let mut paths = self.kept().unwrap_or_default();
@@ -5355,7 +5394,7 @@ impl App {
         let at = ratatui::layout::Position { x: m.column, y: m.row };
         let target = self.hits.borrow().iter().rev().find(|(r, _)| r.contains(at)).copied();
         let hit = target.map(|(_, h)| h);
-        if matches!(m.kind, MouseEventKind::Down(_)) && hit != Some(Hit::Term(terminals::Act::Attach)) { self.tabs.typing = None; }
+        if matches!(m.kind, MouseEventKind::Down(_)) && !matches!(hit, Some(Hit::Term(terminals::Act::Attach) | Hit::Leader('i'))) { self.tabs.typing = None; }
         // a rule held: what it parts as wide as where it is let go
         if let Some(edge) = self.drag {
             match m.kind {
@@ -5574,7 +5613,11 @@ impl App {
                 self.hold(Some(&row));
                 self.settle();
             }
-            Some(Hit::InboxAnswer(n)) => self.dash_key(KeyCode::Char(char::from_digit(n as u32, 10).unwrap()).into()),
+            Some(Hit::InboxAnswer(n)) => {
+                self.dash_key(KeyCode::Char(char::from_digit(n as u32, 10).unwrap()).into());
+                // a click can be nothing but the choice
+                if self.inbox_pick.is_some() && !self.layout.questions.preview() { self.confirm_inbox(); }
+            }
             Some(Hit::InboxConfirm) => self.confirm_inbox(),
             Some(Hit::RefreshInbox) => self.refresh_inbox(),
             Some(Hit::MalleeAgent) => self.koala_agent(),
@@ -5655,6 +5698,7 @@ impl App {
             Some(Hit::Submit) => self.submit_question(),
             Some(Hit::AnswerBack) if !self.question.sending => self.question.back(),
             Some(Hit::AddNote) if !self.question.sending && self.session.state.asks.as_ref().is_some_and(asks::takes_note) => {
+                self.question.digit = None;
                 self.question.follow.set(true);
                 self.question.type_words("");
             }
@@ -5851,6 +5895,8 @@ impl App {
         if self.overlay == Overlay::Palette || self.overlay != Overlay::None && self.review.is_some() && !self.split_review() {
             return self.overlay_key(key);
         }
+        // (over the thread the right sidebar closes for a chord: ⌃K is still not the draft's)
+        let elsewhere = !self.on_agent && (self.right.is_some() || self.review.as_ref().is_some_and(|r| !r.filtering));
         if self.right_key(key) { return; }
         if self.document_input(key) { return; }
         // a thread not begun, nothing written: ⌥← ⌥→ the agent it starts with, as the dock over the card shows
@@ -5906,8 +5952,7 @@ impl App {
             return self.focus_left();
         }
         // ⌃K finds from a file, a diff or the right sidebar too, not only from the thread
-        if key == KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL) && self.overlay == Overlay::None && !self.on_agent
-            && (self.review.is_some() || self.right.is_some()) && !self.dash && !self.writing_review()
+        if key == KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL) && self.overlay == Overlay::None && elsewhere && !self.dash && !self.writing_review()
         {
             return self.open_palette();
         }
@@ -6001,7 +6046,7 @@ impl App {
                     if self.tell(&format!("{words}\n\n{at}")) {
                         self.session.note = format!("asked {}: the review follows its changes", self.session.agent);
                     } else if let Some(r) = &mut self.review {
-                        r.put_aside(review::Mode::Comment, &words);
+                        r.put_aside(review::Mode::Ask, &words);
                     }
                 }
                 review::Out::FixOne(id) => {
