@@ -41,6 +41,8 @@ pub(crate) struct Compose {
     /// Without a transcript nothing retires a delivered message: the latest stays in view, and on another machine,
     /// whose transcript is not read here, all of them.
     said: Vec<gpui::SharedString>,
+    /// Why its machine can't be reached now.
+    pub(crate) offline: Option<String>,
     /// When this view first saw the current question or state, for agents without a transcript time.
     pub(crate) since: Option<i64>,
     pub(crate) notice: Option<(String, Task<()>)>,
@@ -127,6 +129,7 @@ impl Compose {
             awaiting_advance: None,
             pending: vec![],
             said: vec![],
+            offline: None,
             since: None,
             notice: None,
             attach: Attach::default(),
@@ -232,7 +235,9 @@ impl Compose {
     /// Why the queue does not go by itself, where it doesn't.
     pub(super) fn held(&self) -> Option<String> {
         let agent = &self.head.agent;
-        if self.state == State::Failed {
+        if self.offline.is_some() {
+            Some(format!("Waits for {}", self.pane.as_ref().map_or("", |p| &p.machine)))
+        } else if self.state == State::Failed {
             Some(format!("Waits: {agent} stopped"))
         } else if self.session.as_ref().is_some_and(|s| s.stopped.is_some()) {
             Some(format!("Waits: you stopped {agent}"))
@@ -451,7 +456,7 @@ impl ThreadView {
             Hold::Until(at) => cx.background_executor().now() < at,
             Hold::Turn => true,
         };
-        let busy = !matches!(c.state, State::Idle | State::Done) || stopped || held || c.sending || c.replaced;
+        let busy = !matches!(c.state, State::Idle | State::Done) || stopped || held || c.sending || c.replaced || c.offline.is_some();
         let asking = c.asking();
         if let Some(next) = mallee::session::next_queued(&mut c.queue, busy, asking) {
             self.dispatch(Action::Say(next), None, cx);
@@ -865,11 +870,15 @@ impl ThreadView {
             let ids = ["unread", "unread-send", "unread-drop"];
             footer = footer.child(self.unsent(ids, i, &sent.words, says, Some(("Send again", Self::send_again)), ("Let it go", Self::let_go), t, cx));
         }
+        if let Some(offline) = &c.offline {
+            footer = footer.child(line("machine-offline", format!("{offline} What you write stays here until {machine} is back.")));
+        }
         let queue = || c.queue.iter().enumerate().map(|(i, words)| self.queued(i, words, t, cx));
         if let Some(q) = &c.open {
             return footer.children(queue()).child(self.ask(q, t, cx));
         }
-        if c.working() {
+        // What it does on a machine that doesn't answer is not known.
+        if c.working() && c.offline.is_none() {
             let agent = &c.head.agent;
             footer = footer.child(
                 div()
@@ -894,7 +903,7 @@ impl ThreadView {
             );
         }
         let working = c.working();
-        if c.state == State::Failed {
+        if c.state == State::Failed && c.offline.is_none() {
             let agent = &c.head.agent;
             let says = if delivery::resumable(&c.head, c.pane.as_deref()) {
                 format!("{agent} stopped. Your next message starts it again.")

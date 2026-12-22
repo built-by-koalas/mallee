@@ -702,9 +702,40 @@ impl Life<'_> {
         told.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
     }
 
+    /// The page looks at the machine every 15 s.
+    fn until_offline(&mut self) {
+        let began = Instant::now();
+        while !self.shows("machine-offline") {
+            assert!(began.elapsed() < Duration::from_secs(40), "{}", self.says());
+            self.tick();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     fn shows(&mut self, id: &'static str) -> bool {
         self.cx.debug_bounds(id).is_some()
     }
+}
+
+// 40. Only "Jobs unavailable" changed while box was silent.
+#[test]
+fn a_machine_gone_silent_is_said_on_the_page_until_it_is_back() {
+    let Some(repo) = fixture() else { return };
+    let mut app = TestAppContext::single();
+    let mut l = Life::new(repo, &mut app);
+    let pane = l.sub_on_box();
+    assert!(!l.shows("machine-offline"));
+    fs::write(l.away(), "").unwrap();
+    // Nobody sends anything: the page finds out by itself.
+    l.until_offline();
+    l.keys("typed while away", "enter");
+    l.until("the refusal", |l| l.compose(|c| !c.sending));
+    assert_eq!(l.compose(|c| c.draft.buf.text.clone()), "typed while away");
+    fs::remove_file(l.away()).unwrap();
+    l.cx.simulate_keystrokes("enter");
+    l.until("the words", |l| l.told_on_box() == ["typed while away"]);
+    l.until("the line gone", |l| !l.shows("machine-offline"));
+    assert!(mux::alive(&pane));
 }
 
 // 37. Each message took the place of the one before, and nothing said why the page is so bare.

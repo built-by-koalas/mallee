@@ -506,15 +506,19 @@ impl ThreadView {
                     .background_spawn(async move {
                         let doc = feed.as_mut().and_then(|feed| feed.poll(near_top, || owner.is_upgradable()));
                         let plan = feed.as_mut().and_then(Feed::poll_plan);
-                        let live = pane.as_deref().map(delivery::observe);
+                        let live = pane.as_deref().map(|p| (delivery::observe(p), p.watch_machine().err().map(String::from)));
                         (feed, doc, plan, pane.zip(live))
                     })
                     .await;
                 feed = next;
                 let Ok(top) = this.update(cx, |view, cx| {
-                    if let Some((pane, live)) = live
+                    if let Some((pane, (live, offline))) = live
                         && view.compose.pane.as_ref().is_some_and(|p| Arc::ptr_eq(p, &pane))
                     {
+                        if view.compose.offline != offline {
+                            view.compose.offline = offline;
+                            view.update_tail(false, cx);
+                        }
                         view.refresh_live(live, cx);
                     }
                     let plan_changed = plan.is_some_and(|next| view.plan.set(next));
