@@ -3282,7 +3282,7 @@ impl App {
                 if let Some(reply) = self.plan_commented(&text) {
                     let sent = self.session.reply_plan(reply);
                     self.question.sending = sent.is_ok();
-                    if sent.is_ok() { self.plan_words = Some(text); } else { self.plan_line = self.plan_sent.take(); }
+                    if sent.is_ok() { (self.plan_words, self.ahead) = (Some(text), 0); } else { self.plan_line = self.plan_sent.take(); }
                     self.question.error = sent.err();
                 }
                 return;
