@@ -658,7 +658,6 @@ struct Question {
     /// its words have gone to the agent
     sent: bool,
     paused: Option<compose::Composer>,
-    digit: Option<char>,
     offset: std::cell::Cell<usize>,
     overflow: std::cell::Cell<usize>,
     offscreen: std::cell::Cell<bool>,
@@ -688,14 +687,12 @@ impl Question {
     fn back(&mut self) {
         self.on_plan = false;
         if let Some(field) = self.words.take() { self.paused = (!field.text.is_empty()).then_some(field); }
-        self.digit = None;
         self.error = None;
     }
 
     fn type_words(&mut self, text: &str) {
         let field = self.words.get_or_insert_with(|| self.paused.take().unwrap_or_default());
         self.error = None;
-        if let Some(c) = self.digit.take() { field.insert(&c.to_string()); }
         field.insert(text);
     }
 }
@@ -2840,7 +2837,6 @@ impl App {
         self.question.pick = Some(i);
         self.question.follow.set(true);
         self.question.error = None;
-        self.question.digit = None;
         if self.session.own_key() == Some(n.to_string()) {
             self.question.type_words("");
             self.question.on_plan = false;
@@ -2925,7 +2921,6 @@ impl App {
         let multi = !a.ticked.is_empty();
         let own = self.session.own_key().is_some();
         let action = self.keys.questions.action(key);
-        if action.is_some() { self.question.digit = None; }
         self.question.follow.set(true);
         match action.unwrap_or(KeyCode::Null) {
             KeyCode::Up => self.question.pick = Some(i.saturating_sub(1)),
@@ -2939,13 +2934,9 @@ impl App {
             KeyCode::Backspace if multi => self.question.reset_checks(),
             KeyCode::Esc => self.question.error = self.session.target().close_menu(a).err(),
             _ => if let KeyCode::Char(c) = key {
-                // A single digit highlights a choice. The next character can make it "12 hours".
-                if self.question.digit.is_none() && let Some(n) = c.to_digit(10).filter(|&n| n > 0 && n as usize <= a.options.len()) {
-                    if own && !multi {
-                        self.question.digit = Some(c);
-                        self.question.pick = Some(n as usize - 1);
-                    } else { self.answer(n.into()); }
-                } else if own { self.question.type_words(&c.to_string()); }
+                // a number answers, as in the Inbox: at once, or picked first where a choice is confirmed
+                if let Some(n) = c.to_digit(10).filter(|&n| n > 0 && n as usize <= a.options.len()) { self.answer(n.into()); }
+                else if own { self.question.type_words(&c.to_string()); }
             }
         }
     }
@@ -5409,7 +5400,6 @@ impl App {
             Some(Hit::Submit) => self.submit_question(),
             Some(Hit::AnswerBack) if !self.question.sending => self.question.back(),
             Some(Hit::AddNote) if !self.question.sending && self.session.state.asks.as_ref().is_some_and(asks::takes_note) => {
-                self.question.digit = None;
                 self.question.follow.set(true);
                 self.question.type_words("");
             }
@@ -7232,15 +7222,6 @@ mod tests {
         assert_eq!(super::near("short and sweet", "sweet"), "short and sweet");
         let long = format!("{} the Release notes are here", "x".repeat(60));
         assert_eq!(super::near(&long, "release"), format!("…{} the Release notes are here", "x".repeat(19)));
-    }
-
-    #[test]
-    fn a_leading_choice_digit_stays_in_a_typed_answer() {
-        let mut q = super::Question { digit: Some('1'), ..Default::default() };
-        q.type_words("2");
-        q.type_words(" hours");
-        assert_eq!(q.words.unwrap().text, "12 hours");
-        assert_eq!(q.digit, None);
     }
 
     #[test]
