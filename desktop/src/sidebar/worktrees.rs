@@ -212,6 +212,19 @@ impl Shell {
         true
     }
 
+    /// One was made here: ⌘K, which reads them once, has it too.
+    pub(crate) fn reread_worktrees(&mut self, cx: &mut Context<Self>) {
+        if self.project().is_some_and(|p| self.places(p).is_some()) {
+            self.read_worktrees(false, cx);
+        }
+    }
+
+    /// Whether the open project's list shows a thread in this folder here.
+    pub(crate) fn in_filter(&self, cwd: &str) -> bool {
+        let Some(at) = self.project().and_then(|p| self.places(p)) else { return true };
+        at.filter.as_ref().is_none_or(|f| f.key == place("", cwd, &at.machines))
+    }
+
     /// For ⌘K, which finds worktrees by name or branch: read once, then as the picker last heard them.
     pub(crate) fn worktrees_for_palette(&mut self, cx: &mut Context<Self>) {
         if self.project().is_some_and(|p| self.places(p).is_none()) {
@@ -271,7 +284,12 @@ impl Shell {
         }
         match said {
             Said::Dismiss => self.focus_back(None, window, cx),
-            Said::Changed => self.read_worktrees(true, cx),
+            Said::Changed => {
+                self.read_worktrees(true, cx);
+                if let Some(page) = &self.new_thread {
+                    page.update(cx, |v, cx| v.read_trees(cx));
+                }
+            }
             Said::Pick(key) => {
                 self.show_worktree(key.clone(), cx);
                 self.focus_filter(window, cx);
@@ -531,7 +549,7 @@ pub(crate) struct Picker {
     /// New thread's: it picks where to start, or names a new worktree, and does nothing else to them.
     placing: bool,
     naming: Option<Naming>,
-    current: Option<Key>,
+    pub current: Option<Key>,
     typed: Input,
     pub focus: FocusHandle,
     entries: Vec<Entry>,
@@ -545,7 +563,7 @@ pub(crate) struct Picker {
     menu: Option<Entry>,
     renaming: Option<(Entry, Input)>,
     deleting: Option<Deleting>,
-    note: Option<String>,
+    pub note: Option<String>,
     scroll: ScrollHandle,
 }
 
@@ -582,11 +600,6 @@ impl Picker {
 
     pub fn places(root: String, current: Option<Key>, cx: &mut Context<Self>) -> Self {
         Self { placing: true, ..Self::new(root, current, cx) }
-    }
-
-    #[cfg(test)]
-    pub fn ready(&self) -> bool {
-        self.naming.as_ref().is_some_and(|n| n.context.is_some())
     }
 
     fn query(&self) -> &str {
@@ -699,23 +712,46 @@ impl Picker {
         }
     }
 
+    /// The branch as it will be called, what is said of it, and the worktree that has it already.
+    pub fn named(&self) -> Option<(String, String, Option<&Entry>)> {
+        let naming = self.naming.as_ref()?;
+        let typed = naming.branch.buf.text.trim();
+        let Some(Ok(at)) = &naming.context else { return None };
+        if typed.is_empty() {
+            return None;
+        }
+        let branch = at.names.worktree(typed);
+        let there = self.entries.iter().find(|e| e.branch == branch);
+        let folder = tilde(&branch::destination_path(&at.root, typed, at.names.place.as_deref()));
+        let says = match there {
+            Some(e) => format!("{branch} is already in the worktree {}", e.name),
+            None if at.names.exists(&branch) => format!("{branch} · {folder}"),
+            None => format!("{branch} from {} · {folder}", at.from[0]),
+        };
+        Some((branch, says, there))
+    }
+
     /// The worktree to make, or the one that has the branch already.
     fn make(&mut self, cx: &mut Context<Self>) {
         let Some(naming) = &self.naming else { return };
-        let typed = naming.branch.buf.text.trim();
-        let branch = match &naming.context {
-            _ if typed.is_empty() => return self.note = Some("Enter a branch name".into()),
-            None => return,
-            Some(Err(_)) => return,
-            // What it lets through, making it refuses when it is sent, and the words stay.
-            Some(Ok(_)) if branch::validate(typed).is_err() => {
-                return self.note = Some(format!("“{typed}” cannot be a branch: no spaces, and no - first"));
+        let typed = naming.branch.buf.text.trim().to_owned();
+        if typed.is_empty() {
+            return self.note = Some("Enter a branch name".into());
+        }
+        let Some((branch, _, there)) = self.named() else { return };
+        if let Some(there) = there {
+            return cx.emit(Said::Pick(Some(there.key.clone())));
+        }
+        let asked = branch.clone();
+        self.work(cx, move || branch::check_branch(&asked), move |p, valid, cx| {
+            // Not if something else was typed since.
+            if p.naming.as_ref().is_none_or(|n| n.branch.buf.text.trim() != typed) {
+                return;
             }
-            Some(Ok(context)) => context.names.worktree(typed),
-        };
-        cx.emit(match self.entries.iter().find(|e| e.branch == branch) {
-            Some(there) => Said::Pick(Some(there.key.clone())),
-            None => Said::Make(typed.into()),
+            match valid {
+                Ok(()) => cx.emit(Said::Make(branch)),
+                Err(why) => p.note = Some(why),
+            }
         });
     }
 
@@ -1174,20 +1210,19 @@ impl Render for Picker {
             }
             _ if let Some(naming) = &self.naming => {
                 let words = div().px(px(10.)).py(px(4.)).text_size(px(11.5)).text_color(t.t3);
+                let named = self.named();
+                let hint = match &named {
+                    Some((_, _, Some(_))) => "⏎ start there · Esc back",
+                    _ => "⏎ use it, made when you send · Esc back",
+                };
                 let place = match &naming.context {
                     None => div().child("Reading branches…"),
                     Some(Err(why)) => div().text_color(t.wait).child(why.clone()),
-                    Some(Ok(at)) => {
-                        let typed = naming.branch.buf.text.trim();
-                        let folder = tilde(&branch::destination_path(&at.root, typed, at.names.place.as_deref()));
-                        let branch = at.names.worktree(typed);
-                        let new = if at.names.exists(typed) { branch } else { format!("{branch} from {}", at.from[0]) };
-                        div().children((!typed.is_empty()).then(|| div().child(format!("{new} · {folder}"))))
-                    }
+                    Some(Ok(_)) => div().children(named.map(|(_, says, _)| says)),
                 };
                 vec![
                     top.child(field.flex_1().min_w_0().aria_value(self.input().buf.text.clone())).into_any_element(),
-                    words.child(place).child("⏎ use it, made when you send · Esc back").into_any_element(),
+                    words.child(place).child(hint).into_any_element(),
                 ]
             }
             _ => {

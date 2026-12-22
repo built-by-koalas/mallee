@@ -502,13 +502,17 @@ fn a_picked_worktree_narrows_the_list_and_is_renamed_and_deleted_from_its_row() 
     press(cx, "enter");
     assert!(rows(cx).is_empty() && shows(cx, "New thread in dodoma"));
 
-    // Renamed from its row: the chip follows, the folder and branch stay.
+    // Renamed from its row: the chip follows, and New thread's list; the folder and branch stay.
+    click(cx, "New thread in dodoma");
     find(cx, "dodoma");
     press(cx, "right r");
     press(cx, "backspace backspace backspace backspace backspace backspace");
     cx.simulate_input("plans");
     press(cx, "enter");
     until(cx, "the new name", |cx| shows(cx, "New thread in plans"));
+    until(cx, "it in New thread", |cx| {
+        view.read_with(cx, |s, cx| s.new_thread.as_ref().unwrap().read(cx).trees.iter().any(|w| w.label.as_deref() == Some("plans")))
+    });
     assert!(Path::new(&dodoma).exists());
     press(cx, "escape");
 

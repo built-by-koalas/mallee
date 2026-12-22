@@ -15,7 +15,8 @@ use mallee::{
     alone,
     branch::WorktreeSpec,
     places::Worktree,
-    worktrees::Entry,
+    removal::{self, Made},
+    worktrees::{Entry, Key},
 };
 use std::{
     path::{Path, PathBuf},
@@ -48,6 +49,10 @@ pub(crate) struct NewThread {
     pub cwd: String,
     /// The branch of a worktree to make for it when it is sent; its folder is `cwd` from then on.
     tree: Option<String>,
+    /// `cwd`, when it was last looked for and is no longer there.
+    gone: Option<String>,
+    /// A worktree was made for it, which the window has not read yet.
+    made: bool,
     /// The checkout chip's list, while it is open.
     places: Option<Entity<Picker>>,
     /// Every agent mallee knows, read once by the shell; None until then.
@@ -97,6 +102,8 @@ impl NewThread {
             entries: vec![],
             cwd: cwd.to_owned(),
             tree: None,
+            gone: None,
+            made: false,
             places: None,
             agents: None,
             accounts: vec![],
@@ -118,8 +125,8 @@ impl NewThread {
         page
     }
 
-    fn read_trees(&mut self, cx: &mut Context<Self>) {
-        let project = self.project.clone();
+    pub fn read_trees(&mut self, cx: &mut Context<Self>) {
+        let (project, cwd) = (self.project.clone(), self.cwd.clone());
         if project.is_empty() {
             return;
         }
@@ -131,12 +138,12 @@ impl NewThread {
                 [only] => only.path = project,
                 _ => {}
             }
-            trees
+            (trees, Some(cwd).filter(|cwd| !Path::new(cwd).is_dir()))
         });
         self.read = cx.spawn(async move |this, cx| {
-            let trees = read.await;
+            let (trees, gone) = read.await;
             this.update(cx, |v, cx| {
-                v.trees = trees;
+                (v.trees, v.gone) = (trees, gone);
                 cx.emit(Trees);
             })
             .ok();
@@ -144,17 +151,29 @@ impl NewThread {
     }
 
     pub fn set_entries(&mut self, entries: Vec<Entry>, cx: &mut Context<Self>) {
-        if let Some(places) = &self.places {
-            places.update(cx, |p, cx| p.set(entries.clone(), 0, cx));
-        }
         self.entries = entries;
+        if let Some(places) = &self.places {
+            let current = self.current();
+            places.update(cx, |p, cx| {
+                p.current = current;
+                p.set(self.entries.clone(), 0, cx);
+            });
+        }
         cx.notify();
     }
 
     /// The worktree it starts in, which may be in a folder below it.
     fn here(&self) -> Option<&Entry> {
+        if self.gone.as_ref() == Some(&self.cwd) {
+            return None;
+        }
         let around = self.entries.iter().filter(|e| Path::new(&self.cwd).starts_with(&e.key.path));
         around.max_by_key(|e| e.key.path.len()).filter(|_| !self.cwd.contains("/.claude/worktrees/"))
+    }
+
+    /// The one the list ticks.
+    fn current(&self) -> Option<Key> {
+        self.here().filter(|_| self.tree.is_none()).map(|e| e.key.clone())
     }
 
     /// The checkout chip's list: the worktrees here, found by typing, and a new one.
@@ -167,7 +186,7 @@ impl NewThread {
             return;
         }
         self.menu = None;
-        let current = self.here().filter(|_| self.tree.is_none()).map(|e| e.key.clone());
+        let current = self.current();
         let (root, entries) = (self.project.clone(), self.entries.clone());
         let places = cx.new(|cx| {
             let mut places = Picker::places(root, current, cx);
@@ -294,35 +313,58 @@ impl NewThread {
             words: self.draft.buf.clone().sent(),
         };
         let said = self.draft.buf.clone();
-        let tree = self.tree.clone().map(|branch| WorktreeSpec { checkout: self.project.clone(), branch, ..Default::default() });
+        let (tree, was) = (self.tree.clone(), self.cwd.clone());
+        let spec = tree.clone().map(|branch| WorktreeSpec { checkout: self.project.clone(), branch, ..Default::default() });
         self.starting = Some(cx.spawn(async move |this, cx| {
-            if let Some(tree) = tree {
-                let made = cx.background_spawn(async move { alone::create_worktree(&tree) }).await;
-                if let Ok(path) = &made {
-                    start.cwd = path.into();
+            let mut made = None;
+            if let Some(spec) = spec {
+                let agent = start.agent.clone();
+                let tree = cx.background_spawn(async move { place(&spec, &agent) }).await;
+                if let Ok(Tree::Made(new)) = &tree {
+                    start.cwd = PathBuf::from(&new.path);
                 }
-                // Made once: should the agent not start, sending again starts it there.
                 let go = this.update(cx, |v, cx| {
-                    let go = made.is_ok();
-                    match made {
-                        Ok(path) => {
-                            (v.cwd, v.tree) = (path, None);
-                            v.read_trees(cx);
+                    match tree {
+                        Ok(Tree::Made(new)) => {
+                            (v.cwd, v.tree, v.made) = (new.path.clone(), None, true);
+                            made = Some(new);
+                        }
+                        Ok(Tree::There(w)) => {
+                            v.notice = Some(format!("{} is already in the worktree {}. Send again to start there.", w.branch, w.name));
+                            (v.cwd, v.tree, v.starting) = (w.path, None, None);
                         }
                         Err(why) => (v.notice, v.starting) = (Some(why), None),
                     }
+                    v.read_trees(cx);
                     cx.notify();
-                    go
                 });
-                if !go.unwrap_or(false) {
+                if go.is_err() || made.is_none() {
                     return;
                 }
             }
-            let (pane, result) = cx.background_spawn(async move { delivery::start(start) }).await;
+            let (pane, mut result) = cx.background_spawn(async move { delivery::start(start) }).await;
+            // The agent did not start: its worktree goes again, unless something is in it by now.
+            if let (None, Err(why), Some(made)) = (&pane, &mut result, made) {
+                let back = cx.background_spawn(async move { made.take_back() }).await;
+                match &back {
+                    Ok(None) => why.push_str(" · Its new worktree was taken away again."),
+                    Ok(Some(branch)) => why.push_str(&format!(" · Its new worktree was taken away again; branch {branch} stays.")),
+                    Err(stays) => why.push_str(&format!(" · Its new worktree is still there: {stays}")),
+                }
+                this.update(cx, |v, _| {
+                    if back.is_ok() {
+                        (v.cwd, v.tree, v.made) = (was, tree, false);
+                    }
+                })
+                .ok();
+            }
             this.update(cx, |v, cx| {
                 match result {
                     Ok(()) => v.draft = Input::default(),
-                    Err(why) => v.notice = Some(why),
+                    Err(why) => {
+                        v.notice = Some(why);
+                        v.read_trees(cx);
+                    }
                 }
                 v.pane = pane.clone();
                 match pane {
@@ -404,9 +446,9 @@ impl NewThread {
 
     fn bar(&self, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
-        // A branch that is not there yet says so.
         let branch = match &self.tree {
-            Some(branch) => Some(format!("{branch} (new)")),
+            Some(branch) => Some(format!("{branch} · new worktree")),
+            None if self.gone.as_ref() == Some(&self.cwd) => Some(format!("{} · gone", folder(&self.cwd))),
             None => self.here().map(|e| if e.branch.is_empty() { e.name.clone() } else { e.branch.clone() }),
         };
         let updown = || icon!("updown", t.t3).size(px(11.));
@@ -541,6 +583,24 @@ impl NewThread {
                 .when(on, |r| r.child(div().text_size(px(12.)).text_color(t.t2).child("✓")))
                 .on_click(cx.listener(move |this, _, _, cx| this.choose(menu, pick.clone(), cx)))
         }))
+    }
+}
+
+enum Tree {
+    Made(Made),
+    /// The branch was taken since it was named.
+    There(Worktree),
+}
+
+/// The worktree to start `agent` in. What can be known to stop the agent is asked before anything is made.
+fn place(spec: &WorktreeSpec, agent: &str) -> Result<Tree, String> {
+    mallee::mux::missing()?;
+    if !mallee::agents::found(agent)? {
+        return Err(format!("{agent} is not installed here"));
+    }
+    match alone::worktree_names(&spec.checkout).into_iter().find(|w| w.branch == spec.branch) {
+        Some(there) => Ok(Tree::There(there)),
+        None => removal::make(spec).map(Tree::Made),
     }
 }
 
@@ -718,7 +778,13 @@ impl Shell {
             cx.subscribe(&view, |shell, _, _: &Trees, cx| shell.place_new(cx)).detach();
             view
         });
-        view.update(cx, |v, _| (v.focus_on_open, v.places) = (true, None));
+        view.update(cx, |v, cx| {
+            (v.focus_on_open, v.places) = (true, None);
+            // Kept since: its worktrees may be others now.
+            if kept.is_some() {
+                v.read_trees(cx);
+            }
+        });
         if let Some(agents) = self.agents.clone() {
             let accounts = self.accounts.clone();
             view.update(cx, |v, cx| v.set_agents(agents, accounts, cx));
@@ -816,9 +882,12 @@ impl Shell {
             let (draft, notice) = page.update(cx, |v, _| (std::mem::take(&mut v.draft), v.notice.take()));
             self.project = project;
             // Picked elsewhere than the worktree the list is narrowed to: it would open and not be listed.
-            let (koala, cwd) = page.read_with(cx, |v, _| (v.koala, v.cwd.clone()));
-            if !koala && self.worktree_filter().is_some_and(|k| !k.machine.is_empty() || !Path::new(&cwd).starts_with(&k.path)) {
+            let (koala, made, cwd) = page.read_with(cx, |v, _| (v.koala, v.made, v.cwd.clone()));
+            if !koala && !self.in_filter(&cwd) {
                 self.show_worktree(None, cx);
+            }
+            if made {
+                self.reread_worktrees(cx);
             }
             let machines = self.machines.take();
             self.select(key, cx);

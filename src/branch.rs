@@ -1,5 +1,6 @@
 //! Project branch names, read from the common Git directory.
 use mallee_branches::Repo;
+pub use mallee_branches::check_branch;
 use std::{fs, io::Write, os::unix::fs::OpenOptionsExt, path::Path, process::Command};
 
 pub fn new_name(prefix: &str, name: &str) -> String {

@@ -432,24 +432,54 @@ fn a_thread_starts_in_the_worktree_picked_or_in_a_new_one_made_when_it_is_sent()
     cx.simulate_keystrokes("enter");
     assert_eq!(n.read_with(cx, |v, _| v.cwd.clone()), beside("busy"));
 
-    // A new one: what was typed is its branch's name; one that exists is picked, and no name git refuses is taken.
+    // Its list opened before the worktrees were read ticks the one it is in once they are.
+    n.update(cx, |v, _| v.entries.clear());
+    click(cx, "chip-checkout");
+    let ticked = |cx: &mut VisualTestContext| n.read_with(cx, |v, cx| v.places.as_ref().unwrap().read(cx).current.as_ref().map(|k| k.path.clone()));
+    until(cx, "the tick", |cx| ticked(cx) == Some(beside("busy")));
+    // Keys pressed while a word is composed in the list pass it by: they do not send or edit the message.
+    n.update(cx, |v, cx| v.places.as_ref().unwrap().update(cx, |p, _| p.input_mut().marked = Some(0..0)));
+    cx.simulate_keystrokes("backspace enter");
+    assert_eq!(typed(cx), "fix the save now");
+    assert!(n.read_with(cx, |v, _| v.starting.is_none()));
+    n.update(cx, |v, cx| v.places.as_ref().unwrap().update(cx, |p, _| p.input_mut().marked = None));
+    cx.simulate_keystrokes("escape");
+
+    // A new one: what was typed is its branch's name, with the project's prefix. One that exists is said and picked.
+    mallee::branch::set_prefix(&repo, "me/").unwrap();
+    git(&["branch", "me/kept"]);
     let name = |cx: &mut VisualTestContext, branch: &str| {
         click(cx, "chip-checkout");
         cx.simulate_input(branch);
         click(cx, "worktrees-new");
-        let read = |cx: &mut VisualTestContext| n.read_with(cx, |v, cx| v.places.as_ref().unwrap().read(cx).ready());
-        until(cx, "the branches", read);
+        let says = |cx: &mut VisualTestContext| n.read_with(cx, |v, cx| v.places.as_ref().unwrap().read(cx).named().map(|n| n.1));
+        until(cx, "the branches", |cx| says(cx).is_some());
+        let says = says(cx).unwrap();
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
+        says
     };
-    name(cx, "quiet-work");
-    assert_eq!(n.read_with(cx, |v, _| (v.cwd.clone(), v.tree.clone())), (beside("quiet"), None));
-    name(cx, "two words");
-    assert!(cx.debug_bounds("worktree-picker").is_some());
-    cx.simulate_keystrokes("escape escape");
-    name(cx, "fix-save");
-    assert_eq!(n.read_with(cx, |v, _| v.tree.clone()).as_deref(), Some("fix-save"));
-    assert!(!Path::new(&beside("fix-save")).exists(), "made when it is sent");
+    let at = |cx: &mut VisualTestContext| n.read_with(cx, |v, _| (v.cwd.clone(), v.tree.clone()));
+    assert_eq!(name(cx, "quiet-work"), "quiet-work is already in the worktree garden.quiet");
+    assert_eq!(at(cx), (beside("quiet"), None));
+    // Git judges the whole name.
+    for bad in ["two words", "fix/", "fix.", "fix.lock", "a..b"] {
+        name(cx, bad);
+        let note = |cx: &mut VisualTestContext| n.read_with(cx, |v, cx| v.places.as_ref().unwrap().read(cx).note.clone());
+        until(cx, "why not", |cx| note(cx).is_some());
+        assert!(note(cx).unwrap().contains(&format!("me/{bad}")));
+        cx.simulate_keystrokes("escape escape");
+    }
+    assert!(name(cx, "kept").starts_with("me/kept · "));
+    until(cx, "the branch", |cx| at(cx).1.as_deref() == Some("me/kept"));
+    // Another worktree picked after all.
+    click(cx, "chip-checkout");
+    cx.simulate_input("quiet");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(at(cx), (beside("quiet"), None));
+    assert!(name(cx, "fix-save").starts_with("me/fix-save from main · "));
+    until(cx, "the branch", |cx| at(cx).1.as_deref() == Some("me/fix-save"));
+    assert!(!Path::new(&beside("me-fix-save")).exists(), "made when it is sent");
 
     // New thread in the listed worktree is not this one, which waits for a worktree of its own.
     click(cx, "New thread in garden.quiet");
@@ -463,22 +493,74 @@ fn a_thread_starts_in_the_worktree_picked_or_in_a_new_one_made_when_it_is_sent()
 
     // It cannot be made: why, and the words stay.
     n.update(cx, |v, _| (v.agent, v.model, v.effort) = ("claude".into(), "opus".into(), "high".into()));
-    fs::create_dir(beside("fix-save")).unwrap();
-    fs::write(beside("fix-save") + "/mine", "x").unwrap();
+    fs::create_dir(beside("me-fix-save")).unwrap();
     let before = mux::all_panes().len();
     cx.simulate_keystrokes("enter");
     until(cx, "why not", |cx| n.read_with(cx, |v, _| v.starting.is_none()));
     assert!(n.read_with(cx, |v, _| v.notice.is_some() && v.tree.is_some()));
     assert_eq!((typed(cx).as_str(), mux::all_panes().len()), ("fix the save now", before));
-    fs::remove_dir_all(beside("fix-save")).unwrap();
+    fs::remove_dir(beside("me-fix-save")).unwrap();
+
+    // The agent does not start: nothing is made for one that is not there; else what was made goes again, but not
+    // once something is in it, nor a branch that was there before.
+    let bin = repo.parent().unwrap().join("home/bin");
+    let branch = |name: &str| Command::new("git").current_dir(&repo).args(["rev-parse", "-q", "--verify", name]).output().unwrap().status.success();
+    let refused = |cx: &mut VisualTestContext, tree: &str| {
+        n.update(cx, |v, cx| {
+            (v.agent, v.cwd, v.tree) = ("codex".into(), beside("quiet"), Some(tree.into()));
+            v.send(cx);
+        });
+        until(cx, "why not", |cx| n.read_with(cx, |v, _| v.starting.is_none()));
+        assert_eq!((typed(cx).as_str(), mux::all_panes().len()), ("fix the save now", before));
+        n.read_with(cx, |v, _| v.notice.clone().unwrap())
+    };
+    let why = refused(cx, "me/try");
+    assert!(why.contains("taken away again"), "{why}");
+    assert_eq!(at(cx), (beside("quiet"), Some("me/try".into())));
+    assert!(!Path::new(&beside("me-try")).exists() && !branch("me/try"));
+    let why = refused(cx, "me/kept");
+    assert!(why.contains("taken away again"), "{why}");
+    assert!(!Path::new(&beside("me-kept")).exists() && branch("me/kept"));
+    fs::write(bin.join("codex"), "#!/bin/sh\necho mine > mine\nexit 1\n").unwrap();
+    let why = refused(cx, "me/try");
+    assert!(why.contains("still there"), "{why}");
+    assert_eq!(at(cx), (beside("me-try"), None));
+    assert!(Path::new(&beside("me-try/mine")).exists() && branch("me/try"));
+    fs::remove_file(bin.join("codex")).unwrap();
+    assert_eq!(refused(cx, "me/none"), "codex is not installed here");
+    assert!(!branch("me/none"));
+    // Its branch was taken since: said, and there when it is sent again.
+    git(&["worktree", "add", "-qb", "me/taken", &beside("taken")]);
+    n.update(cx, |v, _| v.agent = "claude".into());
+    n.update(cx, |v, cx| {
+        v.tree = Some("me/taken".into());
+        v.send(cx);
+    });
+    until(cx, "where it is", |cx| n.read_with(cx, |v, _| v.starting.is_none()));
+    assert!(n.read_with(cx, |v, _| v.notice.clone().unwrap()).contains("already in the worktree garden.taken"));
+    assert_eq!(at(cx), (beside("taken"), None));
+    // Its worktree went: no agent starts in the home folder in its place, and the chip says so.
+    git(&["worktree", "remove", &beside("taken")]);
+    cx.simulate_keystrokes("enter");
+    until(cx, "that it is gone", |cx| n.read_with(cx, |v, _| v.starting.is_none() && v.gone.is_some()));
+    assert!(n.read_with(cx, |v, _| v.notice.clone().unwrap()).contains("is gone"));
+    assert_eq!((typed(cx).as_str(), mux::all_panes().len()), ("fix the save now", before));
+    // Left and come back to, it knows the worktrees there are now.
+    n.update(cx, |v, _| (v.cwd, v.trees) = (beside("quiet"), vec![]));
+    view.update(cx, |s, cx| s.select(ThreadKey::Pane("%1".into()), cx));
+    cx.run_until_parked();
+    click(cx, "New thread in garden.quiet");
+    assert!(new(&view, cx) == n);
+    until(cx, "its worktrees", |cx| n.read_with(cx, |v, _| !v.trees.is_empty()));
+    n.update(cx, |v, _| v.tree = Some("me/fix-save".into()));
 
     // Made, and its agent told the words there. The sidebar shows it: the list is no longer another worktree's.
     cx.simulate_keystrokes("enter");
-    let said = format!("{}/high", beside("fix-save"));
+    let said = format!("{}/high", beside("me-fix-save"));
     until(cx, "the words", |_| fs::read(&said).is_ok_and(|b| b == b"fix the save now\r"));
     until(cx, "its pane", |cx| n.read_with(cx, |v, _| v.pane.is_some() && v.blank()));
     let pane = n.read_with(cx, |v, _| (v.pane.clone().unwrap(), v.cwd.clone(), v.tree.clone()));
-    assert_eq!((&pane.1, &pane.2), (&beside("fix-save"), &None));
+    assert_eq!((&pane.1, &pane.2), (&beside("me-fix-save"), &None));
     assert!(view.read_with(cx, |s, _| s.worktree_filter().is_some()));
     view.update(cx, |s, cx| {
         s.data.as_mut().unwrap().projects[0].threads.push(thread(&pane.0, "", &pane.1));
@@ -487,6 +569,26 @@ fn a_thread_starts_in_the_worktree_picked_or_in_a_new_one_made_when_it_is_sent()
         assert_eq!(s.selected, Some(ThreadKey::Pane(pane.0.clone())));
     });
     mux::close(&pane.0);
+    // ⌘K and the filter have the new worktree too.
+    let known = |cx: &mut VisualTestContext, name: &str| view.read_with(cx, |s, _| s.worktree_entries().into_iter().find(|e| e.name == name));
+    until(cx, "the new worktree", |cx| known(cx, "me-fix-save").is_some());
+
+    // A worktree inside the main checkout is not the main checkout's.
+    git(&["worktree", "add", "-qb", "inner", "trees/inner"]);
+    let main = known(cx, "garden").unwrap().key;
+    view.update(cx, |s, cx| {
+        s.show_worktree(Some(main), cx);
+        s.reread_worktrees(cx);
+    });
+    until(cx, "the inner one", |cx| known(cx, "inner").is_some());
+    click(cx, "New thread in garden");
+    let inner = format!("{root}/trees/inner");
+    new(&view, cx).update(cx, |v, _| (v.pane, v.cwd) = (Some("%77".into()), inner.clone()));
+    view.update(cx, |s, cx| {
+        s.data.as_mut().unwrap().projects[0].threads.push(thread("%77", "", &inner));
+        assert!(!s.follow_new_thread(cx));
+        assert!(s.worktree_filter().is_none());
+    });
 }
 
 /// The app with no project: its first page.
