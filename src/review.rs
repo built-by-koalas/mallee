@@ -3360,7 +3360,7 @@ mod tests {
     }
 
     #[test]
-    fn mallee_badge_has_a_transparent_ground_and_shared_roots() {
+    fn mallee_badge_has_a_transparent_ground_and_leaves_on_stems() {
         let img = logo("mallee").unwrap();
         assert_eq!(img.dimensions(), (64, 64));
         assert_eq!(img.get_pixel(0, 0)[3], 0);

@@ -5663,6 +5663,8 @@ fn home_context(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16) -> u16 {
 #[derive(serde::Deserialize)]
 struct Logo {
     interval: u64,
+    /// The frames that grow the tree, played once before the rest loop.
+    intro: u64,
     palette: Vec<(char, u32)>,
     sizes: Vec<LogoSize>,
 }
@@ -5679,14 +5681,41 @@ static LOGO: std::sync::LazyLock<Logo> = std::sync::LazyLock::new(|| {
     serde_json::from_reader(flate2::read::GzDecoder::new(&bytes[..])).expect("bundled Mallee logo")
 });
 
+/// Whether this computer asks for less motion (macOS's Reduce Motion, GNOME's animations off). Asked once,
+/// in the background: the first frames do not wait for it.
+fn reduced_motion() -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static ASKED: std::sync::Once = std::sync::Once::new();
+    static REDUCED: AtomicBool = AtomicBool::new(false);
+    ASKED.call_once(|| {
+        std::thread::spawn(|| {
+            let (ask, yes): (&[&str], _) = if cfg!(target_os = "macos") {
+                (&["defaults", "read", "com.apple.universalaccess", "reduceMotion"], "1")
+            } else {
+                (&["gsettings", "get", "org.gnome.desktop.interface", "enable-animations"], "false")
+            };
+            let said = std::process::Command::new(ask[0]).args(&ask[1..]).stdin(std::process::Stdio::null()).output();
+            REDUCED.store(said.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == yes), Ordering::Relaxed);
+        });
+    });
+    REDUCED.load(Ordering::Relaxed)
+}
+
 impl Logo {
+    /// The tree grown and standing still.
+    fn grown(&self) -> Duration {
+        Duration::from_millis(self.intro * self.interval)
+    }
+
     fn fitting(&self, width: u16, height: u16) -> Option<&LogoSize> {
         self.sizes.iter().find(|s| s.width <= width && s.height <= height)
     }
 
     fn draw(&self, size: &LogoSize, frame: &mut Frame, x: u16, y: u16, elapsed: Duration) {
         let tick = elapsed.as_millis() as u64 / self.interval;
-        let cells = &size.frames[(tick % size.frames.len() as u64) as usize];
+        let looped = size.frames.len() as u64 - self.intro;
+        let at = if tick < self.intro { tick } else { self.intro + (tick - self.intro) % looped };
+        let cells = &size.frames[at as usize];
         let buf = frame.buffer_mut();
         for (row, line) in cells.chunks_exact(size.width as usize).enumerate() {
             for (col, &id) in line.iter().enumerate() {
@@ -5699,17 +5728,17 @@ impl Logo {
 }
 
 #[test]
-fn logo_loops_inside_its_slot_and_gives_way_to_home_actions() {
+fn logo_grows_once_then_loops_inside_its_slot_and_gives_way_to_home_actions() {
     use ratatui::{Terminal, backend::TestBackend};
     assert!(LOGO.fitting(31, 40).is_none() && LOGO.fitting(80, 9).is_none());
     for size in &LOGO.sizes {
         let (w, h) = (size.width, size.height);
         assert_eq!(LOGO.fitting(w, h).unwrap().width, w);
-        assert_eq!(size.frames.len() as u64 * LOGO.interval, 10_200);
-        for pixels in &size.frames {
+        assert_eq!((size.frames.len() as u64 - LOGO.intro) * LOGO.interval, 10_200);
+        for (i, pixels) in size.frames.iter().enumerate() {
             assert_eq!(pixels.len(), usize::from(w) * usize::from(h));
             assert!(pixels.iter().all(|&i| usize::from(i) < LOGO.palette.len()));
-            assert!(pixels.iter().any(|&i| i != 0));
+            assert!((i as u64) < LOGO.intro || pixels.iter().any(|&i| i != 0));
         }
         let mut terminal = Terminal::new(TestBackend::new(w + 2, h + 2)).unwrap();
         let mut render = |ms| {
@@ -5718,10 +5747,12 @@ fn logo_loops_inside_its_slot_and_gives_way_to_home_actions() {
             assert!((0..w + 2).all(|x| buf[(x, h + 1)].symbol() == " "));
             buf.clone()
         };
-        let grove = render(0);
-        assert_ne!(grove, render(4900));
-        assert_ne!(grove, render(6200));
-        assert_eq!(grove, render(10_200));
+        let grown = LOGO.grown().as_millis() as u64;
+        let tree = render(grown);
+        assert_ne!(tree, render(0));
+        assert_ne!(tree, render(grown + 4900));
+        assert_ne!(tree, render(grown + 6200));
+        assert_eq!(tree, render(grown + 10_200));
     }
 }
 
@@ -5758,8 +5789,9 @@ fn welcome(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, room: u16) {
     let (x, w) = (x + (w - group) / 2, group);
     let mut y = y + (u32::from(room.saturating_sub(total)) * 2 / 5) as u16;
     if let Some(size) = art {
-        LOGO.draw(size, frame, x + (w - size.width) / 2, y, app.opened.elapsed());
-        app.logo_visible.set(true);
+        let still = reduced_motion();
+        LOGO.draw(size, frame, x + (w - size.width) / 2, y, if still { LOGO.grown() } else { app.opened.elapsed() });
+        app.logo_visible.set(!still);
         y += size.height + 2;
     }
     if heading > 0 {
