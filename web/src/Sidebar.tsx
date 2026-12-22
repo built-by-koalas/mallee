@@ -1,5 +1,5 @@
-import { useState } from "preact/hooks";
-import { holds, list, nameOf, wants, type Node } from "./list.ts";
+import { useRef, useState } from "preact/hooks";
+import { holds, list, nameOf, URGENT, wants, type Node } from "./list.ts";
 import { Glyph, Icon, Koala } from "./Marks.tsx";
 import { Rows } from "./pieces/Empty.tsx";
 import { Go } from "./Go.tsx";
@@ -8,12 +8,15 @@ import type { Row, ThreadId } from "./wire.ts";
 
 export function Sidebar(props: { threads: readonly Row[] | undefined; project: string | undefined; open: ThreadId | undefined; host: string | undefined; now: Date; at: Route["at"] }) {
   const { threads, open, host, now, at } = props;
+  // Where nothing says which one, as in the koala's thread, the list stays at the one it had.
+  const was = useRef(props.project);
+  if (props.project !== undefined && props.project !== "") was.current = props.project;
   if (!threads) return <nav class="side" aria-label="Threads"><Rows count={8} label="Reading your threads" /></nav>;
   const waits = threads.filter((t) => t.state === "asks").length;
-  const all = list(threads, props.project, now);
+  const all = list(threads, was.current, now);
   // Nothing chosen yet: the project that most wants to be looked at has its threads shown.
-  const project = all.projects.some((p) => p.name === props.project) ? props.project : all.projects.toSorted((a, b) => b.threads - a.threads)[0]?.name;
-  const shown = project === props.project ? all : list(threads, project, now);
+  const project = all.projects.some((p) => p.name === was.current) ? was.current : all.projects.toSorted((a, b) => URGENT.indexOf(a.state) - URGENT.indexOf(b.state) || b.threads - a.threads)[0]?.name;
+  const shown = project === was.current ? all : list(threads, project, now);
   return (
     <nav class="side" aria-label="Threads">
       <div class="part">
@@ -22,7 +25,7 @@ export function Sidebar(props: { threads: readonly Row[] | undefined; project: s
           {waits > 0 && <span class="count">{waits}</span>}
           <Glyph state={waits > 0 ? "asks" : "idle"} />
         </Go>
-        {all.koala && <ThreadRow node={all.koala} open={open} host={host} depth={0} koala />}
+        {all.koalas.map((n) => <ThreadRow key={n.row.thread} node={n} open={open} host={host} depth={0} koala />)}
       </div>
       {all.projects.length > 0 && (
         <>
@@ -71,7 +74,7 @@ function ThreadRow({ node, open, host, depth, koala = false }: { node: Node; ope
         )}
         <Go class={`row thread ${row.state}`} to={{ at: "thread", thread: row.thread }} current={row.thread === open && "page"}>
           {koala && <Koala thinks={row.state === "working"} />}
-          <span class="name" title={name}>{name}</span>
+          <span class="name" title={name}>{name}{koala && row.project !== "" && <span class="count"> {row.project}</span>}</span>
           {host !== undefined && row.machine !== host && <span class="count">{row.machine}</span>}
           <Glyph state={folded ? wants(node) : row.state} />
         </Go>

@@ -2,12 +2,13 @@ import type { ComponentChildren } from "preact";
 import { memo } from "preact/compat";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Koala, Logo } from "./Marks.tsx";
-import { Markdown, Words } from "./Markdown.tsx";
-import { inline } from "./markdown.ts";
+import { Markdown } from "./Markdown.tsx";
 import { Diff, Terminal } from "./pieces/Cards.tsx";
 import { Empty, Rows } from "./pieces/Empty.tsx";
 import type { Desk, Sent } from "./desk.ts";
 import { mayWrite } from "./desk.ts";
+import { Answered } from "./cards/Answered.tsx";
+import { Plan } from "./cards/Plan.tsx";
 import { QuestionCard } from "./cards/Question.tsx";
 import type { Link } from "./link.ts";
 import type { AgentName, Turn } from "./wire.ts";
@@ -38,7 +39,7 @@ export function Thread({ open, koala, now, ask, up, desk }: { open: Open; koala:
       {sent.length === 0 && state?.pending !== undefined && <Person text={state.pending} note={state.unconfirmed ? "Sent, but no sign of it yet" : "Sending…"} />}
       {state?.writing && <Markdown text={state.writing} />}
       {state && !open.asked && !open.refused && <QuestionCard thread={open.thread} state={state} question={state.asks} ask={ask} up={up} />}
-      {state && <Now open={open} koala={koala} now={now} />}
+      {state && <Now open={open} koala={koala} now={now} live={up && !open.refused} />}
     </Log>
   );
 }
@@ -47,7 +48,7 @@ const Nothing = ({ kept }: { kept: boolean }) =>
   kept ? <Empty title="Nothing said yet" /> : <Empty title="This conversation is on another machine">Open it there to read it. This window shows only what its agent does.</Empty>;
 
 /** What the agent does now, under the conversation. */
-function Now({ open, koala, now }: { open: Open; koala: boolean; now: number }) {
+function Now({ open, koala, now, live }: { open: Open; koala: boolean; now: number; live: boolean }) {
   const s = open.state;
   if (!s) return null;
   if (s.sign_in) return <p class="now wait">◆ {s.agent} asks you to sign in. Do that in its own terminal.</p>;
@@ -56,12 +57,13 @@ function Now({ open, koala, now }: { open: Open; koala: boolean; now: number }) 
     const says = open.note || (s.interrupted ? `You stopped ${s.agent}. What it changed so far is kept.` : "");
     return says ? <p class="now">{says}</p> : null;
   }
+  if (!live) return <p class="now">{koala ? <Koala thinks={false} /> : <Logo agent={s.agent} />}Was working when this was last heard of</p>;
   const minutes = s.since ? Math.floor((now / 1000 - s.since) / 60) : 0;
   const parts = [minutes > 0 && `${minutes} min`, s.doing].filter(Boolean);
   return (
     <p class="now">
       {koala ? <Koala thinks={true} /> : <Logo agent={s.agent} />}
-      <span role="status">{s.stopping ? "Stopping" : s.starting ? "Starting" : "Working"}</span>
+      <span>{s.stopping ? "Stopping" : s.starting ? "Starting" : "Working"}</span>
       {parts.length > 0 && <span class="doing">· {parts.join(" · ")}</span>}
     </p>
   );
@@ -158,6 +160,7 @@ const BlockView = memo(
   function BlockView({ block, folder, live, agent }: BlockProps) {
     const t = block.turns[0];
     if (!t) return null;
+    if (t.plan) return <>{block.kind === "prose" && <Markdown text={t.text} />}<Plan turn={t} agent={agent} /></>;
     switch (block.kind) {
       case "person":
         return <Person text={t.text} />;
@@ -174,7 +177,7 @@ const BlockView = memo(
       case "helpers":
         return <ul class="helpers">{block.turns.map((h) => <Helper key={h.n} turn={h} live={live} />)}</ul>;
       case "question":
-        return <Asked turn={t} agent={agent} />;
+        return <Answered turn={t} agent={agent} />;
       case "tools":
         return <Steps block={block} folder={folder} />;
       case "marker":
@@ -262,24 +265,5 @@ function Helper({ turn, live }: { turn: Turn; live: boolean }) {
       <span class={`glyph ${kind}`} aria-hidden="true">{sign}</span>
       <span class="count">{says}</span>
     </li>
-  );
-}
-
-/** A question as it stands in the conversation: read, not answered here. */
-function Asked({ turn, agent }: { turn: Turn; agent: AgentName }) {
-  const picked = new Set(turn.asking?.picked?.map((n) => turn.options[n - 1]) ?? turn.options.filter((o) => o === turn.answer));
-  return (
-    <div class="asked">
-      <p class={turn.answer ? "by" : "by wait"}>{turn.answer ? "✓" : "◆"} {agent} asked{!turn.answer && <span class="count"> · no answer yet</span>}</p>
-      <p class="text"><Words of={inline(turn.text)} /></p>
-      <ol>
-        {turn.options.map((o, i) => (
-          <li key={i} class={picked.has(o) ? "picked" : undefined}>
-            <span class="count">{i + 1}</span> <Words of={inline(o)} />{picked.has(o) && <span class="tick" role="img" aria-label="chosen">✓</span>}
-          </li>
-        ))}
-      </ol>
-      {turn.answer && picked.size === 0 && <p class="tick">✓ {turn.answer}</p>}
-    </div>
   );
 }

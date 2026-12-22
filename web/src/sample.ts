@@ -3,7 +3,7 @@ import type { Connect, Hears } from "./link.ts";
 import { CARDS, said } from "./cards/made-up.ts";
 import type { Calls, Method, OpenState, Places, Question, Row, Told, Turn, Waiting } from "./wire.ts";
 
-export const KINDS = ["shop", "deaf", "unsure", "empty", "many", "long", "slow", "lost", "off", "key", "taken", "gone", "quiet", "cards"] as const;
+export const KINDS = ["shop", "deaf", "unsure", "lostStart", "empty", "many", "long", "slow", "lost", "off", "key", "taken", "gone", "quiet", "cards"] as const;
 export type Kind = (typeof KINDS)[number];
 
 const now = (): number => Math.floor(Date.now() / 1000);
@@ -279,6 +279,7 @@ class Host {
         });
         return true;
       case "start": {
+        if (this.kind === "lostStart") return undefined;
         const thread = `new${this.rows.length}`;
         this.rows = [row(thread, ask.params.text.slice(0, 60), { agent: ask.params.agent, active: now(), live: true }), ...this.rows];
         this.home();

@@ -35,9 +35,9 @@ const STOOD = 10_000;
 /** How many half seconds a press waits for the connection to come back before it asks again. */
 const AGAIN = 20;
 
-/** `keys`: tried in turn until one is taken, which `good` hears. `tab`: the same after a reload, so that what this tab had
- *  open before gives way to it. */
-export function connect(keys: string[], tab: string, good: (key: string) => void): Connect {
+/** `keys`: tried in turn until one is taken, which `good` hears. `tab`: its name, the same after a reload, so that what this
+ *  tab had open before gives way to it; `anew`: another one. */
+export function connect(keys: string[], tab: (anew: boolean) => string, good: (key: string) => void): Connect {
   return (hears) => {
     let key = keys.shift() ?? "";
     let stream: string | undefined;
@@ -45,6 +45,8 @@ export function connect(keys: string[], tab: string, good: (key: string) => void
     let tries = 0;
     let wake = (): void => {};
     let full = false;
+    let name = tab(false);
+    let letGo = false;
     /** Nothing is tried again but by a press, or with another key. */
     let rests = false;
     /** A person opened this window, or wants it: another may have to make room. Until mallee heard it. */
@@ -67,7 +69,7 @@ export function connect(keys: string[], tab: string, good: (key: string) => void
       let stopped = false;
       full = false;
       try {
-        const got = await fetch("/api/stream", { headers: { "x-mallee-key": key, "x-mallee-tab": tab, ...(opens && { "x-mallee-opens": "1" }) }, signal: stop.signal, cache: "no-store" });
+        const got = await fetch("/api/stream", { headers: { "x-mallee-key": key, "x-mallee-tab": name, ...(opens && { "x-mallee-opens": "1" }) }, signal: stop.signal, cache: "no-store" });
         if (got.status === 401 || got.status === 403) return "key";
         if (!got.ok || !got.body) return "again";
         opens = false;
@@ -85,7 +87,8 @@ export function connect(keys: string[], tab: string, good: (key: string) => void
           }
           if (line.event === "over") {
             why = line.error;
-            full = line.code === "windows" || line.code === "let_go";
+            letGo = line.code === "let_go";
+            full = line.code === "windows" || letGo;
             stopped = line.code === "stopped";
             if (stopped) ended = why;
           }
@@ -137,6 +140,9 @@ export function connect(keys: string[], tab: string, good: (key: string) => void
       retry(given) {
         if (given !== undefined) keys.push(given);
         opens = true;
+        // Let go for a copy of itself, both have one name: under it each would push out the other for ever.
+        if (letGo) name = tab(true);
+        letGo = false;
         if (stream === undefined) hears.status({ at: "connecting" });
         wake();
       },

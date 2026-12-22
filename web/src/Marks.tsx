@@ -5,6 +5,8 @@ import codex from "../../src/icons/codex.png";
 import grok from "../../src/icons/grok.png";
 import opencode from "../../src/icons/opencode.png";
 import pi from "../../src/icons/pi.png";
+import { createContext } from "preact";
+import { useContext } from "preact/hooks";
 import type { AgentName, RowState } from "./wire.ts";
 
 const PATHS = {
@@ -37,7 +39,8 @@ export function Logo({ agent }: { agent: AgentName }) {
 }
 
 export function Koala({ thinks }: { thinks: boolean }) {
-  return <span class={thinks ? "koala thinks" : "koala"} aria-hidden="true" />;
+  const live = useContext(Live);
+  return <span class={thinks && live ? "koala thinks" : "koala"} aria-hidden="true" />;
 }
 
 const STATES: Record<RowState, { sign: string; says: string } | undefined> = {
@@ -48,7 +51,11 @@ const STATES: Record<RowState, { sign: string; says: string } | undefined> = {
   idle: undefined,
 };
 
+/** Whether what is shown is so now: without a connection an agent was working, as far as anybody knows. */
+export const Live = createContext(true);
+
 export function Glyph({ state }: { state: RowState }) {
-  const is = STATES[state];
+  const live = useContext(Live);
+  const is = !live && state === "working" ? { sign: "○", says: "was working" } : STATES[state];
   return is ? <span class={`glyph ${state}`} role="img" aria-label={is.says} title={is.says}>{is.sign}</span> : <span class="glyph" />;
 }

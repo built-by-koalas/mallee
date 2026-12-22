@@ -10,6 +10,26 @@ import "./page.css";
 
 const KEY = "mallee-key";
 
+/** What the browser keeps for this page. It can be blocked: then nothing is remembered, and all else goes on. */
+const store = (area: () => Storage) => ({
+  get(name: string): string | undefined {
+    try {
+      return area().getItem(name) ?? undefined;
+    } catch {
+      return undefined;
+    }
+  },
+  set(name: string, text: string): void {
+    try {
+      area().setItem(name, text);
+    } catch {
+      // (as above)
+    }
+  },
+});
+const local = store(() => localStorage);
+const session = store(() => sessionStorage);
+
 /** The key for the code in the address, which leaves it at once, then the one that was good before: any page can open
  *  this address with a code of its own making, so that one stays until a new one was given. */
 async function keys(): Promise<string[]> {
@@ -26,39 +46,18 @@ async function keys(): Promise<string[]> {
       if (told.thread !== undefined) history.replaceState(undefined, "", href({ at: "thread", thread: told.thread }));
     }
   }
-  return [...new Set([given, localStorage.getItem(KEY) ?? undefined])].filter((k) => k !== undefined);
+  return [...new Set([given, local.get(KEY)])].filter((k) => k !== undefined);
 }
 
 /** This tab's name for itself. */
-function tab(): string {
-  const name = crypto.randomUUID();
-  try {
-    const was = sessionStorage.getItem("mallee-tab");
-    if (was !== null) return was;
-    sessionStorage.setItem("mallee-tab", name);
-  } catch {
-    // (storage is blocked: a new one each time)
-  }
+function tab(anew: boolean): string {
+  const name = (anew ? undefined : session.get("mallee-tab")) ?? crypto.randomUUID();
+  session.set("mallee-tab", name);
   return name;
 }
 
-/** What may have been sent, over a reload of this window. Storage can be blocked: then it is only not remembered. */
-const SENT: Memory = {
-  read() {
-    try {
-      return sessionStorage.getItem("mallee-sent") ?? undefined;
-    } catch {
-      return undefined;
-    }
-  },
-  write(text) {
-    try {
-      sessionStorage.setItem("mallee-sent", text);
-    } catch {
-      // (as above)
-    }
-  },
-};
+/** What may have been sent, over a reload of this window. */
+const SENT: Memory = { read: () => session.get("mallee-sent"), write: (text) => session.set("mallee-sent", text) };
 
 class Page implements Does {
   private world: World = {};
@@ -105,7 +104,11 @@ class Page implements Does {
     if (this.status.at !== "up") return; // asked for once it is
     void this.link.ask("open", { thread, ...(take && { take: true }) }).then((told) => {
       // A stream that is over opens the thread again when it is back.
-      if (!("error" in told) || told.code === "stream") return;
+      if (!("error" in told) || told.code === "stream") {
+        // Two that were asked for right after one another can arrive the other way round, and one can be lost.
+        setTimeout(() => this.world.asks === asks && this.world.open?.asked && this.open(thread, take), 3000);
+        return;
+      }
       this.world = refuse(this.world, asks, { ...told, ...(take && told.code === "occupied" && { taken: true as const }) });
       this.draw();
     });
@@ -174,7 +177,9 @@ class Page implements Does {
     const mark = row && `${row.thread} ${row.active}`;
     if (row?.state !== "unread" || !mark || mark === this.looked) return;
     this.looked = mark;
-    void this.link.ask("read", { thread: row.thread });
+    void this.link.ask("read", { thread: row.thread }).then((told) => {
+      if ("error" in told && this.looked === mark) this.looked = ""; // (told again at the next change, or look)
+    });
   }
 
   /** In a narrow window the link that was followed goes with its list: the keyboard goes on in what stands there now. */
@@ -219,5 +224,5 @@ if (root) {
     root.replaceChildren();
     new Page(root, link);
   };
-  void made().then(async (link) => start(link ?? connect(await keys(), tab(), (good) => localStorage.setItem(KEY, good))));
+  void made().then(async (link) => start(link ?? connect(await keys(), tab, (good) => local.set(KEY, good))));
 }

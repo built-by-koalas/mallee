@@ -32,7 +32,7 @@ class Mallee {
 
 const target = { pane: "%1", pid: 1, agent: "claude", conv: "c" };
 const open = (state: Partial<OpenState> = {}, asked: [n: number, text: string][] = []): Open => ({
-  thread: "a", by: "a", asked: false,
+  thread: "a", by: "a", view: 1, asked: false,
   state: { event: "state", thread: "a", agent: "claude", busy: false, stopping: false, interrupted: false, starting: false, sign_in: false, unconfirmed: false, ...state } as OpenState,
   entries: asked.map(([n, text]) => ({ id: `${n}`, before: false, turn: read(JSON.stringify({ n, kind: "asked", text })) })),
 });
@@ -340,7 +340,7 @@ test("what nobody knows of is still marked so after a reload", async (t) => {
   assert.deepEqual([after.box("a").sent.map((s) => [s.text, s.at]), after.box("a").text], [[["one", "maybe"]], "two"]);
 });
 
-test("a start nobody knows of is the very same one after a reload too; one that surely failed is a new one", async (t) => {
+test("a start nobody knows of is the very same one after a reload too, and one that failed goes on under its key, with its reason", async (t) => {
   const { mallee } = await setup(t);
   const start = { machine: "macbook", project: "p1", agent: "codex", model: "", effort: "", text: "Begin" };
   const kept = memory();
@@ -349,10 +349,49 @@ test("a start nobody knows of is the very same one after a reload too; one that 
   await new Desk(mallee.ask, () => {}, kept).starts(start);
   const after = new Desk(mallee.ask, () => {}, kept);
   assert.deepEqual([after.begin.at, after.undecided], ["maybe", start]);
-  mallee.told["start"] = { error: "No such folder.", code: "unsupported" };
+  mallee.told["start"] = { error: "It is not inside a git repository." };
   await after.starts(start);
-  assert.equal(after.begin.at, "failed");
+  assert.deepEqual(after.begin, { at: "failed", error: "It is not inside a git repository." });
   await after.starts(start);
-  assert.deepEqual([keys()[0] === keys()[1], keys()[1] === keys()[2]], [true, false]);
+  assert.deepEqual([keys()[0] === keys()[1], keys()[1] === keys()[2]], [true, true]);
   assert.equal(new Desk(mallee.ask, () => {}, kept).begin.at, "idle");
+});
+
+test("B8: of two on their way the first is the one that failed, and one whose turn is there after all is not offered again", async (t) => {
+  const { desk, pass } = await setup(t);
+  for (const text of ["one", "two"]) {
+    desk.type("a", text);
+    desk.send(open({ target }));
+    await pass(1000);
+  }
+  desk.failed("a", "It could not be typed.");
+  assert.deepEqual(desk.box("a").sent.map((s) => [s.text, s.at]), [["one", "failed"], ["two", "sent"]]);
+  desk.look(open({ target }, [[4, "one"], [5, "two"]]));
+  assert.equal(desk.box("a").sent.length, 0);
+});
+
+test("B9: a waiting one that went while the connection came back is out of the list", async (t) => {
+  const { desk, mallee, pass } = await setup(t, { queue: [{ id: "q1", text: "first" }] });
+  const said = later();
+  mallee.said = said.answer;
+  void desk.next(open({ target }));
+  await pass();
+  mallee.queue = [{ id: "q1", text: "first", held: "It may be there already." }];
+  await desk.load("a");
+  said.give({ result: { through: 3 } });
+  await pass(1000);
+  assert.equal(desk.box("a").queue.length, 0);
+});
+
+test("C4: words typed while one is taken back are saved too", async (t) => {
+  const { desk, mallee, pass } = await setup(t, { queue: [{ id: "q1", text: "first" }] });
+  const gone = later();
+  mallee.told["unqueue"] = gone.answer;
+  void desk.takeBack("a", "q1");
+  await pass(400);
+  desk.type("a", "first and more");
+  await pass(1000);
+  gone.give({ result: true });
+  await pass();
+  assert.equal(mallee.draft, "first and more");
 });
