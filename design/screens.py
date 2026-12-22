@@ -567,7 +567,7 @@ def sidebar():
         return sh("tmux", "-S", str(HOME / "private.sock"), *args, env=env()).strip()
 
     def agent(session, parent, name, who, state):
-        pane = private("new-window", "-dP", "-F", "#{pane_id}", "-t", session + ":", "-n", name, "sleep", "120")
+        pane = private("new-window", "-dP", "-F", "#{pane_id}", "-t", session + ":", "-n", name, "sleep", "3000")
         for key, value in dict(started="1", parent=parent, name=name, agent=who, state=state).items():
             private("set-option", "-p", "-t", pane, "@mallee_" + key, value)
         return pane
