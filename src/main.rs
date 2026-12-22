@@ -6863,12 +6863,19 @@ fn shell_prefixes(keys: &keys::Keys) -> impl Iterator<Item = String> + '_ {
     })
 }
 
+fn status_right_format(shortcut: &str) -> String {
+    if shortcut.is_empty() {
+        "#{?#{e|>:#{client_width},80},  + New tab ▾  ,  + ▾  }".to_owned()
+    } else {
+        format!("#{{?#{{e|>:#{{client_width}},80}},  + New tab ▾#[fg=colour117 nobold]  {shortcut}  ,  + ▾  }}")
+    }
+}
+
 /// The private host handles these actions while a shell, rather than Mallee, has the keyboard.
 fn shell_keys(host: &mut Command, keys: &keys::Keys) {
     use KeyCode::*;
     let shortcut = keys.shortcut("prefix c").replace('#', "##").replace(',', "#,").replace('}', "#}");
-    let hint = if shortcut.is_empty() { String::new() } else { format!("#{{?#{{e|>=:#{{client_width}},80}},  {shortcut},}}") };
-    host.args([";", "set", "-g", "status-right", &format!("  + New tab ▾#[fg=colour117 nobold]{hint}  ")]);
+    host.args([";", "set", "-g", "status-right", &status_right_format(&shortcut)]);
     let mut prefixes = shell_prefixes(keys).peekable();
     if prefixes.peek().is_none() { return; }
     for prefix in prefixes {
@@ -6965,10 +6972,9 @@ fn reload_shell_keys(old: &keys::Keys, next: &keys::Keys) -> Result<(), String> 
     })
 }
 
-/// Keep attention marks ahead of the title so even narrow tabs show them.
-fn tab_label(app: &App, state: &str, subs: &[&str]) -> String {
-    let mut label = match state { "blocked" => "? ", "working" => "◌ ", "done" => "✓ ", _ => "" }.to_owned();
-    if !subs.is_empty() { label.push_str(&format!("↳{} ", subs.len())); }
+/// The host tab's title words: sanitized so nothing in them begins a tmux style, format or shell command.
+fn tab_label(app: &App) -> String {
+    let mut label = String::new();
     // the agent's own name for the conversation ("Mallee issue #11") over the first words it was given,
     // which a lead's task opens the same way each time ("You are the lead on ONE …")
     if let Some(task) = app.active_title() {
@@ -6982,11 +6988,123 @@ fn tab_label(app: &App, state: &str, subs: &[&str]) -> String {
     unstyled(label)
 }
 
-/// Without "#[", which begins a style for tmux however it is escaped: it leaves the words after it out as it cuts a
-/// tab, and counts them as it pads it.
+/// Without "#[", "#{" or "#(", which tmux reads as a style, format or shell command even doubled.
 fn unstyled(mut label: String) -> String {
-    while label.contains("#[") { label = label.replace("#[", "["); }
-    label
+    loop {
+        let next = label.replace("#[", "[").replace("#{", "{").replace("#(", "(");
+        if next == label { return label; }
+        label = next;
+    }
+}
+
+fn tmux_esc(expr: &str) -> String {
+    format!(r"#{{s|[#]|\0\0|:{expr}}}")
+}
+
+/// State sign in a host tab: always two cells (sign + space) so the tab width never jumps when state changes.
+fn tmux_state_sign(accent: &str, text_style: &str) -> String {
+    let cases = [
+        ("blocked", format!("#[fg=colour220 bold]◆#[{text_style}] ")),
+        ("failed", format!("#[fg=colour203]✕#[{text_style}] ")),
+        ("working", format!("#[fg={accent}]●#[{text_style}] ")),
+        ("done", format!("#[fg=colour114]✓#[{text_style}] ")),
+    ];
+    cases.into_iter().rev().fold("  ".to_owned(), |rest, (state, mark)| {
+        format!("#{{?#{{==:#{{@mallee_tab_state}},{state}}},{mark},{rest}}}")
+    })
+}
+
+/// Host window tab format for tmux: agent tabs (optional number/sign/project + title + agent/machine), machines, shells.
+fn tmux_tab_format(current: bool, accent: &str, layout: &tui::Layout) -> String {
+    let text_style = if current { "fg=colour255 bold" } else { "fg=colour250 nobold" };
+    let number = if layout.tabs_number {
+        format!("#[fg=colour246 nobold]#{{window_index}} #[{text_style}]")
+    } else {
+        String::new()
+    };
+    let sign = if layout.tabs_state { tmux_state_sign(accent, text_style) } else { String::new() };
+    let project = if layout.tabs_project {
+        format!("#{{?@mallee_tab_project,#[fg=colour246 nobold]{} #[{text_style}],}}", tmux_esc("#{@mallee_tab_project}"))
+    } else {
+        String::new()
+    };
+    // Double literal hashes after measuring, so e.g. #42 neither moves × nor injects tmux styles.
+    let title = match layout.tabs_width {
+        0 => tmux_esc("#{@mallee_tab}"),
+        w => {
+            let mid = w.min(17);
+            let narrow = w.min(11);
+            let width = format!("#{{?#{{e|>:#{{client_width}},80}},{w},#{{?#{{e|>=:#{{client_width}},60}},{mid},{narrow}}}}}");
+            tmux_esc(&format!("#{{=/#{{e|-:{width},1}}/…:#{{@mallee_tab}}}}"))
+        }
+    };
+    let agent = if layout.tabs_agent {
+        format!(
+            "#{{?#{{&&:#{{e|>:#{{client_width}},80}},#{{@mallee_tab_agent}}}}, #[fg=colour246 nobold]{},}}",
+            tmux_esc("#{@mallee_tab_agent}")
+        )
+    } else {
+        String::new()
+    };
+    let machine = match layout.tabs_machine {
+        tui::MachineTag::Off => String::new(),
+        tui::MachineTag::Another => format!(
+            "#{{?@mallee_tab_machine, #[fg=colour246 nobold]⌂ {},}}",
+            tmux_esc("#{@mallee_tab_machine}")
+        ),
+        tui::MachineTag::Always => format!(
+            " #[fg=colour246 nobold]⌂ #{{?@mallee_tab_machine,{},this computer}}",
+            tmux_esc("#{@mallee_tab_machine}")
+        ),
+    };
+    let zoomed = "#{?window_zoomed_flag,⊕ ,}";
+    let mallee_tab = format!("{number}{sign}{project}{title}{agent}{machine}");
+    let quiet_style = if current { "fg=colour255 bold" } else { "fg=colour246 nobold" };
+    let machine_tab = format!("#[{quiet_style}]⌂ {}", tmux_esc("#{s|^.*@||:#{window_name}}"));
+    let shell_folder = format!("#{{?#{{e|>:#{{client_width}},80}}, {},}}", tmux_esc("#{b:pane_current_path}"));
+    let shell_tab = format!("#[{quiet_style}]$ {}{shell_folder}", tmux_esc("#{window_name}"));
+    let fallback = tmux_esc("#{b:pane_current_path}");
+    let other = format!("#{{?#{{m:*@*,#{{window_name}}}},{machine_tab},#{{?#{{m/i:mallee,#{{window_name}}}},{fallback},{shell_tab}}}}}");
+    format!("  {zoomed}#{{?@mallee_tab,{mallee_tab},{other}}}")
+}
+
+/// tmux 3.4's top row with dim ‹ and › list markers when windows clip past the edge.
+/// (tmux 3.4 has no format variable for the number of clipped windows.)
+fn status_row(layout: &tui::Layout) -> String {
+    let mut s = String::from("\
+#[align=left range=left #{E:status-left-style}]#[push-default]#{T;=/#{status-left-length}:status-left}#[pop-default]#[norange default]\
+#[list=on align=#{status-justify}]#[list=left-marker]#[fg=colour246]‹ #[list=right-marker]#[fg=colour246] ›\
+#[list=on]#{W:#[range=window|#{window_index} #{E:window-status-style}]#[push-default]#{T:window-status-format}#[pop-default]#[norange default],\
+#[range=window|#{window_index} list=focus #{E:window-status-current-style}]#[push-default]#{T:window-status-current-format}#[pop-default]#[norange list=on default]}");
+    if layout.tabs_new_button {
+        s.push_str("#[nolist align=right range=right #{E:status-right-style}]#[push-default]#{T;=/#{status-right-length}:status-right}#[pop-default]#[norange default]");
+    } else {
+        s.push_str("#[nolist]");
+    }
+    s
+}
+
+/// State shown on the host tab: asking (it or a sub), its own failure, working (it or a sub), a sub's failure, done, idle.
+fn host_tab_state(own: Option<sub::State>, subs: &[&str]) -> &'static str {
+    if own == Some(sub::State::Waiting) || subs.contains(&"asks") { "blocked" }
+    else if own == Some(sub::State::Failed) { "failed" }
+    else if own == Some(sub::State::Working) || subs.contains(&"working") { "working" }
+    else if subs.contains(&"failed") || subs.contains(&"ended") { "failed" }
+    else if own == Some(sub::State::Done) { "done" }
+    else { "idle" }
+}
+
+/// Arguments for updating a pane's host tab options; `@mallee_tab` stays last so a trailing ';' never splits a command.
+#[allow(clippy::too_many_arguments)]
+fn host_tab_args(socket: &str, pane: &str, checkout: &std::ffi::OsStr, tab_state: &str, agent: &str, project: &str, machine: &str, tab: &str) -> Vec<std::ffi::OsString> {
+    vec![
+        "-S".into(), socket.into(), "set".into(), "-pq".into(), "-t".into(), pane.into(), "@mallee_checkout".into(), checkout.to_os_string(),
+        ";".into(), "set".into(), "-pq".into(), "-t".into(), pane.into(), "@mallee_tab_state".into(), tab_state.into(),
+        ";".into(), "set".into(), "-pq".into(), "-t".into(), pane.into(), "@mallee_tab_agent".into(), agent.into(),
+        ";".into(), "set".into(), "-pq".into(), "-t".into(), pane.into(), "@mallee_tab_project".into(), project.into(),
+        ";".into(), "set".into(), "-pq".into(), "-t".into(), pane.into(), "@mallee_tab_machine".into(), machine.into(),
+        ";".into(), "set".into(), "-pq".into(), "-t".into(), pane.into(), "@mallee_tab".into(), tab.into(),
+    ]
 }
 
 /// The strip, shell and Mallee all open the same chooser. A popup can handle a click
@@ -7004,15 +7122,14 @@ fn shell_style(host: &mut Command, layout: &tui::Layout) {
     let accent = if layout.accent.is_empty() { "colour117" } else { &layout.accent };
     let bg = view::background(layout.background).map_or("default".to_owned(), |c| c.to_string());
     let base = format!("bg={bg},fg=default");
-    // Fit 30, 23 or 15 cells, including the close target. tmux recalculates on resize.
-    let width = "#{?#{e|>=:#{client_width},100},25,#{?#{e|>=:#{client_width},72},18,10}}";
-    let label = "#{?window_zoomed_flag,⊕ ,}#{?@mallee_tab,#{@mallee_tab},#{?#{m/i:mallee,#{window_name}},#{b:pane_current_path},#{window_name}}}";
-    // Double literal hashes after measuring, so e.g. #42 neither moves × nor injects tmux styles.
-    let tab = format!(r"  #{{s|[#]|\0\0|:#{{p/{width};=/#{{e|-:{width},1}}/…:{label}}}}}");
+    let tab = tmux_tab_format(false, accent, layout);
+    let current_tab = tmux_tab_format(true, accent, layout);
+    let row = status_row(layout);
     let position = if layout.tabs == Bar::Bottom { "bottom" } else { "top" };
     let rows = match layout.tabs { Bar::Top => "2", Bar::Bottom => "on", Bar::Hidden => "off" };
     host.args(["set", "-g", "status-position", position,
                ";", "set", "-g", "status", rows,
+               ";", "set", "-g", "status-format[0]", &row,
                ";", "set", "-g", "status-format[1]", " ",
                ";", "set", "-g", "status-style", &base,
                ";", "set", "-g", "status-left", "",
@@ -7020,7 +7137,7 @@ fn shell_style(host: &mut Command, layout: &tui::Layout) {
                ";", "set", "-gw", "window-status-style", "fg=colour250",
                ";", "set", "-gw", "window-status-current-style", "fg=colour255,bg=#35414d,bold",
                ";", "set", "-gw", "window-status-format", &format!("{tab}   "),
-               ";", "set", "-gw", "window-status-current-format", &format!("{tab}#[range=left fg={accent}] × #[norange]"),
+               ";", "set", "-gw", "window-status-current-format", &format!("{current_tab}#[range=left fg={accent}] × #[norange]"),
                ";", "set", "-gw", "window-style", &base,
                ";", "set", "-gw", "window-active-style", &base,
                ";", "set", "-gwq", "popup-style", &base,
@@ -7628,7 +7745,10 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
     // read again when it is written (looked at once a second)
     let (mut keys_seen, mut keys_written) = (Instant::now(), keys::Keys::written());
     let mut layout_written = tui::written();
-    let mut host_style = (app.layout.tabs, app.layout.background, app.layout.accent.clone());
+    let host_key = |l: &tui::Layout| {
+        (l.tabs, l.background, l.accent.clone(), l.tabs_state, l.tabs_agent, l.tabs_number, l.tabs_project, l.tabs_machine, l.tabs_width, l.tabs_new_button)
+    };
+    let mut host_style = host_key(&app.layout);
     let mut laid = Duration::ZERO;
     // when the screen was last drawn, and whether keys or the mouse came since
     let (mut framed, mut input) = (Instant::now(), true);
@@ -7794,11 +7914,12 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                 app.session.dirty = true;
             }
         }
-        if host_style.0 != app.layout.tabs || host_style.1 != app.layout.background || host_style.2 != app.layout.accent {
+        let next_host_style = host_key(&app.layout);
+        if host_style != next_host_style {
             if let Err(e) = reload_host(|host| shell_style(host, &app.layout)) {
                 app.session.note = format!("Could not update the tab bar · {e}");
             }
-            host_style = (app.layout.tabs, app.layout.background, app.layout.accent.clone());
+            host_style = next_host_style;
         }
         // Measure after a layout reload so the thread and its hit targets change together.
         let size = terminal.size().unwrap_or_default();
@@ -7917,16 +8038,26 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             let _ = out.write_all(tell.as_bytes()).and_then(|()| out.flush());
             told = tell;
         }
-        // its tab on mallee's own strip: who answers here and how it is, a mark for each sub that wants you
+        // its tab on mallee's own strip: state sign, title words, agent name
         if let Some(socket) = &app.host_socket {
-            let tab = tab_label(app, state, &subs);
-            if tab != tabbed {
+            let tab_state = host_tab_state(app.thread_state(), &subs);
+            let tab = tab_label(app);
+            let agent = unstyled(app.session.agent.clone());
+            let project = unstyled(app.sidebar_root().rsplit('/').next().unwrap_or_default().to_owned());
+            let machine = app.thread_pane()
+                .map(|p| p.machine.as_str())
+                .filter(|s| !s.is_empty() && *s != mallee_machines::LOCAL)
+                .map(|s| unstyled(s.to_owned()))
+                .unwrap_or_default();
+            let key = format!("{tab_state}\0{agent}\0{project}\0{machine}\0{tab}");
+            if key != tabbed {
                 // on its pane: closed, the tab goes back to the window's own name
                 if let Ok(pane) = std::env::var("TMUX_PANE") {
-                    let _ = Command::new("tmux").args(["-S", socket, "set", "-pq", "-t", &pane, "@mallee_checkout"])
-                        .arg(app.checkout()).args([";", "set", "-pq", "-t", &pane, "@mallee_tab", &tab]).output();
+                    let _ = Command::new("tmux")
+                        .args(host_tab_args(socket, &pane, app.checkout().as_os_str(), tab_state, &agent, &project, &machine, &tab))
+                        .output();
                 }
-                tabbed = tab;
+                tabbed = key;
             }
         }
         // where unsent words are, for mallee in another tab
@@ -8130,9 +8261,108 @@ mod sizes;
 mod tests {
     #[test]
     fn a_tabs_words_begin_no_style() {
-        for (title, tab) in [("Review #[bg=red] #3", "Review [bg=red] #3"), ("##[x", "[x"), ("#42", "#42")] {
+        for (title, tab) in [
+            ("Review #[bg=red] #3", "Review [bg=red] #3"),
+            ("##[x", "[x"),
+            ("#{pane_id}", "{pane_id}"),
+            ("#(id)", "(id)"),
+            ("##{x}", "{x}"),
+            ("#42", "#42"),
+        ] {
             assert_eq!(super::unstyled(title.into()), tab);
         }
+    }
+
+    #[test]
+    fn top_tab_format_is_balanced_and_has_state_shell_and_machine_marks() {
+        let balanced = |s: &str| {
+            let mut depth = 0isize;
+            for ch in s.chars() {
+                if ch == '{' { depth += 1; }
+                else if ch == '}' { depth -= 1; assert!(depth >= 0, "extra closing brace in {s}"); }
+            }
+            assert_eq!(depth, 0, "unbalanced braces in {s}");
+        };
+        let def = crate::tui::Layout::default();
+        for current in [false, true] {
+            let fmt = super::tmux_tab_format(current, "#87c0ba", &def);
+            balanced(&fmt);
+            for mark in ["#[fg=colour220 bold]◆", "#[fg=colour203]✕", "#[fg=#87c0ba]●", "#[fg=colour114]✓", "⌂ ", "$ "] {
+                assert!(fmt.contains(mark), "missing {mark:?} in {fmt}");
+            }
+            assert!(fmt.contains("@mallee_tab_agent"), "missing agent slot in {fmt}");
+            assert!(fmt.contains(r"s|[#]|\0\0|"), "missing hash escaping in {fmt}");
+            assert!(!fmt.contains("#{window_index}") && !fmt.contains("@mallee_tab_project") && !fmt.contains("this computer"), "{fmt}");
+        }
+        // Optional fields only appear when asked; braces stay balanced across all combinations.
+        for state in [false, true] {
+            for agent in [false, true] {
+                for number in [false, true] {
+                    for project in [false, true] {
+                        for machine in [crate::tui::MachineTag::Off, crate::tui::MachineTag::Another, crate::tui::MachineTag::Always] {
+                            for width in [0u16, 10, 25, 40] {
+                                for new_btn in [false, true] {
+                                    let l = crate::tui::Layout {
+                                        tabs_state: state, tabs_agent: agent, tabs_number: number,
+                                        tabs_project: project, tabs_machine: machine, tabs_width: width,
+                                        tabs_new_button: new_btn, ..def.clone()
+                                    };
+                                    for current in [false, true] {
+                                        let fmt = super::tmux_tab_format(current, "#87c0ba", &l);
+                                        balanced(&fmt);
+                                        assert_eq!(fmt.contains("#{window_index}"), number, "{fmt}");
+                                        assert_eq!(fmt.contains("@mallee_tab_project"), project, "{fmt}");
+                                        assert_eq!(fmt.contains("@mallee_tab_machine"), machine != crate::tui::MachineTag::Off, "{fmt}");
+                                        assert_eq!(fmt.contains("this computer"), machine == crate::tui::MachineTag::Always, "{fmt}");
+                                        assert_eq!(fmt.contains("@mallee_tab_agent"), agent, "{fmt}");
+                                    }
+                                    let row = super::status_row(&l);
+                                    balanced(&row);
+                                    assert_eq!(row.contains("range=right"), new_btn, "{row}");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let right = super::status_right_format("Ctrl+Q then C");
+        balanced(&right);
+        assert!(right.contains("+ New tab ▾") && right.contains("+ ▾"));
+        let row = super::status_row(&def);
+        for marker in ["#[list=left-marker]", "#[list=right-marker]", "‹", "›"] {
+            assert!(row.contains(marker), "missing {marker:?} in status_row");
+        }
+    }
+
+    #[test]
+    fn host_tab_state_follows_thread_and_sub_precedence() {
+        use mallee::sub::State;
+        let s = super::host_tab_state;
+        // 1. Asking (own or sub) always wins.
+        assert_eq!(s(Some(State::Waiting), &[]), "blocked");
+        assert_eq!(s(Some(State::Failed), &["asks"]), "blocked");
+        assert_eq!(s(Some(State::Working), &["asks"]), "blocked");
+        // 2. Own failure beats a working sub.
+        assert_eq!(s(Some(State::Failed), &["working"]), "failed");
+        // 3. Working (own or sub) beats a failed or ended sub.
+        assert_eq!(s(Some(State::Working), &["failed"]), "working");
+        assert_eq!(s(Some(State::Working), &["ended"]), "working");
+        assert_eq!(s(Some(State::Done), &["working", "failed"]), "working");
+        // 4. Sub failure/end when thread itself is not working.
+        assert_eq!(s(Some(State::Done), &["failed"]), "failed");
+        assert_eq!(s(Some(State::Done), &["ended"]), "failed");
+        // 5. Done, else idle.
+        assert_eq!(s(Some(State::Done), &[]), "done");
+        assert_eq!(s(None, &[]), "idle");
+    }
+
+    #[test]
+    fn host_tab_sends_title_last_so_trailing_semicolon_cannot_split_commands() {
+        let args = super::host_tab_args("/tmp/s", "%1", std::ffi::OsStr::new("/w"), "done", "claude", "shop", "box", "fix a; b;");
+        assert_eq!(args.len(), 45);
+        assert_eq!(args[args.len() - 2], "@mallee_tab");
+        assert_eq!(args[args.len() - 1], "fix a; b;");
     }
 
     #[test]

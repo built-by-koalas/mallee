@@ -14,6 +14,10 @@ pub enum Side { Left, Right }
 #[serde(rename_all = "lowercase")]
 pub enum Bar { Top, Bottom, Hidden }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MachineTag { #[default] Another, Always, Off }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Background { Black, Transparent, Solid }
@@ -164,6 +168,13 @@ pub struct Layout {
     pub projects: bool,
     pub branches: bool,
     pub tabs: Bar,
+    pub tabs_state: bool,
+    pub tabs_agent: bool,
+    pub tabs_number: bool,
+    pub tabs_project: bool,
+    pub tabs_machine: MachineTag,
+    pub tabs_width: u16,
+    pub tabs_new_button: bool,
     pub background: Background,
     pub hints: bool,
     pub mode: Mode,
@@ -204,6 +215,13 @@ impl Default for Layout {
             projects: true,
             branches: true,
             tabs: Bar::Top,
+            tabs_state: true,
+            tabs_agent: true,
+            tabs_number: false,
+            tabs_project: false,
+            tabs_machine: MachineTag::Another,
+            tabs_width: 25,
+            tabs_new_button: true,
             background: Background::Black,
             hints: true,
             mode: if fs::read_to_string(config_file("write")).is_ok_and(|s| s.trim() == "canvas") { Mode::Canvas } else { Mode::Chat },
@@ -244,6 +262,9 @@ pub fn parse(text: &str) -> Result<Layout, String> {
     }
     if l.width != 0 && l.width < 40 {
         return Err("tui.toml · width needs at least 40 columns or 0 for full width".into());
+    }
+    if l.tabs_width != 0 && !(10..=40).contains(&l.tabs_width) {
+        return Err("tui.toml · tabs-width needs 10–40 characters or 0 for all of it".into());
     }
     if l.questions.rows != 0 && !(6..=40).contains(&l.questions.rows) {
         return Err("tui.toml · questions.rows needs 6–40 rows or 0 for auto".into());
@@ -366,6 +387,8 @@ mallee layout undo                   Restore the last save unless the file has s
 
 mallee layout set sidebar right mode canvas
 mallee layout set background solid
+mallee layout set tabs bottom tabs-number true tabs-project true tabs-machine always tabs-width 20
+mallee layout set tabs-state false tabs-agent false tabs-new-button false
 mallee layout set canvas.tools folded canvas.tool.claude:Edit expanded
 mallee layout set canvas.tool.claude:PreviewMaps markdown
 mallee layout set canvas.event.claude:command text
@@ -471,7 +494,14 @@ const WINDOW: &[Field] = &[
     ("sidebar-width", "Sidebar width", &["0", "24", "28", "32", "36", "40", "44", "48", "56", "64", "72", "80"]),
     ("projects", "Projects", TOGGLE),
     ("branches", "Branch labels", TOGGLE),
-    ("tabs", "Standalone tabs", &["top", "bottom", "hidden"]),
+    ("tabs", "Tabs", &["top", "bottom", "hidden"]),
+    ("tabs-state", "Tab state sign", TOGGLE),
+    ("tabs-agent", "Tab agent name", TOGGLE),
+    ("tabs-number", "Tab number", TOGGLE),
+    ("tabs-project", "Tab project name", TOGGLE),
+    ("tabs-machine", "Tab machine name", &["another", "always", "off"]),
+    ("tabs-width", "Tab title width", &["0", "10", "12", "15", "18", "20", "25", "30", "35", "40"]),
+    ("tabs-new-button", "+ New tab button", TOGGLE),
     ("hints", "Home hints", TOGGLE),
     ("mode", "Composer", &["canvas", "chat"]),
     ("vim-keys", "Vim keys", TOGGLE),
@@ -723,5 +753,34 @@ mod tests {
             assert!(set(&before, &["sidebar", "right", k, v]).is_err(), "{k}");
         }
         assert_eq!(before.sidebar, Side::Left);
+    }
+
+    #[test]
+    fn tab_settings_round_trip_keep_comments_and_reject_bad_widths() {
+        let text = "# tabs\ntoolbar = 'lower'\n";
+        let before = parse(text).unwrap();
+        assert_eq!(edited("", &Layout::default(), &Layout::default()).unwrap(), "");
+        let after = set(&before, &[
+            "tabs", "bottom",
+            "tabs-state", "false",
+            "tabs-agent", "false",
+            "tabs-number", "true",
+            "tabs-project", "true",
+            "tabs-machine", "always",
+            "tabs-width", "20",
+            "tabs-new-button", "false",
+        ]).unwrap();
+        let saved = edited(text, &before, &after).unwrap();
+        assert!(saved.contains("# tabs") && saved.contains("toolbar = 'lower'"), "{saved}");
+        let back = parse(&saved).unwrap();
+        assert_eq!(back, after);
+        assert_eq!((back.tabs, back.tabs_state, back.tabs_agent, back.tabs_number, back.tabs_project, back.tabs_machine, back.tabs_width, back.tabs_new_button),
+            (Bar::Bottom, false, false, true, true, MachineTag::Always, 20, false));
+        for bad in ["9", "41"] {
+            let err = set(&before, &["tabs-width", bad]).unwrap_err();
+            assert!(err.contains("tabs-width") && err.contains("10–40"), "{bad}: {err}");
+        }
+        assert_eq!(set(&before, &["tabs-width", "0"]).unwrap().tabs_width, 0);
+        assert!(set(&before, &["tabs-machine", "sometimes"]).is_err());
     }
 }
