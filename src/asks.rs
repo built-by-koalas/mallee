@@ -517,6 +517,12 @@ pub(crate) fn on_screen(agent: &str, screen: &str) -> Option<Asks> {
     on(screen)
 }
 
+/// Before anything is typed on a screen with no draft on it: whether it may be asking, where on_screen says only
+/// what surely is. A question drawn beside the message box counts. agy's lists do not: its chooser has its own keys.
+pub(crate) fn may_ask(agent: &str, screen: &str) -> bool {
+    on_screen(agent, screen).is_some() || (agent != "agy" && on(screen).is_some())
+}
+
 #[test]
 fn a_numbered_list_said_to_agy_is_no_question() {
     let rule = "─".repeat(40);

@@ -352,7 +352,7 @@ mod tests {
             let at = |time: &str, typed: &str| screen.replace('~', time).replace('|', typed);
             let (before, after) = (at("19", ""), at("20", words));
             assert!(agent == "codex" || agent == "pi" || crate::live::working(agent, &before), "{agent} works");
-            let asks = |ui: &str| crate::asks::on_screen(agent, ui).is_some() || crate::live::sign_in(ui);
+            let asks = |ui: &str| crate::asks::may_ask(agent, ui) || crate::live::sign_in(ui);
             assert!(!asks(&before), "{agent}");
             let ui = after_paste(agent, &before, &after, words, false).unwrap_or_else(|| panic!("{agent}"));
             assert!(!asks(&ui), "{agent}: {ui}");

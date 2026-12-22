@@ -265,7 +265,7 @@ impl Target {
             "agy" => prompt == ">",
             _ => false,
         };
-        if !empty || asks::on_screen(&self.agent, &screen).is_some() || live::sign_in(&screen) {
+        if !empty || asks::may_ask(&self.agent, &screen) || live::sign_in(&screen) {
             return Err("Finish the current prompt in Terminal".into());
         }
         mux::under().press(&self.pane, command)
@@ -519,7 +519,7 @@ fn claude_interrupted(screen: &str) -> bool {
 /// Whether an agent whose hooks said last that it asks does not: claude refused a permission stops, and no hook
 /// says so. Its screen does, with nothing asked on it.
 pub(crate) fn asks_no_more(agent: &str, screen: &str) -> bool {
-    agent == "claude" && claude_interrupted(screen) && asks::on_screen(agent, screen).is_none()
+    agent == "claude" && claude_interrupted(screen) && !asks::may_ask(agent, screen)
 }
 
 fn background_jobs(screen: &str) -> usize {
@@ -1551,7 +1551,7 @@ impl Session {
             (hook != "asks" || refused) && (steer || hook != "busy" || interrupted)
                 // the call it stopped at still stands above, as if it did that
                 && !screen.trim().is_empty() && (steer || refused || interrupted || !detail_of(&self.agent, screen).working)
-                && asks::on_pane(&target.pane, &self.agent, screen).is_none()
+                && !asks::may_ask(&self.agent, screen)
                 && !live::sign_in(screen) && (self.agent != "codex" || !codex_locked(screen))
         };
         let screen = tmux::screen(&target.pane, &self.agent);
@@ -2329,7 +2329,7 @@ impl Session {
                 if t.observing.is_some() {
                     let screen = tmux::screen(&t.pane, &t.agent);
                     let detail = detail_of(&t.agent, &screen);
-                    if detail.sign_in || detail.asks.is_some() || screen.trim().is_empty()
+                    if detail.sign_in || asks::may_ask(&t.agent, &screen) || screen.trim().is_empty()
                         || (!detail.working && mux::tagged(&t.pane, "state") != "busy") {
                         return Err("This koala is no longer working.".into());
                     }
