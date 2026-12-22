@@ -28,7 +28,7 @@ pub(crate) fn private_home() -> (&'static PathBuf, MutexGuard<'static, ()>) {
     (home, one)
 }
 
-fn thread(id: &str, title: &str, state: State, day: Day) -> Thread {
+pub(crate) fn thread(id: &str, title: &str, state: State, day: Day) -> Thread {
     Thread {
         head: ConversationHead {
             id: id.into(),

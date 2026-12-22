@@ -425,7 +425,9 @@ impl Shell {
         if let Some(tabs) = self.selected.as_ref().and_then(|k| self.tabs.get_mut(k)) {
             tabs.resize(window.viewport_size().width, self.hidden);
         }
-        let tabs = self.current_tabs().filter(|tabs| !tabs.other.is_empty());
+        let page = self.page.as_ref().map(crate::relay::Page::title);
+        let first = self.new_thread.is_some() && self.project().is_none();
+        let tabs = self.current_tabs().filter(|tabs| page.is_none() && !tabs.other.is_empty());
         top_strip(t.line)
             .pl(px(if self.hidden { LIGHTS } else { 8. }))
             .pr(px(14.))
@@ -440,7 +442,10 @@ impl Shell {
                     .min_w_0()
                     .h_full()
                     .items_center()
-                    .child(self.thread_tab(cx))
+                    .map(|bar| match page {
+                        Some(title) => bar.child(self.tab(0, title.into(), cx).child(title)),
+                        None => bar.child(self.thread_tab(cx)),
+                    })
                     .when_some(tabs, |bar, tabs| {
                         bar.child(
                             div()
@@ -460,26 +465,25 @@ impl Shell {
                                 ),
                         )
                     })
-                    .when(self.selected.is_some(), |bar| bar.child(self.add_tab(cx)))
+                    .when(page.is_none() && self.selected.is_some(), |bar| bar.child(self.add_tab(cx)))
                     .child(drag()),
             )
-            // The first page has nothing to share or to show beside it.
-            .when(self.new_thread.is_none() || self.project().is_some(), |bar| {
-                bar.child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(px(5.))
-                        .px(px(8.))
-                        .mr(px(4.))
-                        .text_size(px(13.))
-                        .text_color(t.t2)
-                        .child(icon!("share", t.t2).size(px(14.)))
-                        .child("Share"),
-                )
-                .child(self.panel_toggle(cx))
-            })
+            // Nothing to share on the relay's own pages, nor on the first page, which has nothing beside it either.
+            .children((page.is_none() && !first).then(|| {
+                div()
+                    .debug_selector(|| "share".into())
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .px(px(8.))
+                    .mr(px(4.))
+                    .text_size(px(13.))
+                    .text_color(t.t2)
+                    .child(icon!("share", t.t2).size(px(14.)))
+                    .child("Share")
+            }))
+            .when(!first, |bar| bar.child(self.panel_toggle(cx)))
             .children(window_controls(window, t))
     }
 

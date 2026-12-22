@@ -564,6 +564,7 @@ impl Shell {
     pub(crate) fn open_new_thread(&mut self, koala: bool, words: &str, cx: &mut Context<Self>) {
         // With no project at all, the first page: open a folder, or ask koala.
         let root = self.project().map(|p| p.root.clone()).unwrap_or_default();
+        self.page = None;
         let cwd = self
             .thread()
             .filter(|t| t.project == Some(self.project) && t.remote.is_none())
@@ -654,7 +655,10 @@ impl Shell {
         let Some(data) = &self.data else { return };
         let koala = self.selected == Some(data.koala.key());
         if self.document.is_none() && (koala || self.selected.is_none()) {
+            // Behind the relay's page, when that is open: a reading of the sidebar must not close it.
+            let page = self.page.take();
             self.open_new_thread(koala, "", cx);
+            self.page = page;
             if let Some(page) = &self.new_thread {
                 page.update(cx, |v, _| v.offered = true);
             }
@@ -667,8 +671,8 @@ impl Shell {
     pub(crate) fn follow_new_thread(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(page) = self.new_thread.clone() else { return false };
         let Some(data) = &self.data else { return true };
-        // Its thread may turn up while Notes is open: it is selected behind it, not shown over it.
-        let in_notes = self.in_notes;
+        // Its thread may turn up while Notes or the relay's page is open: it is selected behind it, not shown over it.
+        let (in_notes, over) = (self.in_notes, self.page.clone());
         if let Some(pane) = page.read(cx).pane.clone() {
             // Its row goes by its transcript once it has one.
             let listed = |t: &crate::Thread| t.head.pane == pane;
@@ -678,7 +682,7 @@ impl Shell {
             let (draft, notice) = page.update(cx, |v, _| (std::mem::take(&mut v.draft), v.notice.take()));
             self.project = project;
             self.select(key, cx);
-            self.in_notes = in_notes;
+            (self.in_notes, self.page) = (in_notes, over);
             if let Some(doc) = &self.document {
                 doc.update(cx, |v, cx| {
                     v.compose.focus_on_open = true;
@@ -702,7 +706,7 @@ impl Shell {
             let there = if v.koala { koala } else { self.project().and_then(|p| p.threads.first()) };
             if let Some(key) = there.map(crate::Thread::key) {
                 self.select(key, cx);
-                self.in_notes = in_notes;
+                (self.in_notes, self.page) = (in_notes, over);
                 return false;
             }
         }
@@ -710,7 +714,7 @@ impl Shell {
     }
 
     pub(crate) fn new_thread_view(&self) -> Option<&Entity<NewThread>> {
-        self.new_thread.as_ref().filter(|_| !self.in_notes)
+        self.new_thread.as_ref().filter(|_| !self.in_notes && self.page.is_none())
     }
 }
 

@@ -117,6 +117,7 @@ fn an_agent_with_no_plan_of_its_own_writes_one_where_it_is_asked() {
     }
     assert_eq!((ask("claude", "plan it"), ask("agy", "plan it"), ask("grok", "plan it")), (None, None, None));
     let sent = format!("plan it{ASKED}/d/mallee-1.md{ASKED_END}");
+    assert_eq!((title(&sent), title("plan it If this asks for a…"), title("plan it"), title("If only…")), ("plan it", "plan it", "plan it", "If only…"));
     assert_eq!(said(&sent), Some(Said::Asked("plan it")));
 }
 

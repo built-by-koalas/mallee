@@ -62,7 +62,7 @@ impl Shell {
     }
 
     /// Opens a project just kept, at once: the sidebar's next reading, some seconds later, has its threads.
-    pub(super) fn show_project(&mut self, root: String, cx: &mut Context<Self>) {
+    pub(crate) fn show_project(&mut self, root: String, cx: &mut Context<Self>) {
         self.opened = Some(root.clone());
         let Some(mut data) = self.data.take() else { return };
         self.with_opened(&mut data);
@@ -70,6 +70,7 @@ impl Shell {
         self.data = Some(data);
         (self.project_folded, self.in_notes, self.earlier, self.hidden_open) = (false, false, false, false);
         self.other_checkouts = false;
+        self.page = None;
         self.selected = None;
         // Words written before there was a folder go to its first thread.
         let words = self.new_thread.as_ref().filter(|p| p.read(cx).project.is_empty()).cloned();
@@ -104,7 +105,7 @@ fn hint(text: String, t: &Theme) -> Div {
 impl NewThread {
     /// What was written, taken; nothing once it is being sent.
     fn take_words(&mut self) -> String {
-        if self.starting.is_some() { String::new() } else { std::mem::take(&mut self.draft).buf.text }
+        if self.starting.is_some() { String::new() } else { std::mem::take(&mut std::mem::take(&mut self.draft).buf.text) }
     }
 
     fn open_button(&self, t: &Theme) -> Stateful<Div> {

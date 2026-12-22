@@ -5,7 +5,7 @@ use crate::{
 };
 use gpui::{
     Bounds, Context, Div, FontWeight, MouseButton, MouseDownEvent, Role, ScrollHandle, Stateful,
-    canvas, div, fill, linear_color_stop, linear_gradient, point, prelude::*, px, rgb, size,
+    canvas, div, fill, linear_color_stop, linear_gradient, point, prelude::*, px, size,
 };
 use mallee::kept::{self, ListOptions, Place, Sort};
 
@@ -307,7 +307,7 @@ impl Shell {
                     cx.notify();
                 } else {
                     this.project = i;
-                    this.in_notes = false;
+                    (this.in_notes, this.page) = (false, None);
                     this.earlier = false;
                     this.hidden_open = false;
                     this.other_checkouts = false;
@@ -347,7 +347,7 @@ impl Shell {
         let options = self.marks.options;
         let key = thread.key();
         let root = look.koala && depth == 0;
-        let selected = !self.in_notes && self.selected.as_ref() == Some(&key)
+        let selected = !self.in_notes && self.page.is_none() && self.selected.as_ref() == Some(&key)
             || root && self.new_thread_view().is_some_and(|n| n.read(cx).koala);
         let folded = !thread.subs.is_empty() && self.folded.contains(&key);
         let title = if root { "koala" } else { self.marks.name(thread) };
@@ -730,12 +730,6 @@ impl Shell {
         let t = cx.global::<Theme>();
         // Read, and no project at all: the first page.
         let bare = self.data.as_ref().is_some_and(|d| d.projects.is_empty());
-        let initial = std::env::var("USER")
-            .ok()
-            .and_then(|name| name.chars().next())
-            .unwrap_or('M')
-            .to_uppercase()
-            .to_string();
         div()
             .w(px(240.))
             .when(cfg!(target_os = "macos"), |bar| {
@@ -749,14 +743,7 @@ impl Shell {
             .border_color(t.line)
             .child(self.sidebar_top(cx))
             .child(
-                row()
-                    .h(px(37.))
-                    .text_color(t.t2)
-                    .map(|head| if bare {
-                        head.child(label("Local"))
-                    } else {
-                        head.child(label("koalas")).child(icon!("updown", t.t2))
-                    }),
+                div().when(bare, |head| head.child(row().h(px(37.)).text_color(t.t2).child(label("Local")))),
             )
             .child(
                 button(row().mt(px(4.)), "sidebar-search".into(), "Search", false, t)
@@ -847,29 +834,18 @@ impl Shell {
                     .child(row().child(icon!("server", t.t2)).child("Machines")),
             )
             .child(
-                button(row(), "settings".into(), "Settings", false, t)
-                    .debug_selector(|| "sidebar-settings".into())
-                    .h(px(37.))
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::OpenSettings), cx))
+                div()
+                    .flex()
+                    .flex_none()
                     .border_t_1()
                     .border_color(t.line)
+                    .child(self.account_row(row().h(px(37.)).flex_1().min_w_0(), cx))
                     .child(
-                        div()
-                            .size(px(18.))
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_center()
-                            .rounded_full()
-                            .bg(rgb(0x5e6ad2))
-                            .text_color(rgb(0xffffff))
-                            .text_size(px(10.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .line_height(px(10.))
-                            .child(initial),
-                    )
-                    .child(label("Mallee account"))
-                    .child(icon!("gear", t.t3).size(px(14.))),
+                        button(row().h(px(37.)), "settings".into(), "Settings", false, t)
+                            .debug_selector(|| "sidebar-settings".into())
+                            .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::OpenSettings), cx))
+                            .child(icon!("gear", t.t3).size(px(14.))),
+                    ),
             )
             .child(scroll_hint(self.sidebar_scroll.clone()))
     }

@@ -58,7 +58,7 @@ pub enum Prompt<'a> {
     ConfirmPassword,
 }
 
-pub(in crate::relay) fn prompt(p: Prompt<'_>) -> Result<String, String> {
+pub(in crate::relay) fn prompt(p: Prompt<'_>) -> Result<Zeroizing<String>, String> {
     let text = match p {
         Prompt::Code => "Offline recovery kit: ",
         Prompt::Password => "Current Mallee password: ",
@@ -72,18 +72,18 @@ pub(in crate::relay) fn prompt(p: Prompt<'_>) -> Result<String, String> {
             "Confirm saved kit: "
         }
     };
-    rpassword::prompt_password(text).map_err(|_| "cannot prompt on the controlling terminal".into())
+    rpassword::prompt_password(text).map(Zeroizing::new).map_err(|_| "cannot prompt on the controlling terminal".into())
 }
 
 fn new_kit(
     origin: &str,
     name: &str,
     account: &str,
-    prompt: &mut impl FnMut(Prompt<'_>) -> Result<String, String>,
+    prompt: &mut impl FnMut(Prompt<'_>) -> Result<Zeroizing<String>, String>,
 ) -> Result<String, String> {
     let key = SigningKey::from_bytes(&auth::random()?);
     let kit = Zeroizing::new(format!("mallee1.{origin}.{name}.{account}.{}", B64.encode(key.as_bytes())));
-    let saved = Zeroizing::new(prompt(Prompt::Save(&kit))?);
+    let saved = prompt(Prompt::Save(&kit))?;
     if *kit != *saved {
         return Err("kit confirmation did not match. Nothing changed".into());
     }
@@ -191,7 +191,7 @@ impl Session {
         input: &mut impl BufRead,
         out: &mut impl Write,
         display: &mut impl Write,
-        mut prompt: impl FnMut(Prompt<'_>) -> Result<String, String>,
+        mut prompt: impl FnMut(Prompt<'_>) -> Result<Zeroizing<String>, String>,
     ) -> Result<String, SyncError> {
         let key = self.key.as_ref().ok_or(NO_KEY)?;
         if matches!(command, Roster::Fingerprint) {
@@ -234,7 +234,7 @@ impl Session {
         }
         let mut password = None;
         let recovery = if matches!(command, Roster::Replace(_) | Roster::Backup | Roster::Check) {
-            let code = Zeroizing::new(prompt(Prompt::Code)?);
+            let code = prompt(Prompt::Code)?;
             let (account, code) = read_kit(&code, &self.origin, &self.user.name)?;
             if account != self.user.account || device::public(&code) != history.backup {
                 return Err("kit does not match the current signed roster".into());
@@ -341,10 +341,10 @@ pub fn recover(
     name: &str,
     input: &mut impl BufRead,
     out: &mut impl Write,
-    mut prompt: impl FnMut(Prompt<'_>) -> Result<String, String>,
+    mut prompt: impl FnMut(Prompt<'_>) -> Result<Zeroizing<String>, String>,
 ) -> Result<String, SyncError> {
     let hello = client::hello(input)?;
-    let kit = Zeroizing::new(prompt(Prompt::Code)?);
+    let kit = prompt(Prompt::Code)?;
     let (account, code) = read_kit(&kit, &hello.origin, name)?;
     let (root, key) = match source {
         DeviceSource::Keychain(root) => (
