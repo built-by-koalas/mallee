@@ -359,6 +359,17 @@ fn enter_after_a_question_that_is_gone_sends_no_draft() {
             types(&mut app, "\n");
             assert_eq!(app.input.text, before, "{}", app.session.note);
         }
+        // so are they after a comment on a line of the plan, which answers its approval
+        let (mut app, tx) = commenting("add retries");
+        app.input.set("see you");
+        app.ahead = 7;
+        app.submit_question();
+        assert!(app.question.sending, "{:?}", app.question.error);
+        types(&mut app, "\n");
+        hear(&mut app, &tx, answered(Ok(None)));
+        closes(&mut app, &tx);
+        types(&mut app, "\n");
+        assert_eq!(app.input.text, "see you", "{}", app.session.note);
         // vim's keys stay vim's, and with nothing in the box there is nothing to hold
         for (vim, draft) in [(true, "see you at "), (false, "")] {
             let (mut app, tx) = self::app();
