@@ -528,7 +528,7 @@ pub fn find(t: &Target, root: &str) -> Option<Conversation> {
 
 // Codex does not fire its Stop hook for an aborted turn. Read only the
 // status above the last prompt, never an interruption in older scrollback.
-fn codex_status(screen: &str) -> (bool, bool) {
+pub(crate) fn codex_status(screen: &str) -> (bool, bool) {
     let mut prompt = false;
     for line in screen.lines().rev().map(str::trim).filter(|l| !l.is_empty()).take(14) {
         if line.starts_with('›') {
@@ -547,7 +547,7 @@ fn codex_status(screen: &str) -> (bool, bool) {
 
 // Neither does claude, stopped with ⌃C: its prompt's hook stays busy. It is stopped when what it
 // says last, just above its prompt (between the last two rules), is that it was interrupted.
-fn claude_interrupted(screen: &str) -> bool {
+pub(crate) fn claude_interrupted(screen: &str) -> bool {
     let mut rules = 0;
     for line in screen.lines().rev().map(str::trim).filter(|l| !l.is_empty()).take(14) {
         if line.starts_with('─') {
