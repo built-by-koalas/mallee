@@ -5144,8 +5144,8 @@ fn dashboard(app: &App, frame: &mut Frame) {
                     }
                 }
             }
-            if let Some((_, words)) = app.queued.iter().find(|(t, _)| *t == r.target) {
-                body.push(Line::styled(cut(&format!("next: {words}"), inner), dim()));
+            if let Some(q) = app.queued.iter().find(|q| q.target == r.target) {
+                body.push(Line::styled(cut(&format!("next: {}", q.words), inner), dim()));
             }
             if !app.layout.questions.preview() && app.auto.contains(&r.target) {
                 body.push(Line::styled("answered yes without you  (/auto stops it)", dim()));

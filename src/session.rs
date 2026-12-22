@@ -32,6 +32,16 @@ pub enum Held {
     News(Vec<(String, String, String)>),
 }
 
+impl Held {
+    /// As the agent is told it.
+    fn words(&self) -> String {
+        match self {
+            Held::Queued(words) | Held::First(words) => words.clone(),
+            Held::News(news) => format!("[mallee] what your subs came to, while you were at rest:\n\n{}", news.iter().map(|n| n.2.as_str()).collect::<Vec<_>>().join("\n\n")),
+        }
+    }
+}
+
 /// How long what could not go waits to be tried again.
 const AGAIN: Duration = Duration::from_secs(30);
 
@@ -95,8 +105,8 @@ pub enum Msg {
     /// A checked write reached the bound pane. Transcript and stop confirmation follow separately.
     Delivered(u64),
     SendFailed(u64, String),
-    /// What mallee sent by itself did not go, and why: it is held again, to be sent later.
-    Unsent(u64, Held, String),
+    /// What mallee sent by itself did not go, which send it was, and why: it is held again, to be sent later.
+    Unsent(u64, u32, Held, String),
     InterruptFailed(u64, Instant, String),
     /// Where a carried conversation went.
     Made(String),
@@ -1416,11 +1426,12 @@ impl Session {
                 None => mux::say(&pane, &agent, &line),
             },
         };
+        let nth = self.sends + 1; // as record_send counts it
         thread::spawn(move || {
             if let Err(e) = target.check_input().and_then(|_| send()) {
                 let _ = tx.send(match held {
                     // (some of it typed: it is on its screen, not to be typed again)
-                    Some(held) if !sub::maybe_sent(&e) => Msg::Unsent(target.epoch, held, e),
+                    Some(held) if !sub::maybe_sent(&e) => Msg::Unsent(target.epoch, nth, held, e),
                     _ => Msg::SendFailed(target.epoch, e),
                 });
             } else {
@@ -1780,18 +1791,22 @@ impl Session {
             }
             // (its pane may have ended or been opened again meanwhile: still this thread's, for none is left with
             // words on their way but by a phone. First words were only for that pane: its end gave them back.)
-            Msg::Unsent(at, held, why) if at == epoch || !(self.phone() || matches!(held, Held::First(_))) => {
-                self.sent = None;
-                self.awaiting = false;
-                self.hand_started = None;
+            Msg::Unsent(at, nth, held, why) if at == epoch || !(self.phone() || matches!(held, Held::First(_))) => {
+                // (you may have sent something since: that is still on its way)
+                if nth == self.sends {
+                    self.sent = None;
+                    self.awaiting = false;
+                    self.hand_started = None;
+                }
+                // (first words stay shown as on their way, and can be taken back)
+                if !matches!(held, Held::First(_)) { self.pending.take_if(|p| *p == held.words()); }
                 self.retry = Some(Instant::now() + AGAIN);
                 self.note = format!("{why} Kept, to send later.");
                 self.dirty = true;
                 match held {
-                    // (what was said stays shown as on its way, and can be taken back)
                     Held::First(words) => (self.first, self.first_after) = (Some(words), self.retry),
-                    Held::Queued(words) => { self.pending = None; self.queue.insert(0, words); }
-                    Held::News(news) => { self.pending = None; self.sub_news.splice(0..0, news); }
+                    Held::Queued(words) => self.queue.insert(0, words),
+                    Held::News(news) => drop(self.sub_news.splice(0..0, news)),
                 }
             }
             Msg::NoReply(at, send, e) => {
@@ -2692,8 +2707,8 @@ impl Session {
         if news.is_empty() {
             return;
         }
-        let said = news.iter().map(|n| n.2.as_str()).collect::<Vec<_>>().join("\n\n");
-        self.send_held(&format!("[mallee] what your subs came to, while you were at rest:\n\n{said}"), Some(Held::News(news)));
+        let news = Held::News(news);
+        self.send_held(&news.words(), Some(news));
     }
 
     /// An agent mallee started is ready (or not): it is the one in hand now.
@@ -3160,10 +3175,19 @@ mod tests {
         s.queue = vec!["after it".into()];
         // its pane ends before the send is refused
         s.take(Msg::Ended(at, String::new()));
-        s.take(Msg::Unsent(at, Held::Queued("queued".into()), "mini is offline.".into()));
-        s.take(Msg::Unsent(at, Held::News(vec![("%1".into(), "k".into(), "news".into())]), "mini is offline.".into()));
-        s.take(Msg::Unsent(at, Held::First("for that pane".into()), "mini is offline.".into()));
+        s.take(Msg::Unsent(at, 0, Held::Queued("queued".into()), "mini is offline.".into()));
+        s.take(Msg::Unsent(at, 0, Held::News(vec![("%1".into(), "k".into(), "news".into())]), "mini is offline.".into()));
+        s.take(Msg::Unsent(at, 0, Held::First("for that pane".into()), "mini is offline.".into()));
         assert_eq!((s.queue.len(), s.queue[0].as_str(), s.sub_news.len(), s.first.as_ref()), (2, "queued", 1, None));
+        // what you sent since stays on its way
+        s.record_send("sent since", None, false);
+        s.take(Msg::Unsent(s.target().epoch, s.sends - 1, Held::Queued("before it".into()), "mini is offline.".into()));
+        assert_eq!((s.pending.as_deref(), s.awaiting, s.queue[0].as_str()), (Some("sent since"), true, "before it"));
+        // and an answer since does not keep them shown as on theirs
+        s.record_send("before it", None, false);
+        s.record_send("1", Some(1), false);
+        s.take(Msg::Unsent(s.target().epoch, s.sends - 1, Held::Queued("before it".into()), "mini is offline.".into()));
+        assert_eq!((s.pending.as_deref(), s.awaiting), (None, true));
         // a phone holds nothing here: it is told, and keeps its words
         let (tx, rx) = std::sync::mpsc::channel();
         let target = Arc::new(Mutex::new(Target { pane: "%none".into(), agent: "claude".into(), ..Default::default() }));

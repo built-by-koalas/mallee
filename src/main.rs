@@ -689,6 +689,23 @@ struct Selection {
 /// How many of a thread's last turns are laid out at first: a long one's earlier turns when it is read up to.
 const DEPTH: usize = 600;
 
+/// Words for a worktree's agent, here until it has them.
+pub struct Queued {
+    pub target: String,
+    pub words: String,
+    telling: Telling,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Telling {
+    /// for it to rest, and not before then
+    Waits(Instant),
+    /// on their way: not to be taken back
+    Now,
+    /// some of them may be there: not said again until you have looked
+    Look,
+}
+
 struct App {
     /// when mallee opened: the loading screen shows a while, till there is something to show
     opened: Instant,
@@ -809,9 +826,7 @@ struct App {
     pub auto: Vec<String>,
     answered: HashMap<String, (String, Instant)>,
     /// what is said to a worktree's agent once it stops working: (target, words)
-    pub queued: Vec<(String, String)>,
-    /// Those being told now (None), or when one that could not be is tried again.
-    telling: HashMap<String, Option<Instant>>,
+    pub queued: Vec<Queued>,
     place_pick: PlaceRow,
     drawn_places: std::cell::RefCell<Vec<PlaceRow>>,
     pub place_height: std::cell::Cell<usize>,
@@ -1386,31 +1401,32 @@ impl App {
         let rows = self.dash_rows();
         let root = self.checkout().to_string_lossy().into_owned();
         // each target's first, which stays here until it is told
-        for (i, (target, words)) in self.queued.iter().enumerate() {
-            if self.queued[..i].iter().any(|(t, _)| t == target) { continue; }
-            if self.telling.get(target).is_some_and(|again| again.is_none_or(|t| Instant::now() < t)) { continue; }
-            let Some(r) = rows.iter().find(|r| !r.foreign && r.target == *target && matches!(r.state, "rest" | "done")) else { continue };
+        for i in 0..self.queued.len() {
+            let q = &self.queued[i];
+            if self.queued[..i].iter().any(|x| x.target == q.target) { continue; }
+            if !matches!(q.telling, Telling::Waits(t) if Instant::now() >= t) { continue; }
+            let Some(r) = rows.iter().find(|r| !r.foreign && r.target == q.target && matches!(r.state, "rest" | "done")) else { continue };
             if r.window.is_empty() || !r.up { continue; }
-            if tell(&self.details, &self.session.tx, &root, r, words) { self.telling.insert(target.clone(), None); }
+            if tell(&self.details, &self.session.tx, &root, r, &q.words) { self.queued[i].telling = Telling::Now; }
         }
     }
 
     /// Words said to a row's agent went, or did not: then they wait for it, tried again in a while.
     fn told(&mut self, target: String, words: String, said: Result<(), String>) {
-        let at = self.queued.iter().position(|(t, w)| *t == target && *w == words);
+        let at = self.queued.iter().position(|q| q.telling == Telling::Now && q.target == target && q.words == words);
         self.session.dirty = true;
         match said {
             Ok(()) => {
-                if let Some(i) = at { self.queued.remove(i); self.telling.remove(&target); }
+                if let Some(i) = at { self.queued.remove(i); }
                 self.session.note = format!("told {target}");
                 self.run_queue();
             }
             Err(e) => {
-                if at.is_none() { self.queued.push((target.clone(), words)); }
-                // some of it may be there: not said again until you have looked
-                let again = (!mallee::sub::maybe_sent(&e)).then(|| Instant::now() + Duration::from_secs(30));
-                self.session.note = format!("{target}: {e} {}", if again.is_some() { "Kept, to send later." } else { "Look there, then alt ↑ takes it back." });
-                self.telling.insert(target, again);
+                let look = mallee::sub::maybe_sent(&e);
+                self.session.note = format!("{target}: {e} {}", if look { "Look there, then alt ↑ takes it back." } else { "Kept, to send later." });
+                if let Some(i) = at {
+                    self.queued[i].telling = if look { Telling::Look } else { Telling::Waits(Instant::now() + Duration::from_secs(30)) };
+                }
             }
         }
     }
@@ -1706,12 +1722,15 @@ impl App {
                     self.session.note = "no other agent to tell".into();
                     return Some(());
                 }
-                let told = to.iter().filter(|r| tell(&self.details, &self.session.tx, &self.checkout().to_string_lossy(), r, &said.join(" "))).count();
-                self.session.note = format!("telling {told} agent{}", if told == 1 { "" } else { "s" });
+                let words = said.join(" ");
+                let told: Vec<_> = to.into_iter().filter(|r| tell(&self.details, &self.session.tx, &self.checkout().to_string_lossy(), r, &words))
+                    .map(|r| Queued { target: r.target, words: words.clone(), telling: Telling::Now }).collect();
+                self.session.note = format!("telling {} agent{}", told.len(), if told.len() == 1 { "" } else { "s" });
+                self.queued.extend(told);
             }
             // said to one agent once it has stopped working
             ["next", target, said @ ..] if !said.is_empty() => {
-                self.queued.push((target.to_string(), said.join(" ")));
+                self.queued.push(Queued { target: target.to_string(), words: said.join(" "), telling: Telling::Waits(Instant::now()) });
                 self.session.note = format!("{target} is told once it stops working");
                 self.run_queue();
             }
@@ -2076,10 +2095,14 @@ impl App {
                 }
                 Msg::InboxAnswered(key, result) => {
                     self.sending_choice.remove(&key);
+                    let held = self.dash_rows().get(self.dash_pick).map(|r| r.key.clone());
                     if result.is_ok() && let Some(d) = self.details.get_mut(&key).filter(|d| !d.pane.is_empty()) {
                         d.asks = None;
-                        self.dash_pick = 0;
-                        self.inbox_choices.set(0);
+                        // on to the next one, unless you have moved on yourself meanwhile
+                        if held.as_ref() == Some(&key) {
+                            self.dash_pick = 0;
+                            self.inbox_choices.set(0);
+                        } else { self.hold(held); }
                     }
                     self.session.note = match result {
                         Ok(s) => s.trim().into(),
@@ -4100,9 +4123,10 @@ impl App {
     fn take_back(&mut self) {
         if let Some(q) = self.session.queue.pop() {
             self.input.set(q);
-        } else if let Some((target, words)) = self.queued.pop() {
-            self.telling.remove(&target);
-            self.input.set(format!("/next {target} {words}"));
+        } else if let Some(q) = self.queued.pop_if(|q| q.telling != Telling::Now) {
+            self.input.set(format!("/next {} {}", q.target, q.words));
+        } else if let Some(q) = self.queued.last() {
+            self.session.note = format!("{} is being told now", q.target);
         }
     }
 
@@ -5977,7 +6001,6 @@ fn run() -> Result<(), String> {
         auto: Vec::new(),
         answered: HashMap::new(),
         queued: Vec::new(),
-        telling: HashMap::new(),
         place_pick: PlaceRow::Machine("local".into(), 0),
         drawn_places: Default::default(),
         place_height: std::cell::Cell::new(1),

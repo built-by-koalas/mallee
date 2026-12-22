@@ -92,7 +92,8 @@ nested*) gone ;;
 esac
 export HOME="{1}" XDG_CONFIG_HOME="{1}/.config" SHELL=/bin/sh
 cd "$HOME"
-case "$*" in *"mallee connect"*) sh -c "$*" <&0 & echo $! > "$D/stream"; wait; exit 255 ;; esac
+# (its stdin kept open for it as 3: where sh is dash, one run behind has /dev/null for 0 already, and ends at once)
+case "$*" in *"mallee connect"*) exec 3<&0; sh -c "$*" <&3 & echo $! > "$D/stream"; wait; exit 255 ;; esac
 exec sh -c "$*"
 "#, dir.display(), lab.display()));
     std::fs::write(dir.join("net"), "up").unwrap();
@@ -363,12 +364,70 @@ fn app(dir: &Path) {
     assert_eq!(calls(), asked);
     assert!(!heard().contains("later words"));
     net("up");
+    // told to all is not what waits for one, in the same words: that goes too, once
+    types("/all later words");
+    enter();
     let began = Instant::now();
-    while !heard().contains("later words\n") {
-        assert!(began.elapsed() < Duration::from_secs(40), "never told\n{}", screen());
+    while heard().matches("later words\n").count() < 2 {
+        assert!(began.elapsed() < Duration::from_secs(40), "not told twice: {}\n{}", heard(), screen());
         std::thread::sleep(Duration::from_millis(200));
     }
-    assert_eq!(heard().matches("later words\n").count(), 1);
+
+    // what is being sent cannot be taken back and sent again; what waits behind it can, and that sends nothing twice
+    let count = |words: &str| heard().matches(&format!("{words}\n")).count();
+    let slow = || { net("slow"); let _ = std::fs::remove_file(dir.join("master")); };
+    let alt_up = || { tmux(&["send-keys", "-t", "=app:", "M-Up"]); };
+    let next = |words: &str| { types(&format!("/next garden.side {words}")); enter(); shows("❯", 2); };
+    let told = |words: &str, n: usize| {
+        let began = Instant::now();
+        while count(words) < n {
+            assert!(began.elapsed() < Duration::from_secs(40), "{words}: {}\n{}", heard(), screen());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    slow();
+    next("held words");
+    alt_up();
+    shows("garden.side is being told now", 2);
+    assert!(!screen().contains("/next garden.side"));
+    told("held words", 1);
+    shows("told garden.side", 5);
+    slow();
+    next("one");
+    next("two");
+    alt_up();
+    shows("/next garden.side two", 2);
+    clear("/next garden.side two");
+    told("one", 1);
+    std::thread::sleep(Duration::from_secs(8));
+    assert_eq!((count("held words"), count("one"), count("two")), (1, 1, 0));
+
+    // an answer that comes back late leaves the row you have moved to, and the next digit answers no other
+    let other = dir.join("mac/src/garden.other");
+    assert!(Command::new("git").args(["worktree", "add", "-q", "-b", "other"]).arg(&other).status().unwrap().success());
+    net("up");
+    mallee(&other, &["sub", "start", "claude", "--name", "near", "begin"]);
+    mallee(&other, &["sub", "ask", "near", "ask yes"]);
+    mallee(&side, &["sub", "ask", "typed", "ask"]);
+    let key = |k: &str| { tmux(&["send-keys", "-t", "=app:", "-l", k]); std::thread::sleep(Duration::from_millis(400)); };
+    types("/dash");
+    enter();
+    shows("Which size?", 15);
+    key("g");
+    for _ in 0..4 { if screen().contains("Basic") { break; } key("j"); }
+    shows("Basic", 1);
+    slow();
+    key("1");
+    shows("Sending", 2);
+    key("G");
+    assert!(!screen().contains("Which size?"), "{}", screen());
+    shows("Answered typed", 15);
+    key("1");
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(heard().contains("picked"), "{}", heard());
+    let near = std::fs::read_to_string(dir.join("mac/heard")).unwrap();
+    assert!(!near.contains("picked") && !screen().contains("Which size?"), "{near}\n{}", screen());
+    key("q");
 
     // an answer it gives by itself does not hold the screen either
     mallee(&side, &["sub", "ask", "typed", "ask yes"]);
