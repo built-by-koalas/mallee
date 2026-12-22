@@ -598,7 +598,8 @@ impl App {
             if i != 0 && !plan.visible.contains(&i) { continue; }
             let w = if i == 0 { plan.pin } else { widths[i].min(plan.room) };
             let area = Rect::new(at, 0, (w as u16).saturating_sub(1).min(end - at), 1);
-            let active = i == row.active;
+            // the terminal beside the thread is in front too
+            let active = i == row.active || self.split_terminal() && self.split_tab() == row.open.get(i);
             let close = i > 0 && area.width >= 3 && (active || self.tabs.hover == Some(i));
             let room = area.width.saturating_sub(if i > 0 && area.width >= 3 { 2 } else { 0 });
             if i == 0 && active && !self.split_review() {

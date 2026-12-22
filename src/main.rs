@@ -4432,6 +4432,7 @@ impl App {
     fn drag_to(&mut self, edge: Edge, x: u16) {
         let cols = self.cols;
         let agents = if view::side_open(self, cols) { view::side_w(self) } else { 0 };
+        let room = view::thread_room(self, cols);
         match edge {
             Edge::Review => self.review_side = Some(x),
             Edge::Files => if let Some(r) = &mut self.review {
@@ -4443,11 +4444,11 @@ impl App {
             },
             Edge::Nav => {
                 let w = if self.layout.sidebar == tui::Side::Right { cols.saturating_sub(agents + x) } else { x + 1 };
-                self.nav_width = Some(w.clamp(24, cols.saturating_sub(50 + agents).clamp(24, 80)));
+                self.nav_width = Some(w.clamp(24, cols.saturating_sub(room + agents).clamp(24, 80)));
             }
             Edge::Agents => {
                 let nav = if view::left_open(self, cols) { view::left_width(self, cols) } else { 0 };
-                self.agents_width = Some(cols.saturating_sub(x).clamp(24, cols.saturating_sub(50 + nav).clamp(24, 60)));
+                self.agents_width = Some(cols.saturating_sub(x).clamp(24, cols.saturating_sub(room + nav).clamp(24, 60)));
             }
         }
     }
