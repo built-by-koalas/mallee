@@ -91,8 +91,9 @@ fn open_filter_browse_and_switch_checkout() {
     click(cx, "panel-Review");
     panel.read_with(cx, |p, _| assert_eq!(p.open, 1));
     click(cx, "panel-row-0");
-    assert_eq!(opened.try_recv().unwrap(), Tab::Diff(file.clone()));
-    assert_eq!(active(cx), Some(Tab::Diff(file)));
+    // With no reading path, the page opens on the finding itself: its words, Resolve and a reply.
+    assert!(opened.try_recv().is_err());
+    assert_eq!(active(cx), Some(Tab::Review));
     assert_eq!(reviews.on(&state.slug).state().unwrap(), before);
     click(cx, "panel-Notes");
     click(cx, "panel-row-0");

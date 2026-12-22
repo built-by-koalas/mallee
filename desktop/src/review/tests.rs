@@ -312,3 +312,38 @@ fn the_review_tab_shown_again_reads_what_changed_outside() {
     cx.run_until_parked();
     view.read_with(cx, |v, _| assert_eq!(v.state().unwrap().threads[0].state, "resolved"));
 }
+
+#[test]
+fn a_review_with_no_reading_path_is_read_by_its_findings() {
+    let f = fixture("no-path");
+    let on = Reviews::at(&f.repo).on(&f.slug);
+    on.set_path(&[]).unwrap();
+    on.add(&Add { body: "Say what the release needs".into(), ..Default::default() }).unwrap();
+    let ids: Vec<_> = on.state().unwrap().threads.iter().map(|t| t.id.clone()).collect();
+    let resolve = |i: usize| selector(format!("resolve-{}", ids[i]));
+    let mut app = TestAppContext::single();
+    let (shell, view, cx) = open(&f, &mut app);
+    // The first finding, under its line, to resolve and reply to.
+    assert!(cx.debug_bounds(resolve(0)).is_some() && cx.debug_bounds("review-reply").is_some());
+    view.read_with(cx, |v, _| assert_eq!(v.quote().unwrap().0, "src/plan.rs:4"));
+    // Then the one about no file.
+    click(cx, "review-next");
+    assert!(cx.debug_bounds(resolve(1)).is_some() && cx.debug_bounds(resolve(0)).is_none());
+    view.read_with(cx, |v, _| assert_eq!((v.step, v.quote()), (1, None)));
+    // A path written meanwhile doesn't take the finding away; one clicked in the panel opens, resolved or not.
+    on.set_path(&[NewStop { file: "src/test.rs".into(), line: 1, why: "Replay a plan switch".into(), ..Default::default() }]).unwrap();
+    on.resolve(&ids[0]).unwrap();
+    view.update(cx, |v, cx| v.refresh(cx));
+    cx.run_until_parked();
+    view.read_with(cx, |v, _| assert_eq!(v.stop().unwrap().id, ids[1]));
+    click(cx, "panel-toggle");
+    click(cx, "panel-Review");
+    click(cx, "panel-row-2");
+    view.read_with(cx, |v, _| assert_eq!((v.step, v.stop().unwrap().id), (1, ids[0].clone())));
+    assert!(cx.debug_bounds("review-row-3").is_some() && cx.debug_bounds(resolve(0)).is_none());
+    // Another review picked: the panel's finding is the checkout's own.
+    view.update(cx, |v, _| v.slug = Some(f.slug.clone()));
+    shell.update(cx, |s, cx| s.open_review(Some(Step::Finding(ids[1].clone())), cx));
+    cx.run_until_parked();
+    view.read_with(cx, |v, _| assert_eq!((v.slug.clone(), v.stop().unwrap().id), (None, ids[1].clone())));
+}
