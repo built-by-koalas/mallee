@@ -15,7 +15,7 @@ use api::{Api, Door};
 use account::{Account, OpenOrg};
 use form::blocking;
 use gpui::{Context, Div, Entity, FontWeight, MouseButton, MouseDownEvent, Role, Task, WeakEntity, div, prelude::*, px, rgb};
-use mallee::relay::ui::{AccountInfo, Calls, OrgRow, Refreshed, ThreadRow, session_over};
+use mallee::relay::ui::{AccountInfo, AgentState, Calls, Handoff, OrgRow, Refreshed, ThreadRow, session_over};
 use org::OrgPage;
 use share::Share;
 use sign_in::SignIn;
@@ -489,10 +489,52 @@ impl Shell {
             cx.notify();
         })
         .detach();
+        cx.subscribe(&page, |shell, page, team::Hand(seq), cx| shell.hand_over(page, *seq, cx)).detach();
         if let Some(relay) = &self.relay {
             relay.update(cx, |r, _| r.open = Some(page.downgrade()));
         }
         self.show_page(Page::Team(page), cx);
+    }
+
+    /// Quotes a post into the draft of the thread that was open, as another person's words. The person sends it.
+    fn hand_over(&mut self, page: Entity<Team>, seq: i64, cx: &mut Context<Self>) {
+        let Some(target) = self.thread().filter(|_| self.document.is_some()) else {
+            return page.update(cx, |v, cx| v.say("Open the agent's thread first, then quote the post from here.".into(), cx));
+        };
+        let (key, agent, id) = (target.key(), target.head.agent.clone(), target.head.id.clone());
+        let (me, log) = page.read_with(cx, |v, _| (v.me.clone(), v.log.clone()));
+        let quoted = me.ask(move |api| api.handoff(&log, seq, &agent, Some(id.as_str()).filter(|id| !id.is_empty())));
+        cx.spawn(async move |this, cx| {
+            let Some(quoted) = quoted.get().await else { return };
+            this.update(cx, |shell, cx| {
+                // The person went elsewhere meanwhile, maybe to write to that agent.
+                if !matches!(&shell.page, Some(Page::Team(open)) if *open == page) {
+                    return;
+                }
+                if let Err(e) = quoted.and_then(|q| shell.quote_in(&key, &q, cx)) {
+                    page.update(cx, |v, cx| v.say(e, cx));
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Checked again right before: the same conversation, and nothing it asks.
+    fn quote_in(&mut self, key: &crate::catalog::ThreadKey, quoted: &Handoff, cx: &mut Context<Self>) -> Result<(), String> {
+        const CHANGED: &str = "Your agent's thread changed meanwhile. Quote the post again.";
+        let thread = self.thread().filter(|t| t.key() == *key).ok_or(CHANGED)?;
+        let doc = self.document.clone().filter(|d| d.read(cx).belongs_to(thread)).ok_or(CHANGED)?;
+        let pending_prompt = doc.read_with(cx, |v, _| v.compose.asking() || v.compose.state == mallee::sub::State::Waiting);
+        quoted.check(&AgentState { conversation: Some(thread.head.id.as_str()).filter(|id| !id.is_empty()), pending_prompt })?;
+        doc.update(cx, |v, cx| {
+            v.compose.quote(&quoted.prompt)?;
+            v.notice("Quoted, not sent. Add your own words and send it when you want.".into(), cx);
+            Ok::<_, String>(())
+        })?;
+        self.page = None;
+        cx.notify();
+        Ok(())
     }
 
     pub(crate) fn leave_team(&mut self, log: String, cx: &mut Context<Self>) {
