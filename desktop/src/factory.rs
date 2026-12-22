@@ -293,9 +293,10 @@ impl Shell {
             run::Event::Tab(tab) => shell.open_tab(tab.clone(), cx),
             run::Event::Review(slug) => {
                 shell.open_review(None, cx);
-                if let (Some(slug), Some(view)) = (slug, shell.review_view(None, cx)) {
-                    view.update(cx, |v, cx| v.show_kept(slug.clone(), cx));
+                if let Some(tabs) = shell.selected.as_ref().and_then(|k| shell.tabs.get_mut(k)) {
+                    tabs.review_asked.clone_from(slug);
                 }
+                shell.review_view(None, cx);
             }
             run::Event::Sub(sub) => {
                 let found = shell.thread().and_then(|t| t.subs.iter().find(|t| plays(sub, t))).map(Thread::key);

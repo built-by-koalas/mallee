@@ -708,6 +708,21 @@ fn a_runs_review_opens_by_its_own_name() {
         view.read_with(cx, |s, _| assert_eq!(s.active_tab(), Some(&Tab::Review)));
         assert_eq!(shown.read_with(cx, |v, _| v.slug.clone()).as_deref(), Some("pass-2"), "{button}");
     }
+    // Pressed before the checkout is read: still the run's own once it is, not the checkout's.
+    let tree = view.update(cx, |s, cx| {
+        s.activate_tab(0, cx);
+        s.tabs.get_mut(&key(&run)).unwrap().review = None;
+        s.tree_read = None;
+        s.tree.take()
+    });
+    assert!(tree.is_some());
+    cx.run_until_parked();
+    click(cx, "run-review");
+    view.read_with(cx, |s, _| assert!(s.active_tab() == Some(&Tab::Review) && s.tabs[&key(&run)].review.is_none()));
+    view.update(cx, |s, cx| s.set_tree(tree, cx));
+    cx.run_until_parked();
+    let shown = view.update(cx, |s, cx| s.review_view(None, cx)).unwrap();
+    assert_eq!(shown.read_with(cx, |v, _| v.slug.clone()).as_deref(), Some("pass-2"));
 }
 
 #[test]

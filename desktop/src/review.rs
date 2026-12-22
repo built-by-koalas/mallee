@@ -1112,7 +1112,11 @@ impl crate::Shell {
                 view
             }
         };
+        let asked = tabs.review_asked.take();
         view.update(cx, |v, cx| {
+            if let Some(slug) = asked {
+                v.show_kept(slug, cx);
+            }
             if let Some(step) = step {
                 v.show(step, cx);
             }

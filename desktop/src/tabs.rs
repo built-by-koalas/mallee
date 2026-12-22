@@ -52,6 +52,8 @@ pub(super) struct Tabs {
     sources: HashMap<Tab, (String, Entity<source::Source>)>,
     /// The Review tab's view and the checkout it reads.
     pub review: Option<(String, Entity<crate::review::ReviewView>)>,
+    /// The review asked for by name, until that view is there to show it: the checkout may not be read yet.
+    pub review_asked: Option<String>,
     /// Open shells and job screens; a shell lives until its tab closes.
     pub terminals: HashMap<Tab, Entity<TerminalView>>,
     /// Open previews by port; each holds its web view until its tab closes.
