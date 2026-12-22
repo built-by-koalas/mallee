@@ -181,24 +181,27 @@ fn question_lines(text: &str, w: usize) -> Vec<String> {
         }
         (literal, gap) = (indented, false);
     }
+    said.iter().flat_map(|l| fit(l, w, "")).collect()
+}
+
+/// One line of a question in rows of `w`, each it carries on in begun with `turn`.
+fn fit(whole: &str, w: usize, turn: &str) -> Vec<String> {
     let mut rows = Vec::new();
-    for whole in said.iter().map(String::as_str) {
-        // a numbered line of a diff (5 +    code) carries on under its code, not at the card's edge
-        let hang = diff_row(whole).map_or(0, |(n, _)| n);
-        let hang = if hang + 8 <= w { hang } else { 0 };
-        let (mut line, mut lead) = (whole, String::new());
-        loop {
-            let room = w.saturating_sub(lead.len()).max(1);
-            let cells = crate::compose::chars_at(line, room as u16).max(1);
-            let Some((end, next)) = line.char_indices().nth(cells) else {
-                rows.push(format!("{lead}{line}"));
-                break;
-            };
-            let split = if next == ' ' { Some(end) } else { line[..end].rfind(' ').filter(|&i| i > 0) };
-            rows.push(format!("{lead}{}", &line[..split.unwrap_or(end)]));
-            line = &line[split.map_or(end, |i| i + 1)..];
-            lead = " ".repeat(hang);
-        }
+    // a numbered line of a diff (5 +    code) carries on under its code, not at the card's edge
+    let hang = diff_row(whole).map_or(0, |(n, _)| n);
+    let hang = if hang + 8 <= w { hang } else { 0 };
+    let (mut line, mut lead) = (whole, String::new());
+    loop {
+        let room = w.saturating_sub(shown(&lead)).max(1);
+        let cells = crate::compose::chars_at(line, room as u16).max(1);
+        let Some((end, next)) = line.char_indices().nth(cells) else {
+            rows.push(format!("{lead}{line}"));
+            break;
+        };
+        let split = if next == ' ' { Some(end) } else { line[..end].rfind(' ').filter(|&i| i > 0) };
+        rows.push(format!("{lead}{}", &line[..split.unwrap_or(end)]));
+        line = &line[split.map_or(end, |i| i + 1)..];
+        lead = format!("{turn}{}", " ".repeat(hang.saturating_sub(shown(turn))));
     }
     rows
 }
@@ -228,18 +231,22 @@ pub(super) fn question_body(q: &crate::Question, a: &crate::types::Asks, own: Op
     let ticks = q.ticks.as_ref().unwrap_or(&a.ticked);
     let own = own.and_then(|key| key.parse::<u64>().ok());
     let written = own.filter(|_| !ticks.is_empty() && q.words.as_ref().is_some_and(|w| !w.text.trim().is_empty()));
-    let mut in_diff = false;
-    for line in question_lines(&a.text, w as usize) {
-        // a diff's numbered lines in its colours, as the agent shows them; a line carried on keeps its line's
-        let sign = match diff_row(&line) { Some((_, s)) => { in_diff = true; Some(s) } None if in_diff && line.starts_with(' ') => None, None => { in_diff = false; None } };
-        let style = match sign {
+    // in an approval a row of our own making is told from a line of the command
+    let turn = if crate::sub::leave(a) { "↪ " } else { "" };
+    for line in question_lines(&crate::sub::drawn(&a.text), usize::MAX) {
+        // a diff's numbered lines in its colours, as the agent shows them
+        let style = match diff_row(&line).map(|(_, sign)| sign) {
             Some('+') => Style::new().fg(Color::Green),
             Some('-') => Style::new().fg(Color::Red),
             Some(_) => Style::new(),
-            None if in_diff => rows.last().map_or(Style::new(), |(l, _): &(Line, _)| l.style),
             None => Style::new().bold(),
         };
-        rows.push((Line::styled(line, style), None));
+        for (i, part) in fit(&line, w as usize, turn).into_iter().enumerate() {
+            rows.push((match part.strip_prefix(turn).filter(|_| i > 0 && !turn.is_empty()) {
+                Some(rest) => Line::from(vec![Span::styled(turn, dim()), Span::styled(rest.to_string(), style)]),
+                None => Line::styled(part, style),
+            }, None));
+        }
     }
     rows.push((Line::default(), None));
     for (i, option) in a.options.iter().enumerate() {
@@ -253,7 +260,7 @@ pub(super) fn question_body(q: &crate::Question, a: &crate::types::Asks, own: Op
         let marker = format!("{} {n}  ", if on { "❯" } else { " " });
         let indent = marker.chars().count() + tick.width();
         let (option, advised) = mallee::transcript::recommended(option);
-        let mut parts = question_lines(option, (w as usize).saturating_sub(indent));
+        let mut parts = question_lines(&crate::sub::drawn(option), (w as usize).saturating_sub(indent));
         let said = parts.last().map_or(0, |p| shown(p)) + if advised { RECOMMENDED.len() } else { 0 };
         // its detail at the right of it where both fit on the row, else under it
         let beside = a.notes.get(i).filter(|note| notes == crate::tui::Notes::All && parts.len() == 1 && !note.is_empty() && !note.contains('\n')
@@ -275,7 +282,7 @@ pub(super) fn question_body(q: &crate::Question, a: &crate::types::Asks, own: Op
             rows.push((Line::styled(cut("     Resume typed answer", w as usize), amber), Some(Hit::Answer(n))));
         }
         if let Some(note) = a.notes.get(i).filter(|_| beside.is_none()) {
-            let parts = question_lines(note, (w as usize).saturating_sub(indent));
+            let parts = question_lines(&crate::sub::drawn(note), (w as usize).saturating_sub(indent));
             let focused = notes == crate::tui::Notes::Focused;
             let target = if focused {
                 longest = longest.max(parts.len());
@@ -1980,12 +1987,12 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
                     out.push(one_row(vec![Span::styled("└ ", branch()), Span::styled(format!("$ {c}"), dim())], width));
                 }
             }
-            "question" if !thread.question_options => out.push(Line::styled(format!("? {}", t.text), Style::new().fg(Color::Yellow))),
+            "question" if !thread.question_options => out.push(Line::styled(format!("? {}", crate::sub::on_one_row(&t.text)), Style::new().fg(Color::Yellow))),
             "question" => {
                 let amber = Style::new().fg(Color::Yellow);
                 // the question and its options wrapped inside the box, an option's rest under its words
                 let room = width.saturating_sub(4).max(8);
-                let mut rows: Vec<Line> = question_lines(&t.text, room).into_iter().map(Line::raw).collect();
+                let mut rows: Vec<Line> = question_lines(&crate::sub::drawn(&t.text), room).into_iter().map(Line::raw).collect();
                 for (i, o) in t.options.iter().enumerate() {
                     for (k, part) in question_lines(o, room.saturating_sub(2)).into_iter().enumerate() {
                         let n = if k == 0 { format!("{} ", i + 1) } else { "  ".into() };
@@ -4992,7 +4999,9 @@ fn sidebar(app: &App, frame: &mut Frame) {
                 "working" => vec![Line::styled(cut(if t.doing.is_empty() { "working" } else { &t.doing }, inner), Style::new().fg(Color::Blue))],
                 // its question, in two lines at most, and how to answer it
                 "asks" => {
-                    let mut q: Vec<Line> = wrap(&format!("asks: {}", t.said.replace('\n', " ")), inner).into_iter().take(2).map(|l| Line::styled(l, Style::new().fg(Color::Yellow))).collect();
+                    let mut q = wrap(&format!("asks: {}", crate::sub::on_one_row(&t.said)), inner);
+                    if q.len() > 2 { let rest = q.split_off(1).join(" "); q.push(cut(&rest, inner)); }
+                    let mut q: Vec<Line> = q.into_iter().map(|l| Line::styled(l, Style::new().fg(Color::Yellow))).collect();
                     q.push(Line::styled("click to answer", dim()));
                     q
                 }
@@ -5191,7 +5200,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
                             body.push(line.clone());
                         }
                     } else {
-                        body.push(Line::from(cut(&a.text.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" · "), inner)).bold());
+                        body.push(Line::from(cut(&crate::sub::on_one_row(&a.text), inner)).bold());
                         body.push(Line::styled(app.keys.hint("enter", "Open conversation to review and answer"), Style::new().fg(Color::Yellow)));
                         hit(app, x + 3, y + 3, inner as u16, 1, Hit::Inbox(i));
                     }
@@ -5433,7 +5442,7 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
         let available = (w as usize).saturating_sub(spans.iter().map(Span::width).sum::<usize>());
         let hint = if available >= shown(&hint) + 20 { hint } else { String::new() };
         let room = available.saturating_sub(shown(&hint));
-        spans.push(Span::styled(cut(&t.said.replace('\n', " "), room), Style::new().fg(Color::Yellow)));
+        spans.push(Span::styled(cut(&crate::sub::on_one_row(&t.said), room), Style::new().fg(Color::Yellow)));
         spans.push(Span::styled(hint, dim()));
         hit(app, x, y, w, 1, Hit::Tab(i));
         put(frame, x, y, w, Line::from(spans));
@@ -5945,7 +5954,7 @@ fn needs_you(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, last: u16) ->
 /// What a row of home's "needs you" says: its question, else what it does, said or is about.
 fn needs_words(app: &App, r: &crate::DashRow) -> String {
     let Some(d) = app.details.get(r.key()) else { return r.line.clone() };
-    let said = d.asks.as_ref().map(|a| a.text.clone()).into_iter().chain([d.doing.clone(), d.said.clone(), d.about.clone(), r.line.clone()]);
+    let said = d.asks.as_ref().map(|a| crate::sub::on_one_row(&a.text)).into_iter().chain([d.doing.clone(), d.said.clone(), d.about.clone(), r.line.clone()]);
     said.map(|t| crate::readers::one_line(&t)).find(|t| !t.trim().is_empty()).unwrap_or_default()
 }
 
@@ -6152,6 +6161,25 @@ pub(crate) mod tests {
         assert!(first.last().unwrap().0.to_string().contains("worktree"));
         let short = super::question_body(&q, &a, None, 24, crate::tui::Notes::Focused, 5);
         assert_eq!(short.last().unwrap().1, Some(Hit::Answer(2)));
+    }
+
+    #[test]
+    fn an_approvals_lines_stand_as_they_came_and_a_plain_question_reads_as_a_paragraph() {
+        let rows = |text: &str, options: &[&str], w| {
+            let a = crate::types::Asks { text: text.into(), options: options.iter().map(|o| o.to_string()).collect(), ..Default::default() };
+            let all = super::question_body(&crate::Question::default(), &a, None, w, crate::tui::Notes::All, 40);
+            all[..super::question_text(&all)].iter().map(|(l, _)| l.to_string()).collect::<Vec<_>>()
+        };
+        let asks = |command: &str, w| rows(&format!("Bash command\n{command}\nDo you want to proceed?"), &["Yes", "No"], w);
+        assert_eq!(asks("echo\nrm -rf ~", 60), ["Bash command", "echo", "rm -rf ~", "Do you want to proceed?"]);
+        assert_eq!(asks("if true\n    rm -rf ~", 60)[1..3], ["if true", "    rm -rf ~"]);
+        assert_eq!(asks("echo\n\nrm -rf ~", 60)[1..4], ["echo", "", "rm -rf ~"]);
+        // our own wrap is told from a line of the command's
+        assert_eq!(asks("echo one two three four rm -rf ~", 24)[1..3], ["echo one two three four", "↪ rm -rf ~"]);
+        assert_eq!(rows("Which of the two should I take first, the short or the long one?", &["Short", "Long"], 40),
+            ["Which of the two should I take first,", "the short or the long one?"]);
+        // told as one wherever it is a summary
+        assert_eq!(crate::sub::on_one_row("echo\n\n  rm -rf ~\n"), "echo ⏎ rm -rf ~");
     }
 
     #[test]

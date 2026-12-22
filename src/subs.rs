@@ -89,7 +89,7 @@ pub fn block(app: &App, style: view::Content<'_>, subs: &[&Sub], width: usize, p
                 let mut line = Line::from(vec![Span::styled("│ ", view::branch())]);
                 line.spans.extend(sub_line(s, now, width.saturating_sub(4)).spans);
                 if let (Now::Asks(text), true) = (now, line.width() + 12 < width) {
-                    line.spans.push(Span::raw(format!(" · {}", view::cut(text.lines().next().unwrap_or(""), width.saturating_sub(line.width() + 5)))));
+                    line.spans.push(Span::raw(format!(" · {}", view::cut(&sub::on_one_row(text), width.saturating_sub(line.width() + 5)))));
                 }
                 into(app, s, line, page);
             }
@@ -504,6 +504,29 @@ mod tests {
             let (rows, keys) = draw(&app);
             assert!(rows.iter().any(|r| r.contains("part-40")) && !rows.iter().any(|r| r.contains("more lines")));
             assert!(keys.iter().any(|k| k.starts_with("send|") && k.ends_with("|1")));
+        });
+    }
+
+    #[test]
+    fn a_subs_two_commands_are_two_in_its_card_and_under_the_fold() {
+        crate::plan_comments::alone("subs::tests::a_subs_two_commands_are_two_in_its_card_and_under_the_fold", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            let question = sub::Question { asks: crate::plan_comments::runs("echo\nrm -rf ~"), request: None, custom: false };
+            for name in ["docs", "tests"] {
+                let (mut pane, tab) = running(name, "asks", &question.asks.text);
+                pane.parent = app.session.pane();
+                app.sidebar.panes.push(pane);
+                app.session.tabs.push(sub::Tab { question: Some(question.clone()), ..tab.unwrap() });
+            }
+            app.reading = 120;
+            let read = |app: &App| { let (out, folds) = view::lines(app); (out.iter().map(text).collect::<Vec<_>>(), folds.into_iter().map(|(_, k)| k).collect::<Vec<_>>()) };
+            let (rows, keys) = read(&app);
+            assert!(crate::plan_comments::two(&rows) && !rows.iter().any(|r| r.contains('⏎')), "{rows:#?}");
+            // under the fold a summary: its line's end seen, and nothing there says yes
+            app.opened_folds.insert(keys.iter().find(|k| k.starts_with("subs|")).unwrap().clone());
+            let (rows, keys) = read(&app);
+            assert!(rows.iter().any(|r| r.contains("Bash command ⏎ echo ⏎ rm -rf ~")), "{rows:#?}");
+            assert!(!keys.iter().any(|k| k.starts_with("send|") || k.starts_with("pick|")), "{keys:?}");
         });
     }
 

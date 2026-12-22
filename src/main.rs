@@ -1696,7 +1696,7 @@ impl App {
                 continue;
             }
             if self.answer_row(&row.key, n).is_ok() {
-                self.session.note = format!("answering yes in {t}: {text}");
+                self.session.note = format!("answering yes in {t}: {}", sub::on_one_row(&text));
             }
             self.answered.insert(t, (text, Instant::now()));
         }

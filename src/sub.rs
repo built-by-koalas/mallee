@@ -1083,10 +1083,31 @@ pub(crate) fn permission(a: &Asks) -> bool {
 /// Whether choosing `n` lets the agent do what it asks leave for: any choice of an approval that isn't plainly a no.
 pub fn grants(a: &Asks, n: u64) -> bool {
     let Some(option) = (n as usize).checked_sub(1).and_then(|i| a.options.get(i)) else { return false };
-    let first = |o: &str| o.split(|c: char| !c.is_alphanumeric() && !matches!(c, '\'' | '’')).find(|w| !w.is_empty()).unwrap_or("").to_lowercase();
-    let yes = |o: &String| matches!(first(o).as_str(), "yes" | "allow" | "approve" | "always" | "accept" | "proceed" | "trust");
     let no = ["no", "reject", "deny", "don't", "don’t", "cancel", "back", "exit", "quit", "skip", "decline", "abort", "stop"];
-    (permission(a) || a.options.iter().any(yes)) && !no.contains(&first(option).as_str())
+    leave(a) && !no.contains(&first(option).as_str())
+}
+
+/// Whether it may be an approval, as whoever draws it has to take it: any question of several lines that isn't surely
+/// one about the task (with boxes to tick, several together, or a field for words of your own) is taken as one.
+pub fn leave(a: &Asks) -> bool {
+    let yes = |o: &String| matches!(first(o).as_str(), "yes" | "allow" | "approve" | "always" | "accept" | "proceed" | "trust");
+    let task = !a.ticked.is_empty() || !a.tabs.is_empty() || asks::own_key(a, "codex").is_some();
+    permission(a) || a.options.iter().any(yes) || !task && a.text.trim().contains('\n')
+}
+
+/// A text's first word, by which an option says yes or no.
+fn first(o: &str) -> String {
+    o.split(|c: char| !c.is_alphanumeric() && !matches!(c, '\'' | '’')).find(|w| !w.is_empty()).unwrap_or("").to_lowercase()
+}
+
+/// A question's words as they are drawn, never stored or compared: what hides in them is spelled out, a tab takes room.
+pub fn drawn(text: &str) -> String {
+    mallee_driver::asks::visible(text).replace('\t', "    ")
+}
+
+/// The same on one row: where a line ends is seen, for what follows it can be a command of its own.
+pub fn on_one_row(text: &str) -> String {
+    drawn(text).lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ⏎ ")
 }
 
 /// Status in increasing order of urgency when a parent represents several agents.
