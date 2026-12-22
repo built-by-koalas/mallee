@@ -176,14 +176,17 @@ def check(shot: Shot) -> None:
         shot.want(shot.words(end).rindex("╯") == cols - MARGIN - 1, "the jobs popup not at the right margin", end)
         shot.want(shot.words(end).index("╰") >= left, "the jobs popup over the sidebar", end)
     # a page has no message box; what it has in the thread's place starts one blank row under the rule
-    # a page that draws its own top line, or none (Page::top): it still says how to get back
-    elif name.startswith("page-own-"):
-        for y in range(RULE + 1, shot.rows):
-            shot.want(not shot.words(y, left, left + MARGIN).strip(" ▌▎") and not shot.words(y, cols - MARGIN).strip(), "something in a margin", y)
-        shot.want(any("esc" in shot.words(y, left).lower() for y in range(shot.rows)), "nothing says that Esc goes back", 0)
     elif name.startswith("page-"):
-        shot.main(left, cols, marks=True)
-        shot.want("× " in shot.words(0, left, cols), "no tab of the page's own, with its ×", 0)
+        last = shot.rows - 1
+        shot.want(shot.first(last, left, cols) == left + MARGIN and not shot.words(last - 1, left, cols).strip(), "the page's hint line not at the margin, one blank row over it", last)
+        # a page that draws its own top line, or none (Page::top): it still says how to get back
+        if name.startswith("page-own-"):
+            for y in range(RULE + 1, shot.rows):
+                shot.want(not shot.words(y, left, left + MARGIN).strip(" ▌▎") and not shot.words(y, cols - MARGIN).strip(), "something in a margin", y)
+            shot.want(any("esc" in shot.words(y, left).lower() for y in range(shot.rows)), "nothing says that Esc goes back", 0)
+        else:
+            shot.main(left, cols, marks=True)
+            shot.want("× " in shot.words(0, left, cols), "no tab of the page's own, with its ×", 0)
     elif name == "tabs-waiting":
         shot.main(left, cols)
         end = max(y for y in range(shot.rows) if shot.words(y)[left + MARGIN] == "▌")

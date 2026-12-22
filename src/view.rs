@@ -5408,7 +5408,7 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     if top_y > 0 && !crate::pages::top(app, frame, Rect::new(px, 0, pw, top_y)) { title(app, frame, px, pw); }
     if app.page.is_some() {
         let hits = app.hits.borrow().len();
-        crate::pages::draw(app, frame, Rect::new(px, top_y, pw, full.height.saturating_sub(top_y)));
+        crate::pages::draw(app, frame, Rect::new(px, top_y, pw, footer.saturating_sub(margin + top_y)));
         // ⌃K stands on its last rows, never on the thread behind it, and nothing of the page takes a click meanwhile
         if app.overlay != Overlay::None {
             app.hits.borrow_mut().truncate(hits);
@@ -5417,7 +5417,7 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
             let top = composer(app, frame, px, bottom.saturating_sub(2), pw, 1);
             overlays(app, frame, px, top, pw, &menu);
             status(app, frame, px, footer, pw, &menu);
-        }
+        } else { crate::pages::foot(app, frame, px, footer, pw); }
         if side { sidebar(app, frame); }
         return;
     }

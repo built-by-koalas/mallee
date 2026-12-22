@@ -5,6 +5,7 @@
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
+use ratatui::text::{Line, Span};
 
 use std::path::{Path, PathBuf};
 
@@ -80,12 +81,15 @@ pub enum Did {
 }
 
 pub trait Page {
-    /// Under the tab line, `area` wide and high; its clicks with `view::hit` as Hit::Page(n), n its own.
+    /// Under the tab line and over the hint line, `area` wide and high; its clicks with `view::hit` as Hit::Page(n), n its own.
     fn draw(&mut self, app: &App, frame: &mut Frame, area: Rect);
     /// A top line of its own in place of the tabs, `area` high with the rule and the blank row under it: true where it
     /// drew one, or wants none. It still says how to get back (Esc); its clicks are Hit::Page, as `draw`'s are.
     /// view::rule_under_tabs draws the rule, view::right_button the ◨ and gives the width left of it.
     fn top(&mut self, _app: &App, _frame: &mut Frame, _area: Rect) -> bool { false }
+    /// The last row: its keys at the left (`keys`), who it is about at the right. A note stands there instead, till the
+    /// next key.
+    fn hints(&self, app: &App) -> (Line<'static>, Line<'static>) { (keys(app, &[("esc", "back")]), Line::default()) }
     /// The name on its tab, where its kind doesn't say it: a run's title, the design shown. From memory, as it draws.
     fn title(&self) -> Option<String> { None }
     fn key(&mut self, app: &mut App, key: KeyEvent) -> Did;
@@ -187,6 +191,7 @@ impl App {
             // (a chord that means the thread is not the review's either)
             if self.split_review() && ((key.modifiers - KeyModifiers::SHIFT).is_empty() || self.writing_review()) { return false; }
         }
+        self.session.note.clear();
         let did = self.with_page(|page, app| page.key(app, key));
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if did != Some(Did::Passed) { self.did(did); return true; }
@@ -246,6 +251,7 @@ impl App {
 
     pub(super) fn page_click(&mut self, n: u32) {
         self.on_agent = self.right.is_some();
+        self.session.note.clear();
         let did = self.with_page(|page, app| page.click(app, n));
         self.did(did);
     }
@@ -253,7 +259,9 @@ impl App {
     pub(super) fn page_scroll(&mut self, down: bool) { self.with_page(|page, app| page.scroll(app, down)); }
 
     pub(super) fn page_paste(&mut self, text: &str) {
-        if !self.paste_right(text) { self.with_page(|page, app| page.paste(app, text)); }
+        if self.paste_right(text) { return; }
+        self.session.note.clear();
+        self.with_page(|page, app| page.paste(app, text));
     }
 
     pub(super) fn page_tick(&mut self) {
@@ -263,6 +271,31 @@ impl App {
         // (not from under someone who types in ⌃K, the sidebar or the one on the right, nor under help or a menu)
         if self.overlay == crate::Overlay::None && self.left_at.is_none() && (self.right.is_none() || self.on_agent) && !crate::view::covered(self, self.cols) { self.did(Some(did)); }
     }
+}
+
+/// Keys and what each does, as the hint line has them: `keys(app, &[("pgdn", "shows all"), ("esc", "back")])`.
+pub fn keys(app: &App, all: &[(&str, &str)]) -> Line<'static> {
+    let mut line = Line::default();
+    for (key, does) in all {
+        if !line.spans.is_empty() { line.push_span("  "); }
+        line.push_span(Span::styled(app.keys.hint(key, "").trim_end().to_owned(), crate::view::home_key().bold()));
+        line.push_span(Span::styled(format!(" {does}"), crate::view::HOME_META));
+    }
+    line
+}
+
+/// The last row under a page: what was just said, else its hints.
+pub fn foot(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16) {
+    let Some((_, page)) = &app.page else { return };
+    if !app.session.note.is_empty() {
+        let note = app.session.note.lines().collect::<Vec<_>>().join(" · ");
+        return crate::view::put(frame, x, y, w, Line::styled(crate::view::cut(&note, w as usize), crate::view::HOME_META));
+    }
+    let (left, right) = page.hints(app);
+    let (lw, rw) = (left.width() as u16, right.width() as u16);
+    crate::view::put(frame, x, y, w, left);
+    // the keys come first where there is no room for both
+    if rw > 0 && lw + 2 + rw <= w { crate::view::put(frame, x + w - rw, y, rw, right); }
 }
 
 /// Whether the page shown drew the top line itself.
@@ -643,6 +676,30 @@ mod tests {
             app.open_palette();
             drawn(&mut app);
             assert!(!has(&app, |h| matches!(h, Hit::Page(_))), "it takes no click under a list");
+        });
+    }
+
+    #[test]
+    fn what_a_page_was_told_is_seen_on_the_last_row_till_the_next_key() {
+        crate::plan_comments::alone("pages::tests::what_a_page_was_told_is_seen_on_the_last_row_till_the_next_key", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            app.session.note.clear();
+            app.cols = 80;
+            let last = |app: &mut App| {
+                let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+                t.draw(|f| crate::view::draw(app, f)).unwrap();
+                let rows: Vec<String> = t.backend().buffer().content.chunks(80).map(|r| r.iter().map(|c| c.symbol()).collect()).collect();
+                assert!(rows[22].trim().is_empty(), "a blank row over it: {}", rows[22]);
+                rows[23].trim().to_string()
+            };
+            app.page = Some((Kind::Designs, Box::new(Field { words: "beans".into(), stuck: true, ..Default::default() })));
+            let hints = last(&mut app);
+            assert!(hints.to_lowercase().contains("esc back"), "{hints}");
+            key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+            assert!(app.page.is_some());
+            assert_eq!(last(&mut app), "no room on the disk", "why it stays is seen");
+            key(&mut app, KeyCode::Char('x'), KeyModifiers::NONE);
+            assert_eq!(last(&mut app), hints, "the line is the hints' again");
         });
     }
 
