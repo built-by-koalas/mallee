@@ -828,12 +828,15 @@ fn a_phones_words_go_to_the_agent_a_terminal_started_again() {
         lab.open(TAKE_UP);
         until("the terminal's agent", || (lab.agents().len() == 1 && lab.tmux(&agents, &["list-panes", "-a", "-f", "#{==:#{pane_dead},0}", "-F", "#{@mallee_conv}"]).contains("a1b2c3d4")).then_some(()));
         lab.settles("");
-        let (now, has) = (lab.agents(), owners(&lab));
+        // of the one that runs: the phone lets go of the one that ended
+        let follows = || lab.tmux(&agents, &["list-panes", "-a", "-f", "#{&&:#{==:#{@mallee_agent},claude},#{==:#{pane_dead},0}}", "-F", "#{@mallee_follower}"]);
+        let (now, has) = (lab.agents(), follows());
+        assert!(!has.trim().is_empty(), "no one follows it");
         std::fs::write(&there, "").unwrap();
         until("the phone's words", || lab.thread().contains("from the phone").then_some(()));
         let out = phone.join().unwrap();
         assert!(!String::from_utf8_lossy(&out.stdout).contains("already has a chat open"), "{out:?}");
-        assert_eq!((lab.agents(), owners(&lab)), (now, has), "another was started, or the phone took it");
+        assert_eq!((lab.agents(), follows()), (now, has), "another was started, or the phone took it");
     });
 }
 
