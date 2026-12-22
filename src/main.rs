@@ -3333,9 +3333,8 @@ impl App {
         let dir = match &self.reviews_seen {
             Some((d, _)) => d.clone(),
             None => {
-                let out = Command::new("git").current_dir(&self.session.root).args(["rev-parse", "--path-format=absolute", "--git-common-dir"]).stdin(std::process::Stdio::null()).output();
-                let Some(git) = out.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()) else { return };
-                PathBuf::from(git).join("mallee-review/reviews")
+                let Some(git) = mallee_branches::common_dir(&self.session.root) else { return };
+                git.join("mallee-review/reviews")
             }
         };
         let now: std::collections::HashMap<String, std::time::SystemTime> = std::fs::read_dir(&dir)
