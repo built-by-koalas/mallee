@@ -1200,7 +1200,17 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
     let x = origin + u16::from(right);
     let w = width - u16::from(!drawer);
     let bottom = full.height - 1;
-    let rows = app.left_rows();
+    let mut rows = app.left_rows();
+    // a page's own row is the one shown, not the thread's behind it (drawn only: a click on that thread goes back to it)
+    if let Some((kind, _)) = &app.page {
+        for row in &mut rows {
+            row.selected = match (&row.item, kind) {
+                (Item::Run(id), Kind::Run(shown)) => id == shown,
+                (Item::Inbox, Kind::Inbox) | (Item::Notes, Kind::Notes | Kind::Note(..)) | (Item::Designs, Kind::Designs) | (Item::Machines, Kind::Machines) => true,
+                _ => false,
+            };
+        }
+    }
     let footer = rows.len() - 3;
     let tall = full.height >= 16;
     let top = if tall { grid::RULE + 1 } else { 1 };

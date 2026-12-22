@@ -355,7 +355,7 @@ const REVIEW_TOP: u16 = 3;
 impl App {
     pub(super) fn toggle_right(&mut self) {
         if self.right.is_some() { return self.close_right(); }
-        let of_page = self.page.as_ref().and_then(|p| p.checkout(self));
+        let of_page = self.page.as_ref().and_then(|(_, p)| p.checkout(self));
         let root = if let Some(root) = of_page {
             root
         } else if let Some(sub) = self.current_sub() {

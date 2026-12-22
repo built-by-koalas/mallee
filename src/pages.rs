@@ -41,14 +41,20 @@ pub enum Kind {
     People,
 }
 
-/// What a page did with a key.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What a page did with a key or a click. Where it leads somewhere else it only says so: the app has it keep its
+/// words first, and where that fails nothing opens and the page stays.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Did {
     Kept,
     /// not one of its own: Esc closes it then, ⌃K searches, and nothing reaches the thread's message box behind it
     Passed,
-    /// it closes, or has opened a thread, a tab or another page
     Closed,
+    /// another page in its place
+    Open(Kind),
+    /// a sub's thread, by its pane while that lives, else its conversation in its folder
+    Thread { pane: String, conversation: String, folder: String },
+    /// Review in a checkout, at the review of this name and no other
+    Review { checkout: PathBuf, slug: String },
 }
 
 pub trait Page {
@@ -93,31 +99,39 @@ impl App {
         self.close_right();
         self.overlay = crate::Overlay::None;
         self.left_at = None;
-        self.page = Some(page);
+        self.page = Some((kind.clone(), page));
         self.session.dirty = true;
         true
     }
 
     /// The page goes, its words kept. false where it stays, and says why.
     pub(super) fn leave_page(&mut self) -> bool {
-        let Some(mut page) = self.page.take() else { return true };
+        let Some((kind, mut page)) = self.page.take() else { return true };
         let goes = page.leave(self);
-        if !goes { self.page = Some(page); } else if page.checkout(self).is_some() { self.close_right(); }
+        if !goes { self.page = Some((kind, page)); } else if page.checkout(self).is_some() { self.close_right(); }
         self.session.dirty = true;
         goes
     }
 
     /// The page, lent out of the app it is given: back in its place unless another was opened meanwhile.
     fn with_page<T>(&mut self, with: impl FnOnce(&mut dyn Page, &mut App) -> T) -> Option<T> {
-        let mut page = self.page.take()?;
+        let (kind, mut page) = self.page.take()?;
         let said = with(page.as_mut(), self);
-        if self.page.is_none() { self.page = Some(page); } else { page.leave(self); }
+        debug_assert!(self.page.is_none(), "a page opens another by Did::Open");
+        self.page = Some((kind, page));
         self.session.dirty = true;
         Some(said)
     }
 
     fn did(&mut self, did: Option<Did>) {
-        if did == Some(Did::Closed) { self.leave_page(); }
+        match did {
+            None | Some(Did::Kept | Did::Passed) => {}
+            Some(Did::Closed) => { self.leave_page(); }
+            Some(Did::Open(Kind::Note(slug, version))) => self.page_note(&slug, version),
+            Some(Did::Open(kind)) => if !self.open_page(&kind) { self.session.note = "That page can't be shown".into(); },
+            Some(Did::Thread { pane, conversation, folder }) => self.page_thread(&pane, &conversation, &folder),
+            Some(Did::Review { checkout, slug }) => self.page_review(&checkout, &slug),
+        }
     }
 
     /// Whether the page took the key: all but those that go between the parts of the screen.
@@ -131,45 +145,46 @@ impl App {
         }
         let did = self.with_page(|page, app| page.key(app, key));
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        match (did, key.code) {
-            (Some(Did::Passed), KeyCode::Esc) => { self.leave_page(); }
-            (Some(Did::Passed), KeyCode::Char('c')) if ctrl => { self.leave_page(); }
-            (Some(Did::Passed), KeyCode::Char('k')) if ctrl => self.open_palette(),
-            (Some(Did::Passed), KeyCode::Char('l')) if ctrl => self.toggle_dash(),
-            (Some(Did::Passed), KeyCode::Char('h')) if ctrl => self.focus_left(),
-            _ => self.did(did),
+        if did != Some(Did::Passed) { self.did(did); return true; }
+        match key.code {
+            KeyCode::Esc => { self.leave_page(); }
+            KeyCode::Char('c') if ctrl => { self.leave_page(); }
+            KeyCode::Char('k') if ctrl => self.open_palette(),
+            KeyCode::Char('l') if ctrl => self.toggle_dash(),
+            KeyCode::Char('h') if ctrl => self.focus_left(),
+            _ => {}
         }
         true
     }
 
-    /// For a page, which closes then: a sub's thread, by its pane while that lives, else its conversation.
-    pub(super) fn page_thread(&mut self, pane: &str, conversation: &str, folder: &str) {
+    fn page_thread(&mut self, pane: &str, conversation: &str, folder: &str) {
+        if pane.is_empty() && conversation.is_empty() {
+            return self.session.note = "This agent left no conversation to open".into();
+        }
+        if !self.leave_page() { return; }
         if let Some(i) = self.session.tabs.iter().position(|t| !pane.is_empty() && t.pane == pane) { return self.to_tab(i); }
-        if self.session.heads.iter().any(|h| !conversation.is_empty() && h.id == conversation) { return self.take_up(conversation, false); }
-        if !conversation.is_empty() { return self.open_checkout(folder.into(), Some(conversation.into())); }
-        if !pane.is_empty() { return self.show_terminal(pane); }
-        self.session.note = "This agent left no conversation to open".into();
+        if conversation.is_empty() { return self.show_terminal(pane); }
+        if self.session.heads.iter().any(|h| h.id == conversation) { return self.take_up(conversation, false); }
+        self.open_checkout(folder.into(), Some(conversation.into()));
     }
 
     /// A note, at a version where its page can show one.
-    pub(super) fn page_note(&mut self, slug: &str, version: Option<u64>) {
-        if self.open_page(&Kind::Note(slug.into(), version)) { return; }
+    fn page_note(&mut self, slug: &str, version: Option<u64>) {
+        if self.open_page(&Kind::Note(slug.into(), version)) || !self.leave_page() { return; }
         self.show_tab(Tab::Note { title: slug.into(), slug: slug.into(), mine: false });
         if let Some(v) = version { self.session.note = format!("Its newest version, not v{v}"); }
     }
 
-    /// Review in a checkout, at this review and no other: the name travels with the switch.
-    pub(super) fn page_review(&mut self, checkout: &Path, slug: &str) {
-        if checkout == self.session.root { return self.show_named_review(slug); }
+    fn page_review(&mut self, checkout: &Path, slug: &str) {
+        // (no name would mean the checkout's current one)
+        if slug.is_empty() { return self.session.note = "That review has no name to open it by".into(); }
         if !checkout.is_dir() { return self.session.note = format!("Missing folder: {}", checkout.display()); }
-        self.next_review = Some(slug.into());
-        self.open_checkout(checkout.into(), None);
-        // (it went to a window that was open there, or not at all: no later switch takes the name)
-        if self.switch_to.is_none() { self.next_review = None; }
+        if !self.leave_page() { return; }
+        if checkout == self.session.root { return self.show_named_review(slug); }
+        self.open_checkout_at(checkout.into(), None, Some(slug.into()));
     }
 
     pub(super) fn show_named_review(&mut self, slug: &str) {
-        // (no name would mean the checkout's current one)
         if slug.is_empty() { return self.session.note = "That review has no name to open it by".into(); }
         self.show_review(crate::review::Review::named(self.session.root.clone(), slug), true);
     }
@@ -195,7 +210,7 @@ impl App {
 
 pub fn draw(app: &mut App, frame: &mut Frame, area: Rect) {
     let Some(mut page) = app.page.take() else { return };
-    page.draw(app, frame, area);
+    page.1.draw(app, frame, area);
     app.page = Some(page);
 }
 
@@ -210,10 +225,11 @@ mod tests {
 
     impl Page for Field {
         fn draw(&mut self, app: &App, _frame: &mut Frame, area: Rect) { crate::view::hit(app, area.x, area.y, area.width, 1, Hit::Page(7)); }
-        fn key(&mut self, app: &mut App, key: KeyEvent) -> Did {
+        fn key(&mut self, _app: &mut App, key: KeyEvent) -> Did {
             match key.code {
                 KeyCode::Char('q') if self.words.is_empty() => Did::Closed,
-                KeyCode::F(2) => { app.page = Some(Box::<Field>::default()); Did::Kept }
+                KeyCode::F(2) => Did::Open(Kind::Machines),
+                KeyCode::F(3) => Did::Review { checkout: std::env::temp_dir(), slug: "a-review".into() }
                 KeyCode::Char(c) if key.modifiers.is_empty() => { self.words.push(c); Did::Kept }
                 _ => Did::Passed,
             }
@@ -236,11 +252,11 @@ mod tests {
             let (mut app, _tx) = crate::plan_comments::app();
             app.input.set("a draft");
             let said = std::rc::Rc::<std::cell::RefCell<Vec<String>>>::default();
-            app.page = Some(Box::new(Field { said: said.clone(), ..Default::default() }));
+            app.page = Some((Kind::Designs, Box::new(Field { said: said.clone(), ..Default::default() })));
             for c in "beans".chars() { key(&mut app, KeyCode::Char(c), KeyModifiers::NONE); }
             app.page_paste(" and corn");
             app.page_click(7);
-            assert!(app.page.as_ref().unwrap().unsaved() && !app.thread_visible());
+            assert!(app.page.as_ref().unwrap().1.unsaved() && !app.thread_visible());
             assert_eq!(app.input.text, "a draft", "nothing reaches the thread behind it");
             key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
             assert!(app.page.is_none());
@@ -254,7 +270,7 @@ mod tests {
     fn a_page_that_cannot_keep_its_words_stays() {
         crate::plan_comments::alone("pages::tests::a_page_that_cannot_keep_its_words_stays", || {
             let (mut app, _tx) = crate::plan_comments::app();
-            app.page = Some(Box::new(Field { words: "beans".into(), stuck: true, ..Default::default() }));
+            app.page = Some((Kind::Designs, Box::new(Field { words: "beans".into(), stuck: true, ..Default::default() })));
             key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
             app.toggle_dash();
             app.show_tab(crate::tabs::Tab::Thread);
@@ -264,14 +280,20 @@ mod tests {
     }
 
     #[test]
-    fn a_page_can_open_another_in_its_place() {
-        crate::plan_comments::alone("pages::tests::a_page_can_open_another_in_its_place", || {
+    fn where_a_page_leads_it_keeps_its_words_first_and_stays_if_it_cannot() {
+        crate::plan_comments::alone("pages::tests::where_a_page_leads_it_keeps_its_words_first_and_stays_if_it_cannot", || {
             let (mut app, _tx) = crate::plan_comments::app();
-            let said = std::rc::Rc::<std::cell::RefCell<Vec<String>>>::default();
-            app.page = Some(Box::new(Field { words: "old".into(), said: said.clone(), ..Default::default() }));
-            key(&mut app, KeyCode::F(2), KeyModifiers::NONE);
-            assert!(!app.page.as_ref().unwrap().unsaved(), "the new one");
-            assert_eq!(*said.borrow(), ["kept old"], "the one that went kept its words");
+            for (stuck, to) in [(true, 2), (true, 3), (false, 3)] {
+                app.switch_to = None;
+                app.page = Some((Kind::Designs, Box::new(Field { words: "beans".into(), stuck, ..Default::default() })));
+                key(&mut app, KeyCode::F(to), KeyModifiers::NONE);
+                if stuck { assert!(app.page.is_some() && app.switch_to.is_none(), "F{to}: nothing goes on without its words"); }
+                else {
+                    assert!(app.page.is_none());
+                    let review = app.switch_to.as_ref().and_then(|(.., review)| review.as_deref());
+                    assert_eq!(review, Some("a-review"), "the name goes with the switch, and with it when it is called off");
+                }
+            }
         });
     }
 
@@ -280,13 +302,13 @@ mod tests {
         crate::plan_comments::alone("pages::tests::what_the_right_sidebar_leaves_is_the_pages", || {
             let (mut app, _tx) = crate::plan_comments::app();
             app.input.set("a draft");
-            app.page = Some(Box::<Field>::default());
+            app.page = Some((Kind::Designs, Box::<Field>::default()));
             app.toggle_right();
             assert!(app.right.is_some() && !app.on_agent);
             for c in "qxz".chars() { assert!(app.page_key(KeyCode::Char(c).into()), "{c} went on to the message box"); }
             app.page_click(7);
             key(&mut app, KeyCode::Char('b'), KeyModifiers::NONE);
-            assert!(app.page.as_ref().unwrap().unsaved(), "a click gives the page the keys");
+            assert!(app.page.as_ref().unwrap().1.unsaved(), "a click gives the page the keys");
             assert_eq!(app.input.text, "a draft");
         });
     }

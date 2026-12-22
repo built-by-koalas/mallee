@@ -871,10 +871,8 @@ struct App {
     /// the dashboard is up: every worktree's agent, in place of the conversation
     pub dash: bool,
     /// a page in the thread's place (pages.rs)
-    pub(crate) page: Option<Box<dyn pages::Page>>,
+    pub(crate) page: Option<(pages::Kind, Box<dyn pages::Page>)>,
     pub(crate) factory: pages::factory::Runs,
-    /// the review `switch_to`'s checkout opens on, by its name
-    pub(crate) next_review: Option<String>,
     /// the line of it in hand
     /// the card is typed in; else keys are the list's
     pub dash_card: bool,
@@ -947,7 +945,8 @@ struct App {
     foreground: Option<Command>,
     pending_projects: Option<projects::Start>,
     refresh_projects: Sender<()>,
-    switch_to: Option<(PathBuf, Option<String>)>,
+    /// the checkout, the thread in it, and the review it opens on, by its name
+    switch_to: Option<(PathBuf, Option<String>, Option<String>)>,
     /// the reviews here as last seen (their files' times), so one an agent opens or changes shows
     reviews_seen: Option<(PathBuf, std::collections::HashMap<String, std::time::SystemTime>)>,
     /// The commit each review was last opened at: a put-away one opened again (its head moved) shows again.
@@ -1067,7 +1066,6 @@ impl App {
             dash: false,
             page: None,
             factory: Default::default(),
-            next_review: None,
             dash_card: false,
             dash_all: false,
             inbox_checking: false,
@@ -1911,7 +1909,11 @@ impl App {
     }
 
     /// Prefer the existing host tab, including a shell-first checkout. A named thread must match exactly.
-    fn open_checkout(&mut self, path: PathBuf, thread: Option<String>) {
+    fn open_checkout(&mut self, path: PathBuf, thread: Option<String>) { self.open_checkout_at(path, thread, None); }
+
+    /// On a review of that checkout, by its name: a window of its own then, as one already open there shows what it
+    /// shows.
+    fn open_checkout_at(&mut self, path: PathBuf, thread: Option<String>, review: Option<String>) {
         if path == self.session.root && thread.is_none() {
             self.session.note = "Already here".into();
         } else if !path.is_dir() {
@@ -1929,7 +1931,7 @@ impl App {
             }
             let dir = path.to_string_lossy();
             let hosted = std::env::var_os("TMUX").is_some();
-            if hosted {
+            if hosted && review.is_none() {
                 let pid = thread.as_ref().and_then(|id| mux::panes(&dir).into_iter()
                     .find(|p| if p.agent_session.is_empty() { &p.conv == id } else { &p.agent_session == id })
                     .map(|p| p.follower));
@@ -1940,7 +1942,7 @@ impl App {
                     return self.host(&["select-window", "-t", &id, ";", "select-pane", "-t", &id], &[]);
                 }
             }
-            if thread.is_none() && mux::under() == mallee_mux::Mux::Tmux {
+            if thread.is_none() && review.is_none() && mux::under() == mallee_mux::Mux::Tmux {
                 let space = tmux::session(&dir);
                 if tmux::run(&["list-panes", "-s", "-t", &format!("={space}:"), "-F", "#{pane_dead}\t#{pane_current_command}"])
                     .is_ok_and(|out| out.lines().any(|l| l.starts_with("0\t")))
@@ -1952,7 +1954,7 @@ impl App {
             // Preserve a live conversation and any siblings. Reuse an empty home.
             self.host_panes.borrow_mut().0 = None;
             if !hosted || self.session.home() && self.host_panes().is_empty() && self.review.is_none() {
-                self.switch_to = Some((path, thread));
+                self.switch_to = Some((path, thread, review));
             } else {
                 let exe = match mallee::executable() {
                     Ok(exe) => exe,
@@ -1967,7 +1969,7 @@ impl App {
                 }
                 let mut command = format!("exec {} --here", tmux::quote(&exe.to_string_lossy()));
                 if let Some(id) = thread { command.push_str(&format!(" --thread {}", tmux::quote(&id))); }
-                if let Some(slug) = self.next_review.take() { command.push_str(&format!(" --review {}", tmux::quote(&slug))); }
+                if let Some(slug) = review { command.push_str(&format!(" --review {}", tmux::quote(&slug))); }
                 self.host(&["new-window", "-c", &dir, &command], &[]);
             }
         }
@@ -3276,7 +3278,7 @@ impl App {
     /// Whether this mallee may end by itself (`hosted`): nothing of yours is lost with it. What you were
     /// writing is kept first, to be recovered in the next one.
     fn can_end(&mut self) -> bool {
-        let sending = self.outgoing.is_some() || self.answering() || self.page.as_ref().is_some_and(|p| p.unsaved())
+        let sending = self.outgoing.is_some() || self.answering() || self.page.as_ref().is_some_and(|(_, p)| p.unsaved())
             || !self.sending_choice.is_empty() || !self.queued.is_empty() || self.later.is_some() || self.new_wt.busy;
         // written where no draft is kept
         let written = |c: &compose::Composer| !c.text.trim().is_empty();
@@ -7095,7 +7097,7 @@ fn run() -> Result<(), String> {
     if !app.session.home() && !app.stopped_all {
         eprintln!("mallee: {} keeps running (its pane {}); `mallee {}` joins it again, `mallee stop` ends every agent here", app.session.agent, app.session.pane(), app.session.agent);
     }
-    if let Some((path, thread)) = app.switch_to.take() {
+    if let Some((path, thread, review)) = app.switch_to.take() {
         use std::os::unix::process::CommandExt;
         let exe = mallee::executable().map_err(|e| e.to_string())?;
         let mut cmd = Command::new(exe);
@@ -7105,7 +7107,7 @@ fn run() -> Result<(), String> {
             cmd.current_dir(path).arg("--here");
         }
         if let Some(id) = thread { cmd.args(["--thread", &id]); }
-        if let Some(slug) = app.next_review.take() { cmd.args(["--review", &slug]); }
+        if let Some(slug) = review { cmd.args(["--review", &slug]); }
         return Err(cmd.exec().to_string());
     }
     result
@@ -7266,7 +7268,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         app.put_words_back();
         app.follow_thread_tabs();
         app.sync_job_tabs();
-        if let Some((path, _)) = &app.switch_to {
+        if let Some((path, ..)) = &app.switch_to {
             if !path.is_dir() || !mallee::executable().is_ok_and(|exe| exe.is_file()) {
                 app.session.note = format!("Cannot switch to {} · check the folder and Mallee installation", path.display());
                 app.switch_to = None;
