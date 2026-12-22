@@ -85,6 +85,10 @@ fn standing(row: &ThreadRow) -> (u32, bool, bool, bool) {
 
 impl EventEmitter<Left> for Team {}
 
+/// The person wants this post quoted for their agent.
+pub(crate) struct Hand(pub i64);
+impl EventEmitter<Hand> for Team {}
+
 /// Sync only what the relay may take: held drafts wait for the person.
 fn ready(row: &ThreadRow) -> bool {
     row.drafts > row.held
@@ -684,7 +688,9 @@ impl Team {
         here.into_iter().map(|id| self.names.who(id)).collect()
     }
 
-    fn post(&self, p: &Post, t: &Theme) -> Div {
+    fn post(&self, p: &Post, t: &Theme, cx: &Context<Self>) -> Div {
+        let seq = p.seq;
+        let sound = self.row.as_ref().is_some_and(|r| !r.quarantined && !r.locked);
         let who = if p.author == self.me.info.account { "You".to_owned() } else { self.names.who(&p.author) };
         let face = if p.author == self.me.info.account { &*self.me.info.name } else { &who };
         let body = match (&p.body, &p.rejected) {
@@ -698,6 +704,7 @@ impl Team {
         };
         div()
             .debug_selector(|| format!("post-{}", p.seq))
+            .group("post")
             .relative()
             .pt(px(6.))
             .pb(px(18.))
@@ -708,7 +715,18 @@ impl Team {
                     .gap(px(8.))
                     .text_size(px(13.))
                     .child(div().font_weight(FontWeight::MEDIUM).child(who))
-                    .when(p.new && !p.mine, |d| d.child(div().text_color(t.tint_t).child("New"))),
+                    .when(p.new && !p.mine, |d| d.child(div().text_color(t.tint_t).child("New")))
+                    .child(div().flex_1())
+                    .when(sound && p.body.is_some() && p.rejected.is_none(), |d| {
+                        d.child(
+                            button(format!("hand-{seq}"), "Quote for my agent", Look::Link, true, t)
+                                .h(px(18.))
+                                .opacity(0.)
+                                .group_hover("post", |s| s.opacity(1.))
+                                .focus_visible(|s| s.opacity(1.))
+                                .on_click(cx.listener(move |_, _, _, cx| cx.emit(Hand(seq)))),
+                        )
+                    }),
             )
             .child(div().pt(px(2.)).text_size(px(15.)).line_height(px(23.)).child(body))
     }
@@ -716,7 +734,7 @@ impl Team {
     fn item(&self, i: usize, mono: &'static str, t: &Theme, cx: &Context<Self>) -> Div {
         let posts = self.reader.as_ref().map_or(&[][..], |r| &r.posts);
         let content = match posts.get(i) {
-            Some(p) => self.post(p, t),
+            Some(p) => self.post(p, t, cx),
             None => self.end(posts.is_empty(), mono, t, cx),
         };
         div()

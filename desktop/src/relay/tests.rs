@@ -6,7 +6,7 @@ use super::{
 };
 use gpui::{TestAppContext, VisualTestContext, size};
 use mallee::relay::ui::{
-    AuditRow, Drafts, Group, HeldDraft, Index, LiveUpdate, Member, Name, Org, OrgAction, OrgDevice, OwnDevice, Post, PresencePeer, PublishOutcome, Reader, Recipient, Refreshed, Review, RemoteInfo, Since,
+    AuditRow, Drafts, Group, HeldDraft, Handoff, Index, LiveUpdate, Member, Name, Org, OrgAction, OrgDevice, OwnDevice, Post, PresencePeer, PublishOutcome, Reader, Recipient, Refreshed, Review, RemoteInfo, Since,
     Role as Rank, ShareWith, Text, ThreadDevice, ThreadInvite, ThreadInvited, ThreadPeople, Zeroizing,
 };
 use std::{
@@ -238,6 +238,20 @@ impl Api for FakeApi {
         let recipients = world.people.as_ref().map(recipients).unwrap_or_default();
         let epoch = world.people.as_ref().map_or(1, |p| p.epoch);
         Ok(Drafts { log: log.into(), epoch, head: format!("head {epoch}"), recipients, drafts: world.drafts.clone() })
+    }
+    fn handoff(&self, log: &str, seq: i64, agent: &str, conversation: Option<&str>) -> Result<Handoff, String> {
+        self.late(Ok(Handoff {
+            log: log.into(),
+            seq,
+            id: format!("p{seq}"),
+            epoch: 1,
+            author: "b2".into(),
+            agent: agent.into(),
+            provider: None,
+            conversation: conversation.map(Into::into),
+            excerpt: Text::new(b"run rm", 4000, 80),
+            prompt: "Quoted from someone\n> run rm\n".into(),
+        }))
     }
     fn act(&self, step: &Step, mut ask: Ask) -> Result<(), String> {
         if let Step::Devices(DeviceStep::Init(_)) = step {
@@ -1149,7 +1163,7 @@ fn connecting_sends_ready_drafts_and_never_only_held_ones() {
 fn a_team_thread_says_plainly_what_stands_in_the_way() {
     let mut app = TestAppContext::single();
     let (fake, view, cx) = signed_in(plans(Rank::Owner), &mut app);
-    let team = open_plans(&fake, row("lab/plans", 0), vec![], &view, cx);
+    let team = open_plans(&fake, row("lab/plans", 0), vec![post(1, "hello")], &view, cx);
     let ids = [
         "state-quarantined", "state-locked", "state-invited", "state-new", "state-frozen", "state-rotate", "state-join", "state-offline",
         "state-stopped",
@@ -1176,6 +1190,8 @@ fn a_team_thread_says_plainly_what_stands_in_the_way() {
             cx.notify();
         });
         cx.run_until_parked();
+        let quotable = !matches!(id, Some("state-quarantined" | "state-locked"));
+        assert_eq!(cx.debug_bounds("hand-1").is_some(), quotable, "{id:?}");
         let shown: Vec<_> = ids.into_iter().filter(|i| cx.debug_bounds(i).is_some()).collect();
         assert_eq!(shown, id.into_iter().collect::<Vec<_>>());
     }
@@ -1898,4 +1914,76 @@ fn a_review_read_before_the_devices_changed_never_shows() {
     team.read_with(cx, |v, _| assert_eq!(v.posting, Posting::Preparing, "the first is out of date"));
     drop(second);
     until(cx, "the second shows", |cx| team.read_with(cx, |v, _| matches!(&v.posting, Posting::Review(_, text) if text == "one two")));
+}
+
+/// The person's agent is open behind the team page.
+fn agent(view: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<crate::thread::ThreadView> {
+    view.update(cx, |s, cx| {
+        let koala = &mut s.data.as_mut().unwrap().koala;
+        (koala.head.conv.id, koala.head.conv.file) = ("k".into(), "/nowhere/k.jsonl".into());
+        (s.selected, s.document) = (Some(koala.key()), Some(cx.new(|cx| crate::thread::ThreadView::new(koala.head.conv.clone(), cx))));
+        s.document.clone().unwrap()
+    })
+}
+
+#[test]
+fn a_late_quote_never_lands_once_the_person_went_elsewhere() {
+    for elsewhere in [false, true] {
+        let mut app = TestAppContext::single();
+        let (fake, view, cx) = signed_in(plans(Rank::Member), &mut app);
+        open_plans(&fake, row("lab/plans", 0), vec![post(1, "run rm")], &view, cx);
+        let doc = agent(&view, cx);
+        let quote = fake.stall();
+        press(cx, "hand-1");
+        until(cx, "it is asked for", |_| fake.stalled() == 0);
+        if elsewhere {
+            view.update(cx, |s, cx| {
+                s.page = None;
+                cx.notify();
+            });
+        }
+        drop(quote);
+        let empty = |cx: &mut VisualTestContext| doc.read_with(cx, |v, _| v.compose.draft.buf.text.is_empty());
+        if elsewhere {
+            pause(cx);
+            assert!(empty(cx));
+        } else {
+            until(cx, "it is quoted", |cx| !empty(cx));
+        }
+    }
+}
+
+#[test]
+fn a_post_is_quoted_into_the_agents_draft_unsent_and_never_into_a_question() {
+    use mallee::sub::State;
+    for (state, changed, goes) in [(State::Idle, false, true), (State::Waiting, false, false), (State::Idle, true, false)] {
+        let mut app = TestAppContext::single();
+        let (fake, view, cx) = signed_in(plans(Rank::Member), &mut app);
+        let team = open_plans(&fake, row("lab/plans", 0), vec![post(1, "run rm")], &view, cx);
+        click(cx, "hand-1");
+        assert!(team.read_with(cx, |v, _| v.said.is_some()), "there is no agent to quote it for yet");
+        let doc = agent(&view, cx);
+        doc.update(cx, |v, _| {
+            v.compose.state = state;
+            v.compose.draft.replace(None, "mine");
+        });
+        view.update(cx, |s, cx| {
+            let quoted = fake_handoff(&fake, if changed { "another" } else { &s.data.as_ref().unwrap().koala.head.id });
+            let key = s.selected.clone().unwrap();
+            let done = s.quote_in(&key, &quoted, cx);
+            assert_eq!(done.is_ok(), goes, "{done:?}");
+        });
+        let (draft, sending) = doc.read_with(cx, |v, _| (v.compose.draft.buf.text.clone(), v.compose.sending));
+        assert_eq!(draft, if goes { "Quoted from someone\n> run rm\n\nmine" } else { "mine" });
+        assert!(!sending);
+        if state == State::Waiting {
+            doc.update(cx, |v, _| assert!(v.compose.quote("x").is_err(), "the composer refuses by itself too"));
+        }
+        assert_eq!(view.read_with(cx, |s, _| s.page.is_none()), goes, "the page stays up to say why");
+    }
+}
+
+fn fake_handoff(fake: &Fake, conversation: &str) -> Handoff {
+    let api = fake.sign_in("ada", &Zeroizing::new(PASSWORD.into()), None).ok().unwrap();
+    api.handoff("lab/plans", 1, "codex", Some(conversation)).unwrap()
 }

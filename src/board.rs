@@ -25,7 +25,8 @@ pub struct Task {
 
 impl Task {
     pub fn held_by(&self, pane: &str, pid: u32) -> bool {
-        (self.pid == 0 || self.pid == pid) && id_of(pane) == self.by
+        // tmux 3.8 gives no pid (0) once the pane's program ended
+        (self.pid == 0 || pid == 0 || self.pid == pid) && id_of(pane) == self.by
     }
 
     pub(crate) fn who(&self, panes: &[Pane]) -> String {
@@ -196,6 +197,8 @@ mod tests {
         panes[0].pid = 43;
         assert!(!tasks[0].held_by("%25", 43));
         assert!(said(&tasks, &panes).contains("refactor (last) codex"));
+        panes[0].pid = 0;
+        assert!(said(&tasks, &panes).contains("cleanup codex"), "its program ended");
         assert_eq!(tasks[0].by, "s25");
         std::fs::remove_file(&f).unwrap();
     }
