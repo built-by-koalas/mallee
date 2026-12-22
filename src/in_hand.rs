@@ -26,10 +26,18 @@ pub struct Thread {
     pub front: usize,
     /// a terminal beside the thread
     pub split: Option<Tab>,
-    /// its terminals' tmux sessions, by their number; "" where one is to be started
-    pub shells: HashMap<u32, String>,
+    /// its terminals' shells, by their number
+    pub shells: HashMap<u32, Shell>,
     /// the tmux server they ran on; none once they were closed with their mallee
     pub server: String,
+}
+
+/// A terminal's tmux session and the mark its mallee left on it, both empty where one is to be started.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Shell {
+    pub session: String,
+    pub mark: String,
 }
 
 fn file(common: &Path) -> PathBuf {
@@ -79,8 +87,9 @@ impl App {
             split: row.split.as_ref().filter(stays).cloned(),
             // (one whose shell ended has none)
             shells: tabs.iter().filter_map(|t| match t {
-                Tab::Terminal(n) => Some((*n, self.shell(*n))).filter(|(_, s)| self.tabs.shells.contains(s))
-                    .or_else(|| row.shells.get(n).filter(|s| s.is_empty()).map(|s| (*n, s.clone()))),
+                Tab::Terminal(n) => Some(self.shell(*n)).filter(|s| self.tabs.shells.contains(s))
+                    .map(|session| (*n, Shell { session, mark: terminals::mark().into() }))
+                    .or_else(|| row.shells.get(n).filter(|s| s.is_empty()).map(|_| (*n, Shell::default()))),
                 _ => None,
             }).collect(),
             server: self.tabs.server.clone(),
@@ -113,15 +122,15 @@ impl App {
                 Tab::Terminal(n) => match t.shells.get(n) {
                     None => false,
                     Some(s) if terminals::take(s) => {
-                        if !self.tabs.shells.contains(s) { self.tabs.shells.push(s.clone()); }
+                        if !self.tabs.shells.contains(&s.session) { self.tabs.shells.push(s.session.clone()); }
                         self.tabs.server = now.clone();
-                        shells.insert(*n, s.clone());
+                        shells.insert(*n, s.session.clone());
                         true
                     }
                     // gone with its mallee, or with the computer: a new one, once the tab is opened. Not one that
                     // ended by itself, nor a name that is no shell's of a mallee's
                     Some(s) => {
-                        let again = s.is_empty() || s.starts_with("mallee-shell-") && t.server != now;
+                        let again = s.session.is_empty() || s.session.starts_with("mallee-shell-") && (t.server.is_empty() || t.server != now);
                         if again { shells.insert(*n, String::new()); }
                         again
                     }
@@ -164,7 +173,7 @@ impl App {
         self.tabs.shells.retain(|s| terminals::mine(s));
         self.keep_in_hand();
         let all: Vec<Thread> = kept(&file(&self.session.common));
-        self.tabs.shells.iter().all(|s| all.iter().any(|t| t.shells.values().any(|k| k == s)))
+        self.tabs.shells.iter().all(|s| all.iter().any(|t| t.shells.values().any(|k| k.session == *s)))
     }
 
     /// As mallee closes its shells: their tabs get new ones when their thread is opened again.
@@ -172,7 +181,7 @@ impl App {
         let file = file(&self.session.common);
         let mut all: Vec<Thread> = kept(&file);
         let mut changed = false;
-        for t in all.iter_mut().filter(|t| t.shells.values().any(|s| self.tabs.shells.contains(s))) {
+        for t in all.iter_mut().filter(|t| t.shells.values().any(|s| self.tabs.shells.contains(&s.session))) {
             (t.server, changed) = (String::new(), true);
         }
         if changed && let Err(e) = keep(&file, &all) { crate::log(format!("keep the closed shells: {e}")); }

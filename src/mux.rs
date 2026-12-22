@@ -164,7 +164,8 @@ pub fn asked_for() -> Vec<String> {
 
 /// Says no to who asked for this agent.
 pub fn refuse(pane: &str, why: &str) {
-    if tagged(pane, WANTED) == PLEASE { tag(pane, WANTED, why); }
+    // (one let go of since is not this mallee's to refuse)
+    if tagged(pane, "follower") == std::process::id().to_string() && tagged(pane, WANTED) == PLEASE { tag(pane, WANTED, why); }
 }
 
 // Serialize the read and write of the follower tag across processes, including SSH clients.

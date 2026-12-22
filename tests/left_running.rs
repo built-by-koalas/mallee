@@ -386,11 +386,16 @@ fn a_subs_reply_not_yet_told_is_told_once_by_the_next_mallee() {
     assert_eq!(lab.thread().matches("what your subs came to").count(), 1);
 }
 
+fn real_tmux() -> String {
+    let real = Command::new("sh").args(["-c", "command -v tmux"]).output().unwrap();
+    String::from_utf8(real.stdout).unwrap().trim().to_string()
+}
+
 /// The terminal comes back to the old mallee's host at one step of the hand-over: its tmux, asked for that step,
 /// opens the terminal first (`before`) or right after. The old one never ends in front of it.
-fn come_back(step: &str, before: bool) -> (Lab, PathBuf, Vec<String>) {
+fn come_back(step: &str, before: bool, grace: u64) -> (Lab, PathBuf, Vec<String>) {
     let mut lab = Lab::new();
-    lab.grace = 600;
+    lab.grace = grace;
     let host = lab.open("claude --here --say 'fix it'");
     lab.sees("All done here.");
     let agents = lab.agents();
@@ -398,8 +403,7 @@ fn come_back(step: &str, before: bool) -> (Lab, PathBuf, Vec<String>) {
     lab.sees("half a thought");
     lab.close();
     until("no terminal", || lab.tmux(&host, &["list-clients"]).is_empty().then_some(()));
-    let real = Command::new("sh").args(["-c", "command -v tmux"]).output().unwrap();
-    let (real, root, on) = (String::from_utf8(real.stdout).unwrap().trim().to_string(), lab.root.display(), host.display());
+    let (real, root, on) = (real_tmux(), lab.root.display(), host.display());
     let come = format!("rm {root}/step; {real} -S {root}/back -f /dev/null new-session -d -x 120 -y 34 \"env -u TMUX -u TMUX_PANE {real} -S {on} attach || sleep 60\"; i=0; while [ $i -lt 20 ] && [ -z \"$({real} -S {on} list-clients 2>/dev/null)\" ]; do i=$((i+1)); sleep .1; done");
     let (first, then) = if before { (come.as_str(), "") } else { ("", come.as_str()) };
     // (the pane that asked may be gone by then: its signal is not this script's)
@@ -409,7 +413,7 @@ fn come_back(step: &str, before: bool) -> (Lab, PathBuf, Vec<String>) {
 }
 
 fn stays_in_front(step: &str, before: bool) {
-    let (lab, host, agents) = come_back(step, before);
+    let (lab, host, agents) = come_back(step, before, 600);
     lab.open(TAKE_UP);
     lab.sees("This thread is open in another terminal window");
     let back = lab.root.join("back");
@@ -433,13 +437,127 @@ fn a_terminal_back_as_the_old_mallee_ends_keeps_it() { stays_in_front("if-shell*
 
 #[test]
 fn a_terminal_back_too_late_finds_no_mallee_and_the_thread_is_in_the_next() {
-    let (lab, host, agents) = come_back("if-shell*session_attached", false);
+    let (lab, host, agents) = come_back("if-shell*session_attached", false, 600);
     lab.open(TAKE_UP);
     lab.sees("half a thought");
     lab.ends(&host);
     assert_eq!(lab.agents(), agents);
     lab.tmux(&lab.root.join("back"), &["kill-server"]);
 }
+
+/// The same for a mallee that ends by itself, asked by no other.
+#[test]
+fn a_terminal_back_as_a_mallee_ends_by_itself_keeps_it() {
+    let steps = ["list-clients", "if-shell*session_attached"];
+    std::thread::scope(|s| for (step, before) in [(steps[0], true), (steps[0], false), (steps[1], true)] {
+        s.spawn(move || {
+            let (lab, host, _) = come_back(step, before, GRACE);
+            until("the terminal back", || (!lab.root.join("step").exists()).then_some(()));
+            lab.stays(&host);
+            let back = lab.root.join("back");
+            lab.tmux(&back, &["send-keys", " goes on"]);
+            until("it goes on", || lab.tmux(&back, &["capture-pane", "-p"]).contains("half a thought goes on").then_some(()));
+            lab.tmux(&back, &["kill-server"]);
+            lab.ends(&host);
+        });
+    });
+}
+
+/// Its name is about to be told as another asks: detached, the words not yet said.
+#[test]
+fn a_mallee_whose_name_is_about_to_be_told_stays() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    let host = lab.open("claude --here --say 'fix it'");
+    lab.sees("All done here.");
+    let real = real_tmux();
+    lab.program("tmux", &format!("#!/bin/sh\ncase \"$*\" in *'set -g @mallee_resume 1'*) touch {0}/telling; while [ ! -e {0}/tell ]; do sleep .1; done;; esac\nexec {real} \"$@\"\n", lab.root.display()));
+    lab.tmux(&host, &["detach-client"]);
+    until("the name about to be told", || lab.root.join("telling").exists().then_some(()));
+    assert!(!lab.screen().contains("Resume with"), "said before it was marked");
+    let other = lab.root.join("one");
+    lab.tmux(&other, &["new-session", "-d", "-x", "120", "-y", "34", &format!("env -u TMUX -u TMUX_PANE {} {TAKE_UP}; sleep 60", env!("CARGO_BIN_EXE_mallee"))]);
+    until("no thread for the other", || lab.tmux(&other, &["capture-pane", "-p"]).contains("try again in a moment").then_some(()));
+    std::fs::write(lab.root.join("tell"), "").unwrap();
+    lab.sees("Resume with tmux -L mallee-ui-");
+    assert!(!lab.tmux(&host, &["list-panes", "-a"]).is_empty(), "it ended as its name was told");
+    for t in [&other, &host] { lab.tmux(t, &["kill-server"]); }
+}
+
+/// Told a pane that is another's, it closes neither that one nor its own.
+#[test]
+fn a_mallee_told_a_wrong_pane_closes_none() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    let host = lab.open("--here");
+    lab.sees("shop");
+    let first = lab.tmux(&host, &["list-panes", "-a", "-F", "#{pane_id}"]).trim().to_string();
+    lab.tmux(&host, &["new-window", &format!("exec env TMUX_PANE={first} {} claude --here --say 'fix it'", env!("CARGO_BIN_EXE_mallee"))]);
+    lab.sees("All done here.");
+    lab.close();
+    lab.open(TAKE_UP);
+    lab.sees("try again in a moment");
+    assert_eq!(lab.tmux(&host, &["list-panes", "-a"]).lines().count(), 2, "one was closed");
+    lab.tmux(&host, &["kill-server"]);
+}
+
+#[test]
+fn a_mallee_whose_hosts_socket_was_taken_away_still_ends() {
+    let lab = Lab::new();
+    let host = lab.open("--here");
+    lab.sees("shop");
+    let pid = lab.tmux(&host, &["list-panes", "-a", "-F", "#{pane_pid}"]).trim().to_string();
+    lab.close();
+    std::fs::remove_dir_all(host.parent().unwrap()).unwrap();
+    until("its end", || (!Command::new("kill").args(["-0", &pid]).stderr(Stdio::null()).status().unwrap().success()).then_some(()));
+}
+
+/// A terminal comes back at a moment of its own while a mallee ends, by itself or for another. However often:
+/// either it finds no mallee, or it keeps the one it finds. MALLEE_ROUNDS each, MALLEE_AT_ONCE side by side:
+/// `cargo test --test left_running -- --ignored --nocapture a_terminal_back_at_any_moment`.
+fn at_any_moment(for_another: bool) {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    let from = |name: &str, or: usize| std::env::var(name).ok().and_then(|n| n.parse().ok()).unwrap_or(or);
+    let (rounds, at_once) = (from("MALLEE_ROUNDS", 2000), from("MALLEE_AT_ONCE", 16));
+    let (next, kept, late) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0));
+    std::thread::scope(|s| for _ in 0..at_once {
+        s.spawn(|| while next.fetch_add(1, Relaxed) < rounds {
+            let mut lab = Lab::new();
+            lab.grace = if for_another { 600 } else { 1 };
+            let host = lab.open("claude --here --say 'fix it'");
+            lab.sees("All done here.");
+            lab.close();
+            if for_another { lab.open(TAKE_UP); }
+            // it goes 0 to 2 s after it is asked for, or .5 to 3 s after its terminal
+            let chance = std::collections::hash_map::RandomState::new();
+            let chance = std::hash::Hasher::finish(&std::hash::BuildHasher::build_hasher(&chance)) % 3000;
+            std::thread::sleep(Duration::from_millis(chance));
+            let back = lab.root.join("back");
+            lab.tmux(&back, &["new-session", "-d", "-x", "120", "-y", "34", &format!("env -u TMUX -u TMUX_PANE tmux -S {} attach; echo left; sleep 60", host.display())]);
+            std::thread::sleep(Duration::from_millis(4000));
+            let screen = lab.tmux(&back, &["capture-pane", "-p"]);
+            // a client that was on the host says how it lost it; one that came too late, that there is none
+            assert!(!["[exited]", "[server exited", "[lost", "[detached"].iter().any(|w| screen.contains(w)), "closed on a terminal:\n{screen}");
+            if screen.contains("left") { late.fetch_add(1, Relaxed); } else {
+                assert!(!lab.tmux(&host, &["list-clients"]).is_empty(), "{screen}");
+                kept.fetch_add(1, Relaxed);
+            }
+            lab.tmux(&back, &["kill-server"]);
+        });
+    });
+    let (kept, late) = (kept.into_inner(), late.into_inner());
+    println!("{rounds} rounds: {kept} came in time and kept it, {late} came too late, none was closed on");
+    assert_eq!(kept + late, rounds);
+    assert!(kept * 10 > rounds && late * 10 > rounds, "too few on one side of the moment");
+}
+
+#[test]
+#[ignore = "thousands of rounds, minutes long"]
+fn a_terminal_back_at_any_moment_of_a_hand_over() { at_any_moment(true); }
+
+#[test]
+#[ignore = "thousands of rounds, minutes long"]
+fn a_terminal_back_at_any_moment_of_an_end() { at_any_moment(false); }
 
 #[test]
 fn a_mallee_someone_was_told_to_come_back_to_is_not_ended_for_another() {
@@ -527,9 +645,11 @@ fn a_place_file_opens_and_ends_nothing_that_is_not_its_own() {
     until("the tabs written", || std::fs::read_to_string(&place).unwrap().contains("peas.txt").then_some(()));
     for h in lab.hosts() { lab.tmux(&h, &["kill-server"]); }
     lab.close();
-    // no process has these numbers
+    // no process has these numbers; the mark, right but for whose it is, is every session's by inheritance
     let foreign = ["mallee-shell-0a1b2c3d4e5f-99999999-1-1", "work-99999999-1-1", "notes"];
     for s in foreign { lab.tmux(&agents, &["new-session", "-d", "-s", s, "sleep 300"]); }
+    let id = lab.tmux(&agents, &["display-message", "-p", "-t", &format!("={}:", foreign[0]), "#{session_id}"]);
+    lab.tmux(&agents, &["set-option", "-g", "@mallee_shell", &format!("99999999.ab {}", id.trim())]);
     let mut all: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&place).unwrap()).unwrap();
     let t = &mut all[0];
     let server = t["server"].clone();
@@ -539,7 +659,7 @@ fn a_place_file_opens_and_ends_nothing_that_is_not_its_own() {
         serde_json::json!({"Terminal": 13}), serde_json::json!({"Terminal": 14}), serde_json::json!({"Terminal": 15}), serde_json::json!({"Job": "x"}),
         serde_json::json!({"Note": {"title": "Lost", "slug": "../lost", "mine": false}}),
     ]);
-    for (n, s) in [("11", foreign[0]), ("12", foreign[1]), ("13", foreign[2]), ("14", "mallee-shell-0a1b2c3d4e5f-99999998-1-1")] { t["shells"][n] = s.into(); }
+    for (n, s) in [("11", foreign[0]), ("12", foreign[1]), ("13", foreign[2]), ("14", "mallee-shell-0a1b2c3d4e5f-99999998-1-1")] { t["shells"][n] = serde_json::json!({"session": s, "mark": "99999999.ab"}); }
     t["split"] = serde_json::json!({"Terminal": 11});
     let mine = t.clone();
     std::fs::write(&place, all.to_string()).unwrap();
@@ -568,6 +688,46 @@ fn a_place_file_opens_and_ends_nothing_that_is_not_its_own() {
     lab.settles("");
     assert!(!lab.screen().contains("peas.txt"), "{}", lab.screen());
     for s in foreign { assert!(sessions().lines().any(|l| l == s), "{s} was ended"); }
+}
+
+/// A session that has the very name of the next shell is someone's: not marked, not shown, not ended.
+#[test]
+fn a_session_with_the_name_of_a_shell_is_left_alone() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    let shell = with_tabs(&lab);
+    let agents = lab.root.join("agents");
+    let next = format!("{}-2", shell.rsplit_once('-').unwrap().0);
+    lab.tmux(&agents, &["new-session", "-d", "-s", &next, "sleep 300"]);
+    lab.keys(&["C-q", "C"]);
+    lab.sees("duplicate session");
+    lab.settles("");
+    let own = lab.tmux(&agents, &["show-options", "-t", &format!("={next}:")]);
+    assert!(!own.contains("@mallee"), "{own}");
+    let host = lab.hosts().remove(0);
+    lab.close();
+    lab.open(TAKE_UP);
+    lab.ends(&host);
+    lab.sees("fix it · claude");
+    assert!(lab.tmux(&agents, &["list-sessions", "-F", "#{session_name}"]).lines().any(|l| l == next), "it was ended");
+}
+
+/// Shells closed as mallee was quit, with no agent's server left: their tabs are there again.
+#[test]
+fn a_shells_tab_comes_again_with_no_server_running() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    with_tabs(&lab);
+    lab.keys(&["C-q", "p"]);
+    lab.sees("said-42");
+    lab.keys(&["C-q", "p"]);
+    lab.sees("All done here.");
+    lab.settles("");
+    lab.keys(&["/quit", "Enter"]);
+    until("no mallee", || lab.hosts().is_empty().then_some(()));
+    lab.tmux(&lab.root.join("agents"), &["kill-server"]);
+    lab.open("claude");
+    lab.sees("$ shell");
 }
 
 #[test]
