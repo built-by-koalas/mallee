@@ -3056,8 +3056,8 @@ impl App {
     /// mallee: the next one follows them.)
     fn lets_go(&mut self) -> Option<Result<(), String>> {
         let s = &self.session;
-        if self.sending() || s.sending() { return None; }
-        let back = self.host_socket.as_deref().and_then(|s| Path::new(s).file_name()).map_or(String::new(), |n| format!("tmux -L {} attach · ", n.to_string_lossy()));
+        if self.sending() || s.sending() || s.recapping || matches!(s.warm, Some(Warm::Starting(..))) { return None; }
+        let back = self.host_socket.as_deref().map_or(String::new(), hosted::back);
         let queue = self.keep_queue();
         self.keep_comment();
         let comment = Self::commenting(&self.parked) || Self::commenting(&self.review)
@@ -3065,8 +3065,37 @@ impl App {
         // (those for other agents, from the dashboard, are kept nowhere)
         Some(if !queue || !self.queued.is_empty() { Err(format!("{back}queued messages wait there")) }
             else if self.unsaved() || comment { Err(format!("{back}half-written words are there")) }
+            else if !self.auto.is_empty() { Err(format!("{back}/auto answers for you there")) }
             else if !self.keep_draft() { Err(format!("{back}the draft there can't be saved")) }
+            else if !self.keep_shells() { Err(format!("{back}a shell there would end with it")) }
             else { Ok(()) })
+    }
+
+    /// Another mallee asks for this agent, and no terminal shows this one. The one in hand: this mallee ends for
+    /// it. One it left for another thread: only that is given up, once nothing here is meant for it.
+    fn asked_for(&mut self, pane: &str) {
+        if pane == self.session.pane() {
+            match self.lets_go() {
+                Some(Ok(())) => {
+                    if let Some(Warm::Ready(.., warm)) = self.session.warm.take() { mux::close(&warm); }
+                    let Some(socket) = self.host_socket.clone() else { return };
+                    self.save_place();
+                    // no shell is closed from here on: they are the next one's
+                    self.let_go = true;
+                    hosted::leave(&socket);
+                    self.let_go = false;
+                    hosted::answer(pane, Some(&hosted::reached(Some(&socket)).unwrap_or_else(|| "Another Mallee still has this thread · try again in a moment".into())));
+                }
+                Some(Err(why)) => hosted::answer(pane, Some(&why)),
+                None => {}
+            }
+        } else if self.sending() || self.session.sending() {
+        } else if !self.queued.is_empty() || Self::commenting(&self.parked) {
+            let back = self.host_socket.as_deref().map_or(String::new(), hosted::back);
+            hosted::answer(pane, Some(&format!("{back}half-written words are there")));
+        } else if self.session.gives_up(pane) {
+            hosted::answer(pane, None);
+        }
     }
 
     /// Whether another mallee has this thread's agent: that one is asked for it, off the screen's thread, before
@@ -6636,7 +6665,12 @@ fn run() -> Result<(), String> {
                 // never an empty chat that takes the words meant for it
                 match in_hand::free(c) {
                     Ok(h) => app.session.take_up(h, false),
-                    Err(e) => {
+                    Err(e) => app.session.note = e,
+                }
+                // (another that asked at the same moment may have it)
+                match std::mem::take(&mut app.session.note) {
+                    note if !app.session.home() || app.session.starting.is_some() => app.session.note = note,
+                    e => {
                         ratatui::restore();
                         // its own tmux would close over the reason
                         if app.host_socket.is_some() {
@@ -6651,6 +6685,7 @@ fn run() -> Result<(), String> {
         }
     } else if let Ok(Some(h)) = last {
         app.session.take_up(h, false);
+        if app.session.home() && app.session.starting.is_none() { app.session.note.push_str(" · a new thread here"); }
     } else if !args.dash && args.agent.is_some() {
         app.session.warm_up();
         if let Err(why) = last { app.session.note = format!("{why} · a new thread here"); }
@@ -6695,9 +6730,7 @@ fn run() -> Result<(), String> {
     if let Some(Warm::Ready(.., pane)) = app.session.warm.take() {
         mux::close(&pane);
     }
-    app.keep_in_hand();
-    if app.let_go { app.leave_shells(); }
-    app.close_shells();
+    if !app.let_go { app.close_shells(); }
     // tmux's client let go of as a client asks (one lost as mallee ends crashes the server of tmux 3.4 to 3.7b)
     mallee_mux::tmux::let_go();
     for l in &app.session.said_at_end {
@@ -6737,12 +6770,12 @@ fn foreground(terminal: &mut DefaultTerminal, root: &Path, host: Option<&str>, m
     let result = command.spawn().and_then(|mut child| {
         while view && child.try_wait()?.is_none() {
             // told to detach: the agent it shows runs on
-            if hosted::over() && host.is_some_and(hosted::deserted) { let _ = Command::new("kill").arg(child.id().to_string()).status(); break; }
+            if (hosted::over() || !hosted::asked().is_empty()) && host.is_some_and(hosted::deserted) { let _ = Command::new("kill").arg(child.id().to_string()).status(); break; }
             thread::sleep(Duration::from_millis(50));
         }
         child.wait()
     });
-    if !hosted::over() { mallee::attention::looked(true); }
+    if !hosted::over() && hosted::asked().is_empty() { mallee::attention::looked(true); }
     *terminal = ratatui::init();
     let _ = execute!(std::io::stdout(), event::EnableMouseCapture, event::EnableBracketedPaste, event::EnableFocusChange, event::PushKeyboardEnhancementFlags(event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
     print!("\x1b[>4;1m");
@@ -6815,13 +6848,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
     let mut looks = mallee::attention::looks();
     while !app.quit {
         if app.ends() { break; }
-        if hosted::asked() {
-            match app.lets_go() {
-                Some(Ok(())) => { app.let_go = true; break; }
-                Some(Err(why)) => hosted::refuse(&why),
-                None => {}
-            }
-        }
+        for pane in hosted::asked() { app.asked_for(&pane); }
         app.pace();
         // someone looks again: what waited is read now
         if looks != mallee::attention::looks() {

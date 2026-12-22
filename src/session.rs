@@ -2404,6 +2404,13 @@ impl Session {
         self.recent.iter().rev().take(4).cloned().collect()
     }
 
+    /// An agent left for another thread is let go of, for another mallee to have. False where this isn't one.
+    pub fn gives_up(&mut self, pane: &str) -> bool {
+        let left = self.left.remove(pane);
+        if left { mux::release(pane); }
+        left
+    }
+
     pub fn retarget(&mut self, pane: String) {
         // Explicit terminal switches can also take over a watched pane.
         if !pane.is_empty() && self.phone_lease.is_none() { mux::tag(&pane, "follower", &std::process::id().to_string()); }

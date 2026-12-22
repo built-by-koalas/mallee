@@ -26,17 +26,52 @@ static STATE: AtomicU8 = AtomicU8::new(STAYS);
 /// The agents another mallee asks this one for, which no terminal shows any more.
 static ASKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// No one can come back to this mallee, and nothing else runs beside it but other mallees; or another asks for its agent.
+/// No one can come back to this mallee, and nothing else runs beside it but other mallees.
 pub fn over() -> bool {
-    STATE.load(Relaxed) != STAYS || asked()
+    STATE.load(Relaxed) != STAYS
 }
 
-pub fn asked() -> bool {
-    !ASKED.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+pub fn asked() -> Vec<String> {
+    ASKED.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-pub fn refuse(why: &str) {
-    for pane in std::mem::take(&mut *ASKED.lock().unwrap_or_else(|e| e.into_inner())) { mux::refuse(&pane, why); }
+/// The one asked for is refused, or without a reason was let go of.
+pub fn answer(pane: &str, no: Option<&str>) {
+    if let Some(why) = no { mux::refuse(pane, why); }
+    ASKED.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| p != pane);
+}
+
+/// Why this mallee can't end for another: someone is at its host, or was told how to come back to it. None where
+/// neither is so now (`leave` makes sure).
+pub fn reached(socket: Option<&str>) -> Option<String> {
+    const OPEN: &str = "This thread is open in another terminal window";
+    let Some(socket) = socket else { return Some(OPEN.into()) };
+    let said = Command::new("tmux").args(["-S", socket, "show", "-gqv", TOLD, ";", "list-clients", "-F", "terminal"]).stdin(std::process::Stdio::null()).output();
+    // one that can't be asked may have a terminal still
+    let Some(said) = said.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned()) else {
+        return Some("Another Mallee still has this thread, and can't be reached".into());
+    };
+    if said.lines().any(|l| l == "terminal") { return Some(OPEN.into()); }
+    (!said.trim().is_empty()).then(|| format!("{}this thread waits there", back(socket)))
+}
+
+/// How to come back to the host.
+pub fn back(socket: &str) -> String {
+    Path::new(socket).file_name().map_or(String::new(), |n| format!("tmux -L {} attach · ", n.to_string_lossy()))
+}
+
+/// Ends this mallee for another, with all of it kept before: its host closes its pane in the same step in which
+/// it finds no terminal there and its name not told, so none can come in between. Returns only where it stays.
+pub fn leave(socket: &str) {
+    let pane = std::env::var("TMUX_PANE").unwrap_or_default();
+    // (a client lost as this one ends would crash the agents' server)
+    if !pane.is_empty() && mallee_mux::tmux::keep(false) {
+        let alone = format!("#{{&&:#{{==:#{{S:#{{?session_attached,x,}}}},}},#{{==:#{{{TOLD}}},}}}}");
+        let _ = Command::new("tmux").args(["-S", socket, "if-shell", "-F", "-t", &pane, &alone, &format!("kill-pane -t {pane}")]).stdin(std::process::Stdio::null()).output();
+        // ended by the loss of its pane; where that is ignored, by itself
+        if !std::io::IsTerminal::is_terminal(&std::io::stdin()) { std::process::exit(0); }
+    }
+    mallee_mux::tmux::keep(true);
 }
 
 /// Listens for another mallee that asks for an agent of this one's (`mux::ask_free`): refused at once where a
@@ -45,8 +80,8 @@ pub fn listen(socket: Option<String>) {
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_secs(1));
         let mut panes = mux::asked_for();
-        if !panes.is_empty() && !socket.as_deref().is_some_and(deserted) {
-            for pane in std::mem::take(&mut panes) { mux::refuse(&pane, "This thread is open in another terminal window"); }
+        if !panes.is_empty() && let Some(why) = reached(socket.as_deref()) {
+            for pane in std::mem::take(&mut panes) { mux::refuse(&pane, &why); }
         }
         *ASKED.lock().unwrap_or_else(|e| e.into_inner()) = panes;
     });

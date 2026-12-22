@@ -132,7 +132,7 @@ const WANTED: &str = "wanted";
 const PLEASE: &str = "please";
 
 /// Asks the mallee that follows this agent to let go of it. One left without a terminal keeps what was written
-/// there and ends itself; one with a terminal, or with something it can't keep, says no, and why.
+/// there and ends itself, or where another thread is in hand there gives up this one alone; one with a terminal, or with something it can't keep, says no, and why.
 pub fn ask_free(pane: &str) -> Result<(), String> {
     let owner = tagged(pane, "follower");
     if !followed_elsewhere(&owner) { return Ok(()); }
@@ -143,7 +143,8 @@ pub fn ask_free(pane: &str) -> Result<(), String> {
         std::thread::sleep(std::time::Duration::from_millis(150));
         let said = tagged(pane, WANTED);
         if !matches!(said.as_str(), "" | PLEASE) { break Err(said); }
-        if !followed_elsewhere(&owner) { break Ok(()); }
+        // it ended, or let go of this one alone
+        if !followed_elsewhere(&owner) || tagged(pane, "follower") != owner { break Ok(()); }
         if asked.elapsed().as_secs() >= 6 { break Err("Another Mallee still has this thread · try again in a moment".into()); }
     };
     untag(pane, WANTED);

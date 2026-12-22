@@ -920,6 +920,20 @@ pub fn let_go() {
     if let Ok(mut kept) = ASKED.try_lock() { drop(kept.take()); }
 }
 
+/// Whether the kept client is let go of, and none opened again until `keep(true)`: for a program that something
+/// else may end at any moment from here.
+pub fn keep(may: bool) -> bool {
+    NONE_KEPT.store(!may, std::sync::atomic::Ordering::SeqCst);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    while !may {
+        if let Ok(mut kept) = ASKED.try_lock() { drop(kept.take()); break; }
+        if std::time::Instant::now() > until { return false; }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    true
+}
+static NONE_KEPT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// `args` asked through the kept control client: None where it cannot be (another machine, a line
 /// break, no server yet: a control client would start one), so the caller starts tmux instead.
 fn through_control(args: &[&str]) -> Option<Result<String, String>> {
@@ -938,6 +952,7 @@ fn through_control(args: &[&str]) -> Option<Result<String, String>> {
     }
     let mut kept = ASKED.lock().unwrap_or_else(|e| e.into_inner());
     if kept.is_none() {
+        if NONE_KEPT.load(std::sync::atomic::Ordering::SeqCst) { return None; }
         // no server: said as tmux would, without starting it to say so
         let socket = socket();
         if std::os::unix::net::UnixStream::connect(&socket).is_err_and(|e| matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused)) {

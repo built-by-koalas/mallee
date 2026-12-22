@@ -7,11 +7,11 @@ use std::path::{Path, PathBuf};
 use mallee::drafts::{keep, kept};
 use mallee::session::{config_file, head};
 use mallee::types::ConversationHead;
-use mallee::{mux, readers, tmux};
+use mallee::{mux, readers};
 use sha2::{Digest, Sha256};
 
-use crate::App;
 use crate::tabs::Tab;
+use crate::{App, review, terminals};
 
 /// Threads whose tabs are kept.
 const THREADS: usize = 200;
@@ -26,8 +26,10 @@ pub struct Thread {
     pub front: usize,
     /// a terminal beside the thread
     pub split: Option<Tab>,
-    /// its terminals' tmux sessions, by their number
+    /// its terminals' tmux sessions, by their number; "" where one is to be started
     pub shells: HashMap<u32, String>,
+    /// the tmux server they ran on; none once they were closed with their mallee
+    pub server: String,
 }
 
 fn file(common: &Path) -> PathBuf {
@@ -62,12 +64,6 @@ pub fn free(c: readers::Conversation) -> Result<ConversationHead, String> {
     Ok(ConversationHead { pane: String::new(), ..h })
 }
 
-/// The mallee that started this shell has ended.
-fn left(session: &str) -> bool {
-    let pid = session.rsplit('-').nth(2).unwrap_or_default();
-    !pid.is_empty() && !mux::followed_elsewhere(pid) && tmux::run(&["has-session", "-t", &format!("={session}")]).is_ok()
-}
-
 impl App {
     fn in_hand(&self) -> Option<Thread> {
         let c = self.session.conv.as_ref()?;
@@ -81,10 +77,13 @@ impl App {
             cwd: self.session.root.to_string_lossy().into_owned(),
             front: tabs.iter().position(|t| *t == row.open[row.active]).unwrap_or(0),
             split: row.split.as_ref().filter(stays).cloned(),
+            // (one whose shell ended has none)
             shells: tabs.iter().filter_map(|t| match t {
-                Tab::Terminal(n) => Some((*n, self.shell(*n))).filter(|(_, s)| self.tabs.shells.contains(s)),
+                Tab::Terminal(n) => Some((*n, self.shell(*n))).filter(|(_, s)| self.tabs.shells.contains(s))
+                    .or_else(|| row.shells.get(n).filter(|s| s.is_empty()).map(|s| (*n, s.clone()))),
                 _ => None,
             }).collect(),
+            server: self.tabs.server.clone(),
             tabs,
         })
     }
@@ -102,20 +101,81 @@ impl App {
     /// The tabs this thread had, where it has none here. The one in front only while nothing is being written.
     pub(super) fn tabs_again(&mut self, id: &str) {
         let all: Vec<Thread> = kept(&file(&self.session.common));
-        let Some(t) = all.into_iter().find(|t| t.id == id && t.tabs.len() > 1 && t.tabs[0] == Tab::Thread) else { return };
-        let shells: HashMap<u32, String> = t.shells.into_iter().filter(|(_, s)| left(s)).collect();
-        self.tabs.shells.extend(shells.values().cloned());
+        let here = self.session.root.to_string_lossy();
+        // (another worktree's tabs show its files, not these)
+        let Some(t) = all.into_iter().find(|t| t.id == id && t.cwd == here && t.tabs.first() == Some(&Tab::Thread)) else { return };
+        let front = t.tabs.get(t.front).cloned();
+        let now = if t.shells.is_empty() { String::new() } else { terminals::server() };
+        let mut shells = HashMap::new();
+        let mut open: Vec<Tab> = vec![];
+        for tab in &t.tabs {
+            let there = match tab {
+                Tab::Terminal(n) => match t.shells.get(n) {
+                    None => false,
+                    Some(s) if terminals::take(s) => {
+                        if !self.tabs.shells.contains(s) { self.tabs.shells.push(s.clone()); }
+                        self.tabs.server = now.clone();
+                        shells.insert(*n, s.clone());
+                        true
+                    }
+                    // gone with its mallee, or with the computer: a new one, once the tab is opened. Not one that
+                    // ended by itself, nor a name that is no shell's of a mallee's
+                    Some(s) => {
+                        let again = s.is_empty() || s.starts_with("mallee-shell-") && t.server != now;
+                        if again { shells.insert(*n, String::new()); }
+                        again
+                    }
+                },
+                tab => self.still(tab),
+            };
+            if there && !open.contains(tab) { open.push(tab.clone()); }
+        }
+        if open.len() < 2 { return; }
+        let front = front.and_then(|f| open.iter().position(|t| *t == f)).unwrap_or(0);
         let row = &mut self.tabs.strip;
-        (row.open, row.split, row.shells) = (t.tabs, t.split, shells);
+        row.split = t.split.filter(|t| matches!(t, Tab::Terminal(_)) && open.contains(t));
+        (row.open, row.shells) = (open, shells);
         let writing = !self.input.text.is_empty() && self.put_back.as_ref() != Some(&self.input);
-        if t.front > 0 && !writing && !self.is_koala() { self.select_tab(t.front); }
+        if front > 0 && !writing && !self.is_koala() { self.select_tab(front); }
         self.session.dirty = true;
     }
 
-    /// As it ends for another mallee: the shells of threads kept stay for that one, the rest end.
-    pub(super) fn leave_shells(&mut self) {
+    /// What this tab shows is still there.
+    fn still(&self, tab: &Tab) -> bool {
+        let common = &self.session.common;
+        let named = |n: &str| mallee::notes::checked(n).is_ok();
+        match tab {
+            Tab::Thread => true,
+            Tab::File(path) => self.checkout().join(path).is_file(),
+            Tab::Diff { slug, .. } => matches!(slug.as_str(), review::CHANGES | review::UNCOMMITTED)
+                || slug.starts_with("worktree")
+                || !slug.contains('/') && common.join("mallee-review/reviews").join(format!("{slug}.json")).is_file(),
+            Tab::Note { slug, mine, .. } => {
+                let dir = if *mine { Some(mallee::notes::global_dir()) } else { mallee::notes::repo_dir_in(&self.session.root) };
+                named(slug) && dir.is_some_and(|d| d.join(format!("{slug}.md")).is_file())
+            }
+            Tab::Design(name) => named(name) && common.join("mallee-designs").join(format!("{name}.mled")).is_file(),
+            Tab::Terminal(_) | Tab::Job(_) | Tab::Preview(_) => false,
+        }
+    }
+
+    /// Before it ends for another mallee: whether each shell that runs here is written down for that one.
+    pub(super) fn keep_shells(&mut self) -> bool {
+        self.tabs.shells.retain(|s| terminals::mine(s));
+        self.keep_in_hand();
         let all: Vec<Thread> = kept(&file(&self.session.common));
-        self.tabs.shells.retain(|s| !all.iter().any(|t| t.shells.values().any(|k| k == s)));
+        self.tabs.shells.iter().all(|s| all.iter().any(|t| t.shells.values().any(|k| k == s)))
+    }
+
+    /// As mallee closes its shells: their tabs get new ones when their thread is opened again.
+    pub(super) fn start_again(&mut self) {
+        let file = file(&self.session.common);
+        let mut all: Vec<Thread> = kept(&file);
+        let mut changed = false;
+        for t in all.iter_mut().filter(|t| t.shells.values().any(|s| self.tabs.shells.contains(s))) {
+            (t.server, changed) = (String::new(), true);
+        }
+        if changed && let Err(e) = keep(&file, &all) { crate::log(format!("keep the closed shells: {e}")); }
     }
 }
 

@@ -87,6 +87,42 @@ fn tmux_key(key: KeyEvent) -> Option<Vec<String>> {
     Some(vec![format!("{}{name}", held(true))])
 }
 
+/// On a shell tab's tmux session: the process id of the mallee it is of.
+const OWNER: &str = "@mallee_shell";
+
+fn owned(session: &str) -> String {
+    if !session.starts_with("mallee-shell-") { return String::new(); }
+    // (`=name:` names a session alone; one gone has no answer)
+    tmux::run(&["display-message", "-p", "-t", &format!("={session}:"), &format!("#{{{OWNER}}}")]).unwrap_or_default().trim().to_string()
+}
+
+/// This mallee's shell, by its name and by the mark of who made it, and it runs.
+pub(super) fn mine(session: &str) -> bool {
+    owned(session) == std::process::id().to_string()
+}
+
+/// tmux ends it only as it finds this mallee's mark on it: never a session of anyone else's.
+fn end(session: &str) {
+    if !mine(session) { return; }
+    let to = format!("={session}:");
+    let _ = tmux::run(&["if-shell", "-F", "-t", &to, &format!("#{{==:#{{{OWNER}}},{}}}", std::process::id()), &format!("kill-session -t '={session}'")]);
+}
+
+/// A shell of a mallee that has ended, this one's from now on. Of two that take it, one has it.
+pub(super) fn take(session: &str) -> bool {
+    let was = owned(session);
+    if was.is_empty() || !was.bytes().all(|b| b.is_ascii_digit()) || !session.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        || crate::mux::followed_elsewhere(&was) { return false; }
+    let to = format!("={session}:");
+    let _ = tmux::run(&["if-shell", "-F", "-t", &to, &format!("#{{==:#{{{OWNER}}},{was}}}"), &format!("set-option -t '{to}' {OWNER} {}", std::process::id())]);
+    mine(session)
+}
+
+/// The tmux server the shells run on, another after the computer starts again.
+pub(super) fn server() -> String {
+    tmux::run(&["display-message", "-p", "#{pid} #{start_time}"]).unwrap_or_default().trim().to_string()
+}
+
 /// A shell tab's tmux session: this mallee's, for this thread's tabs in this checkout. Each is ended
 /// when its tab is closed, and those still open when mallee quits.
 fn shell_session(checkout: &Path, strip: u64, n: u32) -> String {
@@ -181,13 +217,13 @@ impl App {
     /// The tmux session of this thread's n-th terminal.
     pub(super) fn shell(&self, n: u32) -> String {
         let row = &self.tabs.strip;
-        row.shells.get(&n).cloned().unwrap_or_else(|| shell_session(self.checkout(), row.id, n))
+        row.shells.get(&n).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| shell_session(self.checkout(), row.id, n))
     }
 
     /// The tab's shell running, started where the thread works if it is not: its session.
     pub(super) fn ensure_shell(&mut self, n: u32) -> Result<String, String> {
         let session = self.shell(n);
-        if tmux::run(&["has-session", "-t", &format!("={session}")]).is_ok() { return Ok(session); }
+        if mine(&session) { return Ok(session); }
         let (machine, dir) = self.place();
         let mut args: Vec<String> = ["new-session", "-d", "-s", &session, "-x", "140", "-y", "40"].map(String::from).into();
         match &machine {
@@ -204,7 +240,12 @@ impl App {
         args.push(machine.unwrap_or_default());
         args.extend([";", "set-option", "-t", &session, "@mallee_dir"].map(String::from));
         args.push(dir);
+        args.extend([";", "set-option", "-t", &session, OWNER].map(String::from));
+        args.push(std::process::id().to_string());
         tmux::run(&args.iter().map(String::as_str).collect::<Vec<_>>())?;
+        self.tabs.server = server();
+        self.tabs.strip.shells.remove(&n);
+        self.tabs.shells.retain(|s| *s != session);
         self.tabs.shells.push(session.clone());
         Ok(session)
     }
@@ -212,16 +253,17 @@ impl App {
     /// The tab's shell ended, and only its own.
     pub(super) fn close_shell(&mut self, n: u32) {
         let session = self.shell(n);
-        let _ = tmux::run(&["kill-session", "-t", &format!("={session}")]);
+        end(&session);
         self.tabs.shells.retain(|s| *s != session);
         self.tabs.strip.shells.remove(&n);
     }
 
     /// As mallee quits: the shells it started, every thread's, and no one else's session.
     pub(super) fn close_shells(&mut self) {
-        for session in std::mem::take(&mut self.tabs.shells) {
-            let _ = tmux::run(&["kill-session", "-t", &format!("={session}")]);
-        }
+        self.tabs.shells.retain(|s| mine(s));
+        self.keep_in_hand();
+        self.start_again();
+        for session in std::mem::take(&mut self.tabs.shells) { end(&session); }
     }
 
     /// The tab beside the thread: the thread in front, a terminal or job tab put there.

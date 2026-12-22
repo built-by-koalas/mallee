@@ -112,6 +112,8 @@ pub struct Tabs {
     pub(super) typing: Option<crate::terminals::Typing>,
     // shell sessions this mallee started, ended as it quits
     pub(super) shells: Vec<String>,
+    // the tmux server they run on
+    pub(super) server: String,
 }
 
 // Reserve the two counters before fitting neighbours. The pinned title yields to the active name.
