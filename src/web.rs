@@ -543,7 +543,8 @@ impl Server {
                 if p["take"] == true { self.let_go(thread, &stream); }
                 // a window that was closed or loaded again, this one's own past too, can still be sending words there
                 let late = Instant::now() + ANSWER;
-                while self.ending.lock().unwrap().values().any(|t| t == thread) && Instant::now() < late { std::thread::sleep(Duration::from_millis(20)); }
+                let ends = || { let all: Vec<_> = self.ending.lock().unwrap().values().cloned().collect(); all.iter().any(|t| self.same(t, thread)) };
+                while ends() && Instant::now() < late { std::thread::sleep(Duration::from_millis(20)); }
                 stream.ask(method, params, Some(json!({"event": "opened", "thread": thread})), false)
             }
             "home" => stream.ask(method, params, Some(json!({"event": "opened"})), false),
@@ -603,10 +604,14 @@ impl Server {
         }
     }
 
-    /// Every other window that has this thread open lets it go, and is told.
+    /// Whether both are names of one thread, now or before. Never asked with `streams` or `ending` held: whoever has the names
+    /// asks for the streams (`elsewhere`).
+    fn same(&self, one: &str, other: &str) -> bool { self.words.now(one) == self.words.now(other) }
+
+    /// Every other window that has this thread open, by whichever name, lets it go, and is told by the name it knows.
     fn let_go(&self, thread: &str, mine: &Arc<Stream>) {
-        let others: Vec<_> = self.streams.lock().unwrap().values().filter(|s| !Arc::ptr_eq(s, mine) && s.thread.lock().unwrap().as_deref() == Some(thread)).cloned().collect();
-        for other in others { other.ask("home", json!({}), Some(json!({"event": "taken", "thread": thread})), false); }
+        let others: Vec<_> = self.streams.lock().unwrap().values().filter(|s| !Arc::ptr_eq(s, mine)).filter_map(|s| Some((s.clone(), s.thread.lock().unwrap().clone()?))).collect();
+        for (other, its) in others.into_iter().filter(|(_, its)| self.same(its, thread)) { other.ask("home", json!({}), Some(json!({"event": "taken", "thread": its})), false); }
     }
 
     /// Whether another window has this thread open and this one hasn't. `now`: the name it has by now.
@@ -1026,6 +1031,34 @@ mod tests {
             drop(to);
         });
         drop(stream);
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn a_window_lets_a_thread_go_by_any_name_it_has() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = server(dir.path());
+        let mut child = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        let window = |thread: &str, stdin: Option<ChildStdin>| Arc::new(Stream { stdin: Mutex::new(stdin), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::new(Some(thread.into())), asks: Mutex::default(), agents: Mutex::default(), tab: String::new(), away: Mutex::default(), out: OnceLock::new() });
+        let (mine, other, third) = (window("claude:c2", None), window("claude:c1", child.stdin.take()), window("claude:c3", None));
+        for (name, s) in [("mine", &mine), ("other", &other), ("third", &third)] { server.streams.lock().unwrap().insert(name.into(), s.clone()); }
+        server.words.moved("pane:7:%1", "claude:c1").unwrap();
+        // asked for by the one name while the other window goes by the other, both ways
+        for (asked, its) in [("pane:7:%1", "claude:c1"), ("claude:c1", "pane:7:%1"), ("claude:c1", "claude:c1")] {
+            *other.thread.lock().unwrap() = Some(its.into());
+            std::thread::scope(|s| {
+                let lets = s.spawn(|| server.let_go(asked, &mine));
+                let until = Instant::now() + Duration::from_secs(5);
+                let told = loop {
+                    if let Some((_, told)) = other.asked.lock().unwrap().drain().next() { break told; }
+                    assert!(!lets.is_finished() && Instant::now() < until, "{asked} is open as {its}");
+                    std::thread::sleep(Duration::from_millis(5));
+                };
+                assert_eq!(told.opened, Some(json!({"event": "taken", "thread": its})));
+                told.answer.send(json!({"result": true})).unwrap();
+            });
+        }
+        drop((server, other));
         child.wait().unwrap();
     }
 
