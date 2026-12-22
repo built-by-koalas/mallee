@@ -6346,7 +6346,7 @@ fn run() -> Result<(), String> {
         mux::close(&pane);
     }
     app.close_shells();
-    // tmux's client let go of as a client asks (one lost as mallee ends crashes tmux 3.7b's server)
+    // tmux's client let go of as a client asks (one lost as mallee ends crashes the server of tmux 3.4 to 3.7b)
     mallee_mux::tmux::let_go();
     for l in &app.session.said_at_end {
         eprintln!("mallee: {l}");

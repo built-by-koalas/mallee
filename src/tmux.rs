@@ -36,7 +36,8 @@ pub fn agent_screen(pane: &str, beside: bool) -> Result<std::process::Command, S
             ";", "set-option", "-t", &view, "status-style", "default",
             ";", "set-option", "-t", &view, "status-format[0]", &format!("#[range=left,bold,fg=cyan]  ‹ {back}  F12 · Ctrl+\\#[norange,default] "),
             ";", "set-option", "-t", &view, "mouse", "on",
-            ";", "set-option", "-t", &view, "destroy-unattached", "on",
+            // not destroy-unattached: tmux's server (3.4 to 3.7b) can crash as the client leaves a session ended that way
+            ";", "set-hook", "-t", &view, "client-detached", &format!("kill-session -t ={view}"),
             ";", "bind-key", "-T", "mallee-native", "C-\\", "detach-client",
             ";", "bind-key", "-T", "mallee-native", "F12", "detach-client",
             ";", "bind-key", "-T", "mallee-native", "MouseDown1StatusLeft", "detach-client",
