@@ -135,7 +135,7 @@ fn a_model_never_follows_to_an_agent_that_does_not_list_it() {
     n.update(cx, |v, cx| {
         // The last one used is not installed here: the first that is comes with its own default.
         (v.agent, v.model) = ("grok".into(), "grok-9".into());
-        v.set_agents(agents, cx);
+        v.set_agents(agents, vec![], cx);
         assert_eq!((&*v.agent, &*v.model), ("claude", ""));
         // One whose models are still being read.
         v.model = "opus".into();
@@ -433,7 +433,7 @@ fn the_first_page_gives_way_to_a_project_that_turns_up_and_says_when_nothing_can
     });
     // No agent here: what is written stays, and why.
     let page = new(&view, cx);
-    page.update(cx, |v, cx| v.set_agents(Arc::new(vec![AgentInfo { installed: false, ..agent("grok", &[], &[]) }]), cx));
+    page.update(cx, |v, cx| v.set_agents(Arc::new(vec![AgentInfo { installed: false, ..agent("grok", &[], &[]) }]), vec![], cx));
     cx.simulate_input("hello");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();

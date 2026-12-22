@@ -32,8 +32,7 @@ fn behind_other_windows_a_question_and_an_end_notify_unless_muted_or_off_and_a_c
         cx.set_global(Prefs::read());
         start(cx);
     });
-    let data = Some(catalog(Working, Working, Working, Working));
-    let (shell, cx) = app.add_window_view(|_, _| Shell { data, marks: Marks::read(), ..Default::default() });
+    let (shell, cx) = app.add_window_view(|_, _| Shell { marks: Marks::read(), ..Default::default() });
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
     let read = |cx: &mut gpui::VisualTestContext, new: Catalog| {
@@ -46,6 +45,11 @@ fn behind_other_windows_a_question_and_an_end_notify_unless_muted_or_off_and_a_c
         shown.iter().map(|n| format!("{} {}: {}", n.tag, n.title, n.body)).collect::<Vec<_>>()
     };
     let none: [String; 0] = [];
+    cx.deactivate_window();
+    assert_eq!(read(cx, catalog(Waiting, Working, Working, Working)), none, "the first reading is all old");
+    read(cx, catalog(Working, Working, Working, Working));
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
     assert_eq!(read(cx, catalog(Waiting, Working, Working, Working)), none, "in front, the app shows it");
     cx.deactivate_window();
     let said = read(cx, catalog(Done, Waiting, Done, Waiting));
@@ -65,7 +69,27 @@ fn behind_other_windows_a_question_and_an_end_notify_unless_muted_or_off_and_a_c
         assert!(s.inbox.is_none());
         assert_eq!(s.selected, Some(ThreadKey::Pane("%n-2".into())));
     });
+    cx.deactivate_window();
+    // Its reader slow, a reading misses a thread; it finished all the same.
+    read(cx, catalog(Working, Working, Working, Working));
+    let mut partial = catalog(Working, Working, Working, Working);
+    partial.projects[0].threads.remove(1);
+    assert_eq!(read(cx, partial), none);
+    let written = |pane: &str| {
+        let mut data = catalog(Working, Working, Done, Working);
+        let t = &mut data.projects[0].threads[1];
+        t.head.pane = pane.into();
+        (t.head.conv.id, t.head.conv.file) = ("n-3".into(), "/dev/null/n-3.jsonl".into());
+        data
+    };
+    assert_eq!(read(cx, written("%n-3")), ["%n-3 Rotate keys: codex finished"]);
+    // Its pane closed before the click: its transcript opens.
+    read(cx, written(""));
+    cx.simulate_system_notification_response(SystemNotificationResponse { tag: "%n-3".into(), action_id: None });
+    cx.run_until_parked();
+    let key = ThreadKey::Transcript("n-3".into(), "/dev/null/n-3.jsonl".into());
+    shell.read_with(cx, |s, _| assert_eq!(s.selected, Some(key.clone())));
     // One that has gone changes nothing.
     cx.simulate_system_notification_response(SystemNotificationResponse { tag: "%gone".into(), action_id: None });
-    shell.read_with(cx, |s, _| assert_eq!(s.selected, Some(ThreadKey::Pane("%n-2".into()))));
+    shell.read_with(cx, |s, _| assert_eq!(s.selected, Some(key.clone())));
 }

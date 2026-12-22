@@ -139,9 +139,14 @@ struct Shell {
     kept_new: Vec<gpui::Entity<new_thread::NewThread>>,
     /// A project opened here that no reading of the sidebar has had yet.
     opened: Option<String>,
-    /// Every agent mallee knows, read once for the new thread's picker.
+    /// Every agent mallee knows, and who is signed in, as last read.
     agents: Option<std::sync::Arc<Vec<mallee::agents::AgentInfo>>>,
+    accounts: Vec<mallee::accounts::Account>,
+    /// While they are being read.
     agents_read: Option<gpui::Task<()>>,
+    /// By pane: its agent's state when last listed, and the thread its last notification opens.
+    states: HashMap<String, State>,
+    told: HashMap<String, (Option<String>, ThreadKey)>,
     /// The sidebar's Notes, kept with its page and edit while a thread is shown.
     notes: Option<gpui::Entity<notes::NotesView>>,
     in_notes: bool,

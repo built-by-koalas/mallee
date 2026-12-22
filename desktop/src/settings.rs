@@ -13,7 +13,7 @@ use gpui::{
     px, size,
 };
 use mallee::{
-    accounts::{self, Account, LoggedIn},
+    accounts::{Account, LoggedIn},
     agents::AgentInfo,
     config_file, kept,
     memory::{self, Fact},
@@ -55,15 +55,6 @@ impl Prefs {
         }
     }
 
-    fn keep(self) -> Result<(), String> {
-        let look = match self.look {
-            Look::Dark => "dark",
-            Look::Light => "light",
-            Look::System => "system",
-        };
-        kept::set_value("desktop", "theme", Some(look))?;
-        kept::set_value("desktop", "reading", Some(&self.reading.to_string())).map(drop)
-    }
 }
 
 /// A size of the prose, `at` the default reading size, at the one chosen.
@@ -120,8 +111,9 @@ pub(crate) struct Settings {
     start: (String, String),
     notify: bool,
     places: Result<Vec<String>, String>,
-    accounts: Vec<Account>,
     memory: Vec<Remembered>,
+    /// The root of the project whose memory is there too.
+    root: String,
     /// The fact asked about before it is forgotten: its file's place and its number.
     forgetting: Option<(usize, u32)>,
     /// Why the last change was not kept.
@@ -202,26 +194,19 @@ fn quiet(text: impl Into<String>, t: &Theme) -> Div {
 impl Settings {
     fn new(shell: Entity<Shell>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         shell.update(cx, |s, cx| s.read_agents(cx));
-        cx.observe(&shell, |_, _, cx| cx.notify()).detach();
+        cx.observe(&shell, |s, _, cx| {
+            s.follow_project(cx);
+            cx.notify();
+        })
+        .detach();
         // What changed elsewhere, a sign-in or a fact, shows once the person is back.
-        cx.observe_window_activation(window, |s, _, cx| s.read(cx)).detach();
-        let project = shell.read(cx).project().map(|p| (p.name().to_owned(), PathBuf::from(&p.root)));
-        let project = project.and_then(|(name, root)| Some((format!("In {name}"), memory::repo_file_in(&root)?)));
-        let everywhere = ("In every project".to_owned(), memory::global_file());
-        let memory = [Some(everywhere), project];
-        let hints = ["Add a fact for every project", "Add a fact for this project"];
-        let memory = memory.into_iter().zip(hints).enumerate().filter_map(|(i, (file, hint))| {
-            let (title, file) = file?;
-            let field = cx.new(|cx| Text::new("", hint, 20., cx));
-            cx.subscribe(&field, move |s: &mut Self, field, key: &Key, cx| match key {
-                Key::Enter => s.remember(i, cx),
-                Key::Escape => field.update(cx, |f, cx| f.clear(cx)),
-                Key::Up | Key::Down | Key::Save => {}
-            })
-            .detach();
-            Some(Remembered { title, file, facts: vec![], field })
-        });
-        let memory = memory.collect();
+        cx.observe_window_activation(window, |s, window, cx| {
+            if window.is_window_active() {
+                s.shell.update(cx, |shell, cx| shell.read_agents(cx));
+                s.read(cx);
+            }
+        })
+        .detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let mut settings = Self {
@@ -231,14 +216,54 @@ impl Settings {
             start: Default::default(),
             notify: true,
             places: Ok(vec![]),
-            accounts: vec![],
-            memory,
+            memory: vec![],
+            root: String::new(),
             forgetting: None,
             failed: None,
             focus,
         };
+        settings.add_memory("In every project".into(), memory::global_file(), "Add a fact for every project", cx);
+        settings.follow_project(cx);
         settings.read(cx);
         settings
+    }
+
+    fn add_memory(&mut self, title: String, file: PathBuf, hint: &'static str, cx: &mut Context<Self>) {
+        let i = self.memory.len();
+        let field = cx.new(|cx| Text::new("", hint, 20., cx));
+        cx.subscribe(&field, move |s: &mut Self, field, key: &Key, cx| match key {
+            Key::Enter => s.remember(i, cx),
+            Key::Escape => field.update(cx, |f, cx| f.clear(cx)),
+            Key::Up | Key::Down | Key::Save => {}
+        })
+        .detach();
+        let facts = memory::read(&file);
+        self.memory.push(Remembered { title, file, facts, field });
+    }
+
+    /// The memory of the project the app is on now, never another's: found again as that changes.
+    fn follow_project(&mut self, cx: &mut Context<Self>) {
+        let project = self.shell.read(cx).project().map(|p| (p.name().to_owned(), p.root.clone()));
+        let (name, root) = project.unwrap_or_default();
+        if root == self.root {
+            return;
+        }
+        self.root.clone_from(&root);
+        self.memory.truncate(1);
+        self.forgetting = None;
+        let dir = root.clone();
+        let found = cx.background_spawn(async move { memory::repo_file_in(Path::new(&dir)) });
+        cx.spawn(async move |this, cx| {
+            let Some(file) = found.await else { return };
+            this.update(cx, |s, cx| {
+                if s.root == root && s.memory.len() == 1 {
+                    s.add_memory(format!("In {name}"), file, "Add a fact for this project", cx);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Everything as its file has it now.
@@ -246,7 +271,6 @@ impl Settings {
         self.start = mallee::session::last_chosen().unwrap_or_else(|| ("claude".into(), String::new()));
         self.notify = notify::on();
         self.places = mallee::branch::place_names();
-        self.accounts = accounts::all(&accounts::builtin());
         for m in &mut self.memory {
             m.facts = memory::read(&m.file);
         }
@@ -259,12 +283,16 @@ impl Settings {
         self.read(cx);
     }
 
-    fn set_prefs(&mut self, prefs: Prefs, window: &mut Window, cx: &mut Context<Self>) {
-        cx.set_global(prefs);
-        dress(cx);
-        crate::appearance(window, cx);
-        cx.refresh_windows();
-        self.done(prefs.keep(), cx);
+    /// Keeps the one value changed, then shows what the file has: nothing changes on screen that was not kept.
+    fn set_pref(&mut self, key: &str, value: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let kept = kept::set_value("desktop", key, Some(value)).map(drop);
+        if kept.is_ok() {
+            cx.set_global(Prefs::read());
+            dress(cx);
+            crate::appearance(window, cx);
+            cx.refresh_windows();
+        }
+        self.done(kept, cx);
     }
 
     fn remember(&mut self, i: usize, cx: &mut Context<Self>) {
@@ -341,15 +369,12 @@ impl Settings {
             })
     }
 
-    fn item(&self, name: String, on: bool, cx: &Context<Self>) -> Stateful<Div> {
+    fn item(&self, id: String, name: String, on: bool, cx: &Context<Self>) -> Stateful<Div> {
         let t = cx.global::<Theme>();
         let hover = t.hov;
         div()
-            .id(name.clone())
-            .debug_selector({
-                let name = name.clone();
-                move || format!("pick-{name}")
-            })
+            .id(id.clone())
+            .debug_selector(move || format!("pick-{id}"))
             .role(Role::MenuItem)
             .aria_selected(on)
             .h(px(26.))
@@ -388,28 +413,37 @@ impl Settings {
                 .text_color(if on { t.t1 } else { t.t2 })
                 .when(on, |s| s.bg(t.sel))
                 .child(format!("{look:?}"))
-                .on_click(cx.listener(move |s, _, window, cx| s.set_prefs(Prefs { look, ..prefs }, window, cx)))
+                .on_click(cx.listener(move |s, _, window, cx| s.set_pref("theme", &format!("{look:?}").to_lowercase(), window, cx)))
         }));
         let sizes = SIZES.map(|reading| {
-            self.item(format!("{reading} pt"), prefs.reading == reading, cx)
-                .on_click(cx.listener(move |s, _, window, cx| s.set_prefs(Prefs { reading, ..prefs }, window, cx)))
+            self.item(format!("{reading}"), format!("{reading} pt"), prefs.reading == reading, cx)
+                .on_click(cx.listener(move |s, _, window, cx| s.set_pref("reading", &reading.to_string(), window, cx)))
         });
         let reading = self.select(Menu::Reading, div().child(format!("{} pt", prefs.reading)), sizes.into(), cx);
         let (agent, model) = &self.start;
         let choices = self.agents(cx).into_iter().flatten().filter(|a| a.installed);
         let choices = choices.flat_map(|a| {
-            let models = a.models.iter().map(|m| (a.name.clone(), m.id.clone()));
-            std::iter::once((a.name.clone(), String::new())).chain(models)
+            let models = a.models.iter().map(|m| {
+                // Two providers' of one name are told apart by the whole id.
+                let named = |id: &str| mallee::session::model_name(id);
+                let twin = a.models.iter().any(|o| o.id != m.id && named(&o.id) == named(&m.id));
+                let words = if twin { format!("{} · {}", a.name, m.id) } else { agent_words(&a.name, &m.id) };
+                (a.name.clone(), m.id.clone(), words)
+            });
+            std::iter::once((a.name.clone(), String::new(), a.name.clone())).chain(models)
         });
-        let choices = choices.map(|(a, m)| {
-            let words = agent_words(&a, &m);
-            self.item(words, a == *agent && m == *model, cx).on_click(cx.listener(move |s, _, _, cx| {
-                mallee::session::remember(&a, &m);
-                s.done(Ok(()), cx);
-            }))
+        let choices = choices.map(|(a, m, words)| {
+            let on = a == *agent && m == *model;
+            self.item(format!("{a} {m}"), words, on, cx)
+                .on_click(cx.listener(move |s, _, _, cx| s.done(mallee::session::choose(&a, &m), cx)))
         });
+        let mut choices: Vec<_> = choices.collect();
+        if choices.is_empty() {
+            let why = if self.agents(cx).is_none() { "Looking for agents…" } else { "No agent is installed here" };
+            choices.push(div().id("none").debug_selector(|| "no-agents".into()).p(px(8.)).text_color(t.t3).child(why));
+        }
         let shown = div().flex().items_center().gap(px(6.)).child(agent_icon(agent, 14., t)).child(agent_words(agent, model));
-        let start = self.select(Menu::Agent, shown, choices.collect(), cx);
+        let start = self.select(Menu::Agent, shown, choices, cx);
         let on = self.notify;
         let switch = div()
             .id("notifications")
@@ -482,7 +516,7 @@ impl Settings {
                 rows.push(line(&a.name, format!("Install {} to use it here", a.name), "Not installed").into_any_element());
                 continue;
             }
-            let accounts: Vec<_> = self.accounts.iter().filter(|x| x.agent == a.name).collect();
+            let accounts: Vec<_> = self.shell.read(cx).accounts.iter().filter(|x| x.agent == a.name).collect();
             if accounts.is_empty() {
                 rows.push(line(&a.name, "Keeps its own sign-in".into(), "Installed").into_any_element());
             }

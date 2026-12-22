@@ -116,13 +116,10 @@ impl NewThread {
     }
 
     /// The agents to pick from; the one in hand stays if it is there, else the first installed.
-    pub fn set_agents(&mut self, agents: Arc<Vec<AgentInfo>>, cx: &mut Context<Self>) {
+    pub fn set_agents(&mut self, agents: Arc<Vec<AgentInfo>>, accounts: Vec<Account>, cx: &mut Context<Self>) {
         let installed = agents.iter().any(|a| a.name == self.agent && a.installed);
         let first = agents.iter().find(|a| a.installed).map(|a| a.name.clone());
-        self.agents = Some(agents);
-        if self.project.is_empty() {
-            self.accounts = accounts::all(&accounts::builtin());
-        }
+        (self.agents, self.accounts) = (Some(agents), accounts);
         if !installed && let Some(first) = first {
             self.pick_agent(first);
         }
@@ -390,7 +387,11 @@ impl NewThread {
             .child(div().px(px(10.)).pt(px(8.)).pb(px(4.)).text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(t.t3).child(title));
         let pop = if menu == Menu::Checkout { pop.left(px(14.)) } else { pop.right(px(10.)) };
         if options.is_empty() {
-            let why = if menu == Menu::Agent && self.agents.is_none() { "Looking for agents…" } else { "Reading…" };
+            let why = match menu {
+                Menu::Agent if self.agents.is_none() => "Looking for agents…",
+                Menu::Agent => "No agent is installed here",
+                _ => "Reading…",
+            };
             return pop.child(div().px(px(10.)).h(px(30.)).flex().items_center().text_color(t.t3).child(why));
         }
         let hover = t.hov;
@@ -586,38 +587,48 @@ impl Shell {
         });
         view.update(cx, |v, _| v.focus_on_open = true);
         if let Some(agents) = self.agents.clone() {
-            view.update(cx, |v, cx| v.set_agents(agents, cx));
+            let accounts = self.accounts.clone();
+            view.update(cx, |v, cx| v.set_agents(agents, accounts, cx));
         }
-        self.read_agents(cx);
+        if self.agents.is_none() || self.project().is_none() {
+            self.read_agents(cx);
+        }
         self.new_thread = Some(view);
         self.selected = None;
         cx.notify();
     }
 
-    /// Every agent and its models, read once; again every few seconds while there is no project.
+    /// Every agent, its models and accounts, read again unless they are being read; and again every few seconds
+    /// while there is no project, for one installed or signed in meanwhile.
     pub(crate) fn read_agents(&mut self, cx: &mut Context<Self>) {
-        if self.agents.is_some() || self.agents_read.is_some() {
+        if self.agents_read.is_some() {
             return;
         }
-        // The agents known without asking any come first; each installed one's own list replaces them as it answers.
+        let known = self.agents.is_some();
         let (send, found) = async_channel::unbounded();
-        cx.background_spawn(async move { mallee::agents::discover(|list| drop(send.send_blocking(list))) }).detach();
+        cx.background_spawn(async move {
+            let report = |list| drop(send.send_blocking((list, accounts::all(&accounts::builtin()))));
+            // The first time, those known without asking any come first; each installed one's own list replaces them
+            // as it answers.
+            if known { report(mallee::agents::all()) } else { mallee::agents::discover(report) }
+        })
+        .detach();
         self.agents_read = Some(cx.spawn(async move |this, cx| {
             loop {
-                let list = match found.recv().await {
-                    Ok(list) => list,
-                    // On the first page, an agent installed or signed in meanwhile shows once it is.
-                    Err(_) if this.read_with(cx, |s, _| s.data.is_some() && s.project().is_none()).unwrap_or(false) => {
+                let (list, accounts) = match found.recv().await {
+                    Ok(read) => read,
+                    Err(_) if this.read_with(cx, |s, _| s.project().is_none()).unwrap_or(false) => {
                         cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
-                        cx.background_spawn(async { mallee::agents::all() }).await
+                        cx.background_spawn(async { (mallee::agents::all(), accounts::all(&accounts::builtin())) }).await
                     }
                     Err(_) => break,
                 };
                 let agents = Arc::new(list);
                 let alive = this.update(cx, |shell, cx| {
                     shell.agents = Some(agents.clone());
+                    shell.accounts.clone_from(&accounts);
                     if let Some(view) = &shell.new_thread {
-                        view.update(cx, |v, cx| v.set_agents(agents, cx));
+                        view.update(cx, |v, cx| v.set_agents(agents, accounts, cx));
                     }
                     cx.notify();
                 });
@@ -625,6 +636,7 @@ impl Shell {
                     break;
                 }
             }
+            this.update(cx, |shell, _| shell.agents_read = None).ok();
         }));
     }
 

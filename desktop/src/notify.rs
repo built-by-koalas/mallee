@@ -1,6 +1,6 @@
 //! System notifications: an agent asked, or its turn ended, while no window of mallee's is in front. Which changes
 //! are worth one is `mallee::notify`'s to say; a click opens the thread.
-use crate::{Catalog, Shell, Thread, sidebar::Marks};
+use crate::{Catalog, Shell, Thread, ThreadKey, sidebar::Marks};
 use gpui::{App, Context, SystemNotification};
 use mallee::{
     notify::{self, News},
@@ -8,9 +8,12 @@ use mallee::{
 };
 use std::collections::HashMap;
 
-/// What changed between two readings of the sidebar, as notifications tagged with the thread's pane.
-fn since(old: &Catalog, new: &Catalog, marks: &Marks) -> Vec<SystemNotification> {
-    fn walk(t: &Thread, sub: bool, muted: bool, was: &HashMap<String, State>, marks: &Marks, posts: &mut Vec<SystemNotification>) {
+/// A notification, tagged with its thread's pane, and what a click opens: the list it is in and the thread.
+type Post = (SystemNotification, Option<String>, ThreadKey);
+
+/// What changed since each pane was last listed.
+fn since(was: &HashMap<String, State>, new: &Catalog, marks: &Marks) -> Vec<Post> {
+    fn walk(t: &Thread, list: Option<&str>, sub: bool, muted: bool, was: &HashMap<String, State>, marks: &Marks, posts: &mut Vec<Post>) {
         // Muting a thread mutes what it started.
         let muted = muted || marks.muted(t);
         let pane = &t.head.pane;
@@ -24,20 +27,19 @@ fn since(old: &Catalog, new: &Catalog, marks: &Marks) -> Vec<SystemNotification>
                 News::Failed => format!("{agent} failed"),
             };
             let title = marks.name(t).to_owned().into();
-            posts.push(SystemNotification { tag: pane.clone().into(), title, body: body.into(), actions: vec![] });
+            let post = SystemNotification { tag: pane.clone().into(), title, body: body.into(), actions: vec![] };
+            posts.push((post, list.map(str::to_owned), t.key()));
         }
         for s in &t.subs {
-            walk(s, true, muted, was, marks, posts);
+            walk(s, list, true, muted, was, marks, posts);
         }
     }
-    let mut was = HashMap::new();
-    old.each(&mut |t| {
-        was.insert(t.head.pane.clone(), t.state);
-    });
     let mut posts = vec![];
-    walk(&new.koala, false, false, &was, marks, &mut posts);
-    for t in new.projects.iter().flat_map(|p| &p.threads) {
-        walk(t, false, false, &was, marks, &mut posts);
+    walk(&new.koala, None, false, false, was, marks, &mut posts);
+    for p in &new.projects {
+        for t in &p.threads {
+            walk(t, Some(&p.root), false, false, was, marks, &mut posts);
+        }
     }
     posts
 }
@@ -57,17 +59,14 @@ pub(crate) fn start(cx: &mut App) {
                 if shell.palette.is_some() {
                     shell.toggle_palette(window, cx);
                 }
-                // By its pane now: it may have a transcript since.
-                let mut key = None;
-                if let Some(data) = &shell.data {
-                    data.each(&mut |t| {
-                        if t.head.pane == response.tag.as_ref() {
-                            key = Some(t.key());
-                        }
-                    });
-                }
-                if let Some(key) = key {
-                    shell.go_thread(None, key, cx);
+                // Its pane may have closed since, or have a transcript now.
+                let told = shell.told.get(response.tag.as_ref()).cloned();
+                let now = told.zip(shell.data.as_ref()).and_then(|((list, key), data)| {
+                    let mut all = std::iter::once(&data.koala).chain(data.projects.iter().flat_map(|p| &p.threads));
+                    Some((list, all.find_map(|t| t.find(&key))?.key()))
+                });
+                if let Some((list, key)) = now {
+                    shell.go_thread(list, key, cx);
                     shell.activate_tab(0, cx);
                 }
             })
@@ -76,13 +75,22 @@ pub(crate) fn start(cx: &mut App) {
 }
 
 impl Shell {
-    /// `data` is about to take the place of the reading before it. The first says nothing: it is all old.
+    /// `data` is about to take the place of the reading before it. The first says nothing: it is all old. A reading can
+    /// miss a thread whose transcript is slow to list, so each pane's state is kept until it is listed again.
     /// ponytail: readings are about 10 s apart, so a turn shorter than that can go unsaid; have the hooks say it if missed.
-    pub(crate) fn notify_since(&self, data: &Catalog, cx: &Context<Self>) {
-        let Some(old) = self.data.as_ref().filter(|_| cx.active_window().is_none()) else { return };
-        let posts = since(old, data, &self.marks);
-        if !posts.is_empty() && notify::on() {
-            posts.into_iter().for_each(|post| cx.show_system_notification(post));
+    pub(crate) fn notify_since(&mut self, data: &Catalog, cx: &Context<Self>) {
+        let posts = since(&self.states, data, &self.marks);
+        data.each(&mut |t| {
+            if !t.head.pane.is_empty() {
+                self.states.insert(t.head.pane.clone(), t.state);
+            }
+        });
+        if self.data.is_none() || posts.is_empty() || cx.active_window().is_some() || !notify::on() {
+            return;
+        }
+        for (post, list, key) in posts {
+            self.told.insert(post.tag.to_string(), (list, key));
+            cx.show_system_notification(post);
         }
     }
 }

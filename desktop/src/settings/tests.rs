@@ -31,7 +31,7 @@ fn open<'a>(app: &'a mut TestAppContext, root: &str) -> (AnyWindowHandle, Entity
     let project = Project { root: root.into(), other_checkouts: vec![], threads: vec![] };
     let data = Catalog { projects: vec![project], koala, waiting: false, unread: Default::default() };
     let agents = vec![agent("claude", true, &["opus"]), agent("codex", true, &["gpt-6.3"]), agent("grok", false, &["grok-9"])];
-    let (_, cx) = app.add_window_view(|_, _| Shell { data: Some(data), agents: Some(Arc::new(agents)), ..Default::default() });
+    let (_, cx) = app.add_window_view(|_, _| Shell { data: Some(data), agents: Some(Arc::new(agents)), agents_read: Some(gpui::Task::ready(())), ..Default::default() });
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
     let shell = cx.update(|window, _| window.window_handle());
@@ -67,14 +67,13 @@ fn theme_reading_size_and_the_default_agent_are_kept_where_the_apps_read_them() 
     click(cx, "look-Dark");
     assert!(cx.update(|_, cx| cx.global::<Theme>().bg == Theme::dark().bg));
     click(cx, "select-Reading");
-    click(cx, "pick-20 pt");
-    assert!(cx.debug_bounds("pick-20 pt").is_none(), "picking closes the menu");
+    click(cx, "pick-20");
+    assert!(cx.debug_bounds("pick-20").is_none(), "picking closes the menu");
     assert_eq!(cx.update(|_, cx| (prose(16., cx), prose(23., cx))), (px(20.), px(29.)));
     assert_eq!(Prefs::read(), Prefs { look: Look::Dark, reading: 20 });
     click(cx, "select-Agent");
-    assert!(cx.debug_bounds("pick-grok").is_none(), "an agent not installed is not offered");
-    let model: &'static str = Box::leak(format!("pick-{}", agent_words("codex", "gpt-6.3")).into_boxed_str());
-    click(cx, model);
+    assert!(cx.debug_bounds("pick-grok ").is_none(), "an agent not installed is not offered");
+    click(cx, "pick-codex gpt-6.3");
     assert_eq!(mallee::session::last_chosen(), Some(("codex".into(), "gpt-6.3".into())));
     settings.read_with(cx, |s, _| assert_eq!((s.menu, s.failed.clone()), (None, None)));
     click(cx, "notifications");
@@ -88,6 +87,91 @@ fn theme_reading_size_and_the_default_agent_are_kept_where_the_apps_read_them() 
     cx.simulate_keystrokes("secondary-w");
     cx.run_until_parked();
     assert_eq!(cx.windows(), [shell]);
+}
+
+#[test]
+fn a_change_leaves_the_rest_of_the_file_and_one_not_kept_is_not_shown() {
+    let (_home, _one) = private_home();
+    let mut app = TestAppContext::single();
+    let (_, settings, cx) = open(&mut app, "/dev/null/mallee");
+    let file = mallee::config_file("desktop");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    // Changed elsewhere since the app started.
+    std::fs::write(&file, "theme\tlight\n").unwrap();
+    click(cx, "select-Reading");
+    click(cx, "pick-18");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "theme\tlight\nreading\t18\n");
+    assert_eq!(cx.update(|_, cx| *cx.global::<Prefs>()), Prefs { look: Look::Light, reading: 18 });
+    // Not text: left as it is, and said.
+    std::fs::write(&file, b"theme\tlight\nname\t\xff\n").unwrap();
+    click(cx, "look-Dark");
+    assert_eq!(std::fs::read(&file).unwrap(), b"theme\tlight\nname\t\xff\n");
+    assert_eq!(cx.update(|_, cx| cx.global::<Prefs>().look), Look::Light);
+    settings.read_with(cx, |s, _| assert!(s.failed.is_some()));
+    // The default agent's too.
+    let last = mallee::config_file("last");
+    let _ = std::fs::remove_file(&last);
+    std::fs::create_dir_all(last.join("in-the-way")).unwrap();
+    settings.update(cx, |s, cx| s.done(Ok(()), cx));
+    click(cx, "select-Agent");
+    click(cx, "pick-codex gpt-6.3");
+    settings.read_with(cx, |s, _| assert!(s.failed.is_some()));
+    std::fs::remove_dir_all(&last).unwrap();
+    std::fs::remove_file(&file).unwrap();
+}
+
+#[test]
+fn memory_is_the_project_on_screen_and_agents_are_looked_for_again() {
+    let (home, _one) = private_home();
+    let repo = |name: &str| {
+        let dir = home.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(std::process::Command::new("git").current_dir(&dir).args(["init", "-q"]).status().unwrap().success());
+        dir.canonicalize().unwrap().to_str().unwrap().to_owned()
+    };
+    let (shop, notes) = (repo("memory-shop"), repo("memory-notes"));
+    let mut app = TestAppContext::single();
+    let (_, settings, cx) = open(&mut app, &shop);
+    let shell = settings.read_with(cx, |s, _| s.shell.clone());
+    let files = |cx: &mut VisualTestContext| {
+        settings.read_with(cx, |s, _| s.memory[1..].iter().map(|m| (m.title.clone(), m.file.clone())).collect::<Vec<_>>())
+    };
+    let of = |name: &str, root: &str| vec![(format!("In {name}"), Path::new(root).join(".git/mallee-memory.json"))];
+    assert_eq!(files(cx), of("memory-shop", &shop));
+    shell.update(cx, |s, cx| {
+        let project = Project { root: notes.clone(), other_checkouts: vec![], threads: vec![] };
+        s.data.as_mut().unwrap().projects.push(project);
+        s.project = 1;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(files(cx), of("memory-notes", &notes));
+    // Back at Settings, what was installed or taken off since shows.
+    shell.update(cx, |s, cx| {
+        s.agents = Some(Arc::new(vec![agent("claude", true, &["a/opus", "b/opus"]), agent("gone", true, &[])]));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click(cx, "select-Agent");
+    for id in ["pick-claude a/opus", "pick-claude b/opus"] {
+        assert!(cx.debug_bounds(id).is_some(), "missing {id}");
+    }
+    click(cx, "select-Agent");
+    shell.update(cx, |s, _| s.agents_read = None);
+    cx.deactivate_window();
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    shell.read_with(cx, |s, _| {
+        let names: Vec<_> = s.agents.as_ref().unwrap().iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["claude", "codex", "pi", "opencode", "agy", "grok"]);
+        assert!(s.agents_read.is_none(), "and can be again");
+    });
+    shell.update(cx, |s, cx| {
+        s.agents = Some(Arc::new(vec![agent("grok", false, &[])]));
+        cx.notify();
+    });
+    click(cx, "select-Agent");
+    assert!(cx.debug_bounds("no-agents").is_some());
 }
 
 #[test]
