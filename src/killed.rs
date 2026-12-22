@@ -712,6 +712,29 @@ fn a_thread_is_left_stopped_or_ended_under_one_rule() {
     });
 }
 
+/// Two windows say they have the thread picked, so it is refused after the one here was left.
+#[test]
+fn a_thread_that_is_refused_leaves_what_was_written_in_the_field() {
+    alone("killed::a_thread_that_is_refused_leaves_what_was_written_in_the_field", || {
+        let here = std::env::current_dir().unwrap().to_string_lossy().into_owned();
+        let tmux = |args: &[&str]| String::from_utf8(Command::new("tmux").args(args).output().unwrap().stdout).unwrap().trim().to_string();
+        for name in ["a", "b"] {
+            let pane = tmux(&["-f", "/dev/null", "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", name, "-c", &here, "sleep 60"]);
+            for (label, says) in [("@mallee_agent", "claude"), ("@mallee_session", "c9")] { tmux(&["set-option", "-p", "-t", &pane, label, says]); }
+        }
+        let mut app = open("c1", PANE);
+        let conv = Conversation { agent: "claude", id: "c9".into(), cwd: here, ..Default::default() };
+        app.session.heads = vec![head(conv, &[])];
+        app.input.set("one");
+        app.take_up("c9", false);
+        for name in ["a", "b"] { tmux(&["kill-session", "-t", name]); }
+        assert!(app.session.note.contains("ambiguous"), "{}", app.session.note);
+        assert_eq!((app.input.text.as_str(), app.session.target().conversation.as_str()), ("one", "c1"));
+        // one draft still, the field's
+        assert!(app.draft.is_some() && drafts::available(&app.draft_path()).unwrap().is_empty());
+    });
+}
+
 /// The dashboard over two worktrees: another agent at work in `side`, in this conversation.
 fn beside(thread: &str) -> App {
     let mut app = open("c1", PANE);
