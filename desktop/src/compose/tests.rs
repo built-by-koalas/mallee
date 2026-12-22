@@ -768,7 +768,7 @@ fn check_draft_owner(thread: &Thread, parent: &Pane, child: &Pane) {
     let other = koala.subs[0].key();
     let (shell, cx) = app.add_window_view(|_, cx| {
         let mut s = crate::Shell {
-            data: Some(crate::Catalog { projects: vec![], koala, waiting: false, unread: Default::default() }),
+            data: Some(crate::Catalog { projects: vec![], koala, unread: Default::default() }),
             hidden: true,
             ..Default::default()
         };

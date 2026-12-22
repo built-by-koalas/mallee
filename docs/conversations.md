@@ -31,7 +31,7 @@ With an empty prompt, **Tab** opens the agent and model picker. **Tab** and **Sh
 
 When an agent asks something, the question appears in the conversation with its choices.
 
-- **↑** **↓** and **Enter** pick a choice; a number picks it directly.
+- **↑** **↓** and **Enter** pick a choice; a number picks it directly. Where you can also type your own answer, the number marks the choice and **Enter** sends it; type on ("10 minutes") and it is your answer.
 - On a checklist, **Space** ticks options and **Enter** continues. **Backspace** resets them.
 - To write your own answer, pick the write-in field and type.
 - Codex questions that offer **Add note**: highlight a choice, press **Tab**, type the note, **Enter**.

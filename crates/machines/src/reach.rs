@@ -51,6 +51,23 @@ const LOGIN_SIGNS: &[&str] = &[
     "agent refused operation", "keyring", "sign_and_send_pubkey", "remote host identification has changed",
 ];
 
+/// What ssh says, in lower case, when it could not get to the machine at all.
+const UNREACHED: &[&str] = &["ssh: connect to host", "ssh: could not resolve hostname", "stdio forwarding failed"];
+
+/// Whether ssh got to the machine, by how a run there ended: None when that does not say (a
+/// connection lost on the way, a handshake cut short). ssh's last word counts: it says of one address
+/// that it cannot be reached and goes on to the next. A command there can print such a line too, so
+/// ask with one that prints nothing (`true`).
+pub fn reached(code: i32, stderr: &str) -> Option<bool> {
+    if code != SSH_FAILED { return Some(true); }
+    let said = stderr.to_lowercase();
+    // behind a jump host, that its way through closed comes after why
+    let last = said.lines().map(str::trim).rfind(|l| !l.is_empty() && !l.ends_with("closed by unknown port 65535")
+        && *l != "kex_exchange_identification: connection closed by remote host")?;
+    if UNREACHED.iter().any(|s| last.starts_with(s)) { Some(false) }
+    else { LOGIN_SIGNS.iter().any(|s| last.contains(s)).then_some(true) }
+}
+
 impl Reach {
     fn ok() -> Reach {
         Reach { state: ReachState::Ok, detail: None, fix: None, warnings: vec![] }
@@ -112,6 +129,9 @@ fn millis<S: serde::Serializer>(d: &Duration, s: S) -> Result<S::Ok, S::Error> {
     s.serialize_u128(d.as_millis())
 }
 
+/// What a command on another machine needs first: over ssh its PATH leaves out where tools are installed.
+pub const PATH: &str = r#"export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH""#;
+
 /// Prints the system, `@@tool <name> <path>` for each tool, lingering on Linux, and after
 /// `@@ran` what the script $1 printed.
 const EXAMINE: &str = r#"script=$1; shift
@@ -125,7 +145,8 @@ exit 0"#;
 /// what `script` (sh) prints there, in the same round trip.
 pub fn examine(machine: &Machine, tools: &[&str], script: Option<&str>, within: Option<Duration>) -> Examined {
     let started = Instant::now();
-    let mut argv = vec!["sh", "-c", EXAMINE, "sh", script.unwrap_or("")];
+    let line = format!("{PATH}; {EXAMINE}");
+    let mut argv = vec!["sh", "-c", &line, "sh", script.unwrap_or("")];
     argv.extend(tools);
     let out = run(&machine.at(), &argv, within);
     let took = started.elapsed();

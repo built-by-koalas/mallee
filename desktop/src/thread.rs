@@ -398,6 +398,11 @@ pub struct ThreadView {
     _quit: gpui::Subscription,
 }
 
+/// The person's own letter, beside what they write.
+pub(crate) fn initial() -> SharedString {
+    std::env::var("USER").ok().and_then(|u| u.chars().next()).unwrap_or('Y').to_uppercase().to_string().into()
+}
+
 impl ThreadView {
     pub(crate) fn belongs_to(&self, thread: &crate::Thread) -> bool {
         let c = &self.compose;
@@ -434,6 +439,8 @@ impl ThreadView {
             let mut fresh = Self::new(thread.head.conv.clone(), cx);
             (fresh.plan.closed, fresh.plan.picked, fresh.plan.starting) = (closed, picked, starting);
             std::mem::swap(&mut fresh.compose, &mut self.compose);
+            // The new one's own composer knows no quote: it must not write over what this one kept.
+            self.compose.head.conv.id.clear();
             *self = fresh;
             self.compose.refocus();
         }
@@ -454,8 +461,7 @@ impl ThreadView {
         .detach();
         list.set_follow_mode(FollowMode::Tail);
         let mono = crate::theme::mono(cx);
-        let initial =
-            std::env::var("USER").ok().and_then(|u| u.chars().next()).unwrap_or('Y').to_uppercase().to_string().into();
+        let initial = initial();
         let cwd = PathBuf::from(&conv.cwd);
         let id = conv.id.clone();
         let compose = Compose::new(mallee::head(conv.clone(), &[]), cx);

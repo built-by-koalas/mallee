@@ -37,10 +37,23 @@ fn inside(root: &Path, path: &Path, diff: bool) -> Result<(PathBuf, PathBuf), St
     Ok((root, path))
 }
 
+/// A factory run's own output, in the repository's git folder: `path` when, links followed, it is a file under the
+/// run's `logs` or `evidence`. Its folder, and the path in it.
+fn run_file(root: &Path, path: &Path, run: &str) -> Option<(PathBuf, PathBuf)> {
+    let out = std::process::Command::new("git").arg("-C").arg(root).args(["rev-parse", "--path-format=absolute", "--git-common-dir"]).output().ok()?;
+    let git = PathBuf::from(String::from_utf8(out.stdout).ok()?.trim_end_matches('\n')).canonicalize().ok()?;
+    let folder = git.join("mallee/factory").join(run);
+    let file = path.canonicalize().ok().filter(|f| f.is_file())?;
+    let own = file.strip_prefix(&folder).ok()?.to_owned();
+    (own.starts_with("logs") || own.starts_with("evidence")).then_some((folder, own))
+}
+
 /// What a source tab shows of its file.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) enum Shown {
     File,
+    /// The same on a run's page, by the run's id: its own output can be read too.
+    Run(String),
     /// The branch's changes and the uncommitted edits on top, against its base.
     Diff,
     /// Only the uncommitted edits, against HEAD.
@@ -66,12 +79,13 @@ struct Sheet {
 }
 
 impl Sheet {
-    fn read(root: &Path, path: &Path, shown: Shown) -> Result<Self, String> {
-        let diff = shown != Shown::File;
-        let (root, path) = inside(root, path, diff)?;
+    fn read(root: &Path, path: &Path, shown: &Shown) -> Result<Self, String> {
+        let diff = matches!(shown, Shown::Diff | Shown::Uncommitted);
+        let own = if let Shown::Run(run) = shown { run_file(root, path, run) } else { None };
+        let (root, path) = own.map_or_else(|| inside(root, path, diff), Ok)?;
         let name = path.to_str().ok_or("The path is not UTF-8.")?;
         let rows = match shown {
-            Shown::File => alone::checkout_file(&root, name)?,
+            Shown::File | Shown::Run(_) => alone::checkout_file(&root, name)?,
             Shown::Diff => alone::checkout_diff(&root, name)?,
             Shown::Uncommitted => alone::uncommitted_diff(&root, name)?,
             Shown::Committed => alone::committed_diff(&root, name)?,
@@ -150,7 +164,7 @@ impl Source {
         let task = cx.spawn(async move |this, cx| {
             let mut seen = None;
             loop {
-                let (root, path, last) = (root.clone(), path.clone(), seen.clone());
+                let (root, path, last, shown) = (root.clone(), path.clone(), seen.clone(), shown.clone());
                 let read = cx
                     .background_spawn(async move {
                         let file = std::fs::metadata(root.join(&path))
@@ -158,7 +172,7 @@ impl Source {
                             .ok();
                         // A diff also changes when a commit moves HEAD, even if the file did not.
                         // ponytail: one git call per open diff tab per recheck; watch the ref files if tabs pile up.
-                        let head = (shown != Shown::File)
+                        let head = matches!(shown, Shown::Diff | Shown::Uncommitted)
                             .then(|| {
                                 let out = std::process::Command::new("git")
                                     .arg("-C")
@@ -170,7 +184,7 @@ impl Source {
                             })
                             .flatten();
                         let stamp = (file, head);
-                        (last.as_ref() != Some(&stamp)).then(|| (stamp, Sheet::read(&root, &path, shown)))
+                        (last.as_ref() != Some(&stamp)).then(|| (stamp, Sheet::read(&root, &path, &shown)))
                     })
                     .await;
                 if let Some((stamp, sheet)) = read {
@@ -271,13 +285,13 @@ mod tests {
         let body = format!("{}\t{}\n", "fn line() {}\n".repeat(500), "x".repeat(200));
         std::fs::write(&path, body).unwrap();
         let outside = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
-        assert!(Sheet::read(&root, &outside, Shown::File).is_err());
-        assert!(Sheet::read(&root, Path::new("../secret"), Shown::Diff).is_err());
+        assert!(Sheet::read(&root, &outside, &Shown::File).is_err());
+        assert!(Sheet::read(&root, Path::new("../secret"), &Shown::Diff).is_err());
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
-            assert!(Sheet::read(&root, Path::new("link"), Shown::File).is_err());
-            assert!(Sheet::read(&root, Path::new("link"), Shown::Diff).is_err());
+            assert!(Sheet::read(&root, Path::new("link"), &Shown::File).is_err());
+            assert!(Sheet::read(&root, Path::new("link"), &Shown::Diff).is_err());
         }
         // A deleted file named through a symlinked root (macOS's /var is /private/var) or with ./ in it.
         let real = root.canonicalize().unwrap();
@@ -315,6 +329,37 @@ mod tests {
             assert_eq!(view.sheet.as_ref().unwrap().as_ref().unwrap().rows.len(), 600);
             assert_eq!(view.scroll.0.borrow().base_handle.offset(), place);
         });
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_run_reads_its_own_logs_and_evidence_and_nothing_else_of_gits_folder() {
+        let root = std::env::temp_dir().join(format!("mallee-run-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(std::process::Command::new("git").arg("-C").arg(&root).args(["init", "-q"]).status().unwrap().success());
+        let own = root.join(".git/mallee/factory/0a1b2c3d");
+        let other = root.join(".git/mallee/factory/ffffffff/logs");
+        for dir in [own.join("logs"), own.join("evidence/plan-1"), other.clone()] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let (log, seen) = (own.join("logs/suite.log"), own.join("evidence/plan-1/proof.txt"));
+        for file in [log.clone(), seen.clone(), own.join("run.json"), other.join("suite.log")] {
+            std::fs::write(file, "one\ntwo\n").unwrap();
+        }
+        let run = Shown::Run("0a1b2c3d".into());
+        let read = |path: &Path, shown: &Shown| Sheet::read(&root, path, shown).map(|s| (s.path, s.rows.len()));
+        assert_eq!(read(&log, &run), Ok(("logs/suite.log".into(), 2)));
+        assert_eq!(read(&seen, &run), Ok(("evidence/plan-1/proof.txt".into(), 2)));
+        assert!(read(&log, &Shown::File).is_err(), "only on the run's own page");
+        #[cfg(unix)]
+        for (to, link) in [(root.join(".git/config"), "config"), (Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"), "out")] {
+            std::os::unix::fs::symlink(to, own.join("evidence").join(link)).unwrap();
+            assert!(read(&own.join("evidence").join(link), &run).is_err(), "a link out of it");
+        }
+        for path in [own.join("run.json"), own.join("logs/../run.json"), other.join("suite.log"), root.join(".git/config"), own.join("logs")] {
+            assert!(read(&path, &run).is_err(), "{path:?}");
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 }

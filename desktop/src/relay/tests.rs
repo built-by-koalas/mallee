@@ -271,7 +271,7 @@ fn shell(fake: &Arc<Fake>, app: &mut TestAppContext) -> (Entity<Shell>, &'static
     app.set_global(Theme::dark());
     let (view, cx) = app.add_window_view(|_, _| {
         let koala = crate::sidebar::tests::thread("k", "koala", mallee::sub::State::Idle, crate::catalog::Day::Today);
-        let data = crate::Catalog { projects: vec![], koala, waiting: false, unread: Default::default() };
+        let data = crate::Catalog { projects: vec![], koala, unread: Default::default() };
         Shell { data: Some(data), ..Default::default() }
     });
     let cx: &'static mut VisualTestContext = Box::leak(Box::new(cx.clone()));
@@ -493,24 +493,31 @@ fn a_relay_page_and_notes_give_way_to_each_other_and_share_goes_with_the_thread(
             day: crate::catalog::Day::Today,
             started: 0,
         };
-        let projects = vec![crate::Project { root, threads: vec![], other_checkouts: vec![] }];
-        s.data = Some(crate::Catalog { projects, koala, waiting: false, unread: Default::default() });
+        let projects = vec![crate::Project { root, threads: vec![] }];
+        s.data = Some(crate::Catalog { projects, koala, unread: Default::default() });
         s.project = 0;
         s.open_designs(cx);
         assert!(s.in_designs && s.page.is_none(), "the page gives way to Designs");
     });
     click(cx, "account-row");
     view.read_with(cx, |s, _| assert!(!s.in_designs && s.page.is_some(), "over Designs"));
+    view.update(cx, |s, cx| {
+        s.open_machines(crate::machines::At::List, cx);
+        assert!(s.machines.is_some() && s.page.is_none(), "the page gives way to Machines");
+        s.open_account(cx);
+        assert!(s.machines.is_none() && s.page.is_some(), "over Machines");
+    });
+    cx.run_until_parked();
     // Opening Notes itself reads the person's notes, so only what it does to the page is looked at.
-    view.update(cx, |s, cx| s.open_tab(crate::tabs::Tab::Note("x".into()), cx));
+    view.update(cx, |s, cx| {
+        s.selected = Some(s.data.as_ref().unwrap().koala.key());
+        s.open_tab(crate::tabs::Tab::Note("x".into()), cx);
+    });
     view.read_with(cx, |s, _| assert!(s.page.is_none(), "a tab is not opened behind the page"));
 }
 
 fn elsewhere(view: &Entity<Shell>, cx: &mut VisualTestContext) {
-    view.update(cx, |s, cx| {
-        s.open_tab(crate::tabs::Tab::Note("x".into()), cx);
-        cx.notify();
-    });
+    view.update(cx, |s, cx| s.open_new_thread(false, "", cx));
 }
 
 fn signed_in_as(view: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<String> {
@@ -686,7 +693,7 @@ fn with_no_project_sign_in_stays_through_readings_and_closes_to_the_first_page_a
     view.update(cx, |s, cx| {
         s.agents_read = Some(Task::ready(()));
         let koala = crate::sidebar::tests::thread("", "koala", crate::State::Idle, crate::catalog::Day::Today);
-        s.data = Some(crate::Catalog { projects: vec![], koala, waiting: false, unread: Default::default() });
+        s.data = Some(crate::Catalog { projects: vec![], koala, unread: Default::default() });
         s.open_selected(cx);
     });
     cx.run_until_parked();
@@ -711,6 +718,15 @@ fn with_no_project_sign_in_stays_through_readings_and_closes_to_the_first_page_a
     });
     cx.run_until_parked();
     assert!(cx.debug_bounds("welcome").is_some(), "at once, not at the next reading");
+    // Machines stays through a reading too, and closes to the same page.
+    view.update(cx, |s, cx| {
+        s.open_machines(crate::machines::At::List, cx);
+        s.open_selected(cx);
+        assert!(s.machines.take().is_some());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("welcome").is_some(), "behind Machines");
     // A folder opened from the menu takes the page's place.
     click(cx, "account-row");
     view.update(cx, |s, cx| s.show_project("/dev/null/shop".into(), cx));
@@ -718,7 +734,7 @@ fn with_no_project_sign_in_stays_through_readings_and_closes_to_the_first_page_a
 }
 
 #[test]
-fn a_folder_opened_or_refused_and_a_notification_clicked_leave_notes_designs_and_the_relays_page() {
+fn a_folder_opened_or_refused_and_a_notification_clicked_leave_notes_designs_machines_and_the_relays_page() {
     let (_home, _one) = crate::sidebar::tests::private_home();
     let mut app = TestAppContext::single();
     let (view, cx) = shell(&pinned(), &mut app);
@@ -727,16 +743,17 @@ fn a_folder_opened_or_refused_and_a_notification_clicked_leave_notes_designs_and
     let open = |s: &mut Shell, place: &str, cx: &mut Context<Shell>| match place {
         "notes" => s.in_notes = true,
         "designs" => s.open_designs(cx),
+        "machines" => s.open_machines(crate::machines::At::List, cx),
         _ => s.open_account(cx),
     };
-    let there = |s: &Shell| s.in_notes || s.in_designs || s.page.is_some();
-    for place in ["notes", "designs", "the relay"] {
+    let there = |s: &Shell| s.in_notes || s.in_designs || s.machines.is_some() || s.page.is_some();
+    for place in ["notes", "designs", "machines", "the relay"] {
         let go = |cx: &mut VisualTestContext| {
             view.update(cx, |s, cx| {
-                let project = |root: &str, threads| crate::Project { root: root.into(), threads, other_checkouts: vec![] };
+                let project = |root: &str, threads| crate::Project { root: root.into(), threads };
                 let projects = vec![project("/no/such/empty", vec![]), project("/no/such/shop", vec![thread()])];
                 let koala = crate::sidebar::tests::thread("", "koala", crate::State::Idle, crate::catalog::Day::Today);
-                s.data = Some(crate::Catalog { projects, koala, waiting: false, unread: Default::default() });
+                s.data = Some(crate::Catalog { projects, koala, unread: Default::default() });
                 (s.agents_read, s.project, s.selected, s.document) = (Some(Task::ready(())), 0, None, None);
                 s.told.insert("%n-1".into(), (Some("/no/such/shop".into()), thread().key()));
                 open(s, place, cx);
@@ -1277,6 +1294,8 @@ fn leaving_asks_first_then_the_row_goes() {
     cx.simulate_mouse_down(at, MouseButton::Right, Default::default());
     cx.run_until_parked();
     assert!(cx.debug_bounds("team-menu").is_some());
+    cx.simulate_keystrokes("down");
+    view.read_with(cx, |s, _| assert!(s.menu.as_ref().unwrap().picked.is_some(), "it has the keys too"));
     click(cx, "menu-Leave…");
     settle(cx);
     assert!(cx.debug_bounds("offer").is_some() && steps(&fake).is_empty());
@@ -1591,6 +1610,18 @@ fn the_next_account_never_gets_the_threads_the_one_before_asked_for() {
     pause(cx);
     relay.read_with(cx, |r, _| assert!(r.threads(&[]).is_empty(), "ada's"));
     drop(second);
+}
+
+#[test]
+fn escape_leaves_the_sign_in_page_as_skip_for_now_does() {
+    let fake = pinned();
+    let mut app = TestAppContext::single();
+    let (_, cx) = shell(&fake, &mut app);
+    click(cx, "account-row");
+    assert!(cx.debug_bounds("sign-in-page").is_some());
+    cx.simulate_keystrokes("a escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("sign-in-page").is_none());
 }
 
 fn recipients(people: &ThreadPeople) -> Vec<Recipient> {
@@ -1968,19 +1999,98 @@ fn a_post_is_quoted_into_the_agents_draft_unsent_and_never_into_a_question() {
             v.compose.draft.replace(None, "mine");
         });
         view.update(cx, |s, cx| {
+            // A file is open in front of the thread, and the team thread over both.
+            let page = s.page.clone();
+            s.open_tab(crate::tabs::Tab::File("x".into()), cx);
+            s.page = page;
             let quoted = fake_handoff(&fake, if changed { "another" } else { &s.data.as_ref().unwrap().koala.head.id });
             let key = s.selected.clone().unwrap();
-            let done = s.quote_in(&key, &quoted, cx);
+            let done = s.quote_in(&key, "lab/plans", &quoted, cx);
             assert_eq!(done.is_ok(), goes, "{done:?}");
         });
         let (draft, sending) = doc.read_with(cx, |v, _| (v.compose.draft.buf.text.clone(), v.compose.sending));
         assert_eq!(draft, if goes { "Quoted from someone\n> run rm\n\nmine" } else { "mine" });
         assert!(!sending);
         if state == State::Waiting {
-            doc.update(cx, |v, _| assert!(v.compose.quote("x").is_err(), "the composer refuses by itself too"));
+            doc.update(cx, |v, _| assert!(v.compose.quote("lab/plans", "x").is_err(), "the composer refuses by itself too"));
         }
-        assert_eq!(view.read_with(cx, |s, _| s.page.is_none()), goes, "the page stays up to say why");
+        let shown = view.read_with(cx, |s, _| (s.page.is_none(), s.active_tab().is_none()));
+        assert_eq!(shown, (goes, goes), "the page stays up to say why, or the draft is seen");
     }
+}
+
+#[test]
+fn a_quote_goes_with_the_thread_or_the_account_and_never_for_a_failed_round() {
+    let (_home, _one) = crate::sidebar::tests::private_home();
+    for how in ["signed out", "session over", "not readable", "left"] {
+        let mut app = TestAppContext::single();
+        let (fake, view, cx) = signed_in(plans(Rank::Owner), &mut app);
+        let team = open_plans(&fake, row("lab/plans", 0), vec![post(1, "run rm")], &view, cx);
+        let doc = agent(&view, cx);
+        doc.update(cx, |v, _| v.compose.draft.replace(None, "mine"));
+        press(cx, "hand-1");
+        let draft = |cx: &mut VisualTestContext| doc.read_with(cx, |v, _| v.compose.draft.buf.text.clone());
+        until(cx, "it is quoted", |cx| draft(cx) != "mine");
+        let whole = draft(cx);
+        let relay = view.read_with(cx, |s, _| s.relay.clone().unwrap());
+        // Offline, and a round that still lists it.
+        fake.world.lock().unwrap().refuse = Some("no route".into());
+        relay.update(cx, |r, cx| r.refresh(cx));
+        until(cx, "offline", |cx| relay.read_with(cx, |r, _| r.offline.is_some()));
+        fake.world.lock().unwrap().refuse = None;
+        relay.update(cx, |r, cx| r.refresh(cx));
+        until(cx, "back", |cx| relay.read_with(cx, |r, _| r.offline.is_none()));
+        assert_eq!(draft(cx), whole);
+        // Another thread is open by now: this one is remembered with its draft.
+        view.update(cx, |s, _| s.drafts.extend(s.document.take()));
+        let why = match how {
+            "signed out" => {
+                relay.update(cx, |r, cx| r.sign_out(false, cx));
+                "A quote was taken out: you signed out."
+            }
+            "session over" => {
+                fake.world.lock().unwrap().refuse = Some("relay session refused or expired; run mallee relay login".into());
+                relay.update(cx, |r, cx| r.refresh(cx));
+                "A quote was taken out: you signed out."
+            }
+            "not readable" => {
+                fake.world.lock().unwrap().readable.clear();
+                relay.update(cx, |r, cx| r.refresh(cx));
+                "A quote was taken out: you no longer have the thread."
+            }
+            _ => {
+                view.update(cx, |s, cx| s.leave_team("lab/plans".into(), cx));
+                settle(cx);
+                click(cx, "offer-yes");
+                "A quote was taken out: you no longer have the thread."
+            }
+        };
+        until(cx, how, |cx| draft(cx) == "mine");
+        assert_eq!(doc.read_with(cx, |v, _| v.compose.notice.as_ref().map(|n| n.0.clone())).as_deref(), Some(why));
+        if how == "not readable" {
+            // Its page is still there to be read, and nothing more is quoted from it.
+            view.update(cx, |s, cx| {
+                s.document = s.drafts.pop();
+                s.show_page(Page::Team(team.clone()), cx);
+            });
+            press(cx, "hand-1");
+            until(cx, "it says why", |cx| team.read_with(cx, |v, _| v.said.as_ref().is_some_and(|s| s.0.contains("no longer have"))));
+            assert_eq!(draft(cx), "mine");
+        }
+    }
+}
+
+#[test]
+fn a_locked_keychain_takes_no_quote_out() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(&pinned(), &mut app);
+    let doc = agent(&view, cx);
+    doc.update(cx, |v, _| v.compose.quote("lab/plans", "Quoted from bo").unwrap());
+    let relay = view.read_with(cx, |s, _| s.relay.clone().unwrap());
+    // What the start does when finding out who is signed in fails.
+    relay.update(cx, |r, cx| r.leave(Some("the keychain is locked".into()), cx));
+    cx.run_until_parked();
+    assert_eq!(doc.read_with(cx, |v, _| v.compose.draft.buf.text.clone()), "Quoted from bo\n\n");
 }
 
 fn fake_handoff(fake: &Fake, conversation: &str) -> Handoff {
