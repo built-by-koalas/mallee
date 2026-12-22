@@ -64,8 +64,9 @@ pub trait Page {
     fn click(&mut self, _app: &mut App, _n: u32) -> Did { Did::Kept }
     fn scroll(&mut self, _app: &mut App, _down: bool) {}
     fn paste(&mut self, app: &mut App, _text: &str) { app.session.note = "Nothing here takes a paste".into(); }
-    /// Once a turn of the screen's loop: what its own threads have read since. Whether to draw again.
-    fn tick(&mut self, _app: &mut App) -> bool { false }
+    /// Once a turn of the screen's loop while it is shown: what its own threads have read since. Whether to draw
+    /// again, and where it leads now. That is followed only while the page has the keys, so it says it again each time.
+    fn tick(&mut self, _app: &mut App) -> (bool, Did) { (false, Did::Kept) }
     /// Words here that are not yet kept anywhere: mallee does not end by itself meanwhile.
     fn unsaved(&self) -> bool { false }
     /// Before it goes: its words are kept (drafts::keep), so that they are there again. false, with a note that
@@ -203,8 +204,10 @@ impl App {
 
     pub(super) fn page_tick(&mut self) {
         let dirty = self.session.dirty;
-        let again = self.with_page(|page, app| page.tick(app)).unwrap_or(false);
+        let (again, did) = self.with_page(|page, app| page.tick(app)).unwrap_or((false, Did::Kept));
         self.session.dirty = dirty || again;
+        // (not from under someone who types in ⌃K, the sidebar or the one on the right)
+        if self.overlay == crate::Overlay::None && self.left_at.is_none() && (self.right.is_none() || self.on_agent) { self.did(Some(did)); }
     }
 }
 
@@ -221,7 +224,7 @@ mod tests {
 
     /// A page with a field, which keeps its words unless told it can't.
     #[derive(Default)]
-    struct Field { words: String, stuck: bool, said: std::rc::Rc<std::cell::RefCell<Vec<String>>> }
+    struct Field { words: String, stuck: bool, done: bool, said: std::rc::Rc<std::cell::RefCell<Vec<String>>> }
 
     impl Page for Field {
         fn draw(&mut self, app: &App, _frame: &mut Frame, area: Rect) { crate::view::hit(app, area.x, area.y, area.width, 1, Hit::Page(7)); }
@@ -229,7 +232,7 @@ mod tests {
             match key.code {
                 KeyCode::Char('q') if self.words.is_empty() => Did::Closed,
                 KeyCode::F(2) => Did::Open(Kind::Machines),
-                KeyCode::F(3) => Did::Review { checkout: std::env::temp_dir(), slug: "a-review".into() }
+                KeyCode::F(3) => Did::Review { checkout: std::env::temp_dir(), slug: "a-review".into() },
                 KeyCode::Char(c) if key.modifiers.is_empty() => { self.words.push(c); Did::Kept }
                 _ => Did::Passed,
             }
@@ -237,6 +240,7 @@ mod tests {
         fn click(&mut self, _app: &mut App, n: u32) -> Did { self.said.borrow_mut().push(format!("click {n}")); Did::Kept }
         fn paste(&mut self, _app: &mut App, text: &str) { self.words.push_str(text); }
         fn unsaved(&self) -> bool { !self.words.is_empty() }
+        fn tick(&mut self, _app: &mut App) -> (bool, Did) { (false, if self.done { Did::Closed } else { Did::Kept }) }
         fn leave(&mut self, app: &mut App) -> bool {
             if self.stuck { app.session.note = "no room on the disk".into(); return false; }
             self.said.borrow_mut().push(format!("kept {}", self.words));
@@ -294,6 +298,20 @@ mod tests {
                     assert_eq!(review, Some("a-review"), "the name goes with the switch, and with it when it is called off");
                 }
             }
+        });
+    }
+
+    #[test]
+    fn a_page_leads_on_by_itself_only_while_it_has_the_keys() {
+        crate::plan_comments::alone("pages::tests::a_page_leads_on_by_itself_only_while_it_has_the_keys", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            app.page = Some((Kind::Designs, Box::new(Field { done: true, ..Default::default() })));
+            app.open_palette();
+            app.page_tick();
+            assert!(app.page.is_some() && app.overlay == crate::Overlay::Palette, "not while you search");
+            app.overlay = crate::Overlay::None;
+            app.page_tick();
+            assert!(app.page.is_none());
         });
     }
 
