@@ -4,7 +4,7 @@
 use crate::{
     Shell, Theme,
     catalog::{State, Thread, ThreadKey},
-    compose::{sight::visible, stage::Stage},
+    compose::stage::Stage,
     icons::{agent_icon, state_glyph},
 };
 use gpui::{
@@ -12,6 +12,7 @@ use gpui::{
     div, prelude::*, px,
 };
 use mallee::{
+    asks::visible,
     mux::Pane,
     sub::{self, Question},
 };

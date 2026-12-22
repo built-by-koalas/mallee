@@ -67,27 +67,6 @@ impl Sight {
     }
 }
 
-/// `text` with each character that shows as nothing, or turns the text around it, as its code: a command must
-/// not look like another one. Only for the screen: what is compared and answered stays as it came.
-// ponytail: `mallee_driver::asks::visible` takes its place once the approval fix that brings it is merged here
-pub(crate) fn visible(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        let hidden = (c.is_control() && !matches!(c, '\n' | '\t'))
-            || matches!(c,
-                '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
-                | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
-                | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0e}' | '\u{feff}' | '\u{ffa0}'
-                | '\u{fff0}'..='\u{fffb}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}');
-        if hidden {
-            out.extend(c.escape_unicode());
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -118,13 +97,5 @@ mod tests {
         let sight = Sight::default();
         sight.drawn(at(400., 50.), view, now);
         assert!(!sight.whole());
-    }
-
-    #[test]
-    fn what_hides_or_turns_text_shows_as_its_code() {
-        assert_eq!(visible("rm \u{202e}gpj.exe\u{2069}"), "rm \\u{202e}gpj.exe\\u{2069}");
-        assert_eq!(visible("l\u{200b}s\u{feff}\r\u{1b}[8m\u{e0041}"), "l\\u{200b}s\\u{feff}\\u{d}\\u{1b}[8m\\u{e0041}");
-        let plain = "$ echo `done` \u{2192} e\u{301} 日本 ⚠\u{fe0f}\n\tnext";
-        assert_eq!(visible(plain), plain);
     }
 }
