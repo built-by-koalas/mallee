@@ -698,17 +698,23 @@ fn avatar() -> Option<image::RgbaImage> {
     Some(img)
 }
 
-/// Icons ship with the binary, including on clean installations.
+/// Icons ship with the binary, including on clean installations. Each gets a clear edge, a pixel or two on
+/// screen: a tile drawn to its cells' very ends touches the state mark beside it and the logo under it.
 fn logo(agent: &str) -> Option<image::RgbaImage> {
-    image::load_from_memory(mallee::icons::of(agent).png?).ok().map(|i| i.to_rgba8())
+    let icon = image::load_from_memory(mallee::icons::of(agent).png?).ok()?.to_rgba8();
+    let edge = icon.width() / 10;
+    let mut img = image::RgbaImage::new(icon.width() + 2 * edge, icon.height() + 2 * edge);
+    image::imageops::replace(&mut img, &icon, edge.into(), edge.into());
+    Some(img)
 }
 
 #[test]
 fn all_agent_icons_ship_with_the_terminal() {
     for name in crate::mux::AGENTS {
         let img = logo(name).unwrap();
-        assert_eq!(img.dimensions(), (64, 64));
+        assert_eq!(img.dimensions(), (76, 76));
         assert!(img.pixels().any(|pixel| pixel[3] != 0));
+        assert!(img.enumerate_pixels().all(|(x, y, pixel)| (6..70).contains(&x) && (6..70).contains(&y) || pixel[3] == 0), "{name} touches what is beside it");
     }
 }
 
@@ -3367,7 +3373,7 @@ mod tests {
     #[test]
     fn mallee_badge_has_a_transparent_ground_and_leaves_on_stems() {
         let img = logo("mallee").unwrap();
-        assert_eq!(img.dimensions(), (64, 64));
+        assert_eq!(img.dimensions(), (76, 76));
         assert_eq!(img.get_pixel(0, 0)[3], 0);
         assert!(img.rows().take(25).flatten().any(|p| p[3] > 0 && p[1] > p[0]));
         assert!(img.rows().skip(48).flatten().any(|p| p[3] > 0 && p[0] > p[1]));

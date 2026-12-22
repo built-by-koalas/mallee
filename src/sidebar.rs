@@ -786,6 +786,10 @@ impl Row {
             }
             _ => {}
         }
+        // Ghostty stretches a sign over a plain space after it, up to the name; not over a no-break one
+        if matches!(self.item, Item::Koala | Item::Search | Item::Inbox | Item::Notes | Item::Designs | Item::Machines) {
+            at(grid::ICON + 1, Span::raw("\u{a0}"));
+        }
         let style = if self.selected || self.unread { HOME_TEXT.bold() }
             else if group || matches!(self.item, Item::New | Item::Checkout(_) | Item::Archived) { dim }
             else if matches!(self.item, Item::Project(_)) { HOME_TEXT.bold() }
