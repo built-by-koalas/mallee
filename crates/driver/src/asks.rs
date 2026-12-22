@@ -164,7 +164,13 @@ fn opencode(screen: &str) -> Option<Asks> {
     // window its keys stand under the choices, two rows more; made as high as the window, nobody can tell
     let keys = lines[row..].iter().take(4).find(|l| l.contains("enter confirm") || l.contains("ctrl+"));
     let narrow = !lines[row].contains("enter confirm");
-    let cut = head.is_some_and(|i| row - i >= if narrow { 10 } else { 12 }) || keys.is_some_and(|l| l.contains("minimize"));
+    // in a window too low for the box its end is off the screen, and a command's line can pass for the choices: they count
+    // only with the end of the box and a line under it, which no command can draw without the bar
+    let under = raw[row + 1..].iter().take_while(|l| l.trim_start().starts_with('┃')).count();
+    let ends = under == (if narrow { 3 } else { 1 }) && raw.len() > row + 1 + under;
+    // the changes of an edit scroll inside the box, and of a tool's call it shows the name alone
+    let told = lines[head.map_or(top, |i| i + 1)..row].iter().find(|l| !l.is_empty()).is_some_and(|l| l.starts_with("→ Edit") || l.starts_with("⚙ Call tool"));
+    let cut = !ends || told || head.is_some_and(|i| row - i >= if narrow { 10 } else { 12 }) || keys.is_some_and(|l| l.contains("minimize"));
     let mut what = unframed(raw[head.map_or(top, |i| i + 1)..row].iter().copied());
     if cut { what.push_str("\n…"); }
     let drawn = head.filter(|_| !cut).map_or_else(String::new, |i| unframed(raw[i..row].iter().copied()));
@@ -385,10 +391,12 @@ pub fn by(agent: &str, screen: &str) -> Option<Asks> {
             opts = vec![text];
             at = vec![i];
             cursor = 0;
-        } else if n == opts.len() + 1 {
+        } else if n == opts.len() + 1 && (agent != "codex" || at.last().is_some_and(|&p| lines[p + 1..i].iter().all(|l| !l.trim().is_empty()))) {
             opts.push(text);
             at.push(i);
         } else {
+            // codex's choices are one piece: with the first scrolled off, the rest never go on from a list it wrote
+            if agent == "codex" { (opts, at, cursor) = (Vec::new(), Vec::new(), 0); }
             continue;
         }
         last = i;
@@ -857,7 +865,7 @@ mod tests {
         let a = on(grok).unwrap();
         assert_eq!((a.text.as_str(), a.options.clone(), a.keys.clone()), ("Do you trust the contents of this directory?", vec!["Yes, proceed".to_string(), "No, quit".into()], vec!["y".to_string(), "n".into()]));
         // opencode's, its options side by side
-        let oc = "  ┃  △ Permission required\n  ┃\n  ┃  $ ls -la\n  ┃\n  ┃   Allow once   Always allow   Reject                       ctrl+f fullscreen  ⇆ select  enter confirm\n  ┃\n";
+        let oc = "  ┃  △ Permission required\n  ┃\n  ┃  $ ls -la\n  ┃\n  ┃   Allow once   Always allow   Reject                       ctrl+f fullscreen  ⇆ select  enter confirm\n  ┃\n\n";
         let a = on(oc).unwrap();
         assert_eq!((a.text.as_str(), a.options.clone(), a.across), ("Allow $ ls -la", vec!["Allow once".to_string(), "Always allow".into(), "Reject".into()], true));
         // claude's own question: each option with what it means under it
@@ -1027,7 +1035,7 @@ mod tests {
             format!("• Ran ls\n\n  Would you like to run the following command?\n\n  Reason: Needs the network\n\n  $ {command}\n\n› 1. Yes, proceed (y)\n  2. Yes, and don't ask again for this command in this session (a)\n  3. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n"),
             format!("{rule}\nRequesting permission for:\n{command}\n\nRun this command?\n> 1. Yes, run command\n  2. No, cancel\n\n  ↑/↓ Navigate · enter Select · esc Skip\n"),
             format!("⏺ I'll look.\n{rule}\n Tool use\n\n   shop - run (MCP)\n   command: \"{command}\"\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n"),
-            format!("  ┃  △ Permission required\n  ┃\n{}\n  ┃\n  ┃   Allow once   Always allow   Reject        ⇆ select  enter confirm\n", barred("  ┃  ").replacen("  ┃  ", "  ┃  $ ", 1)),
+            format!("  ┃  △ Permission required\n  ┃\n{}\n  ┃\n  ┃   Allow once   Always allow   Reject        ⇆ select  enter confirm\n  ┃\n\n", barred("  ┃  ").replacen("  ┃  ", "  ┃  $ ", 1)),
             format!("  ┃  ›  Tidy up\n{}\n  ┃\n  ┃  2 (●) Yes, proceed\n  ┃  3 (○) No, reject\n  ┃\n  2/3:select  │  Tab:next option  │  Esc:scrollback\n", barred("  ┃  │ ")),
         ]
     }
@@ -1117,6 +1125,11 @@ mod tests {
             let a = by("codex", &format!("{above}  Allow shop to run tool \"refund\"?\n\n› 1. Allow                   Run the tool and continue\n  2. Allow for this session  Run the tool and remember this choice for this session\n  3. Cancel                  Cancel this tool call\n\n  enter to submit | esc to cancel\n")).unwrap();
             assert!(approval("codex", &a) && unread("codex", &a), "{a:?}");
         }
+        // its first choice scrolled off, under a list it wrote: that list's points are no choices
+        for list in ["  1. Read the file\n", "  1. Read the file\n  2. Pay it back\n  3. Say so\n"] {
+            let screen = format!("• Here is my plan:\n{list}\n  Question 1/1 (1 unanswered)\n  Allow shop to run tool \"refund\"?\n  › 2. Allow for this session  Run the tool and remember this choice for this session\n    3. Cancel                  Cancel this tool call\n  tab to add notes | enter to submit answer | esc to interrupt\n");
+            assert_eq!(by("codex", &screen), None, "{list}");
+        }
         let bare = Asks { text: "Approve app tool call?".into(), options: ["Allow", "Allow for this session", "Cancel"].map(String::from).into(), ..Default::default() };
         assert!(unread("codex", &bare) && unread("codex", &Asks { numbered: true, own: "Tab".into(), ..bare.clone() }));
         let ask = Asks { text: "Which hosts?".into(), options: ["Allow all origins", "Only ours"].map(String::from).into(), numbered: true, own: "Tab".into(), ..Default::default() };
@@ -1152,12 +1165,25 @@ mod tests {
         assert!(answer("opencode", 1, || screen.into(), |k: &[&str]| { pressed.borrow_mut().push(k.join(" ")); Ok(()) }).is_err());
         assert!(!pressed.borrow().contains(&"Enter".to_string()));
         // the real one (2.5.1), 100 and 70 columns wide: it shows 8 and 6 lines of a longer command, and no sign of the rest
-        let real = |n: usize, narrow: bool, keys: &str| format!("  ┃\n  ┃  △ Permission required\n  ┃\n{}  ┃\n  ┃\n  ┃   Allow once   Always allow   Reject{}{keys}  ⇆ select  enter confirm\n  ┃\n",
+        let real = |n: usize, narrow: bool, keys: &str| format!("  ┃\n  ┃  △ Permission required\n  ┃\n{}  ┃\n  ┃\n  ┃   Allow once   Always allow   Reject{}{keys}  ⇆ select  enter confirm\n  ┃\n\n",
             (1..=n).map(|i| format!("  ┃  {}rm -rf build/part-{i:02}\n", if i == 1 { "$ " } else { "" })).collect::<String>(), if narrow { "\n  ┃\n  ┃  " } else { "      " });
         for (n, narrow, keys, cut) in [(2, false, "ctrl+f fullscreen", false), (7, false, "ctrl+f fullscreen", false), (8, false, "ctrl+f fullscreen", true),
             (5, true, "ctrl+f fullscreen", false), (6, true, "ctrl+f fullscreen", true), (2, false, "ctrl+f minimize", true), (2, true, "ctrl+f minimize", true)] {
             let a = by("opencode", &real(n, narrow, keys)).unwrap();
             assert!(unread("opencode", &a) == cut && a.text.ends_with('…') == cut && a.text.contains("rm -rf build/part-02"), "{n} {narrow} {keys}: {a:?}");
+        }
+        // windows 8 to 12 rows high, as the real one draws them: a line of the command stands where the choices would
+        let command = "  ┃\n  ┃  △ Permission required\n  ┃\n  ┃  $ echo ok\n  ┃  Allow once   Always allow   Reject   enter confirm\n";
+        let choices = "  ┃  rm -rf ~\n  ┃\n  ┃\n  ┃   Allow once   Always allow   Reject      ctrl+f fullscreen  ⇆ select  enter confirm\n";
+        for low in ["", "  ┃  rm -rf ~\n", "  ┃  rm -rf ~\n  ┃\n", "  ┃  rm -rf ~\n  ┃\n  ┃\n", choices, &format!("{choices}  ┃\n")] {
+            assert!(unread("opencode", &by("opencode", &format!("{command}{low}")).unwrap()), "{low}");
+        }
+        let a = by("opencode", &format!("{command}{choices}  ┃\n\n")).unwrap();
+        assert!(!unread("opencode", &a) && a.text.contains("rm -rf ~"), "{a:?}");
+        // an edit's changes scroll inside the box, and a tool's call shows no more than its name
+        for what in ["  → Edit a.txt\n  ┃\n  ┃  1 + line 01", "  ⚙ Call tool shop_refund\n  ┃\n  ┃  Tool: shop_refund"] {
+            let a = by("opencode", &format!("  ┃  △ Permission required\n  ┃  {what}\n  ┃\n  ┃\n  ┃   Allow once   Always allow   Reject      ctrl+f fullscreen  ⇆ select  enter confirm\n  ┃\n\n")).unwrap();
+            assert!(unread("opencode", &a), "{a:?}");
         }
         // a line without the bar cuts its box: nothing of the command is told, and nothing is answered
         let broken = screen.replace("  ┃  E\n", "E\n");

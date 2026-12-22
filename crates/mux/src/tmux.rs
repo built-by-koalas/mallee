@@ -920,6 +920,20 @@ pub fn let_go() {
     if let Ok(mut kept) = ASKED.try_lock() { drop(kept.take()); }
 }
 
+/// Whether the kept client is let go of, and none opened again until `keep(true)`: for a program that something
+/// else may end at any moment from here.
+pub fn keep(may: bool) -> bool {
+    NONE_KEPT.store(!may, std::sync::atomic::Ordering::SeqCst);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    while !may {
+        if let Ok(mut kept) = ASKED.try_lock() { drop(kept.take()); break; }
+        if std::time::Instant::now() > until { return false; }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    true
+}
+static NONE_KEPT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// `args` asked through the kept control client: None where it cannot be (another machine, a line
 /// break, no server yet: a control client would start one), so the caller starts tmux instead.
 fn through_control(args: &[&str]) -> Option<Result<String, String>> {
@@ -938,6 +952,7 @@ fn through_control(args: &[&str]) -> Option<Result<String, String>> {
     }
     let mut kept = ASKED.lock().unwrap_or_else(|e| e.into_inner());
     if kept.is_none() {
+        if NONE_KEPT.load(std::sync::atomic::Ordering::SeqCst) { return None; }
         // no server: said as tmux would, without starting it to say so
         let socket = socket();
         if std::os::unix::net::UnixStream::connect(&socket).is_err_and(|e| matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused)) {
@@ -968,13 +983,26 @@ fn quoted(a: &str) -> String {
 }
 
 /// The session a control client attaches to, so that no one's session reads as watched while a pane is.
-const WATCH: &str = "_watch";
+pub const WATCH: &str = "mallee-watch";
+/// On that session: its own id. So one of a person's with that name is not taken for it, nor one that only inherits
+/// the mark (`set -g`).
+const WATCH_MARK: &str = "@mallee_watch";
+
+/// The id of mallee's own watch session, by its mark: none where there is none, or the name is someone else's.
+fn watch() -> Option<String> {
+    let to = format!("={WATCH}:");
+    // started, not asked through the kept client: it is opened while that is held. (show-options tells a session's own)
+    let said = spawned(&["show-options", "-qv", "-t", &to, WATCH_MARK, ";", "display-message", "-p", "-t", &to, "#{session_id}"]).ok()?;
+    let (mark, id) = said.trim().split_once('\n')?;
+    (mark == id && id.starts_with('$')).then(|| id.to_string())
+}
 
 /// Runs a control client so that it leaves tmux however its mallee ends: an exit, a panic, a signal, kill -9. The
-/// end of mallee's pipe becomes a detach, or the end of the watch session with its last client, and what tmux says
-/// after it is read to its end. The space ends a line mallee was cut off in; an empty line would itself detach.
+/// end of mallee's pipe becomes a detach, or the end of the watch session (found by its mark in the same step) with its
+/// last client, and what tmux says after it is read to its end. The space ends a line mallee was cut off in; an empty
+/// line would itself detach.
 /// The shell that waits holds neither of mallee's pipes, so mallee sees the end when tmux drops the client itself.
-const DETACHES: &str = r##"exec 3<&0; { cat <&3; echo ' '; echo 'if -F "#{==:#{session_attached},1}" kill-session detach-client'; } | "$@" 3<&- | { exec 3<&-; trap "" PIPE; cat; cat >/dev/null; } & exec </dev/null >/dev/null 3<&-; wait"##;
+const DETACHES: &str = r##"exec 3<&0; { cat <&3; echo ' '; echo 'if -F "#{&&:#{==:#{session_attached},1},#{==:#{@mallee_watch},#{session_id}}}" kill-session detach-client'; } | "$@" 3<&- | { exec 3<&-; trap "" PIPE; cat; cat >/dev/null; } & exec </dev/null >/dev/null 3<&-; wait"##;
 
 /// `client` run by DETACHES, both where programs run now: a connection that drops ends its input there too.
 fn leaving(client: &Command) -> Command {
@@ -997,11 +1025,12 @@ pub struct Control {
 impl Control {
     pub fn open() -> Option<Control> {
         use std::io::BufRead;
-        // started, not asked through the kept client: it is opened while that is held
-        if spawned(&["has-session", "-t", &format!("={WATCH}")]).is_err() {
-            spawned(&["new-session", "-d", "-s", WATCH, "-x", "20", "-y", "5", "cat"]).ok()?;
-        }
-        let to = format!("={WATCH}");
+        let to = watch().or_else(|| {
+            // refused where the name is taken, and then nothing is marked. (Another mallee may have made it just now)
+            let _ = spawned(&["new-session", "-d", "-s", WATCH, "-x", "20", "-y", "5", "cat", ";",
+                "set-option", "-F", "-t", &format!("={WATCH}:"), WATCH_MARK, "#{session_id}"]);
+            watch()
+        })?;
         let mut run = leaving(tmux().args(["-C", "attach", "-t", &to, "-f", "no-output,ignore-size"]));
         // a group of its own: a Ctrl-C at mallee's terminal ends mallee, not the client under it
         std::os::unix::process::CommandExt::process_group(&mut run, 0);
