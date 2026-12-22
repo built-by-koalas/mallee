@@ -1,6 +1,6 @@
 //! Codex can attach a note to any option. Its number submits immediately, so
 //! a note must move the cursor first, then open and verify the separate editor.
-use super::{Asks, Reply, changes, on, same};
+use super::{Asks, Reply, changes, same};
 use crate::mux;
 use std::{thread, time::Duration};
 
