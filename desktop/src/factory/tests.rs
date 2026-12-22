@@ -761,12 +761,11 @@ fn a_plan_is_approved_with_its_words_on_the_page() {
     assert_eq!(words(&view, cx), Some(Ok("## Scope\n\nSaves each draft.\n\n- A keeps its own".into())));
     let (plan, option) = (cx.debug_bounds("run-plan").unwrap(), cx.debug_bounds("run-option-1").unwrap());
     assert!(plan.bottom() <= option.top(), "read before it is answered");
-    // The version asked about, not the newest.
-    run.steps[2].attempts[0].evidence = vec![Evidence::Note { slug: "plan".into(), version: 1 }];
+    // The version asked about: not the newest, nor the one the step last left.
     run.ask = Some(asks("Plan v1"));
     took(&view, &mut run, cx);
     assert_eq!(words(&view, cx), Some(Ok("Saves nothing yet.".into())));
-    run.steps[2].attempts[0].evidence = vec![Evidence::Note { slug: "plan".into(), version: 9 }];
+    run.ask = Some(asks("Plan v9"));
     took(&view, &mut run, cx);
     assert_eq!(words(&view, cx), Some(Err("its note is gone".into())));
     // Only what is to be approved.
@@ -807,7 +806,14 @@ fn a_finished_run_shows_the_agent_it_left_open() {
         let run = s.data.as_mut().unwrap().projects[0].threads.iter_mut().find(|t| is_run(t)).unwrap();
         let sub = run.subs.iter_mut().find(|t| t.head.pane == "%3").unwrap();
         std::sync::Arc::make_mut(sub.pane.as_mut().unwrap()).alive = Some(true);
-        sub.state = State::Waiting;
+        sub.state = State::Idle;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("run-open-draft-plan").is_none(), "one at rest is only just being closed");
+    view.update(cx, |s, cx| {
+        let run = s.data.as_mut().unwrap().projects[0].threads.iter_mut().find(|t| is_run(t)).unwrap();
+        run.subs.iter_mut().find(|t| t.head.pane == "%3").unwrap().state = State::Waiting;
         cx.notify();
     });
     cx.run_until_parked();

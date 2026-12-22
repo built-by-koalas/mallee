@@ -294,10 +294,12 @@ impl RunView {
     /// Reads the plan that is to be approved, once for each version asked about.
     fn read_plan(&mut self, cx: &mut Context<Self>) {
         let ask = asked(&self.run).filter(|a| a.kind == AskKind::Approve);
-        let left = ask.and_then(|a| self.run.steps.iter().find(|s| s.id == a.key.step)?.attempts.last());
-        let note = left.and_then(|a| {
-            a.evidence.iter().rev().find_map(|e| match e {
-                Evidence::Note { slug, version } => Some((slug.clone(), *version)),
+        let note = ask.and_then(|a| {
+            // As the question names it: an answer that came too late brings the next question before the step's own news.
+            let version = a.bound.iter().find_map(|b| stands(b)?.1.strip_prefix('v')?.parse::<i64>().ok())?;
+            let left = self.run.steps.iter().find(|s| s.id == a.key.step)?.attempts.last()?;
+            left.evidence.iter().rev().find_map(|e| match e {
+                Evidence::Note { slug, .. } => Some((slug.clone(), version)),
                 _ => None,
             })
         });
@@ -730,9 +732,12 @@ impl RunView {
         })
     }
 
-    /// A run that is over closes its agents, but not one that asks, waits for a sign-in or still has work.
+    /// A finished run closes its agents, but not one that asks, waits for a sign-in or still has work.
     fn still_open(&self, t: &Theme, cx: &Context<Self>) -> Option<Div> {
-        let rows = self.open.iter().map(|(sub, state)| {
+        // The others are only just being closed, at first.
+        let settled = mallee::session::now() - self.run.changed > 10;
+        let left = || self.open.iter().filter(|(_, state)| settled || *state == State::Waiting);
+        let rows = left().map(|(sub, state)| {
             let word = match state {
                 State::Waiting => "waits for you",
                 State::Working => "still works",
@@ -741,7 +746,7 @@ impl RunView {
             let row = div().flex().items_center().h(px(26.)).child(div().flex().flex_none().w(px(22.)).children(state_glyph(*state, t))).child(div().flex_none().child(sub.name.clone())).child(div().flex_1().min_w_0().truncate().pl(px(9.)).text_color(t.t2).child(word));
             self.attempt_row(format!("run-open-{}", sub.name), row, Some(sub), t, cx)
         });
-        (self.run.state.over() && !self.open.is_empty()).then(|| div().mt(px(14.)).child(small("Still open", t).text_color(t.t2).mb(px(4.))).children(rows))
+        (matches!(self.run.state, RunState::Finished { .. }) && left().next().is_some()).then(|| div().mt(px(14.)).child(small("Still open", t).text_color(t.t2).mb(px(4.))).children(rows))
     }
 
     fn noted(&self, t: &Theme) -> Option<AnyElement> {
