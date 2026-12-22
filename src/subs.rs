@@ -552,7 +552,9 @@ mod tests {
     fn a_click_right_after_a_subs_card_moved_chooses_nothing() {
         crate::plan_comments::alone("subs::tests::a_click_right_after_a_subs_card_moved_chooses_nothing", || {
             let (mut app, _tx) = crate::plan_comments::app();
-            let question = |id: &str| sub::Question { asks: crate::types::Asks { prompt: Some(id.into()), ..crate::plan_comments::runs("npm test") }, request: None, custom: false };
+            // (its second choice takes two rows)
+            let options = vec!["Yes".to_string(), format!("No, {}", "and always ask before a command like this ".repeat(3))];
+            let question = |id: &str| sub::Question { asks: crate::types::Asks { prompt: Some(id.into()), options: options.clone(), ..crate::plan_comments::runs("npm test") }, request: None, custom: false };
             let (mut pane, tab) = running("docs", "asks", "");
             pane.parent = app.session.pane();
             app.sidebar.panes = vec![pane];
@@ -566,6 +568,7 @@ mod tests {
                 t.backend().buffer().content.iter().map(|c| c.symbol()).collect::<String>()
             };
             assert!(draw(&mut app, "two").contains("Click a choice, then Send"));
+            assert!(app.folds.iter().filter(|(_, k)| k.starts_with("pick|") && k.ends_with("|2")).count() > 1);
             // a click right after the card moved was meant for what stood there before
             let row = |app: &App, of: &str| crate::Hit::Row(view::row_id(app.folds.iter().map(|(_, k)| k).find(|k| k.starts_with(of) && k.ends_with("|2")).unwrap()));
             app.card_rows.borrow_mut().values_mut().for_each(|at| *at = (at.0 + 3, None));
@@ -574,6 +577,8 @@ mod tests {
             crate::plan_comments::click(&mut app, hit);
             assert!(app.session.note == crate::CARD_MOVED && app.sub_answer.get("%docs").is_none_or(|(of, _)| *of != question("two").key()));
             app.card_rows.borrow_mut().values_mut().for_each(|at| at.1 = None);
+            // drawn again where it stands: not moved, however many rows a choice has
+            draw(&mut app, "two");
             let hit = row(&app, "pick|");
             crate::plan_comments::click(&mut app, hit);
             assert_eq!(app.sub_answer.get("%docs"), Some(&(question("two").key(), 2)));
