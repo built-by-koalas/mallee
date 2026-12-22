@@ -3,6 +3,7 @@ import json
 import os
 import queue
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -99,5 +100,7 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["monitor"]:
         monitor()
     else:
+        for stop in (signal.SIGTERM, signal.SIGHUP):    # a stopped run still ends its server above
+            signal.signal(stop, lambda signum, _: sys.exit(128 + signum))
         with tempfile.TemporaryDirectory(prefix="mallee-agent-") as tmp:
             check(Path(tmp).resolve())
