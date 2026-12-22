@@ -3,7 +3,7 @@ use super::ui::{ATTACK, controls, local};
 use super::*;
 use mallee::relay::client::Session;
 use mallee::relay::ui::{
-    AgentState, EXCERPT_CHARS, EXCERPT_LINES, Handoff, LiveSubscription, LiveUpdate, PublishOutcome, Render, Route,
+    AgentState, Calls, EXCERPT_CHARS, EXCERPT_LINES, Handoff, LiveSubscription, LiveUpdate, PublishOutcome, Render, Route,
     remotes, watch_thread, watch_thread_over,
 };
 use std::sync::Arc;
@@ -26,7 +26,7 @@ const SERVE: &str = "exec \"$1\" relay serve --stdio";
 pub(super) fn route(s: &Server) -> Route {
     scripted(s, SERVE)
 }
-fn scripted(s: &Server, text: &str) -> Route {
+pub(super) fn scripted(s: &Server, text: &str) -> Route {
     let (dir, pids, text) = (s.path().to_owned(), pids(s), text.to_owned());
     Route::custom(move || script(&dir, &pids, &text))
 }
@@ -99,6 +99,30 @@ fn unshare(s: &Server) {
 }
 
 #[test]
+fn ending_the_calls_of_some_work_kills_its_relay_process_and_starts_no_other() {
+    let s = Server::new();
+    // It connects and never says a word.
+    let silent = scripted(&s, "exec sleep 20");
+    let calls = Arc::new(Calls::default());
+    let own = calls.clone();
+    let (session, root) = (again(&s, "ada", &s.ada), s.ada.root().to_owned());
+    let work = std::thread::spawn(move || {
+        own.within(|| [(); 2].map(|()| session.org_over(&root, "lab", &silent).unwrap_err()))
+    });
+    let end = Instant::now() + Duration::from_secs(20);
+    while started(&s).is_empty() {
+        assert!(Instant::now() < end, "it never started");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let asked = Instant::now();
+    calls.end();
+    work.join().unwrap();
+    assert!(asked.elapsed() < Duration::from_secs(10), "{:?}", asked.elapsed());
+    assert_eq!(started(&s).len(), 1);
+    assert_reaped(&s);
+}
+
+#[test]
 fn a_subscription_runs_from_snapshot_through_rotation_to_a_fatal_removal() {
     let s = Server::new();
     let bo = s.register("bo");
@@ -154,6 +178,9 @@ fn watching_keeps_this_devices_own_presence_and_lists_a_repeated_peer_once() {
     };
     let ada = s.ada.session.device().unwrap();
     assert!(here(&s.ada, &route(&s)).is_empty());
+    // She says it again once a minute, over a connection that may be slow.
+    let late = "SELECT count(*) FROM presence WHERE expires > unixepoch() + 75";
+    assert_eq!(s.db().query_row(late, [], |r| r.get::<_, i64>(0)).unwrap(), 1, "ada must still be here when she next says so");
     // Two connections, as after a reconnect.
     for _ in 0..2 {
         connected(&follow(&s, "ada", &s.ada, route(&s)));

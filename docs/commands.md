@@ -189,7 +189,7 @@ and restrict its SSH keys to the relay command before admitting other people.
 
 | Command | Does |
 | --- | --- |
-| `mallee relay signup <name>` | Register on this relay. Start with a lowercase ASCII letter, then use lowercase letters, digits, `-` or `_` (32 characters total). |
+| `mallee relay signup <name>` | Register on this relay. Start with a lowercase ASCII letter, then use lowercase letters, digits, `-` or `_` (32 characters total). `you` is reserved. |
 | `mallee relay login <name>` | Prompt without echo and save a 24-hour session in macOS Keychain or the Linux user keyring. |
 | `mallee relay whoami` | Check the session and device with the relay and print the account name. |
 | `mallee relay device` | Print this account's verified device public key. |
@@ -376,6 +376,7 @@ Each line including its newline fits in 96 KiB.
 | `{"op":"logout","token":"<secret>"}` | `{"op":"loggedout"}` even if already revoked. |
 | `{"op":"manage","org":"lab","command":{"action":"thread_share","thread":"demo","kind":"group","target":"backend"}}` | `changed` once the change and audit row commit. |
 | `{"op":"manage","org":"lab","command":{"action":"audit"},"offset":0}` | `page` with up to 64 `items`. If `more` is true, increment `offset` by 64. Each page checks permissions again. |
+| `{"op":"manage","org":"lab","command":{"action":"thread_names","thread":"demo"}}` | `page` with a `name` item for each account ID in the thread's signed membership, past members included. Only for accounts that may read the thread, whatever their role. Names are not signed. |
 | `{"op":"membership","cmd":"read","org":"lab","thread":"demo","after":0}` | One signed `membership` entry after the epoch, or null at the end. Use the CLI for init, invite, accept, rotate and confirm. |
 | `{"op":"append","log":"lab/demo","id":"z","body":"AP8K","epoch":1}` | `{"op":"stored","log":"lab/demo","id":"z","seq":1}` after commit. Retrying the same bytes returns the same sequence. Different bytes under that ID return `{"op":"conflict"}`. |
 | `{"op":"read","log":"lab/demo","after":0}` | One `{"op":"event","log":"lab/demo","id":"z","seq":1,"body":"AP8K"}` per event strictly after the cursor, then `{"op":"end","log":"lab/demo","seq":1}`. A page holds at most 256 events: `"more":true` on `end` means read again from its `seq`. A cursor past the end returns `{"op":"ahead"}`. |
@@ -430,7 +431,7 @@ a database. Use a stable, unique ID for each post. The CLI reserves
 | `mallee relay checkpoint <log>` | Emit an Ed25519-signed checkpoint of the local membership head and log digest for out-of-band peer comparison. |
 | `mallee relay checkpoint verify <log>` | Verify a peer's signed checkpoint JSON on stdin against the verified thread roster; quarantines the local thread if a split view or fork is detected. |
 | `mallee relay watch <log>` | Sync, print the verified local copy like `read`, then verify, store and print each live post as it arrives. Reconnects after a drop. |
-| `mallee relay presence <log>` | Announce this device in the thread for 60 seconds and print who is here. |
+| `mallee relay presence <log>` | Announce this device in the thread for 90 seconds and print who is here. |
 
 Sync checks the greeting before sending. It removes a queued post in the same transaction
 that saves its matching replay. It commits at most 64 replay events together, without

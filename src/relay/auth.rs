@@ -42,8 +42,10 @@ pub(super) const SCHEMA: &str = "CREATE TABLE relay(id INTEGER PRIMARY KEY CHECK
          );
          CREATE TABLE attempts(bucket TEXT PRIMARY KEY NOT NULL, until INTEGER NOT NULL, count INTEGER NOT NULL);";
 
+/// "you" is what the apps call the person at the screen, so nobody and nothing else goes by it.
 pub(super) fn name_ok(name: &str) -> bool {
     (1..=32).contains(&name.len())
+        && name != "you"
         && name.starts_with(|c: char| c.is_ascii_lowercase())
         && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }

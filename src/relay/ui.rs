@@ -16,7 +16,7 @@ mod live;
 pub use super::org::{Action as OrgAction, Role, Target as ShareWith};
 pub use account::*;
 pub use live::{
-    LiveStop, LiveSubscription, LiveUpdate, PresencePeer, PublishOutcome, RemoteInfo, Route, remotes, watch_thread, watch_thread_over,
+    Calls, LiveStop, LiveSubscription, LiveUpdate, PresencePeer, PublishOutcome, RemoteInfo, Route, remotes, watch_thread, watch_thread_over,
 };
 
 pub(super) const HELP: &str = "mallee relay threads [--json]          local threads: unread, seq, epoch, drafts, state

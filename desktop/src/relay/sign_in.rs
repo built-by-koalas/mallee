@@ -191,7 +191,7 @@ impl SignIn {
         }
         let name = self.account.read(cx).text().to_owned();
         if !valid_name(&name) {
-            return self.fail("Account names use lowercase letters, digits, - or _, and start with a letter.".into(), cx);
+            return self.fail("Account names use lowercase letters, digits, - or _, and start with a letter. \"you\" is taken.".into(), cx);
         }
         let relay = self.relay.clone();
         self.note = None;
