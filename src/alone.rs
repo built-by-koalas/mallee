@@ -1159,10 +1159,12 @@ pub fn run(args: &[String]) -> Result<String, String> {
                     use crate::asks;
                     let _input = mux::input(id)?;
                     let n = n.parse().map_err(|_| "Choose a numbered option")?;
-                    let a = asks::on_pane(id, &win.agent, &mux::capture(id))
-                        .filter(|a| asks::quick_choice(a, &win.agent, n) && a.prompt.as_ref().is_some_and(|p| asks::exact_id(p, a) == *expected))
-                        .ok_or("The question changed. Refresh the inbox.")?;
-                    asks::reply_locked(id, &win.agent, &a, &asks::Reply::Choices(vec![n]), a.prompt.as_deref(), None)?;
+                    const CHANGED: &str = "The question changed. Refresh the inbox.";
+                    let a = asks::on_pane(id, &win.agent, &mux::capture(id)).filter(|a| asks::quick_choice(a, &win.agent, n)).ok_or(CHANGED)?;
+                    // an older Mallee gave out ids that a second question in the same words shares
+                    let prompt = asks::pane_prompt(id, &win.agent, &a).ok_or("Cannot verify this question. Answer it in Terminal.")?;
+                    if asks::exact_id(&prompt, &a) != *expected { return Err(CHANGED.into()); }
+                    asks::reply_locked(id, &win.agent, &a, &asks::Reply::Choices(vec![n]), Some(&prompt), None)?;
                     Ok(format!("Answered {} in {name}", win.agent))
                 }
                 ("inbox-tell", [agent, words]) if *agent == win.agent => {
@@ -1386,6 +1388,102 @@ pub fn opened(file: &std::path::Path, dir: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// claude asks the same question again and again, on a tmux that doesn't count what a pane draws (3.4, 3.7b).
+    #[test]
+    fn an_inbox_answer_never_goes_to_the_same_words_asked_again() {
+        use crate::asks;
+        use serde_json::json;
+        use std::{os::unix::fs::PermissionsExt, time::Duration};
+        let Some(dir) = std::env::var_os("MALLEE_TEST_AGAIN").map(std::path::PathBuf::from) else {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().canonicalize().unwrap();
+            let real = std::process::Command::new("sh").args(["-c", "command -v tmux"]).output().unwrap().stdout;
+            // the counter taken out of what is asked, and no client kept, which would ask past this
+            std::fs::write(dir.join("tmux"), format!("#!/bin/sh\nfor a do\n  shift\n  [ \"$a\" = -C ] && exit 1\n  set -- \"$@\" \"${{a%'#{{pane_output_generation}}'}}\"\ndone\nexec '{}' \"$@\"\n", String::from_utf8(real).unwrap().trim())).unwrap();
+            std::fs::set_permissions(dir.join("tmux"), std::fs::Permissions::from_mode(0o700)).unwrap();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+                .env("MALLEE_TEST_AGAIN", &dir).env("HOME", &dir).env("XDG_CONFIG_HOME", dir.join("config")).env("MALLEE_MUX_TMUX_SOCKET", dir.join("mux"))
+                .env("PATH", format!("{}:{}", dir.display(), std::env::var("PATH").unwrap()))
+                .env_remove("TMUX").env_remove("TMUX_PANE").env_remove("MALLEE_MUX").current_dir(&dir).output().unwrap();
+            let _ = std::process::Command::new("tmux").arg("-S").arg(dir.join("mux")).arg("kill-server").output();
+            assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            return;
+        };
+        let repo = dir.join("shop");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-qb", "main"]).unwrap();
+        git(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one"]).unwrap();
+        // each key it is sent is written down and takes its box away; the next, in the same words, comes once `next` is there
+        let agent = r#"cd "$HOME"; stty raw -echo; while :; do
+            printf '\033[2J\033[HWhich tests?\r\n❯ 1. Basic\r\n  2. All\r\nEnter to select · ↑/↓ to navigate · Esc to cancel\r\n'
+            dd bs=1 count=1 2>/dev/null >> typed; printf '\033[2J\033[Hgone\r\n'
+            until rm next 2>/dev/null; do sleep .02; done; done"#;
+        let (root, home) = (repo.to_str().unwrap(), &dir);
+        let id = &tmux::run(&["new-session", "-d", "-x", "100", "-y", "20", "-P", "-F", "#{pane_id}", "-n", "claude", "-c", root, agent]).unwrap().trim().to_string();
+        for (k, v) in [("agent", "claude"), ("worktree", root), ("parent", "%99"), ("name", "tests")] { mux::tag(id, k, v); }
+        let until = |words: &str| {
+            for _ in 0..500 {
+                if mux::capture(id).contains(words) { return; }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            panic!("never showed {words}: {}", mux::capture(id));
+        };
+        let typed = || std::fs::read_to_string(home.join("typed")).unwrap_or_default();
+        // answered by hand, and asked again in the same words
+        let again = |request: &str| {
+            tmux::run(&["send-keys", "-t", id, "x"]).unwrap();
+            until("gone");
+            if !request.is_empty() { for (k, v) in [("permission", request), ("state", "asks")] { mux::tag(id, k, v); } }
+            std::fs::write(home.join("next"), "").unwrap();
+            until("Esc to cancel");
+        };
+        let told = || {
+            let mut win = places::Window { pane: id.clone(), agent: "claude".into(), ..Default::default() };
+            crate::session::InboxPreview::read(&mut win);
+            serde_json::to_value(win.inbox).unwrap()
+        };
+        let sub_answer = |ask: &str| crate::sub::run(&["answer", "tests", "--ask", ask, "1"].map(String::from));
+        let sub_id = || {
+            let a = asks::on_pane(id, "claude", &mux::capture(id)).unwrap();
+            asks::shown_id(id, "claude", &a, None)
+        };
+        let answer = |prompt: &str| run(&["inbox-answer", root, "shop", id, prompt, "1"].map(String::from));
+
+        until("Esc to cancel");
+        // the id an older Mallee gave out
+        let a = asks::on_pane(id, "claude", &mux::capture(id)).unwrap();
+        let first = asks::exact_id(a.prompt.as_ref().unwrap(), &a);
+        again("");
+        let said = answer(&first);
+        assert_eq!(typed(), "x", "a question nobody has seen was answered: {said:?}");
+        assert!(said.unwrap_err().contains("Answer it in Terminal"));
+        let now = told();
+        // nor through `mallee sub answer`, which gives out no id for it
+        assert_eq!(sub_id(), None);
+        assert!(sub_answer("0a1b2c3d").unwrap_err().contains("in its own terminal"));
+        assert_eq!(typed(), "x");
+        assert!(now["question"] == "Which tests?" && now["prompt"].is_null() && now["options"] == json!([]), "{now}");
+
+        // with an id of its hook's own, only the one that was read is answered
+        again("one");
+        let (first, first_sub) = (told()["prompt"].as_str().unwrap().to_string(), sub_id().unwrap());
+        again("two");
+        assert!(answer(&first).unwrap_err().contains("changed"));
+        assert!(sub_answer(&first_sub).unwrap_err().contains("changed"));
+        assert_eq!(typed(), "xxx");
+        let now = told();
+        assert_eq!(now["options"], json!(["Basic", "All"]));
+        answer(now["prompt"].as_str().unwrap()).unwrap();
+        assert_eq!(typed(), "xxx1");
+        until("gone");
+        mux::tag(id, "permission", "three");
+        std::fs::write(home.join("next"), "").unwrap();
+        until("Esc to cancel");
+        sub_answer(&sub_id().unwrap()).unwrap();
+        assert_eq!(typed(), "xxx11");
+    }
 
     #[test]
     fn a_branch_without_a_base_has_no_branch_changes() {

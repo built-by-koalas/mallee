@@ -877,12 +877,15 @@ def exercise(root: Path):
 
 def prompt_panes(home: Path, repo: Path):
     tmux = ["tmux", "-S", home / "private.sock", "-f", "/dev/null"]
+    # as claude's hook does: the question is named, else one on another machine is only answered in its terminal
     script = r"""ask() {
+  tmux set-option -p -t "$TMUX_PANE" @mallee_permission "$1" \; set-option -p -t "$TMUX_PANE" @mallee_state asks
   printf '\033[2J\033[HWhich %s build?\n ❯ 1. %s quick\n   2. %s full\n ↑/↓ to navigate · enter to select · esc to cancel\n' "$1" "$1" "$1"
   IFS= read -r answer
 }
 ask "$0"
 if test "$answer" = swap; then ask "updated"; fi
+tmux set-option -pu -t "$TMUX_PANE" @mallee_state
 printf '%s' "$answer" > "$0"
 printf '\033[2J\033[HFinished\n'
 exec sleep 90"""
@@ -1421,8 +1424,10 @@ def review_outdated(root: Path):
     t.keys("Tab")
     t.expect("why these")
     (repo / "fruit").write_text("quinces\n")
-    screen = t.expect("outdated")
-    assert "quinces" in screen and "why these" in screen and "1 open" in screen, screen
+    # the finding can be marked before the changed line is drawn
+    t.expect("outdated")
+    screen = t.expect("quinces")
+    assert "outdated" in screen and "why these" in screen and "1 open" in screen, screen
     for x, y in ((80, 24), (100, 30), (160, 48)):
         t.tmux("resize-window", "-t", t.target, "-x", str(x), "-y", str(y))
         time.sleep(.3)
