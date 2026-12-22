@@ -4,6 +4,7 @@ mod account;
 mod api;
 mod form;
 mod org;
+mod post;
 mod share;
 mod sign_in;
 mod steps;
@@ -41,6 +42,8 @@ pub(crate) struct Relay {
     stuck: Option<String>,
     /// The team thread on screen, which follows itself.
     open: Option<WeakEntity<Team>>,
+    /// What is typed in each team thread and not posted, in memory alone.
+    unsent: std::collections::HashMap<String, String>,
 }
 
 /// A team thread's sidebar row.
@@ -135,7 +138,7 @@ impl Relay {
             })
             .ok();
         });
-        Self { door, me: None, note: None, seen: None, offline: None, rounds: Some(task), open: None, page: None, leaving: None, stuck: None }
+        Self { door, me: None, note: None, seen: None, offline: None, rounds: Some(task), open: None, unsent: Default::default(), page: None, leaving: None, stuck: None }
     }
 
     fn enter(&mut self, me: Me, cx: &mut Context<Self>) {
@@ -190,6 +193,7 @@ impl Relay {
         (self.seen, self.offline, self.rounds, self.note) = (None, None, None, why);
         // One still signing out must not end the next session, nor say it failed there.
         (self.leaving, self.stuck) = (None, None);
+        self.unsent.clear();
         cx.notify();
     }
 

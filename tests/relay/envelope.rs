@@ -49,7 +49,7 @@ fn zero_seeded_plaintext_reaches_server_or_client_databases_wal_or_errors() {
     for m in [m1, m2, m3] {
         assert!(!msg.contains(m));
     }
-    s.ada.membership(s.path(), Membership::Confirm { org: "lab", thread: "l" }).unwrap();
+    s.ada.membership(s.path(), Membership::Confirm { org: "lab", thread: "l", reviewed: None }).unwrap();
     let id2 = s.ada.session.post(s.ada.root(), "lab/l", m2.as_bytes()).unwrap();
     assert_ne!(id1, id2);
     // Scan BOTH server and client directories (SQLite DB + WAL + SHM) BEFORE syncing id2 (while held+id2 sit in thread_outbox).

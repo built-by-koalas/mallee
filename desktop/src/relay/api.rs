@@ -1,6 +1,6 @@
 //! What the relay screens ask of `mallee::relay::ui`. Every call may block on ssh, SQLite or the keychain, so it
 //! only ever runs in the background. Tests answer these themselves.
-use mallee::relay::ui::{self, AccountInfo, AuditRow, Org, Name, OrgAction, OwnDevice, Index, LiveUpdate, PresencePeer, Reader, Refreshed, RemoteInfo, ThreadInvite, ThreadPeople, ThreadRow, Zeroizing};
+use mallee::relay::ui::{self, AccountInfo, AuditRow, Name, Org, OrgAction, OwnDevice, Drafts, Index, LiveUpdate, PresencePeer, PublishOutcome, Reader, Review, Refreshed, RemoteInfo, ThreadInvite, ThreadPeople, ThreadRow, Zeroizing};
 use mallee::relay::{Membership, Prompt, Roster, client::Session};
 use std::{
     collections::BTreeMap,
@@ -67,6 +67,8 @@ pub(crate) enum ThreadStep {
     Accept(String),
     /// A new key, for exactly who was shown to stay and to come in. It fails if that changed since.
     Rotate(NewKey),
+    /// The drafts held for an earlier audience go to the one that was shown, by its epoch and head.
+    Confirm(u32, String),
 }
 
 /// Whom a new key is for, and whom it leaves out: who they are said to be, and their whole fingerprints.
@@ -130,6 +132,10 @@ pub(crate) trait Api: Send + Sync {
     /// The relay's names for the people in it, by account ID.
     fn names(&self, log: &str) -> Result<BTreeMap<String, Name>, String>;
     fn invite(&self, log: &str) -> Result<Option<ThreadInvite>, String>;
+    /// Who would get `text`, and the code that approves exactly that. Nothing is sent.
+    fn review(&self, log: &str, text: &str) -> Result<Review, String>;
+    fn publish(&self, log: &str, text: &str, code: &str) -> Result<PublishOutcome, String>;
+    fn drafts(&self, log: &str) -> Result<Drafts, String>;
     fn act(&self, step: &Step, ask: Ask) -> Result<(), String>;
 }
 
@@ -223,6 +229,15 @@ impl Api for SignedIn {
     fn invite(&self, log: &str) -> Result<Option<ThreadInvite>, String> {
         self.session.thread_invite(&self.root, log)
     }
+    fn review(&self, log: &str, text: &str) -> Result<Review, String> {
+        self.session.review(&self.root, log, text.as_bytes())
+    }
+    fn publish(&self, log: &str, text: &str, code: &str) -> Result<PublishOutcome, String> {
+        self.session.publish_reviewed(&self.root, log, text.as_bytes(), code, self.session.remote(&self.root)?.as_deref())
+    }
+    fn drafts(&self, log: &str) -> Result<Drafts, String> {
+        self.session.drafts(&self.root, log)
+    }
     fn act(&self, step: &Step, ask: Ask) -> Result<(), String> {
         match step {
             Step::Devices(step) => {
@@ -255,6 +270,7 @@ impl Api for SignedIn {
                         devices.extend(key.joins.iter().chain(&key.stays).map(|(_, fingerprint)| fingerprint.clone()));
                         Membership::Admit { org, thread, devices: &devices }
                     }
+                    ThreadStep::Confirm(epoch, head) => Membership::Confirm { org, thread, reviewed: Some((*epoch, head)) },
                 };
                 self.session.change_thread(&self.root, step)
             }
