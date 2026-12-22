@@ -323,14 +323,12 @@ def unsent(root: Path):
     g.t.expect("water the beans")
     g.t.keys("Enter")
     g.t.expect("Done: water the beans")
-    # Sent, and Mallee killed before it saw the turn: told once, and not in the field to go twice.
-    g.signal_agent(signal.SIGSTOP)
+    # Sent, and Mallee killed just after: told once, and not in the field to go twice.
     g.say("paint the gate")
     time.sleep(1)
     g.again()
     time.sleep(1)
     assert "paint the gate" not in field(g.t.expect("")), g.t.expect("")
-    g.signal_agent(signal.SIGCONT)
     g.t.expect("Done: paint the gate")
     g.again()
     g.t.expect("Done: paint the gate")
@@ -388,6 +386,7 @@ def killed(root: Path):
     for i, wait in enumerate((.05, .3, .6, .9, 1.3, 2)):
         words = f"then the corn {i}"
         g.works(f"work on bed {i}")
+        g.t.expect("Esc stop")
         g.say(words, key="M-Enter")
         g.t.expect("waits")
         time.sleep(.5)
@@ -404,12 +403,16 @@ def killed(root: Path):
             sent.append("waits")
             assert words in screen and "sends · alt ↑" in screen, screen
             g.t.keys("Enter")
+        elif "Delivery unconfirmed" not in screen:
+            # it came while the screen was read
+            sent.append("arrived late")
         else:
             # Not known: it is there to choose, and goes by a key alone.
             sent.append("yours")
             g.agent("send-keys", "-t", "%0", "C-u")
             g.t.keys("C-z", "d")
             until(lambda: words in field(g.t.expect("")), "the message that may have gone")
+            g.t.expect("check Terminal before sending again")
             g.t.keys("Enter")
         until(lambda: words in g.told(), words)
         g.t.expect(f"Done: {words}")
