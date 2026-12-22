@@ -298,12 +298,18 @@ fn a_question_met_in_a_thread_come_to_is_answered_only_by_a_choice() {
 fn esc_pressed_while_an_answer_is_on_its_way_closes_the_menu_that_stays_up() {
     alone("esc_pressed_while_an_answer_is_on_its_way_closes_the_menu_that_stays_up", || {
         // (no agent runs here: that it is tried is told by its refusal)
-        for (esc, next, tried) in [(true, approval(), true), (false, approval(), false), (true, runs("npm test"), false)] {
+        let anew = Asks { prompt: Some("drawn anew".into()), ..approval() };
+        // there Esc is a no, and it may be asked anew
+        let notice = Asks { prompt: Some("notice".into()), text: "Auto mode can't check actions in this session".into(),
+            options: ["Yes", "No"].map(String::from).into(), keys: ["Enter", "Escape"].map(String::from).into(), ..Default::default() };
+        assert!(crate::asks::auto_notice(&notice));
+        for (esc, first, next, tried) in [(true, approval(), approval(), true), (true, approval(), anew, true), (false, approval(), approval(), false),
+            (true, approval(), runs("npm test"), false), (true, notice.clone(), notice, false)] {
             let (mut app, tx) = app();
-            drawn(&mut app, approval());
+            drawn(&mut app, first.clone());
             app.question.sending = true;
             if esc { app.key(KeyCode::Esc.into()); }
-            hear(&mut app, &tx, answered(Ok(Some(1))));
+            hear(&mut app, &tx, Msg::Answered(0, Box::new(first), Ok(Some(1))));
             assert!(app.session.state.asks.is_none() && app.question.error.is_none());
             hear(&mut app, &tx, Msg::State(0, WindowState { asks: Some(next), ..Default::default() }));
             assert_eq!((app.question.error.is_some(), app.question.closes.is_some()), (tried, false), "{esc} {:?}", app.question.error);

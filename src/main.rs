@@ -2512,9 +2512,10 @@ impl App {
             if !self.question.sending && let Some(key) = self.question.closing.take() && self.question.error.is_none() {
                 self.question_key(key);
             }
-            // (it looks at the screen once more itself, and closes only this very question)
+            // (a menu drawn anew has another id; close_menu looks at the screen once more itself. claude's notice of its auto mode
+            // may be asked anew, and there Esc is a no)
             if let Some(a) = &self.session.state.asks && let Some((was, at)) = self.question.closes.take()
-                && at.elapsed() < Duration::from_secs(1) && asks::same(a, &was) {
+                && at.elapsed() < Duration::from_secs(1) && !asks::auto_notice(&was) && asks::same_content(a, &was) {
                 self.question.error = self.session.target().close_menu(a).err();
             }
             self.went_down(sent);
