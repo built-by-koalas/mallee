@@ -327,8 +327,9 @@ export interface Calls {
   };
   /** 3. What is in the box, what waits and what was sent; "new" for the thread that isn't there yet. To be asked after `open`
    *  is answered. `mine`: keys of say, queue or start (with "new") from a window that is gone and never heard an answer.
-   *  `never`: those of them that were not used, and never will be: surely not sent */
-  kept: { params: { thread: ThreadId | "new"; mine?: string[] }; result: { draft: string; queue: Waiting[]; sent: Sent[]; never?: string[] } };
+   *  `never`: those of them that were not used, and never will be: surely not sent. `doubt`: those of which nobody can know,
+   *  as the file with them could not be read, and whose words mallee doesn't have: the page shows its own as "may have been sent" */
+  kept: { params: { thread: ThreadId | "new"; mine?: string[] }; result: { draft: string; queue: Waiting[]; sent: Sent[]; never?: string[]; doubt?: string[] } };
   /** 3. In place of the draft before; "" for none. A moment after the last key is soon enough. In the same write `done` leave
    *  `sent` and `unqueue` leave the queue. Refused as `changed`, with nothing written: overtaken by a later one (`n`), another
    *  window has the thread, or one to unqueue is gone, or `maybe` and not `anyway`.
