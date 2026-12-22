@@ -24,7 +24,7 @@ pub(super) fn database(origin: &str, account: &str, signing: &str) -> String {
     format!("client-{origin}-{account}-{signing}.db")
 }
 
-const FORBIDDEN: &str = "relay access denied or no change. Check the organization, device and thread grants";
+pub(super) const FORBIDDEN: &str = "relay access denied or no change. Check the organization, device and thread grants";
 pub(super) const DENIED: &str = "relay session refused or expired; run mallee relay login";
 pub(super) const DROPPED: &str = "relay disconnected";
 const NEW_EPOCH: &str = "thread membership changed; reconnecting to refresh it";
@@ -88,7 +88,7 @@ impl Session {
     pub fn login(
         source: DeviceSource<'_>,
         name: &str,
-        password: impl FnOnce() -> Result<String, String>,
+        password: impl FnOnce() -> Result<Zeroizing<String>, String>,
         input: &mut impl BufRead,
         out: &mut impl Write,
     ) -> Result<Self, String> {
@@ -189,6 +189,19 @@ impl Session {
             Reply::LoggedOut => Ok(()),
             _ => Err("relay logout was not confirmed".into()),
         }
+    }
+
+    /// Revoke the session on its relay, then forget it here.
+    pub(super) fn log_out(
+        &self,
+        root: &Path,
+        what: Forget,
+        input: &mut impl BufRead,
+        out: &mut impl Write,
+    ) -> Result<(), String> {
+        self.check_origin(input)?;
+        self.revoke(input, out)?;
+        keychain::forget(root, Some(self), what)
     }
 
     fn warn_legacy(&self, root: &Path) {
@@ -1045,12 +1058,12 @@ struct Draft {
     conflict: bool,
 }
 
-fn password(from_stdin: bool) -> Result<String, String> {
+fn password(from_stdin: bool) -> Result<Zeroizing<String>, String> {
     let secret = if from_stdin {
         if io::stdin().is_terminal() {
             return Err("use the hidden password prompt on a terminal".into());
         }
-        let mut line = String::new();
+        let mut line = Zeroizing::new(String::with_capacity(auth::MAX_PASSWORD_INPUT + 3));
         io::stdin()
             .lock()
             .take(auth::MAX_PASSWORD_INPUT as u64 + 3)
@@ -1065,21 +1078,21 @@ fn password(from_stdin: bool) -> Result<String, String> {
         line
     } else {
         rpassword::prompt_password("Mallee password: ")
+            .map(Zeroizing::new)
             .map_err(|_| "cannot prompt for a password on the controlling terminal")?
     };
     auth::normalized_password(&secret)
         .ok_or_else(|| "choose a password of 15–128 characters without line breaks or NUL".into())
 }
 
-fn manage(
-    session: &Session,
+/// One organization command on a pipe already resumed. Each item found is a JSON line on `display`.
+pub(super) fn manage(
     command: org::Command,
     input: &mut impl BufRead,
     out: &mut impl Write,
     display: &mut impl Write,
 ) -> Result<String, SyncError> {
     let mut request = Request::Manage(command);
-    session.resume(input, out)?;
     loop {
         send(out, &request)?;
         let Request::Manage(command) = &mut request else { unreachable!() };
@@ -1101,6 +1114,35 @@ fn manage(
             _ => return Err("unexpected management response".into()),
         }
     }
+}
+
+pub(super) fn register(
+    name: &str,
+    password: impl FnOnce() -> Result<Zeroizing<String>, String>,
+    input: &mut impl BufRead,
+    out: &mut impl Write,
+) -> Result<(), String> {
+    hello(input)?;
+    match sign_in(Request::Signup { name: name.into(), password: password()? }, input, out)? {
+        Reply::Registered => Ok(()),
+        _ => Err("relay registration failed".into()),
+    }
+}
+
+/// Sign in and keep the session in the OS keychain. One that cannot be kept is revoked.
+pub(super) fn log_in(
+    root: &Path,
+    name: &str,
+    password: impl FnOnce() -> Result<Zeroizing<String>, String>,
+    input: &mut impl BufRead,
+    out: &mut impl Write,
+) -> Result<Session, String> {
+    let session = Session::login(DeviceSource::Keychain(root), name, password, input, out)?;
+    if let Err(e) = keychain::save(root, &session) {
+        session.revoke(input, out).map_err(|_| format!("{e}. Remote session revocation unconfirmed"))?;
+        return Err(e);
+    }
+    Ok(session)
 }
 
 enum Operation<'a> {
@@ -1134,26 +1176,15 @@ fn exchange(
             })
         }
         (Operation::Signup { name, from_stdin }, None) => {
-            hello(input)?;
-            let password = password(from_stdin)?;
-            match sign_in(Request::Signup { name: name.to_string(), password }, input, out)? {
-                Reply::Registered => Ok(format!("registered {name}")),
-                _ => Err("relay registration failed".into()),
-            }
+            register(name, || password(from_stdin), input, out)?;
+            Ok(format!("registered {name}"))
         }
         (Operation::Login { name, from_stdin }, None) => {
-            let session =
-                Session::login(DeviceSource::Keychain(root), name, || password(from_stdin), input, out)?;
-            if let Err(e) = keychain::save(root, &session) {
-                session.revoke(input, out).map_err(|_| format!("{e}. Remote session revocation unconfirmed"))?;
-                return Err(e);
-            }
+            log_in(root, name, || password(from_stdin), input, out)?;
             Ok(format!("signed in as {name}"))
         }
         (Operation::Logout(what), Some(session)) => {
-            session.check_origin(input)?;
-            session.revoke(input, out)?;
-            keychain::forget(root, Some(&session), what)?;
+            session.log_out(root, what, input, out)?;
             Ok("signed out".into())
         }
         (op, Some(session)) => {
@@ -1164,7 +1195,9 @@ fn exchange(
                 Operation::Membership(command) => {
                     session.resume(input, out).and_then(|()| session.membership(root, command, input, out, display))
                 }
-                Operation::Manage(command) => manage(&session, command, input, out, display),
+                Operation::Manage(command) => {
+                    session.resume(input, out).and_then(|()| manage(command, input, out, display))
+                }
                 Operation::Device => session.resume(input, out).and_then(|()| session.device().map_err(Into::into)),
                 Operation::Whoami => session.resume(input, out).map(|()| session.user.name.clone()),
                 Operation::Sync(log) => {

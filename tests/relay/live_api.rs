@@ -23,7 +23,7 @@ fn script(dir: &Path, pids: &Path, script: &str) -> Command {
 
 const SERVE: &str = "exec \"$1\" relay serve --stdio";
 
-fn route(s: &Server) -> Route {
+pub(super) fn route(s: &Server) -> Route {
     scripted(s, SERVE)
 }
 fn scripted(s: &Server, text: &str) -> Route {

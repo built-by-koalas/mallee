@@ -21,7 +21,7 @@ The script extracts each package and compares its executable with the standalone
 
 ## The desktop app
 
-The desktop app (`desktop/`, its own Cargo workspace) links glibc and the system's graphics libraries, so it is a regular build, not musl. It ships as its own package, `mallee-desktop`, which depends on the `mallee` package of the same version and installs `/usr/bin/mallee-desktop`, a launcher entry and its icon. On the same Debian or Ubuntu host, also install the packages in [desktop-build-deps](desktop-build-deps), then run
+The desktop app (`desktop/`, its own Cargo workspace) links glibc and the system's graphics libraries, so it is a regular build, not musl. It ships as its own package, `mallee-desktop`, which depends on the `mallee` package of the same version and installs `/usr/bin/mallee-desktop`, its helper `/usr/bin/mallee-preview`, a launcher entry and its icon. On the same Debian or Ubuntu host, also install the packages in [desktop-build-deps](desktop-build-deps), then run
 
 ```sh
 xargs sudo apt-get install -y --no-install-recommends < linux/desktop-build-deps
@@ -32,5 +32,7 @@ cargo build --locked --release --manifest-path desktop/Cargo.toml
 The version must match the CLI's: the app reports mallee's own, and the script checks `mallee-desktop --version`. The script then checks that both packages hold the executable, the launcher entry and the icon, and that the packaged executable matches the one built.
 
 The `.deb`'s library dependencies come from `dpkg-shlibdeps`. It also depends on the Wayland client library and EGL, which gpui opens at run time, and recommends Vulkan (`libvulkan1` and a driver such as Mesa's): gpui draws with Vulkan when it is there and falls back to OpenGL through EGL. The app runs on Wayland or X11.
+
+A page a job serves opens in a window of `mallee-preview`, the only program here that links WebKitGTK. Both packages recommend it (`libwebkit2gtk-4.1-0`, `webkit2gtk4.1`) and neither depends on it: without it the app opens the page in the browser. `package-desktop.sh` expects the helper beside `mallee-desktop`, where cargo puts it, and fails if a package comes to depend on it.
 
 Built on Ubuntu 24.04, the app needs glibc 2.39 or newer: Debian 13 or newer, Ubuntu 24.04 or newer, Fedora 40 or newer. The CLI's static build has no such floor.
