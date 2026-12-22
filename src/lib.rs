@@ -24,6 +24,7 @@ pub mod drafts;
 pub mod env;
 pub mod factory;
 pub mod files;
+pub mod filetree;
 pub mod handoff;
 pub mod hc;
 pub mod herdr;

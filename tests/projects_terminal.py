@@ -1318,16 +1318,16 @@ def right_sidebar(root: Path):
     t.click(READY)
     t.expect("draft stays", absent=header)
     t.keys("C-z", "i")
-    screen = t.expect("Uncommitted · 2 files · +2 −1")
+    screen = t.expect("Not committed · 2 files · +2 −1")
     assert header in screen and "Changes  garden · this computer" in screen, screen
-    assert re.search(r"A basket\.rs src +\+1", screen) and re.search(r"M fruit +\+1 −1", screen), screen
+    assert re.search(r"▾ src +\+1\b.*\n.*A   basket\.rs +\+1", screen) and re.search(r"M fruit +\+1 −1", screen), screen
     assert not (repo / ".git/mallee-review/current").exists()
     # Docked beside the thread: a click in the thread types to the agent; ⌃L gives the keys back.
     t.click("New conversation")
     t.keys(" too")
     screen = t.expect("draft stays too")
     assert header in screen, screen
-    t.keys("C-l", "Enter")
+    t.keys("C-l", "Down", "Down", "Enter")
     t.expect("apples", absent=header)
     assert "fruit · uncommitted" in t.expect("pears")
     assert not (repo / ".git/mallee-review/current").exists(), "a Changes row opens no review"
@@ -1336,6 +1336,7 @@ def right_sidebar(root: Path):
     t.keys("C-z", "i")
     t.expect(header)
     t.keys("1")
+    t.expect("Files  garden · this computer")     # Changes has a src of its own
     t.expect("▾ src")
     t.keys("Enter")
     t.expect("▸ src", absent="basket.rs")
@@ -1374,8 +1375,8 @@ def right_sidebar(root: Path):
     for args in [("switch", "-qc", "shop"), ("config", "mallee.review-default", "branch")]:
         subprocess.run(["git", *args], cwd=repo, env=environment(home), check=True)
     t.keys("C-z", "i")
-    t.expect("Uncommitted · 2 files")
-    t.keys("Enter")
+    t.expect("Not committed · 2 files")
+    t.keys("G", "Enter")
     t.expect("apples", absent=header)
     print("PASS  right sidebar opens files, review and notes across widths without changing the draft")
 
