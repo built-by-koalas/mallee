@@ -112,6 +112,10 @@ fn message(m: &Value, live: bool, at: String, ctx: &mut Ctx) {
                     _ => {}
                 }
             }
+            // a turn that failed with nothing said: why, as claude and codex write theirs
+            if let (true, "error", Some(why)) = (blocks.is_empty(), m["stopReason"].as_str().unwrap_or(""), m["errorMessage"].as_str()) {
+                ctx.push(Turn { kind: "said".into(), at: at.clone(), text: why.into(), ..Default::default() });
+            }
             let u = &m["usage"];
             if ctx.turns.len() > before && u.is_object() && !live {
                 let n = |k: &str| u[k].as_u64().unwrap_or(0);
@@ -339,6 +343,9 @@ mod tests {
         line(&json!({"type": "message", "message": {"role": "assistant", "provider": "google-ai-ultra", "model": "gemini-4-neon", "content": [{"type": "text", "text": "hi"}], "usage": {"output": 2}}}), &mut c);
         assert_eq!(c.turns[0].usage.as_ref().unwrap().model, "google-ai-ultra/gemini-4-neon");
         assert_eq!(ctx.turns[0].text, "/craft fix it");
+        let mut failed = Ctx::default();
+        line(&json!({"type": "message", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "Run /login to sign in again."}}), &mut failed);
+        assert_eq!((failed.turns[0].kind.as_str(), failed.turns[0].text.as_str()), ("said", "Run /login to sign in again."));
         assert_eq!((ctx.turns[3].text.as_str(), ctx.turns[3].status.as_str()), ("Read a.txt", "error"));
         let u = ctx.turns[3].usage.as_ref().unwrap();
         assert_eq!((u.model.as_str(), u.cache_read, u.cost), ("anthropic/claude-opus-5", 100, 0.25));
