@@ -1076,3 +1076,25 @@ test("sent, and no answer yet as the thread is taken: where its conversation isn
   desk.look(lost());
   assert.deepEqual([desk.held("a"), desk.held("a", true)], [[], [{ text: "Count them", maybe: true, going: true }]]);
 });
+
+for (const own of ["", "Own words"]) for (const how of ["not sent yet", "never arrives", "arrived, no answer", "arrives after the closing save"] as const) for (const closing of ["never", undefined] as const) test(`typed after a take-back (${how}${own && ", beside own words"}), then a reload${closing ? " whose last save is lost" : ""}: nothing of it is lost`, async (t) => {
+  const { mallee, pass, line, window, anew } = await windows(t);
+  mallee.draft = own;
+  mallee.queue = [{ id: "q1", text: "Taken back" }];
+  const desk = window();
+  await desk.load("a");
+  const more = own === "" ? "Typed after" : `${own}\n\nTyped after`;
+  line["draft"] = how === "arrived, no answer" ? "lost" : "hangs";
+  if (how === "arrived, no answer") line["kept"] = "hangs";
+  void desk.takeBack("a", "q1");
+  if (how !== "not sent yet") await pass(100);
+  desk.type("a", more);
+  line["draft"] = closing;
+  desk.closes();
+  await pass();
+  // (what left before the closing save comes behind it, and is refused as older)
+  if (how === "arrives after the closing save") mallee.keeps.save({ thread: "a", text: own === "" ? "Taken back" : `${own}\n\nTaken back`, unqueue: ["q1"], n: 1 });
+  const { text, queue } = (await anew()).box("a");
+  const all = [...text.split("\n\n"), ...queue.map((w) => w.text)].filter((p) => p !== "").sort();
+  assert.deepEqual(all, [...(own === "" ? [] : [own]), "Taken back", "Typed after"]);
+});
