@@ -20,7 +20,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Conversation, Ctx, Turn, Usage, head_of, home, kept_file, mtime, save_cache, tool_turn};
+use super::{Conversation, Ctx, Turn, Usage, head_of, home, kept_file, save_cache, tool_turn};
 
 /// What the list says of a session; times are milliseconds since 1970.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -63,13 +63,13 @@ fn data() -> PathBuf {
     std::env::var("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|_| home().join(".local").join("share")).join("opencode")
 }
 
-/// What its database was as last written: each opencode*.db and its log.
-fn written() -> Vec<(String, i64, u64)> {
+/// What its database was as last written: each opencode*.db and its log, and when (ms).
+fn written() -> Vec<(String, u64, u64)> {
     let mut out = Vec::new();
     for f in std::fs::read_dir(data()).into_iter().flatten().flatten() {
         let name = f.file_name().to_string_lossy().into_owned();
         if name.starts_with("opencode") && (name.ends_with(".db") || name.ends_with(".db-wal")) {
-            out.push((name, mtime(&f.path()), f.metadata().map_or(0, |m| m.len())));
+            out.push((name, super::mtime_ms(&f.path()) as u64, f.metadata().map_or(0, |m| m.len())));
         }
     }
     out.sort();
@@ -78,6 +78,10 @@ fn written() -> Vec<(String, i64, u64)> {
 
 const WITHIN: Duration = Duration::from_secs(30);
 const EVERY: Duration = Duration::from_secs(3);
+/// No answer is taken for longer, even while the database looks as it was.
+const AT_MOST: Duration = Duration::from_secs(300);
+/// A database written this close to the question may be written again with its time and size the same.
+const SETTLED: u64 = 2000;
 /// While opencode goes on writing: how old an answer may be, and the time one must not be from before
 /// (ms, and ms since 1970).
 static PACE: (AtomicU64, AtomicU64) = (AtomicU64::new(EVERY.as_millis() as u64), AtomicU64::new(0));
@@ -124,22 +128,40 @@ fn ask(args: &[&str]) -> Option<String> {
 struct Asked {
     /// ms since 1970
     at: u64,
-    data: PathBuf,
-    written: Vec<(String, i64, u64)>,
+    /// the machine, its home and opencode's folder: a home can be shared by several machines
+    of: (String, PathBuf, PathBuf),
+    /// the database as it was; none where it was still being written
+    written: Vec<(String, u64, u64)>,
     all: Vec<Session>,
+}
+
+/// This machine's name, asked once.
+fn machine() -> &'static str {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| std::fs::read_to_string("/proc/sys/kernel/hostname").ok()
+        .or_else(|| Command::new("uname").arg("-n").stdin(Stdio::null()).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()))
+        .unwrap_or_default().trim().into())
+}
+
+/// The database as last written where that tells it apart from any later: not written just now, nor by
+/// a clock ahead of this one.
+fn settled(written: Vec<(String, u64, u64)>, at: u64) -> Vec<(String, u64, u64)> {
+    if written.iter().all(|(_, t, _)| t + SETTLED < at) { written } else { vec![] }
 }
 
 impl Asked {
     /// Whether it says what opencode would, its database being as `written` now, or was asked lately enough.
-    fn will_do(&self, data: &PathBuf, written: &[(String, i64, u64)]) -> bool {
-        let age = now_ms().checked_sub(self.at).map(Duration::from_millis);
-        self.data == *data && (!written.is_empty() && self.written == written || age.is_some_and(|age| {
-            age < EVERY || age < Duration::from_millis(PACE.0.load(Relaxed)) && self.at >= PACE.1.load(Relaxed)
-        }))
+    fn will_do(&self, of: &(String, PathBuf, PathBuf), written: &[(String, u64, u64)]) -> bool {
+        // (one from later than now is from a clock that has since gone back)
+        let Some(age) = now_ms().checked_sub(self.at).map(Duration::from_millis) else { return false };
+        self.of == *of && age < AT_MOST && (!written.is_empty() && self.written == written || age < EVERY
+            || age < Duration::from_millis(PACE.0.load(Relaxed)) && self.at >= PACE.1.load(Relaxed))
     }
 }
 
 static ASKED: Mutex<Option<Asked>> = Mutex::new(None);
+/// When it last failed to give all of it (ms).
+static FAILED: AtomicU64 = AtomicU64::new(0);
 
 /// Where the last answer is kept for the other programs here, written whole.
 fn shared() -> PathBuf {
@@ -154,25 +176,32 @@ fn sessions() -> Vec<Session> {
     }
     let mut asked = ASKED.lock().unwrap();
     let now = written();
-    if let Some(a) = asked.as_ref().filter(|a| a.will_do(&data, &now)) {
+    let of = (machine().to_string(), home(), data);
+    if let Some(a) = asked.as_ref().filter(|a| a.will_do(&of, &now)) {
         return a.all.clone();
     }
-    // one program asks at a time: another asking now, what is known will do until it has
+    // the last whole answer stands in for one that fails, which is asked again soon but not at once
+    let last = |asked: &Option<Asked>| asked.as_ref().filter(|a| a.of == of).map(|a| a.all.clone());
+    if now_ms().saturating_sub(FAILED.load(Relaxed)) < EVERY.as_millis() as u64 {
+        return last(&asked).unwrap_or_default();
+    }
+    // one program asks at a time, and those that waited take its answer
     let lock = shared().with_extension("lock");
     let _ = lock.parent().map(std::fs::create_dir_all);
     let lock = std::fs::File::options().write(true).create(true).truncate(false).open(lock);
-    if let Ok(lock) = &lock && lock.try_lock().is_err() {
-        if let Some(a) = asked.as_ref() { return a.all.clone(); }
-        let _ = lock.lock();
-    }
+    let _held = lock.as_ref().map(|l| l.lock());
     let theirs = std::fs::read(shared()).ok().and_then(|b| serde_json::from_slice::<Asked>(&b).ok());
-    if let Some(a) = theirs.filter(|a| a.will_do(&data, &now)) {
+    if let Some(a) = theirs.filter(|a| a.will_do(&of, &now)) {
         return asked.insert(a).all.clone();
     }
     let at = now_ms();
     let (all, whole) = ask_all();
-    let said = Asked { at, data, written: now, all };
-    if whole { let _ = save_cache(&shared(), &said); }
+    if !whole {
+        FAILED.store(now_ms(), Relaxed);
+        return last(&asked).unwrap_or(all);
+    }
+    let said = Asked { at, of, written: settled(now, at), all };
+    let _ = save_cache(&shared(), &said);
     asked.insert(said).all.clone()
 }
 
@@ -422,16 +451,28 @@ mod tests {
 
     #[test]
     fn an_answer_does_while_opencode_is_as_it_was_or_it_is_young_enough() {
-        let (here, was, now) = (PathBuf::from("/o"), vec![("opencode.db".to_string(), 1, 1)], vec![("opencode.db".to_string(), 2, 1)]);
-        let old = Asked { at: now_ms() - 20_000, data: here.clone(), written: was.clone(), all: vec![] };
+        let of = |m: &str, home: &str| (m.to_string(), PathBuf::from(home), PathBuf::from("/o"));
+        let (here, was, now) = (of("mac", "/h"), vec![("opencode.db".to_string(), 1, 1)], vec![("opencode.db".to_string(), 2, 1)]);
+        let old = Asked { at: now_ms() - 20_000, of: here.clone(), written: was.clone(), all: vec![] };
         assert!(old.will_do(&here, &was) && !old.will_do(&here, &now));
-        assert!(!old.will_do(&PathBuf::from("/other"), &was), "another opencode's");
+        assert!(!old.will_do(&of("box", "/h"), &was), "another machine's, of the same home");
+        assert!(!old.will_do(&of("mac", "/h2"), &was), "another home's");
         pace(Duration::from_secs(60));
         assert!(old.will_do(&here, &now));
         ask_again();
         assert!(!old.will_do(&here, &now) && old.will_do(&here, &was));
-        assert!(Asked { at: now_ms() - 1000, ..old }.will_do(&here, &now), "never asked twice in a few seconds");
+        assert!(Asked { at: now_ms() - 1000, ..old.clone() }.will_do(&here, &now), "never asked twice in a few seconds");
         pace(Duration::ZERO);
+        assert!(!Asked { at: now_ms() - AT_MOST.as_millis() as u64 - 1, ..old.clone() }.will_do(&here, &was), "past its limit");
+        assert!(!Asked { at: now_ms() + 60_000, ..old.clone() }.will_do(&here, &was), "from a clock since gone back");
+        assert!(!Asked { written: vec![], ..old }.will_do(&here, &[]), "asked while it was being written");
+    }
+
+    #[test]
+    fn a_database_just_written_or_from_a_clock_ahead_tells_nothing_apart() {
+        let db = |at: u64| vec![("opencode.db".to_string(), at, 1)];
+        assert_eq!(settled(db(1000), 10_000), db(1000));
+        assert!(settled(db(9000), 10_000).is_empty() && settled(db(70_000), 10_000).is_empty());
     }
 
     #[test]

@@ -15,7 +15,7 @@ mod prepare;
 pub mod records;
 pub mod stack;
 
-pub use kept::changed;
+pub use kept::{changed, looked};
 pub use records::Record;
 
 use names::Names;
@@ -90,6 +90,8 @@ pub fn mallee_home() -> PathBuf {
 
 /// git in a folder: what it printed, trimmed, or what it said went wrong.
 pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    #[cfg(test)]
+    kept::RUN.with_borrow_mut(|r| r.push(args.join(" ")));
     let out = at::command(Command::new("git").arg("-C").arg(dir).args(args)).stdin(Stdio::null()).output().map_err(|e| format!("git: {e}"))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())

@@ -8,11 +8,25 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// Asked again after this long whatever the files say: git's settings and a submodule's files are not looked at.
-const AT_MOST: Duration = Duration::from_secs(300);
-/// A file written this close to the question may be written again in the same tick of its clock.
+/// Asked again after this long whatever the files say, while someone looks and while no one does: git's
+/// settings and the files in a submodule are not looked at.
+const AT_MOST: (Duration, Duration) = (Duration::from_secs(60), Duration::from_secs(300));
+static AWAY: AtomicBool = AtomicBool::new(false);
+
+/// Whether anyone looks at what this program shows; so until it is told otherwise.
+pub fn looked(on: bool) {
+    AWAY.store(!on, Relaxed);
+}
+
+fn at_most() -> Duration {
+    if AWAY.load(Relaxed) { AT_MOST.1 } else { AT_MOST.0 }
+}
+
+/// A file written this close to the question may be written again in the same tick of its clock; one from
+/// later than the question is by a clock ahead of this one, and never trusted.
 const SETTLED: i64 = 2;
 /// Past this many tracked files, `git status` each time is the cheaper look.
 const MANY: usize = 20_000;
@@ -38,6 +52,17 @@ struct Said {
     said: Result<String, String>,
 }
 
+/// Whether git answered: with words, or that there is no such thing. Any other failure is asked again.
+fn answered(said: &Result<String, String>, files: &[(PathBuf, Mark)]) -> bool {
+    match said {
+        Ok(_) => true,
+        // `rev-parse --verify --quiet` says no by saying nothing
+        Err(e) if e.starts_with("git rev-parse --verify --quiet ") => e.ends_with(": "),
+        Err(e) if e.contains("not a git repository") => files.iter().all(|(_, m)| m.is_none()),
+        Err(e) => e.starts_with("git symbolic-ref ") && e.contains("is not a symbolic ref"),
+    }
+}
+
 type Answers = HashMap<(PathBuf, String), Said>;
 static SAID: Mutex<Option<Answers>> = Mutex::new(None);
 
@@ -49,7 +74,7 @@ pub(crate) fn git(dir: &Path, args: &[&str], read: impl FnOnce() -> Vec<PathBuf>
     let key = (std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()), args.join("\n"));
     let lock = || SAID.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(s) = lock().get_or_insert_default().get(&key)
-        && s.at.elapsed() < AT_MOST && s.files.iter().all(|(f, was)| mark(f) == *was)
+        && s.at.elapsed() < at_most() && s.files.iter().all(|(f, was)| mark(f) == *was)
     {
         return s.said.clone();
     }
@@ -58,9 +83,8 @@ pub(crate) fn git(dir: &Path, args: &[&str], read: impl FnOnce() -> Vec<PathBuf>
     let files: Vec<_> = read().into_iter().map(|f| { let m = mark(&f); (f, m) }).collect();
     let mut all = lock();
     let all = all.get_or_insert_default();
-    all.retain(|k, s| *k != key && s.at.elapsed() < AT_MOST);
-    // git not started at all ("git: …") says nothing of the repository
-    if !files.is_empty() && files.iter().all(|(_, m)| settled(m, asked)) && !said.as_ref().is_err_and(|e| e.starts_with("git: ")) {
+    all.retain(|k, s| *k != key && s.at.elapsed() < AT_MOST.1);
+    if !files.is_empty() && files.iter().all(|(_, m)| settled(m, asked)) && answered(&said, &files) {
         all.insert(key, Said { at: Instant::now(), files, said: said.clone() });
     }
     said
@@ -107,7 +131,8 @@ struct Tree {
 static TREES: Mutex<Option<HashMap<PathBuf, Tree>>> = Mutex::new(None);
 
 /// Everything `git status` would read, as one number, and whether all of it had settled when `asked`:
-/// the index, the head, each tracked file, and each folder of one (a new file changes its folder's time).
+/// the index, the head, what is ignored here, each tracked file, each folder of one (a new file changes its
+/// folder's time), and each submodule's head and index.
 fn seen(w: &Worktree, index: &Mark, files: &str, asked: i64) -> (u64, bool) {
     let (mut hash, mut still) = (DefaultHasher::new(), settled(index, asked));
     index.hash(&mut hash);
@@ -119,9 +144,18 @@ fn seen(w: &Worktree, index: &Mark, files: &str, asked: i64) -> (u64, bool) {
     };
     look(w.path.clone());
     look(w.git_dir.join("HEAD"));
+    let common = std::fs::read_to_string(w.git_dir.join("commondir")).map_or(w.git_dir.clone(), |c| w.git_dir.join(c.trim()));
+    look(common.join("info/exclude"));
     let mut folders = HashSet::new();
     for f in files.split_terminator('\0') {
         look(w.path.join(f));
+        // a folder tracked as a file is a submodule
+        if std::fs::symlink_metadata(w.path.join(f)).is_ok_and(|m| m.is_dir()) {
+            let git = w.path.join(f).join(".git");
+            let own = std::fs::read_to_string(&git).ok().and_then(|s| Some(w.path.join(f).join(s.strip_prefix("gitdir:")?.trim()))).unwrap_or(git);
+            // (a commit on the branch it is on leaves HEAD as it was: its log has it)
+            for file in ["HEAD", "logs/HEAD", "index"] { look(own.join(file)); }
+        }
         let mut up = f;
         while let Some((dir, _)) = up.rsplit_once('/') {
             if !folders.insert(dir) { break; }
@@ -155,7 +189,7 @@ pub fn changed(w: &Worktree) -> u64 {
     // looked at before git is: what changes meanwhile is seen next time
     let (seen, still) = seen(w, &index, &files, asked);
     let (changed, at, seen) = match before {
-        Some((s, at, n)) if s == seen && at.elapsed() < AT_MOST => (n, at, seen),
+        Some((s, at, n)) if s == seen && at.elapsed() < at_most() => (n, at, seen),
         _ => match status() {
             // 0 is no worktree's number, so the next look asks again
             Ok(n) => (n, Instant::now(), if still { seen } else { 0 }),
@@ -165,6 +199,9 @@ pub fn changed(w: &Worktree) -> u64 {
     lock().get_or_insert_default().insert(w.path.clone(), Tree { index, files, seen, at, changed });
     changed
 }
+
+#[cfg(test)]
+thread_local! { pub(crate) static RUN: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) }; }
 
 #[cfg(test)]
 mod tests {
@@ -224,5 +261,75 @@ mod tests {
         run(&root, &["switch", "-qc", "other"]);
         assert_eq!(list()[0].branch.as_deref(), Some("other"), "a switch");
         std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    /// The gits started meanwhile.
+    fn runs(f: impl FnOnce()) -> Vec<String> {
+        RUN.take();
+        f();
+        RUN.take()
+    }
+
+    #[test]
+    fn git_is_started_again_only_for_a_change() {
+        let tmp = std::env::temp_dir().canonicalize().unwrap().join(format!("mallee-kept-runs-{}", std::process::id()));
+        let (root, lib) = (tmp.join("shop"), tmp.join("lib"));
+        for d in [&root, &lib] {
+            std::fs::create_dir_all(d).unwrap();
+            run(d, &["init", "-q", "-b", "main"]);
+            std::fs::write(d.join("a"), "a\n").unwrap();
+            run(d, &["add", "."]);
+            run(d, &["commit", "-qm", "a"]);
+        }
+        run(&root, &["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", lib.to_str().unwrap(), "lib"]);
+        run(&root, &["commit", "-qm", "lib"]);
+        settle();
+        let look = || { let l = Repo::at(&root, tmp.join("home")).unwrap().worktrees().unwrap(); (l[0].head.clone(), changed(&l[0])) };
+        let first = look();
+        assert_eq!(first.1, 0);
+        // one whole look with everything settled, then nothing to ask
+        assert_eq!(runs(|| assert_eq!(look(), first)), Vec::<String>::new());
+
+        // refs packed: the same answer, asked again; then a branch moved in them
+        run(&root, &["pack-refs", "--all"]);
+        assert!(!runs(|| assert_eq!(look(), first)).is_empty(), "packed-refs");
+        settle();
+        look();
+        assert_eq!(runs(|| assert_eq!(look(), first)), Vec::<String>::new());
+
+        std::fs::write(root.join("junk"), "").unwrap();
+        assert_eq!(look().1, 1);
+        settle();
+        look();
+        std::fs::write(root.join(".git/info/exclude"), "junk\n").unwrap();
+        assert_eq!(look().1, 0, "ignored here");
+        settle();
+        look();
+        run(&root.join("lib"), &["commit", "-q", "--allow-empty", "-m", "b"]);
+        assert_eq!(look().1, 1, "a submodule's own commit");
+
+        // what went wrong is asked again, though no file changed
+        settle();
+        let odd = || git(&root, &["no-such-command"], || vec![root.join("a")]);
+        assert!(odd().is_err());
+        assert_eq!(runs(|| assert!(odd().is_err())).len(), 1, "an error kept");
+        // a branch that isn't there is an answer
+        let none = || git(&root, &["rev-parse", "--verify", "--quiet", "nope"], || vec![root.join("a")]);
+        assert!(none().is_err());
+        assert_eq!(runs(|| assert!(none().is_err())).len(), 0);
+
+        // a file from a clock ahead of this one: never trusted
+        assert!(!settled(&Some((1, seconds() + 60, 0, 1)), seconds()));
+        assert!(settled(&Some((1, seconds() - 60, 0, 1)), seconds()));
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn an_answer_is_taken_for_less_long_while_someone_looks() {
+        assert_eq!(at_most(), Duration::from_secs(60));
+        looked(false);
+        assert_eq!(at_most(), Duration::from_secs(300));
+        looked(true);
+        assert_eq!(at_most(), Duration::from_secs(60));
     }
 }
