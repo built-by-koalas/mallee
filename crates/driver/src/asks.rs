@@ -170,7 +170,9 @@ fn opencode(screen: &str) -> Option<Asks> {
     let ends = under == (if narrow { 3 } else { 1 }) && raw.len() > row + 1 + under;
     // the changes of an edit scroll inside the box, and of a tool's call it shows the name alone
     let told = lines[head.map_or(top, |i| i + 1)..row].iter().find(|l| !l.is_empty()).is_some_and(|l| l.starts_with("→ Edit") || l.starts_with("⚙ Call tool"));
-    let cut = !ends || told || head.is_some_and(|i| row - i >= if narrow { 10 } else { 12 }) || keys.is_some_and(|l| l.contains("minimize"));
+    // with "Always allow" marked, what that would allow for good stands in place of the command
+    let lasting = lines[head.map_or(top, |i| i + 1)..row].concat().split_whitespace().collect::<String>().starts_with("Thiswillalwaysallow");
+    let cut = !ends || told || lasting || head.is_some_and(|i| row - i >= if narrow { 10 } else { 12 }) || keys.is_some_and(|l| l.contains("minimize"));
     let mut what = unframed(raw[head.map_or(top, |i| i + 1)..row].iter().copied());
     if cut { what.push_str("\n…"); }
     let drawn = head.filter(|_| !cut).map_or_else(String::new, |i| unframed(raw[i..row].iter().copied()));
@@ -662,9 +664,10 @@ pub fn answer(agent: &str, n: u64, read: impl Fn() -> String, keys: impl Fn(&[&s
         _ => Err("The question changed; nothing was answered".into()),
     };
     // opencode's choices go round, and which is marked is a colour only (the mouse passing over one marks it): arrows can
-    // end on any of them. Escape is its no. Enter takes the marked one, "Always allow" at once and for good, so it goes
-    // only where there is none: at worst it is a no
-    // ponytail: most of its boxes have one, so their yes is given in Terminal; a capture with colours could tell the mark
+    // end on any of them. Escape is its no. Enter takes the marked one: with the command in view that is a yes to this one,
+    // or a no, for "Always allow" marked is `unread`
+    // ponytail: a mark moved between that look and Enter is not seen, nor is a yes that came out as a no; a capture with
+    // colours could tell the mark
     if asks.across {
         return match asks.options[n as usize - 1].as_str() {
             "Reject" => {
@@ -677,7 +680,7 @@ pub fn answer(agent: &str, n: u64, read: impl Fn() -> String, keys: impl Fn(&[&s
                 }
                 Ok(())
             }
-            "Allow once" if asks.options == ["Allow once", "Reject"] => enter(),
+            "Allow once" => enter(),
             _ => Err("Answer this one in Terminal. Nothing was answered.".into()),
         };
     }
@@ -1169,7 +1172,8 @@ mod tests {
                 let (mark, took) = (std::cell::Cell::new(marked), std::cell::RefCell::new(None));
                 let read = || {
                     if took.borrow().is_some() { return "  ┃\n  ┃  Build · Kimi\n".to_string(); }
-                    format!("  ┃  △ Permission required\n  ┃\n  ┃  $ rm -rf build\n  ┃\n  ┃   {}      ctrl+f fullscreen  ⇆ select  enter confirm\n  ┃\n\n", options.join("   "))
+                    let what = if options[mark.get()] == "Always allow" { "This will always allow the following patterns for this project.\n  ┃\n  ┃  - rm *" } else { "$ rm -rf build" };
+                    format!("  ┃  △ Permission required\n  ┃\n  ┃  {what}\n  ┃\n  ┃   {}      ctrl+f fullscreen  ⇆ select  enter confirm\n  ┃\n\n", options.join("   "))
                 };
                 let said = answer("opencode", picked as u64 + 1, read, |keys: &[&str]| {
                     for key in keys {
@@ -1186,11 +1190,13 @@ mod tests {
                 let took = *took.borrow();
                 assert!(took.is_none_or(|t| t == options[picked] || t == "Reject"), "{} picked, {} marked: {took:?}", options[picked], options[marked]);
                 assert_eq!(said.is_ok(), took.is_some());
-                // its no always goes, its yes where nothing can be allowed for good
+                // its no always goes, its yes with the command in view
                 if options[picked] == "Reject" { assert_eq!(took, Some("Reject")); }
-                if options[picked] == "Allow once" { assert_eq!(took.is_some(), options.len() == 2); }
+                if options[picked] == "Allow once" { assert_eq!(took.is_some(), options[marked] != "Always allow"); }
             }
         }
+        // in a narrow window its words wrap
+        assert!(unread("opencode", &by("opencode", "  ┃  △ Permission required\n  ┃\n  ┃  This will always\n  ┃  allow bash for this project.\n  ┃\n  ┃   Allow once   Always allow   Reject      ctrl+f fullscreen  ⇆ select  enter confirm\n  ┃\n\n").unwrap()));
         // a sub's no is asked about first
         let asked = std::cell::Cell::new(false);
         let screen = "  ┃  △ Permission required\n  ┃\n  ┃  $ ls\n  ┃\n  ┃   Allow once   Reject      ctrl+f fullscreen  ⇆ select  enter confirm\n  ┃\n\n";
