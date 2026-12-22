@@ -115,8 +115,9 @@ pub fn approval(agent: &str, a: &Asks) -> bool { asks_leave(agent, a, &format!("
 fn asks_leave(agent: &str, a: &Asks, said: &str) -> bool {
     let question = a.own == "Tab" || a.options.iter().any(|o| ["Type something", "Chat about this", "Yes, manually approve edits"].iter().any(|w| o.starts_with(w)));
     let claude = agent == "claude" || !known(agent);
-    // codex's leave for a tool, on a question card of its own as well, or with no numbers
-    let tool = agent == "codex" && a.options.first().is_some_and(|o| o == "Allow" || o.starts_with("Allow  ")) && a.options.iter().any(|o| o.starts_with("Cancel"));
+    // codex's leave for a tool, on a question card of its own as well, or with no numbers. By its first choice alone:
+    // in a low window the list on the card scrolls, and the last ones are off it
+    let tool = agent == "codex" && a.options.first().is_some_and(|o| o == "Allow" || o.starts_with("Allow  "));
     tool || a.numbered && !question && (agent == "agy" && a.options.first().is_some_and(|o| o.starts_with("Yes, allow") || o.starts_with("Allow once"))
         // its approval of a tool ("Allow   Run the tool and continue"): under a title of the tool's own, so `unread`
         || agent == "codex" && a.options.first().is_some_and(|o| o.starts_with("Allow"))

@@ -627,8 +627,12 @@ fn a_codex_question_in_an_approvals_words_can_be_answered() {
     let a = on_screen("codex", card).unwrap();
     assert!(a.own == "Tab" && !mallee_driver::asks::unread("codex", &a), "{a:?}");
     // the same card asking leave for a tool: whether it shows all the tool is given, nobody has seen
-    let tool = on_screen("codex", "  Question 1/1 (1 unanswered)\n  Allow shop to run tool \"refund\"?\n\n  › 1. Allow                   Run the tool and continue.\n    2. Allow for this session  Run the tool and remember this choice for this session.\n    3. Cancel                  Cancel this tool call.\n\n  tab to add notes | enter to submit answer | esc to interrupt\n").unwrap();
-    assert!(tool.own == "Tab" && mallee_driver::asks::unread("codex", &tool), "{tool:?}");
+    let card = "  Question 1/1 (1 unanswered)\n  Allow shop to run tool \"refund\"?\n\n  › 1. Allow                   Run the tool and continue.\n    2. Allow for this session  Run the tool and remember this choice for this session.\n    3. Cancel                  Cancel this tool call.\n\n  tab to add notes | enter to submit answer | esc to interrupt\n";
+    // whole, and in a window so low that its list has scrolled
+    for card in [card.to_string(), card.replace("    3. Cancel                  Cancel this tool call.\n", "")] {
+        let tool = on_screen("codex", &card).unwrap();
+        assert!(tool.own == "Tab" && mallee_driver::asks::unread("codex", &tool), "{tool:?}");
+    }
 }
 
 #[test]
