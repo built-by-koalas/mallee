@@ -446,6 +446,8 @@ def buttons_flow(root: Path):
     agent.write_text('#!/bin/sh\nprintf "? for shortcuts\\n❯ "\nread line\nsleep 60\n')
     agent.chmod(0o700)
     t = Terminal(home, cwd=repo, args=("claude", "--say", "Hello"))
+    # a late resize or loss of focus as it starts puts the buttons away again
+    t.expect("Hello")
     t.keys("C-z")
     t.click("Settings")
     t.expect("Sidebar side")

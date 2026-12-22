@@ -535,13 +535,28 @@ exec sleep 60
             assert json.loads(stream.stdout.readline()) == {"connect": 1}
             trees = json.loads(stream.stdout.readline())
             stream.communicate(timeout=5)
-        return next(w["inbox"]["prompt"] for tree in trees for w in tree["windows"] if w["pane"] == pane)
+        return next(w["inbox"].get("prompt") for tree in trees for w in tree["windows"] if w["pane"] == pane)
 
+    def named(request):
+        """As claude's hook names its question."""
+        for key, value in dict(permission=request, state="asks").items():
+            subprocess.run([*mux, "set-option", "-p", "-t", pane, "@mallee_" + key, value], env=env, check=True)
+
+    counts = subprocess.check_output([*mux, "display", "-pt", pane, "#{pane_output_generation}"], env=env, text=True).strip()
     press("Enter")
+    if not counts:
+        # a tmux before 3.8 can't tell a question from the next one in the same words: no id, and no answer from afar
+        assert prompt("Which build?") is None
+        refused = subprocess.run([tui_terminal.BIN, "worktree", "inbox-answer", repo, "shop", pane, "any", "1"], cwd=repo, env=env,
+                                 capture_output=True, text=True, timeout=10)
+        assert refused.returncode and "Answer it in Terminal" in refused.stderr, refused
+        named("one")
     old = prompt("Which build?")
+    if not counts: named("two")
     press("1", "Enter")
     previous = prompt("Which tests?")
     assert previous == prompt("Which tests?")
+    if not counts: named("three")
     press("1", "Enter")
     for _ in range(100):
         if len((home / "questions").read_text().splitlines()) == 3:

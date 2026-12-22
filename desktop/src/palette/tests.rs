@@ -382,3 +382,26 @@ fn title_matches_come_first_a_thread_shows_its_conversation_and_review_opens() {
     crate::review::tests::click(cx, format!("palette-row-{row}").leak());
     assert!(view.read_with(cx, |s, _| s.active_tab() == Some(&Tab::Review)));
 }
+
+#[test]
+fn files_that_go_while_one_is_picked_neither_crash_nor_move_the_pick() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(&mut app, None);
+    cx.simulate_keystrokes(crate::PALETTE_KEY);
+    let palette = view.read_with(cx, |s, _| s.palette.clone().unwrap());
+    let set = |cx: &mut VisualTestContext, files: std::ops::Range<usize>| {
+        let file = |i: usize| Row::new(Group::Files, format!("zz{i}.rs"), String::new(), "", Go::Tab(Tab::File(format!("/zz{i}.rs").into())));
+        palette.update(cx, |p, cx| p.set_found(Arc::new(files.map(file).collect()), cx));
+    };
+    set(cx, 0..100);
+    cx.simulate_input("zz");
+    cx.simulate_keystrokes("down down");
+    assert_eq!(titles(&view, cx)[picked(&view, cx)], "zz2.rs");
+    set(cx, 1..100);
+    assert_eq!(titles(&view, cx)[picked(&view, cx)], "zz2.rs", "the file before it is gone");
+    // Far down among the files, and all of them go while they are read again.
+    cx.simulate_input("90");
+    assert_eq!(titles(&view, cx), ["zz90.rs"]);
+    set(cx, 0..0);
+    assert!(titles(&view, cx).is_empty());
+}

@@ -13,7 +13,7 @@ use gpui::{
     div, prelude::*, px,
 };
 use mallee::{
-    asks::{Reply, visible},
+    asks::{Reply, pane_prompt, unread, visible},
     mux::Pane,
     sub::{self, Question},
 };
@@ -54,7 +54,10 @@ impl Item {
                 says: format!("This one can only be answered on {}. Copy the command and run it in a terminal.", self.host),
                 command: there.command(),
             }),
-            (None, Some(pane)) => refused(pane, q),
+            // (without an id only because the list is not read often enough for it: its thread, read all the time, takes the answer)
+            (None, Some(pane)) => refused(pane, q).map(|r| if q.verified() || unread(&pane.agent, &q.asks) { r } else {
+                Refused { says: "Answer this one in its thread: this list can't tell it from another in the same words.".into(), ..r }
+            }),
             (None, None) => None,
         }
     }
@@ -140,7 +143,14 @@ impl Inbox {
     fn read(&mut self, cx: &mut Context<Self>) {
         let panes: Vec<_> = self.items.iter().filter(|i| i.pane_id().is_some()).filter_map(|i| i.pane.clone()).collect();
         let task = cx.background_spawn(async move {
-            panes.iter().map(|p| (p.id.clone(), sub::observe(p).1)).collect::<Vec<_>>()
+            panes.iter().map(|p| {
+                let mut q = sub::observe(p).1;
+                // The list can be 10 s old: one that another in the same words can't be told from is answered in its thread.
+                if let Some(q) = q.as_mut().filter(|q| q.request.is_none()) {
+                    q.asks.prompt = pane_prompt(&p.id, &p.agent, &q.asks);
+                }
+                (p.id.clone(), q)
+            }).collect::<Vec<_>>()
         });
         let there = self.items.iter().filter_map(|i| i.there.as_ref()).map(|a| (a.id.clone(), a.question.clone())).collect();
         self.asked_now(there, cx);
