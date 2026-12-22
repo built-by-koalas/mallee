@@ -19,7 +19,7 @@ pub(crate) struct Input {
     pub marked: Option<Range<usize>>,
     layout: Rc<RefCell<Option<TextLayout>>>,
     /// Scroll the caret into view once its new position is laid out.
-    reveal: Rc<Cell<bool>>,
+    pub reveal: Rc<Cell<bool>>,
 }
 
 fn chars(text: &str, units: usize) -> usize {

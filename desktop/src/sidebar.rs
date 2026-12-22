@@ -307,6 +307,7 @@ impl Shell {
                     cx.notify();
                 } else {
                     this.project = i;
+                    this.in_notes = false;
                     this.earlier = false;
                     this.hidden_open = false;
                     this.other_checkouts = false;
@@ -346,7 +347,7 @@ impl Shell {
         let options = self.marks.options;
         let key = thread.key();
         let root = look.koala && depth == 0;
-        let selected = self.selected.as_ref() == Some(&key)
+        let selected = !self.in_notes && self.selected.as_ref() == Some(&key)
             || root && self.new_thread_view().is_some_and(|n| n.read(cx).koala);
         let folded = !thread.subs.is_empty() && self.folded.contains(&key);
         let title = if root { "koala" } else { self.marks.name(thread) };
@@ -647,7 +648,10 @@ impl Shell {
             button(row().pl(px(inset)), "new-thread".into(), "New thread", new, t)
                 .text_color(if new { t.t1 } else { t.t2 })
                 .child(label("New thread"))
-                .on_click(cx.listener(|this, _, _, cx| this.open_new_thread(false, "", cx))),
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.in_notes = false;
+                    this.open_new_thread(false, "", cx);
+                })),
         );
         let Some(project) = project else { return list };
         let count = project.other_checkouts.len();
@@ -809,10 +813,11 @@ impl Shell {
                     .border_color(t.line)
                     .py(px(4.))
                     .child(
-                        row()
+                        button(row(), "sidebar-notes".into(), "Notes", self.in_notes, t)
                             .debug_selector(|| "sidebar-notes".into())
                             .child(icon!("note", t.t2))
-                            .child("Notes"),
+                            .child("Notes")
+                            .on_click(cx.listener(|this, _, _, cx| this.open_notes(cx))),
                     )
                     .child(row().child(icon!("design", t.t2)).child("Designs"))
                     .child(row().child(icon!("server", t.t2)).child("Machines")),

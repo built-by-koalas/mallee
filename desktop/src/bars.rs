@@ -269,7 +269,7 @@ impl Shell {
             Tab::Uncommitted(_) => Some("· uncommitted"),
             _ => None,
         };
-        let label = tab.label();
+        let label = self.tab_label(tab, cx);
         let name = match kind {
             Some(kind) => format!("{label} {kind}"),
             None => label.clone(),
@@ -477,6 +477,20 @@ impl Shell {
                     .child("Share"),
             )
             .child(self.panel_toggle(cx))
+            .children(window_controls(window, t))
+    }
+
+    /// The title bar while Notes is open: where its page is, and what can be done there.
+    pub fn notes_bar(&self, view: &gpui::Entity<crate::notes::NotesView>, window: &Window, cx: &mut Context<Self>) -> Div {
+        let (crumbs, actions) = view.update(cx, |v, cx| (v.crumbs(cx), v.actions(cx)));
+        let t = cx.global::<Theme>();
+        top_strip(t.line)
+            .pl(px(if self.hidden { LIGHTS } else { 20. }))
+            .pr(px(14.))
+            .when(self.hidden, |bar| bar.child(self.toggle(cx)))
+            .child(crumbs)
+            .child(drag())
+            .child(actions)
             .children(window_controls(window, t))
     }
 

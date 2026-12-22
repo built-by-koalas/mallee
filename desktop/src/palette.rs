@@ -565,7 +565,7 @@ impl Shell {
                 Tab::Job(_) => ("job", svg!("term"), "Terminal"),
             };
             let job = jobs.iter().rev().find(|j| matches!(tab, Tab::Job(n) if *n == j.job.run.name));
-            let title = format!("{} · {kind}{}", tab.label(), job.map_or("", job_word));
+            let title = format!("{} · {kind}{}", self.tab_label(tab, cx), job.map_or("", job_word));
             let mut row = Row::new(Group::Tabs, title, place.clone(), "", Go::Tab(tab.clone()));
             row.hint = hint.into();
             match job {
@@ -630,6 +630,7 @@ impl Shell {
             }
             Event::New { koala, words } => {
                 shell.close_palette(window, cx);
+                shell.in_notes = false;
                 shell.open_new_thread(*koala, words, cx);
             }
         })

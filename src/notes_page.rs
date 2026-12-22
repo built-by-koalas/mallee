@@ -143,8 +143,8 @@ fn handle(stream: TcpStream, places: &Places) -> std::io::Result<()> {
             Ok(json!({"note": n, "comments": notes.comments(Some(&slug))?, "history": notes.history(&slug)?.into_iter().map(|(v, by, at, title)| json!({"version": v, "by": by, "at": at, "title": title})).collect::<Vec<_>>()}))
         }
         ("GET", "/api/version") => {
-            let (title, body, by, at) = notes.version(&q("slug"), q("v").parse().unwrap_or(0))?.ok_or("no such version")?;
-            Ok(json!({"title": title, "body": body, "by": by, "at": at}))
+            let (title, summary, body, by, at) = notes.version(&q("slug"), q("v").parse().unwrap_or(0))?.ok_or("no such version")?;
+            Ok(json!({"title": title, "summary": summary, "body": body, "by": by, "at": at}))
         }
         ("POST", "/api/write") => {
             let base = body["base"].as_i64();
@@ -157,7 +157,7 @@ fn handle(stream: TcpStream, places: &Places) -> std::io::Result<()> {
             notes.comment_at(&s("slug"), &s("quote"), occurrence, &s("text"), "you").map(|id| json!({"id": id}))
         }
         ("POST", "/api/resolve") => notes.resolve(body["id"].as_i64().unwrap_or(0)).map(|_| json!({})),
-        ("POST", "/api/revert") => notes.revert(&s("slug"), body["version"].as_i64().unwrap_or(0), "you").map(|n| json!(n)),
+        ("POST", "/api/revert") => notes.revert(&s("slug"), body["version"].as_i64().unwrap_or(0), "you", body["base"].as_i64()).map(|n| json!(n)),
         _ => Err("no such thing".into()),
     });
     match result {
