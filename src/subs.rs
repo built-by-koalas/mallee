@@ -1,0 +1,485 @@
+//! A thread's subs, drawn in the thread: each in one place, where the agent started it, changing there.
+
+use crate::view::{self, ASKS, FOLD, KEYED, OPENED, SINCE, SPINNING};
+use crate::{App, Turn, sub};
+use mallee::places::host_label;
+use mallee::sub::{Now, Sub};
+use mallee::transcript;
+use ratatui::style::{Color, Style};
+use ratatui::text::{Line, Span};
+
+/// Said on a question's card when what was clicked or pressed was for the one before it.
+pub const CHANGED: &str = "The question changed. Nothing was sent.";
+
+/// A reply's rows shown before "Show all".
+const FOLDED: usize = 3;
+/// The narrowest thread two replies are read side by side in.
+const BESIDE: usize = 90;
+
+/// Its mark in its colour, as the sidebar has it.
+fn sign(now: &Now) -> Span<'static> { crate::sidebar::state_mark(now.state()) }
+
+/// A sub's line: logo and state, name, agent, where it runs as far as that fits, and what it did.
+fn sub_line(s: &Sub, now: &Now, width: usize) -> Line<'static> {
+    let sign = sign(now);
+    let c = sign.style;
+    let on = s.pane().map_or(String::new(), |p| format!(" on {}", host_label(&p.machine)));
+    let of = s.pane().filter(|p| !p.worktree.is_empty() && !p.branch.is_empty()).map_or(String::new(), |p| format!(" in {}", p.branch));
+    let mut what = match now {
+        Now::Working(doing) => vec![Span::styled(if doing.is_empty() { "working".into() } else { doing.clone() }, view::grey())],
+        Now::Asks(_) => vec![Span::styled("asks", c)],
+        Now::Replied(_) => vec![Span::styled("replied", view::grey())],
+        Now::Failed(why) if why.is_empty() => vec![Span::styled("failed", c)],
+        Now::Failed(why) => vec![Span::styled(format!("failed · {why}"), c)],
+        Now::Quiet(word) => vec![Span::styled(*word, view::dim())],
+    };
+    if let (Now::Working(_), Some(since)) = (now, s.pane().and_then(|p| p.since)) {
+        what.push(Span::styled(format!("{SINCE}{since}"), view::dim()));
+    }
+    let row = |place: String| {
+        let mut spans = vec![view::agent_mark(&s.agent), sign.clone(), Span::styled(format!("{}{}", view::CLEAR, s.name), Style::new().bold()),
+            Span::styled(format!(" · {}{place} — ", s.agent), view::dim())];
+        spans.extend(what.iter().cloned());
+        spans
+    };
+    // its place gives way first, never what it did
+    let fits = |spans: &Vec<Span>| spans.iter().map(Span::width).sum::<usize>() <= width;
+    let spans = [format!("{on}{of}"), on].into_iter().map(row).find(fits).unwrap_or_else(|| row(String::new()));
+    view::one_row(spans, width)
+}
+
+/// Lines of the thread with the key each fold or action among them opens by.
+pub struct Page<'a> {
+    pub out: &'a mut Vec<Line<'static>>,
+    pub keys: &'a mut Vec<String>,
+}
+
+impl Page<'_> {
+    fn blank(&mut self) { self.out.push(Line::default()); }
+
+    fn fold(&mut self, mut line: Line<'static>, mark: &'static str, key: String) {
+        line.spans.extend([Span::styled(mark, view::dim()), Span::styled("", KEYED)]);
+        self.out.push(line);
+        self.keys.push(key);
+    }
+
+    /// A line taken whole by a click or enter, no fold's mark on it.
+    fn action(&mut self, mut line: Line<'static>, key: String) {
+        line.spans.push(Span::styled("", KEYED));
+        self.out.push(line);
+        self.keys.push(key);
+    }
+}
+
+/// The subs started together: one line each with what hangs under it, folded to one, or compared.
+pub fn block(app: &App, style: view::Content<'_>, subs: &[&Sub], width: usize, page: &mut Page<'_>) {
+    let offline = |m: &str| !m.is_empty() && app.world.as_ref().is_some_and(|w| w.standing.machines.iter().any(|x| x.name == m && x.answers == Some(false)));
+    let all: Vec<(&Sub, Now)> = subs.iter().map(|s| (*s, s.now(offline))).collect();
+    page.blank();
+    if all.len() > 1 && all.iter().all(|(s, _)| s.compared) { return compare(app, style, &all, width, page); }
+    if let [(first, _), _, ..] = all.as_slice() {
+        let key = format!("subs|{}", first.key);
+        let folded = app.opened_folds.contains(&key);
+        page.action(summary(&all, folded, width), key);
+        if folded {
+            // a question is never folded away
+            for (s, now) in all.iter().filter(|(_, n)| matches!(n, Now::Asks(_))) {
+                let mut line = Line::from(vec![Span::styled("│ ", view::branch())]);
+                line.spans.extend(sub_line(s, now, width.saturating_sub(4)).spans);
+                if let (Now::Asks(text), true) = (now, line.width() + 12 < width) {
+                    line.spans.push(Span::raw(format!(" · {}", view::cut(text.lines().next().unwrap_or(""), width.saturating_sub(line.width() + 5)))));
+                }
+                into(app, s, line, page);
+            }
+            return;
+        }
+        page.blank();
+    }
+    for (i, (s, now)) in all.iter().enumerate() {
+        if i > 0 { page.blank(); }
+        one(app, style, s, now, width, page);
+    }
+}
+
+/// "▾ 4 subs" with whose they are and how many stand how: its mark leads it, in one column open or folded.
+fn summary(all: &[(&Sub, Now)], folded: bool, width: usize) -> Line<'static> {
+    let mut spans = vec![Span::styled(if folded { "▸ " } else { "▾ " }, view::dim()), Span::styled(format!("{} subs ", all.len()), Style::new().bold())];
+    for (s, _) in all { spans.extend([Span::raw(view::CLEAR), view::agent_mark(&s.agent)]); }
+    for (word, sample) in [("asks", Now::Asks(String::new())), ("running", Now::Working(String::new())), ("failed", Now::Failed(String::new())), ("replied", Now::Replied(String::new()))] {
+        let n = all.iter().filter(|(_, now)| std::mem::discriminant(now) == std::mem::discriminant(&sample)).count();
+        if n > 0 { spans.extend([Span::styled(" · ", view::dim()), Span::styled(format!("{n} {word}"), sign(&sample).style)]); }
+    }
+    view::one_row(spans, width)
+}
+
+/// A sub's line, going into its thread where it has one to go into.
+fn into(app: &App, s: &Sub, line: Line<'static>, page: &mut Page<'_>) {
+    match s.pane().filter(|p| app.session.tabs.iter().any(|t| t.pane == p.id)) {
+        Some(p) => page.fold(line, FOLD, format!("tab|{}", p.id)),
+        None => page.out.push(line),
+    }
+}
+
+fn one(app: &App, style: view::Content<'_>, s: &Sub, now: &Now, width: usize, page: &mut Page<'_>) {
+    // another sub's reply it was given
+    if let Some(from) = s.live.as_ref().and_then(|(_, t)| t.as_ref()).map(|t| &t.from).filter(|f| !f.is_empty()) {
+        page.out.push(view::one_row(vec![Span::styled("↳ ", Style::new().fg(view::accent())), Span::styled(format!("{from}'s reply → {}", s.name), Style::new().bold())], width));
+        page.blank();
+    }
+    match now {
+        Now::Asks(text) => return asks(app, s, text, width, page),
+        Now::Failed(why) => {
+            let retry = format!("Try {} again: it failed{}.", s.name, if why.is_empty() { String::new() } else { format!(" ({why})") });
+            let mut line = sub_line(s, now, width.saturating_sub(10));
+            line.spans.push(Span::styled("   Retry", Style::new().fg(view::accent())));
+            page.fold(line, FOLD, format!("stage|{retry}"));
+        }
+        _ => into(app, s, sub_line(s, now, width.saturating_sub(2)), page),
+    }
+    if let Now::Replied(words) = now {
+        let rows = reply(style, words, width.saturating_sub(2));
+        let key = format!("all|{}", s.key);
+        quote(rows, app.opened_folds.contains(&key), key, page);
+    }
+    nested(app, s, 0, width, page);
+}
+
+fn reply(style: view::Content<'_>, words: &str, width: usize) -> Vec<Line<'static>> {
+    let mut rows = Vec::new();
+    view::laid("sub", words, width, &mut rows, |rows| {
+        let mut said = Vec::new();
+        view::reply_lines(style, words, width.min(view::READING as usize), &mut said);
+        // wrapped here, so each row keeps the rule beside it
+        for l in said {
+            let from = rows.len();
+            view::hang(Span::raw(""), l.spans, width, rows);
+            // a word wider than the row (an address, a sentence without spaces) is cut where it must be
+            for mut row in rows.split_off(from) {
+                if let Some(last) = row.spans.iter_mut().rfind(|s| !s.content.is_empty()) { last.content = last.content.trim_end().to_owned().into(); }
+                if row.width() <= width { rows.push(row); } else { rows.extend(view::rows_of(row.spans, width).into_iter().map(Line::from)); }
+            }
+        }
+    });
+    rows
+}
+
+/// A reply under its sub's line, behind a rule, its first rows until all of it is asked for.
+fn quote(mut rows: Vec<Line<'static>>, open: bool, key: String, page: &mut Page<'_>) {
+    let n = rows.len();
+    // folding one row away would only trade it for the fold's own
+    if !open && n > FOLDED + 1 {
+        rows.truncate(FOLDED);
+        while rows.last().is_some_and(|l| l.width() == 0) { rows.pop(); }
+    }
+    for mut l in rows {
+        l.spans.insert(0, Span::styled("│ ", view::branch()));
+        page.out.push(l);
+    }
+    if n > FOLDED + 1 { show_all(n, open, key, page, "│ "); }
+}
+
+fn show_all(n: usize, open: bool, key: String, page: &mut Page<'_>, lead: &'static str) {
+    let all = format!("Show all ({n} lines)");
+    let text = if open { format!("{:<w$}", "Fold", w = all.len()) } else { all };
+    page.fold(Line::from(vec![Span::styled(lead, view::branch()), Span::styled(text, Style::new().fg(view::accent()))]), if open { OPENED } else { FOLD }, key);
+}
+
+/// The subs it started itself, and theirs, each a line behind a rule; past two levels down, how many more.
+fn nested(app: &App, s: &Sub, depth: usize, width: usize, page: &mut Page<'_>) {
+    let Some(parent) = s.pane() else { return };
+    for p in app.panes().iter().filter(|p| p.parent == parent.id) {
+        let child = Sub::running(p, None);
+        let lead = "│ ".repeat(depth + 1);
+        let mut line = sub_line(&child, &child.now(|_| false), width.saturating_sub(lead.len()));
+        line.spans.insert(0, Span::styled(lead, view::branch()));
+        page.out.push(line);
+        if depth < 1 { nested(app, &child, depth + 1, width, page); } else {
+            let deeper = app.panes().iter().filter(|q| q.parent == p.id).count();
+            if deeper > 0 { page.out.push(Line::styled(format!("{}+{deeper} deeper", "│ ".repeat(depth + 2)), view::dim())); }
+        }
+    }
+}
+
+/// A sub's question where the sub is: whose it is, its choices, and where the answer goes.
+fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
+    let bar = Style::new().fg(Color::Yellow).bg(ASKS);
+    let (pane, question) = match &s.live { Some((p, Some(t))) => (Some(p), t.question.as_ref()), Some((p, None)) => (Some(p), None), None => (None, None) };
+    let host = pane.map_or(String::new(), |p| format!(" on {}", host_label(&p.machine)));
+    // its ground reaches the column's right edge, its words stop two before that
+    let inner = width.saturating_sub(4);
+    let mut rows: Vec<(Line<'static>, Option<String>)> = Vec::new();
+    let head = vec![view::agent_mark(&s.agent), Span::styled(format!("◆{}{} · {}{host} asks you", view::CLEAR, s.name, s.agent), Style::new().fg(Color::Yellow).bold()),
+        Span::styled(format!("  ·  sub of {}", app.agent_name()), view::grey())];
+    rows.push((view::one_row(head, inner), None));
+    let picked = pane.zip(question).and_then(|(p, q)| app.sub_answer.as_ref().filter(|(id, asked, _)| *id == p.id && *asked == q.key()).map(|(_, _, n)| *n as usize));
+    // ticks, several questions together and words of your own are answered in its own thread
+    let quick = question.filter(|q| q.verified() && q.asks.ticked.is_empty() && q.asks.tabs.is_empty());
+    let asked = question.map_or_else(|| crate::types::Asks { text: text.into(), ..Default::default() }, |q| q.asks.clone());
+    let pick = picked.unwrap_or(asked.selected.max(1) as usize);
+    let form = crate::Question { pick: Some(pick - 1), ..Default::default() };
+    form.air.set(match asked.options.len() { 0 => 0, 1..=5 => 2, _ => 1 });
+    for (line, hit) in view::question_body(&form, &asked, None, inner as u16, crate::tui::Notes::All, usize::MAX) {
+        let key = match (hit, pane, quick) { (Some(crate::Hit::Answer(n)), Some(p), Some(q)) => Some(format!("pick|{}|{}|{n}", p.id, q.key())), _ => None };
+        rows.push((line, key));
+    }
+    if let Some(p) = pane {
+        if app.sub_changed.as_ref().is_some_and(|(id, asked)| *id == p.id && question.is_some_and(|q| q.key() != *asked)) {
+            rows.push((view::one_row(vec![Span::styled(CHANGED, Style::new().fg(Color::Yellow))], inner), None));
+        }
+        let button = Style::new().fg(Color::Black).bg(view::accent()).bold();
+        let own = question.is_some_and(|q| q.asks.options.get(pick - 1).is_some() && crate::asks::own_key(&q.asks, &p.agent) == Some(pick.to_string()));
+        let (label, key) = if app.sending_choice.contains(&p.id) { ("Sending…".to_string(), None) }
+            else if let Some(q) = quick.filter(|_| !own) {
+                // no enter's mark: enter is the message box's
+                let whole = format!(" Send to {}{host} ", s.name);
+                // where it goes gives way before whom it goes to
+                (if Span::raw(&whole).width() > inner { format!(" Send to {} ", s.name) } else { whole }, Some(format!("send|{}|{}|{pick}", p.id, q.key())))
+            } else { (format!(" Open {} to answer ", s.name), Some(format!("tab|{}", p.id))) };
+        rows.push((Line::from(Span::styled(view::cut(&label, inner), button)), key));
+    }
+    rows.insert(0, (Line::default(), None));
+    rows.push((Line::default(), None));
+    for (line, key) in rows {
+        let line = view::filled(line, inner + 2, ASKS);
+        let mut spans = vec![Span::styled("▌ ", bar)];
+        spans.extend(line.spans);
+        match key { Some(key) => page.action(Line::from(spans), key), None => page.out.push(Line::from(spans)) }
+    }
+}
+
+/// Two or more agents on one task: their replies beside each other once both are in.
+fn compare(app: &App, style: view::Content<'_>, all: &[(&Sub, Now)], width: usize, page: &mut Page<'_>) {
+    let agents: Vec<&str> = all.iter().map(|(s, _)| s.agent.as_str()).collect();
+    let task = all.iter().find_map(|(s, _)| s.pane()).map_or("", |p| p.task.as_str());
+    let mut head = vec![Span::styled(format!("Comparing {}", agents.join(" and ")), Style::new().bold())];
+    if !task.is_empty() { head.push(Span::styled(format!("  ·  {task}"), view::grey())); }
+    page.out.push(view::one_row(head, width));
+    page.out.push(Line::styled("─".repeat(width), view::branch()));
+    page.blank();
+    match all {
+        [(a, Now::Replied(x)), (b, Now::Replied(y))] if width >= BESIDE => {
+            let half = width.saturating_sub(2) / 2;
+            let (left, right) = (reply(style, x, half.saturating_sub(4)), reply(style, y, half.saturating_sub(4)));
+            let (n, key) = (left.len().max(right.len()), format!("all|{}", a.key));
+            let open = app.opened_folds.contains(&key);
+            let shown = if open || n <= 13 { n } else { 12 };
+            let edge = view::branch();
+            let top = |s: &Sub| {
+                let host = s.pane().map_or(String::new(), |p| format!(" · {}", host_label(&p.machine)));
+                let title = view::one_row(vec![Span::styled("╭─ ", edge), view::agent_mark(&s.agent), sign(&Now::Replied(String::new())),
+                    Span::styled(format!("{}{}", view::CLEAR, s.name), Style::new().bold()), Span::styled(format!(" · {}{host} ", s.agent), view::grey())], half.saturating_sub(1));
+                let rest = half.saturating_sub(1 + title.width());
+                let mut spans = title.spans;
+                spans.push(Span::styled(format!("{}╮", "─".repeat(rest)), edge));
+                spans
+            };
+            let beside = |x: Vec<Span<'static>>, y: Vec<Span<'static>>| Line::from([x, vec![Span::raw(" ".repeat(width.saturating_sub(2 * half)))], y].concat());
+            page.out.push(beside(top(a), top(b)));
+            let boxed = |l: Option<&Line<'static>>| {
+                let l = l.cloned().unwrap_or_default();
+                let pad = half.saturating_sub(4 + l.width());
+                [vec![Span::styled("│ ", edge)], l.spans, vec![Span::styled(format!("{} │", " ".repeat(pad)), edge)]].concat()
+            };
+            for i in 0..shown { page.out.push(beside(boxed(left.get(i)), boxed(right.get(i)))); }
+            let foot = vec![Span::styled(format!("╰{}╯", "─".repeat(half.saturating_sub(2))), edge)];
+            page.out.push(beside(foot.clone(), foot));
+            if n > 13 { show_all(n, open, key, page, "  "); }
+        }
+        _ => for (i, (s, now)) in all.iter().enumerate() {
+            if i > 0 { page.blank(); }
+            one(app, style, s, now, width, page);
+        },
+    }
+    if all.iter().any(|(_, now)| matches!(now, Now::Replied(_))) {
+        page.blank();
+        for (s, now) in all {
+            let Now::Replied(words) = now else { continue };
+            let quoted: Vec<String> = words.lines().map(|l| format!("> {l}")).collect();
+            page.fold(Line::styled(format!("Continue with {}", s.name), Style::new().fg(view::accent())), FOLD, format!("stage|Continue with {}. Its reply:\n{}", s.name, quoted.join("\n")));
+        }
+        let note = ["Continue puts its reply in the message box. Nothing is merged or stopped.", "Nothing is merged or stopped."];
+        if let Some(note) = note.into_iter().find(|n| n.len() <= width) { page.out.push(Line::styled(note, view::dim())); }
+    }
+}
+
+type Thread = std::rc::Rc<(Vec<Turn>, bool)>;
+/// A thread as read: from which state of its file (None for an agent whose file isn't known), and when.
+type Read = (Option<crate::readers::SubFile>, std::time::Instant, Thread);
+
+thread_local! {
+    /// Each subagent's thread by its place and how its call stands.
+    /// ponytail: kept for as long as mallee runs; let go by thread if many are opened in one
+    static READ: std::cell::RefCell<std::collections::HashMap<(String, String), Read>> = Default::default();
+}
+
+/// Its own thread, read again only when its file changed; of an agent whose file isn't known, once a second
+/// until its call is answered.
+fn thread_of(t: &Turn) -> Thread {
+    let now = crate::readers::SubFile::watch(t);
+    READ.with(|read| {
+        let mut read = read.borrow_mut();
+        let key = (t.note.clone(), t.status.clone());
+        if !t.note.is_empty() && let Some((was, when, thread)) = read.get(&key) && *was == now
+            && (now.is_some() || !t.status.is_empty() || when.elapsed() < std::time::Duration::from_secs(1)) {
+            return thread.clone();
+        }
+        let thread = Thread::new(crate::readers::sub_thread(t));
+        read.insert(key, (now, std::time::Instant::now(), thread.clone()));
+        thread
+    })
+}
+
+/// A subagent of the agent's own kind (its Agent tool), as the subs of mallee's are drawn.
+pub fn helper(t: &Turn, who: &str, width: usize, page: &mut Page<'_>) {
+    let read = thread_of(t);
+    let (own, running) = (&read.0, read.1);
+    let steps = own.iter().filter(|x| x.kind == "tool").count();
+    let count = format!("{steps} step{}", if steps == 1 { "" } else { "s" });
+    let words = transcript::sub_reply(t, own);
+    // its first line with words in it: a report's heading, without the marks
+    let found = words.lines().find(|l| l.chars().any(char::is_alphanumeric)).unwrap_or("").trim_start_matches(['#', ' ']).replace("**", "").replace('`', "");
+    let mark = |s| { let m = crate::sidebar::state_mark(s); (m.content, m.style) };
+    let (sign, c, what) = if running { (SPINNING.into(), mark(sub::State::Working).1, count) }
+        else if t.status == "error" { let (m, c) = mark(sub::State::Failed); (m, c, format!("failed · {count}")) }
+        else if transcript::sub_stopped(t, own) { let (m, c) = mark(sub::State::Idle); (m, c, format!("stopped · {count}")) }
+        else { let (m, c) = mark(sub::State::Done); (m, c, count) };
+    page.blank();
+    // the task gives way before how it stands
+    let mut spans = view::one_row(vec![view::agent_mark(who), Span::styled(sign.clone(), c), Span::styled(format!("{}{}", view::CLEAR, t.from), Style::new().bold()), Span::styled(format!(" · {}", t.text), view::dim())],
+        width.saturating_sub(what.chars().count() + 5)).spans;
+    spans.push(Span::styled(format!(" — {what}"), if t.status == "error" && !running { c } else { Style::new().fg(Color::Gray) }));
+    let room = width.saturating_sub(spans.iter().map(Span::width).sum::<usize>() + 5);
+    if !running && !found.is_empty() && room >= 8 { spans.push(Span::styled(format!(" · {}", view::cut(&found, room)), view::dim())); }
+    page.fold(Line::from(spans), FOLD, format!("sub|{}", t.to));
+    if running {
+        for step in own.iter().filter(|x| x.kind == "tool").rev().take(4).collect::<Vec<_>>().into_iter().rev() {
+            let mut row = view::step_row(step).spans;
+            row.insert(0, Span::styled("│", view::branch()));
+            page.out.push(view::one_row(row, width));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mux;
+    use mallee::transcript::SubStanding;
+
+    fn running(name: &str, state: &'static str, said: &str) -> (mux::Pane, Option<sub::Tab>) {
+        let pane = mux::Pane { id: format!("%{name}"), name: name.into(), agent: "codex".into(), machine: "box".into(), alive: Some(true), ..Default::default() };
+        let tab = sub::Tab { pane: pane.id.clone(), pid: 0, agent: "codex".into(), name: name.into(), children: vec![], task: String::new(), state, doing: "Running tests".into(),
+            said: said.into(), question: None, model: String::new(), place: String::new(), from: String::new(), thread: String::new() };
+        (pane, Some(tab))
+    }
+
+    fn text(l: &Line) -> String { l.spans.iter().map(|s| s.content.as_ref()).collect() }
+
+    #[test]
+    fn a_subs_line_says_only_what_is_known() {
+        let sub = |live: Option<(mux::Pane, Option<sub::Tab>)>| { let mut s = Sub::running(&running("tests", "", "").0, None); s.live = live; s };
+        let failed = sub(Some(running("tests", "working", "")));
+        assert_eq!(failed.now(|m| m == "box"), Now::Failed("box is offline".into()));
+        let line = |s: &Sub, w| text(&sub_line(s, &s.now(|_| false), w));
+        assert!(line(&failed, 80).ends_with("●\u{a0}tests · codex on box — running tests"));
+        assert!(line(&failed, 38).ends_with("●\u{a0}tests · codex — running tests"), "its place gives way before what it does");
+        assert!(line(&sub(None), 80).ends_with("○\u{a0}tests · codex — not running"));
+        // a question asked once is not still asked by one that is gone
+        let mut asked = sub(None);
+        asked.news = Some(SubStanding::Asks { text: "Which?".into(), options: vec![] });
+        assert_eq!(asked.now(|_| false), Now::Quiet("not running"));
+    }
+
+    #[test]
+    fn a_subagents_thread_is_read_once_for_each_state_of_its_file() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let t = Turn { kind: "sub".into(), note: file.path().to_string_lossy().into(), status: "ok".into(), ..Default::default() };
+        let first = thread_of(&t);
+        assert!(std::rc::Rc::ptr_eq(&first, &thread_of(&t)));
+        std::fs::write(file.path(), "{}\n").unwrap();
+        assert!(!std::rc::Rc::ptr_eq(&first, &thread_of(&t)));
+    }
+
+    #[test]
+    fn a_fold_keeps_its_mark_in_one_column_open_or_closed() {
+        let draw = |open| {
+            let (mut out, mut keys) = (Vec::new(), Vec::new());
+            quote((1..20).map(|i| Line::from(format!("line {i}"))).collect(), open, "all|x|0".into(), &mut Page { out: &mut out, keys: &mut keys });
+            assert_eq!(keys, ["all|x|0"]);
+            out
+        };
+        let (shut, open) = (draw(false), draw(true));
+        assert_eq!((shut.len(), text(shut.last().unwrap())), (4, "│ Show all (19 lines) ›".into()));
+        assert_eq!(open.len(), 20);
+        assert_eq!(open.last().unwrap().width(), shut.last().unwrap().width());
+        let subs = [Sub::default(), Sub::default()];
+        let all: Vec<_> = subs.iter().map(|s| (s, Now::Quiet("at rest"))).collect();
+        assert_eq!(summary(&all, true, 80).width(), summary(&all, false, 80).width());
+    }
+
+    #[test]
+    fn two_replies_stand_in_boxes_of_one_width_from_edge_to_edge() {
+        crate::plan_comments::alone("subs::tests::two_replies_stand_in_boxes_of_one_width_from_edge_to_edge", || {
+            let (app, _tx) = crate::plan_comments::app();
+            let sub = |name: &str, agent: &str| { let mut s = Sub::default(); (s.name, s.agent, s.key, s.compared) = (name.into(), agent.into(), name.into(), true); s };
+            let (a, b) = (sub("save-claude", "claude"), sub("save-codex", "codex"));
+            let long = "A reply of many words that has to wrap in its own box, 東京 in it, and ends with a list.\n\nhttps://example.com/a/very/long/address/that/no/box/here/can/hold/without/cutting/it\n\n東京の返事には空白がないので箱の幅で切らなければならないし二行目もそうである\n\n- one\n- two";
+            let all = [(&a, Now::Replied(long.into())), (&b, Now::Replied("Short.".into()))];
+            for width in [90, 91, 96, 123] {
+                let (mut out, mut keys) = (Vec::new(), Vec::new());
+                compare(&app, view::tests::content(), &all, width, &mut Page { out: &mut out, keys: &mut keys });
+                let top = out.iter().position(|l| text(l).starts_with('╭')).unwrap();
+                let end = out.iter().position(|l| text(l).starts_with('╰')).unwrap();
+                assert!(end > top + 3);
+                // where the bars of a row stand, in columns
+                let bars = |l: &Line| { let s = text(l); s.char_indices().filter(|(_, c)| "╭╮│╰╯".contains(*c)).map(|(i, _)| Span::raw(&s[..i]).width()).collect::<Vec<_>>() };
+                let half = (width - 2) / 2;
+                for l in &out[top..=end] {
+                    assert_eq!((l.width(), bars(l)), (width, vec![0, half - 1, width - half, width - 1]), "{width}: {}", text(l));
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn a_click_for_the_question_before_answers_nothing() {
+        crate::plan_comments::alone("subs::tests::a_click_for_the_question_before_answers_nothing", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            let question = |text: &str| sub::Question { asks: crate::types::Asks { prompt: Some("seen".into()), text: text.into(), options: vec!["Yes".into(), "No".into()], ..Default::default() }, request: None, custom: false };
+            let (mut pane, tab) = running("docs", "asks", "");
+            pane.parent = app.session.pane();
+            app.sidebar.panes = vec![pane.clone()];
+            // its state is news already, the row clicked is the one drawn before it
+            app.session.tabs = vec![sub::Tab { question: Some(question("Delete the new log?")), ..tab.unwrap() }];
+            app.open_row(&format!("send|{}|{}|1", pane.id, question("Delete the old log?").key()));
+            assert_eq!(app.session.note, CHANGED);
+            assert!(app.sending_choice.is_empty());
+        });
+    }
+
+    #[test]
+    fn a_reply_that_ends_in_a_folds_mark_takes_no_ones_key() {
+        crate::plan_comments::alone("subs::tests::a_reply_that_ends_in_a_folds_mark_takes_no_ones_key", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            for (n, text) in [(2, "Press ` ›`\n\nthen ` ⌄`"), (3, "| a | b |\n|---|---|\n| x | ` ›` |")] {
+                app.session.live.insert(n, Box::new(Turn { n, kind: "said".into(), text: text.into(), ..Default::default() }));
+            }
+            let mut ask = |name: &str| {
+                let (mut pane, tab) = running(name, "asks", "");
+                pane.parent = app.session.pane();
+                let question = sub::Question { asks: crate::types::Asks { prompt: Some("seen".into()), text: format!("{name}?"), options: vec![format!("{name} yes"), format!("{name} no")], ..Default::default() }, request: None, custom: false };
+                app.sidebar.panes.push(pane);
+                app.session.tabs.push(sub::Tab { question: Some(question), ..tab.unwrap() });
+            };
+            ask("docs");
+            ask("tests");
+            let (out, folds) = view::lines(&app);
+            assert!(out.iter().filter(|l| text(l).trim_end().ends_with(['›', '⌄'])).count() >= 2);
+            for name in ["docs", "tests"] {
+                let row = |start: String, end: &str| folds.iter().find(|(_, k)| k.starts_with(&start) && k.ends_with(end)).map(|(r, _)| text(&out[*r])).unwrap_or_default();
+                assert!(row(format!("send|%{name}|"), "|1").contains(&format!("Send to {name}")), "{folds:?}");
+                assert!(row(format!("pick|%{name}|"), "|2").contains(&format!("{name} no")), "{folds:?}");
+            }
+        });
+    }
+}

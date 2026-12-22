@@ -21,6 +21,8 @@ mod projects;
 mod review;
 mod right;
 mod sidebar;
+mod stop;
+mod subs;
 mod tabs;
 mod terminals;
 mod tui;
@@ -115,7 +117,9 @@ pub enum Hit {
     Shell,
     Draft(usize, usize),
     Send,
+    /// the stop menu, and what is chosen in it
     Stop,
+    StopAct(stop::Act),
     Latest,
     Question(usize),
     Inbox(usize),
@@ -137,6 +141,9 @@ pub enum Hit {
     Archive,
     /// what was done before an answer, folded to a ▸ line: opens them all, or folds them again
     Fold,
+    /// a line of the thread that does its own thing: a sub's, an answer to it, what is under it; by its
+    /// key (view::row_id), which names the question an answer is for
+    Row(u64),
     /// the agent's mode, as a chip in the card: its modes; a mode of them: taken
     Mode,
     /// the mallee's line, saying a recap: opens it under the line, or folds it
@@ -232,6 +239,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("Split down: a pane under", "/split down"),
     ("Right sidebar · Files, Changes, Review, Notes", "ctrl-z i"),
     ("Agents, board, memory", "ctrl-s"),
+    ("Stop the turn, the agent or the thread", "ctrl-x"),
     ("Places on every machine", "ctrl-w"),
     ("The agent's own screen", "ctrl-\\"),
     (SPLIT_TERMINAL, ""),
@@ -656,8 +664,15 @@ struct Question {
     offset: std::cell::Cell<usize>,
     overflow: std::cell::Cell<usize>,
     offscreen: std::cell::Cell<bool>,
+    /// blank rows its card has room for: 1 over what sends the answer, 2 between the choices as well
+    air: std::cell::Cell<u8>,
     missing_since: Option<Instant>,
     follow: std::cell::Cell<bool>,
+    /// the question last drawn, of which pane, and the choice in hand on it: what a key or a click answers
+    shown: std::cell::RefCell<Option<(String, types::Asks, u64)>>,
+    /// the card was given the keys, by an arrow or a click; the message box had words in it, or took a key since
+    given: bool,
+    typing: bool,
     sending: bool,
     /// Esc pressed while an answer was on its way: for this question, if it is still up once that lands
     closing: Option<KeyCode>,
@@ -744,6 +759,12 @@ struct App {
     pub opened_folds: std::collections::HashSet<String>,
     /// a subagent's thread shown in place of the agent's (its call's id); esc goes back
     pub sub_open: Option<String>,
+    /// the choice in hand for a sub's question in the thread: its pane, the question, which
+    pub sub_answer: Option<(String, u64, u64)>,
+    /// a sub's question last answered, kept where another had taken its place: its pane, which
+    pub sub_changed: Option<(String, u64)>,
+    /// the pane followed, and since when (seconds)
+    pub followed: (String, i64),
     pub folds: Vec<(usize, String)>,
     /// ⌃Z was pressed: the next key is mallee's
     leader: bool,
@@ -791,6 +812,9 @@ struct App {
     question: Question,
     /// the recap opened under the title line
     pub recap_open: bool,
+    stop: Option<stop::Menu>,
+    /// the composer's first row and the one after its last, as drawn: the stop menu keeps off them
+    composer_at: std::cell::Cell<(u16, u16)>,
     help: Option<Help>,
     jobs: Option<JobMenu>,
     /// where each thing a click can land on was drawn, as the screen was last drawn
@@ -1033,6 +1057,11 @@ impl App {
             later: None,
             files,
             unfold_tools: false,
+            sub_answer: None,
+            stop: None,
+            composer_at: Default::default(),
+            sub_changed: None,
+            followed: Default::default(),
             opened_folds: Default::default(),
             sub_open: None,
             folds: Default::default(),
@@ -2077,6 +2106,10 @@ impl App {
             self.session.note = "Wait for delivery or clear your queue before switching".into();
             return false;
         }
+        if let Err(e) = self.keep_answer() {
+            self.session.note = format!("Cannot switch · {e}");
+            return false;
+        }
         if self.input.text.trim_start().starts_with('/') {
             self.session.note = "Finish or clear the command before switching".into();
             return false;
@@ -2227,7 +2260,9 @@ impl App {
             }
             if asked.as_ref().is_some_and(|old| self.session.state.asks.as_ref().is_none_or(|q| !asks::same(old, q))) {
                 // an answer being written outlives its question
-                let old = std::mem::take(&mut self.question);
+                // the card keeps the keys for the next one, till the message box takes one
+                let given = self.question.given;
+                let old = std::mem::replace(&mut self.question, Question { given, ..Default::default() });
                 if !old.sent && !old.sending && let Some(words) = old.words.or(old.paused) { self.keep_words(&words.text); }
             }
             if failed && let Some(words) = self.plan_words.take() && self.question.words.as_ref().is_none_or(|w| w.text != words) {
@@ -2351,6 +2386,7 @@ impl App {
                 }
                 Msg::InboxAnswered(key, result) => {
                     self.sending_choice.remove(&key);
+                    if !result.as_ref().is_err_and(|e| e.contains("question changed")) { self.sub_changed = None; }
                     self.settle();
                     let yours = self.inbox_answered.take_if(|k| *k == key).is_some();
                     if result.is_ok() {
@@ -2388,7 +2424,8 @@ impl App {
         // a command is what was typed starting with /, not a message an image's path begins once sent
         let command = self.input.text.trim_start().starts_with('/');
         if !command && self.session.state.asks.is_some() {
-            return self.session.note = "Answer the question before sending another message".into();
+            // said where the note's place is the question's keys
+            return self.question.error = Some("Answer the question before sending another message".into());
         }
         if !command && !self.input.text.trim().is_empty() {
             if self.outgoing.is_some() && self.session.pending.is_some() {
@@ -2901,7 +2938,9 @@ impl App {
     fn submit_question(&mut self) {
         let Some(a) = self.session.state.asks.as_ref() else { return };
         if self.question.sending || a.options.is_empty() { return; }
-        let n = self.question.pick.map_or(a.selected.max(1), |i| i as u64 + 1);
+        // the choice as it was drawn: the agent's own cursor may have moved since
+        let drawn = self.question.shown.borrow().as_ref().map(|(_, _, n)| *n);
+        let n = self.question.pick.map_or(drawn.unwrap_or(a.selected.max(1)), |i| i as u64 + 1);
         if let Some(words) = &self.question.words {
             if words.text.trim().is_empty() { return self.question.error = Some("Type your answer first".into()); }
             // the agent's own approval of its plan, a line of the plan picked: a comment on that line
@@ -2951,9 +2990,23 @@ impl App {
         self.question.error = self.session.question_tab(i).err();
     }
 
+    /// The message box keeps the keys it had as a question came, until the card is given them.
+    fn box_has_keys(&self) -> bool {
+        let q = &self.question;
+        self.session.state.asks.is_some() && !q.given && !q.sending && q.words.is_none() && (q.typing || !self.input.text.is_empty())
+    }
+
+    /// Whether the question answered is the one on the screen; else nothing is sent, and its card says so.
+    fn question_shown(&mut self) -> bool {
+        let same = self.question.shown.borrow().as_ref().zip(self.session.state.asks.as_ref())
+            .is_some_and(|((pane, shown, _), a)| *pane == self.session.pane() && asks::same(shown, a));
+        if !same { self.question.error = Some(subs::CHANGED.into()); }
+        same
+    }
+
     fn question_key(&mut self, key: KeyCode) {
+        if self.question.sending || self.session.state.asks.is_none() || !self.question_shown() { return; }
         let Some(a) = self.session.state.asks.as_ref() else { return };
-        if self.question.sending { return; }
         self.question.error = None;
         if let Some(field) = &mut self.question.words {
             match key {
@@ -3028,6 +3081,15 @@ impl App {
         let text = if rest.is_empty() { words.to_string() } else { format!("{words}\n{rest}") };
         self.input.set(text);
         self.edited();
+    }
+
+    /// An answer half written goes to the message box, so it is kept as the draft is; one on its way has to land first.
+    pub(crate) fn keep_answer(&mut self) -> Result<(), String> {
+        let q = &mut self.question;
+        if q.sent || q.words.is_none() && q.paused.is_none() { return Ok(()); }
+        if q.sending { return Err("your answer is still on its way".into()); }
+        if let Some(words) = q.words.take().or_else(|| q.paused.take()) { self.keep_words(&words.text); }
+        Ok(())
     }
 
     /// The line of the plan picked to comment on, while that version of it is shown.
@@ -3229,6 +3291,8 @@ impl App {
                 std::fs::read(self.thread_path("terminal-scroll", id)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok())
             }
         };
+        let pane = self.session.pane();
+        if pane != self.followed.0 { self.followed = (pane, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)); }
         self.session.fit(self.depth);
         let next = view::lines(self);
         if same && let Some(mark) = &mut place { mark.reflow(&self.shown, &next.0); }
@@ -3653,6 +3717,51 @@ impl App {
         self.follow_nav();
     }
 
+    /// The key of the fold or action on a line of the thread (they are in the lines' order).
+    fn fold_at(&self, line: usize) -> Option<&str> {
+        self.folds.binary_search_by_key(&line, |(row, _)| *row).ok().map(|i| self.folds[i].1.as_str())
+    }
+
+    /// What a line of the thread does, by its key: a fold opens or closes; a sub's line goes into it,
+    /// answers it, or puts words about it in the message box.
+    fn open_row(&mut self, key: &str) {
+        self.session.dirty = true;
+        match key.split_once('|') {
+            Some(("sub", id)) => self.sub_open = Some(id.into()),
+            Some(("tab", pane)) => if let Some(i) = self.session.tabs.iter().position(|t| t.pane == pane) { self.to_tab(i) },
+            Some(("stage", words)) => {
+                if !self.input.text.trim().is_empty() { return self.session.note = "Send or clear your draft first".into(); }
+                self.input.set(words.to_owned());
+                self.session.note = "Not sent yet: enter sends it".into();
+            }
+            Some(("pick", rest)) => if let Some((pane, n)) = rest.rsplit_once('|') && let Ok(n) = n.parse()
+                && let Some((pane, asked)) = pane.rsplit_once('|') && let Ok(asked) = asked.parse() {
+                self.sub_answer = Some((pane.into(), asked, n));
+                self.sub_changed = None;
+            },
+            Some(("send", rest)) => if let [pane, asked, n] = rest.rsplitn(3, '|').collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>()[..]
+                && let (Ok(asked), Ok(n)) = (asked.parse(), n.parse()) { self.answer_sub(pane, asked, n) },
+            _ => if !self.opened_folds.remove(key) { self.opened_folds.insert(key.into()); },
+        }
+    }
+
+    /// An option of the question a sub asks (`asked`, its key), sent to the sub itself as `mallee sub answer` does.
+    fn answer_sub(&mut self, pane: &str, asked: u64, n: u64) {
+        let now = self.running_subs().into_iter().find(|(p, _)| p.id == pane).and_then(|(p, t)| Some((p, t?.question?)));
+        self.sub_changed = Some((pane.into(), asked));
+        let Some((p, question)) = now.filter(|(_, q)| q.key() == asked) else {
+            return self.session.note = subs::CHANGED.into();
+        };
+        if !self.sending_choice.insert(p.id.clone()) { return; }
+        self.session.note = format!("Sending to {}…", p.name);
+        let tx = self.session.tx.clone();
+        thread::spawn(move || {
+            let ticks = question.asks.ticked.clone();
+            let sent = sub::answer_shown(&p, &question, ticks, asks::Reply::Choices(vec![n])).map(|()| format!("Answered {}", p.name));
+            let _ = tx.send(Msg::InboxAnswered(p.id, sent));
+        });
+    }
+
     fn nav_key(&mut self, key: KeyEvent) {
         // looking for words: in the whole thread, not only its laid-out end
         let searching = self.nav.as_ref().is_some_and(|n| n.finding.is_some()) && key.code == KeyCode::Enter
@@ -3666,18 +3775,18 @@ impl App {
         let Some(mut n) = self.nav.take() else { return };
         n.at = n.at.min(lines.len().saturating_sub(1));
         // ↵ or o on a fold (thinking, tool calls): opens it in place, or closes it again
-        let fold = self.folds.iter().find(|(row, _)| *row == n.at).map(|(_, k)| k.clone());
+        let fold = self.fold_at(n.at).map(String::from);
         if n.anchor.is_none() && matches!(key.code, KeyCode::Enter | KeyCode::Char('o')) && let Some(f) = fold {
             // a subagent's card: its thread, in place of this one
-            if let Some(id) = f.strip_prefix("sub|") {
-                self.sub_open = Some(id.to_string());
+            if f.starts_with("sub|") {
+                self.open_row(&f);
                 (self.shown, self.folds) = view::lines(self);
                 self.nav = Some(nav::Nav::at_end(self.shown.len()));
                 return self.follow_nav();
             }
-            if !self.opened_folds.remove(&f) {
-                self.opened_folds.insert(f);
-            }
+            self.open_row(&f);
+            // gone into a sub, or words put in the message box: reading is over
+            if f.starts_with("tab|") || f.starts_with("stage|") { return; }
             (self.shown, self.folds) = view::lines(self);
             self.nav = Some(n);
             return self.follow_nav();
@@ -4925,6 +5034,15 @@ impl App {
             }
             return;
         }
+        if self.stop.is_some() {
+            if let MouseEventKind::Down(button) = m.kind {
+                match hit {
+                    Some(Hit::StopAct(act)) if button == MouseButton::Left => self.stop_act(act),
+                    _ => self.stop = None,
+                }
+            }
+            return;
+        }
         if self.overlay == Overlay::NewWorktree {
             if let Some(Hit::Worktree(row, key)) = hit
                 && m.kind == MouseEventKind::Down(MouseButton::Left) && !self.new_wt.busy
@@ -5008,6 +5126,10 @@ impl App {
             return self.session.dirty = true;
         }
         let enter = KeyEvent::from(KeyCode::Enter);
+        // a question's card clicked: it has the keys now, and answers only what it showed
+        let answers = matches!(hit, Some(Hit::Question(_) | Hit::Answer(_) | Hit::Submit | Hit::AddNote | Hit::ResetChecks));
+        if answers || matches!(hit, Some(Hit::QuestionBody)) { self.question.given = true; }
+        if answers && !self.question.sending && !self.question_shown() { return; }
         match hit {
             Some(Hit::Picker) if self.overlay == Overlay::Ribbon => self.overlay_key(KeyCode::Esc.into()),
             Some(Hit::Picker) => self.open_ribbon(),
@@ -5035,7 +5157,7 @@ impl App {
                 self.left_at = None;
                 self.submit();
             }
-            Some(Hit::Stop) if self.session.working() => self.session.interrupt(),
+            Some(Hit::Stop) => self.open_stop(),
             // what you were writing kept, and the line it comments on
             Some(Hit::PlanStart) => if view::plan_shown(self).is_some() {
                 (self.plan_sent, self.plan_words) = (None, None);
@@ -5125,6 +5247,10 @@ impl App {
                 self.mode_pick = i;
                 self.overlay_key(enter);
             }
+            Some(Hit::Row(id)) => match self.folds.iter().find(|(_, k)| view::row_id(k) == id).map(|(_, k)| k.clone()) {
+                Some(key) => self.open_row(&key),
+                None => self.session.note = "That line changed. Nothing was done.".into(),
+            },
             Some(Hit::Fold) => {
                 self.unfold_tools = !self.unfold_tools;
                 self.unfold_thought = self.unfold_tools;
@@ -5164,7 +5290,9 @@ impl App {
             }
             Some(Hit::ResetChecks) if !self.question.sending => self.question.reset_checks(),
             Some(Hit::AnswerText(start, len)) => {
-                if let Some(field) = &mut self.question.words && let Some((rect, _)) = target {
+                let mine = self.question.words.is_none();
+                if let Some(field) = self.question.words.as_mut().or(Some(&mut self.input)) && let Some((rect, _)) = target {
+                    if mine { (self.question.given, self.question.typing) = (false, true); }
                     let text = field.text.chars().skip(start).take(len).collect::<String>();
                     field.at = start + compose::chars_at(&text, m.column - rect.x);
                 }
@@ -5294,6 +5422,7 @@ impl App {
             return;
         }
         if self.tabs_listed() { return self.tab_list_key(key); }
+        if self.stop.is_some() { return self.stop_key(key); }
         if std::mem::take(&mut self.prefix) {
             // CSI u can report the base key plus Shift instead of the printed symbol.
             let code = match (key.code, key.modifiers.contains(KeyModifiers::SHIFT)) {
@@ -5527,12 +5656,21 @@ impl App {
                 if !ctrl && self.keys.questions.action(key.code) == Some(KeyCode::Esc) { self.question.closing = Some(key.code); }
                 return;
             }
-            if (key.code == KeyCode::Enter && key.modifiers.contains(KeyModifiers::SHIFT)
+            // its first arrow gives the card the keys; every other key is still the message box's
+            let boxed = self.box_has_keys();
+            if boxed && key.modifiers.is_empty() && matches!(key.code, KeyCode::Up | KeyCode::Down) {
+                if !self.input.vertical(key.code == KeyCode::Up) { self.question.given = true; }
+                return;
+            }
+            self.question.typing = boxed;
+            if boxed { self.question.error = None; }
+            if !boxed && (key.code == KeyCode::Enter && key.modifiers.contains(KeyModifiers::SHIFT)
                 || ctrl && key.code == KeyCode::Char('j')) && self.session.own_key().is_some() {
                 return self.question.type_words("\n");
             }
-            if !ctrl { return self.question_key(key.code); }
+            if !ctrl && !boxed { return self.question_key(key.code); }
             match key.code {
+                _ if boxed => {}
                 KeyCode::Char('c') => return self.question.back(),
                 KeyCode::Char('u' | 'a' | 'e' | 'k' | 'w') if self.question.words.is_some() => {
                     if let Some(field) = &mut self.question.words {
@@ -5551,6 +5689,7 @@ impl App {
                 _ => {}
             }
         }
+        if self.session.state.asks.is_none() { self.question.given = false; }
         let menu = self.menu();
         match key.code {
             // ↑ on an empty card goes up into the thread, line by line as Delta's; on the home, the conversations here
@@ -5648,6 +5787,7 @@ impl App {
                 self.show_review(r, true);
             }
             KeyCode::Char('s') if ctrl => self.open_subs(),
+            KeyCode::Char('x') if ctrl => self.open_stop(),
             KeyCode::Char('f') if ctrl => self.session.fork_thread(),
             KeyCode::Char('l') if ctrl => self.toggle_dash(),
             // esc with nothing typed or said: back to koala, the work left running
@@ -6882,7 +7022,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                     app.session.note = "Open a conversation before pasting".into();
                 }
                 Term::Paste(_) if !app.thread_visible() && !app.writing_review() => {}
-                Term::Paste(text) if app.overlay == Overlay::None && (app.review.is_none() || app.on_agent) && app.session.state.asks.is_some() => {
+                Term::Paste(text) if app.overlay == Overlay::None && (app.review.is_none() || app.on_agent) && app.session.state.asks.is_some() && !app.box_has_keys() => {
                     if app.question.sending { continue; }
                     if text.is_empty() || dropped_image(&text).is_some() {
                         app.question.error = Some("Attach images in the next message".into());
@@ -6902,6 +7042,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                     app.edited();
                 }
                 Term::Paste(text) => {
+                    if app.session.state.asks.is_none() { app.question.given = false; }
                     app.input.insert(&text);
                     app.edited();
                 }

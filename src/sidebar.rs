@@ -507,10 +507,33 @@ impl App {
             .map(|w| w.path.clone()).unwrap_or_else(|| self.checkout().to_string_lossy().into_owned())
     }
 
+    /// The pane of the thread in front, once the panes have been read.
+    pub(super) fn thread_pane(&self) -> Option<&mux::Pane> {
+        let pane = self.session.pane();
+        self.sidebar.panes.iter().find(|p| p.id == pane)
+    }
+
+    /// Who started the sub in front, by name; None for an agent of yours, or where it isn't known.
+    pub(super) fn parent_name(&self) -> Option<&str> {
+        let parent = &self.thread_pane().filter(|p| !p.parent.is_empty())?.parent;
+        let named = self.session.tabs.iter().find(|t| t.pane == *parent).map(|t| t.name.as_str());
+        named.or_else(|| self.panes().iter().find(|p| p.id == *parent).map(|p| if p.name.is_empty() { &p.agent } else { &p.name }.as_str())).filter(|n| !n.is_empty())
+    }
+
+    pub(super) fn panes(&self) -> &[mux::Pane] {
+        &self.sidebar.panes
+    }
+
+    /// The subs of the agent in front as they run, each with what its watcher last saw.
+    pub(super) fn running_subs(&self) -> Vec<(mux::Pane, Option<sub::Tab>)> {
+        let me = self.session.pane();
+        self.sidebar.panes.iter().filter(|p| !me.is_empty() && p.parent == me)
+            .map(|p| (p.clone(), self.session.tabs.iter().find(|t| t.pane == p.id).cloned())).collect()
+    }
+
     /// Neither the multiplexer nor another project's transcript index should block the keys.
     pub(super) fn refresh_sidebar(&mut self) {
-        if self.left_at.is_none() && !self.dash && !view::left_open(self, self.cols) { return; }
-        self.take_trees();
+        let open = self.left_at.is_some() || self.dash || view::left_open(self, self.cols);
         let state = &mut self.sidebar;
         if state.reading.as_ref().is_some_and(|j| j.is_finished()) && let Some(j) = state.reading.take()
             && let Ok(panes) = j.join() && panes != state.panes
@@ -530,8 +553,11 @@ impl App {
                 self.session.dirty = true;
             }
             state.reading = Some(std::thread::spawn(mux::all_panes));
-            self.take_back_hidden();
+            if open { self.take_back_hidden(); }
         }
+        // the thread names its machine and its subs from the panes; the rest is the sidebar's alone
+        if !open { return; }
+        self.take_trees();
         let state = &mut self.sidebar;
         let mut read = false;
         if let Some(rx) = &state.loading {
@@ -1008,7 +1034,8 @@ pub(super) fn inbox_mark(state: &str) -> Span<'static> {
     state_mark(sub::State::word(state).unwrap_or(sub::State::Idle))
 }
 
-fn state_mark(glyph: sub::State) -> Span<'static> {
+/// How an agent stands, in the one mark and colour it has everywhere.
+pub(super) fn state_mark(glyph: sub::State) -> Span<'static> {
     match glyph {
         sub::State::Waiting => Span::styled("◆", Style::new().fg(Color::Yellow)),
         sub::State::Failed => Span::styled("✕", Style::new().fg(Color::Red)),
