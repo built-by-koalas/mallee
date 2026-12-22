@@ -35,9 +35,10 @@ struct Kept {
     /// behind can ask from an earlier one
     #[serde(skip_serializing_if = "Vec::is_empty")]
     gone_on: Vec<(String, String)>,
-    /// a file of this thread could not be read once: a key that isn't known here can have been used
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    lost: bool,
+    /// a file of this thread could not be read once: a key that isn't known here can have been used. Another mark each time,
+    /// so that a window sees whether it was since it looked last
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lost: Option<String>,
 }
 
 /// Words that left the box. Written down before any of them is typed, and only the page takes them out: once a turn has
@@ -152,6 +153,7 @@ impl Words {
                     let mut told = json!({"draft": k.draft, "queue": queue, "sent": sent});
                     if !never.is_empty() { told["never"] = json!(never); }
                     if !doubt.is_empty() { told["doubt"] = json!(doubt); }
+                    if let Some(lost) = &k.lost { told["lost"] = json!(lost); }
                     Ok(told)
                 })
             }
@@ -318,7 +320,7 @@ impl Words {
         let (old, mut new) = (read(other)?, read(file)?);
         for key in old.past { remember(&mut new.past, &key); }
         for key in old.never { remember(&mut new.never, &key); }
-        new.lost |= old.lost;
+        new.lost = new.lost.or(old.lost);
         new.goes_on(old.gone_on);
         drafts::keep(file, &new).map_err(|e| e.to_string())
     }
@@ -343,7 +345,7 @@ impl Words {
         new.sent.splice(0..0, old.sent.into_iter().filter(|o| new.sent.iter().all(|n| n.key != o.key)).collect::<Vec<_>>());
         for key in old.past { remember(&mut new.past, &key); }
         for key in old.never { remember(&mut new.never, &key); }
-        new.lost |= old.lost;
+        new.lost = new.lost.or(old.lost);
         new.goes_on(old.gone_on);
         drafts::keep(to, &new).and_then(|()| std::fs::remove_file(from)).map_err(|e| e.to_string())
     }
@@ -380,7 +382,7 @@ impl Words {
     fn aside(&self, file: &Path) -> Result<(), String> {
         let _turn = files::turn(file)?;
         if read(file).is_ok() { return Ok(()); }
-        drafts::keep(file, &Kept { lost: true, ..drafts::kept(file) }).map_err(|e| e.to_string())
+        drafts::keep(file, &Kept { lost: Some(crate::local_http::key()?), ..drafts::kept(file) }).map_err(|e| e.to_string())
     }
 
     fn file(&self, thread: &str) -> PathBuf { self.dir.join(crate::hex(&Sha256::digest(thread))) }
@@ -413,10 +415,10 @@ impl Kept {
     fn stands(&self, key: &str) -> bool { self.sent.iter().any(|s| s.key == key) || self.queue.iter().any(|w| w.id == key) }
 
     /// Asked for after a file was lost, and its words are not here: nobody knows what became of them.
-    fn doubtful(&self, key: &str) -> bool { self.lost && !self.stands(key) && self.past.iter().any(|k| k == key) && self.never.iter().any(|k| k == key) }
+    fn doubtful(&self, key: &str) -> bool { self.lost.is_some() && !self.stands(key) && self.past.iter().any(|k| k == key) && self.never.iter().any(|k| k == key) }
 
     /// Where a file was lost, a key that isn't known can have been used: so it is from now on, and it never goes.
-    fn unknown(&mut self, key: &str) { if self.lost && !self.used(key) && !self.never.iter().any(|k| k == key) { self.given_back(key); } }
+    fn unknown(&mut self, key: &str) { if self.lost.is_some() && !self.used(key) && !self.never.iter().any(|k| k == key) { self.given_back(key); } }
 
     /// Out of the queue, and it never goes from there. It stays used: whoever took it back can have sent its words since, so
     /// no window is told that they surely never went.
@@ -970,6 +972,30 @@ mod tests {
             assert_eq!((mine(&page, "press-one"), page.kept("draft")), ((json!(["press-one"]), Value::Null), json!(draft)), "{broken}");
             assert_eq!(page.words.now("pane:7:%1"), "claude:c1");
         }
+    }
+
+    #[test]
+    fn a_window_sees_that_a_file_was_lost_since_it_looked() {
+        let dir = tempfile::tempdir().unwrap();
+        let page = page(&dir);
+        let breaks = |page: &Page| std::fs::write(page.words.file(page.thread), "{\"draft\": \"Fix").unwrap();
+        page.ask("a", "draft", "", json!({"text": "Own words"})).unwrap();
+        assert_eq!(page.kept("lost"), Value::Null);
+        breaks(&page);
+        let first = page.kept("lost");
+        assert!(first.is_string() && page.kept("draft") == "");
+        // the same for every window that asks, whatever was written since: another one's emptying is no loss
+        page.ask("b", "draft", "", json!({"text": "Theirs"})).unwrap();
+        page.ask("b", "draft", "", json!({"text": ""})).unwrap();
+        let mut page = page.again();
+        assert_eq!(page.kept("lost"), first);
+        // another loss is another one; and the thread's next name tells it too
+        breaks(&page);
+        let second = page.kept("lost");
+        assert!(second.is_string() && second != first);
+        page.words.moved("claude:c1", "claude:c2").unwrap();
+        page.thread = "claude:c2";
+        assert_eq!(page.kept("lost"), second);
     }
 
     #[test]
