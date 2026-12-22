@@ -130,7 +130,7 @@ impl App {
         let (machine, dir) = self.place();
         let mut args: Vec<String> = ["new-session", "-d", "-s", &session, "-x", "140", "-y", "40"].map(String::from).into();
         match &machine {
-            None => args.extend(["-c".into(), dir.clone()]),
+            None => { crate::mux::folder(&dir)?; args.extend(["-c".into(), dir.clone()]) }
             Some(m) => {
                 let mut ssh = mallee::remote::prefix(m).ok_or_else(|| format!("{m} is not a machine mallee knows"))?;
                 ssh.insert(1, "-t".into());

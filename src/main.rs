@@ -3932,6 +3932,7 @@ impl App {
     /// A shell in this worktree beside mallee: a tmux pane at its right, or (outside tmux) a Herdr tab.
     fn terminal(&mut self, tool: Option<&str>) {
         let root = self.checkout().to_string_lossy().into_owned();
+        if let Err(e) = mux::folder(&root) { return self.session.note = e; }
         let pane = std::env::var("TMUX_PANE").unwrap_or_default();
         if !pane.is_empty() {
             let mut args = vec!["split-window", "-t", &pane, "-h", "-l", "45%", "-c", &root];
@@ -3968,7 +3969,10 @@ impl App {
                 let me = mallee::executable().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| "mallee".into());
                 vec![me, agents[pick].clone(), "--new".into()]
             }
-            Some(0) => vec![],
+            Some(0) => {
+                if let Err(e) = mux::folder(&root) { return self.session.note = e; }
+                vec![]
+            }
             Some(1) => {
                 let cmd = match tmux::agent_screen(&self.session.pane(), true) {
                     Ok(cmd) => cmd,
