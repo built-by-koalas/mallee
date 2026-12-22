@@ -117,15 +117,16 @@ done
     assert info("#{pane_current_path}") == str(config / "agent")
     calls = (home / "calls").read_text().splitlines()
     for host_name in ("alpha", "beta", "gamma"):
-        expected = "mapped-shop" if host_name == "beta" else "shop.linked"
-        checks = [s for s in calls if host_name + ".invalid" in s]
-        # Fails here on fedora, before and after the menu row went. What follows was changed for that (⌃N for
-        # Canvas, ⌃Z u for Popups, Jobs and servers in ⌃Z, no Review or Canvas button) and never seen to pass.
-        assert checks and all(expected in s and "mallee/agent" not in s for s in checks), checks
+        # the main checkout's folder there (a linked one exists only here), or the one mapped for this machine
+        expected = "~/mapped-shop" if host_name == "beta" else "~/shop"
+        # koala's own stream asks for every project there, so it names no folder
+        checks = [s for s in calls if host_name + ".invalid" in s and "--koala" not in s]
+        assert checks and all(f"not in {expected} there" in s and "mallee/agent" not in s for s in checks), checks
     subprocess.run([tui_terminal.BIN, "go", "shop@alpha", "--pane", "%7"], cwd=checkout, env=env,
                    capture_output=True, timeout=8, check=True)
-    assert any("inbox-open" in s and "shop.linked" in s for s in (home / "calls").read_text().splitlines())
-    print("PASS  machine checks use the displayed linked checkout and honor explicit project mappings")
+    opened = [s for s in (home / "calls").read_text().splitlines() if "inbox-open" in s]
+    assert opened and all("~/shop" in s and "shop.linked" not in s for s in opened), opened
+    print("PASS  machine checks use the main checkout of the displayed linked one and honor explicit project mappings")
 
     t.keys("C-z", "s")
     assert "fix/tabs" in t.expect("restack")
