@@ -76,6 +76,24 @@ for words in sys.stdin:
         work()
         prompt()
         continue
+    if words.startswith("ask "):
+        # the whole box printed, as tall as it is; "clip" is on the screen alone, "again" asks the same twice
+        what = words[4:]
+        command = dict(long="".join(f"echo step {n} of the long one\n" for n in range(200)), big="printf %s " + " ".join(f"w{n:05}" for n in range(3000))).get(what, "rm -rf build")
+        call = dict(name="Edit", input=dict(file_path=cwd + "/src/a.rs", old_string="a", new_string="b")) if what == "edit" else dict(name="Bash", input=dict(command=command))
+        if what != "clip": write("assistant", [dict(type="tool_use", id="t2", **call)])
+        previous = termios.tcgetattr(0)
+        tty.setcbreak(0)
+        box = " Edit file\n src/a.rs\n\n Do you want to make this edit to a.rs?" if what == "edit" else " Bash command\n\n   " + command.replace("\n", "\n   ") + ("…" if what == "clip" else "") + "\n   Does it\n\n Do you want to proceed?"
+        for turn in range(2 if what == "again" else 1):
+            tag("permission", words + str(turn))
+            tag("state", "asks")
+            print("\033[2J\033[H" + box + "\n ❯ 1. Yes\n   2. Yes, and don't ask again\n   3. No\n\n Esc to cancel", flush=True)
+            while not select.select([0], [], [], 0.05)[0]:
+                if turn == 0 and what == "again" and (home / "again").exists(): break
+        with (home / (cid + ".keys")).open("ab", buffering=0) as keys: keys.write(os.read(0, 1))
+        termios.tcsetattr(0, termios.TCSANOW, previous)
+        if what != "clip": write("user", [dict(type="tool_result", tool_use_id="t2", content="ok")])
     if words.startswith("run "):
         command = words[4:] + "\nsecond line " + "x" * 200
         write("assistant", [dict(type="tool_use", id="t1", name="Bash", input=dict(command=command))])
@@ -320,6 +338,55 @@ def thread_part(home, repo, box, phone, panes):
     if not any(r.get("event") == "state" and r["target"] for r in phone.events[-3:]): phone.until(lambda r: r.get("event") == "state" and r["target"])
     assert "too late" not in said(home, panes["done"])
     print("PASS  words to a thread at rest resume that conversation once; one taken up since gets nothing and shows its target")
+
+    # what it asks leave for: whole from its transcript, whatever the screen holds of it
+    asker = agent(home, repo, "Mind the shop")
+    cid = f"chat-{home.name}-{asker[1:]}"
+    pressed = lambda: (home / (cid + ".keys")).read_bytes() if (home / (cid + ".keys")).exists() else b""
+    shop = row(phone.home(lambda h: row(h, "Mind the shop") and row(h, "Mind the shop")["live"]), "Mind the shop")
+    state = opened(shop["thread"])
+    state = state if state["target"] else phone.until(lambda r: r.get("event") == "state" and r["target"])
+    assert "transcript" not in state, state
+    here = dict(thread=shop["thread"], target=state["target"])
+    lines = "".join(f"echo step {n} of the long one\n" for n in range(200))
+    big = "printf %s " + " ".join(f"w{n:05}" for n in range(3000))
+    assert len(big) > 20_000
+    def asked(what, ready=lambda a: True):
+        assert "result" in phone.ask("say", text="ask " + what, **here), phone.events[-1]
+        return phone.until(lambda r: r.get("event") == "state" and r.get("asks") and r["asks"].get("request") and ready(r["asks"]))["asks"]
+    def settled(keys):
+        wait_for(lambda: pressed() == keys, f"keys {keys}, not {pressed()}")
+        phone.until(lambda r: r.get("event") == "state" and not r.get("asks") and not r["busy"])
+    keys = b""
+    for what, command in (("long", lines), ("big", big), ("edit", None)):
+        asks = asked(what, lambda a: a["whole"])
+        assert (asks["kind"], asks.get("command"), asks["once"], asks["deny"]) == ("permission", command, 1, 3), (what, asks)
+        assert asks["asked_by"]["agent"] == "claude" and asks["machine"] == shop["machine"] and asks["cwd"].endswith("/garden"), asks
+        assert phone.ask("answer", question=asks, n=[asks["deny"]], **here).get("result") is True, phone.events[-1]
+        keys += b"3"
+        settled(keys)
+        assert phone.ask("answer", question=asks, n=[1], **here)["code"] == "changed", "a closed one"
+    asks = asked("clip")
+    assert asks["whole"] is False and asks["command"].startswith("rm -rf build"), asks
+    assert phone.ask("answer", question=dict(asks, text="Do you want to nap?"), n=[1], **here)["code"] == "changed"
+    assert phone.ask("answer", question=asks, n=[3], **here).get("result") is True, phone.events[-1]
+    keys += b"3"
+    settled(keys)
+    # the same words again, for another run: the answer to the first is not one to the second
+    first = asked("again")
+    (home / "again").touch()
+    wait_for(lambda: mux(home, "display", "-pt", asker, "#{@mallee_permission}").strip() == "ask again1", "it did not ask again")
+    assert phone.ask("answer", question=first, n=[1], **here)["code"] == "changed"
+    assert pressed() == keys, "nothing sent"
+    second = phone.until(lambda r: r.get("event") == "state" and r.get("asks") and r["asks"].get("request") not in (None, first["request"]))["asks"]
+    assert phone.ask("answer", question=second, n=[1], **here).get("result") is True, phone.events[-1]
+    settled(keys + b"1")
+    # one run on another machine from a pane here: it says its conversation is there
+    agent(home, repo, machine="shed", worktree="/srv/garden")
+    far = next(t for t in phone.home(lambda h: any(t["machine"] == "shed" for t in h["threads"]))["threads"] if t["machine"] == "shed")
+    state = opened(far["thread"])
+    assert state["transcript"] is False and state["machine"] == "shed", state
+    print("PASS  a permission comes whole at 200 lines and 20 KB, and says when it is not; a changed, closed or repeated one gets no key")
 
     # another machine's, with the same pane id as one here
     assert panes["theirs"] == panes["done"]

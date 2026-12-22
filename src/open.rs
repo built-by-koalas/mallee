@@ -1,11 +1,12 @@
 //! The one thread a phone has open off its list. One of this machine's is its session (`serve`); another
 //! machine's is that machine's own stream, passed on with its ids and names made this list's.
 use crate::{
-    Msg, delivery,
+    Msg, asks, delivery,
     home::{HOST, Home, Link, News, Reach, Row, Thread, Word},
     koala, mux,
     serve::{Refusal, session_request},
     session::Session,
+    sub,
     transcript, types,
 };
 use serde_json::{Value, json};
@@ -39,6 +40,8 @@ impl Opened {
         }
         state["cwd"] = json!(tilde(folder));
         state["helpers"] = json!(self.helpers);
+        // run on another machine from a pane here: its conversation is kept there
+        if self.t.pane.as_ref().is_some_and(|p| !p.machine.is_empty()) { state["transcript"] = json!(false); }
         // ponytail: counted again at each change; kept per turn if a thread of many thousand edits is slow to tell
         let files = transcript::files_changed(s.live.values().map(|t| &**t), folder);
         if !files.is_empty() { state["files"] = json!(files); }
@@ -47,7 +50,42 @@ impl Opened {
         }
         (state["plan"], state["review"]) = (json!(false), json!(false));
         if !state["target"].is_null() { state["target"]["machine"] = json!(row.machine); }
+        if state["asks"].is_object() { self.tell_leave(s, &mut state["asks"], folder); }
         if let Some(words) = &self.starting { (state["starting"], state["pending"]) = (json!(true), json!(words)); }
+    }
+}
+
+impl Opened {
+    /// Of what it asks: who does, where, and for a permission what exactly it lets run and for how long.
+    fn tell_leave(&self, s: &Session, asks: &mut Value, folder: &str) {
+        let Some(a) = &s.state.asks else { return };
+        // asked again alike, `request` is read before the poll's own: one identity, the one an answer is held to
+        if asks["request"].is_string() { asks["prompt"] = asks["request"].clone(); }
+        asks["asked_by"] = json!({"name": self.t.row.name, "agent": s.agent});
+        asks["machine"] = json!(self.t.row.machine);
+        asks["cwd"] = json!(tilde(folder));
+        // a stream's request itself, while it is still the one shown
+        let stream = s.target().opened.filter(|p| !p.stream.is_empty())
+            .map(|p| crate::headless::pending(Path::new(&p.stream)).filter(|p| Some(&p.id) == a.prompt.as_ref()));
+        let (once, deny) = asks::leave::once_and_deny(&s.agent, a);
+        let question = match &stream {
+            Some(p) => p.as_ref().is_none_or(|p| p.tool == "AskUserQuestion"),
+            None => (once.is_none() && !sub::permission(a)) || (s.agent == "claude" && asks::own_key(a, &s.agent).is_some()) || crate::plan::approval(&s.agent, a),
+        };
+        asks["kind"] = json!(if question { "question" } else { "permission" });
+        if question { return; }
+        if let Some(n) = once { asks["once"] = json!(n); }
+        if let Some(n) = deny { asks["deny"] = json!(n); }
+        let turns = || s.live.values().map(|t| &**t);
+        let given = stream.as_ref().and_then(|p| p.as_ref()).is_some_and(|p| asks::leave::said_whole(&a.text, &p.input));
+        let command = match stream {
+            Some(p) => p.and_then(|p| Some((p.input["command"].as_str()?.to_owned(), true))),
+            // looked at after `request` was taken, so a newer question's command never goes with an older one's
+            None => Some(mux::capture(&s.pane())).filter(|screen| asks::on_screen(&s.agent, screen).is_some_and(|now| now.options == a.options))
+                .and_then(|screen| asks::leave::command(&s.agent, &screen, turns())),
+        };
+        asks["whole"] = json!(command.as_ref().map_or_else(|| given || asks::leave::file_known(&a.text, turns()), |c| c.1));
+        if let Some((text, _)) = command { asks["command"] = json!(text); }
     }
 }
 
@@ -245,6 +283,32 @@ impl Home {
     pub(crate) fn sample_open(&self, s: &mut Session) {
         let t = self.threads[0].clone();
         s.opened = Some(Box::new(Opened { asked: "pane:7:%2".into(), helpers: self.helpers(&t.row.thread), t, starting: None }));
+    }
+
+    /// A codex helper's approval, of a command longer than a screen.
+    #[cfg(test)]
+    pub(crate) fn sample_leave(&self, s: &mut Session) -> Value {
+        let command = "cargo test --workspace \\\n  --locked";
+        let a = types::Asks { text: "Would you like to run the following command?".into(), prompt: Some("5f0c".into()), numbered: true, selected: 1,
+            options: ["Yes, proceed (y)", "Yes, and don't ask again for commands that start with `cargo test` (p)", "No, and tell Codex what to do differently (esc)"].map(String::from).to_vec(), ..Default::default() };
+        let mut asks = asks::describe(&a, "codex");
+        asks["request"] = json!("5f0c");
+        let (once, deny) = asks::leave::once_and_deny("codex", &a);
+        let row = self.threads.iter().map(|t| &t.row).find(|r| r.agent == "codex" && r.parent.is_some()).unwrap();
+        for (key, value) in [("kind", json!("permission")), ("command", json!(command)), ("whole", json!(true)), ("once", json!(once.unwrap())), ("deny", json!(deny.unwrap())),
+            ("asked_by", json!({"name": row.name, "agent": "codex"})), ("machine", json!(row.machine)), ("cwd", json!("~/src/mallee.factory"))] { asks[key] = value; }
+        let mut state = crate::serve::state(s);
+        (state["event"], state["asks"]) = (json!("state"), asks);
+        state
+    }
+
+    /// The same thread, as one run on another machine from a pane here.
+    #[cfg(test)]
+    pub(crate) fn sample_elsewhere(&self, s: &mut Session) {
+        if let Some(o) = &mut s.opened {
+            o.t.pane = Some(mux::Pane { machine: "box".into(), ..Default::default() });
+            o.t.row.machine = "box".into();
+        }
     }
 
     fn helpers(&self, parent: &str) -> Vec<Row> {

@@ -889,10 +889,12 @@ pub fn answer_to(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Re
     Ok(format!("{} {} answered; mallee sub wait {}", p.name, p.agent, p.name))
 }
 
+pub(crate) const CHANGED: &str = "The question changed or closed. Nothing was sent.";
+
 /// What `p` asks now, when it is still the question that was shown, with the ticks shown on it; else
 /// why not. A question that changed or closed since it was read is never answered.
 pub fn still_asks(p: &mux::Pane, shown: &Question, ticks: Vec<bool>) -> Result<Question, String> {
-    let mut q = observe(p).1.filter(|q| shown.same(q)).ok_or("The question changed or closed. Nothing was sent.")?;
+    let mut q = observe(p).1.filter(|q| shown.same(q)).ok_or(CHANGED)?;
     if q.request.is_none() {
         q.asks.ticked = ticks;
     }
@@ -948,7 +950,7 @@ fn said_asks(target: &str, a: &Asks) -> String {
 /// Whether a question asks leave to do something (run a command, trust a folder, edit a file) rather
 /// than something about the task. ponytail: read from its words and options; an agent's own words for
 /// leave that say none of these are taken as a question about the task.
-fn permission(a: &Asks) -> bool {
+pub(crate) fn permission(a: &Asks) -> bool {
     let t = a.text.to_lowercase();
     let asks_leave = ["trust", "proceed", "allow", "permission", "approve", "run this", "make this edit", "do you want to"].iter().any(|w| t.contains(w));
     let leave_options = a.options.iter().any(|o| {

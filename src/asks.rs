@@ -4,6 +4,7 @@
 
 pub use mallee_driver::asks::{on, own_key};
 mod codex;
+pub(crate) mod leave;
 pub use codex::takes_note;
 use mallee_driver::Asks;
 use serde_json::{Value, json};
@@ -27,11 +28,8 @@ pub enum Reply {
 
 impl Reply {
     pub fn read(params: &Value, current: &Value) -> Result<Self, String> {
-        if let Some(asked) = params.get("question") {
-            // A moving cursor or different ticks don't change the question itself.
-            if ["request", "prompt", "text", "options", "notes", "multi", "tab", "tabs"].iter().any(|&k| asked[k] != current[k]) {
-                return Err("The question changed. Check the new choices before answering.".into());
-            }
+        if let Some(asked) = params.get("question") && !unchanged(asked, current) {
+            return Err("The question changed. Check the new choices before answering.".into());
         }
         match (params.get("n"), params.get("text")) {
             (Some(n), None) => Ok(Self::Choices(serde_json::from_value(n.clone()).map_err(|_| "Invalid choice numbers")?)),
@@ -52,6 +50,11 @@ impl Reply {
         }
         Ok(Self::Words(words.to_owned()))
     }
+}
+
+/// Whether the question a client echoes is the one asked now. A moving cursor or different ticks don't change it.
+pub(crate) fn unchanged(asked: &Value, current: &Value) -> bool {
+    ["request", "prompt", "text", "options", "notes", "multi", "tab", "tabs"].iter().all(|&k| asked[k] == current[k])
 }
 
 /// The UI sends the final selection. The pane takes toggles, including unchecking defaults.
