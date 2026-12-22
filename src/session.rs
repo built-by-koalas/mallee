@@ -791,43 +791,121 @@ fn watch_heads(root: &str, tx: &Sender<Msg>) {
     watch_histories(|| project_sources(root), |panes, all| tx.send(Msg::Heads(list_heads(all, panes.clone()))).is_ok());
 }
 
+/// What was seen of the agents' panes, for a thread begun or ended since the histories were read.
+#[derive(Default)]
+struct Begun {
+    /// each pane, its conversation, and whether it ended
+    who: Option<Vec<(String, String, bool)>>,
+    /// the conversations not read yet, and what their agents do: one is written down as its first turn begins
+    new: Vec<(String, String)>,
+    /// how often each of those was looked for: one that is never listed not for ever, and it keeps no other from it
+    tries: HashMap<String, u8>,
+}
+
+impl Begun {
+    /// Whether one began or ended: its folder can be new too. And the conversations not read yet whose file can be there now,
+    /// each with its reader (of AGENTS), to be asked again.
+    fn look(&mut self, panes: &[mux::Pane], roots: &HashSet<String>, known: &HashSet<&str>) -> (bool, HashSet<(usize, String)>) {
+        let mut who: Vec<_> = panes.iter().map(|p| (p.id.clone(), p.conversation().to_owned(), p.alive == Some(false))).collect();
+        who.sort();
+        let others = self.who.as_ref().is_some_and(|was| *was != who);
+        self.who = Some(who);
+        let new = panes.iter().filter(|p| p.machine.is_empty() && !p.conversation().is_empty() && !known.contains(p.conversation()) && roots.contains(p.folder()));
+        let (new, agents): (Vec<_>, Vec<_>) = new.map(|p| ((p.conversation().to_owned(), p.state.clone()), p.agent.as_str())).unzip();
+        let ask = new.iter().zip(agents).filter(|(n, _)| n.1 == "busy" || !self.new.contains(n))
+            .filter_map(|(n, agent)| Some((readers::AGENTS.iter().position(|a| *a == agent)?, n.0.clone()))).collect();
+        self.tries.retain(|conv, _| new.iter().any(|n| n.0 == *conv));
+        self.new = new;
+        (others, ask)
+    }
+
+    /// The readers to ask for these now.
+    fn readers(&mut self, owed: HashSet<(usize, String)>) -> HashSet<usize> {
+        owed.into_iter().filter_map(|(reader, conv)| {
+            let tries = self.tries.entry(conv).or_default();
+            *tries = tries.saturating_add(1);
+            (*tries <= 10).then_some(reader)
+        }).collect()
+    }
+}
+
 /// Publish fast providers first, keeping each provider's last result while a read is pending.
 /// Take the caller's pane and project snapshot once per refresh. Returning false ends the watch.
-pub fn watch_histories<S>(mut sources: impl FnMut() -> (Vec<String>, S), mut publish: impl FnMut(&S, Vec<Conversation>) -> bool) {
+pub fn watch_histories<S>(sources: impl FnMut() -> (Vec<String>, S), publish: impl FnMut(&S, Vec<Conversation>) -> bool) {
+    watch_with(sources, publish, |agent, roots| readers::list(agent, roots), || crate::attention::on().then(|| mux::try_all_panes().ok()).flatten());
+}
+
+fn watch_with<S>(mut sources: impl FnMut() -> (Vec<String>, S), mut publish: impl FnMut(&S, Vec<Conversation>) -> bool,
+    read: impl Fn(&'static str, &[String]) -> Vec<Conversation> + Clone + Send + 'static, mut panes: impl FnMut() -> Option<Vec<mux::Pane>>) {
+    const APART: Duration = Duration::from_millis(500);
+    const LOOK: Duration = Duration::from_millis(200);
     let (send, results) = std::sync::mpsc::channel();
-    let mut pending = HashSet::new();
+    // read now; to be read once more as soon as that is done; and to be read again
+    let (mut pending, mut again, mut owed) = (HashSet::new(), HashSet::new(), HashSet::<(usize, String)>::new());
     let mut latest = BTreeMap::new();
+    let mut begun = Begun::default();
+    let (mut looked, mut pause) = (Instant::now(), LOOK);
+    // someone began or ended, or looks again: this round is for that
+    let mut due = false;
     loop {
         // (before the sources are read: a look meanwhile begins the next round)
         let looks = crate::attention::looks();
         let (roots, snapshot) = sources();
-        let next = Instant::now() + Duration::from_secs(10);
-        for (i, &agent) in readers::AGENTS.iter().enumerate() {
-            if !pending.insert(i) { continue; }
-            let (send, roots) = (send.clone(), roots.clone());
+        let began = Instant::now();
+        let next = began + Duration::from_secs(10);
+        let ask = |i: usize| {
+            let (send, roots, read) = (send.clone(), roots.clone(), read.clone());
             thread::spawn(move || {
-                let threads = std::panic::catch_unwind(|| readers::list(agent, &roots));
+                let threads = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read(readers::AGENTS[i], &roots)));
                 let _ = send.send((i, threads.ok()));
             });
+        };
+        for i in 0..readers::AGENTS.len() {
+            // (what one still reading brings is from before)
+            if pending.insert(i) { ask(i); } else if due || owed.iter().any(|(reader, _)| *reader == i) { again.insert(i); }
         }
-        let roots: HashSet<_> = roots.into_iter().collect();
+        owed.clear();
+        due = false;
+        let mut asked = began;
+        let folders: HashSet<_> = roots.iter().cloned().collect();
         let mut changed = true;
         while let Some(wait) = next.checked_duration_since(Instant::now()) {
             // Coalesce fast local reads into a single paint.
             // someone looks again: all of it is read at once
-            if crate::attention::looks() != looks { break; }
-            let wait = wait.min(Duration::from_millis(if changed { 80 } else { 250 }));
+            if crate::attention::looks() != looks { due = true; }
+            if due && (began.elapsed() >= APART || crate::attention::looks() != looks) { break; }
+            let wait = wait.min(Duration::from_millis(if changed { 80 } else { 200 }));
             if let Ok((i, threads)) = results.recv_timeout(wait) {
                 pending.remove(&i);
+                if again.remove(&i) { pending.insert(i); ask(i); }
                 if let Some(threads) = threads { latest.insert(i, recent(threads).collect::<Vec<_>>()); }
                 changed = true;
                 if !pending.is_empty() { continue; }
             }
             if changed {
-                let mut all: Vec<_> = latest.values().flatten().filter(|c| roots.contains(&c.cwd)).cloned().collect();
+                let mut all: Vec<_> = latest.values().flatten().filter(|c| folders.contains(&c.cwd)).cloned().collect();
                 all.sort_by(|a, b| b.active.cmp(&a.active));
                 if !publish(&snapshot, all) { return; }
                 changed = false;
+            }
+            // a thread begun or ended, here or in the browser. (a look costs a program or two for each shell: a tenth of the time at most)
+            if looked.elapsed() >= pause {
+                let at = Instant::now();
+                let now = panes();
+                (looked, pause) = (Instant::now(), LOOK.max(at.elapsed() * 10));
+                if let Some(now) = now {
+                    let known = latest.values().flatten().map(|c| c.id.as_str()).collect();
+                    let (others, files) = begun.look(&now, &folders, &known);
+                    due |= others;
+                    owed.extend(files);
+                }
+            }
+            // its folder is known: its own agent's reader is enough
+            if !owed.is_empty() && asked.elapsed() >= APART {
+                asked = Instant::now();
+                for i in begun.readers(std::mem::take(&mut owed)) {
+                    if pending.insert(i) { ask(i); } else { again.insert(i); }
+                }
             }
         }
     }
@@ -4197,6 +4275,74 @@ mod tests {
     fn a_question_from_another_machine_is_known_by_its_prompt() {
         let ask = |prompt: &str| InboxPreview { question: Some("Run ls?".into()), prompt: Some(prompt.into()), ..Default::default() }.detail(false).asks.unwrap();
         assert!(asks::same(&ask("p1"), &ask("p1")) && !asks::same(&ask("p1"), &ask("p2")));
+    }
+
+    #[test]
+    fn a_thread_just_begun_is_read_before_the_next_round() {
+        let pane = |id: &str, conv: &str, state: &str| mux::Pane { id: id.into(), agent: "claude".into(), conv: conv.into(), state: state.into(), cwd: "/shop".into(), ..Default::default() };
+        let (roots, known) = (HashSet::from(["/shop".to_owned()]), HashSet::from(["old"]));
+        let claude = readers::AGENTS.iter().position(|a| *a == "claude").unwrap();
+        // one look after another: did one begin or end, and is claude's reader to be asked
+        let looks = |all: &[Vec<mux::Pane>]| {
+            let mut begun = Begun::default();
+            all.iter().map(|panes| { let (others, ask) = begun.look(panes, &roots, &known); (others, ask == HashSet::from([(claude, "new".to_owned())])) }).last().unwrap()
+        };
+        let old = |state: &str| pane("%1", "old", state);
+        assert_eq!(looks(&[vec![old("busy")], vec![old("done")]]), (false, false), "what a known one does is no news here");
+        assert_eq!(looks(&[vec![old(""), pane("%2", "", "")], vec![pane("%2", "", ""), old("")]]), (false, false), "in another order");
+        assert_eq!(looks(&[vec![old("")], vec![old(""), pane("%2", "", "")]]), (true, false));
+        assert_eq!(looks(&[vec![old("")], vec![mux::Pane { alive: Some(false), ..old("") }]]), (true, false), "ended, its pane still there");
+        // not read yet: at work, or when it does something else
+        let new = |state: &str| pane("%2", "new", state);
+        assert_eq!(looks(&[vec![new("busy")], vec![new("busy")]]), (false, true));
+        assert_eq!(looks(&[vec![new("busy")], vec![new("done")]]), (false, true));
+        assert_eq!(looks(&[vec![new("done")], vec![new("done")]]), (false, false));
+        // nor one of a folder that isn't read, or on another machine: it would never come
+        for p in [mux::Pane { cwd: "/other".into(), ..new("busy") }, mux::Pane { machine: "box".into(), ..new("busy") }] { assert_eq!(looks(&[vec![p]]), (false, false)); }
+        // one that is never listed is given up after ten, and one beside it is still looked for
+        let mut begun = Begun::default();
+        let mut asks = |panes: &[mux::Pane]| { let ask = begun.look(panes, &roots, &known).1; begun.readers(ask) == HashSet::from([claude]) };
+        assert!((0..10).all(|_| asks(&[new("busy")])) && !asks(&[new("busy")]));
+        assert!(asks(&[new("busy"), pane("%3", "later", "busy")]) && !asks(&[new("busy")]));
+    }
+
+    /// `watch_with` for so long: when each round began and what its folders were read with, and each list.
+    fn watched(ms: u64, now: impl Fn(u64) -> Vec<mux::Pane> + Send + 'static, read: impl Fn(u64) -> Vec<Conversation> + Clone + Send + 'static) -> (Vec<(u64, usize)>, Vec<(u64, Vec<String>)>) {
+        let start = Instant::now();
+        let at = move || start.elapsed().as_millis() as u64;
+        let now = Arc::new(now);
+        let (rounds, mut lists) = (std::cell::RefCell::new(vec![]), vec![]);
+        let looks = now.clone();
+        // (a slow claude; the others have nothing. Each publish is a chance to end: a change comes at least with the next round)
+        watch_with(|| { rounds.borrow_mut().push((at(), now(at()).len())); (vec!["/shop".into()], ()) },
+            |(), all| { lists.push((at(), all.into_iter().map(|c| c.id).collect())); at() < ms },
+            move |agent, _| if agent == "claude" { read(at()) } else { vec![] }, move || Some(looks(at())));
+        (rounds.into_inner(), lists)
+    }
+
+    #[test]
+    fn many_changes_are_few_rounds_and_none_is_lost() {
+        let pane = |n: u64| mux::Pane { id: format!("%{n}"), agent: "claude".into(), cwd: "/shop".into(), ..Default::default() };
+        let (rounds, _) = watched(3300, move |at| (0..=(at / 100).min(30)).map(pane).collect(), |_| vec![]);
+        assert!(rounds.iter().filter(|(at, _)| *at < 3000).count() <= 8, "{rounds:?}");
+        assert_eq!(rounds.last().unwrap().1, 31, "{rounds:?}");
+    }
+
+    #[test]
+    fn a_reader_that_was_busy_as_a_thread_began_is_asked_once_more() {
+        let new = || mux::Pane { id: "%1".into(), agent: "claude".into(), conv: "new".into(), state: "done".into(), cwd: "/shop".into(), ..Default::default() };
+        let asked = Arc::new(Mutex::new(vec![]));
+        let heard = asked.clone();
+        // it takes 2 s each time, and brings what was there as it began
+        let read = move |at: u64| {
+            heard.lock().unwrap().push(at);
+            thread::sleep(Duration::from_secs(2));
+            if at < 700 { vec![] } else { vec![Conversation { agent: "claude", id: "new".into(), cwd: "/shop".into(), ..Default::default() }] }
+        };
+        let (_, lists) = watched(3900, move |at| if at < 700 { vec![] } else { vec![new()] }, read);
+        let listed = lists.iter().find(|(_, all)| all.contains(&"new".to_owned())).unwrap_or_else(|| panic!("{lists:?}")).0;
+        assert!(listed < 7000, "{listed} {lists:?}");
+        assert!(asked.lock().unwrap().len() <= 3, "{asked:?}");
     }
 
     #[test]

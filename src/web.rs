@@ -13,7 +13,7 @@ use std::net::{Shutdown, TcpStream};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::{Arc, Mutex, OnceLock, RwLock, atomic::{AtomicBool, AtomicU64, Ordering::{Relaxed, SeqCst}}, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, TryLockError, atomic::{AtomicBool, AtomicU64, Ordering::{Relaxed, SeqCst}}, mpsc};
 use std::time::{Duration, Instant};
 
 mod folders;
@@ -366,7 +366,7 @@ fn maybe() -> Value { refused("The connection was lost on the way. Look whether 
 
 /// Whether it is known that nothing was done: then the same can be tried again.
 fn nothing_was_sent(told: &Value) -> bool {
-    matches!(told["code"].as_str(), Some("gone" | "changed" | "occupied" | "busy" | "draft" | "own_screen" | "another_turn" | "held" | "answered" | "not_started" | "unsupported" | "unsaved" | "stream"))
+    matches!(told["code"].as_str(), Some("gone" | "changed" | "occupied" | "busy" | "draft" | "own_screen" | "another_turn" | "held" | "unsure" | "answered" | "not_started" | "unsupported" | "unsaved" | "stream"))
 }
 
 fn is_key(key: &str) -> bool { (8..=64).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') }
@@ -424,11 +424,15 @@ impl Server {
     }
 
     /// Takes nothing more, lets what is on its way be done, then has each window's child end, and the window told.
-    fn stop(&self) {
+    fn stop(&self) { self.stop_within(START + Duration::from_secs(5)); }
+
+    /// `acts`: how long what is on its way has at most, for a child that hangs never takes what it is told.
+    fn stop_within(&self, acts: Duration) {
         self.stopping.store(true, SeqCst);
         // what began before that has this; what comes after sees that it is too late
-        drop(self.acts.write());
-        for stream in self.streams.lock().unwrap().values() { stream.stdin.lock().unwrap().take(); }
+        let late = Instant::now() + acts;
+        while matches!(self.acts.try_write(), Err(TryLockError::WouldBlock)) && Instant::now() < late { std::thread::sleep(Duration::from_millis(50)); }
+        for stream in self.streams.lock().unwrap().values() { stream.close(); }
         let late = Instant::now() + Duration::from_secs(35);
         while self.windows.try_write().is_err() && Instant::now() < late { std::thread::sleep(Duration::from_millis(50)); }
     }
@@ -527,7 +531,14 @@ impl Server {
             return told.map_or_else(|e| json!({"error": e}), |told| json!({"result": told}));
         }
         if method == "visible" {
-            if let Some(stream) = self.streams.lock().unwrap().get(&ask.stream) { *stream.away.lock().unwrap() = (p["visible"] == false).then(Instant::now); }
+            let stream = self.streams.lock().unwrap().get(&ask.stream).cloned();
+            if let Some(stream) = stream {
+                // its child looks around less while nobody sees it. (Kept before another can tell it: of two at once both keep
+                // the same. Not under `away`'s own lock, which whoever makes room for a window waits for)
+                let mut child = stream.stdin.lock().unwrap();
+                if let Some(to) = child.as_mut() { let _ = to.write_all(format!("{}\n", json!({"id": 0, "method": "visible", "params": {"visible": p["visible"] != false}})).as_bytes()); }
+                *stream.away.lock().unwrap() = (p["visible"] == false).then(Instant::now);
+            }
             return json!({"result": true});
         }
         let Some(mut params) = passed(method, p) else { return refused("Mallee in the browser can't do that yet.", "unsupported") };
@@ -636,7 +647,7 @@ impl Server {
     fn out(&self, streams: &mut HashMap<String, Arc<Stream>>, name: &str) {
         let Some(stream) = self.leaves(streams, name) else { return };
         let _ = stream.out.set(json!({"event": "over", "code": "let_go", "error": "This window was let go: another was opened."}));
-        stream.stdin.lock().unwrap().take();
+        stream.close();
     }
 
     /// No longer a window's; its thread is, until its child has ended.
@@ -885,6 +896,12 @@ impl Stream {
         })
     }
 
+    /// Its child is to end. Not waited for: one that hangs while it is told something would hold up every window.
+    fn close(self: &Arc<Self>) {
+        let stream = self.clone();
+        std::thread::spawn(move || stream.stdin.lock().unwrap().take());
+    }
+
     fn tell(&self, request: &Value) -> bool {
         self.stdin.lock().unwrap().as_mut().is_some_and(|to| to.write_all(format!("{request}\n").as_bytes()).is_ok())
     }
@@ -1060,6 +1077,58 @@ mod tests {
         }
         drop((server, other));
         child.wait().unwrap();
+    }
+
+    #[test]
+    fn a_window_and_its_child_agree_whether_it_is_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let (server, heard) = (server(dir.path()), dir.path().join("heard"));
+        // in the child's place, one that writes down what it is told
+        let mut child = Command::new("cat").stdin(std::process::Stdio::piped()).stdout(std::fs::File::create(&heard).unwrap()).spawn().unwrap();
+        let window = Arc::new(Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(),
+            asks: Mutex::default(), agents: Mutex::default(), tab: "one".into(), away: Mutex::default(), out: OnceLock::new() });
+        server.streams.lock().unwrap().insert("one".into(), window.clone());
+        // hidden and seen at the same moment, over and over
+        let seen: Vec<bool> = (0..100).map(|_| {
+            std::thread::scope(|s| for visible in [false, true] {
+                let server = &server;
+                s.spawn(move || assert_eq!(server.act(&Ask { stream: "one".into(), method: "visible".into(), params: json!({"visible": visible}), key: None }, "")["result"], true));
+            });
+            window.away.lock().unwrap().is_none()
+        }).collect();
+        drop(window.stdin.lock().unwrap().take());
+        child.wait().unwrap();
+        let told: Vec<bool> = std::fs::read_to_string(&heard).unwrap().lines().map(|l| serde_json::from_str::<Value>(l).unwrap()["params"]["visible"] == true).collect();
+        // (the second of each two is what the child goes by)
+        assert_eq!(told.chunks(2).map(|two| two[1]).collect::<Vec<_>>(), seen);
+    }
+
+    #[test]
+    fn a_child_that_hangs_holds_up_neither_the_next_window_nor_a_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        for stops in [false, true] {
+            let server = server(dir.path());
+            let mut child = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+            let window = Arc::new(Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(),
+                asks: Mutex::default(), agents: Mutex::default(), tab: "one".into(), away: Mutex::default(), out: OnceLock::new() });
+            server.streams.lock().unwrap().insert("one".into(), window.clone());
+            // it is being told something a page asked, and doesn't take it
+            let (act, told) = (server.acts.read().unwrap(), window.stdin.lock().unwrap());
+            let (done, comes) = mpsc::channel();
+            let in_time = std::thread::scope(|s| {
+                let server = &server;
+                s.spawn(move || {
+                    if stops { server.stop_within(Duration::from_millis(200)); } else { server.room(&mut server.streams.lock().unwrap(), "one", true); }
+                    let _ = done.send(());
+                });
+                let in_time = comes.recv_timeout(Duration::from_secs(5)).is_ok();
+                drop((told, act));
+                in_time
+            });
+            assert!(in_time, "stops: {stops}");
+            // and once it takes it, it ends
+            child.wait().unwrap();
+        }
     }
 
     #[test]

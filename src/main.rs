@@ -2510,7 +2510,10 @@ impl App {
             }
             let (starts, looked, pane) = (matches!(msg, Msg::Started(_) | Msg::Warmed(_)), matches!(msg, Msg::State(..)), self.session.pane());
             let refused = if let Msg::Unsent(_, _, mallee::session::Held::Queued(q, ..), _) = &msg { Some(q.clone()) } else { None };
+            // (refused after its question had gone: there is nothing left to finish)
+            let late = asked.is_none() && matches!(&msg, Msg::Answered(e, _, Err(why)) if *e == self.session.target().epoch && why == asks::ANSWERED);
             let msg = self.session.take(msg);
+            if late { self.session.note = if self.sub_card.as_ref().is_some_and(|(pane, _)| pane.is_empty()) { CARD_GONE.into() } else { String::new() }; }
             // words for a thread whose agent ended, and none may be started for them
             if failed && self.session.disconnected() && let Some(c) = self.session.conv.clone() { self.offers_terminal(&c); }
             if let Some(last) = unconfirmed {
@@ -2548,7 +2551,13 @@ impl App {
                 // card whose question is gone, Esc, a click or a letter gives the message box the keys; to who writes, any key
                 // but Enter. (vim's keys stay vim's; and with words typed since the answer, the next Enter is theirs)
                 let typed_since = (old.sent || old.sending) && self.ahead > 0;
-                if self.session.state.asks.is_none() && !self.input.text.is_empty() && !self.vim && !typed_since { self.to_card("", writing.into()); }
+                // (what was said of its answer is over with it)
+                let finished = self.session.note == asks::ANSWERED && !self.session.state.asks.as_ref().zip(asked.as_ref()).is_some_and(|(now, was)| asks::same_content(now, was));
+                if finished { self.session.note.clear(); }
+                if self.session.state.asks.is_none() && !self.input.text.is_empty() && !self.vim && !typed_since {
+                    self.to_card("", writing.into());
+                    if finished { self.session.note = CARD_GONE.into(); }
+                }
             }
             if failed && let Some(words) = self.plan_words.take() && self.question.words.as_ref().is_none_or(|w| w.text != words) {
                 self.keep_words(&words);
@@ -4825,6 +4834,7 @@ impl App {
         // the thread's own question went while the message box was written in: only Enter is held (and the Esc its note asks for)
         if pane.is_empty() && seen == 1 && key != KeyCode::Enter && !(key == KeyCode::Esc && self.session.note == CARD_GONE) {
             self.sub_card = None;
+            if self.session.note == CARD_GONE { self.session.note.clear(); }
             return false;
         }
         // (the keys a thread's own question has)
@@ -4845,7 +4855,10 @@ impl App {
                 self.session.note.clear();
                 return true;
             }
-            if letter { self.sub_card = None; } else if !passes { self.session.note = CARD_GONE.into(); }
+            if letter {
+                self.sub_card = None;
+                if self.session.note == CARD_GONE { self.session.note.clear(); }
+            } else if !passes { self.session.note = CARD_GONE.into(); }
             return !letter && !passes;
         };
         // pressed for the question before, maybe in the same words: this one is looked at first
@@ -6200,7 +6213,10 @@ impl App {
         // (a click beside it would take away what can't be shown again)
         if self.address.is_some() { return; }
         let card = self.sub_card.clone();
-        if matches!(m.kind, MouseEventKind::Down(_)) { (self.home_pick, self.sub_card, self.entered) = (None, None, false); }
+        if matches!(m.kind, MouseEventKind::Down(_)) {
+            (self.home_pick, self.sub_card, self.entered) = (None, None, false);
+            if self.session.note == CARD_GONE { self.session.note.clear(); }
+        }
         if let Some(help) = &mut self.help {
             match m.kind {
                 MouseEventKind::ScrollUp => help.offset = help.offset.saturating_sub(3),
@@ -7994,6 +8010,7 @@ fn run() -> Result<(), String> {
     let root = PathBuf::from(root);
     // links in the thread: the repository's files and its reviews
     let _ = view::LINK_ROOT.set((root.clone(), common.join("mallee-review/reviews")));
+    asks::IN_TERMINAL.store(true, std::sync::atomic::Ordering::Relaxed);
     trace("app built");
     let layout = tui::load();
     let layout_error = layout.as_ref().err().cloned();

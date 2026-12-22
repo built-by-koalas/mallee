@@ -172,6 +172,10 @@ export interface OpenState {
   /** they were sent, and no sign of them has come */
   unconfirmed: boolean;
   asks?: Question;
+  /** the question answered last, by the `request` it had, also while the next is asked: `terminal` in mallee's window there,
+   *  `elsewhere` through mallee but not there (a phone, a command, this page or another). Missing where nobody knows: on the
+   *  agent's own screen, taken back, or its agent ended. It can be of a question long gone: go by `request` */
+  answered?: { request: string; where: "terminal" | "elsewhere" };
   /** missing at rest: a message then starts its agent again on this conversation */
   target?: Target;
   helpers?: Row[];
@@ -375,6 +379,8 @@ export type Code =
   /** a waiting message after a Stop: nothing was sent. It waits on, first in its list, and the page doesn't try it again by
    *  itself: it goes when a person presses it, or as a turn ends that a person's message began */
   | "held"
+  /** a message that waited (`waited: true`): nothing shows that the one before it was taken up. Nothing was typed. A person's own Send goes */
+  | "unsure"
   /** an answer: one may have reached the agent already, which hasn't shown it yet. Nothing more was sent */
   | "answered"
   /** a start: surely none began, and `error` says why. The same key tries it again */
