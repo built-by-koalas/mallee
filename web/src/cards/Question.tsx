@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "preact
 import type { Link } from "../link.ts";
 import { Logo } from "../Marks.tsx";
 import { IN_OUT, move, useOpening } from "../motion.ts";
-import { blanks, changeOf, drawable, mayBePlan, offer, ONLY_BLANKS, onlyBlanks, signs, Steady } from "../question.ts";
+import { allows, blanks, changeOf, drawable, mayBePlan, offer, ONLY_BLANKS, onlyBlanks, signs, Steady } from "../question.ts";
 import type { OpenState, Question, ThreadId } from "../wire.ts";
 import { answeredAt, flies, folds, leaves, meets, open, params, pick, reply, settles, Sight, stands, told, touched, write, type Draft, type Note } from "./answer.ts";
 import { spoken, title, who } from "./aloud.ts";
@@ -25,6 +25,7 @@ export interface QuestionProps {
 
 /** Off in every built page until b-review says yes: a plan is approved in its agent's own window. The made-up data turns it on. */
 const PLANS = import.meta.env.DEV && new URLSearchParams(location.search).has("plans");
+if (import.meta.env.DEV && new URLSearchParams(location.search).has("tall")) allows.tall = true;
 /** So long a new question takes no choice: a click meant for what stood there before must not land on an answer. */
 const OPENS = 300;
 /** A plan can come after its question: so often it is asked for until it is there. */
@@ -371,9 +372,10 @@ function Card({ thread, state, question, ask, up, now: d, inside, last }: Questi
         </div>
         {none ? <Elsewhere agent={who(q)} why={q.request === undefined ? "drawn" : q.held ? "held" : mayBePlan(q) ? "unsure" : q.plan ? (version !== undefined && read?.version !== version ? "reading" : "plan") : undefined} /> : (
           <>
-            {folded ? <p class="q-why">Read all of the {edit ? "change" : "command"} first. {q.deny !== undefined ? "Until then you can only say no." : ""}</p>
+            {folded && (!edit || allows.tall || q.whole === true) ? <p class="q-why">Read all of the {edit ? "change" : "command"} first. {q.deny !== undefined ? "Until then you can only say no." : ""}</p>
               : mayBePlan(q) ? <p class="q-why">This may approve a plan, so here you can only say no. That can change within a few seconds. If it stays so, open this thread in mallee in the terminal.</p>
               : edit && q.whole !== true && whole.choices.length > 1 ? <p class="q-why">Here you can allow this one edit, or say no. For another choice, open this thread in mallee in the terminal.</p>
+              : edit && q.whole !== true ? <p class="q-why">To this edit you can only say no here. To allow it, open this thread in mallee in the terminal.</p>
               : q.kind === "permission" && q.whole !== true && <p class="q-why">mallee can’t show all of this request here, so you can only say no. To allow it, open this thread in mallee in the terminal.</p>}
             <div class="q-send">
               <button
