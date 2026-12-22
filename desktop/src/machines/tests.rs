@@ -427,6 +427,14 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
     assert!(cx.debug_bounds("confirm-remove").is_some());
     click_cancel(cx);
     assert!(cx.debug_bounds("confirm-remove").is_none());
+    // Escape is no as well, and so is folding the row it stands under.
+    click(cx, "Remove lab…");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("confirm-remove").is_none());
+    click(cx, "Remove lab…");
+    click(cx, "lab");
+    assert!(cx.debug_bounds("confirm-remove").is_none());
     assert_eq!(known(), ["box", "lab", "mini"]);
     let tmux = |args: &[&str]| assert!(Command::new("tmux").args(args).status().unwrap().success(), "tmux {args:?}");
     tmux(&["new-session", "-d", "-s", "subs", "sleep 600"]);

@@ -158,6 +158,8 @@ struct NewWorktree {
 /// A machine asked to be removed, until that is confirmed.
 struct Removing {
     machine: String,
+    /// The question's, so Escape is its answer too.
+    focus: FocusHandle,
     busy: bool,
     said: Said,
 }
@@ -738,9 +740,18 @@ impl Shell {
     /// Asks before a machine is removed: nothing is until that is clicked too.
     fn ask_remove(&mut self, machine: String, cx: &mut Context<Self>) {
         if let Some(page) = self.machines.as_mut().filter(|p| p.removing.as_ref().is_none_or(|r| !r.busy)) {
-            page.removing = Some(Removing { machine, busy: false, said: None });
+            let focus = cx.focus_handle();
+            page.removing = Some(Removing { machine, focus, busy: false, said: None });
             cx.notify();
         }
+    }
+
+    /// Not removed after all, unless it already is being.
+    fn keep_machine(&mut self, cx: &mut Context<Self>) {
+        if let Some(p) = &mut self.machines {
+            p.removing.take_if(|r| !r.busy);
+        }
+        cx.notify();
     }
 
     fn remove_machine(&mut self, cx: &mut Context<Self>) {
@@ -847,9 +858,12 @@ impl Shell {
             button(x, format!("remove-{name}"), &label, removing.is_some(), t)
                 .when(!open && removing.is_none(), |d| d.opacity(0.).group_hover("machine", |s| s.opacity(1.)).focus_visible(|s| s.opacity(1.)))
                 .child(icon!("x", t.t3).size(px(11.)))
-                .on_click(cx.listener(move |s, _, _, cx| {
+                .on_click(cx.listener(move |s, _, window, cx| {
                     cx.stop_propagation();
                     s.ask_remove(name.clone(), cx);
+                    if let Some(r) = s.machines.as_ref().and_then(|p| p.removing.as_ref()) {
+                        window.focus(&r.focus, cx);
+                    }
                 }))
         });
         let waits = self.there.agents().iter().filter(|a| a.at.machine == m.name && a.state == State::Waiting).count();
@@ -873,7 +887,7 @@ impl Shell {
                 {
                     p.open.insert(name.clone());
                 }
-                cx.notify();
+                s.keep_machine(cx);
             }));
         let note = match offline {
             Some(o) => Some(format!("{o} Saved threads are read-only until it reconnects.")),
@@ -906,6 +920,13 @@ impl Shell {
         };
         div()
             .debug_selector(|| "confirm-remove".into())
+            .track_focus(&removing.focus)
+            .on_key_down(cx.listener(|s, e: &KeyDownEvent, _, cx| {
+                if e.keystroke.key == "escape" && !e.keystroke.modifiers.modified() {
+                    cx.stop_propagation();
+                    s.keep_machine(cx);
+                }
+            }))
             .ml(px(30.))
             .mt(px(12.))
             .p(px(14.))
@@ -916,12 +937,7 @@ impl Shell {
             .child(caption(words, t).mt(px(3.)))
             .children(said(&removing.said, t))
             .child(div().flex().gap(px(18.)).mt(px(10.)).child(act).when(!removing.busy, |d| {
-                d.child(link("Cancel", false, t).text_color(t.t2).on_click(cx.listener(|s, _, _, cx| {
-                    if let Some(p) = &mut s.machines {
-                        p.removing = None;
-                    }
-                    cx.notify();
-                })))
+                d.child(link("Cancel", false, t).text_color(t.t2).on_click(cx.listener(|s, _, _, cx| s.keep_machine(cx))))
             }))
     }
 
