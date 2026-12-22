@@ -491,7 +491,9 @@ fn words_reach_the_agent_once_and_those_that_wait_go_in_their_turn() {
     std::thread::sleep(Duration::from_secs(3));
     assert!(web.press(&stream, "say", say("late npm ci", &target), Some("say-late-one"))["result"].is_object());
     let late = window.until(|v| v["asks"]["command"] == "npm ci" && v["asks"]["request"].is_string() && v["asks"]["whole"] == true)["asks"].clone();
-    assert_eq!(answer(&late, "late-first"), json!({"result": true}));
+    // (it may say that the question still stands)
+    let first = answer(&late, "late-first");
+    assert!(first["code"].is_null(), "{first}");
     let presses = std::cell::Cell::new(0);
     soon("it is not said that it may be there", || {
         presses.set(presses.get() + 1);

@@ -1939,12 +1939,9 @@ impl Session {
         Ok(())
     }
 
-    /// No key went this time.
-    pub(crate) const MAY_HAVE_IT: &str = "It may have your answer already. Look in its own window.";
-
     /// Answers what an opened thread asks, if it still does: a sub's or a stream's as `mallee sub answer` does.
     /// False, nothing sent: it changed, closed, or was asked again. Once a key may have gone for it, no other goes before
-    /// its screen has changed (MAY_HAVE_IT): an agent that reads late would take that for its next question's.
+    /// its screen has changed (asks::ANSWERED): an agent that reads late would take that for its next question's.
     pub(crate) fn phone_answer(&mut self, a: &types::Asks, reply: asks::Reply, request: &str, command: Option<&str>, refuses: bool) -> Result<bool, String> {
         let target = self.target();
         target.check_input()?;
@@ -1965,10 +1962,6 @@ impl Session {
             _ => None,
         };
         let named = !stream && asks::named(&target.pane, &self.agent, a);
-        // kept on the pane, for the next window or phone as well: what was answered, and its screen before the keys and after
-        let screen = || { use sha2::{Digest, Sha256}; crate::hex(&Sha256::digest(mux::capture(&target.pane))) };
-        let tried = mux::tagged(&target.pane, "tried");
-        if !stream && tried.strip_prefix(request).is_some_and(|seen| seen.split_whitespace().any(|s| s == screen())) { return Err(Self::MAY_HAVE_IT.into()); }
         // the transcript as it is by then, not as this thread last read it
         let run = || {
             let turns = self.conv.as_ref().map(|c| readers::read_end(c, 256 * 1024)).unwrap_or_default();
@@ -1980,17 +1973,12 @@ impl Session {
         // a no to a command that could not be read whole stops nothing but that
         let asked = (first.is_some() || refuses && !stream).then_some(|| first.as_ref().is_none_or(|first| run() == *first));
         let mine = || Some(mux::tagged(&target.pane, "acted")).filter(|m| m.split(' ').nth(1) == Some(std::process::id().to_string().as_str()));
-        let (before, was) = (screen(), mine());
-        if !stream { mux::tag(&target.pane, "tried", &format!("{request} {before}")); }
+        let was = mine();
         let said = sub::answer_for(&pane, &shown, a.ticked.clone(), reply, asked.as_ref().map(|f| f as &dyn Fn() -> bool));
         // every key of an answer comes after its mark, but for the Escape of a no, and that is the last thing that can find
         // another question. Where another was quicker the mark is not this one's
-        let changed = said.as_ref().is_err_and(|e| e.starts_with("The question"));
-        let typed = said.is_ok() || mine().is_some_and(|m| was.as_ref() != Some(&m)) || refuses && !changed;
-        if !stream {
-            if typed { mux::tag(&target.pane, "tried", &format!("{request} {before} {}", screen())); } else { mux::untag(&target.pane, "tried"); }
-        }
-        if changed && !typed { return Ok(false); }
+        let typed = mine().is_some_and(|m| was.as_ref() != Some(&m));
+        if !typed && said.as_ref().is_err_and(|e| e.starts_with("The question")) { return Ok(false); }
         said?;
         self.answered = Some((types::Asks { prompt: Some(request.to_owned()), ..a.clone() }, named, Instant::now()));
         self.record_send("", choice, true);
