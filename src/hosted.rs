@@ -27,20 +27,32 @@ pub fn over() -> bool {
     STATE.load(Relaxed) != STAYS
 }
 
+/// No server is on this socket: no one can come by it.
+fn silent(socket: &str) -> bool {
+    std::os::unix::net::UnixStream::connect(socket)
+        .is_err_and(|e| matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused))
+}
+
+/// Whether no terminal is on the host now, asked of the host itself where `watch` said it could end.
+/// With one there, or no answer, this mallee stays until `watch`'s next look.
+pub fn deserted(socket: &str) -> bool {
+    let none = silent(socket) || Command::new("tmux").args(["-S", socket, "list-clients", "-F", "terminal"]).stdin(std::process::Stdio::null()).output()
+        .is_ok_and(|o| o.status.success() && o.stdout.is_empty());
+    if !none { STATE.store(STAYS, Relaxed); }
+    none
+}
+
 /// The last look before this mallee ends, asked of the host itself: a terminal may have come, or its name
 /// been told, since `watch` looked. Every mallee in it must be ready to end, as they can only go together.
 /// Where it no longer holds, this one stays, and asks again after `watch`'s next look.
 pub fn ends(socket: &str, root: &Path) -> bool {
     let pane = std::env::var("TMUX_PANE").unwrap_or_default();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let ends = match std::os::unix::net::UnixStream::connect(socket) {
-        // no one can come by it, and `watch` has seen in ps that no terminal is left
-        Err(e) => matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused),
-        Ok(_) => Command::new("tmux").args(["-S", socket, "set", "-p", "-t", &pane, READY, &now.to_string(), ";", "show", "-gqv", TOLD, ";",
+    // (on a silent one `watch` has seen in ps that no terminal is left)
+    let ends = silent(socket) || Command::new("tmux").args(["-S", socket, "set", "-p", "-t", &pane, READY, &now.to_string(), ";", "show", "-gqv", TOLD, ";",
                 "list-clients", "-F", "terminal", ";", "list-panes", "-a", "-F", &format!("pane #{{{READY}}}")])
-            .stdin(std::process::Stdio::null()).output()
-            .is_ok_and(|o| o.status.success() && all_ready(&String::from_utf8_lossy(&o.stdout), now - (grace() / 4).as_secs().max(2), gone(root))),
-    };
+        .stdin(std::process::Stdio::null()).output()
+        .is_ok_and(|o| o.status.success() && all_ready(&String::from_utf8_lossy(&o.stdout), now - (grace() / 4).as_secs().max(2), gone(root)));
     if !ends { STATE.store(STAYS, Relaxed); }
     ends
 }

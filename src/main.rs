@@ -6281,7 +6281,7 @@ fn run() -> Result<(), String> {
 const REFRESH: (Duration, Duration) = (Duration::from_secs(3), Duration::from_secs(30));
 
 /// Lend this terminal to an editor, shell or Git client until it exits.
-fn foreground(terminal: &mut DefaultTerminal, root: &Path, mut command: Command) -> Result<(), String> {
+fn foreground(terminal: &mut DefaultTerminal, root: &Path, host: Option<&str>, mut command: Command) -> Result<(), String> {
     use ratatui::crossterm::{event, execute};
     print!("\x1b[>4;0m");
     let _ = execute!(std::io::stdout(), event::DisableMouseCapture, event::DisableBracketedPaste, event::DisableFocusChange, event::PopKeyboardEnhancementFlags);
@@ -6293,7 +6293,7 @@ fn foreground(terminal: &mut DefaultTerminal, root: &Path, mut command: Command)
     let result = command.spawn().and_then(|mut child| {
         while view && child.try_wait()?.is_none() {
             // told to detach: the agent it shows runs on
-            if hosted::over() { let _ = Command::new("kill").arg(child.id().to_string()).status(); break; }
+            if hosted::over() && host.is_some_and(hosted::deserted) { let _ = Command::new("kill").arg(child.id().to_string()).status(); break; }
             thread::sleep(Duration::from_millis(50));
         }
         child.wait()
@@ -6409,7 +6409,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             app.foreground = Some(command);
         }
         if let Some(command) = app.foreground.take() {
-            if let Err(e) = foreground(terminal, &app.session.root, command) { app.session.note = e; }
+            if let Err(e) = foreground(terminal, &app.session.root, app.host_socket.as_deref(), command) { app.session.note = e; }
             if app.ends() { break; }
             if app.dash { app.refresh_inbox(); }
             if let Some(r) = app.review.as_mut() {

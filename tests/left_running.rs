@@ -154,7 +154,7 @@ impl Lab {
 impl Drop for Lab {
     fn drop(&mut self) {
         let hosts = self.hosts();
-        for s in hosts.iter().chain([&self.root.join("agents"), &self.terminal()]) { self.tmux(s, &["kill-server"]); }
+        for s in hosts.iter().chain([&self.root.join("agents"), &self.root.join("back"), &self.terminal()]) { self.tmux(s, &["kill-server"]); }
     }
 }
 
@@ -249,6 +249,28 @@ fn a_mallee_come_back_to_wakes_at_once() {
     lab.tmux(&lab.terminal(), &["new-session", "-d", "-x", "120", "-y", "34", "env", "-u", "TMUX", "tmux", "-L", host.file_name().unwrap().to_str().unwrap(), "attach"]);
     until("a look at opencode", || (asked() > before).then_some(()));
     lab.tmux(&host, &["kill-server"]);
+}
+
+#[test]
+fn someone_back_at_an_agents_own_screen_is_not_put_out_of_it() {
+    let lab = Lab::new();
+    let host = lab.open("claude --here --say 'fix it'");
+    lab.sees("All done here.");
+    lab.settles("");
+    lab.keys(&["C-\\"]);
+    let on = |server: &Path| lab.tmux(server, &["list-clients", "-F", "#{client_control_mode}"]).lines().filter(|l| *l == "0").count();
+    let agents = lab.root.join("agents");
+    until("its own screen", || (on(&agents) == 1).then_some(()));
+    // as one attached since ps was read: by a name ps doesn't tell as the host's
+    let (link, back) = (lab.root.join("link"), lab.root.join("back"));
+    std::os::unix::fs::symlink(&host, &link).unwrap();
+    lab.tmux(&back, &["new-session", "-d", "-x", "120", "-y", "34", "env", "-u", "TMUX", "tmux", "-S", link.to_str().unwrap(), "attach"]);
+    until("them back", || (on(&host) == 2).then_some(()));
+    lab.close();
+    lab.stays(&host);
+    assert_eq!((on(&host), on(&agents)), (1, 1), "put out of the agent's screen");
+    lab.tmux(&back, &["kill-server"]);
+    lab.ends(&host);
 }
 
 /// Whether the host stays for what `keys` left on the screen, and ends once `undo` has taken it away.
