@@ -1581,7 +1581,8 @@ impl Row {
         let arrow = self.open.map(|open| Span::styled(if open { "▾" } else { "▸" }, dim));
         match self.item {
             Item::Koala => {
-                at(grid::ICON, view::agent_mark("mallee"));
+                // (its sign also where pictures can be drawn: a logo is two columns wide, and the name would touch it)
+                at(grid::ICON, Span::styled(mallee::icons::of("mallee").mark, Style::new().fg(view::color("mallee")).bold()));
                 at(grid::ICON + 1, Span::raw(view::CLEAR));
             }
             Item::Search => at(grid::ICON, Span::styled("⌕", dim)),
