@@ -225,6 +225,14 @@ fn a_finding_whose_line_changed_stands_as_it_did_and_can_be_fixed() {
     assert_eq!((state.verdict.open, state.files[0].threads), (1, 1), "one settled is not open again");
     let task = on.fix(&[]).unwrap();
     assert!(task.contains("t1 (a.txt:2)") && !task.contains("t2 (") && task.ends_with("a.txt:2 as it was (> its line):\n```\n  one\n> corn\n  three\n```"), "{task}");
+    // Settled or opened again its line is still gone, and is said to be.
+    on.reopen("t2").unwrap();
+    on.resolve("t1").unwrap();
+    let state = on.state().unwrap();
+    assert_eq!((is(&state.threads[0]).0, is(&state.threads[0]).1), ("detached".into(), "resolved".into()));
+    assert_eq!((is(&state.threads[1]).0, is(&state.threads[1]).1), ("detached".into(), "open".into()));
+    on.reopen("t1").unwrap();
+    on.resolve("t2").unwrap();
     on.address("t1", "it is maize now").unwrap();
     let state = on.open(&Open::Worktree).unwrap();
     assert_eq!((state.threads[0].standing.as_str(), state.verdict.open, state.verdict.confirm), ("addressed", 0, 1));

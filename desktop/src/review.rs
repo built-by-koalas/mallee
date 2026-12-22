@@ -80,10 +80,10 @@ pub(crate) fn outdated(f: &Finding) -> bool {
     f.state == "detached"
 }
 
-/// The row an outdated finding shows under on another step: the last one no further down than its line was.
-fn was_at(rows: &[Row], f: &Finding) -> Option<usize> {
+/// The row an outdated finding shows under on another step: the last one no further down than its line was, else the first.
+fn was_at(rows: &[Row], f: &Finding) -> usize {
     let number = |r: &Row| if f.side == "old" { r.old } else { r.new };
-    rows.iter().rposition(|r| number(r).is_some_and(|n| n <= f.line))
+    rows.iter().rposition(|r| number(r).is_some_and(|n| n <= f.line)).unwrap_or(0)
 }
 
 /// How often an open Review tab checks whether its review changed: an agent files, answers and lays out the path.
@@ -464,8 +464,11 @@ impl ReviewView {
     /// The finding a reply answers: the one opened, else the first open one on the quoted line.
     fn answered(&self) -> Option<&Finding> {
         let state = self.state().filter(|_| self.quoting)?;
-        let row = self.stop_rows().and_then(|(rows, _)| rows.get(self.quoted()?));
-        let on = |f: &&Finding| row.is_some_and(|r| r.threads.contains(&f.id));
+        let row = self.stop_rows().and_then(|(rows, _)| Some((rows, self.quoted()?)));
+        let file = self.stop().map(|s| s.file);
+        let on = |f: &&Finding| row.is_some_and(|(rows, i)| {
+            rows.get(i).is_some_and(|r| r.threads.contains(&f.id)) || outdated(f) && file.as_ref() == Some(&f.file) && was_at(rows, f) == i
+        });
         // Another line clicked is about that line.
         let opened = finding_at(state, self.step).filter(|f| self.line.is_none() || on(f));
         opened.or_else(|| state.threads.iter().find(|f| live(f) && on(f)))
@@ -866,7 +869,7 @@ impl ReviewView {
                 }))
         };
         let gone: Vec<_> = state.threads.iter().filter(|f| f.file == stop.file && outdated(f) && live(f) && opened.is_none_or(|o| o.id != f.id))
-            .filter_map(|f| Some((was_at(rows, f)?, f))).collect();
+            .map(|f| (was_at(rows, f), f)).collect();
         let mut code = div().py(px(7.)).font_family(self.mono).text_size(px(13.)).line_height(px(20.)).whitespace_nowrap();
         for i in range {
             let row = &rows[i];
