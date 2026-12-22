@@ -6,7 +6,7 @@ use crate::{
     relay::form::{Entered, Line, Look, button, small},
 };
 use gpui::{App, Context, Div, Entity, EventEmitter, FontWeight, Role, Stateful, Task, div, prelude::*, px};
-use mallee::factory::{self, By, Choice, Gate, Input, Listing, Origin, Preview, Run, Workflow, said::{here, place}};
+use mallee::factory::{self, By, Choice, Gate, Input, Listing, Origin, Preview, Run, Workflow, said::place};
 use std::{path::PathBuf, time::Duration};
 
 pub(crate) enum Event {
@@ -181,7 +181,7 @@ impl NewThread {
             _ => return say(self, "Reading what it would do. Start it once its steps show.".into(), cx),
         };
         if let Some(gap) = shown.gaps.first() {
-            return say(self, format!("Before it can start: {}.", here(&gap.what)), cx);
+            return say(self, format!("Before it can start: {}.", gap.what), cx);
         }
         let dir = PathBuf::from(&self.cwd);
         self.follow(cx.background_spawn(async move { factory::start(&dir, &shown) }), cx);
@@ -283,7 +283,7 @@ impl NewThread {
                     })),
             );
         let gap = |words: String| div().debug_selector(|| "workflow-gap".into()).text_color(t.wait).child(words);
-        let whole = p.gaps.iter().filter(|g| g.step.is_none()).map(|g| gap(format!("◆ {}", here(&g.what))).child(small(here(&g.why), t)));
+        let whole = p.gaps.iter().filter(|g| g.step.is_none()).map(|g| gap(format!("◆ {}", g.what)).child(small(g.why.clone(), t)));
         let mut body = body.child(head).child(div().flex().flex_col().gap(px(6.)).pt(px(9.)).children(whole));
         if !matches!(p.workflow.origin, Origin::BuiltIn | Origin::Reviewed) {
             body = body.child(div().pt(px(8.)).flex().child(button("workflow-setup", "Set it up in Factory", Look::Plain, true, t).on_click(cx.listener(|_, _, _, cx| cx.emit(Event::SetUp)))));
@@ -308,7 +308,7 @@ impl NewThread {
                 Some(Gate::Tests { .. }) => p.commands.iter().filter(|c| c.step.as_ref() == Some(&s.step.id) && !c.argv.is_empty()).map(|c| factory::shown_line(&c.argv)).collect::<Vec<_>>().join(" · "),
                 None => String::new(),
             };
-            let missing = p.gaps.iter().filter(|g| g.step.as_ref() == Some(&s.step.id)).map(|g| here(&g.what)).collect::<Vec<_>>().join(" · ");
+            let missing = p.gaps.iter().filter(|g| g.step.as_ref() == Some(&s.step.id)).map(|g| g.what.as_str()).collect::<Vec<_>>().join(" · ");
             let (id, skipped) = (s.step.id.clone(), s.skipped.is_some());
             body = body.child(
                 div()

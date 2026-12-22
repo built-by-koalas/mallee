@@ -251,7 +251,7 @@ impl Shell {
             _ => false,
         };
         let bound = asked(run).into_iter().flat_map(|a| a.bound.first().map(|b| shown(b)));
-        let words = [self.marks.name(thread).to_owned(), "koala".into()].into_iter().chain(bound).chain([run.setup.host.label.clone()]);
+        let words = [self.marks.name(thread).to_owned(), "koala".into()].into_iter().chain(bound).chain([factory::said::place(&run.setup.host).to_owned()]);
         asks.then(|| words.collect::<Vec<_>>().join(" · "))
     }
 

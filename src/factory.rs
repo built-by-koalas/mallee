@@ -218,7 +218,7 @@ pub struct Preview {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Host {
     pub name: String,
-    /// `this Mac`, or its name
+    /// `this computer` (`this Mac` in a run from before 0.4.2), or its name: `said::place` shows it
     pub label: String,
     /// None for this computer, and for a name not mapped yet (which is a gap)
     pub ssh: Option<String>,

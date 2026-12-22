@@ -10,7 +10,8 @@ use crate::{
 use gpui::{Context, Div, Entity, EventEmitter, FontWeight, Role, SharedString, Stateful, Task, Window, deferred, div, prelude::*, px};
 use mallee::{
     agents::AgentInfo,
-    factory::{self, By, Choice, Gate, Input, Listing, Origin, Preview, Purpose, Role as Part, STARTER, Way, Workflow, said::{HERE, finish, here, plain, words}},
+    factory::{self, By, Choice, Gate, Input, Listing, Origin, Preview, Purpose, Role as Part, STARTER, Way, Workflow, said::{finish, plain, words}},
+    places::host_label,
 };
 use std::{path::PathBuf, sync::Arc};
 
@@ -457,7 +458,6 @@ impl Setup {
 
     fn head(&self, now: &Workflow, t: &Theme, cx: &Context<Self>) -> Div {
         let dot = || div().text_color(t.t3).child("·");
-        let host = if now.machine == "local" { HERE.to_owned() } else { now.machine.clone() };
         let limits = div()
             .flex()
             .items_center()
@@ -465,7 +465,7 @@ impl Setup {
             .mt(px(8.))
             .text_size(px(13.))
             .text_color(t.t2)
-            .child(host)
+            .child(host_label(&now.machine))
             .child(dot())
             .child(self.pick(Field::Minutes, format!("{} min of work", now.limits.active_minutes), t, cx))
             .child(dot())
@@ -836,7 +836,7 @@ fn rows(p: &Preview) -> Vec<(&'static str, Vec<(Kind, String)>)> {
     if !p.gaps.is_empty() {
         let gaps = p.gaps.iter().flat_map(|g| {
             let at = g.step.as_deref().map_or(String::new(), |s| format!("{}: ", title(s)));
-            [(Kind::Gap, format!("{at}{}", here(&g.what))), (Kind::Small, here(&g.why))]
+            [(Kind::Gap, format!("{at}{}", g.what)), (Kind::Small, g.why.clone())]
         });
         out.insert(0, ("Before it can start", gaps.collect()));
     }

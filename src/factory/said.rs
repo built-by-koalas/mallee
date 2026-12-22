@@ -47,16 +47,10 @@ pub fn shown(bound: &str) -> String {
     }
 }
 
-/// This machine, on the factory's pages.
-pub const HERE: &str = "this computer";
-
-/// Where a run works.
+/// Where a run works. One from before 0.4.2 has "this Mac" as its label.
 pub fn place(host: &Host) -> &str {
-    if host.name == mallee_machines::machines::LOCAL { HERE } else { &host.label }
+    if host.name == mallee_machines::machines::LOCAL { crate::places::this_host() } else { &host.label }
 }
-
-/// What is missing before a start, which names this machine as the rest of the app does.
-pub fn here(words: &str) -> String { words.replace(crate::places::this_host(), HERE) }
 
 /// How a run ends.
 pub fn finish(ends: &str) -> &str { if ends == READY { "Ready for a PR" } else { ends } }

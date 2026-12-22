@@ -485,7 +485,7 @@ def home_part(home, repo, box):
     (home / "config/mallee/unread").write_text(f"{repo}\tlocal:{repo}#{done}\n{repo}\tbox:{box}/garden#{theirs}\n")
     phone = Phone(home)
     host = phone.hello["host"]
-    assert phone.hello["home"] == 1 and host and host != "this Mac"
+    assert phone.hello["home"] == 1 and host and host != "this computer"
     time.sleep(3)
     while not phone.rows.empty(): phone.events.append(phone.rows.get())
     assert not any(r.get("event") == "home" for r in phone.events), "nothing is told before it is asked for"
