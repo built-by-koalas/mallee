@@ -206,7 +206,7 @@ fn with_tabs(lab: &Lab) -> String {
     lab.tmux(&agents, &["send-keys", "-t", &shell, "echo said-$((40+2))", "Enter"]);
     lab.sees("said-42");
     lab.keys(&["C-\\"]); // out of its own screen
-    lab.sees("fix it · claude");
+    lab.sees("fix it claude");
     lab.settles("");
     lab.keys(&["C-q", "g"]);
     lab.sees("sow them in rows");
@@ -598,7 +598,7 @@ fn two_threads(lab: &Lab, first: impl FnOnce()) -> PathBuf {
     lab.settles("");
     first();
     pick(lab, "second bed");
-    lab.sees("second bed · claude");
+    lab.sees("second bed claude");
     lab.settles("");
     host
 }
@@ -718,10 +718,10 @@ fn words_typed_while_another_thread_is_asked_for_stay_where_they_were_typed() {
     lab.ends(&host);
     lab.keys(&[" and the rest"]);
     lab.sees("half a line and the rest");
-    lab.sees("fix it · claude");
+    lab.sees("fix it claude");
     lab.settles("");
     pick(&lab, "second bed");
-    lab.sees("second bed · claude");
+    lab.sees("second bed claude");
     lab.settles("");
     assert!(!lab.screen().contains("half a line"), "{}", lab.screen());
 }
@@ -1008,7 +1008,7 @@ fn a_session_with_the_name_of_a_shell_is_left_alone() {
     lab.close();
     lab.open(TAKE_UP);
     lab.ends(&host);
-    lab.sees("fix it · claude");
+    lab.sees("fix it claude");
     assert!(lab.tmux(&agents, &["list-sessions", "-F", "#{session_name}"]).lines().any(|l| l == next), "it was ended");
 }
 
