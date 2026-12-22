@@ -22,18 +22,30 @@ pub(super) struct Menu {
     changed: bool,
     /// why the last act was refused: nothing was stopped
     refused: Option<String>,
+    /// messages in its queue as it opened: they stay with the thread
+    waiting: usize,
     acts: Vec<Act>,
     pick: usize,
 }
 
+/// What an ended thread keeps for when it is opened again.
+fn stays(waiting: usize) -> String {
+    match waiting { 0 => String::new(), 1 => ", 1 message stays waiting".into(), n => format!(", {n} messages stay waiting") }
+}
+
 impl Menu {
+    #[cfg(test)]
+    pub(super) fn of_no_pane() -> Menu {
+        Menu { pane: Default::default(), name: "codex".into(), subs: vec![], changed: false, refused: None, waiting: 0, acts: vec![Act::Agent, Act::Thread], pick: 0 }
+    }
+
     fn label(&self, act: Act) -> String {
         match (act, self.subs.len()) {
             (Act::Turn, _) => "Stop this turn".into(),
             (Act::Agent, 0) => format!("Stop {}", self.name),
             (Act::Agent, 1) => format!("Stop {} and its sub", self.name),
             (Act::Agent, n) => format!("Stop {} and its {n} subs", self.name),
-            (Act::Thread, _) => "End the thread: it goes to the archive".into(),
+            (Act::Thread, _) => format!("End the thread: it goes to the archive{}", stays(self.waiting)),
         }
     }
 
@@ -72,7 +84,7 @@ impl App {
         // a sub's thread is its parent's to come back to, koala's own is mallee's: stopped, not ended
         if self.is_koala() || !pane.parent.is_empty() { acts.pop(); }
         let subs = sub::under(&panes, &pane.id).into_iter().cloned().collect();
-        self.stop = Some(Menu { name: self.agent_name().to_owned(), subs, changed: false, refused: None, pane, acts, pick: 0 });
+        self.stop = Some(Menu { name: self.agent_name().to_owned(), subs, changed: false, refused: None, waiting: self.session.queue.len(), pane, acts, pick: 0 });
     }
 
     pub(super) fn stop_key(&mut self, key: KeyEvent) {
@@ -125,30 +137,27 @@ impl App {
             "" if front => self.session.conv.as_ref().map(|c| c.id.clone()).unwrap_or_default(),
             id => id.to_owned(),
         };
-        self.session.note = if id.is_empty() { format!("Stopped {name}. It had no thread to put in the archive") } else {
+        let stays = if front { stays(self.session.queue.len()) } else { String::new() };
+        self.session.note = if id.is_empty() { format!("Stopped {name}. It had no thread to put in the archive{stays}") } else {
             match mallee::kept::set("archived", &id, true) {
-                Ok(all) => { self.archived = all; format!("Ended {name}'s thread: it is in the archive, its checkout stays") }
+                Ok(all) => { self.archived = all; format!("Ended {name}'s thread: it is in the archive, its checkout stays{stays}") }
                 Err(e) => format!("Stopped {name}. Its thread is not in the archive: {e}"),
             }
         };
         if front {
             self.input.clear();
             self.draft = None;
+            self.leave_queue();
             self.koala_agent();
         }
         Ok(None)
     }
 
-    /// The draft saved with its thread, before the thread ends; or why it can't end yet.
-    fn keep_draft(&mut self) -> Result<(), String> {
-        let s = &self.session;
-        if !s.queue.is_empty() || !self.queued.is_empty() || s.pending.is_some() || s.first.is_some() || s.starting.is_some() {
-            return Err("a message is queued. Take it back or let it go first".into());
-        }
-        self.keep_answer()?;
-        if self.input.text.trim_start().starts_with('/') { return Err("finish or clear the command first".into()); }
-        let scope = self.draft_path();
-        crate::drafts::checkpoint(&mut self.draft, &scope, &self.input).map_err(|e| format!("the draft is not saved: {e}"))
+    /// The draft and the queue saved with their thread, before the thread ends; or why it can't end yet.
+    pub(super) fn keep_draft(&mut self) -> Result<(), String> {
+        // the next Mallee here says them, not koala's, which opens now
+        if !self.queued.is_empty() { return Err("a message for another agent waits. Send it or take it back first".into()); }
+        self.keep_yours()
     }
 }
 
@@ -205,7 +214,7 @@ mod tests {
 
     #[test]
     fn its_keys_say_what_they_stop_and_any_other_closes_it() {
-        let menu = |acts: &[Act]| Menu { pane: mux::Pane::default(), name: "codex".into(), changed: false, refused: None,
+        let menu = |acts: &[Act]| Menu { pane: mux::Pane::default(), name: "codex".into(), changed: false, refused: None, waiting: 0,
             subs: ["tests", "docs"].map(|n| mux::Pane { name: n.into(), ..Default::default() }).into(), acts: acts.to_vec(), pick: 0 };
         let press = |m: &mut Menu, code| m.key(KeyEvent::from(code));
         let mut m = menu(&[Act::Turn, Act::Agent, Act::Thread]);
@@ -217,8 +226,19 @@ mod tests {
         assert_eq!(press(&mut menu(&[Act::Agent, Act::Thread]), KeyCode::Esc), Some(None));
         assert_eq!(m.label(Act::Agent), "Stop codex and its 2 subs");
         assert_eq!(m.names().as_deref(), Some("With tests, docs"));
+        m.waiting = 1;
+        assert_eq!(m.label(Act::Thread), "End the thread: it goes to the archive, 1 message stays waiting");
         (m.subs, m.changed) = (vec![], true);
         assert_eq!(m.names().as_deref(), Some("Changed since: no subs now"));
+    }
+
+    #[test]
+    fn its_row_in_the_palette_does_what_its_key_does() {
+        crate::plan_comments::alone("stop::tests::its_row_in_the_palette_does_what_its_key_does", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            app.go(crate::Go::Do("Stop the turn, the agent or the thread", "ctrl-x"));
+            assert_eq!(app.session.note, "No agent is running here");
+        });
     }
 
     #[test]

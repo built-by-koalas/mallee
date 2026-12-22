@@ -31,6 +31,11 @@ def show(n):
             + ("❯" if n == 2 else " ") + " 2. Integration\r\n"
             + ("❯" if n == 3 else " ") + " 3. Type something.\r\n"
             "Enter to select · ↑/↓ to navigate · Esc to cancel") if n else "? for shortcuts\r\n❯ "
+    # One command after the other, asked for in the same words, and one whose heading has scrolled off.
+    if n in (5, 6, 7):
+        body = ("" if n == 7 else "  Would you like to run the following command?\r\n\r\n") + "  $ " + ("ls build", "rm -rf build", "cargo test")[n - 5]
+        body += ("\r\n\r\n› 1. Yes, proceed (y)\r\n  2. No, and tell Codex what to do differently (esc)\r\n\r\n"
+                 "  Press enter to confirm or esc to cancel")
     if n == 4: body = "────────────\r\n❯ keep this\r\n────────────"
     os.write(1, ("\033[2J\033[H" + body).encode())
 show(1 if out.name == "guard" else 0)
@@ -48,6 +53,7 @@ while True:
     # its question at the start has no hook: the number is the answer, as claude takes it
     if out.name == "guard" and b == b"2": show(0)
     if 0 < shown < 4 and b in (b"2", b"3"): show(int(b))
+    if shown == 5 and b == b"1": show(6)
 ''')
     agent.chmod(0o700)
 

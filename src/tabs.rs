@@ -5,6 +5,7 @@ use std::ops::Range;
 use std::path::Path;
 
 use mallee::job::{Job, Status};
+use mallee::sub::State;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
@@ -13,7 +14,7 @@ use ratatui::text::{Line, Span};
 
 use crate::{App, Hit, Overlay, review, view};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Tab {
     Thread,
     File(String),
@@ -35,6 +36,8 @@ pub(super) struct Strip {
     pub(super) split: Option<Tab>,
     // which thread's tabs, to name its shells by
     pub(super) id: u64,
+    // shells a mallee before this one started, by their number
+    pub(super) shells: HashMap<u32, String>,
 }
 
 #[derive(Default)]
@@ -48,7 +51,7 @@ struct Saved {
 impl Default for Strip {
     fn default() -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        Self { open: vec![Tab::Thread], active: 0, hidden: HashSet::new(), split: None, id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) }
+        Self { open: vec![Tab::Thread], active: 0, hidden: HashSet::new(), split: None, shells: HashMap::new(), id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) }
     }
 }
 
@@ -105,10 +108,13 @@ pub struct Tabs {
     /// ⌃Q ⏎'s list of every tab, and the row picked in it
     list: Option<usize>,
     /// where the tab line was drawn, for the list under its end
-    line: Cell<Rect>,
+    pub(super) line: Cell<Rect>,
     pub(super) term: crate::terminals::Screen,
+    pub(super) typing: Option<crate::terminals::Typing>,
     // shell sessions this mallee started, ended as it quits
     pub(super) shells: Vec<String>,
+    // the tmux server they run on
+    pub(super) server: String,
 }
 
 // Reserve the two counters before fitting neighbours. The pinned title yields to the active name.
@@ -268,6 +274,20 @@ impl Tabs {
 }
 
 impl App {
+    /// Whether a shell runs here of the thread left in this pane. Where its conversation isn't known, of any left.
+    pub(super) fn left_shell(&self, pane: &str) -> bool {
+        let panes = mallee::mux::all_panes();
+        let id = panes.iter().find(|p| p.id == pane).map_or("", |p| p.conversation());
+        self.tabs.others.iter().any(|(thread, saved)| {
+            let its = match thread {
+                Thread::Pane(p) => p == pane,
+                Thread::Conversation(c) => id.is_empty() || c == id,
+                Thread::New => false,
+            };
+            its && saved.strip.open.iter().any(|t| matches!(t, Tab::Terminal(n) if crate::terminals::mine(&self.shell_of(&saved.strip, *n))))
+        })
+    }
+
     pub(super) fn follow_thread_tabs(&mut self) {
         let thread = if let Some(c) = &self.session.conv {
             Thread::Conversation(c.id.clone())
@@ -275,6 +295,17 @@ impl App {
             Thread::Pane(pane)
         } else { Thread::New };
         if thread == self.tabs.thread { return; }
+        self.change_thread_tabs(thread);
+        let row = &self.tabs.strip;
+        if let Thread::Conversation(id) = &self.tabs.thread
+            && row.open.len() == 1 && row.split.is_none() && row.hidden.is_empty() && self.review.is_none()
+        {
+            let id = id.clone();
+            self.tabs_again(&id);
+        }
+    }
+
+    fn change_thread_tabs(&mut self, thread: Thread) {
         let old = std::mem::replace(&mut self.tabs.thread, thread);
         // a pane left before its first transcript: its tabs, kept under the pane, are this conversation's
         let next = self.tabs.others.remove(&self.tabs.thread).or_else(|| match &self.tabs.thread {
@@ -366,7 +397,7 @@ impl App {
         self.select_tab(i);
     }
 
-    fn select_tab(&mut self, i: usize) {
+    pub(super) fn select_tab(&mut self, i: usize) {
         let Some(tab) = self.tabs.strip.open.get(i).cloned() else { return };
         if self.writing_review() { return; }
         self.left_at = None;
@@ -561,23 +592,24 @@ impl App {
         }
     }
 
-    fn thread_state(&self) -> Option<Span<'static>> {
-        let sub = self.current_sub().map(|s| s.state);
-        if self.session.state.asks.is_some() || self.session.state.sign_in || sub == Some("asks") {
-            Some(Span::raw("◆").yellow())
-        } else if self.session.failed.is_some() || sub == Some("ended") {
-            Some(Span::raw("✕").red())
-        } else if self.session.working() || self.session.starting.is_some() || sub == Some("working") {
-            Some(Span::styled("●", view::home_key()))
-        } else if self.session.done.is_some() || sub == Some("done") || self.session.live.values().rev()
+    /// How the thread in hand stands, on its tab and its row in the sidebar; None before anything is said.
+    pub(super) fn thread_state(&self) -> Option<State> {
+        let (s, sub) = (&self.session, self.current_sub().map(|s| s.state));
+        if s.state.asks.is_some() || s.state.sign_in || s.hook == "asks" && !s.working() || sub == Some("asks") {
+            Some(State::Waiting)
+        } else if s.failed.is_some() || s.hook == "failed" || s.disconnected() && s.starting.is_none() || sub == Some("ended") {
+            Some(State::Failed)
+        } else if s.working() || s.starting.is_some() || sub == Some("working") {
+            Some(State::Working)
+        } else if s.done.is_some() || sub == Some("done") || s.live.values().rev()
             .find(|t| matches!(t.kind.as_str(), "said" | "asked")).is_some_and(|t| t.kind == "said") {
-            Some(Span::styled("✓", DIM))
+            Some(State::Done)
         } else { None }
     }
 
     pub(super) fn labels(&self) -> Vec<Label> {
         let title = self.active_title().unwrap_or(if self.is_koala() { "koala" } else { "New thread" });
-        let state = self.thread_state();
+        let state = self.thread_state().map(|s| if s == State::Done { Span::styled("✓", DIM) } else { crate::sidebar::state_mark(s) });
         let mut labels: Vec<_> = self.tabs.strip.open.iter().map(|t| self.tabs.label(t, title, &self.session.agent, state.clone())).collect();
         // a sub's chat: whose sub it is where both names fit (as the title row had it), and the machine
         // it runs on when not this one

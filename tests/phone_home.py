@@ -256,8 +256,8 @@ while words := sys.stdin.readline().strip():
 '''
 
 OPENCODE = r'''#!/usr/bin/env python3
-# opencode 2: its sessions are asked of itself, and no hook says which one a pane has
-import json, os, sys, time
+# opencode 2: its sessions are asked of itself, and mallee's plugin says on its pane which one its window shows
+import json, os, subprocess, sys, time
 from pathlib import Path
 home, data = Path.home(), Path(os.environ["XDG_DATA_HOME"]) / "opencode"
 kept = lambda: [json.loads(f.read_text()) for f in sorted(data.glob("ses_*.json"))]
@@ -271,10 +271,18 @@ def keep(id, words, at):
     (data / (id + ".json")).write_text(json.dumps(dict(info=info, messages=messages)))
     # it grows, as a database's log does: two writes in one second are told apart by that
     with (data / "opencode.db").open("a") as db: print(id, file=db)
+said = ""
+def says(id):
+    """One without the plugin says nothing."""
+    global said
+    if id != said and not (home / "opencode-silent").exists():
+        subprocess.run(["tmux", "set", "-p", "-t", "%" + pane, "@mallee_session", id], check=True)
+        said = id
 def sent(words):
     now = int(time.time() * 1000)
     keep("ses_old" + pane, words, now - 3600000)
     keep("ses_new" + pane, words, now)
+    says("ses_new" + pane)
     with (home / ("chat-" + home.name + "-" + pane + ".input")).open("a") as log: print(words, file=log)
 if (home / "opencode-boxed").exists():
     sys.path.insert(0, str(home / "bin"))
@@ -282,16 +290,18 @@ if (home / "opencode-boxed").exists():
     import opencode_box
     def other():
         """Another conversation of this folder, newer, drawn in place of its own."""
-        if not (home / "opencode-other").exists(): return ""
+        if not (home / "opencode-other").exists():
+            says("ses_new" + pane)
+            return ""
         at = int(time.time() * 1000)
         if not (data / f"ses_other{pane}.json").exists(): keep("ses_other" + pane, "Whose plums?", at)
+        says("ses_other" + pane)
         return "  ┃\r\n  ┃  Whose plums?\r\n  ┃\r\n\r\n     Reply to Whose plums?\r\n\r\n"
     opencode_box.main(sent, other)
 print("❯ ", flush=True)
 while words := sys.stdin.readline().strip():
     sent(words)
-    shows = "Whose plums?" if (home / "opencode-hidden").exists() else words
-    print(f"\033[2J\033[H  ┃\n  ┃  {shows}\n  ┃\n\n     Reply to {shows}\n\n❯ ", flush=True)
+    print(f"\033[2J\033[H  ┃\n  ┃  {words}\n  ┃\n\n     Reply to {words}\n\n❯ ", flush=True)
 '''
 
 CODEX = r'''#!/usr/bin/env python3
@@ -770,7 +780,7 @@ def start_part(home, repo, box, phone):
 
 
 def hookless_part(home, repo, phone, lead):
-    """Agents that say nothing of themselves: agy's box is its call's, however often drawn; opencode's thread is found."""
+    """agy's box is its call's, however often drawn; an opencode is in the thread its window says, and in none while it says nothing."""
     now = str(int(time.time()))
     pane = agent(home, str(repo) + ".cart", "Weigh the apples", program="agy", parent=lead, name="apples", task="Weigh the apples", since=now)
     thread = row(phone.home(lambda h: (row(h, "Weigh the apples") or {"thread": ""})["thread"].startswith("agy:")), "Weigh the apples")["thread"]
@@ -805,20 +815,22 @@ def hookless_part(home, repo, phone, lead):
         phone.state(lambda r: r["target"] and r["target"]["conv"] == id)
         phone.turn("Reply to " + words)
         phone.home(lambda h: any(t["thread"] == "opencode:" + id and t["live"] for t in h["threads"]))
-    # what it has on its screen is another conversation: listed as the likely one, and not marked as its own
-    (home / "opencode-hidden").touch()
+    # one that says nothing is in no thread: not guessed, and not remembered
+    (home / "opencode-silent").touch()
     unsure = agent(home, repo, "Pit the cherries", program="opencode", since=str(int(time.time())))
-    phone.home(lambda h: any(t["thread"] == "opencode:ses_new" + unsure[1:] and t["live"] for t in h["threads"]))
+    thread = "opencode:ses_new" + unsure[1:]
+    alone = f"pane:{mux(home, 'display', '-pt', unsure, '#{pane_pid}')}:{unsure}"
+    phone.home(lambda h: any(t["thread"] == alone and t["live"] for t in h["threads"]) and any(t["thread"] == thread and not t["live"] for t in h["threads"]))
     time.sleep(3)
-    assert mux(home, "display", "-pt", unsure, "#{@mallee_conv}") == "" and mux(home, "display", "-pt", sub, "#{@mallee_conv}") == "ses_new" + sub[1:]
-    # and nothing said to it from the phone starts a second agent on that conversation
+    assert mux(home, "display", "-pt", unsure, "#{@mallee_conv}#{@mallee_session}") == ""
+    # and nothing said to that thread from the phone starts a second agent on it
     panes = mux(home, "list-panes", "-aF", "#{pane_id}")
-    assert phone.ask("open", thread="opencode:ses_new" + unsure[1:]).get("result") is True, phone.events[-1]
-    assert "may still have" in phone.ask("say", thread="opencode:ses_new" + unsure[1:], text="And the plums").get("error", ""), phone.events[-1]
+    assert phone.ask("open", thread=thread).get("result") is True, phone.events[-1]
+    assert "doesn't say which conversation it shows" in phone.ask("say", thread=thread, text="And the plums").get("error", ""), phone.events[-1]
     assert mux(home, "list-panes", "-aF", "#{pane_id}") == panes
-    (home / "opencode-hidden").unlink()
+    (home / "opencode-silent").unlink()
     mux(home, "kill-pane", "-t", unsure)
-    print("PASS  agy's box stays one question through its redraws, and the same command asked again is another; opencode's thread is found without a hook")
+    print("PASS  agy's box stays one question through its redraws, and the same command asked again is another; opencode is in the thread its window says")
 
 
 def paste_part(home, repo, phone):
@@ -866,14 +878,14 @@ def paste_part(home, repo, phone):
     out = subprocess.run([binary, "sub", "interrupt", "plums"], cwd=repo, env=env, capture_output=True, text=True, timeout=60)
     assert out.returncode == 0 and [json.loads(l) for l in keys.read_text().splitlines()] == ["\x1b", "\x1b"], (out, keys.read_text())
     wait_for(lambda: "esc " not in mux(home, "capture-pane", "-pt", pane), "it did not stop")
-    # its message scrolled off: Stop goes from a phone too, words do not; nor does Stop where another conversation is drawn
+    # its message scrolled off: Stop goes from a phone too; neither it nor words do where the window shows another conversation
     writing(2)
     here = dict(thread=thread, target=target)
     phone.state(lambda r: r.get("thread") == thread and r["busy"])
-    assert "This thread changed" in phone.ask("say", text="Stop that", steer=True, **here).get("error", ""), phone.events[-1]
     (home / "opencode-other").write_text(pane[1:])
     wait_for(lambda: "Whose plums?" in mux(home, "capture-pane", "-pt", pane), "the other one is not drawn")
     time.sleep(3.5)
+    assert "This thread changed" in phone.ask("say", text="Stop that", steer=True, **here).get("error", ""), phone.events[-1]
     assert "This thread changed" in phone.ask("interrupt", **here).get("error", ""), phone.events[-1]
     assert len(keys.read_text().splitlines()) == 2, keys.read_text()
     (home / "opencode-other").unlink()

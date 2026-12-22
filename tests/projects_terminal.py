@@ -707,7 +707,7 @@ def exercise(root: Path):
     t.expect("⌃Q B hide")
     t.keys("C-z", "d")
     t.expect("my unsent words")
-    t.keys("C-c", "C-z", "p")
+    t.keys("C-u", "C-z", "p")
     t.expect("f forget")
     t.keys("Down", "f")
     t.expect("type forget")
@@ -1404,6 +1404,36 @@ def review_pass(root: Path):
     print("PASS  cancel a first pass, start the chosen agent on the displayed review and show launch failures")
 
 
+def review_outdated(root: Path):
+    """A finding whose line has changed: open, on its file, in the list at any size, and handed over with that line."""
+    home, repo = review_change(root)
+    review = lambda *args: subprocess.check_output([BIN, "review", *args], cwd=repo, env=environment(home), text=True)
+    review("open")
+    review("add", "-f", "fruit", "-l", "1", "--type", "issue", "why these")
+    t = Terminal(home, cwd=repo)
+    t.expect(READY)
+    t.keys("C-r")
+    t.expect("1 open")
+    t.keys("Tab")
+    t.expect("why these")
+    (repo / "fruit").write_text("quinces\n")
+    screen = t.expect("outdated")
+    assert "quinces" in screen and "why these" in screen and "1 open" in screen, screen
+    for x, y in ((80, 24), (100, 30), (160, 48)):
+        t.tmux("resize-window", "-t", t.target, "-x", str(x), "-y", str(y))
+        time.sleep(.3)
+        t.keys("I")
+        t.expect("going out  1")
+        t.keys("Enter")
+        t.expect("its line was  pears")
+        t.keys("I")
+        t.expect("quinces", absent="going out")
+    t.keys("F")
+    screen = t.expect("t1 is outdated")
+    assert "> pears" in screen, screen
+    print("PASS  a finding whose line changed stays open, in sight and an agent's to fix")
+
+
 def review_split(root: Path):
     home, repo = review_change(root)
     def open_diff(user, name, split):
@@ -1565,6 +1595,7 @@ def thread_tabs(root: Path):
     t.keys("C-q", ":", "terminal tab")
     t.expect("New terminal tab")
     t.keys("Enter")
+    t.expect("‹ Back  F12")
     t.expect("shell ×")
     t.expect("shell · ")
     def shells():
@@ -1579,6 +1610,7 @@ def thread_tabs(root: Path):
     t.keys("C-q", ":", "terminal tab")
     t.expect("New terminal tab")
     t.keys("Enter")
+    t.expect("‹ Back  F12")
     t.expect("shell · ")
     both = shells()
     assert len(both) == 2 and first < both, both
@@ -1605,7 +1637,7 @@ def thread_tabs(root: Path):
     t.keys("Enter")
     t.expect(" · job · ")
     t.keys("C-q", "T")
-    t.expect("needs 96 columns")
+    t.expect("needs 96 columns · the terminal is a tab")
     t.tmux("resize-window", "-t", t.target, "-x", "112", "-y", "32")
     t.expect("⌃Z W trees")
     t.keys("C-q", "T")
@@ -3200,25 +3232,23 @@ while True:
     t.keys("Escape")
     t.expect("First message", absent="With docs")
     print("PASS  a sub's question and the stop menu live through any window")
-    # a queued message would be lost with its thread: it isn't ended
+    # a queued message stays with its thread, and the menu says so before it is ended
     t.expect("Noted.")
     private("set-option", "-p", "-t", main, "@mallee_state", "busy")
     t.expect("Esc stop")
     t.keys("later words", "M-Enter")
     t.expect("later words")
     t.keys("C-x")
-    t.expect("End the thread")
-    t.keys("Up", "Enter")
-    t.expect("Not stopped: a message is queued")
+    t.expect("End the thread: it goes to the archive, 1 message stays waiting")
     t.keys("x")
-    t.expect("later words", absent="Not stopped")
+    t.expect("later words", absent="End the thread")
     assert {main, docs} <= alive()
     private("set-option", "-p", "-t", main, "@mallee_state", "done")
     for _ in range(100):
         if "later words" in (history / "First.jsonl").read_text(): break
         time.sleep(.05)
     else: raise AssertionError(t.tmux("capture-pane", "-pt", t.target))
-    print("PASS  a thread with a queued message is not ended")
+    print("PASS  the stop menu says a queued message stays with its thread")
     # another sub since the menu opened: named, and nothing stopped until that is confirmed
     other = sub("", "bystander", "codex", "busy")
     t.keys("C-x")
@@ -3240,7 +3270,14 @@ while True:
         if docs not in alive(): break
         time.sleep(.05)
     assert {main, tests, other} <= alive() and docs not in alive()
-    print("PASS  the stop menu ends the agent it names and only the subs it named")
+    t.keys("C-Left")
+    t.expect("First message")
+    t.keys("C-x")
+    t.expect("Stop claude?")
+    t.keys("C-x")
+    screen = t.expect("claude ended")
+    assert "✕" in screen.splitlines()[0], screen
+    print("PASS  the stop menu ends the agent it names and only the subs it named, and its tab says so")
 
 
 ends_cleanly()
@@ -3249,7 +3286,7 @@ for check in (lambda r: agent_menu(r, "claude", "chrome", "❯"),
               lambda r: agent_menu(r, "agy", "artifact", ">"),
               lambda r: servers(r, "claude"), lambda r: servers(r, "codex"),
               shortcuts, sidebar_actions, sidebar_menus, sidebar_agents, sidebar_menu_mouse, sidebar_delete, sidebar_hidden, sidebar_by_hand, sidebar_ungrouped, sidebar_overlay, home_button, one_worktree, palette, canvas, menus, stats, recovery, spacing, split_inbox, lambda r: split_inbox(r, True), remote_inbox, layout, thread_config,
-              live_layout_request, right_sidebar, review_layout, review_pass, review_split, document_tabs, thread_tabs, action_keys, long_question, stops_and_answers, late_thread, hook_health, interrupted_layout, checkout_branch, branch_stack, places, sidebar_mouse, exercise, create, inbox):
+              live_layout_request, right_sidebar, review_layout, review_pass, review_outdated, review_split, document_tabs, thread_tabs, action_keys, long_question, stops_and_answers, late_thread, hook_health, interrupted_layout, checkout_branch, branch_stack, places, sidebar_mouse, exercise, create, inbox):
     with tempfile.TemporaryDirectory(prefix="mallee-projects-", dir="/tmp") as directory:
         root = Path(directory).resolve()
         path = os.environ["PATH"]

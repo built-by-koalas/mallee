@@ -149,18 +149,21 @@ fn asking(app: &App) -> Option<&crate::types::Asks> {
 
 /// Approvals can include commands. Keep the literal quotes, spacing and newlines.
 fn question_lines(text: &str, w: usize) -> Vec<String> {
-    // the screen's own wraps undone: a line begun in lower case carries on the one above; one
+    // the screen's own wraps undone in a question about a folder: a line begun in lower case carries on the one above; one
     // indented further (a command, code) stays as it is
     // a blank line (or several) parts two paragraphs by one empty row
     let mut said: Vec<String> = Vec::new();
     let (mut literal, mut gap) = (false, false);
+    // only in the questions about a folder, all prose: elsewhere a line can be a command's, and each stands as it came
+    let prose = ["Accessing workspace:", "Folder access"].iter().any(|h| text.starts_with(h));
     // the margin a screen sets every line in by (codex's two columns), off first: what is indented past it is literal
     // (one indented line alone is a command, not a margin)
-    let set_in: Vec<usize> = text.lines().skip(1).filter(|l| !l.trim().is_empty() && diff_row(l).is_none()).map(|l| l.len() - l.trim_start().len()).collect();
+    let blanks = |l: &str| l.len() - l.trim_start_matches(' ').len();
+    let set_in: Vec<usize> = text.lines().skip(1).filter(|l| !l.trim().is_empty() && diff_row(l).is_none()).map(blanks).collect();
     let margin = set_in.iter().copied().min().unwrap_or(0);
     let margin = if margin >= 2 && set_in.len() >= 2 { margin } else { 0 };
     for raw in text.lines() {
-        let raw = if raw.len() - raw.trim_start().len() >= margin { &raw[margin..] } else { raw };
+        let raw = if blanks(raw) >= margin { &raw[margin..] } else { raw };
         let l = raw.trim();
         if l.is_empty() { gap = !said.is_empty(); continue; }
         // a diff's numbered line: the screen's one column of margin off, its numbers kept aligned
@@ -173,29 +176,32 @@ fn question_lines(text: &str, w: usize) -> Vec<String> {
         let indented = raw.starts_with("  ");
         if gap { said.push(String::new()); }
         match said.last_mut() {
-            Some(prev) if !gap && !indented && !literal && l.starts_with(char::is_lowercase) => { prev.push(' '); prev.push_str(l); }
+            Some(prev) if prose && !gap && !indented && !literal && l.starts_with(char::is_lowercase) => { prev.push(' '); prev.push_str(l); }
             _ => said.push(if indented { raw.trim_end().to_string() } else { l.to_string() }),
         }
         (literal, gap) = (indented, false);
     }
+    said.iter().flat_map(|l| fit(l, w, "")).collect()
+}
+
+/// One line of a question in rows of `w`, each it carries on in begun with `turn`.
+fn fit(whole: &str, w: usize, turn: &str) -> Vec<String> {
     let mut rows = Vec::new();
-    for whole in said.iter().map(String::as_str) {
-        // a numbered line of a diff (5 +    code) carries on under its code, not at the card's edge
-        let hang = diff_row(whole).map_or(0, |(n, _)| n);
-        let hang = if hang + 8 <= w { hang } else { 0 };
-        let (mut line, mut lead) = (whole, String::new());
-        loop {
-            let room = w.saturating_sub(lead.len()).max(1);
-            let cells = crate::compose::chars_at(line, room as u16).max(1);
-            let Some((end, next)) = line.char_indices().nth(cells) else {
-                rows.push(format!("{lead}{line}"));
-                break;
-            };
-            let split = if next == ' ' { Some(end) } else { line[..end].rfind(' ').filter(|&i| i > 0) };
-            rows.push(format!("{lead}{}", &line[..split.unwrap_or(end)]));
-            line = &line[split.map_or(end, |i| i + 1)..];
-            lead = " ".repeat(hang);
-        }
+    // a numbered line of a diff (5 +    code) carries on under its code, not at the card's edge
+    let hang = diff_row(whole).map_or(0, |(n, _)| n);
+    let hang = if hang + 8 <= w { hang } else { 0 };
+    let (mut line, mut lead) = (whole, String::new());
+    loop {
+        let room = w.saturating_sub(shown(&lead)).max(1);
+        let cells = crate::compose::chars_at(line, room as u16).max(1);
+        let Some((end, next)) = line.char_indices().nth(cells) else {
+            rows.push(format!("{lead}{line}"));
+            break;
+        };
+        let split = if next == ' ' { Some(end) } else { line[..end].rfind(' ').filter(|&i| i > 0) };
+        rows.push(format!("{lead}{}", &line[..split.unwrap_or(end)]));
+        line = &line[split.map_or(end, |i| i + 1)..];
+        lead = format!("{turn}{}", " ".repeat(hang.saturating_sub(shown(turn))));
     }
     rows
 }
@@ -225,18 +231,22 @@ pub(super) fn question_body(q: &crate::Question, a: &crate::types::Asks, own: Op
     let ticks = q.ticks.as_ref().unwrap_or(&a.ticked);
     let own = own.and_then(|key| key.parse::<u64>().ok());
     let written = own.filter(|_| !ticks.is_empty() && q.words.as_ref().is_some_and(|w| !w.text.trim().is_empty()));
-    let mut in_diff = false;
-    for line in question_lines(&a.text, w as usize) {
-        // a diff's numbered lines in its colours, as the agent shows them; a line carried on keeps its line's
-        let sign = match diff_row(&line) { Some((_, s)) => { in_diff = true; Some(s) } None if in_diff && line.starts_with(' ') => None, None => { in_diff = false; None } };
-        let style = match sign {
+    // in an approval a row of our own making is told from a line of the command
+    let turn = if crate::sub::leave(a) { "↪ " } else { "" };
+    for line in question_lines(&crate::sub::drawn(&a.text), usize::MAX) {
+        // a diff's numbered lines in its colours, as the agent shows them
+        let style = match diff_row(&line).map(|(_, sign)| sign) {
             Some('+') => Style::new().fg(Color::Green),
             Some('-') => Style::new().fg(Color::Red),
             Some(_) => Style::new(),
-            None if in_diff => rows.last().map_or(Style::new(), |(l, _): &(Line, _)| l.style),
             None => Style::new().bold(),
         };
-        rows.push((Line::styled(line, style), None));
+        for (i, part) in fit(&line, w as usize, turn).into_iter().enumerate() {
+            rows.push((match part.strip_prefix(turn).filter(|_| i > 0 && !turn.is_empty()) {
+                Some(rest) => Line::from(vec![Span::styled(turn, dim()), Span::styled(rest.to_string(), style)]),
+                None => Line::styled(part, style),
+            }, None));
+        }
     }
     rows.push((Line::default(), None));
     for (i, option) in a.options.iter().enumerate() {
@@ -250,7 +260,7 @@ pub(super) fn question_body(q: &crate::Question, a: &crate::types::Asks, own: Op
         let marker = format!("{} {n}  ", if on { "❯" } else { " " });
         let indent = marker.chars().count() + tick.width();
         let (option, advised) = mallee::transcript::recommended(option);
-        let mut parts = question_lines(option, (w as usize).saturating_sub(indent));
+        let mut parts = question_lines(&crate::sub::drawn(option), (w as usize).saturating_sub(indent));
         let said = parts.last().map_or(0, |p| shown(p)) + if advised { RECOMMENDED.len() } else { 0 };
         // its detail at the right of it where both fit on the row, else under it
         let beside = a.notes.get(i).filter(|note| notes == crate::tui::Notes::All && parts.len() == 1 && !note.is_empty() && !note.contains('\n')
@@ -272,7 +282,7 @@ pub(super) fn question_body(q: &crate::Question, a: &crate::types::Asks, own: Op
             rows.push((Line::styled(cut("     Resume typed answer", w as usize), amber), Some(Hit::Answer(n))));
         }
         if let Some(note) = a.notes.get(i).filter(|_| beside.is_none()) {
-            let parts = question_lines(note, (w as usize).saturating_sub(indent));
+            let parts = question_lines(&crate::sub::drawn(note), (w as usize).saturating_sub(indent));
             let focused = notes == crate::tui::Notes::Focused;
             let target = if focused {
                 longest = longest.max(parts.len());
@@ -308,6 +318,13 @@ pub(super) fn question_body(q: &crate::Question, a: &crate::types::Asks, own: Op
     rows
 }
 
+/// How many of a question's rows its text takes, before the blank one over its choices.
+pub(super) fn question_text(rows: &[(Line, Option<Hit>)]) -> usize {
+    rows.iter().position(|(_, h)| h.is_some()).unwrap_or(rows.len()).saturating_sub(1)
+}
+
+pub(super) fn more_lines(n: usize) -> String { format!("{n} more line{}", if n == 1 { "" } else { "s" }) }
+
 fn answer_rows(app: &App, w: u16) -> usize {
     written(app).map_or(0, |words| words.layout(w.saturating_sub(2) as usize).0.len().min(4))
 }
@@ -321,6 +338,13 @@ fn selected_count(q: &crate::Question, a: &crate::types::Asks, own: Option<Strin
     let custom = own.filter(|_| q.words.as_ref().is_some_and(|w| !w.text.trim().is_empty()))
         .and_then(|k| k.parse::<usize>().ok());
     q.ticks.as_ref().unwrap_or(&a.ticked).iter().enumerate().filter(|(i, tick)| **tick || Some(i + 1) == custom).count()
+}
+
+/// Whether something is drawn over the thread (or the Inbox) at this width, all of it or a part: each thing that is, is
+/// named here. What lies under it was not shown. (An overlay takes the question's place, a docked sidebar pushes it aside.)
+pub(super) fn covered(app: &App, width: u16) -> bool {
+    app.prefix || app.leader || app.jobs.is_some() || app.help.is_some() || app.layout_edit.is_some() || app.stop.is_some()
+        || app.tabs_listed() || crate::right::over(app) || left_over(app, width) || left_open(app, width) && app.sidebar.menu.is_some()
 }
 
 /// Keep the current step and the submit button visible while the options scroll.
@@ -355,12 +379,30 @@ fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a:
     }
     let editing = answer_rows(app, w).min(bottom.saturating_sub(y + 2) as usize);
     let room = bottom.saturating_sub(y + 1) as usize - editing;
-    let rows = question_body(q, a, app.session.own_key(), w, app.layout.questions.notes, room);
-    let max = rows.len().saturating_sub(room);
+    let mut rows = question_body(q, a, app.session.own_key(), w, app.layout.questions.notes, room);
+    let text = question_text(&rows);
+    // too long for the screen: its text goes by over the choices, which stay. Where they leave it no two rows, all goes by
+    let win = room.saturating_sub(rows.len() - text);
+    let pinned = rows.len() > room && win >= 2;
+    let (win, max) = if pinned { (win, text - win) } else { (room, rows.len().saturating_sub(room)) };
+    let was = covered(app, frame.area().width).then(|| (q.shown.borrow().clone(), q.read.get(), q.whole.get()));
+    // read so far: as it is laid out now, and of this question
+    if q.shown.borrow().as_ref().is_none_or(|(pane, was, _)| *pane != app.session.pane() || !crate::asks::same_content(was, a)) {
+        q.whole.set(false);
+        q.read.set((w, 0));
+        q.offset.set(0);
+    } else if q.read.get().0 != w && !q.whole.get() {
+        q.read.set((w, 0));
+        q.offset.set(0);
+    }
+    q.page.set(if pinned { win - 1 } else { 4 });
     let mut skip = q.offset.get().min(max);
     let pick = q.pick.map_or(a.selected.max(1), |i| i as u64 + 1);
     let on = |(_, h): &(_, Option<Hit>)| *h == Some(Hit::Answer(pick));
-    if let Some(first) = rows.iter().position(on) {
+    if pinned {
+        q.follow.set(false);
+        q.offscreen.set(false);
+    } else if let Some(first) = rows.iter().position(on) {
         if q.follow.replace(false) {
             let last = rows.iter().rposition(on).unwrap_or(first);
             skip = skip.max((last + 1).saturating_sub(room)).min(first);
@@ -370,7 +412,26 @@ fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a:
     q.offset.set(skip);
     q.overflow.set(max);
     *q.shown.borrow_mut() = Some((app.session.pane(), a.clone(), pick));
-    for (i, (line, target)) in rows.into_iter().skip(skip).take(room).enumerate() {
+    let read = q.read.get().1;
+    let read = if skip <= read { read.max((skip + win).min(text)) } else { read };
+    q.read.set((w, read));
+    if read >= text { q.whole.set(true); }
+    if let Some((shown, read, whole)) = was {
+        q.shown.replace(shown);
+        q.read.set(read);
+        q.whole.set(whole);
+    }
+    let left = text.saturating_sub(skip + win);
+    if pinned {
+        let choices = rows.split_off(text + 1);
+        let key = |k, what| app.keys.questions.hint(&app.keys, k, what);
+        use ratatui::crossterm::event::KeyCode;
+        // in the place of the blank row over the choices
+        let says = if left > 0 { Line::styled(cut(&format!("{} · {}", more_lines(left), key(KeyCode::PageDown, "shows all")), w as usize), Style::new().fg(Color::Yellow)) }
+            else { Line::styled(cut(&format!("All {text} lines shown · {}", key(KeyCode::PageUp, "goes back")), w as usize), grey()) };
+        rows = rows.drain(skip..skip + win).chain([(says, None)]).chain(choices).collect();
+    } else { rows.drain(..skip); }
+    for (i, (line, target)) in rows.into_iter().take(room).enumerate() {
         let row = y + i as u16;
         if let Some(t) = target { hit(app, x, row, w, 1, t); }
         put(frame, x, row, w, line);
@@ -412,7 +473,7 @@ fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a:
     actions(app, frame, x, row, w, &items);
     let used = items.iter().map(|(s, _)| shown(s) + 2).sum::<usize>();
     if max > 0 {
-        let range = format!("{}–{} / {}", skip + 1, skip + room, max + room);
+        let range = format!("{}–{} / {}", skip + 1, skip + win, max + win);
         if used + shown(&range) <= w as usize { put_right(frame, x, row, w, Line::styled(range, grey())); }
     } else if !app.session.mode.is_empty() {
         let chip = Line::from(mode_chip(app));
@@ -602,12 +663,13 @@ fn chips(app: &App) -> Vec<Line<'static>> {
     app.session.queue
         .iter()
         .take(2)
-        .map(|q| {
+        .enumerate()
+        .map(|(i, q)| {
             Line::from(vec![
                 Span::styled("( ", Style::new().fg(Color::Indexed(240))),
                 Span::styled("waits  ", dim()),
-                Span::styled(q.clone(), grey().add_modifier(Modifier::ITALIC)),
-                Span::styled("  alt ↑ ", dim()),
+                Span::styled(q.words.clone(), grey().add_modifier(Modifier::ITALIC)),
+                Span::styled(if i == 0 && app.queue_waits_for_you() { format!("  {} · alt ↑ ", app.keys.hint("enter", "sends")) } else { "  alt ↑ ".into() }, dim()),
                 Span::styled(")", Style::new().fg(Color::Indexed(240))),
             ])
         })
@@ -1933,12 +1995,12 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
                     out.push(one_row(vec![Span::styled("└ ", branch()), Span::styled(format!("$ {c}"), dim())], width));
                 }
             }
-            "question" if !thread.question_options => out.push(Line::styled(format!("? {}", t.text), Style::new().fg(Color::Yellow))),
+            "question" if !thread.question_options => out.push(Line::styled(format!("? {}", crate::sub::on_one_row(&t.text)), Style::new().fg(Color::Yellow))),
             "question" => {
                 let amber = Style::new().fg(Color::Yellow);
                 // the question and its options wrapped inside the box, an option's rest under its words
                 let room = width.saturating_sub(4).max(8);
-                let mut rows: Vec<Line> = question_lines(&t.text, room).into_iter().map(Line::raw).collect();
+                let mut rows: Vec<Line> = question_lines(&crate::sub::drawn(&t.text), room).into_iter().map(Line::raw).collect();
                 for (i, o) in t.options.iter().enumerate() {
                     for (k, part) in question_lines(o, room.saturating_sub(2)).into_iter().enumerate() {
                         let n = if k == 0 { format!("{} ", i + 1) } else { "  ".into() };
@@ -2337,9 +2399,22 @@ fn draw_lines(app: &App, frame: &mut Frame, area: Rect, lines: &[Line<'static>],
         }
     };
     let g = GUTTER as u16;
+    // an overlay's panel or a note of several lines lies over some of these rows, and leaves what they do
+    let covered = covered(app, frame.area().width) || app.overlay != Overlay::None || app.session.note.lines().count() > 1;
+    if !covered { app.sub_sends.borrow_mut().clear(); }
     for (i, line) in lines.iter().enumerate().rev() {
         // the gutter drawn on its own, the words wrapped beside it: a long line's next rows keep its column
-        let line = live(line);
+        let mut line = live(line);
+        // a sub's question sends its answer, but for a no, only with its card in view from its first row: else its
+        // button opens the sub's thread, where all of it is read
+        if skip == 0 && let Some(key) = app.fold_at(i).filter(|k| k.starts_with("send|")) {
+            let over = lines[..i].iter().enumerate().rev().take_while(|(_, l)| crate::subs::asked(l)).map(|(j, _)| app.height(j, w) as usize).sum::<usize>();
+            match app.sends(key) {
+                Some((name, no)) if !no && over + 1 > (y - area.y) as usize => line = std::borrow::Cow::Owned(crate::subs::opens(&line, &name)),
+                Some(_) if !covered => { app.sub_sends.borrow_mut().insert(key.into()); }
+                _ => {}
+            }
+        }
         let (mark, words) = gutter_split(&line);
         // Move the gutter and the selectable text together, without adding spaces to copied text.
         let offset = if line.alignment == Some(ratatui::layout::Alignment::Right) { w.saturating_sub(line.width().min(w as usize) as u16) } else { 0 };
@@ -2469,7 +2544,9 @@ fn prompt(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, n: u16) {
         (vec![Span::styled("/memory ", Style::new().fg(accent())), Span::styled("keep: ", dim())], "a fact every agent here should start with".into())
     } else {
         // an agent starting or reading what it was handed: the title line's mallee says so
-        let hint = if app.session.starting.is_some() || (app.session.hand_started.is_some() && app.session.hand_next.is_none() && !app.session.handed.is_empty() && app.session.working()) {
+        let hint = if app.nav.is_some() {
+            format!("Reading · {}", app.keys.hint("i", "writes"))
+        } else if app.session.starting.is_some() || (app.session.hand_started.is_some() && app.session.hand_next.is_none() && !app.session.handed.is_empty() && app.session.working()) {
             String::new()
         } else if app.dash && !app.dash_card {
             format!("i  tell the main agent · / what {} does", "mallee")
@@ -2477,7 +2554,7 @@ fn prompt(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, n: u16) {
             "tell the main agent what to do".to_string()
         } else if app.koala_welcome() {
             " What should koala work on?".to_string()
-        } else if app.session.home() {
+        } else if app.session.home() && !app.session.disconnected() {
             format!("What should {} work on?", app.session.agent)
         } else if app.session.working() {
             format!("{} · {}", app.keys.hint("enter", "steers"), app.keys.hint("alt-enter", "queues"))
@@ -2523,6 +2600,12 @@ fn canvas_lead() -> Vec<Span<'static>> {
     vec![you, Span::raw(" ".repeat(pad))]
 }
 
+/// The mode keys are taken in instead of being typed, said in the box itself.
+fn vim_mode(app: &App) -> Option<&'static str> {
+    if app.nav.is_some() { return Some("NORMAL"); }
+    app.vim.then(|| if matches!(app.vim_ed.mode, mallee::vim::Mode::Visual { .. }) { "VISUAL" } else { "NORMAL" })
+}
+
 /// Menu search fields borrow the prompt. Mode choices leave the actual draft in place.
 fn draft_visible(app: &App) -> bool {
     matches!(app.overlay, Overlay::None | Overlay::Modes | Overlay::Split(_) | Overlay::Subs)
@@ -2537,9 +2620,10 @@ struct Draft {
 }
 
 fn draft(app: &App, w: u16) -> Draft {
-    let label = format!(" {} ", app.keys.button("Send", "enter"));
+    let mode = vim_mode(app);
+    let label = mode.map_or_else(|| format!(" {} ", app.keys.button("Send", "enter")), |m| format!(" {m} "));
     let len = Span::raw(&label).width() as u16;
-    let send = (draft_visible(app) && w >= len + 16 && !app.session.disconnected() && !app.session.unconfirmed()).then_some(label);
+    let send = (draft_visible(app) && w >= len + 16 && (mode.is_some() || !app.session.unconfirmed())).then_some(label);
     let w = if send.is_some() { w - len - 2 } else { w };
     if app.koala_welcome() || !draft_visible(app) || app.input.text.is_empty() {
         return Draft { lines: Vec::new(), cursor: (0, 0), width: w, send };
@@ -2591,10 +2675,13 @@ impl Draft {
             frame.render_widget(Block::default().style(HOME_TEXT.bg(YOURS)), rect);
         }
         let ready = quiet && !app.input.text.trim().is_empty();
-        if let Some(send) = self.send && (!inline || ready && app.scroll == 0) {
+        let mode = vim_mode(app).is_some();
+        if let Some(send) = self.send && (mode || !inline || ready && app.scroll == 0) {
             let row = area.bottom() - 1;
             let len = Span::raw(&send).width() as u16;
-            let style = if !ready {
+            let style = if mode {
+                Style::new().fg(Color::Blue).bold()
+            } else if !ready {
                 HOME_META.bg(Color::Indexed(235))
             } else {
                 hit(app, area.right() - len, row, len, 1, Hit::Send);
@@ -2649,7 +2736,10 @@ fn composer_rows(app: &App, w: u16, height: u16) -> u16 {
         let room = height.saturating_sub(5 + composer_chips(app));
         let limit = if prefs.rows == 0 { room } else { room.min(prefs.rows) } as usize;
         let fixed = 1 + (!a.tabs.is_empty()) as usize + answer_rows(app, w);
-        let rows = question_body(&app.question, a, app.session.own_key(), w, prefs.notes, limit.saturating_sub(fixed));
+        let lay = || question_body(&app.question, a, app.session.own_key(), w, prefs.notes, limit.saturating_sub(fixed));
+        let mut rows = lay();
+        // its blank rows go before any of its words do
+        if rows.len() + fixed > limit && app.question.air.replace(0) > 0 { rows = lay(); }
         return (rows.len() + fixed).min(limit) as u16;
     }
     if app.input.text.is_empty() || app.overlay != Overlay::None {
@@ -2683,9 +2773,7 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
             }
         }
     } else if app.vim {
-        let visual = matches!(app.vim_ed.mode, mallee::vim::Mode::Visual { .. });
-        let mode = if visual { "VISUAL" } else { "NORMAL" };
-        (vec![Span::styled(mode, Style::new().fg(Color::Blue).bold()), word(&format!("  in the card  {}", app.vim_ed.pending))], vec![key("i a o"), word(" type  "), key("v V"), word(" choose  "), key("u ctrl-r"), word(" undo redo  "), key("enter"), word(" send")])
+        (vec![Span::styled(vim_mode(app).unwrap_or_default(), Style::new().fg(Color::Blue).bold()), word(&format!("  in the card  {}", app.vim_ed.pending))], vec![key("i a o"), word(" type  "), key("v V"), word(" choose  "), key("u ctrl-r"), word(" undo redo  "), key("enter"), word(" send")])
     } else if app.leader {
         (vec![key("ctrl-z"), word("  Projects & tools")], vec![])
     } else if app.overlay == Overlay::Timeline {
@@ -4303,6 +4391,8 @@ fn title(app: &App, frame: &mut Frame, x: u16, w: u16) {
         item(format!("{} ▾", app.session.branch), grey(), Hit::Leader('w'));
     }
     let end = app.tab_line(frame, x, edge.saturating_sub(x), labels);
+    // the folder has the end of the line in koala's home
+    let edge = Some(app.tabs.line.get().right()).filter(|e| *e < edge).map_or(edge, |e| e.saturating_sub(3));
     // its mood when it has something to say (a recap opens from it), after the tabs where there is room;
     // while it works or starts that is said at the bottom
     let (_, says, c) = mood(app);
@@ -4932,7 +5022,9 @@ fn sidebar(app: &App, frame: &mut Frame) {
                 "working" => vec![Line::styled(cut(if t.doing.is_empty() { "working" } else { &t.doing }, inner), Style::new().fg(Color::Blue))],
                 // its question, in two lines at most, and how to answer it
                 "asks" => {
-                    let mut q: Vec<Line> = wrap(&format!("asks: {}", t.said.replace('\n', " ")), inner).into_iter().take(2).map(|l| Line::styled(l, Style::new().fg(Color::Yellow))).collect();
+                    let mut q = wrap(&format!("asks: {}", crate::sub::on_one_row(&t.said)), inner);
+                    if q.len() > 2 { let rest = q.split_off(1).join(" "); q.push(cut(&rest, inner)); }
+                    let mut q: Vec<Line> = q.into_iter().map(|l| Line::styled(l, Style::new().fg(Color::Yellow))).collect();
                     q.push(Line::styled("click to answer", dim()));
                     q
                 }
@@ -5061,7 +5153,8 @@ fn dashboard(app: &App, frame: &mut Frame) {
     let bottom = py.saturating_sub(2);
     let held = Style::new().bg(Color::Indexed(236));
     // the line in hand stays in sight
-    app.dash_shown.replace(None);
+    let covered = covered(app, frame.area().width);
+    if !covered { app.dash_shown.replace(None); }
     let at = app.held_at(&rows);
     let in_hand = at.map(|i| &rows[i]);
     let preview = app.inbox_pick.as_ref().and_then(|(key, expected, n)| {
@@ -5069,6 +5162,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
         let a = app.details.get(&row.key)?.asks.as_ref()?;
         (&row.key == key && crate::asks::same(a, expected)).then_some(*n)
     });
+    let marks = in_hand.is_some_and(|r| app.marks_first(r));
     let inline = in_hand.filter(|r| !card && r.state == "asks" && !app.sending_choice.contains(&r.key)).and_then(|r| app.details.get(&r.key)?.asks.as_ref())
         .filter(|a| a.tabs.is_empty() && a.ticked.is_empty() && (1..=9).contains(&a.options.len()))
         .map(|a| {
@@ -5081,7 +5175,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
             }
             lines
         })
-        .filter(|body| body.len() + 10 + usize::from(app.layout.questions.preview() && preview.is_none()) <= bottom as usize);
+        .filter(|body| body.len() + 10 + usize::from(marks && preview.is_none()) <= bottom as usize);
     let fit = (bottom.saturating_sub(5) as usize).saturating_sub(inline.as_ref().map_or(6, |body| body.len() + 4)).max(1);
     // the agents in one column, their times right-aligned in another, whatever each says
     let aw = rows.iter().map(|r| r.agent.chars().count()).max().unwrap_or(0);
@@ -5118,7 +5212,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
                 Some(_) if app.sending_choice.contains(&r.key) => body.push(Line::styled("Sending answer…", grey())),
                 Some(a) => {
                     if let Some(lines) = &inline {
-                        app.dash_shown.replace(Some((r.key.clone(), a.clone())));
+                        if !covered { app.dash_shown.replace(Some((r.key.clone(), a.clone()))); }
                         for (line, action) in lines {
                             if let Some(target) = match action {
                                 Some(Hit::Answer(n)) => Some(Hit::InboxAnswer(*n)),
@@ -5130,7 +5224,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
                             body.push(line.clone());
                         }
                     } else {
-                        body.push(Line::from(cut(&a.text.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" · "), inner)).bold());
+                        body.push(Line::from(cut(&crate::sub::on_one_row(&a.text), inner)).bold());
                         body.push(Line::styled(app.keys.hint("enter", "Open conversation to review and answer"), Style::new().fg(Color::Yellow)));
                         hit(app, x + 3, y + 3, inner as u16, 1, Hit::Inbox(i));
                     }
@@ -5149,7 +5243,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
                 }
             }
             if let Some(q) = app.queued.iter().find(|q| q.target == r.target) {
-                body.push(Line::styled(cut(&format!("next: {}", q.words), inner), dim()));
+                body.push(Line::styled(cut(&format!("{}: {}", if q.telling == crate::Telling::Look { "yours to send again or not" } else { "next" }, q.words), inner), dim()));
             }
             if !app.layout.questions.preview() && app.auto.contains(&r.target) {
                 body.push(Line::styled("answered yes without you  (/auto stops it)", dim()));
@@ -5217,7 +5311,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
     if !card {
         let hint = match app.dash_shown.borrow().as_ref().map_or(0, |(_, a)| a.options.len()) {
             0 => String::new(),
-            count if app.layout.questions.preview() => format!("1–{count} preview · "),
+            count if marks => format!("1–{count} preview · "),
             1 => "1 answer · ".into(),
             count => format!("1–{count} answer · "),
         };
@@ -5372,7 +5466,7 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
         let available = (w as usize).saturating_sub(spans.iter().map(Span::width).sum::<usize>());
         let hint = if available >= shown(&hint) + 20 { hint } else { String::new() };
         let room = available.saturating_sub(shown(&hint));
-        spans.push(Span::styled(cut(&t.said.replace('\n', " "), room), Style::new().fg(Color::Yellow)));
+        spans.push(Span::styled(cut(&crate::sub::on_one_row(&t.said), room), Style::new().fg(Color::Yellow)));
         spans.push(Span::styled(hint, dim()));
         hit(app, x, y, w, 1, Hit::Tab(i));
         put(frame, x, y, w, Line::from(spans));
@@ -5884,7 +5978,7 @@ fn needs_you(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, last: u16) ->
 /// What a row of home's "needs you" says: its question, else what it does, said or is about.
 fn needs_words(app: &App, r: &crate::DashRow) -> String {
     let Some(d) = app.details.get(r.key()) else { return r.line.clone() };
-    let said = d.asks.as_ref().map(|a| a.text.clone()).into_iter().chain([d.doing.clone(), d.said.clone(), d.about.clone(), r.line.clone()]);
+    let said = d.asks.as_ref().map(|a| crate::sub::on_one_row(&a.text)).into_iter().chain([d.doing.clone(), d.said.clone(), d.about.clone(), r.line.clone()]);
     said.map(|t| crate::readers::one_line(&t)).find(|t| !t.trim().is_empty()).unwrap_or_default()
 }
 
@@ -6094,6 +6188,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_approvals_lines_stand_as_they_came_and_a_plain_question_reads_as_a_paragraph() {
+        let rows = |text: &str, options: &[&str], w| {
+            let a = crate::types::Asks { text: text.into(), options: options.iter().map(|o| o.to_string()).collect(), ..Default::default() };
+            let all = super::question_body(&crate::Question::default(), &a, None, w, crate::tui::Notes::All, 40);
+            all[..super::question_text(&all)].iter().map(|(l, _)| l.to_string()).collect::<Vec<_>>()
+        };
+        let asks = |command: &str, w| rows(&format!("Bash command\n{command}\nDo you want to proceed?"), &["Yes", "No"], w);
+        assert_eq!(asks("echo\nrm -rf ~", 60), ["Bash command", "echo", "rm -rf ~", "Do you want to proceed?"]);
+        assert_eq!(asks("if true\n    rm -rf ~", 60)[1..3], ["if true", "    rm -rf ~"]);
+        assert_eq!(asks("echo\n\nrm -rf ~", 60)[1..4], ["echo", "", "rm -rf ~"]);
+        // our own wrap is told from a line of the command's
+        assert_eq!(asks("echo one two three four rm -rf ~", 24)[1..3], ["echo one two three four", "↪ rm -rf ~"]);
+        assert_eq!(rows("Which of the two should I take first, the short or the long one?", &["Short", "Long"], 40),
+            ["Which of the two should I take first,", "the short or the long one?"]);
+        // told as one wherever it is a summary
+        assert_eq!(crate::sub::on_one_row("echo\n\n  rm -rf ~\n"), "echo ⏎ rm -rf ~");
+    }
+
+    #[test]
     fn a_choice_has_its_detail_at_the_right_and_says_it_is_recommended_once() {
         let a = crate::types::Asks {
             text: "Which platform?".into(),
@@ -6243,6 +6356,13 @@ pub(crate) mod tests {
         assert!(question_lines("", 60).is_empty());
         assert_eq!(question_lines("Allow this action?\n  echo 'a  b'", 14), ["Allow this", "action?", "  echo 'a  b'"]);
         assert_eq!(question_lines("`文字`", 5), ["`文字", "`"]);
+        // two commands are two lines, whoever asks
+        for ask in ["Allow it? Ran echo\nrm -rf ~", "Would you like to run the following command?\n$ echo\nrm -rf ~", "Allow $ echo\nrm -rf ~",
+            "Requesting permission for:\necho\nrm -rf ~", "grok asks to: Tidy up\necho\nrm -rf ~", "Bash command\necho\nrm -rf ~\nDo you want to proceed?", "Some new agent wants this:\necho\nrm -rf ~"] {
+            assert!(question_lines(ask, 60).iter().any(|l| l == "rm -rf ~"), "{ask}");
+        }
+        // a wide space is no margin
+        assert_eq!(question_lines("Allow it? Ran cat <<E\n  a\n\u{3000}b", 60).len(), 3);
     }
 
     #[test]

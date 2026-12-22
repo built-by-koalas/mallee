@@ -6,15 +6,18 @@
 //! so none goes with a host.
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
-use mallee::attention;
+use mallee::{attention, mux};
 
 /// How long a host waits for a terminal to come back. MALLEE_HOST_GRACE (seconds) sets it, for tests.
 const GRACE: Duration = Duration::from_secs(600);
 /// Set on a host whose name was told.
 pub const TOLD: &str = "@mallee_resume";
+/// On a host: the process id of the mallee that opened it, which waits outside to tell its name.
+pub const OPENER: &str = "@mallee_opener";
 
 const STAYS: u8 = 0;
 const ENDS: u8 = 1;
@@ -22,49 +25,147 @@ const ENDS: u8 = 1;
 const READY: &str = "@mallee_ready";
 static STATE: AtomicU8 = AtomicU8::new(STAYS);
 
+/// The agents another mallee asks this one for, which no terminal shows any more.
+static ASKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
 /// No one can come back to this mallee, and nothing else runs beside it but other mallees.
 pub fn over() -> bool {
     STATE.load(Relaxed) != STAYS
 }
 
-/// No server is on this socket: no one can come by it.
-fn silent(socket: &str) -> bool {
-    std::os::unix::net::UnixStream::connect(socket)
-        .is_err_and(|e| matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused))
+pub fn asked() -> Vec<String> {
+    ASKED.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-/// Whether no terminal is on the host now, asked of the host itself where `watch` said it could end.
-/// With one there, or no answer, this mallee stays until `watch`'s next look.
-pub fn deserted(socket: &str) -> bool {
-    let none = silent(socket) || Command::new("tmux").args(["-S", socket, "list-clients", "-F", "terminal"]).stdin(std::process::Stdio::null()).output()
-        .is_ok_and(|o| o.status.success() && o.stdout.is_empty());
-    if !none { STATE.store(STAYS, Relaxed); }
-    none
+/// The one asked for is refused, or without a reason was let go of.
+pub fn answer(pane: &str, no: Option<&str>) {
+    if let Some(why) = no { mux::refuse(pane, why); }
+    ASKED.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| p != pane);
 }
 
-/// The last look before this mallee ends, asked of the host itself: a terminal may have come, or its name
-/// been told, since `watch` looked. Every mallee in it must be ready to end, as they can only go together.
-/// Where it no longer holds, this one stays, and asks again after `watch`'s next look.
-pub fn ends(socket: &str, root: &Path) -> bool {
+/// Why this mallee can't end for another: someone is at its host, or was told how to come back to it. None where
+/// neither is so now (`leave` makes sure).
+pub fn reached(socket: Option<&str>) -> Option<String> {
+    const OPEN: &str = "This thread is open in another terminal window";
+    let Some(socket) = socket else { return Some(OPEN.into()) };
+    // one that can't be asked may have a terminal still
+    let Some(said) = heard(socket).then(|| ask(socket, &["show", "-gqv", TOLD, ";", "list-clients", "-F", "terminal"])).flatten() else {
+        return Some("Another Mallee still has this thread, and can't be reached".into());
+    };
+    if said.lines().any(|l| l == "terminal") { return Some(OPEN.into()); }
+    (!said.trim().is_empty()).then(|| format!("{}this thread waits there", back(socket)))
+}
+
+/// How to come back to the host.
+pub fn back(socket: &str) -> String {
+    Path::new(socket).file_name().map_or(String::new(), |n| format!("tmux -L {} attach · ", n.to_string_lossy()))
+}
+
+fn ask(socket: &str, args: &[&str]) -> Option<String> {
+    let said = Command::new("tmux").args(["-S", socket]).args(args).stdin(std::process::Stdio::null()).output().ok()?;
+    said.status.success().then(|| String::from_utf8_lossy(&said.stdout).into_owned())
+}
+
+/// Whether the host answers on its socket. One whose socket was taken away (a cleaned /tmp, a removed test
+/// folder) is told to make it again: only the host itself knows for certain whether a terminal is on it.
+fn heard(socket: &str) -> bool {
+    let answers = || std::os::unix::net::UnixStream::connect(socket).is_ok();
+    if answers() { return true; }
+    // it runs this mallee, so it is this one's parent: no other process is signalled
+    let server = std::env::var("TMUX").ok().and_then(|t| t.rsplitn(3, ',').nth(1)?.parse().ok());
+    let Some(server) = rustix::process::getppid().filter(|p| Some(p.as_raw_nonzero().get()) == server) else { return false };
+    if let Some(dir) = Path::new(socket).parent().filter(|d| !d.is_dir()) {
+        use std::os::unix::fs::DirBuilderExt;
+        if std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).is_err() { return false; }
+    }
+    if rustix::process::kill_process(server, rustix::process::Signal::USR1).is_err() { return false; }
+    (0..20).any(|_| { std::thread::sleep(Duration::from_millis(50)); answers() })
+}
+
+/// What the host must find to close the pane of the mallee `me`, asked in the step that closes it: the pane is that
+/// mallee's own, no terminal is on the host, its name was not told (but where that leads to is `gone`), and with
+/// `since` every pane was ready to end then or later.
+fn alone(me: u32, gone: bool, since: Option<u64>) -> String {
+    let mut all = vec![format!("#{{==:#{{pane_pid}},{me}}}"), "#{==:#{S:#{?session_attached,x,}},}".to_string()];
+    if !gone { all.push(format!("#{{==:#{{{TOLD}}},}}")); }
+    if let Some(since) = since {
+        // a letter a pane. (Compared as text: both are ten digits, and none at all comes before any)
+        let panes = format!("#{{S:#{{W:#{{P:#{{?#{{>=:#{{{READY}}},{since}}},y,x}}}}}}}}");
+        all.extend([format!("#{{m:*y*,{panes}}}"), format!("#{{==:#{{m:*x*,{panes}}},0}}")]);
+    }
+    all.into_iter().reduce(|a, b| format!("#{{&&:{a},{b}}}")).unwrap_or_default()
+}
+
+/// The one way a mallee ends by itself, with all of it kept before: its host closes its pane in the same step in
+/// which it finds `alone` to hold, so no terminal can come in between. Returns only where this mallee stays, and
+/// it stays wherever that can't be made certain. `warm`, an agent nothing was said to, ends after this mallee and
+/// not before: where it stays, so does that one.
+pub fn leave(socket: &str, gone: bool, since: Option<u64>, warm: Option<&str>) {
+    let tty = || std::io::IsTerminal::is_terminal(&std::io::stdin());
+    let pane = std::env::var("TMUX_PANE").unwrap_or_default();
+    // The mallee that opened the host tells its name once its own terminal is let go of: while that one runs, the
+    // name may be about to be told. Once it has ended it was told, or its terminal is what went.
+    let opener = ask(socket, &["show", "-gqv", OPENER]).unwrap_or_default();
+    let opener = opener.trim();
+    // (a client lost as this one ends would crash the agents' server)
+    if tty() && pane.starts_with('%') && !opener.is_empty() && !mux::followed_elsewhere(opener) && mallee_mux::tmux::keep(false) {
+        let after = warm.and_then(ended_after);
+        ask(socket, &["if-shell", "-F", "-t", &pane, &alone(std::process::id(), gone, since), &format!("kill-pane -t {pane}")]);
+        // ended by the loss of its pane; where that is ignored, by itself
+        if !tty() { std::process::exit(0); }
+        if let Some(mut after) = after {
+            let _ = after.kill();
+            let _ = after.wait();
+        }
+    }
+    mallee_mux::tmux::keep(true);
+    STATE.store(STAYS, Relaxed);
+}
+
+/// Ends this agent's pane once this mallee is gone: a shell waits for the end of the pipe that only this one holds, in a
+/// group of its own, so that the loss of the terminal doesn't end it too.
+fn ended_after(pane: &str) -> Option<std::process::Child> {
+    let mut run = Command::new("/bin/sh");
+    run.args(["-c", r#"trap "" HUP; read -r _; exec tmux -S "$1" kill-pane -t "$2""#, "sh", &mallee_mux::tmux::socket(), pane]);
+    std::os::unix::process::CommandExt::process_group(&mut run, 0);
+    run.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().ok()
+}
+
+/// Listens for another mallee that asks for an agent of this one's (`mux::ask_free`): refused at once where a
+/// terminal shows this one, else for the screen's loop to answer. Asked over the one connection kept to tmux.
+pub fn listen(socket: Option<String>) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let mut panes = mux::asked_for();
+        if !panes.is_empty() && let Some(why) = reached(socket.as_deref()) {
+            for pane in std::mem::take(&mut panes) { mux::refuse(&pane, &why); }
+        }
+        *ASKED.lock().unwrap_or_else(|e| e.into_inner()) = panes;
+    });
+}
+
+/// The look before this mallee ends, asked of the host itself: a terminal may have come, or its name been told,
+/// since `watch` looked. Every mallee in it must be ready to end, as they can only go together: since when they
+/// are, for `leave`. Where it doesn't hold, this one stays, and asks again after `watch`'s next look.
+pub fn ready(socket: &str, root: &Path) -> Option<u64> {
     let pane = std::env::var("TMUX_PANE").unwrap_or_default();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    // (on a silent one `watch` has seen in ps that no terminal is left)
-    let ends = silent(socket) || Command::new("tmux").args(["-S", socket, "set", "-p", "-t", &pane, READY, &now.to_string(), ";", "show", "-gqv", TOLD, ";",
-                "list-clients", "-F", "terminal", ";", "list-panes", "-a", "-F", &format!("pane #{{{READY}}}")])
-        .stdin(std::process::Stdio::null()).output()
-        .is_ok_and(|o| o.status.success() && all_ready(&String::from_utf8_lossy(&o.stdout), now - (grace() / 4).as_secs().max(2), gone(root)));
-    if !ends { STATE.store(STAYS, Relaxed); }
-    ends
+    let since = now.saturating_sub((grace() / 4).as_secs().max(2));
+    let ready = heard(socket) && ask(socket, &["set", "-p", "-t", &pane, READY, &now.to_string(), ";", "show", "-gqv", TOLD, ";",
+            "list-clients", "-F", "terminal", ";", "list-panes", "-a", "-F", &format!("pane #{{{READY}}}")])
+        .is_some_and(|said| all_ready(&said, since, gone(root)));
+    if !ready { STATE.store(STAYS, Relaxed); }
+    ready.then_some(since)
 }
 
-/// What the host said to `ends`: the option told, a line a terminal, a line a pane, ready at `since` or later.
+/// What the host said to `ready`: the option told, a line a terminal, a line a pane, ready at `since` or later.
 fn all_ready(said: &str, since: u64, gone: bool) -> bool {
     let mut panes = said.lines().filter(|l| l.starts_with("pane")).peekable();
     panes.peek().is_some() && panes.all(|l| l[4..].trim().parse().is_ok_and(|at: u64| at >= since)) && !said.lines().any(|l| l == "terminal" || l == "1" && !gone)
 }
 
 /// A way back to a folder that is gone leads nowhere.
-fn gone(root: &Path) -> bool {
+pub fn gone(root: &Path) -> bool {
     !root.is_dir() || !home_there()
 }
 
@@ -190,4 +291,14 @@ fn a_host_ends_only_as_its_last_look_finds_it() {
     assert!(all_ready("1\npane 90\n", 90, true), "to a folder that is gone");
     assert!(!all_ready("terminal\npane 90\n", 90, true));
     assert!(!all_ready("", 90, false));
+}
+
+#[cfg(test)]
+#[test]
+fn a_pane_is_closed_only_by_all_it_must_find() {
+    assert_eq!(alone(42, true, None), "#{&&:#{==:#{pane_pid},42},#{==:#{S:#{?session_attached,x,}},}}");
+    assert!(alone(42, false, None).ends_with("#{==:#{@mallee_resume},}}"));
+    let together = alone(42, false, Some(1_790_000_000));
+    assert!(together.contains("#{>=:#{@mallee_ready},1790000000}"));
+    assert_eq!(together.matches('{').count(), together.matches('}').count(), "{together}");
 }

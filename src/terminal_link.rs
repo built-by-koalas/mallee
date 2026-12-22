@@ -53,9 +53,9 @@ fn codex_title(title: &str) -> (&str, &'static str) {
     (bare.rsplit_once(" | ").map_or(bare, |(name, _)| name.trim()), state)
 }
 
-/// A `mallee run` job's session or a shell tab's: mallee's, but never an agent's thread.
+/// A `mallee run` job's session, a shell tab's or the one its tmux client is on: mallee's, but never an agent's thread.
 pub fn not_a_thread(session: &str) -> bool {
-    session.starts_with("mallee-job-") || session.starts_with("mallee-shell-")
+    session.starts_with("mallee-job-") || session.starts_with("mallee-shell-") || session == mallee_mux::tmux::WATCH
 }
 
 impl Shell {

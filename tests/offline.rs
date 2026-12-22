@@ -51,6 +51,9 @@ fn nothing_is_sent_to_a_thread_on_a_machine_that_is_offline() { in_a_lab(sends);
 #[test]
 fn the_terminal_app_stays_live_and_keeps_what_it_could_not_send() { in_a_lab(app); }
 
+#[test]
+fn a_turn_is_stopped_only_where_its_machine_is_reached() { in_a_lab(stops); }
+
 /// Run again as a process of its own, in a home, a tmux and a machine made for it.
 fn in_a_lab(run: fn(&Path)) {
     if let Some(dir) = std::env::var_os("MALLEE_TEST_OFFLINE") { return run(Path::new(&dir)); }
@@ -152,6 +155,9 @@ fn sends(dir: &Path) {
     mallee(&["sub", "ask", "stream", "ask"]).unwrap();
     let asked = |name: &str| until("its question", || sub::observe(&pane(name)).1);
     let (typed, stream) = (asked("typed"), asked("stream"));
+    // an answer names the question it is for, by the id printed with it
+    let id = |name: &str| mallee(&["sub", "read", name]).unwrap().split_once("--ask ").unwrap().1.split(' ').next().unwrap().to_owned();
+    let (typed_id, stream_id) = (id("typed"), id("stream"));
 
     net("offline");
     let before = (heard("lab"), std::fs::read_to_string(Path::new(&pane("stream").stream).join("in.jsonl")).unwrap());
@@ -163,8 +169,8 @@ fn sends(dir: &Path) {
     assert_eq!(can_send("mini").unwrap_err().to_string(), words);
     assert_eq!(pane("typed").can_send().unwrap_err().to_string(), words);
     refused(mallee(&["sub", "ask", "stream", "lost"]));
-    refused(mallee(&["sub", "answer", "typed", "2"]));
-    refused(mallee(&["sub", "answer", "stream", "1"]));
+    refused(mallee(&["sub", "answer", "typed", "--ask", &typed_id, "2"]));
+    refused(mallee(&["sub", "answer", "stream", "--ask", &stream_id, "1"]));
     refused(mallee(&["sub", "interrupt", "stream"]));
     refused(mux::say(&pane("typed").id, "claude", "lost").map(|()| String::new()));
     refused(asks::reply(&pane("typed").id, "claude", &typed.asks, &asks::Reply::Choices(vec![2])).map(|()| String::new()));
@@ -210,7 +216,7 @@ fn sends(dir: &Path) {
 
     // back: the same send goes, and with it the word that it is offline
     net("up");
-    mallee(&["sub", "answer", "typed", "2"]).unwrap();
+    mallee(&["sub", "answer", "typed", "--ask", &typed_id, "2"]).unwrap();
     until("the answer", || heard("lab").contains("picked 2").then_some(()));
     assert_eq!(can_send("mini"), Ok(()));
     // slow, a login refused, and a command failing there are not offline
@@ -229,11 +235,12 @@ fn sends(dir: &Path) {
     // what mallee holds to send stays held: the queue, first words, its subs' news, a sub's task
     net("offline");
     let mut queue = session(pane("typed").id);
-    queue.queue = vec!["queued words".into(), "after it".into()];
+    queue.queue = ["queued words", "after it"].map(|w| w.to_string().into()).into();
     queue.observe_turn(sub::State::Working);
     queue.see(Default::default());
+    sends_queued(&mut queue);
     returned(&mut queue);
-    assert_eq!(queue.queue, ["queued words", "after it"]);
+    assert_eq!(waiting(&queue), ["queued words", "after it"]);
     let mut first = session(pane("typed").id);
     (first.first, first.first_after) = (Some("first words".into()), Some(Instant::now()));
     first.see(Default::default());
@@ -247,7 +254,7 @@ fn sends(dir: &Path) {
     assert_eq!(news.sub_news.len(), 1);
     // and is not tried over and over meanwhile
     let asks = calls("");
-    for s in [&mut queue, &mut first, &mut news] { for _ in 0..5 { s.see(Default::default()); } }
+    for s in [&mut queue, &mut first, &mut news] { for _ in 0..5 { s.see(Default::default()); sends_queued(s); } }
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(calls(""), asks);
     let kept_since = Instant::now();
@@ -323,10 +330,45 @@ fn sends(dir: &Path) {
     std::thread::sleep(Duration::from_secs(31).saturating_sub(kept_since.elapsed()));
     for (s, words) in [(&mut queue, "queued words\n"), (&mut first, "first words\n"), (&mut news, "near came to this\n")] {
         s.see(Default::default());
+        sends_queued(s);
         until(words, || heard("lab").contains(words).then_some(()));
     }
-    assert_eq!(queue.queue, ["after it"]);
+    assert_eq!(waiting(&queue), ["after it"]);
     assert_eq!(heard("lab").matches("queued words\n").count(), 1);
+}
+
+fn waiting(s: &Session) -> Vec<&str> { s.queue.iter().map(|q| q.words.as_str()).collect() }
+
+/// As the screen does, which writes it down first (main.rs).
+fn sends_queued(s: &mut Session) {
+    if s.rested && !s.tries_later() && !s.queue.is_empty() {
+        s.rested = false;
+        let next = s.queue.remove(0);
+        s.send_queued(next);
+    }
+}
+
+/// Its stop key is ⌃C, which ends the stand-in agent: one still running had no key pressed.
+fn stops(dir: &Path) {
+    let net = |s: &str| std::fs::write(dir.join("net"), s).unwrap();
+    for args in [&["machine", "add", "mini", "fixture"][..], &["sub", "start", "claude", "--name", "typed", "--worktree", "typed", "--on", "mini", "begin"]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_mallee")).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?} {out:?}");
+    }
+    let id = mux::all_panes().into_iter().find(|p| p.name == "typed").unwrap().id;
+    mux::tag(&id, "state", "busy");
+    let typed = mux::all_panes().into_iter().find(|p| p.id == id).unwrap();
+    assert_eq!(sub::observe(&typed).0, sub::State::Working);
+
+    net("offline");
+    assert_eq!(sub::stop_turn(&typed).unwrap_err(), "mini is offline. Last seen just now.");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(mux::alive(&id), "a key was pressed");
+
+    // back: the same stop presses it
+    net("up");
+    sub::stop_turn(&typed).unwrap();
+    until("the key", || (!mux::alive(&id)).then_some(()));
 }
 
 /// The real app in a terminal of the test's own tmux.

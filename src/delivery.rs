@@ -57,10 +57,19 @@ pub fn resume<T>(s: &mut Session, head: &ConversationHead, pane: &mut Option<Arc
     }
     let id = s.pane();
     let result = (|| {
-        let p = mux::all_panes()
-            .into_iter()
-            .find(|p| p.id == id && resume_recipient(p, &head.conv, launched))
-            .ok_or("The conversation changed while resuming. Nothing was sent.")?;
+        let look = || {
+            let found = mux::all_panes().into_iter().find(|p| p.id == id && resume_recipient(p, &head.conv, launched));
+            found.ok_or("The conversation changed while resuming. Nothing was sent.")
+        };
+        let mut p = look()?;
+        // opencode's window says its conversation itself, a moment after it is up.
+        for _ in 0..30 {
+            if !p.conversation().is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            p = look()?;
+        }
         // Keep following this exact pane even if the first delivery needs a retry.
         let p = pane.insert(Arc::new(p));
         s.target.lock().unwrap().recipient = Some(p.clone());

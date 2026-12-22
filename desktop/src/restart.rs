@@ -4,11 +4,30 @@ use crate::{Shell, ThreadKey, relay, tabs::Tab};
 use gpui::{Context, Global};
 use mallee::drafts;
 use serde::{Deserialize, Serialize};
-use std::{path::PathBuf, time::Duration};
+use std::{fs::{self, File, TryLockError}, io, path::{Path, PathBuf}, time::{Duration, Instant}};
 
 /// The folder of what the app keeps for its next start. Without it, as in most tests, nothing is kept.
 pub(crate) struct Keeps(pub PathBuf);
 impl Global for Keeps {}
+
+/// How long an app that is ending is waited for: a restart starts the new one before the old one is gone.
+pub(crate) const ENDING: Duration = Duration::from_secs(5);
+
+/// The one app that keeps its words in `dir`, for as long as the file is held; None while another is. Two would each
+/// send the same queue, and write over each other's words. The system lets go of the lock however the app ends.
+pub(crate) fn only_one(dir: &Path, wait: Duration) -> io::Result<Option<File>> {
+    fs::create_dir_all(dir)?;
+    let file = File::options().create(true).append(true).open(dir.join("desktop-open"))?;
+    let until = Instant::now() + wait;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(Some(file)),
+            Err(TryLockError::WouldBlock) if Instant::now() < until => std::thread::sleep(Duration::from_millis(50)),
+            Err(TryLockError::WouldBlock) => return Ok(None),
+            Err(TryLockError::Error(e)) => return Err(e),
+        }
+    }
+}
 
 /// How long a thread that is not listed yet is waited for: some agents' histories are slow to read.
 const WAIT: Duration = Duration::from_secs(5);

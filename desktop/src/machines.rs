@@ -5,6 +5,7 @@ use crate::{
     catalog::{State, ThreadKey},
     compose::input::{Field, Input},
     icons::{agent_icon, state_glyph},
+    inbox::in_short,
     sidebar::button,
 };
 use gpui::{
@@ -22,6 +23,9 @@ use std::{
     collections::{HashMap, HashSet},
     path::Path,
 };
+
+mod there;
+pub(crate) use there::{Away, There, Unread, placed};
 
 /// One line of typing, with what it is for before it.
 pub(crate) struct Line {
@@ -155,6 +159,8 @@ struct NewWorktree {
 /// A machine asked to be removed, until that is confirmed.
 struct Removing {
     machine: String,
+    /// The question's, so Escape is its answer too.
+    focus: FocusHandle,
     busy: bool,
     said: Said,
 }
@@ -168,6 +174,10 @@ struct Stack {
     name: Option<(Entity<Line>, bool)>,
     /// The layer to take out if it is asked again.
     out: Option<String>,
+    /// The layer whose restack a conflict stopped, for as long as it is so.
+    stopped: Option<String>,
+    /// Undoing that is done if it is asked again.
+    undo: bool,
     busy: bool,
     said: Said,
 }
@@ -185,8 +195,6 @@ pub(crate) struct Page {
     folders: HashMap<String, String>,
     /// Machines not heard from since they were last asked.
     asking: HashSet<String>,
-    /// Machines ssh could not reach, in the words a refused message has.
-    offline: HashMap<String, Offline>,
     /// Machines shown open, this computer by an empty name.
     open: HashSet<String>,
     /// None until it is read.
@@ -363,7 +371,6 @@ impl Shell {
                 machines: vec![],
                 folders: HashMap::new(),
                 asking: HashSet::new(),
-                offline: HashMap::new(),
                 open: HashSet::new(),
                 context: None,
                 agents: vec![],
@@ -449,6 +456,9 @@ impl Shell {
 
     /// Reads the worktrees here, then asks every machine; each shows as it answers.
     pub(crate) fn read_machines(&mut self, cx: &mut Context<Self>) {
+        if self.machines.is_some() {
+            self.look_at_machines(cx);
+        }
         enum Heard {
             Context(Result<NewWorktreeContext, String>),
             Here(Vec<Worktree>, Vec<String>),
@@ -459,7 +469,7 @@ impl Shell {
         let Some(page) = &mut self.machines else { return };
         page.read += 1;
         let read = page.read;
-        let hear = move |s: &mut Self, heard: Heard, _: &mut Context<Self>| {
+        let hear = move |s: &mut Self, heard: Heard, cx: &mut Context<Self>| {
             // Read again since: only the last reading is shown.
             let Some(p) = s.machines.as_mut().filter(|p| p.read == read) else { return };
             match heard {
@@ -487,11 +497,17 @@ impl Shell {
                 }
                 Heard::One(m, offline) => {
                     p.asking.remove(&m.name);
-                    p.offline.remove(&m.name);
-                    p.offline.extend(offline.map(|o| (m.name.clone(), o)));
+                    let mut now = s.there.offline.clone();
+                    now.remove(&m.name);
+                    now.extend(offline.map(|o| (m.name.clone(), o)));
                     if let Some(known) = p.machines.iter_mut().find(|k| k.name == m.name) {
-                        *known = *m;
+                        let before = std::mem::replace(known, *m);
+                        // One that does not answer has the worktrees it last said, and so has a form begun under it.
+                        if known.answers != Some(true) {
+                            known.worktrees = before.worktrees;
+                        }
                     }
+                    s.hear_offline(now, cx);
                 }
                 Heard::All => p.asking.clear(),
             }
@@ -543,6 +559,8 @@ impl Shell {
                     });
                 }
                 page.added = Some(added);
+                // Who asks there is followed from now on.
+                self.there.again();
                 self.read_machines(cx);
             }
             Test::Untried | Test::Failed(_) => {
@@ -600,6 +618,15 @@ impl Shell {
         cx.notify();
     }
 
+    /// The form for an agent in a worktree that is there already on another machine.
+    fn start_there(&mut self, machine: String, branch: String, cx: &mut Context<Self>) {
+        self.new_worktree(machine, false, cx);
+        if let Some(new) = self.machines.as_mut().and_then(|p| p.new.as_mut()).filter(|n| !n.busy) {
+            new.with = Some("claude".into());
+            new.branch.update(cx, |l, _| l.input.replace(None, &branch));
+        }
+    }
+
     fn create_worktree(&mut self, cx: &mut Context<Self>) {
         let Some(page) = &mut self.machines else { return };
         let Some(new) = page.new.as_mut().filter(|n| !n.busy) else { return };
@@ -612,6 +639,8 @@ impl Shell {
             }
         };
         let with = new.with.clone();
+        let had: Vec<String> = page.machines.iter().filter(|m| m.name == new.machine).flat_map(|m| &m.worktrees).map(|w| w.path.clone()).collect();
+        let what = with.clone().unwrap_or_default();
         let spec = WorktreeSpec {
             checkout: context.checkout.clone(),
             branch: new.branch.read(cx).text(),
@@ -640,7 +669,10 @@ impl Shell {
                             });
                         }
                     }
-                    new.said = Some(made.map(|path| format!("Created {}", tilde(&path))));
+                    new.said = Some(made.map(|path| match had.contains(&path) {
+                        true => format!("Started {what} in {}", tilde(&path)),
+                        false => format!("Created {}", tilde(&path)),
+                    }));
                 }
                 s.read_machines(cx);
             },
@@ -659,7 +691,7 @@ impl Shell {
         if page.stack.take().is_some_and(|s| s.path == path) {
             return cx.notify();
         }
-        page.stack = Some(Stack { path, layers: vec![], stacked: HashSet::new(), name: None, out: None, busy: false, said: None });
+        page.stack = Some(Stack { path, layers: vec![], stacked: HashSet::new(), name: None, out: None, stopped: None, undo: false, busy: false, said: None });
         self.run_stack(vec![], cx);
     }
 
@@ -668,7 +700,12 @@ impl Shell {
         let Some(page) = self.machines.as_mut() else { return };
         let root = page.root.clone();
         let Some(stack) = page.stack.as_mut().filter(|s| !s.busy) else { return };
-        (stack.busy, stack.name, stack.out, stack.said) = (true, None, None, None);
+        (stack.busy, stack.out, stack.undo, stack.said) = (true, None, false, None);
+        // A name git refuses stays to be put right.
+        let naming = args.first().is_some_and(|a| a == "new");
+        if !naming {
+            stack.name = None;
+        }
         let (path, at) = (stack.path.clone(), stack.path.clone());
         let ran = !args.is_empty();
         self.on_page(
@@ -676,17 +713,20 @@ impl Shell {
             move |say| {
                 let path = Path::new(&path);
                 let did = ran.then(|| stack::run_in(path, &args));
-                say((did, stack::layers(path), stack::parents(Path::new(&root))));
+                say((did, stack::stopped(path), stack::layers(path), stack::parents(Path::new(&root))));
             },
-            move |s, (did, layers, parents), cx| {
+            move |s, (did, stopped, layers, parents), cx| {
                 let Some(stack) = s.machines.as_mut().and_then(|p| p.stack.as_mut()).filter(|s| s.path == at) else { return };
                 stack.busy = false;
+                stack.stopped = stopped;
+                if naming && matches!(did, Some(Ok(_))) {
+                    stack.name = None;
+                }
                 match layers {
                     Ok(layers) => {
                         stack.stacked = parents.into_iter().filter(|(b, on)| b != on).map(|(b, _)| b).collect();
                         (stack.layers, stack.said) = (layers, did);
                     }
-                    // A rebase stopped halfway leaves no branch to read the stack of: why it stopped is what to know.
                     Err(e) => stack.said = did.filter(Result::is_err).or(Some(Err(e))),
                 }
                 if ran {
@@ -744,9 +784,18 @@ impl Shell {
     /// Asks before a machine is removed: nothing is until that is clicked too.
     fn ask_remove(&mut self, machine: String, cx: &mut Context<Self>) {
         if let Some(page) = self.machines.as_mut().filter(|p| p.removing.as_ref().is_none_or(|r| !r.busy)) {
-            page.removing = Some(Removing { machine, busy: false, said: None });
+            let focus = cx.focus_handle();
+            page.removing = Some(Removing { machine, focus, busy: false, said: None });
             cx.notify();
         }
+    }
+
+    /// Not removed after all, unless it already is being.
+    fn keep_machine(&mut self, cx: &mut Context<Self>) {
+        if let Some(p) = &mut self.machines {
+            p.removing.take_if(|r| !r.busy);
+        }
+        cx.notify();
     }
 
     fn remove_machine(&mut self, cx: &mut Context<Self>) {
@@ -841,7 +890,7 @@ impl Shell {
         } else {
             (icon!("server", t.t2), m.name.clone())
         };
-        let offline = page.offline.get(&m.name);
+        let offline = self.there.offline.get(&m.name);
         let state = if local { "Local".into() } else { standing(m, page.asking.contains(&m.name), offline.is_some()) };
         let arrow = if open { icon!("down", t.t2) } else { icon!("chev", t.t2) };
         let name = m.name.clone();
@@ -853,16 +902,25 @@ impl Shell {
             button(x, format!("remove-{name}"), &label, removing.is_some(), t)
                 .when(!open && removing.is_none(), |d| d.opacity(0.).group_hover("machine", |s| s.opacity(1.)).focus_visible(|s| s.opacity(1.)))
                 .child(icon!("x", t.t3).size(px(11.)))
-                .on_click(cx.listener(move |s, _, _, cx| {
+                .on_click(cx.listener(move |s, _, window, cx| {
                     cx.stop_propagation();
                     s.ask_remove(name.clone(), cx);
+                    if let Some(r) = s.machines.as_ref().and_then(|p| p.removing.as_ref()) {
+                        window.focus(&r.focus, cx);
+                    }
                 }))
         });
+        let waits = self.there.agents().iter().filter(|a| a.at.machine == m.name && a.state == State::Waiting).count();
+        let waits = (waits > 0).then(|| if waits == 1 { "1 agent waits on you".into() } else { format!("{waits} agents wait on you") });
         let row = button(main_row(icon, &title).rounded(px(6.)), format!("machine-{}", m.name), &title, false, t)
             .group("machine")
             .aria_expanded(open)
-            .aria_label(format!("{title}, {state}"))
+            .aria_label(format!("{title}, {}{state}", waits.as_ref().map_or(String::new(), |w| format!("{w}, "))))
             .child(div().ml(px(3.)).min_w_0().truncate().text_size(px(14.)).text_color(t.t2).child(m.ssh.clone()))
+            .children(waits.map(|w| {
+                let words = div().flex().flex_none().items_center().gap(px(4.)).debug_selector(|| "machine-waits".into());
+                words.children(state_glyph(State::Waiting, t)).child(caption(w, t).text_color(t.wait))
+            }))
             .child(div().flex_1())
             .children(remove)
             .child(caption(state, t).flex_none())
@@ -873,7 +931,7 @@ impl Shell {
                 {
                     p.open.insert(name.clone());
                 }
-                cx.notify();
+                s.keep_machine(cx);
             }));
         let note = match offline {
             Some(o) => Some(format!("{o} Saved threads are read-only until it reconnects.")),
@@ -906,6 +964,13 @@ impl Shell {
         };
         div()
             .debug_selector(|| "confirm-remove".into())
+            .track_focus(&removing.focus)
+            .on_key_down(cx.listener(|s, e: &KeyDownEvent, _, cx| {
+                if e.keystroke.key == "escape" && !e.keystroke.modifiers.modified() {
+                    cx.stop_propagation();
+                    s.keep_machine(cx);
+                }
+            }))
             .ml(px(30.))
             .mt(px(12.))
             .p(px(14.))
@@ -916,12 +981,7 @@ impl Shell {
             .child(caption(words, t).mt(px(3.)))
             .children(said(&removing.said, t))
             .child(div().flex().gap(px(18.)).mt(px(10.)).child(act).when(!removing.busy, |d| {
-                d.child(link("Cancel", false, t).text_color(t.t2).on_click(cx.listener(|s, _, _, cx| {
-                    if let Some(p) = &mut s.machines {
-                        p.removing = None;
-                    }
-                    cx.notify();
-                })))
+                d.child(link("Cancel", false, t).text_color(t.t2).on_click(cx.listener(|s, _, _, cx| s.keep_machine(cx))))
             }))
     }
 
@@ -968,7 +1028,8 @@ impl Shell {
                     rows.push(self.stack_rows(page, stack, t, cx).into_any_element());
                 }
             }
-            if m.answers == Some(true) && (local && !matches!(page.context, Some(Err(_))) || !m.worktrees.is_empty()) {
+            let filled = page.new.as_ref().is_some_and(|n| n.machine == m.name);
+            if filled || m.answers == Some(true) && (local && !matches!(page.context, Some(Err(_))) || !m.worktrees.is_empty()) {
                 rows.push(self.new_worktree_row(page, &m.name, t, cx).into_any_element());
             }
         }
@@ -999,18 +1060,41 @@ impl Shell {
     fn worktree_row(&self, page: &Page, w: &Worktree, local: bool, t: &Theme, cx: &Context<Self>) -> Stateful<Div> {
         let name = if w.branch.is_empty() { &w.name } else { &w.branch };
         let open = page.stack.as_ref().is_some_and(|s| local && s.path == w.path);
+        let there = self.there.agents().into_iter().filter(|a| !local && a.at.machine == w.machine && a.at.path == w.path).collect::<Vec<_>>();
         // An agent on a machine keeps its terminal in a session here, but does not run here.
         let mut agents: Vec<&str> =
             w.windows.iter().filter(|w| w.machine.is_empty() && !w.agent.is_empty()).map(|w| w.agent.as_str()).collect();
         agents.dedup();
+        if !there.is_empty() {
+            agents.clear();
+        }
+        let asks = there.iter().find_map(|a| Some((a, a.question.as_ref()?)));
+        let words = asks.map(|(a, q)| format!("{} asks: {}", a.agent, in_short(&q.asks.text)));
         let row = child_row()
             .child(div().flex().flex_none().w(px(27.)).child(icon!("branch", t.t2).size(px(13.))))
             .child(div().min_w_0().truncate().child(name.clone()))
             .children(agents.into_iter().map(|a| agent_icon(a, 14., t)))
+            .children(there.iter().map(|a| {
+                div().flex().flex_none().items_center().gap(px(2.)).child(agent_icon(&a.agent, 14., t)).children(state_glyph(a.state, t))
+            }))
+            .children(words.map(|w| div().min_w_0().truncate().text_color(t.t2).child(w)))
             .child(div().flex_1())
-            .child(caption(work(w), t).flex_none());
+            .child(caption(if asks.is_some() { "Answer in Inbox".into() } else { work(w) }, t).flex_none());
         let id = format!("worktree-{}-{}", w.machine, w.path);
+        if asks.is_some() {
+            return button(row, id, &format!("worktree-{name}"), false, t)
+                .child(icon!("chev", t.t2).size(px(13.)))
+                .on_click(cx.listener(|s, _, window, cx| s.toggle_inbox(window, cx)));
+        }
         // ponytail: only worktrees here open their stack; one there needs a restack no lost connection can cut short.
+        let answers = page.machines.iter().any(|m| m.name == w.machine && m.answers == Some(true)) && !self.there.offline.contains_key(&w.machine);
+        if !local && answers && there.is_empty() && !w.session && w.windows.is_empty() && !w.branch.is_empty() {
+            let (machine, branch) = (w.machine.clone(), w.branch.clone());
+            return button(row, id, &format!("worktree-{name}"), false, t)
+                .aria_label(format!("Start an agent in {name} on {machine}"))
+                .child(icon!("plus", t.t2).size(px(13.)))
+                .on_click(cx.listener(move |s, _, _, cx| s.start_there(machine.clone(), branch.clone(), cx)));
+        }
         if !local {
             return row.id(id).debug_selector(|| format!("worktree-{name}")).child(div().flex_none().w(px(13.)));
         }
@@ -1028,6 +1112,8 @@ impl Shell {
             let out = stack.out.as_ref() == Some(&l.branch);
             let state = if out {
                 "Click again to take it out · the branch stays".into()
+            } else if stack.stopped.as_ref() == Some(&l.branch) {
+                "The restack stopped here".into()
             } else if l.current {
                 "Checked out".into()
             } else if l.landed {
@@ -1075,19 +1161,36 @@ impl Shell {
                     )
                 })
         });
+        let undo = stack.stopped.as_ref().map(|_| {
+            let label = if stack.undo { "Click again to undo · what was resolved is lost" } else { "Undo restack" };
+            link(label, false, t).when(stack.undo, |l| l.text_color(t.fail)).on_click(cx.listener(|s, _, _, cx| {
+                let Some(stack) = s.machines.as_mut().and_then(|p| p.stack.as_mut()).filter(|s| !s.busy) else { return };
+                if std::mem::replace(&mut stack.undo, true) {
+                    s.run_stack(vec!["restack".into(), "--abort".into()], cx);
+                }
+                cx.notify();
+            }))
+        });
         let actions = div()
             .flex()
             .gap(px(18.))
             .mt(px(6.))
+            .children(undo)
             .child(link("New layer", false, t).on_click(cx.listener(|s, _, _, cx| s.name_layer(false, cx))))
             .child(link("Insert layer", false, t).on_click(cx.listener(|s, _, _, cx| s.name_layer(true, cx))))
-            .child(link("Restack", false, t).on_click(cx.listener(|s, _, _, cx| s.run_stack(vec!["restack".into()], cx))))
+            .when(stack.stopped.is_none(), |d| d.child(link("Restack", false, t).on_click(cx.listener(|s, _, _, cx| s.run_stack(vec!["restack".into()], cx)))))
             .child(link("Copy PR commands", false, t).on_click(cx.listener(|s, _, _, cx| s.copy_prs(cx))));
+        // Said as long as it is so; just stopped, that says where and in which files.
+        let stopped = stack.stopped.as_ref().filter(|_| !stack.busy && !matches!(stack.said, Some(Err(_)))).map(|layer| {
+            let advice = format!("The restack stopped at {layer} for a conflict. {}, or undo it.", stack::REBASE_STOPPED);
+            caption(advice, t).whitespace_normal().mt(px(8.))
+        });
         div().pb(px(10.)).children(layers).child(
             div()
                 .ml(px(68.))
                 .children(stack.name.as_ref().map(|(line, _)| line.clone()))
                 .child(actions)
+                .children(stopped)
                 .when(stack.busy, |d| d.child(caption("Working…", t).mt(px(8.))))
                 .children(said(&stack.said, t)),
         )

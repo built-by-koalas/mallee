@@ -11,7 +11,7 @@ fn reported(agent: &str, pid: u32, hook: String) -> Option<String> {
 }
 
 pub(crate) fn identity(pane: &str, agent: &str, pid: u32) -> String {
-    reported(agent, pid, mux::tagged(pane, "session")).unwrap_or_else(|| mux::tagged(pane, "conv"))
+    reported(agent, pid, mux::tagged(pane, "session")).unwrap_or_else(|| mux::last_conv(pane, agent))
 }
 
 fn other_owns(panes: &[mux::Pane], t: &session::Target, id: &str) -> bool {
@@ -24,7 +24,7 @@ fn other_owns(panes: &[mux::Pane], t: &session::Target, id: &str) -> bool {
 /// reply whose message has scrolled off; one that shows another will not.
 pub(crate) fn matches(t: &session::Target, pid: u32, stop: bool) -> bool {
     if let Some(id) = reported(&t.agent, pid, mux::tagged(&t.pane, "session")) { return id == t.address(); }
-    let cached = mux::tagged(&t.pane, "conv");
+    let cached = mux::last_conv(&t.pane, &t.agent);
     if cached != t.address() { return false; }
     // a sub with no screen has nothing to draw a conversation on: its stream is its own
     if cached.is_empty() || t.opened.as_ref().is_some_and(|p| !p.stream.is_empty()) { return true; }
@@ -48,11 +48,6 @@ pub(crate) fn matches(t: &session::Target, pid: u32, stop: bool) -> bool {
         Some(Shown::End(end)) => !threads.iter().any(|c| c.id != cached && !other_owns(&panes, t, &c.id) && ends(c, &end)),
         shown => shown.is_some() || stop,
     }
-}
-
-/// Whether a pane's screen shows this conversation.
-pub(crate) fn draws(pane: &str, c: &readers::Conversation) -> bool {
-    shown(c.agent, &crate::tmux::screen(pane, c.agent), &readers::read_end(c, 32 * 1024)).is_some()
 }
 
 /// What on a screen says whose conversation it is: its last message with the reply, or that message being scrolled
@@ -417,8 +412,11 @@ pub(crate) fn snapshot(root: &str) -> Value {
             if !c.model.is_empty() { model = c.model; }
         }
         let waiting = detail.sign_in || detail.asks.is_some() || (p.state == "asks" && !session::asks_but_works(&p.agent, &screen));
+        // on one row, and seen to be cut
+        let asked = detail.asks.as_ref().map(|a| crate::sub::on_one_row(&a.text))
+            .map(|all| if all.chars().count() > 180 { all.chars().take(179).chain(['…']).collect() } else { all });
         let doing = if detail.sign_in { "Sign in on the machine" }
-            else if let Some(a) = &detail.asks { &a.text }
+            else if let Some(asked) = &asked { asked }
             else if !detail.doing.is_empty() { &detail.doing }
             else if !detail.said.is_empty() { &detail.said }
             else { &last };

@@ -142,7 +142,8 @@ sleep 60
     print("PASS  live rename in the sidebar, 46-column header, question and drawer")
     t.keys("Escape")
     t.expect("Which cases?", absent="agents  2")
-    sub("answer", name, "1")
+    ask = re.search(r"--ask (\w+)", sub("read", name))[1]
+    sub("answer", name, "--ask", ask, "1")
     t.expect(name, absent="Which cases?")
     old, = json.loads(sub("list", "--json"))
     sub("board", "add", "Review findings", cwd=repo)
@@ -228,7 +229,7 @@ def gone_folder(root):
         servers = [p for p in root.rglob("*") if p.is_socket()]
         return sorted(line for s in servers for line in subprocess.run(
             ["tmux", "-S", str(s), "list-panes", "-a", "-F", "#{pane_id} #{session_name}"],
-            env=environment(home), text=True, capture_output=True).stdout.splitlines() if "_watch" not in line)
+            env=environment(home), text=True, capture_output=True).stdout.splitlines() if "mallee-watch" not in line)
 
     before = panes()
     for name, keys in [("/terminal", ["/terminal", "Enter"]), ("/popup", ["/popup type", "Enter"]),

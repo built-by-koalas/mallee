@@ -361,6 +361,7 @@ impl Home {
             && mux::all_panes().iter().any(|p| p.id == old.id && p.pid == old.pid && p.alive != Some(false) && p.conversation().is_empty()) {
             return Err("Its agent may still have this conversation open. Nothing was sent. Say it on its machine.".into());
         }
+        mux::can_resume(&head.agent, &head.conv.id, &head.conv.cwd, &mux::try_all_panes()?)?;
         if !Path::new(&head.cwd).is_dir() { return Err("Its folder is gone, so it can't be resumed.".into()); }
         let key = o.t.row.thread.clone();
         o.starting = Some(words.clone());
@@ -490,7 +491,7 @@ impl Home {
                     o.starting = None;
                     s.dirty = true;
                     let t = o.t.clone();
-                    if s.home() && let Some(p) = pane && let Ok(lease) = lease(p) { attach(s, lease, (**p).clone(), &t); }
+                    if s.home() && let Some(p) = pane.as_ref().filter(|p| p.conversation() == t.head.conv.id) && let Ok(lease) = lease(p) { attach(s, lease, (**p).clone(), &t); }
                 }
                 return;
             }
