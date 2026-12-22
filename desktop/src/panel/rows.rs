@@ -98,10 +98,9 @@ impl Panel {
                 .when(change.added > 0, |r| r.child(div().text_color(t.addt).text_size(px(12.)).child(format!("+{}", change.added))))
                 .when(change.deleted > 0, |r| r.child(div().text_color(t.delt).text_size(px(12.)).child(format!("−{}", change.deleted))))
                 .child(mark(change.kind, mono, t)),
-            Entry::Finding { title, file, line, state, severity, .. } => {
+            Entry::Finding { title, file, line, state, severity, outdated, .. } => {
                 let (glyph, color) = match state.as_str() {
                     "open" => ("!", t.wait),
-                    "detached" => ("?", t.wait),
                     "addressed" => ("•", t.t2),
                     _ => ("✓", t.t3),
                 };
@@ -116,7 +115,8 @@ impl Panel {
                             .when(!severity.is_empty(), |d| {
                                 d.child(div().flex_none().text_color(t.wait).font_weight(gpui::FontWeight::MEDIUM).child(format!("· {severity}")))
                             })
-                            .child(div().flex_none().child(format!("· {state}")))))
+                            .child(div().flex_none().child(format!("· {state}")))
+                            .when(*outdated, |d| d.child(div().flex_none().child("· outdated")))))
             }
             Entry::Stop { n, why, file, line, read } => {
                 let (current, seen) = match &self.walk {

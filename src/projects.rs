@@ -26,8 +26,7 @@ enum Prompt {
 }
 
 pub fn destination(root: &str, branch: &str, place: Option<&str>, width: u16) -> String {
-    let name = place.map(str::to_owned).unwrap_or_else(|| alone::worktree_name(branch));
-    let path = format!("{root}.{}", if name.is_empty() { "<branch>" } else { &name });
+    let path = mallee::branch::destination_path(root, branch, place);
     if Line::from(path.as_str()).width() <= width as usize { return path; }
     format!("…/{}", path.rsplit('/').next().unwrap_or(&path))
 }
@@ -84,7 +83,7 @@ pub(super) fn load_heads(folders: Vec<String>, tx: std::sync::mpsc::Sender<(Stri
     });
 }
 
-pub fn browse(terminal: &mut DefaultTerminal, here: &Path, start: Start, keys: &crate::keys::Keys, fill: Option<ratatui::style::Color>) -> Result<Option<(PathBuf, Option<String>)>, String> {
+pub fn browse(terminal: &mut DefaultTerminal, here: &Path, start: Start, keys: &crate::keys::Keys, fill: Option<ratatui::style::Color>, gives_way: &mut dyn FnMut()) -> Result<Option<(PathBuf, Option<String>)>, String> {
     let file = config_file("projects");
     let current = project(here);
     let selected = if let Start::Trees(Some(path)) = &start { Path::new(path) } else { here };
@@ -369,7 +368,8 @@ pub fn browse(terminal: &mut DefaultTerminal, here: &Path, start: Start, keys: &
         // threads arriving redraw the page; keys and the mouse are waited for meanwhile
         let mut came = false;
         while let Ok((f, hs)) = heads_rx.try_recv() { heads.insert(f, hs); came = true; }
-        if crate::hosted::over() && !(editing && !input.text.trim().is_empty()) { return Ok(None); }
+        // ends mallee where no one is left to see the page, which else stays as it is
+        if !(editing && !input.text.trim().is_empty()) { gives_way(); }
         if !event::poll(if came { crate::NOW } else { std::time::Duration::from_millis(150) }).map_err(|e| e.to_string())? { continue; }
         let key = match event::read().map_err(|e| e.to_string())? {
             Event::Key(k) if k.kind != KeyEventKind::Release => {
@@ -521,8 +521,7 @@ pub fn browse(terminal: &mut DefaultTerminal, here: &Path, start: Start, keys: &
                             K::Char(c @ ('a' | 'p')) => {
                                 let (list, name) = if c == 'a' { (&mut archived, "archived") } else { (&mut pinned, "pinned") };
                                 let was = list.contains(&id);
-                                if was { list.retain(|x| *x != id); } else { list.push(id.clone()); }
-                                note = match mallee::kept::keep_ids(name, list) {
+                                note = match mallee::kept::set(name, &id, !was).map(|kept| *list = kept) {
                                     Ok(()) => match (c, was) { ('a', false) => "Archived · Enter on Archived shows it", ('a', true) => "Back from the archive", (_, false) => "Pinned", _ => "Unpinned" }.into(),
                                     Err(e) => e,
                                 };

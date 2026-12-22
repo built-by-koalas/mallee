@@ -6,7 +6,7 @@ use std::path::PathBuf;
 mod source;
 
 /// The thread is always at index zero. Only these tabs can be opened or closed.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Tab {
     File(PathBuf),
     Diff(PathBuf),
@@ -52,6 +52,8 @@ pub(super) struct Tabs {
     sources: HashMap<Tab, (String, Entity<source::Source>)>,
     /// The Review tab's view and the checkout it reads.
     pub review: Option<(String, Entity<crate::review::ReviewView>)>,
+    /// The review asked for by name, until that view is there to show it: the checkout may not be read yet.
+    pub review_asked: Option<String>,
     /// Open shells and job screens; a shell lives until its tab closes.
     pub terminals: HashMap<Tab, Entity<TerminalView>>,
     /// Open previews by port; each holds its web view until its tab closes.
@@ -62,9 +64,47 @@ pub(super) struct Tabs {
     pub split: Option<(Option<Tab>, Tab)>,
     /// The tab shown before the active one (None is the thread), which a split puts beside it.
     pub previous: Option<Tab>,
+    /// Brought back by a restart, with its jobs not read yet: which of its job and preview tabs still show something.
+    unsure: bool,
 }
 
 impl Tabs {
+    /// The tabs a restart can bring back and which is in front. A shell ends with the app.
+    pub fn kept(&self) -> (Vec<Tab>, usize) {
+        let other: Vec<_> = self.other.iter().filter(|t| !matches!(t, Tab::Shell(_))).cloned().collect();
+        let active = Self::place(&other, self.front());
+        (other, active)
+    }
+
+    pub fn back(other: Vec<Tab>, active: usize) -> Self {
+        let unsure = other.iter().any(|t| matches!(t, Tab::Job(_) | Tab::Preview(_)));
+        Self { active: active.min(other.len()), other, unsure, ..Self::default() }
+    }
+
+    /// The jobs are read: tabs brought back for one that is gone, or a page no longer served, go. True when it was asked.
+    pub fn settle(&mut self, jobs: &[crate::jobs::JobInfo]) -> bool {
+        if !std::mem::take(&mut self.unsure) {
+            return false;
+        }
+        let front = self.front().cloned();
+        self.other.retain(|t| match t {
+            Tab::Job(name) => jobs.iter().any(|j| j.job.run.name == *name),
+            Tab::Preview(port) => jobs.iter().any(|j| j.port == Some(*port)),
+            _ => true,
+        });
+        self.active = Self::place(&self.other, front.as_ref());
+        true
+    }
+
+    fn front(&self) -> Option<&Tab> {
+        self.other.get(self.overflow_index()?)
+    }
+
+    /// A tab's index in the strip, or the thread's.
+    fn place(tabs: &[Tab], tab: Option<&Tab>) -> usize {
+        tab.and_then(|tab| tabs.iter().position(|t| t == tab)).map_or(0, |i| i + 1)
+    }
+
     pub fn resize(&mut self, width: gpui::Pixels, sidebar_hidden: bool) {
         let layout = (width, sidebar_hidden);
         if self.layout.replace(layout) != Some(layout) {
@@ -118,7 +158,7 @@ impl Tabs {
             }
             self.notes.remove(&tab);
             if tab == Tab::Review {
-                self.review = None;
+                (self.review, self.review_asked) = (None, None);
             }
             if self.split.as_ref().is_some_and(|(with, of)| of == &tab || with.as_ref() == Some(&tab)) {
                 self.split = None;
@@ -151,21 +191,10 @@ impl Shell {
         data.each(&mut |t| {
             listed.insert(t.key());
         });
-        // A thread's key changes when its pane gets a transcript or its transcript moves on;
-        // its tabs, and the shells in them, follow it to the new key.
+        // A thread's tabs, and the shells in them, follow it to its new key.
         let mut moved = vec![];
         for key in self.tabs.keys().filter(|k| !listed.contains(*k)) {
-            let same = |new: &ThreadKey| match (key, new) {
-                (ThreadKey::Transcript(id, _), ThreadKey::Transcript(new, _)) => id == new,
-                _ => false,
-            };
-            let mut found = None;
-            data.each(&mut |t| {
-                if found.is_none() && (same(&t.key()) || matches!(key, ThreadKey::Pane(p) if *p == t.head.pane)) {
-                    found = Some(t.key());
-                }
-            });
-            if let Some(new) = found.filter(|new| !self.tabs.contains_key(new)) {
+            if let Some(new) = data.now(key).filter(|new| !self.tabs.contains_key(new)) {
                 moved.push((key.clone(), new));
             }
         }
@@ -190,7 +219,6 @@ impl Shell {
     }
 
     pub(super) fn open_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
-        (self.in_notes, self.page) = (false, None);
         if let Some(key) = self.selected.clone() {
             // Asked for again, a page in a window of its own comes forward. Only showing its tab leaves it where it is.
             #[cfg(not(target_os = "macos"))]
@@ -223,6 +251,11 @@ impl Shell {
     }
 
     fn tab_changed(&mut self, cx: &mut Context<Self>) {
+        // With no thread there are no tabs to show in a page's place.
+        if self.selected.is_none() {
+            return;
+        }
+        (self.in_notes, self.machines, self.page) = (false, None, None);
         self.leave_designs(cx);
         self.adding_tab = None;
         // A terminal starts when its tab is shown, not when the window next draws.
@@ -259,6 +292,15 @@ impl Shell {
                 cx.notify();
             });
         }
+        // A run's question takes a digit and Enter as soon as it is opened.
+        if self.active_tab().is_none()
+            && let Some(page) = self.run_view(cx)
+        {
+            page.update(cx, |v, cx| {
+                v.focus_on_open = true;
+                cx.notify();
+            });
+        }
     }
 
     /// The active tab, beside the tab shown before it while split.
@@ -286,15 +328,20 @@ impl Shell {
         };
         let tab = index.checked_sub(1).and_then(|i| self.current_tabs()?.other.get(i).cloned());
         let Some(tab) = tab else {
+            if let Some(run) = self.run_view(cx) {
+                return pane.child(run);
+            }
             let empty = self.selected.is_some() && self.document.is_none();
             let pane = pane.children(self.document.clone());
             return if empty { message(pane, "No local transcript yet.", cx) } else { pane };
         };
         match &tab {
+            Tab::Job(_) | Tab::Preview(_) if self.current_tabs().is_some_and(|t| t.unsure) => pane,
             Tab::File(path) | Tab::Diff(path) | Tab::Uncommitted(path) | Tab::Committed(path) => {
                 let Some(root) = self.checkout().map(|(_, root)| root.to_owned()) else {
                     return message(pane, "No local checkout for this thread.", cx);
                 };
+                let run = self.run().map(|r| r.id.clone());
                 let Some(tabs) = self.selected.as_ref().and_then(|k| self.tabs.get_mut(k)) else {
                     return pane;
                 };
@@ -305,7 +352,7 @@ impl Shell {
                             Tab::Diff(_) => source::Shown::Diff,
                             Tab::Uncommitted(_) => source::Shown::Uncommitted,
                             Tab::Committed(_) => source::Shown::Committed,
-                            _ => source::Shown::File,
+                            _ => run.map_or(source::Shown::File, source::Shown::Run),
                         };
                         let (at, path) = (root.clone().into(), path.clone());
                         let source = cx.new(|cx| source::Source::new(at, path, shown, cx));
@@ -418,7 +465,6 @@ mod tests {
                     day: crate::catalog::Day::Today,
                     started: 0,
                 },
-                waiting: false,
                 unread: Default::default(),
             }),
             selected: Some(ThreadKey::Pane("open".into())),
@@ -429,6 +475,32 @@ mod tests {
         }
         shell.prune_tabs();
         assert_eq!(shell.tabs.keys().collect::<Vec<_>>(), [&ThreadKey::Pane("open".into())]);
+    }
+
+    // 29. A restart brought back no tab.
+    #[test]
+    fn a_job_or_page_that_ended_with_the_app_away_leaves_no_tab() {
+        use crate::jobs::{JobInfo, tests::info};
+        let web = JobInfo { port: Some(5173), ..info(mallee::job::Status::Ready) };
+        let mut tabs = Tabs::default();
+        let file = Tab::File("a.rs".into());
+        let all = [Tab::Shell(1), Tab::Job("gone".into()), file.clone(), Tab::Job("web".into()), Tab::Preview(5173), Tab::Preview(4000)];
+        for tab in all {
+            tabs.open(tab);
+        }
+        tabs.open(Tab::Preview(5173));
+        let (other, active) = tabs.kept();
+        assert!(!other.contains(&Tab::Shell(1)));
+        let mut back = Tabs::back(other.clone(), active);
+        assert!(back.settle(std::slice::from_ref(&web)));
+        assert_eq!(back.other, [file, Tab::Job("web".into()), Tab::Preview(5173)]);
+        assert_eq!(back.front(), Some(&Tab::Preview(5173)));
+        // Only once: a job that ends later keeps its tab.
+        assert!(!back.settle(&[]) && back.other.len() == 3);
+        // The one in front is gone: the thread is.
+        let mut back = Tabs::back(other, active);
+        back.settle(&[]);
+        assert_eq!((back.other.len(), back.active), (1, 0));
     }
 
     #[test]

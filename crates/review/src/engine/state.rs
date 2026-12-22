@@ -49,7 +49,7 @@ pub fn thread_row(r: &Review, t: &super::model::Thread, agent: bool) -> Value {
         (false, 0) => t.file.clone(),
         _ => format!("{}:{}", t.file, t.line),
     };
-    let fixable = t.state == "open" && !t.file.is_empty() && (t.kind == "issue" || t.kind == "suggestion") && r.hosted.is_empty();
+    let fixable = super::verbs::fixable(t) && r.hosted.is_empty();
     let posts: Vec<Value> = t.posts.iter().map(|p| json!({"author": p.author, "at": p.at, "body": p.body, "agent": p.agent})).collect();
     json!({
         "id": t.id, "file": t.file, "line": some(t.line), "end_line": some(t.end_line), "side": t.side,
@@ -61,7 +61,7 @@ pub fn thread_row(r: &Review, t: &super::model::Thread, agent: bool) -> Value {
         "check": t.check, "suggest": t.suggest, "suggest_from": t.suggest_from, "applied_at": t.applied_at,
         "checks": if t.checks.is_empty() { Value::Null } else { json!(t.checks) },
         "check_passed": t.checks.last().map(|c| c.passed), "addressed_at": t.addressed_at,
-        "anchor_text": t.anchor.text, "detached_from": t.detached_from, "remote": t.remote, "posts": posts,
+        "standing": t.standing(), "anchor_text": t.anchor.text, "detached_from": t.detached_from, "remote": t.remote, "posts": posts,
     })
 }
 

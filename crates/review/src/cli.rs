@@ -196,7 +196,7 @@ fn brief(s: &State, on: &Reviews, rules: bool) -> String {
         out.push("rules:".into());
         out.extend(rs.iter().map(|r| format!("  - {}{}", r.text, if r.scope.is_empty() { String::new() } else { format!(" [{}]", r.scope.join(", ")) })));
     }
-    let open: Vec<&Thread> = s.threads.iter().filter(|t| matches!(t.state.as_str(), "open" | "addressed")).collect();
+    let open: Vec<&Thread> = s.threads.iter().filter(|t| matches!(t.standing.as_str(), "open" | "addressed")).collect();
     if !open.is_empty() {
         out.push("findings:".into());
         out.extend(open.iter().map(|t| format!("  {}", line(t))));

@@ -97,7 +97,7 @@ For koala’s own write-in option, send `answer` with `question` and `text` inst
 | `mallee sub rename <name> <new-name>` | Change the live name while keeping the task, thread and IDs |
 | `mallee sub wait [<name>…] [--timeout s]` | Wait until a sub replies or asks something |
 | `mallee sub ask <name> "<more>"` | Send its next message |
-| `mallee sub answer <name> <n \| words>` | Answer its question |
+| `mallee sub answer <name> --ask <id> <n \| words>` | Answer its question; the id is printed with it |
 | `mallee sub reply <name>` | Answer a specific question with JSON on stdin |
 | `mallee sub read <name>` · `mallee sub screen <name>` | Read its reply or see its terminal |
 | `mallee sub interrupt <name>` · `mallee sub stop <name>` | Cancel the current turn or end the sub |
@@ -144,6 +144,7 @@ Add `--worktree <branch>` to `sub start` to give the sub its own worktree, and `
 | `mallee connect [<dir>]` | Follow this repository’s worktrees and agent inboxes as JSON lines |
 | `mallee machine add <name> <ssh-target>` | Add one |
 | `mallee machine check \| list` | Check, list |
+| `mallee machine remove <name>` | Forget it here; what is on it stays |
 | `mallee machine map <name> <folder>` · `unmap <name>` | Where the clone is there |
 | `mallee go <worktree>@<machine>` | This terminal on a session there |
 | `mallee context connect [machine]` | See its conversations and memory |
@@ -336,7 +337,7 @@ and unwrap their own epoch key in memory without writing plaintext thread keys t
 | `membership list <org> <thread>` | Verify the signed membership chain and print member fingerprints, pending invitations, epoch, head and freeze state. |
 | `membership invite <org> <thread> <account> <fingerprint>` | As a current participant, verify `<fingerprint>` independently and sign a single-use 15-minute invitation bound to this thread and head. |
 | `membership accept <org> <thread> <issuer-fingerprint>` | On the invited device, verify the issuer's full fingerprint, prove X25519 key possession and sign an acceptance. |
-| `membership rotate <org> <thread>` | As a surviving participant, advance the epoch with a fresh random 32-byte key wrapped to all surviving verified members and newly accepted devices. |
+| `membership rotate <org> <thread> [--admit <fp>...]` | As a surviving participant, list who stays, who is left out, and each waiting accepted device with its whole grouped fingerprint, signed inviter, and relay-supplied-name notice, ask for confirmation on a terminal (also when nobody waits), and advance the epoch with a fresh 32-byte key wrapped to that exact set (refusing if devices changed since listing). Without a terminal, prints who stays/leaves before committing when nobody waits, or refuses when waiting devices exist and prints the exact `--admit <fp>...` command naming them. |
 | `membership confirm <org> <thread> [<epoch> <head>]` | After inspecting a changed audience with `drafts` or `membership list`, confirm held drafts in the local outbox at the current pinned epoch (refusing if the audience advanced since your last `sync` or `membership list`, or is not the one with this epoch and head, as `drafts` prints them). |
 
 Losing the last effective grant (`thread unshare`, `group remove`, `org remove`), withdrawing
@@ -522,7 +523,7 @@ relay, sends to an agent, answers a prompt or writes to a terminal other than it
 stdout. Every shown text is verified and decrypted first, then stripped of escape
 sequences (CSI, OSC, DCS and the like), C0 and C1 controls other than newline and tab, and
 bidirectional overrides. A post that fails verification shows why and none of its bytes.
-Add `--json` for the view model the TUI and desktop use (`mallee::relay::ui`).
+Add `--json` for the view model the desktop app uses (`mallee::relay::ui`).
 
 | Command | Does |
 | --- | --- |

@@ -81,6 +81,17 @@ exec sh -c "exec $*"
     // and it is opened again
     until("heard again", &|m| m.answers == Some(true));
 
+    // a branch checked out there already: with nothing to run in it, that; with something, started in that worktree, once
+    let new = |more: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_mallee")).args(["worktree", "new", "~/there", "main"]).args(more).current_dir(&here).output().unwrap();
+        (String::from_utf8_lossy(&out.stdout).trim().to_owned(), String::from_utf8_lossy(&out.stderr).trim().to_owned())
+    };
+    assert!(new(&[]).1.ends_with("Already checked out as there · choose an agent to start one in it"), "{:?}", new(&[]));
+    assert_eq!(new(&["--with", "shell", "--say", "sleep 60"]).0, dir.join("there").to_string_lossy());
+    assert!(new(&["--with", "shell"]).1.ends_with("Already checked out as there, and in use"), "{:?}", new(&["--with", "shell"]));
+    let ended = Command::new("tmux").arg("-S").arg(dir.join("socket")).arg("kill-server").status().unwrap();
+    assert!(ended.success());
+
     // a machine whose mallee is older (no connect) is asked as before, and says why
     let old = until_on("old", "asked as before", &|m| m.answers == Some(true) && !m.worktrees.is_empty());
     assert_eq!((old.worktrees[0].machine.as_str(), old.detail.as_str()), ("old", "its mallee is older: asked every 6s, update it to connect"));

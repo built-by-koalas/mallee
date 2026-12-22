@@ -220,9 +220,13 @@ const SIDEBAR: Defaults = &[
     ("fold", "Toggle fold", &[Char(' ')]),
     ("focus-tree", "Focus worktree / show all", &[Char('f')]),
     ("projects", "Projects", &[Char('p')]),
-    ("worktrees", "Switch worktree", &[Char('w')]),
+    ("worktrees", "Show one worktree", &[Char('w')]),
     ("new-worktree", "New worktree", &[Char('n')]),
     ("archive", "Archive thread", &[Char('a')]),
+    ("menu", "Thread menu", &[Char('.')]),
+    ("options", "List options", &[Char('o')]),
+    ("move-down", "Move down by hand", &[Char('J')]),
+    ("move-up", "Move up by hand", &[Char('K')]),
     ("close", "Close sidebar", &[Char('q')]),
     ("back", "Return to draft", &[KeyCode::Esc, KeyCode::Tab]),
 ];
@@ -278,6 +282,7 @@ const LAYOUT: Defaults = &[
     ("cancel", "Cancel changes", &[KeyCode::Esc]),
 ];
 
+#[derive(Clone)]
 pub struct Chords {
     defaults: Defaults,
     keys: HashMap<KeyCode, Vec<KeyCode>>,
@@ -321,8 +326,8 @@ impl Chords {
             }
             next.keys.insert(codes[0], chosen);
         }
-        // Fold and unfold came after files that may already bind h, l or the arrows: they yield.
-        for (name, _, codes) in self.defaults.iter().filter(|(n, ..)| group == "sidebar" && matches!(*n, "collapse" | "expand")) {
+        // These came after files that may already bind their keys: they yield.
+        for (name, _, codes) in self.defaults.iter().filter(|(n, ..)| group == "sidebar" && matches!(*n, "collapse" | "expand" | "menu" | "options" | "move-down" | "move-up")) {
             if section.contains_key(*name) { continue; }
             let taken: Vec<KeyCode> = next.keys.iter().filter(|(a, _)| **a != codes[0]).flat_map(|(_, k)| k.clone()).collect();
             if let Some(keys) = next.keys.get_mut(&codes[0]) { keys.retain(|k| !taken.contains(k)); }
@@ -378,6 +383,7 @@ impl Chords {
     }
 }
 
+#[derive(Clone)]
 pub struct Keys {
     map: HashMap<Binding, Option<Binding>>,
     prefix: Option<Binding>,
@@ -692,6 +698,13 @@ mod tests {
         assert_eq!(Keys::from(&effective(text).unwrap()).0.shown("ctrl-z i"), "");
         assert_eq!(Keys::from("[workspace]\nright-sidebar='g'").0.shown("ctrl-z i"), "⌃Z g");
         assert!(effective("[workspace]\nlayout='i'\nright-sidebar='i'").is_err());
+    }
+
+    #[test]
+    fn sidebar_menu_keys_yield_to_an_existing_sidebar_binding() {
+        let (keys, errors) = Keys::from("[sidebar]\nopen = ['o', '.']\ndown = 'J'\nup = 'K'");
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(['o', '.', 'J', 'K'].map(|c| keys.sidebar.action(Char(c))), [Some(KeyCode::Enter), Some(KeyCode::Enter), Some(Down), Some(Up)]);
     }
 
     #[test]

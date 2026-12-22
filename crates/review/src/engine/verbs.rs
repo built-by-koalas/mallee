@@ -51,7 +51,7 @@ pub fn place(t: &Thread) -> String {
 
 /// An open issue or suggestion on a file: an agent's to fix.
 pub fn fixable(t: &Thread) -> bool {
-    t.state == "open" && !t.file.is_empty() && (t.kind == "issue" || t.kind == "suggestion")
+    t.standing() == "open" && !t.file.is_empty() && (t.kind == "issue" || t.kind == "suggestion")
 }
 
 // --- rules (.mallee/rules.md) ---
@@ -204,13 +204,18 @@ impl Review {
         let id = if ts.len() == 1 { ts[0].id.as_str() } else { "ID" };
         let named = ts.iter().map(|t| format!("{} ({})", t.id, place(t))).collect::<Vec<_>>().join(", ");
         let target = self.agent_target();
+        // one whose line is gone says what it was written on: the file no longer does
+        let gone: String = ts.iter().filter(|t| t.state == "detached" && !t.anchor.text.is_empty()).map(|t| {
+            let around = |lines: &[String]| lines.iter().map(|l| format!("\n  {l}")).collect::<String>();
+            format!("\n\n{} is outdated: its line has changed since. {} as it was (> its line):\n```{}\n> {}{}\n```", t.id, place(t), around(&t.anchor.before), t.anchor.text, around(&t.anchor.after))
+        }).collect();
         Ok(format!("Fix the findings of the review in this worktree, one at a time: {named}. \
             Pass `-t {target}` to every mallee review command. If the review changed, stop and say so. \
             Read each with `mallee review -t {target} show {id}`, and `mallee review -t {target} brief` once for the review and this repository's rules. \
             Make the smallest change that resolves it at its root, run what checks it, \
             then claim it with `mallee review -t {target} address {id} -m \"what you changed and how you checked it\"` before starting the next. \
             One you cannot fix, leave open and say why. \
-            Do not resolve, commit or push: the reviewer confirms."))
+            Do not resolve, commit or push: the reviewer confirms.{gone}"))
     }
 
     /// What an agent is told to review this change with, before the person reads it: findings filed, nothing fixed.

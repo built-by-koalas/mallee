@@ -31,7 +31,7 @@ With an empty prompt, **Tab** opens the agent and model picker. **Tab** and **Sh
 
 When an agent asks something, the question appears in the conversation with its choices.
 
-- **↑** **↓** and **Enter** pick a choice; a number picks it directly.
+- **↑** **↓** and **Enter** pick a choice; a number picks it directly. Where you can also type your own answer, the number marks the choice and **Enter** sends it; type on ("10 minutes") and it is your answer.
 - On a checklist, **Space** ticks options and **Enter** continues. **Backspace** resets them.
 - To write your own answer, pick the write-in field and type.
 - Codex questions that offer **Add note**: highlight a choice, press **Tab**, type the note, **Enter**.
@@ -69,5 +69,6 @@ Facts that should outlast a conversation, such as a convention or a decision, ca
 ## Recover
 
 - **Ctrl+Z** then **R** reconnects to an agent that exited.
-- **Ctrl+Z** then **D** brings back a draft, for example after a crash. It never sends anything. Drafts are kept in a private file under `~/.config/mallee/terminal-drafts` until they're sent or cleared.
+- What you typed and didn't send is in the prompt again when you open the thread. Queued messages wait there too. If the agent has ended, your next message starts it again in the same conversation.
+- **Ctrl+Z** then **D** brings back a draft, for example after a crash. It never sends anything. A queued message that may have gone out just as mallee ended is there too, for you to check and send. Drafts are kept in a private file under `~/.config/mallee/terminal-drafts` until they're sent or cleared.
 - **Delivery unconfirmed** means mallee couldn't tell whether a message arrived. Check the agent's own screen before sending again.

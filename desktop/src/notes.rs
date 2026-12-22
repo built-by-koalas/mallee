@@ -3,12 +3,13 @@
 mod page;
 pub(crate) mod text;
 
-use crate::{Shell, Theme, icons::agent_icon, review::menu, settings::prose, tabs::Tab, thread};
+use crate::{Shell, Theme, restart::Keeps, icons::agent_icon, review::menu, settings::prose, tabs::Tab, thread};
 use gpui::{
     Context, Div, ElementId, Entity, FocusHandle, FontWeight, ListAlignment, ListState, MouseButton, Pixels, Role,
     ScrollHandle, Stateful, Task, TextLayout, Window, canvas, div, linear_color_stop, linear_gradient, list, prelude::*, px,
 };
 use jiff::Zoned;
+use mallee::drafts;
 use mallee::notes::{self, Comment, Note, Notes, PassageChange};
 use page::{Kind, Picked, Talk};
 use std::{
@@ -63,6 +64,9 @@ impl Page {
     }
 }
 
+/// Versions listed until Earlier is asked for.
+const SHOWN: usize = 5;
+
 /// What was read: the notes, their open comments, and on the Versions page that note's versions.
 #[derive(Default)]
 struct Shelf {
@@ -74,6 +78,8 @@ struct Shelf {
     old: Option<(i64, Vec<PassageChange>)>,
     /// The page's note and its version, when you have not read it yet.
     unseen: Option<(String, i64)>,
+    /// The page's edit from before, or on the list a new note's, not saved when the app ended.
+    unsaved: Option<Unsaved>,
 }
 
 fn changes(title: &str, summary: &str, body: &str, now: &Note) -> Vec<PassageChange> {
@@ -90,12 +96,14 @@ fn changes(title: &str, summary: &str, body: &str, now: &Note) -> Vec<PassageCha
 
 impl Shelf {
     /// Without a database there are only the files, and reading makes none.
-    fn read(dir: &Path, page: &Page) -> Result<Self, String> {
+    fn read(dir: &Path, page: &Page, keeps: Option<&Path>) -> Result<Self, String> {
+        let unsaved = keeps.map(|k| drafts::kept(&unsaved_file(k, dir, page.slug().unwrap_or_default())));
+        let unsaved = unsaved.filter(|u| *u != Unsaved::default());
         if !dir.join("notes.db").exists() {
-            return Ok(Self { notes: notes::read_files(dir)?, ..Self::default() });
+            return Ok(Self { notes: notes::read_files(dir)?, unsaved, ..Self::default() });
         }
         let store = Notes::open(dir)?;
-        let mut shelf = Self { notes: store.list()?, comments: store.comments(None)?, ..Self::default() };
+        let mut shelf = Self { notes: store.list()?, comments: store.comments(None)?, unsaved, ..Self::default() };
         let Some(note) = page.slug().and_then(|slug| shelf.notes.iter().find(|n| n.slug == slug)) else { return Ok(shelf) };
         shelf.unseen = store.unseen()?.into_iter().find(|n| n.slug == note.slug).map(|n| (n.slug, n.version));
         if let Page::Versions(slug, picked) = page {
@@ -120,11 +128,24 @@ fn stamp(dir: &Path, page: &Page) -> Stamp {
 }
 
 /// A note as its fields say it.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Words {
     title: String,
     summary: String,
     body: String,
+}
+
+/// An edit as typed, on disk until it is saved or cancelled: the app may be ended at any time.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Unsaved {
+    /// The version it was made from; 0 for a new note.
+    base: i64,
+    heading: bool,
+    words: Words,
+}
+
+fn unsaved_file(keeps: &Path, dir: &Path, slug: &str) -> PathBuf {
+    keeps.join("desktop-drafts").join(drafts::note_file(dir, slug))
 }
 
 struct Draft {
@@ -139,6 +160,8 @@ struct Draft {
     heading: bool,
     /// Someone else's newer version, met on save.
     moved: Option<(i64, String)>,
+    /// What is on disk of it.
+    kept: Unsaved,
     list: ListState,
 }
 
@@ -191,6 +214,8 @@ pub(crate) struct NotesView {
     drag: Option<Picked>,
     /// The note's page, for its keys.
     focus: FocusHandle,
+    /// The page takes the keyboard when next drawn.
+    focus_page: bool,
     all_versions: bool,
     menu: Option<Menu>,
     /// A write is under way.
@@ -266,6 +291,70 @@ fn credit(by: &str, t: &Theme) -> Div {
         .child(div().min_w_0().truncate().child(who(by).to_owned()))
 }
 
+/// A note's words as its page shows them, without its title.
+pub(crate) fn words(title: &str, body: &str, mono: &'static str, t: &Theme, cx: &gpui::App) -> Vec<Div> {
+    page::blocks(notes::body_without_title(body, title)).iter().map(|b| block(b, &[], mono, t, cx).0).collect()
+}
+
+/// The block as drawn, and where its words are when they can be selected.
+fn block(block: &page::Block, marks: &[Range<usize>], mono: &'static str, t: &Theme, cx: &gpui::App) -> (Div, Option<TextLayout>) {
+    let styled = thread::marked(&block.text, marks, t, mono);
+    let layout = (!matches!(block.kind, Kind::Code(_) | Kind::Table | Kind::Rule)).then(|| styled.layout().clone());
+    let words = || styled;
+    let block = match &block.kind {
+        Kind::Heading => div()
+            .mt(px(31.))
+            .mb(px(8.))
+            .text_size(prose(18., cx))
+            .line_height(prose(25., cx))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(words()),
+        Kind::Text => div().mb(px(16.)).child(words()),
+        Kind::Quote => div()
+            .mt(px(19.))
+            .mb(px(22.))
+            .py(px(1.))
+            .pl(px(18.))
+            .border_l_2()
+            .border_color(t.line2)
+            .text_size(prose(16., cx))
+            .line_height(prose(24., cx))
+            .child(words()),
+        Kind::Item(mark, indent) => div()
+            .flex()
+            .mb(px(6.))
+            .pl(px(*indent as f32 * 8.))
+            .gap(px(8.))
+            .child(div().flex_none().min_w(px(16.)).text_color(t.t3).child(mark.clone()))
+            .child(div().flex_1().min_w_0().child(words())),
+        Kind::Code(lang) => div()
+            .mb(px(16.))
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(px(6.))
+            .bg(t.code)
+            .font_family(mono)
+            .text_size(px(13.))
+            .line_height(px(20.))
+            .children(block.text.lines().map(|line| div().min_h(px(20.)).child(thread::code(line, lang, t)))),
+        // ponytail: equal columns; size them by their words if wide tables are common.
+        Kind::Table => div().mb(px(16.)).text_size(px(14.)).line_height(px(21.)).children(
+            page::cells(&block.text).into_iter().enumerate().map(|(i, row)| {
+                div()
+                    .flex()
+                    .gap(px(12.))
+                    .py(px(6.))
+                    .border_b_1()
+                    .border_color(t.line)
+                    .when(i == 0, |d| d.font_weight(FontWeight::MEDIUM))
+                    .children(row.into_iter().map(|cell| div().flex_1().min_w_0().child(thread::marked(cell, &[], t, mono))))
+            }),
+        ),
+        Kind::Rule => div().my(px(16.)).h(px(1.)).bg(t.line2),
+    };
+    (block, layout)
+}
+
 fn title(note: &Note) -> &str {
     if note.title.is_empty() { &note.slug } else { &note.title }
 }
@@ -306,6 +395,7 @@ impl NotesView {
             selected: None,
             drag: None,
             focus: cx.focus_handle(),
+            focus_page: false,
             all_versions: false,
             menu: None,
             busy: false,
@@ -323,14 +413,15 @@ impl NotesView {
     /// Reads the page's notes now, and again whenever they change while it is open.
     fn watch(&mut self, cx: &mut Context<Self>) {
         let (place, page, mut dir) = (self.place.clone(), self.page.clone(), self.dir.clone());
+        let keeps = cx.try_global::<Keeps>().map(|k| k.0.clone());
         self.read = Some(cx.spawn(async move |this, cx| {
             let mut seen = None;
             loop {
-                let (at, page, known, last) = (place.clone(), page.clone(), dir.clone(), seen);
+                let (at, page, keeps, known, last) = (place.clone(), page.clone(), keeps.clone(), dir.clone(), seen);
                 let read = cx.background_spawn(async move {
                     let dir = known.map_or_else(|| at.dir(), Ok)?;
                     let now = stamp(&dir, &page);
-                    let shelf = if last == Some(now) { None } else { Some(Shelf::read(&dir, &page)?) };
+                    let shelf = if last == Some(now) { None } else { Some(Shelf::read(&dir, &page, keeps.as_deref())?) };
                     Ok((dir, now, shelf))
                 });
                 let shelf = match read.await {
@@ -409,9 +500,6 @@ impl NotesView {
         if std::mem::discriminant(&self.page) != std::mem::discriminant(&page) {
             self.scroll = ScrollHandle::new();
         }
-        if page == Page::List {
-            self.search.update(cx, |s, _| s.focus_on_open = true);
-        }
         if let Some(Ok(shelf)) = &mut self.shelf {
             // Another note's versions are not this one's.
             if !matches!((&self.page, &page), (Page::Versions(a, _), Page::Versions(b, _)) if a == b) {
@@ -420,9 +508,31 @@ impl NotesView {
             shelf.old = None;
         }
         (self.page, self.problem, self.menu) = (page, None, None);
+        self.take_keyboard(cx);
         self.turn += 1;
         self.watch(cx);
         cx.notify();
+    }
+
+    /// Up and down go over the list, or the versions, from when it is next drawn.
+    fn take_keyboard(&mut self, cx: &mut Context<Self>) {
+        self.focus_page = matches!(self.page, Page::Versions(..));
+        if self.page == Page::List {
+            self.search.update(cx, |s, _| s.focus_on_open = true);
+        }
+    }
+
+    /// The next older version listed beside the note, or newer: what it says now has nothing to compare.
+    fn step_version(&mut self, by: isize, cx: &mut Context<Self>) {
+        let (Some(note), Some(Ok(shelf))) = (self.note(), &self.shelf) else { return };
+        let shown = if self.all_versions { usize::MAX } else { SHOWN };
+        let old: Vec<i64> = shelf.history.iter().take(shown).map(|h| h.0).filter(|v| *v != note.version).collect();
+        let at = shelf.old.as_ref().and_then(|(v, _)| old.iter().position(|o| o == v));
+        let to = at.and_then(|at| old.get(at.checked_add_signed(by)?)).copied();
+        let slug = note.slug.clone();
+        if let Some(version) = to {
+            self.go(Page::Versions(slug, Some(version)), cx);
+        }
     }
 
     /// Shows another place's notes. False when an edit keeps this one.
@@ -438,6 +548,16 @@ impl NotesView {
         (self.place, self.dir, self.shelf, self.picked) = (place, None, None, 0);
         self.go(Page::List, cx);
         true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open(&mut self, slug: &str, cx: &mut Context<Self>) {
+        self.go(Page::Note(slug.into()), cx);
+    }
+
+    /// Whose notes are shown and the note open.
+    pub(crate) fn at(&self) -> (Option<PathBuf>, Option<String>) {
+        (self.place.root.clone(), self.page.slug().map(str::to_owned))
     }
 
     fn note(&self) -> Option<&Note> {
@@ -476,38 +596,84 @@ impl NotesView {
         }
     }
 
-    /// Edits the note as it is now, or a new one.
+    fn unsaved_at(&self, slug: &str, cx: &gpui::App) -> Option<PathBuf> {
+        let dir = self.dir.clone().or_else(|| self.place.dir().ok())?;
+        Some(unsaved_file(&cx.try_global::<Keeps>()?.0, &dir, slug))
+    }
+
+    /// Writes the edit down as it is typed.
+    fn keep_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(draft) = &self.draft else { return };
+        let words = draft.words(cx);
+        let base = draft.note.as_ref().map_or(0, |n| n.1);
+        let now = if words == draft.was { Unsaved::default() } else { Unsaved { base, heading: draft.heading, words } };
+        if now != draft.kept {
+            self.write_edit(now, cx);
+        }
+    }
+
+    fn write_edit(&mut self, now: Unsaved, cx: &mut Context<Self>) {
+        let Some(draft) = &mut self.draft else { return };
+        draft.kept = now.clone();
+        let slug = draft.note.as_ref().map_or(String::new(), |n| n.0.clone());
+        if let Some(Err(e)) = self.unsaved_at(&slug, cx).map(|file| drafts::keep(&file, &now)) {
+            self.problem = Some(format!("This edit can't be kept for a restart: {e}"));
+        }
+    }
+
+    /// Nothing of the edit is left to come back to: it was saved or cancelled.
+    fn forget_edit(&mut self, cx: &mut Context<Self>) {
+        self.write_edit(Unsaved::default(), cx);
+        if let Some(Ok(shelf)) = &mut self.shelf {
+            shelf.unsaved = None;
+        }
+    }
+
+    /// The edit from before, dropped without opening it.
+    fn discard(&mut self, cx: &mut Context<Self>) {
+        let file = self.unsaved_at(self.page.slug().unwrap_or_default(), cx);
+        self.problem = file.and_then(|file| drafts::keep(&file, &Unsaved::default()).err()).map(|e| e.to_string());
+        self.watch(cx);
+    }
+
+    /// Edits the note as it is now, or a new one: with the edit from before, when one was not saved.
     fn edit(&mut self, cx: &mut Context<Self>) {
-        let Some(slug) = self.page.slug().map(str::to_owned) else { return self.draft(None, cx) };
+        let kept = self.unsaved_at(self.page.slug().unwrap_or_default(), cx);
+        let kept = move || kept.map(|file| drafts::kept::<Unsaved>(&file)).unwrap_or_default();
+        let Some(slug) = self.page.slug().map(str::to_owned) else { return self.draft(None, kept(), cx) };
         if !self.settled(cx) {
             return;
         }
         let turn = self.turn;
         self.act(
-            move |notes| notes.read(&slug)?.ok_or_else(|| format!("There is no note {slug} any more.")),
-            move |view, note, cx| {
+            move |notes| Ok((notes.read(&slug)?.ok_or_else(|| format!("There is no note {slug} any more."))?, kept())),
+            move |view, (note, kept), cx| {
                 if view.turn == turn {
-                    view.draft(Some(note), cx);
+                    view.draft(Some(note), kept, cx);
                 }
             },
             cx,
         );
     }
 
-    fn draft(&mut self, note: Option<Note>, cx: &mut Context<Self>) {
+    fn draft(&mut self, note: Option<Note>, kept: Unsaved, cx: &mut Context<Self>) {
         let new = note.is_none();
-        let at = note.as_ref().map(|n| (n.slug.clone(), n.version));
+        let back = kept != Unsaved::default();
+        // An edit from before goes on from the version it was made from, so it is never written over a newer one.
+        let at = note.as_ref().map(|n| (n.slug.clone(), if back { kept.base } else { n.version }));
+        let moved = note.as_ref().filter(|n| back && n.version != kept.base).map(|n| (n.version, n.by.clone()));
         let note = note.unwrap_or_default();
         let body = notes::body_without_title(&note.body, &note.title);
         let was = Words { title: note.title.trim().into(), summary: note.summary.trim().into(), body: body.to_owned() };
+        let words = if back { &kept.words } else { &was };
         let list = ListState::new(1, ListAlignment::Top, px(200.));
         let title = cx.new(|cx| {
-            let field = Text::new(&was.title, "Title", 35., cx);
+            let field = Text::new(&words.title, "Title", 35., cx);
             if new { field.focused() } else { field }
         });
-        let summary = cx.new(|cx| Text::new(&was.summary, "Summary", 21., cx));
+        let summary = cx.new(|cx| Text::new(&words.summary, "Summary", 21., cx));
         let text = cx.new(|cx| {
-            let field = Text::new(&was.body, "Write in Markdown", 26., cx).lines(list.clone());
+            let field = Text::new(&words.body, "Write in Markdown", 26., cx).lines(list.clone());
             if new { field } else { field.focused() }
         });
         for field in [&title, &summary, &text] {
@@ -523,12 +689,16 @@ impl NotesView {
                 _ => {}
             })
             .detach();
-            cx.observe(field, |_, _, cx| cx.notify()).detach();
+            cx.observe(field, |view, _, cx| {
+                view.keep_edit(cx);
+                cx.notify();
+            })
+            .detach();
         }
-        let heading = body.len() != note.body.len();
+        let heading = if back { kept.heading } else { body.len() != note.body.len() };
         (self.writing, self.selected, self.problem) = (None, None, None);
         self.turn += 1;
-        self.draft = Some(Draft { note: at, title, summary, body: text, was, heading, moved: None, list });
+        self.draft = Some(Draft { note: at, title, summary, body: text, was, heading, moved, kept, list });
         cx.notify();
     }
 
@@ -583,9 +753,15 @@ impl NotesView {
                     Saved::Moved(now) => draft.moved = Some((now.version, now.by)),
                     // Typed on while it saved: the edit goes on from the version just written.
                     Saved::Done(note) if draft.words(cx) != saved => {
-                        (draft.note, draft.was, draft.moved) = (Some((note.slug, note.version)), saved, None);
+                        // A new note's edit is kept under its name from now on.
+                        view.forget_edit(cx);
+                        if let Some(draft) = &mut view.draft {
+                            (draft.note, draft.was, draft.moved) = (Some((note.slug, note.version)), saved, None);
+                        }
+                        view.keep_edit(cx);
                     }
                     Saved::Done(note) => {
+                        view.forget_edit(cx);
                         view.draft = None;
                         view.go(Page::Note(note.slug), cx);
                     }
@@ -748,6 +924,42 @@ impl NotesView {
         bar.child(place.ml(px(6.)).text_size(px(12.)))
     }
 
+    /// The edit the app ended with, over the note it is of; a new note's over the list.
+    fn offer(&self, cx: &Context<Self>) -> Option<Div> {
+        let t = cx.global::<Theme>();
+        let shelf = self.shelf.as_ref()?.as_ref().ok()?;
+        let unsaved = shelf.unsaved.as_ref().filter(|_| self.draft.is_none())?;
+        let words = match &self.page {
+            Page::Versions(..) => return None,
+            Page::Note(_) => {
+                let now = self.note()?;
+                let by = if now.version == unsaved.base { String::new() } else { format!(" {} wrote v{} since.", who(&now.by), now.version) };
+                format!("Your edit of v{} was not saved.{by}", unsaved.base)
+            }
+            Page::List => match unsaved.words.title.as_str() {
+                "" => "A new note was not saved.".into(),
+                title => format!("The new note “{title}” was not saved."),
+            },
+        };
+        Some(
+            div()
+                .debug_selector(|| "notes-unsaved".into())
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.))
+                .px(px(20.))
+                .py(px(8.))
+                .border_b_1()
+                .border_color(t.line)
+                .text_size(px(13.))
+                .text_color(t.t2)
+                .child(div().flex_1().min_w_0().child(words))
+                .child(action("Discard", t).child("Discard").on_click(cx.listener(|view, _, _, cx| view.discard(cx))))
+                .child(primary("Continue", "Continue editing".into(), t).on_click(cx.listener(|view, _, _, cx| view.edit(cx)))),
+        )
+    }
+
     /// What can be done with the page.
     pub(crate) fn actions(&self, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
@@ -755,6 +967,7 @@ impl NotesView {
         if self.draft.is_some() {
             return bar
                 .child(action("Cancel", t).child("Cancel").on_click(cx.listener(|view, _, _, cx| {
+                    view.forget_edit(cx);
                     (view.draft, view.problem) = (None, None);
                     if view.page == Page::List {
                         view.search.update(cx, |s, _| s.focus_on_open = true);
@@ -1027,65 +1240,6 @@ impl NotesView {
             }))
     }
 
-    /// The block as drawn, and where its words are when they can be selected.
-    fn block(&self, block: &page::Block, marks: &[Range<usize>], t: &Theme, cx: &gpui::App) -> (Div, Option<TextLayout>) {
-        let styled = thread::marked(&block.text, marks, t, self.mono);
-        let layout = (!matches!(block.kind, Kind::Code(_) | Kind::Table | Kind::Rule)).then(|| styled.layout().clone());
-        let words = || styled;
-        let block = match &block.kind {
-            Kind::Heading => div()
-                .mt(px(31.))
-                .mb(px(8.))
-                .text_size(prose(18., cx))
-                .line_height(prose(25., cx))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(words()),
-            Kind::Text => div().mb(px(16.)).child(words()),
-            Kind::Quote => div()
-                .mt(px(19.))
-                .mb(px(22.))
-                .py(px(1.))
-                .pl(px(18.))
-                .border_l_2()
-                .border_color(t.line2)
-                .text_size(prose(16., cx))
-                .line_height(prose(24., cx))
-                .child(words()),
-            Kind::Item(mark, indent) => div()
-                .flex()
-                .mb(px(6.))
-                .pl(px(*indent as f32 * 8.))
-                .gap(px(8.))
-                .child(div().flex_none().min_w(px(16.)).text_color(t.t3).child(mark.clone()))
-                .child(div().flex_1().min_w_0().child(words())),
-            Kind::Code(lang) => div()
-                .mb(px(16.))
-                .px(px(12.))
-                .py(px(8.))
-                .rounded(px(6.))
-                .bg(t.code)
-                .font_family(self.mono)
-                .text_size(px(13.))
-                .line_height(px(20.))
-                .children(block.text.lines().map(|line| div().min_h(px(20.)).child(thread::code(line, lang, t)))),
-            // ponytail: equal columns; size them by their words if wide tables are common.
-            Kind::Table => div().mb(px(16.)).text_size(px(14.)).line_height(px(21.)).children(
-                page::cells(&block.text).into_iter().enumerate().map(|(i, row)| {
-                    div()
-                        .flex()
-                        .gap(px(12.))
-                        .py(px(6.))
-                        .border_b_1()
-                        .border_color(t.line)
-                        .when(i == 0, |d| d.font_weight(FontWeight::MEDIUM))
-                        .children(row.into_iter().map(|cell| div().flex_1().min_w_0().child(thread::marked(cell, &[], t, self.mono))))
-                }),
-            ),
-            Kind::Rule => div().my(px(16.)).h(px(1.)).bg(t.line2),
-        };
-        (block, layout)
-    }
-
     fn article(&self, note: &Note, comments: &[Comment], t: &Theme, cx: &Context<Self>) -> Div {
         let blocks = page::blocks(notes::body_without_title(&note.body, &note.title));
         let texts = page::shown(&blocks);
@@ -1131,7 +1285,7 @@ impl NotesView {
         for (i, block) in blocks.iter().enumerate() {
             let mut marks: Vec<_> = placed.iter().filter_map(|t| t.at.clone()).filter(|at| at.0 == i).map(|at| at.1).collect();
             marks.extend(selected.and_then(|p| p.within(i, &texts)));
-            let (block, layout) = self.block(block, &marks, t, cx);
+            let (block, layout) = self::block(block, &marks, self.mono, t, cx);
             let mut row = div().relative().child(self.selectable(i, block, layout, &texts, cx));
             if let Some((_, talks)) = beside.iter().find(|(at, _)| *at == i) {
                 let cards = div().children(talks.iter().filter_map(|talk| match talk {
@@ -1153,7 +1307,7 @@ impl NotesView {
         let info = |text: String| div().mb(px(28.)).text_size(px(13.)).line_height(px(20.)).text_color(t.t2).child(text);
         let picked = shelf.old.as_ref().map(|(v, _)| *v);
         let now = Zoned::now();
-        let shown = if self.all_versions { usize::MAX } else { 5 };
+        let shown = if self.all_versions { usize::MAX } else { SHOWN };
         let rail = div()
             .text_size(px(13.5))
             .line_height(px(20.))
@@ -1322,6 +1476,18 @@ impl NotesView {
                     cx.notify();
                 }))
         });
+        let page = page.when(matches!(self.page, Page::Versions(..)), |page| {
+            page.track_focus(&self.focus).on_key_down(cx.listener(|view, e: &gpui::KeyDownEvent, _, cx| {
+                let by = match e.keystroke.key.as_str() {
+                    _ if e.keystroke.modifiers.modified() => return,
+                    "up" => -1,
+                    "down" => 1,
+                    _ => return,
+                };
+                cx.stop_propagation();
+                view.step_version(by, cx);
+            }))
+        });
         let body = match (&self.shelf, &self.page) {
             (_, Page::List) => self.library(&t, cx),
             (None, _) => message("Reading the note…", &t),
@@ -1337,13 +1503,16 @@ impl NotesView {
 }
 
 impl Render for NotesView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // A version is read when it is on screen: a page kept behind another one, or an edit, does not read it.
         if let (None, Some(Ok(shelf)), Some(dir)) = (&self.draft, &mut self.shelf, &self.dir)
             && let Some((slug, version)) = shelf.unseen.take_if(|(slug, _)| self.page.slug() == Some(slug))
         {
             let dir = dir.clone();
             cx.background_spawn(async move { Notes::open(&dir)?.seen(&slug, version) }).detach();
+        }
+        if std::mem::take(&mut self.focus_page) {
+            window.focus(&self.focus.clone(), cx);
         }
         let content = self.content(cx);
         let t = cx.global::<Theme>();
@@ -1398,6 +1567,7 @@ impl Render for NotesView {
                         .child(problem),
                 )
             })
+            .children(self.offer(cx))
             .child(
                 div().relative().flex_1().min_h_0().child(content).child(
                     canvas(
@@ -1427,8 +1597,12 @@ impl Shell {
         let project = self.data.as_ref().and_then(|d| d.projects.get(self.project));
         let place = project.map_or_else(Place::yours, |p| Place { name: p.name().to_owned(), root: Some(p.root.clone().into()) });
         self.leave_designs(cx);
-        let view = self.notes.get_or_insert_with(|| cx.new(|cx| NotesView::new(place.clone(), None, cx)));
-        self.page = None;
+        let view = self.notes.get_or_insert_with(|| {
+            let view = cx.new(|cx| NotesView::new(place.clone(), None, cx));
+            cx.observe(&view, |shell, _, cx| shell.keep_place(cx)).detach();
+            view
+        });
+        (self.page, self.machines) = (None, None);
         let here = std::mem::replace(&mut self.in_notes, true);
         view.update(cx, |v, cx| {
             if v.home != place.root {
@@ -1439,9 +1613,25 @@ impl Shell {
                 }
             } else if here {
                 v.go(Page::List, cx);
+            } else {
+                v.take_keyboard(cx);
             }
         });
         cx.notify();
+    }
+
+    /// The notes open when the app last ended, where their project is still here.
+    pub(crate) fn resume_notes(&mut self, root: Option<PathBuf>, slug: Option<String>, cx: &mut Context<Self>) {
+        self.open_notes(cx);
+        let place = self.note_places().into_iter().find(|p| p.root == root);
+        if let Some((view, place)) = self.notes.clone().zip(place) {
+            view.update(cx, |v, cx| {
+                v.switch(place, cx);
+                if let Some(slug) = slug {
+                    v.go(Page::Note(slug), cx);
+                }
+            });
+        }
     }
 
     /// The place shown in the title bar and the page, when it is open.

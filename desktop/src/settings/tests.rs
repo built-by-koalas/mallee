@@ -28,8 +28,8 @@ fn open<'a>(app: &'a mut TestAppContext, root: &str) -> (AnyWindowHandle, Entity
         day: Day::Today,
         started: 0,
     };
-    let project = Project { root: root.into(), other_checkouts: vec![], threads: vec![] };
-    let data = Catalog { projects: vec![project], koala, waiting: false, unread: Default::default() };
+    let project = Project { root: root.into(), threads: vec![] };
+    let data = Catalog { projects: vec![project], koala, unread: Default::default() };
     let agents = vec![agent("claude", true, &["opus"]), agent("codex", true, &["gpt-6.3"]), agent("grok", false, &["grok-9"])];
     let (_, cx) = app.add_window_view(|_, _| Shell { data: Some(data), agents: Some(Arc::new(agents)), agents_read: Some(gpui::Task::ready(())), ..Default::default() });
     cx.update(|window, _| window.activate_window());
@@ -139,7 +139,7 @@ fn memory_is_the_project_on_screen_and_agents_are_looked_for_again() {
     let of = |name: &str, root: &str| vec![(format!("In {name}"), Path::new(root).join(".git/mallee-memory.json"))];
     assert_eq!(files(cx), of("memory-shop", &shop));
     shell.update(cx, |s, cx| {
-        let project = Project { root: notes.clone(), other_checkouts: vec![], threads: vec![] };
+        let project = Project { root: notes.clone(), threads: vec![] };
         s.data.as_mut().unwrap().projects.push(project);
         s.project = 1;
         cx.notify();

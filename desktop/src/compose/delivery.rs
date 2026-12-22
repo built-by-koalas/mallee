@@ -94,14 +94,21 @@ fn finish(s: &mut Session) -> Result<(), String> {
     }
 }
 
+/// Whether a message can start the thread's agent again: one of yours here, with its conversation kept, or a sub
+/// whose connection to its machine was lost.
+pub(crate) fn resumable(head: &ConversationHead, pane: Option<&Pane>) -> bool {
+    if pane.is_some_and(sub::can_go_on) {
+        return true;
+    }
+    let kept = !head.conv.file.as_os_str().is_empty() && !head.conv.id.is_empty() && !head.agent.is_empty();
+    kept && pane.is_none_or(|p| p.parent.is_empty() && p.machine.is_empty() && p.stream.is_empty())
+}
+
 fn resume(s: &mut Session, head: &ConversationHead, pane: &mut Option<Arc<Pane>>, action: Action) -> Result<bool, String> {
     if let Action::Plan(plan, _) = &action
         && !plan.current()
     {
         return Err("The plan changed. Look at it again first. Nothing was sent.".into());
-    }
-    if head.conv.file.as_os_str().is_empty() || head.conv.id.is_empty() || head.agent.is_empty() {
-        return Err("No conversation to resume.".into());
     }
     let mut offline = head.clone();
     offline.pane.clear();
@@ -117,10 +124,19 @@ fn resume(s: &mut Session, head: &ConversationHead, pane: &mut Option<Arc<Pane>>
     }
     let id = s.pane();
     let result = (|| {
-        let p = mux::all_panes()
-            .into_iter()
-            .find(|p| p.id == id && resume_recipient(p, &head.conv, launched))
-            .ok_or("The conversation changed while resuming. Nothing was sent.")?;
+        let look = || {
+            let found = mux::all_panes().into_iter().find(|p| p.id == id && resume_recipient(p, &head.conv, launched));
+            found.ok_or("The conversation changed while resuming. Nothing was sent.")
+        };
+        let mut p = look()?;
+        // opencode's window says its conversation itself, a moment after it is up.
+        for _ in 0..30 {
+            if !p.conversation().is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            p = look()?;
+        }
         // Keep following this exact pane even if the first delivery needs a retry.
         let p = pane.insert(Arc::new(p));
         s.target.lock().unwrap().recipient = Some(p.clone());
@@ -172,6 +188,10 @@ pub(crate) fn start(new: Start) -> (Option<String>, Result<(), String>) {
             Ok(dir) => dir,
             Err(e) => return (None, Err(e)),
         },
+        // tmux would start it in the home folder instead.
+        None if !new.cwd.is_dir() => {
+            return (None, Err(format!("{} is gone. Pick another checkout, then send this.", new.cwd.display())));
+        }
         None => new.cwd,
     };
     // The agent reports its state through mallee's hooks, as one the TUI starts does.
@@ -221,18 +241,38 @@ pub(super) fn deliver(
     saved: &mut Option<Box<Session>>,
     action: Action,
 ) -> Result<bool, String> {
-    let Some(bound) = pane.as_ref() else {
-        if !matches!(action, Action::Say(_) | Action::Plan(..)) {
+    let panes = mux::all_panes();
+    let message = matches!(action, Action::Say(_) | Action::Plan(..));
+    // tmux keeps the pane of an agent that ended: a message takes the conversation up again, as where there is none.
+    let bound = pane.as_ref().filter(|p| !message || panes.iter().any(|now| now.id == p.id && now.alive != Some(false)) || mux::alive(&p.id));
+    let Some(bound) = bound else {
+        if !message {
             return Err("The agent is offline. Nothing was sent.".into());
         }
+        let ended = pane.as_ref().and_then(|p| panes.iter().find(|now| now.id == p.id && now.since == p.since && sub::can_go_on(now)));
+        if let (Some(p), Action::Say(words)) = (ended, &action) {
+            let result = sub::again(p, words);
+            // It can be up though it did not take the words.
+            if let Some(now) = mux::all_panes().into_iter().find(|now| now.id == p.id) {
+                *pane = Some(Arc::new(now));
+            }
+            return result.map(|()| true);
+        }
+        if !resumable(head, None) {
+            return Err("No conversation to resume. Nothing was sent. Start a new thread with these words.".into());
+        }
+        if !resumable(head, pane.as_deref()) {
+            return Err(format!("{} has ended and can't be taken up again from here. Nothing was sent. Start a new thread with these words.", head.agent));
+        }
         let mut s = session(head, None);
-        let result = resume(&mut s, head, pane, action);
-        if pane.is_some() {
-            *saved = Some(s);
+        let mut taken = None;
+        let result = resume(&mut s, head, &mut taken, action);
+        // One that does not say what it shows is known to show this thread only now, as it starts: not kept for the next.
+        if taken.as_ref().is_some_and(|p| p.conversation() == head.conv.id) {
+            (*pane, *saved) = (taken, Some(s));
         }
         return result;
     };
-    let panes = mux::all_panes();
     let p = bound.current(&panes)?;
     let create = || session(head, Some(bound));
     match action {

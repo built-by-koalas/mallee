@@ -141,6 +141,7 @@ pub fn run_with_project(args: &[String], project: Option<std::path::PathBuf>) ->
     let open = Open { agent: flag("--agent"), model: flag("--model"), effort: flag("--effort"), new: sessions || args.iter().any(|a| a == "--new") };
     let fresh = open.new;
     let stdout = std::io::stdout().as_fd().try_clone_to_owned().map_err(|e| e.to_string())?;
+    crate::mux::go_beside();
     let mut s = Session::open_with_pickers(open, false, project.clone())?;
     if sessions {
         s.phone_home();
@@ -378,6 +379,18 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
     }
     if matches!(method, "say" | "shared_say" | "answer" | "interrupt" | "mode" | "model") {
         s.target().check_input()?;
+    }
+    // what ends or changes the agent someone has in hand on this computer is theirs to do
+    let theirs = match method {
+        "mode" | "model" | "fork" => true,
+        // (going back from one not started yet changes nothing there)
+        "hand" => s.hand_next.as_ref().is_none_or(|h| Some(h.from.as_str()) != p["agent"].as_str()),
+        "say" => s.hand_next.as_ref().is_some_and(|h| !h.fork),
+        "open" => p["hand"] == true,
+        _ => false,
+    };
+    if theirs && mux::in_a_terminal(&s.pane()) {
+        return Err("This thread is open in Mallee on the computer. Do that there.".into());
     }
     match method {
         "open" | "attach" if s.koala_project.is_some() => {

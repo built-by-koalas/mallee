@@ -27,8 +27,9 @@ sidebar-open = true
 sidebar-width = 32           # 24–80, or 0 for automatic
 tabs = "top"                 # top, bottom, hidden
 background = "black"   # black, transparent (your terminal's own) or solid (dark grey)
-width = 100                  # conversation width; 0 for full width
+width = 100                  # conversation width; 0 (the default) for full width, prose still wrapping at 100
 centered = true
+vim-keys = false             # true: Esc at rest is vim's normal mode
 accent = "#68b3ae"
 
 [canvas]

@@ -14,7 +14,7 @@ use gpui::{
 use mallee::{
     handoff,
     readers::{self, Conversation, Follower, Turn},
-    transcript::{self, PatchLine},
+    transcript::{self, PatchLine, SubStanding},
 };
 use std::{
     collections::{BTreeMap, HashSet},
@@ -120,35 +120,17 @@ fn sub_news(t: &Turn) -> Vec<SubLine> {
         .into_iter()
         .map(|news| {
             let mut task = String::new();
-            let state = if news.how.starts_with("replied") {
-                SubState::Replied(news.body.join("\n").trim().into())
-            } else if news.how.starts_with("asks") {
-                let mut q = Turn { kind: "question".into(), at: t.at.clone(), ..Default::default() };
-                for line in news.body {
-                    if line.starts_with("answer it (") {
-                        break;
-                    }
-                    if let Some((_, option)) = line
-                        .strip_prefix("  ")
-                        .and_then(|s| s.split_once(' '))
-                        .filter(|(n, _)| n.parse::<usize>().ok() == Some(q.options.len() + 1))
-                    {
-                        q.options.push(option.into());
-                    } else {
-                        if !q.text.is_empty() {
-                            q.text.push('\n');
-                        }
-                        q.text.push_str(line);
-                    }
+            let state = match news.standing() {
+                SubStanding::Replied(words) => SubState::Replied(words),
+                SubStanding::Asks { text, options } => {
+                    SubState::Asks(vec![Turn { kind: "question".into(), at: t.at.clone(), text, options, ..Default::default() }])
                 }
-                SubState::Asks(vec![q])
-            } else if news.how.contains("answered its question") {
-                SubState::Working(0)
-            } else if news.how.starts_with("ended") {
-                SubState::Failed(news.how.trim_start_matches("ended:").trim().into())
-            } else {
-                task = news.how.to_owned();
-                SubState::Done
+                SubStanding::Working => SubState::Working(0),
+                SubStanding::Failed(why) => SubState::Failed(why),
+                SubStanding::Other(how) => {
+                    task = how;
+                    SubState::Done
+                }
             };
             SubLine { name: news.name.into(), agent: news.agent.into(), at: t.at.clone(), task, state }
         })
@@ -413,12 +395,34 @@ pub struct ThreadView {
     pub(crate) initial: SharedString,
     pub(crate) loaded: bool,
     follow: Option<Task<()>>,
+    /// Told as its window goes behind another.
+    front: Option<gpui::Subscription>,
+    _quit: gpui::Subscription,
+}
+
+/// The person's own letter, beside what they write.
+pub(crate) fn initial() -> SharedString {
+    std::env::var("USER").ok().and_then(|u| u.chars().next()).unwrap_or('Y').to_uppercase().to_string().into()
 }
 
 impl ThreadView {
     pub(crate) fn belongs_to(&self, thread: &crate::Thread) -> bool {
         let c = &self.compose;
-        match (&c.pane, &thread.pane) {
+        // The pane of an agent that ended has lost its folder: it is this one's by its id.
+        if let (Some(old), Some(now)) = (&c.pane, &thread.pane)
+            && now.alive == Some(false)
+            && (&old.id, &old.agent, &old.machine) == (&now.id, &now.agent, &now.machine)
+        {
+            return self.file.as_os_str().is_empty() || thread.conversation().is_none_or(|conv| self.follows(conv));
+        }
+        // One on another machine is started again in the terminal it had.
+        if let (Some(old), Some(now)) = (&c.pane, &thread.pane)
+            && !now.machine.is_empty()
+            && c.state == mallee::sub::State::Failed
+        {
+            return (&old.id, &old.agent, &old.machine, old.since) == (&now.id, &now.agent, &now.machine, now.since);
+        }
+        match (&c.pane, &thread.running_pane()) {
             (Some(old), Some(now)) if !old.same_recipient(now) => false,
             (Some(p), Some(_)) if self.file.as_os_str().is_empty() => {
                 thread.conversation().is_none_or(|conv| p.agent == conv.agent && p.conversation() == conv.id)
@@ -429,7 +433,8 @@ impl ThreadView {
     }
 
     // Keep the editor and the destination of an in-flight delivery, without keeping the file reader.
-    pub(crate) fn suspend(&mut self) {
+    pub(crate) fn suspend(&mut self, cx: &mut Context<Self>) {
+        self.keep(cx);
         self.follow = None;
         self.doc = Document::default();
         self.children.clear();
@@ -443,6 +448,8 @@ impl ThreadView {
             let mut fresh = Self::new(thread.head.conv.clone(), cx);
             (fresh.plan.closed, fresh.plan.picked, fresh.plan.starting) = (closed, picked, starting);
             std::mem::swap(&mut fresh.compose, &mut self.compose);
+            // The new one's own composer knows no quote: it must not write over what this one kept.
+            self.compose.head.conv.id.clear();
             *self = fresh;
             self.compose.refocus();
         }
@@ -463,8 +470,7 @@ impl ThreadView {
         .detach();
         list.set_follow_mode(FollowMode::Tail);
         let mono = crate::theme::mono(cx);
-        let initial =
-            std::env::var("USER").ok().and_then(|u| u.chars().next()).unwrap_or('Y').to_uppercase().to_string().into();
+        let initial = initial();
         let cwd = PathBuf::from(&conv.cwd);
         let id = conv.id.clone();
         let compose = Compose::new(mallee::head(conv.clone(), &[]), cx);
@@ -493,15 +499,19 @@ impl ThreadView {
                     .background_spawn(async move {
                         let doc = feed.as_mut().and_then(|feed| feed.poll(near_top, || owner.is_upgradable()));
                         let plan = feed.as_mut().and_then(Feed::poll_plan);
-                        let live = pane.as_deref().map(delivery::observe);
+                        let live = pane.as_deref().map(|p| (delivery::observe(p), p.watch_machine().err().map(String::from)));
                         (feed, doc, plan, pane.zip(live))
                     })
                     .await;
                 feed = next;
                 let Ok(top) = this.update(cx, |view, cx| {
-                    if let Some((pane, live)) = live
+                    if let Some((pane, (live, offline))) = live
                         && view.compose.pane.as_ref().is_some_and(|p| Arc::ptr_eq(p, &pane))
                     {
+                        if view.compose.offline != offline {
+                            view.compose.offline = offline;
+                            view.update_tail(false, cx);
+                        }
                         view.refresh_live(live, cx);
                     }
                     let plan_changed = plan.is_some_and(|next| view.plan.set(next));
@@ -532,6 +542,11 @@ impl ThreadView {
                         view.loaded = true;
                         cx.notify();
                     }
+                    if view.compose.mark_unread() {
+                        view.update_tail(false, cx);
+                    }
+                    view.find_line();
+                    view.keep(cx);
                     view.list.logical_scroll_top().item_ix < 5
                 }) else {
                     break;
@@ -540,9 +555,10 @@ impl ThreadView {
                 cx.background_executor().timer(Duration::from_millis(400)).await;
             }
         });
+        let plan = crate::plan::PlanState { picked: compose.line.clone(), ..Default::default() };
         Self {
             compose,
-            plan: crate::plan::PlanState::default(),
+            plan,
             id,
             file,
             list,
@@ -554,6 +570,11 @@ impl ThreadView {
             initial,
             loaded: false,
             follow: Some(task),
+            front: None,
+            _quit: cx.on_app_quit(|v, cx| {
+                v.keep(cx);
+                async {}
+            }),
         }
     }
 }
@@ -1287,7 +1308,7 @@ impl ThreadView {
 
     pub(crate) fn question_heading(
         &self,
-        text: &str,
+        text: impl IntoElement,
         label: String,
         mark: &'static str,
         color: gpui::Hsla,
@@ -1318,7 +1339,7 @@ impl ThreadView {
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
                     .mb(px(10.))
-                    .child(rich(text, theme, self.mono)),
+                    .child(text),
             )
     }
 
@@ -1338,7 +1359,7 @@ impl ThreadView {
             ("○", theme.t3, "no answer recorded".to_owned())
         };
         let verb = if !answered && waiting { "asks" } else { "asked" };
-        let mut body = self.question_heading(&t.text, format!("{agent} {verb}"), mark, color, &status, theme);
+        let mut body = self.question_heading(rich(&t.text, theme, self.mono), format!("{agent} {verb}"), mark, color, &status, theme);
         let mut matched = false;
         for (i, option) in t.options.iter().enumerate() {
             let selected = chosen(t, option);
@@ -1491,6 +1512,9 @@ impl ThreadView {
 
 impl Render for ThreadView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.front.is_none() {
+            self.front = Some(cx.observe_window_activation(window, |v, window, cx| v.compose.stage.sight.window(window, cx)));
+        }
         let theme = cx.global::<Theme>().clone();
         let page = div()
             .size_full()
@@ -1503,19 +1527,30 @@ impl Render for ThreadView {
             return page.flex().justify_center().pt(px(36.)).text_color(theme.t3).child("Reading thread…");
         }
         let theme_ref = cx.global::<Theme>();
+        let (chip, notice) = (self.plan_reopen_chip(theme_ref, cx), self.floating_notice(theme_ref));
+        // Over a question they would hide what is to be read: there they have a row of their own.
+        let (row, over) = if self.compose.asking() && (chip.is_some() || notice.is_some()) {
+            let placed = [chip, notice].into_iter().flatten().map(|d| d.relative().top_0().right_0());
+            (Some(div().flex().flex_none().justify_end().gap(px(12.)).px(px(16.)).pt(px(14.)).children(placed)), [None, None])
+        } else {
+            (None, [chip, notice])
+        };
         let doc_pane = div()
             .relative()
             .flex_1()
             .min_w_0()
             .h_full()
+            .flex()
+            .flex_col()
+            .children(row)
             .child(
                 list(self.list.clone(), cx.processor(move |this, i, _, cx| this.row(i, &theme, cx).into_any()))
                     .size_full()
+                    .min_h_0()
                     .pt(px(30.))
                     .pb(px(23.)),
             )
-            .children(self.plan_reopen_chip(theme_ref, cx))
-            .children(self.floating_notice(theme_ref));
+            .children(over.into_iter().flatten());
         let plan_pane = self.plan.shown().map(|p| self.plan_panel(p, theme_ref, cx));
         self.bind_input(page.flex().min_w_0(), window, cx)
             .child(doc_pane)

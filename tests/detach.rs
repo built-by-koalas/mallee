@@ -61,8 +61,30 @@ fn a_control_client_detaches_however_its_mallee_ends() {
         lab.soon(signal, |t| t.ends_with("detach-client\n"));
         assert!(lab.told().contains("set-option destroy-unattached off\n"));
         let sessions = || String::from_utf8(lab.command("tmux").arg("-S").arg(lab.dir.join("mux")).args(["list-sessions", "-F", "#{session_name}"]).output().unwrap().stdout).unwrap();
-        lab.soon("the watch session is left", |_| !sessions().contains("_watch"));
+        lab.soon("the watch session is left", |_| !sessions().contains("mallee-watch"));
         assert_eq!(sessions().lines().count(), 1, "the person's own is still there");
+    }
+}
+
+/// A session of the person's own is neither attached to nor ended, whatever its name: the one mallee's had before,
+/// and the one it has now, with mallee's mark there by inheritance.
+#[test]
+fn a_session_with_the_watch_sessions_name_is_left_alone() {
+    for name in ["_watch", "mallee-watch"] {
+        let lab = Lab::new();
+        let tmux = |args: &[&str]| String::from_utf8(lab.command("tmux").arg("-S").arg(lab.dir.join("mux")).args(args).output().unwrap().stdout).unwrap().trim().to_string();
+        let id = tmux(&["new-session", "-d", "-P", "-F", "#{session_id}", "-s", name, "sleep 600"]);
+        tmux(&["set-option", "-g", "@mallee_watch", &id]);
+        let mut mallee = lab.command(env!("CARGO_BIN_EXE_mallee")).args(["connect", "."]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        if name == "_watch" { lab.soon("no control client", |t| t.contains("destroy-unattached")); } else { std::thread::sleep(Duration::from_secs(4)); }
+        mallee.kill().unwrap();
+        mallee.wait().unwrap();
+        if name == "_watch" { lab.soon("its end", |t| t.ends_with("detach-client\n")); } else { assert_eq!(lab.told(), "", "attached to the person's"); }
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(tmux(&["display-message", "-p", "-t", &format!("{id}:"), "#{session_name} #{session_last_attached}"]), name, "ended or attached to");
+        // (without -A the session's own alone: what follows a new-session that failed is not run)
+        assert_eq!(tmux(&["show-options", "-qv", "-t", &format!("{id}:"), "@mallee_watch"]), "", "marked as mallee's");
+        assert_eq!(tmux(&["list-sessions"]).lines().count(), 2, "{name}: mallee's own is left");
     }
 }
 

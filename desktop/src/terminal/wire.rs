@@ -34,10 +34,12 @@ impl Shell {
             self.job_list = here.map(|checkout| {
                 let jobs = cx.new(|cx| Jobs::new(checkout, title, cx));
                 cx.observe(&jobs, |s, _, cx| {
+                    s.settle_tabs(cx);
                     s.sync_terminals(cx);
                     cx.notify();
                 })
                 .detach();
+                cx.subscribe(&jobs, |s, _, _: &crate::jobs::Closed, cx| s.focus_composer(cx)).detach();
                 cx.subscribe(&jobs, |s, source, &crate::jobs::OpenPreview(port), cx| {
                     if s.job_list.as_ref() == Some(&source) {
                         s.open_tab(Tab::Preview(port), cx);
@@ -53,7 +55,27 @@ impl Shell {
                 jobs
             });
         }
+        self.settle_tabs(cx);
         self.sync_terminals(cx);
+    }
+
+    /// Once this checkout's jobs are read, the selected thread's tabs brought back by a restart lose those with nothing
+    /// to show, and the job in front gets its screen.
+    fn settle_tabs(&mut self, cx: &mut Context<Self>) {
+        let Some(jobs) = self.job_list.as_ref().map(|j| j.read(cx)).filter(|j| j.known) else { return };
+        // Until git has named the checkout's top, these are the jobs of the thread's own folder alone.
+        let git = || Path::new(&jobs.checkout.cwd).ancestors().any(|dir| dir.join(".git").exists());
+        if jobs.checkout.machine.is_none() && self.tree.is_none() && git() {
+            return;
+        }
+        let rows = jobs.rows.clone();
+        let tabs = self.selected.as_ref().and_then(|k| self.tabs.get_mut(k));
+        if tabs.is_some_and(|t| t.settle(&rows)) {
+            if let Some(tab @ Tab::Job(_)) = self.active_tab().cloned() {
+                self.terminal(&tab, cx);
+            }
+            cx.notify();
+        }
     }
 
     /// The latest run of a job by its name in the selected checkout.

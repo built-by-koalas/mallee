@@ -227,6 +227,144 @@ fn a_new_key_is_for_exactly_the_devices_that_were_shown() {
 }
 
 #[test]
+fn cli_rotate_lists_waiting_devices_asks_and_refuses_without_a_terminal() {
+    let s = Server::new();
+    let (bo, cy) = (Server::signup(s.path(), "bo"), Server::signup(s.path(), "cy"));
+    let invite_and_accept = |name: &str, client: &Client| {
+        s.ada.changed(s.path(), "lab", json!({"action":"invite","account":name}));
+        client.changed(s.path(), "lab", json!({"action":"accept"}));
+        let device = client.session.device().unwrap();
+        s.ada.changed(s.path(), "lab", json!({"action":"approve","account":name,"device":device}));
+        s.ada.changed(s.path(), "lab", json!({"action":"thread_share","thread":"l","kind":"account","target":name}));
+        let fp = client.fingerprint();
+        s.ada.membership(s.path(), Membership::Invite { org: "lab", thread: "l", account: name, fingerprint: &fp }).unwrap();
+        let issuer = s.ada.fingerprint();
+        client.membership(s.path(), Membership::Accept { org: "lab", thread: "l", issuer_fingerprint: &issuer }).unwrap();
+        fp
+    };
+    type Confirm<'a> = &'a mut dyn FnMut(&str) -> Result<bool, String>;
+    let rotate = |admit: Option<&[&str]>, remote: Option<&str>, stdio: bool, confirm: Option<Confirm<'_>>| {
+        let mut p = Pipe::open(s.path());
+        let mut out = Vec::new();
+        s.ada.session.resume(&mut p.output, p.child.stdin.as_mut().unwrap())?;
+        let summary = s.ada.session.rotate_with(
+            s.ada.root(),
+            "lab",
+            "l",
+            admit,
+            remote,
+            stdio,
+            &mut p.output,
+            p.child.stdin.as_mut().unwrap(),
+            &mut out,
+            confirm,
+        )?;
+        Ok::<(String, String), SyncError>((summary, String::from_utf8(out).unwrap()))
+    };
+    let inside = || s.ada.membership_list(s.path(), "lab", "l").iter().filter(|l| l["kind"] == "member").count();
+
+    let ada_fp = s.ada.fingerprint();
+    let bo_fp = invite_and_accept("bo", &bo);
+
+    // 1. Without a terminal, refuse and print Stays, waiting device, unsigned-name notice, signed inviter, and exact --admit command.
+    let err = format!("{:?}", rotate(None, Some("team"), false, None).unwrap_err());
+    assert!(err.contains("Stays (1):"), "{err}");
+    assert!(err.contains(&mallee::relay::ui::grouped(&ada_fp)), "{err}");
+    assert!(err.contains("bo (relay-supplied name, not signed"), "{err}");
+    assert!(err.contains("Names come from the relay and are not signed"), "{err}");
+    assert!(err.contains(&format!("(signed): {}", mallee::relay::ui::grouped(&ada_fp))), "{err}");
+    assert!(err.contains(&mallee::relay::ui::grouped(&bo_fp)), "{err}");
+    assert!(err.contains(&format!("mallee relay membership rotate lab l --admit {bo_fp} --remote team")), "{err}");
+    assert_eq!(inside(), 1);
+
+    // 2. Interactive decline aborts cleanly and admits nobody; prompt includes stays, unsigned-name note and signed issuer.
+    let mut seen_prompt = String::new();
+    let mut decline = |prompt: &str| {
+        seen_prompt = prompt.to_owned();
+        Ok(false)
+    };
+    let err = format!("{:?}", rotate(None, None, false, Some(&mut decline)).unwrap_err());
+    assert!(err.contains("aborted"), "{err}");
+    assert!(seen_prompt.contains("Stays (1):"), "{seen_prompt}");
+    assert!(seen_prompt.contains("bo (relay-supplied name, not signed"), "{seen_prompt}");
+    assert!(seen_prompt.contains(&mallee::relay::ui::grouped(&bo_fp)), "{seen_prompt}");
+    assert!(seen_prompt.contains(&format!("(signed): {}", mallee::relay::ui::grouped(&ada_fp))), "{seen_prompt}");
+    assert_eq!(inside(), 1);
+
+    // 3. A second device accepting while the user is answering the prompt is rejected by Membership::Admit.
+    let mut cy_fp = String::new();
+    let mut race = |_: &str| {
+        cy_fp = invite_and_accept("cy", &cy);
+        Ok(true)
+    };
+    let err = format!("{:?}", rotate(None, None, false, Some(&mut race)).unwrap_err());
+    assert!(err.contains("Nobody was let in"), "{err}");
+    assert_eq!(inside(), 1);
+
+    // 4. Partial or mismatched --admit refuses and reports what the relay currently has (without claiming nothing ever happened).
+    let err = format!("{:?}", rotate(Some(&[bo_fp.as_str()]), None, true, None).unwrap_err());
+    assert!(err.contains("do not match --admit") && err.contains("now has 2 waiting device(s)"), "{err}");
+    assert!(!err.contains("Nobody was let in"), "{err}");
+    assert_eq!(inside(), 1);
+
+    // 5. Exact --admit succeeds non-interactively, prints the full audience listing, and admits exactly bo and cy.
+    let (_, shown) = rotate(Some(&[bo_fp.as_str(), cy_fp.as_str()]), None, true, None).unwrap();
+    assert!(shown.contains("Stays (1):") && shown.contains("Waiting to admit (2):"), "{shown}");
+    assert_eq!(inside(), 3);
+
+    // 5b. F3: rerunning the same --admit after the rotation already committed (e.g. lost answer) says they are already members.
+    let err = format!("{:?}", rotate(Some(&[bo_fp.as_str(), cy_fp.as_str()]), None, true, None).unwrap_err());
+    assert!(err.contains("already members") && err.contains("epoch 2"), "{err}");
+    assert!(!err.contains("Nobody was let in"), "{err}");
+
+    // 6. F1: pure removal rotation (0 waiting devices) asks on a terminal, showing Stays and Left out.
+    s.ada.changed(s.path(), "lab", json!({"action":"thread_unshare","thread":"l","kind":"account","target":"cy"}));
+    let mut removal_prompt = String::new();
+    let mut decline_removal = |prompt: &str| {
+        removal_prompt = prompt.to_owned();
+        Ok(false)
+    };
+    let err = format!("{:?}", rotate(None, None, false, Some(&mut decline_removal)).unwrap_err());
+    assert!(err.contains("aborted"), "{err}");
+    assert!(removal_prompt.contains("Stays (2):"), "{removal_prompt}");
+    assert!(removal_prompt.contains(&mallee::relay::ui::grouped(&ada_fp)), "{removal_prompt}");
+    assert!(removal_prompt.contains(&mallee::relay::ui::grouped(&bo_fp)), "{removal_prompt}");
+    assert!(removal_prompt.contains("Left out (1):"), "{removal_prompt}");
+    assert!(removal_prompt.contains(&mallee::relay::ui::grouped(&cy_fp)), "{removal_prompt}");
+    assert_eq!(inside(), 3);
+
+    // Non-terminal pure removal prints Stays and Left out before committing via Membership::Admit.
+    let (_, shown) = rotate(None, None, true, None).unwrap();
+    assert!(shown.contains("Stays (2):") && shown.contains("Left out (1):") && shown.contains(&mallee::relay::ui::grouped(&cy_fp)), "{shown}");
+    assert_eq!(inside(), 2);
+
+    // 7. Interactive confirmation with no intervening change admits the shown device.
+    let cy_again = Server::signup(s.path(), "da");
+    let da_fp = invite_and_accept("da", &cy_again);
+    let mut accept_prompt = String::new();
+    let mut approve = |prompt: &str| {
+        accept_prompt = prompt.to_owned();
+        Ok(true)
+    };
+    rotate(None, None, false, Some(&mut approve)).unwrap();
+    assert!(accept_prompt.contains(&mallee::relay::ui::grouped(&da_fp)), "{accept_prompt}");
+    assert!(accept_prompt.contains("Stays (2):"), "{accept_prompt}");
+    assert_eq!(inside(), 3);
+
+    // 8. Malformed --admit CLI args fail before touching keychain or disk.
+    let empty = tempfile::tempdir().unwrap();
+    for bad in [
+        &["membership", "rotate", "lab", "l", "--admit"][..],
+        &["membership", "rotate", "lab", "l", "--admit", "not-hex"][..],
+        &["membership", "rotate", "lab", "l", "--admit", &da_fp, &da_fp][..],
+    ] {
+        let out = run(empty.path(), bad, &[]);
+        assert!(!out.status.success(), "{bad:?}");
+        assert!(!empty.path().join("relay").exists(), "{bad:?}");
+    }
+}
+
+#[test]
 fn removal_freezes_immediately_never_revives_on_regrant_and_rotates_cleanly() {
     let s = Server::new();
     let bo = s.register("bo");
