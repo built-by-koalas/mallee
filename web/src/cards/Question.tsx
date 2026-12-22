@@ -2,7 +2,6 @@
 // only a press of Send sends: once all of the question was in view and stood still, and never by a key held down.
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "preact/hooks";
 import type { Link } from "../link.ts";
-import { Markdown } from "../Markdown.tsx";
 import { Logo } from "../Marks.tsx";
 import { drawable, offer, signs, Steady } from "../question.ts";
 import type { OpenState, Question, ThreadId } from "../wire.ts";
@@ -250,7 +249,8 @@ function Card({ thread, state, question, ask, up, now: d, inside }: QuestionProp
           <h2 id="q-title" ref={heading} tabIndex={-1}><Exact of={title(q)} /></h2>
           {under !== "" && <p class="q-text"><Exact of={under} /></p>}
           {q.kind === "permission" && <p class="q-where">On <Exact of={q.machine} />, in <bdo dir="ltr"><Exact of={q.cwd} /></bdo></p>}
-          {q.plan && plan && <div class="q-plan" role="group" aria-label="The plan"><Markdown text={plan} /></div>}
+          {/* Not as Markdown: that leaves out where a link leads, or what stands behind a fence. */}
+          {q.plan && plan && <pre class="q-plan" tabIndex={0} aria-label="The plan"><bdo dir="ltr"><Exact of={plan} /></bdo></pre>}
           {q.command !== undefined && (
             <div class={folded ? "q-command q-folded" : "q-command"}>
               <pre tabIndex={0} aria-label="The command"><bdo dir="ltr"><Exact of={q.command} /></bdo></pre>
@@ -323,9 +323,10 @@ function Noted({ note, agent, text }: { note: Note; agent: string; text: string 
   const says =
     note.of === "new" ? `This is a new question. The one before is gone, and nothing was sent.${text.trim() === "" ? "" : " What you wrote is still in the last line, but not picked."}`
     : note.of === "maybe" ? `The connection was lost on the way. Nobody knows whether ${answer.toLowerCase()} arrived. Look at the conversation before you answer again.`
+    : note.of === "answered" ? note.error
     : note.of === "still" ? `Your answer was given to ${agent}, but it still asks this, or asks it again. Read it before you answer again.`
     : note.sure ? `${answer} was not sent. ${note.error}${note.before ? "" : " Read the question as it stands now, then press Send again."}` : `${answer} may have arrived. ${note.error} Look in the thread before you answer again.`;
-  return <p class="q-noted" role={note.of === "failed" || note.of === "maybe" ? "alert" : undefined}><span class="glyph asks" aria-hidden="true">◆</span><span><Exact of={says} /></span></p>;
+  return <p class="q-noted" role={note.of === "failed" || note.of === "maybe" || note.of === "answered" ? "alert" : undefined}><span class="glyph asks" aria-hidden="true">◆</span><span><Exact of={says} /></span></p>;
 }
 
 function Elsewhere({ agent, why }: { agent: string; why: "drawn" | "plan" | "reading" | undefined }) {
@@ -346,6 +347,7 @@ function Over({ agent, now: d, close }: { agent: string; now: Draft; close: () =
   if (d.flies) return <p class="q-sent">Sending your answer…</p>;
   const says =
     d.note?.of === "maybe" ? "The connection was lost on the way. Nobody knows whether your answer arrived, but the question is closed now."
+    : d.note?.of === "answered" ? d.note.error
     : d.note?.of === "failed" ? `${d.note.sure ? "Your answer was not sent." : "Your answer may have arrived."} ${d.note.error}`
     : `${agent} doesn’t ask this any more: it was answered somewhere else, or taken back. Nothing was sent from here.`;
   return (

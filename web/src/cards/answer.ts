@@ -37,6 +37,8 @@ export type Note =
   | { of: "failed"; error: string; sure: boolean; before?: true }
   /** Nobody knows whether it arrived. */
   | { of: "maybe"; before?: true }
+  /** Nothing was sent: an answer from before may have reached the agent. `error` says it all. */
+  | { of: "answered"; error: string; before?: true }
   /** It was given to the agent, which still asks. */
   | { of: "still" };
 
@@ -66,7 +68,7 @@ export function meets(was: Draft | undefined, state: Pick<OpenState, "target">, 
 export function leaves(was: Draft): Draft | undefined {
   if (was.flies) return was.over ? was : { ...was, over: true };
   if (was.sent !== undefined) return undefined;
-  if (begun(was) || was.note?.of === "maybe" || was.note?.of === "failed") return was.over ? was : { ...was, over: true };
+  if (begun(was) || was.note?.of === "maybe" || was.note?.of === "failed" || was.note?.of === "answered") return was.over ? was : { ...was, over: true };
   return undefined;
 }
 
@@ -136,6 +138,7 @@ export function settles(d: Draft, key: string, was: Told<"answer">, says: string
   }
   const before = same ? {} : { before: true as const };
   if (was.code === "maybe") return { ...anew(rest), note: { of: "maybe", ...before } };
+  if (was.code === "answered") return { ...anew(rest), note: { of: "answered", error: was.error, ...before } };
   return { ...(was.code === undefined ? anew(rest) : rest), note: { of: "failed", error: was.error, sure: was.code !== undefined, ...before } };
 }
 

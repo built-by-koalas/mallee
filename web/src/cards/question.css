@@ -18,7 +18,7 @@
 .q-why details p { margin-top: 6px; }
 .q-sign { margin: 0 1px; padding: 0 3px; border: 1px solid var(--fail); border-radius: 3px; color: var(--fail); font: 11px/14px var(--mono); }
 
-.q-plan { margin-bottom: 12px; padding: 10px 14px; border: 1px solid var(--line2); border-radius: 8px; background: var(--code); }
+.q-plan { margin-bottom: 12px; padding: 10px 14px; border: 1px solid var(--line2); border-radius: 8px; background: var(--code); white-space: pre-wrap; overflow-wrap: anywhere; }
 .q bdo { unicode-bidi: bidi-override; }
 .q-command { margin-bottom: 12px; border: 1px solid var(--line2); border-radius: 8px; background: var(--code); overflow: hidden; }
 .q-command pre { padding: 10px 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
