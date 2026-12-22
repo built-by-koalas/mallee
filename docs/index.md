@@ -2,7 +2,7 @@
 
 Mallee runs your coding agents in the terminal. You talk to **koala**, the main orchestrator. It runs Claude Code, Codex and the other agents for you, each task in its own Git worktree, and you review what they changed without leaving the terminal.
 
-![koala's home in mallee: the sidebar with the shop project on the left; on the right the mallee tree, the actions Resume conversation, New worktree, Switch project and Find commands, and the message box for koala](screens/home.png)
+![koala's home in mallee: the sidebar with the shop project on the left; on the right mallee's koala, the actions Resume conversation, New worktree, Switch project and Find commands, and the message box for koala](screens/home.png)
 
 ## Start here
 
