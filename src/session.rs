@@ -25,7 +25,7 @@ use crate::{agents, asks, handoff, hc, live, memory, mux, recap, slash, sub, thr
 #[derive(Clone)]
 pub enum Held {
     /// of the queue: as it waited there, as it is said (an ask for a plan), and whether it took `plan_next`
-    Queued(String, String, bool),
+    Queued(crate::drafts::Queued, String, bool),
     /// first words, held while it started or asked
     First(String),
     /// what its subs came to: each its pane, key and words
@@ -866,6 +866,11 @@ impl Session {
         self.frozen.iter().map(|f| f.count).sum()
     }
 
+    /// The end of the conversation as its transcript has it now, for one no longer followed.
+    pub fn read_again(&self) -> Vec<Turn> {
+        self.conv.clone().map_or(vec![], |c| readers::Follower::from_end(c, END_FIRST).0.changes())
+    }
+
     /// No conversation's turns.
     pub fn clear_turns(&mut self) {
         self.plan_read.take();
@@ -1248,7 +1253,7 @@ pub struct Session {
     pub pending: Option<String>,
     pub sent: Option<Instant>,
     /// what waits for the agent's turn to end (alt enter)
-    pub queue: Vec<String>,
+    pub queue: Vec<crate::drafts::Queued>,
     /// a turn ended and none has begun since: what waits may go
     pub rested: bool,
     /// the repository's conversations, for ↑
@@ -2877,9 +2882,9 @@ impl Session {
     }
 
     /// What was first in the queue, said now that its turn came. Refused, it is first there again (`Msg::Unsent`).
-    pub fn send_queued(&mut self, next: String) {
+    pub fn send_queued(&mut self, next: crate::drafts::Queued) {
         self.retry = None;
-        let words = self.planned(next.clone());
+        let words = self.planned(next.words.clone());
         self.send_held(&words, Some(Held::Queued(next, words.clone(), self.plan_asked)));
     }
 
@@ -3152,7 +3157,7 @@ mod tests {
             ("one warming up", |s| s.warm = Some(Warm::Starting(String::new(), String::new(), String::new())), true),
             ("words not yet in the thread", |s| s.pending = Some("hi".into()), true),
             ("a first task", |s| s.first = Some("hi".into()), true),
-            ("a queued message", |s| s.queue.push("hi".into()), true),
+            ("a queued message", |s| s.queue.push("hi".to_string().into()), true),
             ("a recap", |s| s.recapping = true, true),
             ("a sub's news", |s| s.sub_news.push(Default::default()), true),
             ("one warmed up", |s| s.warm = Some(Warm::Ready(String::new(), String::new(), String::new(), String::new())), false),
@@ -3267,21 +3272,21 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut s = Session::new("/x".into(), "claude".into(), Default::default(), tx, rx);
         let at = s.target().epoch;
-        s.queue = vec!["after it".into()];
+        s.queue = vec!["after it".to_string().into()];
         // its pane ends before the send is refused
         s.take(Msg::Ended(at, String::new()));
-        s.take(Msg::Unsent(at, 0, Held::Queued("queued".into(), "queued".into(), false), "mini is offline.".into()));
+        s.take(Msg::Unsent(at, 0, Held::Queued("queued".to_string().into(), "queued".into(), false), "mini is offline.".into()));
         s.take(Msg::Unsent(at, 0, Held::News(vec![("%1".into(), "k".into(), "news".into())]), "mini is offline.".into()));
         s.take(Msg::Unsent(at, 0, Held::First("for that pane".into()), "mini is offline.".into()));
-        assert_eq!((s.queue.len(), s.queue[0].as_str(), s.sub_news.len(), s.first.as_ref()), (2, "queued", 1, None));
+        assert_eq!((s.queue.len(), s.queue[0].words.as_str(), s.sub_news.len(), s.first.as_ref()), (2, "queued", 1, None));
         // what you sent since stays on its way
         s.record_send("sent since", None, false);
-        s.take(Msg::Unsent(s.target().epoch, s.sends - 1, Held::Queued("before it".into(), "before it".into(), false), "mini is offline.".into()));
-        assert_eq!((s.pending.as_deref(), s.awaiting, s.queue[0].as_str()), (Some("sent since"), true, "before it"));
+        s.take(Msg::Unsent(s.target().epoch, s.sends - 1, Held::Queued("before it".to_string().into(), "before it".into(), false), "mini is offline.".into()));
+        assert_eq!((s.pending.as_deref(), s.awaiting, s.queue[0].words.as_str()), (Some("sent since"), true, "before it"));
         // and an answer since does not keep them shown as on theirs
         s.record_send("before it", None, false);
         s.record_send("1", Some(1), false);
-        s.take(Msg::Unsent(s.target().epoch, s.sends - 1, Held::Queued("before it".into(), "before it".into(), false), "mini is offline.".into()));
+        s.take(Msg::Unsent(s.target().epoch, s.sends - 1, Held::Queued("before it".to_string().into(), "before it".into(), false), "mini is offline.".into()));
         assert_eq!((s.pending.as_deref(), s.awaiting), (None, true));
         // one that asked for a plan comes back as it was written, and asks for it again
         let mut pi = Session::new("/x".into(), "pi".into(), Default::default(), s.tx.clone(), std::sync::mpsc::channel().1);
@@ -3289,8 +3294,8 @@ mod tests {
         // even when you sent an ordinary message meanwhile
         let plain = pi.planned("thanks".into());
         assert_eq!(plain, "thanks");
-        pi.take(Msg::Unsent(pi.target().epoch, pi.sends, Held::Queued("add retries".into(), "add retries, as a plan".into(), true), "mini is offline.".into()));
-        assert_eq!((pi.queue[0].as_str(), pi.pending.as_ref(), pi.plan_next), ("add retries", None, true));
+        pi.take(Msg::Unsent(pi.target().epoch, pi.sends, Held::Queued("add retries".to_string().into(), "add retries, as a plan".into(), true), "mini is offline.".into()));
+        assert_eq!((pi.queue[0].words.as_str(), pi.pending.as_ref(), pi.plan_next), ("add retries", None, true));
         // a phone holds nothing here: it is told, and keeps its words
         let (tx, rx) = std::sync::mpsc::channel();
         let target = Arc::new(Mutex::new(Target { pane: "%none".into(), agent: "claude".into(), ..Default::default() }));
