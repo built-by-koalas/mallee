@@ -426,7 +426,18 @@ pub fn interrupt(p: &mux::Pane) -> Result<(), String> {
     p.current(&mux::all_panes())?;
     match p.stream.as_str() {
         s if !s.is_empty() => crate::headless::interrupt(std::path::Path::new(s), &format!("mallee-{}", now())),
-        _ => mux::keys(&p.id, &["Escape"]),
+        _ => {
+            let keys = crate::slash::stop_keys(&p.agent);
+            // ⌃C on one at rest is on its way to ending it
+            if keys == ["C-c"] && observe(p).0 != State::Working { return Err(format!("{} is not working", p.name)); }
+            mux::keys(&p.id, keys)?;
+            let since = std::time::Instant::now();
+            loop {
+                std::thread::sleep(Duration::from_millis(300));
+                if !crate::detail_of(&p.agent, &mux::capture(&p.id)).working { return Ok(()); }
+                if since.elapsed() >= crate::session::STOP_TIMEOUT { return Err(format!("{} was told to stop and works on: check its screen or try again", p.name)); }
+            }
+        }
     }
 }
 
@@ -1050,7 +1061,8 @@ fn screen_state(p: &mux::Pane, hook: &str, screen: &str, d: &crate::Detail) -> S
     let spinner = p.title.trim_start().starts_with(|c: char| ('\u{2800}'..='\u{28ff}').contains(&c));
     match State::hook(hook) {
         State::Idle if d.working || spinner => State::Working,
-        State::Waiting if crate::session::asks_no_more(&p.agent, screen) => State::Idle,
+        State::Waiting | State::Working if crate::session::stopped_short(&p.agent, screen) => State::Idle,
+        State::Waiting if crate::session::asks_but_works(&p.agent, screen) => State::Working,
         state => state,
     }
 }
@@ -1096,8 +1108,9 @@ fn inspect(p: &mux::Pane, question: bool) -> (State, Option<Question>) {
         return (if q.is_some() { State::Waiting } else { State::hook(&p.state) }, q);
     }
     let hook = State::hook(&p.state);
-    // claude's word that it asks can be old
-    if !question && hook != State::Idle && !(hook == State::Waiting && p.agent == "claude") { return (hook, None); }
+    // the word that it asks can be old, and that claude or codex works
+    let old = hook == State::Waiting || (hook == State::Working && matches!(p.agent.as_str(), "claude" | "codex"));
+    if !question && hook != State::Idle && !old { return (hook, None); }
     let screen = mux::capture(&p.id);
     if question && let Some(a) = asking(&p.id, &p.agent, &screen) {
         let custom = asks::own_key(&a, &p.agent).is_some();
@@ -1476,6 +1489,13 @@ mod tests {
         assert_eq!(state(&pane), State::Working);
         pane.state.clear();
         assert_eq!(screen_state(&pane, "", "⇧← to answer", &Default::default()), State::Waiting);
+        // allowed at its box, it works, and no hook says so
+        let works = "• Working (12s • esc to interrupt)\n───\n›";
+        assert_eq!(screen_state(&pane, "asks", works, &Default::default()), State::Working);
+        assert_eq!(screen_state(&pane, "asks", "›", &Default::default()), State::Waiting);
+        // stopped, and no hook says so
+        let stopped = "› run\n■ Conversation interrupted - tell the model what to do differently.\n›";
+        for hook in ["asks", "busy"] { assert_eq!(screen_state(&pane, hook, stopped, &Default::default()), State::Idle); }
         pane.title = "⠇ running".into();
         assert_eq!(screen_state(&pane, "", "", &Default::default()), State::Working);
     }

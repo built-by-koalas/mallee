@@ -463,7 +463,14 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
             s.say(words);
         }
         "interrupt" if s.withdraw_prompt() => return Ok(json!({"withdrawn": true})),
-        "interrupt" => s.interrupt(),
+        "interrupt" => {
+            s.interrupt();
+            // nothing was stopped: its reason is the answer, not a note beside a yes
+            if s.phone() && s.stopping.is_none() {
+                let why = std::mem::take(&mut s.note);
+                return Err(if why.is_empty() || why == "Interrupted" { "It has stopped already.".into() } else { why.into() });
+            }
+        }
         "mode" => s.take_mode(text("mode").ok_or("mode: no mode")?),
         "model" if s.koala_project.is_some() && s.home() && s.starting.is_none() && s.conv.is_none() => {
             s.model = text("model").ok_or("model: no model")?.into();

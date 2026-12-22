@@ -338,7 +338,7 @@ impl App {
         let session = &self.session;
         row.selected = true;
         row.unread = false;
-        row.glyph = Some(if session.state.asks.is_some() || session.state.sign_in || session.hook == "asks" {
+        row.glyph = Some(if session.state.asks.is_some() || session.state.sign_in || (session.hook == "asks" && !session.working()) {
             sub::State::Waiting
         } else if session.failed.is_some() || session.disconnected() || session.hook == "failed" {
             sub::State::Failed

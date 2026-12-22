@@ -233,7 +233,14 @@ impl ThreadView {
         let c = &mut self.compose;
         if live.state == State::Working {
             c.hold = Hold::No;
+            if let Some(s) = c.session.as_mut().filter(|s| s.stopping.is_some())
+                && s.stop_failed()
+            {
+                let note = std::mem::take(&mut s.note);
+                self.notice(note, cx);
+            }
         }
+        let c = &mut self.compose;
         let changed = match (&c.open, &live.open) {
             (Some(a), Some(b)) => !a.same_display(b),
             (None, None) => false,
