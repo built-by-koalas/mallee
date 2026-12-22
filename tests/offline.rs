@@ -95,8 +95,9 @@ nested*) gone ;;
 esac
 export HOME="{1}" XDG_CONFIG_HOME="{1}/.config" SHELL=/bin/sh
 cd "$HOME"
-# (its stdin kept open for it as 3: where sh is dash, one run behind has /dev/null for 0 already, and ends at once)
-case "$*" in *"mallee connect"*) exec 3<&0; sh -c "$*" <&3 & echo $! > "$D/stream"; wait; exit 255 ;; esac
+# (its stdin kept open for it as 3: where sh is dash, one run behind has /dev/null for 0 already, and ends at once.
+# exec: Ubuntu's dash stays in front of the command it runs, and a kill of it would leave the stream standing)
+case "$*" in *"mallee connect"*) exec 3<&0; sh -c "exec $*" <&3 & echo $! > "$D/stream"; wait; exit 255 ;; esac
 exec sh -c "$*"
 "#, dir.display(), lab.display()));
     std::fs::write(dir.join("net"), "up").unwrap();
