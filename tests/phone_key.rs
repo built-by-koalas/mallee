@@ -102,7 +102,7 @@ fn the_line_to_paste_locks_nobody_out() {
     let line = format!("{only}ssh-ed25519 {key} mallee-iphone");
     let (replace, others) = (swift(connect, "replace"), swift(connect, "others"));
     // single quotes hold in every login shell but for these
-    for text in [replace, others, &line] { assert!(!text.contains(['\'', '!', '\n']) && !text.contains("\\\\"), "{text}"); }
+    for text in [replace, others, line.as_str()] { assert!(!text.contains(['\'', '!', '\n']) && !text.contains("\\\\"), "{text}"); }
     let paste = format!("sh -c '{replace}' mallee '{line}' '{others}'");
 
     let theirs = [
@@ -155,7 +155,7 @@ fn the_line_to_paste_locks_nobody_out() {
     std::fs::write(link.path().join("keys"), &before).unwrap();
     symlink(link.path().join("keys"), link.path().join(".ssh/authorized_keys")).unwrap();
     let managed = home();
-    let by = [b"# Ansible managed by ops\n".as_slice(), &before].concat();
+    let by = [b"# Ansible managed by ops\n".as_slice(), before.as_slice()].concat();
     std::fs::write(managed.path().join(".ssh/authorized_keys"), &by).unwrap();
     for (home, was) in [(&link, &before), (&managed, &by)] {
         let out = run(home.path());
