@@ -262,9 +262,17 @@ pub(crate) fn moves_on(pane: &str, a: &Asks) { crate::mux::tag(pane, "moved_on",
 pub static IN_TERMINAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// As `moves_on`, for an answer to the question of this id: with it, and whether it was given in the terminal.
-pub(crate) fn answers(pane: &str, a: &Asks, id: &str) {
+pub(crate) fn answers(pane: &str, a: &Asks, id: &str) -> String {
     let from = if IN_TERMINAL.load(std::sync::atomic::Ordering::Relaxed) { "terminal" } else { "elsewhere" };
-    crate::mux::tag(pane, "moved_on", &format!("{} {from} {id}", mark(a)));
+    let mark = format!("{} {from} {id}", mark(a));
+    crate::mux::tag(pane, "moved_on", &mark);
+    mark
+}
+
+/// The answer that left `mine` was refused: what stood there `before` is so again, who was quicker, unless another came since.
+pub(crate) fn refused(pane: &str, mine: &str, before: &str) {
+    if crate::mux::tagged(pane, "moved_on") != mine { return; }
+    if before.is_empty() { crate::mux::untag(pane, "moved_on"); } else { crate::mux::tag(pane, "moved_on", before); }
 }
 
 /// The question that a mark's key answered, by its request, and where. None: that key was no answer.
@@ -389,7 +397,7 @@ impl<'a> Prompt<'a> {
 
     /// From here on nobody else answers it. Kept before the key goes, were this ended in between.
     fn goes(&self) {
-        match &self.asks.prompt { Some(id) => answers(self.pane, &self.asks, id), None => moves_on(self.pane, &self.asks) }
+        match &self.asks.prompt { Some(id) => { answers(self.pane, &self.asks, id); } None => moves_on(self.pane, &self.asks) }
         if !self.answers.replace(true) { crate::mux::tag(self.pane, "tried", &format!("{} {}", answered_at(self.pane, &self.agent, &self.asks), own_mark())); }
     }
 
@@ -1016,6 +1024,12 @@ fn the_look_after_an_answer_keeps_nobody_waiting(dir: &std::path::Path, asked: &
     drop(input);
     look(&second);
     assert_eq!((crate::mux::tagged(&agent.pane, "tried"), on()), (String::new(), right.clone()));
+    // an answer that was refused leaves the mark of the one before it, and never takes a later one's place
+    let mine = answers(&agent.pane, &a, "one");
+    refused(&agent.pane, &mine, &right);
+    assert_eq!(on(), right);
+    refused(&agent.pane, &mine, "");
+    assert_eq!(on(), right);
     // gone to another tab from here
     agent.put("mode", "next");
     agent.hook("four");

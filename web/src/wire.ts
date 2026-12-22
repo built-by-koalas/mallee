@@ -172,7 +172,7 @@ export interface OpenState {
   /** they were sent, and no sign of them has come */
   unconfirmed: boolean;
   asks?: Question;
-  /** the question answered last, by the `request` it had, told while nothing is asked: `terminal` in mallee's window there,
+  /** the question answered last, by the `request` it had, also while the next is asked: `terminal` in mallee's window there,
    *  `elsewhere` through mallee but not there (a phone, a command, this page or another). Missing where nobody knows: on the
    *  agent's own screen, taken back, or its agent ended. It can be of a question long gone: go by `request` */
   answered?: { request: string; where: "terminal" | "elsewhere" };

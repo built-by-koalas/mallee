@@ -1224,7 +1224,7 @@ mod tests {
         s.state.moved_on = format!("{} terminal one", asks::mark(&asked));
         assert_eq!(told(&s), json!({"request": "one", "where": "terminal"}));
         s.state.asks = Some(asked.clone());
-        assert!(told(&s).is_null(), "another is asked");
+        assert_eq!(told(&s)["request"], "one", "with the next one asked at once as well");
         s.state.asks = None;
         for nobody in [String::new(), asks::mark(&asked)] {
             s.state.moved_on = nobody;
