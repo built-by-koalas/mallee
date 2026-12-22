@@ -4,15 +4,15 @@ use crate::{drafts, files};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, path::{Path, PathBuf}, sync::Mutex};
+use std::{collections::HashMap, path::{Path, PathBuf}, sync::Mutex, time::{Duration, Instant}};
 
 /// A file for each thread, for this person alone.
 pub(super) struct Words {
     pub dir: PathBuf,
     /// this start of `mallee web`: what waited in one before doesn't go by itself
     pub run: String,
-    /// the names threads have now, by those they had. Held while a thread's words are written: none under one just gone
-    pub names: Mutex<HashMap<String, String>>,
+    /// the names threads have now, by those they had, and since when. Held while a thread's words are written: none under one just gone
+    pub names: Mutex<HashMap<String, (String, Instant)>>,
     /// the last number of each window's stream in each thread, for as long as this runs: what hung on its way can come
     /// after its window, and what goes to two threads in any order. A page of an earlier start hasn't this one's key
     pub counts: Mutex<HashMap<(String, String), u64>>,
@@ -85,13 +85,18 @@ struct Waiting {
     maybe: bool,
 }
 
-/// Not its conversation, which has no name at first.
+/// `conv` is empty while its conversation has no name yet.
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-struct To { pane: String, pid: u64, agent: String }
+struct To { pane: String, pid: u64, agent: String, conv: String }
 
 impl To {
     fn read(target: &Value) -> Option<Self> { serde_json::from_value(target.clone()).ok().filter(|to| *to != Self::default()) }
+
+    /// The shell and its pane outlast an agent started there by hand: the next one has another conversation.
+    fn is(&self, now: &Self) -> bool {
+        (&self.pane, self.pid, &self.agent) == (&now.pane, now.pid, &now.agent) && (self.conv.is_empty() || self.conv == now.conv)
+    }
 }
 
 const AN_EARLIER_START: &str = "This was written before Mallee was started again. Look before you send it.";
@@ -255,7 +260,7 @@ impl Words {
             let Some(w) = k.queue.first_mut().filter(|w| w.id == id && w.held.is_none()) else {
                 return changed("This message doesn't wait any more, or not as the first. Nothing was sent.");
             };
-            let why = if w.run != self.run { AN_EARLIER_START } else if To::read(target).as_ref() != Some(&w.to) { ANOTHER_AGENT } else { MAY_BE_THERE };
+            let why = if w.run != self.run { AN_EARLIER_START } else if !To::read(target).is_some_and(|now| w.to.is(&now)) { ANOTHER_AGENT } else { MAY_BE_THERE };
             w.held = Some(why.into());
             w.maybe = why == MAY_BE_THERE;
             remember(&mut k.past, key);
@@ -271,7 +276,8 @@ impl Words {
         let mut names = self.names.lock().unwrap();
         if from.exists() { self.join(&from, &to)?; }
         names.remove(now);
-        names.insert(was.into(), now.into());
+        // (told again by each window: it moved when the first one said so)
+        if names.get(was).is_none_or(|n| n.0 != now) { names.insert(was.into(), (now.into(), Instant::now())); }
         let mut counts = self.counts.lock().unwrap();
         for ((stream, _), n) in counts.extract_if(|(_, thread), _| thread == was).collect::<Vec<_>>() {
             let last = counts.entry((stream, now.into())).or_default();
@@ -280,10 +286,25 @@ impl Words {
         Ok(())
     }
 
-    /// A thread is listed under this name: it has no other. But one that goes by its pane never is another thread's later:
-    /// a window that is a moment behind lists it so when it has its own name already.
+    /// A thread is listed under this name: it has no other. One that goes by its pane can be of an agent started by hand in
+    /// the shell of the one before, or a window that is a moment behind lists it so when it has its own name already.
+    // ponytail: by time alone. An agent that got its name, an end and a successor within these 5 seconds leaves its words in
+    // the next one's box (what waits doesn't go there, see To); what a window further behind writes is apart until it hears of
+    // the new name. And of two in one shell that never got a name nothing tells the second from the first, not even To
     pub fn listed(&self, thread: &str) {
-        if !thread.rsplit('/').next().is_some_and(|name| name.starts_with("pane:")) { self.names.lock().unwrap().remove(thread); }
+        let mut names = self.names.lock().unwrap();
+        let behind = thread.rsplit('/').next().is_some_and(|name| name.starts_with("pane:")) && names.get(thread).is_some_and(|n| n.1.elapsed() < Duration::from_secs(5));
+        // (such a window asks for its keys under this name: what was sent is known here too, and never given back as unsent)
+        if !behind && names.contains_key(thread) && self.knows(&self.file(thread), &self.file(&named(&names, thread))).is_ok() { names.remove(thread); }
+    }
+
+    /// Every key that was used or given back in `other` is so in `file`.
+    fn knows(&self, file: &Path, other: &Path) -> Result<(), String> {
+        let _turn = files::turn(file)?;
+        let (old, mut new) = (read(other)?, read(file)?);
+        for key in old.past { remember(&mut new.past, &key); }
+        for key in old.never { remember(&mut new.never, &key); }
+        drafts::keep(file, &new).map_err(|e| e.to_string())
     }
 
     /// The name this thread has now.
@@ -360,9 +381,9 @@ impl Kept {
     fn no_draft(&mut self, text: &str) { if self.draft.trim() == text.trim() { self.draft.clear(); } }
 }
 
-fn named(names: &HashMap<String, String>, thread: &str) -> String {
+fn named(names: &HashMap<String, (String, Instant)>, thread: &str) -> String {
     let mut now = thread;
-    while let Some(next) = names.get(now) { now = next; }
+    while let Some((next, _)) = names.get(now) { now = next; }
     now.into()
 }
 
@@ -410,6 +431,12 @@ mod tests {
         assert!(take("first-one").is_ok());
         settle(json!({"result": {"through": 4}}));
         assert_eq!(queue(), json!([{"id": "second-one", "text": "Then the search"}]));
+        // another conversation in the same shell, or one that has no name yet: an agent started there by hand since
+        for conv in ["c2", ""] {
+            let next = To::read(&json!({"pane": "%1", "pid": 7, "agent": "claude", "conv": conv})).unwrap();
+            let (named, unnamed) = (To::read(&target).unwrap(), To { conv: String::new(), ..next.clone() });
+            assert!(!named.is(&next) && unnamed.is(&next) && unnamed.is(&named));
+        }
         // its agent ended and another runs there
         let another = json!({"pane": "%1", "pid": 8, "agent": "claude", "conv": "c1", "machine": "here"});
         assert_eq!(words().take("claude:c1", "second-one", &another, "send-it-one"), changed(ANOTHER_AGENT));
@@ -685,6 +712,21 @@ mod tests {
         ask(&mut page, "pane:7:%1", "say", "press-two", json!({"text": "Is it", "draft": "", "n": 8})).unwrap();
         page.thread = "claude:c4";
         assert_eq!((page.kept("draft"), page.kept("sent")[0]["key"].clone()), (json!(""), json!("press-two")));
+        // listed long after that, it is of another agent, started by hand in the same shell: that one's words are its own, and
+        // what waited for the one before doesn't go to it, though pane, shell and kind of agent are the same
+        let target = json!({"pane": "%1", "pid": 7, "agent": "claude"});
+        page.words.asked("queue", &json!({"thread": "claude:c4", "text": "Then the tests", "target": target}), "wait-one", "", ANY).unwrap().unwrap();
+        page.words.names.lock().unwrap().get_mut("pane:7:%1").unwrap().1 -= Duration::from_secs(5);
+        page.words.moved("pane:7:%1", "claude:c4").unwrap();
+        page.words.listed("pane:7:%1");
+        // (or of a window far behind: what it sent isn't said to be unsent, nor sent again)
+        assert_eq!(ask(&mut page, "pane:7:%1", "kept", "", json!({"mine": ["press-two"]})).unwrap().get("never"), None);
+        assert_eq!(ask(&mut page, "pane:7:%1", "say", "press-two", json!({"text": "Is it", "n": 8})), Ok(super::super::maybe()));
+        ask(&mut page, "pane:7:%1", "draft", "", json!({"text": "Another agent's", "n": 9})).unwrap();
+        assert_eq!(page.kept("draft"), "Another agent's");
+        assert!(page.words.take("pane:7:%1", "wait-one", &target, "send-it-one").is_err());
+        page.thread = "claude:c4";
+        assert_eq!(page.kept("draft"), "");
     }
 
     #[test]

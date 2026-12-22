@@ -124,6 +124,7 @@ struct Line {
     event: Option<String>,
     thread: Option<String>,
     was: Option<String>,
+    target: Option<Value>,
     asks: Option<Value>,
     threads: Option<Vec<Named>>,
 }
@@ -780,6 +781,8 @@ fn hear(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::
     let mut first = true;
     // the last words each thread's agent was started for, by the thread: one at a time, as the child takes no more
     let mut rests: HashMap<String, String> = HashMap::new();
+    // the last name a state gave up, and for which
+    let mut gave_up = None;
     loop {
         line.clear();
         if !matches!(out.read_line(&mut line), Ok(1..)) || !line.ends_with('\n') { return; }
@@ -802,7 +805,14 @@ fn hear(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::
         let moved = |was: &str, now: &str| { let _ = words.moved(was, now); };
         for t in head.threads.iter().flatten() { match &t.was { Some(was) => moved(was, &t.thread), None => words.listed(&t.thread) } }
         if head.event.as_deref() == Some("state") {
-            if let (Some(now), Some(was)) = (&head.thread, &head.was) { moved(was, now); }
+            if let (Some(now), Some(was)) = (&head.thread, &head.was) {
+                // a window says so for as long as it shows the thread, also when its agent has ended and the next one in that
+                // shell goes by the old name: heard once, it counts only while the agent is in that very pane
+                let there = head.target.as_ref().is_some_and(|t| *was == format!("pane:{}:{}", t["pid"], t["pane"].as_str().unwrap_or("")));
+                let pair = Some((was.clone(), now.clone()));
+                if there || gave_up != pair { moved(was, now); }
+                gave_up = pair;
+            }
             *stream.thread.lock().unwrap() = head.thread.clone();
             *stream.asks.lock().unwrap() = head.asks.unwrap_or_default();
         }
@@ -973,6 +983,48 @@ mod tests {
         let sent = |thread: &str| server.act(&Ask { stream: String::new(), method: "kept".into(), params: json!({"thread": thread}), key: None }, "")["result"]["sent"].clone();
         assert_eq!(sent("pane:7:%1"), json!([{"key": "start-one", "text": "Plan the shop", "seen": 0, "failed": "It asks something first."}]));
         for (thread, key) in [("claude:c2", "typed-one"), ("claude:c3", "at-rest-one")] { assert_eq!(sent(thread), json!([{"key": key, "text": "Plan the shop", "seen": 0}]), "nobody knows"); }
+        drop(stream);
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn a_window_that_still_shows_an_ended_thread_leaves_the_next_one_in_its_shell_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = server(dir.path());
+        let mut child = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        let stream = Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), tab: String::new(), away: Mutex::default(), out: OnceLock::new() };
+        let own = |method: &str, thread: &str, more: Value| {
+            let mut p = json!({"thread": thread});
+            p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            server.words.asked(method, &p, "wait-one", "", &|_| Ok(())).unwrap().unwrap()
+        };
+        let draft = |thread: &str| own("kept", thread, json!({}))["draft"].clone();
+        let target = |conv: &str| json!({"pane": "%1", "pid": 7, "agent": "claude", "conv": conv, "machine": "here"});
+        let state = |target: Value| json!({"event": "state", "thread": "claude:c1", "was": "pane:7:%1", "target": target});
+        // each line is heard before the next is given
+        let (mut to, from) = std::io::pipe().map(|(from, to)| (to, from)).unwrap();
+        let (send, told) = mpsc::sync_channel(20);
+        std::thread::scope(|s| {
+            s.spawn(|| hear(&stream, from, "a", &server.words, send));
+            let mut says = |line: Value| { writeln!(to, "{line}").unwrap(); told.recv_timeout(Duration::from_secs(5)).unwrap(); };
+            own("draft", "pane:7:%1", json!({"text": "Of the first"}));
+            says(json!({"host": "here"}));
+            says(state(target("c1")));
+            assert_eq!(draft("claude:c1"), "Of the first");
+            own("queue", "claude:c1", json!({"text": "Then the tests", "target": target("c1")}));
+            // it ends, and long after that another agent is started in its shell
+            server.words.names.lock().unwrap().get_mut("pane:7:%1").unwrap().1 -= Duration::from_secs(5);
+            server.words.listed("pane:7:%1");
+            own("draft", "pane:7:%1", json!({"text": "Of the second"}));
+            says(state(Value::Null));
+            assert!(server.words.names.lock().unwrap().is_empty());
+            assert_eq!((draft("pane:7:%1"), draft("claude:c1")), (json!("Of the second"), json!("Of the first")));
+            // while the first one is there it moves as before; and even then what waited for it goes to no other
+            says(state(target("c1")));
+            assert_eq!(server.words.now("pane:7:%1"), "claude:c1");
+            assert!(server.words.take("pane:7:%1", "wait-one", &target(""), "send-it-one").is_err());
+            drop(to);
+        });
         drop(stream);
         child.wait().unwrap();
     }
