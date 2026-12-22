@@ -12,6 +12,11 @@ const env = { PATH: process.env.PATH, HOME: home, XDG_CONFIG_HOME: join(home, 'c
   MALLEE_MUX_TMUX_SOCKET: socket, TERM: 'xterm-256color' };
 const run = (cmd, ...args) => execFileSync(cmd, args, { cwd: home, env, input: '', encoding: 'utf8', timeout: 5000 }).trim();
 const tmux = (...args) => run('tmux', '-S', socket, ...args);
+function end() {
+  try { tmux('kill-server'); } finally { rmSync(home, { recursive: true, force: true }); }
+}
+// a stopped run skips every finally
+for (const stop of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(stop, () => { try { end(); } finally { process.exit(1); } });
 async function until(check, message) {
   for (let i = 0; i < 100; i++) {
     if (check()) return;
@@ -71,5 +76,5 @@ try {
     console.log('PASS', agent, 'stable through redraw, fresh on identical re-ask');
   }
 } finally {
-  try { tmux('kill-server'); } finally { rmSync(home, { recursive: true, force: true }); }
+  end();
 }

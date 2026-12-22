@@ -352,9 +352,12 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
         // One place at a time; ⌘W leaves the one shown.
         s.open_notes(cx);
         assert!(s.in_notes && s.machines.is_none());
+        s.open_machines(At::New, cx);
+        s.open_designs(cx);
+        assert!(s.in_designs && s.machines.is_none());
         s.tree = Some(Worktree { path: format!("{root}.fix-login"), branch: "fix-login".into(), ..Default::default() });
         s.open_machines(At::New, cx);
-        assert!(!s.in_notes && s.machines.is_some());
+        assert!(!s.in_notes && !s.in_designs && s.machines.is_some());
         s.create_worktree(cx);
         let said = s.machines.as_ref().unwrap().new.as_ref().unwrap().said.clone();
         assert!(said.unwrap().unwrap_err().starts_with("Still reading"));

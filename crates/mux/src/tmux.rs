@@ -913,6 +913,11 @@ fn through_control(args: &[&str]) -> Option<Result<String, String>> {
     }
     let mut kept = ASKED.lock().unwrap_or_else(|e| e.into_inner());
     if kept.is_none() {
+        // no server: said as tmux would, without starting it to say so
+        let socket = socket();
+        if std::os::unix::net::UnixStream::connect(&socket).is_err_and(|e| matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused)) {
+            return Some(Err(format!("no server running on {socket}")));
+        }
         // a server already running (a client would start one), its sessions there to attach to
         spawned(&["has-session"]).ok()?;
         *kept = Some(Control::open()?);

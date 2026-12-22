@@ -1426,6 +1426,7 @@ impl Shell {
     pub(crate) fn open_notes(&mut self, cx: &mut Context<Self>) {
         let project = self.data.as_ref().and_then(|d| d.projects.get(self.project));
         let place = project.map_or_else(Place::yours, |p| Place { name: p.name().to_owned(), root: Some(p.root.clone().into()) });
+        self.leave_designs(cx);
         let view = self.notes.get_or_insert_with(|| cx.new(|cx| NotesView::new(place.clone(), None, cx)));
         (self.page, self.machines) = (None, None);
         let here = std::mem::replace(&mut self.in_notes, true);

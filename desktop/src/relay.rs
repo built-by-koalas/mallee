@@ -231,6 +231,7 @@ impl Shell {
             Page::SignIn(page)
         };
         self.leave_new_thread(cx);
+        self.leave_designs(cx);
         (self.in_notes, self.machines, self.page) = (false, None, Some(page));
         cx.notify();
     }
