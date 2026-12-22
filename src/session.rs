@@ -1352,10 +1352,13 @@ impl Session {
         }) {
             return self.note = "The active agent is ambiguous or changed. Select the live thread again.".into();
         }
+        let runs = !h.pane.is_empty() && mux::alive(&h.pane);
+        // said before the thread on screen is cleared for it
+        if !runs && let Err(e) = mux::folder(&h.cwd) { return self.note = e; }
         self.before.clear();
         self.clear_turns();
         self.live_from = None;
-        if !h.pane.is_empty() && mux::alive(&h.pane) {
+        if runs {
             self.agent = h.agent.clone();
             self.model = h.model.clone();
             self.skills = slash::skills(&self.agent, &self.root);
@@ -2879,13 +2882,19 @@ impl Session {
         }
     }
 
+    /// Whether the first message waits for the agent started as mallee opened.
+    pub fn warm_awaited(&self) -> bool {
+        let (Some(Warm::Starting(a, m, e)), Some(s)) = (&self.warm, &self.starting) else { return false };
+        (&s.agent, &s.model, &s.effort) == (a, m, e) && s.conv.is_none() && s.replaces.is_none()
+    }
+
     /// The agent started as mallee opened is ready: taken where the first message waits for it,
     /// kept for it on the home, and closed where something else was started meanwhile.
     pub fn warmed(&mut self, result: Result<String, String>) {
+        let waited = self.warm_awaited();
         let Some(Warm::Starting(a, m, e)) = self.warm.take() else {
             return if let Ok(pane) = result { mux::close(&pane) };
         };
-        let waited = self.starting.as_ref().is_some_and(|s| (&s.agent, &s.model, &s.effort) == (&a, &m, &e) && s.conv.is_none() && s.replaces.is_none());
         match result {
             // found by mallee's own look at its session meanwhile: it is the one in hand already
             Ok(pane) if pane == self.pane() => {}
