@@ -569,6 +569,13 @@ pub fn tagged(pane: &str, k: &str) -> String {
     under().labelled(pane, &key(k))
 }
 
+/// The conversation its agent is in, as its terminal's labels say, "" while they do not. An opencode's hooks alone say it:
+/// one remembered from before may be another by now.
+pub fn in_conversation(pane: &str, agent: &str) -> String {
+    let said = tagged(pane, "session");
+    if said.is_empty() { last_conv(pane, agent) } else { said }
+}
+
 /// Whether an agent's conversation is only the one its window says (`session`, by mallee's plugin in opencode). The
 /// one mallee last saw there (`conv`) says nothing of it, for /new leaves that; where none is said, none is known.
 pub(crate) fn says_itself(agent: &str) -> bool { agent == "opencode" }

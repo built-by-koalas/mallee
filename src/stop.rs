@@ -150,14 +150,9 @@ impl App {
 
     /// The draft and the queue saved with their thread, before the thread ends; or why it can't end yet.
     pub(super) fn keep_draft(&mut self) -> Result<(), String> {
-        let s = &self.session;
-        if !self.queued.is_empty() || s.pending.is_some() || s.first.is_some() || s.starting.is_some() {
-            return Err("a message is on its way. Let it go first".into());
-        }
-        if !self.keep_queue() { return Err("its queue is not saved".into()); }
-        self.keep_answer()?;
-        if self.input.text.trim_start().starts_with('/') { return Err("finish or clear the command first".into()); }
-        self.save_draft().map_err(|e| format!("the draft is not saved: {e}"))
+        // the next Mallee here says them, not koala's, which opens now
+        if !self.queued.is_empty() { return Err("a message for another agent waits. Send it or take it back first".into()); }
+        self.keep_yours()
     }
 }
 

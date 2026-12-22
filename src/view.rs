@@ -5171,7 +5171,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
                 }
             }
             if let Some(q) = app.queued.iter().find(|q| q.target == r.target) {
-                body.push(Line::styled(cut(&format!("next: {}", q.words), inner), dim()));
+                body.push(Line::styled(cut(&format!("{}: {}", if q.telling == crate::Telling::Look { "yours to send again or not" } else { "next" }, q.words), inner), dim()));
             }
             if !app.layout.questions.preview() && app.auto.contains(&r.target) {
                 body.push(Line::styled("answered yes without you  (/auto stops it)", dim()));

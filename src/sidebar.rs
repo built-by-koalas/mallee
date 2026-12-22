@@ -525,7 +525,7 @@ fn checkout(w: &places::Worktree, branches: bool) -> &str {
 }
 
 impl App {
-    fn sidebar_root(&self) -> String {
+    pub(super) fn sidebar_root(&self) -> String {
         self.world.as_ref().and_then(|m| m.worktrees.iter().find(|w| w.main))
             .map(|w| w.path.clone()).unwrap_or_else(|| self.checkout().to_string_lossy().into_owned())
     }
