@@ -834,7 +834,10 @@ fn say_to_locked(owner: &Pane, text: &str) -> Result<(), String> {
     };
     if asked.1 { ready()?; std::thread::sleep(undrawn(&asked.0)); }
     // after that wait: a person can have begun to type there meanwhile
-    tmux::check_draft(pane, agent)?;
+    while let Err(e) = tmux::check_draft(pane, agent) {
+        if !crate::acts::just_sent(pane) { return Err(e); }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     crate::sub::at_prompt(owner)?;
     // a terminal that takes whole lines echoes them, and has no editor to look in
     let lines = !matches!(tmux::line_input(pane), Ok(false));
@@ -1115,6 +1118,33 @@ mod tests {
             let _ = tmux::run(&["kill-server"]);
             assert_eq!(said, [(true, Err(crate::acts::HELD.to_string())), (true, Err(crate::acts::JUST.to_string()))]);
             assert_eq!(typed, "");
+        });
+    }
+
+    #[test]
+    fn a_message_not_drawn_away_yet_is_no_draft_of_a_person() {
+        apart("a_message_not_drawn_away_yet_is_no_draft_of_a_person", || {
+            let rule = "─".repeat(40);
+            let there = resting("own", "from the browser");
+            tag(&there.id, "acted", &anothers_message());
+            let id = there.id.clone();
+            let sends = std::thread::spawn(move || say(&id, "claude", "WORDS"));
+            std::thread::sleep(std::time::Duration::from_millis(700));
+            let waits = !sends.is_finished() && typed("own").is_empty();
+            // it draws them away
+            let tty = tmux::run(&["display-message", "-p", "-t", &there.id, "#{pane_tty}"]).unwrap();
+            std::fs::write(tty.trim(), format!("\x1b[2J\x1b[H⏺ Done.\r\n{rule}\r\n❯ \r\n{rule}\r\n  ⏸ manual mode on\r\n")).unwrap();
+            for _ in 0..100 {
+                if typed("own").contains("WORDS") { break; }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            let went = typed("own").contains("WORDS");
+            // a person's own words there, with nothing sent just now
+            let other = resting("other", "half a thought");
+            let kept = (say(&other.id, "claude", "WORDS").is_err(), typed("other"));
+            let _ = tmux::run(&["kill-server"]);
+            assert!(waits && went, "{waits} {went}");
+            assert_eq!(kept, (true, String::new()));
         });
     }
 
