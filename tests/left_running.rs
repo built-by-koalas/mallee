@@ -15,7 +15,8 @@ const CLAUDE: &str = r#"#!/bin/sh
 case " $* " in *" -p "*) exit;; esac
 printf '? for shortcuts\n❯ '
 read said
-id=a1b2c3d4-0000-4000-8000-000000000001 at=$(date -u +%Y-%m-%dT%H:%M:%SZ) here=$(pwd)
+id=a1b2c3d4-0000-4000-8000-000000000001; case $said in second*) id=a1b2c3d4-0000-4000-8000-000000000002;; esac
+at=$(date -u +%Y-%m-%dT%H:%M:%SZ) here=$(pwd)
 to="$HOME/.claude/projects/$(pwd | sed 's/[^a-zA-Z0-9]/-/g')"
 mkdir -p "$HOME/.claude/sessions" "$to"
 printf '{"pid":%s,"sessionId":"%s","cwd":"%s"}' $$ $id "$here" > "$HOME/.claude/sessions/$$.json"
@@ -30,9 +31,11 @@ printf '{"type":"assistant","sessionId":"%s","cwd":"%s","timestamp":"%s","messag
 printf '\033[2J\033[H? for shortcuts\n❯ '
 while read more; do
 printf '{"type":"user","sessionId":"%s","cwd":"%s","timestamp":"%s","message":{"role":"user","content":"%s"}}\n' $id "$here" $(date -u +%Y-%m-%dT%H:%M:%SZ) "$more" >> "$to/$id.jsonl"
+case $more in hooked*) tmux set -p -t $TMUX_PANE @mallee_state busy;; esac
 printf '\033[2J\033[H✻ Working… (esc to interrupt)\n'
 sleep 14
 printf '{"type":"assistant","sessionId":"%s","cwd":"%s","timestamp":"%s","message":{"role":"assistant","model":"claude-opus-5-6","stop_reason":"end_turn","content":[{"type":"text","text":"The long turn is done."}]}}\n' $id "$here" $(date -u +%Y-%m-%dT%H:%M:%SZ) >> "$to/$id.jsonl"
+case $more in hooked*) tmux set -p -t $TMUX_PANE @mallee_state done;; esac
 printf '\033[2J\033[H? for shortcuts\n❯ '
 done
 "#;
@@ -189,6 +192,797 @@ fn a_host_with_nothing_to_lose_ends_and_its_agent_and_draft_stay() {
     lab.sees("All done here.");
     until("its socket taken away", || (!host.exists()).then_some(()));
     lab.sees("half a thought");
+}
+
+/// A thread with a file and a shell open, the file in front, and a command said in the shell.
+fn with_tabs(lab: &Lab) -> String {
+    std::fs::write(lab.root.join("shop/peas.txt"), "sow them in rows\n").unwrap();
+    lab.open("claude --here --say 'fix it'");
+    lab.sees("All done here.");
+    lab.settles("");
+    lab.keys(&["C-q", "C"]);
+    let agents = lab.root.join("agents");
+    let shell = until("a shell", || lab.tmux(&agents, &["list-panes", "-a", "-F", "#{session_name}"]).lines().find(|s| s.starts_with("mallee-shell-")).map(String::from));
+    lab.tmux(&agents, &["send-keys", "-t", &shell, "echo said-$((40+2))", "Enter"]);
+    lab.sees("said-42");
+    lab.keys(&["C-\\"]); // out of its own screen
+    lab.sees("fix it · claude");
+    lab.settles("");
+    lab.keys(&["C-q", "g"]);
+    lab.sees("sow them in rows");
+    lab.keys(&["Enter"]);
+    lab.settles("");
+    shell
+}
+
+#[test]
+fn claude_opens_its_last_thread_with_its_tabs_after_a_kill() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    let shell = with_tabs(&lab);
+    let agents = lab.agents();
+    for h in lab.hosts() { lab.tmux(&h, &["kill-server"]); }
+    lab.close();
+    lab.open("claude");
+    // the file in front, the shell as it was left behind
+    lab.sees("sow them in rows");
+    lab.sees("shell");
+    lab.keys(&["C-q", "p"]);
+    lab.settles("");
+    if !lab.screen().contains("said-42") { lab.keys(&["C-q", "p"]); }
+    lab.sees("said-42");
+    lab.keys(&["C-q", "p"]);
+    assert_eq!(lab.agents(), agents, "another agent was started");
+    let shells = lab.tmux(&lab.root.join("agents"), &["list-sessions", "-F", "#{session_name}"]);
+    assert_eq!(shells.lines().filter(|s| s.starts_with("mallee-shell-")).collect::<Vec<_>>(), [shell]);
+}
+
+#[test]
+fn claude_opens_its_last_thread_with_its_tabs_after_the_computer_restarts() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    with_tabs(&lab);
+    for h in lab.hosts().iter().chain([&lab.root.join("agents")]) { lab.tmux(h, &["kill-server"]); }
+    lab.close();
+    lab.open("claude");
+    lab.sees("sow them in rows");
+    // a new shell in the old one's tab
+    lab.keys(&["C-q", "p"]);
+    lab.sees("shell · /");
+    assert!(!lab.screen().contains("said-42"));
+}
+
+#[test]
+fn a_shell_open_as_its_terminal_was_closed_goes_on_in_the_next_mallee() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    let shell = with_tabs(&lab);
+    let host = lab.hosts().remove(0);
+    lab.close();
+    lab.open(TAKE_UP);
+    lab.sees("sow them in rows");
+    lab.ends(&host);
+    let shells = lab.tmux(&lab.root.join("agents"), &["list-sessions", "-F", "#{session_name}"]);
+    assert_eq!(shells.lines().filter(|s| s.starts_with("mallee-shell-")).collect::<Vec<_>>(), [shell]);
+}
+
+/// tmux keeps the pane of an agent that ended (3.8 without its process id): it gets no row beside the one that
+/// went on with its conversation, however often that happens.
+#[test]
+fn a_thread_whose_agent_ended_has_one_row_when_it_goes_on() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    lab.open("claude --here --say 'fix it'");
+    lab.sees("All done here.");
+    let agents = lab.root.join("agents");
+    // every agent's row, by its mark
+    let rows = || lab.screen().lines().skip(1).filter_map(|l| Some(l.split_once('│')?.0.trim().to_string())).filter(|l| l.contains('✳')).collect::<Vec<_>>();
+    let named = || until("its name", || { let r = rows(); LAST.set(format!("{r:?}")); r.iter().any(|r| r.ends_with("fix it")).then_some(()) });
+    for (n, words) in ["the corn", "the peas"].iter().enumerate() {
+        let was = lab.agents();
+        assert_eq!(was.len(), 1);
+        assert!(Command::new("kill").arg(was[0].split(' ').nth(1).unwrap()).status().unwrap().success());
+        lab.sees("claude ended");
+        named();
+        assert_eq!(rows().len(), 1, "{:?}", rows());
+        lab.keys(&[words, "Enter"]);
+        until("another agent", || { LAST.set(lab.screen()); (lab.agents().len() == 1 && lab.agents() != was).then_some(()) });
+        lab.sees("All done here.");
+        // the sidebar is read anew every few seconds
+        std::thread::sleep(Duration::from_secs(6));
+        let ended = lab.tmux(&agents, &["list-panes", "-a", "-F", "#{@mallee_agent} #{pane_dead}"]).lines().filter(|l| *l == "claude 1").count();
+        assert_eq!((ended, rows().len()), (n + 1, 1), "{:?}", rows());
+    }
+}
+
+const TAKE_UP: &str = "claude --here --thread a1b2c3d4-0000-4000-8000-000000000001";
+
+#[test]
+fn a_thread_whose_terminal_was_closed_comes_to_the_next_mallee_at_once() {
+    // long before its host would end by itself
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    let host = lab.open("claude --here --say 'fix it'");
+    lab.sees("All done here.");
+    let agents = lab.agents();
+    lab.keys(&["half a thought"]);
+    lab.sees("half a thought");
+    lab.close();
+    lab.open(TAKE_UP);
+    lab.sees("All done here.");
+    lab.ends(&host);
+    assert_eq!(lab.agents(), agents, "another agent was started, or its own ended");
+    lab.sees("half a thought");
+    lab.keys(&["C-u", "a long one", "Enter"]);
+    until("the message", || lab.thread().contains("a long one").then_some(()));
+}
+
+#[test]
+fn what_waits_in_a_thread_comes_with_it_and_goes_once() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    let host = lab.open("claude --here --say 'fix it'");
+    lab.sees("All done here.");
+    lab.settles("");
+    lab.keys(&["hooked and long", "Enter"]);
+    until("the turn", || lab.thread().contains("hooked and long").then_some(()));
+    lab.keys(&["then the peas", "M-Enter"]);
+    lab.sees("alt ↑");
+    lab.close();
+    lab.open(TAKE_UP);
+    lab.ends(&host);
+    lab.sees("then the peas");
+    assert!(!lab.thread().contains("then the peas"), "sent before the turn was over");
+    until("its turn", || { LAST.set(lab.screen()); lab.thread().contains("then the peas").then_some(()) });
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(lab.thread().matches("\"content\":\"then the peas\"").count(), 1);
+}
+
+#[test]
+fn a_comment_half_written_in_a_review_comes_with_its_thread() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    std::fs::write(lab.root.join("shop/new.txt"), "a\nb\n").unwrap();
+    let host = lab.open("claude --here --say 'fix it'");
+    lab.sees("All done here.");
+    lab.settles("");
+    for k in [&["C-r"][..], &["Enter"], &["c"], &["half a comment"]] { let was = lab.screen(); lab.keys(k); lab.settles(&was); }
+    lab.sees("half a comment");
+    lab.close();
+    lab.open(TAKE_UP);
+    lab.ends(&host);
+    // the review is the tab in front, as it was
+    lab.sees("new.txt · diff");
+    lab.settles("");
+    lab.sees("Unsent comment on new.txt:1");
+    lab.keys(&["Enter", "c"]);
+    lab.sees("half a comment");
+}
+
+/// What a sub came to is not the old mallee's to keep: the next one finds it, and tells it once.
+#[test]
+fn a_subs_reply_not_yet_told_is_told_once_by_the_next_mallee() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    let host = lab.open("claude --here --say 'fix it'");
+    lab.sees("All done here.");
+    lab.settles("");
+    let agents = lab.root.join("agents");
+    let main = lab.tmux(&agents, &["list-panes", "-a", "-f", "#{==:#{@mallee_agent},claude}", "-F", "#{socket_path},#{pid},0 #{pane_id}"]);
+    let (tmux, pane) = main.trim().split_once(' ').unwrap();
+    lab.keys(&["hooked and long", "Enter"]);
+    until("the turn", || lab.thread().contains("hooked and long").then_some(()));
+    let sub = lab.run("env", &[&format!("TMUX={tmux}"), &format!("TMUX_PANE={pane}"), env!("CARGO_BIN_EXE_mallee"), "sub", "start", "claude", "--name", "weeds", "second bed"]);
+    assert!(sub.status.success(), "{}", String::from_utf8_lossy(&sub.stderr));
+    lab.sees("weeds");
+    // it has replied, its reply seen, the main agent still at work
+    std::thread::sleep(Duration::from_secs(6));
+    assert!(!lab.thread().contains("what your subs came to"), "told before the turn was over");
+    lab.close();
+    lab.open(TAKE_UP);
+    lab.ends(&host);
+    until("the reply told", || { LAST.set(lab.screen()); lab.thread().contains("what your subs came to").then_some(()) });
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(lab.thread().matches("what your subs came to").count(), 1);
+}
+
+fn real_tmux() -> String {
+    let real = Command::new("sh").args(["-c", "command -v tmux"]).output().unwrap();
+    String::from_utf8(real.stdout).unwrap().trim().to_string()
+}
+
+/// The terminal comes back to the old mallee's host at one step of the hand-over: its tmux, asked for that step,
+/// opens the terminal first (`before`) or right after. The old one never ends in front of it.
+fn come_back(step: &str, before: bool, grace: u64) -> (Lab, PathBuf, Vec<String>) {
+    let mut lab = Lab::new();
+    lab.grace = grace;
+    let host = lab.open("claude --here --say 'fix it'");
+    lab.sees("All done here.");
+    let agents = lab.agents();
+    lab.keys(&["half a thought"]);
+    lab.sees("half a thought");
+    lab.close();
+    back_at(&lab, &host, step, before);
+    (lab, host, agents)
+}
+
+/// The host's next terminal comes as tmux is asked for `step`.
+fn back_at(lab: &Lab, host: &Path, step: &str, before: bool) {
+    until("no terminal", || lab.tmux(host, &["list-clients"]).is_empty().then_some(()));
+    let (real, root, on) = (real_tmux(), lab.root.display(), host.display());
+    let come = format!("rm {root}/step; {real} -S {root}/back -f /dev/null new-session -d -x 120 -y 34 \"env -u TMUX -u TMUX_PANE {real} -S {on} attach || sleep 60\"; i=0; while [ $i -lt 20 ] && [ -z \"$({real} -S {on} list-clients 2>/dev/null)\" ]; do i=$((i+1)); sleep .1; done");
+    let (first, then) = if before { (come.as_str(), "") } else { ("", come.as_str()) };
+    // (the pane that asked may be gone by then: its signal is not this script's)
+    lab.program("tmux", &format!("#!/bin/sh\ncase \"$*\" in *{step}*) if [ -e {root}/step ]; then trap '' HUP; {first}\n{real} \"$@\"; s=$?; {then}\nexit $s; fi;; esac\nexec {real} \"$@\"\n"));
+    std::fs::write(lab.root.join("step"), "").unwrap();
+}
+
+fn stays_in_front(step: &str, before: bool) {
+    let (lab, host, agents) = come_back(step, before, 600);
+    lab.open(TAKE_UP);
+    lab.sees("This thread is open in another terminal window");
+    let back = lab.root.join("back");
+    // it goes on where it was, the new one with nothing to write in
+    lab.tmux(&back, &["send-keys", " goes on"]);
+    until("the old one in hand", || lab.tmux(&back, &["capture-pane", "-p"]).contains("half a thought goes on").then_some(()));
+    assert!(!lab.root.join("step").exists() && !lab.tmux(&host, &["list-clients"]).is_empty());
+    assert!(!lab.screen().contains("All done here."), "{}", lab.screen());
+    assert_eq!(lab.agents(), agents);
+    lab.tmux(&back, &["kill-server"]);
+}
+
+#[test]
+fn a_terminal_back_before_the_old_mallee_looks_keeps_it() { stays_in_front("list-clients", true); }
+
+#[test]
+fn a_terminal_back_after_the_old_mallee_looked_keeps_it() { stays_in_front("list-clients", false); }
+
+#[test]
+fn a_terminal_back_as_the_old_mallee_ends_keeps_it() { stays_in_front("if-shell*session_attached", true); }
+
+#[test]
+fn a_terminal_back_too_late_finds_no_mallee_and_the_thread_is_in_the_next() {
+    let (lab, host, agents) = come_back("if-shell*session_attached", false, 600);
+    lab.open(TAKE_UP);
+    lab.sees("half a thought");
+    lab.ends(&host);
+    assert_eq!(lab.agents(), agents);
+    lab.tmux(&lab.root.join("back"), &["kill-server"]);
+}
+
+/// The same for a mallee that ends by itself, asked by no other.
+#[test]
+fn a_terminal_back_as_a_mallee_ends_by_itself_keeps_it() {
+    let steps = ["list-clients", "if-shell*session_attached"];
+    std::thread::scope(|s| for (step, before) in [(steps[0], true), (steps[0], false), (steps[1], true)] {
+        s.spawn(move || {
+            let (lab, host, _) = come_back(step, before, GRACE);
+            until("the terminal back", || (!lab.root.join("step").exists()).then_some(()));
+            lab.stays(&host);
+            let back = lab.root.join("back");
+            lab.tmux(&back, &["send-keys", " goes on"]);
+            until("it goes on", || lab.tmux(&back, &["capture-pane", "-p"]).contains("half a thought goes on").then_some(()));
+            lab.tmux(&back, &["kill-server"]);
+            lab.ends(&host);
+        });
+    });
+}
+
+/// Its name is about to be told as another asks: detached, the words not yet said.
+#[test]
+fn a_mallee_whose_name_is_about_to_be_told_stays() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    let host = lab.open("claude --here --say 'fix it'");
+    lab.sees("All done here.");
+    let real = real_tmux();
+    lab.program("tmux", &format!("#!/bin/sh\ncase \"$*\" in *'set -g @mallee_resume 1'*) touch {0}/telling; while [ ! -e {0}/tell ]; do sleep .1; done;; esac\nexec {real} \"$@\"\n", lab.root.display()));
+    lab.tmux(&host, &["detach-client"]);
+    until("the name about to be told", || lab.root.join("telling").exists().then_some(()));
+    assert!(!lab.screen().contains("Resume with"), "said before it was marked");
+    let other = lab.root.join("one");
+    lab.tmux(&other, &["new-session", "-d", "-x", "120", "-y", "34", &format!("env -u TMUX -u TMUX_PANE {} {TAKE_UP}; sleep 60", env!("CARGO_BIN_EXE_mallee"))]);
+    until("no thread for the other", || lab.tmux(&other, &["capture-pane", "-p"]).contains("try again in a moment").then_some(()));
+    std::fs::write(lab.root.join("tell"), "").unwrap();
+    lab.sees("Resume with tmux -L mallee-ui-");
+    assert!(!lab.tmux(&host, &["list-panes", "-a"]).is_empty(), "it ended as its name was told");
+    for t in [&other, &host] { lab.tmux(t, &["kill-server"]); }
+}
+
+/// Told a pane that is another's, it closes neither that one nor its own.
+#[test]
+fn a_mallee_told_a_wrong_pane_closes_none() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    let host = lab.open("--here");
+    lab.sees("shop");
+    let first = lab.tmux(&host, &["list-panes", "-a", "-F", "#{pane_id}"]).trim().to_string();
+    lab.tmux(&host, &["new-window", &format!("exec env TMUX_PANE={first} {} claude --here --say 'fix it'", env!("CARGO_BIN_EXE_mallee"))]);
+    lab.sees("All done here.");
+    lab.close();
+    lab.open(TAKE_UP);
+    lab.sees("try again in a moment");
+    assert_eq!(lab.tmux(&host, &["list-panes", "-a"]).lines().count(), 2, "one was closed");
+    lab.tmux(&host, &["kill-server"]);
+}
+
+#[test]
+fn a_mallee_whose_hosts_socket_was_taken_away_still_ends() {
+    let lab = Lab::new();
+    let host = lab.open("--here");
+    lab.sees("shop");
+    let pid = lab.tmux(&host, &["list-panes", "-a", "-F", "#{pane_pid}"]).trim().to_string();
+    lab.close();
+    std::fs::remove_dir_all(host.parent().unwrap()).unwrap();
+    until("its end", || (!Command::new("kill").args(["-0", &pid]).stderr(Stdio::null()).status().unwrap().success()).then_some(()));
+}
+
+/// A terminal comes back at a moment of its own while a mallee ends, by itself or for another. However often:
+/// either it finds no mallee, or it keeps the one it finds. MALLEE_ROUNDS each, MALLEE_AT_ONCE side by side:
+/// `cargo test --test left_running -- --ignored --nocapture a_terminal_back_at_any_moment`.
+fn at_any_moment(for_another: bool) {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    let from = |name: &str, or: usize| std::env::var(name).ok().and_then(|n| n.parse().ok()).unwrap_or(or);
+    let (rounds, at_once) = (from("MALLEE_ROUNDS", 2000), from("MALLEE_AT_ONCE", 16));
+    let (next, kept, late) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0));
+    std::thread::scope(|s| for _ in 0..at_once {
+        s.spawn(|| while next.fetch_add(1, Relaxed) < rounds {
+            let mut lab = Lab::new();
+            lab.grace = if for_another { 600 } else { 1 };
+            let host = lab.open("claude --here --say 'fix it'");
+            lab.sees("All done here.");
+            lab.close();
+            if for_another { lab.open(TAKE_UP); }
+            // it goes 0 to 2 s after it is asked for, or .5 to 3 s after its terminal
+            let chance = std::collections::hash_map::RandomState::new();
+            let chance = std::hash::Hasher::finish(&std::hash::BuildHasher::build_hasher(&chance)) % 3000;
+            std::thread::sleep(Duration::from_millis(chance));
+            let back = lab.root.join("back");
+            lab.tmux(&back, &["new-session", "-d", "-x", "120", "-y", "34", &format!("env -u TMUX -u TMUX_PANE tmux -S {} attach; echo left; sleep 60", host.display())]);
+            std::thread::sleep(Duration::from_millis(4000));
+            let screen = lab.tmux(&back, &["capture-pane", "-p"]);
+            // a client that was on the host says how it lost it; one that came too late, that there is none
+            assert!(!["[exited]", "[server exited", "[lost", "[detached"].iter().any(|w| screen.contains(w)), "closed on a terminal:\n{screen}");
+            if screen.contains("left") { late.fetch_add(1, Relaxed); } else {
+                assert!(!lab.tmux(&host, &["list-clients"]).is_empty(), "{screen}");
+                kept.fetch_add(1, Relaxed);
+            }
+            lab.tmux(&back, &["kill-server"]);
+        });
+    });
+    let (kept, late) = (kept.into_inner(), late.into_inner());
+    println!("{rounds} rounds: {kept} came in time and kept it, {late} came too late, none was closed on");
+    assert_eq!(kept + late, rounds);
+    assert!(kept * 10 > rounds && late * 10 > rounds, "too few on one side of the moment");
+}
+
+#[test]
+#[ignore = "thousands of rounds, minutes long"]
+fn a_terminal_back_at_any_moment_of_a_hand_over() { at_any_moment(true); }
+
+#[test]
+#[ignore = "thousands of rounds, minutes long"]
+fn a_terminal_back_at_any_moment_of_an_end() { at_any_moment(false); }
+
+#[test]
+fn a_mallee_someone_was_told_to_come_back_to_is_not_ended_for_another() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    let host = lab.open("claude --here --say 'fix it'");
+    lab.sees("All done here.");
+    lab.tmux(&host, &["detach-client"]);
+    lab.sees("Resume with tmux -L mallee-ui-");
+    until("the host marked", || (!lab.tmux(&host, &["show", "-gqv", "@mallee_resume"]).is_empty()).then_some(()));
+    lab.open(TAKE_UP);
+    lab.sees("attach · this thread waits there");
+    assert!(!lab.tmux(&host, &["list-panes", "-a"]).is_empty());
+    lab.tmux(&host, &["kill-server"]);
+}
+
+/// A click on a thread's row.
+fn pick(lab: &Lab, thread: &str) {
+    let row = 1 + until("its row", || lab.screen().lines().position(|l| l.contains(thread)));
+    for end in ["M", "m"] { lab.keys(&["-l", &format!("\x1b[<0;12;{row}{end}")]); }
+}
+
+/// A mallee with "fix it" left (after `first` there) for "second bed", now in hand: its host.
+fn two_threads(lab: &Lab, first: impl FnOnce()) -> PathBuf {
+    lab.open("claude --here --say 'second bed'");
+    lab.sees("All done here.");
+    lab.settles("");
+    lab.keys(&["/quit", "Enter"]);
+    until("no mallee", || lab.hosts().is_empty().then_some(()));
+    let host = lab.open("claude --here --new --say 'fix it'");
+    lab.sees("All done here.");
+    until("both agents", || (lab.agents().len() == 2).then_some(()));
+    lab.settles("");
+    first();
+    pick(lab, "second bed");
+    lab.sees("second bed · claude");
+    lab.settles("");
+    host
+}
+
+/// Which mallee follows each agent.
+fn owners(lab: &Lab) -> String {
+    lab.tmux(&lab.root.join("agents"), &["list-panes", "-a", "-f", "#{==:#{@mallee_agent},claude}", "-F", "#{@mallee_follower}"])
+}
+
+#[test]
+fn asked_for_a_thread_it_left_a_mallee_gives_up_only_that_one() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    let host = two_threads(&lab, || {});
+    lab.keys(&["words of the second"]);
+    lab.sees("words of the second");
+    let agents = lab.agents();
+    let owners = || owners(&lab);
+    let old = owners().lines().next().unwrap().to_string();
+    assert_eq!(owners().matches(&old).count(), 2, "{}", owners());
+    lab.close();
+    lab.open(TAKE_UP);
+    lab.sees("All done here.");
+    until("one each", || (owners().matches(&old).count() == 1).then_some(()));
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(lab.tmux(&host, &["capture-pane", "-p"]).contains("words of the second"), "it ended, or lost its thread");
+    assert_eq!(lab.agents(), agents);
+    lab.tmux(&host, &["kill-server"]);
+}
+
+/// Its shell can't go to the next mallee while this one runs, and no tab here would show it.
+#[test]
+fn a_thread_left_with_a_shell_running_is_not_given_up() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    let host = two_threads(&lab, || {
+        lab.keys(&["C-q", "C"]);
+        lab.sees("shell · /");
+        lab.keys(&["echo said-$((40+2))", "Enter"]);
+        lab.sees("said-42");
+        lab.keys(&["C-\\"]);
+        lab.settles("");
+    });
+    let was = owners(&lab);
+    lab.close();
+    lab.open(TAKE_UP);
+    lab.sees("attach · a shell of that thread runs there");
+    assert_eq!(owners(&lab), was);
+    lab.tmux(&host, &["kill-server"]);
+}
+
+#[test]
+fn a_thread_left_is_not_given_up_once_a_terminal_is_back() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    let host = two_threads(&lab, || {});
+    let was = owners(&lab);
+    lab.close();
+    // right after the look that found none
+    back_at(&lab, &host, "list-clients", false);
+    lab.open(TAKE_UP);
+    lab.sees("This thread is open in another terminal window");
+    assert!(!lab.root.join("step").exists());
+    assert_eq!(owners(&lab), was);
+    for s in [&lab.root.join("back"), &host] { lab.tmux(s, &["kill-server"]); }
+}
+
+#[test]
+fn words_typed_while_another_thread_is_asked_for_stay_where_they_were_typed() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    let host = lab.open("claude --here --say 'second bed'");
+    lab.sees("All done here.");
+    lab.close();
+    lab.open("claude --here --new --say 'fix it'");
+    lab.sees("All done here.");
+    lab.settles("");
+    pick(&lab, "second bed");
+    lab.keys(&["half a line"]);
+    lab.sees("That thread is free now, open it again");
+    lab.ends(&host);
+    lab.keys(&[" and the rest"]);
+    lab.sees("half a line and the rest");
+    lab.sees("fix it · claude");
+    lab.settles("");
+    pick(&lab, "second bed");
+    lab.sees("second bed · claude");
+    lab.settles("");
+    assert!(!lab.screen().contains("half a line"), "{}", lab.screen());
+}
+
+#[test]
+fn a_thread_open_in_two_places_is_said_to_be() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    let host = lab.open("claude --here --say 'fix it'");
+    lab.sees("All done here.");
+    let agents = lab.root.join("agents");
+    let first = lab.tmux(&agents, &["list-panes", "-a", "-f", "#{==:#{@mallee_agent},claude}", "-F", "#{pane_id}"]);
+    let second = lab.tmux(&agents, &["split-window", "-d", "-P", "-F", "#{pane_id}", "-c", lab.root.join("shop").to_str().unwrap(), "-t", first.trim(), "sleep 300"]);
+    for (k, v) in [("@mallee_agent", "claude"), ("@mallee_conv", "a1b2c3d4-0000-4000-8000-000000000001")] { lab.tmux(&agents, &["set-option", "-p", "-t", second.trim(), k, v]); }
+    lab.close();
+    lab.open(TAKE_UP);
+    lab.sees("This thread is open in two places");
+    assert!(!lab.tmux(&host, &["list-panes", "-a"]).is_empty());
+    lab.tmux(&host, &["kill-server"]);
+}
+
+/// A phone opens a thread that a terminal has in hand (`mallee serve`): it reads it and writes in it, and the
+/// terminal keeps it, there and once the phone is gone.
+#[test]
+fn a_phone_joins_a_thread_that_a_terminal_has_in_hand() {
+    let lab = Lab::new();
+    let host = lab.open("claude --here --say 'fix it'");
+    lab.sees("All done here.");
+    lab.settles("");
+    let (was, agents) = (owners(&lab), lab.agents());
+    assert!(!was.trim().is_empty());
+    let open = r#"{"id":1,"method":"open","params":{"id":"a1b2c3d4-0000-4000-8000-000000000001"}}"#;
+    let (turns, say) = (r#"{"id":2,"method":"turns"}"#, r#"{"id":3,"method":"say","params":{"text":"from the phone"}}"#);
+    // what would end or change the terminal's agent
+    let theirs = [r#""hand","params":{"agent":"codex"}"#, r#""fork","params":{}"#, r#""model","params":{"model":"opus"}"#, r#""mode","params":{"mode":"plan"}"#,
+        r#""open","params":{"id":"a1b2c3d4-0000-4000-8000-000000000001","hand":true}"#].map(|m| format!("echo '{{\"id\":9,\"method\":{m}}}'; ")).concat();
+    let phone = format!("(echo '{open}'; sleep 4; echo '{turns}'; {theirs}echo '{say}'; sleep 4) | {} serve --new --agent claude", env!("CARGO_BIN_EXE_mallee"));
+    let out = std::thread::scope(|s| {
+        let phone = s.spawn(|| lab.run("/bin/sh", &["-c", &phone]));
+        lab.sees("from the phone");
+        assert_eq!(owners(&lab), was, "the phone took it");
+        phone.join().unwrap()
+    });
+    let said = String::from_utf8_lossy(&out.stdout);
+    let read = said.lines().find(|l| l.contains(r#""id":2"#)).unwrap_or_default();
+    assert!(read.contains("All done here."), "{said}{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(said.lines().filter(|l| l.contains(r#""id":9"#) && l.contains("open in Mallee on the computer")).count(), 5, "{said}");
+    assert_eq!(lab.thread().matches("from the phone").count(), 1);
+    // the terminal goes on with it
+    assert_eq!((owners(&lab), lab.agents(), lab.hosts()), (was, agents, vec![host]));
+    lab.keys(&["and from here"]);
+    lab.sees("and from here");
+}
+
+/// The other way round: a terminal opens a thread that a phone has open, at once, and the phone goes on.
+#[test]
+fn a_terminal_opens_a_thread_that_a_phone_has_open() {
+    let lab = Lab::new();
+    lab.open("claude --here --say 'fix it'");
+    lab.sees("All done here.");
+    lab.settles("");
+    lab.keys(&["/quit", "Enter"]);
+    until("no mallee", || lab.hosts().is_empty().then_some(()));
+    lab.close();
+    let agents = lab.agents();
+    let was = owners(&lab);
+    let open = r#"{"id":1,"method":"open","params":{"id":"a1b2c3d4-0000-4000-8000-000000000001"}}"#;
+    let say = r#"{"id":2,"method":"say","params":{"text":"from the phone"}}"#;
+    let there = lab.root.join("there");
+    let phone = format!("(echo '{open}'; i=0; while [ ! -e {} ] && [ $i -lt 250 ]; do i=$((i+1)); sleep .1; done; echo '{say}'; sleep 4) | {} serve --new --agent claude", there.display(), env!("CARGO_BIN_EXE_mallee"));
+    std::thread::scope(|s| {
+        s.spawn(|| lab.run("/bin/sh", &["-c", &phone]));
+        let phones = until("the phone's", || Some(owners(&lab)).filter(|o| *o != was && !o.trim().is_empty()));
+        lab.open(TAKE_UP);
+        lab.sees("All done here.");
+        until("the terminal's", || (owners(&lab) != phones).then_some(()));
+        std::fs::write(&there, "").unwrap();
+        lab.sees("from the phone");
+    });
+    assert_eq!(lab.agents(), agents);
+}
+
+/// A phone still on a thread whose agent ended, and a terminal has taken it up since: its words go to that one.
+#[test]
+fn a_phones_words_go_to_the_agent_a_terminal_started_again() {
+    let lab = Lab::new();
+    lab.open("claude --here --say 'fix it'");
+    lab.sees("All done here.");
+    lab.settles("");
+    lab.keys(&["/quit", "Enter"]);
+    until("no mallee", || lab.hosts().is_empty().then_some(()));
+    lab.close();
+    let (first, was) = (lab.agents(), owners(&lab));
+    let open = r#"{"id":1,"method":"open","params":{"id":"a1b2c3d4-0000-4000-8000-000000000001"}}"#;
+    let say = r#"{"id":2,"method":"say","params":{"text":"from the phone"}}"#;
+    let there = lab.root.join("there");
+    let phone = format!("(echo '{open}'; i=0; while [ ! -e {} ] && [ $i -lt 600 ]; do i=$((i+1)); sleep .1; done; echo '{say}'; sleep 4) | {} serve --new --agent claude", there.display(), env!("CARGO_BIN_EXE_mallee"));
+    let agents = lab.root.join("agents");
+    std::thread::scope(|s| {
+        let phone = s.spawn(|| lab.run("/bin/sh", &["-c", &phone]));
+        until("the phone's", || Some(owners(&lab)).filter(|o| *o != was && !o.trim().is_empty()));
+        assert!(Command::new("kill").args(["-9", first[0].split(' ').nth(1).unwrap()]).status().unwrap().success());
+        until("its agent's end", || lab.agents().is_empty().then_some(()));
+        lab.open(TAKE_UP);
+        until("the terminal's agent", || (lab.agents().len() == 1 && lab.tmux(&agents, &["list-panes", "-a", "-f", "#{==:#{pane_dead},0}", "-F", "#{@mallee_conv}"]).contains("a1b2c3d4")).then_some(()));
+        lab.settles("");
+        let (now, has) = (lab.agents(), owners(&lab));
+        std::fs::write(&there, "").unwrap();
+        until("the phone's words", || lab.thread().contains("from the phone").then_some(()));
+        let out = phone.join().unwrap();
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("already has a chat open"), "{out:?}");
+        assert_eq!((lab.agents(), owners(&lab)), (now, has), "another was started, or the phone took it");
+    });
+}
+
+/// A phone that goes from one thread to another keeps nothing of the first.
+#[test]
+fn a_phone_lets_go_of_the_thread_it_left() {
+    let lab = Lab::new();
+    two_threads(&lab, || {});
+    lab.keys(&["/quit", "Enter"]);
+    until("no mallee", || lab.hosts().is_empty().then_some(()));
+    lab.close();
+    let lines = || owners(&lab).lines().map(String::from).collect::<Vec<_>>();
+    let was = lines();
+    let open = |n: u8| format!(r#"{{"id":{n},"method":"open","params":{{"id":"a1b2c3d4-0000-4000-8000-00000000000{n}"}}}}"#);
+    let phone = format!("(echo '{}'; sleep 4; echo '{}'; sleep 6) | {} serve --new --agent claude", open(1), open(2), env!("CARGO_BIN_EXE_mallee"));
+    std::thread::scope(|s| {
+        s.spawn(|| lab.run("/bin/sh", &["-c", &phone]));
+        let first = until("the first", || lines().iter().zip(&was).position(|(l, w)| l != w && !l.is_empty()));
+        let phones = lines()[first].clone();
+        until("the second", || (lines()[1 - first] == phones).then_some(()));
+        until("the first let go of", || lines()[first].is_empty().then_some(()));
+    });
+}
+
+/// In a host with no word of who opened it no mallee can end: the agent ready for a first message stays as it is.
+#[test]
+fn an_agent_ready_for_a_first_message_ends_only_with_its_mallee() {
+    let lab = Lab::new();
+    let host = lab.open("claude --here");
+    let ready = until("the agent", || Some(lab.agents()).filter(|a| a.len() == 1));
+    lab.settles("");
+    let opener = lab.tmux(&host, &["show", "-gqv", "@mallee_opener"]);
+    assert!(!opener.trim().is_empty());
+    lab.tmux(&host, &["set", "-gu", "@mallee_opener"]);
+    lab.close();
+    for _ in 0..GRACE * 40 {
+        assert_eq!(lab.agents(), ready, "ended, or another started");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    lab.tmux(&host, &["set", "-g", "@mallee_opener", opener.trim()]);
+    lab.ends(&host);
+    until("its agent's end", || lab.agents().is_empty().then_some(()));
+}
+
+#[test]
+fn of_two_mallees_that_ask_at_once_one_has_the_thread_and_the_other_says_so() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    let host = lab.open("claude --here --say 'fix it'");
+    lab.sees("All done here.");
+    let agents = lab.agents();
+    lab.close();
+    let two = [lab.root.join("one"), lab.root.join("two")];
+    std::thread::scope(|s| for t in &two {
+        let lab = &lab;
+        s.spawn(move || lab.tmux(t, &["new-session", "-d", "-x", "120", "-y", "34", &format!("env -u TMUX -u TMUX_PANE {} {TAKE_UP}; sleep 60", env!("CARGO_BIN_EXE_mallee"))]));
+    });
+    let screens = || two.iter().map(|t| lab.tmux(t, &["capture-pane", "-p"])).collect::<Vec<_>>();
+    until("one with it, one refused", || {
+        let all = screens();
+        LAST.set(all.join("\n"));
+        (all.iter().filter(|s| s.contains("All done here.")).count() == 1 && all.iter().filter(|s| s.contains("↵ closes this")).count() == 1).then_some(())
+    });
+    lab.ends(&host);
+    assert_eq!(lab.agents(), agents);
+    for t in &two { lab.tmux(t, &["kill-server"]); }
+}
+
+/// What a place file names is opened only where it is this folder's and still there, and nothing it names is
+/// ended that no mallee started.
+#[test]
+fn a_place_file_opens_and_ends_nothing_that_is_not_its_own() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    with_tabs(&lab);
+    let agents = lab.root.join("agents");
+    let places = lab.root.join("home/config/mallee/terminal-places");
+    let place = std::fs::read_dir(&places).unwrap().flatten().next().unwrap().path();
+    until("the tabs written", || std::fs::read_to_string(&place).unwrap().contains("peas.txt").then_some(()));
+    for h in lab.hosts() { lab.tmux(&h, &["kill-server"]); }
+    lab.close();
+    // no process has these numbers; the mark, right but for whose it is, is every session's by inheritance
+    let foreign = ["mallee-shell-0a1b2c3d4e5f-99999999-1-1", "work-99999999-1-1", "notes"];
+    for s in foreign { lab.tmux(&agents, &["new-session", "-d", "-s", s, "sleep 300"]); }
+    let id = lab.tmux(&agents, &["display-message", "-p", "-t", &format!("={}:", foreign[0]), "#{session_id}"]);
+    lab.tmux(&agents, &["set-option", "-g", "@mallee_shell", &format!("99999999.ab {}", id.trim())]);
+    let mut all: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&place).unwrap()).unwrap();
+    let t = &mut all[0];
+    let server = t["server"].clone();
+    assert!(!server.as_str().unwrap().is_empty());
+    t["tabs"].as_array_mut().unwrap().extend([
+        serde_json::json!({"File": "gone.txt"}), serde_json::json!({"Terminal": 11}), serde_json::json!({"Terminal": 12}),
+        serde_json::json!({"Terminal": 13}), serde_json::json!({"Terminal": 14}), serde_json::json!({"Terminal": 15}), serde_json::json!({"Job": "x"}),
+        serde_json::json!({"Note": {"title": "Lost", "slug": "../lost", "mine": false}}),
+    ]);
+    for (n, s) in [("11", foreign[0]), ("12", foreign[1]), ("13", foreign[2]), ("14", "mallee-shell-0a1b2c3d4e5f-99999998-1-1")] { t["shells"][n] = serde_json::json!({"session": s, "mark": "99999999.ab"}); }
+    t["split"] = serde_json::json!({"Terminal": 11});
+    let mine = t.clone();
+    std::fs::write(&place, all.to_string()).unwrap();
+    lab.open("claude");
+    lab.sees("sow them in rows");
+    let left = || { let all: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&place).unwrap()).unwrap(); all[0].clone() };
+    until("only its own tabs", || (left()["tabs"].as_array().unwrap().len() == 3).then_some(()));
+    assert_eq!((left()["shells"].as_object().unwrap().len(), left()["split"].is_null()), (1, true), "{}", left());
+    let sessions = || lab.tmux(&agents, &["list-sessions", "-F", "#{session_name}"]);
+    lab.keys(&["C-q", "p"]);
+    lab.sees("said-42");
+    lab.keys(&["C-q", "p"]);
+    lab.sees("All done here.");
+    lab.settles("");
+    lab.keys(&["/quit", "Enter"]);
+    // quit: its own shell ends, no other
+    until("its shell ended", || (sessions().matches("mallee-shell-").count() == 1).then_some(()));
+    for s in foreign { assert!(sessions().lines().any(|l| l == s), "{s} was ended"); }
+    // another worktree's: its tabs are not opened over this folder's files
+    let mut other = mine;
+    other["cwd"] = "/another/worktree".into();
+    std::fs::write(&place, serde_json::json!([other]).to_string()).unwrap();
+    lab.close();
+    lab.open(TAKE_UP);
+    lab.sees("All done here.");
+    lab.settles("");
+    assert!(!lab.screen().contains("peas.txt"), "{}", lab.screen());
+    for s in foreign { assert!(sessions().lines().any(|l| l == s), "{s} was ended"); }
+}
+
+/// A session that has the very name of the next shell is someone's: not marked, not shown, not ended.
+#[test]
+fn a_session_with_the_name_of_a_shell_is_left_alone() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    let shell = with_tabs(&lab);
+    let agents = lab.root.join("agents");
+    let next = format!("{}-2", shell.rsplit_once('-').unwrap().0);
+    lab.tmux(&agents, &["new-session", "-d", "-s", &next, "sleep 300"]);
+    lab.keys(&["C-q", "C"]);
+    lab.sees("duplicate session");
+    lab.settles("");
+    let own = lab.tmux(&agents, &["show-options", "-t", &format!("={next}:")]);
+    assert!(!own.contains("@mallee"), "{own}");
+    let host = lab.hosts().remove(0);
+    lab.close();
+    lab.open(TAKE_UP);
+    lab.ends(&host);
+    lab.sees("fix it · claude");
+    assert!(lab.tmux(&agents, &["list-sessions", "-F", "#{session_name}"]).lines().any(|l| l == next), "it was ended");
+}
+
+/// Shells closed as mallee was quit, with no agent's server left: their tabs are there again.
+#[test]
+fn a_shells_tab_comes_again_with_no_server_running() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    with_tabs(&lab);
+    lab.keys(&["C-q", "p"]);
+    lab.sees("said-42");
+    lab.keys(&["C-q", "p"]);
+    lab.sees("All done here.");
+    lab.settles("");
+    lab.keys(&["/quit", "Enter"]);
+    until("no mallee", || lab.hosts().is_empty().then_some(()));
+    lab.tmux(&lab.root.join("agents"), &["kill-server"]);
+    lab.open("claude");
+    lab.sees("$ shell");
+}
+
+#[test]
+fn a_thread_that_cannot_come_is_refused_and_starts_nothing() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    let host = lab.open("claude --here --say 'fix it'");
+    lab.sees("All done here.");
+    let agents = lab.agents();
+    lab.keys(&["/model opus"]);
+    lab.sees("/model opus");
+    // a second terminal, the first still there
+    lab.tmux(&lab.terminal(), &["new-window", "env", "-u", "TMUX", "-u", "TMUX_PANE", "/bin/sh"]);
+    lab.open(TAKE_UP);
+    lab.sees("This thread is open in another terminal window");
+    lab.close();
+    std::thread::sleep(Duration::from_secs(1));
+    lab.open(TAKE_UP);
+    lab.sees("half-written words are there");
+    assert!(!lab.tmux(&host, &["list-panes", "-a"]).is_empty(), "it ended with words not kept");
+    assert_eq!(lab.agents(), agents, "another agent was started, or its own ended");
 }
 
 /// From koala: a window host never takes an agent down with it.

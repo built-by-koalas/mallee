@@ -450,6 +450,29 @@ fn thread_in<'a>(p: &'a mux::Pane, target: &'a mallee::session::Target) -> &'a s
     else if p.agent_session.is_empty() { &p.conv } else { &p.agent_session }
 }
 
+/// Panes that get no row of their own, and the pane whose row has what they started: one whose agent ended and
+/// whose conversation another has now (tmux keeps the ended), and those of archived threads, with no other.
+fn rowless<'a>(panes: &'a [mux::Pane], archived: &[String], target: &'a mallee::session::Target) -> HashMap<&'a str, Option<&'a str>> {
+    let mut none = HashMap::new();
+    for (i, p) in panes.iter().enumerate().filter(|(_, p)| p.id != target.pane) {
+        let id = thread_in(p, target);
+        if id.is_empty() { continue; }
+        if p.parent.is_empty() && id != target.conversation && archived.iter().any(|a| a == id) {
+            none.insert(p.id.as_str(), None);
+        } else if p.alive == Some(false) {
+            let same = |o: &&mux::Pane| o.id != p.id && o.agent == p.agent && thread_in(o, target) == id;
+            // the one that runs, else the last that did
+            let heir = panes.iter().filter(same).find(|o| o.alive != Some(false) || o.id == target.pane).or_else(|| panes[i..].iter().rfind(same));
+            if let Some(heir) = heir { none.insert(p.id.as_str(), Some(heir.id.as_str())); }
+        }
+    }
+    // what an archived thread started goes with it
+    while let Some(sub) = panes.iter().find(|p| p.id != target.pane && !none.contains_key(p.id.as_str()) && none.get(p.parent.as_str()) == Some(&None)) {
+        none.insert(&sub.id, None);
+    }
+    none
+}
+
 /// The live subs under a thread or a sub (and the pane it runs in, if it does).
 fn running_under(panes: &[mux::Pane], target: &mallee::session::Target, item: &Item) -> (Vec<mux::Pane>, Option<mux::Pane>) {
     let own = panes.iter().find(|p| match item {
@@ -669,7 +692,8 @@ impl App {
         let mut owners = HashMap::new();
         let koala_space = tmux::session(&config_file("agent").to_string_lossy());
         let mut selected = false;
-        for p in &state.panes {
+        let rowless = rowless(&state.panes, &self.archived, &target);
+        for p in state.panes.iter().filter(|p| !rowless.contains_key(p.id.as_str())) {
             let current = p.id == target.pane;
             let history = heads.remove(&(p.agent.as_str(), thread_in(p, &target)));
             let source = history.map(|(i, h)| (i, h.cwd.as_str())).or_else(|| spaces.get(&p.session).copied());
@@ -702,7 +726,8 @@ impl App {
                 let i = source.map_or_else(|| owner(&projects, [&p.worktree, &p.cwd]), |(i, _)| i);
                 owners.insert(t.row.item.clone(), i);
             }
-            agents.push((p.id.as_str(), (!p.parent.is_empty()).then_some(p.parent.as_str()), t));
+            let parent = rowless.get(p.parent.as_str()).copied().flatten().unwrap_or(&p.parent);
+            agents.push((p.id.as_str(), (!parent.is_empty()).then_some(parent), t));
         }
         for mut t in nest(agents) {
             if t.row.item == Item::Koala {
@@ -1612,6 +1637,50 @@ mod tests {
         assert_eq!(&labels(&tree)[5..15], ["Waiting","relay","relay-tests","Busy","relay","relay-tests",
             "Selected","relay","relay-tests","Run"]);
         assert!(tree[13].selected);
+    }
+
+    #[test]
+    fn a_conversation_has_one_row_and_an_archived_one_none() {
+        let pane = |id: &str, conv: &str, parent: &str, alive: bool| mux::Pane {
+            id: id.into(), agent: "claude".into(), conv: conv.into(), parent: parent.into(), alive: Some(alive), ..Default::default()
+        };
+        let panes = [pane("%1", "peas", "", false), pane("%2", "peas", "", false), pane("%3", "peas", "", true), pane("%4", "", "%1", true),
+            pane("%5", "corn", "", true), pane("%6", "", "%5", true), pane("%7", "", "%6", true), pane("%8", "beans", "", false), pane("%9", "", "", false)];
+        let mut target = mallee::session::Target::default();
+        let archived = ["corn".to_string()];
+        let gone = |t: &mallee::session::Target, panes: &[mux::Pane]| {
+            let mut gone: Vec<_> = rowless(panes, &archived, t).into_iter().map(|(p, heir)| (p.to_string(), heir.map(str::to_string))).collect();
+            gone.sort();
+            gone.into_iter().map(|(p, heir)| format!("{p} {}", heir.unwrap_or_default())).collect::<Vec<_>>()
+        };
+        assert_eq!(gone(&target, &panes), ["%1 %3", "%2 %3", "%5 ", "%6 ", "%7 "]);
+        // none runs: the last that did
+        assert_eq!(gone(&target, &panes[..2]), ["%1 %2"]);
+        // the archived thread in hand keeps its row, and what it started
+        (target.pane, target.conversation) = ("%5".into(), "corn".into());
+        assert_eq!(gone(&target, &panes[4..]), [""; 0]);
+    }
+
+    #[test]
+    fn the_sidebar_leaves_out_ended_and_archived_agents() {
+        let mut app = crate::sizes::app("sidebar");
+        app.sidebar.nested(&["%1", "%2", "%3", "%4", "%5"]);
+        // %1's conversation goes on in %5; %3 is archived, and %4 started by it
+        for (i, conv) in [(0, "peas"), (2, "corn"), (4, "peas")] { app.sidebar.panes[i].conv = conv.into(); }
+        for i in [2, 4] { app.sidebar.panes[i].parent.clear(); }
+        app.sidebar.panes[0].alive = Some(false);
+        app.archived = vec!["corn".into()];
+        fn names(threads: &[Thread], deep: usize, out: &mut Vec<String>) {
+            // what a thread started, before it
+            for t in threads { names(&t.children, deep + 1, out); out.push(format!("{deep} {:?}", t.row.item)); }
+        }
+        let shown = |app: &App| {
+            let mut out = vec![];
+            for p in app.left_tree().1 { names(&p.threads, 0, &mut out); }
+            out.retain(|l| l.contains("Agent"));
+            out
+        };
+        assert_eq!(shown(&app), [r#"1 Agent("%2")"#, r#"0 Agent("%5")"#]);
     }
 
     #[test]

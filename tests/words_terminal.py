@@ -497,7 +497,7 @@ def comment(root: Path):
     g.t.expect("why corn")
     time.sleep(.5)
     g.again()
-    review()
+    # its tab is in front again
     g.t.expect("Unsent comment on seeds.txt:")
     g.t.keys("Enter")
     g.t.expect("runner beans")
@@ -517,7 +517,6 @@ def comment(root: Path):
     g.t.keys("j")
     g.t.expect("Unsent comment on seeds.txt:")
     g.again()
-    review()
     g.t.expect("Unsent comment on seeds.txt:")
     g.t.keys("Enter")
     time.sleep(.5)
@@ -534,7 +533,6 @@ def comment(root: Path):
     g.t.expect("Unsent reply on seeds.txt:")
     time.sleep(.5)
     g.again()
-    review()
     g.t.expect("Unsent reply on seeds.txt:")
     g.t.keys("Enter")
     time.sleep(.5)
@@ -546,7 +544,6 @@ def comment(root: Path):
     # Filed, it is offered no more.
     time.sleep(.5)
     g.again()
-    review()
     time.sleep(1)
     assert "Unsent comment" not in g.t.expect("2 open"), g.t.expect("")
     print("PASS  a half-written review comment is offered when the review opens again, and no more once filed")
