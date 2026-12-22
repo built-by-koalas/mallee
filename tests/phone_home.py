@@ -642,6 +642,14 @@ def thread_part(home, repo, box, phone, panes):
     assert "through" in phone.ask("say", text="Leave it as it is", **here).get("result", {}), phone.events[-1]
     phone.turn("Reply to Leave it as it is")
     assert said(home, asker).count("Leave it as it is") == 1
+    # an edit that fits its window gets its yes from here, whatever one taller than it may have
+    asks = asked("edit", lambda a: a["whole"])
+    assert phone.ask("answer", question=asks, n=[asks["once"]], **here).get("result") is True, phone.events[-1]
+    keys += b"1"
+    phone.turn("Reply to ask edit")
+    wait_for(lambda: "? for shortcuts" in mux(home, "capture-pane", "-pt", asker) and mux(home, "display", "-pt", asker, "#{@mallee_state}").strip() == "done", "it did not come to rest")
+    phone.home(lambda h: next(t for t in h["threads"] if t["thread"] == shop["thread"])["state"] == "idle")
+    settled(keys)
     asks = asked("edit")
     assert phone.ask("answer", question=asks, n=[4], **here).get("result") is True, phone.events[-1]
     keys += b"4"

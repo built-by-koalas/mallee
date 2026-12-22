@@ -539,7 +539,7 @@ fn read_answer(mut question: Asks, shown: &Value, p: &Value) -> Result<(Asks, cr
 
 /// A yes to an edit taller than its window, from anywhere but its own screen: the phone, the browser, another computer. Off
 /// until somebody has seen a real claude's tall box beside the card. To let it out: true here, and `allows.tall` in web/src/question.ts.
-const TALL_YES: bool = false;
+pub(crate) const TALL_YES: bool = false;
 
 /// The change such a yes is for, by its id. None: only a no can go.
 fn tall_yes(may: bool, question: &Value) -> Option<&str> { question["change"]["id"].as_str().filter(|_| may) }
