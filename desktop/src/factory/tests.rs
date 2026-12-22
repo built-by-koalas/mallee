@@ -162,7 +162,7 @@ fn the_inbox_lists_a_runs_question_once_and_opens_the_run() {
     let mut app = TestAppContext::single();
     let mut run = waiting();
     let (view, cx) = shell(&mut app, &run);
-    let asked = ("Keep my draft · koala · Plan v2 · this Mac".to_owned(), State::Waiting, "Approve Plan v2?".to_owned());
+    let asked = ("Keep my draft · koala · Plan v2 · this computer".to_owned(), State::Waiting, "Approve Plan v2?".to_owned());
     view.read_with(cx, |s, _| {
         assert_eq!(lines(s), [asked], "its finished subs are not news of their own");
         assert!(s.inbox_waits());
@@ -666,7 +666,7 @@ fn a_question_is_answerable_only_while_the_run_waits_on_it() {
     assert!(cx.debug_bounds("run-ask").is_none() && cx.debug_bounds("run-carry-on").is_some());
     view.read_with(cx, |s, _| {
         let items = s.inbox_items();
-        assert_eq!((items[0].place.as_str(), items[0].said.as_str()), ("Keep my draft · koala · this Mac", "git did not answer"));
+        assert_eq!((items[0].place.as_str(), items[0].said.as_str()), ("Keep my draft · koala · this computer", "git did not answer"));
     });
     page.update(cx, |v, cx| v.send(cx));
     cx.simulate_keystrokes("2");

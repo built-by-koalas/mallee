@@ -303,7 +303,7 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
     click(cx, "line-Task");
     cx.simulate_input("Add the login screen");
     // While it is made, no other form takes its place, and what comes of it is said on its own.
-    click(cx, if cfg!(target_os = "macos") { "This Mac" } else { "This computer" });
+    click(cx, "This computer");
     fs::write(fake.join("box/hold"), "").unwrap();
     tap(cx, "Create");
     tap(cx, "new-worktree-");
@@ -314,7 +314,7 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
     click_cancel(cx);
     fs::remove_file(fake.join("box/hold")).unwrap();
     settle(cx);
-    click(cx, if cfg!(target_os = "macos") { "This Mac" } else { "This computer" });
+    click(cx, "This computer");
     let asked = fs::read_to_string(format!("{}/box/asked", std::env::var("FAKE").unwrap())).unwrap();
     assert_eq!(asked, "worktree new ~/src/mallee phone-login --with codex --say Add the login screen\n");
 
@@ -355,7 +355,7 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
     };
     let (main, api) = ("main".to_owned(), "api".to_owned());
     click(cx, "box");
-    click(cx, if cfg!(target_os = "macos") { "This Mac" } else { "This computer" });
+    click(cx, "This computer");
     assert!(cx.debug_bounds("run-Make saving atomic").is_some());
     click(cx, "worktree-main");
     assert_eq!(layers(cx), [(main.clone(), true)]);

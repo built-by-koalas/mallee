@@ -680,8 +680,8 @@ impl EventEmitter<Said> for Picker {}
 const QUIET: usize = 2;
 /// The agents a row has room for.
 const LOGOS: usize = 3;
-/// The branch's and the machine's columns: "this computer" is wider than "this Mac".
-const COLUMNS: (f32, f32) = if cfg!(target_os = "macos") { (120., 72.) } else { (98., 94.) };
+/// The branch's and the machine's columns: "this computer" fits.
+const COLUMNS: (f32, f32) = (98., 94.);
 
 /// A row's first column, its name.
 const NAME: f32 = 92.;
