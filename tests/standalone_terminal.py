@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import json
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -190,6 +191,32 @@ def failed_sub(root):
         assert result.returncode and "ended as it started" in result.stderr, result
         assert "started on its task" not in result.stdout, result
     print("PASS  failed starts for command-line, headless and typed tasks")
+
+
+def gone_folder(root):
+    """+ New tab in a checkout that is gone: tmux opens the menu, and would open the agent, in the home folder."""
+    home, repo, _, agent = prepare(root)
+    agent.write_text('#!/bin/sh\npwd > "$HOME/ran"\necho "? for shortcuts"\nexec sleep 60\n')
+    agent.chmod(0o700)
+    t = Terminal(home, cwd=repo, binary="env", args=("-u", "MALLEE_START", BIN))
+    t.expect("What should koala work on?")
+    # another checkout in a tab of its own, as mallee opens one
+    other = root / "orchard"
+    other.mkdir()
+    socket, = home.glob("tmux-*/mallee-ui-*")
+    subprocess.run(["tmux", "-S", str(socket), "new-window", "-c", str(other), f"exec {BIN} --here"], env=environment(home), check=True)
+    t.expect("claude · orchard")
+    shutil.rmtree(other)
+    t.click("+ New tab")
+    menu = t.expect("› claude")
+    t.keys("1")
+    for _ in range(100):
+        if (home / "ran").exists() or "Folder gone" in t.tmux("capture-pane", "-pt", t.target): break
+        time.sleep(0.05)
+    assert not (home / "ran").exists(), f"claude started in {(home / 'ran').read_text()}"
+    assert "/orchard" in menu, menu
+    t.expect("Folder gone. Nothing started.")
+    print("PASS  + New tab starts no agent when the checkout is gone")
 
 
 def wait_for(read, expected):
@@ -529,5 +556,6 @@ ends_cleanly()
 isolated(named_subs)
 isolated(named_tabs)
 isolated(failed_sub)
+isolated(gone_folder)
 with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
     exercise(Path(tmp).resolve())
