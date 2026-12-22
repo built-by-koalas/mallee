@@ -91,15 +91,18 @@ exec sh -c "exec $*"
     assert!(!why.contains("2@lab"), "{why}");
 
     // Dead without a word: once asked it is replaced, well before it counts as silent, and not by one that shares
-    // what it was on.
+    // what it was on. Until then nothing old is said as if it held; the new one says it, changed or not.
     std::fs::write(dir.join("dead"), "").unwrap();
     signal("-STOP", &stands);
+    while heard.recv_timeout(Duration::from_secs(1)).is_ok() {}
     follow.send(all.clone()).unwrap();
     let asked = Instant::now();
+    assert!(heard.recv_timeout(Duration::from_secs(10)).is_err(), "said before the machine gave a sign");
     while pid() == stands {
         assert!(asked.elapsed() < Duration::from_secs(40), "the dead connection was kept");
     }
     assert!(!dir.join("dead").exists(), "the new one shares the dead connection");
+    until(&heard, "said by the new connection", there);
 
     // The project can't be told from another here any more: what was said of it is not said to hold, but why.
     std::fs::rename(here.join(".git"), dir.join("kept.git")).unwrap();
