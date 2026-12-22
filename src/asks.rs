@@ -69,9 +69,33 @@ pub fn same(a: &Asks, b: &Asks) -> bool {
     a.prompt == b.prompt && same_content(a, b)
 }
 
+/// Whether two texts off a screen are one, a line broken elsewhere in another width: at a space or inside a word.
+/// Any other space counts: `rm -rf / tmp` is not `rm -rf /tmp`.
+fn rewrapped(a: &str, b: &str) -> bool {
+    let whole = |s: &str| s.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
+    let (a, b) = (whole(a), whole(b));
+    let (mut a, mut b) = (a.as_str(), b.as_str());
+    loop {
+        match (a.chars().next(), b.chars().next()) {
+            (None, None) => return true,
+            (Some(x), Some(y)) if x == y => (a, b) = (&a[x.len_utf8()..], &b[y.len_utf8()..]),
+            (Some('\n'), _) => (a, b) = (&a[1..], b.trim_start_matches(' ')),
+            (_, Some('\n')) => (a, b) = (a.trim_start_matches(' '), &b[1..]),
+            _ => return false,
+        }
+    }
+}
+
+/// An option and what stands under it: where one is too long for its line, the rest of its words.
+fn offered(a: &Asks, i: usize) -> String {
+    let at = |list: &[String]| list.get(i).cloned().unwrap_or_default();
+    format!("{}\n{}", at(&a.options), at(&a.notes))
+}
+
 /// For displaying delivery errors across a redraw only. Input always requires the prompt identity.
 pub fn same_content(a: &Asks, b: &Asks) -> bool {
-    a.text == b.text && a.options == b.options && a.notes == b.notes
+    rewrapped(&a.text, &b.text) && rewrapped(&a.drawn, &b.drawn)
+        && a.options.len() == b.options.len() && (0..a.options.len().max(a.notes.len()).max(b.notes.len())).all(|i| rewrapped(&offered(a, i), &offered(b, i)))
         && a.numbered == b.numbered && a.keys == b.keys && a.own == b.own && a.across == b.across
         && a.tab == b.tab && a.ambiguous_tab == b.ambiguous_tab && a.ticked.is_empty() == b.ticked.is_empty()
         && a.tabs.iter().map(|t| &t.0).eq(b.tabs.iter().map(|t| &t.0))
@@ -186,6 +210,18 @@ pub(crate) fn pane_prompt(pane: &str, agent: &str, a: &Asks) -> Option<String> {
     identity(pane, agent, a)
 }
 
+/// An approval whose command is not all on the screen: its heading has scrolled off, or the agent cut it short.
+// ponytail: a command with a … of its own counts as cut; it is answered in Terminal
+fn unread(a: &Asks) -> bool {
+    if a.drawn.is_empty() {
+        return a.numbered && (a.text.ends_with("Do you want to proceed?")
+            || a.options.iter().any(|o| ["Yes, proceed", "Yes, run command", "No, and tell Codex"].iter().any(|w| o.starts_with(w))));
+    }
+    let command = ["Would you like to run ", "Requesting permission for:", "Bash command", "Tool use", "›"].iter().any(|h| a.drawn.starts_with(h))
+        || a.drawn.contains("Permission required");
+    command && a.drawn.contains('…')
+}
+
 /// The person can still answer an ambiguous tab locally, where the screen is in front of them.
 fn identity(pane: &str, agent: &str, a: &Asks) -> Option<String> {
     let nonce = appearance(pane, a)?;
@@ -193,9 +229,21 @@ fn identity(pane: &str, agent: &str, a: &Asks) -> Option<String> {
     (appearance(pane, a)? == nonce).then(|| prompt_id(a, agent, &nonce.nonce()))
 }
 
+pub(crate) fn squeezed(s: &str) -> String { s.split_whitespace().collect() }
+
+/// What a caller that answers later passes back, to say which question it saw.
+pub(crate) fn shown_id(pane: &str, agent: &str, a: &Asks, request: Option<&str>) -> String {
+    let nonce = request.map(String::from).or_else(|| permission(pane)).unwrap_or_default();
+    prompt_id(a, agent, &nonce)[..8].into()
+}
+
 fn prompt_id(a: &Asks, agent: &str, nonce: &str) -> String {
     use sha2::{Digest, Sha256};
-    let prompt = json!([nonce, agent, a.text, a.options, a.notes, a.numbered, a.keys, a.own, a.across,
+    // a box drawn at another width is the same question
+    // ponytail: with only this id (the Inbox of another machine) two commands that differ in a space are one
+    let (text, drawn) = (squeezed(&a.text), squeezed(&a.drawn));
+    let options: Vec<_> = (0..a.options.len().max(a.notes.len())).map(|i| squeezed(&offered(a, i))).collect();
+    let prompt = json!([nonce, agent, text, drawn, options, a.numbered, a.keys, a.own, a.across,
         a.tab, a.ticked.is_empty(), a.tabs]);
     crate::hex(&Sha256::digest(prompt.to_string()))
 }
@@ -221,6 +269,7 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
         return Err("Finish this question in Terminal. Its identity changes on redraw.".into());
     }
     if request.is_some_and(|id| expected.prompt.as_deref() != Some(id)) { return Err(CHANGED.into()); }
+    if unread(expected) { return Err("The whole command isn't on the screen. Open this conversation in Terminal to answer.".into()); }
     let prompt = Prompt::new(pane, agent, expected)?;
     let current = || parse(pane, agent, &crate::mux::capture(pane))
         .filter(|a| same_content(a, expected)).ok_or(CHANGED);
@@ -367,6 +416,23 @@ fn groks_review_is_the_same_question_however_often_it_is_drawn() {
 }
 
 #[test]
+fn an_approval_is_for_the_command_its_box_draws() {
+    let screen = |command: &str| format!("  Would you like to run the following command?\n\n  $ {command}\n\n› 1. Yes, proceed (y)\n  2. Yes, and don't ask again for this command (a)\n  3. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n");
+    let codex = |command: &str| on_screen("codex", &screen(command)).unwrap();
+    let id = |a: &Asks| prompt_id(a, "codex", "one hook");
+    let (a, b) = (codex("ls build"), codex("rm -rf build"));
+    assert!(a.text.lines().next() == b.text.lines().next() && a.options == b.options);
+    assert!(!same_content(&a, &b) && id(&a) != id(&b), "a late answer to the first is none to the second");
+    // wrapped at another width it is the same question
+    let wrapped = on_screen("codex", &screen("ls\n    build").replace("again for", "again\n     for")).unwrap();
+    assert!(id(&a) == id(&wrapped) && same_content(&a, &wrapped) && same_content(&wrapped, &a));
+    for (one, other) in [("rm -rf /tmp/a", "rm -rf / tmp/a"), ("cat a |\n  sh", "cat a\n  sh")] { assert!(!same_content(&codex(one), &codex(other)), "{one}"); }
+    assert!(a.text.ends_with("\n$ ls build"), "told with the question: {}", a.text);
+    let cut = on_screen("codex", "  rm -rf build\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n").unwrap();
+    assert!(unread(&cut) && unread(&codex("cargo test …")) && !unread(&a));
+}
+
+#[test]
 fn prompt_identity_includes_the_keys_layout_and_selection_mode() {
     let a = Asks { text: "Approve?".into(), options: vec!["Yes".into(), "No".into()], ..Default::default() };
     let id = |q: &Asks| prompt_id(q, "claude", "1");
@@ -455,6 +521,8 @@ fn replies_follow_the_question_and_the_final_selection() {
 /// One click from the CLI toggles a checkbox rather than submitting the whole checklist.
 pub fn answer(pane: &str, agent: &str, n: u64) -> Result<(), String> {
     let a = on_pane(pane, agent, &crate::mux::capture(pane)).ok_or("The agent is no longer asking")?;
+    // nothing here says which question was seen
+    if crate::sub::permission(&a) { return Err("Open this conversation to answer".into()); }
     pick(pane, agent, &a, n)
 }
 
