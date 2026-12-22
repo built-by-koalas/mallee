@@ -455,7 +455,7 @@ impl Inbox {
         }
         // (an Enter held, or pressed twice: what it would send again, the agent could take for its next question)
         if self.refused {
-            // (held by the answer before it, nothing went)
+            // (its agent hasn't taken an answer yet, this one or the one before)
             let held = self.failed.as_ref().is_some_and(|why| why.ends_with(crate::asks::ANSWERED));
             app.session.note = if held { crate::asks::ANSWERED } else { crate::LOOK_AGAIN }.into();
             return Did::Kept;
@@ -1321,7 +1321,7 @@ mod tests {
             }
 
             // the same one still stands there: its key may be read yet, so Enter alone, held or pressed again, sends no second.
-            // Where the answer before holds it nothing went, and the way out is said again
+            // Where the agent hasn't taken an answer yet, the way out is said again
             for (why, again) in [("claude still asks this", crate::LOOK_AGAIN), (crate::asks::ANSWERED, crate::asks::ANSWERED)] {
                 let (mut app, _tx) = app();
                 let q = asked("a", "Do you want to proceed?", &["Yes", "No"]);

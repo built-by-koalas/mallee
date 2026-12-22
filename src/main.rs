@@ -720,7 +720,7 @@ struct Question {
     pending: bool,
     /// its answer came back: a key may have gone all the same, and be read late. None goes till something is chosen, or written, anew
     refused: bool,
-    /// so it was because the answer before it holds it: nothing went (asks::ANSWERED)
+    /// so it was because its agent hasn't taken an answer yet (asks::ANSWERED), this one or the one before
     held: bool,
     /// its thread was come to, and nothing was chosen there yet: the enter that opened it, pressed again, is no yes
     met: bool,

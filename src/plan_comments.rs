@@ -1265,7 +1265,7 @@ fn an_answer_that_came_back_is_not_sent_again_by_enter_alone() {
             if way == 3 { types(&mut app, "1"); } else { chosen(&mut app); }
             assert!(app.question.sending, "{way}: chosen again, it goes: {:?}", app.question.error);
         }
-        // held by the answer before it, nothing went: enter says the way out again
+        // its agent hasn't taken an answer yet: enter says the way out again
         let (mut app, tx) = app();
         app.session.state.asks = Some(runs("npm test"));
         app.question.given = true;
