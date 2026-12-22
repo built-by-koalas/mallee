@@ -1,5 +1,7 @@
 import SwiftUI
 
+enum ThreadPage { case plan }
+
 struct ChatView: View {
     @Bindable var chat: Chat
     @State private var newAfterSetup = false
@@ -8,6 +10,7 @@ struct ChatView: View {
     @State private var port = "22"
     @State private var forgetting = false
     @State private var copied = false
+    @State private var page: ThreadPage?
     @State private var starting = false
     @State private var newThread = NewThread()
     @State private var asking: Question?
@@ -19,20 +22,27 @@ struct ChatView: View {
         VStack(spacing: 0) {
             if starting {
                 NewThreadView(chat: chat, draft: $newThread) { starting = false }
+            } else if let page, let thread = chat.thread {
+                switch page {
+                case .plan: PlanView(chat: chat, thread: thread) { self.page = nil }
+                }
             } else {
                 screen
             }
         }
         .background(Color.page)
+        .onChange(of: chat.thread) { old, _ in
+            if old == nil || chat.session?.was != old { page = nil } // A thread that only got its lasting id stays put.
+        }
         .onChange(of: chat.session?.asks, initial: true) { _, question in
             // A question that changes under an open sheet is told there, not swapped under the finger.
             guard chat.hasHome, let question, asking == nil else { return }
             typing = false
-            asking = question
+            answer(question)
         }
         .sheet(item: $asking) {
             // The next question can arrive while this one is still closing.
-            if let next = chat.session?.asks, next.id != seen { asking = next }
+            if let next = chat.session?.asks, next.id != seen { answer(next) }
         } content: { AskSheet(chat: chat, question: $0, seen: $seen) }
         .sheet(isPresented: $chat.choosing) { NewKoalaPicker(chat: chat) }
         .alert("Connect over SSH", isPresented: $settingUp) {
@@ -86,7 +96,7 @@ struct ChatView: View {
             } else if chat.empty && chat.session?.conv.isEmpty != false && chat.session?.transcript != false {
                 Welcome(chat: chat, suggestion: suggest, connect: configure)
             } else {
-                ConversationView(chat: chat)
+                ConversationView(chat: chat) { page = $0 }
             }
             if chat.notice != nil || chat.interruptedSend != nil {
                 HStack {
@@ -120,12 +130,19 @@ struct ChatView: View {
                 .foregroundStyle(.secondary)
             }
             if chat.hasHome, let question = chat.session?.asks, !showsHome, !chat.opening {
-                WideButton(question.kind == "permission" ? "Needs your OK" : "Needs your answer", main: true) { asking = question }
+                WideButton(planWaits ? "Read the plan" : question.kind == "permission" ? "Needs your OK" : "Needs your answer", main: true) { answer(question) }
                     .padding(.horizontal, 14).padding(.top, 6)
             } else if !showsHome && !chat.onHome && !chat.opening && !chat.loadingList && !chat.connecting {
                 Composer(chat: chat, typing: $typing, configure: configure)
             }
         }
+    }
+
+    private var planWaits: Bool { chat.session?.asks?.plan == true }
+
+    private func answer(_ question: Question) {
+        if planWaits { return page = .plan }
+        asking = question
     }
 
     private var showsHome: Bool { chat.hasHome && chat.onHome }
@@ -184,6 +201,7 @@ struct ChatView: View {
                 Text([session.agent, model, session.effort].filter { !$0.isEmpty }.joined(separator: " · "))
                 if let folder = session.cwd, !folder.isEmpty { Text(folder) }
             }
+            if chat.session?.plan == true { Button("Plan", systemImage: "list.bullet.clipboard") { page = .plan } }
             Button(chat.hasHome ? "New thread" : "New koala", systemImage: "square.and.pencil", action: newChat)
                 .disabled(!chat.canNavigate)
         } label: { Image(systemName: "ellipsis").roundButton() }

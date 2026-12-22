@@ -230,6 +230,72 @@ final class FlowTests: XCTestCase {
         looks("new") { openNewThread() }
     }
 
+    private func openAtomic(_ page: String) {
+        see(button("Make saving atomic"))
+        button("Make saving atomic").tap()
+        see(app.buttons["More"])
+        see(app.staticTexts["The plan is ready, and so is the change."])
+        app.buttons["More"].tap()
+        app.buttons[page].tap()
+    }
+
+    func testAPlanTakesACommentAndStarts() {
+        launch()
+        openAtomic("Plan")
+        see(button("Step 2."))
+        XCTAssertTrue(app.staticTexts["Windows. Renaming over an open file fails there."].exists)
+        button("Step 2.").tap()
+        app.typeText("Same folder")
+        app.buttons["Send comment"].tap()
+        see(app.staticTexts["Comment sent."])
+        app.buttons["Start"].tap()
+        see(app.buttons["More"])
+    }
+
+    func testAChangedPlanDoesNotStart() {
+        launch("changing")
+        openAtomic("Plan")
+        see(button("Step 2."))
+        app.buttons["Start"].tap()
+        see(app.staticTexts["The plan changed. Nothing was sent. This is the new one."])
+        XCTAssertTrue(button("Step 1. Write the new text to a temp file in its folder").exists)
+        expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: app.buttons["Start"])
+        waitForExpectations(timeout: 10)
+    }
+
+    func testAnApprovalOpensThePlanAndAnyLineTakesAComment() {
+        launch("approval")
+        see(button("Would you like to proceed?"))
+        button("Would you like to proceed?").tap()
+        see(app.buttons["Start"])
+        XCTAssertFalse(button("manually approve").exists)
+        see(button("Write each note to a temp file first."))
+        app.buttons["Back to the thread"].tap()
+        see(app.buttons["Read the plan"])
+        app.buttons["Read the plan"].tap()
+        see(button("Rename it over the old one."))
+        button("Rename it over the old one.").tap()
+        app.typeText("Same folder")
+        app.buttons["Send comment"].tap()
+        see(app.staticTexts["Comment sent."])
+    }
+
+    func testShotsOfThePlan() {
+        looks("plan") {
+            openAtomic("Plan")
+            see(button("Step 2."))
+            button("Step 2.").tap()
+        }
+    }
+
+    func testShotsOfAPlanWithoutSteps() {
+        looks("plan-lines", sample: "approval") {
+            see(button("Would you like to proceed?"))
+            button("Would you like to proceed?").tap()
+            see(button("Write each note to a temp file first."))
+        }
+    }
+
     func testShotsOfAThread() {
         looks("thread") {
             see(button("Build the factory core"))

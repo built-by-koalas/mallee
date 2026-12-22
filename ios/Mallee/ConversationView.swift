@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ConversationView: View {
     @Bindable var chat: Chat
+    let show: (ThreadPage) -> Void
     @State private var atEnd = true
 
     var body: some View {
@@ -50,7 +51,7 @@ struct ConversationView: View {
                            exchanges.last?.showsPreview(writing) != true {
                             Reply(text: writing)
                         }
-                        if chat.hasHome && !chat.transcript.replaying { ThreadCards(chat: chat) }
+                        if chat.hasHome && !chat.transcript.replaying { ThreadCards(chat: chat, show: show) }
                         if chat.working { WorkingLine(chat: chat) }
                         if !chat.hasHome, let question = chat.session?.asks, let target = chat.session?.target {
                             QuestionCard(title: question.title, text: question.text, options: question.request == nil ? [] : question.options,
@@ -128,10 +129,25 @@ struct ConversationView: View {
 // Who works for this thread and what it changed, under the last reply.
 private struct ThreadCards: View {
     let chat: Chat
+    let show: (ThreadPage) -> Void
     @State private var showsFiles = false
     @Environment(\.dynamicTypeSize) private var type
 
     var body: some View {
+        if chat.session?.plan == true {
+            Button { show(.plan) } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "list.bullet.clipboard").sized(16).frame(minWidth: 20).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("Plan").sized(15)
+                        Text("Read it, comment, start").sized(13).foregroundStyle(Color.second)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.system(size: 13, weight: .medium))
+                }
+                .padding(.horizontal, 14).padding(.vertical, 9).frame(minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityElement(children: .combine).card()
+        }
         if let helpers = chat.session?.helpers, !helpers.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
                 let asking = helpers.count { $0.state == .asks }
