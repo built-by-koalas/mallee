@@ -6,7 +6,7 @@ use crate::{
 };
 use gpui::{
     Bounds, Context, Div, FontWeight, MouseButton, MouseDownEvent, Role, ScrollHandle, Stateful,
-    canvas, div, fill, linear_color_stop, linear_gradient, point, prelude::*, px, rgb, size,
+    canvas, div, fill, linear_color_stop, linear_gradient, point, prelude::*, px, size,
 };
 use mallee::kept::{self, ListOptions, Place, Sort};
 
@@ -308,11 +308,11 @@ impl Shell {
                     cx.notify();
                 } else {
                     this.project = i;
+                    (this.in_notes, this.page, this.machines) = (false, None, None);
                     this.earlier = false;
                     this.hidden_open = false;
                     this.other_checkouts = false;
                     this.selected = None;
-                    this.machines = None;
                     this.open_selected(cx);
                     this.focus_preview(cx);
                 }
@@ -348,8 +348,8 @@ impl Shell {
         let options = self.marks.options;
         let key = thread.key();
         let root = look.koala && depth == 0;
-        let selected = self.machines.is_none()
-            && (self.selected.as_ref() == Some(&key) || root && self.new_thread_view().is_some_and(|n| n.read(cx).koala));
+        let selected = !self.in_notes && self.page.is_none() && self.machines.is_none() && self.selected.as_ref() == Some(&key)
+            || root && self.new_thread_view().is_some_and(|n| n.read(cx).koala);
         let folded = !thread.subs.is_empty() && self.folded.contains(&key);
         let title = if root { "koala" } else { self.marks.name(thread) };
         let unread = self.unread(thread, &key);
@@ -644,12 +644,15 @@ impl Shell {
         };
         list = fold("Earlier", self.earlier, &groups.earlier, false, list);
         list = fold("Hidden", self.hidden_open, &groups.hidden, true, list);
-        let new = self.machines.is_none() && self.new_thread_view().is_some_and(|n| !n.read(cx).koala);
+        let new = self.new_thread_view().is_some_and(|n| !n.read(cx).koala);
         list = list.child(
             button(row().pl(px(inset)), "new-thread".into(), "New thread", new, t)
                 .text_color(if new { t.t1 } else { t.t2 })
                 .child(label("New thread"))
-                .on_click(cx.listener(|this, _, _, cx| this.open_new_thread(false, "", cx))),
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.in_notes = false;
+                    this.open_new_thread(false, "", cx);
+                })),
         );
         let Some(project) = project else { return list };
         let count = project.other_checkouts.len();
@@ -726,12 +729,6 @@ impl Shell {
 
     pub fn sidebar(&self, palette_key: String, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
-        let initial = std::env::var("USER")
-            .ok()
-            .and_then(|name| name.chars().next())
-            .unwrap_or('M')
-            .to_uppercase()
-            .to_string();
         div()
             .w(px(240.))
             .when(cfg!(target_os = "macos"), |bar| {
@@ -744,13 +741,6 @@ impl Shell {
             .border_r_1()
             .border_color(t.line)
             .child(self.sidebar_top(cx))
-            .child(
-                row()
-                    .h(px(37.))
-                    .text_color(t.t2)
-                    .child(label("koalas"))
-                    .child(icon!("updown", t.t2)),
-            )
             .child(
                 button(row().mt(px(4.)), "sidebar-search".into(), "Search", false, t)
                     .child(icon!("search", t.t2))
@@ -811,10 +801,11 @@ impl Shell {
                     .border_color(t.line)
                     .py(px(4.))
                     .child(
-                        row()
+                        button(row(), "sidebar-notes".into(), "Notes", self.in_notes, t)
                             .debug_selector(|| "sidebar-notes".into())
                             .child(icon!("note", t.t2))
-                            .child("Notes"),
+                            .child("Notes")
+                            .on_click(cx.listener(|this, _, _, cx| this.open_notes(cx))),
                     )
                     .child(row().child(icon!("design", t.t2)).child("Designs"))
                     .child(
@@ -824,28 +815,7 @@ impl Shell {
                             .on_click(cx.listener(|this, _, _, cx| this.open_machines(At::List, cx))),
                     ),
             )
-            .child(
-                row()
-                    .h(px(37.))
-                    .border_t_1()
-                    .border_color(t.line)
-                    .child(
-                        div()
-                            .size(px(18.))
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_center()
-                            .rounded_full()
-                            .bg(rgb(0x5e6ad2))
-                            .text_color(rgb(0xffffff))
-                            .text_size(px(10.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .line_height(px(10.))
-                            .child(initial),
-                    )
-                    .child(label("Mallee account")),
-            )
+            .child(self.account_row(row().h(px(37.)).border_t_1().border_color(t.line), cx))
             .child(scroll_hint(self.sidebar_scroll.clone()))
     }
 }

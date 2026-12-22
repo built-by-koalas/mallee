@@ -346,9 +346,12 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
 
     // From a thread in another checkout it starts from the branch there, once that is read.
     view.update(cx, |s, cx| {
-        s.machines = None;
+        // One place at a time; ⌘W leaves the one shown.
+        s.open_notes(cx);
+        assert!(s.in_notes && s.machines.is_none());
         s.tree = Some(Worktree { path: format!("{root}.fix-login"), branch: "fix-login".into(), ..Default::default() });
         s.open_machines(At::New, cx);
+        assert!(!s.in_notes && s.machines.is_some());
         s.create_worktree(cx);
         let said = s.machines.as_ref().unwrap().new.as_ref().unwrap().said.clone();
         assert!(said.unwrap().unwrap_err().starts_with("Still reading"));
@@ -382,6 +385,17 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
     assert_eq!(known(), ["box", "mini"]);
     assert!(cx.debug_bounds("lab").is_none() && cx.debug_bounds("confirm-remove").is_none() && !seen("dev@lab").exists());
     assert_eq!(calls(), asked);
+
+    // A thread that turns up meanwhile is selected behind the page.
+    view.update(cx, |s, cx| {
+        (s.selected, s.document) = (None, None);
+        s.offer_new_thread(cx);
+        assert!(s.new_thread.is_some());
+        s.open_machines(At::List, cx);
+        assert!(!s.follow_new_thread(cx));
+        assert!(s.selected.is_some() && s.machines.is_some());
+    });
+    settle(cx);
 
     // An agent's row opens its thread in place of the page.
     click(cx, "box");

@@ -4,7 +4,9 @@
 //! (a full sidebar thread id or koala) to choose the frame. `MALLEE_DESKTOP_AT`
 //! optionally scrolls to a zero-based block index instead of the end. `MALLEE_DESKTOP_PANEL`
 //! (Files, Changes, Review or Notes) opens the right sidebar on that section. `MALLEE_DESKTOP_PALETTE`
-//! opens ⌘K and types its value. `MALLEE_DESKTOP_OPEN=review` walks the checkout's review (see `proof_review`).
+//! opens ⌘K and types its value. `MALLEE_DESKTOP_OPEN=review` walks the checkout's review (see `proof_review`);
+//! `=notes` walks the project's notes (see `proof_notes`).
+//! `MALLEE_DESKTOP_RELAY` walks the relay's pages (see `proof_relay`).
 //! `MALLEE_DESKTOP_INBOX=1` opens the Inbox (see `proof_inbox`).
 //! `MALLEE_DESKTOP_SIDEBAR` (sections, options, ungrouped or record) opens the sidebar's menus (see `proof_sidebar`).
 //! `MALLEE_DESKTOP_MACHINES` opens the Machines page (see `proof_machines`).
@@ -46,6 +48,8 @@ mod panel;
 mod plan;
 mod jobs;
 mod new_thread;
+mod notes;
+mod relay;
 mod review;
 mod terminal;
 mod sidebar;
@@ -132,11 +136,17 @@ struct Shell {
     new_thread: Option<gpui::Entity<new_thread::NewThread>>,
     /// A new thread left with words on it, back when New thread is opened there again.
     kept_new: Vec<gpui::Entity<new_thread::NewThread>>,
+    relay: Option<gpui::Entity<relay::Relay>>,
+    /// Sign-in, the account or a team thread, shown in place of the thread.
+    page: Option<relay::Page>,
     /// Every agent mallee knows, read once for the new thread's picker.
     agents: Option<std::sync::Arc<Vec<mallee::agents::AgentInfo>>>,
     agents_read: Option<gpui::Task<()>>,
     /// The Machines place, shown instead of the thread.
     machines: Option<machines::Page>,
+    /// The sidebar's Notes, kept with its page and edit while a thread is shown.
+    notes: Option<gpui::Entity<notes::NotesView>>,
+    in_notes: bool,
     #[cfg(all(debug_assertions, feature = "proof"))]
     proof_started: bool,
     /// Where the sidebar's rows were last drawn, by title, for a proof run's right-clicks.
@@ -187,7 +197,10 @@ impl Shell {
                         shell.finished_since(&data);
                         shell.marks = sidebar::Marks::read();
                         shell.marks.take_back(&data);
-                        shell.data = Some(data);
+                        let first = shell.data.replace(data).is_none();
+                        if first && shell.in_notes {
+                            shell.open_notes(cx);
+                        }
                         shell.sync_inbox(cx);
                         if !shell.follow_new_thread(cx) {
                             shell.open_selected(cx);
@@ -201,11 +214,13 @@ impl Shell {
             }
         })
         .detach();
-        Self {
+        let mut shell = Self {
             opened_at: mallee::session::now(),
             marks: sidebar::Marks::read(),
             ..Default::default()
-        }
+        };
+        shell.start_relay(cx);
+        shell
     }
 
     fn project(&self) -> Option<&Project> {
@@ -338,12 +353,13 @@ impl Shell {
     }
 
     fn select(&mut self, key: ThreadKey, cx: &mut Context<Self>) {
+        self.in_notes = false;
         // The ungrouped list holds other projects' threads too.
         if let Some(i) = self.data.as_ref().and_then(|d| d.projects.iter().position(|p| p.find(&key).is_some())) {
             self.project = i;
         }
-        self.machines = None;
         self.selected = Some(key);
+        (self.machines, self.page) = (None, None);
         self.show_selected(cx);
         self.focus_preview(cx);
     }
@@ -415,7 +431,7 @@ impl Shell {
                     panel.update(cx, |p, cx| p.proof_section(&section, cx));
                 }
             }
-            if self.proof_preview(cx) || self.proof_review(cx) || self.proof_terminal(cx) || self.proof_palette(cx) || self.proof_inbox(cx) || self.proof_sidebar(cx) || self.proof_plan(cx) || self.proof_new(cx) || self.proof_machines(cx) {
+            if self.proof_preview(cx) || self.proof_review(cx) || self.proof_notes(cx) || self.proof_relay(cx) || self.proof_terminal(cx) || self.proof_palette(cx) || self.proof_inbox(cx) || self.proof_sidebar(cx) || self.proof_plan(cx) || self.proof_new(cx) || self.proof_machines(cx) {
                 return cx.notify();
             }
             // ponytail: polls until the thread and the panel have read, fine for a one-shot proof.
@@ -468,14 +484,23 @@ fn threads_read_at_once_all_come_off_the_unread_file() {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let wide = window.viewport_size().width >= px(1100.);
-        let page = self.machines.as_ref().map(|p| div().flex_1().min_w_0().min_h_0().child(self.machines_page(p, cx)));
-        let place = page.is_some();
-        let new = !place && self.new_thread.is_some();
-        let content = match (page, self.new_thread.clone()) {
-            (Some(page), _) => page,
-            (None, Some(new)) => div().flex_1().min_w_0().min_h_0().flex().flex_col().child(new),
-            (None, None) => self.tab_content(wide, cx),
+        let notes = self.notes_place(cx);
+        let frame = || div().flex_1().min_w_0().min_h_0();
+        let (bar, content) = match &notes {
+            Some(view) => (self.notes_bar(view, window, cx), div().flex_1().min_w_0().child(view.clone())),
+            None => {
+                let content = match (&self.machines, &self.page, self.new_thread.clone()) {
+                    (Some(page), ..) => frame().child(self.machines_page(page, cx)),
+                    (_, Some(page), _) => frame().child(page.view()),
+                    (.., Some(new)) => frame().flex().flex_col().child(new),
+                    _ => self.tab_content(wide, cx),
+                };
+                (self.title_bar(window, cx), content)
+            }
         };
+        // Notes and Machines have the window's width; the panel stays beside the relay's pages.
+        let place = notes.is_some() || self.machines.is_some();
+        let new = self.new_thread.is_some() || self.page.is_some();
         let theme = cx.global::<Theme>();
         div()
             .size_full()
@@ -496,13 +521,13 @@ impl Render for Shell {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(self.title_bar(window, cx))
+                    .child(bar)
                     .child(
                         div().flex().flex_1().min_h_0()
                             .child(content)
                             .children(self.panel.clone().filter(|_| !place)),
                     )
-                    .when(!place && !new, |c| c.child(self.status_bar(cx))),
+                    .when(!new && !place, |c| c.child(self.status_bar(cx))),
             )
             .children(self.inbox.clone())
             .children(self.sidebar_menus(cx))
@@ -527,7 +552,7 @@ fn appearance(window: &mut Window, cx: &mut App) {
     window.refresh();
 }
 
-/// ⌘W (ctrl-w off macOS) closes the active tab, else the window when its thread has no other tabs.
+/// ⌘W (ctrl-w off macOS) leaves Notes for the thread, closes the active tab, else the window when its thread has no other tabs.
 /// The app's window: the active one, else the first. X11 without a window manager, and XWayland
 /// until focus is reported, name no active window, and ⌘K and ⌘W did nothing there.
 pub(crate) fn shell_window(cx: &App) -> Option<gpui::WindowHandle<Shell>> {
@@ -540,7 +565,10 @@ fn close(cx: &mut App) {
     cx.defer(move |cx| {
         window
             .update(cx, |shell, window, cx| {
-                if shell.machines.take().is_some() {
+                if shell.in_notes {
+                    shell.in_notes = false;
+                    cx.notify();
+                } else if shell.machines.take().is_some() || shell.page.take().is_some() {
                     cx.notify();
                 } else if shell.active_tab().is_some() {
                     shell.close_tab(cx);

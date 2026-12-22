@@ -142,8 +142,39 @@ fn grok_approval(screen: &str) -> Option<Asks> {
     })
 }
 
+/// What grok's review of its plan asks.
+pub const GROK_PLAN: &str = "grok asks: start this plan?";
+
+/// grok's review of the plan it made: its keys in a bar under the plan ("a approve | s request
+/// changes | … | q quit plan"), "plan approval" on its prompt's edge. While its prompt has the focus
+/// (Tab:plan under it) a key is typed there as words, so all that is offered is the way back.
+fn grok_plan(screen: &str) -> Option<Asks> {
+    let lines: Vec<&str> = screen.lines().filter(|l| drawn(l)).collect();
+    let edge = lines.iter().rposition(|l| l.trim_end().ends_with("· plan approval ─╯"))?;
+    let under = lines.get(edge + 1)?;
+    if lines.len() - edge > 3 { return None; }
+    let (options, keys, own) = if under.contains("a:approve") {
+        (vec!["Approve and build", "Quit the plan"], vec!["a", "q"], "s")
+    } else if under.contains("Tab:plan") {
+        (vec!["Back to the plan"], vec!["Escape"], "")
+    } else {
+        return None;
+    };
+    Some(Asks {
+        text: GROK_PLAN.into(),
+        options: options.into_iter().map(String::from).collect(),
+        keys: keys.into_iter().map(String::from).collect(),
+        own: own.into(),
+        selected: 1,
+        ..Default::default()
+    })
+}
+
 /// The question a screen ends with, when it shows one.
 pub fn on(screen: &str) -> Option<Asks> {
+    if let Some(a) = grok_plan(screen) {
+        return Some(a);
+    }
     if let Some(a) = hooks_review(screen) {
         return Some(a);
     }
@@ -507,7 +538,7 @@ pub fn own_key(a: &Asks, agent: &str) -> Option<String> {
     if !a.own.is_empty() {
         return Some(a.own.clone());
     }
-    a.options.iter().position(|o| ["Type something", "Type your own answer", "Write-in"].iter().any(|w| o.starts_with(w)) || (agent == "codex" && o == "Other")).map(|i| (i + 1).to_string())
+    a.options.iter().position(|o| ["Type something", "Type your own answer", "Write-in", "Tell Claude what to change"].iter().any(|w| o.starts_with(w)) || (agent == "codex" && o == "Other")).map(|i| (i + 1).to_string())
 }
 
 #[cfg(test)]
@@ -714,5 +745,18 @@ mod tests {
         })
         .unwrap();
         assert_eq!(*pressed.borrow(), ["2"]);
+    }
+
+    #[test]
+    fn groks_plan_review_is_asked_and_never_while_its_prompt_would_take_the_key() {
+        let screen = |under: &str| format!("  │5 No other files change.   │\n  │──────────│\n  │   a approve  |  s request changes  |  m build in ask  |  c comment  |  y copy plan  |  q quit plan   │\n  ╰──────────╯\n\n  ╭──────────╮\n  │ ❯ Build anything     │\n  ╰───────── Grok 4.7 (high) · plan approval ─╯\n\n  {under}   [unified]\n");
+        let a = on(&screen("c:comment  │  y:copy plan  │  a:approve  │  q:quit plan  │  v:select  │  Tab:prompt")).expect("the review");
+        assert_eq!((a.text.as_str(), a.keys, a.own.as_str()), (GROK_PLAN, vec!["a".to_string(), "q".into()], "s"));
+        // a narrow pane wraps or clips the review's own bar of keys
+        let narrow = screen("c:comment  │  a:approve").replace("  |  q quit plan", "").replace("a approve  |  ", "");
+        assert_eq!(on(&narrow).expect("still the review").own, "s");
+        let a = on(&screen("Tab:plan  │  Esc:back")).expect("its prompt in hand");
+        assert_eq!((a.keys, a.own.as_str()), (vec!["Escape".to_string()], ""));
+        assert_eq!(on(&screen("Shift+Tab:mode").replace("plan approval", "plan")), None);
     }
 }

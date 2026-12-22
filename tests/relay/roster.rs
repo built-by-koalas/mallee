@@ -22,7 +22,8 @@ fn recover(s: &Server, client: &Client, kit: &str, password: &str) -> Result<Str
                 Prompt::Code => kit.to_owned(),
                 Prompt::NewPassword | Prompt::ConfirmPassword => password.to_owned(),
                 Prompt::Password => panic!("forgotten password must not be required"),
-            })
+            }
+            .into())
         },
     )?;
     Ok(next)
@@ -220,7 +221,8 @@ fn the_relay_checks_private_key_possession_and_both_signatures_before_replacing_
                     Prompt::Code => s.ada.kit.clone(),
                     Prompt::Password => PASSWORD.to_owned(),
                     Prompt::NewPassword | Prompt::ConfirmPassword => unreachable!(),
-                })
+                }
+                .into())
             });
         assert!(changed && result.is_err(), "{field}");
         assert_eq!(s.pipe().request(READ)["op"], "end");
@@ -330,11 +332,12 @@ fn confirmations_and_request_expiry_are_enforced_before_trusting_a_key() {
     let result =
         s.ada.session.roster(Roster::Backup, &mut p.output, p.child.stdin.as_mut().unwrap(), &mut Vec::new(), |q| {
             Ok(match q {
-                Prompt::Save(_) => "not confirmed".into(),
+                Prompt::Save(_) => "not confirmed".to_owned(),
                 Prompt::Code => s.ada.kit.clone(),
-                Prompt::Password => PASSWORD.into(),
+                Prompt::Password => PASSWORD.to_owned(),
                 _ => unreachable!(),
-            })
+            }
+            .into())
         });
     assert!(matches!(result,Err(SyncError::Other(e)) if e.contains("confirmation")));
     recover(&s, &s.ada, &s.ada.kit, NEW).unwrap();
@@ -359,7 +362,7 @@ fn a_kit_alone_cannot_read_the_directory_or_exhaust_the_owner_recovery_budget() 
             &mut p.output,
             &mut writer,
             |q| match q {
-                Prompt::Code => Ok(s.ada.kit.clone()),
+                Prompt::Code => Ok(s.ada.kit.clone().into()),
                 _ => unreachable!(),
             },
         );

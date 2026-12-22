@@ -568,7 +568,7 @@ impl Shell {
                 Tab::Job(_) => ("job", svg!("term"), "Terminal"),
             };
             let job = jobs.iter().rev().find(|j| matches!(tab, Tab::Job(n) if *n == j.job.run.name));
-            let title = format!("{} · {kind}{}", tab.label(), job.map_or("", job_word));
+            let title = format!("{} · {kind}{}", self.tab_label(tab, cx), job.map_or("", job_word));
             let mut row = Row::new(Group::Tabs, title, place.clone(), "", Go::Tab(tab.clone()));
             row.hint = hint.into();
             match job {
@@ -595,7 +595,7 @@ impl Shell {
             commands.extend([("Open shell", svg!("term"), Command::Shell), ("New shell", svg!("term"), Command::NewShell)]);
         }
         if self.document.as_ref().is_some_and(|d| d.read(cx).has_plan()) {
-            commands.push(("Show Claude's plan", svg!("note"), Command::ShowPlan));
+            commands.push(("Show the plan", svg!("note"), Command::ShowPlan));
         }
         let project = self.status_project().map(|p| p.name().to_owned()).unwrap_or_default();
         let branch = self.found_tree().map(|t| t.branch.clone()).filter(|b| !b.is_empty());
@@ -645,6 +645,7 @@ impl Shell {
             }
             Event::New { koala, words } => {
                 shell.close_palette(window, cx);
+                shell.in_notes = false;
                 shell.open_new_thread(*koala, words, cx);
             }
         })

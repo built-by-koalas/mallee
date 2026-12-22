@@ -524,7 +524,7 @@ impl Shell {
     pub(crate) fn open_new_thread(&mut self, koala: bool, words: &str, cx: &mut Context<Self>) {
         let Some(project) = self.project() else { return };
         let root = project.root.clone();
-        self.machines = None;
+        (self.machines, self.page) = (None, None);
         let cwd = self
             .thread()
             .filter(|t| t.project == Some(self.project) && t.remote.is_none())
@@ -603,6 +603,8 @@ impl Shell {
     pub(crate) fn follow_new_thread(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(page) = self.new_thread.clone() else { return false };
         let Some(data) = &self.data else { return true };
+        // Its thread may turn up while Notes or Machines is open: it is selected behind it, not shown over it.
+        let in_notes = self.in_notes;
         if let Some(pane) = page.read(cx).pane.clone() {
             // Its row goes by its transcript once it has one.
             let listed = |t: &crate::Thread| t.head.pane == pane;
@@ -611,7 +613,9 @@ impl Shell {
             let Some((project, key)) = found else { return true };
             let (draft, notice) = page.update(cx, |v, _| (std::mem::take(&mut v.draft), v.notice.take()));
             self.project = project;
+            let machines = self.machines.take();
             self.select(key, cx);
+            (self.in_notes, self.machines) = (in_notes, machines);
             if let Some(doc) = &self.document {
                 doc.update(cx, |v, cx| {
                     v.compose.focus_on_open = true;
@@ -630,7 +634,9 @@ impl Shell {
             let koala = Some(&data.koala).filter(|k| k.conversation().is_some() || k.pane.is_some());
             let there = if v.koala { koala } else { self.project().and_then(|p| p.threads.first()) };
             if let Some(key) = there.map(crate::Thread::key) {
+                let machines = self.machines.take();
                 self.select(key, cx);
+                (self.in_notes, self.machines) = (in_notes, machines);
                 return false;
             }
         }
@@ -638,7 +644,7 @@ impl Shell {
     }
 
     pub(crate) fn new_thread_view(&self) -> Option<&Entity<NewThread>> {
-        self.new_thread.as_ref()
+        self.new_thread.as_ref().filter(|_| !self.in_notes && self.machines.is_none())
     }
 }
 
