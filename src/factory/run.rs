@@ -535,10 +535,12 @@ pub fn show(dir: &Path, id: &str) -> Result<Run, String> {
     Ok(store.seen(store.read()?))
 }
 
-/// A run opened: its process is started again if it died.
+/// A run opened: its process is started again if it died. One that is over closes what it left at rest.
 pub fn open(dir: &Path, id: &str) -> Result<Run, String> {
     let store = Store::at(dir, id)?;
-    store.ensure(&store.read()?)?;
+    let run = store.read()?;
+    if run.state.over() && !store.carried() { super::carry::close_resting(id)?; }
+    store.ensure(&run)?;
     show(dir, id)
 }
 
@@ -578,8 +580,8 @@ pub fn stop(dir: &Path, id: &str) -> Result<Run, String> {
     })?;
     if over {
         return Err(match super::carry::close_resting(id) {
-            Ok(0) => "This run is already over".into(),
-            Ok(n) => format!("This run is already over. Closed {n} agent{} it had left open", if n == 1 { "" } else { "s" }),
+            Ok((0, _)) => "This run is already over".into(),
+            Ok((n, _)) => format!("This run is already over. Closed {n} agent{} it had left open", if n == 1 { "" } else { "s" }),
             Err(e) => format!("This run is already over. {e}"),
         });
     }

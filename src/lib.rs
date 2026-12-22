@@ -14,6 +14,7 @@ pub use mallee_driver::{accounts, commands, headless, live};
 pub mod agents;
 pub mod alone;
 pub mod asks;
+pub mod attention;
 pub mod board;
 pub mod branch;
 pub mod carry;

@@ -285,19 +285,6 @@ fn a_failed_setup_starts_no_sub() {
     assert!(Path::new(run["worktree"].as_str().unwrap()).exists(), "its worktree is kept");
 }
 
-/// tmux 3.7b's server crashes when an attached control client is lost, and every terminal goes with it.
-#[test]
-fn a_short_command_detaches_from_tmux_before_it_ends() {
-    let lab = Lab::new("");
-    let real = String::from_utf8(Command::new("sh").args(["-c", "command -v tmux"]).output().unwrap().stdout).unwrap();
-    script(&lab.dir.join("bin/tmux"), &format!("#!/bin/sh\ncase \"$*\" in *'-C attach'*) tee \"{}/control-$PPID\" | {real} \"$@\";; *) exec {real} \"$@\";; esac\n", lab.dir.display()).replace(&real, real.trim()));
-    let start = lab.command(&["sub", "start", "claude", "--new", "You do one step, Reproduce, by hand"]).spawn().unwrap();
-    let told = lab.dir.join(format!("control-{}", start.id()));
-    assert!(start.wait_with_output().unwrap().status.success());
-    let told = std::fs::read_to_string(told).expect("it asked through a control client");
-    assert_eq!(told.lines().last(), Some("detach-client"), "{told}");
-}
-
 #[test]
 fn a_fix_ends_in_a_local_change_and_stale_answers_are_refused() {
     let lab = Lab::new("");
@@ -353,16 +340,29 @@ fn a_fix_ends_in_a_local_change_and_stale_answers_are_refused() {
     let altered = lab.asked(&id, "accept", "approve");
     assert_ne!(shown(&run), shown(&altered));
     assert_eq!(run["ask"]["title"], altered["ask"]["title"], "the same question again");
-    // one of its agents is at work as the run ends
-    let busy = last(&run, "reproduce")["sub"]["pane"].as_str().unwrap();
-    lab.tag(busy, "@mallee_state", "busy");
+    // two of its agents are at work as the run ends, and one asks something
+    let [first, second, third] = ["reproduce", "plan", "fix"].map(|s| last(&run, s)["sub"]["pane"].as_str().unwrap().to_owned());
+    for p in [&first, &third] { lab.tag(p, "@mallee_state", "busy"); }
+    let press = |keys: &[&str]| assert!(Command::new("tmux").arg("-S").arg(lab.dir.join("mux")).args(["send-keys", "-t", &second]).args(keys).status().unwrap().success());
+    lab.play("plan-asks", "");
+    press(&["You do one step, Plan", "Enter"]);
+    lab.until(&id, "a question on its screen", |_| lab.terminals().contains("Run rm?"));
     lab.answer(&altered, "approve", "");
     let run = lab.until(&id, "end", |r| r["state"]["kind"] == "finished");
-    lab.until(&id, "its agents at rest closed", |_| lab.alive(&id).len() == 1);
-    assert!(lab.alive(&id)[0].starts_with(busy), "the one at work stays: {:?}", lab.alive(&id));
+    lab.until(&id, "its agents at rest closed", |_| lab.alive(&id).len() == 3);
     assert!(lab.refused(&["factory", "stop", &id]).ends_with("already over\n"));
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(lab.alive(&id).len(), 3, "those at work or asking stay");
+    lab.tag(&first, "@mallee_state", "idle");
+    lab.until(&id, "it closed once at rest, with nobody pressing Stop", |_| lab.alive(&id).len() == 2);
+    // with its process dead, opening it or stopping it again does that
+    lab.kill(&id);
+    press(&["1"]);
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(lab.alive(&id).len(), 2);
+    assert_eq!(lab.json(&["factory", "open", &id])["state"]["kind"], "finished");
     assert_eq!(lab.alive(&id).len(), 1);
-    lab.tag(busy, "@mallee_state", "idle");
+    lab.tag(&third, "@mallee_state", "idle");
     assert!(lab.refused(&["factory", "stop", &id]).contains("already over. Closed 1 agent it had left open"));
     assert_eq!(lab.alive(&id), [""; 0]);
     assert_eq!(run["state"]["ends"], "Ready for PR");

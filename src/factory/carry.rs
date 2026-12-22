@@ -31,8 +31,9 @@ pub fn carry(dir: &Path, id: &str) -> Result<(), String> {
     loop {
         let run = c.store.read()?;
         if run.state.over() {
-            // What could not be closed is closed when the run is stopped again.
-            let _ = close_resting(id);
+            // One still at work, or asking, is waited for. Opening the run closes what this process could not.
+            let began = Instant::now();
+            while began.elapsed() < Duration::from_secs(30 * 60) && !close_resting(id).is_ok_and(|(_, left)| left == 0) { std::thread::sleep(LOOK * 2); }
             return Ok(());
         }
         match c.step(run) {
@@ -996,12 +997,15 @@ fn processes() -> Result<Vec<(u32, u32)>, String> {
     }).collect())
 }
 
-/// Closes the run's own agents that are at rest, and says how many. One at work stays, and so does what the run did not start.
-pub(super) fn close_resting(run: &str) -> Result<usize, String> {
-    let resting: Vec<String> = mux::try_all_panes()?.into_iter().filter(|p| p.factory == run && !p.agent.is_empty() && sub::at_rest(p)).map(|p| p.id).collect();
-    if resting.is_empty() { return Ok(0); }
-    let left = end_panes(run, |id| resting.iter().any(|r| r == id));
-    if left.is_empty() { Ok(resting.len()) } else { Err(left.join(". ")) }
+/// Closes the run's own agents that are at rest: how many, and how many are left at work or asking. What the run
+/// did not start stays.
+pub(super) fn close_resting(run: &str) -> Result<(usize, usize), String> {
+    let (resting, busy): (Vec<_>, Vec<_>) = mux::try_all_panes()?.into_iter().filter(|p| p.factory == run && !p.agent.is_empty()).partition(sub::at_rest);
+    if !resting.is_empty() {
+        let left = end_panes(run, |id| resting.iter().any(|p| p.id == id));
+        if !left.is_empty() { return Err(left.join(". ")); }
+    }
+    Ok((resting.len(), busy.len()))
 }
 
 /// Ends every pane that carries the run's mark.
