@@ -536,10 +536,19 @@ pub(crate) fn settled(read: impl Fn() -> String, will_do: impl Fn(&str) -> bool)
     screen
 }
 
-/// Whether an agent whose hooks said last that it asks does not: claude refused a permission stops, and no hook
-/// says so. Its screen does, with nothing asked on it.
-pub(crate) fn asks_no_more(agent: &str, screen: &str) -> bool {
-    agent == "claude" && claude_interrupted(screen) && !asks::may_ask(agent, screen)
+/// Whether an agent whose hooks said last that it asks or works does neither: claude or codex, stopped or refused a
+/// permission, and no hook says so. Its screen does, with nothing asked on it.
+pub(crate) fn stopped_short(agent: &str, screen: &str) -> bool {
+    (match agent { "claude" => claude_interrupted(screen) && !live::working(agent, screen), "codex" => codex_status(screen).1, _ => false })
+        && !asks::may_ask(agent, screen)
+}
+
+/// Whether an agent whose hooks said last that it asks works on: no hook says that what it asked was allowed, and the
+/// next word comes when the command ends. Its screen shows it at work, with nothing on it that may be a question.
+/// Not agy: what says it works stands under its questions too.
+pub(crate) fn asks_but_works(agent: &str, screen: &str) -> bool {
+    agent != "agy" && if agent == "codex" { codex_status(screen).0 } else { live::working(agent, screen) }
+        && !live::sign_in(screen) && !asks::may_ask(agent, screen)
 }
 
 fn background_jobs(screen: &str) -> usize {
@@ -600,7 +609,7 @@ fn screens(target: Arc<Mutex<Target>>, tx: Sender<Msg>, interactive: bool) {
             None => asks::on_pane(&t.pane, &t.agent, &seen),
         };
         asked = asks.is_some();
-        let state = WindowState { working, interrupted, background, asks, live: live::read(&t.agent, &seen), mode: live::mode(&t.agent, &seen).unwrap_or_default(), sign_in: live::sign_in(&seen) };
+        let state = WindowState { working, interrupted, background, asks, live: live::read(&t.agent, &seen), mode: live::mode(&t.agent, &seen).unwrap_or_default(), sign_in: live::sign_in(&seen), works_on: asks_but_works(&t.agent, &seen) };
         if tx.send(Msg::State(t.epoch, state)).is_err() {
             return;
         }
@@ -1617,7 +1626,7 @@ impl Session {
                 "claude" => claude_interrupted(screen),
                 _ => false,
             };
-            let refused = hook == "asks" && asks_no_more(&self.agent, screen) && asks::permission(&target.pane) == permission;
+            let refused = hook == "asks" && stopped_short(&self.agent, screen) && asks::permission(&target.pane) == permission;
             (hook != "asks" || refused) && (steer || hook != "busy" || interrupted)
                 // the call it stopped at still stands above, as if it did that
                 && !screen.trim().is_empty() && (steer || refused || interrupted || !detail_of(&self.agent, screen).working)
@@ -2409,6 +2418,15 @@ impl Session {
         }
     }
 
+    /// A stop it has not followed for a while, so that it is said and can be tried again.
+    pub fn stop_failed(&mut self) -> bool {
+        if self.stopping.is_none_or(|when| when.elapsed() < STOP_TIMEOUT) { return false; }
+        self.stopping = None;
+        self.note = "Stop not confirmed · check the agent's screen or try again".into();
+        self.dirty = true;
+        true
+    }
+
     pub fn interrupt(&mut self) {
         if self.stopping.is_some() || self.stopped.is_some() { return; }
         if self.state.asks.is_some() || self.state.sign_in {
@@ -2422,44 +2440,53 @@ impl Session {
         let t = self.target();
         let keys = slash::stop_keys(&self.agent);
         let (tx, sent) = (self.tx.clone(), Instant::now());
-        thread::spawn(move || {
-            let stop = || {
-                let _input = mux::input(&t.pane)?;
-                t.check_input()?;
-                // a menu the last look missed closes, as its own words say; anything else is a turn to stop
-                let screen = mux::capture(&t.pane);
-                if t.observing.is_none() && t.recipient.is_none() && closes_with_esc(&screen)
-                    && asks::on_pane(&t.pane, &t.agent, &screen).is_some_and(|a| !asks::auto_notice(&a)) {
-                    mux::keys(&t.pane, &["Escape"])?;
-                    return Err(String::new());
-                }
-                if let Some(p) = t.opened.as_ref().filter(|p| !p.stream.is_empty()) {
-                    if mux::tagged(&t.pane, "state") != "busy" { return Err("The turn has ended".into()); }
-                    return crate::headless::interrupt(Path::new(&p.stream), &format!("mallee-{}", now()));
-                }
-                if t.observing.is_some() {
-                    let screen = tmux::screen(&t.pane, &t.agent);
-                    let detail = detail_of(&t.agent, &screen);
-                    if detail.sign_in || asks::may_ask(&t.agent, &screen) || screen.trim().is_empty()
-                        || (!detail.working && mux::tagged(&t.pane, "state") != "busy") {
-                        return Err("This koala is no longer working.".into());
-                    }
-                    tmux::check_phone_input(&t.pane, &t.agent, &screen)?;
-                }
-                if let Some(p) = &t.recipient {
-                    let panes = mux::all_panes();
-                    let live = p.current(&panes)?;
-                    if sub::observe(live).0 != sub::State::Working { return Err("The turn has ended".into()); }
-                    if !live.stream.is_empty() { return sub::interrupt(live); }
-                }
-                mux::keys(&t.pane, keys)
-            };
-            if let Err(why) = stop() {
-                let _ = tx.send(Msg::InterruptFailed(t.epoch, sent, why));
-            } else if t.recipient.is_some() {
-                let _ = tx.send(Msg::Delivered(t.epoch));
+        let (epoch, delivered) = (t.epoch, t.recipient.is_some());
+        let stop = move || {
+            let _input = mux::input(&t.pane)?;
+            t.check_input()?;
+            // a menu the last look missed closes, as its own words say; anything else is a turn to stop
+            let screen = mux::capture(&t.pane);
+            if t.observing.is_none() && t.recipient.is_none() && closes_with_esc(&screen)
+                && asks::on_pane(&t.pane, &t.agent, &screen).is_some_and(|a| !asks::auto_notice(&a)) {
+                mux::keys(&t.pane, &["Escape"])?;
+                return Err(String::new());
             }
-        });
+            if let Some(p) = t.opened.as_ref().filter(|p| !p.stream.is_empty()) {
+                if mux::tagged(&t.pane, "state") != "busy" { return Err("The turn has ended".into()); }
+                return crate::headless::interrupt(Path::new(&p.stream), &format!("mallee-{}", now()));
+            }
+            if t.observing.is_some() {
+                let screen = tmux::screen(&t.pane, &t.agent);
+                let detail = detail_of(&t.agent, &screen);
+                if detail.sign_in || asks::may_ask(&t.agent, &screen) || screen.trim().is_empty()
+                    || (!detail.working && mux::tagged(&t.pane, "state") != "busy") {
+                    return Err("This koala is no longer working.".into());
+                }
+                tmux::check_phone_input(&t.pane, &t.agent, &screen)?;
+            }
+            if let Some(p) = &t.recipient {
+                let panes = mux::all_panes();
+                let live = p.current(&panes)?;
+                if sub::observe(live).0 != sub::State::Working { return Err("The turn has ended".into()); }
+                if !live.stream.is_empty() { return sub::interrupt(live); }
+            }
+            mux::keys(&t.pane, keys)
+        };
+        if self.phone() {
+            // a phone is told true only once the key went
+            if let Err(why) = stop() {
+                self.note = format!("Couldn't stop {} · {}", self.agent, if why.is_empty() { "a menu was open, and is closed" } else { &why });
+                return;
+            }
+        } else {
+            thread::spawn(move || {
+                if let Err(why) = stop() {
+                    let _ = tx.send(Msg::InterruptFailed(epoch, sent, why));
+                } else if delivered {
+                    let _ = tx.send(Msg::Delivered(epoch));
+                }
+            });
+        }
         self.stopping = Some(sent);
         self.note.clear();
         self.dirty = true;
@@ -2833,7 +2860,8 @@ impl Session {
         let was = self.busy;
         let just_sent = self.sent.is_some_and(|at| at.elapsed() < SENT_GRACE);
         if self.state.interrupted && (!just_sent || self.stopping.is_some()) && self.state.asks.is_none() {
-            if self.hook == "busy" {
+            // stopped from here in a command it was allowed, its hook still says it asks
+            if self.hook == "busy" || (self.hook == "asks" && self.stopping.is_some()) {
                 if !self.home() && !self.phone() { mux::tag(&self.pane(), "state", "done"); }
                 self.hook = "done".into();
             }
@@ -2862,10 +2890,7 @@ impl Session {
                 self.confirm_stop();
                 return;
             }
-            if when.elapsed() < STOP_TIMEOUT { return; }
-            self.stopping = None;
-            self.note = "Stop not confirmed · check the agent's screen or try again".into();
-            self.dirty = true;
+            if !self.stop_failed() { return; }
         }
         // The agent's own pane says first: what mallee's hooks
         // last said there, or a braille spinner before its title. (claude puts
@@ -2883,7 +2908,7 @@ impl Session {
             self.hook = "done".into();
         }
         let pane_says = match mark {
-            _ if !self.hook.is_empty() => Some(self.hook == "busy"),
+            _ if !self.hook.is_empty() => Some(self.hook == "busy" || (self.hook == "asks" && self.state.works_on)),
             Some(c) if ('\u{2800}'..='\u{28ff}').contains(&c) => Some(true),
             _ => None,
         };
@@ -3359,9 +3384,9 @@ mod tests {
     fn claude_stopped_says_so_just_above_its_prompt() {
         let rule = "─".repeat(40);
         let stopped = format!("❯ run the bash command: sleep 45\n  ⎿  $ sleep 45\n  ⎿  Interrupted · What should Claude do instead?\n{rule}\n❯ \n{rule}\n  ⏵⏵ auto mode on (shift+tab to cycle)\n");
-        assert!(claude_interrupted(&stopped) && asks_no_more("claude", &stopped) && !asks_no_more("codex", &stopped));
+        assert!(claude_interrupted(&stopped) && stopped_short("claude", &stopped) && !stopped_short("codex", &stopped));
         let asked = format!("{stopped}\n Bash command\n\n   rm -rf build\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n");
-        assert!(!asks_no_more("claude", &asked) && !asks_no_more("claude", ""));
+        assert!(!stopped_short("claude", &asked) && !stopped_short("claude", ""));
         let asked_again = format!("  ⎿  Interrupted · What should Claude do instead?\n\n❯ go on\n\n✻ Thinking…\n{rule}\n❯ \n{rule}\n  ? for shortcuts\n");
         assert!(!claude_interrupted(&asked_again), "an interruption before the last turn: not this one's");
         let working = format!("⏺ Sleeping\n  ⎿  $ sleep 45 (11s)\n✻ Coalescing… (19s)\n{rule}\n❯ \n{rule}\n  esc to interrupt\n");
@@ -3552,6 +3577,28 @@ mod tests {
     }
 
     #[test]
+    fn a_command_allowed_at_its_box_is_work_while_its_hook_still_says_asks() {
+        let rule = "─".repeat(40);
+        let works = format!("● Bash(count)\n  ⎿  Running…\n\n✻ Crystallizing… (10s · ↓ 110 tokens)\n\n{rule}\n❯ \n{rule}\n  -- INSERT -- ⏸ manual mode on\n");
+        assert!(asks_but_works("claude", &works) && asks_but_works("claude", &format!("{works}{}", "\n".repeat(30))));
+        assert!(asks_but_works("codex", "› run\n• Working (7m 11s • esc to interrupt)\n───\n›"));
+        let asks = format!("✻ Crystallizing… (10s)\n{rule}\n Bash command\n   rm -rf build\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n esc to cancel\n");
+        assert!(!asks_but_works("claude", &asks) && !asks_but_works("claude", &works.replace("Crystallizing… (10s · ↓ 110 tokens)", "Churned for 1s")));
+        // its questions have that foot as well
+        assert!(!asks_but_works("agy", "Something new to choose\nesc to cancel   auto · Gemini Neon · high\n"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new("/x".into(), "claude".into(), Arc::default(), tx, rx);
+        s.take(Msg::Pane(0, "asks".into(), String::new()));
+        s.see(WindowState { working: true, ..Default::default() });
+        assert!(!s.busy, "it may be asking");
+        s.see(WindowState { working: true, works_on: true, ..Default::default() });
+        assert!(s.working());
+        s.stopping = Some(Instant::now());
+        s.see(WindowState { interrupted: true, ..Default::default() });
+        assert!(!s.busy && s.stopped.is_some() && s.hook == "done");
+    }
+
+    #[test]
     fn a_late_stop_acknowledgement_cannot_clear_a_newer_turn() {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut s = Session::new("/x".into(), "claude".into(), Arc::default(), tx, rx);
@@ -3639,7 +3686,7 @@ pub const STILL: Duration = Duration::from_secs(2);
 
 pub const AWAITS: Duration = Duration::from_secs(90);
 const SENT_GRACE: Duration = Duration::from_millis(1500);
-const STOP_TIMEOUT: Duration = Duration::from_secs(6);
+pub(crate) const STOP_TIMEOUT: Duration = Duration::from_secs(6);
 const RESTS: Duration = Duration::from_millis(300);
 const STALLED: Duration = Duration::from_secs(10);
 

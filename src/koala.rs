@@ -355,7 +355,8 @@ pub(crate) fn snapshot(root: &str) -> Value {
     let mut rows = Vec::new();
     for p in panes.iter().filter(|p| main_agent(p)) {
         let target = Target::of(p);
-        let detail = session::detail_of(&p.agent, &mux::capture(&p.id));
+        let screen = mux::capture(&p.id);
+        let detail = session::detail_of(&p.agent, &screen);
         let mut model = p.model.clone();
         let (mut title, mut last) = (String::new(), String::new());
         if !target.conv.is_empty() && let Some(mut c) = readers::find(Some(&p.agent), &[root.to_owned()], &target.conv) {
@@ -364,7 +365,7 @@ pub(crate) fn snapshot(root: &str) -> Value {
             last = short(&c.said);
             if !c.model.is_empty() { model = c.model; }
         }
-        let waiting = detail.sign_in || detail.asks.is_some() || p.state == "asks";
+        let waiting = detail.sign_in || detail.asks.is_some() || (p.state == "asks" && !session::asks_but_works(&p.agent, &screen));
         let doing = if detail.sign_in { "Sign in on the machine" }
             else if let Some(a) = &detail.asks { &a.text }
             else if !detail.doing.is_empty() { &detail.doing }

@@ -198,6 +198,15 @@ pub(crate) fn needless(line: &[u8]) -> bool {
     })
 }
 
+/// What claude adds to the refusal of a call that was stopped while it ran, and to no other.
+const CORRECTION: &str = "this call was stopped while running, not refused before it ran.";
+
+/// Whether the claude that wrote this line is one that does so: 2.1.351 or later, by the line's own word.
+fn corrects(e: &Value) -> bool {
+    let mut parts = e["version"].as_str().unwrap_or("").split('.').map(|n| n.parse::<u32>().ok());
+    matches!((parts.next().flatten(), parts.next().flatten(), parts.next().flatten()), (Some(a), Some(b), Some(c)) if (a, b, c) >= (2, 1, 351))
+}
+
 pub(crate) fn line(e: &Value, ctx: &mut Ctx) {
     // a side task's (a subagent's, read from its own transcript), or a headless run another
     // program made (a title for its chat): not yours
@@ -264,7 +273,7 @@ fn entry(e: &Value, ctx: &mut Ctx) {
         }
         Some("user") => {
             // stopped mid tool: claude says it was rejected, as when you decline one; it was interrupted
-            if e["message"]["content"].as_array().into_iter().flatten().any(|b| b["text"].as_str().is_some_and(|t| t.starts_with("[Request interrupted by user for tool use]")))
+            if !corrects(e) && e["message"]["content"].as_array().into_iter().flatten().any(|b| b["text"].as_str().is_some_and(|t| t.starts_with("[Request interrupted by user for tool use]")))
                 && let Some(t) = ctx.turns.iter_mut().rev().find(|t| t.kind == "tool").filter(|t| t.status == "rejected") {
                     t.status = "interrupted".into();
                 }
@@ -289,7 +298,7 @@ fn entry(e: &Value, ctx: &mut Ctx) {
                     };
                     let failed = b["is_error"] == true;
                     if failed && (e["toolUseResult"] == "User rejected tool use" || out.starts_with("The user doesn't want to proceed with this tool use.")) {
-                        ctx.outcome(id, "rejected");
+                        ctx.outcome(id, if corrects(e) && out.contains(CORRECTION) { "interrupted" } else { "rejected" });
                     } else {
                         ctx.result(id, failed);
                     }
@@ -734,6 +743,25 @@ mod tests {
             "content":"The user doesn't want to proceed with this tool use. The tool use was rejected."}]}}), &mut ctx);
         line(&json!({"type":"user","message":{"content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}), &mut ctx);
         assert_eq!(ctx.turns[0].status, "interrupted");
+    }
+
+    #[test]
+    fn a_claude_that_tells_a_stopped_call_from_a_refused_one_is_believed() {
+        let status = |version: Value, correction: &str| {
+            let mut ctx = Ctx::default();
+            ctx.call("c", Turn { kind: "tool".into(), ..Default::default() });
+            line(&json!({"type":"user","version":version,"toolUseResult":"User rejected tool use","message":{"content":[{"type":"tool_result","tool_use_id":"c","is_error":true,
+                "content":format!("The user doesn't want to proceed with this tool use. The tool use was rejected.{correction}")}]}}), &mut ctx);
+            line(&json!({"type":"user","version":version,"message":{"content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}), &mut ctx);
+            ctx.turns[0].status.clone()
+        };
+        let stopped = " Correction to the text above: this call was stopped while running, not refused before it ran.";
+        for new in ["2.1.351", "2.1.355", "2.2.0", "3.0.1"] {
+            assert_eq!((status(json!(new), ""), status(json!(new), stopped)), ("rejected".into(), "interrupted".into()), "{new}");
+        }
+        for old in [json!("2.1.350"), json!("2.1.99"), json!("2.0.400"), json!("2.1"), json!("new"), Value::Null] {
+            assert_eq!((status(old.clone(), ""), status(old.clone(), stopped)), ("interrupted".into(), "interrupted".into()), "{old}");
+        }
     }
 
     #[test]

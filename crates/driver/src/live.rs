@@ -321,7 +321,8 @@ pub fn working(agent: &str, screen: &str) -> bool {
         "opencode" => screen.lines().rev().filter(|l| !l.trim().is_empty()).take(2).any(|l| l.contains("esc interrupt")),
         // claude's spinner over its prompt, a glyph and a word still going (· Smooshing… (4s · ↓ 186 tokens));
         // done, it says for how long (✻ Churned for 1s), no …
-        "claude" => screen.lines().rev().take(12).any(|l| l.trim_start().starts_with(['✻', '✶', '✳', '✢', '·', '*', '✽']) && l.contains('…') && l.contains('(')),
+        // (counted from its last line: a pane it has not filled yet is empty below)
+        "claude" => screen.trim_end().lines().rev().take(12).any(|l| l.trim_start().starts_with(['✻', '✶', '✳', '✢', '·', '*', '✽']) && l.contains('…') && l.contains('(')),
         _ => false,
     }
 }

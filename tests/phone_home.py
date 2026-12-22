@@ -24,7 +24,7 @@ def tag(key, value): subprocess.run(["tmux", "set", "-p", "-t", pane, "@mallee_"
 def prompt(): print("\033[2J\033[H──────────\n❯ \n──────────\n? for shortcuts", flush=True)
 def write(role, content):
     with (dir / (cid + ".jsonl")).open("a") as out:
-        print(json.dumps(dict(type=role, cwd=cwd, sessionId=cid, message=dict(role=role, model="opus", content=content))), file=out)
+        print(json.dumps(dict(type=role, version="2.1.355", cwd=cwd, sessionId=cid, message=dict(role=role, model="opus", content=content))), file=out)
 def work():
     """Works until told to finish or stopped, its screen always moving, with a box of its own that takes a paste."""
     previous = termios.tcgetattr(0)
@@ -166,6 +166,29 @@ while words := todo.pop() if todo else sys.stdin.readline():
             write("user", [dict(type="text", text="[Request interrupted by user for tool use]")])
             todo.append(refused())
             continue
+    if words == "count slowly":
+        # allowed, it works on, and as claude's its state stays asks until the command ends; ⌃C stops it, unless it is deaf
+        write("assistant", [dict(type="tool_use", id="t4", name="Bash", input=dict(command="count"))])
+        previous = termios.tcgetattr(0)
+        tty.setraw(0)
+        tag("permission", words)
+        tag("state", "asks")
+        os.write(1, ("\033[2J\033[H" + box("count")).replace("\n", "\r\n").encode())
+        keys = (home / (cid + ".keys")).open("ab", buffering=0)
+        keys.write(os.read(0, 1))
+        n = 0
+        while True:
+            n += 1
+            rule = "─" * 120
+            os.write(1, f"\033[2J\033[H● Bash(count)\n  ⎿  Running…\n\n✻ Crystallizing… ({n}s · ↓ 110 tokens)\n\n{rule}\n❯ \n{rule}\n  -- INSERT -- ⏸ manual mode on".replace("\n", "\r\n").encode())
+            if select.select([0], [], [], .15)[0]:
+                keys.write(key := os.read(0, 1))
+                if key == b"\x03" and not (home / "deaf").exists(): break
+        termios.tcsetattr(0, termios.TCSANOW, previous)
+        write("user", [dict(type="tool_result", tool_use_id="t4", is_error=True, content=REFUSED + " Correction to the text above: this call was stopped while running, not refused before it ran.")])
+        write("user", [dict(type="text", text="[Request interrupted by user for tool use]")])
+        todo.append(refused())
+        continue
     if words.startswith("run "):
         command = words[4:] + "\nsecond line " + "x" * 200
         write("assistant", [dict(type="tool_use", id="t1", name="Bash", input=dict(command=command))])
@@ -527,6 +550,7 @@ def thread_part(home, repo, box, phone, panes):
         assert phone.ask("answer", question=asks, n=[asks["deny"]], **here).get("result") is True, phone.events[-1]
         keys += b"4"
         settled(keys)
+        assert [r["turn"] for r in phone.events if r.get("turn", {}).get("kind") == "tool"][-1]["status"] == "rejected", phone.events[-1]
         phone.home(lambda h: next(t for t in h["threads"] if t["thread"] == shop["thread"])["state"] == "idle")
         assert mux(home, "display", "-pt", asker, "#{@mallee_state}") == "asks", "claude says nothing of a refusal"
         assert phone.ask("answer", question=asks, n=[1], **here)["code"] == "changed", "a closed one"
@@ -601,6 +625,43 @@ def thread_part(home, repo, box, phone, panes):
     assert phone.ask("open", thread=beds["thread"])["error"] == "box is offline."
     opened(till["thread"])
     print("PASS  another machine's thread with the same pane id gets only its own words and answers; away, it blocks nothing")
+
+
+def stop_part(home, repo, phone):
+    """Stop in a command that was allowed at its box: its hook says asks until the command ends."""
+    pane = agent(home, repo, "Count the seeds")
+    cid = f"chat-{home.name}-{pane[1:]}"
+    thread = "claude:" + cid
+    mine = lambda h: next((t for t in h["threads"] if t["thread"] == thread and t["live"]), None)
+    phone.home(mine)
+    assert phone.ask("open", thread=thread).get("result") is True, phone.events[-1]
+    here = dict(thread=thread, target=phone.state(lambda r: r.get("thread") == thread and r["target"])["target"])
+    keys = lambda: (home / (cid + ".keys")).read_bytes()
+    resting = phone.ask("interrupt", **here)
+    assert "No turn to stop" in resting.get("error", ""), resting
+    (home / "deaf").touch()
+    assert "result" in phone.ask("say", text="count slowly", **here), phone.events[-1]
+    asks = phone.state(lambda r: r.get("asks") and r["asks"].get("request"))["asks"]
+    assert "waiting for you" in phone.ask("interrupt", **here).get("error", "")
+    assert phone.ask("answer", question=asks, n=[1], **here).get("result") is True, phone.events[-1]
+    phone.state(lambda r: r["busy"] and not r["asks"])
+    assert mux(home, "display", "-pt", pane, "#{@mallee_state}") == "asks"
+    phone.home(lambda h: mine(h)["state"] == "working" and "asks" not in mine(h))
+    # it does not stop: that is said, and it is at work still
+    assert phone.ask("interrupt", **here).get("result") is True, phone.events[-1]
+    phone.until(lambda r: r.get("event") == "note" and "Stop not confirmed" in r["text"])
+    state = phone.ask("state")["result"]
+    assert state["busy"] and not state["stopping"] and not state["interrupted"] and keys() == b"1\x03", (state, keys())
+    (home / "deaf").unlink()
+    assert phone.ask("interrupt", **here).get("result") is True, phone.events[-1]
+    phone.state(lambda r: r["interrupted"] and not r["busy"] and not r["stopping"])
+    phone.until(lambda r: r.get("turn", {}).get("kind") == "tool" and r["turn"].get("status") == "interrupted")
+    assert keys() == b"1\x03\x03", keys()
+    phone.home(lambda h: mine(h)["state"] == "idle")
+    assert "stopped already" in phone.ask("interrupt", **here).get("error", ""), phone.events[-1]
+    assert "through" in phone.ask("say", text="Then count the pots", **here).get("result", {}), phone.events[-1]
+    phone.turn("Reply to Then count the pots")
+    print("PASS  Stop reaches a command allowed at its box, says so when it does not stop, and never says yes to nothing")
 
 
 def start_part(home, repo, box, phone):
@@ -854,6 +915,7 @@ def exercise(root):
     thread_part(home, repo, box, phone, panes)
     plan_part(home, repo, phone)
     review_part(home, repo, phone)
+    stop_part(home, repo, phone)
     hookless_part(home, repo, phone, panes["lead"])
     paste_part(home, repo, phone)
     phone.close()
