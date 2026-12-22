@@ -1117,7 +1117,8 @@ mod tests {
                 // it goes from the list, or its agent asks something new in its place
                 for replaced in [false, true] {
                     let (mut app, _tx) = app();
-                    let mut p = two(asked("a", "Which suite?", SUITE), yes(), "");
+                    // (another each time: the words begun for the one before are kept, and come back for it)
+                    let mut p = two(asked(&format!("a {begun} {replaced}"), "Which suite?", SUITE), yes(), "");
                     draw(&mut p, &mut app, 80, 24);
                     types(&mut p, &mut app, begun);
                     if replaced { p.read.get_mut("%9").unwrap().asks = Some(yes()); } else { p.items.remove(0); }
@@ -1147,7 +1148,7 @@ mod tests {
 
             // ⌃L turns to the one that came in its place, and not past it
             let (mut app, _tx) = app();
-            let mut p = two(asked("a", "Which suite?", SUITE), yes(), "");
+            let mut p = two(asked("another", "Which suite?", SUITE), yes(), "");
             draw(&mut p, &mut app, 80, 24);
             types(&mut p, &mut app, "3run");
             p.items.remove(0);
