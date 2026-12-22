@@ -152,7 +152,11 @@ impl NewThread {
             return say(self, format!("Before it can start: {}.", gap.what), cx);
         }
         let dir = PathBuf::from(&self.cwd);
-        let task = cx.background_spawn(async move { factory::start(&dir, &shown) });
+        self.follow(cx.background_spawn(async move { factory::start(&dir, &shown) }), cx);
+    }
+
+    /// The words are the run's from here; what is typed until it has started stays on this page.
+    fn follow(&mut self, task: gpui::Task<Result<Run, String>>, cx: &mut Context<Self>) {
         self.sent = Some(std::mem::take(&mut self.draft).buf.clone());
         self.attach.close();
         (self.notice, self.menu) = (None, None);
@@ -336,6 +340,22 @@ impl NewThread {
 impl NewThread {
     pub fn said(&self) -> String {
         self.notice.clone().unwrap_or_default()
+    }
+
+    pub fn words(&self) -> String {
+        self.draft.buf.text.clone()
+    }
+
+    pub fn is_starting(&self) -> bool {
+        self.starting.is_some()
+    }
+
+    /// A start that takes a moment and ends so.
+    pub fn starts_with(&mut self, words: &str, result: Result<Run, String>, cx: &mut Context<Self>) {
+        self.draft = Default::default();
+        self.draft.replace(None, words);
+        let timer = cx.background_executor().timer(Duration::from_millis(100));
+        self.follow(cx.background_spawn(async move { timer.await; result }), cx);
     }
 
     /// Whether Start would take what is shown for what is written.

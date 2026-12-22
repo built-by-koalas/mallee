@@ -818,3 +818,52 @@ fn a_finished_run_shows_the_agent_it_left_open() {
     click(cx, "parent-0");
     view.read_with(cx, |s, _| assert!(s.run().is_some()));
 }
+
+/// The walk's: Down and Enter in the Factory menu sent the words to a plain agent.
+#[test]
+fn the_factory_menu_has_the_keyboard_and_a_start_keeps_the_words_typed_since() {
+    let garden = Garden::new("keys");
+    std::fs::create_dir_all(garden.0.join(".mallee")).unwrap();
+    std::fs::write(garden.0.join(factory::FILE), factory::BUG_FIX.replace("argv = []", r#"argv = ["sh", "check"]"#)).unwrap();
+    garden.commit();
+    let mut app = TestAppContext::single();
+    let (view, cx) = garden_shell(&mut app, &garden);
+    view.update(cx, |s, cx| s.open_new_thread(false, "Keep my draft", cx));
+    cx.run_until_parked();
+    let new = view.read_with(cx, |s, _| s.new_thread.clone()).unwrap();
+    click(cx, "chip-workflow");
+    settle(cx);
+    cx.simulate_input("z 1");
+    cx.simulate_keystrokes("down enter");
+    settle(cx);
+    settle(cx);
+    new.read_with(cx, |v, _| {
+        assert_eq!((v.words(), v.said()), ("Keep my draft".into(), String::new()), "nothing typed, nothing sent");
+        assert!(!v.is_starting() && v.shown_run().is_some(), "a workflow is picked");
+    });
+    assert!(cx.debug_bounds("new-menu").is_none());
+    // From the Branch line a menu takes the keyboard too, and gives it back to the words.
+    new.update(cx, |v, cx| v.pick_workflow(Some((factory::Origin::Reviewed, "bug_fix".into())), cx));
+    settle(cx);
+    settle(cx);
+    click(cx, "field-Branch");
+    click(cx, "chip-workflow");
+    cx.simulate_input("z");
+    cx.simulate_keystrokes("escape");
+    cx.simulate_input("!");
+    settle(cx);
+    settle(cx);
+    new.read_with(cx, |v, _| assert_eq!(v.words(), "Keep my draft!"));
+    // A start that fails gives the words back, before those typed since; one that works leaves only those.
+    let mut run = waiting();
+    run.root = garden.0.to_string_lossy().into();
+    for (result, left) in [(Err("No room".to_owned()), "Keep my draft!\nand this"), (Ok(run), "and this")] {
+        new.update(cx, |v, cx| v.starts_with("Keep my draft!", result, cx));
+        assert!(new.read_with(cx, |v, _| v.is_starting() && v.words().is_empty()));
+        cx.simulate_input("and this");
+        settle(cx);
+        new.read_with(cx, |v, _| assert_eq!(v.words(), left));
+    }
+    // The run is shown, and the page with those words is kept.
+    view.read_with(cx, |s, _| assert!(s.run().is_some() && s.kept_new.contains(&new)));
+}

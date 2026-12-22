@@ -364,11 +364,7 @@ impl NewThread {
             .cursor_pointer()
             .when(on, |c| c.bg(t.sel).text_color(t.t1))
             .when(!on, |c| c.hover(move |s| s.bg(hover)))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                // Its keys come here, from a workflow's branch name too.
-                window.focus(&this.focus, cx);
-                this.toggle(menu, cx);
-            }))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle(menu, cx)))
     }
 
     fn bar(&self, cx: &Context<Self>) -> Div {
