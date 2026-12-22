@@ -603,16 +603,19 @@ fn follow(root: &str, name: &str, woken: std::sync::mpsc::Receiver<()>, tell: im
 /// Many projects' worktrees and agents on every other machine, over one connection to each: sshd takes ten
 /// sessions on one, so not one for each project. The projects are read there in turn, by the `mallee worktrees`
 /// of any version. `say` hears a project's root and one machine as it stands there, when that changes, until it
-/// returns false. Each `roots` is the projects from then on; it also opens again at once a connection that ended,
-/// and follows machines added since.
+/// returns false. Each `roots` is the projects from then on: all of them are said again as they stand, a connection
+/// that ended or gives no sign soon is opened again, and machines added since are followed.
 // ponytail: a whole `mallee worktrees` for each project each turn; a `mallee connect` that takes many folders and
 // reads git only now and then, once the machines' own mallees have it.
 pub fn follow_projects(roots: std::sync::mpsc::Receiver<Vec<String>>, say: impl Fn(&str, places::Machine) -> bool + Send + Sync + 'static) {
     use std::sync::{Arc, Mutex, mpsc::{TrySendError, sync_channel}};
-    let (now, say) = (Arc::new(Mutex::new(Vec::new())), Arc::new(say));
+    let (now, say) = (Arc::new(Mutex::new((0, Vec::new()))), Arc::new(say));
     let mut wakes = std::collections::HashMap::new();
     while let Ok(next) = roots.recv() {
-        *now.lock().unwrap() = next;
+        {
+            let mut now = now.lock().unwrap();
+            *now = (now.0 + 1, next);
+        }
         wakes.retain(|_, w: &mut std::sync::mpsc::SyncSender<()>| !matches!(w.try_send(()), Err(TrySendError::Disconnected(()))));
         for m in hosts::list().unwrap_or_default().into_iter().filter(|m| m.name != "local") {
             wakes.entry((m.name.clone(), m.ssh.clone())).or_insert_with(|| {
@@ -626,49 +629,72 @@ pub fn follow_projects(roots: std::sync::mpsc::Receiver<Vec<String>>, say: impl 
 }
 
 /// The line a machine runs to say its projects in turn, over and over: `<n> <exit> <worktrees>` for each, `<n> -`
-/// for one that is not there, and `.` after each turn. It rests as long as the turn took, and 2s.
+/// for one that is not there. After each turn it rests as long as that took, and 2s, with a `.` every 5s: a rest is
+/// not silence.
 fn turns(folders: &[(String, String)]) -> String {
     let mut each = String::new();
     for (n, (cd, guard)) in folders.iter().enumerate() {
         each += &format!("if ( {cd}; {guard} ) >/dev/null 2>&1; then out=$( {cd}; mallee worktrees --json --inbox . 2>/dev/null </dev/null ); c=$?; printf '%s %s %s\\n' {n} $c \"$(printf %s \"$out\" | tr -d '\\n')\"; else echo '{n} -'; fi || exit; ");
     }
-    format!("{}; while :; do t=$(date +%s); {each}echo . || exit; sleep $(( $(date +%s) - t + 2 )); done", hosts::PATH)
+    format!("{}; while :; do t=$(date +%s); {each}n=$(( $(date +%s) - t + 2 )); while [ $n -gt 0 ]; do echo . || exit; if [ $n -gt 5 ]; then sleep 5; else sleep $n; fi; n=$(( n - 5 )); done; done", hosts::PATH)
 }
 
 /// How long one project may take to be said before its machine counts as silent.
 const SILENT: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// One machine's connection of [`follow_projects`], opened again when it ends or the projects change.
-fn in_turn(m: &hosts::Machine, roots: &std::sync::Mutex<Vec<String>>, woken: &std::sync::mpsc::Receiver<()>, say: &impl Fn(&str, places::Machine) -> bool) {
+/// How long a connection has to give a sign once it is asked for one: its machine may have been away meanwhile, and
+/// what it was on is gone though nothing here says so.
+const SIGN: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// One machine's connection of [`follow_projects`], opened again when it ends or the projects change. `roots` are
+/// counted: the same ones sent again are to be said again. It ends with its machine forgotten here.
+fn in_turn(m: &hosts::Machine, roots: &std::sync::Mutex<(u64, Vec<String>)>, woken: &std::sync::mpsc::Receiver<()>, say: &impl Fn(&str, places::Machine) -> bool) {
     use std::io::{BufRead, Read};
     use std::process::Stdio;
     use std::sync::mpsc::RecvTimeoutError;
     use std::time::{Duration, Instant};
     let mut wait = Duration::from_secs(5);
     let mut seen: std::collections::HashMap<String, places::Machine> = Default::default();
-    // said only while the machine is still known, and only what changed (but for when it was last seen)
+    // (a list that can't be read forgets nobody)
+    let known = || hosts::list().map_or(true, |all| all.iter().any(|k| k.name == m.name && k.ssh == m.ssh));
+    let say = |root: &str, m: &places::Machine| known() && say(root, m.clone());
+    // only what changed is said (but for when it was last seen)
     let tell = |root: &str, before: &mut places::Machine, now: places::Machine| {
         let same = places::Machine { last_seen: before.last_seen, ..now.clone() } == *before;
         *before = now;
-        same || (hosts::list().is_ok_and(|known| known.iter().any(|k| k.name == m.name && k.ssh == m.ssh)) && say(root, before.clone()))
+        same || say(root, before)
     };
+    let mut said = 0;
     loop {
-        let all = roots.lock().unwrap().clone();
+        let (count, all) = roots.lock().unwrap().clone();
+        seen.retain(|root, _| all.contains(root));
+        if std::mem::replace(&mut said, count) != count && !seen.iter().all(|(root, m)| say(root, m)) { return; }
         let (mut asked, mut folders, mut new) = (Vec::new(), Vec::new(), Vec::new());
         for root in &all {
+            let guard = hosts::project_guard(root);
+            if guard.is_err() { new.push(root.clone()); }
             // without a commit yet, no other machine can have it
-            let Ok(guard) = hosts::project_guard(root) else { new.push(root.clone()); continue };
-            let Ok(cd) = hosts::folder(root, &m.name).and_then(|dir| hosts::cd(&dir)) else { continue };
-            asked.push(root.clone());
-            folders.push((cd, guard));
+            if guard.is_err() && !seen.contains_key(root) { continue; }
+            let line = guard.and_then(|guard| Ok((hosts::cd(&hosts::folder(root, &m.name)?)?, guard)));
             // until it is first heard, that it is being asked
             if !seen.contains_key(root) {
                 let first = places::Machine { name: m.name.clone(), ssh: m.ssh.clone(), ..Default::default() };
-                if !say(root, first.clone()) { return; }
+                if !say(root, &first) { return; }
                 seen.insert(root.clone(), first);
             }
+            match line {
+                Ok(line) => {
+                    asked.push(root.clone());
+                    folders.push(line);
+                }
+                // what it said before may no longer hold, and it can't be asked
+                Err(why) => {
+                    let before = seen.get_mut(root).expect("just put there");
+                    let now = places::Machine { answers: None, detail: why, ..before.clone() };
+                    if !tell(root, before, now) { return; }
+                }
+            }
         }
-        let changed = || *roots.lock().unwrap() != all;
         if asked.is_empty() {
             match woken.recv_timeout(Duration::from_secs(60)) {
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -693,11 +719,28 @@ fn in_turn(m: &hosts::Machine, roots: &std::sync::Mutex<Vec<String>>, woken: &st
                 let (tx, lines) = std::sync::mpsc::channel();
                 std::thread::spawn(move || for line in out.lines().map_while(Result::ok) { if tx.send(line).is_err() { break; } });
                 let (mut again, mut silent, mut checked) = (false, false, Instant::now());
+                let (mut heard, mut sign) = (Instant::now(), None::<Instant>);
                 loop {
-                    let line = match lines.recv_timeout(SILENT) {
+                    let line = lines.recv_timeout(Duration::from_secs(1));
+                    let (count, now) = { let now = roots.lock().unwrap(); (now.0, (now.0 != said).then(|| now.1.clone())) };
+                    if let Some(now) = now {
+                        if now != all { again = true; break; }
+                        said = count;
+                        if !seen.iter().all(|(root, m)| say(root, m)) { let _ = child.kill(); let _ = child.wait(); return; }
+                        sign = Some(Instant::now());
+                    }
+                    let line = match line {
                         Ok(line) => line,
-                        Err(e) => { silent = e == RecvTimeoutError::Timeout; break; }
+                        Err(RecvTimeoutError::Timeout) => {
+                            silent = heard.elapsed() > SILENT;
+                            again = !silent && sign.is_some_and(|asked| asked.elapsed() > SIGN);
+                            if silent || again { break; }
+                            continue;
+                        }
+                        Err(RecvTimeoutError::Disconnected) => break,
                     };
+                    (heard, sign) = (Instant::now(), None);
+                    if !known() { let _ = child.kill(); let _ = child.wait(); return; }
                     hosts::answered(&m.ssh);
                     wait = Duration::from_secs(5);
                     if let Some((root, said)) = line.split_once(' ').and_then(|(n, said)| Some((asked.get(n.parse::<usize>().ok()?)?, said))) {
@@ -710,7 +753,7 @@ fn in_turn(m: &hosts::Machine, roots: &std::sync::Mutex<Vec<String>>, woken: &st
                         checked = Instant::now();
                         new.iter().any(|r| hosts::project_guard(r).is_ok())
                     };
-                    if began || changed() { again = true; break; }
+                    if began { again = true; break; }
                 }
                 let _ = child.kill();
                 let code = child.wait().ok().and_then(|s| s.code());
@@ -723,12 +766,12 @@ fn in_turn(m: &hosts::Machine, roots: &std::sync::Mutex<Vec<String>>, woken: &st
             let mut now = before.clone();
             ended(&mut now, None, code, &stderr, &m.at().to_string());
             // said again though it was away before: when it was last seen is said with it
-            if !tell(root, before, now) || !say(root, before.clone()) { return; }
+            if !tell(root, before, now) || !say(root, before) { return; }
         }
         // (the connection it was on ended: the machine asked whether it is still there, not told by that)
         if code == Some(255) { let _ = hosts::ask_now(&m.name, &m.ssh); }
         let _ = woken.try_recv();
-        if changed() { continue; }
+        if roots.lock().unwrap().0 != said { continue; }
         if let Err(RecvTimeoutError::Disconnected) = woken.recv_timeout(wait) { return; }
         wait = (wait * 2).min(Duration::from_secs(60));
     }
@@ -813,7 +856,8 @@ fn mallee_on(m: &mallee_machines::machines::Machine, words: &[&str]) -> Result<S
 /// What another machine's mallee does to this repository's worktree there (`<worktree>@<machine>`):
 /// `mallee worktree <verb> <dir> <worktree> <more…>` run there, mallee to mallee. What it said, or why not.
 pub fn ask(target: &str, root: &str, verb: &str, more: &[&str]) -> Result<String, String> {
-    let (wt, name) = target.split_once('@').ok_or(format!("{target} is not on another machine"))?;
+    // (a folder's name may have one of its own, a machine's never)
+    let (wt, name) = target.rsplit_once('@').ok_or(format!("{target} is not on another machine"))?;
     let m = hosts::target(name)?;
     let dir = hosts::folder(root, &m.name)?;
     hosts::verify(root, name, &dir)?;
@@ -1131,7 +1175,7 @@ pub fn go(target: &str) -> Result<(), String> {
 }
 
 pub fn go_to_pane(target: &str, pane: Option<&str>) -> Result<(), String> {
-    let (wt, name) = target.split_once('@').ok_or("mallee go <worktree>@<machine>")?;
+    let (wt, name) = target.rsplit_once('@').ok_or("mallee go <worktree>@<machine>")?;
     let m = hosts::target(name)?;
     let root = crate::sub::root()?;
     let dir = hosts::folder(&root, &m.name)?;
@@ -1404,6 +1448,14 @@ mod tests {
         let m = machine("box", "me@box", Ok(said.into()));
         assert_eq!((m.answers, m.worktrees[0].name.as_str(), m.worktrees[0].machine.as_str(), m.worktrees[0].windows[0].agent.as_str()), (Some(true), "bondi", "box", "claude"));
         assert_eq!(machine("box", "", Ok("[]".into())).detail, "this repository is not there");
+        // a long rest between two turns gives a sign every 5s, or it would count as silence (the clock is made to jump)
+        let clock = std::env::temp_dir().join(format!("mallee-turns-{}", std::process::id()));
+        let _ = std::fs::remove_file(&clock);
+        let fakes = format!("date() {{ if [ -e '{0}' ]; then echo 20; else : >'{0}'; echo 0; fi; }}; sleep() {{ echo \"rest $1\"; [ $1 = 5 ] || exit; }}; ", clock.display());
+        let out = std::process::Command::new("sh").args(["-c", &(fakes + &turns(&[("true".into(), "false".into())]))]).output().unwrap();
+        let _ = std::fs::remove_file(&clock);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), format!("0 -\n{}.\nrest 2\n", ".\nrest 5\n".repeat(4)));
+
         let failed = |code, why: &str| machine("box", "", Err(mallee_machines::Error::Failed(mallee_machines::Failure {
             at: mallee_machines::Where::Here, args: vec![], code, stderr: why.into(),
         })));
