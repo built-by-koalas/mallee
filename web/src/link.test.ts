@@ -53,7 +53,7 @@ test("a press goes again with the same key after a lost connection, but a Stop n
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const link = connect(["k"], () => "tab", () => {})({ line: () => {}, status: (s) => s.at === "up" && up() });
   await stands;
-  const said = link.ask("say", { thread: "a", text: "one" }, "press-1");
+  const said = link.ask("say", { thread: "a", text: "one", draft: "", seen: 0, n: 1 }, "press-1");
   for (let i = 0; i < 5; i++) await new Promise(setImmediate);
   t.mock.timers.tick(500);
   assert.deepEqual(await said, { result: { through: 1 } });

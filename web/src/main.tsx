@@ -85,7 +85,9 @@ class Page implements Does {
     });
     // Another tab was given a new key: it is good for this one too.
     addEventListener("storage", (e) => e.key === KEY && e.newValue !== null && this.status.at === "key" && this.link.retry(e.newValue));
-    addEventListener("pagehide", () => this.desk.flush());
+    addEventListener("pagehide", () => this.desk.closes());
+    // (kept by the browser and shown again, it has no stream, and its last word was that it closes)
+    addEventListener("pageshow", (e) => e.persisted && location.reload());
     setInterval(() => this.draw(), 30_000); // "4 min" goes on
     this.link = connect({ line: (line) => this.hear(line), status: (status) => this.stands(status) });
     this.draw();
@@ -161,10 +163,14 @@ class Page implements Does {
     // One that was just started, or came back: it wasn't there a moment ago, and now it is.
     if (open?.refused?.code === "gone" && !had && find(this.world.threads, open.thread)) this.open(open.thread, false);
     if (open && was !== undefined && open.thread !== was) this.desk.rename(was, open.thread);
-    if (open && line.event === "opened" && !open.asked) void this.desk.load(open.thread);
+    if (open && line.event === "opened" && !open.asked) {
+      const older = find(this.world.threads, open.thread)?.was;
+      if (older !== undefined) this.desk.wasCalled(older, open.thread);
+      void this.desk.load(open.thread);
+    }
     if (line.event === "send_failed") {
       const thread = line.thread === undefined ? open?.thread : (find(this.world.threads, line.thread)?.thread ?? line.thread);
-      if (thread !== undefined) this.desk.failed(thread, line.error);
+      if (thread !== undefined) this.desk.failed(thread, line.error, line.key, line.typed);
     }
     if (open) this.desk.look(open, find(this.world.threads, open.thread)?.state === "failed");
     // Its agent named the conversation: the address follows, without a step of its own for Back.

@@ -199,7 +199,7 @@ function Going({ sent, open, up, desk }: { sent: Sent; open: Open; up: boolean; 
       note={
         sent.at === "failed" ? <>Not sent. {sent.error} {again("Try again")} {back("Change it")}</>
         : sent.at === "maybe" ? <>This may or may not have arrived. Look above before you send it again. {again("Send it again")} {back("Put it back in the box")}</>
-        : sent.at === "sending" || !sent.late ? "Sending…"
+        : sent.at !== "sent" || !sent.late ? "Sending…"
         : open.state?.busy ? `Sent. ${agent} takes it up when it can.`
         : <>Sent, but {agent} hasn’t taken it up yet. Look above before you send it again. {back("Put it back in the box")}</>
       }

@@ -67,6 +67,13 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
             </div>
           </div>
           {begin.at === "failed" && <p class="note bad" role="alert">{begin.error} Your words are kept.</p>}
+          {box.sent.map((s) => (
+            <p key={s.key} class="note bad">
+              “{s.text}” {s.at === "failed" ? <>did not start. {s.error}</> : <>may have begun already. Look for it in the list first.</>}{" "}
+              {desk.own(s.key) && desk.undecided && <button class="plain" disabled={!up} onClick={() => desk.undecided && props.onStart(desk.undecided)}>Ask for it again: it begins only once</button>}{" "}
+              <button class="plain" onClick={() => desk.back(NEW, s.key)}>Put it back in the box</button>
+            </p>
+          ))}
           {again && <p class="note bad" role="alert">{begin.at === "maybe" && begin.error} Nobody knows yet whether it began. Press Start again: mallee begins the same one only once.</p>}
           {none !== undefined && <p class="note bad" role="alert">{none} {typeof told === "object" && <button onClick={() => look(looks + 1)}>Look again</button>}</p>}
           <div class="picks" aria-busy={at === undefined}>

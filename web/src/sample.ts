@@ -1,7 +1,8 @@
 // A made-up mallee, for `npm run dev`, pictures and tests of the page: `?sample=<kind>`. It is in no built page.
 import type { Connect, Hears } from "./link.ts";
 import { CARDS, said } from "./cards/made-up.ts";
-import type { Calls, Method, OpenState, Places, Question, Row, Told, Turn, Waiting } from "./wire.ts";
+import type { Calls, Method, OpenState, Places, Question, Row, Told, Turn } from "./wire.ts";
+import { Keeps } from "./keeps.ts";
 
 export const KINDS = ["shop", "deaf", "unsure", "lostStart", "empty", "many", "long", "slow", "lost", "off", "key", "taken", "gone", "quiet", "cards"] as const;
 export type Kind = (typeof KINDS)[number];
@@ -114,7 +115,7 @@ class Host {
   private asked = new Map<string, Question>();
   private timers: ReturnType<typeof setTimeout>[] = [];
   private up = false;
-  private kept = new Map<string, { draft: string; queue: Waiting[] }>();
+  private kept = new Map<string, Keeps>();
   private said = new Map<string, Turn[]>();
   private stopped = false;
   private planned = false;
@@ -247,28 +248,28 @@ class Host {
   /** What `mallee web` itself does, and what it passes on. */
   private does(ask: { [M in Method]: { method: M; params: Calls[M]["params"] } }[Method], key: string): unknown {
     const id = "thread" in ask.params ? ask.params.thread : "";
-    const kept = this.kept.get(id) ?? { draft: "", queue: [] };
+    const kept = this.kept.get(id) ?? new Keeps();
+    this.kept.set(id, kept);
     switch (ask.method) {
       case "places":
         return PLACES;
       case "kept":
-        return kept;
+        return kept.kept(ask.params.mine);
       case "draft":
-        this.kept.set(id, { ...kept, draft: ask.params.text });
-        return true;
+        return kept.save(ask.params);
       case "queue":
-        this.kept.set(id, { ...kept, queue: [...kept.queue, { id: key, text: ask.params.text }] });
-        return { id: key };
+        return kept.wait(ask.params, key);
       case "unqueue": {
         const { id: one } = ask.params;
-        this.kept.set(id, { ...kept, queue: kept.queue.filter((w) => w.id !== one) });
+        kept.queue = kept.queue.filter((w) => w.id !== one);
         return true;
       }
       case "say": {
+        if ("text" in ask.params) kept.say(ask.params, key);
         if (this.kind === "unsure") return undefined;
         if ("text" in ask.params) return this.take(id, ask.params.text);
         const [first, ...queue] = kept.queue;
-        this.kept.set(id, { ...kept, queue });
+        kept.queue = queue;
         return this.take(id, first?.text ?? "");
       }
       case "interrupt":
