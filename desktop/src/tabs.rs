@@ -12,6 +12,8 @@ pub(crate) enum Tab {
     Diff(PathBuf),
     /// Only the file's uncommitted edits, against HEAD.
     Uncommitted(PathBuf),
+    /// Only what the branch committed of the file, against its base.
+    Committed(PathBuf),
     /// An interactive shell, numbered so several can be open.
     Shell(u32),
     /// A named job (`mallee run`) in this checkout, by its name; it shows the latest run.
@@ -31,7 +33,7 @@ pub(crate) use mallee::tab::normalize;
 impl Tab {
     pub fn label(&self) -> String {
         match self {
-            Self::File(path) | Self::Diff(path) | Self::Uncommitted(path) => mallee::tab::file_word(path),
+            Self::File(path) | Self::Diff(path) | Self::Uncommitted(path) | Self::Committed(path) => mallee::tab::file_word(path),
             Self::Shell(n) => mallee::tab::shell_word(*n),
             Self::Job(name) | Self::Note(name) => name.clone(),
             Self::Review => "Review".into(),
@@ -290,7 +292,7 @@ impl Shell {
             return if empty { message(pane, "No local transcript yet.", cx) } else { pane };
         };
         match &tab {
-            Tab::File(path) | Tab::Diff(path) | Tab::Uncommitted(path) => {
+            Tab::File(path) | Tab::Diff(path) | Tab::Uncommitted(path) | Tab::Committed(path) => {
                 let Some(root) = self.checkout().map(|(_, root)| root.to_owned()) else {
                     return message(pane, "No local checkout for this thread.", cx);
                 };
@@ -303,6 +305,7 @@ impl Shell {
                         let shown = match tab {
                             Tab::Diff(_) => source::Shown::Diff,
                             Tab::Uncommitted(_) => source::Shown::Uncommitted,
+                            Tab::Committed(_) => source::Shown::Committed,
                             _ => source::Shown::File,
                         };
                         let (at, path) = (root.clone().into(), path.clone());

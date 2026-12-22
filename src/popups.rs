@@ -87,6 +87,7 @@ pub fn complete(root: &Path, query: &str) -> Vec<crate::slash::Item> {
 pub fn open(p: &Popup, root: &Path, agent: &str) -> Result<Option<Command>, String> {
     let env = [("MALLEE_ROOT", root.to_string_lossy().into_owned()), ("MALLEE_AGENT", agent.to_string()), ("MALLEE_POPUP", p.name.clone())];
     let mut program = p.command();
+    crate::mux::folder(&root.to_string_lossy())?;
     if std::env::var_os("TMUX").is_some() {
         let mut c = Command::new("tmux");
         c.args(["display-popup", "-E", "-w", "90%", "-h", "85%", "-T", &format!(" {} ", p.name), "-d"]).arg(root);
@@ -131,7 +132,6 @@ pub fn tab_menu() -> Result<(), String> {
             rows.push((Some((b'1' + rows.len() as u8) as char), agent.to_string(), cmd));
         }
     }
-    let agents = rows.len();
     let mut shell = window();
     shell.args(["-n", "Terminal"]);
     rows.push((Some('t'), "Terminal".into(), shell));
@@ -195,7 +195,7 @@ pub fn tab_menu() -> Result<(), String> {
             if let Some(i) = pick {
                 selection.select(Some(i));
                 // the folder is named above the list
-                if i < agents && !root.is_dir() { note = " Folder gone. Nothing started.".into(); continue; }
+                if !root.is_dir() { note = " Folder gone. Nothing started.".into(); continue; }
                 match rows[i].2.output() {
                     Ok(o) if o.status.success() => break,
                     Ok(o) => note = String::from_utf8_lossy(&o.stderr).trim().to_string(),
