@@ -597,6 +597,7 @@ fn give_held(p: &mux::Pane, task: &str) -> Result<(), String> {
 }
 
 /// Enter can leave words in the box they were typed in: after a \ it is a line break, after an @name it picks a file.
+// ponytail: codex's box is seen only where it draws rules around it; where it doesn't, Enter counts as taken
 fn left_its_box(p: &mux::Pane, words: &str) -> Result<(), String> {
     let stands = || match p.agent.as_str() {
         "claude" | "codex" => tmux::check_draft(&p.id, &p.agent).is_err(),
@@ -622,6 +623,8 @@ fn tell_or_hold(p: &mux::Pane, task: &str) -> Result<(), String> {
     tell(p, task).map_err(|e| {
         if maybe_sent(&e) { return e; }
         let held = tag(&p.id, "pending");
+        // left by a mallee killed once that task was settled: not of this one
+        if held.is_empty() { mux::untag(&p.id, "giving"); }
         match keep(&p.id, &if held.is_empty() { task.to_string() } else { format!("{held}\n\n{task}") }) {
             Ok(()) => format!("{e} {} is given it once it can be.", p.name),
             Err(lost) => format!("{e} {lost}"),
@@ -1216,6 +1219,8 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     // started, and no failure: told so, its parent would start another on the same task
     if let Err(e) = given {
         if maybe_sent(&e) {
+            // its parent reads it here
+            mux::tag(&pane, "reported", &format!("{}:unsure", tag(&pane, "sent")));
             let _ = writeln!(out, "{} {} started, and may have its task already: {e} Look there before you give it again: mallee sub read {}", p.name, agent, p.name);
             return Ok(out);
         }
@@ -1339,10 +1344,11 @@ fn worktree(repo: &mallee_branches::Repo, branch: &str) -> Result<String, String
     Ok(path)
 }
 
-/// A sub with nothing on: at rest, no task waiting, and what its last turn came to already told.
+/// A sub with nothing on: at rest, no task waiting, and what its last turn came to already told. Not one whose task may
+/// still stand in its box.
 fn idle(p: &mux::Pane) -> bool {
-    let sent = tag(&p.id, "sent");
-    !mux::starting(&p.id) && matches!(phase(p).0, Phase::Resting) && tag(&p.id, "pending").is_empty() && (sent.is_empty() || tag(&p.id, "reported").starts_with(&format!("{sent}:")))
+    let (sent, reported) = (tag(&p.id, "sent"), tag(&p.id, "reported"));
+    !mux::starting(&p.id) && matches!(phase(p).0, Phase::Resting) && tag(&p.id, "pending").is_empty() && (sent.is_empty() || reported.starts_with(&format!("{sent}:")) && !reported.ends_with(":unsure"))
 }
 
 /// At rest, or ended: nothing under way, nothing asked, no sign-in waited for, no task waiting to be told. Its
@@ -2017,7 +2023,9 @@ impl Watch {
                 // done: seen at work and resting since, or told long enough ago that its turn has been and gone,
                 // or, resting a moment, its conversation has its reply to what it was told
                 let answered = || answered(root, p, sent.parse().unwrap_or(0));
-                let done = rest.elapsed() >= Duration::from_secs(3) && (self.worked || told >= 15)
+                // (one that may not have its task is not done by the clock alone)
+                let unsure = tag(&p.id, "reported") == format!("{sent}:unsure");
+                let done = rest.elapsed() >= Duration::from_secs(3) && (self.worked || told >= 15 && !unsure)
                     // (claude's hooks say its turn's end: no moment to wait; one read from its screen can pause between steps)
                     || (p.agent == "claude" || rest.elapsed() >= Duration::from_secs(1)) && answered().is_some_and(|w| {
                         (self.said, self.turn) = w;

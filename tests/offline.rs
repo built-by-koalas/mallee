@@ -278,6 +278,9 @@ fn sends(dir: &Path) {
     assert!(said.contains("may already be there"), "{said}");
     assert_eq!((mux::tagged(&pane("typed").id, "pending"), mux::tagged(&pane("typed").id, "giving")), (String::new(), String::new()));
     assert!(!heard("lab").contains("half given"));
+    // nor is it idle, to be given another: whoever waits for all its subs waits for it still
+    let said = mallee(&["sub", "wait", "--timeout", "1"]).unwrap();
+    assert!(said.contains("typed claude still"), "{said}");
 
     // gone between the look at the project there and the words for its mallee
     net("leaving");
