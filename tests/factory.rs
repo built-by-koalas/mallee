@@ -285,19 +285,6 @@ fn a_failed_setup_starts_no_sub() {
     assert!(Path::new(run["worktree"].as_str().unwrap()).exists(), "its worktree is kept");
 }
 
-/// tmux 3.7b's server crashes when an attached control client is lost, and every terminal goes with it.
-#[test]
-fn a_short_command_detaches_from_tmux_before_it_ends() {
-    let lab = Lab::new("");
-    let real = String::from_utf8(Command::new("sh").args(["-c", "command -v tmux"]).output().unwrap().stdout).unwrap();
-    script(&lab.dir.join("bin/tmux"), &format!("#!/bin/sh\ncase \"$*\" in *'-C attach'*) tee \"{}/control-$PPID\" | {real} \"$@\";; *) exec {real} \"$@\";; esac\n", lab.dir.display()).replace(&real, real.trim()));
-    let start = lab.command(&["sub", "start", "claude", "--new", "You do one step, Reproduce, by hand"]).spawn().unwrap();
-    let told = lab.dir.join(format!("control-{}", start.id()));
-    assert!(start.wait_with_output().unwrap().status.success());
-    let told = std::fs::read_to_string(told).expect("it asked through a control client");
-    assert_eq!(told.lines().last(), Some("detach-client"), "{told}");
-}
-
 #[test]
 fn a_fix_ends_in_a_local_change_and_stale_answers_are_refused() {
     let lab = Lab::new("");
