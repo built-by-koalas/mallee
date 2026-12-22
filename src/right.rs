@@ -139,12 +139,14 @@ pub(super) struct Sidebar {
     error: Option<String>,
     /// Drawn beside the thread, not over it: a click in the thread gives it the keys.
     docked: std::cell::Cell<bool>,
+    /// A file or a diff in a tab beside it kept the keys, until a row here is clicked.
+    lent: bool,
 }
 
 impl Sidebar {
     fn new(root: PathBuf, section: Section) -> Self {
         let mut panel = Self { root, section, rows: vec![], visible: vec![], at: 0, folded: HashSet::new(),
-            filter: String::new(), filtering: false, loading: None, error: None, docked: Default::default() };
+            filter: String::new(), filtering: false, loading: None, error: None, docked: Default::default(), lent: false };
         if section != Section::Review { panel.reload(); }
         panel
     }
@@ -387,7 +389,13 @@ impl App {
         self.toggle_right();
         let beside = self.cols >= DOCKED;
         self.on_agent = self.right.is_some() && beside && (written || self.review.is_none());
+        self.lend(beside);
         if self.right.is_some() && !beside { self.tabs.typing = None; }
+    }
+
+    fn lend(&mut self, beside: bool) {
+        let tab = self.review.is_some() && !self.split_review();
+        if let Some(panel) = &mut self.right { panel.lent = beside && tab; }
     }
 
     pub(super) fn close_right(&mut self) {
@@ -456,7 +464,7 @@ impl App {
 
     pub(super) fn paste_right(&mut self, text: &str) -> bool {
         let Some(panel) = &mut self.right else { return false };
-        if self.overlay != Overlay::None || self.on_agent || text.is_empty() { return false; }
+        if self.overlay != Overlay::None || self.on_agent || text.is_empty() || panel.lent && self.review.is_some() { return false; }
         if panel.section == Section::Review && let Some(r) = &mut self.review {
             if r.filtering {
                 r.filter.push_str(text.lines().next().unwrap_or_default());
@@ -479,7 +487,7 @@ impl App {
             self.on_agent = !self.on_agent;
             return true;
         }
-        if self.on_agent { return false; }
+        if self.on_agent || panel.lent && self.review.is_some() { return false; }
         if self.review.as_ref().is_some_and(|r| r.writing.is_some() || r.filtering) { return false; }
         if panel.filtering {
             match key.code {
@@ -540,7 +548,9 @@ impl App {
     }
 
     pub(super) fn right_mouse(&mut self, m: MouseEvent, target: Option<Hit>) -> bool {
-        if self.right.is_none() || self.overlay != Overlay::None { return false; }
+        let Some(panel) = self.right.as_mut().filter(|_| self.overlay == Overlay::None) else { return false };
+        if matches!(m.kind, MouseEventKind::Down(MouseButton::Left) | MouseEventKind::ScrollUp | MouseEventKind::ScrollDown)
+            && matches!(target, Some(Hit::RightSection(_) | Hit::RightRow(_) | Hit::RightBody)) { panel.lent = false; }
         if m.kind == MouseEventKind::Down(MouseButton::Left) {
             match target {
                 Some(Hit::RightSection(_)) if self.review.as_ref().is_some_and(|r| r.writing.is_some()) => return true,
@@ -554,7 +564,7 @@ impl App {
                 Some(Hit::RightBody) => { self.on_agent = false; return true; }
                 _ if self.review.is_none() && self.right.as_ref().is_some_and(|p| p.docked.get()) => self.on_agent = true,
                 _ if self.review.is_none() && !matches!(target, Some(Hit::PlanClose | Hit::PlanBody)) => self.close_right(),
-                _ => {}
+                _ => self.lend(self.right.as_ref().is_some_and(|p| p.docked.get())),
             }
         }
         if matches!(target, Some(Hit::RightRow(_) | Hit::RightBody)) {
@@ -770,6 +780,24 @@ mod tests {
             app.on_agent = true;
             click(&mut app);
             assert!(app.right.is_some() && app.on_agent);
+            // a file or a diff keeps its keys, till a row of the panel is clicked
+            let mut app = sizes::app("thread");
+            app.cols = 160;
+            app.tabs.strip.open.push(crate::tabs::Tab::File("a.rs".into()));
+            app.tabs.strip.active = app.tabs.strip.open.len() - 1;
+            let mut r = review();
+            r.side = Side::Files;
+            app.review = Some(r);
+            click(&mut app);
+            app.key(KeyCode::Char('/').into());
+            assert!(app.right.as_ref().is_some_and(|p| !p.filtering) && app.review.as_ref().unwrap().filtering);
+            // its search has them with the panel open too
+            app.key(find);
+            assert!(app.overlay == Overlay::None && app.review.as_ref().unwrap().filtering);
+            app.key(KeyCode::Esc.into());
+            app.right_mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: 0, row: 0, modifiers: KeyModifiers::NONE }, Some(Hit::RightBody));
+            app.key(KeyCode::Char('/').into());
+            assert!(app.right.as_ref().is_some_and(|p| p.filtering));
             // a shell
             for (cols, kept) in [(160, true), (80, false)] {
                 let mut app = sizes::app("thread");
