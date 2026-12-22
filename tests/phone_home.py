@@ -13,7 +13,7 @@ import tui_terminal
 
 binary = tui_terminal.BIN
 AGENT = r'''#!/usr/bin/env python3
-import json, os, re, select, subprocess, sys, termios, tty
+import json, os, re, select, subprocess, sys, termios, time, tty
 from pathlib import Path
 home, pane, cwd = Path.home(), os.environ["TMUX_PANE"], os.getcwd()
 cid = sys.argv[sys.argv.index("--resume")+1] if "--resume" in sys.argv else "chat-" + home.name + "-" + pane[1:]
@@ -156,6 +156,10 @@ while words := todo.pop() if todo else sys.stdin.readline():
         key = os.read(0, 1)
         with (home / (cid + ".keys")).open("ab", buffering=0) as keys: keys.write(key)
         termios.tcsetattr(0, termios.TCSANOW, previous)
+        # its hook says it goes on before its box is gone
+        if what == "again":
+            tag("state", "busy")
+            time.sleep(1.6)
         if what != "clip": write("user", [dict(type="tool_result", tool_use_id="t2", is_error=key == b"4", content="ok")])
         if key == b"4":
             write("user", [dict(type="text", text="[Request interrupted by user for tool use]")])
@@ -532,7 +536,10 @@ def thread_part(home, repo, box, phone, panes):
     second = phone.state(lambda r: r.get("asks") and r["asks"].get("request") not in (None, first["request"]))["asks"]
     assert phone.ask("answer", question=second, n=[1], **here).get("result") is True, phone.events[-1]
     keys += b"1"
+    at = len(phone.events)
+    phone.turn("Reply to ask again")
     settled(keys)
+    assert not [r for r in phone.events[at:] if r.get("event") == "state" and r["asks"]], "the answered question came once more"
     # refused, then told what to do instead: once. A real question under that old mark gets no key
     asks = asked("edit")
     assert phone.ask("answer", question=asks, n=[4], **here).get("result") is True, phone.events[-1]

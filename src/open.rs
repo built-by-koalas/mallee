@@ -782,4 +782,24 @@ mod tests {
             ("agy", ask("Implement this plan?", &["Yes, implement this plan", "No, stay in Plan mode"], "")),
         ] { assert_eq!(told(agent, &a), None, "{agent}: {}", a.text); }
     }
+
+    #[test]
+    fn a_question_just_answered_is_not_told_again_and_a_new_one_is() {
+        let ask = |text: &str| types::Asks { text: text.into(), options: vec!["Yes".into(), "No".into()], numbered: true, ..Default::default() };
+        let mut s = session();
+        let told = |s: &Session| !crate::serve::state(s)["asks"].is_null();
+        s.state.asks = Some(ask("Do you want to proceed?"));
+        assert!(told(&s), "nothing was answered yet");
+        let now = Instant::now();
+        s.answered = Some((types::Asks { prompt: Some("one".into()), ..ask("Do you want to proceed?") }, false, now));
+        assert!(!told(&s), "its box, read as it goes");
+        assert!(s.answered_just_now(&json!("one")) && !s.answered_just_now(&json!("two")), "asked again it has a request of its own");
+        s.answered.as_mut().unwrap().1 = true;
+        assert!(s.answered_just_now(&json!("two")), "a redraw is no new question where its agent names each");
+        s.state.asks = Some(ask("Do you want to push?"));
+        assert!(told(&s), "another one, at once");
+        s.state.asks = Some(ask("Do you want to proceed?"));
+        s.answered.as_mut().unwrap().2 = now.checked_sub(Duration::from_secs(4)).unwrap();
+        assert!(told(&s), "it stayed: the key did not reach it");
+    }
 }
