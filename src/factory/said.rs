@@ -1,6 +1,8 @@
 //! What a run says to the person, in the same words in every app: its title and state, what it asks, and what
 //! became of an answer since. Read from the run alone; nothing here draws, sends or changes anything.
-use super::{Ask, Attempt, Evidence, Pick, Run, RunState};
+//!
+//! What a run keeps is not reworded where it is made: agents are told it, and an approval is held to a hash of it.
+use super::{Ask, AskKind, Attempt, Choose, Evidence, Host, Mode, Pick, READY, Run, RunState};
 use crate::sub::State;
 
 /// The goal's first line. A review can be started with none.
@@ -32,9 +34,107 @@ pub fn stands(bound: &str) -> Option<(&str, &str)> {
     (version || hash).then_some((what, at))
 }
 
-/// A file's hash says nothing to a person: its name does.
-pub fn shown(bound: &str) -> &str {
-    stands(bound).filter(|(_, at)| at.len() == 12).map_or(bound, |(what, _)| what)
+/// One thing a question is about, for the person. A file's hash says nothing to them: its name does.
+pub fn shown(bound: &str) -> String {
+    match stands(bound) {
+        Some((what, at)) if at.len() == 12 => what.into(),
+        Some(("head", at)) => format!("commit {at}"),
+        _ => match (bound.strip_suffix(" active minutes"), bound.strip_prefix("returns ")) {
+            (Some(n), _) => format!("{n} min of work"),
+            (_, Some(used)) => format!("{used} returns"),
+            _ => bound.into(),
+        },
+    }
+}
+
+/// This machine, on the factory's pages.
+pub const HERE: &str = "this computer";
+
+/// Where a run works.
+pub fn place(host: &Host) -> &str {
+    if host.name == mallee_machines::machines::LOCAL { HERE } else { &host.label }
+}
+
+/// What is missing before a start, which names this machine as the rest of the app does.
+pub fn here(words: &str) -> String { words.replace(crate::places::this_host(), HERE) }
+
+/// How a run ends.
+pub fn finish(ends: &str) -> &str { if ends == READY { "Ready for a PR" } else { ends } }
+
+/// Why a step was left out.
+pub fn skip(why: &str) -> String {
+    match why.strip_suffix(" is in your message") {
+        Some("repro") => "you gave the steps at the start".into(),
+        Some(what) => format!("you gave the {what} at the start"),
+        None => why.into(),
+    }
+}
+
+/// When a step is done. The template's own words are what its agent is told; a project's are shown as written.
+pub fn plain(done: &str) -> &str {
+    match done {
+        "Demonstrate the reported failure on the base revision." => "Show the reported failure without a fix.",
+        "Write scope, excluded cases and expected proof in a note." => "Write what's in, what's out and how to prove it.",
+        "Supply the test-only commit and the candidate." => "Commit a failing test, then the fix.",
+        "Prove the regression and run the suite." => "Same test fails without the fix, passes with it; all tests pass.",
+        "Compare the diff to the plan and record findings." => "A fresh review against the plan and the rules.",
+        "Attach evidence for each acceptance criterion." => "Try it and compare with what was asked.",
+        "Confirm fixes and decide on the exact change." => "Look at the fixes and approve the commit for a PR.",
+        _ => done,
+    }
+}
+
+/// The commit an approval is of, once something was edited.
+fn commit(ask: &Ask) -> Option<&str> {
+    if ask.kind != AskKind::Approve { return None; }
+    ask.bound.iter().filter_map(|b| stands(b)).find(|(what, at)| *what == "head" && at.len() == 7).map(|(_, at)| at)
+}
+
+/// The line over a question.
+pub fn heading(ask: &Ask) -> String {
+    match ask.title.strip_suffix(" asks you") {
+        Some(step) if ask.kind == AskKind::Approve => format!("{step} · you decide"),
+        _ => ask.title.clone(),
+    }
+}
+
+/// The question itself, with all that it adds: fixes it confirms, warnings, checks the change edits.
+pub fn question(run: &Run, ask: &Ask) -> String {
+    let steps = &run.setup.workflow.steps;
+    let parts = steps.iter().position(|s| s.id == ask.key.step).filter(|_| ask.kind == AskKind::Approve).and_then(|i| {
+        let (lead, rest) = ask.question.split_once("? ")?;
+        Some((i, lead, rest.strip_prefix(steps[i].done.as_str())?))
+    });
+    let Some((i, lead, more)) = parts else { return ask.question.clone() };
+    let (done, own) = (plain(&steps[i].done), plain(&steps[i].done) == steps[i].done);
+    match commit(ask) {
+        Some(_) if i + 1 == steps.len() && run.setup.ends == READY => {
+            let done = if own { format!(" {done}") } else { String::new() };
+            format!("Approve this commit as ready for a PR?{done}{more}")
+        }
+        Some(at) => format!("Approve commit {at}? {done}{more}"),
+        None => format!("{lead}? {done}{more}"),
+    }
+}
+
+/// An option's name, and what it does.
+pub fn option(run: &Run, ask: &Ask, o: &Choose) -> (String, String) {
+    let at = commit(ask);
+    let label = match at {
+        Some(at) if o.pick == Pick::Approve => format!("Approve commit {at}"),
+        _ => o.label.clone(),
+    };
+    let w = &run.setup.workflow;
+    // Only a step that edits makes another commit, which nothing was checked on.
+    let edits = || {
+        let to = w.steps.iter().find(|s| s.id == ask.key.step).and_then(|s| s.on_fail.as_ref());
+        let owner = w.steps.iter().find(|s| Some(&s.id) == to).map(|s| &s.owner);
+        owner.and_then(|o| w.roles.get(o)).is_some_and(|r| r.mode == Mode::Edits)
+    };
+    let does = if o.consequence == READY { "Marks it ready and drafts the PR".into() }
+        else if at.is_some() && o.pick == Pick::SendBack && edits() { "Give a reason; the checks no longer count".into() }
+        else { o.consequence.clone() };
+    (label, does)
 }
 
 /// What moved between two askings: from `Plan v2` to `Plan v3`, `Plan changed to v3`. None when nothing named did.
@@ -190,7 +290,48 @@ mod tests {
 
     #[test]
     fn a_files_hash_is_left_out() {
-        assert_eq!((shown("my proof.txt 0a1b2c3d4e5f"), shown("Plan v2"), shown("head 3f9e1c2")), ("my proof.txt", "Plan v2", "head 3f9e1c2"));
+        for (bound, says) in [("my proof.txt 0a1b2c3d4e5f", "my proof.txt"), ("Plan v2", "Plan v2"), ("head 3f9e1c2", "commit 3f9e1c2"), ("30 active minutes", "30 min of work"), ("returns 2 of 2", "2 of 2 returns")] {
+            assert_eq!(shown(bound), says);
+        }
+    }
+
+    #[test]
+    fn the_templates_words_are_shown_plainly_and_a_projects_as_written() {
+        let steps = parse(BUG_FIX, FILE, Origin::Template).unwrap().remove(0).steps;
+        let same: Vec<_> = steps.iter().filter(|s| plain(&s.done) == s.done).map(|s| s.id.as_str()).collect();
+        assert_eq!(same, ["gather"], "the template's words changed: `plain` has the old ones");
+        assert_eq!(plain("Ship it."), "Ship it.");
+        assert_eq!((finish("Ready for PR"), finish("Reviewed with findings")), ("Ready for a PR", "Reviewed with findings"));
+        assert_eq!((skip("repro is in your message"), skip("The workflow starts later")), ("you gave the steps at the start".into(), "The workflow starts later".into()));
+        let away = Host { name: "box".into(), label: "box".into(), ssh: Some("box".into()) };
+        assert_eq!((place(&run(None).setup.host), place(&away)), ("this computer", "box"));
+    }
+
+    #[test]
+    fn an_approval_of_a_commit_says_all_it_was_asked() {
+        let done = "Confirm fixes and decide on the exact change.";
+        let more = " Approving also confirms these are fixed:\n- a.rs:3 leaks\nThe review left 1 warning open. Say why that is all right.";
+        let choose = |pick, label: &str, does: &str| Choose { pick, label: label.into(), consequence: does.into(), needs_reason: false };
+        let options = vec![choose(Pick::Approve, "Approve 3f9e1c2", "Ready for PR"), choose(Pick::SendBack, "Send back to Fix", "Fix runs again with your reason")];
+        let asked = Ask { title: "Accept asks you".into(), question: format!("Accept 3f9e1c2? {done}{more}"), options, ..ask("accept", &["head 3f9e1c2"], "a") };
+        let mut r = run(Some(asked.clone()));
+        assert_eq!(heading(&asked), "Accept · you decide");
+        assert_eq!(question(&r, &asked), format!("Approve this commit as ready for a PR?{more}"));
+        let words = |r: &Run| asked.options.iter().map(|o| option(r, &asked, o)).collect::<Vec<_>>();
+        let says = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        let approve = says("Approve commit 3f9e1c2", "Marks it ready and drafts the PR");
+        assert_eq!(words(&r), [approve.clone(), says("Send back to Fix", "Give a reason; the checks no longer count")]);
+        // back to a step that edits nothing: the checks still count
+        r.setup.workflow.steps.last_mut().unwrap().on_fail = Some("review".into());
+        assert_eq!(words(&r), [approve, says("Send back to Fix", "Fix runs again with your reason")]);
+        // a project's own words are not left out
+        r.setup.workflow.steps.last_mut().unwrap().done = "Read it twice.".into();
+        let own = Ask { question: format!("Accept 3f9e1c2? Read it twice.{more}"), ..asked.clone() };
+        assert_eq!(question(&r, &own), format!("Approve this commit as ready for a PR? Read it twice.{more}"));
+        // and what is not as it was made is shown as it is
+        assert_eq!(question(&r, &asked), asked.question);
+        let plan = Ask { question: "Approve Plan v2? Write scope, excluded cases and expected proof in a note.".into(), ..ask("plan", &["Plan v2"], "a") };
+        assert_eq!(question(&r, &plan), "Approve Plan v2? Write what's in, what's out and how to prove it.");
     }
 
     #[test]

@@ -8,7 +8,7 @@ use crate::{
 };
 use gpui::{Context, Entity, Role, Task, div, prelude::*, px};
 use mallee::{
-    factory::{self, AttemptState, Run, RunState, Sub, said::{asked, shown, state, title}},
+    factory::{self, AttemptState, Run, RunState, Sub, said::{asked, finish, question, shown, state, title}},
     readers::Conversation,
     types::ConversationHead,
 };
@@ -80,9 +80,9 @@ fn thread(run: &Run, i: usize, mut own: Vec<Thread>, now: &jiff::Zoned) -> Threa
             cwd: run.worktree.clone().unwrap_or_else(|| run.root.clone()),
             asked: title(run).to_owned(),
             said: match (asked(run), &run.state) {
-                (Some(ask), _) => ask.question.clone(),
+                (Some(ask), _) => question(run, ask),
                 (_, RunState::Unknown { why }) => why.clone(),
-                (_, RunState::Finished { ends }) => ends.clone(),
+                (_, RunState::Finished { ends }) => finish(ends).to_owned(),
                 _ => String::new(),
             },
             worktree: run.setup.branch.clone().unwrap_or_default(),
@@ -250,7 +250,7 @@ impl Shell {
             RunState::Unknown { .. } | RunState::Finished { .. } => true,
             _ => false,
         };
-        let bound = asked(run).into_iter().flat_map(|a| a.bound.first().map(|b| shown(b).to_owned()));
+        let bound = asked(run).into_iter().flat_map(|a| a.bound.first().map(|b| shown(b)));
         let words = [self.marks.name(thread).to_owned(), "koala".into()].into_iter().chain(bound).chain([run.setup.host.label.clone()]);
         asks.then(|| words.collect::<Vec<_>>().join(" · "))
     }

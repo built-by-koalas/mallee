@@ -25,6 +25,8 @@ pub const BUG_FIX: &str = include_str!("factory/bug_fix.toml");
 const REVIEW_TOML: &str = include_str!("factory/review_only.toml");
 /// The built-in workflow's id. It works with no project file.
 pub const REVIEW_ONLY: &str = "review_only";
+/// How a workflow that edits ends. Kept in runs and in what an approval is held to; `said` words it for the person.
+const READY: &str = "Ready for PR";
 /// The owner that is the person who starts the run.
 pub const STARTER: &str = "starter";
 /// The defaults, and the most a file may ask for.
@@ -484,7 +486,7 @@ pub fn preview(dir: &Path, workflow: &Workflow, input: &Input) -> Result<Preview
     if let (false, Open::Pr(n)) = (edits, &input.change) {
         leaves.push(Leaves { by: Way::GitHub, to: "GitHub".into(), what: format!("Reads pull request #{n} through gh") });
     }
-    let ends = if edits { "Ready for PR" } else { "Reviewed" }.into();
+    let ends = if edits { READY } else { "Reviewed" }.into();
     Ok(Preview { workflow: workflow.clone(), input: input.clone(), base, host, branch, steps, commands, leaves, stops, ends, gaps })
 }
 

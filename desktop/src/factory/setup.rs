@@ -10,7 +10,7 @@ use crate::{
 use gpui::{Context, Div, Entity, EventEmitter, FontWeight, Role, SharedString, Stateful, Task, Window, deferred, div, prelude::*, px};
 use mallee::{
     agents::AgentInfo,
-    factory::{self, By, Choice, Gate, Input, Listing, Origin, Preview, Purpose, Role as Part, STARTER, Way, Workflow, said::words},
+    factory::{self, By, Choice, Gate, Input, Listing, Origin, Preview, Purpose, Role as Part, STARTER, Way, Workflow, said::{HERE, finish, here, plain, words}},
 };
 use std::{path::PathBuf, sync::Arc};
 
@@ -229,7 +229,7 @@ impl Setup {
         let numbers = |all: &[u32], set: u32, words: fn(u32) -> String| all.iter().map(|&n| (n.to_string(), words(n), n == set)).collect();
         match field {
             Field::Workflow => self.all.iter().enumerate().map(|(i, w)| (i.to_string(), format!("{} · {}", w.title, origin(w.origin).to_lowercase()), i == self.at)).collect(),
-            Field::Minutes => numbers(&[10, 15, 20, factory::MAX.active_minutes], now.limits.active_minutes, |n| format!("{n} active min")),
+            Field::Minutes => numbers(&[10, 15, 20, factory::MAX.active_minutes], now.limits.active_minutes, |n| format!("{n} min of work")),
             Field::Returns => numbers(&[0, 1, factory::MAX.automatic_returns], now.limits.automatic_returns, returns),
             Field::Owner => {
                 let set = self.step().map(|s| s.owner.as_str());
@@ -249,7 +249,7 @@ impl Setup {
             Field::Fail => {
                 let set = self.step().and_then(|s| s.on_fail.as_deref());
                 let before = now.steps.iter().take_while(|s| Some(&s.id) != self.open.as_ref());
-                before.map(|s| (s.id.clone(), format!("Return to {}", s.title), Some(s.id.as_str()) == set)).chain([(String::new(), "Ask you".into(), set.is_none())]).collect()
+                before.map(|s| (s.id.clone(), format!("Back to {}", s.title), Some(s.id.as_str()) == set)).chain([(String::new(), "Ask you".into(), set.is_none())]).collect()
             }
         }
     }
@@ -457,7 +457,7 @@ impl Setup {
 
     fn head(&self, now: &Workflow, t: &Theme, cx: &Context<Self>) -> Div {
         let dot = || div().text_color(t.t3).child("·");
-        let host = if now.machine == "local" { mallee::places::this_host().to_owned() } else { now.machine.clone() };
+        let host = if now.machine == "local" { HERE.to_owned() } else { now.machine.clone() };
         let limits = div()
             .flex()
             .items_center()
@@ -467,7 +467,7 @@ impl Setup {
             .text_color(t.t2)
             .child(host)
             .child(dot())
-            .child(self.pick(Field::Minutes, format!("{} active min", now.limits.active_minutes), t, cx))
+            .child(self.pick(Field::Minutes, format!("{} min of work", now.limits.active_minutes), t, cx))
             .child(dot())
             .child(self.pick(Field::Returns, returns(now.limits.automatic_returns), t, cx));
         let title = self.pick(Field::Workflow, now.title.clone(), t, cx).text_size(px(24.)).line_height(px(31.)).font_weight(FontWeight::SEMIBOLD);
@@ -513,9 +513,9 @@ impl Setup {
         if !open {
             let row = head
                 .child(div().flex_none().w(px(135.)).text_color(t.t2).child(owner(&step.owner).to_owned()))
-                .child(div().flex_1().min_w_0().truncate().text_color(t.t2).child(if step.optional { format!("{} Skipped when your message has it.", step.done) } else { step.done.clone() }))
+                .child(div().flex_1().min_w_0().truncate().text_color(t.t2).child(if step.optional { format!("{} Skipped when your message has it.", plain(&step.done)) } else { plain(&step.done).to_owned() }))
                 .when(bare, |r| r.child(div().flex_none().ml(px(12.)).text_size(px(13.)).text_color(t.wait).child("choose a command")))
-                .when(asks, |r| r.child(div().flex_none().ml(px(12.)).text_size(px(13.)).text_color(t.t2).child("asks you")))
+                .when(asks, |r| r.child(div().flex_none().ml(px(12.)).text_size(px(13.)).text_color(t.t2).child("you approve")))
                 .child(chevron);
             return div().border_t_1().border_color(t.line).child(row);
         }
@@ -552,8 +552,8 @@ impl Setup {
                 .flex()
                 .flex_none()
                 .gap(px(11.))
-                .child(div().text_color(t.t2).child("On failure"))
-                .child(self.pick(Field::Fail, to.map_or("Ask you".into(), |s| format!("Return to {}", s.title)), t, cx))
+                .child(div().text_color(t.t2).child("If not"))
+                .child(self.pick(Field::Fail, to.map_or("Ask you".into(), |s| format!("Back to {}", s.title)), t, cx))
         });
         let checks = match &step.gate {
             Some(Gate::Tests { regression, checks }) => regression.iter().chain(checks).filter_map(|n| Some((n, now.checks.get(n)?))).collect(),
@@ -566,7 +566,7 @@ impl Setup {
             .rounded(px(8.))
             .bg(t.hov)
             .child(head)
-            .child(line("Done", div().child(step.done.clone())))
+            .child(line("Done", div().child(plain(&step.done).to_owned())))
             .when(!checks.is_empty(), |d| d.child(line("Checks", div().flex().flex_col().gap(px(4.)).children(checks.into_iter().map(|(name, c)| self.check(name, c, t, cx))))))
             .child(line("Gate", div().flex().flex_wrap().gap(px(40.)).child(gate).children(back)))
     }
@@ -781,11 +781,11 @@ enum Kind {
 fn rows(p: &Preview) -> Vec<(&'static str, Vec<(Kind, String)>)> {
     let title = |id: &str| p.workflow.steps.iter().find(|s| s.id == id).map_or(id.to_owned(), |s| s.title.clone());
     let path = p.steps.iter().map(|s| if s.step.optional { format!("{} (skipped if your message has it)", s.step.title) } else { s.step.title.clone() });
-    let path = path.chain([p.ends.clone()]).collect::<Vec<_>>().join(" → ");
+    let path = path.chain([finish(&p.ends).to_owned()]).collect::<Vec<_>>().join(" → ");
     let edits = p.workflow.edits();
     let mut out = vec![("Success path", vec![
         (Kind::Main, path),
-        (Kind::Small, if edits { "Runs on a new branch in a fresh worktree; pushing and opening a pull request stay yours." } else { "Reads the change where it is. It edits nothing." }.into()),
+        (Kind::Small, if edits { "Runs on a new branch in a fresh worktree; only you push and open a pull request." } else { "Reads the change where it is. It edits nothing." }.into()),
     ])];
     let back: Vec<_> = p.steps.iter().filter_map(|s| Some(format!("{} → {}", s.step.title, title(s.step.on_fail.as_deref()?)))).collect();
     let limit = match p.workflow.limits.automatic_returns {
@@ -797,7 +797,7 @@ fn rows(p: &Preview) -> Vec<(&'static str, Vec<(Kind, String)>)> {
         let time = c.timeout_s.map_or(String::new(), |s| format!("{s} s · "));
         let why = match c.purpose {
             Purpose::Setup => "readies the new worktree",
-            Purpose::Regression => "fails on the base with the test alone, passes on the fix",
+            Purpose::Regression => "the same test fails without the fix, passes with it",
             Purpose::Check => "must pass, at the worktree's root",
         };
         [(Kind::Command, factory::shown_line(&c.argv)), (Kind::Small, format!("{time}{why}"))]
@@ -811,10 +811,10 @@ fn rows(p: &Preview) -> Vec<(&'static str, Vec<(Kind, String)>)> {
     let mut leaving = vec![(Kind::Main, if leaves(Way::Ssh).next().is_none() { "No SSH jobs or Relay posts".into() } else { "Nothing goes to the Relay".to_owned() })];
     leaving.extend(p.leaves.iter().map(|l| (Kind::Small, format!("{}: {}", l.to, l.what))));
     out.push(("Data leaving", leaving));
-    let stops = p.stops.iter().map(|s| (if s.always { Kind::Main } else { Kind::Small }, format!("{} · {}{}", title(&s.step), if s.always { "" } else { "only when unsure: " }, s.what)));
+    let stops = p.stops.iter().map(|s| (if s.always { Kind::Main } else { Kind::Small }, format!("{} · {}{}", title(&s.step), if s.always { "" } else { "only when unsure: " }, plain(&s.what))));
     out.push(("Human stops", stops.chain(p.stops.is_empty().then(|| (Kind::Main, "Nowhere, unless something is missing".into()))).collect()));
     out.push(("Limits", vec![
-        (Kind::Main, format!("1 active step · {} active min · {}", p.workflow.limits.active_minutes, returns(p.workflow.limits.automatic_returns))),
+        (Kind::Main, format!("1 active step · {} min of work · {}", p.workflow.limits.active_minutes, returns(p.workflow.limits.automatic_returns))),
         (Kind::Small, "Waiting on you does not count. Stop halts what runs and keeps the worktree.".into()),
     ]));
     let mut agents: Vec<(&str, Vec<&str>)> = vec![];
@@ -836,7 +836,7 @@ fn rows(p: &Preview) -> Vec<(&'static str, Vec<(Kind, String)>)> {
     if !p.gaps.is_empty() {
         let gaps = p.gaps.iter().flat_map(|g| {
             let at = g.step.as_deref().map_or(String::new(), |s| format!("{}: ", title(s)));
-            [(Kind::Gap, format!("{at}{}", g.what)), (Kind::Small, g.why.clone())]
+            [(Kind::Gap, format!("{at}{}", here(&g.what))), (Kind::Small, here(&g.why))]
         });
         out.insert(0, ("Before it can start", gaps.collect()));
     }
