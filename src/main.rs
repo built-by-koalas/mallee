@@ -6085,8 +6085,8 @@ impl App {
     /// Chords belong to the host of this TUI. Never bind keys in the agent's tmux or the user's editor.
     fn pane_key(&mut self, key: KeyCode) {
         use KeyCode::*;
-        // the thread's own screen, and reading it
-        if matches!(key, Char('v' | '[')) && !self.leave_page() { return; }
+        // the thread's own screen, reading it, and a shell of its own
+        if matches!(key, Char('v' | '[' | 'C' | 'T')) && !self.leave_page() { return; }
         if matches!(key, Char(':' | '[')) { self.close_right(); }
         let dir = self.checkout().to_string_lossy().into_owned();
         match key {
@@ -7610,8 +7610,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             }
         }
         app.sync_review_tab();
-        // (the tabs of a thread that came meanwhile are not back yet: `follow_thread_tabs`)
-        if app.page.is_none() { app.keep_in_hand(); }
+        app.keep_in_hand();
         if let Some((at, opening)) = app.review_slide
             && at.elapsed() >= view::SLIDE
         {

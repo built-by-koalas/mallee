@@ -350,8 +350,7 @@ mod tests {
             assert!(crate::view::plan_shown(&app).is_none(), "its plan is not started from beside a page");
             assert!(app.unsaved(), "mallee does not end, nor give its agent up");
             for c in ['g', 'X', 'n', 'p'] { app.document_key(c); }
-            for c in ['T', 'C'] { app.terminal_key(c); }
-            for c in ['v', '['] { app.pane_key(KeyCode::Char(c)); }
+            for c in ['T', 'C', 'v', '['] { app.pane_key(KeyCode::Char(c)); }
             for hit in [Hit::Document(0), Hit::Subs, Hit::Stop, Hit::Recap, Hit::PlanStart] {
                 crate::plan_comments::click(&mut app, hit);
                 assert!(app.page.is_some() && app.overlay == crate::Overlay::None && app.stop.is_none() && !app.recap_open, "{hit:?}");

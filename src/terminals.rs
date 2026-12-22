@@ -310,7 +310,6 @@ impl App {
 
     /// C: a new shell tab. T: the shown terminal beside the thread, or back from beside it.
     pub(super) fn terminal_key(&mut self, c: char) {
-        if !self.leave_page() { return; }
         let row = &self.tabs.strip;
         let shell = || {
             let n = (1..).find(|i| !row.open.contains(&Tab::Terminal(*i))).unwrap();

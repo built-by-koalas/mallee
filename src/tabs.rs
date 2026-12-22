@@ -294,15 +294,17 @@ impl App {
         } else if let pane = self.session.pane() && !pane.is_empty() {
             Thread::Pane(pane)
         } else { Thread::New };
-        // (a thread's tabs come back with one in front: not while a page is there)
-        if thread == self.tabs.thread || self.page.is_some() { return; }
+        if thread == self.tabs.thread { return; }
         self.change_thread_tabs(thread);
         let row = &self.tabs.strip;
         if let Thread::Conversation(id) = &self.tabs.thread
             && row.open.len() == 1 && row.split.is_none() && row.hidden.is_empty() && self.review.is_none()
         {
             let id = id.clone();
+            // the one that was in front is again, but behind a page that came first
+            let page = self.page.take();
             self.tabs_again(&id);
+            self.page = page;
         }
     }
 
