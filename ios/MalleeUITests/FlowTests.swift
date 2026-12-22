@@ -406,6 +406,31 @@ final class FlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["Stop"].isHittable)
     }
 
+    func testEarlierMessagesComeAboveWhatWasRead() {
+        for (look, largest) in [("light", false), ("large", true)] {
+            launch("lively", largest: largest)
+            for _ in 0..<8 where !button("Build the factory core").isHittable { app.swipeUp() }
+            button("Build the factory core").tap()
+            see(app.buttons["Stop"])
+            let earlier = app.buttons["Show earlier messages"]
+            for _ in 0..<60 where !(earlier.exists && earlier.isHittable) { app.swipeDown(velocity: .fast) }
+            shot("thread-earlier-\(look)")
+            let top = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'You: Go on with step'")).firstMatch.label
+            let read = app.staticTexts[top].firstMatch
+            let before = read.frame.minY
+            Thread.sleep(forTimeInterval: 6) // A new exchange begins every four seconds.
+            XCTAssertEqual(read.frame.minY, before, accuracy: 2, "nothing goes away above \(top)")
+            earlier.tap()
+            XCTAssertTrue(earlier.waitForNonExistence(timeout: 5), "that was all")
+            Thread.sleep(forTimeInterval: 6)
+            XCTAssertEqual(read.frame.minY, before, accuracy: 2, "\(top) stays where it was")
+            shot("thread-earlier-\(look)-after")
+            app.buttons["Latest message"].tap()
+            Thread.sleep(forTimeInterval: 2)
+            XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Working'")).firstMatch.isHittable, "and the end can be reached")
+        }
+    }
+
     func testAFilterThatHidesEverythingSaysSo() {
         launch()
         see(app.buttons["2 threads need you"])

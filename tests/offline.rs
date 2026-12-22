@@ -154,6 +154,9 @@ fn sends(dir: &Path) {
     // each asks something, for the answers below
     mallee(&["sub", "ask", "typed", "ask"]).unwrap();
     mallee(&["sub", "ask", "stream", "ask"]).unwrap();
+    // as its hook does: the question is named, else `sub answer` leaves it to its terminal
+    let (asking, was) = (pane("typed").id, pane("typed").state);
+    for (k, v) in [("permission", "one"), ("state", "asks")] { mux::tag(&asking, k, v); }
     let asked = |name: &str| until("its question", || sub::observe(&pane(name)).1);
     let (typed, stream) = (asked("typed"), asked("stream"));
     // an answer names the question it is for, by the id printed with it
@@ -219,6 +222,7 @@ fn sends(dir: &Path) {
     net("up");
     mallee(&["sub", "answer", "typed", "--ask", &typed_id, "2"]).unwrap();
     until("the answer", || heard("lab").contains("picked 2").then_some(()));
+    mux::tag(&asking, "state", &was);
     assert_eq!(can_send("mini"), Ok(()));
     // slow, a login refused, and a command failing there are not offline
     for (n, state) in ["slow", "login", "fails"].into_iter().enumerate() {
