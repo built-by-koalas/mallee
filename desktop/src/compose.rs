@@ -58,6 +58,7 @@ pub(crate) struct Compose {
 #[derive(Clone, Debug)]
 struct Sent {
     words: gpui::SharedString,
+    /// When, in ms.
     at: i64,
     /// Sent before the app was last ended: whether it arrived is not known.
     restored: bool,
@@ -74,6 +75,20 @@ pub(crate) enum Hold {
     Until(Instant),
     /// A send failed, and may yet have arrived: only the next turn, or something sent, lets the rest go.
     Turn,
+}
+
+/// What a button on the row of an unsent message does, by the row's place.
+type OnRow = fn(&mut ThreadView, usize, &mut Context<ThreadView>);
+
+fn now_ms() -> i64 {
+    jiff::Timestamp::now().as_millisecond()
+}
+
+/// Whether a turn of this time came after a message was sent (ms): where its transcript has whole seconds only, in
+/// that second or later. None for a turn with no time.
+fn since(turn: &str, sent: i64) -> Option<bool> {
+    let at = turn.parse::<jiff::Timestamp>().ok()?.as_millisecond();
+    Some(at >= if at % 1000 == 0 { sent - sent % 1000 } else { sent })
 }
 
 /// How long a sent message may take to show as a turn.
@@ -218,7 +233,7 @@ impl Compose {
         }
         let ended = self.state == State::Failed;
         let (none, rests) = (self.pane.is_none(), matches!(self.state, State::Idle | State::Done));
-        let late = mallee::now() - TURN_GRACE.as_secs() as i64;
+        let late = now_ms() - TURN_GRACE.as_millis() as i64;
         let new = self.pending.iter_mut().filter(|sent| {
             !sent.unread && (ended || sent.restored && (none || rests && sent.at <= late))
         });
@@ -307,12 +322,12 @@ impl Compose {
         }
         // A thread opened again is read from its start: the same words said earlier are another message.
         let here = self.pane.as_ref().is_none_or(|p| p.machine.is_empty());
-        let since = |t: &mallee::readers::Turn, sent: &Sent| match t.at.parse::<jiff::Timestamp>() {
-            Ok(at) if here || sent.restored => at.as_second() >= sent.at - 1,
+        let new = |t: &mallee::readers::Turn, sent: &Sent| match since(&t.at, sent.at) {
+            Some(since) if here || sent.restored => since,
             _ => !sent.restored,
         };
         for t in turns.filter(|t| t.kind == "asked") {
-            if let Some(i) = self.pending.iter().position(|sent| t.text.trim() == sent.words.trim() && since(t, sent)) {
+            if let Some(i) = self.pending.iter().position(|sent| t.text.trim() == sent.words.trim() && new(t, sent)) {
                 self.pending.remove(i);
             }
         }
@@ -672,7 +687,7 @@ impl ThreadView {
         };
         if let Some(text) = said {
             let words = gpui::SharedString::from(text);
-            self.compose.pending.push(Sent { words: words.clone(), at: mallee::now(), restored: false, unread: false });
+            self.compose.pending.push(Sent { words: words.clone(), at: now_ms(), restored: false, unread: false });
             self.keep(cx);
             sent = Some(words);
             if pane.is_none() || self.compose.state == State::Failed && delivery::resumable(&head, pane.as_deref()) {
@@ -862,8 +877,8 @@ impl ThreadView {
     /// A message queued for the end of the turn, with its ×, and why it waits where nothing will let it go.
     fn queued(&self, i: usize, words: &str, t: &Theme, cx: &Context<Self>) -> Div {
         let held = self.compose.held();
-        let send = held.is_some().then_some(("Send now", Self::send_now as fn(&mut Self, usize, &mut Context<Self>)));
-        let drop = ("Remove from the queue", Self::unqueue as fn(&mut Self, usize, &mut Context<Self>));
+        let send = held.is_some().then_some(("Send now", Self::send_now as OnRow));
+        let drop = ("Remove from the queue", Self::unqueue as OnRow);
         self.unsent(["queued", "queued-send", "unqueue"], i, words, held.unwrap_or_else(|| "Queued".into()), send, drop, t, cx)
     }
 
@@ -875,8 +890,8 @@ impl ThreadView {
         i: usize,
         words: &str,
         says: String,
-        send: Option<(&'static str, fn(&mut Self, usize, &mut Context<Self>))>,
-        (dropped, drop): (&'static str, fn(&mut Self, usize, &mut Context<Self>)),
+        send: Option<(&'static str, OnRow)>,
+        (dropped, drop): (&'static str, OnRow),
         t: &Theme,
         cx: &Context<Self>,
     ) -> Div {

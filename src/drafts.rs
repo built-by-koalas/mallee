@@ -99,7 +99,7 @@ pub struct Unsent {
     pub line: Option<((u64, String), usize, String)>,
     pub attached: Vec<Attachment>,
     pub queue: Vec<String>,
-    /// Sent, and when, with no turn seen for it yet.
+    /// Sent, and when (ms), with no turn seen for it yet.
     pub pending: Vec<(String, i64)>,
 }
 

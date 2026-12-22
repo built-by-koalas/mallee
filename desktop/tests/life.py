@@ -28,7 +28,8 @@ folder = home / ".claude/projects" / "".join(c if c.isascii() and c.isalnum() el
 folder.mkdir(parents=True, exist_ok=True)
 def tag(k, v): subprocess.run(["tmux", "-S", os.environ["MALLEE_MUX_TMUX_SOCKET"], "set-option", "-pt", os.environ["TMUX_PANE"], "@mallee_" + k, v])
 def keep(role, text):
-    at = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+    now = time.time()
+    at = time.strftime("%Y-%m-%dT%H:%M:%S.", time.gmtime(now)) + f"{int(now * 1000) % 1000:03}Z"
     with (folder / f"{sid}.jsonl").open("a") as f:
         f.write(json.dumps({"type": role, "uuid": str(uuid.uuid4()), "message": {"role": role, "content": text}, "cwd": cwd, "sessionId": sid, "timestamp": at}) + "\n")
 def draw(s): os.write(1, ("\033[2J\033[H" + s).encode())
@@ -52,7 +53,7 @@ def rest(said):
 tty.setraw(0); os.write(1, b"\033[?2004h"); tag("session", sid); draw("? for shortcuts\r\n❯ ")
 while True:
     if until and (time.time() > until or (home / "finish").exists()):
-        (home / "finish").unlink(missing_ok=True); rest(("assistant", "Done."))
+        rest(("assistant", "Done.")); (home / "finish").unlink(missing_ok=True)
     if not select.select([0], [], [], .02)[0]:
         if held == b"\x1b":
             held = b""

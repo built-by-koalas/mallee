@@ -58,7 +58,7 @@ impl<'a> Life<'a> {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        panic!("waited for {what}: {}", self.says());
+        panic!("waited for {what}: {}, told {:?}", self.says(), self.told());
     }
 
     /// The sidebar read again.
@@ -316,6 +316,18 @@ fn a_queue_held_by_a_stop_says_so_and_can_be_sent() {
     l.click("queued-send-0");
     l.until("both", |l| l.told().len() == 4);
     assert_eq!(l.told()[2..], ["queued one", "queued two"]);
+}
+
+// The same words said a moment before are another message: taken for this one, it was lost.
+#[test]
+fn a_turn_just_before_a_message_is_not_its_own() {
+    let sent = "2026-12-22T02:00:01.500Z".parse::<jiff::Timestamp>().unwrap().as_millisecond();
+    assert_eq!(since("2026-12-22T02:00:01.499Z", sent), Some(false));
+    assert_eq!(since("2026-12-22T02:00:01.500Z", sent), Some(true));
+    // Whole seconds: its own second counts, the one before does not.
+    assert_eq!(since("2026-12-22T02:00:01Z", sent), Some(true));
+    assert_eq!(since("2026-12-22T02:00:00Z", sent), Some(false));
+    assert_eq!(since("", sent), None);
 }
 
 // 3. Unsent words were kept only as long as the window.
