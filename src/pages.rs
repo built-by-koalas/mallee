@@ -21,6 +21,7 @@ mod people;
 mod settings;
 mod sign_in;
 mod welcome;
+mod worktrees;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -41,6 +42,8 @@ pub enum Kind {
     SignIn,
     /// orgs, their groups and people
     People,
+    /// all worktrees of a project across machines
+    Worktrees(String),
 }
 
 impl Kind {
@@ -58,6 +61,7 @@ impl Kind {
             Kind::Welcome => ("♣", "Welcome"),
             Kind::SignIn => ("♣", "Mallee Relay · Sign in"),
             Kind::People => ("◇", "Members & groups"),
+            Kind::Worktrees(_) => ("⑂", "Worktrees"),
         }
     }
 }
@@ -126,6 +130,7 @@ impl App {
             Kind::Welcome => welcome::open(self),
             Kind::SignIn => sign_in::open(self),
             Kind::People => people::open(self),
+            Kind::Worktrees(project) => worktrees::open(self, project),
         };
         let Some(page) = made else { return false };
         if !self.clear_for_page() { return true; }

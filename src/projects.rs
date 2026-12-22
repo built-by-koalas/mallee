@@ -31,14 +31,31 @@ pub fn destination(root: &str, branch: &str, place: Option<&str>, width: u16) ->
     format!("…/{}", path.rsplit('/').next().unwrap_or(&path))
 }
 
-fn removal_prompt(root: &str, tree: &places::Worktree, here: &Path) -> Result<Prompt, String> {
+/// Before the command that deletes a checkout with its ignored files.
+const IN_TERMINAL: &str = ". In a terminal: ";
+
+/// A note on one row: a command is there whole or not at all.
+fn on_a_row(note: &str, width: usize) -> &str {
+    if !note.contains(IN_TERMINAL) || Line::from(note).width() <= width { return note; }
+    ["Has ignored files: mallee worktree preview …", "Has ignored files"].into_iter().find(|s| Line::from(*s).width() <= width).unwrap_or_default()
+}
+
+/// What is in a checkout that may be deleted, else why it stays. The Worktrees page asks here too.
+pub(super) fn removable(root: &str, tree: &places::Worktree, here: &Path) -> Result<mallee::impact::Preview, String> {
     if tree.main || here.starts_with(&tree.path) {
         return Err("The main and current checkouts must stay".into());
     }
     let p = removal::preview(root, &tree.path)?;
+    // (Repo::resolve refuses that already: here it is held once more, whatever finds the worktree)
+    if !Path::new(&tree.path).canonicalize().is_ok_and(|asked| asked == Path::new(&p.path)) { return Err(format!("What is there is another worktree, {}", p.path)); }
     if p.blocked() { return Err(format!("Removal blocked · {}", p.problems().join(" · "))); }
-    if p.ignored > 0 { return Err(format!("Removal blocked · {}", p.ignored_note())); }
-    Ok(Prompt::Remove(Box::new(p)))
+    // (only the command line takes those with it, once they were looked at there)
+    if p.ignored > 0 {
+        // both in full: a short name in another project's folder can be another worktree
+        let which = format!("{} {}", mallee::remote::quote(root), mallee::remote::quote(&p.path));
+        return Err(format!("Removal blocked · {}{IN_TERMINAL}mallee worktree preview {which}, then mallee worktree remove {which} --confirm <stamp> --include-ignored", p.ignored_note()));
+    }
+    Ok(p)
 }
 
 /// A thread on the page: its row in the right column.
@@ -119,8 +136,8 @@ pub fn browse(terminal: &mut DefaultTerminal, here: &Path, start: Start, keys: &
                 at = list.iter().position(|w| w.path == focus).unwrap_or(0);
                 if let Some(name) = remove.take() {
                     at = list.iter().position(|w| w.name == name).ok_or_else(|| format!("No checkout called {name}"))?;
-                    match removal_prompt(&root, &list[at], here) {
-                        Ok(p) => prompt = p,
+                    match removable(&root, &list[at], here) {
+                        Ok(p) => prompt = Prompt::Remove(Box::new(p)),
                         Err(e) => note = e,
                     }
                 }
@@ -297,7 +314,10 @@ pub fn browse(terminal: &mut DefaultTerminal, here: &Path, start: Start, keys: &
                 let row = line(h - 4);
                 f.render_widget(Line::styled(middle(&home_path(Path::new(path)), row.width as usize), HOME_META), row);
             }
-            if !note.is_empty() { f.render_widget(Paragraph::new(note.as_str()).yellow(), line(h - 3)); }
+            if !note.is_empty() {
+                let row = line(h - 3);
+                f.render_widget(Paragraph::new(on_a_row(&note, row.width as usize)).yellow(), row);
+            }
             let mut x = 2;
             let mut y = h - 2;
             let mut button = |key, action: &str| {
@@ -575,8 +595,8 @@ pub fn browse(terminal: &mut DefaultTerminal, here: &Path, start: Start, keys: &
                             }
                         }
                     }
-                    K::Char('d') if trees && !plain_folder => match removal_prompt(&root, &list[i], here) {
-                        Ok(p) => prompt = p,
+                    K::Char('d') if trees && !plain_folder => match removable(&root, &list[i], here) {
+                        Ok(p) => prompt = Prompt::Remove(Box::new(p)),
                         Err(e) => note = e,
                     },
                     _ => {}
@@ -594,4 +614,14 @@ fn the_page_lists_pinned_threads_first_then_the_latest_and_the_archived_folded_u
     let (pinned, archived) = (vec!["pin".to_string()], vec!["gone".to_string()]);
     assert_eq!(ids(thread_rows(&heads, &pinned, &archived, false)), ["pin", "new", "old", "archived false 1"]);
     assert_eq!(ids(thread_rows(&heads, &pinned, &archived, true)), ["pin", "new", "old", "archived true 1", "gone"]);
+}
+
+#[test]
+fn a_command_stands_whole_in_a_row_or_not_at_all() {
+    let note = format!("Removal blocked · .env{IN_TERMINAL}mallee worktree preview '/a' '/a.b', then the rest");
+    assert_eq!(on_a_row(&note, 200), note);
+    assert_eq!(on_a_row(&note, 60), "Has ignored files: mallee worktree preview …");
+    assert_eq!(on_a_row(&note, 30), "Has ignored files");
+    // any other note is cut as before
+    assert_eq!(on_a_row("Removal blocked · 1 untracked file", 10), "Removal blocked · 1 untracked file");
 }

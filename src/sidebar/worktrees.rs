@@ -40,7 +40,7 @@ pub(super) fn host_focus() -> Option<String> {
 }
 
 /// Its own among all rows' agents, whatever the machine.
-pub(super) fn id(item: &Item) -> String {
+pub(crate) fn id(item: &Item) -> String {
     match item {
         Item::Thread { id, .. } | Item::Agent(id) | Item::Run(id) => id.clone(),
         Item::Remote { target, pane } => format!("{pane} {target}"),
@@ -54,7 +54,7 @@ fn short<'a>(name: &'a str, project: &str) -> &'a str {
     name.strip_prefix(repo).and_then(|n| n.strip_prefix('.')).unwrap_or(name)
 }
 
-pub(super) fn agents(threads: &[Thread]) -> Vec<Agent> {
+pub(crate) fn agents(threads: &[Thread]) -> Vec<Agent> {
     fn add(t: &Thread, parent: Option<&str>, all: &mut Vec<Agent>) {
         let own = id(&t.row.item);
         // Empty ids get their pre-order index so siblings don't collide and subs stay under their parent.
@@ -182,7 +182,7 @@ impl App {
     }
 
     /// A project's worktrees, machine by machine, as last read.
-    pub(super) fn places_of(&self, projects: &[Project], path: &str) -> Vec<Machine> {
+    pub(crate) fn places_of(&self, projects: &[Project], path: &str) -> Vec<Machine> {
         let world = self.world.as_ref();
         let here = if path == self.sidebar_root() { world.map(|w| &w.worktrees) } else { self.sidebar.trees.get(path) };
         let mut places = vec![Machine { worktrees: here.cloned().unwrap_or_default(), ..Default::default() }];
@@ -193,7 +193,7 @@ impl App {
         places
     }
 
-    pub(super) fn tree(places: &[Machine], key: &Key) -> Option<Worktree> {
+    pub(crate) fn tree(places: &[Machine], key: &Key) -> Option<Worktree> {
         fn norm(s: &str) -> &str { if s == mallee_machines::LOCAL { "" } else { s } }
         fn path(p: &str) -> &str { if p.len() > 1 { p.trim_end_matches('/') } else { p } }
         places.iter().find(|m| norm(&m.name) == norm(&key.machine))?
@@ -328,7 +328,7 @@ impl App {
     }
 
     /// Another project's worktrees, read beside the keys.
-    pub(super) fn read_trees(&mut self, project: &str) {
+    pub(crate) fn read_trees(&mut self, project: &str) {
         if project == self.sidebar_root() {
             let _ = self.refresh_projects.send(());
             return;
@@ -396,7 +396,7 @@ impl App {
     /// stays where it is there already, a new thread's page with words begun too; its words are kept as at any other
     /// move. From the sidebar the cursor stays there, and a thread that waits isn't opened in another window: its row says
     /// so, for the person to open. Where the move is refused (a queue waits here), its reason is said and only the sidebar changes.
-    pub(super) fn focus_on(&mut self, project: String, key: Key) {
+    pub(crate) fn focus_on(&mut self, project: String, key: Key) {
         self.set_focus(Some((project.clone(), key.clone())));
         let new = self.new_page_in(&key);
         if new && (!self.input.text.trim().is_empty() || !self.input.images.is_empty()) { return; }
@@ -573,7 +573,7 @@ impl App {
     }
 
     /// Its display name; none typed gives the folder's back.
-    pub(super) fn rename_tree(&mut self, project: &str, path: &str, name: &str) {
+    pub(crate) fn rename_tree(&mut self, project: &str, path: &str, name: &str) {
         let exe = mallee::executable().unwrap_or_else(|_| "mallee".into());
         let done = Command::new(exe).current_dir(path).args(["worktree", "rename", if name.is_empty() { "--clear" } else { name }]).output();
         self.session.note = match done {

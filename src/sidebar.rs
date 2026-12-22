@@ -6,7 +6,7 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
 mod menu;
-mod worktrees;
+pub(super) mod worktrees;
 use mallee::worktrees::Key;
 use menu::{Menu, boxed, draw_menu};
 use worktrees::{Only, Pick, draw_pick, focused, host_focus};
@@ -799,7 +799,7 @@ pub(super) struct State {
     at: HashMap<Key, Key>,
     /// Other projects' worktrees on this machine, read when their picker opens.
     trees: HashMap<String, Vec<places::Worktree>>,
-    reading_trees: Option<mpsc::Receiver<(String, Vec<places::Worktree>)>>,
+    pub(super) reading_trees: Option<mpsc::Receiver<(String, Vec<places::Worktree>)>>,
     /// Back from Hidden by themselves, and not opened since.
     returned: HashSet<String>,
     folds: Folds,
@@ -1001,7 +1001,7 @@ impl App {
     }
 
     /// koala, and each project's threads with their subs under them.
-    fn left_tree(&self) -> (Thread, Vec<Project>) {
+    pub(super) fn left_tree(&self) -> (Thread, Vec<Project>) {
         let here = self.checkout().to_string_lossy();
         let target = self.session.target();
         let state = &self.sidebar;
@@ -1387,7 +1387,7 @@ impl App {
     }
 
     /// The new thread that has words in it already, in this tab or another, else one opened.
-    fn new_thread(&mut self, dir: String) {
+    pub(super) fn new_thread(&mut self, dir: String) {
         let new = Self::path_of(std::path::Path::new(&dir), "terminal-drafts", "");
         if new == self.draft_path() && !self.input.text.trim().is_empty() {
             return self.session.note = "This is the new thread with your words".into();
@@ -1434,7 +1434,7 @@ impl App {
                 self.set_wt_fold(project, key.as_ref(), Some(row.open != Some(true)));
                 if focused { self.left_at = Some(row.item); }
             }
-            Item::MoreWorktrees(project) => self.open_picker(Some(project)),
+            Item::MoreWorktrees(project) => if !self.open_page(&Kind::Worktrees(project.clone())) { self.open_picker(Some(project)); },
             Item::Only(project) => self.open_picker(Some(project)),
             Item::Elsewhere(_) => if !self.dash { self.toggle_dash() },
             Item::NewIn(project) => self.new_thread_in(&project),
