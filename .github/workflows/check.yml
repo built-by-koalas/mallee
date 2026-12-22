@@ -144,10 +144,13 @@ jobs:
             (cd dist && shasum -a 256 "$name" > "$name.sha256")
             # the desktop app's shaders need macOS 12, so nothing in it is built for less
             export MACOSX_DEPLOYMENT_TARGET=12.0
+            # Metal writes the build folder's path into the shaders, past the remapping above
+            export CARGO_BUILD_BUILD_DIR=/private/var/tmp/mallee-desktop
           fi
           # the CLI ships without the desktop app rather than not at all
           if ! (cargo build --locked --release --manifest-path desktop/Cargo.toml &&
-                "./${PLATFORM%%-*}/package-desktop.sh" "$VERSION" desktop/target/release/mallee-desktop dist); then
+                "./${PLATFORM%%-*}/package-desktop.sh" "$VERSION" desktop/target/release/mallee-desktop dist &&
+                python3 tests/release_assets.py dist --platform "$PLATFORM"); then
             echo "::warning::mallee-desktop was not packaged for $PLATFORM"
             rm -f dist/mallee-desktop-*
             without_desktop=--without-desktop
