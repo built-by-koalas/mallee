@@ -65,6 +65,10 @@ fn a_member_sees_their_own_devices_and_an_admin_sees_everyones_with_groups_gathe
     assert!(own.members.is_empty());
     assert!(own.devices.iter().all(|d| d.name == "bo" && d.fingerprint == Some(bo.fingerprint())));
     assert_eq!(own.threads.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["l"]);
+    let log = s.ada.session.org_audit_over(s.ada.root(), "lab", &route(&s)).unwrap();
+    let told: Vec<_> = log.iter().take(3).map(|r| (r.actor.as_str(), r.what.as_str())).collect();
+    assert_eq!(told, [("ada", "added bo to #core"), ("ada", "added ada to #core"), ("ada", "created #mac")]);
+    assert!(bo.session.org_audit_over(bo.root(), "lab", &route(&s)).is_err());
     // An admin's list names a member's device. A member falls back to a short ID, never to a guess.
     let (ada_id, bo_id) = (me(&s.ada).account, me(&bo).account);
     let names = Names::new(Some(&me(&s.ada)), &[all]);

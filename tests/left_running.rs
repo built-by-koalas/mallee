@@ -496,3 +496,19 @@ fn a_mallee_no_one_looks_at_starts_next_to_nothing() {
     lab.keys(&["-H", "1b", "5b", "49"]);
     until("a look at opencode", || started()[now.len()..].iter().any(|l| l.starts_with("opencode api")).then_some(()));
 }
+
+#[test]
+fn a_mallee_open_as_the_agents_server_dies_carries_on() {
+    let lab = Lab::new();
+    lab.open("claude --here --say 'fix it'");
+    lab.sees("All done here.");
+    assert_eq!(lab.agents().len(), 1);
+    let agents = lab.root.join("agents");
+    let pid = lab.tmux(&agents, &["display-message", "-p", "#{pid}"]);
+    assert!(Command::new("kill").args(["-KILL", pid.trim()]).status().unwrap().success());
+    until("the server's end", || lab.agents().is_empty().then_some(()));
+    // it looks on, and hears its keys
+    lab.sees("claude exited");
+    lab.keys(&["/model opus"]);
+    lab.sees("/model opus");
+}

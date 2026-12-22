@@ -1,9 +1,9 @@
 //! Notes: the sidebar's Notes place (a project's notes or yours: list, search, read, edit, versions) and a
 //! thread's note tab. Everything is read and written through `mallee::notes`, as `mallee notes` does.
 mod page;
-mod text;
+pub(crate) mod text;
 
-use crate::{Shell, Theme, icons::agent_icon, review::menu, tabs::Tab, thread};
+use crate::{Shell, Theme, icons::agent_icon, review::menu, settings::prose, tabs::Tab, thread};
 use gpui::{
     Context, Div, ElementId, Entity, FocusHandle, FontWeight, ListAlignment, ListState, MouseButton, Pixels, Role,
     ScrollHandle, Stateful, Task, TextLayout, Window, canvas, div, linear_color_stop, linear_gradient, list, prelude::*, px,
@@ -885,7 +885,7 @@ impl NotesView {
     }
 
     /// The text's column, set off to the left when there is room for what goes beside it.
-    fn column(&self, t: &Theme) -> Div {
+    fn column(&self, t: &Theme, cx: &gpui::App) -> Div {
         div()
             .relative()
             .w_full()
@@ -894,8 +894,8 @@ impl NotesView {
             .mx_auto()
             .mt(px(53.))
             .pb(px(60.))
-            .text_size(px(17.))
-            .line_height(px(26.))
+            .text_size(prose(17., cx))
+            .line_height(prose(26., cx))
             .text_color(t.t1)
     }
 
@@ -1028,7 +1028,7 @@ impl NotesView {
     }
 
     /// The block as drawn, and where its words are when they can be selected.
-    fn block(&self, block: &page::Block, marks: &[Range<usize>], t: &Theme) -> (Div, Option<TextLayout>) {
+    fn block(&self, block: &page::Block, marks: &[Range<usize>], t: &Theme, cx: &gpui::App) -> (Div, Option<TextLayout>) {
         let styled = thread::marked(&block.text, marks, t, self.mono);
         let layout = (!matches!(block.kind, Kind::Code(_) | Kind::Table | Kind::Rule)).then(|| styled.layout().clone());
         let words = || styled;
@@ -1036,8 +1036,8 @@ impl NotesView {
             Kind::Heading => div()
                 .mt(px(31.))
                 .mb(px(8.))
-                .text_size(px(18.))
-                .line_height(px(25.))
+                .text_size(prose(18., cx))
+                .line_height(prose(25., cx))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(words()),
             Kind::Text => div().mb(px(16.)).child(words()),
@@ -1048,8 +1048,8 @@ impl NotesView {
                 .pl(px(18.))
                 .border_l_2()
                 .border_color(t.line2)
-                .text_size(px(16.))
-                .line_height(px(24.))
+                .text_size(prose(16., cx))
+                .line_height(prose(24., cx))
                 .child(words()),
             Kind::Item(mark, indent) => div()
                 .flex()
@@ -1111,7 +1111,7 @@ impl NotesView {
                         .on_click(cx.listener(move |view, _, _, cx| view.go(versions.clone(), cx))),
                 )
             });
-        let mut article = self.column(t).child(self.heading(note)).child(meta);
+        let mut article = self.column(t, cx).child(self.heading(note)).child(meta);
         // Cards beside neighbouring blocks would run into each other: they stack from the first.
         let mut beside: Vec<(usize, Vec<Option<&Talk>>)> = vec![];
         let mut on: Vec<(usize, Option<&Talk>)> = placed.iter().filter_map(|talk| Some((talk.at.as_ref()?.0, Some(talk)))).collect();
@@ -1131,7 +1131,7 @@ impl NotesView {
         for (i, block) in blocks.iter().enumerate() {
             let mut marks: Vec<_> = placed.iter().filter_map(|t| t.at.clone()).filter(|at| at.0 == i).map(|at| at.1).collect();
             marks.extend(selected.and_then(|p| p.within(i, &texts)));
-            let (block, layout) = self.block(block, &marks, t);
+            let (block, layout) = self.block(block, &marks, t, cx);
             let mut row = div().relative().child(self.selectable(i, block, layout, &texts, cx));
             if let Some((_, talks)) = beside.iter().find(|(at, _)| *at == i) {
                 let cards = div().children(talks.iter().filter_map(|talk| match talk {
@@ -1205,7 +1205,7 @@ impl NotesView {
                         })),
                 )
             });
-        let mut column = self.column(t).child(self.heading(note));
+        let mut column = self.column(t, cx).child(self.heading(note));
         if let Some((old, changed)) = &shelf.old {
             let count = match changed.len() {
                 0 => "nothing in its text".into(),
@@ -1272,7 +1272,7 @@ impl NotesView {
                 title => notes::slugify(title),
             },
         };
-        self.column(t)
+        self.column(t, cx)
             .child(div().relative().mb(px(7.)).text_size(px(28.)).line_height(px(35.)).font_weight(FontWeight::SEMIBOLD).child(draft.title.clone()))
             .child(div().min_h(px(20.)).mb(px(12.)).text_size(px(13.)).line_height(px(20.)).text_color(t.t2).child(slug))
             .child(div().relative().mb(px(19.)).pb(px(12.)).border_b_1().border_color(t.line).text_size(px(14.)).line_height(px(21.)).text_color(t.t2).child(draft.summary.clone()))
@@ -1426,6 +1426,7 @@ impl Shell {
     pub(crate) fn open_notes(&mut self, cx: &mut Context<Self>) {
         let project = self.data.as_ref().and_then(|d| d.projects.get(self.project));
         let place = project.map_or_else(Place::yours, |p| Place { name: p.name().to_owned(), root: Some(p.root.clone().into()) });
+        self.leave_designs(cx);
         let view = self.notes.get_or_insert_with(|| cx.new(|cx| NotesView::new(place.clone(), None, cx)));
         self.page = None;
         let here = std::mem::replace(&mut self.in_notes, true);

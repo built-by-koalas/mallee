@@ -1,7 +1,7 @@
 //! Sign in to a relay (frame `sign-in`): pick a pinned one or add one by comparing its origin, then sign in,
 //! create an account, or set a new password with the recovery kit.
 use super::{
-    Relay,
+    Me, Relay,
     api::Door,
     form::{Entered, Line, Look, Prompter, blocking, button, hex, labelled, small},
 };
@@ -230,11 +230,11 @@ impl SignIn {
                 if new {
                     d.sign_up(&name, &password, relay.as_deref()).map_err(|e| (false, e))?;
                 }
-                d.sign_in(&name, &password, relay.as_deref()).map_err(|e| (new, e))
+                d.sign_in(&name, &password, relay.as_deref()).map(Me::new).map_err(|e| (new, e))
             },
             |v, done, cx| match done {
-                Ok(api) => {
-                    v.app.update(cx, |r, cx| r.enter(api, cx));
+                Ok(me) => {
+                    v.app.update(cx, |r, cx| r.enter(me, cx));
                     cx.emit(Event::Close);
                 }
                 Err((created, e)) => {

@@ -387,7 +387,7 @@ pub fn connect(dir: &str) -> Result<(), String> {
     use std::io::Write;
     std::thread::spawn(|| {
         let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
-        // the tmux control client kept for its many asks let go of first: one lost crashes tmux 3.7b
+        // the tmux control client kept for its many asks let go of first: one lost crashes tmux 3.4 to 3.7b
         mallee_mux::tmux::let_go();
         std::process::exit(0)
     });
@@ -990,11 +990,15 @@ pub fn project(path: &std::path::Path) -> String {
 /// in the list. Which project that is, said.
 pub fn opened(file: &std::path::Path, dir: &str) -> String {
     let project = project(std::path::Path::new(dir));
-    let mut all = projects(file);
-    all.retain(|p| *p != project);
-    all.insert(0, project.clone());
-    let _ = file.parent().map(std::fs::create_dir_all);
-    let _ = std::fs::write(file, all.join("\n") + "\n");
+    let put_first = || {
+        let _turn = crate::files::turn(file)?;
+        let was = crate::files::read(file)?;
+        // One whose folder is not there now stays: its disk may only be away.
+        let rest = was.lines().filter(|p| !p.is_empty() && *p != project);
+        let all: String = std::iter::once(project.as_str()).chain(rest).map(|p| format!("{p}\n")).collect();
+        crate::files::write(file, &all)
+    };
+    let _: Result<(), String> = put_first();
     project
 }
 
@@ -1317,6 +1321,9 @@ mod tests {
         assert_eq!(projects(&file), [s(&shop), s(&notes)]);
         std::fs::remove_dir_all(&notes).unwrap();
         assert_eq!(projects(&file), [s(&shop)], "one whose folder is gone is left out");
+        opened(&file, &s(&shop));
+        std::fs::create_dir_all(&notes).unwrap();
+        assert_eq!(projects(&file), [s(&shop), s(&notes)], "and back with it");
         let _ = std::fs::remove_dir_all(&top);
     }
 
