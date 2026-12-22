@@ -1172,27 +1172,41 @@ mod tests {
                 panic!("never drawn: {shows}");
             };
             let rest = |words: &str| format!("⏺ Done.\r\n{rule}\r\n❯ {words}\r\n{rule}\r\n  ⏸ manual mode on\r\n");
-            tag(&there.id, "tried", "a w d me.1");
-            // the box answered still stands: nothing is typed, and it stays held
-            draw(" Bash command\r\n\r\n   rm -rf build\r\n\r\n Do you want to proceed?\r\n ❯ 1. Yes\r\n   2. No\r\n\r\n Esc to cancel\r\n", "Do you want");
-            let refused = say(&there.id, "claude", "WORDS").is_err() && typed("own").is_empty();
-            let held = tagged(&there.id, "tried");
-            // gone: held till the words are seen
-            draw(&rest(""), "manual mode on");
-            let id = there.id.clone();
-            let sends = std::thread::spawn(move || say(&id, "claude", "WORDS"));
-            for _ in 0..100 {
-                if typed("own").contains("WORDS") { break; }
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            std::thread::sleep(std::time::Duration::from_millis(600));
-            let unseen = tagged(&there.id, "tried");
-            draw(&rest("WORDS"), "❯ WORDS");
-            let said = sends.join().unwrap();
-            let seen = tagged(&there.id, "tried");
+            let agent = pid(&there.id).unwrap();
+            let sends = |id: &str, browser: bool| {
+                if !browser { return say(id, "claude", "WORDS").is_ok(); }
+                let (tx, rx) = std::sync::mpsc::channel();
+                let mut s = crate::session::Session::new("/x".into(), "claude".into(), Default::default(), tx, rx);
+                *s.target.lock().unwrap() = crate::session::Target {
+                    pane: id.into(), agent: "claude".into(), conversation: "t1".into(), observing: Some((agent, "t1".into())), ..Default::default()
+                };
+                s.phone_prompt("WORDS", false, false).is_ok()
+            };
+            // from a page or a phone, then from the terminal
+            let came = [true, false].map(|browser| {
+                let before = typed("own");
+                tag(&there.id, "tried", "a w d me.1");
+                // the box answered still stands: nothing is typed, and it stays held
+                draw(" Bash command\r\n\r\n   rm -rf build\r\n\r\n Do you want to proceed?\r\n ❯ 1. Yes\r\n   2. No\r\n\r\n Esc to cancel\r\n", "Do you want");
+                let refused = !sends(&there.id, browser) && typed("own") == before;
+                let held = tagged(&there.id, "tried");
+                // gone: held till the words are seen
+                draw(&rest(""), "manual mode on");
+                std::thread::scope(|s| {
+                    let sent = s.spawn(|| sends(&there.id, browser));
+                    for _ in 0..100 {
+                        if typed("own").len() > before.len() { break; }
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(600));
+                    let unseen = tagged(&there.id, "tried");
+                    draw(&rest("WORDS"), "❯ WORDS");
+                    (refused, held, unseen, sent.join().unwrap(), tagged(&there.id, "tried"))
+                })
+            });
             let _ = tmux::run(&["kill-server"]);
-            assert!(refused);
-            assert_eq!((held.as_str(), unseen.as_str(), said, seen.as_str()), ("a w d me.1", "a w d me.1", Ok(()), ""));
+            let hold = "a w d me.1".to_string();
+            assert_eq!(came, [(); 2].map(|()| (true, hold.clone(), hold.clone(), true, String::new())));
         });
     }
 
