@@ -273,12 +273,19 @@ fn an_open_line_shows_all_it_asks_and_only_the_picked_line_takes_a_digit() {
     assert!(view.read_with(cx, |s, _| s.inbox.is_none() && s.active_tab().is_none()));
 }
 
-/// Shows `state` on a scripted agent of `tests/compose.py`: a question (asks), a prompt (busy, done).
-fn show(repo: &Path, p: &Pane, state: &str) {
-    mux::tag(&p.id, "state", state);
+/// Shows `state` on a scripted agent of `tests/compose.py`: a question (asks), codex's approval of a command (ls, then
+/// rm, or one cut off), a prompt (busy, done).
+pub(crate) fn show(repo: &Path, p: &Pane, state: &str) {
+    let (code, marker) = match state {
+        "asks" => ("1", "Which suite?"),
+        "ls" => ("5", "$ ls build"),
+        "rm" => ("6", "$ rm -rf build"),
+        "cut" => ("7", "$ cargo test"),
+        _ => ("0", "? for shortcuts"),
+    };
+    mux::tag(&p.id, "state", if code == "0" { state } else { "asks" });
     mux::tag(&p.id, "permission", "one");
     let path = repo.join(&p.name).with_extension("screen");
-    let (code, marker) = if state == "asks" { ("1", "Which suite?") } else { ("0", "? for shortcuts") };
     fs::write(path.with_extension("tmp"), code).unwrap();
     fs::rename(path.with_extension("tmp"), &path).unwrap();
     for _ in 0..100 {
@@ -440,4 +447,100 @@ fn the_mark_beside_inbox_is_on_only_and_always_when_a_line_waits() {
     view.update(cx, |s, cx| s.toggle_sidebar(cx));
     cx.run_until_parked();
     assert!(cx.debug_bounds("sidebar-toggle").is_some() && !toggle(cx));
+}
+
+/// codex asks for one command after another in the same words, under one hook: only the one that was read is answered.
+#[test]
+fn the_inbox_answers_only_the_command_it_showed() {
+    let Some(root) = env::var_os("MALLEE_DESKTOP_FIXTURE") else {
+        let result = Command::new("python3")
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/compose.py"))
+            .arg(env::current_exe().unwrap())
+            .arg(std::thread::current().name().unwrap())
+            .status()
+            .unwrap();
+        assert!(result.success());
+        return;
+    };
+    let repo = Path::new(&root);
+    let id = mux::all_panes().into_iter().find(|p| p.name == "parent").unwrap().id;
+    mux::tag(&id, "agent", "codex");
+    let pane = mux::all_panes().into_iter().find(|p| p.id == id).unwrap();
+    show(repo, &pane, "ls");
+    let received = || fs::read(repo.join("parent")).unwrap();
+    let waits = thread("Clean up", "codex", State::Waiting, 60, Some(pane.clone()));
+    let project = Project { root: repo.to_string_lossy().into_owned(), threads: vec![waits] };
+    let mut app = TestAppContext::single();
+    let koala = thread("koala", "claude", State::Idle, 0, None);
+    let (view, cx) = shell(Catalog { projects: vec![project], koala, unread: HashMap::new() }, &mut app);
+    click(cx, "sidebar-inbox");
+    let asks = |i: &Inbox, command: &str| i.question(&pane.id).is_some_and(|q| q.asks.text.ends_with(command));
+    let read = |cx: &mut VisualTestContext, command: &str| {
+        view.update(cx, |s, cx| s.sync_inbox(cx));
+        until(cx, &view, |i| asks(i, command));
+    };
+    let picked = |cx: &mut VisualTestContext| view.read_with(cx, |s, cx| s.inbox.as_ref().unwrap().read(cx).open.as_ref().map(|(_, stage)| stage.pick));
+    let told = |cx: &mut VisualTestContext, why: &str| {
+        until(cx, &view, |i| i.sending.is_none() && i.note.as_ref().is_some_and(|(_, note)| note.contains(why)));
+    };
+
+    // The command is on the open line, above what approves it, which nothing before that does.
+    until(cx, &view, |i| asks(i, "$ ls build"));
+    assert!(cx.debug_bounds("inbox-send").is_none() && cx.debug_bounds("inbox-question-rest").is_none());
+    cx.simulate_keystrokes("enter");
+    let (command, yes) = (cx.debug_bounds("inbox-question-rest").unwrap(), cx.debug_bounds("inbox-answer-1").unwrap());
+    assert!(command.size.height > px(0.) && command.bottom() <= yes.top());
+
+    // Another command comes with the first one's choice staged, before the list has read it.
+    cx.simulate_keystrokes("1");
+    assert_eq!(picked(cx), Some(Some(1)));
+    show(repo, &pane, "rm");
+    cx.simulate_keystrokes("enter");
+    told(cx, "changed or closed");
+    assert!(received().is_empty());
+    // Read, the choice is gone with its question; keys meant for the first open the second to be read, no more.
+    read(cx, "$ rm -rf build");
+    assert_ne!(picked(cx), Some(Some(1)));
+    show(repo, &pane, "ls");
+    read(cx, "$ ls build");
+    if picked(cx).is_none() {
+        cx.simulate_keystrokes("enter");
+    }
+    show(repo, &pane, "rm");
+    let (_, now) = sub::observe(&mux::all_panes().into_iter().find(|p| p.id == id).unwrap());
+    let inbox = view.read_with(cx, |s, _| s.inbox.clone().unwrap());
+    inbox.update_in(cx, |i, window, cx| {
+        i.reading = None;
+        i.asked_now(vec![(id.clone(), now)], cx);
+        press(i, &["1", "enter"], window, cx);
+        assert!(i.open.as_ref().is_none_or(|(_, stage)| stage.pick.is_none()) && i.sending.is_none());
+    });
+    assert!(received().is_empty());
+
+    // Answered, the next box is there at once: it gets neither the first one's Enter nor its choice.
+    show(repo, &pane, "ls");
+    read(cx, "$ ls build");
+    if picked(cx).is_none() {
+        cx.simulate_keystrokes("enter");
+    }
+    cx.simulate_keystrokes("1");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    until(cx, &view, |i| i.sending.is_none() && (i.sent.is_some() || i.note.is_some()));
+    read(cx, "$ rm -rf build");
+    assert_ne!(picked(cx), Some(Some(1)));
+    assert_eq!(received(), b"1");
+
+    // One whose heading is off the screen says so, and gets nothing.
+    show(repo, &pane, "cut");
+    view.update(cx, |s, cx| s.sync_inbox(cx));
+    until(cx, &view, |i| i.question(&pane.id).is_some_and(|q| !q.asks.text.contains("rm -rf")));
+    if picked(cx).is_none() {
+        cx.simulate_keystrokes("enter");
+    }
+    cx.simulate_keystrokes("1");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    told(cx, "The whole command isn't on the screen. Open this conversation in Terminal to answer.");
+    assert_eq!(received(), b"1");
 }

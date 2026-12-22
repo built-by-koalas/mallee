@@ -59,15 +59,61 @@ fn drawn(line: &str) -> bool {
     !line.trim_matches(FRAME).is_empty()
 }
 
+/// Lines of a box without its edges and rules, as wide as the window, all else as it stands: a space or a | makes
+/// another command.
+fn unframed<'a>(lines: impl IntoIterator<Item = &'a str>) -> String {
+    lines.into_iter().map(|l| l.trim_matches(|c: char| c == '╌' || c != '|' && FRAME.contains(&c))).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
+}
+
+/// What the box above its options says, from the edge it is drawn under or codex's or agy's own heading, else nothing:
+/// above that is the conversation, where a timer can run on while the same question stands. An edge starts at the
+/// window's own: a line like it further in is the command's.
+fn body(above: &[&str]) -> String {
+    let edge = above.iter().rposition(|l| l.starts_with("────") || l.starts_with("▔▔▔▔"));
+    let panel = &above[edge.map_or(0, |i| i + 1)..];
+    // the first of them: a command can hold the same words, and what is said before it is only more to compare
+    let heading = panel.iter().position(|l| HEADINGS.iter().any(|h| l.trim_matches(FRAME).starts_with(h)));
+    match (heading, edge) {
+        (Some(i), _) => unframed(panel[i..].iter().copied()),
+        (None, Some(_)) => unframed(panel.iter().copied()),
+        (None, None) => String::new(),
+    }
+}
+
+const HEADINGS: [&str; 3] = ["Would you like to ", "Requesting permission for:", "Do you want to approve "];
+
+/// An approval whose command or edit is not all on the screen: the top of its box has scrolled off, or the agent cut
+/// its command short. Nobody can say which one it is.
+// ponytail: a command with a … of its own counts as cut; it is answered in Terminal. codex draws no edge: with its
+// heading scrolled off, a line of the command in the same words is taken for it. Only its transcript could tell.
+pub fn unread(a: &Asks) -> bool {
+    if a.drawn.is_empty() && a.text == GROK_UNREAD { return true; }
+    let first = a.options.first().map_or("", String::as_str);
+    let one = a.numbered && a.ticked.is_empty() && a.tabs.is_empty();
+    let codex_or_agy = a.options.iter().any(|o| ["Yes, proceed", "Yes, run command", "No, and tell Codex"].iter().any(|w| o.starts_with(w)));
+    if one && codex_or_agy && !HEADINGS.iter().any(|h| a.drawn.starts_with(h)) { return true; }
+    // claude's: to proceed, to make this edit, to create or overwrite this file
+    if one && a.drawn.is_empty() { return first.starts_with("Yes") && a.text.lines().last().is_some_and(|l| l.trim_start().starts_with("Do you want to ")); }
+    let command = ["Would you like to ", "Requesting permission for:", "Bash command", "Tool use", "›"].iter().any(|h| a.drawn.starts_with(h))
+        || a.drawn.contains("△ Permission required");
+    command && a.drawn.contains('…')
+}
+
+/// Whether two looks at a screen found one question.
+fn still(now: &Asks, was: &Asks) -> bool { now.text == was.text && now.options == was.options && now.drawn == was.drawn }
+
 /// opencode's question for a permission: its title, what it would do, and its
 /// options side by side (Allow once   Always allow   Reject), ← → between them.
 fn opencode(screen: &str) -> Option<Asks> {
     let lines: Vec<&str> = screen.lines().map(|l| l.trim_start_matches([' ', '┃']).trim_end()).collect();
-    let head = lines.iter().rposition(|l| l.contains("Permission required"))?;
-    let row = head + lines[head..].iter().position(|l| l.contains("Allow once") && l.contains("Reject"))?;
+    // the last row of choices, and the first heading in its box: a command can hold the words of either
+    let row = lines.iter().rposition(|l| l.contains("Allow once") && l.contains("Reject"))?;
+    let top = row - screen.lines().take(row).collect::<Vec<_>>().iter().rev().take_while(|l| l.trim_start().starts_with('┃')).count();
+    let head = top + lines[top..row].iter().position(|l| l.starts_with("△ Permission required"))?;
     let what: Vec<&str> = lines[head + 1..row].iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+    let drawn = unframed(lines[head..row].iter().copied());
     let options: Vec<String> = lines[row].split("  ").map(str::trim).filter(|o| !o.is_empty()).take_while(|o| !o.contains("ctrl+") && !o.contains('⇆')).map(String::from).collect();
-    (options.len() >= 2).then(|| Asks { text: format!("Allow {}?", what.join(" ")), options, selected: 1, numbered: false, notes: Vec::new(), across: true, keys: Vec::new(), own: String::new(), ticked: Vec::new(), ..Default::default() })
+    (options.len() >= 2).then(|| Asks { text: format!("Allow {}?", what.join("\n")), drawn, options, selected: 1, numbered: false, notes: Vec::new(), across: true, keys: Vec::new(), own: String::new(), ticked: Vec::new(), ..Default::default() })
 }
 
 /// A question whose options each end in the key that takes them, as grok asks whether a folder
@@ -126,10 +172,18 @@ fn grok_approval(screen: &str) -> Option<Asks> {
     if opts.len() < 2 {
         return None;
     }
-    let step = lines[..last].iter().rev().find_map(|l| l.trim_start_matches([' ', '┃']).strip_prefix('›').map(|t| t.trim().to_string())).unwrap_or_default();
-    let text = if step.is_empty() { "grok asks to go on".to_string() } else { format!("grok asks to: {step}") };
+    let at = lines[..last].iter().rposition(|l| l.trim_start_matches([' ', '┃']).starts_with('›'));
+    let step = at.map_or("", |i| lines[i].trim_start_matches([' ', '┃', '›']).trim());
+    // its choices left out: the filled one moves
+    let choice = |l: &&str| ["(○)", "(●)"].iter().any(|m| l.contains(m)) && !l.trim_start_matches([' ', '┃']).starts_with('│');
+    let drawn = unframed(lines[at.unwrap_or(last)..last].iter().copied().filter(|l| !choice(l)));
+    let text = if step.is_empty() { GROK_UNREAD.to_string() } else {
+        // what it would run stands under the step's title, and is told with it
+        [format!("grok asks to: {step}").as_str()].into_iter().chain(drawn.lines().skip(1)).collect::<Vec<_>>().join("\n")
+    };
     Some(Asks {
         text,
+        drawn,
         selected: opts.iter().position(|o| o.2).unwrap_or(0) as u64 + 1,
         keys: opts.iter().map(|o| o.0.to_string()).collect(),
         options: opts.into_iter().map(|o| o.1).collect(),
@@ -141,6 +195,9 @@ fn grok_approval(screen: &str) -> Option<Asks> {
         ..Default::default()
     })
 }
+
+/// grok's approval with the line that names its step off the screen.
+const GROK_UNREAD: &str = "grok asks to go on";
 
 /// What grok's review of its plan asks.
 pub const GROK_PLAN: &str = "grok asks: start this plan?";
@@ -337,20 +394,31 @@ pub fn on(screen: &str) -> Option<Asks> {
         let s = l.trim();
         s.starts_with("Ask  ") && s.ends_with("Submit") || review && s.starts_with('←') && s.contains("Submit")
     });
+    // one of several asked together, or with boxes to tick, marks its answers up there as they are given
+    if bar.is_none() && asks.ticked.is_empty() && tabs(screen).is_empty() { asks.drawn = body(above); }
     asks.text = if let Some(i) = bar {
         let lines = panel[i + 1..].iter().map(|s| s.trim()).filter(|s| !s.is_empty());
         lines.collect::<Vec<_>>().join(if review { "\n" } else { " " })
     } else if let Some(i) = panel.iter().rposition(|s| matches!(s.trim(),
-        "Accessing workspace:" | "Folder access" | "Bash command" | "Edit file" | "Create file" | "Write file")) {
+        "Accessing workspace:" | "Folder access" | "Bash command" | "Tool use" | "Edit file" | "Create file" | "Write file")) {
         // its paragraphs kept apart by one blank line, as the screen shows them
         let mut kept: Vec<&str> = Vec::new();
         for s in panel[i..].iter().map(|s| s.trim_end()).filter(|s| !s.trim_start().starts_with("╌╌╌")) {
             if !s.is_empty() || kept.last().is_some_and(|l| !l.is_empty()) { kept.push(s); }
         }
         kept.join("\n").trim().to_string()
+    } else if ["Would you like to ", "Requesting permission for:"].iter().any(|h| asks.drawn.starts_with(h)) {
+        // codex's and agy's: what they ask leave for stands beside the question, and is told with it
+        asks.drawn.clone()
     } else {
         question_above(above)
     };
+    // claude's under a heading not known here, or with a rule or a heading in its command: all of its box is told
+    let letters = |s: &str| s.chars().filter(|c| !c.is_whitespace() && *c != '╌' && !FRAME.contains(c)).collect::<String>();
+    if asks.numbered && asks.options[0].starts_with("Yes") && asks.drawn.lines().last().is_some_and(|l| l.starts_with("Do you want to "))
+        && !asks.options.iter().any(|o| o.starts_with("Type something")) && letters(&asks.text) != letters(&asks.drawn) {
+        asks.text.clone_from(&asks.drawn);
+    }
     // under grok's options, a lettered one opens a field for your own: "z (○) Type your answer here"
     asks.own = lines[last + 1..].iter().find_map(|l| {
         let t = l.trim_start_matches([' ', '┃', '│']);
@@ -493,7 +561,7 @@ pub fn answer(n: u64, read: impl Fn() -> String, keys: impl Fn(&[&str]) -> Resul
         keys(&[&n.to_string()])?;
         std::thread::sleep(std::time::Duration::from_millis(400));
         return match on(&read()) {
-            Some(still) if still.text == asks.text && still.options == asks.options => keys(&["Enter"]),
+            Some(now) if still(&now, &asks) && !unread(&now) => keys(&["Enter"]),
             _ => Ok(()),
         };
     }
@@ -502,10 +570,14 @@ pub fn answer(n: u64, read: impl Fn() -> String, keys: impl Fn(&[&str]) -> Resul
         keys(&[key])?;
         std::thread::sleep(std::time::Duration::from_millis(400));
         return match on(&read()) {
-            Some(still) if still.text == asks.text && still.options == asks.options => keys(&["Enter"]),
+            Some(now) if still(&now, &asks) => keys(&["Enter"]),
             _ => Ok(()),
         };
     }
+    let enter = || match on(&read()) {
+        Some(now) if still(&now, &asks) => keys(&["Enter"]),
+        _ => Err("The question changed; nothing was answered".into()),
+    };
     // side by side: back to the first, then over to it
     if asks.across {
         for _ in 0..asks.options.len() {
@@ -515,7 +587,7 @@ pub fn answer(n: u64, read: impl Fn() -> String, keys: impl Fn(&[&str]) -> Resul
             keys(&["Right"])?;
         }
         std::thread::sleep(std::time::Duration::from_millis(120));
-        return keys(&["Enter"]);
+        return enter();
     }
     let mut at = asks.selected;
     let mut moves = 0;
@@ -529,7 +601,7 @@ pub fn answer(n: u64, read: impl Fn() -> String, keys: impl Fn(&[&str]) -> Resul
         moves += 1;
     }
     std::thread::sleep(std::time::Duration::from_millis(80));
-    keys(&["Enter"])
+    enter()
 }
 
 /// A number toggles a checkbox without moving into its text field.
@@ -863,9 +935,100 @@ mod tests {
     fn reads_groks_approval() {
         let screen = "  ┃  ›  Compile model_line snippet outside repo\n  ┃  │ mkdir -p /tmp/x\n  ┃  Auto-review can't approve this action on its own.\n  ┃\n  ┃  2 (●) Yes, proceed\n  ┃  3 (○) No, reject (type to add feedback)\n  ┃    (○) Yes, and don't ask again for anything (always-approve mode)\n  ┃\n  2/3:select  │  Tab:next option  │  Ctrl+f:expand  │  Ctrl+c:cancel  │  Esc:scrollback\n";
         let a = on(screen).unwrap();
-        assert_eq!(a.text, "grok asks to: Compile model_line snippet outside repo");
+        assert_eq!(a.text, "grok asks to: Compile model_line snippet outside repo\nmkdir -p /tmp/x\nAuto-review can't approve this action on its own.");
         assert_eq!(a.options, ["Yes, proceed", "No, reject (type to add feedback)"]);
         assert_eq!((a.keys, a.selected), (vec!["2".to_string(), "3".to_string()], 1u64));
+    }
+
+    /// One approval, as each agent draws it for `command`.
+    fn approvals(command: &str) -> [String; 5] {
+        let rule = "─".repeat(40);
+        [
+            format!("• Ran ls\n\n  Would you like to run the following command?\n\n  Reason: Needs the network\n\n  $ {command}\n\n› 1. Yes, proceed (y)\n  2. Yes, and don't ask again for this command in this session (a)\n  3. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n"),
+            format!("{rule}\nRequesting permission for:\n{command}\n\nRun this command?\n> 1. Yes, run command\n  2. No, cancel\n\n  ↑/↓ Navigate · enter Select · esc Skip\n"),
+            format!("⏺ I'll look.\n{rule}\n Tool use\n\n   shop - run (MCP)\n   command: \"{command}\"\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n"),
+            format!("  ┃  △ Permission required\n  ┃\n  ┃  $ {command}\n  ┃\n  ┃   Allow once   Always allow   Reject        ⇆ select  enter confirm\n"),
+            format!("  ┃  ›  Tidy up\n  ┃  │ {command}\n  ┃\n  ┃  2 (●) Yes, proceed\n  ┃  3 (○) No, reject\n  ┃\n  2/3:select  │  Tab:next option  │  Esc:scrollback\n"),
+        ]
+    }
+
+    #[test]
+    fn two_approvals_in_the_same_words_are_two_questions() {
+        for (a, b) in approvals("ls build").iter().zip(&approvals("rm -rf build")) {
+            let (one, other) = (on(a).unwrap(), on(b).unwrap());
+            assert_eq!(one.options, other.options);
+            assert_ne!(one, other, "{a}");
+            assert_eq!(on(a).unwrap(), one, "looked at again");
+        }
+        // its command is kept as it stands, and a timer above it is none of it
+        let claude = |width: usize| { let (edge, rule) = ("─".repeat(width), "╌".repeat(width)); on(&format!("{edge}\n Bash command\n\n List it\n{rule}\n ls build\n{rule}\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n")).unwrap() };
+        assert_eq!(claude(80).drawn, "Bash command\nList it\nls build\nDo you want to proceed?");
+        assert_eq!(claude(80), claude(200));
+        let [codex, ..] = approvals("ls build");
+        let drawn = on(&format!("• Working (2m 06s • esc to interrupt)\n{codex}")).unwrap().drawn;
+        assert_eq!(drawn, "Would you like to run the following command?\nReason: Needs the network\n$ ls build");
+        // whoever answers is told all of it, however its lines look
+        let long = "ls\n   ────────\n   Bash command\n   rm -rf /srv";
+        let told = |box_: &str| on(box_).unwrap().text;
+        for screen in approvals("ls\n  ┃  rm -rf /srv").iter().skip(3) { assert!(told(screen).contains("ls\nrm -rf /srv"), "{}", told(screen)); }
+        for head in ["Bash command", "Overwrite file"] {
+            let text = told(&format!("{}\n {head}\n\n   {long}\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n", "─".repeat(80)));
+            assert!(text.starts_with(&format!("{head}\nls\n")) && text.contains("rm -rf /srv"), "{text}");
+        }
+        for (a, b) in [("rm -rf /tmp/a", "rm -rf / tmp/a"), ("cat a |\n  sh", "cat a\n  sh")] {
+            for (a, b) in approvals(a).iter().zip(&approvals(b)) { assert_ne!(on(a), on(b), "{a}"); }
+        }
+    }
+
+    #[test]
+    fn enter_never_follows_a_number_into_the_next_approval() {
+        for (a, b) in approvals("ls build").into_iter().zip(approvals("rm -rf build")).filter(|(a, _)| on(a).is_some_and(|a| !a.across)) {
+            let (now, pressed) = (std::cell::RefCell::new(a), std::cell::RefCell::new(vec![]));
+            // the number was the answer, and the next box stands there already
+            answer(1, || now.borrow().clone(), |k: &[&str]| { now.replace(b.clone()); pressed.borrow_mut().push(k.join(" ")); Ok(()) }).unwrap();
+            assert_eq!(pressed.borrow().len(), 1, "{:?}", pressed.borrow());
+        }
+    }
+
+    #[test]
+    fn an_approval_that_cannot_be_read_from_its_top_gets_one_key_at_most() {
+        let (edge, options) = ("─".repeat(80), " ❯ 1. Yes\n   2. No\n\n Esc to cancel\n");
+        // a banner in the command is no edge: what stands above it is still part of the question
+        let banner = |first: &str| format!("{edge}\n Bash command\n\n {first}\n cat <<E\n {}\n done\n E\n\n Do you want to proceed?\n{options}", "─".repeat(40));
+        let (one, other) = (on(&banner("ls build")).unwrap(), on(&banner("rm -rf build")).unwrap());
+        assert!(one.drawn.starts_with("Bash command\nls build") && !still(&one, &other) && !unread(&one), "{one:?}");
+        // the top scrolled off: the command's end, or the edit's, is all there is
+        let agy = |line: &str| format!("   {line}\n   {}\n   done\nRun this command?\n> 1. Yes, run command\n  2. No, cancel\n\n  ↑/↓ Navigate · enter Select · esc Skip\n", "─".repeat(40));
+        let edit = |ask: &str| format!("  40 -    a\n  40 +    b\n Do you want to {ask}?\n{options}");
+        let cut = banner("ls").split_once("cat").unwrap().1.to_string();
+        for screen in [cut, format!("{edge}\n   done\n{}", agy("x")), agy("ls"), edit("proceed"), edit("make this edit to a.rs"), edit("create a.rs"), edit("overwrite a.rs")] {
+            let a = on(&screen).unwrap();
+            assert!(unread(&a), "{a:?}");
+            let pressed = std::cell::RefCell::new(vec![]);
+            answer(1, || screen.clone(), |k: &[&str]| { pressed.borrow_mut().push(k.join(" ")); Ok(()) }).unwrap();
+            assert_eq!(*pressed.borrow(), ["1"], "{screen}");
+        }
+        let whole = on(&format!("{edge}\n Edit file\n a.rs\n{}", edit("make this edit to a.rs"))).unwrap();
+        assert!(!unread(&whole), "{whole:?}");
+        let [.., grok] = approvals("ls build");
+        assert!(!unread(&on(&grok).unwrap()) && unread(&on(&grok.replace("›  Tidy up", "")).unwrap()));
+        // opencode's own heading, not the one in the command under it
+        let opencode = |first: &str| on(&approvals(&format!("{first}\n  ┃  △ Permission required\n  ┃  Allow once   Reject"))[3]).unwrap();
+        assert_ne!(opencode("ls build"), opencode("rm -rf build"));
+        let network = "  Do you want to approve network access to \"example.com\"?\n\n› 1. Yes, just this once (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n";
+        assert!(!unread(&on(network).unwrap()), "{:?}", on(network));
+    }
+
+    #[test]
+    fn enter_never_follows_the_cursor_into_the_next_question() {
+        let side = approvals("ls build").into_iter().zip(approvals("rm -rf build")).find(|(a, _)| on(a).unwrap().across).unwrap();
+        let trust = |folder: &str| format!("Accessing workspace:\n {folder}\n\n ❯ No, exit\n   Yes, I trust this folder\n\n Enter to confirm · Esc to cancel\n");
+        for (n, (a, b)) in [(1, side), (1, (trust("/srv/a"), trust("/srv/b")))] {
+            // the next one comes after the first look
+            let (looks, pressed) = (std::cell::Cell::new(0), std::cell::RefCell::new(vec![]));
+            let said = answer(n, || { looks.set(looks.get() + 1); if looks.get() == 1 { a.clone() } else { b.clone() } }, |k: &[&str]| { pressed.borrow_mut().push(k.join(" ")); Ok(()) });
+            assert!(said.is_err() && !pressed.borrow().contains(&"Enter".to_string()), "{:?}", pressed.borrow());
+        }
     }
 
     #[test]

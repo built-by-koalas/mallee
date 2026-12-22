@@ -5086,7 +5086,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
                             body.push(line.clone());
                         }
                     } else {
-                        body.push(Line::from(cut(a.text.lines().next().unwrap_or_default(), inner)).bold());
+                        body.push(Line::from(cut(&a.text.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" · "), inner)).bold());
                         body.push(Line::styled(app.keys.hint("enter", "Open conversation to review and answer"), Style::new().fg(Color::Yellow)));
                         hit(app, x + 3, y + 3, inner as u16, 1, Hit::Inbox(i));
                     }

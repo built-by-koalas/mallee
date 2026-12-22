@@ -59,7 +59,7 @@ answer what it asks. Drive subs from your shell:
 mallee sub start <agent> [--name <name>] [--model m] [--effort e] [--new] [--worktree <branch>] "<task>"   # prints its name, e.g. save-tests
 mallee sub wait [<name>…] [--timeout s]    # blocks until each replies, or one asks (back at once); prints what it said
 mallee sub ask <name> "<more>"              # its next turn; it remembers the conversation
-mallee sub answer <name> <n | words>        # answer what it asks (an option's number, or words; 1 3 ticks several)
+mallee sub answer <name> --ask <id> <n | words>   # answer what it asks (an option's number, or words; 1 3 ticks several); the id comes with the question
 mallee sub start claude,codex --name save "<task>"   # compare save-claude and save-codex
 mallee sub rename <name> <new-name>
 mallee sub pass <from> <to> "<note>"      # one sub's last reply to another as its next turn
