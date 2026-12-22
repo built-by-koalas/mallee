@@ -1230,6 +1230,8 @@ pub struct Session {
     pub stopped: Option<Instant>,
     /// Stop was requested but the agent has not yet returned to its prompt.
     pub stopping: Option<Instant>,
+    /// the last message went to claude while it worked
+    steered: bool,
     /// the last turn ended (not stopped): when, and how long it took
     pub done: Option<(Instant, u64)>,
     /// when a model was last chosen (seconds since 1970): replies before it do not say the model
@@ -1624,6 +1626,7 @@ impl Session {
 
     fn record_send(&mut self, text: &str, answer: Option<u64>, owned: bool) {
         self.sends += 1;
+        self.steered = self.agent == "claude" && self.busy && answer.is_none() && !owned;
         self.stopping = None;
         self.stopped = None;
         self.failed = None;
@@ -1688,6 +1691,7 @@ impl Session {
             first_after: None,
             stopped: None,
             stopping: None,
+            steered: false,
             done: None,
             model_chosen: 0,
             busy: false,
@@ -1798,6 +1802,8 @@ impl Session {
                     // What was sent is in the transcript once a new turn of
                     // yours is: the agent may have dropped a character of it.
                     if turn.kind == "asked" && turn.n > last {
+                        // seen before the screen said it was stopped
+                        if self.stopping.is_some() && self.steered && self.pending.is_some() { self.goes_on(); }
                         self.pending = None;
                     }
                     if turn.kind != "asked" {
@@ -2265,7 +2271,8 @@ impl Session {
         let (tx, sent) = (self.tx.clone(), Instant::now());
         thread::spawn(move || {
             let stop = || {
-                let _input = mux::input(&t.pane)?;
+                // after a message still being typed in
+                let _input = mux::queued_input(&t.pane)?;
                 t.check_input()?;
                 // a menu the last look missed closes, as its own words say; anything else is a turn to stop
                 let screen = mux::capture(&t.pane);
@@ -2302,10 +2309,19 @@ impl Session {
         self.dirty = true;
     }
 
+    /// claude, stopped, begins at once on the message that was steering it: its next turn, not a rest.
+    fn goes_on(&mut self) {
+        self.stopping = None;
+        self.sent = Some(Instant::now());
+        self.since = self.sent;
+        self.dirty = true;
+    }
+
     fn confirm_stop(&mut self) {
         self.stopping = None;
         self.stopped = Some(Instant::now());
-        self.note = "Interrupted".into();
+        // why the last message did not go says more
+        if self.note.is_empty() { self.note = "Interrupted".into(); }
         self.awaiting = false;
         self.busy = false;
         self.pending = None;
@@ -2669,6 +2685,7 @@ impl Session {
     pub fn settle(&mut self) {
         let was = self.busy;
         let just_sent = self.sent.is_some_and(|at| at.elapsed() < SENT_GRACE);
+        if self.state.interrupted && self.stopping.is_some() && self.steered && self.pending.is_some() { return self.goes_on(); }
         if self.state.interrupted && (!just_sent || self.stopping.is_some()) && self.state.asks.is_none() {
             if self.hook == "busy" {
                 if !self.home() && !self.phone() { mux::tag(&self.pane(), "state", "done"); }
@@ -3373,6 +3390,37 @@ mod tests {
         s.see(WindowState::default());
         assert!(s.stopped.is_some() && !s.busy && s.hook == "done");
         assert_eq!(s.note, "Interrupted");
+    }
+
+    #[test]
+    fn claude_stopped_goes_on_with_the_message_that_steered_it() {
+        let banner = || WindowState { interrupted: true, ..Default::default() };
+        let steered = || {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let mut s = Session::new("/x".into(), "claude".into(), Arc::default(), tx, rx);
+            s.record_send("work", None, false);
+            s.take(Msg::Turns(0, vec![Turn { n: 1, kind: "asked".into(), text: "work".into(), ..Default::default() }]));
+            s.take(Msg::Pane(0, "busy".into(), String::new()));
+            s.record_send("water them too", None, false);
+            s.stopping = Some(Instant::now());
+            s
+        };
+        let mut s = steered();
+        s.see(banner());
+        assert!(s.working() && s.stopping.is_none() && s.note.is_empty());
+        assert_eq!(s.pending.as_deref(), Some("water them too"), "still shown");
+        // it did not go on after all
+        s.sent = Some(Instant::now() - SENT_GRACE);
+        s.see(banner());
+        assert!(s.stopped.is_some() && s.note == "Interrupted");
+        // its next turn read before its screen
+        let mut s = steered();
+        s.take(Msg::Turns(0, vec![Turn { n: 3, kind: "asked".into(), text: "water them too".into(), ..Default::default() }]));
+        assert!(s.working() && s.stopping.is_none() && s.pending.is_none());
+        // why a message was refused stays in sight
+        s.take(Msg::SendFailed(0, "Unsent text in Terminal".into()));
+        s.see(banner());
+        assert_eq!(s.note, "Unsent text in Terminal");
     }
 
     #[test]

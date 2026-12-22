@@ -1,0 +1,214 @@
+"""Nothing a person typed vanishes, goes to another agent, or goes twice. Run with python3 tests/words_terminal.py target/debug/mallee [check…]."""
+from pathlib import Path
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from tui_terminal import Terminal, end_servers, prepare
+
+# claude as mallee sees it: its prompt, hooks, transcript, steering, and that, stopped, it goes on at once with what steered it.
+# "work" goes on until Esc, ⌃C or the file finish; "ask" asks a question; any other turn is short.
+CLAUDE = r'''#!/usr/bin/env python3
+import datetime, json, os, re, select, subprocess, sys, time, tty, uuid
+from pathlib import Path
+args, home, cwd = sys.argv[1:], Path.home(), os.getcwd()
+if "-p" in args or "--print" in args: print("Carry on"); sys.exit()
+if "--version" in args: print("2.1.0 (Claude Code)"); sys.exit()
+def opt(name): return args[args.index(name) + 1] if name in args else None
+sid = opt("--resume") or opt("--session-id") or str(uuid.uuid4())
+log = home / ".claude/projects" / re.sub("[^a-zA-Z0-9]", "-", cwd) / (sid + ".jsonl")
+said, field, steered, busy, asks, buf, paste = [], "", [], None, False, b"", False
+def told(words):
+    with (home / "told").open("a") as f: f.write(json.dumps([sid, words]) + "\n")
+def hook(name, **more):
+    try: hooks = json.loads((home / ".claude/settings.json").read_text())["hooks"].get(name, [])
+    except (OSError, KeyError): return
+    for h in hooks:
+        for c in h["hooks"]:
+            subprocess.run(["/bin/sh", "-c", c["command"]], input=json.dumps(dict(session_id=sid, transcript_path=str(log), cwd=cwd, hook_event_name=name, **more)).encode(), capture_output=True)
+def write(kind, content, **more):
+    log.parent.mkdir(parents=True, exist_ok=True)
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+    with log.open("a") as f: f.write(json.dumps(dict(type=kind, cwd=cwd, sessionId=sid, uuid=str(uuid.uuid4()), timestamp=now, message=dict(role=kind, content=content, **more))) + "\n")
+def draw():
+    rule = "─" * (os.get_terminal_size().columns - 1)
+    out = said[-8:] + ([f"✶ Whirring… ({int(time.time()) % 60}s · ↓ 86 tokens)"] if busy else [])
+    if asks: out += [rule, "Which suite should I run?", "", "❯ 1. Unit", "  2. Integration", "", "Enter to select · ↑/↓ to navigate · Esc to cancel"]
+    else: out += ["  ❯ " + s for s in steered] + [rule, "❯ " + field.replace("\n", "\r\n  "), rule, "  ⏵⏵ auto mode on (shift+tab to cycle)" + (" · esc to interrupt" if busy else "")]
+    out = [""] * (os.get_terminal_size().lines - len(out) - field.count("\n")) + out
+    os.write(1, ("\033[2J\033[H" + "\r\n".join(out)).encode())
+def begin(words):
+    global busy
+    told(words); write("user", words); said.append("❯ " + words.replace("\n", " ")); busy = words; hook("UserPromptSubmit", prompt=words)
+def reply(words):
+    write("assistant", [dict(type="text", text=words)], model="claude-opus-5-6", stop_reason="end_turn"); said.append("⏺ " + words); hook("Stop")
+def stop():
+    global busy
+    if not busy: return
+    busy = None; write("user", [dict(type="text", text="[Request interrupted by user]")]); said.append("∷ Interrupted · What should Claude do instead?")
+    if steered: words = "\n".join(steered); steered.clear(); begin(words)
+tty.setraw(0); os.write(1, b"\033[?2004h"); hook("SessionStart", source="startup"); draw()
+while True:
+    if busy and (not busy.startswith("work") or (home / "finish").exists()):
+        words, busy = busy, None
+        if words.startswith("ask"):
+            asks = True
+            write("assistant", [dict(type="tool_use", id="t1", name="AskUserQuestion", input=dict(questions=[dict(question="Which suite should I run?", header="Suite", multiSelect=False, options=[dict(label=o, description="") for o in ("Unit", "Integration")])]))], model="claude-opus-5-6", stop_reason="tool_use")
+            hook("PermissionRequest", tool_name="AskUserQuestion")
+        else:
+            reply("Done: " + words.splitlines()[0])
+            if steered: begin(steered.pop(0))
+        draw()
+    if not select.select([0], [], [], .1)[0]:
+        if buf == b"\x1b":
+            buf = b""
+            stop(); draw()
+        if busy: draw()
+        continue
+    buf += os.read(0, 65536)
+    while buf:
+        if paste:
+            if b"\x1b[201~" not in buf: break
+            text, buf = buf.split(b"\x1b[201~", 1); field += text.decode().replace("\r", "\n"); paste = False
+        elif buf.startswith(b"\x1b[200~"): paste, buf = True, buf[6:]
+        elif buf[:1] == b"\x1b":
+            m = re.match(rb"\x1b\[[0-9;?]*[A-Za-z~]", buf)
+            if not m: break
+            buf = buf[m.end():]
+        else:
+            n = next((n for n in range(1, 5) if buf[:n].decode(errors="ignore")), 1); c, buf = buf[:n].decode(errors="ignore"), buf[n:]
+            if asks:
+                if c in "12\r": asks = False; write("user", [dict(type="tool_result", tool_use_id="t1", content="User chose " + c)]); reply("Chosen")
+            elif c == "\r":
+                words, field = field.strip(), ""
+                if words: steered.append(words) if busy else begin(words)
+            elif c == "\x03": stop()
+            elif c == "\x15": field = field.rpartition("\n")[0]
+            elif c == "\x7f": field = field[:-1]
+            elif c >= " ": field += c
+    draw()
+'''
+
+
+class Garden:
+    """A person's project with one terminal in it, as they would have it."""
+    def __init__(self, root: Path):
+        self.home, self.repo, _, agent = prepare(root)
+        agent.write_text(CLAUDE)
+        agent.chmod(0o700)
+        self.git("init", "-q", "-b", "main")
+        (self.repo / "seeds.txt").write_text("peas\nbeans\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "First seeds")
+        self.runs = 0
+        self.open()
+        self.t.expect("What should claude work on?")
+        self.say("Plant the peas")
+        self.t.expect("Done: Plant the peas")
+
+    def git(self, *args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.org", *args], cwd=self.repo, check=True)
+
+    def open(self):
+        self.runs += 1
+        self.t = Terminal(self.home, f"run{self.runs}", cwd=self.repo, args=("claude",))
+
+    def again(self, *quit):
+        """Mallee ended (killed, or by these keys) and opened again in the same thread."""
+        pid = self.t.tmux("display-message", "-pt", self.t.target, "#{pane_pid}").strip()
+        self.t.tmux("set-option", "-t", self.t.target, "remain-on-exit", "on")
+        if quit: self.t.keys(*quit)
+        else: os.kill(int(pid), signal.SIGKILL)
+        until(lambda: self.t.tmux("display-message", "-pt", self.t.target, "#{pane_dead}").strip() == "1", "mallee's end")
+        self.t.tmux("kill-session", "-t", self.t.target)
+        self.open()
+        self.t.expect("Plant the peas")
+
+    def say(self, words, key="Enter"):
+        self.t.keys("-l", words)
+        self.t.expect(words)
+        self.t.keys(key)
+
+    def works(self, words):
+        """Said, and its turn seen here: the next message can go."""
+        self.say(words)
+        until(lambda: words in self.told(), words)
+        drafts = self.home / "config/mallee/terminal-drafts"
+        until(lambda: not any(words in f.read_text() for f in drafts.iterdir()), "its turn")
+
+    def told(self):
+        """What the agents began a turn with, in order."""
+        file = self.home / "told"
+        return [json.loads(line)[1] for line in file.read_text().splitlines()] if file.exists() else []
+
+    def tells(self, *words):
+        """These and no others, each once, all to one conversation."""
+        until(lambda: len(self.told()) >= len(words), f"{words}, not only {self.told()}\n{self.t.expect('')}")
+        time.sleep(.6)
+        assert self.told() == list(words), (self.told(), self.t.expect(""))
+        assert len({json.loads(line)[0] for line in (self.home / "told").read_text().splitlines()}) == 1
+
+    def agent(self, *args):
+        """tmux's word on the agents."""
+        return subprocess.run(["tmux", "-S", str(self.home / "private.sock"), *args], text=True, stdout=subprocess.PIPE, check=True).stdout.replace("\u00a0", " ")
+
+    def kill_agent(self):
+        panes = self.agent("list-panes", "-a", "-F", "#{pane_dead} #{pane_pid} #{@mallee_agent}")
+        for dead, pid, agent in (line.split(" ") for line in panes.splitlines()):
+            if dead == "0" and agent == "claude": os.kill(int(pid), signal.SIGKILL)
+
+
+def until(done, what):
+    end = time.monotonic() + 16
+    while time.monotonic() < end:
+        if done(): return
+        time.sleep(.05)
+    raise AssertionError("never came: " + what)
+
+
+def field(screen):
+    """The rows of the message being written."""
+    rows = [row.split("│")[-1] for row in screen.splitlines()]
+    at = max(i for i, row in enumerate(rows) if row.lstrip().startswith("❯"))
+    return "\n".join(row.replace("❯", "").replace("Send ↵", "").strip() for row in rows[at:at + 2])
+
+
+def steered(root: Path):
+    g = Garden(root)
+    g.works("work on the beds")
+    g.say("work on the fence too")
+    # At once: the stop waits until the message is typed in.
+    g.t.keys("Escape")
+    until(lambda: len(g.told()) == 3, "the next turn")
+    for _ in range(20):
+        screen = g.t.expect("work on the fence too")
+        assert "Interrupted" not in screen.splitlines()[-1], screen
+        time.sleep(.1)
+    assert "Esc stop" in screen, screen
+    # That one stopped as well: nothing is left to go on with.
+    g.t.keys("Escape")
+    g.t.expect("Interrupted")
+    g.say("paint it green")
+    g.tells("Plant the peas", "work on the beds", "work on the fence too", "paint it green")
+    print("PASS  claude stopped goes on with the message that steered it, shown as sent, and each arrives once")
+
+
+CHECKS = [steered]
+
+if __name__ == "__main__":
+    for check in CHECKS:
+        if sys.argv[2:] and check.__name__ not in sys.argv[2:]: continue
+        with tempfile.TemporaryDirectory(prefix="mallee-words-", dir="/tmp") as directory:
+            root = Path(directory).resolve()
+            try:
+                check(root)
+            except BaseException:
+                for sock, target in ((root / "mux", "run1"), (root / "home/private.sock", "%0")):
+                    print(subprocess.run(["tmux", "-S", str(sock), "capture-pane", "-pt", target], capture_output=True, text=True).stdout.rstrip())
+                for f in (root / "home/config/mallee/terminal-drafts").glob("*"): print(f.name, f.read_text())
+                raise
+            finally:
+                end_servers(root)
