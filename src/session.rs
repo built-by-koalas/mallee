@@ -1810,6 +1810,7 @@ impl Session {
             return Err(CHECK.into());
         }
         let read = || tmux::screen(&target.pane, &self.agent);
+        if let Some(request) = permission.as_ref().filter(|_| ready(&read())) { thread::sleep(mux::undrawn(request)); }
         let screen = settled(read, |screen| ready(screen) && tmux::check_phone_input(&target.pane, &self.agent, screen).is_ok());
         if !ready(&screen) { return Err(CHECK.into()); }
         tmux::check_phone_input(&target.pane, &self.agent, &screen)?;
