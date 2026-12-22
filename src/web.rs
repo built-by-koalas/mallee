@@ -328,23 +328,28 @@ fn passed(method: &str, p: &Value) -> Option<Value> {
 }
 
 /// All of a question but the agent's own cursor and ticks, which move while it is the same.
-const QUESTION: [&str; 20] = ["request", "prompt", "kind", "text", "options", "notes", "multi", "tabs", "tab", "custom", "write_in",
-    "asked_by", "machine", "cwd", "command", "whole", "once", "deny", "plan", "plan_version"];
+const QUESTION: [&str; 21] = ["request", "prompt", "kind", "text", "options", "notes", "multi", "tabs", "tab", "custom", "write_in",
+    "asked_by", "machine", "cwd", "command", "whole", "once", "deny", "plan", "plan_version", "no_plan"];
 
 /// Whether this answers what the window was shown last, and may from there. The child then holds it to what is asked now.
 fn answers(shown: &Value, p: &Value) -> Result<(), Value> {
     let asked = &p["question"];
     if !shown.is_object() || QUESTION.iter().any(|&k| asked[k] != shown[k]) { return Err(refused("The question changed or closed. Nothing was sent.", "changed")); }
     if !shown["request"].is_string() { return Err(refused("This can only be answered in its own terminal. Nothing was sent.", "unsupported")); }
-    if shown["plan"] == true && !shown["plan_version"].is_string() {
-        return Err(refused("The plan this is about can't be shown here. Answer it in its own terminal. Nothing was sent.", "unsupported"));
-    }
     // what it lets run isn't known whole: a no is all it can be given
     let no = shown["deny"].is_u64() && p["n"] == json!([shown["deny"]]) && p.get("text").is_none();
+    if may_be_a_plan(shown) && !no { return Err(refused("This approves a plan, or may do so. Answer it in its own terminal. Nothing was sent.", "unsupported")); }
     if shown["kind"] != "question" && shown["whole"] != true && !no {
         return Err(refused("The whole request is shown only in its own terminal. Answer it there. Nothing was sent.", "unsupported"));
     }
     Ok(())
+}
+
+/// Plans aren't approved in the browser yet: whatever is one, or isn't known to be none, gets no yes there. By the agent's
+/// tool, never by the words of its choices. A mallee on another machine may be older and not say it.
+// To turn plans on, this lets `plan` with a `plan_version` through, in one step with PLANS in web/src/cards/Question.tsx
+fn may_be_a_plan(shown: &Value) -> bool {
+    shown["plan"] == true || shown["no_plan"] == false || shown["kind"] == "question" && shown["no_plan"] != true
 }
 
 fn refused(error: &str, code: &str) -> Value { json!({"error": error, "code": code}) }
@@ -969,10 +974,17 @@ mod tests {
         assert!(code(&unsure, &unsure, 2).is_some());
         let drawn = part(&[("request", Value::Null)]);
         assert_eq!(code(&drawn, &drawn, 2).as_deref(), Some("unsupported"));
-        let question = part(&[("kind", json!("question")), ("whole", Value::Null)]);
+        let question = part(&[("kind", json!("question")), ("whole", Value::Null), ("deny", Value::Null), ("no_plan", json!(true))]);
         assert_eq!(code(&question, &question, 1), None);
-        let plan = part(&[("kind", json!("question")), ("plan", json!(true)), ("plan_version", json!("v1"))]);
-        assert_eq!(code(&plan, &plan, 1), None);
+        // nothing says that it is none
+        for unsure in [Value::Null, json!(false)] {
+            let q = part(&[("kind", json!("question")), ("whole", Value::Null), ("deny", Value::Null), ("no_plan", unsure)]);
+            assert_eq!(code(&q, &q, 1).as_deref(), Some("unsupported"));
+        }
+        let tool = part(&[("no_plan", json!(false))]);
+        assert_eq!((code(&tool, &tool, 1).as_deref(), code(&tool, &tool, 2)), (Some("unsupported"), None), "a stream's plan takes a no");
+        let plan = part(&[("kind", json!("question")), ("plan", json!(true)), ("plan_version", json!("v1")), ("deny", Value::Null)]);
+        assert_eq!(code(&plan, &plan, 1).as_deref(), Some("unsupported"), "plans are off");
         let (mut other, mut unknown) = (plan.clone(), plan.clone());
         other["plan_version"] = json!("v2");
         assert_eq!(code(&other, &plan, 1).as_deref(), Some("changed"));
