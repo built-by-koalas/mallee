@@ -5656,6 +5656,12 @@ impl App {
         if ctrl && key.code == KeyCode::Char('h') && (self.review.is_none() || matches!(self.review_slide, Some((_, false))) || self.on_agent) {
             return self.focus_left();
         }
+        // ⌃K finds from a file, a diff or the right sidebar too, not only from the thread
+        if key == KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL) && self.overlay == Overlay::None && !self.on_agent
+            && (self.review.is_some() || self.right.is_some()) && !self.dash && !self.writing_review()
+        {
+            return self.open_palette();
+        }
         // in Herdr ⌃H ⌃J ⌃K ⌃L come to mallee (its nav mod hands them on), and go back to Herdr at mallee's edge:
         // with no review all of them, beside one ⌃H from the agent, ⌃L from the diff, ⌃J ⌃K from the agent
         if ctrl && mux::through_hc() && let KeyCode::Char(c @ ('h' | 'j' | 'k' | 'l')) = key.code {

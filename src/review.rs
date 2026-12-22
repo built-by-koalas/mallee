@@ -2405,7 +2405,6 @@ impl Review {
             (_, _, KeyCode::Char('J')) => self.step_file(1),
             (_, _, KeyCode::Char('K')) => self.step_file(-1),
             (_, _, KeyCode::Char('j')) if ctrl => self.step_file(1),
-            (_, _, KeyCode::Char('k')) if ctrl => self.step_file(-1),
             (_, _, KeyCode::Char('n')) => self.next_finding(true),
             (_, _, KeyCode::Char('N')) => self.next_finding(false),
 
