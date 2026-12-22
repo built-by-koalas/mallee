@@ -421,7 +421,9 @@ export class Desk {
     const over = this.over(thread, box);
     // (one that stands there as it is stays there, where mallee takes nothing of this window's out)
     const stands = (text: string): boolean => has(draft, text) && !over.some((o) => o.trim() !== "" && has(draft, o));
-    const noted = words(...lost.filter((f) => !f.unsure && f.from === undefined && !stands(f.text)).map((f) => f.text), box.saved === undefined ? (this.prior[thread]?.text ?? "") : "");
+    const typed = box.saved === undefined ? (this.prior[thread]?.text ?? "") : "";
+    // (one that was not on its way yet is in what was typed as well)
+    const noted = words(...lost.filter((f) => !f.unsure && f.from === undefined && !stands(f.text) && !has(typed, f.text)).map((f) => f.text), typed);
     const { back, done } = this.all(thread, box);
     for (const id of back.keys()) if (queue.some((w) => w.id === id)) back.delete(id); // (it waits still)
     const own = words(noted, this.unsent(box));
@@ -729,7 +731,7 @@ export class Desk {
     const start = at === NEW && this.begin.at !== "failed" ? this.start : undefined;
     const begun = start && !sent.some((s) => s.key === start.key) && !has(words(noted, text), start.params.text) ? [start.params.text] : [];
     return {
-      text: words(...former.map((n) => n.text), ...begun, noted, ...left.map((s) => s.text), ...queue.map((w) => w.text), text),
+      text: words(...former.filter((n) => !has(noted, n.text)).map((n) => n.text), ...begun, noted, ...left.map((s) => s.text), ...queue.map((w) => w.text), text),
       sure: start === undefined && former.length === 0 && noted.trim() === "" && left.every((s) => s.at === "waits" || s.at === "failed") && queue.every((w) => w.held === undefined && !this.out.has(w.id)),
     };
   }

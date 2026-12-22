@@ -1608,3 +1608,22 @@ for (const waits of [false, true]) test(`the thread's file was lost with ${waits
   await other.load("a");
   assert.deepEqual([other.box("a").text, other.box("a").sent.map((s) => s.text)], ["", ["Count the till"]]);
 });
+
+test("not on its way yet as the window is loaded again, and another one wrote: its words stand once, before and after mallee is asked", async (t) => {
+  const { mallee } = await setup(t);
+  const notes = memory();
+  const desk = new Desk(mallee.ask, () => {}, notes);
+  await desk.load("a");
+  mallee.told["draft"] = new Promise(() => {});
+  desk.type("a", "Count the till");
+  desk.flush();
+  desk.send(open());
+  for (let i = 0; i < 9; i++) await new Promise(setImmediate);
+  assert.equal(desk.box("a").sent[0]?.at, "waits");
+  delete mallee.told["draft"];
+  mallee.draft = "Other words";
+  const anew = new Desk(mallee.ask, () => {}, notes);
+  assert.deepEqual(anew.unsaid("a"), { text: "Count the till", sure: false });
+  await anew.load("a");
+  assert.deepEqual([anew.box("a").text, mallee.draft], ["Other words\n\nCount the till", "Other words\n\nCount the till"]);
+});
