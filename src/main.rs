@@ -6770,6 +6770,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         let before = (waiting && app.overlay == Overlay::None).then(|| (app.draft_path(), app.input.clone()));
         let scroll_before = app.scroll;
         let places_open = app.overlay == Overlay::Places;
+        let inbox_row = app.dash_held.as_ref().map(|r| r.key.clone());
         let mut taken = 0;
         while waiting && taken < 256 && app.switch_to.is_none() && app.pending_projects.is_none() {
             taken += 1;
@@ -6856,6 +6857,8 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                 }
                 _ => {}
             }
+            // a digit in the Inbox answers what was last drawn: the row just moved to is drawn before the next key
+            if app.dash && app.dash_held.as_ref().map(|r| &r.key) != inbox_row.as_ref() { break; }
             // Measure wrapped rows before handling a navigation key queued with Ctrl+W.
             if !places_open && app.overlay == Overlay::Places { break; }
             waiting = event::poll(Duration::ZERO).map_err(|e| e.to_string())?;
