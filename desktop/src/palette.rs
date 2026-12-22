@@ -599,7 +599,7 @@ impl Shell {
             (row.state, row.hint) = (job_state(job), "Terminal".into());
             rows.push(row);
         }
-        let side = if self.hidden { "Show sidebar" } else { "Hide sidebar" };
+        let side = if self.sidebar_away() { "Show sidebar" } else { "Hide sidebar" };
         let panel = if self.panel.is_some() { "Hide right sidebar" } else { "Show right sidebar" };
         let mut commands = vec![(side, svg!("sidebar"), Command::Sidebar), (panel, svg!("inspector"), Command::Panel)];
         if self.selected.is_some() {
@@ -738,13 +738,14 @@ impl Shell {
 
     fn palette_go(&mut self, go: Go, cx: &mut Context<Self>) {
         match go {
-            Go::Thread(list, key) => self.go_thread(list, key, cx),
+            Go::Thread(list, key) => {
+                self.go_thread(list, key, cx);
+                // The thread was asked for, not the tab last open beside it.
+                self.activate_tab(0, cx);
+            }
             Go::Tab(tab) => self.open_tab(tab, cx),
             Go::New { .. } => {}
-            Go::Do(Command::Sidebar) => {
-                self.hidden = !self.hidden;
-                cx.notify();
-            }
+            Go::Do(Command::Sidebar) => self.toggle_sidebar(cx),
             Go::Do(Command::Panel) => self.toggle_panel(cx),
             Go::Do(Command::Designs) => self.open_designs(cx),
             Go::Do(Command::OpenFolder) => self.open_folder(cx),

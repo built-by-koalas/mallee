@@ -131,6 +131,8 @@ struct Shell {
     /// Threads seen working that have finished since, until they are opened.
     finished: HashSet<ThreadKey>,
     hidden: bool,
+    /// The window has no room for a conversation between both sidebars.
+    narrow: bool,
     job_list: Option<gpui::Entity<jobs::Jobs>>,
     palette: Option<gpui::Entity<palette::Palette>>,
     inbox: Option<gpui::Entity<inbox::Inbox>>,
@@ -499,7 +501,9 @@ fn threads_read_at_once_all_come_off_the_unread_file() {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let wide = window.viewport_size().width >= px(1100.);
+        let width = window.viewport_size().width;
+        let wide = width >= px(1100.);
+        self.narrow = width < px(960.);
         let (notes, designs) = (self.notes_place(cx), self.designs_place(cx));
         let new = self.new_thread.is_some() || self.page.is_some();
         let away = notes.is_some() || designs.is_some();
@@ -526,9 +530,9 @@ impl Render for Shell {
             .line_height(px(18.))
             .on_action(cx.listener(|_, _: &Next, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &Previous, window, cx| window.focus_prev(cx)))
-            .on_action(cx.listener(|shell, _: &TogglePanel, _, cx| shell.toggle_panel(cx)))
+            .on_action(cx.listener(|shell, _: &TogglePanel, window, cx| shell.press_panel(false, window, cx)))
             .on_action(cx.listener(|shell, _: &ToggleShell, _, cx| shell.toggle_shell(cx)))
-            .when(!self.hidden, |root| root.child(self.sidebar(window.keystroke_text_for(&OpenPalette, cx), cx)))
+            .when(!self.sidebar_away(), |root| root.child(self.sidebar(window.keystroke_text_for(&OpenPalette, cx), cx)))
             .child(
                 div()
                     .flex_1()

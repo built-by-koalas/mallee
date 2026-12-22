@@ -141,19 +141,17 @@ impl Shell {
             .tab_stop(true)
             .focus_visible(move |r| r.bg(focus))
             .role(Role::Button)
-            .aria_label(if self.hidden {
+            .aria_label(if self.sidebar_away() {
                 "Show sidebar"
             } else {
                 "Hide sidebar"
             })
-            .aria_expanded(!self.hidden)
+            .aria_expanded(!self.sidebar_away())
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
             .child(icon!("sidebar", theme.t2))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.hidden = !this.hidden;
-                cx.notify();
-            }))
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
     }
 
     pub fn sidebar_top(&self, cx: &Context<Self>) -> Div {
@@ -422,16 +420,17 @@ impl Shell {
 
     pub fn title_bar(&mut self, window: &Window, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
+        let away = self.sidebar_away();
         if let Some(tabs) = self.selected.as_ref().and_then(|k| self.tabs.get_mut(k)) {
-            tabs.resize(window.viewport_size().width, self.hidden);
+            tabs.resize(window.viewport_size().width, away);
         }
         let page = self.page.as_ref().map(crate::relay::Page::title);
         let first = self.new_thread.is_some() && self.project().is_none();
         let tabs = self.current_tabs().filter(|tabs| page.is_none() && !tabs.other.is_empty());
         top_strip(t.line)
-            .pl(px(if self.hidden { LIGHTS } else { 8. }))
+            .pl(px(if away { LIGHTS } else { 8. }))
             .pr(px(14.))
-            .when(self.hidden, |bar| bar.child(self.toggle(cx)))
+            .when(away, |bar| bar.child(self.toggle(cx)))
             .child(
                 div()
                     .id("tabs")
@@ -531,7 +530,23 @@ impl Shell {
             .hover(move |r| r.bg(hover))
             .when(open, |r| r.bg(t.sel))
             .child(icon!("inspector", if open { t.t1 } else { t.t2 }))
-            .on_click(cx.listener(|shell, _, _, cx| shell.toggle_panel(cx)))
+            // Opening leaves the keyboard where it was: the next words typed are not lost, nor Enter taken by this.
+            .when(!open, |r| r.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default()))
+            .on_click(cx.listener(|shell, _, window, cx| shell.press_panel(!window.last_input_was_keyboard(), window, cx)))
+    }
+
+    /// Whether the sidebar is not shown: hidden, or the right one has its place in a window too narrow for both.
+    pub fn sidebar_away(&self) -> bool {
+        let beside = self.panel.is_some() && !self.in_notes && !self.in_designs;
+        self.hidden || self.narrow && beside
+    }
+
+    pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.hidden = !self.sidebar_away();
+        if self.narrow && !self.hidden && !self.in_notes && !self.in_designs {
+            self.panel = None;
+        }
+        cx.notify();
     }
 
     fn active_document(&self) -> Option<&gpui::Entity<crate::ThreadView>> {
@@ -571,11 +586,12 @@ impl Shell {
             .when_some(tree.filter(|w| w.added + w.deleted > 0), |bar, w| {
                 bar.child(
                     div()
+                        .flex_none()
                         .ml(px(6.))
                         .text_color(t.addt)
                         .child(format!("+{}", w.added)),
                 )
-                .child(div().text_color(t.delt).child(format!("−{}", w.deleted)))
+                .child(div().flex_none().text_color(t.delt).child(format!("−{}", w.deleted)))
             })
             .child(div().flex_1())
             .children(self.job_list.clone())
@@ -757,4 +773,36 @@ fn the_thread_and_plus_stay_put_as_the_active_tab_scrolls_into_view() {
     cx.run_until_parked();
     assert_eq!(scroll.offset().x, px(0.));
     assert!(cx.debug_bounds("tab-1").unwrap().left() >= cx.debug_bounds("tab-0").unwrap().right());
+}
+
+#[test]
+fn a_narrow_window_shows_one_sidebar_at_a_time_and_their_buttons_leave_the_keyboard_alone() {
+    let mut app = gpui::TestAppContext::single();
+    app.set_global(Theme::dark());
+    let (shell, cx) = app.add_window_view(|_, _| Shell { selected: Some(crate::ThreadKey::Pane("test".into())), ..Default::default() });
+    let typing = cx.update(|_, cx| cx.focus_handle());
+    cx.update(|window, cx| window.focus(&typing, cx));
+    cx.simulate_resize(gpui::size(px(760.), px(600.)));
+    cx.run_until_parked();
+    let press = |cx: &mut gpui::VisualTestContext, name: &'static str| {
+        let at = cx.debug_bounds(name).unwrap_or_else(|| panic!("missing {name}")).center();
+        cx.simulate_click(at, Default::default());
+        cx.run_until_parked();
+    };
+    let shown = |cx: &mut gpui::VisualTestContext| shell.read_with(cx, |s, _| (!s.sidebar_away(), s.panel.is_some()));
+    assert_eq!(shown(cx), (true, false));
+    press(cx, "panel-toggle");
+    assert_eq!(shown(cx), (false, true));
+    assert!(cx.debug_bounds("checkout-panel").unwrap().left() >= px(440.));
+    press(cx, "sidebar-toggle");
+    assert_eq!(shown(cx), (true, false), "asked for, it takes the place back");
+    press(cx, "panel-toggle");
+    press(cx, "panel-toggle");
+    assert_eq!(shown(cx), (true, false), "back when the right one closes");
+    cx.update(|window, cx| window.focus(&typing, cx));
+    press(cx, "panel-toggle");
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    cx.run_until_parked();
+    assert_eq!(shown(cx), (true, true), "with room, both");
+    assert!(cx.update(|window, _| typing.is_focused(window)));
 }

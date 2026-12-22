@@ -296,6 +296,7 @@ impl Render for Jobs {
                     .flex()
                     .items_center()
                     .min_w_0()
+                    .overflow_hidden()
                     .gap(px(7.))
                     .cursor_pointer()
                     .rounded(px(6.))
@@ -313,10 +314,11 @@ impl Render for Jobs {
                     .child(summary)
                     .when(self.rows.len() > 3, |d| d.child(format!("+{}", self.rows.len() - 3)))
                     .when_some(port, |d, p| {
-                        let ready = self.checkout.machine.is_none() || self.forwards.get(&p).is_some_and(|f| f.ready);
+                        // One on this computer is already where the name beside it says.
+                        let forwarded = self.forwards.get(&p).is_some_and(|f| f.ready);
                         d.child(icon!("globe", t.t3).ml(px(10.)).size(px(13.)))
                             .child(div().font_family(mono(cx)).text_size(px(12.)).child(format!(":{p}")))
-                            .when(ready, |d| d.child(format!("→ {}", mallee::places::this_host())))
+                            .when(forwarded, |d| d.child(format!("→ {}", mallee::places::this_host())))
                     }),
             )
             .when(open, |d| {

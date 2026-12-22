@@ -370,6 +370,15 @@ impl Shell {
         }
     }
 
+    /// By its button or its key: closed by a click, or while its filter was typed in, the composer has the keyboard.
+    pub(super) fn press_panel(&mut self, clicked: bool, window: &Window, cx: &mut Context<Self>) {
+        let inside = clicked || self.panel.as_ref().is_some_and(|p| p.read(cx).focus.is_focused(window));
+        self.toggle_panel(cx);
+        if inside && self.panel.is_none() {
+            self.focus_composer(cx);
+        }
+    }
+
     pub(super) fn toggle_panel(&mut self, cx: &mut Context<Self>) {
         // It is beside a thread: from Designs it is shown, not hidden unseen.
         if self.in_designs {
