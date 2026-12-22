@@ -1293,3 +1293,37 @@ fn what_was_sent_to_another_machine_stays_and_the_page_says_why_no_more_is_there
     l.open_sub(&pane);
     assert!(l.shows("said-0") && l.shows("said-1") && !l.shows("said-2"), "{}", l.says());
 }
+
+// They stayed on this disk for good, with nothing left to show them.
+#[test]
+fn what_an_ended_sub_was_sent_leaves_this_disk_and_what_it_was_not_stays() {
+    let Some(repo) = fixture() else { return };
+    let mut app = TestAppContext::single();
+    let mut l = Life::new(repo.clone(), &mut app);
+    l.sub_on_box();
+    l.keys("check the relay", "enter");
+    l.until("the words", |l| l.told_on_box().len() == 1);
+    l.until("rest", |l| l.compose(|c| !c.sending && c.pending.is_empty() && !c.working()));
+    let types = |l: &mut Life, words: &str| {
+        l.keys(words, "left");
+        l.view.update(l.cx, |s, cx| s.document.as_ref().unwrap().update(cx, |v, cx| v.keep(cx)));
+        l.compose(|c| Unsent::read(c.head.conv.agent, &c.key()))
+    };
+    let kept = types(&mut l, "a");
+    assert_eq!((kept.text.as_str(), kept.said), ("a", vec!["check the relay".to_owned()]));
+    // Its machine doesn't answer: it may run on there, and nothing is taken away.
+    let p = l.compose(|c| c.pane.clone()).unwrap();
+    let root = repo.to_string_lossy();
+    fs::write(l.away(), "").unwrap();
+    mallee::sub::end(&root, &p);
+    assert!(!mux::there(&p.id));
+    let kept = types(&mut l, "b");
+    assert_eq!((kept.text.len(), kept.said), (2, vec!["check the relay".to_owned()]));
+    // It says that it ended. The page still open doesn't write them down again.
+    fs::remove_file(l.away()).unwrap();
+    mallee::sub::end(&root, &p);
+    let kept = l.compose(|c| Unsent::read(c.head.conv.agent, &c.key()));
+    assert_eq!((kept.text.len(), kept.said.len()), (2, 0));
+    let kept = types(&mut l, "c");
+    assert_eq!((kept.text.len(), kept.said.len()), (3, 0));
+}

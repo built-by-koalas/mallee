@@ -536,6 +536,7 @@ pub fn stop_agent(p: &mux::Pane, known: &[mux::Pane]) -> Result<Stopped, String>
     if !same_panes(&subs, known) { return Ok(Stopped::Changed(subs.into_iter().cloned().collect())); }
     for s in subs.iter().rev() { mux::close(&s.id); }
     mux::close(&live.id);
+    for p in subs.iter().copied().chain([live]) { forget(p); }
     Ok(Stopped::All)
 }
 
@@ -641,6 +642,35 @@ fn titled(title: &str) -> Option<&str> {
     title.split([' ', '|']).filter_map(|w| w.strip_suffix("...")).find(|id| id.len() == 29 && is_session(&format!("{id}0000000")))
 }
 
+/// In the shell of a sub's machine: the process noted for it as `p`, when that began as `at`, and `runs` for whether it does.
+fn process(p: &mux::Pane) -> String {
+    // another program can have its number by now, and "pi" is in many a name
+    let named = if p.agent == "pi" { r"[\ /]pi" } else { p.agent.as_str() };
+    format!(r#"{}; runs() {{ case "$(ps -o stat= -o args= -p "$p")" in [!Z]*{named}*) ;; *) false ;; esac; }}
+read -r p at < "$f.pid" && [ -n "$at" ] || {{ echo "mallee-own none"; exit; }}"#, noted(&p.own))
+}
+
+/// What a line run on a sub's machine says of it; None where that didn't answer.
+fn said_there(p: &mux::Pane, line: &str) -> Option<String> {
+    use crate::remote::machine as hosts;
+    let m = hosts::Machine { name: p.machine.clone(), ssh: p.ssh.clone(), ..Default::default() };
+    hosts::request(&m, line).ok()?.lines().find_map(|l| l.strip_prefix("mallee-own ")).map(String::from)
+}
+
+/// Takes off this disk what a sub on another machine was sent, once it was ended: its page in the desktop had no other
+/// copy. Only where it is certain that it ended: its terminal is gone here, and its machine says that its process is.
+// ponytail: an agent with no process noted there (opencode, agy, grok, headless), and one whose machine is away, leave theirs
+fn forget(p: &mux::Pane) {
+    if p.machine.is_empty() || p.own.is_empty() || crate::drafts::Unsent::read("", &crate::drafts::Unsent::elsewhere(p)).said.is_empty() { return; }
+    if !mux::try_all_panes().is_ok_and(|all| all.iter().all(|now| now.id != p.id)) { return; }
+    let line = format!(r#"{}
+n=0; while runs && [ $n -lt 50 ]; do sleep .1; n=$((n + 1)); done
+if runs; then echo "mallee-own running"; else echo "mallee-own ended"; fi"#, process(p));
+    if said_there(p, &line).as_deref() == Some("ended") && let Err(e) = crate::drafts::Unsent::forget(p) {
+        crate::session::log(format!("what {} was sent stays on this disk: {e}", p.name));
+    }
+}
+
 /// Ends the sub's agent on its machine where it still runs, and says the session it was in last: as noted, or for codex
 /// the one that begins as `codex` says. That is no subagent's, and the only one of that name, or it is none.
 fn last_line(p: &mux::Pane, codex: &str) -> String {
@@ -650,13 +680,10 @@ if [ -f "$c" ] && ! head -n 1 "$c" | grep -q '"parent_thread_id":"'; then s=${{c
     } else {
         r#"s=$(cat "$f")"#.into()
     };
-    // another program can have its number by now, and "pi" is in many a name
-    let named = if p.agent == "pi" { r"[\ /]pi" } else { p.agent.as_str() };
-    format!(r#"{}; runs() {{ case "$(ps -o stat= -o args= -p "$p")" in [!Z]*{}*) ;; *) false ;; esac; }}
-read -r p at < "$f.pid" && [ -n "$at" ] || {{ echo "mallee-own none"; exit; }}
+    format!(r#"{}
 if [ "$(born "$p")" = "$at" ]; then kill "$p"; n=0; while runs && [ $n -lt 50 ]; do sleep .1; n=$((n + 1)); done; fi
 if runs; then echo "mallee-own running"; else {session}
-echo "mallee-own ${{s:-none}}"; fi"#, noted(&p.own), named)
+echo "mallee-own ${{s:-none}}"; fi"#, process(p))
 }
 
 /// The session a sub's agent was in last on its machine, its process there ended if it runs on without its
@@ -664,10 +691,7 @@ echo "mallee-own ${{s:-none}}"; fi"#, noted(&p.own), named)
 fn last_session(p: &mux::Pane) -> Result<String, String> {
     let unsaid = || format!("{} doesn't say which conversation {} had there. Nothing was sent. Start a new thread with these words.", p.machine, p.agent);
     let codex = if p.agent == "codex" { titled(&p.title).ok_or_else(unsaid)? } else { "" };
-    let line = last_line(p, codex);
-    use crate::remote::machine as hosts;
-    let m = hosts::Machine { name: p.machine.clone(), ssh: p.ssh.clone(), ..Default::default() };
-    match hosts::request(&m, &line).unwrap_or_default().lines().find_map(|l| l.strip_prefix("mallee-own ")) {
+    match said_there(p, &last_line(p, codex)).as_deref() {
         Some("running") => Err(format!("{} is still running on {}. Nothing was sent.", p.agent, p.machine)),
         Some(id) if is_session(id) => Ok(id.into()),
         // not a word of it: the connection went meanwhile
@@ -1111,7 +1135,9 @@ pub fn end(root: &str, p: &mux::Pane) -> String {
     // its tags go with its pane: read first
     let (wt, base, on, machine) = (tag(&p.id, "worktree"), tag(&p.id, "base"), tag(&p.id, "ssh"), tag(&p.id, "machine"));
     mux::close(&p.id);
-    format!("{} {} stopped{}", p.name, p.agent, put_away(root, &wt, &base, &on, &machine))
+    let stopped = format!("{} {} stopped{}", p.name, p.agent, put_away(root, &wt, &base, &on, &machine));
+    forget(p);
+    stopped
 }
 
 /// What git says in a folder, trimmed; "" when it fails.

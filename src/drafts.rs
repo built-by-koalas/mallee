@@ -317,6 +317,38 @@ impl Unsent {
     pub fn write(&self, agent: &str, conversation: &str) -> io::Result<()> {
         keep(&Self::file(agent, conversation), self)
     }
+
+    /// What a thread on another machine is kept by, with no agent: its terminal here.
+    pub fn elsewhere(p: &crate::mux::Pane) -> String {
+        format!("{} on {} since {}", p.id, p.machine, p.since.unwrap_or(0))
+    }
+
+    /// Held while such a thread's file is read and written: its window and whoever ends it can be two programs.
+    fn alone() -> io::Result<File> {
+        let dir = crate::config_file("desktop-drafts");
+        fs::create_dir_all(&dir)?;
+        let dir = File::open(dir)?;
+        dir.lock()?;
+        Ok(dir)
+    }
+
+    /// `write`, by the window of a thread on another machine, over what it `was` when this window last wrote it. Where
+    /// `forget` took the words sent since, they are not written back: true.
+    pub fn write_over(&mut self, was: &Self, agent: &str, conversation: &str) -> io::Result<bool> {
+        let _alone = Self::alone()?;
+        let forgotten = !was.said.is_empty() && Self::read(agent, conversation).said.is_empty();
+        if forgotten { self.said.clear(); }
+        self.write(agent, conversation).map(|()| forgotten)
+    }
+
+    /// The words a thread on another machine was sent leave the disk. Those it has not, or may not have, stay.
+    pub fn forget(p: &crate::mux::Pane) -> io::Result<()> {
+        let _alone = Self::alone()?;
+        let mut there = Self::read("", &Self::elsewhere(p));
+        if there.said.is_empty() { return Ok(()); }
+        there.said.clear();
+        there.write("", &Self::elsewhere(p))
+    }
 }
 
 /// What is written on a New thread page, of `koala`'s or a project, and the checkout it is for.
