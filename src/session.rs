@@ -358,7 +358,7 @@ pub fn head(c: Conversation, panes: &[mux::Pane]) -> ConversationHead {
         },
         window: pane.map(|p| types::WinRef { index: p.window }),
         model: c.model.clone(),
-        asked: crate::plan::title(&c.asked).into(),
+        asked: crate::compose::title(crate::plan::title(&c.asked)).into(),
         said: c.said.clone(),
         active: types::rfc3339(c.active),
         worktree: c.cwd.rsplit('/').next().unwrap_or("").into(),
