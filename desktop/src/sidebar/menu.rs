@@ -85,20 +85,22 @@ pub(crate) enum Opt {
     Time,
     Subs,
     MarkAllRead,
+    /// The worktree picker, where this menu was.
+    Worktrees,
 }
 
-struct Item<A> {
+pub(super) struct Item<A> {
     label: String,
     hint: &'static str,
     act: A,
     check: bool,
     more: bool,
-    enabled: bool,
+    pub(super) enabled: bool,
     /// What it is set to, grey before its chevron.
     value: &'static str,
 }
 
-fn item<A>(label: impl Into<String>, hint: &'static str, act: A) -> Option<Item<A>> {
+pub(super) fn item<A>(label: impl Into<String>, hint: &'static str, act: A) -> Option<Item<A>> {
     Some(Item { label: label.into(), hint, act, check: false, more: false, enabled: true, value: "" })
 }
 
@@ -142,7 +144,7 @@ fn caption(text: &'static str, t: &Theme) -> Div {
 }
 
 /// Rows of a menu; a submenu, when given, opens beside the row whose act it belongs to.
-fn rows<A: Clone + PartialEq + 'static>(
+pub(super) fn rows<A: Clone + PartialEq + 'static>(
     mut menu: Stateful<Div>,
     items: Vec<Option<Item<A>>>,
     checks: bool,
@@ -366,7 +368,7 @@ impl Shell {
         names
     }
 
-    fn close_menus(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_menus(&mut self, cx: &mut Context<Self>) {
         (self.menu, self.list_options, self.prompt) = (None, None, None);
         cx.notify();
     }
@@ -604,6 +606,8 @@ impl Shell {
                 return cx.notify();
             }
             Opt::MarkAllRead => return self.mark_all_read(cx),
+            // Opened where the click is handled, with the window to focus it in.
+            Opt::Worktrees => return,
             Opt::Sort(sort) => o.sort = sort,
             Opt::ByProject(on) => o.by_project = on,
             Opt::Logo => o.logo = !o.logo,
@@ -778,10 +782,12 @@ impl Shell {
             Place::Never => "Never",
         };
         let shell = cx.entity().downgrade();
-        let go = move |opt: &Opt, over: bool, _: &mut Window, cx: &mut gpui::App| {
+        let y = m.y;
+        let go = move |opt: &Opt, over: bool, window: &mut Window, cx: &mut gpui::App| {
             let opt = opt.clone();
             shell
                 .update(cx, |s, cx| match (&opt, over) {
+                    (Opt::Worktrees, false) => s.toggle_worktrees(y, window, cx),
                     (Opt::PlaceMenu, true) => s.set_option(Opt::PlaceMenu, cx),
                     (_, true) => {}
                     _ => s.set_option(opt, cx),
@@ -821,7 +827,7 @@ impl Shell {
         // The submenu sits beside its row: rows() counts from the top of the rows it lays out.
         let show_menu = rows(panel("show", 316., t).p_0().border_0().shadow_none().rounded_none(), show, true, places, t, go.clone());
         menu = menu.child(caption("Show", t)).child(show_menu);
-        menu = rows(menu.child(rule(t)), vec![item("Mark all read", "", Opt::MarkAllRead)], true, None, t, go);
+        menu = rows(menu.child(rule(t)), vec![item("Show one worktree…", "", Opt::Worktrees), item("Mark all read", "", Opt::MarkAllRead)], true, None, t, go);
         if let Some(note) = &m.note {
             menu = menu.child(div().px(px(10.)).text_size(px(12.)).text_color(t.delt).child(note.clone()));
         }

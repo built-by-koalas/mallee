@@ -4,13 +4,18 @@ use crate::{
     OpenFolder, OpenSettings, Shell, Theme, TogglePanel, ToggleShell,
     catalog::{State, Thread, ThreadKey},
     icons::{agent_icon, state_glyph},
+    machines::At,
     tabs::Tab,
 };
 use gpui::{
     Context, Div, EventEmitter, FocusHandle, KeyDownEvent, MouseButton, Role, ScrollHandle, Stateful, Window,
     div, prelude::*, px,
 };
-use mallee::{alone, notes, places::Worktree};
+use mallee::{
+    alone, notes,
+    places::{Worktree, host_label},
+    worktrees::Key,
+};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -28,6 +33,7 @@ enum Group {
     Tabs,
     Files,
     Notes,
+    Worktrees,
     Commands,
     /// New thread, always last, under no heading.
     New,
@@ -40,6 +46,7 @@ impl Group {
             Self::Tabs => "Tabs & terminals",
             Self::Files => "Files",
             Self::Notes => "Notes",
+            Self::Worktrees => "Worktrees",
             Self::Commands => "Commands",
             Self::New => "",
         }
@@ -50,7 +57,7 @@ impl Group {
         match self {
             Self::Threads => 30,
             Self::Files => 20,
-            Self::Notes => 10,
+            Self::Notes | Self::Worktrees => 10,
             Self::Tabs | Self::Commands | Self::New => usize::MAX,
         }
     }
@@ -64,6 +71,8 @@ enum Command {
     NewShell,
     ShowPlan,
     Factory,
+    Stack,
+    Worktree,
     Designs,
     Settings,
     OpenFolder,
@@ -76,6 +85,8 @@ enum Go {
     Thread(Option<String>, ThreadKey),
     Tab(Tab),
     Do(Command),
+    /// The project's list narrowed to a worktree.
+    Worktree(Key),
     /// A new thread (or koala) with what is typed as its first words.
     New { koala: bool },
 }
@@ -152,9 +163,9 @@ impl Palette {
         palette
     }
 
-    /// The `i`th row of threads, tabs, files, notes, then commands.
+    /// The `i`th row of threads, tabs, files, notes, worktrees, then commands.
     fn get(&self, i: usize) -> &Row {
-        let split = self.rows.iter().position(|r| r.group >= Group::Commands).unwrap_or(self.rows.len());
+        let split = self.rows.iter().position(|r| r.group >= Group::Worktrees).unwrap_or(self.rows.len());
         if i < split {
             &self.rows[i]
         } else if i < split + self.found.len() {
@@ -175,7 +186,7 @@ impl Palette {
         while i < total {
             let r = self.get(i);
             let n = if taken.0 == r.group { taken.1 } else { 0 };
-            if n >= r.group.cap() || !wide && matches!(r.group, Group::Files | Group::Notes) {
+            if n >= r.group.cap() || !wide && matches!(r.group, Group::Files | Group::Notes | Group::Worktrees) {
                 // The rest of this group is not scanned.
                 let group = r.group;
                 while i < total && self.get(i).group == group {
@@ -592,6 +603,13 @@ impl Shell {
             (row.state, row.hint) = (job_state(job), "Terminal".into());
             rows.push(row);
         }
+        for e in self.worktree_entries() {
+            let host = host_label(&e.key.machine);
+            let place = if e.branch.is_empty() || e.branch == e.name { host } else { format!("{} · {host}", e.branch) };
+            let mut row = Row::new(Group::Worktrees, e.name, place, "worktree", Go::Worktree(e.key));
+            row.icon = svg!("branch");
+            rows.push(row);
+        }
         let side = if self.hidden { "Show sidebar" } else { "Hide sidebar" };
         let panel = if self.panel.is_some() { "Hide right sidebar" } else { "Show right sidebar" };
         let mut commands = vec![(side, svg!("sidebar"), Command::Sidebar), (panel, svg!("inspector"), Command::Panel)];
@@ -601,6 +619,14 @@ impl Shell {
         if self.document.as_ref().is_some_and(|d| d.read(cx).has_plan()) {
             commands.push(("Show the plan", svg!("note"), Command::ShowPlan));
         }
+        let project = self.status_project().map(|p| p.name().to_owned()).unwrap_or_default();
+        let branch = self.found_tree().map(|t| t.branch.clone()).filter(|b| !b.is_empty());
+        if branch.is_some() {
+            commands.extend([
+                ("Stack · restack branch", svg!("stack"), Command::Stack),
+                ("Worktree · switch or create", svg!("branch"), Command::Worktree),
+            ]);
+        }
         if self.project().is_some() {
             commands.push(("Designs", svg!("design"), Command::Designs));
             commands.push(("Factory", svg!("stack"), Command::Factory));
@@ -608,9 +634,13 @@ impl Shell {
         commands.push(("Open folder…", svg!("folder"), Command::OpenFolder));
         commands.push(("Settings", svg!("gear"), Command::Settings));
         for (title, icon, command) in commands {
-            let shell = matches!(command, Command::Shell | Command::NewShell);
-            let project = self.project().filter(|_| command == Command::Factory).map(|p| p.name().to_owned());
-            let meta = if shell { place.clone() } else { project.unwrap_or_default() };
+            let meta = match command {
+                Command::Shell | Command::NewShell => place.clone(),
+                Command::Stack => format!("{project} · {}", branch.as_deref().unwrap_or_default()),
+                Command::Worktree => project.clone(),
+                Command::Factory => self.project().map(|p| p.name().to_owned()).unwrap_or_default(),
+                Command::Sidebar | Command::Panel | Command::ShowPlan | Command::Designs | Command::OpenFolder | Command::Settings => String::new(),
+            };
             let mut row = Row::new(Group::Commands, title.into(), meta, "", Go::Do(command));
             row.icon = icon;
             rows.push(row);
@@ -634,13 +664,17 @@ impl Shell {
             self.toggle_inbox(window, cx);
         }
         let rows = self.palette_rows(cx);
-        let back = window.focused(cx);
+        let picker = self.close_worktrees();
+        let back = window.focused(cx).filter(|_| !picker);
         let palette = cx.new(|cx| Palette::new(rows, back, cx));
         cx.subscribe_in(&palette, window, |shell, _, event: &Event, window, cx| match event {
             Event::Dismiss => shell.close_palette(window, cx),
             Event::Go(go) => {
                 shell.close_palette(window, cx);
                 shell.palette_go(go.clone(), cx);
+                if matches!(go, Go::Worktree(_)) {
+                    shell.focus_filter(window, cx);
+                }
             }
             Event::New { koala, words } => {
                 shell.close_palette(window, cx);
@@ -653,7 +687,19 @@ impl Shell {
         window.focus(&focus, cx);
         self.palette = Some(palette);
         self.read_found(cx);
+        self.worktrees_for_palette(cx);
         cx.notify();
+    }
+
+    /// The open palette's own rows again, once more worktrees are known.
+    pub(crate) fn refresh_palette(&mut self, cx: &mut Context<Self>) {
+        let Some(palette) = self.palette.clone() else { return };
+        let rows = self.palette_rows(cx);
+        palette.update(cx, |p, cx| {
+            p.rows = rows;
+            p.filter();
+            cx.notify();
+        });
     }
 
     fn found_tree(&self) -> Option<&Worktree> {
@@ -715,7 +761,7 @@ impl Shell {
     pub(crate) fn go_thread(&mut self, list: Option<String>, key: ThreadKey, cx: &mut Context<Self>) {
         let list = list.and_then(|root| self.data.as_ref()?.projects.iter().position(|p| p.root == root));
         if let Some(i) = list.filter(|&i| i != self.project) {
-            (self.project, self.earlier, self.other_checkouts) = (i, false, false);
+            (self.project, self.earlier) = (i, false);
         }
         self.project_folded = false;
         self.select(key, cx);
@@ -729,11 +775,21 @@ impl Shell {
             Go::Thread(list, key) => self.go_thread(list, key, cx),
             Go::Tab(tab) => self.open_tab(tab, cx),
             Go::New { .. } => {}
+            Go::Worktree(key) => {
+                self.hidden = false;
+                self.show_worktree(Some(key), cx);
+            }
             Go::Do(Command::Sidebar) => {
                 self.hidden = !self.hidden;
                 cx.notify();
             }
             Go::Do(Command::Panel) => self.toggle_panel(cx),
+            Go::Do(Command::Stack) => {
+                if let Some(path) = self.tree.as_ref().map(|t| t.path.clone()) {
+                    self.open_machines(At::Stack(path), cx);
+                }
+            }
+            Go::Do(Command::Worktree) => self.open_machines(At::New, cx),
             Go::Do(Command::Designs) => self.open_designs(cx),
             Go::Do(Command::OpenFolder) => self.open_folder(cx),
             Go::Do(Command::Settings) => crate::settings::open(&OpenSettings, cx),

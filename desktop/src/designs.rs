@@ -988,7 +988,7 @@ impl Shell {
             view
         });
         if !self.in_designs {
-            (self.in_designs, self.in_notes, self.page) = (true, false, None);
+            (self.in_designs, self.in_notes, self.page, self.machines) = (true, false, None, None);
             view.update(cx, |v, cx| {
                 let slug = v.slug.clone().filter(|_| v.place == place);
                 v.next = None;

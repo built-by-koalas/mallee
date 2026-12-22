@@ -40,7 +40,7 @@ fn shell<'a>(app: &'a mut TestAppContext, root: &str) -> (Entity<Shell>, &'a mut
         cx.on_action(crate::palette::open);
     });
     let catalog = Catalog {
-        projects: vec![Project { root: root.into(), other_checkouts: vec![], threads: vec![thread("%1", "Make saving atomic", root)] }],
+        projects: vec![Project { root: root.into(), threads: vec![thread("%1", "Make saving atomic", root)] }],
         koala: thread("%9", "", root),
         unread: Default::default(),
     };
@@ -202,7 +202,7 @@ fn an_empty_project_and_a_koala_never_started_open_a_composer_until_there_is_a_t
     let (view, cx) = shell(&mut app, "/dev/null/mallee");
     view.update(cx, |s, cx| {
         let data = s.data.as_mut().unwrap();
-        data.projects.push(Project { root: "/dev/null/empty".into(), other_checkouts: vec![], threads: vec![] });
+        data.projects.push(Project { root: "/dev/null/empty".into(), threads: vec![] });
         data.koala = thread("", "koala", "");
         cx.notify();
     });
@@ -245,18 +245,6 @@ fn fixture() -> Option<std::path::PathBuf> {
     None
 }
 
-fn until(cx: &mut VisualTestContext, what: &str, done: impl Fn(&mut VisualTestContext) -> bool) {
-    for _ in 0..600 {
-        if done(cx) {
-            return;
-        }
-        cx.executor().advance_clock(Duration::from_millis(500));
-        cx.run_until_parked();
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    panic!("waited for {what}");
-}
-
 #[test]
 fn an_open_menu_has_the_keyboard_and_nothing_reaches_the_draft_or_is_sent() {
     let Some(repo) = fixture() else { return };
@@ -277,7 +265,7 @@ fn an_open_menu_has_the_keyboard_and_nothing_reaches_the_draft_or_is_sent() {
         assert_eq!(panes(), before, "started by {after}");
     };
     cx.write_to_clipboard(gpui::ClipboardItem::new_string("pasted".into()));
-    for chip in ["chip-agent", "chip-model", "chip-effort", "chip-checkout"] {
+    for chip in ["chip-agent", "chip-model", "chip-effort"] {
         click(cx, chip);
         cx.simulate_input("z 1");
         quiet(cx, "fix it", "typing");
@@ -599,6 +587,363 @@ fn new_thread_starts_a_private_agent_with_the_picked_model_and_effort() {
     });
 }
 
+fn until(cx: &mut VisualTestContext, what: &str, ready: impl Fn(&mut VisualTestContext) -> bool) {
+    for _ in 0..1000 {
+        cx.run_until_parked();
+        if ready(cx) {
+            return;
+        }
+        cx.executor().advance_clock(Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("waited for {what}");
+}
+
+// Private as the one above is.
+#[test]
+fn a_thread_starts_in_the_worktree_picked_or_in_a_new_one_made_when_it_is_sent() {
+    let Some(root) = fixture() else { return };
+    let repo = fs::canonicalize(root).unwrap();
+    let git = |args: &[&str]| {
+        let ran = Command::new("git").current_dir(&repo).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output();
+        assert!(ran.unwrap().status.success(), "git {args:?}");
+    };
+    git(&["init", "-qb", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "start"]);
+    let root = repo.to_str().unwrap().to_owned();
+    let beside = |name: &str| format!("{root}.{name}");
+    for name in ["busy", "quiet"] {
+        git(&["worktree", "add", "-qb", &format!("{name}-work"), &beside(name)]);
+    }
+    let mut app = TestAppContext::single();
+    app.executor().allow_parking();
+    let (view, cx) = shell(&mut app, &root);
+    view.update(cx, |s, _| {
+        let mut busy = thread("%99", "Busy", &beside("busy"));
+        busy.pane = Some(Arc::new(mux::Pane { id: "%99".into(), ..Default::default() }));
+        s.data.as_mut().unwrap().projects[0].threads.push(busy);
+    });
+
+    // The list narrowed to a worktree: New thread is there already, and its chip lists it with the others here,
+    // the one with an agent first.
+    click(cx, "worktrees");
+    until(cx, "the worktrees", |cx| cx.debug_bounds("worktree-garden.quiet").is_some());
+    cx.simulate_input("quiet");
+    cx.simulate_keystrokes("enter");
+    click(cx, "New thread in garden.quiet");
+    let n = new(&view, cx);
+    let names = |cx: &mut VisualTestContext| n.read_with(cx, |v, _| v.entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>());
+    until(cx, "its worktrees", |cx| names(cx) == ["garden.busy", "garden", "garden.quiet"]);
+    assert_eq!(n.read_with(cx, |v, _| (v.cwd.clone(), v.here().unwrap().branch.clone())), (beside("quiet"), "quiet-work".into()));
+    cx.simulate_input("fix the save");
+    let typed = |cx: &mut VisualTestContext| n.read_with(cx, |v, _| v.draft.buf.text.clone());
+    // What is typed in the list, and Escape, are not the message's. The worktrees cannot be changed from it.
+    click(cx, "chip-checkout");
+    cx.simulate_input("busy");
+    assert!(cx.debug_bounds("worktree-garden.busy").is_some() && cx.debug_bounds("worktree-garden.quiet").is_none());
+    assert!(cx.debug_bounds("worktree-more").is_none());
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("pasted".into()));
+    let quiet = |cx: &mut VisualTestContext, after: &str| {
+        n.read_with(cx, |v, _| {
+            assert_eq!((&*v.draft.buf.text, v.draft.buf.at), ("fix the save", 12), "{after}");
+            assert!(v.starting.is_none() && v.notice.is_none(), "sent by {after}: {:?}", v.notice);
+            assert!(!v.editable(), "a Mac's text input goes round the keys");
+        });
+        assert!(cx.debug_bounds("worktree-picker").is_some(), "{after} keeps it open");
+    };
+    // With the list in hand, naming a new worktree, and with the keyboard back on the page behind it.
+    for part in ["list", "name", "page"] {
+        match part {
+            "name" => click(cx, "worktrees-new"),
+            "page" => {
+                cx.simulate_keystrokes("escape");
+                let focus = n.read_with(cx, |v, _| v.focus.clone());
+                cx.update(|window, cx| window.focus(&focus, cx));
+            }
+            _ => {}
+        }
+        for key in ["right", "shift-enter", "alt-enter", "secondary-enter", "secondary-a", "secondary-v", "backspace", "delete", "left", "home", "tab", "shift-tab", "z"] {
+            cx.simulate_keystrokes(key);
+            quiet(cx, &format!("{key} in the {part}"));
+        }
+        assert!(cx.debug_bounds("worktree-menu").is_none());
+    }
+    cx.simulate_keystrokes("enter");
+    quiet(cx, "enter on the page");
+    let list = n.read_with(cx, |v, cx| v.places.as_ref().unwrap().read(cx).focus.clone());
+    cx.update(|window, cx| window.focus(&list, cx));
+    cx.simulate_keystrokes("escape");
+    assert!(cx.debug_bounds("worktree-picker").is_none());
+    cx.simulate_input(" now");
+    assert_eq!(typed(cx), "fix the save now");
+    click(cx, "chip-checkout");
+    cx.simulate_input("busy");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(n.read_with(cx, |v, _| v.cwd.clone()), beside("busy"));
+
+    // Its list opened before the worktrees were read ticks the one it is in once they are.
+    n.update(cx, |v, _| v.entries.clear());
+    click(cx, "chip-checkout");
+    let ticked = |cx: &mut VisualTestContext| n.read_with(cx, |v, cx| v.places.as_ref().unwrap().read(cx).current.as_ref().map(|k| k.path.clone()));
+    until(cx, "the tick", |cx| ticked(cx) == Some(beside("busy")));
+    // Keys pressed while a word is composed in the list pass it by: they do not send or edit the message.
+    n.update(cx, |v, cx| v.places.as_ref().unwrap().update(cx, |p, _| p.input_mut().marked = Some(0..0)));
+    cx.simulate_keystrokes("backspace enter");
+    assert_eq!(typed(cx), "fix the save now");
+    assert!(n.read_with(cx, |v, _| v.starting.is_none()));
+    n.update(cx, |v, cx| v.places.as_ref().unwrap().update(cx, |p, _| p.input_mut().marked = None));
+    cx.simulate_keystrokes("escape");
+
+    // A new one: what was typed is its branch's name, with the project's prefix. One that exists is said and picked.
+    mallee::branch::set_prefix(&repo, "me/").unwrap();
+    git(&["branch", "me/kept"]);
+    let name = |cx: &mut VisualTestContext, branch: &str| {
+        click(cx, "chip-checkout");
+        cx.simulate_input(branch);
+        click(cx, "worktrees-new");
+        let says = |cx: &mut VisualTestContext| n.read_with(cx, |v, cx| v.places.as_ref().unwrap().read(cx).named().map(|n| n.1));
+        until(cx, "the branches", |cx| says(cx).is_some());
+        let says = says(cx).unwrap();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        says
+    };
+    let at = |cx: &mut VisualTestContext| n.read_with(cx, |v, _| (v.cwd.clone(), v.tree.clone()));
+    assert_eq!(name(cx, "quiet-work"), "quiet-work is already in the worktree garden.quiet");
+    assert_eq!(at(cx), (beside("quiet"), None));
+    // Git judges the whole name.
+    for bad in ["two words", "fix/", "fix.", "fix.lock", "a..b"] {
+        name(cx, bad);
+        let note = |cx: &mut VisualTestContext| n.read_with(cx, |v, cx| v.places.as_ref().unwrap().read(cx).note.clone());
+        until(cx, "why not", |cx| note(cx).is_some());
+        assert!(note(cx).unwrap().contains(&format!("me/{bad}")));
+        cx.simulate_keystrokes("escape escape");
+    }
+    assert!(name(cx, "kept").starts_with("me/kept · "));
+    until(cx, "the branch", |cx| at(cx).1.as_deref() == Some("me/kept"));
+    // Another worktree picked after all.
+    click(cx, "chip-checkout");
+    cx.simulate_input("quiet");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(at(cx), (beside("quiet"), None));
+    assert!(name(cx, "fix-save").starts_with("me/fix-save from main · "));
+    until(cx, "the branch", |cx| at(cx).1.as_deref() == Some("me/fix-save"));
+    assert!(!Path::new(&beside("me-fix-save")).exists(), "made when it is sent");
+
+    // New thread in the listed worktree is not this one, which waits for a worktree of its own.
+    click(cx, "New thread in garden.quiet");
+    assert!(new(&view, cx) != n);
+    view.update(cx, |s, cx| {
+        s.new_thread = s.kept_new.pop();
+        n.update(cx, |v, _| v.focus_on_open = true);
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    // It cannot be made: why, and the words stay.
+    n.update(cx, |v, _| (v.agent, v.model, v.effort) = ("claude".into(), "opus".into(), "high".into()));
+    fs::create_dir(beside("me-fix-save")).unwrap();
+    let before = mux::all_panes().len();
+    cx.simulate_keystrokes("enter");
+    until(cx, "why not", |cx| n.read_with(cx, |v, _| v.starting.is_none()));
+    assert!(n.read_with(cx, |v, _| v.notice.is_some() && v.tree.is_some()));
+    assert_eq!((typed(cx).as_str(), mux::all_panes().len()), ("fix the save now", before));
+    fs::remove_dir(beside("me-fix-save")).unwrap();
+
+    // The agent does not start: nothing is made for one that is not there; else what was made goes again, but not
+    // once something is in it, nor a branch that was there before.
+    let bin = repo.parent().unwrap().join("home/bin");
+    let branch = |name: &str| Command::new("git").current_dir(&repo).args(["rev-parse", "-q", "--verify", name]).output().unwrap().status.success();
+    let refused = |cx: &mut VisualTestContext, tree: &str| {
+        n.update(cx, |v, cx| {
+            (v.agent, v.cwd, v.tree) = ("codex".into(), beside("quiet"), Some(tree.into()));
+            v.send(cx);
+        });
+        until(cx, "why not", |cx| n.read_with(cx, |v, _| v.starting.is_none()));
+        assert_eq!((typed(cx).as_str(), mux::all_panes().len()), ("fix the save now", before));
+        n.read_with(cx, |v, _| v.notice.clone().unwrap())
+    };
+    let why = refused(cx, "me/try");
+    assert!(why.contains("taken away again"), "{why}");
+    assert_eq!(at(cx), (beside("quiet"), Some("me/try".into())));
+    assert!(!Path::new(&beside("me-try")).exists() && !branch("me/try"));
+    let why = refused(cx, "me/kept");
+    assert!(why.contains("taken away again"), "{why}");
+    assert!(!Path::new(&beside("me-kept")).exists() && branch("me/kept"));
+    fs::write(bin.join("codex"), "#!/bin/sh\necho mine > mine\nexit 1\n").unwrap();
+    let why = refused(cx, "me/try");
+    assert!(why.contains("still there"), "{why}");
+    assert_eq!(at(cx), (beside("me-try"), None));
+    assert!(Path::new(&beside("me-try/mine")).exists() && branch("me/try"));
+    fs::remove_file(bin.join("codex")).unwrap();
+    assert_eq!(refused(cx, "me/none"), "codex is not installed here");
+    assert!(!branch("me/none"));
+    // Its branch was taken since: said, and there when it is sent again.
+    git(&["worktree", "add", "-qb", "me/taken", &beside("taken")]);
+    n.update(cx, |v, _| v.agent = "claude".into());
+    n.update(cx, |v, cx| {
+        v.tree = Some("me/taken".into());
+        v.send(cx);
+    });
+    until(cx, "where it is", |cx| n.read_with(cx, |v, _| v.starting.is_none()));
+    assert!(n.read_with(cx, |v, _| v.notice.clone().unwrap()).contains("already in the worktree garden.taken"));
+    assert_eq!(at(cx), (beside("taken"), None));
+    // Its worktree went: no agent starts in the home folder in its place, and the chip says so.
+    git(&["worktree", "remove", &beside("taken")]);
+    cx.simulate_keystrokes("enter");
+    until(cx, "that it is gone", |cx| n.read_with(cx, |v, _| v.starting.is_none() && v.gone.is_some()));
+    assert!(n.read_with(cx, |v, _| v.notice.clone().unwrap()).contains("is gone"));
+    assert_eq!((typed(cx).as_str(), mux::all_panes().len()), ("fix the save now", before));
+    // Left and come back to, it knows the worktrees there are now.
+    n.update(cx, |v, _| (v.cwd, v.trees) = (beside("quiet"), vec![]));
+    view.update(cx, |s, cx| s.select(ThreadKey::Pane("%1".into()), cx));
+    cx.run_until_parked();
+    click(cx, "New thread in garden.quiet");
+    assert!(new(&view, cx) == n);
+    until(cx, "its worktrees", |cx| n.read_with(cx, |v, _| !v.trees.is_empty()));
+    n.update(cx, |v, _| v.tree = Some("me/fix-save".into()));
+
+    // Made, and its agent told the words there. The sidebar shows it: the list is no longer another worktree's.
+    cx.simulate_keystrokes("enter");
+    let said = format!("{}/high", beside("me-fix-save"));
+    until(cx, "the words", |_| fs::read(&said).is_ok_and(|b| b == b"fix the save now\r"));
+    until(cx, "its pane", |cx| n.read_with(cx, |v, _| v.pane.is_some() && v.blank()));
+    let pane = n.read_with(cx, |v, _| (v.pane.clone().unwrap(), v.cwd.clone(), v.tree.clone()));
+    assert_eq!((&pane.1, &pane.2), (&beside("me-fix-save"), &None));
+    assert!(view.read_with(cx, |s, _| s.worktree_filter().is_some()));
+    view.update(cx, |s, cx| {
+        s.data.as_mut().unwrap().projects[0].threads.push(thread(&pane.0, "", &pane.1));
+        assert!(!s.follow_new_thread(cx));
+        assert!(s.worktree_filter().is_none());
+        assert_eq!(s.selected, Some(ThreadKey::Pane(pane.0.clone())));
+    });
+    mux::close(&pane.0);
+    // ⌘K and the filter have the new worktree too.
+    let known = |cx: &mut VisualTestContext, name: &str| view.read_with(cx, |s, _| s.worktree_entries().into_iter().find(|e| e.name == name));
+    until(cx, "the new worktree", |cx| known(cx, "me-fix-save").is_some());
+
+    // A worktree inside the main checkout is not the main checkout's.
+    git(&["worktree", "add", "-qb", "inner", "trees/inner"]);
+    let main = known(cx, "garden").unwrap().key;
+    view.update(cx, |s, cx| {
+        s.show_worktree(Some(main), cx);
+        s.reread_worktrees(cx);
+    });
+    until(cx, "the inner one", |cx| known(cx, "inner").is_some());
+    click(cx, "New thread in garden");
+    let inner = format!("{root}/trees/inner");
+    new(&view, cx).update(cx, |v, _| (v.pane, v.cwd) = (Some("%77".into()), inner.clone()));
+    view.update(cx, |s, cx| {
+        s.data.as_mut().unwrap().projects[0].threads.push(thread("%77", "", &inner));
+        assert!(!s.follow_new_thread(cx));
+        assert!(s.worktree_filter().is_none());
+    });
+}
+
+// Private as those above are.
+#[test]
+fn words_typed_while_a_worktree_is_made_and_its_agent_starts_are_kept() {
+    let Some(root) = fixture() else { return };
+    let repo = fs::canonicalize(root).unwrap();
+    let git = |args: &[&str]| {
+        let ran = Command::new("git").current_dir(&repo).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output();
+        assert!(ran.unwrap().status.success(), "git {args:?}");
+    };
+    git(&["init", "-qb", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "start"]);
+    let root = repo.to_str().unwrap().to_owned();
+    let beside = |name: &str| format!("{root}.{name}");
+    let mut app = TestAppContext::single();
+    app.executor().allow_parking();
+    let (view, cx) = shell(&mut app, &root);
+    // Sent, and more typed at once: before anything of the start is done. Enter again sends none of it.
+    let start = |cx: &mut VisualTestContext, agent: &str, effort: &str, tree: &str| {
+        click(cx, "New thread");
+        let n = new(&view, cx);
+        cx.simulate_keystrokes("secondary-a backspace");
+        cx.simulate_input("first");
+        n.update(cx, |v, _| {
+            (v.agent, v.model, v.effort) = (agent.into(), "opus".into(), effort.into());
+            (v.cwd, v.tree, v.made) = (root.clone(), Some(tree.into()), false);
+        });
+        // And more as its worktree is there and its agent is not.
+        cx.update(|_, cx| {
+            cx.observe(&n, |n, cx| {
+                if n.read(cx).made && n.read(cx).draft.buf.text == "mak" {
+                    n.update(cx, |v, _| {
+                        assert!(v.starting.is_some() && v.pane.is_none() && v.tree.is_none() && v.editable());
+                        v.draft.buf.insert("ing");
+                    });
+                }
+            })
+            .detach();
+        });
+        cx.update(|window, cx| {
+            for key in ["enter", "m", "a", "k", "enter"] {
+                window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+            }
+        });
+        n.read_with(cx, |v, _| assert!(v.starting.is_some() && v.tree.is_some() && !v.made && v.pane.is_none()));
+        n
+    };
+    let failed = |cx: &mut VisualTestContext, n: &Entity<NewThread>, words: &str, why: &str| {
+        until(cx, "why not", |cx| n.read_with(cx, |v, _| v.starting.is_none()));
+        n.read_with(cx, |v, _| {
+            assert_eq!(v.draft.buf.text, words);
+            assert!(v.notice.as_ref().unwrap().contains(why), "{:?}", v.notice);
+            assert!(v.sent.is_none() && v.pane.is_none());
+        });
+    };
+
+    // It cannot be made, or its branch was taken since.
+    fs::create_dir(beside("full")).unwrap();
+    fs::write(beside("full/file"), "").unwrap();
+    let n = start(cx, "claude", "high", "full");
+    failed(cx, &n, "first\nmak", "");
+    git(&["worktree", "add", "-qb", "taken", &beside("taken")]);
+    let n = start(cx, "claude", "high", "taken");
+    failed(cx, &n, "first\nmak", "Send again to start there");
+
+    // Made, and then its agent does not start: the worktree goes again, or stays with what is in it.
+    let codex = repo.parent().unwrap().join("home/bin/codex");
+    for (with, why) in [("", "taken away again"), ("echo mine > mine", "still there")] {
+        fs::write(&codex, format!("#!/bin/sh\n{with}\nexit 1\n")).unwrap();
+        let n = start(cx, "codex", "", "try");
+        let stays = !with.is_empty();
+        failed(cx, &n, "first\nmaking", why);
+        assert_eq!(Path::new(&beside("try")).exists(), stays);
+        assert_eq!(n.read_with(cx, |v, _| v.tree.is_none()), stays);
+    }
+
+    // It starts: what was typed waits in its thread's composer, opened by itself, or by hand where the page was left.
+    for (tree, effort, left) in [("one", "high", false), ("two", "max", true)] {
+        let n = start(cx, "claude", effort, tree);
+        if left {
+            view.update(cx, |s, cx| s.select(ThreadKey::Pane("%1".into()), cx));
+        }
+        until(cx, "its pane", |cx| n.read_with(cx, |v, _| v.pane.is_some()));
+        let (pane, cwd) = n.read_with(cx, |v, _| (v.pane.clone().unwrap(), v.cwd.clone()));
+        assert_eq!(cwd, beside(tree));
+        view.update(cx, |s, cx| {
+            let mut t = thread(&pane, "", &cwd);
+            t.head.agent = "claude".into();
+            t.pane = mux::all_panes().into_iter().find(|p| p.id == pane).map(Arc::new);
+            s.data.as_mut().unwrap().projects[0].threads.push(t);
+            if left {
+                s.select(ThreadKey::Pane(pane.clone()), cx);
+            } else {
+                assert!(!s.follow_new_thread(cx));
+            }
+            assert_eq!(s.selected, Some(ThreadKey::Pane(pane.clone())));
+            let c = &s.document.as_ref().unwrap().read(cx).compose;
+            assert_eq!(c.draft.buf.text, "making");
+            assert!(!c.sending && c.queue.is_empty());
+        });
+        until(cx, "the words", |_| fs::read(format!("{cwd}/{effort}")).is_ok_and(|b| b == b"first\r"));
+        mux::close(&pane);
+    }
+}
+
 /// The app with no project: its first page.
 fn bare(app: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
     let (view, cx) = shell(app, "/dev/null/mallee");
@@ -671,7 +1016,7 @@ fn the_first_page_gives_way_to_a_project_that_turns_up_and_says_when_nothing_can
     view.update(cx, |s, cx| {
         s.data.as_mut().unwrap().koala = thread("%9", "", "");
         assert!(s.follow_new_thread(cx));
-        s.data.as_mut().unwrap().projects.push(Project { root: "/dev/null/shop".into(), other_checkouts: vec![], threads: vec![] });
+        s.data.as_mut().unwrap().projects.push(Project { root: "/dev/null/shop".into(), threads: vec![] });
         assert!(!s.follow_new_thread(cx));
         s.data.as_mut().unwrap().projects.clear();
     });

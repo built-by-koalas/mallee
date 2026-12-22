@@ -97,7 +97,7 @@ fn shell<'a>(app: &'a mut TestAppContext, run: &Run) -> (Entity<Shell>, &'a mut 
     let threads = vec![listed("%1", "Make saving atomic", State::Working), listed("%3", "draft-plan", State::Done), listed("%2", "draft-repro", State::Done)];
     let mut koala = listed("%9", "koala", State::Idle);
     koala.project = None;
-    let data = Catalog { projects: vec![Project { root: ROOT.into(), threads, other_checkouts: vec![] }], koala, unread: Default::default() };
+    let data = Catalog { projects: vec![Project { root: ROOT.into(), threads }], koala, unread: Default::default() };
     let (view, cx) = app.add_window_view(|_, _| Shell { data: Some(data), selected: Some(ThreadKey::Pane("%1".into())), ..Default::default() });
     cx.update(|window, _| window.activate_window());
     cx.simulate_resize(size(px(1440.), px(900.)));
@@ -297,9 +297,21 @@ fn garden_shell<'a>(app: &'a mut TestAppContext, garden: &Garden) -> (Entity<She
         s.factory.runs.clear();
         let mut one = listed("%1", "Make saving atomic", State::Idle);
         one.head.cwd = garden.0.to_string_lossy().into();
-        s.data.as_mut().unwrap().projects = vec![Project { root: garden.0.to_string_lossy().into(), threads: vec![one], other_checkouts: vec![] }];
+        s.data.as_mut().unwrap().projects = vec![Project { root: garden.0.to_string_lossy().into(), threads: vec![one] }];
     });
     (view, cx)
+}
+
+/// Git is asked on a thread of its own.
+fn until(cx: &mut VisualTestContext, ready: impl Fn(&mut VisualTestContext) -> bool) {
+    for _ in 0..500 {
+        settle(cx);
+        if ready(cx) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("waited");
 }
 
 fn settle(cx: &mut VisualTestContext) {
@@ -387,7 +399,7 @@ fn a_new_thread_shows_a_workflow_before_it_starts_and_says_what_is_missing() {
 #[test]
 fn an_agent_the_run_only_now_started_is_under_it() {
     let run = waiting();
-    let mut data = Catalog { projects: vec![Project { root: ROOT.into(), threads: vec![listed("%1", "Make saving atomic", State::Working)], other_checkouts: vec![] }], koala: listed("%9", "koala", State::Idle), unread: Default::default() };
+    let mut data = Catalog { projects: vec![Project { root: ROOT.into(), threads: vec![listed("%1", "Make saving atomic", State::Working)] }], koala: listed("%9", "koala", State::Idle), unread: Default::default() };
     let mut new = listed("%7", "draft-fix", State::Working);
     new.pane = Some(std::sync::Arc::new(mallee::mux::Pane { id: "%7".into(), factory: run.id.clone(), ..Default::default() }));
     data.projects[0].threads.push(new);
@@ -433,7 +445,7 @@ fn a_runs_agent_keeps_its_name_once_its_terminal_closes() {
     let mut closed = listed("", "You do one step, Reproduce, of a longer run", State::Idle);
     (closed.pane, closed.head.conv.id) = (None, "c1".into());
     run.steps[1].attempts[0].sub.as_mut().unwrap().conversation = Some("c1".into());
-    let mut data = Catalog { projects: vec![Project { root: ROOT.into(), threads: vec![closed], other_checkouts: vec![] }], koala: listed("%9", "koala", State::Idle), unread: Default::default() };
+    let mut data = Catalog { projects: vec![Project { root: ROOT.into(), threads: vec![closed] }], koala: listed("%9", "koala", State::Idle), unread: Default::default() };
     place(&mut data, &HashMap::from([(ROOT.to_owned(), vec![run])]));
     assert_eq!(data.projects[0].threads[0].subs[0].title(), "draft-repro");
 }
@@ -445,6 +457,7 @@ fn factory_is_one_place_at_a_time_with_designs_notes_and_new_thread() {
     let (view, cx) = garden_shell(&mut app, &garden);
     let at = |cx: &mut VisualTestContext| {
         cx.run_until_parked();
+        view.read_with(cx, |s, _| assert!(s.machines.is_none()));
         view.read_with(cx, |s, _| (s.in_designs, s.in_notes, matches!(s.page, Some(crate::relay::Page::Factory(_))), s.new_thread_view().is_some()))
     };
     view.update(cx, |s, cx| s.open_designs(cx));
@@ -460,6 +473,24 @@ fn factory_is_one_place_at_a_time_with_designs_notes_and_new_thread() {
     assert_eq!(at(cx), (false, false, true, false));
     view.update(cx, |s, cx| s.open_new_thread(false, "", cx));
     assert_eq!(at(cx), (false, false, false, true));
+    // Machines takes the place of each, and each its.
+    let (_home, _one) = crate::sidebar::tests::private_home();
+    for place in ["factory", "designs", "notes", "new thread", "a thread"] {
+        view.update(cx, |s, cx| {
+            s.open_factory(0, cx);
+            s.open_machines(crate::machines::At::List, cx);
+            assert!(s.machines.is_some() && s.page.is_none(), "over Factory");
+            match place {
+                "factory" => s.open_factory(0, cx),
+                "designs" => s.open_designs(cx),
+                "notes" => s.open_notes(cx),
+                "new thread" => s.open_new_thread(false, "", cx),
+                _ => s.select(ThreadKey::Pane("%1".into()), cx),
+            }
+        });
+        let there = [place == "designs", place == "notes", place == "factory", place == "new thread"];
+        assert_eq!(<[bool; 4]>::from(at(cx)), there, "{place} over Machines");
+    }
 }
 
 fn took(view: &Entity<Shell>, run: &mut Run, cx: &mut VisualTestContext) {
@@ -630,10 +661,11 @@ fn a_preview_stays_with_its_workflow_and_save_writes_only_changes() {
 #[test]
 fn what_a_run_would_do_is_read_again_for_another_checkout_an_attachment_and_another_agent() {
     use crate::compose::{attach::Attaching, input::Field as _};
-    use crate::new_thread::Menu;
     let garden = Garden::new("again");
     garden.git(&["worktree", "add", "-q", "-b", "side", "side"]);
     let side = garden.0.join("side");
+    std::fs::create_dir_all(side.join(".mallee")).unwrap();
+    std::fs::write(side.join(factory::FILE), factory::BUG_FIX).unwrap();
     let mut app = TestAppContext::single();
     let (view, cx) = garden_shell(&mut app, &garden);
     view.update(cx, |s, cx| s.open_new_thread(false, "Look at it", cx));
@@ -645,9 +677,16 @@ fn what_a_run_would_do_is_read_again_for_another_checkout_an_attachment_and_anot
         page.read_with(cx, |v, cx| (v.shown_run().map(|p| (p.input.goal, p.input.choice.unwrap().agent)), v.up_to_date(cx)))
     };
     let (Some(_), true) = ready(cx) else { panic!("not read") };
-    page.update(cx, |v, cx| v.choose(Menu::Checkout, side.to_string_lossy().into(), cx));
-    page.read_with(cx, |v, _| assert!(v.shown_run().is_none(), "the other checkout's is not started here"));
+    let side = side.to_string_lossy().into_owned();
+    until(cx, |cx| page.read_with(cx, |v, _| v.trees.len()) == 2);
+    click(cx, "chip-checkout");
+    cx.simulate_input("side");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(page.read_with(cx, |v, _| v.cwd.clone()), side);
     let (Some(_), true) = ready(cx) else { panic!("not read for the checkout") };
+    click(cx, "chip-workflow");
+    assert!(cx.debug_bounds("option-Bug fix · draft").is_some(), "its own workflows, not the other checkout's");
+    cx.simulate_keystrokes("escape");
     // Attached with a key, and taken off with its ×.
     page.update_in(cx, |v, window, cx| {
         v.attach_mut().set_all(vec![mallee::compose::Attachment::Pr { number: 68, title: "Release".into() }]);
@@ -879,4 +918,71 @@ fn the_factory_menu_has_the_keyboard_and_a_start_keeps_the_words_typed_since() {
     }
     // The run is shown, and the page with those words is kept.
     view.read_with(cx, |s, _| assert!(s.run().is_some() && s.kept_new.contains(&new)));
+}
+
+#[test]
+fn a_run_takes_the_branch_named_for_a_new_worktree() {
+    let garden = Garden::new("branch");
+    let mut app = TestAppContext::single();
+    let (view, cx) = garden_shell(&mut app, &garden);
+    view.update(cx, |s, cx| s.open_new_thread(false, "Keep my draft", cx));
+    let new = view.read_with(cx, |s, _| s.new_thread.clone()).unwrap();
+    until(cx, |cx| new.read_with(cx, |v, _| !v.trees.is_empty()));
+    let make = |cx: &mut VisualTestContext, branch: &str| {
+        click(cx, "chip-checkout");
+        cx.simulate_input(branch);
+        click(cx, "worktrees-new");
+        until(cx, |cx| {
+            cx.simulate_keystrokes("enter");
+            cx.debug_bounds("worktree-picker").is_none()
+        });
+    };
+    let branch = |cx: &mut VisualTestContext| {
+        until(cx, |cx| new.read_with(cx, |v, cx| v.up_to_date(cx)));
+        new.read_with(cx, |v, _| v.shown_run().unwrap_or_else(|| panic!("{:?}", v.why_not())).input.branch)
+    };
+    // The worktree named first, then the workflow; and the other way round.
+    make(cx, "keep-it");
+    new.update(cx, |v, cx| v.pick_workflow(Some((factory::Origin::Template, "bug_fix".into())), cx));
+    assert_eq!(branch(cx).as_deref(), Some("keep-it"));
+    make(cx, "or-this");
+    assert_eq!(branch(cx).as_deref(), Some("or-this"));
+}
+
+#[test]
+fn a_list_narrowed_to_a_worktree_hides_no_question_and_no_run_just_started() {
+    let garden = Garden::new("narrow");
+    garden.git(&["worktree", "add", "-q", "-b", "side", "side"]);
+    let root = garden.0.to_string_lossy().into_owned();
+    let side = format!("{root}/side");
+    let mut app = TestAppContext::single();
+    let (view, cx) = garden_shell(&mut app, &garden);
+    view.update(cx, |s, _| s.data.as_mut().unwrap().projects[0].threads.push(listed("%2", "draft-repro", State::Waiting)));
+    let mut run = waiting();
+    (run.root, run.worktree) = (root.clone(), Some(root.clone()));
+    took(&view, &mut run, cx);
+    view.update(cx, |s, cx| s.narrow(&side, cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("Keep my draft").is_none(), "another worktree's is not listed");
+    // The run's question, and that of an agent of it.
+    let asks: Vec<_> = view.read_with(cx, |s, _| s.inbox_items().into_iter().filter(|i| i.state == State::Waiting).map(|i| i.key).collect());
+    assert!(asks.contains(&key(&run)) && asks.contains(&ThreadKey::Pane("%2".into())), "{asks:?}");
+    assert!(cx.debug_bounds("state-inbox").is_some());
+    // One started here works in a worktree of its own: the list shows them all again, with it.
+    let mut new = run.clone();
+    (new.id, new.thread, new.worktree) = ("ffffffff".into(), "factory:ffffffff".into(), None);
+    view.update(cx, |s, cx| s.open_new_thread(false, "", cx));
+    let page = view.read_with(cx, |s, _| s.new_thread.clone()).unwrap();
+    page.update(cx, |v, cx| v.starts_with("Keep my draft", Ok(new.clone()), cx));
+    settle(cx);
+    view.read_with(cx, |s, _| assert!(s.worktree_filter().is_none() && s.selected == Some(key(&new))));
+    // One that reviews a worktree is listed with it.
+    view.update(cx, |s, cx| s.narrow(&side, cx));
+    (new.id, new.thread, new.worktree) = ("eeeeeeee".into(), "factory:eeeeeeee".into(), Some(side.clone()));
+    view.update(cx, |s, cx| s.open_new_thread(false, "", cx));
+    let page = view.read_with(cx, |s, _| s.new_thread.clone()).unwrap();
+    page.update(cx, |v, cx| v.starts_with("Look at it", Ok(new.clone()), cx));
+    settle(cx);
+    view.read_with(cx, |s, _| assert!(s.worktree_filter().is_some() && s.selected == Some(key(&new))));
+    assert!(cx.debug_bounds("Keep my draft").is_some());
 }

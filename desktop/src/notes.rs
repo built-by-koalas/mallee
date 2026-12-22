@@ -1433,7 +1433,7 @@ impl Shell {
         let place = project.map_or_else(Place::yours, |p| Place { name: p.name().to_owned(), root: Some(p.root.clone().into()) });
         self.leave_designs(cx);
         let view = self.notes.get_or_insert_with(|| cx.new(|cx| NotesView::new(place.clone(), None, cx)));
-        self.page = None;
+        (self.page, self.machines) = (None, None);
         let here = std::mem::replace(&mut self.in_notes, true);
         view.update(cx, |v, cx| {
             if v.home != place.root {

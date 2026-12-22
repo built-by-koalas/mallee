@@ -87,7 +87,6 @@ fn open<'a>(f: &Fixture, app: &'a mut TestAppContext) -> (Entity<Shell>, Entity<
         projects: vec![crate::Project {
             root: f.top.to_str().unwrap().into(),
             threads: vec![thread("1", Some(0)), thread("2", Some(0))],
-            other_checkouts: vec![],
         }],
         koala: thread("3", None),
         unread: Default::default(),
@@ -405,7 +404,7 @@ fn words_for_a_design_left_are_sent_before_another_project_is_shown() {
     shell.update(cx, |s, cx| {
         s.leave_designs(cx);
         let root = other.top.to_str().unwrap().into();
-        s.data.as_mut().unwrap().projects.push(crate::Project { root, threads: vec![], other_checkouts: vec![] });
+        s.data.as_mut().unwrap().projects.push(crate::Project { root, threads: vec![] });
         s.project = 1;
         s.open_designs(cx);
     });

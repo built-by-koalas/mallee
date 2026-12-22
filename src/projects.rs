@@ -26,8 +26,7 @@ enum Prompt {
 }
 
 pub fn destination(root: &str, branch: &str, place: Option<&str>, width: u16) -> String {
-    let name = place.map(str::to_owned).unwrap_or_else(|| alone::worktree_name(branch));
-    let path = format!("{root}.{}", if name.is_empty() { "<branch>" } else { &name });
+    let path = mallee::branch::destination_path(root, branch, place);
     if Line::from(path.as_str()).width() <= width as usize { return path; }
     format!("…/{}", path.rsplit('/').next().unwrap_or(&path))
 }

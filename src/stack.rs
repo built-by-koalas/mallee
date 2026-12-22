@@ -2,6 +2,8 @@
 
 use std::{collections::HashMap, path::Path, sync::Arc};
 
+pub use mallee_branches::stack::Layer;
+
 pub const HELP: &str = "mallee stack [show]                 list branches and their parents, base first
 mallee stack [show] --json          the current stack's layers in command order
 mallee stack new <name> [--insert] [--worktree]
@@ -123,6 +125,8 @@ pub fn run_in(here: &Path, args: &[String]) -> Result<String, String> {
             let (made, _) = repo.layer(&on, name, false, insert)?;
             Ok(format!("{made} on {}, checked out here", branch()?))
         }
+        // a name typed into either app that is one of the flags, or none
+        ["new"] => Err("Name the new layer, with no - first".into()),
         ["go", to] => {
             // as mallee-branches' step: never with changes to tracked files, which would go along
             let dirty = git(&on.path, &["--no-optional-locks", "status", "--porcelain", "-uno"])?;

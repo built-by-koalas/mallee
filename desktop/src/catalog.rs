@@ -2,7 +2,7 @@
 use jiff::{Timestamp, Zoned};
 use mallee::{alone, config_file, mux, readers, session, sub, tmux, types::ConversationHead};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     path::Path,
     sync::Arc,
 };
@@ -158,7 +158,6 @@ impl Thread {
 pub struct Project {
     pub root: String,
     pub threads: Vec<Thread>,
-    pub other_checkouts: Vec<Checkout>,
 }
 
 impl Project {
@@ -390,7 +389,6 @@ impl Catalog {
             .map(|root| Project {
                 root,
                 threads: vec![],
-                other_checkouts: vec![],
             })
             .collect();
         let mut children: HashMap<String, Vec<Thread>> = HashMap::new();
@@ -414,12 +412,7 @@ impl Catalog {
             .map(|(path, &index)| (tmux::session(path), (path, index)))
             .collect();
         let by_id: HashMap<_, _> = panes.iter().map(|p| (p.id.as_str(), p)).collect();
-        let mut occupied = HashSet::new();
         let mut unread = HashMap::new();
-        let local_checkout = |branch: &str| Checkout {
-            machine: String::new(),
-            branch: branch.to_owned(),
-        };
         for mut h in heads {
             let pane = by_id.get(h.pane.as_str()).copied();
             let state = match states.get(&h.pane) {
@@ -451,13 +444,11 @@ impl Catalog {
                 }
                 Some(*index)
             });
-            if let Some(i) = project {
-                if let Some(checkout) = &remote {
-                    occupied.insert((i, checkout.clone()));
-                } else if let Some(branch) = sources.branches.get(&h.cwd) {
-                    h.worktree.clone_from(branch);
-                    occupied.insert((i, local_checkout(branch)));
-                }
+            if project.is_some()
+                && remote.is_none()
+                && let Some(branch) = sources.branches.get(&h.cwd)
+            {
+                h.worktree.clone_from(branch);
             }
             let started = pane.and_then(|p| p.since).map(|s| s as i64).or_else(|| born(&h.conv.file)).unwrap_or(h.conv.active);
             let thread = Thread {
@@ -528,18 +519,7 @@ impl Catalog {
                 projects[i].threads.push(orphan);
             }
         }
-        // A checkout with a thread or sub already has a home in the tree. Every remote pane does.
-        let local = sources
-            .branches
-            .iter()
-            .map(|(path, branch)| (folders[path], local_checkout(branch)));
-        for (i, checkout) in local {
-            if !checkout.branch.is_empty() && occupied.insert((i, checkout.clone())) {
-                projects[i].other_checkouts.push(checkout);
-            }
-        }
         for project in &mut projects {
-            project.other_checkouts.sort();
             project
                 .threads
                 .sort_by_key(|t| (t.day, std::cmp::Reverse(t.head.conv.active)));
@@ -566,7 +546,7 @@ mod tests {
     }
 
     #[test]
-    fn only_unrepresented_checkouts_are_offered_and_unread_follows_the_pane() {
+    fn remote_agents_stay_listed_on_their_checkout_and_unread_follows_the_pane() {
         let pane = |id: &str, path: &str| Pane {
             id: id.into(),
             cwd: path.into(),
@@ -630,12 +610,6 @@ mod tests {
         );
         let data = Catalog::group(&sources, heads, &Zoned::now());
         let project = &data.projects[0];
-        let other: Vec<_> = project
-            .other_checkouts
-            .iter()
-            .map(|c| (c.branch.as_str(), c.host()))
-            .collect();
-        assert_eq!(other, [("main", mallee::places::this_host())]);
         // Finished remote agents stay in the thread list, on their own checkout.
         assert_eq!(project.threads.len(), 4);
         let remote: Vec<_> = project.threads.iter().filter_map(|t| t.remote.as_ref()).collect();

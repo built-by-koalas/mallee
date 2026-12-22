@@ -51,7 +51,7 @@ impl Shell {
 
     /// What went wrong, where the person is looking: the thread or the page to start one, in place of any other.
     pub(crate) fn say(&mut self, why: String, cx: &mut Context<Self>) {
-        (self.in_notes, self.page) = (false, None);
+        (self.in_notes, self.machines, self.page) = (false, None, None);
         self.leave_designs(cx);
         if self.new_thread.is_none() {
             self.offer_new_thread(cx);
@@ -75,8 +75,7 @@ impl Shell {
         self.project = data.projects.iter().position(|p| p.root == root).unwrap_or(0);
         self.data = Some(data);
         (self.project_folded, self.in_notes, self.earlier, self.hidden_open) = (false, false, false, false);
-        self.other_checkouts = false;
-        self.page = None;
+        (self.machines, self.page) = (None, None);
         self.leave_designs(cx);
         self.selected = None;
         // Words written before there was a folder go to its first thread.
@@ -95,7 +94,7 @@ impl Shell {
         let Some(root) = self.opened.take() else { return };
         if !data.projects.iter().any(|p| p.root == root) {
             // Last, for threads name their project by its place in the list.
-            data.projects.push(Project { root: root.clone(), threads: vec![], other_checkouts: vec![] });
+            data.projects.push(Project { root: root.clone(), threads: vec![] });
             self.opened = Some(root);
         }
     }

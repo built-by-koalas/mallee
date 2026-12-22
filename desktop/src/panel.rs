@@ -372,6 +372,7 @@ impl Shell {
     }
 
     pub(super) fn toggle_panel(&mut self, cx: &mut Context<Self>) {
+        self.machines = None;
         // It is beside a thread: from Designs it is shown, not hidden unseen.
         if self.in_designs {
             self.leave_designs(cx);

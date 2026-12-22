@@ -266,7 +266,7 @@ pub(super) struct State {
     history: HashMap<String, Vec<ConversationHead>>,
     loading: Option<mpsc::Receiver<(String, Vec<ConversationHead>)>>,
     refreshed: Option<Instant>,
-    panes: Vec<mux::Pane>,
+    pub(super) panes: Vec<mux::Pane>,
     reading: Option<std::thread::JoinHandle<Vec<mux::Pane>>>,
     polled: Option<Instant>,
 }

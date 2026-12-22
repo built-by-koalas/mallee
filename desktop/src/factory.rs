@@ -203,6 +203,7 @@ impl Shell {
                 page.update(cx, |v, cx| v.set_run(run, cx));
             }
         }
+        self.place_agents(cx);
         self.sync_inbox(cx);
         if let Some(run) = self.run() {
             // Read while it is looked at.
@@ -300,14 +301,14 @@ impl Shell {
         .detach();
         self.leave_new_thread(cx);
         self.leave_designs(cx);
-        (self.in_notes, self.page) = (false, Some(crate::relay::Page::Factory(page)));
+        (self.in_notes, self.machines, self.page) = (false, None, Some(crate::relay::Page::Factory(page)));
         // As behind the relay's page.
         self.offer_new_thread(cx);
         cx.notify();
     }
 
     pub(crate) fn run_started(&mut self, page: &Entity<NewThread>, event: &new_thread::factory::Event, cx: &mut Context<Self>) {
-        let shown = self.new_thread.as_ref() == Some(page) && self.page.is_none() && !self.in_notes && !self.in_designs;
+        let shown = self.new_thread.as_ref() == Some(page) && self.page.is_none() && self.machines.is_none() && !self.in_notes && !self.in_designs;
         match event {
             new_thread::factory::Event::SetUp => self.open_factory(self.project, cx),
             new_thread::factory::Event::Started(run) => {
@@ -315,6 +316,10 @@ impl Shell {
                 // What was written while it started stays there.
                 self.kept_new.retain(|kept| kept != page || !page.read(cx).blank());
                 if shown {
+                    // One that edits gets a worktree of its own: a list narrowed to another would not show it.
+                    if !run.worktree.as_ref().is_some_and(|at| self.in_filter(at)) {
+                        self.show_worktree(None, cx);
+                    }
                     self.select(key(run), cx);
                 }
             }

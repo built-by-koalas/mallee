@@ -11,6 +11,7 @@
 //! `MALLEE_DESKTOP_RELAY` walks the relay's pages (see `proof_relay`).
 //! `MALLEE_DESKTOP_INBOX=1` opens the Inbox (see `proof_inbox`).
 //! `MALLEE_DESKTOP_SIDEBAR` (sections, options, ungrouped or record) opens the sidebar's menus (see `proof_sidebar`).
+//! `MALLEE_DESKTOP_MACHINES` opens the Machines page (see `proof_machines`).
 use gpui::{
     App, Bounds, Context, KeyBinding, QuitMode, TitlebarOptions, Window, WindowAppearance,
     WindowBounds, WindowOptions, actions, div, point, prelude::*, px, size,
@@ -45,6 +46,7 @@ mod designs;
 mod factory;
 mod icons;
 mod inbox;
+mod machines;
 mod palette;
 mod preview;
 mod panel;
@@ -127,7 +129,7 @@ struct Shell {
     menu: Option<sidebar::Menu>,
     list_options: Option<sidebar::OptionsMenu>,
     prompt: Option<sidebar::Prompt>,
-    other_checkouts: bool,
+    worktrees: sidebar::Worktrees,
     opened_at: i64,
     read: HashMap<ThreadKey, i64>,
     /// Threads seen working that have finished since, until they are opened.
@@ -153,6 +155,8 @@ struct Shell {
     accounts: Vec<mallee::accounts::Account>,
     /// While they are being read.
     agents_read: Option<gpui::Task<()>>,
+    /// The Machines place, shown instead of the thread.
+    machines: Option<machines::Page>,
     /// By pane: its agent's state when last listed, and the thread its last notification opens.
     states: HashMap<String, State>,
     told: HashMap<String, (Option<String>, ThreadKey)>,
@@ -220,6 +224,7 @@ impl Shell {
                         if first && shell.in_notes {
                             shell.open_notes(cx);
                         }
+                        shell.place_agents(cx);
                         shell.sync_inbox(cx);
                         if !shell.follow_new_thread(cx) {
                             shell.open_selected(cx);
@@ -381,7 +386,7 @@ impl Shell {
         }
         self.leave_designs(cx);
         self.selected = Some(key);
-        self.page = None;
+        (self.machines, self.page) = (None, None);
         self.show_selected(cx);
         self.focus_preview(cx);
     }
@@ -453,7 +458,7 @@ impl Shell {
                     panel.update(cx, |p, cx| p.proof_section(&section, cx));
                 }
             }
-            if self.proof_preview(cx) || self.proof_review(cx) || self.proof_notes(cx) || self.proof_designs(cx) || self.proof_relay(cx) || self.proof_terminal(cx) || self.proof_palette(cx) || self.proof_inbox(cx) || self.proof_sidebar(cx) || self.proof_plan(cx) || self.proof_new(cx) || self.proof_factory(cx) {
+            if self.proof_preview(cx) || self.proof_review(cx) || self.proof_notes(cx) || self.proof_designs(cx) || self.proof_relay(cx) || self.proof_terminal(cx) || self.proof_palette(cx) || self.proof_inbox(cx) || self.proof_sidebar(cx) || self.proof_plan(cx) || self.proof_new(cx) || self.proof_factory(cx) || self.proof_machines(cx) {
                 return cx.notify();
             }
             // ponytail: polls until the thread and the panel have read, fine for a one-shot proof.
@@ -507,17 +512,20 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let wide = window.viewport_size().width >= px(1100.);
         let (notes, designs) = (self.notes_place(cx), self.designs_place(cx));
+        let frame = || div().flex_1().min_w_0().min_h_0();
         let new = self.new_thread.is_some() || self.page.is_some();
-        let away = notes.is_some() || designs.is_some();
+        // Notes, Designs and Machines have the window's width; the panel stays beside the relay's pages.
+        let away = notes.is_some() || designs.is_some() || self.machines.is_some();
         let (bar, content) = if let Some(view) = &notes {
             (self.notes_bar(view, window, cx), div().flex_1().min_w_0().child(view.clone()))
         } else if let Some(view) = &designs {
             (self.designs_bar(view, window, cx), div().flex_1().min_w_0().child(view.clone()))
         } else {
-            let content = match self.new_thread.clone() {
-                _ if self.page.is_some() => div().flex_1().min_w_0().min_h_0().children(self.page.as_ref().map(relay::Page::view)),
-                Some(new) => div().flex_1().min_w_0().min_h_0().flex().flex_col().child(new),
-                None => self.tab_content(wide, cx),
+            let content = match (&self.machines, &self.page, self.new_thread.clone()) {
+                (Some(page), ..) => frame().child(self.machines_page(page, cx)),
+                (_, Some(page), _) => frame().child(page.view()),
+                (.., Some(new)) => frame().flex().flex_col().child(new),
+                _ => self.tab_content(wide, cx),
             };
             (self.title_bar(window, cx), content)
         };
@@ -551,6 +559,7 @@ impl Render for Shell {
             )
             .children(self.inbox.clone())
             .children(self.sidebar_menus(cx))
+            .children(self.worktree_picker(window, cx))
             .children(self.palette.clone())
             .children(bars::resize_edges(window))
     }
@@ -600,7 +609,7 @@ fn close(cx: &mut App) {
                 } else if shell.in_designs {
                     shell.leave_designs(cx);
                     shell.offer_new_thread(cx);
-                } else if shell.page.take().is_some() {
+                } else if shell.machines.take().is_some() || shell.page.take().is_some() {
                     cx.notify();
                 } else if shell.active_tab().is_some() {
                     shell.close_tab(cx);
@@ -727,7 +736,7 @@ fn main() {
 #[cfg(test)]
 #[test]
 fn sidebar_clicks_select_fold_and_restore() {
-    use catalog::{Checkout, Day};
+    use catalog::Day;
     use mallee::{readers::Conversation, session};
     use std::{io::Write, time::Duration};
 
@@ -766,10 +775,6 @@ fn sidebar_clicks_select_fold_and_restore() {
     let unread = HashMap::from([(another.key(), vec![])]);
     let project = Project {
         root: "/dev/null/mallee".into(),
-        other_checkouts: vec![Checkout {
-            branch: "main".into(),
-            machine: String::new(),
-        }],
         threads: vec![
             thread("parent", vec![thread("sub", vec![])]),
             another,
@@ -786,7 +791,6 @@ fn sidebar_clicks_select_fold_and_restore() {
     };
     let other = Project {
         root: "/dev/null/other".into(),
-        other_checkouts: vec![],
         threads: vec![thread("other thread", vec![])],
     };
     let mut helper = thread("helper", vec![]);
@@ -881,9 +885,6 @@ fn sidebar_clicks_select_fold_and_restore() {
     assert!(view.read_with(cx, |s, _| s.earlier));
     click(cx, "old");
     selected(cx, "old");
-    click(cx, "1 other checkout");
-    assert!(cx.debug_bounds("checkout-main").is_some());
-    selected(cx, "old");
     // The project list scrolls independently of the fixed utility rows.
     cx.simulate_resize(size(px(800.), px(400.)));
     let notes = cx.debug_bounds("sidebar-notes").unwrap();
@@ -906,7 +907,7 @@ fn sidebar_clicks_select_fold_and_restore() {
     assert!(cx.debug_bounds("old").is_some());
     click(cx, "other");
     selected(cx, "other thread");
-    assert!(!view.read_with(cx, |s, _| s.earlier || s.other_checkouts));
+    assert!(!view.read_with(cx, |s, _| s.earlier));
     assert!(cx.debug_bounds("parent").is_none());
     // Koala's helper works in the first project while the sidebar browses the second.
     click(cx, "helper");
@@ -975,7 +976,6 @@ fn a_thread_that_finishes_unopened_stays_unread_until_opened() {
         Catalog {
             projects: vec![Project {
                 root: "/dev/null/app".into(),
-                other_checkouts: vec![],
                 threads: vec![Thread {
                     head,
                     pane: None,

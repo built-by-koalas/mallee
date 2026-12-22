@@ -223,6 +223,7 @@ impl Shell {
     }
 
     fn tab_changed(&mut self, cx: &mut Context<Self>) {
+        self.machines = None;
         self.leave_designs(cx);
         self.adding_tab = None;
         // A terminal starts when its tab is shown, not when the window next draws.

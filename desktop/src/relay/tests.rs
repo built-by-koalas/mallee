@@ -366,7 +366,7 @@ fn a_relay_page_and_notes_give_way_to_each_other_and_share_goes_with_the_thread(
             day: crate::catalog::Day::Today,
             started: 0,
         };
-        let projects = vec![crate::Project { root, threads: vec![], other_checkouts: vec![] }];
+        let projects = vec![crate::Project { root, threads: vec![] }];
         s.data = Some(crate::Catalog { projects, koala, unread: Default::default() });
         s.project = 0;
         s.open_designs(cx);
@@ -374,6 +374,13 @@ fn a_relay_page_and_notes_give_way_to_each_other_and_share_goes_with_the_thread(
     });
     click(cx, "account-row");
     view.read_with(cx, |s, _| assert!(!s.in_designs && s.page.is_some(), "over Designs"));
+    view.update(cx, |s, cx| {
+        s.open_machines(crate::machines::At::List, cx);
+        assert!(s.machines.is_some() && s.page.is_none(), "the page gives way to Machines");
+        s.open_account(cx);
+        assert!(s.machines.is_none() && s.page.is_some(), "over Machines");
+    });
+    cx.run_until_parked();
     // Opening Notes itself reads the person's notes, so only what it does to the page is looked at.
     view.update(cx, |s, cx| s.open_tab(crate::tabs::Tab::Note("x".into()), cx));
     view.read_with(cx, |s, _| assert!(s.page.is_none(), "a tab is not opened behind the page"));
@@ -584,6 +591,15 @@ fn with_no_project_sign_in_stays_through_readings_and_closes_to_the_first_page_a
     });
     cx.run_until_parked();
     assert!(cx.debug_bounds("welcome").is_some(), "at once, not at the next reading");
+    // Machines stays through a reading too, and closes to the same page.
+    view.update(cx, |s, cx| {
+        s.open_machines(crate::machines::At::List, cx);
+        s.open_selected(cx);
+        assert!(s.machines.take().is_some());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("welcome").is_some(), "behind Machines");
     // A folder opened from the menu takes the page's place.
     click(cx, "account-row");
     view.update(cx, |s, cx| s.show_project("/dev/null/shop".into(), cx));
@@ -591,7 +607,7 @@ fn with_no_project_sign_in_stays_through_readings_and_closes_to_the_first_page_a
 }
 
 #[test]
-fn a_folder_opened_or_refused_and_a_notification_clicked_leave_notes_designs_and_the_relays_page() {
+fn a_folder_opened_or_refused_and_a_notification_clicked_leave_notes_designs_machines_and_the_relays_page() {
     let (_home, _one) = crate::sidebar::tests::private_home();
     let mut app = TestAppContext::single();
     let (view, cx) = shell(&pinned(), &mut app);
@@ -600,13 +616,14 @@ fn a_folder_opened_or_refused_and_a_notification_clicked_leave_notes_designs_and
     let open = |s: &mut Shell, place: &str, cx: &mut Context<Shell>| match place {
         "notes" => s.in_notes = true,
         "designs" => s.open_designs(cx),
+        "machines" => s.open_machines(crate::machines::At::List, cx),
         _ => s.open_account(cx),
     };
-    let there = |s: &Shell| s.in_notes || s.in_designs || s.page.is_some();
-    for place in ["notes", "designs", "the relay"] {
+    let there = |s: &Shell| s.in_notes || s.in_designs || s.machines.is_some() || s.page.is_some();
+    for place in ["notes", "designs", "machines", "the relay"] {
         let go = |cx: &mut VisualTestContext| {
             view.update(cx, |s, cx| {
-                let project = |root: &str, threads| crate::Project { root: root.into(), threads, other_checkouts: vec![] };
+                let project = |root: &str, threads| crate::Project { root: root.into(), threads };
                 let projects = vec![project("/no/such/empty", vec![]), project("/no/such/shop", vec![thread()])];
                 let koala = crate::sidebar::tests::thread("", "koala", crate::State::Idle, crate::catalog::Day::Today);
                 s.data = Some(crate::Catalog { projects, koala, unread: Default::default() });

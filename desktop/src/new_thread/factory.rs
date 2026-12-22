@@ -72,8 +72,22 @@ impl NewThread {
             self.factory.branch = Some(line);
         }
         (self.factory.picked, self.factory.shown, self.notice) = (picked, None, None);
+        self.run_takes_tree(cx);
         self.read_run(cx);
         cx.notify();
+    }
+
+    /// A run makes its worktree itself: the branch of one to be made names the run's.
+    pub(super) fn run_takes_tree(&mut self, cx: &mut Context<Self>) {
+        if self.factory.picked.is_some()
+            && let Some(line) = self.factory.branch.clone()
+            && let Some(branch) = self.tree.take()
+        {
+            line.update(cx, |l, cx| {
+                l.set(&branch);
+                cx.notify();
+            });
+        }
     }
 
     fn run_input(&self, cx: &App) -> Input {
@@ -193,7 +207,7 @@ impl NewThread {
         let t = cx.global::<Theme>();
         let found = self.factory.listing.iter().flatten().flat_map(|l| &l.workflows);
         let title = self.factory.picked.as_ref().map(|p| found.into_iter().find(|w| which(w) == *p).map_or(p.1.clone(), |w| w.title.clone()));
-        self.chip("chip-workflow", Menu::Workflow, cx)
+        self.menu_chip("chip-workflow", Menu::Workflow, cx)
             .when(title.is_some(), |c| c.bg(t.sel).text_color(t.t1))
             .child(icon!("stack", t.t2).size(px(13.)))
             .child(title.unwrap_or_else(|| "Factory off".into()))
@@ -361,6 +375,10 @@ impl NewThread {
     /// Whether Start would take what is shown for what is written.
     pub fn up_to_date(&self, cx: &App) -> bool {
         self.factory.read.is_none() && self.factory.shown.as_ref().is_some_and(|(of, _)| *of == self.run_input(cx))
+    }
+
+    pub fn why_not(&self) -> Option<String> {
+        self.factory.shown.as_ref()?.1.clone().err()
     }
 
     pub fn shown_run(&self) -> Option<Preview> {

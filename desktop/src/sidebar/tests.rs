@@ -52,10 +52,9 @@ fn shell(app: &mut TestAppContext, threads: Vec<Thread>, koala: Vec<Thread>) -> 
     app.set_global(Theme::dark());
     let catalog = Catalog {
         projects: vec![
-            Project { root: "/dev/null/mallee".into(), other_checkouts: vec![], threads },
+            Project { root: "/dev/null/mallee".into(), threads },
             Project {
                 root: "/dev/null/wazo".into(),
-                other_checkouts: vec![],
                 threads: vec![Thread { project: Some(1), ..thread("wazo-1", "Bench the notes index", State::Idle, Day::Today) }],
             },
         ],
@@ -116,7 +115,7 @@ fn every_root_has_one_home_and_a_hidden_one_returns_when_it_replies_or_asks() {
     };
     let ids = |rows: &[Listed]| rows.iter().map(|l| l.thread.head.id.clone()).collect::<Vec<_>>();
     fn listed(threads: &[Thread]) -> Vec<Listed<'_>> {
-        threads.iter().map(|thread| Listed { thread, project: None }).collect()
+        threads.iter().map(|thread| Listed { thread, project: None, parent: None }).collect()
     }
     let g = marks.groups(listed(&threads));
     assert_eq!(ids(&g.pinned), ["g-pin"]);
