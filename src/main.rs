@@ -660,7 +660,7 @@ fn card_line(key: &str) -> Option<&str> {
 }
 
 const CLICK_FIRST: &str = "Nothing was sent. Click a choice first, then Send.";
-const ASKS_ANEW: &str = "Another question now. Nothing was sent. Look, then choose.";
+const ASKS_ANEW: &str = "Another question now. Look, then choose.";
 const CHOOSE: &str = "Nothing was sent. Choose first, with an arrow or a number.";
 const CARD_MOVED: &str = "The card just moved. Nothing was done: click again.";
 const ON_ITS_WAY: &str = "The answer before is still on its way.";
@@ -4655,10 +4655,12 @@ impl App {
         let choices: Vec<(u64, u64)> = self.folds.iter().filter_map(|(_, k)| k.strip_prefix(&of)?.split_once('|'))
             .filter_map(|(asked, n)| Some((asked.parse().ok()?, n.parse().ok()?))).collect();
         let Some(&(asked, _)) = choices.first() else {
-            self.sub_card = None;
-            // meant for a question that is gone: not for the message box, nor to stop the agent
-            if action == Some(KeyCode::Enter) { self.session.note = "That question is gone. Nothing more was sent.".into(); }
-            return key == KeyCode::Enter || matches!(action, Some(KeyCode::Enter | KeyCode::Esc | KeyCode::Up | KeyCode::Down));
+            // meant for a question that is gone: not for the message box, nor to stop the agent. After a number the enter
+            // that sends it is still to come
+            let digit = matches!(key, KeyCode::Char('0'..='9'));
+            if !digit { self.sub_card = None; }
+            if digit || action == Some(KeyCode::Enter) { self.session.note = "That question is gone. Nothing more was sent.".into(); }
+            return digit || key == KeyCode::Enter || matches!(action, Some(KeyCode::Enter | KeyCode::Esc | KeyCode::Up | KeyCode::Down));
         };
         // pressed for the question before, maybe in the same words: this one is looked at first
         if asked != seen && (key == KeyCode::Enter || matches!(key, KeyCode::Char('0'..='9')) || matches!(action, Some(KeyCode::Enter | KeyCode::Up | KeyCode::Down))) {

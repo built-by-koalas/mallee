@@ -646,6 +646,17 @@ mod tests {
             app.key(KeyCode::Enter.into());
             assert!(app.input.text == "half written" && app.session.pending.is_none());
             app.input.clear();
+            // the question gone: a number and enter meant for it are no message to the agent
+            app.input.clear();
+            let tabs = std::mem::take(&mut app.session.tabs);
+            app.layout_thread();
+            app.key(KeyCode::Char('2').into());
+            app.key(KeyCode::Enter.into());
+            assert!(app.input.text.is_empty() && app.session.pending.is_none() && app.sub_card.is_none(), "{}", app.input.text);
+            app.session.tabs = tabs;
+            app.sending_choice.clear();
+            draw(&mut app, "two");
+            app.key(KeyCode::Tab.into());
             // letters are the message box's again, and enter after them no answer
             app.key(KeyCode::Char('n').into());
             assert!(app.sub_card.is_none() && app.input.text == "n");
