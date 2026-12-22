@@ -142,6 +142,13 @@ fn holds(agent: &str, prompt: &str, words: &str) -> bool {
             let (words, lines) = (words.trim(), words.trim().matches('\n').count() + 1);
             (lines >= 3 || words.encode_utf16().count() > 150) && prompt == format!("[Pasted ~{lines} lines]")
         }
+        // pi's own rule: control characters go and a tab is four spaces, then over ten lines or over 1000 long
+        "pi" => {
+            let words: String = words.replace("\r\n", "\n").replace('\r', "\n").replace('\t', "    ").chars().filter(|c| *c >= ' ' || *c == '\n').collect();
+            let (lines, long) = (words.matches('\n').count() + 1, words.encode_utf16().count());
+            let size = prompt.strip_prefix("[paste #").and_then(|p| p.split_once(' ')).filter(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).map(|(_, size)| size);
+            (lines > 10 && size == Some(&format!("+{lines} lines]"))) || (lines <= 10 && long > 1000 && size == Some(&format!("{long} chars]")))
+        }
         _ => (prompt.starts_with("[Pasted text #") || prompt.starts_with("[Pasted Content ")) && prompt.ends_with(']'),
     };
     folded || same(prompt, words)
@@ -157,6 +164,10 @@ pub(crate) fn pasted(agent: &str, after: &str, words: &str) -> Option<bool> {
     let mut prompt = prompt.as_str();
     // pictures go in before the words
     while let Some((_, rest)) = prompt.strip_prefix("[Image #").and_then(|p| p.split_once(']')) { prompt = rest.trim_start(); }
+    // one whose folding rule is not known here (grok's program says "Pasted: 15 lines", not when) is not held up by it
+    let chip = prompt.strip_prefix('[').and_then(|p| p.strip_suffix(']')).filter(|p| !p.contains(['[', ']'])).is_some_and(|p| p.to_lowercase().contains("paste"))
+        || (prompt.starts_with("Pasted: ") && prompt.split(' ').count() == 3);
+    if chip && !matches!(agent, "claude" | "codex" | "opencode" | "pi") { return None; }
     // a word broken at the editor's edge is the same word, and a tall message shows only its end
     let (shown, sent) = (letters(prompt), letters(words));
     Some(holds(agent, prompt, words) || shown == sent || (shown.chars().count() >= 40 && sent.ends_with(&shown)))
@@ -520,5 +531,27 @@ mod tests {
         assert_ne!(session("/a/shop"), session("/b/shop"));
         assert_eq!(quote("--model"), "--model");
         assert_eq!(quote("it's here"), "'it'\\''s here'");
+    }
+
+    #[test]
+    fn a_paste_pi_folds_is_known_by_its_count_and_one_with_no_known_rule_holds_nobody_up() {
+        let boxed = |typed: &str| format!("────────\n{typed}\n────────\nmodel • high");
+        let phone = |typed: &str, words: &str| after_paste("pi", &boxed(""), &boxed(typed), words, false).is_some();
+        let (fifteen, long) = (vec!["a line"; 15].join("\n"), "word ".repeat(240));
+        for (typed, words) in [
+            ("[paste #1 +15 lines]", &fifteen), ("[paste #12 +15 lines]", &fifteen), ("[paste #2 +16 lines]", &format!("{fifteen}\n")),
+            ("[paste #1 +15 lines]", &fifteen.replace('\n', "\r\n")), ("[paste #3 1200 chars]", &long), ("[paste #1 1203 chars]", &format!("\t{}", &long[1..])),
+        ] { assert!(phone(typed, words) && pasted("pi", &boxed(typed), words) == Some(true), "{typed}"); }
+        for (typed, words) in [
+            ("[paste #1 +14 lines]", &fifteen), ("[paste #1 90 chars]", &fifteen), ("[paste #1 +10 lines]", &vec!["a line"; 10].join("\n")), ("[paste #1 1199 chars]", &long),
+            ("draft [paste #1 +15 lines]", &fifteen), ("[paste #1 +15 lines] draft", &fifteen), ("[paste #x +15 lines]", &fifteen), ("[paste #1 +15 lines][paste #2 +15 lines]", &fifteen),
+        ] { assert!(!phone(typed, words) && pasted("pi", &boxed(typed), words) == Some(false), "{typed}"); }
+        // grok's program has these words, not when it folds: from here it is sent as before, from a phone it is not
+        let grok = |typed: &str| format!("╭────╮\n│ ❯ {typed}  │\n╰── Grok ─╯\nShift+Tab:mode");
+        for typed in ["Pasted: 15 lines", "Pasted: 1 line", "[Pasted: 2 KB]"] {
+            assert_eq!(pasted("grok", &grok(typed), &fifteen), None, "{typed}");
+            assert!(after_paste("grok", &grok(""), &grok(typed), &fifteen, false).is_none());
+        }
+        for typed in ["draft Pasted: 15 lines", "Pasted: 15 lines draft", "[Image: a cat]", ""] { assert_eq!(pasted("grok", &grok(typed), &fifteen), Some(false), "{typed}"); }
     }
 }
