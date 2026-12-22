@@ -13,8 +13,10 @@ struct ChatView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header.padding(.bottom, 8)
-            if chat.loadingList || chat.opening || chat.connecting {
+            if !showsHome { header.padding(.bottom, 8) }
+            if showsHome {
+                HomeView(chat: chat, start: newChat, newKoala: newChat) { connectionMenu }
+            } else if chat.loadingList || chat.opening || chat.connecting {
                 VStack(spacing: 12) {
                     Grove(size: 54, animated: true)
                     Text(chat.opening ? "Opening koala…" : "Connecting…").foregroundStyle(.secondary)
@@ -57,11 +59,11 @@ struct ChatView: View {
                 .padding(.leading, 16)
                 .foregroundStyle(.secondary)
             }
-            if !chat.onHome && !chat.opening && !chat.loadingList && !chat.connecting {
+            if !showsHome && !chat.onHome && !chat.opening && !chat.loadingList && !chat.connecting {
                 Composer(chat: chat, typing: $typing, configure: configure, newChat: newChat)
             }
         }
-        .background(Color(uiColor: .systemBackground))
+        .background(Color.page)
         .sheet(isPresented: $chat.choosing) { NewKoalaPicker(chat: chat) }
         .alert("Connect over SSH", isPresented: $settingUp) {
             TextField("Host or Tailscale address", text: $editing.host).keyboardType(.URL).textInputAutocapitalization(.never)
@@ -99,18 +101,21 @@ struct ChatView: View {
         }
     }
 
+    private var showsHome: Bool { chat.hasHome && chat.onHome }
+
     private var header: some View {
         HStack {
-            if chat.connected && !chat.onHome && !chat.loadingList {
+            if (chat.connected && !chat.onHome && !chat.loadingList) || chat.thread != nil {
                 Button {
                     typing = false
-                    chat.home()
+                    chat.back()
                 } label: {
                     Image(systemName: "chevron.left").font(.headline)
                         .frame(width: 44, height: 44).contentShape(Circle())
                         .glassEffect(.regular.interactive(), in: .circle)
                 }
-                .accessibilityLabel("Back to koalas").disabled(!chat.canNavigate)
+                .accessibilityLabel(chat.hasHome ? "Back" : "Back to koalas")
+                .disabled(chat.connecting || (chat.connected && !chat.canNavigate))
             } else {
                 connectionMenu
             }
@@ -160,14 +165,20 @@ struct ChatView: View {
                 Button("Forget connection", systemImage: "trash", role: .destructive) { forgetting = true }
             }
         } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                Capsule().frame(width: 18, height: 2)
-                Capsule().frame(width: 12, height: 2)
+            if chat.hasHome {
+                Text((chat.machine?.user.prefix(1) ?? "").uppercased()).font(.system(size: 15, weight: .bold)).foregroundStyle(Color.leaf)
+                    .frame(width: 40, height: 40).background(Color.leafSoft, in: Circle())
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            } else {
+                VStack(alignment: .leading, spacing: 4) {
+                    Capsule().frame(width: 18, height: 2)
+                    Capsule().frame(width: 12, height: 2)
+                }
+                .frame(width: 44, height: 44).contentShape(Circle())
+                .glassEffect(.regular.interactive(), in: .circle)
             }
-            .frame(width: 44, height: 44).contentShape(Circle())
-            .glassEffect(.regular.interactive(), in: .circle)
         }
-        .accessibilityLabel("Menu")
+        .accessibilityLabel(chat.hasHome ? "Connection" : "Menu")
     }
 
     private func newChat() {

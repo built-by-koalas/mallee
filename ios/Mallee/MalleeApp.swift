@@ -2,7 +2,7 @@ import SwiftUI
 
 @main
 struct MalleeApp: App {
-    @State private var chat = Chat()
+    @State private var chat = Chat.launch()
     @State private var resume = true
     @Environment(\.scenePhase) private var phase
 
