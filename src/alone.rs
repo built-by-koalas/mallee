@@ -1222,6 +1222,10 @@ pub fn run(args: &[String]) -> Result<String, String> {
                 ("inbox-tell", [agent, words, conversation]) if *agent == win.agent => {
                     mux::say_in(id, agent, conversation, words, false).map(|_| format!("told {agent} in {name}"))
                 }
+                // (and one before this, one more: it doesn't know that a Stop holds what waited)
+                ("inbox-tell", [agent, words, conversation, waited]) if *agent == win.agent && waited == "waited" => {
+                    mux::say_in(id, agent, conversation, words, true).map(|_| format!("told {agent} in {name}"))
+                }
                 _ => Err(USAGE.into()),
             }
         }

@@ -1411,7 +1411,6 @@ pub struct Session {
     pub stopped: Option<Instant>,
     /// Stop was requested but the agent has not yet returned to its prompt.
     pub stopping: Option<Instant>,
-    stop_seen: Arc<crate::acts::Seen>,
     /// whether its pane has said yet what its hooks say; and that it came to rest by its screen alone before that
     hook_read: bool,
     rest_unread: bool,
@@ -1847,7 +1846,9 @@ impl Session {
         let _input = mux::input(&target.pane).map_err(Busy)?;
         target.check_phone()?;
         let listed = mux::all_panes().into_iter().find(|p| p.id == target.pane).ok_or(crate::serve::Refusal::Gone)?;
-        if waited { crate::acts::may_go(&listed).map_err(Busy)?; } else if !steer { crate::acts::at_rest(&listed).map_err(Busy)?; }
+        if waited { crate::acts::may_go(&listed).map_err(Busy)?; } else if !steer {
+            crate::acts::at_rest(&listed).map_err(|e| Busy(if e == crate::acts::JUST { format!("{e} Send it again in a moment.") } else { e }))?;
+        }
         // the last permission its hooks told of: another one can come before its box is drawn
         let permission = asks::permission(&target.pane);
         let ready = |screen: &str| {
@@ -1874,7 +1875,7 @@ impl Session {
         let screen = settled(read, |screen| ready(screen) && tmux::check_phone_input(&target.pane, &self.agent, screen).is_ok());
         if !ready(&screen) { return Err(Busy(CHECK.into())); }
         tmux::check_phone_input(&target.pane, &self.agent, &screen).map_err(Draft)?;
-        let canonical = tmux::line_input(&target.pane).map_err(Draft)?;
+        let canonical = tmux::line_input(&target.pane).map_err(Busy)?;
         if canonical && words.contains('\n') {
             return Err(Unsupported("A line-mode terminal cannot safely paste multiple lines.".into()));
         }
@@ -2100,7 +2101,6 @@ impl Session {
             first_after: None,
             stopped: None,
             stopping: None,
-            stop_seen: Default::default(),
             hook_read: false,
             rest_unread: false,
             unseen_turn: false,
@@ -2316,7 +2316,7 @@ impl Session {
                 }
                 // (first words stay shown as on their way, and can be taken back)
                 if !matches!(held, Held::First(_)) { self.pending.take_if(|p| *p == held.words()); }
-                self.retry = Some(Instant::now() + if why == crate::acts::BUSY { SOON } else { AGAIN });
+                self.retry = Some(Instant::now() + if crate::acts::passes(&why) { SOON } else { AGAIN });
                 self.note = format!("{why} Kept, to send later.");
                 self.dirty = true;
                 match held {
@@ -2740,7 +2740,7 @@ impl Session {
         let t = self.target();
         let (tx, sent) = (self.tx.clone(), Instant::now());
         let phone = self.phone();
-        let (epoch, delivered, seen) = (t.epoch, t.recipient.is_some(), self.stop_seen.clone());
+        let (epoch, delivered) = (t.epoch, t.recipient.is_some());
         let stop = move || {
             // after a message still being typed in; a phone is told at once, and can try again
             let _input = if phone { mux::input(&t.pane)? } else { mux::queued_input(&t.pane)? };
@@ -2771,8 +2771,7 @@ impl Session {
                 }
                 tmux::check_phone_input(&t.pane, &t.agent, &screen)?;
             }
-            if !crate::acts::to_stop(&t.pane, &seen)? { return Ok(()); }
-            mux::stop(&t.pane, &t.agent)
+            crate::acts::stop(&t.pane, &t.agent)
         };
         if phone {
             // a phone is told true only once the key went
@@ -3250,8 +3249,8 @@ impl Session {
             && self.changed.elapsed() >= STALLED
             && self.resting_since.is_some_and(|t| t.elapsed() >= STALLED);
         if self.hook == "busy" && stalled && self.screen_moved.elapsed() >= STALLED {
-            // said on its pane too, as its hook would have, so the next read does not say busy again
-            if !self.phone() { mux::tag(&self.pane(), "state", "done"); }
+            // said on its pane too, as its hook would have, so the next read does not say busy again, here or elsewhere
+            mux::tag(&self.pane(), "state", "done");
             self.hook = "done".into();
         }
         let pane_says = match mark {
