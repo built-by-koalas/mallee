@@ -108,7 +108,7 @@ fn a_machine_says_how_it_stands_and_a_worktree_what_it_holds() {
 #[test]
 fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks() {
     if std::env::var_os("FAKE").is_none() {
-        let top = std::env::temp_dir().join(format!("mallee-machines-{}", std::process::id()));
+        let top = std::env::temp_dir().canonicalize().unwrap().join(format!("mallee-machines-{}", std::process::id()));
         let (home, fake, bin) = (top.join("home"), top.join("fake"), top.join("bin"));
         let here = home.join("src/mallee");
         for dir in [&here, &bin, &home.join("config/mallee"), &fake.join("lab"), &fake.join("box/.local/bin")] {
@@ -129,6 +129,9 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
             fs::write(&path, text).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         }
+        // A Mac's tmux is Homebrew's.
+        let tmux = std::env::split_paths(&std::env::var_os("PATH").unwrap()).map(|p| p.join("tmux")).find(|p| p.exists()).unwrap();
+        std::os::unix::fs::symlink(tmux, bin.join("tmux")).unwrap();
         let ran = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
             .env("FAKE", &fake)
