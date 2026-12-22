@@ -5,7 +5,7 @@ use crate::{
 };
 use gpui::{Context, EventEmitter, FocusHandle, KeyDownEvent, ListState, Role, Window, prelude::*};
 
-pub(super) enum Key {
+pub(crate) enum Key {
     Enter,
     Up,
     Down,
@@ -13,7 +13,7 @@ pub(super) enum Key {
     Save,
 }
 
-pub(super) struct Text {
+pub(crate) struct Text {
     input: Input,
     focus: FocusHandle,
     hint: &'static str,

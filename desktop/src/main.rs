@@ -19,6 +19,7 @@ use mallee::{alone, places::Worktree};
 use std::collections::{HashMap, HashSet};
 
 use catalog::{Catalog, Project, State, Thread, ThreadKey};
+use settings::{Look, Prefs, Settings};
 use theme::Theme;
 use thread::ThreadView;
 
@@ -50,23 +51,25 @@ mod panel;
 mod plan;
 mod jobs;
 mod new_thread;
+mod notify;
 mod notes;
 mod relay;
 mod review;
+mod settings;
 mod terminal;
 mod sidebar;
 mod tabs;
 pub mod theme;
 mod thread;
 
-actions!(desktop, [Next, Previous, Close, Quit, TogglePanel, ToggleShell, OpenPalette, ToggleInbox]);
+actions!(desktop, [Next, Previous, Close, Quit, TogglePanel, ToggleShell, OpenPalette, ToggleInbox, OpenSettings, OpenFolder]);
 
 /// The palette's key in tests: ⌘K on macOS, Ctrl-K elsewhere.
 #[cfg(test)]
 const PALETTE_KEY: &str = if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" };
 
 /// The app's keys: ⌘ on macOS, ctrl elsewhere. Off macOS a shell that takes input (the "Terminal"
-/// context) keeps ctrl-k, ctrl-w and ctrl-q for itself: kill the line, delete a word, XON.
+/// context) keeps ctrl-k, ctrl-w, ctrl-q and ctrl-o for itself: kill the line, delete a word, XON, nano's save.
 fn bindings(mac: bool) -> Vec<KeyBinding> {
     let (close, quit, panel, palette) =
         if mac { ("cmd-w", "cmd-q", "cmd-alt-b", "cmd-k") } else { ("ctrl-w", "ctrl-q", "ctrl-alt-b", "ctrl-k") };
@@ -78,6 +81,8 @@ fn bindings(mac: bool) -> Vec<KeyBinding> {
         KeyBinding::new(panel, TogglePanel, None),
         KeyBinding::new("ctrl-`", ToggleShell, None),
         KeyBinding::new(palette, OpenPalette, None),
+        KeyBinding::new(if mac { "cmd-," } else { "ctrl-," }, OpenSettings, None),
+        KeyBinding::new(if mac { "cmd-o" } else { "ctrl-o" }, OpenFolder, None),
         KeyBinding::new("ctrl-l", ToggleInbox, None),
         // A shell keeps ctrl-l to clear its screen, on every platform.
         KeyBinding::new("ctrl-l", gpui::NoAction, Some("Terminal")),
@@ -93,7 +98,7 @@ fn bindings(mac: bool) -> Vec<KeyBinding> {
         ];
         keys.extend(edit.map(|(key, command)| KeyBinding::new(key, preview::Edit(command), Some("Preview"))));
     } else {
-        keys.extend(["ctrl-k", "ctrl-w", "ctrl-q"].map(|key| KeyBinding::new(key, gpui::NoAction, Some("Terminal"))));
+        keys.extend(["ctrl-k", "ctrl-w", "ctrl-q", "ctrl-o"].map(|key| KeyBinding::new(key, gpui::NoAction, Some("Terminal"))));
     }
     keys
 }
@@ -138,14 +143,21 @@ struct Shell {
     new_thread: Option<gpui::Entity<new_thread::NewThread>>,
     /// A new thread left with words on it, back when New thread is opened there again.
     kept_new: Vec<gpui::Entity<new_thread::NewThread>>,
+    /// A project opened here that no reading of the sidebar has had yet.
+    opened: Option<String>,
     relay: Option<gpui::Entity<relay::Relay>>,
     /// Sign-in, the account or a team thread, shown in place of the thread.
     page: Option<relay::Page>,
-    /// Every agent mallee knows, read once for the new thread's picker.
+    /// Every agent mallee knows, and who is signed in, as last read.
     agents: Option<std::sync::Arc<Vec<mallee::agents::AgentInfo>>>,
+    accounts: Vec<mallee::accounts::Account>,
+    /// While they are being read.
     agents_read: Option<gpui::Task<()>>,
     /// The Machines place, shown instead of the thread.
     machines: Option<machines::Page>,
+    /// By pane: its agent's state when last listed, and the thread its last notification opens.
+    states: HashMap<String, State>,
+    told: HashMap<String, (Option<String>, ThreadKey)>,
     /// The sidebar's Notes, kept with its page and edit while a thread is shown.
     notes: Option<gpui::Entity<notes::NotesView>>,
     in_notes: bool,
@@ -171,9 +183,10 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             #[cfg(all(debug_assertions, feature = "proof"))]
             let start = std::time::Instant::now();
-            while let Ok(data) = updates.recv().await {
+            while let Ok(mut data) = updates.recv().await {
                 if this
                     .update(cx, |shell, cx| {
+                        shell.with_opened(&mut data);
                         let root = shell.project().map(|p| p.root.as_str());
                         shell.project = data
                             .projects
@@ -202,6 +215,7 @@ impl Shell {
                         shell.finished_since(&data);
                         shell.marks = sidebar::Marks::read();
                         shell.marks.take_back(&data);
+                        shell.notify_since(&data, cx);
                         let first = shell.data.replace(data).is_none();
                         if first && shell.in_notes {
                             shell.open_notes(cx);
@@ -546,6 +560,7 @@ impl Render for Shell {
 }
 
 fn appearance(window: &mut Window, cx: &mut App) {
+    let look = cx.global::<Prefs>().look;
     #[cfg(all(debug_assertions, feature = "proof"))]
     if std::env::var_os("MALLEE_DESKTOP_SHOT").is_some() {
         match std::env::var("MALLEE_DESKTOP_THEME").as_deref() {
@@ -555,6 +570,8 @@ fn appearance(window: &mut Window, cx: &mut App) {
         }
     }
     cx.set_global(match window.appearance() {
+        _ if look == Look::Dark => Theme::dark(),
+        _ if look == Look::Light => Theme::light(),
         WindowAppearance::Dark | WindowAppearance::VibrantDark => Theme::dark(),
         WindowAppearance::Light | WindowAppearance::VibrantLight => Theme::light(),
     });
@@ -565,10 +582,16 @@ fn appearance(window: &mut Window, cx: &mut App) {
 /// The app's window: the active one, else the first. X11 without a window manager, and XWayland
 /// until focus is reported, name no active window, and ⌘K and ⌘W did nothing there.
 pub(crate) fn shell_window(cx: &App) -> Option<gpui::WindowHandle<Shell>> {
-    cx.active_window().and_then(|w| w.downcast::<Shell>()).or_else(|| cx.windows().iter().find_map(|w| w.downcast::<Shell>()))
+    match cx.active_window() {
+        Some(window) => window.downcast(),
+        None => cx.windows().iter().find_map(|w| w.downcast()),
+    }
 }
 
 fn close(cx: &mut App) {
+    if let Some(settings) = cx.active_window().and_then(|w| w.downcast::<Settings>()) {
+        return cx.defer(move |cx| drop(settings.update(cx, |_, window, _| window.remove_window())));
+    }
     // The window is still handling the key: updated once it is done.
     let Some(window) = shell_window(cx) else { return };
     cx.defer(move |cx| {
@@ -666,6 +689,18 @@ fn main() {
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.on_action(palette::open);
             cx.on_action(inbox::open);
+            cx.on_action(settings::open);
+            cx.on_action(new_thread::welcome::open);
+            cx.set_global(Prefs::read());
+            settings::dress(cx);
+            notify::start(cx);
+            // Settings alone does not keep the app open.
+            cx.on_window_closed(|cx, _| {
+                if !cx.windows().iter().any(|w| w.downcast::<Shell>().is_some()) {
+                    cx.quit();
+                }
+            })
+            .detach();
             cx.on_action(|_: &Close, cx| close(cx));
             let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
             cx.open_window(
