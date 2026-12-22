@@ -50,6 +50,8 @@ pub(crate) enum Refusal {
     Unsupported(String),
     /// Nothing was typed: it passes by itself, and a message may wait for it.
     Busy(String),
+    /// Nothing was typed: it was stopped, and what waited waits until a person sends something.
+    Held(String),
     /// Nothing was typed: words stand in the agent's own box, or its own screen is open. Those are the person's.
     Draft(String),
     OwnScreen(String),
@@ -76,6 +78,7 @@ impl Refusal {
             Self::ReviewChanged => json!({"id": id, "code": "changed", "error": "The review changed. Look at it again first. Nothing was sent."}),
             Self::Unsupported(error) => json!({"id": id, "code": "unsupported", "error": error}),
             Self::Busy(error) => json!({"id": id, "code": "busy", "error": error}),
+            Self::Held(error) => json!({"id": id, "code": "held", "error": error}),
             Self::Draft(error) => json!({"id": id, "code": "draft", "error": error}),
             Self::OwnScreen(error) => json!({"id": id, "code": "own_screen", "error": error}),
             Self::AnotherTurn(error) => json!({"id": id, "code": "another_turn", "error": error}),
@@ -623,7 +626,7 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
             let opened = s.opened.is_some();
             let a = s.state.asks.clone().ok_or_else(|| if opened { Refusal::Changed } else { "The agent is no longer asking".into() })?;
             let shown = state(s)["asks"].take();
-            if opened && p["question"].is_object() && !crate::asks::unchanged(&p["question"], &shown) { return Err(Refusal::Changed); }
+            if opened && p["question"].is_object() && !(crate::asks::unchanged(&p["question"], &shown) && crate::open::plan_as_read(s, &p["question"], &shown)) { return Err(Refusal::Changed); }
             let (expected, reply) = read_answer(a, &shown, p)?;
             if opened {
                 let request = p["question"]["request"].as_str().ok_or("This question can only be answered on its own screen.")?;

@@ -6,7 +6,9 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 pub const BUSY: &str = "The agent is at work.";
-const HELD: &str = "It was stopped: nothing goes by itself until you send something.";
+/// Another process typed a moment ago: at work on that, or done with it already.
+pub(crate) const JUST: &str = "Another message has just gone there.";
+pub const HELD: &str = "Stopped: it waits until you send something.";
 pub(crate) const ANOTHER_TURN: &str = "Another message has just gone. Press Stop again to stop that.";
 const ENDED: &str = "The turn has ended";
 
@@ -59,9 +61,13 @@ pub fn held(pane: &str) -> bool {
 /// A person's message was sent, not only tried.
 pub fn goes_on(pane: &str) { if !pane.is_empty() { mux::untag(pane, "held"); } }
 
+/// Refused for what passes by itself soon.
+pub fn passes(why: &str) -> bool { why.contains(BUSY) || why.contains(JUST) }
+
 /// At work by its hook or by its screen. `p` as it was listed just now.
-fn works(p: &mux::Pane) -> bool {
-    if sub::state(p) == sub::State::Working { return true; }
+fn works(p: &mux::Pane) -> bool { sub::state(p) == sub::State::Working || draws_work(p) }
+
+fn draws_work(p: &mux::Pane) -> bool {
     let screen = mux::capture(&p.id);
     // (stopped, the call it stopped at still stands above, as if it did that)
     !crate::session::stopped_short(&p.agent, &screen) && crate::session::detail_of(&p.agent, &screen).working
@@ -69,14 +75,20 @@ fn works(p: &mux::Pane) -> bool {
 
 pub(crate) fn said_to(p: &mux::Pane) -> Act { if works(p) { Act::Steered } else { Act::Began } }
 
-/// For what may only begin a turn. This process's own message is no hindrance: it saw that turn end.
-pub(crate) fn at_rest(p: &mux::Pane) -> Result<(), String> {
-    let news = last(&p.id).is_some_and(|m| m.by != std::process::id() && m.act != Act::Stopped && m.within(FRESH, now()));
-    if news || sub::state(p) == sub::State::Waiting || works(p) { Err(BUSY.into()) } else { Ok(()) }
+fn rests(p: &mux::Pane, own: bool) -> Result<(), String> {
+    if sub::state(p) == sub::State::Waiting || works(p) { return Err(BUSY.into()); }
+    let news = |m: Mark| (own || m.by != std::process::id()) && m.act != Act::Stopped && m.within(FRESH, now());
+    if last(&p.id).is_some_and(news) { Err(JUST.into()) } else { Ok(()) }
 }
 
-/// For what goes by itself: a message that waited, a helper's report.
+/// For what may only begin a turn. This process's own message is no hindrance: the thread in front saw that turn end.
+pub(crate) fn at_rest(p: &mux::Pane) -> Result<(), String> { rests(p, false) }
+
+/// For what goes by itself in the thread in front: a message that waited, a helper's report.
 pub(crate) fn may_go(p: &mux::Pane) -> Result<(), String> { if held(&p.id) { Err(HELD.into()) } else { at_rest(p) } }
+
+/// For what goes by itself to any other: nobody here saw a turn end, one's own neither.
+pub(crate) fn may_go_unseen(p: &mux::Pane) -> Result<(), String> { if held(&p.id) { Err(HELD.into()) } else { rests(p, true) } }
 
 #[derive(Debug, PartialEq)]
 enum Stop { Now, Look, Already, Another, Ended }
@@ -92,22 +104,41 @@ fn stops(last: Option<&Mark>, works: bool, me: u32, seen: Option<&Mark>, now: u1
 }
 
 /// What the last Stop was refused for, which the next one stops.
-#[derive(Default)]
-pub struct Seen(Mutex<Option<Mark>>);
+static SEEN: Mutex<Option<Mark>> = Mutex::new(None);
 
-/// Whether the keys that stop it go now; false: they went just before. A message that was only just sent is waited for.
-pub(crate) fn to_stop(pane: &str, seen: &Seen) -> Result<bool, String> {
-    let mut seen = seen.0.lock().unwrap();
+/// Stops its turn, or finds that it is being stopped. A message that was only just sent is waited for.
+pub(crate) fn stop(pane: &str, agent: &str) -> Result<(), String> {
     loop {
         let p = mux::all_panes().into_iter().find(|p| p.id == pane).ok_or("The agent has ended")?;
         let last = last(pane);
+        let seen = SEEN.lock().unwrap().clone();
         match stops(last.as_ref(), works(&p), std::process::id(), seen.as_ref(), now()) {
-            Stop::Now => { mark(pane, Act::Stopped); return Ok(true); }
+            Stop::Now => return stopping(pane, || mux::stop(pane, agent)),
             Stop::Look => std::thread::sleep(Duration::from_millis(100)),
-            Stop::Already => return Ok(false),
-            Stop::Another => { *seen = last; return Err(ANOTHER_TURN.into()); }
+            Stop::Already => return Ok(()),
+            Stop::Another => { *SEEN.lock().unwrap() = last; return Err(ANOTHER_TURN.into()); }
             Stop::Ended => return Err(ENDED.into()),
         }
+    }
+}
+
+/// `keys` that stop it. Not sent, the next Stop is the first.
+pub(crate) fn stopping(pane: &str, keys: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    mark(pane, Act::Stopped);
+    keys().inspect_err(|_| mux::untag(pane, "acted"))
+}
+
+/// claude stopped before it answers tells its hooks nothing, and would be at work for ever: said for it once it rests, as
+/// a session does for the thread in front. Off the screen's thread, with the lock let go.
+pub(crate) fn rests_after_stop(p: &mux::Pane) {
+    let began = std::time::Instant::now();
+    while began.elapsed() < crate::session::STOP_TIMEOUT {
+        std::thread::sleep(Duration::from_millis(300));
+        // (stopped, claude can be a moment without either sign)
+        if began.elapsed() < Duration::from_millis(1500) || draws_work(p) { continue; }
+        let Ok(Some(_input)) = mux::pane_lock(&p.id, "input") else { continue };
+        if last(&p.id).is_some_and(|m| m.act == Act::Stopped) && mux::tagged(&p.id, "state") == "busy" && !draws_work(p) { mux::tag(&p.id, "state", "done"); }
+        return;
     }
 }
 

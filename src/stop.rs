@@ -117,8 +117,12 @@ impl App {
                 pane.current(&mux::all_panes())?;
                 self.session.interrupt();
             } else {
-                sub::stop_turn(pane)?;
-                self.session.note = format!("Stopped {name}'s turn");
+                self.session.note = format!("Stopping {name}'s turn…");
+                let (tx, pane, name) = (self.session.tx.clone(), pane.clone(), name.clone());
+                std::thread::spawn(move || tx.send(mallee::session::Msg::Failed(match sub::stop_turn(&pane) {
+                    Ok(()) => format!("Stopped {name}'s turn"),
+                    Err(e) => format!("{name} was not stopped: {e}"),
+                })));
             }
             return Ok(None);
         }

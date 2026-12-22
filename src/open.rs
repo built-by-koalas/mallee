@@ -119,7 +119,10 @@ impl Opened {
         let once = once.filter(|_| !unread && !asks::unchecked(a));
         // its Start and comments answer this one. A stream's request is answered as it is
         let approval = stream.is_none() && crate::plan::approval(&s.agent, a);
-        if approval { asks["plan"] = json!(true); }
+        if approval {
+            asks["plan"] = json!(true);
+            if let Some(version) = plan_asked(s) { asks["plan_version"] = json!(version); }
+        }
         let question = match &stream {
             // one that cannot be read may be anything: a permission, and not for one tap
             Some(p) => p.as_ref().is_some_and(|p| p.tool == "AskUserQuestion"),
@@ -162,6 +165,22 @@ fn held(dir: &Path, conversation: &str) -> Result<std::fs::File, String> {
         Err(std::fs::TryLockError::WouldBlock) => Err("Its agent is starting. Nothing was sent.".into()),
         Err(std::fs::TryLockError::Error(e)) => Err(failed(e)),
     }
+}
+
+/// The version of the plan its agent's own approval is about. None: not known, or not in the transcript yet.
+fn plan_asked(s: &Session) -> Option<String> {
+    let (plan, _, version) = s.phone_plan()?;
+    // claude's call for the approval is open as long as it asks: one that has ended was of the plan before
+    let ended = s.agent == "claude" && s.live.values().rev().find(|t| t.name == "ExitPlanMode").is_some_and(|t| !t.status.is_empty());
+    (!plan.started && !ended).then_some(version)
+}
+
+/// Whether an answer to that approval is to the plan as it is now. A phone's that names none is not held to it.
+pub(crate) fn plan_as_read(s: &Session, question: &Value, shown: &Value) -> bool {
+    let Some(read) = question.get("plan_version") else { return true };
+    if shown["plan"] != true { return read.is_null(); }
+    // the whole transcript is read for it, and the file, as they are by now
+    read.is_string() && *read == json!(plan_asked(s)) && s.phone_plan().is_some_and(|(plan, ..)| plan.current())
 }
 
 /// The plan of the open thread, as the phone shows it.
@@ -1023,6 +1042,37 @@ mod tests {
             ("codex", ask("Would you like to run the following command?", &["Yes, proceed (y)", "No, and tell Codex what to do differently (esc)"], "")),
             ("agy", ask("Implement this plan?", &["Yes, implement this plan", "No, stay in Plan mode"], "")),
         ] { assert_eq!(told(agent, &a), None, "{agent}: {}", a.text); }
+    }
+
+    #[test]
+    fn a_plans_approval_answers_the_plan_that_was_read_and_no_other() {
+        let mut s = session();
+        s.agent = "claude".into();
+        let options = ["Yes, and use auto mode", "Yes, manually approve edits", "Tell Claude what to change"].map(String::from).to_vec();
+        s.state.asks = Some(types::Asks { text: "Would you like to proceed?".into(), options, numbered: true, ..Default::default() });
+        let o = Opened { asked: "claude:a".into(), t: at_rest("a", &std::env::temp_dir()), helpers: vec![], jobs: None, starting: None, review: Default::default() };
+        let told = |s: &Session| { let mut asks = asks::describe(s.state.asks.as_ref().unwrap(), "claude"); o.tell_leave(s, &mut asks, "/srv/shop"); asks };
+        let give = |s: &mut Session, n: u64, text: &str, status: &str| {
+            s.live.insert(n, Box::new(types::Turn { n, kind: "tool".into(), name: "ExitPlanMode".into(), plan: Some(text.into()), status: status.into(), ..Default::default() }));
+        };
+        // asked before its plan is in the transcript: none is known, and none can be answered to
+        let early = told(&s);
+        assert_eq!((&early["plan"], early.get("plan_version")), (&json!(true), None));
+        give(&mut s, 1, "# Mend the cart", "");
+        let first = told(&s);
+        assert!(first["plan_version"].is_string() && plan(&s).unwrap()["version"] == first["plan_version"]);
+        assert!(plan_as_read(&s, &first, &first));
+        let mut none = first.clone();
+        none["plan_version"] = Value::Null;
+        assert!(!plan_as_read(&s, &none, &first) && plan_as_read(&s, &early, &first), "a phone that knows no versions");
+        // the same approval stands, and its text is another
+        give(&mut s, 1, "# Mend the cart and drop the table", "");
+        assert!(!plan_as_read(&s, &first, &told(&s)));
+        // refused, and asked again before the new plan is there: the old one is not what it asks about
+        give(&mut s, 1, "# Mend the cart", "rejected");
+        assert!(told(&s).get("plan_version").is_none() && !plan_as_read(&s, &first, &told(&s)));
+        give(&mut s, 2, "# Mend the search", "");
+        assert!(!plan_as_read(&s, &first, &told(&s)) && plan_as_read(&s, &told(&s), &told(&s)));
     }
 
     #[test]
