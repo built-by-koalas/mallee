@@ -249,9 +249,10 @@ struct Prompt<'a> {
 }
 
 impl<'a> Prompt<'a> {
+    /// Before any key: answered on the other side meanwhile, its words say that nothing was sent.
     fn new(pane: &'a str, agent: &str, expected: &Asks) -> Result<Self, String> {
         let id = expected.prompt.as_ref().ok_or("Cannot verify this question. Answer it in Terminal.")?;
-        let stamp = appearance(pane, agent, expected).filter(|s| &standing_id(pane, agent, expected, s).0 == id).ok_or(CHANGED)?;
+        let stamp = appearance(pane, agent, expected).filter(|s| &standing_id(pane, agent, expected, s).0 == id).ok_or(crate::sub::CHANGED)?;
         Ok(Self { pane, agent: agent.into(), asks: expected.clone(), stamp: std::cell::RefCell::new(stamp), told: Default::default() })
     }
 
@@ -407,7 +408,7 @@ pub(crate) fn reply_for(pane: &str, agent: &str, expected: &Asks, reply: &Reply,
     // The next tab can appear while the last answer still waits for its redraw.
     let before = permission(pane);
     let _input = crate::mux::queued_input(pane)?;
-    if permission(pane) != before { return Err("The question changed. Review it again.".into()); }
+    if permission(pane) != before { return Err(crate::sub::CHANGED.into()); }
     reply_locked(pane, agent, expected, reply, None, asked)
 }
 
