@@ -798,10 +798,17 @@ fn refreshing_scrolls_the_picked_worktree_into_view() {
     assert_eq!(picker.read_with(cx, |p, _| p.tree(p.lines().get(p.at)).map(|e| e.name.clone())).as_deref(), Some("w-02"));
     let mut grown: Vec<_> = (0..20).map(|i| entry(&format!("a-{i:02}"), "", 1)).collect();
     grown.extend(initial);
-    set(cx, grown);
+    set(cx, grown.clone());
     let list = cx.debug_bounds("worktree-list").unwrap();
     let row = cx.debug_bounds("worktree-w-02").unwrap();
     assert_eq!(picker.read_with(cx, |p, _| p.tree(p.lines().get(p.at)).map(|e| e.name.clone())).as_deref(), Some("w-02"));
     assert!(picker.read_with(cx, |p, _| p.scroll.offset().y < px(0.)));
     assert!(row.top() >= list.top() && row.bottom() <= list.bottom(), "row {row:?} outside list {list:?}");
+    // A reading that leaves the pick at the same place does not move the scroll.
+    picker.update(cx, |p, cx| {
+        p.scroll.set_offset(gpui::point(px(0.), px(0.)));
+        p.set(grown, 1, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(picker.read_with(cx, |p, _| p.scroll.offset().y), px(0.));
 }

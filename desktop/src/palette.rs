@@ -139,6 +139,8 @@ pub(crate) struct Found {
 
 pub(crate) struct Palette {
     query: Input,
+    /// What the rows were last filtered by, so caret moves do not change the pick.
+    searched: String,
     focus: FocusHandle,
     /// Threads, tabs and commands; the files and notes in `found` go before the commands.
     rows: Vec<Row>,
@@ -159,6 +161,7 @@ impl Palette {
     fn new(rows: Vec<Row>, back: Option<FocusHandle>, cx: &mut Context<Self>) -> Self {
         let mut palette = Self {
             query: Input::default(),
+            searched: String::new(),
             focus: cx.focus_handle(),
             rows,
             found: Arc::default(),
@@ -169,7 +172,7 @@ impl Palette {
             scroll: ScrollHandle::new(),
             back,
         };
-        palette.filter(false, false);
+        palette.filter(None, false);
         palette
     }
 
@@ -186,13 +189,13 @@ impl Palette {
     }
 
     /// The rows that fit what is typed, each group capped, those whose title says it first. Files and notes wait for two letters, as in the TUI.
-    /// With `keep` the pick stays on its row while it still fits. When a row picked by hand is gone after a `refresh`,
-    /// nothing is picked until the person picks or types.
-    fn filter(&mut self, keep: bool, refresh: bool) {
+    /// The pick stays on what `picked` opens while that still fits. When a row picked by hand is gone after a `refresh`,
+    /// nothing is picked until the person picks or types; otherwise the best match is picked.
+    fn filter(&mut self, picked: Option<Go>, refresh: bool) {
+        let was_at = self.picked;
         let q = self.query.buf.text.trim().to_lowercase();
         let words: Vec<&str> = q.split_whitespace().collect();
         let wide = q.chars().count() >= 2;
-        let picked = self.shown.get(self.picked).filter(|_| keep).map(|&i| self.get(i).go.clone());
         let (total, mut shown) = (self.rows.len() + self.found.len(), vec![]);
         let mut i = 0;
         while i < total {
@@ -218,14 +221,20 @@ impl Palette {
             self.moved &= kept.is_some();
             kept.unwrap_or(0)
         };
-        if self.picked < self.shown.len() {
+        if self.picked < self.shown.len() && (!refresh || self.picked != was_at) {
             self.scroll.scroll_to_item(self.child_of(self.picked));
         }
     }
 
+    /// Read before `rows` or `found` are replaced: `shown` counts in the old ones.
+    fn picked_go(&self) -> Option<Go> {
+        self.shown.get(self.picked).map(|&i| self.get(i).go.clone())
+    }
+
     fn set_found(&mut self, found: Arc<Vec<Row>>, cx: &mut Context<Self>) {
+        let picked = self.picked_go();
         (self.found, self.reading) = (found, false);
-        self.filter(true, true);
+        self.filter(picked, true);
         cx.notify();
     }
 
@@ -406,7 +415,12 @@ impl Field for Palette {
             *text = text.replace(['\n', '\r', '\t'], " ");
         }
         window.notify_text_input_changed(&self.focus);
-        self.filter(self.moved, false);
+        let query = self.query.buf.text.trim();
+        if self.searched != query {
+            self.searched = query.to_owned();
+            let picked = self.picked_go().filter(|_| self.moved);
+            self.filter(picked, false);
+        }
         cx.notify();
     }
 }
@@ -725,8 +739,9 @@ impl Shell {
         let Some(palette) = self.palette.clone() else { return };
         let rows = self.palette_rows(cx);
         palette.update(cx, |p, cx| {
+            let picked = p.picked_go();
             p.rows = rows;
-            p.filter(true, true);
+            p.filter(picked, true);
             cx.notify();
         });
     }

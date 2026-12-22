@@ -31,7 +31,7 @@ cargo build --locked --release --manifest-path desktop/Cargo.toml
 
 The version must match the CLI's: the app reports mallee's own, and the script checks `mallee-desktop --version`. The script then checks that both packages hold the executable, the launcher entry and the icon, and that the packaged executable matches the one built.
 
-The `.deb`'s library dependencies come from `dpkg-shlibdeps`. It also depends on the Wayland client library and EGL, which gpui opens at run time, and on the DejaVu fonts: on Linux the app embeds IBM Plex Sans (Regular, Italic, Medium, SemiBold and Bold) and uses a system monospace font, falling back to DejaVu Sans Mono. It recommends Vulkan (`libvulkan1` and a driver such as Mesa's): gpui draws with Vulkan when it is there and falls back to OpenGL through EGL. The app runs on Wayland or X11.
+The `.deb`'s library dependencies come from `dpkg-shlibdeps`. It also depends on the Wayland client library and EGL, which gpui opens at run time, and on the DejaVu fonts: on Linux the app embeds IBM Plex Sans (Regular, Italic, Medium, SemiBold and Bold), needs DejaVu Sans for signs IBM Plex Sans lacks, and uses a system monospace font, falling back to DejaVu Sans Mono. It recommends Vulkan (`libvulkan1` and a driver such as Mesa's): gpui draws with Vulkan when it is there and falls back to OpenGL through EGL. The app runs on Wayland or X11.
 
 A page a job serves opens in a window of `mallee-preview`, the only program here that links WebKitGTK. Both packages recommend it (`libwebkit2gtk-4.1-0`, `webkit2gtk4.1`) and neither depends on it: without it the app opens the page in the browser. `package-desktop.sh` expects the helper beside `mallee-desktop`, where cargo puts it, and fails if a package comes to depend on it.
 

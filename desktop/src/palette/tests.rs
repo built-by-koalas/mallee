@@ -402,6 +402,9 @@ fn refreshing_without_the_picked_row_leaves_no_pick_until_the_person_picks_or_ty
     });
     cx.run_until_parked();
     assert!(none_picked(cx));
+    // Moving the caret without changing the words leaves nothing picked.
+    cx.simulate_keystrokes("left home end");
+    assert!(none_picked(cx));
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     view.read_with(cx, |s, _| {
@@ -433,4 +436,27 @@ fn refreshing_without_the_picked_row_leaves_no_pick_until_the_person_picks_or_ty
         assert!(s.palette.is_none());
         assert_eq!(s.thread().unwrap().title(), "Rotate relay keys");
     });
+}
+
+#[test]
+fn files_that_go_while_one_is_picked_neither_crash_nor_move_the_pick() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(&mut app, None);
+    cx.simulate_keystrokes(crate::PALETTE_KEY);
+    let palette = view.read_with(cx, |s, _| s.palette.clone().unwrap());
+    let set = |cx: &mut VisualTestContext, files: std::ops::Range<usize>| {
+        let file = |i: usize| Row::new(Group::Files, format!("zz{i}.rs"), String::new(), "", Go::Tab(Tab::File(format!("/zz{i}.rs").into())));
+        palette.update(cx, |p, cx| p.set_found(Arc::new(files.map(file).collect()), cx));
+    };
+    set(cx, 0..100);
+    cx.simulate_input("zz");
+    cx.simulate_keystrokes("down down");
+    assert_eq!(titles(&view, cx)[picked(&view, cx)], "zz2.rs");
+    set(cx, 1..100);
+    assert_eq!(titles(&view, cx)[picked(&view, cx)], "zz2.rs", "the file before it is gone");
+    // Far down among the files, and all of them go while they are read again.
+    cx.simulate_input("90");
+    assert_eq!(titles(&view, cx), ["zz90.rs"]);
+    set(cx, 0..0);
+    assert!(titles(&view, cx).is_empty());
 }
