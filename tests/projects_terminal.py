@@ -1512,7 +1512,7 @@ def document_tabs(root: Path):
     t.keys("C-u", "phone")
     t.expect("Design · phone")
     t.keys("Enter")
-    t.expect("◫ phone ×")
+    t.expect("⧉ phone ×")
     # Ctrl-R over a tab the review is not: the review beside the thread, never hidden behind the tab
     t.keys("C-r")
     t.expect("READ NEXT")
@@ -1535,7 +1535,7 @@ def document_tabs(root: Path):
     t.keys("Up", "Enter")
     t.expect("draft for later", absent="x close tab")
     t.keys("C-b", "Enter", "Down", "x")
-    t.expect("1 tab ", absent="◫ phone")
+    t.expect("1 tab ", absent="⧉ phone")
     t.keys("Escape")
     t.expect("draft for later", absent="do not add this")
     print("PASS  pinned thread, palette, file, diff and design tabs, the list of tabs, remaps, mouse, hover close and draft")

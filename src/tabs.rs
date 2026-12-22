@@ -243,7 +243,7 @@ impl Tabs {
                 detail: Some(if slug == review::UNCOMMITTED { " · uncommitted" } else { " · diff" }.into()),
             },
             Tab::Note { title, .. } => Label { prefix: icon("▤"), name: title.clone(), ..Default::default() },
-            Tab::Design(name) => Label { prefix: icon("◫"), name: name.clone(), ..Default::default() },
+            Tab::Design(name) => Label { prefix: icon("⧉"), name: name.clone(), ..Default::default() },
             Tab::Terminal(n) => Label { prefix: icon("$"), name: mallee::tab::shell_word(*n), ..Default::default() },
             Tab::Preview(url) => Label {
                 prefix: icon("↗"),
@@ -929,7 +929,7 @@ mod tests {
         assert_eq!(words(Tab::Job("save".into())), "● save");
         assert_eq!(words(Tab::Job("web".into())), "● web :5173");
         assert_eq!(words(Tab::Note { title: "Atomic saves".into(), slug: "plan/save".into(), mine: false }), "▤ Atomic saves");
-        assert_eq!(words(Tab::Design("phone".into())), "◫ phone");
+        assert_eq!(words(Tab::Design("phone".into())), "⧉ phone");
         assert_eq!(words(Tab::Preview("http://localhost:5173/".into())), "↗ localhost:5173");
     }
 

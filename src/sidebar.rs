@@ -1055,7 +1055,7 @@ impl Row {
             Item::Search => at(grid::ICON, Span::styled("⌕", dim)),
             Item::Inbox => at(grid::ICON, Span::styled("⌸", dim)),
             Item::Notes => at(grid::ICON, Span::styled("≡", dim)),
-            Item::Designs => at(grid::ICON, Span::styled("◫", dim)),
+            Item::Designs => at(grid::ICON, Span::styled("⧉", dim)),
             Item::Machines => at(grid::ICON, Span::styled("⌂", dim)),
             Item::Project(_) => if let Some(arrow) = arrow { at(grid::ICON, arrow) },
             Item::Checkout(_) => {

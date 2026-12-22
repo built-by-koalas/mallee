@@ -431,7 +431,7 @@ def tabs():
     for path in ("src/search.js", "src/products.js", "src/cart.js", "README.md"):
         choose(path, path)
         s.wait("≡ " + path.rsplit("/", 1)[-1])
-    choose("design search", "Design · search-page"); s.wait("◫ search-page")
+    choose("design search", "Design · search-page"); s.wait("⧉ search-page")
     s.keys("C-q", "p", "C-q", "p", "C-q", "p"); s.wait("≡ products.js ×"); s.shot("tabs")
     s.keys("C-q", "Enter"); s.wait("x close tab"); s.shot("tabs-list")
     s.keys("Up", "Up", "Enter"); s.wait(" · diff ×", gone="x close tab"); s.shot("tabs-diff")
