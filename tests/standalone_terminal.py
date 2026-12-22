@@ -216,7 +216,7 @@ def gone_folder(root):
     t.expect("claude · orchard")
     shutil.rmtree(other)
     t.click("+ New tab")
-    menu = t.expect("› claude")
+    menu = t.expect("New thread with")
     t.keys("1")
     for _ in range(100):
         if (home / "ran").exists() or "Folder gone" in t.tmux("capture-pane", "-pt", t.target): break
@@ -361,7 +361,7 @@ def exercise(root):
             mouse(x, 1, "up")
 
         def chooser():
-            return "Enter Open" in surface()
+            return "⏎ open" in surface()
 
         # The game is available even with no installed "type" script. Search keeps the draft.
         keys("keep this draft")
@@ -404,8 +404,11 @@ def exercise(root):
             time.sleep(0.12)
             assert chooser() and info("#{session_windows}") == "1", surface()
         terminal = next(i for i, line in enumerate(surface().splitlines(), 1) if "Terminal" in line)
+        # (its row changes its ground under the pointer)
+        row = lambda: tmux(outer, "capture-pane", "-pe").splitlines()[terminal - 1]
+        plain = row()
         mouse(98, terminal, "move")
-        wait_for(lambda: "› Terminal" in surface(), True)
+        wait_for(lambda: row() != plain, True)
         keys("Escape")
         wait_for(chooser, False)
         assert info("#{pane_id}") == original
@@ -446,7 +449,8 @@ def exercise(root):
         tmux(host, "select-window", "-t", ":0")
         keys("C-q", "c")
         wait_for(lambda: 'Jen\'s "tool" $HOME' in tmux(outer, "capture-pane", "-p"), True)
-        keys("Up", "Enter")
+        # over the three places at the end
+        keys("Up", "Up", "Up", "Up", "Enter")
         wait_for(lambda: said.exists() and said.read_text(), f'Jen\'s "tool" $HOME|{repo}')
         wait_for(lambda: info("#{session_windows}"), "2")
         tmux(host, "select-window", "-t", ":1")
