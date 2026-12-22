@@ -58,4 +58,16 @@ fn a_question_not_shown_whole_says_where_it_is_answered() {
     assert!(refused(&p, &q).is_none());
     q.asks.prompt = None;
     assert!(refused(&p, &q).is_some(), "one that can't be verified");
+    let (p, mut q) = ask(
+        "codex",
+        "Would you like to run the following command?\n$ ls",
+        &["Yes, proceed", "No, and tell Codex what to do differently"],
+    );
+    (q.asks.numbered, q.asks.drawn) = (true, q.asks.text.clone());
+    assert!(refused(&p, &q).is_some(), "whole, and still codex's own");
+    let (p, mut q) = ask("opencode", "Allow $ ls", &["Allow once", "Always allow", "Reject"]);
+    (q.asks.across, q.asks.drawn) = (true, "△ Permission required\n$ ls".into());
+    assert!(refused(&p, &q).is_some(), "it offers more than this once");
+    q.asks.options.remove(1);
+    assert!(refused(&p, &q).is_none(), "this once or not");
 }
