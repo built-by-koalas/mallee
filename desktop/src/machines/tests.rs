@@ -247,6 +247,26 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
     assert_eq!(form(cx), Some(("box".into(), "main".into(), Some("claude".into()))));
     click(cx, "new-worktree-box");
     assert_eq!(form(cx), None);
+    // box goes while a form under it is half filled: the form and box's worktrees stay. Back, it is read again by itself.
+    click(cx, "new-worktree-box");
+    cx.simulate_input("half");
+    fs::write(fake.join("box/away"), "").unwrap();
+    view.update(cx, |s, cx| s.read_machines(cx));
+    settle(cx);
+    let offline = |cx: &mut VisualTestContext| view.read_with(cx, |s, _| s.machines.as_ref().unwrap().offline.contains_key("box"));
+    assert!(offline(cx) && there(cx) == 2);
+    assert!(cx.debug_bounds("line-Branch").is_some());
+    assert_eq!(form(cx), Some(("box".into(), "half".into(), None)));
+    fs::remove_file(fake.join("box/away")).unwrap();
+    fs::write(seen("dev@box"), format!(r#"{{"seen":{},"lost":null}}"#, mallee::session::now() * 1000)).unwrap();
+    for _ in 0..3 {
+        cx.executor().advance_clock(LOOK);
+        cx.run_until_parked();
+    }
+    settle(cx);
+    assert!(!offline(cx));
+    assert_eq!(form(cx).unwrap().1, "half");
+    click(cx, "new-worktree-box");
 
     // Run on it: a worktree made there with an agent in it and its first task.
     click(cx, "new-worktree-box");

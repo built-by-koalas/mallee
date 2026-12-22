@@ -141,6 +141,9 @@ enum Test {
     Failed(String),
 }
 
+/// How often the page looks whether a machine shown offline is back.
+const LOOK: std::time::Duration = std::time::Duration::from_secs(3);
+
 struct NewWorktree {
     /// Empty for this computer.
     machine: String,
@@ -451,7 +454,7 @@ impl Shell {
         let Some(page) = &mut self.machines else { return };
         page.read += 1;
         let read = page.read;
-        let hear = move |s: &mut Self, heard: Heard, _: &mut Context<Self>| {
+        let hear = move |s: &mut Self, heard: Heard, cx: &mut Context<Self>| {
             // Read again since: only the last reading is shown.
             let Some(p) = s.machines.as_mut().filter(|p| p.read == read) else { return };
             match heard {
@@ -482,10 +485,20 @@ impl Shell {
                     p.offline.remove(&m.name);
                     p.offline.extend(offline.map(|o| (m.name.clone(), o)));
                     if let Some(known) = p.machines.iter_mut().find(|k| k.name == m.name) {
-                        *known = *m;
+                        let before = std::mem::replace(known, *m);
+                        // One that does not answer has the worktrees it last said, and so has a form begun under it.
+                        if known.answers != Some(true) {
+                            known.worktrees = before.worktrees;
+                        }
                     }
                 }
-                Heard::All => p.asking.clear(),
+                Heard::All => {
+                    p.asking.clear();
+                    let offline: Vec<String> = p.offline.keys().cloned().collect();
+                    if !offline.is_empty() {
+                        s.read_when_back(offline, read, cx);
+                    }
+                }
             }
         };
         let (root, checkout) = (page.root.clone(), page.checkout.clone());
@@ -518,6 +531,30 @@ impl Shell {
             },
             hear,
         );
+    }
+
+    /// While the page shows a machine offline, looks whether it is back, and reads again when it is.
+    fn read_when_back(&self, offline: Vec<String>, read: u64, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(LOOK).await;
+                let names = offline.clone();
+                // Only a file here is read; what looks at the machine itself goes on beside it, at most every 30 s.
+                let back = cx.background_spawn(async move { names.iter().any(|n| machine::can_send(n).is_ok()) }).await;
+                let on = this.update(cx, |s, cx| {
+                    let on = s.machines.as_ref().is_some_and(|p| p.read == read);
+                    if on && back {
+                        s.there.again();
+                        s.read_machines(cx);
+                    }
+                    on && !back
+                });
+                if !on.unwrap_or(false) {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     /// Asks the typed SSH target once; when it has answered, saves it.
@@ -998,7 +1035,8 @@ impl Shell {
                     rows.push(self.stack_rows(page, stack, t, cx).into_any_element());
                 }
             }
-            if m.answers == Some(true) && (local && !matches!(page.context, Some(Err(_))) || !m.worktrees.is_empty()) {
+            let filled = page.new.as_ref().is_some_and(|n| n.machine == m.name);
+            if filled || m.answers == Some(true) && (local && !matches!(page.context, Some(Err(_))) || !m.worktrees.is_empty()) {
                 rows.push(self.new_worktree_row(page, &m.name, t, cx).into_any_element());
             }
         }
