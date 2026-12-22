@@ -1421,8 +1421,10 @@ def review_outdated(root: Path):
     t.keys("Tab")
     t.expect("why these")
     (repo / "fruit").write_text("quinces\n")
-    screen = t.expect("outdated")
-    assert "quinces" in screen and "why these" in screen and "1 open" in screen, screen
+    # the finding can be marked before the changed line is drawn
+    t.expect("outdated")
+    screen = t.expect("quinces")
+    assert "outdated" in screen and "why these" in screen and "1 open" in screen, screen
     for x, y in ((80, 24), (100, 30), (160, 48)):
         t.tmux("resize-window", "-t", t.target, "-x", str(x), "-y", str(y))
         time.sleep(.3)
