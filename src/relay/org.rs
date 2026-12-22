@@ -28,9 +28,9 @@ pub(super) fn denied(db: &Connection, binding: &auth::Binding, log: &str) -> rus
     })
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
-pub(super) enum Role {
+pub enum Role {
     Owner,
     Admin,
     Member,
@@ -46,7 +46,7 @@ impl Role {
         }
     }
 
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Owner => "owner",
             Self::Admin => "admin",
@@ -61,16 +61,19 @@ impl types::FromSql for Role {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+/// Whom a thread is shared with.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
-pub(super) enum Target {
+pub enum Target {
     Account,
     Group,
 }
 
-#[derive(Serialize, Deserialize)]
+/// What a management request asks, and what the audit log records. The `Membership*` entries and `Retired` are only
+/// ever written by the relay.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
-pub(super) enum Action {
+pub enum Action {
     List {},
     Create {},
     Invite { account: String },
@@ -104,8 +107,8 @@ pub(super) enum Action {
 #[serde(deny_unknown_fields)]
 pub(super) struct Command {
     #[serde(skip_serializing_if = "Option::is_none")]
-    org: Option<String>,
-    command: Action,
+    pub org: Option<String>,
+    pub command: Action,
     #[serde(default)]
     pub offset: u32,
 }
@@ -413,7 +416,14 @@ fn change(
         }
         return db.execute("INSERT INTO account_grants VALUES (?1,?2,?3)", [org, thread, actor]);
     }
-    if role == Role::Member {
+    // Anyone may give up their own grant. Everything else here is an administrator's.
+    let leaving = match command {
+        Action::ThreadUnshare { kind: Target::Account, target, .. } => {
+            db.query_row("SELECT EXISTS(SELECT 1 FROM accounts WHERE id=?1 AND name=?2)", [actor, target], |r| r.get(0))?
+        }
+        _ => false,
+    };
+    if role == Role::Member && !leaving {
         return Ok(0);
     }
     match command {
