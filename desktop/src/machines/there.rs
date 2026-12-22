@@ -233,7 +233,7 @@ impl There {
         let Some(f) = self.projects.get_mut(root) else { return false };
         let key = |m: &Machine| (m.answers, m.worktrees.iter().map(|w| w.path.clone()).collect::<Vec<_>>());
         // That it is being asked is no news: what it then says is.
-        let (new, asked) = (key(&machine), machine.answers.is_none());
+        let (new, asked) = (key(&machine), machine.answers.is_none() && machine.detail.is_empty());
         let changed = match f.machines.iter_mut().find(|m| m.name == machine.name) {
             Some(m) => key(&std::mem::replace(m, machine)) != new && !asked,
             None => {

@@ -160,9 +160,11 @@ fn who_asks_on_another_machine_is_in_the_inbox_and_answered_there_and_a_lost_mac
     all_say_offline(cx);
     fs::write(&reach, format!(r#"{{"seen":{now},"lost":null}}"#)).unwrap();
     // Back: what it said before may be long answered, so it is asked, and says it again though it is the same.
-    look(cx);
-    assert_eq!((waiting(cx), unread(cx)), (0, vec!["Asking box who waits there…".to_owned()]));
-    assert!(!phone(cx).unwrap().unreachable);
+    view.update(cx, |s, cx| {
+        s.hear_offline(HashMap::new(), cx);
+        assert!(s.there.agents().is_empty() && s.worktree_entries().iter().all(|e| !e.unreachable));
+        assert_eq!(s.there.unread().iter().map(Unread::words).collect::<Vec<_>>(), ["Asking box who waits there…"]);
+    });
     wait!("box to say it again", waiting(cx) == 1 && unread(cx).is_empty());
 
     // Lost: it is no longer shown as asking, and which machine and what waited there is said instead.
