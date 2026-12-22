@@ -494,6 +494,28 @@ fn the_turn_to_start_an_agent_is_not_waited_for_for_ever() {
     });
 }
 
+#[test]
+fn words_for_another_agent_come_back_where_the_thread_cannot_be_written_out_for_it() {
+    alone("words_for_another_agent_come_back_where_the_thread_cannot_be_written_out_for_it", || {
+        // a file where the folder goes
+        let folder = mallee::session::config_file("handoffs");
+        std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
+        std::fs::write(&folder, "").unwrap();
+        let (mut app, tx) = app();
+        app.session.tx = tx;
+        let turns = vec![Turn { n: 1, kind: "asked".into(), text: "fix it".into(), ..Default::default() }];
+        app.session.agent = "claude".into();
+        app.session.hand_next = Some(mallee::session::Hand { from: "codex".into(), id: "c1".into(), turns, was: Default::default(), fork: false });
+        app.input.set("go on");
+        app.submit();
+        assert_eq!(app.input.text, "");
+        app.drain();
+        assert_eq!((app.input.text.as_str(), app.session.agent.as_str()), ("go on", "claude"));
+        assert!(app.session.hand_next.as_ref().is_some_and(|h| h.id == "c1") && app.session.starting.is_none());
+        assert!(app.session.note.contains("handoffs"), "{}", app.session.note);
+    });
+}
+
 /// Another mallee's agent in a pane here, asked for twice: words typed after the first time still hold the change back.
 /// And a sub that could not be gone to is not kept from the others, but for one this mallee had.
 #[test]

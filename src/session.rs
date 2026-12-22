@@ -3108,7 +3108,12 @@ impl Session {
                     });
                     format!("{told}{}{text}", handoff::SAID)
                 }
-                Err(e) => return self.note = e,
+                Err(e) => {
+                    // still to be handed over: the words come back, and go with it when said again
+                    self.hand_next = Some(h);
+                    let _ = self.tx.send(Msg::SendFailed(self.target().epoch, e));
+                    return;
+                }
             }
         } else {
             text.to_string()
