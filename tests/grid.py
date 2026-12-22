@@ -37,8 +37,14 @@ class Shot:
         self.scene, self.cols, self.rows, self.wrong = scene, cols, rows, []
         lines = text.split("\n")[:rows]
         self.grid = [cells(l, cols) for l in lines + [""] * (rows - len(lines))]
-        # standalone, mallee's own window bar is the first row and all else stands one lower
-        if self.words(0).startswith(" Mallee") or "+ New tab" in self.words(0): self.grid = self.grid[2:]; self.rows -= 2
+        # standalone, mallee's own window bar is the first row, a clear one under it, and all else stands two lower
+        self.bar = ""
+        if re.search(r"\+ (New tab )?▾", self.words(0)):
+            self.bar = self.words(0)
+            self.want(self.first(0) in (2, 4), "the first window's sign not at 2, or its name not at 4", 0)
+            self.want("× " in self.bar and len(self.bar.rstrip()) == cols - MARGIN, "no × on the window in front, or + ▾ not at the right end", 0)
+            self.want(not self.words(1).strip(), "no blank row under the window bar", 1)
+            self.grid = self.grid[2:]; self.rows -= 2
 
     def words(self, y: int, a: int = 0, b: int | None = None) -> str:
         return "".join((c or " ")[:1] for c in self.grid[y][a:b])
@@ -53,6 +59,7 @@ class Shot:
     def sidebar(self, w: int) -> None:
         self.want(set(self.words(RULE, 0, w)) <= {"─"}, "the sidebar's rule is broken", RULE)
         seen, koala, levels, only = set(), True, set(), None
+        folded = self.scene in ("sidebar-worktrees-folded", "sidebar-worktrees-options")    # every worktree in it
         foot = next(y for y in range(self.rows - 1, RULE, -1) if set(self.words(y, 0, w)) == {"─"})
         end = max(y for y in range(foot) if self.words(y, 0, w).strip())    # under the list all is empty
         for y in [*range(RULE + 1, end + 1), *range(foot + 1, self.rows - 1)]:
@@ -89,8 +96,13 @@ class Shot:
             elif only == y - 1: self.want(self.first(y, 1, w) == 3, "a worktree's branch not under its name", y)
             else:   # a selected thread's second row
                 self.want(self.first(y, 1, w) == 8, "a second row not under its title", y)
-        agents = set() if self.scene in ("home", "koala", "jobs") else {"logo"}
-        self.want({"name", "projects", "quiet"} | ({"project"} if only is None else set()) | agents <= seen, f"only saw {seen}", 2)
+            if folded and row[2] == "▸":    # what is in it is counted at the right instead
+                self.want(bool(re.search(r"[●◆✓✕○]\d+ $", row)), "a folded worktree without its counts at the right", y)
+        agents = set() if folded or self.scene in ("home", "koala", "jobs") else {"logo"}
+        if folded: self.want("logo" not in seen, "a thread under a folded worktree", 2)
+        # a list longer than the window goes on under its foot, and its quiet rows with it
+        quiet = set() if end >= foot - 2 else {"quiet"}
+        self.want({"name", "projects"} | quiet | ({"project"} if only is None else set()) | agents <= seen, f"only saw {seen}", 2)
         if self.scene == "sidebar":
             self.want(levels == {4, 7, 10}, f"threads and subs of subs at {levels}", 2)
             self.want("worktree" in seen, "no worktree's heading over the threads", 2)
@@ -117,6 +129,57 @@ class Shot:
         box = [y for y in range(self.rows) if "Send ↵" in self.words(y, x, w)]
         self.want(box == [last - 3], f"the message box is on rows {box}", last)
 
+    def box(self, l: int, top: int) -> tuple[int, int]:
+        """A box from its upper left corner: closed all round, a clear column inside each edge. Its right column and last row."""
+        r = self.words(top).index("╮", l)
+        end = next((y for y in range(top + 1, self.rows) if self.grid[y][l] == "╰"), self.rows - 1)
+        self.want(self.grid[end][l] == "╰" and self.grid[end][r] == "╯" and set(self.words(end, l + 1, r)) == {"─"}, "the box is not closed at the bottom", end)
+        for y in range(top + 1, end):
+            self.want(self.grid[y][l] == self.grid[y][r] == "│", "an edge of the box is broken", y)
+            inside = self.words(y, l + 1, r)
+            self.want(set(inside) == {"─"} or inside[0] == inside[-1] == " ", "something on the box's edge", y)
+        return r, end
+
+    def menu(self, l: int, top: int) -> None:
+        """A menu of the sidebar's: its headings and marks at one column, its keys at the other end."""
+        r, end = self.box(l, top)
+        rows = [y for y in range(top + 1, end) if set(self.words(y, l + 1, r)) != {"─"}]
+        for y in rows: self.want(self.first(y, l + 1, r) in (l + 2, l + 4), "a menu's row neither at its headings' column nor at its marked rows'", y)
+        self.want(any(self.first(y, l + 1, r) == l + 2 for y in rows), "nothing at the menu's first column", top)
+
+    def settings(self) -> None:
+        """The settings' box, in the middle of the window over whatever is there."""
+        top = next(y for y in range(self.rows) if "╭ Layout ─" in self.words(y))
+        l = self.words(top).index("╭ Layout ─")
+        r, end = self.box(l, top)
+        self.want(abs(l - (self.cols - 1 - r)) <= 1 and abs(top - (self.rows - 1 - end)) <= 1, "the box not in the middle", top)
+        self.want(self.words(top, l, r + 1).endswith(" × ─╮"), "no × in the box's upper right corner", top)
+        self.want(all(word in self.words(top + 1, l, r) for word in ("Window", "Canvas", "Chat", "Questions")), "not all its pages on its first row", top + 1)
+        self.want(not self.words(top + 2, l + 1, r).strip() and not self.words(top + 4, l + 1, r).strip(), "the search without a blank row over and under it", top + 3)
+        self.want(self.words(top + 3, l + 2, l + 4) == "/ ", "the search not at the box's margin", top + 3)
+        for y in range(top + 5, end - 3):    # the setting in hand has its mark two columns before the names
+            at = self.first(y, l + 1, r)
+            self.want(at == l + 4 or at == l + 2 and self.grid[y][at] == "›", "a setting's name not at its column", y)
+        self.want(not self.words(end - 3, l + 1, r).strip(), "no blank row over its keys", end - 3)
+        self.want("select" in self.words(end - 2, l + 2, r) and "Esc" in self.words(end - 1, l + 2, r) and self.first(end - 2, l + 1, r) == self.first(end - 1, l + 1, r) == l + 2, "its keys not on its last two rows, at its margin", end - 1)
+        # what is not under it stands as ever
+        left = SIDEBAR + 1 if top > 0 and self.grid[0][SIDEBAR] == "│" else 0
+        if top > 0: self.want(self.first(0, left) == left + MARGIN and self.grid[0][self.cols - MARGIN - 1] == "◨", "the tabs over the box not at their margins", 0)
+        if end < self.rows - 1: self.want(self.first(self.rows - 1, left) == left + MARGIN, "the status line under the box not at the margin", self.rows - 1)
+
+    def under(self, x: int, w: int) -> None:
+        """The thread under a sidebar that has no room beside it: its left is covered, its right end as ever."""
+        self.want(w - x < 50, "the sidebar over a thread that has its 50 columns beside it", 2)
+        self.want(self.words(2, w + 1).strip().startswith("agents"), "no agents beside it, that take the room", 2)
+        self.want(set(self.words(RULE, x, w)) <= {"─", "━"}, "the tab rule is broken", RULE)
+        self.want(self.grid[0][w - MARGIN - 1] == "◨", "no ◨ at the right end", 0)
+        self.want(not self.words(RULE + 1, x, w).strip(), "no blank row under the tab rule", RULE + 1)
+        last = self.rows - 1
+        for y in range(RULE + 1, last): self.want(not self.words(y, w - MARGIN, w).strip(), "something in the right margin", y)
+        self.want([y for y in range(self.rows) if "Send ↵" in self.words(y, x, w)] == [last - 3], "the message box not three rows over the last", last)
+        # the sidebar's keys have the whole last row
+        self.want(self.first(last) == 1 and "Esc close" in self.words(last), "the last row not the sidebar's keys, from its column 1", last)
+
     def right(self, x: int) -> None:
         """The right sidebar, its rule at x (or the whole screen, x = 0)."""
         self.want(set(self.words(RULE, x + 1)) <= {"─", "━"}, "the right sidebar's rule is broken", RULE)
@@ -138,21 +201,22 @@ class Shot:
 
 def check(shot: Shot) -> None:
     name, cols = shot.scene, shot.cols
+    if name == "tab-settings": return shot.settings()
+    if name.startswith("tab-rows"):
+        shot.want(bool(shot.bar), "no window bar of mallee's own", 0)
+        if name == "tab-rows-multi": shot.want(0 < shot.bar.find("×") < shot.bar.find("Terminal"), "the thread's window not in front, or the terminal's not after it", 0)
     left = SIDEBAR + 1 if all(shot.grid[y][SIDEBAR] == "│" for y in range(3, shot.rows - 3)) and "Machines" in shot.words(shot.rows - 2)[:SIDEBAR] else 0
     if left: shot.sidebar(SIDEBAR)
-    if name in ("sidebar-menu", "sidebar-options", "sidebar-worktree-pick"):
+    if name in ("sidebar-menu", "sidebar-options", "sidebar-worktree-pick", "sidebar-worktrees-options", "sidebar-focus-menu"):
         tops = [shot.words(y).index("╭") for y in range(shot.rows) if "╭" in shot.words(y)]
         shot.want(bool(left) and bool(tops) and min(tops) == left, "the menu not right beside the sidebar", 3)
+        if name in ("sidebar-options", "sidebar-worktrees-options", "sidebar-focus-menu"):
+            shot.menu(left, next(y for y in range(shot.rows) if shot.grid[y][left] == "╭"))
         return
     # focused on a narrow screen it lies over the thread, as wide as ever
-    if cols < 100 and name.startswith("sidebar") and name != "sidebar-inbox": return shot.want(bool(left), "no sidebar over the thread", 3)
+    if cols < 100 and name.startswith("sidebar"): return shot.want(bool(left), "no sidebar over the thread", 3)
     rules = [x for x in range(left + 20, cols) if all(shot.grid[y][x] == "│" for y in range(3, shot.rows - 3))]
-    if name == "sidebar-inbox":
-        shot.want(shot.first(0) == MARGIN and shot.first(3) == MARGIN and shot.first(shot.rows - 1) == MARGIN, "the inbox not at the margin", 3)
-        rows = [y for y in range(5, shot.rows) if shot.grid[y][2].startswith(LOGO)]
-        shot.want(bool(rows), "no agent in the inbox", 5)
-        for y in rows: shot.want(shot.words(y)[4] in STATES.strip() and shot.words(y)[5] == " " and shot.words(y)[6] != " ", "its state not beside its logo, its name not at 6", y)
-    elif name.startswith("right-") and cols < 100: shot.right(0)
+    if name.startswith("right-") and cols < 100: shot.right(0)
     elif name.startswith("right-"):
         shot.right(rules[-1]); shot.main(left, rules[-1]); shot.foot(left, rules[-1])
     elif name == "review" and cols < 96:
@@ -187,6 +251,8 @@ def check(shot: Shot) -> None:
     # a page has no message box; what it has in the thread's place starts one blank row under the rule
     elif name.startswith("page-"):
         last = shot.rows - 1
+        # the agents can stand beside a page too: it ends at their rule
+        if rules and shot.words(2, rules[-1] + 1).strip().startswith("agents"): cols = rules[-1]
         shot.want(shot.first(last, left, cols) == left + MARGIN and not shot.words(last - 1, left, cols).strip(), "the page's hint line not at the margin, one blank row over it", last)
         # a page that draws its own top line, or none (Page::top): it still says how to get back
         if name.startswith("page-own-"):
@@ -213,8 +279,11 @@ def check(shot: Shot) -> None:
             says = [y for y in range(shot.rows) if re.search(r"more lines? · .+ shows all|lines shown · ", shot.words(y, left, end))]
             shot.want(len(says) == 1, "a cut question doesn't say so once", last)
             if says: shot.want(all(re.search(rf"\b{n}  (Yes|No)", shot.words(says[0] + n, left, end)) for n in (1, 2, 3)), "its choices not right under that", says[0])
+    elif name.startswith("sidebar") and cols < 140 and rules: shot.under(left, rules[-1])
     elif not (name.startswith("sidebar") and cols >= 140): shot.main(left, cols); shot.foot(left, cols)
-    else: shot.main(left, rules[-1]); shot.foot(left, rules[-1])     # the agents beside the thread
+    else:       # the agents beside the thread, where it has some
+        end = rules[-1] if rules else cols
+        shot.main(left, end); shot.foot(left, end)
 
 
 def run(out: Path, size: tuple[int, int], scene: str) -> str:

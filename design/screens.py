@@ -632,8 +632,9 @@ def sidebar():
     s.row("Rotate staging keys")
     s.shot("sidebar-revealed")
     s.keys("Escape", "C-l")
-    s.wait("edge-cases · sydney", gone="PROJECTS")
-    s.shot("sidebar-inbox")
+    # the Inbox is a page: koala's sub that asks is what waits
+    s.wait("relay-docs", gone="Reading the question"); s.wait("Waiting on you")
+    s.shot("page-inbox-sub")
     # v4, set as the thread menu sets it: the selected thread pinned, the cart in a section, the old one
     # hidden until it replies. Then the thread menu with Add to section › open, and the list options.
     kept = HOME / "config/mallee"
