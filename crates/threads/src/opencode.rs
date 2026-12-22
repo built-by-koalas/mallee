@@ -168,6 +168,11 @@ fn shared() -> PathBuf {
     kept_file().with_file_name("opencode-1.json")
 }
 
+/// Whether `at` was a moment ago (ms); not when it is later than `now`, from before the clock went back.
+fn just(at: u64, now: u64) -> bool {
+    now.checked_sub(at).is_some_and(|age| age < EVERY.as_millis() as u64)
+}
+
 /// Every session opencode has, subagents' left out.
 fn sessions() -> Vec<Session> {
     let data = data();
@@ -182,7 +187,7 @@ fn sessions() -> Vec<Session> {
     }
     // the last whole answer stands in for one that fails, which is asked again soon but not at once
     let last = |asked: &Option<Asked>| asked.as_ref().filter(|a| a.of == of).map(|a| a.all.clone());
-    if now_ms().saturating_sub(FAILED.load(Relaxed)) < EVERY.as_millis() as u64 {
+    if just(FAILED.load(Relaxed), now_ms()) {
         return last(&asked).unwrap_or_default();
     }
     // one program asks at a time, and those that waited take its answer
@@ -466,6 +471,12 @@ mod tests {
         assert!(!Asked { at: now_ms() - AT_MOST.as_millis() as u64 - 1, ..old.clone() }.will_do(&here, &was), "past its limit");
         assert!(!Asked { at: now_ms() + 60_000, ..old.clone() }.will_do(&here, &was), "from a clock since gone back");
         assert!(!Asked { written: vec![], ..old }.will_do(&here, &[]), "asked while it was being written");
+    }
+
+    #[test]
+    fn a_failure_is_waited_on_a_moment_and_not_until_a_clock_catches_up() {
+        assert!(just(10_000, 10_000) && just(10_000, 12_999));
+        assert!(!just(10_000, 13_000) && !just(10_000, 9_999));
     }
 
     #[test]
