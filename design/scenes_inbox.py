@@ -93,3 +93,11 @@ def page_inbox_offline():
     s = inbox_open(("phone-app", "claude", INBOX_PLATFORM, {}))
     s.wait("Send “iOS”"); s.wait("mini offline", secs=90); s.shot("page-inbox-offline")
     return s
+
+@scene
+def page_inbox_typed():
+    """An answer of your own, begun and not sent."""
+    s = inbox_open(("phone-app", "claude", INBOX_PLATFORM, {}))
+    s.wait("Send “iOS”"); s.keys("4"); s.wait("Your own answer"); s.keys("lit:Android first, then iOS")
+    s.wait("Android first, then iOS"); s.shot("page-inbox-typed")
+    return s

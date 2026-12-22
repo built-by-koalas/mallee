@@ -7391,7 +7391,8 @@ fn run() -> Result<(), String> {
     let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::PushKeyboardEnhancementFlags(ratatui::crossterm::event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
     print!("\x1b[>4;1m");
     let result = ui(&mut app, &mut terminal);
-    app.leave_page();
+    // a page whose words could not be kept says so where it can still be read
+    if !app.leave_page() { app.session.said_at_end.push(app.session.note.clone()); }
     // it ended among keys just taken: what they wrote is kept too
     if result.is_err() {
         let _ = app.keep_answer();

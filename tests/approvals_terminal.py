@@ -271,7 +271,7 @@ def open_inbox(root: Path, settings: str = "") -> tuple[Terminal, Agent, Agent]:
     t = Terminal(home, cwd=repo, binary="/bin/sh", args=("-c", '"$0"; exit', BIN))
     t.expect(READY)
     t.keys("C-l")
-    t.expect("2 things wait on you")
+    t.expect("◆2")
     screen = t.expect("1  Yes")
     assert two_rows(screen), screen
     return t, *(agents if "echo web-1" in screen else agents[::-1])
@@ -299,27 +299,41 @@ def inbox(root: Path) -> None:
         t.expect("changed")
         assert (first.got(), other.got()) == (b"", b""), (first.got(), other.got())
 
-    digit, yes = (lambda: t.keys("1")), (lambda: click(t, "1  Yes"))
+    digit, sent = (lambda: t.keys("1", "Enter")), (lambda: click(t, "Send answer"))
     # another question in the row that is drawn; the first one in the same words
-    for n, way in ((1, digit), (2, digit), (3, yes)):
+    for n, way in ((1, digit), (2, digit), (3, sent)):
+        if way is sent:
+            click(t, "1  Yes")
+            t.expect("Send answer")
         with frozen(t):
             first.ask(f"echo {first.name}-{n}\nrm -rf ~")
             way()
         nothing()
         t.expect(f"echo {first.name}-{n}")
-        # to the first row, which it is on: clears what was said
+        # any key clears what was said
         t.keys("g")
         t.expect("1  Yes", absent="changed")
-    print("PASS  a digit or click for a question that changed, or was asked again in the same words, sends nothing")
+    print("PASS  a digit and Enter, or a click, for a question that changed, or was asked again in the same words, sends nothing")
 
-    # 77b76269 (src/main.rs) draws the row just moved to before reading the next key, so Down+1 answers the new row.
-    # The pair "click on the row + click on Yes" stays out: the rows move between the two clicks, so the second has no fixed target.
-    with frozen(t): t.keys("Down", "1")
+    # the keys right behind ⌃L are never for the question it left
+    with frozen(t): t.keys("C-l", "1", "Enter")
+    # it may draw the other before it reads the digit: then that one was answered, as it stood on the screen
+    sees(t, "⌃L never went on", lambda s: other.got() or f"echo {other.name}-1" in s)
+    time.sleep(1)
+    assert first.got() == b"", first.got()
+    if not other.got():
+        t.expect(f"echo {other.name}-1")
+        t.keys("1")
+        t.expect("Send answer")
+        t.keys("Enter")
     other.gets(b"1")
     assert first.got() == b"", first.got()
-    print("PASS  a digit pressed together with Down answers the row moved to, never the one left")
-    t.expect(f"echo {first.name}-3")
-    yes()
+    print("PASS  a digit pressed together with ⌃L never answers the question left")
+    # and nothing is chosen in the one that comes next
+    t.expect(f"echo {first.name}-3", absent="Send answer")
+    click(t, "1  Yes")
+    t.expect("Send answer")
+    sent()
     first.gets(b"1")
     t.expect("Nothing waits on you")
     assert (first.got(), other.got()) == (b"1", b"1"), (first.got(), other.got())
@@ -336,32 +350,34 @@ def confirm(root: Path) -> None:
     def chosen() -> None:
         # the digit itself clears what was said
         t.keys("1")
-        t.expect("F4 Confirm choice 1", absent="changed")
+        t.expect("F4 Send answer", absent="changed")
 
     # other words, then the same ones again: the new question is drawn, and the old choice confirmed
     for n in (2, 2):
         chosen()
         first.ask(f"echo {first.name}-{n}\nrm -rf ~")
-        t.expect(f"echo {first.name}-{n}", absent="Confirm choice")
-        t.keys("F4")
         nothing()
+        t.expect(f"echo {first.name}-{n}", absent="Send answer")
+        t.keys("F4")
+        t.expect("Choose an answer first")
+        assert (first.got(), other.got()) == (b"", b""), (first.got(), other.got())
     print("PASS  Confirm by key sends nothing once other words are asked, or the same ones again")
 
     chosen()
     with frozen(t):
         first.ask(f"echo {first.name}-3\nrm -rf ~")
-        click(t, "Confirm choice 1")
+        click(t, "Send answer")
     nothing()
-    t.expect(f"echo {first.name}-3", absent="Confirm choice")
+    t.expect(f"echo {first.name}-3", absent="Send answer")
     print("PASS  a click on Confirm sends nothing once the question changed")
 
     chosen()
     t.keys("F4")
     first.gets(b"1")
-    t.expect(f"echo {other.name}-1", absent="Confirm choice")
+    t.expect(f"echo {other.name}-1", absent="Send answer")
     t.keys("2")
-    t.expect("F4 Confirm choice 2")
-    click(t, "Confirm choice 2")
+    t.expect("F4 Send answer")
+    click(t, "Send answer")
     other.gets(b"2")
     t.expect("Nothing waits on you")
     assert (first.got(), other.got()) == (b"1", b"2"), (first.got(), other.got())

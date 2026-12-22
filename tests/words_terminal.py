@@ -299,7 +299,7 @@ def inbox(root: Path):
     # The Inbox's way to the one that asks leaves this tab as it was.
     g.t.keys("C-l")
     g.t.expect("Which suite")
-    g.t.keys("Enter")
+    g.t.keys("o")
     until(lambda: window() == first, "the first thread's tab")
     assert "words in another thread" in g.t.tmux("capture-pane", "-pt", f"=run1:{second}"), g.t.tmux("capture-pane", "-pt", f"=run1:{second}")
     # New thread is that one again, not an empty one.
@@ -638,15 +638,14 @@ def number(root: Path):
     # The same from the Inbox; a click is the choice.
     for typed in (True, False):
         g.t.keys("C-l")
-        g.t.expect("1–3 preview")
+        g.t.expect("something else…")
         before = len(answers(g))
-        if not typed: g.t.click("Integration")
-        else:
-            g.t.keys("2")
-            g.t.expect("Confirm choice 2")
-            time.sleep(.5)
-            assert len(answers(g)) == before
-            g.t.keys("Enter")
+        if typed: g.t.keys("2")
+        else: g.t.click("Integration")
+        g.t.expect("Send “Integration”")
+        time.sleep(.5)
+        assert len(answers(g)) == before
+        g.t.keys("Enter")
         until(lambda: answers(g)[before:] == ["Chosen 2"], "the answer from the Inbox")
         g.t.keys("Escape")
         g.t.expect("Message claude")
