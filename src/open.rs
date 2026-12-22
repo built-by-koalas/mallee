@@ -356,6 +356,11 @@ impl Home {
             if let Ok(lease) = lease(&pane) { attach(s, lease, pane, &t); }
             return Err(Refusal::Gone);
         }
+        // the agent it was listed with still runs, and nothing says which conversation it has: a second one must not start
+        if let Some(old) = o.t.pane.as_ref().filter(|_| o.t.row.live)
+            && mux::all_panes().iter().any(|p| p.id == old.id && p.pid == old.pid && p.alive != Some(false) && p.conversation().is_empty()) {
+            return Err("Its agent may still have this conversation open. Nothing was sent. Say it on its machine.".into());
+        }
         if !Path::new(&head.cwd).is_dir() { return Err("Its folder is gone, so it can't be resumed.".into()); }
         let key = o.t.row.thread.clone();
         o.starting = Some(words.clone());

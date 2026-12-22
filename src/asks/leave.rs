@@ -167,7 +167,13 @@ fn run<'a>(agent: &str, screen: &str, turns: impl Iterator<Item = &'a Turn>) -> 
 /// `run` of a pane's screen. agy's own transcript says which call it waits on; its turns do not (see waiting).
 pub(crate) fn on_pane<'a>(pane: &str, agent: &str, screen: &str, turns: impl Iterator<Item = &'a Turn>) -> Option<Run> {
     if agent != "agy" { return run(agent, screen, turns); }
-    run(agent, screen, agy_call(pane).iter().map(|(_, t)| t))
+    agy_run(screen, agy_call(pane).as_ref().map(|(_, t)| t))
+}
+
+/// agy's call names its folder: one read without it may run anywhere, so nobody was shown all of it.
+fn agy_run(screen: &str, call: Option<&Turn>) -> Option<Run> {
+    let run = run("agy", screen, call.into_iter())?;
+    Some(Run { whole: run.whole && run.folder.is_some(), ..run })
 }
 
 fn agy_call(pane: &str) -> Option<(String, Turn)> {
@@ -240,6 +246,8 @@ mod tests {
         let screen = "  Would you like to run the following command?\n\n  $ ls\n\n› 1. Yes, proceed (y)\n  2. No\n";
         let at = |folder: &str| Turn { folder: Some(folder.into()), ..call("ls", "") };
         assert_eq!(run("codex", screen, [at("/w/api")].iter()).unwrap().folder.as_deref(), Some("/w/api"));
+        let box_ = "────\nRequesting permission for:\nls\n\nRun this command?\n> 1. Yes, run command\n  2. No, cancel\n";
+        assert!(agy_run(box_, Some(&at("/w"))).unwrap().whole && !agy_run(box_, Some(&call("ls", ""))).unwrap().whole);
         // the same words for two folders: not known which
         assert!(!run("codex", screen, [at("/w/api"), at("/w")].iter()).unwrap().whole);
     }

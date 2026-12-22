@@ -218,7 +218,7 @@ def write(type, source, **more):
     global step
     step += 1
     with (logs / "transcript_full.jsonl").open("a") as out: print(json.dumps(dict(step_index=step, type=type, source=source, created_at="2026-12-21T10:00:00Z", **more)), file=out)
-def call(): write("PLANNER_RESPONSE", "MODEL", tool_calls=[dict(name="run_command", args=dict(CommandLine="rm -rf build"))])
+def call(): write("PLANNER_RESPONSE", "MODEL", tool_calls=[dict(name="run_command", args=dict(CommandLine="rm -rf build", Cwd=os.getcwd()))])
 def ran(): write("RUN_COMMAND", "MODEL", content="Created At: 2026-12-21T10:00:00Z")
 def asks(until):
     """Until a key, or that file is there."""
@@ -811,6 +811,11 @@ def hookless_part(home, repo, phone, lead):
     phone.home(lambda h: any(t["thread"] == "opencode:ses_new" + unsure[1:] and t["live"] for t in h["threads"]))
     time.sleep(3)
     assert mux(home, "display", "-pt", unsure, "#{@mallee_conv}") == "" and mux(home, "display", "-pt", sub, "#{@mallee_conv}") == "ses_new" + sub[1:]
+    # and nothing said to it from the phone starts a second agent on that conversation
+    panes = mux(home, "list-panes", "-aF", "#{pane_id}")
+    assert phone.ask("open", thread="opencode:ses_new" + unsure[1:]).get("result") is True, phone.events[-1]
+    assert "may still have" in phone.ask("say", thread="opencode:ses_new" + unsure[1:], text="And the plums").get("error", ""), phone.events[-1]
+    assert mux(home, "list-panes", "-aF", "#{pane_id}") == panes
     (home / "opencode-hidden").unlink()
     mux(home, "kill-pane", "-t", unsure)
     print("PASS  agy's box stays one question through its redraws, and the same command asked again is another; opencode's thread is found without a hook")
