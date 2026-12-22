@@ -766,19 +766,45 @@ const HELD: &str = r#"exec 3<&0; "$0" "$@" </dev/null 3<&- & run=$!
 { read -r _ <&3; kill -KILL 0; } >/dev/null 2>&1 &
 wait $run"#;
 
-/// A program and all it started, stopped when this is dropped.
-struct Held(std::process::Child);
+/// How many Chromes run at once in this process, whoever asks for a drawing: each is some twenty processes.
+pub const DRAWING: usize = 3;
+
+/// One of the DRAWING places, waited for, and given back when dropped.
+struct Place;
+
+static TAKEN: (std::sync::Mutex<usize>, std::sync::Condvar) = (std::sync::Mutex::new(0), std::sync::Condvar::new());
+
+impl Place {
+    fn wait() -> Self {
+        let taken = TAKEN.0.lock().unwrap_or_else(|e| e.into_inner());
+        *TAKEN.1.wait_while(taken, |n| *n >= DRAWING).unwrap_or_else(|e| e.into_inner()) += 1;
+        Place
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        *TAKEN.0.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        TAKEN.1.notify_one();
+    }
+}
+
+/// A program and all it started, stopped when this is dropped, and only then is its place another's.
+struct Held(std::process::Child, #[allow(dead_code, reason = "given back when dropped")] Place);
 
 impl Held {
     fn start(program: &Path, args: &[std::ffi::OsString], out: std::fs::File, log: std::fs::File) -> Result<Self, String> {
+        let place = Place::wait();
         std::os::unix::process::CommandExt::process_group(&mut std::process::Command::new("/bin/sh"), 0).args(["-c", HELD]).arg(program).args(args)
-            .stdin(std::process::Stdio::piped()).stdout(out).stderr(log).spawn().map(Self).map_err(|e| format!("{}: {e}", program.display()))
+            .stdin(std::process::Stdio::piped()).stdout(out).stderr(log).spawn().map(|c| Self(c, place)).map_err(|e| format!("{}: {e}", program.display()))
     }
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
         drop(self.0.stdin.take());
+        // ended here too: a machine out of processes may not have had one for the reader
+        if matches!(self.0.try_wait(), Ok(None)) { let _ = rustix::process::kill_process_group(rustix::process::Pid::from_child(&self.0), rustix::process::Signal::KILL); }
         let _ = self.0.wait();
     }
 }
@@ -1114,15 +1140,50 @@ mod tests {
         let file = |n: &str| std::fs::File::create(t.path().join(n)).unwrap();
         // one that never ends, with a helper of its own
         let args = ["-c", "sleep 300 & echo $! $$; wait"].map(Into::into);
-        let run = Held::start(Path::new("/bin/sh"), &args, file("out"), file("log")).unwrap();
         let said = || std::fs::read_to_string(t.path().join("out")).unwrap();
-        while !said().ends_with('\n') { std::thread::sleep(std::time::Duration::from_millis(10)); }
         let runs = |pid: &str| std::process::Command::new("kill").args(["-0", pid]).stderr(std::process::Stdio::null()).status().unwrap().success();
-        assert!(said().split_whitespace().all(runs));
-        drop(run);
-        let ended = || !said().split_whitespace().any(runs);
-        for _ in 0..200 { if ended() { break; } std::thread::sleep(std::time::Duration::from_millis(10)); }
-        assert!(ended(), "left running: {}", said());
+        // given up on, or left by a mallee that died: its end of the pipe closes, and nothing else is done
+        for died in [false, true] {
+            let mut run = Held::start(Path::new("/bin/sh"), &args, file("out"), file("log")).unwrap();
+            while !said().ends_with('\n') { std::thread::sleep(std::time::Duration::from_millis(10)); }
+            assert!(said().split_whitespace().all(runs));
+            let run = if died { drop(run.0.stdin.take()); Some(run) } else { drop(run); None };
+            let ended = || !said().split_whitespace().any(runs);
+            for _ in 0..200 { if ended() { break; } std::thread::sleep(std::time::Duration::from_millis(10)); }
+            assert!(ended(), "left running, died {died}: {}", said());
+            drop(run);
+        }
+    }
+
+    #[test]
+    fn no_more_than_three_chromes_run_at_once_however_many_ask() {
+        let t = tempfile::tempdir().unwrap();
+        let mark = t.path().display().to_string();
+        // the process groups that carry this test's mark
+        let groups = || {
+            let out = std::process::Command::new("ps").args(["-axo", "pgid=,args="]).output().unwrap();
+            let all = String::from_utf8_lossy(&out.stdout).into_owned();
+            all.lines().filter(|l| l.contains(&mark)).filter_map(|l| l.split_whitespace().next().map(str::to_owned)).collect::<std::collections::HashSet<_>>().len()
+        };
+        let most = std::thread::scope(|s| {
+            // each hangs, and is given up on
+            let asked: Vec<_> = (0..10).map(|n| s.spawn({
+                let (t, mark) = (&t, &mark);
+                move || {
+                    let file = |k: &str| std::fs::File::create(t.path().join(format!("{n}{k}"))).unwrap();
+                    let args = ["-c", "sleep 300; :", mark].map(Into::into);
+                    let run = Held::start(Path::new("/bin/sh"), &args, file("out"), file("log")).unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    drop(run);
+                }
+            })).collect();
+            let mut most = 0;
+            while !asked.iter().all(|a| a.is_finished()) { most = most.max(groups()); }
+            most
+        });
+        assert!((1..=DRAWING).contains(&most), "{most} at once");
+        for _ in 0..200 { if groups() == 0 { break; } std::thread::sleep(std::time::Duration::from_millis(10)); }
+        assert_eq!(groups(), 0, "left running");
     }
 
     #[test]
