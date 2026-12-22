@@ -7,8 +7,11 @@ use std::time::{Duration, Instant};
 
 /// Plays each step by its name: `$HOME/play/<step>` is run in the worktree, and what it prints is the reply.
 const AGENT: &str = r#"#!/usr/bin/env python3
-import datetime, json, os, re, subprocess, sys, termios, tty, uuid
+import datetime, json, os, re, subprocess, sys, termios, traceback, tty, uuid
 home, cwd = os.environ["HOME"], os.getcwd()
+def crashed(*e):
+    with open(os.path.join(home, "crash"), "a") as f: traceback.print_exception(*e, file=f)
+sys.excepthook = crashed
 folder = os.path.join(home, ".claude/projects", re.sub(r"[^A-Za-z0-9]", "-", cwd))
 os.makedirs(folder, exist_ok=True)
 ident = sys.argv[sys.argv.index("--session-id") + 1] if "--session-id" in sys.argv else str(uuid.uuid4())
@@ -41,6 +44,7 @@ def play(task):
                EVIDENCE=(re.search(r"Put evidence you make in (\S+)\.\n", task) or [None, ""])[1])
     done = subprocess.run(["sh", os.path.join(home, "play", step)], capture_output=True, text=True, env=env)
     if late: keep("user", task)
+    keep("assistant", [{"type": "text", "text": "Looking around first."}])
     keep("assistant", [{"type": "text", "text": done.stdout or done.stderr}])
     state("idle")
     print("\n? for shortcuts\n❯ ", end="", flush=True)
@@ -143,6 +147,13 @@ impl Lab {
         run["id"].as_str().unwrap().into()
     }
 
+    /// Every terminal, how it ended, and its last lines: what a run that got nowhere leaves to go by.
+    fn terminals(&self) -> String {
+        let tmux = |args: &[&str]| String::from_utf8_lossy(&Command::new("tmux").arg("-S").arg(self.dir.join("mux")).args(args).output().unwrap().stdout).into_owned();
+        let all = tmux(&["list-panes", "-a", "-F", "#{pane_id} #{session_name} dead=#{pane_dead} exit=#{pane_dead_status} signal=#{pane_dead_signal}"]);
+        all.lines().map(|l| format!("{l}\n{}\n", tmux(&["capture-pane", "-pt", l.split(' ').next().unwrap()]).trim())).collect()
+    }
+
     fn show(&self, id: &str) -> Value { self.json(&["factory", "show", id]) }
 
     fn until(&self, id: &str, what: &str, is: impl Fn(&Value) -> bool) -> Value {
@@ -150,7 +161,7 @@ impl Lab {
         loop {
             let run = self.show(id);
             if is(&run) { return run; }
-            assert!(began.elapsed() < Duration::from_secs(90), "no {what}: {run:#}");
+            assert!(began.elapsed() < Duration::from_secs(90), "no {what}: {run:#}\n{}\n{}", std::fs::read_to_string(self.dir.join("crash")).unwrap_or_default(), self.terminals());
             std::thread::sleep(Duration::from_millis(150));
         }
     }
@@ -241,6 +252,19 @@ fn a_failed_setup_starts_no_sub() {
     assert!(Path::new(run["worktree"].as_str().unwrap()).exists(), "its worktree is kept");
 }
 
+/// tmux 3.7b's server crashes when an attached control client is lost, and every terminal goes with it.
+#[test]
+fn a_short_command_detaches_from_tmux_before_it_ends() {
+    let lab = Lab::new("");
+    let real = String::from_utf8(Command::new("sh").args(["-c", "command -v tmux"]).output().unwrap().stdout).unwrap();
+    script(&lab.dir.join("bin/tmux"), &format!("#!/bin/sh\ncase \"$*\" in *'-C attach'*) tee \"{}/control-$PPID\" | {real} \"$@\";; *) exec {real} \"$@\";; esac\n", lab.dir.display()).replace(&real, real.trim()));
+    let start = lab.command(&["sub", "start", "claude", "--new", "You do one step, Reproduce, by hand"]).spawn().unwrap();
+    let told = lab.dir.join(format!("control-{}", start.id()));
+    assert!(start.wait_with_output().unwrap().status.success());
+    let told = std::fs::read_to_string(told).expect("it asked through a control client");
+    assert_eq!(told.lines().last(), Some("detach-client"), "{told}");
+}
+
 #[test]
 fn a_fix_ends_in_a_local_change_and_stale_answers_are_refused() {
     let lab = Lab::new("");
@@ -251,6 +275,10 @@ fn a_fix_ends_in_a_local_change_and_stale_answers_are_refused() {
     assert_eq!(first["ask"]["bound"], serde_json::json!(["Plan v1"]));
     assert!(step(&first, "gather")["skipped"].is_string());
     let note = last(&first, "plan")["evidence"][0]["slug"].as_str().unwrap().to_owned();
+    let written = lab.command(&["notes", "read", &note]).output().unwrap();
+    let written = String::from_utf8_lossy(&written.stdout);
+    assert!(written.contains("Change value to right.") && !written.contains("Looking around first."), "the plan, not the way there: {written}");
+    assert!(lab.told("plan").contains("runs regression, `sh test.sh`"), "a plan names the test that is run");
     let said = std::process::Command::new("sh").args(["-c", "printf 'Change value to right, and nothing else.' | \"$0\" notes write \"$1\"", env!("CARGO_BIN_EXE_mallee"), &note])
         .current_dir(&lab.repo).env("HOME", &lab.dir).env("XDG_CONFIG_HOME", lab.dir.join("config")).env("XDG_DATA_HOME", lab.dir.join("data")).output().unwrap();
     assert!(said.status.success(), "{said:?}");
@@ -269,6 +297,7 @@ fn a_fix_ends_in_a_local_change_and_stale_answers_are_refused() {
     assert!(modes.contains("reproduce manual\n") && modes.contains("fix acceptEdits\n"), "{modes}");
     assert!(modes.lines().all(|l| ["manual", "acceptEdits", "plan"].contains(&l.split_once(' ').unwrap().1)), "{modes}");
     assert!(lab.told("fix").contains("and nothing else."), "the approved words, not the first ones");
+    assert!(lab.told("fix").contains(&format!("of the note {note} as it is. Do not write to it")), "a builder that keeps notes current would undo the approval");
     assert!(lab.told("fix").contains("runs regression, `sh test.sh`") && lab.told("fix").contains("runs suite, `sh suite.sh`"), "it knows which test it is asked for");
     let tests = last(&run, "test")["evidence"].as_array().unwrap();
     let shown: Vec<_> = tests.iter().map(|e| (e["name"].as_str().unwrap(), e["exit"].as_i64().unwrap(), e["expected"].as_bool().unwrap())).collect();
@@ -533,7 +562,8 @@ fn an_agent_that_ends_with_nothing_said_is_noticed_in_its_grace_time() {
     let began = Instant::now();
     let run = lab.asked(&id, "reproduce", "paused");
     assert!(began.elapsed() < Duration::from_secs(32), "{:?}", began.elapsed());
-    assert!(run["ask"]["question"].as_str().unwrap().contains("without saying"));
+    let question = run["ask"]["question"].as_str().unwrap();
+    assert!(question.contains("without saying whether it is done. It ended with: Looking around first."), "its last words can say why: {question}");
 }
 
 #[test]

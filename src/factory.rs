@@ -13,7 +13,7 @@ mod file;
 mod guard;
 mod proof;
 mod run;
-pub use carry::carry;
+pub use carry::{carry, shown_line};
 pub use file::{Edited, edit, parse, save, to_text};
 pub use run::*;
 
