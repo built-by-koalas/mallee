@@ -23,7 +23,7 @@ pub struct Call { id: String, pub name: String, pub input: Value }
 // ponytail: over 64 MiB nobody is told; reading on from where the last look ended would do it
 pub fn open_calls(session: &str) -> Option<Vec<Call>> {
     use std::{collections::HashMap, sync::Mutex, time::SystemTime};
-    type Read = HashMap<PathBuf, (u64, SystemTime, Vec<Call>)>;
+    type Read = HashMap<PathBuf, (u64, SystemTime, Option<Vec<Call>>)>;
     static READ: Mutex<Option<Read>> = Mutex::new(None);
     if session.is_empty() { return None; }
     let name = format!("{session}.jsonl");
@@ -43,29 +43,26 @@ pub fn open_calls(session: &str) -> Option<Vec<Call>> {
         }
     }
     let mut known = READ.lock().unwrap_or_else(|e| e.into_inner());
-    let was = known.take().unwrap_or_default();
-    let (mut now, mut all, mut size) = (Read::new(), vec![], 0);
+    // (what was read stays known, also where the answer is None: a box can stand for long, and each look asks)
+    let known = known.get_or_insert_default();
+    known.retain(|file, _| files.contains(file));
+    let (mut all, mut size) = (vec![], 0);
     for file in files {
         let meta = file.metadata().ok()?;
         let (len, at) = (meta.len(), meta.modified().ok()?);
         size += len;
         if size > 64 << 20 { return None; }
-        let calls = match was.get(&file) {
-            Some((l, t, calls)) if (*l, *t) == (len, at) => calls.clone(),
-            _ => {
-                let mut said = std::fs::read(&file).ok()?;
-                // (its last line is just being written)
-                if said.last().is_some_and(|b| *b != b'\n') {
-                    std::thread::sleep(std::time::Duration::from_millis(50));
-                    said = std::fs::read(&file).ok()?;
-                }
-                unanswered(&said)?
+        if known.get(&file).is_none_or(|(l, t, _)| (*l, *t) != (len, at)) {
+            let mut said = std::fs::read(&file).ok()?;
+            // (its last line is just being written)
+            if said.last().is_some_and(|b| *b != b'\n') {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                said = std::fs::read(&file).ok()?;
             }
-        };
-        all.extend(calls.iter().cloned());
-        now.insert(file, (len, at, calls));
+            known.insert(file.clone(), (len, at, unanswered(&said)));
+        }
+        all.extend(known[&file].2.as_ref()?.iter().cloned());
     }
-    *known = Some(now);
     Some(all)
 }
 
