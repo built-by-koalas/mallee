@@ -2621,6 +2621,12 @@ impl Session {
         self.plan_next |= std::mem::take(&mut self.plan_asked);
     }
 
+    /// Words wait for an agent that isn't up yet, and nothing of them was typed: Esc takes them back (`withdraw_prompt`),
+    /// for there is no turn to stop. Not while it asks something: Esc is that question's then.
+    pub fn holds_words(&self) -> bool {
+        self.state.asks.is_none() && !self.state.sign_in && (self.first.is_some() || self.starting.as_ref().is_some_and(|st| st.words.is_some()))
+    }
+
     /// During startup no terminal key can retract the words held for first delivery.
     pub fn withdraw_prompt(&mut self) -> bool {
         let Some(words) = self.starting.as_mut().and_then(|st| st.words.take()).or_else(|| self.first.take()) else { return false; };
@@ -3513,6 +3519,19 @@ pub fn model_name(m: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn words_held_for_an_agent_that_starts_are_there_to_take_back_until_they_go() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = super::Session::new("/x".into(), "claude".into(), Default::default(), tx, rx);
+        assert!(!s.holds_words());
+        s.first = Some("one".into());
+        assert!(s.holds_words());
+        s.state.sign_in = true;
+        assert!(!s.holds_words(), "Esc is what it asks there");
+        s.state.sign_in = false;
+        assert!(s.withdraw_prompt() && !s.holds_words());
+    }
+
     #[test]
     fn a_request_is_told_once_it_stood_still_and_a_redraw_begins_again() {
         let (tx, rx) = std::sync::mpsc::channel();
