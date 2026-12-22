@@ -117,7 +117,7 @@ fn keyboard_to_private_agent() {
     }
     for (k, v) in [("agent", "opencode"), ("started", "1"), ("session", "folded")] { mux::tag(id.trim(), k, v); }
     let folded = mux::all_panes().into_iter().find(|p| p.id == id.trim()).unwrap();
-    let head = session::head(Conversation { id: "folded".into(), agent: "opencode".into(), ..thread.head.conv.clone() }, &[folded.clone()]);
+    let head = session::head(Conversation { id: "folded".into(), agent: "opencode", ..thread.head.conv.clone() }, std::slice::from_ref(&folded));
     delivery::deliver(&head, &mut Some(Arc::new(folded)), &mut None, Action::Say("Which?\n\nThe red\nor the blue".into()), &Default::default()).unwrap();
     expect("folded", b"\"Which?\\n\\nThe red\\nor the blue\"\n");
     mux::close(id.trim());
@@ -1254,14 +1254,14 @@ fn a_question_under_the_palette_or_the_inbox_is_not_read() {
     let doc = shell.read_with(cx, |s, _| s.document.clone().unwrap());
     let read = |cx: &mut VisualTestContext| doc.read_with(cx, |v, cx| v.compose.stage.sight.read(cx).is_ok());
     for (n, toggle) in [crate::Shell::toggle_palette, crate::Shell::toggle_inbox].into_iter().enumerate() {
-        shell.update_in(cx, |s, window, cx| toggle(s, window, cx));
+        shell.update_in(cx, toggle);
         let asks = mallee::types::Asks { text: format!("$ ls {n}"), options: vec!["Yes".into(), "No".into()], prompt: Some(n.to_string()), ..Default::default() };
         let open = Open { pane: Arc::default(), question: mallee::sub::Question { asks, request: None, custom: false } };
         doc.update(cx, |v, cx| v.refresh_live(Live { state: State::Waiting, open: Some(open) }, cx));
         seen(cx);
         seen(cx);
         assert!(cx.debug_bounds("answer-1").is_some() && !read(cx), "{n}: drawn, and covered");
-        shell.update_in(cx, |s, window, cx| toggle(s, window, cx));
+        shell.update_in(cx, toggle);
         cx.run_until_parked();
         assert!(!read(cx), "{n}: just uncovered");
         seen(cx);

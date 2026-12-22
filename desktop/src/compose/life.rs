@@ -220,7 +220,7 @@ fn an_opencode_is_in_the_thread_its_window_says_and_in_no_other() {
     let mut again = None;
     let refused = |r: Result<bool, String>| assert!(r.unwrap_err().contains("doesn't say which conversation"));
     refused(say(&mut again));
-    assert_eq!(running(), [pane.clone()]);
+    assert_eq!(running(), std::slice::from_ref(&pane));
 
     // Once it says another, the thread is taken up again in a window of its own. One that never says what it shows is
     // not kept for the next message, which starts no third.
