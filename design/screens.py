@@ -220,7 +220,7 @@ class Screen:
             tmux("respawn-pane", "-k", "-t", self.name, "-c", str(cwd), *run)
 
     def text(self):
-        return tmux("capture-pane", "-pt", self.name)
+        return tmux("capture-pane", "-pt", self.name).replace("\u00a0", " ")   # the clear cell after a sign
 
     def wait(self, words, gone=None, secs=20):
         end = time.monotonic() + secs

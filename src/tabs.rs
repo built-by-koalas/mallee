@@ -185,7 +185,7 @@ impl Label {
         let last = self.prefix.len().saturating_sub(1);
         self.prefix.iter().enumerate().flat_map(|(i, mark)| {
             let beside = i < last && mark.width() == 2;
-            [Some(mark.clone()), (!beside).then(|| Span::raw(" "))].into_iter().flatten()
+            [Some(mark.clone()), (!beside).then(|| Span::raw(view::CLEAR))].into_iter().flatten()
         }).collect()
     }
 
@@ -921,16 +921,16 @@ mod tests {
         }
         tabs.ports.insert("web".into(), 5173);
         let words = |tab| tabs.label(&tab, "Make saving atomic", "codex", None).line(80, true).to_string();
-        assert_eq!(words(Tab::Thread), format!("{} Make saving atomic · codex", view::agent_mark("codex").content));
-        assert_eq!(words(Tab::Diff { path: "src/store.rs".into(), slug: "worktree".into() }), "± store.rs · diff");
-        assert_eq!(words(Tab::File("src/store.rs".into())), "≡ store.rs");
-        assert_eq!(words(Tab::Terminal(1)), "$ shell");
-        assert_eq!(words(Tab::Terminal(2)), "$ shell 2");
-        assert_eq!(words(Tab::Job("save".into())), "● save");
-        assert_eq!(words(Tab::Job("web".into())), "● web :5173");
-        assert_eq!(words(Tab::Note { title: "Atomic saves".into(), slug: "plan/save".into(), mine: false }), "▤ Atomic saves");
-        assert_eq!(words(Tab::Design("phone".into())), "⧉ phone");
-        assert_eq!(words(Tab::Preview("http://localhost:5173/".into())), "↗ localhost:5173");
+        assert_eq!(words(Tab::Thread), format!("{}\u{a0}Make saving atomic · codex", view::agent_mark("codex").content));
+        assert_eq!(words(Tab::Diff { path: "src/store.rs".into(), slug: "worktree".into() }), "±\u{a0}store.rs · diff");
+        assert_eq!(words(Tab::File("src/store.rs".into())), "≡\u{a0}store.rs");
+        assert_eq!(words(Tab::Terminal(1)), "$\u{a0}shell");
+        assert_eq!(words(Tab::Terminal(2)), "$\u{a0}shell 2");
+        assert_eq!(words(Tab::Job("save".into())), "●\u{a0}save");
+        assert_eq!(words(Tab::Job("web".into())), "●\u{a0}web :5173");
+        assert_eq!(words(Tab::Note { title: "Atomic saves".into(), slug: "plan/save".into(), mine: false }), "▤\u{a0}Atomic saves");
+        assert_eq!(words(Tab::Design("phone".into())), "⧉\u{a0}phone");
+        assert_eq!(words(Tab::Preview("http://localhost:5173/".into())), "↗\u{a0}localhost:5173");
     }
 
     #[test]
@@ -940,6 +940,6 @@ mod tests {
         assert_eq!((label.width(false), label.width(true)), (6 + GAP, 8 + GAP));
         let line = label.line(6, true);
         assert_eq!(line.width(), 6);
-        assert!(line.to_string().ends_with("◆ 界"));
+        assert!(line.to_string().ends_with("◆\u{a0}界"));
     }
 }

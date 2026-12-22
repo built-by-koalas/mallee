@@ -1056,8 +1056,7 @@ impl Row {
         match self.item {
             Item::Koala => {
                 at(grid::ICON, Span::styled("♣", home_key()));
-                // Ghostty stretches this sign over a plain space after it, up to the name; not over a no-break one
-                at(grid::ICON + 1, Span::raw("\u{a0}"));
+                at(grid::ICON + 1, Span::raw(view::CLEAR));
             }
             Item::Search => at(grid::ICON, Span::styled("⌕", dim)),
             Item::Inbox => at(grid::ICON, Span::styled("⌸", dim)),
