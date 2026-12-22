@@ -233,6 +233,8 @@ pub(crate) struct Phone {
     /// `places` not answered yet, each until when it waits
     pub places: Vec<(Value, Instant)>,
     pub work: crate::start::Work,
+    /// the threads begun from here: in the list soon, if they aren't yet
+    begun: Vec<String>,
 }
 
 impl Phone {
@@ -582,6 +584,11 @@ impl Home {
                 return;
             }
             News::Began(id, thread, unsaid) => {
+                if let Ok(thread) = thread {
+                    self.phone.begun.push(thread.clone());
+                    // its folder can be new too
+                    crate::attention::look_again();
+                }
                 self.phone.out.push(match thread {
                     Ok(thread) => json!({"id": id, "result": {"thread": thread}}),
                     Err(e) => e.clone().reply(id.clone()),
@@ -655,8 +662,9 @@ impl Home {
         // one just started may have had its name before the list first held it
         let named = || self.threads.iter().find(|t| t.pane.as_ref().is_some_and(|p| crate::home::unnamed(p) == w.thread));
         let Some(t) = self.threads.iter().find(|t| t.row.is(&w.thread)).or_else(named).cloned() else {
-            // one just begun may be in the next reading
-            return (late || (self.read && self.reads >= w.reads + 2)).then_some(Err(Refusal::Gone));
+            // one just begun may be in the next reading, and one begun from here is waited for
+            let begun = self.phone.begun.contains(&w.thread);
+            return (late || (!begun && self.read && self.reads >= w.reads + 2)).then_some(Err(Refusal::Gone));
         };
         let opened = self.open_here(s, &t, &w.thread);
         if opened.is_ok() {
@@ -865,6 +873,12 @@ mod tests {
         assert_eq!(ask(&mut home, &mut s, 5, "open", json!({"thread": "claude:nobody"})), Vec::<Value>::new());
         home.reads += 2;
         assert_eq!(home.tick(&mut s).0[0]["code"], "gone");
+        // one begun from here is waited for, however often the list was read
+        home.phone.begun.push("claude:begun".into());
+        assert_eq!(ask(&mut home, &mut s, 5, "open", json!({"thread": "claude:begun"})), Vec::<Value>::new());
+        home.reads += 2;
+        assert_eq!(home.tick(&mut s).0, Vec::<Value>::new());
+        home.phone.waiting = None;
         assert_eq!(crate::serve::state(&s)["thread"], "claude:a");
         ask(&mut home, &mut s, 6, "home", json!({}));
         assert!(crate::serve::state(&s).get("thread").is_none());
