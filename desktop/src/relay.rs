@@ -489,7 +489,7 @@ impl Shell {
             cx.notify();
         })
         .detach();
-        cx.subscribe(&page, |shell, page, team::Hand(seq), cx| shell.hand_over(page, *seq, cx)).detach();
+        cx.subscribe(&page, |shell, page, team::Hand(seq), cx| shell.quote_post(page, *seq, cx)).detach();
         if let Some(relay) = &self.relay {
             relay.update(cx, |r, _| r.open = Some(page.downgrade()));
         }
@@ -497,7 +497,7 @@ impl Shell {
     }
 
     /// Quotes a post into the draft of the thread that was open, as another person's words. The person sends it.
-    fn hand_over(&mut self, page: Entity<Team>, seq: i64, cx: &mut Context<Self>) {
+    fn quote_post(&mut self, page: Entity<Team>, seq: i64, cx: &mut Context<Self>) {
         let Some(target) = self.thread().filter(|_| self.document.is_some()) else {
             return page.update(cx, |v, cx| v.say("Open the agent's thread first, then quote the post from here.".into(), cx));
         };
