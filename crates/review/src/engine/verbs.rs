@@ -118,7 +118,7 @@ impl Review {
 
     /// One file as rows (context, add, del with their numbers), each with the findings on it and its stop.
     pub fn file_rows(&self, repo: &Repo, path: &str) -> Result<Value> {
-        let mut args = vec!["--literal-pathspecs", "-c", "core.quotePath=true", "diff", "--no-color", "--no-renames", "-U1000000", "--src-prefix=a/", "--dst-prefix=b/", &self.base];
+        let mut args = vec!["--literal-pathspecs", "-c", "core.quotePath=true", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "-U1000000", "--src-prefix=a/", "--dst-prefix=b/", &self.base];
         if !self.head.is_empty() {
             args.push(&self.head);
         }

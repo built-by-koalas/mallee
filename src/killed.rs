@@ -965,7 +965,7 @@ esac
         // (what this begins is for a terminal that isn't there: the words are said by hand below)
         rests(&mut app, "t1");
         assert!(app.queued[0].telling == Telling::Now);
-        let said = mux::say_in("t1", "claude", "t1", "one");
+        let said = mux::say_in("t1", "claude", "t1", "one", false);
         assert!(said.as_ref().is_err_and(|e| e.contains("server lost")), "{said:?}");
         app.told(app.queued[0].id, "side".into(), said);
         assert_eq!(for_side(&app), [("one", false)], "{}", app.session.note);
@@ -1340,8 +1340,8 @@ fn words_are_for_the_conversation_there_when_they_were_written() {
 
         // and where they are typed: here, and asked by another machine
         let refused = |said: Result<(), String>| said.is_err_and(|e| e.contains(mux::ANOTHER));
-        let here = refused(mux::say_in(&pane, "codex", "t1", "WORDS"));
-        let its_own = refused(mux::say_in(&pane, "codex", "t2", "WORDS"));
+        let here = refused(mux::say_in(&pane, "codex", "t1", "WORDS", false));
+        let its_own = refused(mux::say_in(&pane, "codex", "t2", "WORDS", false));
         let ask = |to: &str| {
             let words = ["inbox-tell", &tree.path, &tree.name, &pane, "codex", "OTHERS", to].map(String::from);
             refused(super::alone::run(&words).map(|_| ()))
@@ -1350,7 +1350,7 @@ fn words_are_for_the_conversation_there_when_they_were_written() {
         // nor before a sub's first task, kept for it still
         let waits = |label: &str| {
             mux::tag(&pane, "pending", label);
-            mux::say_in(&pane, "codex", "t2", "EARLY").is_err_and(|e| e.contains("first task yet") && !mallee::sub::maybe_sent(&e))
+            mux::say_in(&pane, "codex", "t2", "EARLY", false).is_err_and(|e| e.contains("first task yet") && !mallee::sub::maybe_sent(&e))
         };
         let early = (waits("its task"), mux::capture(&pane).contains("EARLY"), waits(""));
         let screen = mux::capture(&pane);

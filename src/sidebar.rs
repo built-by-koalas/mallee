@@ -852,6 +852,21 @@ impl App {
             .map(|p| (p.clone(), self.session.tabs.iter().find(|t| t.pane == p.id).cloned())).collect()
     }
 
+    /// The thread in front rests, and its agent was started again elsewhere, as by a message in the browser: followed, unless
+    /// you began something here.
+    fn follow_woken(&mut self) {
+        let s = &self.session;
+        if !s.disconnected() || s.starting.is_some() || s.hand_next.is_some() || s.pending.is_some() || !s.queue.is_empty() { return; }
+        let Some(c) = s.conv.clone() else { return };
+        let was = s.in_hand();
+        let woken = |p: &&mux::Pane| p.id != was && p.machine.is_empty() && p.parent.is_empty() && p.alive != Some(false)
+            && mallee::session::matches_conversation(p, &c);
+        let [p] = self.sidebar.panes.iter().filter(woken).collect::<Vec<_>>()[..] else { return };
+        if mux::starting(&p.id) || mux::held_elsewhere(&p.id) { return; }
+        let head = mallee::session::head(c, std::slice::from_ref(p));
+        self.session.take_up(head, false);
+    }
+
     /// Neither the multiplexer nor another project's transcript index should block the keys.
     pub(super) fn refresh_sidebar(&mut self) {
         let open = self.left_at.is_some() || self.dash || self.on_inbox() || view::left_open(self, self.cols);
@@ -865,6 +880,7 @@ impl App {
             if panes != state.panes {
                 state.panes = panes;
                 self.places_read();
+                self.follow_woken();
                 self.session.dirty = true;
             }
             if !old { self.take_focus(focus); }

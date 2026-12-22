@@ -285,6 +285,12 @@ impl Home {
         Some(match method {
             // (`local`: another machine's host asks, and reaches the rest itself)
             "watch" => { self.watch(p["local"] == true, p["changes"] == true, &s.tx); Ok(json!(true)) }
+            // for `mallee web`: an agent was installed since, or is gone
+            "look" => {
+                let tx = s.tx.clone();
+                std::thread::spawn(move || crate::agents::discover(|list| { let _ = tx.send(Msg::Agents(list)); }));
+                Ok(json!(true))
+            }
             "read" => match self.mark_read(thread.unwrap_or("")) {
                 None => Err(Refusal::Gone),
                 Some(done) => done.map(|()| json!(true)).map_err(Refusal::from),
@@ -344,14 +350,14 @@ impl Home {
             self.phone.work.go(move || { let _ = tx.send(Msg::Home(News::Reviewed(id, crate::phone_review::read(&folder)))); });
             return None;
         }
-        if o.starting.is_some() { return Some(Err("Its agent is starting. Nothing was sent.".into())); }
+        if o.starting.is_some() { return Some(Err(Refusal::Busy("Its agent is starting. Nothing was sent.".into()))); }
         if method.starts_with("plan-") { return Some(self.reply_plan(s, method, p)); }
         if method == "fix" {
             let through = s.live.keys().next_back().copied().unwrap_or(0);
             return Some(crate::phone_review::fix(o.folder(), p).and_then(|words| {
                 if s.home() { return self.resume(s, words, None); }
-                s.target().check_input()?;
-                s.phone_prompt(&words, p["steer"] == true)?;
+                s.target().check_phone()?;
+                s.phone_prompt(&words, p["steer"] == true, false)?;
                 Ok(json!({"through": through}))
             }));
         }
@@ -388,7 +394,7 @@ impl Home {
         let head = head(&o.t);
         if head.id.is_empty() || head.conv.file.as_os_str().is_empty() { return Err("There is no conversation to resume.".into()); }
         // held until its agent says it has the conversation: a phone that lost this connection asks on another
-        let held = held(&crate::config_file("phone-resumes"), &format!("{}:{}", head.agent, head.id))?;
+        let held = held(&crate::config_file("phone-resumes"), &format!("{}:{}", head.agent, head.id)).map_err(Refusal::Busy)?;
         // taken up since, on the desktop or by an earlier say: shown as it is now, and nothing sent
         if let Some(pane) = mux::all_panes().into_iter().find(|p| p.agent == head.agent && p.conversation() == head.id && p.alive != Some(false)) {
             let t = o.t.clone();

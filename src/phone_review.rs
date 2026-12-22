@@ -17,6 +17,19 @@ const WIDE: usize = 400;
 /// A changed file: its lines, all of them, or None when there were too many files or bytes to read.
 struct File { path: String, added: u64, removed: u64, rows: Option<Vec<Row>> }
 
+/// Whether this file is in the checkout itself: a link can lead anywhere, and a review's path can name anything.
+// ponytail: a link that leads out shows no lines, not even where it leads
+fn within(checkout: &Path, path: &str) -> bool {
+    use std::path::Component;
+    if !Path::new(path).components().all(|c| matches!(c, Component::Normal(_))) { return false; }
+    match (checkout.canonicalize(), checkout.join(path).canonicalize()) {
+        (Ok(root), Ok(file)) => file.starts_with(root),
+        // one that was deleted has its lines in git alone
+        (_, Err(e)) => e.kind() == std::io::ErrorKind::NotFound,
+        _ => false,
+    }
+}
+
 /// Whether a review is kept of this checkout.
 pub(crate) fn kept(folder: &str) -> bool {
     Reviews::at(folder).checkout_state().is_ok_and(|s| s.is_some())
@@ -28,7 +41,7 @@ pub(crate) fn read(folder: &str) -> Result<Value, String> {
     let count = |rows: &[Row], kind: &str| rows.iter().filter(|r| r.kind == kind).count() as u64;
     let load = |i: usize, path: String, (added, removed): (u64, u64), at: &Path, rows: &dyn Fn(&str) -> Result<Vec<Row>, String>| {
         // one file that cannot be read leaves the others: `cut` says rows are missing
-        let read = if i >= FILES || alone::too_large(&at.join(&path)).is_some() { None } else { rows(&path).ok() };
+        let read = if i >= FILES || !within(at, &path) || alone::too_large(&at.join(&path)).is_some() { None } else { rows(&path).ok() };
         match read {
             Some(rows) => File { added: count(&rows, "add"), removed: count(&rows, "del"), path, rows: Some(rows) },
             None => File { path, added, removed, rows: None },
@@ -72,7 +85,7 @@ fn told(files: &[File], path: &[Stop], threads: &[Thread]) -> Value {
     };
     let mut stops: Vec<Value> = Vec::new();
     let general: Vec<Value> = threads.iter().filter(|t| t.file.is_empty()).map(finding).collect();
-    if !general.is_empty() { stops.push(json!({"title": "The whole change", "why": "", "file": "", "added": 0, "removed": 0, "rows": [], "findings": general})); }
+    if !general.is_empty() { stops.push(json!({"title": "The whole change", "why": "", "file": "", "added": 0, "removed": 0, "rows": [], "cut": false, "findings": general})); }
     let none = Stop::default();
     let mut order: Vec<(&File, usize, &Stop)> = path.iter().enumerate().filter_map(|(n, s)| Some((files.iter().find(|f| f.path == s.file)?, n, s))).collect();
     order.extend(files.iter().filter(|f| !path.iter().any(|s| s.file == f.path)).map(|f| (f, usize::MAX, &none)));
@@ -99,8 +112,9 @@ fn told(files: &[File], path: &[Stop], threads: &[Thread]) -> Value {
         let quiet = part.iter().all(|r| r.kind == "context" && r.threads.is_empty());
         let near = found.first().map_or_else(|| at(stop.line, &stop.side), |t| place(t)).saturating_sub(from);
         let mut rows = Vec::new();
+        let mut short = f.rows.is_none();
         let mut row = |r: &Row| {
-            if rows.len() >= STOP_ROWS || left == 0 { cut = true; return; }
+            if rows.len() >= STOP_ROWS || left == 0 { short = true; return; }
             left -= 1;
             let mut text: String = r.text.chars().take(WIDE).collect();
             if text.len() < r.text.len() { text.push('…'); }
@@ -121,11 +135,11 @@ fn told(files: &[File], path: &[Stop], threads: &[Thread]) -> Value {
                 }
             }
         }
-        cut |= f.rows.is_none();
+        cut |= short;
         let count = |kind: &str| part.iter().filter(|r| r.kind == kind).count() as u64;
         let (added, removed) = if f.rows.is_some() { (count("add"), count("del")) } else if mine == 0 { (f.added, f.removed) } else { (0, 0) };
         stops.push(json!({"title": if stop.part.is_empty() { name(&f.path) } else { stop.part.clone() }, "why": stop.why, "file": f.path,
-            "added": added, "removed": removed, "rows": rows, "findings": found.into_iter().map(finding).collect::<Vec<_>>()}));
+            "added": added, "removed": removed, "rows": rows, "cut": short, "findings": found.into_iter().map(finding).collect::<Vec<_>>()}));
     }
     let changed = files.iter().filter(|f| f.rows.is_none() || f.added + f.removed > 0 || f.rows.as_ref().is_some_and(|r| r.iter().any(|r| r.old.is_none() && r.new.is_none()))).count();
     json!({"added": files.iter().map(|f| f.added).sum::<u64>(), "removed": files.iter().map(|f| f.removed).sum::<u64>(), "files": changed, "stops": stops, "cut": cut})
@@ -222,11 +236,42 @@ mod tests {
     }
 
     #[test]
+    fn no_program_of_the_repositorys_is_run_and_no_link_is_followed_out_of_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (dir, ran) = (tmp.path().join("shop"), tmp.path().join("ran"));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(tmp.path().join("private"), "the secret\n").unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&dir).args(["-c", "user.name=A", "-c", "user.email=a@example.com"]).args(args).output().unwrap().status.success(), "{args:?}");
+        git(&["init", "-q", "-b", "main"]);
+        std::os::unix::fs::symlink(tmp.path().join("private"), dir.join("link")).unwrap();
+        std::fs::write(dir.join("cart.txt"), "one\n").unwrap();
+        git(&["add", "."]);
+        let folder = dir.to_str().unwrap();
+        let v = read(folder).unwrap().to_string();
+        assert!(v.contains("one") && !v.contains("the secret"), "before the first commit: {v}");
+        git(&["commit", "-q", "-m", "A shop"]);
+        let program = format!("touch '{}'; cat", ran.display());
+        for key in ["diff.external", "diff.shop.command", "diff.shop.textconv"] { git(&["config", key, &program]); }
+        std::fs::write(dir.join(".git/info/attributes"), "*.txt diff=shop\n").unwrap();
+        std::fs::write(dir.join("cart.txt"), "one\ntwo\n").unwrap();
+        assert_eq!(read(folder).unwrap()["added"], 1);
+        // and with a review kept there, whose path can name a file outside
+        let reviews = Reviews::at(&dir);
+        reviews.open(&mallee_review::Open::Worktree).unwrap();
+        assert!(read(folder).unwrap().to_string().contains("two"));
+        assert!(!ran.exists(), "a program of the repository's was run");
+        for path in ["../private", "/etc/hosts", "link"] { assert!(!within(&dir, path), "{path}"); }
+        assert!(within(&dir, "cart.txt") && within(&dir, "was/deleted.txt"));
+    }
+
+    #[test]
     fn rows_left_out_are_said_to_be() {
         let long = file("a.rs", (1..=1000).map(|n| row("add", 0, n)).collect());
         let v = told(&[long, File { path: "big.bin".into(), added: 7, removed: 2, rows: None }], &[], &[]);
         assert_eq!((v["stops"][0]["rows"].as_array().unwrap().len(), v["stops"][0]["added"].as_u64(), v["cut"].as_bool()), (STOP_ROWS, Some(1000), Some(true)));
         assert_eq!((v["stops"][1]["added"].as_u64(), v["stops"][1]["rows"].as_array().unwrap().len()), (Some(7), 0));
+        let cut = |files: &[File]| told(files, &[], &[])["stops"].as_array().unwrap().iter().map(|s| s["cut"].as_bool().unwrap()).collect::<Vec<_>>();
+        assert_eq!(cut(&[file("a.rs", vec![row("add", 0, 1)]), File { path: "big.bin".into(), added: 7, removed: 2, rows: None }]), [false, true], "each says it of itself");
         assert_eq!(told(&[file("a.rs", vec![Row { text: "é".repeat(900), ..row("add", 0, 1) }])], &[], &[])["stops"][0]["rows"][0]["text"].as_str().unwrap().chars().count(), WIDE + 1);
         let all = (0..20).map(|i| file(&format!("{i}.rs"), (1..=300).map(|n| row("add", 0, n)).collect())).collect::<Vec<_>>();
         let v = told(&all, &[], &[]);

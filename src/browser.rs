@@ -5,7 +5,7 @@ use crate::App;
 use mallee::session::Msg;
 use mallee::web::{self, Opened};
 use ratatui::Frame;
-use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::text::Line;
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
@@ -36,11 +36,14 @@ fn away() -> bool {
 }
 
 impl App {
-    pub(super) fn open_in_browser(&mut self) {
+    pub(super) fn open_in_browser(&mut self) { self.open_browser(false); }
+
+    /// `address`: shown in any case, for who sits elsewhere and nothing here can tell.
+    pub(super) fn open_browser(&mut self, address: bool) {
         if self.browsing.as_ref().is_some_and(|j| !j.is_finished()) { return self.session.note = "Still opening the browser…".into(); }
         let conv = self.session.conv.as_ref().map(|c| (c.agent, c.id.as_str()));
         match thread(conv, self.thread_pane()) {
-            Ok(id) => self.browsing = Some(self.browser("Opening in the browser…", move || web::open(id.as_deref(), away()).map(opened))),
+            Ok(id) => self.browsing = Some(self.browser("Opening in the browser…", move || web::open(id.as_deref(), address || away()).map(opened))),
             Err(e) => self.session.note = e,
         }
     }
@@ -71,7 +74,7 @@ impl App {
     pub(super) fn address_key(&mut self, key: KeyEvent) {
         match key.code {
             KeyCode::Esc => self.address = None,
-            KeyCode::Char('c') if key.modifiers.is_empty() => if let Some(a) = &mut self.address { a.copied = Some(mallee::compose::copy(&a.url)); },
+            KeyCode::Char('c' | 'C') if (key.modifiers - KeyModifiers::SHIFT).is_empty() => if let Some(a) = &mut self.address { a.copied = Some(mallee::compose::copy(&a.url)); },
             _ => {}
         }
         self.session.dirty = true;
@@ -159,12 +162,25 @@ mod tests {
         alone("browser::tests::an_address_is_whole_at_any_width_and_stays_until_esc", || {
             let (mut app, _tx) = app();
             app.browser_said(String::new(), Some(url.into()));
-            app.input.set("half a message".into());
+            app.input.set("half a message");
             for key in [KeyCode::Char('1'), KeyCode::Enter, KeyCode::Char('q')] { app.key(key.into()); }
             app.browser_said("something else is said".into(), None);
             assert!(app.address.as_ref().is_some_and(|a| a.url == url) && app.input.text == "half a message");
             app.key(KeyCode::Esc.into());
             assert!(app.address.is_none());
+        });
+    }
+
+    #[test]
+    fn an_enter_meant_for_a_question_that_closed_elsewhere_sends_no_draft() {
+        alone("browser::tests::an_enter_meant_for_a_question_that_closed_elsewhere_sends_no_draft", || {
+            let (mut app, _tx) = app();
+            app.input.set("not to be sent");
+            app.closed = Some(std::time::Instant::now());
+            app.key(KeyCode::Enter.into());
+            assert_eq!((app.input.text.as_str(), app.session.note.as_str()), ("not to be sent", "That question has just closed. Press it again."));
+            app.key(KeyCode::Char('1').into());
+            assert_eq!(app.input.text, "not to be sent1", "with no other question it is a letter as any");
         });
     }
 }

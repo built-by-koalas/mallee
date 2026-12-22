@@ -16,7 +16,9 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, atomic::{AtomicBool, AtomicU64, Ordering::{Relaxed, SeqCst}}, mpsc};
 use std::time::{Duration, Instant};
 
+mod folders;
 mod words;
+use folders::Folders;
 use words::Words;
 
 /// The built page: `npm run build` in `web`.
@@ -44,6 +46,8 @@ const WINDOWS: usize = 3;
 const BODY: usize = 1 << 20;
 /// A line at least this often, by which the page knows that it is still connected.
 const STILL: Duration = Duration::from_secs(5);
+/// How often it is looked whether an agent was installed, signed in or out.
+const LOOK: Duration = Duration::from_secs(3);
 const ANSWER: Duration = Duration::from_secs(30);
 /// A worktree made and an agent started.
 const START: Duration = Duration::from_secs(120);
@@ -58,7 +62,10 @@ struct Server {
     /// 127.0.0.1 and its port, as the page's own requests name it
     host: String,
     streams: Mutex<HashMap<String, Arc<Stream>>>,
+    /// the threads of windows that are gone, until their child is, which can still be sending words
+    ending: Mutex<HashMap<String, String>>,
     words: Words,
+    folders: Folders,
     /// what was done, by the key of each: tried again, it gets the answer there was
     // ponytail: kept until mallee web ends, with its words; let go of by age if a day of them grows large
     done: Mutex<HashMap<String, Done>>,
@@ -90,12 +97,22 @@ struct Stream {
     renamed: Mutex<HashMap<String, String>>,
     /// what that asks, as the window was told it last
     asks: Mutex<Value>,
+    /// the agents, as its child told them last
+    agents: Mutex<Value>,
+    /// the tab it is of, which keeps its name over a reload
+    tab: String,
+    /// since when it can't be seen. None: it can, as far as it said
+    away: Mutex<Option<Instant>>,
+    /// it was let go for another window: what it is told last
+    out: OnceLock<Value>,
 }
 
 struct Asked {
     answer: mpsc::Sender<Value>,
     /// the line that comes in the stream where the thread changes, once that is done
     opened: Option<Value>,
+    /// it can do something: its window isn't let go before it is done
+    acts: bool,
 }
 
 /// A line of the child's: an answer, or an event.
@@ -166,9 +183,13 @@ pub fn open(thread: Option<&str>, away: bool) -> Result<Opened, String> {
         overtaken()?;
         let mut told = own(&ask, Duration::from_secs(10));
         // ponytail: its tabs have to be opened again. The old one can hand its socket and key on instead (SHARING.md)
-        if told.as_ref().is_some_and(|t| t["version"] != VERSION) {
-            own(&json!({"ask": "stop"}), OWN);
-            told = None;
+        match told.as_ref().and_then(|t| crate::update::version(t["version"].as_str()?).ok()).map(|there| crate::update::version(VERSION).map(|here| there.cmp(&here))) {
+            Some(Ok(std::cmp::Ordering::Greater)) => return Err("Mallee was updated: close and open it once.".into()),
+            Some(Ok(std::cmp::Ordering::Less)) => {
+                own(&json!({"ask": "stop"}), OWN);
+                told = None;
+            }
+            _ => {}
         }
         match told {
             Some(told) => told,
@@ -179,7 +200,7 @@ pub fn open(thread: Option<&str>, away: bool) -> Result<Opened, String> {
         }
     };
     overtaken()?;
-    let address = told["address"].as_str().ok_or("Mallee in the browser gave no address.")?;
+    let address = told["address"].as_str().ok_or_else(|| told["error"].as_str().unwrap_or("Mallee in the browser gave no address."))?;
     let screen = cfg!(target_os = "macos") || ["DISPLAY", "WAYLAND_DISPLAY"].iter().any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty()));
     Ok(if !away && screen && http::open_browser(address).is_ok() { Opened::Browser } else { Opened::Address(address.into()) })
 }
@@ -230,7 +251,11 @@ fn own(ask: &Value, wait: Duration) -> Option<Value> {
 
 fn begin_server() -> Result<(), String> {
     let exe = crate::executable().map_err(|e| e.to_string())?;
-    let mut child = Command::new(exe).args(["web", "--serve"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+    let mut child = Command::new(exe);
+    // it goes on for days: in no worktree's folder, and with no pane of this terminal's for its own
+    if let Some(home) = std::env::var_os("HOME") { child.current_dir(home); }
+    for k in ["TMUX", "TMUX_PANE", "MALLEE_UI_HOST"] { child.env_remove(k); }
+    let mut child = child.args(["web", "--serve"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
     let mut said = String::new();
     let _ = BufReader::new(child.stdout.take().expect("piped")).read_line(&mut said);
     if said.trim() == READY {
@@ -276,7 +301,7 @@ fn passed(method: &str, p: &Value) -> Option<Value> {
         t => json!({"pane": t["pane"], "pid": t["pid"], "agent": t["agent"], "conv": t["conv"], "machine": t["machine"]}),
     };
     Some(match method {
-        "open" | "read" => json!({"thread": p["thread"]}),
+        "open" | "read" | "review" => json!({"thread": p["thread"]}),
         "home" | "places" => json!({}),
         "say" => json!({"thread": p["thread"], "target": target(), "text": p["text"], "steer": p["steer"] == true}),
         "interrupt" => json!({"thread": p["thread"], "target": target()}),
@@ -313,7 +338,7 @@ fn answers(shown: &Value, p: &Value) -> Result<(), Value> {
 fn refused(error: &str, code: &str) -> Value { json!({"error": error, "code": code}) }
 
 const OPEN_AGAIN: &str = "Open it from Mallee again: its address is good once, for a few minutes.";
-const STOPPED: &str = "Mallee in the browser was stopped. Open it from Mallee again.";
+const STOPPED: &str = "Mallee in the browser was stopped. Your agents go on.";
 
 fn lost() -> Value { refused("The connection was lost. Nothing was sent.", "stream") }
 
@@ -321,12 +346,14 @@ fn maybe() -> Value { refused("The connection was lost on the way. Look whether 
 
 /// Whether it is known that nothing was done: then the same can be tried again.
 fn nothing_was_sent(told: &Value) -> bool {
-    matches!(told["code"].as_str(), Some("gone" | "changed" | "occupied" | "busy" | "own_screen" | "unsupported" | "stream"))
+    matches!(told["code"].as_str(), Some("gone" | "changed" | "occupied" | "busy" | "draft" | "own_screen" | "another_turn" | "unsupported" | "stream"))
 }
 
 impl Server {
     fn new(key: String, host: String, words: Words) -> Self {
-        Self { key, host, words, streams: Mutex::default(), done: Mutex::default(), codes: Mutex::default(), stopping: AtomicBool::new(false), acts: RwLock::default(), windows: RwLock::default() }
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+        let folders = Folders { home: home.canonicalize().unwrap_or(home), projects: crate::config_file("projects"), known: Mutex::default() };
+        Self { key, host, words, folders, streams: Mutex::default(), ending: Mutex::default(), done: Mutex::default(), codes: Mutex::default(), stopping: AtomicBool::new(false), acts: RwLock::default(), windows: RwLock::default() }
     }
 
     /// What a mallee of this person's asks, over the socket only they can reach.
@@ -406,7 +433,7 @@ impl Server {
         let enters = r.path == "/api/enter";
         if !enters && !http::same(r.header("x-mallee-key"), &self.key) { return say(401, refused(OPEN_AGAIN, "key")); }
         match (r.method.as_str(), r.path.as_str()) {
-            ("GET", "/api/stream") => self.stream(stream),
+            ("GET", "/api/stream") => self.stream(stream, r.header("x-mallee-tab"), r.header("x-mallee-opens") == "1"),
             ("POST", "/api/do" | "/api/enter") => {
                 if r.header("origin") != format!("http://{}", self.host) { return say(403, json!({"error": "Another page asked for this."})); }
                 if r.header("content-type").split(';').next() != Some("application/json") { return say(415, json!({"error": "Only JSON."})); }
@@ -425,7 +452,11 @@ impl Server {
                         self.stop();
                         self.end()
                     }
-                    Ok(ask) => say(200, self.ask(&ask)),
+                    Ok(ask) => {
+                        // (until its answer is out: a stop waits for this, and must not leave the page in doubt)
+                        let _act = if self.stopping.load(SeqCst) { None } else { self.acts.read().ok() };
+                        say(200, self.ask(&ask))
+                    }
                     Err(e) => say(400, json!({"error": format!("Not a request: {e}")})),
                 }
             }
@@ -434,7 +465,6 @@ impl Server {
     }
 
     fn ask(&self, ask: &Ask) -> Value {
-        let _act = self.acts.read();
         if self.stopping.load(SeqCst) { return refused(STOPPED, "stream"); }
         if !matches!(ask.method.as_str(), "say" | "interrupt" | "start" | "queue" | "answer") { return self.act(ask, ""); }
         let Some(key) = ask.key.as_deref().filter(|k| (8..=64).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')) else {
@@ -462,8 +492,16 @@ impl Server {
 
     fn act(&self, ask: &Ask, key: &str) -> Value {
         let (method, p) = (ask.method.as_str(), &ask.params);
-        if let Some(told) = self.words.asked(method, p, key) {
+        // an old tab's must not come over what the one that has the thread has written since
+        if method == "draft" && self.elsewhere(p["thread"].as_str().unwrap_or(""), &ask.stream) {
+            return refused("Another window has this thread now. This draft was not kept.", "changed");
+        }
+        if let Some(told) = self.words.asked(method, p, key).or_else(|| self.folders.asked(method, p)) {
             return told.map_or_else(|e| json!({"error": e}), |told| json!({"result": told}));
+        }
+        if method == "visible" {
+            if let Some(stream) = self.streams.lock().unwrap().get(&ask.stream) { *stream.away.lock().unwrap() = (p["visible"] == false).then(Instant::now); }
+            return json!({"result": true});
         }
         let Some(mut params) = passed(method, p) else { return refused("Mallee in the browser can't do that yet.", "unsupported") };
         let Some(stream) = self.streams.lock().unwrap().get(&ask.stream).cloned() else { return lost() };
@@ -476,6 +514,9 @@ impl Server {
         match method {
             "open" => {
                 if p["take"] == true { self.let_go(thread, &stream); }
+                // a window that was closed or loaded again, this one's own past too, can still be sending words there
+                let late = Instant::now() + ANSWER;
+                while self.ending.lock().unwrap().values().any(|t| t == thread) && Instant::now() < late { std::thread::sleep(Duration::from_millis(20)); }
                 stream.ask(method, params, Some(json!({"event": "opened", "thread": thread})), false)
             }
             "home" => stream.ask(method, params, Some(json!({"event": "opened"})), false),
@@ -491,6 +532,8 @@ impl Server {
                     Ok(text) => json!(text),
                     Err(e) => return refused(&e, "changed"),
                 };
+                // it goes by itself: not after a Stop, nor into a turn that began since
+                params["waited"] = json!(true);
                 let told = stream.ask(method, params, None, true);
                 // (not written down, it stays held: never twice)
                 let _ = self.words.settle(thread, id, &told);
@@ -521,13 +564,46 @@ impl Server {
         for other in others { other.ask("home", json!({}), Some(json!({"event": "taken", "thread": thread})), false); }
     }
 
+    /// Whether another window has this thread open and this one hasn't.
+    fn elsewhere(&self, thread: &str, stream: &str) -> bool {
+        let streams = self.streams.lock().unwrap();
+        let has = |s: &Stream| s.thread.lock().unwrap().as_deref().is_some_and(|t| t == thread || s.renamed.lock().unwrap().get(thread).is_some_and(|now| now == t));
+        !streams.get(stream).is_some_and(|s| has(s)) && streams.values().any(|s| has(s))
+    }
+
+    /// Makes room for a window: the one of the same tab goes, which is its own past or that of a tab copied from it. And
+    /// where `opens` says that a person opened this one and there are too many, the one that was out of sight for longest; but
+    /// none that has something on its way, or a message that waits for it.
+    fn room(&self, streams: &mut HashMap<String, Arc<Stream>>, tab: &str, opens: bool) {
+        let same = streams.iter().find(|(_, s)| !tab.is_empty() && s.tab == tab).map(|(name, _)| name.clone());
+        if let Some(name) = same { self.out(streams, &name); }
+        if !opens || streams.len() < WINDOWS { return; }
+        let busy = |s: &Stream| s.asked.lock().unwrap().values().any(|a| a.acts) || s.thread.lock().unwrap().as_deref().is_some_and(|t| self.words.waits(t));
+        let longest = streams.iter().filter_map(|(name, s)| Some(((*s.away.lock().unwrap())?, name, s))).filter(|(.., s)| !busy(s)).min_by_key(|(since, ..)| *since).map(|(_, name, _)| name.clone());
+        if let Some(name) = longest { self.out(streams, &name); }
+    }
+
+    fn out(&self, streams: &mut HashMap<String, Arc<Stream>>, name: &str) {
+        let Some(stream) = self.leaves(streams, name) else { return };
+        let _ = stream.out.set(json!({"event": "over", "code": "let_go", "error": "This window was let go: another was opened."}));
+        stream.stdin.lock().unwrap().take();
+    }
+
+    /// No longer a window's; its thread is, until its child has ended.
+    fn leaves(&self, streams: &mut HashMap<String, Arc<Stream>>, name: &str) -> Option<Arc<Stream>> {
+        let stream = streams.remove(name)?;
+        if let Some(thread) = stream.thread.lock().unwrap().clone() { self.ending.lock().unwrap().insert(name.into(), thread); }
+        Some(stream)
+    }
+
     /// A window's stream, for as long as the window reads it.
-    fn stream(&self, socket: TcpStream) -> std::io::Result<()> {
+    fn stream(&self, socket: TcpStream, tab: &str, opens: bool) -> std::io::Result<()> {
         let name = http::key().map_err(std::io::Error::other)?;
         write!(&socket, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\n{HEADERS}Cache-Control: no-store\r\nConnection: close\r\n\r\n")?;
         let _window = self.windows.read();
         let started = {
             let mut streams = self.streams.lock().unwrap();
+            if !self.stopping.load(SeqCst) { self.room(&mut streams, tab, opens); }
             // (seen here, or this window is among those that are told)
             if self.stopping.load(SeqCst) {
                 Err(json!({"event": "over", "code": "stopped", "error": STOPPED}))
@@ -535,7 +611,7 @@ impl Server {
                 // (tried again by itself it would be refused for ever)
                 Err(json!({"event": "over", "code": "windows", "error": format!("Mallee is open in {WINDOWS} windows already. Close one of them first.")}))
             } else {
-                begin().map(|(child, stream)| { streams.insert(name.clone(), stream.clone()); (child, stream) }).map_err(|e| json!({"event": "over", "error": format!("Mallee could not start: {e}")}))
+                begin(tab).map(|(child, stream)| { streams.insert(name.clone(), stream.clone()); (child, stream) }).map_err(|e| json!({"event": "over", "error": format!("Mallee could not start: {e}")}))
             }
         };
         let (mut child, stream) = match started {
@@ -556,13 +632,17 @@ impl Server {
                 hear(&stream, out, &name, &self.words, send);
                 self.gone(&name, &stream);
             });
+            let mut looked = Instant::now();
+            let mut was = here(&stream.agents.lock().unwrap());
             let mut write = |line: &str| (&socket).write_all(format!("{line}\n").as_bytes()).is_ok();
             loop {
                 let ok = match lines.recv_timeout(STILL) {
                     Ok(line) => write(&line),
                     Err(mpsc::RecvTimeoutError::Timeout) => write(r#"{"event":"still"}"#),
                     Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        if let Some(out) = stream.out.get() { write(&out.to_string()); }
                         ended(&mut child);
+                        if stream.out.get().is_some() { break; }
                         if self.stopping.load(SeqCst) {
                             write(&json!({"event": "over", "code": "stopped", "error": STOPPED}).to_string());
                             break;
@@ -574,33 +654,68 @@ impl Server {
                     }
                 };
                 if !ok { break; }
+                // one was installed since, signed in or out
+                if looked.elapsed() < LOOK { continue; }
+                looked = Instant::now();
+                let agents = stream.agents.lock().unwrap().clone();
+                let now = here(&agents);
+                if was.len() == now.len() && was != now {
+                    if was.iter().zip(&now).any(|(was, now)| was.0 != now.0) { stream.tell(&json!({"id": 0, "method": "look"})); }
+                    if !write(&signed(&agents).to_string()) { break; }
+                }
+                was = now;
             }
             drop(lines);
             self.gone(&name, &stream);
             let _ = socket.shutdown(Shutdown::Both);
             ended(&mut child);
         });
+        self.ending.lock().unwrap().remove(&name);
         Ok(())
     }
 
     fn gone(&self, name: &str, stream: &Stream) {
-        self.streams.lock().unwrap().remove(name);
+        self.leaves(&mut self.streams.lock().unwrap(), name);
         stream.stdin.lock().unwrap().take();
         stream.asked.lock().unwrap().clear();
     }
 }
 
-fn begin() -> Result<(Child, Arc<Stream>), String> {
+fn begin(tab: &str) -> Result<(Child, Arc<Stream>), String> {
     let exe = crate::executable().map_err(|e| e.to_string())?;
     // in a group of its own: ⌃C at the terminal, or closing it, ends `mallee web`, and the child by its stdin, once words
     // on their way are said. In the terminal's group they could stay half typed
-    let mut child = Command::new(exe);
-    // the folder this was begun in days ago can be gone, and nothing runs from there
-    if std::env::current_dir().is_err() && let Some(home) = std::env::var_os("HOME") { child.current_dir(home); }
-    let mut child = child.args(["connect", "--koala", "--sessions"]).process_group(0)
+    let mut child = Command::new(exe).args(["connect", "--koala", "--sessions"]).process_group(0)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
-    let stream = Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), renamed: Mutex::default(), asks: Mutex::default() };
+    let stream = Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), renamed: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), tab: tab.into(), away: Mutex::default(), out: OnceLock::new() };
     Ok((child, Arc::new(stream)))
+}
+
+/// Whether someone signed in to this agent here. None: not known, as where a Mac's keychain has it.
+fn signed_in(agent: &str) -> Option<bool> {
+    use crate::accounts::{LoggedIn, builtin, home_of, logged_in};
+    let kind = builtin().into_iter().find(|k| k.agent == agent)?;
+    match logged_in(&kind, home_of(&kind, "").as_deref()) {
+        LoggedIn::Yes => Some(true),
+        LoggedIn::No => Some(false),
+        LoggedIn::Unknown => None,
+    }
+}
+
+/// The agents' line, each with whether someone signed in to it.
+fn signed(line: &Value) -> Value {
+    let mut line = line.clone();
+    for a in line["agents"].as_array_mut().into_iter().flatten() {
+        if let Some(yes) = a["name"].as_str().and_then(signed_in) { a["signed_in"] = json!(yes); }
+    }
+    line
+}
+
+/// Of each agent of this line, whether its program is there now, and signed in.
+fn here(line: &Value) -> Vec<(bool, Option<bool>)> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let dirs: Vec<_> = std::env::split_paths(&path).collect();
+    line["agents"].as_array().into_iter().flatten().filter_map(|a| a["name"].as_str()).map(|a| (dirs.iter().any(|d| d.join(a).is_file()), signed_in(a))).collect()
 }
 
 /// Waits for a child whose stdin is closed. Never ended by force: words can be on their way to an agent.
@@ -623,7 +738,13 @@ fn hear(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::
         line.clear();
         if !matches!(out.read_line(&mut line), Ok(1..)) || !line.ends_with('\n') { return; }
         if std::mem::take(&mut first) {
-            let host = serde_json::from_str::<Value>(&line).unwrap_or_default()["host"].take();
+            let mut hello: Value = serde_json::from_str(&line).unwrap_or_default();
+            // mallee was updated under this server: what that child says, this one may not know how to check
+            if hello["version"].as_str().is_some_and(|v| v != VERSION) {
+                let _ = stream.out.set(json!({"event": "over", "code": "stopped", "error": "Mallee was updated. Open it again."}));
+                return;
+            }
+            let host = hello["host"].take();
             let _ = stream.host.set(host.as_str().unwrap_or("").to_owned());
             let hello = json!({"event": "hello", "stream": name, "host": host, "version": VERSION, "os": if cfg!(target_os = "macos") { "mac" } else { "linux" }});
             // only this computer's threads
@@ -643,7 +764,13 @@ fn hear(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::
             *stream.asks.lock().unwrap() = head.asks.unwrap_or_default();
         }
         let told = match (head.event.as_deref(), head.id) {
-            (Some("home" | "agents" | "reset" | "turn" | "state" | "note" | "send_failed"), _) => line.trim_end().to_owned(),
+            (Some("agents"), _) => {
+                let line: Value = serde_json::from_str(&line).unwrap_or_default();
+                let told = signed(&line).to_string();
+                *stream.agents.lock().unwrap() = line;
+                told
+            }
+            (Some("home" | "reset" | "turn" | "state" | "note" | "send_failed"), _) => line.trim_end().to_owned(),
             (None, Some(id)) => {
                 let Some(asked) = stream.asked.lock().unwrap().remove(&id) else { continue };
                 let mut answer: Value = serde_json::from_str(&line).unwrap_or_default();
@@ -665,7 +792,7 @@ impl Stream {
     fn ask(&self, method: &str, params: Value, opened: Option<Value>, acts: bool) -> Value {
         let (answer, answers) = mpsc::channel();
         let id = self.next.fetch_add(1, Relaxed);
-        self.asked.lock().unwrap().insert(id, Asked { answer, opened });
+        self.asked.lock().unwrap().insert(id, Asked { answer, opened, acts });
         if !self.tell(&json!({"id": id, "method": method, "params": params})) {
             self.asked.lock().unwrap().remove(&id);
             return lost();
@@ -708,6 +835,38 @@ mod tests {
         assert_eq!(got.into_iter().flatten().collect::<Vec<_>>(), [json!({"key": "the key", "thread": "claude:c1"})]);
         assert_eq!(server.enter(&two), Some(json!({"key": "the key"})));
         assert!(server.enter(&two).is_none());
+    }
+
+    #[test]
+    fn there_is_room_for_a_window_a_person_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = server(dir.path());
+        let mut streams = HashMap::new();
+        let window = |tab: &str, away: Option<u64>| Arc::new(Stream { stdin: Mutex::default(), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::new(Some(format!("claude:{tab}"))),
+            renamed: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), tab: tab.into(), away: Mutex::new(away.map(|s| Instant::now().checked_sub(Duration::from_secs(s)).unwrap())), out: OnceLock::new() });
+        let (seen, busy, old) = (window("seen", None), window("busy", Some(20)), window("old", Some(10)));
+        busy.asked.lock().unwrap().insert(1, Asked { answer: mpsc::channel().0, opened: None, acts: true });
+        for s in [&seen, &busy, &old] { streams.insert(s.tab.clone(), s.clone()); }
+        server.room(&mut streams, "new", false);
+        assert_eq!(streams.len(), 3, "one that comes back by itself takes nobody's place");
+        server.room(&mut streams, "new", true);
+        assert_eq!((streams.len(), &old.out.get().unwrap()["code"], server.ending.lock().unwrap().get("old").map(String::as_str)), (2, &json!("let_go"), Some("claude:old")));
+        server.room(&mut streams, "new", true);
+        assert_eq!(streams.len(), 2, "there is room");
+        // its own past, whatever it does
+        server.room(&mut streams, "busy", false);
+        assert!(busy.out.get().is_some() && seen.out.get().is_none() && streams.len() == 1);
+        for tab in ["one", "two"] {
+            streams.insert(tab.into(), window(tab, Some(5)));
+        }
+        streams["one"].asked.lock().unwrap().insert(1, Asked { answer: mpsc::channel().0, opened: None, acts: true });
+        let target = json!({"pane": "%1", "pid": 7, "agent": "claude", "conv": "two", "machine": "here"});
+        server.words.asked("queue", &json!({"thread": "claude:two", "text": "Then the search", "target": target}), "first-one").unwrap().unwrap();
+        server.room(&mut streams, "new", true);
+        assert_eq!(streams.len(), 3, "one is seen, one has something on its way, and in one a message waits");
+        // another window has it open, and this one hasn't
+        *server.streams.lock().unwrap() = streams;
+        assert!(server.elsewhere("claude:one", "two") && !server.elsewhere("claude:one", "one") && !server.elsewhere("claude:c1", "two") && server.elsewhere("claude:one", "gone"));
     }
 
     #[test]

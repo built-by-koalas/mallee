@@ -482,6 +482,9 @@ pub struct DashRow {
     pub foreign: bool,
 }
 
+/// How long after a question closed by itself a key can still be meant for it.
+const CLOSED: Duration = Duration::from_millis(700);
+
 /// What `place_command` does.
 const PLACE_COMMANDS: [&str; 7] = ["places", "go", "dash", "remove", "all", "next", "auto"];
 
@@ -975,6 +978,8 @@ struct App {
     /// the browser is being opened, and the address to open by hand where it can't be (browser.rs)
     browsing: Option<std::thread::JoinHandle<()>>,
     address: Option<browser::Address>,
+    /// when the question in front went without your answer: a key meant for it is nothing else's
+    closed: Option<Instant>,
     input: compose::Composer,
     scroll: usize,
     shown_id: String,
@@ -1175,6 +1180,7 @@ impl App {
             later: None,
             browsing: None,
             address: None,
+            closed: None,
             files,
             files_read: std::cell::Cell::new(Instant::now()),
             unfold_tools: false,
@@ -2513,6 +2519,8 @@ impl App {
                 // an answer being written outlives its question
                 // the card keeps the keys for the next one, till the message box takes one
                 let old = std::mem::take(&mut self.question);
+                let tab = self.session.state.asks.as_ref().zip(asked.as_ref()).is_some_and(|(now, was)| now.tab != was.tab);
+                if !old.sent && !old.sending && !tab { self.closed = Some(Instant::now()); }
                 self.question.given = old.given;
                 self.question.pending = old.sending || old.pending;
                 // (an answer that landed takes its question away till the next look at the screen)
@@ -2784,7 +2792,8 @@ impl App {
                 ["links"] => return self.thread_links(),
                 ["web"] => return self.open_in_browser(),
                 ["web", "stop"] => return self.stop_browser(),
-                ["web", ..] => return self.session.note = "/web opens this thread in the browser, /web stop closes mallee there".into(),
+                ["web", "address"] => return self.open_browser(true),
+                ["web", ..] => return self.session.note = "/web opens this thread in the browser, /web address shows its address, /web stop closes mallee there".into(),
                 ["projects" | "open"] => return self.pending_projects = Some(projects::Start::Projects),
                 ["koala"] => return self.koala_agent(),
                 ["worktrees"] => return self.pending_projects = Some(projects::Start::Trees(None)),
@@ -4239,6 +4248,8 @@ impl App {
         self.session.rested = false;
         // an opencode is in the conversation its window says, after /new another: not known to be this one, you send it
         let t = self.session.target();
+        // stopped, here or in the browser: it goes once you go on (then a turn ends again)
+        if mallee::acts::held(&t.pane) { return; }
         if t.agent == "opencode" && (t.conversation.is_empty() || mux::tagged(&t.pane, "session") != t.conversation) {
             return self.session.note = format!("opencode does not say which conversation it is in · {}", self.keys.hint("enter", "sends what waits"));
         }
@@ -6594,6 +6605,12 @@ impl App {
             self.home_pick = None;
         }
         if self.address.is_some() { return self.address_key(key); }
+        // answered in the browser a moment ago: Enter sends no draft, and nothing answers the next question
+        if self.closed.is_some_and(|t| t.elapsed() < CLOSED) && key.modifiers.is_empty()
+            && (key.code == KeyCode::Enter || self.session.state.asks.is_some() && matches!(key.code, KeyCode::Char('0'..='9'))) {
+            self.session.note = "That question has just closed. Press it again.".into();
+            return self.session.dirty = true;
+        }
         if let Some(edit) = &mut self.layout_edit {
             if let Some(search) = &mut edit.search && matches!(key.code, KeyCode::Char(_) | KeyCode::Backspace | KeyCode::Delete | KeyCode::Left | KeyCode::Right | KeyCode::Home | KeyCode::End) {
                 match key.code {

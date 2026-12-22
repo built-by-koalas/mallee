@@ -24,7 +24,7 @@ fn digest(bytes: &[u8]) -> String {
     format!("sha256:{hex}")
 }
 
-fn version(s: &str) -> io::Result<[u32; 3]> {
+pub(crate) fn version(s: &str) -> io::Result<[u32; 3]> {
     let invalid = || Error::other(format!("unexpected release version {s}"));
     let mut parts = s.split('.');
     let mut next = || parts.next().and_then(|v| v.parse().ok()).ok_or_else(invalid);
