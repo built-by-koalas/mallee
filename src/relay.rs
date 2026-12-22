@@ -116,11 +116,11 @@ struct Hello {
 enum Request {
     Signup {
         name: String,
-        password: String,
+        password: zeroize::Zeroizing<String>,
     },
     Login {
         name: String,
-        password: String,
+        password: zeroize::Zeroizing<String>,
     },
     Whoami {
         token: String,
@@ -549,7 +549,9 @@ fn frame<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Option<T> {
 }
 
 fn send(out: &mut impl Write, frame: &impl Serialize) -> Result<(), String> {
-    let mut text = serde_json::to_vec(frame).map_err(|e| e.to_string())?;
+    // A frame may hold a password: room for the longest, so none is left behind as it grows, then wiped.
+    let mut text = zeroize::Zeroizing::new(Vec::with_capacity(8192));
+    serde_json::to_writer(&mut *text, frame).map_err(|e| e.to_string())?;
     text.push(b'\n');
     out.write_all(&text).and_then(|()| out.flush()).map_err(|e| e.to_string())
 }
