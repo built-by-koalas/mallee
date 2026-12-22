@@ -128,6 +128,16 @@ fn toplevel(dir: &Path) -> Result<PathBuf, String> {
     git(dir, &["rev-parse", "--show-toplevel"]).map(|t| resolved(Path::new(&t)))
 }
 
+/// Refuses a folder in a worktree whose own .git is gone: git sees the one around it, `top`, and that is never to be
+/// removed or written to in its place.
+fn whole(all: &[Worktree], top: &Path, dir: &Path) -> Result<(), String> {
+    let dir = resolved(dir);
+    match all.iter().find(|w| w.path != top && w.path.starts_with(top) && dir.starts_with(&w.path)) {
+        Some(w) => Err(format!("{} has lost its .git: what is there belongs to {} now", w.path.display(), top.display())),
+        None => Ok(()),
+    }
+}
+
 /// Uncommitted work in a worktree: changed, added or untracked files (only read: no index written).
 pub fn dirty(path: &Path) -> Result<bool, String> {
     git(path, &["--no-optional-locks", "status", "--porcelain"]).map(|s| !s.is_empty())
@@ -323,7 +333,9 @@ impl Repo {
     /// The worktree a folder is in.
     pub fn here(&self, dir: &Path) -> Result<Worktree, String> {
         let top = toplevel(dir).map_err(|_| format!("{} is not inside a worktree of this repository", dir.display()))?;
-        self.worktrees()?.into_iter().find(|w| w.path == top).ok_or(format!("{} is not a worktree of this repository", top.display()))
+        let all = self.worktrees()?;
+        whole(&all, &top, dir)?;
+        all.into_iter().find(|w| w.path == top).ok_or(format!("{} is not a worktree of this repository", top.display()))
     }
 
     /// The worktree a word names, as mallee finds one: a path (with a /, or .), then mallee's name for
@@ -331,12 +343,7 @@ impl Repo {
     pub fn resolve(&self, query: &str) -> Result<Worktree, String> {
         let all = self.worktrees()?;
         let path = if query.contains('/') || query == "." { toplevel(Path::new(query)).ok() } else { None };
-        // In one whose own .git is gone, git sees the one around it: never that one in its place, it may be to be removed.
-        if let Some(outer) = &path
-            && let Some(w) = all.iter().find(|w| w.path != *outer && w.path.starts_with(outer) && resolved(Path::new(query)).starts_with(&w.path))
-        {
-            return Err(format!("{} has lost its .git: what is there belongs to {} now", w.path.display(), outer.display()));
-        }
+        if let Some(top) = &path { whole(&all, top, Path::new(query))?; }
         let found = path
             .and_then(|p| all.iter().find(|w| w.path == p))
             .or_else(|| all.iter().find(|w| w.adopted && w.name.eq_ignore_ascii_case(query)))
@@ -604,6 +611,9 @@ mod tests {
         assert!(repo.resolve(&path).unwrap_err().contains("lost its .git"));
         for asked in [path.clone(), format!("{path}/src")] {
             assert!(repo.remove(&asked, true).unwrap_err().contains("lost its .git") && outer.exists(), "{asked}");
+        }
+        for dir in [inner.clone(), inner.join("src")] {
+            assert!(repo.here(&dir).unwrap_err().contains("lost its .git"), "{}", dir.display());
         }
         // a folder of the outer one still finds that one
         std::fs::create_dir(outer.join("src")).unwrap();
