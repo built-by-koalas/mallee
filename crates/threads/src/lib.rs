@@ -1316,7 +1316,7 @@ fn scan_lines(path: &Path, line: fn(&Value, &mut Ctx), start: u64, max_line: usi
 /// What names a thread from what was asked: one line of it; of a thread carried on from another
 /// (mallee sub start --from), its task, not what was carried; of one given mallee's memory first
 /// (agy), its task, not the memory.
-fn title(text: &str) -> String {
+pub fn title(text: &str) -> String {
     let text = text.rsplit_once("\n\nYour task now: ").map_or(text, |x| x.1);
     // of one handed over by mallee ("Read …/mallee/handoffs/… first", then "What I say now:"), what was said with it
     let text = if text.starts_with("Read ") && text.contains("/mallee/handoffs/") { text.split_once("\n\nWhat I say now:\n\n").map_or(text, |x| x.1) } else { text };

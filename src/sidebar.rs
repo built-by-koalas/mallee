@@ -641,7 +641,7 @@ impl App {
         row.unread = false;
         row.glyph = Some(self.thread_state().unwrap_or(sub::State::Done));
         if pane.is_none_or(|p| p.parent.is_empty()) && let Some(title) = view::conversation_title(self) {
-            row.label = title.into();
+            row.label = title;
         }
         let wt = self.world.as_ref().and_then(|m| m.here(path));
         let name = pane.map(|p| p.branch.as_str()).filter(|s| !s.is_empty())
