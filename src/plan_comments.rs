@@ -275,6 +275,16 @@ fn a_question_met_in_a_thread_come_to_is_answered_only_by_a_choice() {
         drawn(&mut app, runs("rm -rf /tmp/shop"));
         types(&mut app, "\n");
         assert!(!app.question.sending && app.question.error.as_deref() == Some(super::CHOOSE_ONE), "{:?}", app.question.error);
+        // back from the Inbox, the sidebar or another window: up already, or read right after
+        for up in [true, false] {
+            let (mut app, tx) = self::app();
+            if up { app.session.state.asks = Some(runs("npm test")); }
+            app.comes_back();
+            hear(&mut app, &tx, Msg::State(0, WindowState { asks: Some(runs("npm test")), ..Default::default() }));
+            drawn(&mut app, runs("npm test"));
+            types(&mut app, "\n");
+            assert!(!app.question.sending && app.question.error.as_deref() == Some(super::CHOOSE_ONE), "{up}: {:?}", app.question.error);
+        }
         // one asked while its thread is in hand: enter answers it, as ever
         let (mut app, _tx) = self::app();
         drawn(&mut app, runs("npm test"));

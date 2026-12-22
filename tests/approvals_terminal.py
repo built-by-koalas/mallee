@@ -223,6 +223,21 @@ def card(root: Path) -> None:
     t.keys("2")
     agent.gets(sent + b"2")
     print("PASS  No and Esc go at once, with the lines unread")
+    sent += b"2"
+    # back in the thread from something laid over it: the next Enter is no answer, a choice is
+    agent.ask("echo back")
+    t.expect("echo back")
+    t.keys("C-k")
+    time.sleep(.5)
+    t.keys("Escape")
+    time.sleep(.5)
+    for _ in range(2):
+        t.keys("Enter")
+        t.expect("Choose an answer first")
+    assert agent.got() == sent, (agent.got(), sent)
+    t.keys("1")
+    agent.gets(sent + b"1")
+    print("PASS  Enter sends nothing in a thread come back to until something is chosen")
 
 
 def codex_refused(root: Path) -> None:

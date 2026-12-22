@@ -1040,6 +1040,8 @@ struct App {
     answer_words: Option<(u64, String)>,
     /// how much was typed in the message box while a question could not take it
     ahead: usize,
+    /// when the thread in hand was last come back to
+    came: Option<Instant>,
     /// a wave, and what it says (hi as mallee opens, the agent that took the work over)
     pub(crate) wave: Option<(Instant, String)>,
     /// a handoff under way: the agent that starts waves once it runs
@@ -1093,6 +1095,7 @@ impl App {
             ribbon: (0, 0),
             mode_pick: 0,
             question: Question::default(),
+            came: None,
             recap_open: false,
             shown: Vec::new(),
             depth: DEPTH,
@@ -2251,6 +2254,16 @@ impl App {
         self.offered.take().filter(|(_, note)| self.session.note.starts_with(note.as_str())).map(|(pane, _)| pane)
     }
 
+    /// Whether something else than the thread has the keys.
+    fn behind(&self) -> bool { self.dash || self.left_at.is_some() || self.page.is_some() || self.overlay != Overlay::None }
+
+    /// Its thread is in front again: the enter that did it, pressed once more, is no answer to what it asks, nor to what
+    /// is read of it just now.
+    fn comes_back(&mut self) {
+        self.came = Some(Instant::now());
+        self.question.met |= self.session.state.asks.is_some();
+    }
+
     /// A draft stays with the conversation it was written for, including across subagent tabs.
     fn leave_thread(&mut self) -> bool { self.put_away().is_some() }
 
@@ -2439,6 +2452,9 @@ impl App {
                 self.session.note = format!("Delivery unconfirmed · {} ended · {}", self.session.agent, self.keys.hint("ctrl-z d", "recover private draft"));
                 // what it last said is why
                 if !last.is_empty() { self.session.note += &format!(" · {last}"); }
+            }
+            if changing && asked.is_none() && self.session.state.asks.is_some() && self.came.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+                self.question.met = true;
             }
             if let Some(q) = refused { self.back_in_queue(&q); }
             if starts && self.session.starting.is_none() && let Some(command) = self.native_command.take() && !self.session.home() {
@@ -3199,14 +3215,14 @@ impl App {
         if self.question.stale && self.question.pick.is_none() && self.question.ticks.is_none() && (self.question.words.is_none() || asks::takes_note(a)) {
             return self.question.error = Some(CHOOSE_AGAIN.into());
         }
+        if self.question.met && a.tabs.is_empty() && self.question.pick.is_none() && self.question.ticks.is_none() && (self.question.words.is_none() || asks::takes_note(a)) {
+            return self.question.error = Some(CHOOSE_ONE.into());
+        }
         if let Some(no) = self.there() {
             return match no.filter(|_| self.question.pick == Some(1)) {
                 Some(n) => self.reply(asks::Reply::Choices(vec![n])),
                 None => self.own_screen(),
             };
-        }
-        if self.question.met && a.tabs.is_empty() && self.question.pick.is_none() && self.question.ticks.is_none() && (self.question.words.is_none() || asks::takes_note(a)) {
-            return self.question.error = Some(CHOOSE_ONE.into());
         }
         // words of yours stand under it in the message box: "no, keep it" is no yes to the agent's own mark
         // (several questions in one are no approval: a draft from before doesn't hold up the next of them)
@@ -7658,8 +7674,9 @@ fn run() -> Result<(), String> {
     let mut app = App::new(opened, layout, files, watch, refresh_machines, refresh_projects);
     (app.repo, app.place, app.opened_in, app.koala_first, app.inbox_checking) = (repo, place, opened_in.clone(), koala_first, args.dash);
 
+    // an agent that ran before may ask already
+    app.question.met = args.thread.is_some() || matches!(last, Ok(Some(_))) || !app.session.home();
     if let Some(id) = &args.thread {
-        app.question.met = true;
         let roots = [app.session.root.to_string_lossy().into_owned()];
         match readers::find(args.agent.as_deref(), &roots, id) {
             Some(c) => {
@@ -8253,8 +8270,9 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                 review::send_again();
                 app.session.dirty = true;
             }
-            // a thread in a window of its own, come to with its question up
-            if matches!(ev, Term::FocusGained) && app.session.state.asks.is_some() { app.question.met = true; }
+            // a thread in a window of its own, come back to
+            if matches!(ev, Term::FocusGained) { app.comes_back(); }
+            let behind = app.behind();
             if matches!(ev, Term::Resize(..)) { resized = Some(Instant::now()); }
             if matches!(ev, Term::Paste(_) | Term::FocusLost) { app.home_pick = None; }
             if matches!(ev, Term::Paste(_) | Term::Resize(..) | Term::FocusLost) { app.jobs = None; app.leader = false; app.selection = None; }
@@ -8335,6 +8353,8 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                 }
                 _ => {}
             }
+            // the thread in hand come back to, from the Inbox, the sidebar, a page or a menu
+            if behind && !app.behind() { app.comes_back(); }
             // a digit in the Inbox answers what was last drawn: the row just moved to is drawn before the next key
             if app.dash && app.dash_held.as_ref().map(|r| &r.key) != inbox_row.as_ref() { break; }
             // Measure wrapped rows before handling a navigation key queued with Ctrl+W.
