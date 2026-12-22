@@ -308,6 +308,7 @@ impl Shell {
                 } else {
                     this.project = i;
                     (this.in_notes, this.page) = (false, None);
+                    this.leave_designs(cx);
                     this.earlier = false;
                     this.hidden_open = false;
                     this.other_checkouts = false;
@@ -347,7 +348,7 @@ impl Shell {
         let options = self.marks.options;
         let key = thread.key();
         let root = look.koala && depth == 0;
-        let selected = !self.in_notes && self.page.is_none() && self.selected.as_ref() == Some(&key)
+        let selected = !self.in_notes && !self.in_designs && self.page.is_none() && self.selected.as_ref() == Some(&key)
             || root && self.new_thread_view().is_some_and(|n| n.read(cx).koala);
         let folded = !thread.subs.is_empty() && self.folded.contains(&key);
         let title = if root { "koala" } else { self.marks.name(thread) };
@@ -826,10 +827,15 @@ impl Shell {
                             }),
                     )
                     .child(
-                        row()
+                        button(row(), "sidebar-designs".into(), "Designs", self.in_designs, t)
+                            .debug_selector(|| "sidebar-designs".into())
                             .child(icon!("design", t.t2))
                             .child(label("Designs"))
-                            .when(bare, |r| r.opacity(0.55).child(meta("Needs folder".into(), t))),
+                            .map(|r| if bare {
+                                r.opacity(0.55).child(meta("Needs folder".into(), t))
+                            } else {
+                                r.on_click(cx.listener(|this, _, _, cx| this.open_designs(cx)))
+                            }),
                     )
                     .child(row().child(icon!("server", t.t2)).child("Machines")),
             )

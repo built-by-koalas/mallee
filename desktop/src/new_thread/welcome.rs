@@ -49,8 +49,14 @@ impl Shell {
         .detach();
     }
 
-    /// What went wrong, where the person is looking.
-    fn say(&mut self, why: String, cx: &mut Context<Self>) {
+    /// What went wrong, where the person is looking: the thread or the page to start one, in place of any other.
+    pub(crate) fn say(&mut self, why: String, cx: &mut Context<Self>) {
+        (self.in_notes, self.page) = (false, None);
+        self.leave_designs(cx);
+        if self.new_thread.is_none() {
+            self.offer_new_thread(cx);
+        }
+        cx.notify();
         if let Some(page) = &self.new_thread {
             page.update(cx, |v, cx| {
                 v.notice = Some(why);
@@ -71,6 +77,7 @@ impl Shell {
         (self.project_folded, self.in_notes, self.earlier, self.hidden_open) = (false, false, false, false);
         self.other_checkouts = false;
         self.page = None;
+        self.leave_designs(cx);
         self.selected = None;
         // Words written before there was a folder go to its first thread.
         let words = self.new_thread.as_ref().filter(|p| p.read(cx).project.is_empty()).cloned();

@@ -63,6 +63,7 @@ enum Command {
     Shell,
     NewShell,
     ShowPlan,
+    Designs,
     Settings,
     OpenFolder,
 }
@@ -598,6 +599,9 @@ impl Shell {
         if self.document.as_ref().is_some_and(|d| d.read(cx).has_plan()) {
             commands.push(("Show the plan", svg!("note"), Command::ShowPlan));
         }
+        if self.project().is_some() {
+            commands.push(("Designs", svg!("design"), Command::Designs));
+        }
         commands.push(("Open folder…", svg!("folder"), Command::OpenFolder));
         commands.push(("Settings", svg!("gear"), Command::Settings));
         for (title, icon, command) in commands {
@@ -726,6 +730,7 @@ impl Shell {
                 cx.notify();
             }
             Go::Do(Command::Panel) => self.toggle_panel(cx),
+            Go::Do(Command::Designs) => self.open_designs(cx),
             Go::Do(Command::OpenFolder) => self.open_folder(cx),
             Go::Do(Command::Settings) => crate::settings::open(&OpenSettings, cx),
             Go::Do(Command::Shell) => {

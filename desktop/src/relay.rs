@@ -231,6 +231,7 @@ impl Shell {
             Page::SignIn(page)
         };
         self.leave_new_thread(cx);
+        self.leave_designs(cx);
         (self.in_notes, self.page) = (false, Some(page));
         // With no thread to go back to, the page that offers one is behind it.
         self.offer_new_thread(cx);

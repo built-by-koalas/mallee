@@ -311,6 +311,27 @@ fn a_relay_page_and_notes_give_way_to_each_other_and_share_goes_with_the_thread(
     view.update(cx, |s, _| s.in_notes = true);
     click(cx, "account-row");
     view.read_with(cx, |s, _| assert!(!s.in_notes && s.page.is_some(), "over Notes"));
+    // Designs is one place with them too: opened over the page, and left for it.
+    view.update(cx, |s, cx| {
+        let root = "/no/such/folder".into();
+        let koala = crate::Thread {
+            head: Default::default(),
+            pane: None,
+            state: crate::catalog::State::Idle,
+            project: None,
+            remote: None,
+            subs: vec![],
+            day: crate::catalog::Day::Today,
+            started: 0,
+        };
+        let projects = vec![crate::Project { root, threads: vec![], other_checkouts: vec![] }];
+        s.data = Some(crate::Catalog { projects, koala, waiting: false, unread: Default::default() });
+        s.project = 0;
+        s.open_designs(cx);
+        assert!(s.in_designs && s.page.is_none(), "the page gives way to Designs");
+    });
+    click(cx, "account-row");
+    view.read_with(cx, |s, _| assert!(!s.in_designs && s.page.is_some(), "over Designs"));
     // Opening Notes itself reads the person's notes, so only what it does to the page is looked at.
     view.update(cx, |s, cx| s.open_tab(crate::tabs::Tab::Note("x".into()), cx));
     view.read_with(cx, |s, _| assert!(s.page.is_none(), "a tab is not opened behind the page"));
@@ -504,4 +525,44 @@ fn with_no_project_sign_in_stays_through_readings_and_closes_to_the_first_page_a
     click(cx, "account-row");
     view.update(cx, |s, cx| s.show_project("/dev/null/shop".into(), cx));
     view.read_with(cx, |s, _| assert!(s.page.is_none() && s.new_thread.is_some()));
+}
+
+#[test]
+fn a_folder_opened_or_refused_and_a_notification_clicked_leave_notes_designs_and_the_relays_page() {
+    let (_home, _one) = crate::sidebar::tests::private_home();
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(&pinned(), &mut app);
+    cx.update(|_, cx| crate::notify::start(cx));
+    let thread = || crate::sidebar::tests::thread("n-1", "Rotate keys", crate::State::Idle, crate::catalog::Day::Today);
+    let places: [(&str, fn(&mut Shell, &mut Context<Shell>)); 3] =
+        [("notes", |s, _| s.in_notes = true), ("designs", |s, cx| s.open_designs(cx)), ("the relay", |s, cx| s.open_account(cx))];
+    let there = |s: &Shell| s.in_notes || s.in_designs || s.page.is_some();
+    for (place, open) in places {
+        let go = |cx: &mut VisualTestContext| {
+            view.update(cx, |s, cx| {
+                let project = |root: &str, threads| crate::Project { root: root.into(), threads, other_checkouts: vec![] };
+                let projects = vec![project("/no/such/empty", vec![]), project("/no/such/shop", vec![thread()])];
+                let koala = crate::sidebar::tests::thread("", "koala", crate::State::Idle, crate::catalog::Day::Today);
+                s.data = Some(crate::Catalog { projects, koala, waiting: false, unread: Default::default() });
+                (s.agents_read, s.project, s.selected, s.document) = (Some(Task::ready(())), 0, None, None);
+                s.told.insert("%n-1".into(), (Some("/no/such/shop".into()), thread().key()));
+                open(s, cx);
+                assert!(there(s), "{place}");
+            });
+            cx.run_until_parked();
+        };
+        go(cx);
+        view.update(cx, |s, cx| s.show_project("/no/such/shop".into(), cx));
+        view.read_with(cx, |s, _| assert_eq!((there(s), s.project), (false, 1), "a folder from {place}"));
+        go(cx);
+        view.update(cx, |s, cx| s.say("Not that folder.".into(), cx));
+        cx.run_until_parked();
+        view.read_with(cx, |s, _| assert!(!there(s), "a folder refused from {place}"));
+        assert!(cx.debug_bounds("new-notice").is_some(), "why, from {place}");
+        go(cx);
+        let clicked = gpui::SystemNotificationResponse { tag: "%n-1".into(), action_id: None };
+        cx.simulate_system_notification_response(clicked);
+        cx.run_until_parked();
+        view.read_with(cx, |s, _| assert_eq!((there(s), s.selected.clone()), (false, Some(thread().key())), "a click from {place}"));
+    }
 }
