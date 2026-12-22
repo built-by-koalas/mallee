@@ -142,7 +142,8 @@ const FIELDS: [&str; 9] = ["#{pane_id}", "#{session_name}", "#{window_index}", "
 /// Every pane of every session, with the labels `keys` read.
 pub fn panes(keys: &[&str]) -> Result<Vec<crate::Pane>, String> {
     let fmt = FIELDS.iter().map(|f| f.to_string()).chain(keys.iter().map(|k| format!("#{{@{k}}}"))).collect::<Vec<_>>().join("\t");
-    Ok(panes_in(&listed(&["list-panes", "-a", "-F", &fmt])?, keys))
+    let said = listed(&["list-panes", "-a", "-F", &format!("$a{fmt}")])?;
+    Ok(panes_in(&said.lines().map(as_kept).collect::<Vec<_>>().join("\n"), keys))
 }
 
 fn panes_in(out: &str, keys: &[&str]) -> Vec<crate::Pane> {
@@ -888,6 +889,8 @@ mod tests {
             label_words(&pane, "mallee_words", &words).unwrap();
             assert_eq!(labelled(&pane, "mallee_words"), words);
         }
+        label(&pane, "mallee_task", "say $HOME and ${x}");
+        assert_eq!(panes(&["mallee_task"]).unwrap()[0].labels["mallee_task"], "say $HOME and ${x}");
         // Leaving a quiet pane stops the reader without needing one last change to its screen.
         let current = std::sync::Arc::new(());
         let reading = std::sync::Arc::downgrade(&current);
