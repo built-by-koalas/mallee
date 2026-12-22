@@ -6347,9 +6347,9 @@ pub(crate) mod tests {
     #[test]
     fn a_heading_stands_off_its_text_and_a_table_keeps_to_the_column() {
         let mut out = vec![];
-        said_lines(content(), "## What the CRM has today\n**Filters.** Three layouts.\n\n| Layout | Pages |\n|---|---|\n| Search box | Action Items, Marketing |", 200, &mut out);
+        said_lines(content(), "## What the bag has today\n**Filters.** Three layouts.\n\n| Layout | Pages |\n|---|---|\n| Search box | Action Items, Marketing |", 200, &mut out);
         let text = |l: &Line| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>();
-        assert_eq!(text(&out[0]), "What the CRM has today");
+        assert_eq!(text(&out[0]), "What the bag has today");
         assert_eq!(text(&out[1]), "", "a row between the heading and its text");
         assert!(out.iter().all(|l| l.width() <= 200), "nothing past the column");
     }
@@ -6700,7 +6700,7 @@ pub(crate) mod tests {
 
     #[test]
     fn sidebar_activity_stays_aligned() {
-        for title in ["CRM settings", "東京の変更", "👩‍💻 work", "e\u{301}dit"] {
+        for title in ["Bag settings", "東京の変更", "👩‍💻 work", "e\u{301}dit"] {
             for width in 0..18 {
                 assert_eq!(Span::raw(sidebar_field(title, width)).width(), width);
             }
