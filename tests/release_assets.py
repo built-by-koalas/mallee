@@ -2,6 +2,7 @@
 import argparse
 from hashlib import sha256
 from pathlib import Path
+from zipfile import ZipFile
 
 # Mach-O magic and CPU type, or ELF64 little-endian magic and e_machine.
 mac = b"\xcf\xfa\xed\xfe"
@@ -27,6 +28,8 @@ for platform in [args.platform] if args.platform else platforms:
         for package in packages:
             assets[package + ".deb"] = (b"!<arch>\n", 0, b"")
             assets[package + ".rpm"] = (b"\xed\xab\xee\xdb", 0, b"")
+    elif not args.without_desktop:
+        assets[f"mallee-desktop-{platform}.zip"] = (b"PK\x03\x04", 0, b"")
 
 expected = set(assets) | {name + ".sha256" for name in assets}
 for path in args.directory.iterdir():
@@ -48,5 +51,19 @@ for name, (magic, offset, cpu) in assets.items():
             raise SystemExit(f"Missing release endpoint in {name}")
         if any(path in data for path in (b"/Users/", b"/home/", b"/private/tmp/")):
             raise SystemExit(f"Unmapped build path in {name}")
+
+    if name.endswith(".zip"):
+        with ZipFile(args.directory / name) as archive:
+            entries = set(archive.namelist())
+            app = "Mallee.app/Contents/"
+            wanted = {app + "Info.plist", app + "MacOS/mallee-desktop", app + "Resources/Mallee.icns", app + "_CodeSignature/CodeResources"}
+            if not wanted <= entries or not all(entry.startswith("Mallee.app/") for entry in entries):
+                raise SystemExit(f"Not just a whole Mallee.app in {name}")
+            data = archive.read(app + "MacOS/mallee-desktop")
+        magic, offset, cpu = platforms[name.removeprefix("mallee-desktop-").removesuffix(".zip")]
+        if not data.startswith(magic) or not data.startswith(cpu, offset):
+            raise SystemExit(f"Incorrect format or architecture for the app in {name}")
+        if any(path in data for path in (b"/Users/", b"/home/", b"/private/tmp/")):
+            raise SystemExit(f"Unmapped build path in the app in {name}")
 
 print(f"PASS {len(assets)} assets and checksums")
