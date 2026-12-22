@@ -243,6 +243,10 @@ impl Phone {
 
 struct Waiting { id: Value, thread: String, until: Instant, reads: u64 }
 
+/// So long at least a thread that isn't in the list is looked for: as a phone connects, its first readings follow each
+/// other at once, and hold only what was read by then.
+const LOOKED_FOR: Duration = Duration::from_secs(4);
+
 /// A request passed on to another machine.
 struct Asked {
     machine: String,
@@ -664,7 +668,8 @@ impl Home {
         let Some(t) = self.threads.iter().find(|t| t.row.is(&w.thread)).or_else(named).cloned() else {
             // one just begun may be in the next reading, and one begun from here is waited for
             let begun = self.phone.begun.contains(&w.thread);
-            return (late || (!begun && self.read && self.reads >= w.reads + 2)).then_some(Err(Refusal::Gone));
+            let looked = w.until <= Instant::now() + WAIT - LOOKED_FOR;
+            return (late || (!begun && looked && self.read && self.reads >= w.reads + 2)).then_some(Err(Refusal::Gone));
         };
         let opened = self.open_here(s, &t, &w.thread);
         if opened.is_ok() {
@@ -872,11 +877,14 @@ mod tests {
         // one that is not there: gone once the list was read again, and the one open stays
         assert_eq!(ask(&mut home, &mut s, 5, "open", json!({"thread": "claude:nobody"})), Vec::<Value>::new());
         home.reads += 2;
+        assert_eq!(home.tick(&mut s).0, Vec::<Value>::new(), "two quick readings say nothing yet");
+        home.phone.waiting.as_mut().unwrap().until -= LOOKED_FOR;
         assert_eq!(home.tick(&mut s).0[0]["code"], "gone");
         // one begun from here is waited for, however often the list was read
         home.phone.begun.push("claude:begun".into());
         assert_eq!(ask(&mut home, &mut s, 5, "open", json!({"thread": "claude:begun"})), Vec::<Value>::new());
         home.reads += 2;
+        home.phone.waiting.as_mut().unwrap().until -= LOOKED_FOR;
         assert_eq!(home.tick(&mut s).0, Vec::<Value>::new());
         home.phone.waiting = None;
         assert_eq!(crate::serve::state(&s)["thread"], "claude:a");
