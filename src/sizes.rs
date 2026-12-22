@@ -11,7 +11,7 @@ use ratatui::{Terminal, backend::TestBackend, crossterm::event::{KeyCode, KeyEve
 use super::{App, JobMenu, Overlay, review, tabs::Tab, view};
 
 const VIEWS: &[&str] = &["home", "thread", "canvas", "question", "note beside", "files", "changes", "notes", "the thread by the files",
-    "review beside", "the thread by a review", "review section", "file tab", "diff tab", "terminal beside", "terminal tab", "sidebar", "agents",
+    "review beside", "the thread by a review", "review section", "file tab", "diff tab", "terminal beside", "terminal tab", "sidebar", "thread menu", "list options", "agents",
     "inbox", "jobs", "leader", "prefix", "help", "palette", "timeline", "ribbon", "modes", "places", "subs", "memory", "stack", "new worktree", "split"];
 
 /// A thread under way in a checkout with subs three deep, its names wide ones.
@@ -74,6 +74,12 @@ fn show(app: &mut App, view: &str) {
         "terminal beside" => app.tabs.strip.split = Some(Tab::Preview("http://localhost:5173".into())),
         "terminal tab" => { app.tabs.strip.open.push(Tab::Preview("http://localhost:5173".into())); app.tabs.strip.active = 1; }
         "sidebar" => app.focus_left(),
+        "thread menu" => {
+            app.focus_left();
+            app.open_menu(crate::sidebar::Item::Agent("%2".into()));
+            app.menu_key(KeyCode::Char('c').into());
+        }
+        "list options" => { app.focus_left(); app.open_menu(crate::sidebar::Item::Projects); }
         "agents" => app.agents_open = Some(true),
         "inbox" => app.dash = true,
         "jobs" => app.jobs = Some(JobMenu { rows: vec![], selected: 0, updated: Some((0, Instant::now())) }),
@@ -145,11 +151,15 @@ fn every_view_draws_at_every_size() {
 fn numbers_are_the_buttons_and_every_button_is_in_the_palette() {
     super::plan_comments::alone("sizes::numbers_are_the_buttons_and_every_button_is_in_the_palette", || {
         assert!(!crate::keys::Keys::from("[workspace]\nsidebar = '3'\n").1.is_empty());
+        let mut home = app("home");
         let mut app = app("thread");
         let buttons: String = (1..=12).map(|n| format!("[[buttons]]\nlabel = 'Mine {n}'\naction = 'tools'\n")).collect();
         app.layout = crate::tui::parse(&buttons).unwrap();
-        let mine = app.palette().into_iter().filter(|g| matches!(g, super::Go::Button(l, _) if l.starts_with("Mine"))).count();
-        assert_eq!(mine, 12);
+        home.layout = app.layout.clone();
+        assert!(home.session.home());
+        for app in [&home, &app] {
+            assert_eq!(app.palette().into_iter().filter(|g| matches!(g, super::Go::Button(l, _) if l.starts_with("Mine"))).count(), 12);
+        }
         app.input.set("terminal split");
         assert!(app.palette().iter().any(|g| matches!(g, super::Go::Do(n, _) if *n == super::SPLIT_TERMINAL)));
     });

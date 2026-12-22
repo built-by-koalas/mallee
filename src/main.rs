@@ -4179,9 +4179,7 @@ impl App {
         }
         let mut rows: Vec<Go> = COMMANDS.iter().filter(|(n, k)| fits(&format!("{n} {k} {}", self.keys.shown(k)))).map(|(n, k)| Go::Do(n, k)).collect();
         self.tab_choices(&mut rows, fits);
-        if !self.session.home() {
-            rows.extend(self.layout.buttons.iter().enumerate().filter(|(_, b)| fits(&b.label)).map(|(i, b)| Go::Button(b.label.clone(), i)));
-        }
+        rows.extend(self.layout.buttons.iter().enumerate().filter(|(_, b)| fits(&b.label)).map(|(i, b)| Go::Button(b.label.clone(), i)));
         rows.extend(popups::list(self.checkout()).into_iter().filter(popup_fits).map(Go::Popup));
         if !q.trim().is_empty() {
             if let Some(m) = &self.world {
@@ -4695,8 +4693,8 @@ impl App {
     /// A button of your own: what it sends goes as the draft would, its action as its key, its run as a job.
     fn custom(&mut self, i: usize) {
         let Some(b) = self.layout.buttons.get(i).cloned() else { return };
-        if b.send.starts_with('/') {
-            // a command runs as typed; the draft in hand waits for it
+        if b.send.starts_with('/') || !b.send.is_empty() && self.session.home() {
+            // a command runs as typed, and on Home so do words: they start a thread; the draft in hand waits
             let kept = std::mem::take(&mut self.input);
             self.input.text = b.send.clone();
             self.submit();
