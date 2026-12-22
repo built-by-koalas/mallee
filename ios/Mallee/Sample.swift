@@ -100,6 +100,9 @@ extension Identity {
             emit(#"{"id":\#(call.id),"result":{"machines":[{"name":"MacBook","state":"ok","projects":[{"id":"p1","name":"mallee","worktrees":[{"name":"arusha","branch":"factory"}]},{"id":"p2","name":"shop","worktrees":[]}],"agents":\#(Self.agents)},{"name":"box","state":"offline","projects":[],"agents":[]}]}}"#)
         case "plan" where kind == .approval: emit(#"{"id":\#(call.id),"result":\#(Self.prose)}"#)
         case "plan": emit(#"{"id":\#(call.id),"result":\#(planned == 1 ? Self.plan : Self.plan.replacing("\"v1\"", with: "\"v2\"").replacing("beside the note", with: "in its folder"))}"#)
+        case "plan-comment" where kind == .changing:
+            done(call)
+            emit(#"{"event":"send_failed","thread":"\#(open ?? "")","error":"Its agent did not start."}"#)
         case "plan-start" where kind == .changing && planned == 1:
             planned = 2
             emit(#"{"id":\#(call.id),"error":"The plan changed.","code":"changed"}"#)

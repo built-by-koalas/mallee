@@ -504,6 +504,11 @@ private func question(_ fields: String, options: String = #""Yes","Yes, always",
     #expect(phone.chat.pending == nil && phone.chat.draft.isEmpty)
 }
 
+@Test func theMainCheckoutIsNoBlankWorktree() throws {
+    let project = try JSONDecoder().decode(Places.Project.self, from: Data(#"{"id":"p","name":"mallee","worktrees":[{"name":"","branch":"main"},{"name":"arusha"}]}"#.utf8))
+    #expect(project.named.map(\.name) == ["arusha"])
+}
+
 @Test func anUnansweredStartStaysTheVerySameRequest() throws {
     func places(_ box: String) throws -> Places {
         try JSONDecoder().decode(Places.self, from: Data(#"""

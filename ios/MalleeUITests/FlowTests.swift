@@ -266,6 +266,19 @@ final class FlowTests: XCTestCase {
         see(app.buttons["More"])
     }
 
+    func testACommentTheAgentNeverGotIsBackOnItsStep() {
+        launch("changing")
+        openAtomic("Plan")
+        see(button("Step 2."))
+        button("Step 2.").tap()
+        app.typeText("Same folder")
+        app.buttons["Send comment"].tap()
+        see(app.staticTexts["Comment not sent. Its agent did not start."])
+        XCTAssertTrue(button("Step 2.").isSelected)
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "value == 'Same folder'")).firstMatch.exists)
+        XCTAssertTrue(app.buttons["Send comment"].isEnabled)
+    }
+
     func testAChangedPlanDoesNotStart() {
         launch("changing")
         openAtomic("Plan")

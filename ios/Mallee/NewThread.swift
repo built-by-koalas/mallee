@@ -21,6 +21,8 @@ struct Places: Decodable {
         let id: String
         let name: String
         var worktrees: [Tree]?
+        // The main checkout has no name, and a row of its own.
+        var named: [Tree] { (worktrees ?? []).filter { !$0.name.isEmpty } }
     }
 }
 
@@ -184,7 +186,7 @@ struct NewThreadView: View {
                 Picker("Worktree", selection: $draft.tree) {
                     Text("Main checkout").tag(NewThread.Tree.main)
                     Text("New worktree").tag(NewThread.Tree.new)
-                    ForEach((project?.worktrees ?? []).filter { !$0.name.isEmpty }) { Text($0.name).tag(NewThread.Tree.existing($0.name)) }
+                    ForEach(project?.named ?? []) { Text($0.name).tag(NewThread.Tree.existing($0.name)) }
                 }
             } label: { chip(tree, draft.tree == .main ? "plus" : "arrow.triangle.branch", chevron: false) }
             .accessibilityLabel("Worktree: \(draft.tree == .main ? "main checkout" : tree)")
