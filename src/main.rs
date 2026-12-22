@@ -661,7 +661,8 @@ fn card_line(key: &str) -> Option<&str> {
 
 const CLICK_FIRST: &str = "Nothing was sent. Click a choice first, then Send.";
 const ASKS_ANEW: &str = "Another question now. Look, then choose.";
-const CHOOSE: &str = "Nothing was sent. Choose first, with an arrow or a number.";
+const CHOOSE: &str = "Choose first, with an arrow or a number.";
+const CARD_GONE: &str = "That question is gone. Esc, then Enter sends your message.";
 const CARD_MOVED: &str = "The card just moved. Nothing was done: click again.";
 /// Why a sub's card did nothing, said in it in place of how it gets the keys.
 const CARD_REFUSED: [&str; 4] = [CLICK_FIRST, CHOOSE, ASKS_ANEW, CARD_MOVED];
@@ -4640,7 +4641,11 @@ impl App {
         cards.dedup();
         let i = self.sub_card.as_ref().and_then(|on| cards.iter().position(|c| c.0 == on.0)).map_or(0, |i| i + 1);
         let (next, any) = (cards.get(i).cloned(), !cards.is_empty());
-        if next.is_some() { self.scroll = 0; }
+        if next.is_some() {
+            self.scroll = 0;
+            // (vim's keys would take what the card says it takes, and Enter send the draft)
+            if self.vim { self.vim = false; self.vim_ed.reset(); }
+        }
         self.sub_card = next;
         self.session.dirty = true;
         any
@@ -4657,12 +4662,16 @@ impl App {
         let choices: Vec<(u64, u64)> = self.folds.iter().filter_map(|(_, k)| k.strip_prefix(&of)?.split_once('|'))
             .filter_map(|(asked, n)| Some((asked.parse().ok()?, n.parse().ok()?))).collect();
         let Some(&(asked, _)) = choices.first() else {
-            // meant for a question that is gone: not for the message box, nor to stop the agent. After a number the enter
-            // that sends it is still to come
-            let digit = matches!(key, KeyCode::Char('0'..='9'));
-            if !digit { self.sub_card = None; }
-            if digit || action == Some(KeyCode::Enter) { self.session.note = "That question is gone. Nothing more was sent.".into(); }
-            return digit || key == KeyCode::Enter || matches!(action, Some(KeyCode::Enter | KeyCode::Esc | KeyCode::Up | KeyCode::Down));
+            // meant for a question that is gone: not for the message box, nor to stop the agent. However many come (Enter
+            // held or pressed again would send the draft there): Esc, a click or a letter gives the keys back
+            if action == Some(KeyCode::Esc) {
+                self.sub_card = None;
+                self.session.note.clear();
+                return true;
+            }
+            let mine = matches!(key, KeyCode::Enter | KeyCode::Char('0'..='9')) || matches!(action, Some(KeyCode::Enter | KeyCode::Up | KeyCode::Down));
+            if mine { self.session.note = CARD_GONE.into(); } else { self.sub_card = None; }
+            return mine;
         };
         // pressed for the question before, maybe in the same words: this one is looked at first
         if asked != seen && (key == KeyCode::Enter || matches!(key, KeyCode::Char('0'..='9')) || matches!(action, Some(KeyCode::Enter | KeyCode::Up | KeyCode::Down))) {
@@ -6730,6 +6739,9 @@ impl App {
             return self.nav_key(key);
         }
         if self.vim {
+            // Tab has no use in it: the card's, as the card says
+            if key.code == KeyCode::Tab && key.modifiers.is_empty() && self.overlay == Overlay::None && !self.dash
+                && self.session.state.asks.is_none() && self.next_card() { return; }
             return self.vim_key(key);
         }
         if self.overlay != Overlay::None {
@@ -6791,7 +6803,8 @@ impl App {
         if self.session.state.asks.is_none() { self.question.given = false; }
         self.ahead = 0;
         let menu = self.menu();
-        if key.modifiers.is_empty() && menu.is_empty() && self.session.state.asks.is_none() && !self.dash {
+        // (a draft that begins a command has its menu open: with the keys on the card, they are the card's all the same)
+        if key.modifiers.is_empty() && (menu.is_empty() || self.sub_card.is_some()) && self.session.state.asks.is_none() && !self.dash {
             if key.code == KeyCode::Tab && self.next_card() || key.code != KeyCode::Tab && self.card_key(key.code) { return; }
         } else { self.sub_card = None; }
         match key.code {

@@ -656,7 +656,14 @@ mod tests {
             app.layout_thread();
             app.key(KeyCode::Char('2').into());
             app.key(KeyCode::Enter.into());
-            assert!(app.input.text.is_empty() && app.session.pending.is_none() && app.sub_card.is_none(), "{}", app.input.text);
+            assert!(app.input.text.is_empty() && app.session.pending.is_none(), "{}", app.input.text);
+            // nor is Enter held, with a draft in the box, till Esc gives the keys back
+            app.input.set("my draft");
+            for _ in 0..5 { app.key(KeyCode::Enter.into()); }
+            assert!(app.input.text == "my draft" && app.session.pending.is_none() && app.session.note == crate::CARD_GONE);
+            app.key(KeyCode::Esc.into());
+            assert!(app.sub_card.is_none() && app.input.text == "my draft" && app.session.note.is_empty());
+            app.input.clear();
             app.session.tabs = tabs;
             app.sending_choice.clear();
             draw(&mut app, "two");
@@ -664,14 +671,31 @@ mod tests {
             // letters are the message box's again, and enter after them no answer
             app.key(KeyCode::Char('n').into());
             assert!(app.sub_card.is_none() && app.input.text == "n");
-            // vim's keys on the draft: a choice clicked has the keys, as the card says
+            // vim's keys on the draft: Tab gives them to the card all the same
             app.sending_choice.clear();
+            draw(&mut app, "three");
+            app.vim = true;
+            app.key(KeyCode::Tab.into());
+            assert!(app.sub_card.is_some() && !app.vim);
+            app.key(KeyCode::Char('1').into());
+            app.key(KeyCode::Enter.into());
+            assert!(app.input.text == "n" && app.session.pending.is_none(), "{}", app.session.note);
+            app.sending_choice.clear();
+            // and a choice clicked has them, as the card says
             draw(&mut app, "three");
             app.vim = true;
             app.open_row(&format!("pick|%docs|{}|2", question("three").key()));
             draw(&mut app, "three");
             app.key(KeyCode::Enter.into());
             assert!(app.input.text == "n" && app.sending_choice.contains("%docs"), "{}", app.session.note);
+            // nor does a command begun in the box take that Enter for its menu
+            app.sending_choice.clear();
+            app.input.set("/comp");
+            draw(&mut app, "four");
+            app.open_row(&format!("pick|%docs|{}|2", question("four").key()));
+            draw(&mut app, "four");
+            app.key(KeyCode::Enter.into());
+            assert!(app.input.text == "/comp" && app.sending_choice.contains("%docs"), "{}", app.session.note);
         });
     }
 
