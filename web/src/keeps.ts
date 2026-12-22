@@ -14,6 +14,9 @@ function around(text: string, words: string, last = false): [before: string, aft
   return at < 0 ? undefined : [trimmed(all.slice(0, at)), trimmed(all.slice(at + words.length + 4))];
 }
 
+/** Where they stand there in one piece, the last time: gone. */
+const without = (text: string, words: string): string => around(text, words, true)?.filter((p) => p !== "").join("\n\n") ?? text;
+
 /** As `joined` in words.rs: what is in the box once a window has written `said` over one of `over`. */
 export function joined(now: string, over: readonly string[], said: string): string {
   if (over.includes(now)) return said;
@@ -66,8 +69,7 @@ export class Keeps {
       if (waits(id)) this.left.set(id, { words, back: true });
       else if (!back || !holds(this.draft, words)) {
         // (it went, or can have: its words are no more the box's)
-        const parts = around(text, words, true);
-        if (parts) text = parts.filter((p) => p !== "").join("\n\n");
+        text = without(text, words);
         if (back && !this.sent.some((s) => s.key === id)) this.sent = [...this.sent, { key: id, text: words, seen: 0 }];
       }
     }
@@ -78,7 +80,9 @@ export class Keeps {
     }
     const lost = left.filter((l) => !this.past.has(l.key));
     for (const { key } of lost) this.none.add(key);
-    const said = [...lost.map((l) => l.text), text].filter((t) => t !== "").join("\n\n");
+    // (they went, and stand only in the box: another window put them back there)
+    const back = left.filter((l) => !lost.includes(l) && !this.none.has(l.key) && ![...this.sent.map((s) => s.key), ...this.queue.map((w) => w.id)].includes(l.key) && holds(this.draft, l.text) && !holds(text, l.text));
+    const said = [...left.filter((l) => lost.includes(l) || back.includes(l)).map((l) => l.text), text].filter((t) => t !== "").join("\n\n");
     this.draft = over ? joined(this.draft, over, said) : said;
     this.queue = this.queue.filter((w) => !(unqueue.includes(w.id) && waits(w.id)));
     this.sent = this.sent.filter((s) => !done.includes(s.key));
@@ -93,27 +97,30 @@ export class Keeps {
   }
 
   /** What is left in the box; one that was overtaken, or doesn't know, leaves it as it is. */
-  private leaves(draft: string | undefined, n: number): void {
+  private leaves(text: string, draft: string | undefined, n: number, over?: readonly string[]): void {
     if (n < this.n) return;
     this.n = n;
-    if (draft !== undefined) this.draft = draft;
+    if (draft === undefined) return;
+    const now = over ? joined(this.draft, over, draft) : draft;
+    const stays = over !== undefined && now === this.draft && !holds(draft, text) && over.some((o) => holds(o, text));
+    this.draft = stays ? without(now, text) : now;
   }
 
-  wait({ text, draft, n = 0 }: Calls["queue"]["params"], id: string): { id: string } | Refused {
+  wait({ text, draft, over, n = 0 }: Calls["queue"]["params"], id: string): { id: string } | Refused {
     if (this.none.has(id)) return { error: "Its window is gone.", code: "changed" };
     this.past.add(id);
     this.queue = [...this.queue, { id, text }];
     this.left.set(id, { words: text, back: false });
-    this.leaves(draft, n);
+    this.leaves(text, draft, n, over);
     return { id };
   }
 
   /** Before anything is typed. */
-  say({ text, draft, seen = 0, done = [], n = 0 }: Says, key: string): true | Refused {
+  say({ text, draft, over, seen = 0, done = [], goes_on, n = 0 }: Says, key: string): true | Refused {
     if (this.none.has(key)) return { error: "Its window is gone.", code: "changed" };
     this.past.add(key);
-    this.sent = [...this.sent.filter((s) => !done.includes(s.key)), { key, text, seen }];
-    this.leaves(draft ?? (this.draft.trim() === text.trim() ? "" : undefined), n);
+    this.sent = [...this.sent.filter((s) => !done.includes(s.key)), { key, text, seen, ...(goes_on !== undefined && { from: goes_on }) }];
+    this.leaves(text, draft ?? (this.draft.trim() === text.trim() ? "" : undefined), n, over);
     return true;
   }
 
