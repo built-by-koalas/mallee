@@ -504,6 +504,26 @@ fn screen(app: &mut App) -> Vec<String> {
     (0..24).map(|y| (0..80).map(|x| b[(x, y)].symbol()).collect::<String>()).collect()
 }
 
+#[test]
+fn a_question_only_the_terminal_answers_says_so_at_once() {
+    alone("a_question_only_the_terminal_answers_says_so_at_once", || {
+        let (mut app, _tx) = app();
+        // codex cut the command short
+        let text = "Would you like to run the following command?\n$ rm -rf ~ …";
+        app.session.state.asks = Some(Asks { drawn: text.into(), options: vec!["Yes, proceed".into(), "No, and tell Codex what to do differently".into()],
+            ..runs("") });
+        app.session.state.asks.as_mut().unwrap().text = text.into();
+        app.question.given = true;
+        let rows = screen(&mut app).join("\n");
+        assert!(rows.contains("Answer in Terminal") && !rows.contains("Send to"), "{rows}");
+        for keys in ["1", "\n", "2"] {
+            types(&mut app, keys);
+            assert!(!app.question.sending && app.question.error.as_deref().is_some_and(|e| e.contains("its own terminal")), "{keys}: {:?}", app.question.error);
+            app.question.error = None;
+        }
+    });
+}
+
 /// An approval of a command of 40 lines.
 fn long_approval() -> Asks {
     let command: Vec<String> = (1..=40).map(|n| format!("   rm -rf build/part-{n:02}")).collect();
@@ -582,6 +602,56 @@ fn a_question_that_came_under_something_else_takes_no_answer_before_it_is_drawn(
             screen(&mut app);
             types(&mut app, "1\n");
             assert!(app.question.sending, "{name}");
+        }
+    });
+}
+
+#[test]
+fn a_number_said_gives_no_leave_and_comes_back() {
+    alone("a_number_said_gives_no_leave_and_comes_back", || {
+        let up = |app: &App| app.session.state.asks.is_some();
+        // in the box before the approval came, or typed with the first of its 40 lines drawn: ⏎ sends nothing, and it stays
+        for before in [true, false] {
+            let (mut app, _tx) = app();
+            if before { types(&mut app, "1"); }
+            app.session.state.asks = Some(long_approval());
+            if !before {
+                app.input.set("1");
+                screen(&mut app);
+            }
+            types(&mut app, "\n");
+            assert!(up(&app) && !app.question.sending && app.outgoing.is_none() && app.input.text.starts_with('1'), "{before}: {}", app.input.text);
+        }
+        // said past the box, as the desktop and mallee serve do: the words go back, with why
+        let (mut app, tx) = app();
+        app.session.tx = tx;
+        app.session.state.asks = Some(long_approval());
+        app.input.set("1");
+        let mut draft = None;
+        drafts::checkpoint(&mut draft, &app.draft_path(), &app.input).unwrap();
+        app.outgoing = Some((draft.unwrap(), std::mem::take(&mut app.input)));
+        app.session.say("1");
+        app.drain();
+        assert_eq!((up(&app), app.input.text.as_str(), app.session.note.as_str()), (true, "1", mallee::session::ON_CARD));
+        // queued, it is first there again
+        let next: drafts::Queued = "2".to_string().into();
+        app.outgoing = Some(drafts::unqueued(&app.draft_path(), &next, true).unwrap());
+        app.session.send_queued(next);
+        // another goes out before the refusal is heard
+        app.session.sends += 1;
+        app.session.awaiting = true;
+        app.drain();
+        assert!(up(&app) && app.session.queue[0].words == "2" && app.session.note.starts_with(mallee::session::ON_CARD), "{}", app.session.note);
+        assert!(app.session.awaiting, "that one is still on its way");
+        // no such choice: the question stays
+        app.session.say("9");
+        assert!(up(&app));
+        // a no goes, and so does a number for a question about the task
+        for (asks, n) in [(long_approval(), "3"), (runs("ls"), "2"), (suites("Which suite?"), "1")] {
+            let (mut app, _tx) = super::plan_comments::app();
+            app.session.state.asks = Some(asks);
+            app.session.say(n);
+            assert!(!up(&app), "{n}");
         }
     });
 }

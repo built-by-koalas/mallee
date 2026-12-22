@@ -550,7 +550,7 @@ fn the_inbox_answers_only_the_command_it_showed() {
     assert_ne!(picked(cx), Some(Some(1)));
     assert_eq!(received(), b"1");
 
-    // One whose heading is off the screen says so, and gets nothing.
+    // One whose heading is off the screen offers no answer and says where it is given.
     show(repo, &pane, "cut");
     view.update(cx, |s, cx| s.sync_inbox(cx));
     until(cx, &view, |i| i.question(&pane.id).is_some_and(|q| !q.asks.text.contains("rm -rf")));
@@ -558,10 +558,12 @@ fn the_inbox_answers_only_the_command_it_showed() {
         cx.simulate_keystrokes("enter");
     }
     seen(cx);
-    cx.simulate_keystrokes("1");
-    cx.run_until_parked();
-    cx.simulate_keystrokes("enter");
-    told(cx, "The whole command isn't on the screen. Open this conversation in Terminal to answer.");
+    cx.simulate_keystrokes("1 enter");
+    assert_eq!(picked(cx), Some(None));
+    assert!(cx.debug_bounds("inbox-refused").is_some() && cx.debug_bounds("inbox-open-thread").is_some());
+    assert!(cx.debug_bounds("inbox-answer-1").is_none() && cx.debug_bounds("inbox-send").is_none());
+    click(cx, "inbox-copy-command");
+    told(cx, "Copied: cd '");
     assert_eq!(received(), b"1");
 }
 
