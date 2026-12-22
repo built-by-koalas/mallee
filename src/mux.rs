@@ -853,8 +853,11 @@ fn can_look(mux: Mux) -> Result<(), String> {
     Err("Mallee can't run agents in Ghostty's own terminals: it can't see there whether one asks something. Nothing was sent. Start mallee without MALLEE_MUX=ghostty: its agents then run in tmux.".into())
 }
 
+const HC_ASKS: &str = "The agent may still ask for something, and hc presses Enter at once. Nothing was sent. Send this in its terminal.";
+
 /// A message typed and sent outside tmux, looked at before the paste and before Enter as there.
-// ponytail: hc's send presses Enter itself, so a question that comes up just then can still get it
+// ponytail: hc pastes and presses Enter in one go (`hc send`; it has no paste alone), so there is no look between the two:
+// a question that comes up just then can still get it, and where the agent may be asking already nothing is sent
 fn say_elsewhere(pane: &str, agent: &str, owner: Option<&Pane>, text: &str) -> Result<(), String> {
     let mux = under();
     can_look(mux)?;
@@ -868,6 +871,7 @@ fn say_elsewhere(pane: &str, agent: &str, owner: Option<&Pane>, text: &str) -> R
         if takes_words(p, agent, &capture(pane)) && !asked_since(pane, &asked) { Ok(()) } else { Err(NO_PROMPT.to_string()) }
     };
     ready()?;
+    if mux == Mux::Hc && asked.1 { return Err(HC_ASKS.into()); }
     if asked.1 { std::thread::sleep(undrawn(&asked.0)); ready()?; }
     if mux == Mux::Hc { return mux.say(pane, agent, text); }
     let partial = |why: String| format!("Text may already be in Terminal. Check it before retrying. {why}");
@@ -1022,6 +1026,32 @@ mod tests {
         apart("words_go_on_after_a_no_that_was_the_last_request", || {
             let (said, typed) = said_after_a_no(60, "until [ -s typed ]; do sleep .02; done; cat words");
             assert_eq!((said, typed.as_str()), (Ok(()), "go on\r"));
+        });
+    }
+
+    #[test]
+    fn hc_sends_nothing_to_an_agent_that_may_still_ask() {
+        apart("hc_sends_nothing_to_an_agent_that_may_still_ask", || {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = std::path::PathBuf::from(std::env::var("MALLEE_NO").unwrap());
+            let rule = "─".repeat(40);
+            std::fs::write(dir.join("screen"), format!("❯ make it\n  ⎿  Interrupted · What should Claude do instead?\n{rule}\n❯ \n{rule}\n  ⏸ manual mode on\n")).unwrap();
+            // hc's own commands, and no server
+            std::fs::write(dir.join("hc"), "#!/bin/sh\ncd \"$MALLEE_NO\"\ncase $1 in\nget) printf '{\"address\":\"t1\",\"state\":\"live\",\"labels\":{\"mallee_agent\":\"claude\",\"mallee_state\":\"%s\"}}' \"$(cat state)\" ;;\nls) echo '{\"terminals\":[{\"address\":\"t1\"}]}' ;;\nread) cat screen ;;\nsend) echo \"$3\" >> sent ;;\n*) exit 1 ;;\nesac\n").unwrap();
+            std::fs::set_permissions(dir.join("hc"), std::fs::Permissions::from_mode(0o700)).unwrap();
+            // SAFETY: this process runs only this test
+            unsafe {
+                std::env::set_var("PATH", format!("{}:/usr/bin:/bin", dir.display()));
+                std::env::set_var("MALLEE_MUX", "hc");
+                std::env::remove_var("HC_TERMINAL_SOCKET");
+            }
+            let sent = || std::fs::read_to_string(dir.join("sent")).unwrap_or_default();
+            std::fs::write(dir.join("state"), "asks").unwrap();
+            let said = say("t1", "claude", "go on");
+            assert!(said.as_ref().is_err_and(|e| e.contains("Nothing was sent") && !crate::sub::maybe_sent(e)), "{said:?}");
+            assert_eq!(sent(), "");
+            std::fs::write(dir.join("state"), "done").unwrap();
+            assert_eq!((say("t1", "claude", "go on"), sent().as_str()), (Ok(()), "go on\n"));
         });
     }
 
