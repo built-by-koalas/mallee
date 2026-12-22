@@ -605,12 +605,13 @@ fn chips(app: &App) -> Vec<Line<'static>> {
     app.session.queue
         .iter()
         .take(2)
-        .map(|q| {
+        .enumerate()
+        .map(|(i, q)| {
             Line::from(vec![
                 Span::styled("( ", Style::new().fg(Color::Indexed(240))),
                 Span::styled("waits  ", dim()),
-                Span::styled(q.clone(), grey().add_modifier(Modifier::ITALIC)),
-                Span::styled("  alt ↑ ", dim()),
+                Span::styled(q.words.clone(), grey().add_modifier(Modifier::ITALIC)),
+                Span::styled(if i == 0 && app.queue_waits_for_you() { format!("  {} · alt ↑ ", app.keys.hint("enter", "sends")) } else { "  alt ↑ ".into() }, dim()),
                 Span::styled(")", Style::new().fg(Color::Indexed(240))),
             ])
         })
@@ -2477,7 +2478,9 @@ fn prompt(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, n: u16) {
         (vec![Span::styled("/memory ", Style::new().fg(accent())), Span::styled("keep: ", dim())], "a fact every agent here should start with".into())
     } else {
         // an agent starting or reading what it was handed: the title line's mallee says so
-        let hint = if app.session.starting.is_some() || (app.session.hand_started.is_some() && app.session.hand_next.is_none() && !app.session.handed.is_empty() && app.session.working()) {
+        let hint = if app.nav.is_some() {
+            format!("Reading · {}", app.keys.hint("i", "writes"))
+        } else if app.session.starting.is_some() || (app.session.hand_started.is_some() && app.session.hand_next.is_none() && !app.session.handed.is_empty() && app.session.working()) {
             String::new()
         } else if app.dash && !app.dash_card {
             format!("i  tell the main agent · / what {} does", "mallee")
@@ -2485,7 +2488,7 @@ fn prompt(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, n: u16) {
             "tell the main agent what to do".to_string()
         } else if app.koala_welcome() {
             " What should koala work on?".to_string()
-        } else if app.session.home() {
+        } else if app.session.home() && !app.session.disconnected() {
             format!("What should {} work on?", app.session.agent)
         } else if app.session.working() {
             format!("{} · {}", app.keys.hint("enter", "steers"), app.keys.hint("alt-enter", "queues"))
@@ -2531,6 +2534,12 @@ fn canvas_lead() -> Vec<Span<'static>> {
     vec![you, Span::raw(" ".repeat(pad))]
 }
 
+/// The mode keys are taken in instead of being typed, said in the box itself.
+fn vim_mode(app: &App) -> Option<&'static str> {
+    if app.nav.is_some() { return Some("NORMAL"); }
+    app.vim.then(|| if matches!(app.vim_ed.mode, mallee::vim::Mode::Visual { .. }) { "VISUAL" } else { "NORMAL" })
+}
+
 /// Menu search fields borrow the prompt. Mode choices leave the actual draft in place.
 fn draft_visible(app: &App) -> bool {
     matches!(app.overlay, Overlay::None | Overlay::Modes | Overlay::Split(_) | Overlay::Subs)
@@ -2545,9 +2554,10 @@ struct Draft {
 }
 
 fn draft(app: &App, w: u16) -> Draft {
-    let label = format!(" {} ", app.keys.button("Send", "enter"));
+    let mode = vim_mode(app);
+    let label = mode.map_or_else(|| format!(" {} ", app.keys.button("Send", "enter")), |m| format!(" {m} "));
     let len = Span::raw(&label).width() as u16;
-    let send = (draft_visible(app) && w >= len + 16 && !app.session.disconnected() && !app.session.unconfirmed()).then_some(label);
+    let send = (draft_visible(app) && w >= len + 16 && (mode.is_some() || !app.session.unconfirmed())).then_some(label);
     let w = if send.is_some() { w - len - 2 } else { w };
     if app.koala_welcome() || !draft_visible(app) || app.input.text.is_empty() {
         return Draft { lines: Vec::new(), cursor: (0, 0), width: w, send };
@@ -2599,10 +2609,13 @@ impl Draft {
             frame.render_widget(Block::default().style(HOME_TEXT.bg(YOURS)), rect);
         }
         let ready = quiet && !app.input.text.trim().is_empty();
-        if let Some(send) = self.send && (!inline || ready && app.scroll == 0) {
+        let mode = vim_mode(app).is_some();
+        if let Some(send) = self.send && (mode || !inline || ready && app.scroll == 0) {
             let row = area.bottom() - 1;
             let len = Span::raw(&send).width() as u16;
-            let style = if !ready {
+            let style = if mode {
+                Style::new().fg(Color::Blue).bold()
+            } else if !ready {
                 HOME_META.bg(Color::Indexed(235))
             } else {
                 hit(app, area.right() - len, row, len, 1, Hit::Send);
@@ -2691,9 +2704,7 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
             }
         }
     } else if app.vim {
-        let visual = matches!(app.vim_ed.mode, mallee::vim::Mode::Visual { .. });
-        let mode = if visual { "VISUAL" } else { "NORMAL" };
-        (vec![Span::styled(mode, Style::new().fg(Color::Blue).bold()), word(&format!("  in the card  {}", app.vim_ed.pending))], vec![key("i a o"), word(" type  "), key("v V"), word(" choose  "), key("u ctrl-r"), word(" undo redo  "), key("enter"), word(" send")])
+        (vec![Span::styled(vim_mode(app).unwrap_or_default(), Style::new().fg(Color::Blue).bold()), word(&format!("  in the card  {}", app.vim_ed.pending))], vec![key("i a o"), word(" type  "), key("v V"), word(" choose  "), key("u ctrl-r"), word(" undo redo  "), key("enter"), word(" send")])
     } else if app.leader {
         (vec![key("ctrl-z"), word("  Projects & tools")], vec![])
     } else if app.overlay == Overlay::Timeline {
@@ -5077,6 +5088,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
         let a = app.details.get(&row.key)?.asks.as_ref()?;
         (&row.key == key && crate::asks::same(a, expected)).then_some(*n)
     });
+    let marks = in_hand.is_some_and(|r| app.marks_first(r));
     let inline = in_hand.filter(|r| !card && r.state == "asks" && !app.sending_choice.contains(&r.key)).and_then(|r| app.details.get(&r.key)?.asks.as_ref())
         .filter(|a| a.tabs.is_empty() && a.ticked.is_empty() && (1..=9).contains(&a.options.len()))
         .map(|a| {
@@ -5089,7 +5101,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
             }
             lines
         })
-        .filter(|body| body.len() + 10 + usize::from(app.layout.questions.preview() && preview.is_none()) <= bottom as usize);
+        .filter(|body| body.len() + 10 + usize::from(marks && preview.is_none()) <= bottom as usize);
     let fit = (bottom.saturating_sub(5) as usize).saturating_sub(inline.as_ref().map_or(6, |body| body.len() + 4)).max(1);
     // the agents in one column, their times right-aligned in another, whatever each says
     let aw = rows.iter().map(|r| r.agent.chars().count()).max().unwrap_or(0);
@@ -5157,7 +5169,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
                 }
             }
             if let Some(q) = app.queued.iter().find(|q| q.target == r.target) {
-                body.push(Line::styled(cut(&format!("next: {}", q.words), inner), dim()));
+                body.push(Line::styled(cut(&format!("{}: {}", if q.telling == crate::Telling::Look { "yours to send again or not" } else { "next" }, q.words), inner), dim()));
             }
             if !app.layout.questions.preview() && app.auto.contains(&r.target) {
                 body.push(Line::styled("answered yes without you  (/auto stops it)", dim()));
@@ -5225,7 +5237,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
     if !card {
         let hint = match app.dash_shown.borrow().as_ref().map_or(0, |(_, a)| a.options.len()) {
             0 => String::new(),
-            count if app.layout.questions.preview() => format!("1–{count} preview · "),
+            count if marks => format!("1–{count} preview · "),
             1 => "1 answer · ".into(),
             count => format!("1–{count} answer · "),
         };

@@ -8,7 +8,7 @@ use mallee::types::{Asks, Turn, WindowState};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
 
-use super::{App, Hit};
+use super::{App, Hit, drafts, view};
 
 /// Runs the test in a process of its own, with a home of its own: sending keeps drafts on disk.
 pub(super) fn alone(name: &str, test: impl FnOnce()) {
@@ -216,10 +216,136 @@ fn a_queued_comment_is_not_picked_again_by_another_messages_failure() {
         app.session.busy = true;
         app.input.set("add retries");
         app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT));
-        let queued = &app.session.queue[0];
+        let queued = &app.session.queue[0].words;
         assert!(matches!(mallee::plan::said(queued), Some(mallee::plan::Said::Comment { line, words: "add retries" }) if line == "Step two"), "{queued}");
         hear(&mut app, &tx, Msg::SendFailed(0, "offline".into()));
         assert_eq!((app.input.text.as_str(), app.plan_pick()), ("", None));
+    });
+}
+
+fn suites(text: &str) -> Asks {
+    Asks { prompt: Some(text.into()), text: text.into(), options: ["Unit", "All", "Type something."].map(String::from).into(), ..Default::default() }
+}
+
+fn types(app: &mut App, keys: &str) {
+    for c in keys.chars() {
+        app.key(match c { '\n' => KeyCode::Enter, '\u{8}' => KeyCode::Backspace, c => KeyCode::Char(c) }.into());
+    }
+}
+
+/// A question on the screen, its card with the keys.
+fn drawn(app: &mut App, asks: Asks) {
+    app.question.given = true;
+    *app.question.shown.borrow_mut() = Some((app.session.pane(), asks.clone(), 0));
+    app.session.state.asks = Some(asks);
+}
+
+#[test]
+fn what_is_typed_while_an_answer_is_on_its_way_waits_in_the_message_box() {
+    alone("what_is_typed_while_an_answer_is_on_its_way_waits_in_the_message_box", || {
+        for result in [Ok(Some(1)), Err("codex is locked".to_string())] {
+            let (mut app, tx) = app();
+            app.input.set("later: ");
+            drawn(&mut app, suites("Which suite?"));
+            types(&mut app, "1\n");
+            assert!(app.question.sending);
+            // the ↵ too many and the Backspace leave the draft from before alone
+            types(&mut app, "\n\u{8}");
+            assert_eq!(app.input.text, "later: ");
+            types(&mut app, "2x\u{8} beds\nand corn");
+            assert_eq!(app.input.text, "later: 2 beds\nand corn");
+            let failed = result.is_err();
+            hear(&mut app, &tx, Msg::Answered(0, Box::new(suites("Which suite?")), result));
+            assert_eq!((app.question.sending, app.session.state.asks.is_some()), (false, failed));
+            assert_eq!((app.input.text.as_str(), app.session.pending.is_none()), ("later: 2 beds\nand corn", true));
+        }
+    });
+}
+
+#[test]
+fn a_number_marks_then_moves_or_goes_on_with_the_words_begun() {
+    alone("a_number_marks_then_moves_or_goes_on_with_the_words_begun", || {
+        let (mut app, _tx) = app();
+        app.keys = crate::keys::Keys::from("[questions]\ndown='j'\nup='k'").0;
+        drawn(&mut app, suites("Which suite?"));
+        types(&mut app, "1j");
+        assert_eq!((field(&app), app.question.pick, app.question.digit), (None, Some(1), None));
+        types(&mut app, "1 or");
+        assert_eq!(field(&app), Some("1 or"));
+        app.key(KeyCode::Esc.into());
+        // the first number shows what goes with it
+        types(&mut app, "2");
+        assert_eq!(field(&app), Some("1 or2"));
+        assert!(!app.question.sending);
+    });
+}
+
+#[test]
+fn no_key_or_click_answers_a_question_that_was_not_on_the_screen() {
+    alone("no_key_or_click_answers_a_question_that_was_not_on_the_screen", || {
+        let (mut app, tx) = app();
+        drawn(&mut app, suites("Which suite?"));
+        types(&mut app, "1\n");
+        // the next one comes in the place of the first
+        hear(&mut app, &tx, Msg::State(0, WindowState { asks: Some(suites("Delete the old ones?")), ..Default::default() }));
+        assert_eq!(app.session.state.asks.as_ref().unwrap().text, "Delete the old ones?");
+        types(&mut app, "2\n");
+        click(&mut app, Hit::Answer(1));
+        click(&mut app, Hit::Submit);
+        assert_eq!((app.question.sending, app.question.pick, app.input.text.as_str()), (false, None, "2\n"));
+        // drawn by the screen itself, it is answered
+        let mut screen = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        screen.draw(|f| view::draw(&mut app, f)).unwrap();
+        assert!(app.question_drawn());
+        types(&mut app, "2\n");
+        assert!(app.question.sending);
+        assert_eq!(app.input.text, "2\n");
+        // gone and asked again, it is another
+        hear(&mut app, &tx, Msg::State(0, WindowState { working: true, ..Default::default() }));
+        assert!(!app.question_drawn());
+    });
+}
+
+#[test]
+fn an_answer_of_your_own_that_failed_or_was_left_is_in_the_message_box_once() {
+    alone("an_answer_of_your_own_that_failed_or_was_left_is_in_the_message_box_once", || {
+        let start = app;
+        let answering = || {
+            let (mut app, tx) = start();
+            drawn(&mut app, suites("Which suite?"));
+            types(&mut app, "only the beds\n");
+            assert!(app.question.sending);
+            (app, tx)
+        };
+        let says = |result| Msg::Answered(0, Box::new(suites("Which suite?")), result);
+        // its question still up: in its field
+        let (mut app, tx) = answering();
+        hear(&mut app, &tx, says(Err("no".into())));
+        assert_eq!((field(&app), app.input.text.as_str()), (Some("only the beds"), ""));
+        // gone meanwhile
+        let (mut app, tx) = answering();
+        closes(&mut app, &tx);
+        assert!(!app.leave_thread() && !app.can_end(), "it is still on its way");
+        hear(&mut app, &tx, says(Err("no".into())));
+        hear(&mut app, &tx, says(Err("no".into())));
+        assert_eq!(app.input.text, "only the beds");
+        let (mut app, tx) = answering();
+        closes(&mut app, &tx);
+        hear(&mut app, &tx, says(Ok(None)));
+        assert_eq!(app.input.text, "");
+        // the agent ended
+        let (mut app, tx) = answering();
+        hear(&mut app, &tx, Msg::Ended(0, String::new()));
+        hear(&mut app, &tx, says(Err("no".into())));
+        assert_eq!(app.input.text, "only the beds");
+        // begun, and another thread opened: kept with this one
+        let (mut app, _tx) = start();
+        drawn(&mut app, suites("Which suite?"));
+        types(&mut app, "only the");
+        let scope = app.draft_path();
+        assert!(app.leave_thread(), "{}", app.session.note);
+        let kept = drafts::available(&scope).unwrap();
+        assert_eq!((kept.len(), drafts::read(&scope, &kept[0]).unwrap().1.text.as_str()), (1, "only the"));
     });
 }
 
@@ -230,7 +356,7 @@ fn a_mallee_with_something_on_its_way_does_not_end() {
         assert!(ends(|_| {}));
         assert!(!ends(|a| a.question.sending = true), "an answer");
         assert!(!ends(|a| { a.sending_choice.insert("shop".into()); }), "an answer from the Inbox");
-        assert!(!ends(|a| a.queued.push(super::Queued { target: "shop".into(), words: "hi".into(), telling: super::Telling::Look })), "a message queued for another worktree");
+        assert!(!ends(|a| a.queued.push(super::Queued::new("shop", "hi".into(), super::Telling::Look))), "a message queued for another worktree");
         assert!(!ends(|a| a.later = Some(Box::new(|_: &mut App| {}))), "what comes after this frame");
         assert!(!ends(|a| a.new_wt.busy = true), "a worktree being made");
         assert!(!ends(|a| a.auto.push("shop".into())), "answers given for you");

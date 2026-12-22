@@ -502,7 +502,7 @@ fn checkout(w: &places::Worktree, branches: bool) -> &str {
 }
 
 impl App {
-    fn sidebar_root(&self) -> String {
+    pub(super) fn sidebar_root(&self) -> String {
         self.world.as_ref().and_then(|m| m.worktrees.iter().find(|w| w.main))
             .map(|w| w.path.clone()).unwrap_or_else(|| self.checkout().to_string_lossy().into_owned())
     }
@@ -928,7 +928,15 @@ impl App {
         self.pick = 0;
     }
 
+    /// The new thread that has words in it already, in this tab or another, else one opened.
     fn new_thread(&mut self, dir: String) {
+        let new = Self::path_of(std::path::Path::new(&dir), "terminal-drafts", "");
+        if new == self.draft_path() && !self.input.text.trim().is_empty() {
+            return self.session.note = "This is the new thread with your words".into();
+        }
+        if let Some((pane, _)) = Self::held_in(&new) {
+            return self.host(&["select-window", "-t", &pane, ";", "select-pane", "-t", &pane], &[]);
+        }
         match mux::folder(&dir) {
             Ok(_) => self.in_window(dir, ["--here", "--new"]),
             Err(e) => self.session.note = e,

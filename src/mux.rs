@@ -514,6 +514,13 @@ pub fn tagged(pane: &str, k: &str) -> String {
     under().labelled(pane, &key(k))
 }
 
+/// The conversation its agent is in, as its terminal's labels say, "" while they do not. An opencode's hooks alone say it:
+/// one remembered from before may be another by now.
+pub fn in_conversation(pane: &str, agent: &str) -> String {
+    let said = tagged(pane, "session");
+    if said.is_empty() { last_conv(pane, agent) } else { said }
+}
+
 /// Whether an agent's conversation is only the one its window says (`session`, by mallee's plugin in opencode). The
 /// one mallee last saw there (`conv`) says nothing of it, for /new leaves that; where none is said, none is known.
 pub(crate) fn says_itself(agent: &str) -> bool { agent == "opencode" }
@@ -645,6 +652,13 @@ pub fn there(pane: &str) -> bool {
 /// The process the terminal runs (its shell, or the agent it was opened with).
 pub fn pid(pane: &str) -> Option<u32> {
     under().pid(pane)
+}
+
+/// When the server the panes are in began: a later one counts its panes from the start again. "" where only tmux
+/// would say, None when it cannot.
+pub fn server_began() -> Option<String> {
+    if under() != Mux::Tmux { return Some(String::new()); }
+    tmux::run(&["display-message", "-p", "#{start_time}"]).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
 /// The folder the terminal is in now, "" when it cannot say.

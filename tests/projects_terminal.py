@@ -707,7 +707,7 @@ def exercise(root: Path):
     t.expect("⌃Q B hide")
     t.keys("C-z", "d")
     t.expect("my unsent words")
-    t.keys("C-c", "C-z", "p")
+    t.keys("C-u", "C-z", "p")
     t.expect("f forget")
     t.keys("Down", "f")
     t.expect("type forget")
@@ -1595,6 +1595,7 @@ def thread_tabs(root: Path):
     t.keys("C-q", ":", "terminal tab")
     t.expect("New terminal tab")
     t.keys("Enter")
+    t.expect("‹ Back  F12")
     t.expect("shell ×")
     t.expect("shell · ")
     def shells():
@@ -1609,6 +1610,7 @@ def thread_tabs(root: Path):
     t.keys("C-q", ":", "terminal tab")
     t.expect("New terminal tab")
     t.keys("Enter")
+    t.expect("‹ Back  F12")
     t.expect("shell · ")
     both = shells()
     assert len(both) == 2 and first < both, both
@@ -1635,7 +1637,7 @@ def thread_tabs(root: Path):
     t.keys("Enter")
     t.expect(" · job · ")
     t.keys("C-q", "T")
-    t.expect("needs 96 columns")
+    t.expect("needs 96 columns · the terminal is a tab")
     t.tmux("resize-window", "-t", t.target, "-x", "112", "-y", "32")
     t.expect("⌃Z W trees")
     t.keys("C-q", "T")
@@ -3230,25 +3232,23 @@ while True:
     t.keys("Escape")
     t.expect("First message", absent="With docs")
     print("PASS  a sub's question and the stop menu live through any window")
-    # a queued message would be lost with its thread: it isn't ended
+    # a queued message stays with its thread, and the menu says so before it is ended
     t.expect("Noted.")
     private("set-option", "-p", "-t", main, "@mallee_state", "busy")
     t.expect("Esc stop")
     t.keys("later words", "M-Enter")
     t.expect("later words")
     t.keys("C-x")
-    t.expect("End the thread")
-    t.keys("Up", "Enter")
-    t.expect("Not stopped: a message is queued")
+    t.expect("End the thread: it goes to the archive, 1 message stays waiting")
     t.keys("x")
-    t.expect("later words", absent="Not stopped")
+    t.expect("later words", absent="End the thread")
     assert {main, docs} <= alive()
     private("set-option", "-p", "-t", main, "@mallee_state", "done")
     for _ in range(100):
         if "later words" in (history / "First.jsonl").read_text(): break
         time.sleep(.05)
     else: raise AssertionError(t.tmux("capture-pane", "-pt", t.target))
-    print("PASS  a thread with a queued message is not ended")
+    print("PASS  the stop menu says a queued message stays with its thread")
     # another sub since the menu opened: named, and nothing stopped until that is confirmed
     other = sub("", "bystander", "codex", "busy")
     t.keys("C-x")
@@ -3275,7 +3275,7 @@ while True:
     t.keys("C-x")
     t.expect("Stop claude?")
     t.keys("C-x")
-    screen = t.expect("claude exited")
+    screen = t.expect("claude ended")
     assert "✕" in screen.splitlines()[0], screen
     print("PASS  the stop menu ends the agent it names and only the subs it named, and its tab says so")
 

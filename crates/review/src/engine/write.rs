@@ -263,7 +263,8 @@ impl Review {
     }
 
     /// A fix claimed: the note said, the diff from what was filed on to now kept as its evidence, and the
-    /// finding anchored on the code as the fix leaves it.
+    /// finding anchored on the code as the fix leaves it. One whose line was gone already keeps what it was
+    /// written on: its old line number is some other line's now.
     pub fn address(&mut self, repo: &Repo, id: &str, author: &Author, note: &str) -> Result<Thread> {
         let t = self.thread_mut(id)?.clone();
         if note.is_empty() {
@@ -273,9 +274,9 @@ impl Review {
         let now_text = if t.file.is_empty() { None } else { self.content(repo, &t.file, &t.side).ok() };
         let t = self.thread_mut(id)?;
         t.posts.push(post(author, note));
-        t.state = "addressed".into();
+        t.stand("addressed");
         t.claim = claim;
-        if let Some(text) = now_text && t.line > 0 {
+        if let Some(text) = now_text && t.line > 0 && t.state != "detached" {
             let now = lines(&text);
             if find(&now, &t.anchor, t.line) == 0 {
                 t.anchor = anchor_at(&now, t.line);

@@ -236,6 +236,17 @@ fn a_finding_whose_line_changed_stands_as_it_did_and_can_be_fixed() {
     on.address("t1", "it is maize now").unwrap();
     let state = on.open(&Open::Worktree).unwrap();
     assert_eq!((state.threads[0].standing.as_str(), state.verdict.open, state.verdict.confirm), ("addressed", 0, 1));
+    // sent back and claimed again, it is still about the line it was written on, not the one that has its number
+    on.send_back("t1", "maize is corn").unwrap();
+    on.address("t1", "said so").unwrap();
+    on.send_back("t1", "where?").unwrap();
+    let state = on.open(&Open::Worktree).unwrap();
+    let t = &state.threads[0];
+    assert_eq!((t.state.as_str(), t.standing.as_str(), t.anchor_text.as_str()), ("detached", "open", "corn"));
+    // and on it again once it is back, wherever that is
+    std::fs::write(top.join("a.txt"), "zero\none\ncorn\nthree\n").unwrap();
+    let state = on.open(&Open::Worktree).unwrap();
+    assert_eq!((state.threads[0].state.as_str(), state.threads[0].line), ("open", 3));
     let _ = std::fs::remove_dir_all(top);
 }
 
@@ -562,7 +573,7 @@ impl Reviews {
                 return Err(Error { code: "refused".into(), message: format!("`{id}` carries a check and it last failed (exit {})", last.code), fix: format!("`mallee review check {id}` to run it again") });
             }
             let t = r.verb(id, who, verb, note)?;
-            Ok(format!("{}  {}", t.id, t.state))
+            Ok(format!("{}  {}", t.id, t.standing()))
         })
     }
 
@@ -787,7 +798,7 @@ impl Reviews {
         let (repo, _) = self.engine()?;
         let r = repo.read(&repo.slug_for(self.review.as_deref())?)?;
         let t = r.threads.iter().find(|t| t.id == id).ok_or_else(|| Error { code: "not_found".into(), message: format!("no finding called `{id}`"), fix: String::new() })?;
-        match (t.claim.is_empty(), t.state.as_str()) {
+        match (t.claim.is_empty(), t.standing()) {
             (false, _) => Ok(t.claim.clone()),
             (true, "addressed") => Err(fail(format!("no evidence was captured for {id}; it was filed before its file was recorded, and today's code is not evidence"))),
             _ => Err(fail(format!("{id} has no claimed fix to show"))),
