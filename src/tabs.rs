@@ -235,13 +235,13 @@ impl Tabs {
         };
     }
 
-    fn label(&self, tab: &Tab, title: &str, agent: &str, state: Option<Span<'static>>) -> Label {
+    fn label(&self, tab: &Tab, _title: &str, agent: &str, state: Option<Span<'static>>) -> Label {
         let icon = |s| vec![Span::styled(s, DIM)];
         let file = |s: &str| mallee::tab::file_word(Path::new(s));
         match tab {
             Tab::Thread => Label {
                 prefix: std::iter::once(view::agent_mark(agent)).chain(state).collect(),
-                name: title.into(), detail: Some(format!(" · {agent}")),
+                name: "Thread".into(), detail: None,
             },
             Tab::File(path) => Label { prefix: icon("≡"), name: file(path), ..Default::default() },
             Tab::Diff { path, slug } => Label {
@@ -609,7 +609,7 @@ impl App {
 
     pub(super) fn labels(&self) -> Vec<Label> {
         let title = &self.active_title().unwrap_or_else(|| String::from(if self.is_koala() { "koala" } else { "New thread" }));
-        let state = self.thread_state().map(|s| if s == State::Done { Span::styled("✓", DIM) } else { crate::sidebar::state_mark(s) });
+        let state = self.thread_state().map(crate::sidebar::state_mark);
         let mut labels: Vec<_> = self.tabs.strip.open.iter().map(|t| self.tabs.label(t, title, &self.session.agent, state.clone())).collect();
         // a sub's chat: whose sub it is where both names fit (as the title row had it), and the machine
         // it runs on when not this one
@@ -619,7 +619,7 @@ impl App {
                 labels[0].prefix.push(Span::styled(format!("{parent} ›"), DIM));
             }
             if t.place.starts_with('@') {
-                labels[0].detail = Some(format!(" {}{}", t.place, labels[0].detail.take().unwrap_or_default()));
+                labels[0].detail = Some(format!(" {}", t.place));
             }
         }
         labels
@@ -953,7 +953,7 @@ mod tests {
         }
         tabs.ports.insert("web".into(), 5173);
         let words = |tab| tabs.label(&tab, "Make saving atomic", "codex", None).line(80, true).to_string();
-        assert_eq!(words(Tab::Thread), format!("{}\u{a0}Make saving atomic · codex", view::agent_mark("codex").content));
+        assert_eq!(words(Tab::Thread), format!("{}\u{a0}Thread", view::agent_mark("codex").content));
         assert_eq!(words(Tab::Diff { path: "src/store.rs".into(), slug: "worktree".into() }), "±\u{a0}store.rs · diff");
         assert_eq!(words(Tab::File("src/store.rs".into())), "≡\u{a0}store.rs");
         assert_eq!(words(Tab::Terminal(1)), "$\u{a0}shell");
@@ -963,6 +963,40 @@ mod tests {
         assert_eq!(words(Tab::Note { title: "Atomic saves".into(), slug: "plan/save".into(), mine: false }), "▤\u{a0}Atomic saves");
         assert_eq!(words(Tab::Design("phone".into())), "⧉\u{a0}phone");
         assert_eq!(words(Tab::Preview("http://localhost:5173/".into())), "↗\u{a0}localhost:5173");
+    }
+
+    #[test]
+    fn the_first_tab_says_thread_whatever_the_title() {
+        let tabs = Tabs::default();
+        for title in ["Make saving atomic", "#[fg=red]x", "koala", ""] {
+            let label = tabs.label(&Tab::Thread, title, "claude", Some(crate::sidebar::state_mark(State::Working)));
+            assert_eq!(label.name, "Thread");
+            assert_eq!(label.detail, None);
+            let line = label.line(80, true).to_string();
+            assert!(line.ends_with("●\u{a0}Thread"), "{line:?}");
+            assert!(title.is_empty() || !line.contains(title), "{line:?}");
+        }
+        // Changing state sign never changes the tab's width.
+        let widths: Vec<_> = [State::Waiting, State::Working, State::Done, State::Failed, State::Idle]
+            .map(|s| tabs.label(&Tab::Thread, "Any title", "claude", Some(crate::sidebar::state_mark(s))).width(false));
+        assert!(widths.windows(2).all(|w| w[0] == w[1]), "{widths:?}");
+    }
+
+    #[test]
+    fn at_80_and_48_columns_no_tab_is_lost_without_its_number() {
+        let widths = [12, 18, 14, 10, 14, 16];
+        for width in [48usize, 80] {
+            for active in 0..widths.len() {
+                let plan = layout(width, &widths, active);
+                assert!(active == 0 || plan.visible.contains(&active), "active {active} lost at {width}");
+                let hidden_left = plan.visible.start - 1;
+                let hidden_right = widths.len() - plan.visible.end;
+                assert_eq!(1 + plan.visible.len() + hidden_left + hidden_right, widths.len());
+                let used = plan.pin + counter(hidden_left) + counter(hidden_right)
+                    + widths[plan.visible.clone()].iter().sum::<usize>().min(plan.room);
+                assert!(used + 2 <= width, "overflowed {width}: {used}");
+            }
+        }
     }
 
     #[test]
