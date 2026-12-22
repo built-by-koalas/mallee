@@ -6241,13 +6241,22 @@ fn run() -> Result<(), String> {
     print!("\x1b[>4;1m");
     let result = ui(&mut app, &mut terminal);
     app.save_place();
-    print!("\x1b[>4;0m");
-    let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::DisableMouseCapture, ratatui::crossterm::event::DisableBracketedPaste, ratatui::crossterm::event::DisableFocusChange, ratatui::crossterm::event::PopKeyboardEnhancementFlags);
-    ratatui::restore();
+    // its terminal went and no hang-up was heard: nothing can be put back or said there, where print! would abort
+    let mut out = std::io::stdout();
+    let gone = std::io::Write::write_all(&mut out, b"\x1b[>4;0m").and_then(|()| std::io::Write::flush(&mut out)).is_err();
+    if !gone {
+        let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::DisableMouseCapture, ratatui::crossterm::event::DisableBracketedPaste, ratatui::crossterm::event::DisableFocusChange, ratatui::crossterm::event::PopKeyboardEnhancementFlags);
+        ratatui::restore();
+    }
     app.session.unfollow();
     // ponytail: one still starting as mallee quits is left open; closed when its launch ends would need the thread waited for
     if let Some(Warm::Ready(.., pane)) = app.session.warm.take() {
         mux::close(&pane);
+    }
+    if gone {
+        // as a hang-up ends it: its agent and shells run on
+        mallee_mux::tmux::let_go();
+        std::process::exit(129);
     }
     app.close_shells();
     // tmux's client let go of as a client asks (one lost as mallee ends crashes the server of tmux 3.4 to 3.7b)
