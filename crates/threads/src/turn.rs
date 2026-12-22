@@ -54,6 +54,9 @@ pub struct Turn {
     /// of a command: the agent's own words for it, as its call gives them, which its approval may show under it
     #[serde(skip)]
     pub described: Option<Box<str>>,
+    /// of a command: the folder its call names, where it names one
+    #[serde(skip)]
+    pub folder: Option<Box<str>>,
     /// how long a thought took, in seconds, where the agent says (opencode)
     #[serde(skip_serializing_if = "is_zero")]
     pub seconds: u64,

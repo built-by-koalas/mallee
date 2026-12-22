@@ -1698,7 +1698,7 @@ impl Session {
         if self.phone_lease.is_some() && tmux::line_input(&target.pane)? {
             return Err("Finish this line-mode question in Terminal.".into());
         }
-        asks::reply_locked(&target.pane, &self.agent, a, reply, request)?;
+        asks::reply_locked(&target.pane, &self.agent, a, reply, request, None)?;
         let choice = match reply {
             asks::Reply::Choices(ns) if a.ticked.is_empty() => ns.first().copied(),
             _ => None,
@@ -1709,7 +1709,7 @@ impl Session {
 
     /// Answers what an opened thread asks, if it still does: a sub's or a stream's as `mallee sub answer` does.
     /// False, nothing sent: it changed, closed, or was asked again.
-    pub(crate) fn phone_answer(&mut self, a: &types::Asks, reply: asks::Reply, request: &str) -> Result<bool, String> {
+    pub(crate) fn phone_answer(&mut self, a: &types::Asks, reply: asks::Reply, request: &str, command: Option<&str>, refuses: bool) -> Result<bool, String> {
         let target = self.target();
         target.check_input()?;
         let stream = target.opened.as_ref().is_some_and(|p| !p.stream.is_empty());
@@ -1729,7 +1729,17 @@ impl Session {
             _ => None,
         };
         let named = !stream && asks::named(&target.pane, &self.agent, a);
-        match sub::answer_shown(&pane, &shown, a.ticked.clone(), reply) {
+        // the transcript as it is by then, not as this thread last read it
+        let run = || {
+            let turns = self.conv.as_ref().map(|c| readers::read_end(c, 256 * 1024)).unwrap_or_default();
+            let now = |screen: &str| asks::leave::on_pane(&target.pane, &self.agent, screen, turns.iter()).filter(|r| r.whole);
+            now(&settled(|| mux::capture(&target.pane), |screen| now(screen).is_some_and(|r| Some(r.command.as_str()) == command)))
+        };
+        let first = command.filter(|_| !stream).map(|_| run());
+        if first.as_ref().is_some_and(|r| r.as_ref().map(|r| r.command.as_str()) != command) { return Ok(false); }
+        // a no to a command that could not be read whole stops nothing but that
+        let asked = (first.is_some() || refuses && !stream).then_some(|| first.as_ref().is_none_or(|first| run() == *first));
+        match sub::answer_for(&pane, &shown, a.ticked.clone(), reply, asked.as_ref().map(|f| f as &dyn Fn() -> bool)) {
             Err(e) if e == sub::CHANGED => return Ok(false),
             said => said?,
         }

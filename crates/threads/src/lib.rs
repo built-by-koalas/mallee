@@ -424,7 +424,7 @@ impl Patch {
 /// A tool call's turn: what it did in a line (tool), its name, the file it read, wrote or edited, and
 /// of a command run, the whole of it (note).
 pub(crate) fn tool_turn(name: &str, input: &Value, at: &str) -> Turn {
-    let (mut file, mut note, mut described) = (String::new(), String::new(), None);
+    let (mut file, mut note, mut described, mut folder) = (String::new(), String::new(), None, None);
     match name.to_lowercase().as_str() {
         "edit" | "multiedit" | "notebookedit" | "write" | "read" => {
             let s = |k: &str| input.get(k).and_then(Value::as_str).unwrap_or("");
@@ -433,10 +433,11 @@ pub(crate) fn tool_turn(name: &str, input: &Value, at: &str) -> Turn {
         "bash" | "shell" | "exec_command" | "shell_command" => {
             note = value_text(input.get("command"));
             described = input["description"].as_str().filter(|d| !d.is_empty()).map(Into::into);
+            folder = input["workdir"].as_str().filter(|d| !d.is_empty()).map(Into::into);
         }
         _ => {}
     }
-    Turn { kind: "tool".into(), at: at.into(), text: tool(name, input), name: name.into(), file, note, described, wrote: wrote(name, input), ..Default::default() }
+    Turn { kind: "tool".into(), at: at.into(), text: tool(name, input), name: name.into(), file, note, described, folder, wrote: wrote(name, input), ..Default::default() }
 }
 
 /// The lines an edit or a write put in: of each edit, its new text's lines the old text did not have.
@@ -1685,6 +1686,7 @@ mod tests {
         assert_eq!(kept.wrote, vec!["return max(0, c)".to_string()]);
         let ran = tool_turn("shell", &json!({"command": "mallee new x\n", "description": "Makes x"}), "t");
         assert_eq!(ran.described.as_deref(), Some("Makes x"));
+        assert_eq!((ran.folder.as_deref(), tool_turn("bash", &json!({"command": "ls", "workdir": "/w/api"}), "t").folder.as_deref()), (None, Some("/w/api")));
         assert_eq!((ran.file.as_str(), ran.note.as_str()), ("", "mallee new x\n"), "a command whole, and a file only of what reads, writes or edits one");
         let p = crate::codex::patch("*** Begin Patch\n*** Update File: a.rs\n+x\n*** Add File: b.rs\n+y\n*** End Patch", "t");
         assert_eq!((p.name.as_str(), p.files.as_slice(), p.text.as_str()), ("apply_patch", &["a.rs".to_string(), "b.rs".to_string()][..], "Edited 2 files +2 −0"));

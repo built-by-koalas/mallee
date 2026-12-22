@@ -55,6 +55,8 @@ impl Reply {
 /// Whether the question a client echoes is the one asked now. A moving cursor or different ticks don't change it.
 pub(crate) fn unchanged(asked: &Value, current: &Value) -> bool {
     ["request", "prompt", "text", "options", "notes", "multi", "tab", "tabs"].iter().all(|&k| asked[k] == current[k])
+        // approved by the command it was shown with (an older phone was shown none)
+        && (asked["whole"] != true || ["command", "cwd"].iter().all(|&k| asked.get(k).is_none_or(|was| *was == current[k])))
 }
 
 /// The UI sends the final selection. The pane takes toggles, including unchecking defaults.
@@ -279,19 +281,29 @@ pub(crate) fn current(pane: &str, agent: &str, expected: &Asks) -> Result<Asks, 
 
 /// Re-read the pane just before sending. Never type a stale choice into the agent's next prompt.
 pub fn reply(pane: &str, agent: &str, expected: &Asks, reply: &Reply) -> Result<(), String> {
+    reply_for(pane, agent, expected, reply, None)
+}
+
+/// Whether the box still asks for the very command that was shown, by its transcript as well: looked at before each key.
+pub(crate) type Asked<'a> = Option<&'a dyn Fn() -> bool>;
+
+pub(crate) fn reply_for(pane: &str, agent: &str, expected: &Asks, reply: &Reply, asked: Asked) -> Result<(), String> {
     // The next tab can appear while the last answer still waits for its redraw.
     let before = permission(pane);
     let _input = crate::mux::queued_input(pane)?;
     if permission(pane) != before { return Err("The question changed. Review it again.".into()); }
-    reply_locked(pane, agent, expected, reply, None)
+    reply_locked(pane, agent, expected, reply, None, asked)
 }
 
-pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Reply, request: Option<&str>) -> Result<(), String> {
+pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Reply, request: Option<&str>, asked: Asked) -> Result<(), String> {
     if request.is_some() && permission(pane).is_none() && (!expected.ticked.is_empty() || !matches!(reply, Reply::Choices(_))) {
         return Err("Finish this question in Terminal. Its identity changes on redraw.".into());
     }
     if request.is_some_and(|id| expected.prompt.as_deref() != Some(id)) { return Err(CHANGED.into()); }
-    if mallee_driver::asks::unread(expected) { return Err("The whole command isn't on the screen. Open this conversation in Terminal to answer.".into()); }
+    // claude's box can show less than its command: enough where the transcript says the rest, as it takes the number alone
+    let asks_it = || if asked.is_none_or(|is| is()) { Ok(()) } else { Err(CHANGED.to_string()) };
+    asks_it()?;
+    if mallee_driver::asks::unread(expected) && (asked.is_none() || agent != "claude") { return Err("The whole command isn't on the screen. Open this conversation in Terminal to answer.".into()); }
     let prompt = Prompt::new(pane, agent, expected)?;
     let current = || parse(pane, agent, &crate::mux::capture(pane))
         .filter(|a| same_content(a, expected)).ok_or(CHANGED);
@@ -361,6 +373,7 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
             // the number was enough: its hook says it goes on, its box is drawn a moment longer
             if keys == ["Enter"] && hooked && permission(pane).is_none() { return Ok(()); }
             let live = current()?;
+            asks_it()?;
             // Horizontal and hotkey-only pickers have no cursor in the captured text.
             if keys == ["Enter"] && live.selected != n && !live.across && live.keys.is_empty() && agent != "opencode" {
                 return Err("The menu moved. Check the selected option.".into());

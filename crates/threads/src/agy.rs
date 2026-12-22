@@ -195,7 +195,7 @@ fn call(c: &Value, at: &str) -> Turn {
     let or = |a: String, b: String| if a.is_empty() { b } else { a };
     let file = or(or(s("AbsolutePath"), s("Path")), s("TargetFile"));
     match c["name"].as_str().unwrap_or("") {
-        "run_command" => tool_turn("bash", &json!({ "command": s("CommandLine") }), at),
+        "run_command" => tool_turn("bash", &json!({ "command": s("CommandLine"), "workdir": s("Cwd") }), at),
         "view_file" | "read_file" => tool_turn("read", &json!({ "path": file }), at),
         "write_to_file" | "write_file" => {
             let content = or(s("CodeContent"), s("Content"));

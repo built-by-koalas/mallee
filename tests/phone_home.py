@@ -190,13 +190,13 @@ while words := todo.pop() if todo else sys.stdin.readline():
         todo.append(refused())
         continue
     if words.startswith("run "):
-        command = words[4:] + "\nsecond line " + "x" * 200
+        command = words[4:] + ("" if words == "run make water" else "\nsecond line " + "x" * 200)
         write("assistant", [dict(type="tool_use", id="t1", name="Bash", input=dict(command=command))])
         previous = termios.tcgetattr(0)
         tty.setcbreak(0)
         tag("permission", words)
         tag("state", "asks")
-        print("\033[2J\033[H Bash command\n\n   " + command.splitlines()[0] + "\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again\n   3. No\n\n Esc to cancel", flush=True)
+        print("\033[2J\033[H" + "─" * 100 + "\n Bash command\n\n   " + command.splitlines()[0] + "\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again\n   3. No\n\n Esc to cancel", flush=True)
         with (home / (cid + ".keys")).open("ab", buffering=0) as keys: keys.write(os.read(0, 1))
         termios.tcsetattr(0, termios.TCSANOW, previous)
         write("user", [dict(type="tool_result", tool_use_id="t1", content="ok")])
@@ -288,7 +288,46 @@ if (home / "opencode-boxed").exists():
         return "  ┃\r\n  ┃  Whose plums?\r\n  ┃\r\n\r\n     Reply to Whose plums?\r\n\r\n"
     opencode_box.main(sent, other)
 print("❯ ", flush=True)
-while words := sys.stdin.readline().strip(): sent(words)
+while words := sys.stdin.readline().strip():
+    sent(words)
+    shows = "Whose plums?" if (home / "opencode-hidden").exists() else words
+    print(f"\033[2J\033[H  ┃\n  ┃  {shows}\n  ┃\n\n     Reply to {shows}\n\n❯ ", flush=True)
+'''
+
+CODEX = r'''#!/usr/bin/env python3
+# codex with its approvals queued: asked in the same words, and the hook of the last fired while the first stood there
+import json, os, subprocess, sys, termios, tty
+from pathlib import Path
+home, pane, cwd = Path.home(), os.environ["TMUX_PANE"], os.getcwd()
+cid = "queued-" + pane[1:]
+file = home / ".codex/sessions/2026/12/22" / f"rollout-2026-12-22T10-00-00-{cid}.jsonl"
+file.parent.mkdir(parents=True, exist_ok=True)
+def tag(key, value): subprocess.run(["tmux", "set", "-p", "-t", pane, "@mallee_" + key, value], check=True)
+def write(type, **payload):
+    with file.open("a") as out: print(json.dumps(dict(type=type, timestamp="2026-12-22T10:00:00Z", payload=payload)), file=out)
+def item(type, **more): write("response_item", type=type, **more)
+def message(role, text): item("message", role=role, content=[dict(type="text", text=text)])
+write("session_meta", id=cid, cwd=cwd)
+print("\033[2J\033[H❯ ", flush=True)
+words = sys.stdin.readline().strip()
+message("user", words)
+tag("session", cid)
+commands = ["ls build", "rm -rf build", "rm -rf src"]
+for n, command in enumerate(commands): item("function_call", name="exec_command", call_id=f"c{n}", arguments=json.dumps(dict(cmd=command, workdir=cwd + "/api")))
+previous = termios.tcgetattr(0)
+tty.setcbreak(0)
+tag("permission", "one-hook")
+tag("state", "asks")
+(home / f"chat-{home.name}-{pane[1:]}.input").write_text(words + "\n")
+for n, command in enumerate(commands):
+    print("\033[2J\033[H  Would you like to run the following command?\n\n  $ " + command + "\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel", flush=True)
+    with (home / (cid + ".keys")).open("ab", buffering=0) as keys: keys.write(os.read(0, 1))
+    item("function_call_output", call_id=f"c{n}", output="ok")
+termios.tcsetattr(0, termios.TCSANOW, previous)
+tag("state", "done")
+message("assistant", "Cleared")
+print("\033[2J\033[H❯ ", flush=True)
+sys.stdin.readline()
 '''
 
 
@@ -563,6 +602,7 @@ def thread_part(home, repo, box, phone, panes):
     asks = asked("clip")
     assert asks["whole"] is False and asks["command"].startswith("rm -rf build"), asks
     assert phone.ask("answer", question=dict(asks, text="Do you want to nap?"), n=[1], **here)["code"] == "changed"
+    assert "on its machine" in phone.ask("answer", question=asks, n=[1], **here)["error"] and pressed() == keys, "a yes to what nobody was shown whole"
     assert phone.ask("answer", question=asks, n=[4], **here).get("result") is True, phone.events[-1]
     keys += b"4"
     settled(keys)
@@ -613,7 +653,7 @@ def thread_part(home, repo, box, phone, panes):
     there = dict(thread=beds["thread"], target=state["target"])
     assert phone.ask("say", thread=till["thread"], target=state["target"], text="wrong")["code"] == "gone"
     assert "through" in phone.ask("say", text="run make water", **there)["result"]
-    asks = phone.state(lambda r: r.get("asks") and r["asks"].get("request"))["asks"]
+    asks = phone.state(lambda r: r.get("asks") and r["asks"].get("request") and r["asks"]["whole"])["asks"]
     assert phone.ask("answer", question=asks, n=[1], **there).get("result") is True, phone.events[-1]
     phone.turn("Reply to run make water")
     assert (box / f"chat-box-{panes['theirs'][1:]}.keys").read_bytes() == b"1" and said(home, panes["done"]) == before
@@ -765,6 +805,14 @@ def hookless_part(home, repo, phone, lead):
         phone.state(lambda r: r["target"] and r["target"]["conv"] == id)
         phone.turn("Reply to " + words)
         phone.home(lambda h: any(t["thread"] == "opencode:" + id and t["live"] for t in h["threads"]))
+    # what it has on its screen is another conversation: listed as the likely one, and not marked as its own
+    (home / "opencode-hidden").touch()
+    unsure = agent(home, repo, "Pit the cherries", program="opencode", since=str(int(time.time())))
+    phone.home(lambda h: any(t["thread"] == "opencode:ses_new" + unsure[1:] and t["live"] for t in h["threads"]))
+    time.sleep(3)
+    assert mux(home, "display", "-pt", unsure, "#{@mallee_conv}") == "" and mux(home, "display", "-pt", sub, "#{@mallee_conv}") == "ses_new" + sub[1:]
+    (home / "opencode-hidden").unlink()
+    mux(home, "kill-pane", "-t", unsure)
     print("PASS  agy's box stays one question through its redraws, and the same command asked again is another; opencode's thread is found without a hook")
 
 
@@ -943,6 +991,34 @@ def review_part(home, repo, phone):
     print("PASS  a checkout's changes are read with their findings; only an open one is sent to its agent, once")
 
 
+def queued_part(home, repo, phone):
+    """Two approvals in the same words under one hook: a yes reaches only the command it was shown with."""
+    (home / "bin/codex").write_text(CODEX)
+    pane = agent(home, repo, "Clear the build", program="codex")
+    keys = home / f"queued-{pane[1:]}.keys"
+    thread = f"codex:queued-{pane[1:]}"
+    phone.home(lambda h: any(t["thread"] == thread and t["live"] for t in h["threads"]))
+    assert phone.ask("open", thread=thread).get("result") is True, phone.events[-1]
+    asking = lambda command: phone.state(lambda r: r.get("thread") == thread and r["target"] and (r.get("asks") or {}).get("command") == command and r["asks"]["whole"])
+    state = asking("ls build")
+    here, first = dict(thread=thread, target=state["target"]), state["asks"]
+    assert first["cwd"].endswith("/garden/api") and first["once"] == 1, first
+    # answered on the desktop; the phone's yes to it comes late
+    mux(home, "send-keys", "-t", pane, "1")
+    wait_for(lambda: "$ rm -rf build" in mux(home, "capture-pane", "-pt", pane), "the second was not asked")
+    late = phone.ask("answer", question=first, n=[1], **here)
+    assert "error" in late and keys.read_bytes() == b"1", (late, keys.read_bytes())
+    second = asking("rm -rf build")["asks"]
+    assert [first[k] for k in ("options", "notes")] == [second[k] for k in ("options", "notes")]
+    # its number is the answer, and the third stands there when Enter would come
+    phone.ask("answer", question=second, n=[1], **here)
+    wait_for(lambda: "$ rm -rf src" in mux(home, "capture-pane", "-pt", pane), "the third was not asked")
+    time.sleep(1)
+    assert keys.read_bytes() == b"11", keys.read_bytes()
+    mux(home, "kill-pane", "-t", pane)
+    print("PASS  of codex's approvals in the same words, a yes reaches only the command it was shown with, and no Enter goes to the next")
+
+
 def exercise(root):
     home, repo, box = prepare(root)
     phone, panes = home_part(home, repo, box)
@@ -953,6 +1029,7 @@ def exercise(root):
     stop_part(home, repo, phone)
     hookless_part(home, repo, phone, panes["lead"])
     paste_part(home, repo, phone)
+    queued_part(home, repo, phone)
     phone.close()
 
 

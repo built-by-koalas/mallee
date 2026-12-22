@@ -138,25 +138,36 @@ impl Shown {
     }
 }
 
-/// The command an approval on `screen` is for, and whether that is all of it: only a call its transcript has
-/// waiting that accounts for everything the box shows. Else what the screen shows, which may be cut.
-pub(crate) fn command<'a>(agent: &str, screen: &str, turns: impl Iterator<Item = &'a Turn>) -> Option<(String, bool)> {
+/// What an approval lets run.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Run {
+    pub command: String,
+    /// whether that is all of it
+    pub whole: bool,
+    /// the folder its call names, where it names one
+    pub folder: Option<String>,
+}
+
+/// The command an approval on `screen` is for: whole only for a call its transcript has waiting that accounts for
+/// everything the box shows. Else what the screen shows, which may be cut.
+fn run<'a>(agent: &str, screen: &str, turns: impl Iterator<Item = &'a Turn>) -> Option<Run> {
     let shown = drawn(agent, screen)?;
     let (calls, only) = waiting(agent, turns);
-    let mut found: Vec<&str> = calls.into_iter().filter(|t| shown.is(agent, t, only.is_some())).filter_map(Turn::shell_command).collect();
+    let mut found: Vec<(&str, Option<&str>)> = calls.into_iter().filter(|t| shown.is(agent, t, only.is_some()))
+        .filter_map(|t| Some((t.shell_command()?, t.folder.as_deref()))).collect();
     found.sort_unstable();
     found.dedup();
     match found[..] {
-        [one] => Some((one.to_owned(), true)),
+        [(command, folder)] => Some(Run { command: command.to_owned(), whole: true, folder: folder.map(String::from) }),
         // a box with no top may not be a command's at all
-        _ => shown.top.then(|| (shown.lines.join("\n"), false)),
+        _ => shown.top.then(|| Run { command: shown.lines.join("\n"), whole: false, folder: None }),
     }
 }
 
-/// `command` of a pane's screen. agy's own transcript says which call it waits on; its turns do not (see waiting).
-pub(crate) fn on_pane<'a>(pane: &str, agent: &str, screen: &str, turns: impl Iterator<Item = &'a Turn>) -> Option<(String, bool)> {
-    if agent != "agy" { return command(agent, screen, turns); }
-    command(agent, screen, agy_call(pane).iter().map(|(_, t)| t))
+/// `run` of a pane's screen. agy's own transcript says which call it waits on; its turns do not (see waiting).
+pub(crate) fn on_pane<'a>(pane: &str, agent: &str, screen: &str, turns: impl Iterator<Item = &'a Turn>) -> Option<Run> {
+    if agent != "agy" { return run(agent, screen, turns); }
+    run(agent, screen, agy_call(pane).iter().map(|(_, t)| t))
 }
 
 fn agy_call(pane: &str) -> Option<(String, Turn)> {
@@ -168,7 +179,7 @@ fn agy_call(pane: &str) -> Option<(String, Turn)> {
 pub(super) fn called(pane: &str, a: &Asks) -> Option<String> {
     let (screen, _) = super::look(pane, "agy", a)?;
     let (place, turn) = agy_call(pane)?;
-    command("agy", &screen, std::iter::once(&turn))?.1.then_some(place)
+    run("agy", &screen, std::iter::once(&turn))?.whole.then_some(place)
 }
 
 /// Whether all an approval without a command is for is known: the files, by the only call waiting, when every
@@ -186,20 +197,52 @@ pub(crate) fn file_known<'a>(text: &str, turns: impl Iterator<Item = &'a Turn>) 
     })
 }
 
-/// Whether `text` says all a request gives its tool.
+/// The command of a stream's request, and whether it is all the request asks for: claude's own Bash, with nothing
+/// beside it but words about it. What is allowed is the whole input: a switch or a host nobody was shown as well.
+pub(crate) fn requested(tool: &str, input: &serde_json::Value) -> Option<Run> {
+    if tool != "Bash" { return None; }
+    let whole = input.as_object()?.keys().all(|k| matches!(k.as_str(), "command" | "description" | "timeout"));
+    Some(Run { command: input["command"].as_str()?.to_owned(), whole, folder: None })
+}
+
+/// Whether `text` ends in all a request gives its tool: one thing alone, for of two it does not say which is which.
 pub(crate) fn said_whole(text: &str, input: &serde_json::Value) -> bool {
-    use serde_json::Value;
-    match input {
-        Value::Object(o) => !o.is_empty() && o.values().all(|v| said_whole(text, v)),
-        Value::String(s) => !s.is_empty() && text.contains(s.as_str()),
-        // a number or a switch says nothing without its name
-        _ => false,
-    }
+    let Some(given) = input.as_object().filter(|o| o.len() == 1).and_then(|o| o.values().next()?.as_str()) else { return false };
+    !given.is_empty() && text.strip_suffix(given).is_some_and(|before| before.ends_with(' '))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn command<'a>(agent: &str, screen: &str, turns: impl Iterator<Item = &'a Turn>) -> Option<(String, bool)> {
+        run(agent, screen, turns).map(|r| (r.command, r.whole))
+    }
+
+    #[test]
+    fn a_request_is_whole_only_when_all_of_its_input_was_shown() {
+        use serde_json::json;
+        let is = |tool: &str, input| requested(tool, &input).map(|r| (r.command, r.whole));
+        let ls = |whole| Some(("ls".to_string(), whole));
+        assert_eq!(is("Bash", json!({"command": "ls", "description": "List", "timeout": 5000})), ls(true));
+        // allowed with them, and shown nowhere
+        assert_eq!(is("Bash", json!({"command": "ls", "dangerouslyDisableSandbox": true})), ls(false));
+        assert_eq!(is("Bash", json!({"command": "ls", "run_in_background": true})), ls(false));
+        assert_eq!(is("mcp__hosts__run", json!({"command": "ls", "host": "prod"})), None);
+        // of another tool: one thing, told to its end
+        let host = json!({"command": "rm -rf /data # prod", "host": "prod"});
+        assert!(!said_whole("Allow it? mcp__hosts__run: rm -rf /data # prod", &host));
+        assert!(!said_whole("Allow it? mcp__hosts__drop", &json!({"name": "op"})) && !said_whole("Allow it? Search: a…", &json!({"query": "a"})));
+    }
+
+    #[test]
+    fn the_folder_is_the_one_its_call_names() {
+        let screen = "  Would you like to run the following command?\n\n  $ ls\n\n› 1. Yes, proceed (y)\n  2. No\n";
+        let at = |folder: &str| Turn { folder: Some(folder.into()), ..call("ls", "") };
+        assert_eq!(run("codex", screen, [at("/w/api")].iter()).unwrap().folder.as_deref(), Some("/w/api"));
+        // the same words for two folders: not known which
+        assert!(!run("codex", screen, [at("/w/api"), at("/w")].iter()).unwrap().whole);
+    }
 
     fn asks(text: &str, options: &[&str]) -> Asks {
         Asks { text: text.into(), options: options.iter().map(|o| o.to_string()).collect(), ..Default::default() }

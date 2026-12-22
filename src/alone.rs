@@ -861,7 +861,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
                     let a = asks::on_pane(id, &win.agent, &mux::capture(id))
                         .filter(|a| asks::quick_choice(a, &win.agent, n) && a.prompt.as_ref().is_some_and(|p| asks::exact_id(p, a) == *expected))
                         .ok_or("The question changed. Refresh the inbox.")?;
-                    asks::reply_locked(id, &win.agent, &a, &asks::Reply::Choices(vec![n]), a.prompt.as_deref())?;
+                    asks::reply_locked(id, &win.agent, &a, &asks::Reply::Choices(vec![n]), a.prompt.as_deref(), None)?;
                     Ok(format!("Answered {} in {name}", win.agent))
                 }
                 ("inbox-tell", [agent, words]) if *agent == win.agent => {

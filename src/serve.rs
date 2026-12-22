@@ -503,7 +503,11 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
             let (expected, reply) = read_answer(a, &shown, p)?;
             if opened {
                 let request = p["question"]["request"].as_str().ok_or("This question can only be answered on its own screen.")?;
-                return if s.phone_answer(&expected, reply, request)? { Ok(json!(true)) } else { Err(Refusal::Changed) };
+                // refusing is always open; for all else, what it lets run is known whole
+                let refuses = matches!(&reply, crate::asks::Reply::Choices(ns) if ns.iter().map(|&n| json!(n)).eq([shown["deny"].clone()]));
+                if shown["kind"] == "permission" && shown["whole"] != true && !refuses { return Err("Answer this on its machine: the whole request is shown there.".into()); }
+                let command = shown["command"].as_str().filter(|_| shown["whole"] == true);
+                return if s.phone_answer(&expected, reply, request, command, refuses)? { Ok(json!(true)) } else { Err(Refusal::Changed) };
             }
             s.reply(&expected, &reply, p["question"]["request"].as_str())?;
         }

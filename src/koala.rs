@@ -50,6 +50,11 @@ pub(crate) fn matches(t: &session::Target, pid: u32, stop: bool) -> bool {
     }
 }
 
+/// Whether a pane's screen shows this conversation.
+pub(crate) fn draws(pane: &str, c: &readers::Conversation) -> bool {
+    shown(c.agent, &crate::tmux::screen(pane, c.agent), &readers::read_end(c, 32 * 1024)).is_some()
+}
+
 /// What on a screen says whose conversation it is: its last message with the reply, or that message being scrolled
 /// away, the end of the reply, in letters and digits.
 #[derive(Debug, PartialEq)]

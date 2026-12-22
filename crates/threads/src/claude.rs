@@ -441,6 +441,18 @@ pub fn refresh(c: &mut Conversation) {
     }
 }
 
+/// The folder it works in now, as its last line says: a cd in a command moves it.
+pub fn folder_now(c: &Conversation) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(&c.file).ok()?;
+    let from = f.metadata().ok()?.len().saturating_sub(256 * 1024);
+    f.seek(SeekFrom::Start(from)).ok()?;
+    let mut end = vec![];
+    f.read_to_end(&mut end).ok()?;
+    let end = String::from_utf8_lossy(&end);
+    end.lines().rev().find_map(|l| serde_json::from_str::<Value>(l).ok()?["cwd"].as_str().filter(|c| !c.is_empty()).map(String::from))
+}
+
 pub fn list(cwds: &[String]) -> Vec<Conversation> {
     // each transcript: as it was read while unchanged (this run or one before), else read again, those side by side
     let mut todo = Vec::new();

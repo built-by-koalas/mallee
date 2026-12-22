@@ -88,9 +88,11 @@ impl Sources {
         sub::place_sessions_with(&mut subs, &conversations);
         panes.extend(subs);
         sub::place_opencode(&mut panes, &conversations);
-        // kept on its pane: what is said to it, and what follows it, look there
+        // kept on its pane, where what is said to it and what follows it look: only once its screen shows it, for the
+        // place it has here is a guess
         for p in panes.iter().filter(|p| p.agent == "opencode" && p.conv.is_empty() && !p.agent_session.is_empty()) {
-            if self.panes.iter().any(|was| was.id == p.id && was.agent_session.is_empty()) { mux::tag(&p.id, "conv", &p.agent_session); }
+            if self.panes.iter().any(|was| was.id == p.id && was.agent_session.is_empty())
+                && conversations.iter().any(|c| c.agent == p.agent && c.id == p.agent_session && crate::koala::draws(&p.id, c)) { mux::tag(&p.id, "conv", &p.agent_session); }
         }
         let mut heads = session::list_heads(conversations, panes);
         // A pane can have subs or be waiting before its first local transcript exists.

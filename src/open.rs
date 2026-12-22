@@ -38,6 +38,16 @@ impl Opened {
         self.t.pane.as_ref().filter(|p| !p.machine.is_empty()).map_or(self.t.head.cwd.as_str(), |p| p.folder())
     }
 
+    /// Where a command it asks leave for runs, unless its call names another: a thread's own folder can be one inside
+    /// its checkout, which is what the list has.
+    fn works_in(&self) -> String {
+        let conv = &self.t.head.conv;
+        if self.elsewhere().is_some() { return self.folder().into(); }
+        let now = if conv.agent == "claude" { crate::readers::claude::folder_now(conv) } else { None };
+        let pane = || self.t.pane.as_ref().map(|p| p.folder().to_owned());
+        now.or_else(|| Some(conv.cwd.clone()).filter(|c| !c.is_empty())).or_else(pane).filter(|c| !c.is_empty()).unwrap_or_else(|| self.folder().into())
+    }
+
     /// Whether there are changes to read: its own edits, or a review kept of its checkout.
     // ponytail: a changed checkout with neither is not known here
     fn reviewed(&self, edited: bool) -> bool {
@@ -74,7 +84,7 @@ impl Opened {
         }
         (state["plan"], state["review"]) = (json!(s.plan().is_some()), json!(self.reviewed(!files.is_empty())));
         if !state["target"].is_null() { state["target"]["machine"] = json!(row.machine); }
-        if state["asks"].is_object() { self.tell_leave(s, &mut state["asks"], folder); }
+        if state["asks"].is_object() { self.tell_leave(s, &mut state["asks"], &self.works_in()); }
         if let Some(words) = &self.starting { (state["starting"], state["pending"]) = (json!(true), json!(crate::plan::shown(words))); }
     }
 }
@@ -110,14 +120,32 @@ impl Opened {
         let turns = || s.live.values().map(|t| &**t);
         let given = stream.as_ref().and_then(|p| p.as_ref()).is_some_and(|p| asks::leave::said_whole(&a.text, &p.input));
         let command = match stream {
-            Some(p) => p.and_then(|p| Some((p.input["command"].as_str()?.to_owned(), true))),
+            Some(p) => p.and_then(|p| asks::leave::requested(&p.tool, &p.input)),
             // looked at after `request` was taken, so a newer question's command never goes with an older one's
             None => Some(mux::capture(&s.pane())).filter(|screen| asks::on_screen(&s.agent, screen).is_some_and(|now| now.options == a.options))
                 .and_then(|screen| asks::leave::on_pane(&s.pane(), &s.agent, &screen, turns())),
         };
         // its call can be written after `request` was looked for: told so once it can be answered as well
-        asks["whole"] = json!(!unread && asks["request"].is_string() && command.as_ref().map_or_else(|| given || asks::leave::file_known(&a.text, turns()), |c| c.1));
-        if let Some((text, _)) = command { asks["command"] = json!(text); }
+        asks["whole"] = json!(!unread && asks["request"].is_string() && command.as_ref().map_or_else(|| given || asks::leave::file_known(&a.text, turns()), |c| c.whole));
+        if let Some(run) = command {
+            asks["command"] = json!(run.command);
+            if let Some(at) = run.folder { asks["cwd"] = json!(tilde(&Path::new(folder).join(at).to_string_lossy())); }
+        }
+    }
+}
+
+/// The one that resumes this conversation, in whatever process: a second one is told so, and sends nothing.
+// ponytail: an empty file stays for each conversation ever resumed; its lock ends with whoever holds it
+fn held(dir: &Path, conversation: &str) -> Result<std::fs::File, String> {
+    use sha2::{Digest, Sha256};
+    let failed = |e: std::io::Error| format!("{}: {e}", dir.display());
+    std::fs::create_dir_all(dir).map_err(failed)?;
+    let path = dir.join(crate::hex(&Sha256::digest(conversation)));
+    let file = std::fs::File::options().write(true).create(true).truncate(false).open(path).map_err(failed)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err("Its agent is starting. Nothing was sent.".into()),
+        Err(std::fs::TryLockError::Error(e)) => Err(failed(e)),
     }
 }
 
@@ -320,6 +348,8 @@ impl Home {
         let Some(o) = &mut s.opened else { return Err(Refusal::Gone) };
         let head = head(&o.t);
         if head.id.is_empty() || head.conv.file.as_os_str().is_empty() { return Err("There is no conversation to resume.".into()); }
+        // held until its agent says it has the conversation: a phone that lost this connection asks on another
+        let held = held(&crate::config_file("phone-resumes"), &format!("{}:{}", head.agent, head.id))?;
         // taken up since, on the desktop or by an earlier say: shown as it is now, and nothing sent
         if let Some(pane) = mux::all_panes().into_iter().find(|p| p.agent == head.agent && p.conversation() == head.id && p.alive != Some(false)) {
             let t = o.t.clone();
@@ -333,6 +363,7 @@ impl Home {
         s.dirty = true;
         let (tx, project) = (s.tx.clone(), s.koala_project.clone());
         self.phone.work.go(move || {
+            let _held = held;
             let _ = crate::hooks::ensure();
             let mut session = delivery::session(&head, None);
             session.koala_project = project;
@@ -869,6 +900,28 @@ mod tests {
         s.state.asks = Some(ask("Do you want to proceed?"));
         s.answered.as_mut().unwrap().2 = now.checked_sub(Duration::from_secs(4)).unwrap();
         assert!(told(&s), "it stayed: the key did not reach it");
+    }
+
+    #[test]
+    fn a_conversation_is_resumed_by_one_at_a_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = held(dir.path(), "claude:a").unwrap();
+        assert!(held(dir.path(), "claude:a").unwrap_err().contains("starting") && held(dir.path(), "claude:b").is_ok());
+        drop(first);
+        assert!(held(dir.path(), "claude:a").is_ok());
+    }
+
+    #[test]
+    fn an_approval_names_the_folder_its_agent_is_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.jsonl");
+        std::fs::write(&file, "{\"cwd\":\"/srv/shop\"}\n{\"cwd\":\"/srv/shop/packages/api\"}\n{\"type\":\"summary\"}\n").unwrap();
+        let mut o = Opened { asked: "claude:a".into(), t: at_rest("a", dir.path()), helpers: vec![], starting: None, review: Default::default() };
+        (o.t.head.cwd, o.t.head.conv.cwd, o.t.head.conv.agent, o.t.head.conv.file) = ("/srv/shop".into(), "/srv/shop".into(), "claude", file);
+        assert_eq!(o.works_in(), "/srv/shop/packages/api");
+        // of another agent, the folder it began in, not its checkout
+        (o.t.head.conv.agent, o.t.head.conv.cwd) = ("codex", "/srv/shop/web".into());
+        assert_eq!(o.works_in(), "/srv/shop/web");
     }
 
     #[test]

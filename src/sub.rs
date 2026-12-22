@@ -945,6 +945,10 @@ fn answer(rest: &[String], params: Option<&serde_json::Value>) -> Result<(), Str
 
 /// Deliver to the sub that asked, including a task it was holding for approval.
 pub fn answer_to(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Reply) -> Result<String, String> {
+    answer_as(p, a, request, reply, None)
+}
+
+fn answer_as(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Reply, asked: asks::Asked) -> Result<String, String> {
     p.current(&mux::all_panes())?;
     if let Some(request) = request {
         if p.stream.is_empty() { return Err("The agent changed streams.".into()); }
@@ -954,7 +958,7 @@ pub fn answer_to(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Re
         return Ok(format!("{} {} answered: {said}; mallee sub wait {}", p.name, p.agent, p.name));
     }
     if !p.stream.is_empty() { return Err("Check the agent’s current request.".into()); }
-    asks::reply(&p.id, &p.agent, a, &reply)?;
+    asks::reply_for(&p.id, &p.agent, a, &reply, asked)?;
     // a task held back while it asked goes in now, once it is ready for it
     let pending = tag(&p.id, "pending");
     if !pending.is_empty() {
@@ -993,13 +997,17 @@ pub fn still_asks(p: &mux::Pane, shown: &Question, ticks: Vec<bool>) -> Result<Q
 /// stream's request as `mallee sub answer` does, an agent's own screen by its keys. `p` may be an old
 /// reading: an agent that ended keeps its question on its screen, so the pane is looked up again too.
 pub fn answer_shown(p: &mux::Pane, shown: &Question, ticks: Vec<bool>, reply: asks::Reply) -> Result<(), String> {
+    answer_for(p, shown, ticks, reply, None)
+}
+
+pub(crate) fn answer_for(p: &mux::Pane, shown: &Question, ticks: Vec<bool>, reply: asks::Reply, asked: asks::Asked) -> Result<(), String> {
     let panes = mux::all_panes();
     let p = p.current(&panes)?;
     let q = still_asks(p, shown, ticks)?;
     if !p.parent.is_empty() || q.request.is_some() {
-        return answer_to(p, &q.asks, q.request.as_deref(), reply).map(|_| ());
+        return answer_as(p, &q.asks, q.request.as_deref(), reply, asked).map(|_| ());
     }
-    asks::reply(&p.id, &p.agent, &q.asks, &reply)
+    asks::reply_for(&p.id, &p.agent, &q.asks, &reply, asked)
 }
 
 /// Where a sub is in its turn.
