@@ -101,6 +101,8 @@ pub struct Unsent {
     pub queue: Vec<String>,
     /// Sent, and when (ms), with no turn seen for it yet.
     pub pending: Vec<(String, i64)>,
+    /// What a thread on another machine was sent: its transcript is there, so only this has it here.
+    pub said: Vec<String>,
 }
 
 impl Unsent {

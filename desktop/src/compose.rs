@@ -38,8 +38,9 @@ pub(crate) struct Compose {
     pub(crate) replaced: bool,
     pub(crate) awaiting_advance: Option<Task<()>>,
     pending: Vec<Sent>,
-    /// Without a transcript nothing retires a delivered message: only the latest stays in view.
-    sent: Option<gpui::SharedString>,
+    /// Without a transcript nothing retires a delivered message: the latest stays in view, and on another machine,
+    /// whose transcript is not read here, all of them.
+    said: Vec<gpui::SharedString>,
     /// When this view first saw the current question or state, for agents without a transcript time.
     pub(crate) since: Option<i64>,
     pub(crate) notice: Option<(String, Task<()>)>,
@@ -125,7 +126,7 @@ impl Compose {
             replaced: false,
             awaiting_advance: None,
             pending: vec![],
-            sent: None,
+            said: vec![],
             since: None,
             notice: None,
             attach: Attach::default(),
@@ -140,11 +141,11 @@ impl Compose {
 
     /// With what was unsent when the app last had this conversation open. The queue waits for a turn, or the person.
     fn restored(mut self) -> Self {
-        let conv = &self.head.conv;
-        if conv.id.is_empty() || !keeps_words() {
+        let key = self.key();
+        if key.is_empty() || !keeps_words() {
             return self;
         }
-        let was = Unsent::read(conv.agent, &conv.id);
+        let was = Unsent::read(self.head.conv.agent, &key);
         self.draft.buf.set(was.text.clone());
         self.draft.buf.attached.clone_from(&was.attached);
         self.line.clone_from(&was.line);
@@ -155,14 +156,28 @@ impl Compose {
         }
         let sent = |(words, at): &(String, i64)| Sent { words: words.clone().into(), at: *at, unread: false, restored: true };
         self.pending = was.pending.iter().map(sent).collect();
-        self.kept = (conv.id.clone(), was);
+        self.said = was.said.iter().map(|words| words.clone().into()).collect();
+        self.kept = (key, was);
         self
+    }
+
+    /// What its unsent words are kept for: its conversation, or its terminal where that is on another machine.
+    fn key(&self) -> String {
+        match &self.pane {
+            Some(p) if self.elsewhere() => format!("{} on {} since {}", p.id, p.machine, p.since.unwrap_or(0)),
+            _ => self.head.conv.id.clone(),
+        }
+    }
+
+    /// Its conversation is on another machine, and not read here.
+    fn elsewhere(&self) -> bool {
+        self.head.conv.id.is_empty() && self.pane.as_ref().is_some_and(|p| !p.machine.is_empty())
     }
 
     /// Writes down what is unsent, where that changed: often, for the app may be ended at any time.
     pub(crate) fn keep(&mut self) -> Result<(), String> {
-        let conv = &self.head.conv;
-        if conv.id.is_empty() || !keeps_words() {
+        let (key, agent) = (self.key(), self.head.conv.agent);
+        if key.is_empty() || !keeps_words() {
             return Ok(());
         }
         // A comment at the plan's own approval has a field of its own.
@@ -174,15 +189,16 @@ impl Compose {
             attached: self.draft.buf.attached.clone(),
             queue: self.queue.clone(),
             pending: self.pending.iter().map(|sent| (sent.words.to_string(), sent.at)).collect(),
+            said: if self.elsewhere() { self.said.iter().map(|words| words.to_string()).collect() } else { vec![] },
         };
-        if self.kept.0 == conv.id && self.kept.1 == now || self.kept.0.is_empty() && now == Unsent::default() {
+        if self.kept.0 == key && self.kept.1 == now || self.kept.0.is_empty() && now == Unsent::default() {
             return Ok(());
         }
-        let was = std::mem::replace(&mut self.kept, (conv.id.clone(), now)).0;
-        let written = self.kept.1.write(conv.agent, &conv.id);
+        let was = std::mem::replace(&mut self.kept, (key.clone(), now)).0;
+        let written = self.kept.1.write(agent, &key);
         // The agent went on in another conversation, and the words with it.
-        if written.is_ok() && !was.is_empty() && was != conv.id {
-            Unsent::default().write(conv.agent, &was).ok();
+        if written.is_ok() && !was.is_empty() && was != key {
+            Unsent::default().write(agent, &was).ok();
         }
         written.map_err(|e| format!("Your unsent words can't be kept for a restart: {e}"))
     }
@@ -361,6 +377,11 @@ impl ThreadView {
         if !same {
             self.compose.pane = pane.cloned();
             self.compose.session = None;
+            // Only its terminal says whose words were kept.
+            if self.compose.elsewhere() && self.compose.kept.0.is_empty() && !self.compose.unfinished() {
+                let bound = std::mem::replace(&mut self.compose, Compose::new(thread.head.clone(), cx));
+                self.compose = bound.restored();
+            }
             self.refresh_live(Live { state: thread.state, open: None }, cx);
         }
     }
@@ -741,7 +762,10 @@ impl ThreadView {
                         {
                             c.pending.remove(i);
                             // Answered at the agent's own approval, it is no message in the thread.
-                            c.sent = typed.then_some(words);
+                            if !c.elsewhere() {
+                                c.said.clear();
+                            }
+                            c.said.extend(typed.then_some(words));
                         }
                         if (answering || approving) && c.revision == revision {
                             if approving {
@@ -825,8 +849,16 @@ impl ThreadView {
                 div().text_color(t.t3).text_size(px(13.)).pb(px(8.)).child("Click or press Tab to continue here."),
             );
         }
-        for text in c.sent.iter().chain(c.pending.iter().filter(|sent| !sent.unread).map(|sent| &sent.words)) {
-            footer = footer.child(self.person().pb(px(24.)).text_color(t.t2).child(self.plan_person_body(text, &[], t)));
+        let line = |id: &'static str, says: String| {
+            div().debug_selector(move || id.into()).pb(px(18.)).text_size(px(14.)).text_color(t.t2).child(says)
+        };
+        let machine = c.pane.as_ref().map_or("", |p| p.machine.as_str());
+        if c.elsewhere() {
+            footer = footer.child(line("elsewhere", format!("This conversation is on {machine} and isn't shown here yet, only what you send.")));
+        }
+        for (i, text) in c.said.iter().chain(c.pending.iter().filter(|sent| !sent.unread).map(|sent| &sent.words)).enumerate() {
+            let words = self.person().debug_selector(move || format!("said-{i}"));
+            footer = footer.child(words.pb(px(24.)).text_color(t.t2).child(self.plan_person_body(text, &[], t)));
         }
         for (i, sent) in c.pending.iter().enumerate().filter(|(_, sent)| sent.unread) {
             let says = format!("Not read by {}", c.head.agent);
@@ -869,9 +901,7 @@ impl ThreadView {
             } else {
                 format!("{agent} has ended and can't be taken up again from here. Start a new thread to go on.")
             };
-            footer = footer.child(
-                div().debug_selector(|| "agent-stopped".into()).pb(px(18.)).text_size(px(14.)).text_color(t.t2).child(says),
-            );
+            footer = footer.child(line("agent-stopped", says));
         }
         footer.children(queue()).children(self.plan_comment_bar(t, cx)).child(
             self.person()

@@ -662,3 +662,76 @@ fn after_a_kill_the_running_agent_gets_the_message_and_the_queue() {
     killed("works");
     again(true, &["one, works", "two, works"]);
 }
+
+impl Life<'_> {
+    /// A sub of the open thread on box, as `mallee sub start --on box` opens one, and its page: its pane.
+    fn sub_on_box(&mut self) -> String {
+        let parent = self.start("Export notes");
+        mallee::remote::machine::save("box", "box", None).unwrap();
+        let there = self.away().with_file_name("shop").to_string_lossy().into_owned();
+        let line = format!("cd {there} && exec claude");
+        let ssh = ["ssh", "-t", "box", "--", &format!("exec \"$SHELL\" -lic '{line}'")].map(String::from);
+        let repo = self.repo.to_string_lossy().into_owned();
+        let pane = mux::open(&repo, &repo, "claude", &ssh).unwrap();
+        let since = mallee::now().to_string();
+        let tags = [("worktree", &*there), ("ssh", "box"), ("machine", "box"), ("branch", "box-sub"), ("name", "relay-tests"), ("since", &since), ("parent", &parent)];
+        for (k, v) in tags {
+            mux::tag(&pane, k, v);
+        }
+        self.until("its prompt", |_| mux::capture(&pane).contains("shortcuts"));
+        self.read();
+        self.open_sub(&pane);
+        pane
+    }
+
+    fn open_sub(&mut self, pane: &str) {
+        self.view.update(self.cx, |s, cx| s.select(ThreadKey::Pane(pane.into()), cx));
+        self.tick();
+        let focus = self.compose(|c| c.focus.clone());
+        self.cx.update(|window, cx| window.focus(&focus, cx));
+        self.until("its state", |l| l.compose(|c| c.state != State::Failed || c.pane.as_ref().is_some_and(|p| p.alive == Some(false))));
+    }
+
+    /// While this file is there, box doesn't answer.
+    fn away(&self) -> PathBuf {
+        self.repo.parent().unwrap().join("box/away")
+    }
+
+    fn told_on_box(&self) -> Vec<String> {
+        let told = fs::read_to_string(self.away().with_file_name("told")).unwrap_or_default();
+        told.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+    }
+
+    fn shows(&mut self, id: &'static str) -> bool {
+        self.cx.debug_bounds(id).is_some()
+    }
+}
+
+// 37. Each message took the place of the one before, and nothing said why the page is so bare.
+#[test]
+fn what_was_sent_to_another_machine_stays_and_the_page_says_why_no_more_is_there() {
+    let Some(repo) = fixture() else { return };
+    let mut app = TestAppContext::single();
+    let pane;
+    {
+        let mut l = Life::new(repo.clone(), &mut app);
+        pane = l.sub_on_box();
+        assert!(l.shows("elsewhere"));
+        for (n, words) in ["check the relay", "and the tests"].into_iter().enumerate() {
+            l.keys(words, "enter");
+            l.until("the words", |l| l.told_on_box().len() == n + 1);
+            l.until("rest", |l| l.compose(|c| !c.sending && c.pending.is_empty() && !c.working()));
+        }
+        assert!(l.shows("said-0") && l.shows("said-1"), "{}", l.says());
+        // Left and come back to.
+        l.select("Export notes");
+        assert!(!l.shows("elsewhere") && !l.shows("said-0"));
+        l.open_sub(&pane);
+        assert!(l.shows("said-0") && l.shows("said-1"), "{}", l.says());
+    }
+    // And after a restart, with what was not sent.
+    let mut app = TestAppContext::single();
+    let mut l = Life::new(repo, &mut app);
+    l.open_sub(&pane);
+    assert!(l.shows("said-0") && l.shows("said-1") && !l.shows("said-2"), "{}", l.says());
+}
