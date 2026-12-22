@@ -182,8 +182,9 @@ pub(crate) fn screen(pane: &str, agent: &str) -> String {
     crate::mux::capture(pane)
 }
 
-/// A styled capture as plain text, without the rules of pi's notices: above its editor, whose two borders have one
-/// colour, those of another colour. A rule of the borders' colour, or of none as in a draft or a reply, stays.
+/// A styled capture as plain text, without the rules of pi's notices: its editor lies between the last two rules of
+/// its borders' colour, and every coloured rule above those is a notice's, of that colour too in some themes.
+/// A rule with no colour, as one typed in a draft or written in a reply, stays wherever it is.
 fn unnoticed(styled: &str) -> String {
     let (mut colour, mut rows) = (None, Vec::new());
     for line in styled.lines() {
@@ -206,10 +207,10 @@ fn unnoticed(styled: &str) -> String {
         let rule = rule.filter(|_| text.trim_end().chars().all(|c| c == '─'));
         rows.push((text, rule));
     }
-    let mut rules = rows.iter().enumerate().rev().filter_map(|(i, (_, rule))| Some((i, rule.clone()?)));
-    if let (Some((_, Some(bottom))), Some((top, Some(colour)))) = (rules.next(), rules.next()) && colour == bottom {
+    let mut rules = rows.iter().enumerate().rev().filter_map(|(i, (_, rule))| Some((i, rule.as_ref()?)));
+    if let Some((_, border @ Some(_))) = rules.next() && let Some((top, _)) = rules.find(|(_, rule)| *rule == border) {
         for (text, rule) in &mut rows[..top] {
-            if matches!(rule, Some(Some(other)) if *other != bottom) { text.clear(); }
+            if matches!(rule, Some(Some(_))) { text.clear(); }
         }
     }
     rows.into_iter().map(|(text, _)| text + "\n").collect()
@@ -409,10 +410,21 @@ mod tests {
         assert!(!ready(editor(&format!("private\n{RULE}\n "))));
         assert!(!ready(format!("{notice}{}", editor(&format!("private\n{RULE}\n ")))));
         assert!(!ready(format!("{RULE}\n{}", editor(""))));
-        // its top scrolled away under a notice; a notice of the editor's own colour; no colours at all
-        assert!(!ready(format!("{notice}{EDGE}─── ↑ 3 more\n\x1b[39mprivate\n{EDGE}{RULE}\n")));
-        assert!(!ready(format!("{}{}", notice.replace("\x1b[33m", EDGE), editor(""))));
+        // a notice of the editor's own colour, as in some themes
+        let alike = notice.replace("\x1b[33m", EDGE);
+        assert!(ready(format!("{alike}{notice}{alike}{}", editor(""))));
+        assert!(!ready(format!("{alike}{}", editor(&format!("private\n{RULE}\n ")))));
+        // its top scrolled away under a notice; borders with no colour; no colours at all
+        for notice in [&notice, &alike] { assert!(!ready(format!("{notice}{EDGE}─── ↑ 3 more\n\x1b[39mprivate\n{EDGE}{RULE}\n"))); }
+        assert!(!ready(format!("{notice}{RULE}\n\n{RULE}\n")));
         assert!(!ready(format!("{RULE}\n Update Available\n{RULE}\n\n{RULE}\n\n{RULE}\n")));
+        // pi 1.9 itself, its theme's notices as its borders; and with words left in its box
+        let real = include_str!("testdata/pi-notices.screen");
+        assert!(ready(real.into()));
+        let empty = "\x1b[7m\x1b[39m \x1b[0m";
+        assert_eq!(real.matches(empty).count(), 1);
+        assert!(!ready(real.replace(empty, "\x1b[39mprivate")));
+        assert!(!ready(real.replace(empty, &format!("\x1b[39mprivate\n{}\n ", "─".repeat(200)))));
         // what was pasted is found again under the notice, and only that
         let (before, after) = (unnoticed(&format!("{notice}{}", editor(""))), unnoticed(&format!("{notice}{}", editor("Go on"))));
         assert!(after_paste("pi", &before, &after, "Go on", false).is_some());
