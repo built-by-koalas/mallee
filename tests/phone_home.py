@@ -459,8 +459,10 @@ def thread_part(home, repo, box, phone, panes):
     # its connection goes: the list stays, and it is said
     (home.parent / "box-away").touch()
     for pid in subprocess.run(["pgrep", "-f", f"^{box}/.local/bin/mallee connect|^mallee connect --koala --sessions$"], capture_output=True, text=True).stdout.split():
-        env = Path(f"/proc/{pid}/environ")
-        if env.exists() and f"HOME={box}".encode() in env.read_bytes().split(b"\0"): os.kill(int(pid), 15)
+        # another run's may end as it is looked at
+        try: ours = f"HOME={box}".encode() in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+        except OSError: continue
+        if ours: os.kill(int(pid), 15)
     away = phone.home(lambda h: machine(h, "box")["state"] == "offline")
     assert row(away, "run make water") or row(away, "Water the beds"), "it keeps what it had"
     assert "error" in phone.ask("say", text="anyone there?", **there)
@@ -469,9 +471,66 @@ def thread_part(home, repo, box, phone, panes):
     print("PASS  another machine's thread with the same pane id gets only its own words and answers; away, it blocks nothing")
 
 
+def start_part(home, repo, box, phone):
+    """New threads: in a listed place only, once for each key, here and on another machine."""
+    started = lambda h: [json.loads(l) for l in (h / "started").read_text().splitlines()]
+    places = phone.ask("places")["result"]["machines"]
+    here, there = places[0], next(m for m in places if m["name"] == "box")
+    assert here["name"] == phone.hello["host"] and {m["name"] for m in places} == {here["name"], "box", "old", "away"}, places
+    garden = next(p for p in here["projects"] if p["name"] == "garden")
+    assert {"name": "", "branch": "main"} in garden["worktrees"] and {"name": "cart", "branch": "fix-cart"} in garden["worktrees"], garden
+    assert any(a["name"] == "claude" and a["installed"] for a in here["agents"]) and any(a["name"] == "claude" for a in there["agents"]), places
+    ask = dict(machine=here["name"], project=garden["id"], agent="claude", model="", effort="")
+    before = len(started(home)), len(started(box))
+    for i, bad in enumerate((dict(project="/etc", worktree=""), dict(worktree="../garden"), dict(worktree="nowhere"), dict(machine="nowhere", worktree=""), dict(agent="sh", worktree=""),
+                dict(model="x; touch pwned", worktree=""), dict(worktree=None, branch="--with=shell"), dict(worktree=None, branch="a b;$(touch pwned)"), dict(worktree=None, branch="fix-cart"),
+                dict(text="", worktree=""), dict(key="../../x", worktree=""))):
+        assert "error" in phone.ask("start", **{**ask, "text": "Go", "key": f"bad-key-{i}", **bad}), bad
+    assert (len(started(home)), len(started(box))) == before and not list(home.parent.rglob("pwned"))
+    # in a worktree there is; asked again on this connection
+    first = dict(ask, worktree="cart", text="Paint the cart", key="0a1b2c3d-first")
+    thread = phone.ask("start", **first)["result"]["thread"]
+    assert phone.ask("start", **first)["result"]["thread"] == thread
+    assert phone.ask("open", thread=thread).get("result") is True, phone.events[-1]
+    state = phone.until(lambda r: r.get("event") == "state" and thread in (r["thread"], r.get("was")) and r["target"])
+    assert state["worktree"] == "cart", state
+    phone.until(lambda r: r.get("turn", {}).get("text") == "Reply to Paint the cart")
+    # a new worktree, the connection lost as it starts, and asked again on another
+    second = dict(ask, worktree=None, branch="fix/gate", text="Mend the gate", key="0a1b2c3d-second")
+    lost = Phone(home)
+    assert lost.ask("watch")["result"] is True
+    lost.home(lambda h: True)
+    lost.ask("places")
+    print(json.dumps(dict(id=99, method="start", params=second)), file=lost.child.stdin, flush=True)
+    lost.child.stdin.close()
+    again = phone.ask("start", **second)["result"]["thread"]
+    lost.child.wait(timeout=40)
+    folders = [a[1] for a in started(home)[before[0]:]]
+    assert len(folders) == 2 and folders[0] == str(repo) + ".cart", folders
+    assert subprocess.run(["git", "branch", "--show-current"], cwd=folders[1], capture_output=True, text=True).stdout.strip() == "fix/gate", folders
+    seen = phone.home(lambda h: row(h, "Mend the gate") and row(h, "Mend the gate")["branch"] == "fix/gate")
+    assert again == row(seen, "Mend the gate")["thread"] or again.startswith("pane:"), again
+    # koala, and one with a branch named after its words
+    assert "result" in phone.ask("start", **dict(ask, project=None, worktree=None, text="Plan tomorrow", key="0a1b2c3d-koala")), phone.events[-1]
+    assert row(phone.home(lambda h: row(h, "Plan tomorrow")), "Plan tomorrow")["koala"] is True
+    assert "result" in phone.ask("start", **dict(ask, worktree=None, text="Count the seeds again", key="0a1b2c3d-named")), phone.events[-1]
+    phone.home(lambda h: row(h, "Count the seeds again") and row(h, "Count the seeds again")["branch"] == "count-the-seeds")
+    # on box, by its own ids
+    theirs = next(p for p in there["projects"] if p["name"] == "garden")
+    far = dict(ask, machine="box", project=theirs["id"], worktree="", text="Turn the compost", key="0a1b2c3d-box")
+    thread = phone.ask("start", **far)["result"]["thread"]
+    assert thread.startswith("@box/") and phone.ask("start", **far)["result"]["thread"] == thread
+    assert len(started(box)) == before[1] + 1 and len(started(home)) == before[0] + 4
+    assert "error" in phone.ask("start", **dict(far, project=garden["id"], key="0a1b2c3d-wrong")), "this machine's project on box"
+    assert "error" in phone.ask("start", **dict(far, machine="away", key="0a1b2c3d-away"))
+    assert phone.ask("start", **dict(far, machine="old", key="0a1b2c3d-old"))["code"] == "unsupported"
+    print("PASS  a new thread starts in a listed place only, once for each key, even as its connection is lost; here, for koala and on another machine")
+
+
 def exercise(root):
     home, repo, box = prepare(root)
     phone, panes = home_part(home, repo, box)
+    start_part(home, repo, box, phone)
     thread_part(home, repo, box, phone, panes)
     phone.close()
 

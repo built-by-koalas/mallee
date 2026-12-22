@@ -352,17 +352,10 @@ pub(crate) fn session_request(s: &mut Session, method: &str, p: &Value) -> Resul
             s.retarget(pane.id);
         }
         "new" => {
-            let name = p["agent"].as_str().ok_or("Choose an agent.")?;
-            let agent = s.agents.iter().find(|a| a.name == name && a.installed).ok_or("Choose an installed agent.")?;
-            let model = p["model"].as_str().ok_or("Choose a model.")?;
-            let effort = p["effort"].as_str().ok_or("Choose an effort.")?;
-            if !model.is_empty() && !agent.models.iter().any(|m| m.id == model) { return Err("Choose a listed model.".into()); }
-            if !effort.is_empty() && !agent.efforts.iter().any(|e| e == effort) { return Err("Choose a listed effort.".into()); }
+            let choice = choice(&s.agents, p)?;
             let _ = crate::hooks::ensure();
             s.phone_home();
-            s.agent = name.into();
-            s.model = model.into();
-            s.effort = effort.into();
+            (s.agent, s.model, s.effort) = choice;
             s.start(None);
         }
         "say" | "interrupt" | "answer" => {
@@ -372,6 +365,17 @@ pub(crate) fn session_request(s: &mut Session, method: &str, p: &Value) -> Resul
         _ => return Err(format!("no koala method {method}").into()),
     }
     Ok(json!(true))
+}
+
+/// The agent, model and effort a phone chose, of those it was told.
+pub(crate) fn choice(agents: &[agents::AgentInfo], p: &Value) -> Result<(String, String, String), Refusal> {
+    let name = p["agent"].as_str().ok_or("Choose an agent.")?;
+    let agent = agents.iter().find(|a| a.name == name && a.installed).ok_or("Choose an installed agent.")?;
+    let model = p["model"].as_str().ok_or("Choose a model.")?;
+    let effort = p["effort"].as_str().ok_or("Choose an effort.")?;
+    if !model.is_empty() && !agent.models.iter().any(|m| m.id == model) { return Err("Choose a listed model.".into()); }
+    if !effort.is_empty() && !agent.efforts.iter().any(|e| e == effort) { return Err("Choose a listed effort.".into()); }
+    Ok((name.into(), model.into(), effort.into()))
 }
 
 fn inbox_answer(dir: &std::path::Path, p: &Value) -> Result<Value, String> {
@@ -708,6 +712,11 @@ mod tests {
         say(&mut out, &Refusal::Changed.reply(json!(10))).unwrap();
         home.sample_elsewhere(&mut s);
         Said { sent: true, ..Default::default() }.tell(&s, &mut out).unwrap();
+        // where a thread can start, and one started
+        let agent = agents::AgentInfo { name: "claude".into(), installed: true, efforts: vec!["medium".into(), "high".into()],
+            models: vec![agents::Model { id: "opus".into(), label: "Opus".into() }], ..Default::default() };
+        say(&mut out, &Answer { id: json!(11), result: home.places(&[agent]) }).unwrap();
+        say(&mut out, &Answer { id: json!(12), result: json!({"thread": "pane:812:%14"}) }).unwrap();
         // at rest it has no target
         s.phone_home();
         say(&mut out, &Answer { id: json!(6), result: true }).unwrap();

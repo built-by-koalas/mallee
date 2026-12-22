@@ -32,6 +32,7 @@ pub mod jobs;
 mod koala;
 mod home;
 mod open;
+mod start;
 pub mod kept;
 pub mod look;
 pub mod memory;

@@ -32,7 +32,7 @@ fn stem(task: &str, branch: &str, agent: &str) -> String {
     if valid(agent, hc) { agent.into() } else { "task".into() }
 }
 
-fn slug(source: &str) -> String {
+pub(super) fn slug(source: &str) -> String {
     // A common assignment starts "You are the lead on GitHub issue #41 …".
     if let Some((_, issue)) = source.split_once("issue #") {
         let number: String = issue.chars().take_while(char::is_ascii_digit).take(10).collect();

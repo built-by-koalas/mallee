@@ -81,6 +81,8 @@ pub enum News {
     There(String, Word),
     /// a thread at rest that was said something: its agent's pane, if it started, and how saying it went
     Resumed(String, Option<Arc<mux::Pane>>, Result<(), String>),
+    /// a phone's `start`, by its request: the thread, and why its words were not said
+    Began(Value, Result<String, String>, Option<String>),
 }
 
 pub enum Word {
@@ -105,11 +107,13 @@ pub struct Link {
     /// how many at rest it left out
     more: u64,
     send: Option<Sender<String>>,
+    /// where a thread can start there, as it last said
+    pub(crate) places: Option<Value>,
 }
 
 impl Link {
     pub(crate) fn new(name: String) -> Self {
-        Self { name, state: Reach::Connecting, said: String::new(), calls: String::new(), rows: vec![], more: 0, send: None }
+        Self { name, state: Reach::Connecting, said: String::new(), calls: String::new(), rows: vec![], more: 0, send: None, places: None }
     }
 
     /// Its thread ids are its own: here they say whose they are.
@@ -135,11 +139,11 @@ pub(crate) const HOST: &str = "host";
 
 pub struct Home {
     pub host: String,
-    project: PathBuf,
+    pub(crate) project: PathBuf,
     pub(crate) watched: bool,
     /// asked by another machine's host, which reaches the rest itself
-    only_here: bool,
-    sources: Sources,
+    pub(crate) only_here: bool,
+    pub(crate) sources: Sources,
     pub(crate) threads: Vec<Thread>,
     /// this machine's threads were read at least once, and how many times
     pub(crate) read: bool,
@@ -179,7 +183,7 @@ impl Home {
                 (self.sources, self.threads, self.read) = (*sources, threads, true);
                 self.reads += 1;
             }
-            News::Resumed(..) => {}
+            News::Resumed(..) | News::Began(..) => {}
             News::There(name, word) => {
                 let link = self.links.iter_mut().find(|l| l.name == name)?;
                 match word {
@@ -362,7 +366,7 @@ struct Seen {
 }
 
 /// A checkout's name as the phone shows it and sends it back: "" the main one.
-fn checkout_name(root: &str, path: &str) -> String {
+pub(crate) fn checkout_name(root: &str, path: &str) -> String {
     let name = |p: &str| Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     if path == root { return String::new(); }
     let (base, name) = (name(root), name(path));
@@ -370,7 +374,7 @@ fn checkout_name(root: &str, path: &str) -> String {
 }
 
 /// A thread's id until its agent has named the conversation.
-fn unnamed(p: &mux::Pane) -> String { format!("pane:{}:{}", p.pid, p.id) }
+pub(crate) fn unnamed(p: &mux::Pane) -> String { format!("pane:{}:{}", p.pid, p.id) }
 
 fn threads(sources: &Sources, heads: Vec<ConversationHead>, host: &str, current: Option<&str>, now: i64, seen: &mut Seen,
     closer: impl Fn(&mux::Pane, sub::State) -> (String, Option<String>)) -> Vec<Thread> {
@@ -575,11 +579,15 @@ pub fn sample() -> Home {
     let past = Row { live: false, doing: "Renamed it everywhere.".into(), ..row("claude:5a77", "Rename the settings page", State::Idle, 1795000000) };
     let mut home = Home::new("/x".into());
     (home.host, home.watched, home.read) = ("MacBook".into(), true, true);
+    home.sources.roots = vec!["/src/mallee".into()];
+    home.sources.folders = [("/src/mallee".into(), 0), ("/src/mallee.factory".into(), 0)].into();
+    home.sources.branches = [("/src/mallee".into(), "main".into()), ("/src/mallee.factory".into(), "factory-core".into())].into();
     home.threads = [lead, helper, koala, read, past].map(|row| Thread { row, ..Default::default() }).into();
     let mut link = Link::new("box".into());
     (link.state, link.calls, link.more) = (Reach::Ok, "box".into(), 240);
     link.rows = vec![link.adopt(Row { machine: "box".into(), project: "garden".into(), agent: "codex".into(), model: "gpt-6-luna".into(),
         doing: "Checking the pump".into(), ..row("codex:c40d", "Water the beds", State::Working, 1796032600) })];
+    link.places = Some(json!({"name": "box", "state": "ok", "projects": [{"id": "/srv/garden", "name": "garden", "worktrees": [{"name": "", "branch": "main"}]}], "agents": []}));
     let away = Link { state: Reach::Offline, said: "attic: No route to host".into(), ..Link::new("attic".into()) };
     let old = Link { state: Reach::Old, said: alone::OLDER.into(), ..Link::new("cellar".into()) };
     home.links = vec![link, away, old];

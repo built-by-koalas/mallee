@@ -73,6 +73,12 @@ A first line with `"home":1` can also list every thread, not only koalas. `host`
 - `"transcript":false` in `state` means the agent runs on another machine from a pane here. Its conversation is there: open it on `machine`. Its state, questions and input work as usual.
 - Add `"changes":true` to the `params` of `watch` to be sent the whole list once and then only what changed: new and different rows in `threads`, IDs no longer listed in `gone`.
 
+To start a thread:
+
+- Send `{"id":5,"method":"places"}` for where one can start: `machines`, each with its `state`, `projects` (an opaque `id`, a `name` and its `worktrees`, the main checkout’s name empty) and `agents`. A machine that is away or slow holds the answer up for 4 seconds at most.
+- Send `{"id":6,"method":"start","params":{"machine":"…","project":"…","worktree":"…","agent":"claude","model":"","effort":"","text":"…","key":"…"}}` with names and IDs from `places`; any other is refused. A null `project` starts a koala. A null `worktree` makes a new one, on `branch` or one named after the first words. The answer is `{"thread":"…"}`, ready to open. If the words could not be said, `send_failed` follows with that thread.
+- Give each new thread its own `key` (8 to 64 letters, digits or `-`) and repeat it when you try again, on any connection. The host keeps keys for a day and starts one agent for each.
+
 The host reaches your [other machines](remote.md) itself, with the SSH setup it already has, by running this same command there. One that is away or older says so in `machines` and holds nothing up. Away, it keeps the threads it had: show them as last seen. A thread’s ID can change once, from its pane’s to its conversation’s when the agent names that. Requests take either.
 
 The list holds every thread that runs, asks, failed or is unread, and what started it, plus the latest 100 at rest on each machine. `more` on a machine counts the ones left out.
