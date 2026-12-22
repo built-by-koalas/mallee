@@ -35,6 +35,7 @@ class Terminal:
                 path.write_text("[]")
         self.home = home
         self.target = target or home.name
+        self.clicked = ""
         self.tmux("new-session", "-d", "-s", self.target, "-x", "112", "-y", "32", "-c", str(cwd or home),
                   "env", *(key + "=" + value for key, value in environment(home).items()),
                   binary, *args)
@@ -64,7 +65,7 @@ class Terminal:
                 return screen
             time.sleep(0.06)
         missing = f"missing {text!r}" if text not in screen else f"still shows {absent!r}"
-        raise AssertionError(f"{self.target} {missing}\n{screen}")
+        raise AssertionError(f"{self.target} {missing}\n{screen}{self.clicked}")
 
     def keys(self, *keys: str):
         self.tmux("send-keys", "-t", self.target, *keys)
@@ -78,6 +79,7 @@ class Terminal:
         for y, row in enumerate(screen.splitlines(), 1):
             if label in row:
                 x = row.index(label) + max(1, len(label) // 2)
+                self.clicked = f"\nlast click: {label!r} at column {x}, row {y} of\n{screen}"
                 data = f"\033[<0;{x};{y}M\033[<0;{x};{y}m"
                 self.tmux("send-keys", "-H", "-t", self.target, *(f"{b:02x}" for b in data.encode()))
                 return
