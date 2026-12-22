@@ -430,7 +430,7 @@ fn words_that_wait_for_an_agent_still_starting_are_called_off_by_stop() {
     let first = l.start("Export notes");
     let starts = |pane: &str| mux::tag(pane, "starting", &mallee::session::now().to_string());
     // The test has one thread for the page and the delivery: these keys come before the delivery goes on.
-    let press = |l: &mut Life, keys: &[&str]| {
+    let press = |l: &mut Life, keys: &[&'static str]| {
         l.cx.update(|window, cx| {
             for key in keys {
                 window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
