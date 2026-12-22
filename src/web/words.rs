@@ -157,9 +157,7 @@ impl Words {
                 for id in p["unqueue"].as_array().into_iter().flatten() {
                     let Some(at) = k.queue.iter().position(|w| *id == *w.id && (!w.maybe || p["anyway"] == true)) else { return changed("This message may have been sent already, or doesn't wait any more. It stays where it is."); };
                     let back = k.queue.remove(at).id;
-                    // given back, and no more used: a page that never hears of this names it in `left`
-                    k.past.retain(|key| *key != back);
-                    remember(&mut k.never, &back);
+                    k.given_back(&back);
                 }
                 k.sent.retain(|s| !has(&p["done"], &s.key));
                 k.boxed(text, &p["left"])?;
@@ -177,7 +175,10 @@ impl Words {
                 if !self.older(stream, now, p) && let Some(draft) = p["draft"].as_str() { k.boxed(draft.into(), &p["left"])?; }
                 Ok(json!({"id": key}))
             })),
-            "unqueue" => self.change(thread, |k| { k.queue.retain(|w| p["id"] != w.id); Ok(json!(true)) }),
+            "unqueue" => self.change(thread, |k| {
+                while let Some(at) = k.queue.iter().position(|w| p["id"] == *w.id) { let back = k.queue.remove(at).id; k.given_back(&back); }
+                Ok(json!(true))
+            }),
             _ => return None,
         })
     }
@@ -382,6 +383,12 @@ impl Kept {
     /// Whether words went under this key, or wait under it.
     fn used(&self, key: &str) -> bool { self.past.iter().any(|k| k == key) || self.sent.iter().any(|s| s.key == key) || self.queue.iter().any(|w| w.id == key) }
 
+    /// Out of the queue and no more used: a page that never hears of it names it in `left`.
+    fn given_back(&mut self, key: &str) {
+        self.past.retain(|k| k != key);
+        remember(&mut self.never, key);
+    }
+
     /// What is in the box now. `left`: words of the page that went before and that it has no answer about. Those that are not
     /// here by now go back into the box, before the rest, and never go. So they are in one place, whichever arrives, and in
     /// whatever order.
@@ -389,9 +396,13 @@ impl Kept {
         let mut all = vec![];
         for w in left.as_array().into_iter().flatten() {
             let (Some(key), Some(words)) = (w["key"].as_str().filter(|k| super::is_key(k)), w["text"].as_str()) else { return Err(super::refused("Words on their way were not named. Nothing was kept or sent.", "unsupported")) };
-            if self.used(key) { continue; }
-            remember(&mut self.never, key);
-            all.push(words.to_owned());
+            let stands = self.sent.iter().any(|s| s.key == key) || self.queue.iter().any(|w| w.id == key);
+            match (self.used(key), self.never.iter().any(|k| k == key)) {
+                // used under one name of the thread and given back under the other: nobody knows, so they stand beside the box
+                (true, true) if !stands => self.sent.push(Sent { key: key.into(), text: words.into(), ..Default::default() }),
+                (true, _) => {}
+                (false, _) => { remember(&mut self.never, key); all.push(words.to_owned()); }
+            }
         }
         all.push(draft);
         all.retain(|t| !t.is_empty());
@@ -677,6 +688,18 @@ mod tests {
             page.ask("a", "say", "press-one", json!({"text": "Then the search", "draft": "And", "left": [{"key": "wait-one", "text": "Fix the cart"}], "n": 3})).unwrap();
             let now = if arrived { (json!("Fix the cart\n\nAnd"), json!([])) } else { (json!("And"), json!([{"id": "wait-one", "text": "Fix the cart"}])) };
             assert_eq!((page.kept("draft"), page.kept("queue")), now);
+            // a window far behind still had it as used, and its file is joined to this one: then nobody knows, and the words stay
+            // in sight, once
+            if arrived {
+                page.words.change("pane:7:%9", |k| { k.past.push("wait-one".into()); Ok(()) }).unwrap();
+                page.words.moved("pane:7:%9", "claude:c1").unwrap();
+                for (key, n) in [("press-two", 4), ("press-three", 5)] {
+                    page.ask("a", "say", key, json!({"text": "More", "draft": "And", "left": [{"key": "wait-one", "text": "Fix the cart"}], "n": n})).unwrap();
+                }
+                let doubtful: Vec<_> = page.kept("sent").as_array().unwrap().iter().filter(|s| s["key"] == "wait-one").cloned().collect();
+                assert_eq!((page.kept("draft"), doubtful), (json!("And"), vec![json!({"key": "wait-one", "text": "Fix the cart", "seen": 0})]));
+                continue;
+            }
             // the take-back comes after all
             assert_eq!(back().unwrap_err()["code"], "changed");
             assert_eq!((page.kept("draft"), page.kept("queue")), now);
