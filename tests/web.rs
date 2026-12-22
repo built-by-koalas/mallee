@@ -6,7 +6,7 @@ use std::net::TcpStream;
 use std::os::unix::{fs::PermissionsExt, process::CommandExt};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// claude's box: what is typed there and what was sent with Enter, done at once. "run …" asks for leave first,
 /// and "late …" doesn't read the answer before there is a file `reads`.
@@ -62,7 +62,8 @@ struct Web { dir: PathBuf, mallee: Child, host: String, key: String, _temp: temp
 impl Drop for Web {
     fn drop(&mut self) {
         // (one a test began itself, too)
-        let _ = mallee(&self.dir, &["web", "stop"]).output();
+        let mut stop = mallee(&self.dir, &["web", "stop"]);
+        let _ = within("mallee web stop", move || stop.output());
         let _ = self.mallee.kill();
         let _ = self.mallee.wait();
         let _ = Command::new("tmux").arg("-S").arg(self.dir.join("mux")).arg("kill-server").output();
@@ -85,13 +86,13 @@ impl Web {
         let slug: String = shop.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
         let kept = dir.join(".claude/projects").join(slug);
         std::fs::create_dir_all(&kept).unwrap();
-        let line = |role: &str, text: &str| json!({"type": role, "cwd": shop, "sessionId": "c1", "timestamp": "2026-12-01T10:00:00Z", "message": {"role": role, "content": text}}).to_string();
-        std::fs::write(kept.join("c1.jsonl"), format!("{}\n{}\n", line("user", "Fix the empty search"), line("assistant", "<script>alert(1)</script> is fixed"))).unwrap();
+        let line = |role: &str, content: Value| json!({"type": role, "cwd": shop, "sessionId": "c1", "timestamp": "2026-12-01T10:00:00Z", "message": {"role": role, "content": content}}).to_string();
+        std::fs::write(kept.join("c1.jsonl"), format!("{}\n{}\n", line("user", json!("Fix the empty search")), line("assistant", json!([{"type": "text", "text": "<script>alert(1)</script> is fixed"}])))).unwrap();
         assert!(Command::new("git").args(["init", "-q"]).arg(&shop).status().unwrap().success());
         // the server by itself, so that the test has its process
         let mut mallee = mallee(&dir, &["web", "--serve"]).process_group(0).stdout(Stdio::piped()).spawn().unwrap();
-        let mut said = String::new();
-        BufReader::new(mallee.stdout.as_mut().unwrap()).read_line(&mut said).unwrap();
+        let mut out = BufReader::new(mallee.stdout.take().unwrap());
+        let said = within("the server's first line", move || { let mut said = String::new(); out.read_line(&mut said).map(|_| said) }).unwrap().unwrap();
         assert_eq!(said, "ready\n");
         let mut web = Self { host: String::new(), key: String::new(), dir, mallee, _temp: temp };
         let (host, code) = web.address(&[]);
@@ -104,7 +105,7 @@ impl Web {
 
     /// `mallee web … --no-open`: the host and the code of the address it prints.
     fn address(&self, args: &[&str]) -> (String, String) {
-        let out = mallee(&self.dir, &[&["web"], args, &["--no-open"]].concat()).output().unwrap();
+        let out = output(mallee(&self.dir, &[&["web"], args, &["--no-open"]].concat()));
         let said = String::from_utf8_lossy(&out.stdout).into_owned();
         let (host, code) = said.lines().next().and_then(|l| l.strip_prefix("Mallee: http://")).and_then(|a| a.split_once("/#c=")).unwrap_or_else(|| panic!("{out:?}"));
         (host.into(), code.into())
@@ -170,7 +171,7 @@ impl Web {
         let mut lines = BufReader::new(self.send(&head, ""));
         let mut line = String::new();
         while line != "\r\n" { line.clear(); assert!(lines.read_line(&mut line).unwrap() > 0); }
-        Window(lines)
+        Window(lines, vec![])
     }
 }
 
@@ -182,21 +183,55 @@ fn soon(what: &str, ok: impl Fn() -> bool) {
     panic!("{what}");
 }
 
-struct Window(BufReader<TcpStream>);
+/// What `f` gives, or what was waited for after a minute: nothing here may wait without an end.
+fn within<T: Send + 'static>(what: &str, f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tell.send(f()));
+    told.recv_timeout(LATE).map_err(|_| format!("{what}: nothing after {LATE:?}"))
+}
+
+const LATE: Duration = Duration::from_secs(60);
+
+fn output(mut c: Command) -> std::process::Output { within(&format!("{c:?}"), move || c.output()).unwrap().unwrap() }
+
+#[track_caller]
+fn ended(child: &mut Child) -> std::process::ExitStatus {
+    let late = Instant::now() + LATE;
+    loop {
+        if let Some(status) = child.try_wait().unwrap() { return status; }
+        assert!(Instant::now() < late, "{} doesn't end", child.id());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A window's stream, and what it said.
+struct Window(BufReader<TcpStream>, Vec<String>);
 
 impl Window {
-    /// The next line that is no sign of life.
+    /// The next line that is no sign of life. Those go on for ever, so that no read ends by itself.
+    #[track_caller]
     fn next(&mut self) -> Value {
+        let late = Instant::now() + LATE;
         loop {
             let mut line = String::new();
-            assert!(self.0.read_line(&mut line).unwrap() > 0, "the stream ended");
-            let line: Value = serde_json::from_str(&line).unwrap();
-            if line["event"] != "still" { return line; }
+            let read = self.0.read_line(&mut line);
+            assert!(matches!(read, Ok(1..)) && Instant::now() < late, "{read:?}. The last it said: {:#?}", &self.1[self.1.len().saturating_sub(8)..]);
+            let told: Value = serde_json::from_str(&line).unwrap();
+            if told["event"] != "still" {
+                self.1.push(line.chars().take(1500).collect());
+                return told;
+            }
         }
     }
 
+    #[track_caller]
     fn until(&mut self, ok: impl Fn(&Value) -> bool) -> Value {
-        loop { let line = self.next(); if ok(&line) { return line; } }
+        let late = Instant::now() + LATE;
+        loop {
+            let line = self.next();
+            if ok(&line) { return line; }
+            assert!(Instant::now() < late, "not among what it said: {:#?}", &self.1[self.1.len().saturating_sub(8)..]);
+        }
     }
 }
 
@@ -249,7 +284,7 @@ fn only_its_own_page_with_the_key_is_answered_and_the_key_is_in_no_ones_argument
     assert_eq!(web.enter(&code).0, 401, "good once");
 
     // the browser was given a file, which only this person can read
-    let out = mallee(&web.dir, &["web"]).output().unwrap();
+    let out = output(mallee(&web.dir, &["web"]));
     assert!(out.status.success() && !String::from_utf8_lossy(&out.stdout).contains("http"), "{out:?}");
     let ran = web.dir.join(if cfg!(target_os = "macos") { "ran-open" } else { "ran-xdg-open" });
     let given = (0..100).find_map(|_| {
@@ -267,7 +302,7 @@ fn only_its_own_page_with_the_key_is_answered_and_the_key_is_in_no_ones_argument
 fn there_is_one_server_which_goes_on_until_it_is_stopped() {
     let mut web = Web::new();
     let dir = web.dir.clone();
-    let runs = |args: &[&str]| { let out = mallee(&dir, args).output().unwrap(); (out.status.success(), String::from_utf8(out.stdout).unwrap()) };
+    let runs = |args: &[&str]| { let out = output(mallee(&dir, args)); (out.status.success(), String::from_utf8(out.stdout).unwrap()) };
     let mode = |f: &str| std::fs::metadata(dir.join(".config/mallee/web").join(f)).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(""), 0o700);
     assert_eq!(web.address(&[]).0, web.host, "it is the one that runs");
@@ -276,7 +311,7 @@ fn there_is_one_server_which_goes_on_until_it_is_stopped() {
     assert!(runs(&["web", "stop"]).1.contains("is stopped"));
     let over = window.until(|v| v["event"] == "over");
     assert_eq!(over["code"], "stopped");
-    assert!(web.mallee.wait().unwrap().success());
+    assert!(ended(&mut web.mallee).success());
     assert_eq!(runs(&["web", "stop"]), (true, "Mallee in the browser is not running.\n".into()));
 
     // two at once begin one, and what they were run from is gone already
@@ -384,7 +419,7 @@ fn a_running_agent_is_one_windows_at_a_time_and_nothing_is_typed_to_it() {
     let (child, group) = &children[0];
     assert_eq!(child, group, "in a group of its own");
     assert!(Command::new("kill").args(["-TERM", "--", &format!("-{}", web.mallee.id())]).status().unwrap().success());
-    web.mallee.wait().unwrap();
+    ended(&mut web.mallee);
     soon("the window's process is left", || !Command::new("kill").args(["-0", child]).stderr(Stdio::null()).status().unwrap().success());
     assert_eq!(std::fs::read_to_string(web.dir.join("typed")).unwrap(), "", "looking types nothing");
 }
