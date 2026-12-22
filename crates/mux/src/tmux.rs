@@ -266,18 +266,13 @@ pub fn say_checked(pane: &str, agent: &str, text: &str, quiet: &str, check: impl
         std::thread::sleep(std::time::Duration::from_millis(300));
         check(None).map_err(partial)?;
     }
-    let bracketed = matches!(agent, "claude" | "codex");
     if !text.is_empty() {
-        if bracketed || text.contains('\n') || text.ends_with(';') || text.len() > 4096 {
-            paste(pane, &text)?;
-        } else {
-            press(pane, &text)?;
-        }
+        if by_keys(agent, &text) { press(pane, &text)?; } else { paste(pane, &text)?; }
         pasted = true;
     }
     // Both Claude and Codex can treat an immediate Enter as part of the paste.
     if pasted {
-        std::thread::sleep(std::time::Duration::from_millis(if bracketed { 400 } else { 80 }));
+        std::thread::sleep(std::time::Duration::from_millis(if matches!(agent, "claude" | "codex") { 400 } else { 80 }));
         check(Some(&text).filter(|t| !t.is_empty()).map(|t| t.as_str())).map_err(partial)?;
     }
     let enter = format!("send-keys -t {pane} Enter ; display-message -p -t {pane} pressed");
@@ -286,6 +281,12 @@ pub fn say_checked(pane: &str, agent: &str, text: &str, quiet: &str, check: impl
         Ok(_) => Err(partial("The agent asks something now.".into())),
         Err(e) => Err(partial(e)),
     }
+}
+
+/// Whether words are typed key by key: a command, for the menu that opens as it is typed. All else is pasted from stdin,
+/// for a command line, which any program here can read, would have it.
+fn by_keys(agent: &str, text: &str) -> bool {
+    !matches!(agent, "claude" | "codex") && text.starts_with(['/', '!']) && !text.contains('\n') && !text.ends_with(';') && text.len() <= 4096
 }
 
 /// Whether a word is an image's path, there or not.
@@ -980,6 +981,14 @@ mod tests {
         assert_eq!(super::quoted("#{pane_title}"), "'#{pane_title}'");
         assert_eq!(super::quoted("it's a; b"), "'it'\\''s a; b'");
         assert_eq!(super::quoted(""), "''");
+    }
+
+    #[test]
+    fn a_persons_words_are_on_no_command_line() {
+        for agent in ["pi", "agy", "grok", "opencode"] {
+            assert!(!by_keys(agent, "my key is 1234") && by_keys(agent, "/model") && !by_keys(agent, "/plan one\ntwo"), "{agent}");
+        }
+        assert!(!by_keys("claude", "/model"));
     }
 
     #[test]
