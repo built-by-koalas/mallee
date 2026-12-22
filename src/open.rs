@@ -171,6 +171,10 @@ fn held(dir: &Path, conversation: &str) -> Result<std::fs::File, String> {
 fn plan_asked(s: &Session) -> Option<String> {
     let (plan, _, version) = s.phone_plan()?;
     // claude's call for the approval is open as long as it asks: one that has ended was of the plan before
+    let since = s.live.values().rev().find(|t| t.kind == "asked").map(|t| t.n);
+    // the others can ask before their plan is in the transcript: one from before the person's last words is not it
+    let log = s.conv.as_ref().map_or(Path::new(""), |c| c.file.as_path());
+    crate::plan::find(&s.agent, log, s.live.values().map(Box::as_ref).filter(|t| since.is_none_or(|n| t.n > n)))?;
     let ended = s.agent == "claude" && s.live.values().rev().find(|t| t.name == "ExitPlanMode").is_some_and(|t| !t.status.is_empty());
     (!plan.started && !ended).then_some(version)
 }
@@ -568,7 +572,7 @@ impl Home {
             News::Began(id, thread, unsaid) => {
                 self.phone.out.push(match thread {
                     Ok(thread) => json!({"id": id, "result": {"thread": thread}}),
-                    Err(e) => json!({"id": id, "error": e}),
+                    Err(e) => e.clone().reply(id.clone()),
                 });
                 if let (Ok(thread), Some(e)) = (thread, unsaid) {
                     self.phone.out.push(json!({"event": "send_failed", "thread": thread, "error": e, "disconnected": false}));
@@ -1073,6 +1077,15 @@ mod tests {
         assert!(told(&s).get("plan_version").is_none() && !plan_as_read(&s, &first, &told(&s)));
         give(&mut s, 2, "# Mend the search", "");
         assert!(!plan_as_read(&s, &first, &told(&s)) && plan_as_read(&s, &told(&s), &told(&s)));
+        // the person said something since, and the next plan is not there yet
+        s.live.insert(3, Box::new(types::Turn { n: 3, kind: "asked".into(), text: "And the prices".into(), ..Default::default() }));
+        assert!(told(&s).get("plan_version").is_none());
+        // so with an agent that has no call for it
+        s.agent = "codex".into();
+        s.live.insert(4, Box::new(types::Turn { n: 4, kind: "said".into(), plan: Some("# Mend the prices".into()), ..Default::default() }));
+        assert!(plan_asked(&s).is_some());
+        s.live.insert(5, Box::new(types::Turn { n: 5, kind: "asked".into(), text: "Shorter".into(), ..Default::default() }));
+        assert_eq!(plan_asked(&s), None);
     }
 
     #[test]

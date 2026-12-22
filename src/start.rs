@@ -157,7 +157,7 @@ struct Kept { cwd: Option<String>, begun: bool, thread: Option<String> }
 
 /// Starts under `key` once: again with it gives the thread it gave. A second one waits for the first. After a
 /// start that failed it is tried again, in the folder made then.
-fn once(dir: &Path, key: &str, place: impl FnOnce() -> Result<String, String>, begin: impl FnOnce(&str) -> Result<String, String>) -> Result<String, String> {
+fn once(dir: &Path, key: &str, place: impl FnOnce() -> Result<String, String>, begin: impl FnOnce(&str) -> Result<String, String>) -> Result<String, Refusal> {
     let failed = |e: std::io::Error| format!("{}: {e}", dir.display());
     std::fs::create_dir_all(dir).map_err(failed)?;
     let path = dir.join(key);
@@ -172,7 +172,8 @@ fn once(dir: &Path, key: &str, place: impl FnOnce() -> Result<String, String>, b
         text => serde_json::from_str(&text).map_err(|e| e.to_string())?,
     };
     if let Some(thread) = kept.thread { return Ok(thread); }
-    if kept.begun { return Err("This may have started already. Look for it in the list before you send it again.".into()); }
+    let maybe = || Refusal::Maybe("This may have started already. Look for it in the list before you send it again.".into());
+    if kept.begun { return Err(maybe()); }
     let keep = |kept: &Kept| -> Result<(), String> {
         use std::io::{Seek, Write};
         let mut f = &file;
@@ -185,8 +186,11 @@ fn once(dir: &Path, key: &str, place: impl FnOnce() -> Result<String, String>, b
     let began = begin(&cwd);
     kept.begun = began.is_ok();
     kept.thread = began.as_ref().ok().cloned();
-    keep(&kept)?;
-    began
+    let written = keep(&kept);
+    let thread = began?;
+    // (it runs, and its key doesn't say so)
+    written.map_err(|_| maybe())?;
+    Ok(thread)
 }
 
 #[cfg(test)]
@@ -217,7 +221,7 @@ mod tests {
         assert_eq!(once(&keys, "other-key", place, |_| Ok("claude:b".into())), Ok("claude:b".into()));
         // ended in the middle of it: nobody knows, so not again
         let _ = thread::scope(|t| t.spawn(|| once(&keys, "third-key", place, |_| panic!("killed"))).join());
-        assert!(once(&keys, "third-key", || unreachable!(), |_| unreachable!()).unwrap_err().contains("may have started"));
+        assert!(once(&keys, "third-key", || unreachable!(), |_| unreachable!()).is_err_and(|e| matches!(e, Refusal::Maybe(_))));
     }
 
     #[test]

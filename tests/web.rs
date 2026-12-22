@@ -8,9 +8,10 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-/// claude's box: what is typed there and what was sent with Enter, done at once. "run …" asks for leave first.
+/// claude's box: what is typed there and what was sent with Enter, done at once. "run …" asks for leave first,
+/// and "late …" doesn't read the answer before there is a file `reads`.
 const AGENT: &str = r#"#!/usr/bin/env python3
-import json, os, re, subprocess, sys, tty
+import json, os, re, subprocess, sys, time, tty
 from pathlib import Path
 home, typed = Path.home(), ""
 kept = next((home / ".claude/projects").glob("*/c1.jsonl"))
@@ -21,11 +22,12 @@ def write(role, *content):
     with kept.open("a") as f: print(json.dumps(dict(type=role, cwd=os.getcwd(), sessionId="c1", version="2.1.355", message=dict(role=role, model="opus", content=content))), file=f)
 def show(text): os.write(1, ("\033[2J\033[H" + text).replace("\n", "\r\n").encode())
 def draw(): show(f"──────────\n❯ {typed}\n──────────\n? for shortcuts")
-def run(command):
+def run(command, late=False):
     write("assistant", dict(type="tool_use", id="t1", name="Bash", input=dict(command=command)))
     tag("permission", command)
     tag("state", "asks")
     show("─" * 100 + f"\n Bash command\n\n   {command}\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again\n   3. No\n\n Esc to cancel")
+    while late and not (home / "reads").exists(): time.sleep(.05)
     with (home / "keys").open("ab", buffering=0) as f: f.write(os.read(0, 1))
     write("user", dict(type="tool_result", tool_use_id="t1", content="ok"))
 (home / "typed").touch()
@@ -39,6 +41,7 @@ while got := os.read(0, 65536):
             tag("state", "busy")
             write("user", dict(type="text", text=words))
             if words.startswith("run "): run(words[4:])
+            if words.startswith("late "): run(words[5:], late=True)
             write("assistant", dict(type="text", text="Done: " + words))
             tag("state", "done")
         elif not part.startswith("\033"): typed += part
@@ -448,6 +451,23 @@ fn words_reach_the_agent_once_and_those_that_wait_go_in_their_turn() {
     assert_eq!(answer(&asks, "yes-later")["code"], "changed");
     assert_eq!(keys(), "1");
     assert_eq!(sent().lines().count(), 3, "and nothing was typed besides");
+
+    // an agent that hasn't read its answer yet gets no second one, which its next question would take
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(web.press(&stream, "say", say("late npm ci", &target), Some("say-late-one"))["result"].is_object());
+    let late = window.until(|v| v["asks"]["command"] == "npm ci" && v["asks"]["request"].is_string() && v["asks"]["whole"] == true)["asks"].clone();
+    assert_eq!(answer(&late, "late-first"), json!({"result": true}));
+    let presses = std::cell::Cell::new(0);
+    soon("it is not said that it may be there", || {
+        presses.set(presses.get() + 1);
+        let told = answer(&late, &format!("late-again-{}", presses.get()));
+        assert!(told["result"].is_null(), "{told}");
+        told["code"] == "answered"
+    });
+    std::fs::write(web.dir.join("reads"), "").unwrap();
+    window.until(|v| v["turn"]["text"] == "Done: late npm ci");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!((keys().as_str(), std::fs::read_to_string(web.dir.join("typed")).unwrap().ends_with("late npm ci\u{1b}[201~\r")), ("11", true), "one key, and nothing after it");
 
     // "Use it here"
     let mut two = web.window();
