@@ -1,6 +1,6 @@
 //! A page a job serves on this computer, shown in its own tab through the system web view.
-//! macOS embeds WKWebView (through wry) as a gpui native view. Elsewhere there is no web view
-//! inside a gpui window yet, so the tab opens the page in the browser and says so.
+//! macOS embeds WKWebView (through wry) as a gpui native view. Elsewhere gpui has none, so the page opens in a window
+//! of its own (`window`) that the tab names. Where neither can be made, it opens in the browser and the tab says so.
 
 use crate::{Close, OpenPalette, Quit, Theme, TogglePanel, ToggleShell, theme::mono};
 use gpui::{Context, Div, Focusable, NativeView, Role, Stateful, Window, div, prelude::*, px};
@@ -8,6 +8,9 @@ use std::{
     ffi::{CStr, c_void},
     ptr::NonNull,
 };
+
+#[cfg(not(target_os = "macos"))]
+mod window;
 
 /// What the app asks of the web view.
 #[derive(Clone, Debug, PartialEq)]
@@ -62,6 +65,9 @@ pub(crate) struct PreviewView {
     /// The last web address the page was at; never empty or another scheme, as the browser opens it.
     pub url: String,
     page: Option<Page>,
+    /// The page's own window, where a tab can't hold it.
+    #[cfg(not(target_os = "macos"))]
+    window: Option<gpui::Entity<window::PageWindow>>,
     /// Why there is no web view; the page went to the browser instead.
     pub failed: Option<String>,
     /// Set when the tab comes to the front, so the page takes the keyboard once it is there.
@@ -70,11 +76,47 @@ pub(crate) struct PreviewView {
 
 impl PreviewView {
     pub fn new(port: u16) -> Self {
-        Self { port, url: format!("http://localhost:{port}/"), page: None, failed: None, focus_on_show: true }
+        Self {
+            port,
+            url: format!("http://localhost:{port}/"),
+            page: None,
+            #[cfg(not(target_os = "macos"))]
+            window: None,
+            failed: None,
+            focus_on_show: true,
+        }
+    }
+
+    /// Brings the page's window forward, making it first if it has none.
+    #[cfg(not(target_os = "macos"))]
+    pub fn show_window(&mut self, cx: &mut Context<Self>) {
+        if self.page.is_some() {
+            return;
+        }
+        if let Some(window) = &self.window {
+            return window.update(cx, |w, cx| w.show(cx));
+        }
+        let window = window::open(self.port, cx);
+        cx.observe(&window, |p, w, cx| {
+            p.failed = w.read(cx).failed.clone();
+            cx.notify();
+        })
+        .detach();
+        self.failed = window.read(cx).failed.clone();
+        self.window = Some(window);
     }
 
     fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let make = cx.try_global::<MakePage>().map_or(system as Make, |m| m.0);
+        let make = cx.try_global::<MakePage>().map(|m| m.0);
+        #[cfg(target_os = "macos")]
+        let make = make.unwrap_or(system);
+        #[cfg(not(target_os = "macos"))]
+        let Some(make) = make else {
+            if self.window.is_none() {
+                self.show_window(cx);
+            }
+            return;
+        };
         let (send, said) = async_channel::unbounded();
         let made = make(&self.url, send, window).and_then(|(view, run)| {
             // SAFETY: `make` hands over a live NSView that is in no other view hierarchy.
@@ -206,6 +248,16 @@ impl Render for PreviewView {
                 window.focus(&page.view.focus_handle(cx), cx);
             }
         }
+        #[cfg(not(target_os = "macos"))]
+        let own = self.window.clone().filter(|_| self.failed.is_none()).map(|window| {
+            let label = if window.read(cx).is_open() { "Bring forward" } else { "Open again" };
+            let button = crate::jobs::menu::button(label, cx.global::<Theme>())
+                .debug_selector(|| "preview-forward-window".into())
+                .on_click(cx.listener(|p, _, _, cx| p.show_window(cx)));
+            (format!("Opened localhost:{} in its own window.", self.port), button)
+        });
+        #[cfg(target_os = "macos")]
+        let own: Option<(String, Div)> = None;
         let t = cx.global::<Theme>();
         let t3 = t.t3;
         div()
@@ -218,9 +270,12 @@ impl Render for PreviewView {
             .flex()
             .flex_col()
             .child(self.toolbar(cx))
-            .child(match (&self.page, &self.failed) {
-                (Some(page), _) => div().flex_1().min_h_0().child(page.view.clone()),
-                (None, why) => div()
+            .child(match (&self.page, own, &self.failed) {
+                (Some(page), ..) => div().flex_1().min_h_0().child(page.view.clone()),
+                (None, Some((text, button)), _) => {
+                    div().pt(px(36.)).flex().flex_col().items_center().gap(px(8.)).text_color(t3).child(text).child(button)
+                }
+                (None, None, why) => div()
                     .pt(px(36.))
                     .px(px(24.))
                     .text_center()
@@ -331,11 +386,6 @@ mod address {
             unsafe { self.ivars().0.removeObserver_forKeyPath(self, ns_string!("URL")) };
         }
     }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn system(_: &str, _: async_channel::Sender<Said>, _: &Window) -> Result<(NonNull<c_void>, Run), String> {
-    Err("This build has no web view inside the window.".into())
 }
 
 /// `MALLEE_DESKTOP_OPEN=preview:<port>`: opens the port's preview and saves `MALLEE_DESKTOP_SHOT` as the screen shows it
@@ -466,12 +516,17 @@ mod proof {
     }
 }
 
-
+/// `MALLEE_DESKTOP_OPEN=preview:<port>`: opens the port's preview and stays, so the proof script can save the screen
+/// with the page's own window on it, and drive both.
 #[cfg(all(debug_assertions, feature = "proof", not(target_os = "macos")))]
 impl crate::Shell {
-    /// No web view to show off macOS: the other proofs run.
-    pub(crate) fn proof_preview(&mut self, _: &mut Context<Self>) -> bool {
-        false
+    pub(crate) fn proof_preview(&mut self, cx: &mut Context<Self>) -> bool {
+        let open = std::env::var("MALLEE_DESKTOP_OPEN").unwrap_or_default();
+        let Some(port) = open.strip_prefix("preview:").and_then(|p| p.parse().ok()) else { return false };
+        if !std::mem::replace(&mut self.proof_started, true) {
+            self.open_tab(crate::tabs::Tab::Preview(port), cx);
+        }
+        true
     }
 }
 

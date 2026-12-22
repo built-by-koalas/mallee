@@ -38,7 +38,8 @@ pub fn finish(s: &mut Session) -> Result<(), String> {
     }
 }
 
-pub fn resume(s: &mut Session, head: &ConversationHead, pane: &mut Option<Arc<Pane>>, words: String) -> Result<(), String> {
+/// `tell` says the person's words, once the agent that took the conversation up is ready for them.
+pub fn resume<T>(s: &mut Session, head: &ConversationHead, pane: &mut Option<Arc<Pane>>, tell: impl FnOnce(&mut Session, &Pane) -> Result<T, String>) -> Result<T, String> {
     if head.conv.file.as_os_str().is_empty() || head.conv.id.is_empty() || head.agent.is_empty() {
         return Err("No conversation to resume.".into());
     }
@@ -66,8 +67,7 @@ pub fn resume(s: &mut Session, head: &ConversationHead, pane: &mut Option<Arc<Pa
         if sub::observe(p).0 == State::Waiting {
             return Err("Answer the startup question first. Your message is still in the composer.".into());
         }
-        s.say(&words);
-        finish(s)
+        tell(s, p)
     })();
     mux::release(&id);
     result

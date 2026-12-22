@@ -9,6 +9,7 @@
 // what has no screen is mallee's library (src/lib.rs); named here as it was, for the screen's modules
 pub use mallee::{agents, alone, asks, board, commands, compose, handoff, hc, headless, herdr, hooks, live, mcp, memory, places, mux, readers, recap, show, slash, sub, threads, tmux, types};
 pub use mallee::session::*;
+use mallee::plan::{Reply, Said};
 use mallee::transcript::dropped_image;
 mod drafts;
 mod keys;
@@ -69,7 +70,7 @@ pub enum Hit {
     /// home's way to the koala agent
     MalleeAgent,
     Home(HomeAction),
-    /// claude's plan for review beside the thread: its words (to scroll), Start, its ×
+    /// the agent's plan for review beside the thread: its words (to scroll), Start, its ×
     PlanBody,
     /// a line of the plan, by its place in App::plan_lines: a click comments on it
     PlanLine(usize),
@@ -191,7 +192,7 @@ pub enum Overlay {
 pub const COMMANDS: &[(&str, &str)] = &[
     ("Conversations here", "up"),
     ("koala · runs your agents everywhere", ""),
-    ("Show Claude's plan", ""),
+    ("Show the plan", ""),
     ("Read the thread", "esc"),
     ("Switch agent and model", "tab"),
     ("Mode", "shift-tab"),
@@ -638,6 +639,8 @@ struct Question {
     pick: Option<usize>,
     ticks: Option<Vec<bool>>,
     words: Option<compose::Composer>,
+    /// the words are a comment on a line of the plan, never an answer of their own
+    on_plan: bool,
     paused: Option<compose::Composer>,
     digit: Option<char>,
     offset: std::cell::Cell<usize>,
@@ -667,6 +670,7 @@ impl Question {
     }
 
     fn back(&mut self) {
+        self.on_plan = false;
         if let Some(field) = self.words.take() { self.paused = (!field.text.is_empty()).then_some(field); }
         self.digit = None;
         self.error = None;
@@ -897,11 +901,15 @@ struct App {
     notes_new: Vec<(String, PathBuf)>,
     notes_asked: Option<Instant>,
     /// the plan for review closed (its write's turn), and how far down it is read
-    plan_closed: Option<u64>,
+    plan_closed: Option<(u64, String)>,
     plan_scroll: std::cell::Cell<usize>,
     /// the plan's lines as drawn, and the one picked to comment on (with the plan's version)
     plan_lines: std::cell::RefCell<Vec<String>>,
     plan_line: Option<((u64, String), String)>,
+    /// the line a comment on its way is on, picked again when it is not delivered
+    plan_sent: Option<((u64, String), String)>,
+    /// the comment on it, sent through the agent's own approval: put in the message box if it does not arrive
+    plan_words: Option<String>,
     /// a wave, and what it says (hi as mallee opens, the agent that took the work over)
     pub(crate) wave: Option<(Instant, String)>,
     /// a handoff under way: the agent that starts waves once it runs
@@ -1827,6 +1835,8 @@ impl App {
         self.draft = None;
         self.outgoing = None;
         self.question = Question::default();
+        (self.plan_sent, self.plan_words) = (None, None);
+        self.session.plan_left();
         self.nav = None;
         self.vim = false;
         true
@@ -1909,9 +1919,9 @@ impl App {
                 match &msg {
                     Msg::Turns(e, turns) if *e == epoch => {
                         let body = input.clone().sent();
-                        // a comment on claude's plan is said with its words first
+                        // a comment on the plan, or an ask for one, is said with its words first
                         if turns.iter().any(|t| t.kind == "asked" && !self.session.live.contains_key(&t.n)
-                            && (t.text.trim() == body.trim() || t.text.trim().strip_prefix("On the plan: ").is_some_and(|said| said.starts_with(&format!("{}\n\n", body.trim()))) || t.text.split_once(handoff::SAID).is_some_and(|(_, words)| words.trim() == body.trim())))
+                            && (t.text.trim() == body.trim() || matches!(mallee::plan::said(&t.text), Some(Said::Comment { words, .. } | Said::Asked(words)) if words.trim() == body.trim()) || t.text.split_once(handoff::SAID).is_some_and(|(_, words)| words.trim() == body.trim())))
                             && let Some((draft, _)) = self.outgoing.take()
                             && let Err(e) = draft.delivered()
                         {
@@ -1942,13 +1952,28 @@ impl App {
                 self.question.sending = false;
                 self.question.error = result.as_ref().err().cloned();
             }
+            let mine = self.session.target().epoch;
+            let failed = matches!(&msg, Msg::SendFailed(e, _) | Msg::Answered(e, _, Err(_)) if *e == mine);
+            // it arrived: a later failure is not this comment's
+            if matches!(&msg, Msg::Delivered(e) | Msg::Answered(e, _, Ok(_)) if *e == mine) {
+                (self.plan_sent, self.plan_words) = (None, None);
+                if matches!(msg, Msg::Answered(..)) { self.question.on_plan &= self.question.sending; }
+            }
+            if failed && self.plan_line.is_none() {
+                self.plan_line = self.plan_sent.take();
+            }
             let (starts, pane) = (matches!(msg, Msg::Started(_) | Msg::Warmed(_)), self.session.pane());
             let msg = self.session.take(msg);
             if starts && self.session.starting.is_none() && let Some(command) = self.native_command.take() && !self.session.home() {
                 self.native_menu(command);
             }
             if asked.as_ref().is_some_and(|old| self.session.state.asks.as_ref().is_none_or(|q| !asks::same(old, q))) {
-                self.question = Question::default();
+                // a comment being written at the agent's own approval outlives it
+                let old = std::mem::take(&mut self.question);
+                if old.on_plan && !old.sending && let Some(words) = old.words { self.keep_words(&words.text); }
+            }
+            if failed && let Some(words) = self.plan_words.take() && self.question.words.as_ref().is_none_or(|w| w.text != words) {
+                self.keep_words(&words);
             }
             // a menu that stays up after a choice: the Esc pressed meanwhile closes it
             if !self.question.sending && let Some(key) = self.question.closing.take() && self.question.error.is_none() {
@@ -2327,11 +2352,25 @@ impl App {
             // Anything else is the agent's own command.
         }
         let commented = if command { None } else { self.plan_commented(text) };
-        let text = commented.as_deref().unwrap_or(text);
+        let planned = if command || commented.is_some() { text.to_string() } else { self.session.planned(text.to_string()) };
+        let text = planned.as_str();
         // a handoff's agent waves once it runs
         self.wave_next |= self.session.hand_next.is_some();
         let asked = self.session.state.asks.is_some();
-        self.session.say(text);
+        match commented {
+            Some(reply) => {
+                self.plan_words = None;
+                if let Err(why) = self.session.reply_plan(reply) {
+                    if self.outgoing.is_some() { self.return_draft(); } else { self.input.set(text.to_string()); }
+                    self.plan_line = self.plan_sent.take();
+                    self.session.note = why;
+                }
+            }
+            None => {
+                (self.plan_sent, self.plan_words) = (None, None);
+                self.session.say(text)
+            }
+        }
         if asked && self.session.state.asks.is_none() {
             self.question = Question::default();
         }
@@ -2582,6 +2621,7 @@ impl App {
         self.question.digit = None;
         if self.session.own_key() == Some(n.to_string()) {
             self.question.type_words("");
+            self.question.on_plan = false;
         } else if !a.ticked.is_empty() {
             let ticks = self.question.ticks.get_or_insert_with(|| a.ticked.clone());
             if let Some(t) = ticks.get_mut(i) { *t = !*t; }
@@ -2598,6 +2638,20 @@ impl App {
         let n = self.question.pick.map_or(a.selected.max(1), |i| i as u64 + 1);
         if let Some(words) = &self.question.words {
             if words.text.trim().is_empty() { return self.question.error = Some("Type your answer first".into()); }
+            // the agent's own approval of its plan, a line of the plan picked: a comment on that line
+            if self.question.on_plan && self.plan_pick().is_none() {
+                return self.question.error = Some("The plan changed. Pick its line again".into());
+            }
+            if self.question.on_plan && mallee::plan::approval(&self.session.agent, a) {
+                let text = words.text.clone();
+                if let Some(reply) = self.plan_commented(&text) {
+                    let sent = self.session.reply_plan(reply);
+                    self.question.sending = sent.is_ok();
+                    if sent.is_ok() { self.plan_words = Some(text); } else { self.plan_line = self.plan_sent.take(); }
+                    self.question.error = sent.err();
+                }
+                return;
+            }
             if asks::takes_note(a) { return self.reply(asks::Reply::Note(n, words.text.clone())); }
             return self.reply(asks::Reply::Words(words.text.clone()));
         }
@@ -2682,7 +2736,7 @@ impl App {
         }
         let kept = std::mem::take(&mut self.input);
         let draft = self.draft.take();
-        // said as it is, not as a comment on a line of claude's plan picked meanwhile
+        // said as it is, not as a comment on a line of the plan picked meanwhile
         let picked = self.plan_line.take();
         self.input.set(text.to_string());
         self.submit();
@@ -2693,18 +2747,27 @@ impl App {
         accepted
     }
 
-    /// Words said while a line of claude's plan is picked: a comment on it, as its own plan box says
+    /// Words said while a line of the plan is picked: a comment on it, as its own plan box says
     /// one; the line let go.
-    fn plan_commented(&mut self, text: &str) -> Option<String> {
-        let (file, line) = (view::plan_shown(self)?, self.plan_pick()?.to_string());
-        self.plan_line = None;
-        Some(mallee::session::plan_comment(&file, &line, text))
+    fn plan_commented(&mut self, text: &str) -> Option<Reply> {
+        let line = self.plan_pick()?.to_string();
+        self.plan_sent = self.plan_line.take();
+        Some(Reply::Comment { line, words: text.into() })
     }
 
-    /// The line of claude's plan picked to comment on, while that version of it is shown.
+    /// Words that could not go where they were written, before what the message box holds.
+    fn keep_words(&mut self, words: &str) {
+        if words.trim().is_empty() { return; }
+        let rest = &self.input.text;
+        let text = if rest.is_empty() { words.to_string() } else { format!("{words}\n{rest}") };
+        self.input.set(text);
+        self.edited();
+    }
+
+    /// The line of the plan picked to comment on, while that version of it is shown.
     pub(crate) fn plan_pick(&self) -> Option<&str> {
         let (plan, line) = self.plan_line.as_ref()?;
-        view::plan_shown(self).and(self.session.plan()).filter(|now| now == plan).map(|_| line.as_str())
+        view::plan_shown(self).filter(|now| now.key() == *plan).map(|_| line.as_str())
     }
 
     fn send(&mut self, text: &str) {
@@ -4009,11 +4072,11 @@ impl App {
                 "Conversations here" => self.open_filter(Overlay::Timeline),
                 "Popups" => self.popup(""),
                 "koala · runs your agents everywhere" => self.koala_agent(),
-                "Show Claude's plan" if self.session.plan().is_some() => {
+                "Show the plan" if self.session.plan().is_some() => {
                     self.plan_closed = None;
                     self.plan_scroll.set(0);
                 }
-                "Show Claude's plan" => self.session.note = "No plan waiting to start in this thread".into(),
+                "Show the plan" => self.session.note = "No plan waiting to start in this thread".into(),
                 "Read the thread" if !self.shown.is_empty() => self.enter_nav(),
                 "Read the thread" => self.session.note = "nothing to read yet".into(),
                 "Switch agent and model" => self.open_ribbon(),
@@ -4643,17 +4706,27 @@ impl App {
                 self.submit();
             }
             Some(Hit::Stop) if self.session.working() => self.session.interrupt(),
-            // as claude's own sidebar starts it; what you were writing kept
-            Some(Hit::PlanStart) => if let Some(file) = view::plan_shown(self)
-                && self.tell(&mallee::session::plan_start(&file)) { self.plan_line = None; },
+            // what you were writing kept, and the line it comments on
+            Some(Hit::PlanStart) => if view::plan_shown(self).is_some() {
+                (self.plan_sent, self.plan_words) = (None, None);
+                match self.session.reply_plan(Reply::Start) {
+                    Ok(()) => self.wave_next = true,
+                    Err(why) => self.session.note = why,
+                }
+            },
             Some(Hit::PlanLine(i)) => {
                 let line = self.plan_lines.borrow().get(i).cloned();
-                self.plan_line = if self.plan_pick() == line.as_deref() { None } else { self.session.plan().zip(line) };
+                self.plan_line = if self.plan_pick() == line.as_deref() { None } else { self.session.plan().map(|p| p.key()).zip(line) };
+                if self.session.state.asks.as_ref().is_some_and(|a| mallee::plan::approval(&self.session.agent, a)) {
+                    if self.plan_line.is_some() { self.question.type_words(""); } else { self.question.back(); }
+                    self.question.on_plan = self.plan_line.is_some();
+                }
             }
             Some(Hit::PlanClose) if self.note_open.is_some() => self.note_open = None,
             Some(Hit::PlanClose) => {
-                self.plan_closed = self.session.plan().map(|(n, _)| n);
+                self.plan_closed = self.session.plan().map(|p| p.key());
                 self.plan_line = None;
+                if self.question.on_plan { self.question.back(); }
             }
             Some(Hit::Latest) => self.scroll = 0,
             Some(Hit::Back) => self.overlay_key(KeyCode::Esc.into()),
@@ -5181,8 +5254,10 @@ impl App {
                 let text = std::mem::take(&mut self.input).sent().trim().to_string();
                 if !text.is_empty() {
                     if self.session.working() {
-                        let text = if text.starts_with('/') { None } else { self.plan_commented(&text) }.unwrap_or(text);
-                        self.session.queue.push(text);
+                        let reply = if text.starts_with('/') { None } else { self.plan_commented(&text) };
+                        let plan = self.session.plan();
+                        self.session.queue.push(reply.zip(plan).map_or(text, |(r, p)| p.words(&r)));
+                        self.plan_sent = None;
                         self.session.dirty = true;
                     } else {
                         self.input.set(text);
@@ -6040,6 +6115,8 @@ fn run() -> Result<(), String> {
         plan_scroll: std::cell::Cell::new(0),
         plan_lines: Default::default(),
         plan_line: None,
+        plan_sent: None,
+        plan_words: None,
         wave: Some((Instant::now(), "hi".into())),
         native_command: None,
         wave_next: false,
