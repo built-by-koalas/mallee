@@ -189,7 +189,7 @@ fi
     # legitimately types a missing-reply notice, interleaving it with our lock test.
     for dummy in mux("list-panes", "-a", "-F", "#{pane_id}", "-f", "#{@mallee_parent}").split():
         sent = mux("display", "-pt", dummy, "#{@mallee_sent}")
-        mux("set", "-pt", dummy, "@mallee_reported", sent + ":replied")
+        mux("set", "-pt", dummy, "@mallee_reported", sent + ":replied:")
     print("PASS  sub already has a name and parent when discovery can first identify its agent")
 
     phone = Phone(home)
@@ -363,7 +363,7 @@ fi
         select(b, "Reply to ask")
         assert (home / (a["conv"] + ".input")).read_text() == "first koala\n"
         assert (home / (b["conv"] + ".input")).read_text() == "ask\n"
-        assert (home / (old + ".input")).read_text() == "desktop\nphone\n"
+        assert (home / (old + ".input")).read_text() == "desktop\nphone\n", repr((home / (old + ".input")).read_text())
         assert owner == mux("display", "-pt", pane, "#{@mallee_follower}")
         assert not (home / "unexpected-agent").exists()
         print("PASS  created two koalas, switched among three, rejected late input and stale permission, answered current prompt")
@@ -391,7 +391,7 @@ fi
             recorded = (home / (old + ".input")).read_text()
             assert recorded == "desktop\nphone\n", repr(recorded)
         desktop.expect("Reply to desktop again")
-        assert (home / (old + ".input")).read_text() == "desktop\nphone\ndesktop again\n"
+        assert (home / (old + ".input")).read_text() == "desktop\nphone\ndesktop again\n", repr((home / (old + ".input")).read_text())
         print("PASS  selected the same chat twice, found a hookless transcript, stopped only the active fake, desktop input survived contention")
 
         desktop.keys("raw-again", "Enter")
@@ -461,6 +461,11 @@ cat > "$HOME/%s.input" """ % (redraws, name))
             time.sleep(1.2)
             again = phone.request("state")["result"]["asks"]
             assert asked <= {None, q["request"]} and again["request"] == q["request"], (asked, q, again)
+            q = again
+            # what this older stream's state last read can be a second behind its request
+            end = time.monotonic() + 3
+            while q["prompt"] != q["request"] and time.monotonic() < end: q = phone.request("state")["result"]["asks"]
+            assert q["request"] == again["request"]
             assert phone.request("answer", target=target, question=q, n=[1]).get("result") is True, phone.events[-1]
         print("PASS  a question still being drawn has no request, and the one told after is the one answered")
 
