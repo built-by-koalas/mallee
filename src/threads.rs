@@ -108,6 +108,7 @@ fn resume(args: &[String]) -> Result<(), String> {
     };
     let c = readers::copied(c, &to)?;
     let argv = crate::agents::argv(c.agent, &model, &effort, &readers::resume(&c));
+    crate::mux::can_resume(c.agent, &c.id, &to, &crate::mux::try_all_panes()?)?;
     let pane = crate::mux::open(&to, &to, c.agent, &argv)?;
     println!("{:.80} ({} · {}) goes on in {pane}, in {to}", c.asked, c.agent, id_of(&c));
     Ok(())
