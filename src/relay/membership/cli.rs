@@ -14,6 +14,7 @@ use zeroize::Zeroizing;
 
 const NO_KEY: &str = "missing relay wrapping key. Enroll this device before using thread membership";
 const DENIED: &str = "thread membership change refused. Check grants, device approval and current epoch";
+const UNSEEN: &str = "another device has accepted an invitation since. Nobody was let in. Compare its fingerprint, then try again";
 const MISMATCH: &str = "fingerprint mismatch. Compare the full fingerprints independently";
 
 pub enum Membership<'a> {
@@ -22,6 +23,8 @@ pub enum Membership<'a> {
     Invite { org: &'a str, thread: &'a str, account: &'a str, fingerprint: &'a str },
     Accept { org: &'a str, thread: &'a str, issuer_fingerprint: &'a str },
     Rotate { org: &'a str, thread: &'a str },
+    /// Rotate, but let in no device besides those with these fingerprints, which the person was shown.
+    Admit { org: &'a str, thread: &'a str, joins: &'a [String] },
     Confirm { org: &'a str, thread: &'a str },
 }
 
@@ -396,7 +399,7 @@ impl Session {
                 }
                 Ok("invitation accepted; ask a current participant to run mallee relay membership rotate".into())
             }
-            Membership::Rotate { org, thread } => {
+            Membership::Rotate { org, thread } | Membership::Admit { org, thread, .. } => {
                 let log = format!("{org}/{thread}");
                 let mut history = fetch(&self.origin, org, thread, &me, wrap, input, out)?;
                 if history.heads.is_empty() {
@@ -442,6 +445,12 @@ impl Session {
                     let tkey = (target.account.clone(), target.signing.clone());
                     if next_members.contains_key(&tkey) {
                         continue;
+                    }
+                    // Someone may have accepted since, and the relay picks what it lists.
+                    if let Membership::Admit { joins: shown, .. } = &command
+                        && !shown.contains(&target.fingerprint())
+                    {
+                        return Err(UNSEEN.into());
                     }
                     next_members.insert(tkey, target);
                     joins.push(acc);

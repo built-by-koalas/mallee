@@ -187,6 +187,32 @@ fn uninitialized_threads_require_creator_anchor_and_invitations_check_fingerprin
 }
 
 #[test]
+fn a_new_key_lets_in_only_the_devices_that_were_shown() {
+    let s = Server::new();
+    let (bo, cy) = (Server::signup(s.path(), "bo"), Server::signup(s.path(), "cy"));
+    for (name, client) in [("bo", &bo), ("cy", &cy)] {
+        s.ada.changed(s.path(), "lab", json!({"action":"invite","account":name}));
+        client.changed(s.path(), "lab", json!({"action":"accept"}));
+        let device = client.session.device().unwrap();
+        s.ada.changed(s.path(), "lab", json!({"action":"approve","account":name,"device":device}));
+        s.ada.changed(s.path(), "lab", json!({"action":"thread_share","thread":"l","kind":"account","target":name}));
+        let fingerprint = client.fingerprint();
+        s.ada.membership(s.path(), Membership::Invite { org: "lab", thread: "l", account: name, fingerprint: &fingerprint }).unwrap();
+        let issuer_fingerprint = s.ada.fingerprint();
+        client.membership(s.path(), Membership::Accept { org: "lab", thread: "l", issuer_fingerprint: &issuer_fingerprint }).unwrap();
+    }
+    let admit = |joins: &[String]| s.ada.membership(s.path(), Membership::Admit { org: "lab", thread: "l", joins });
+    let inside = || s.ada.membership_list(s.path(), "lab", "l").iter().filter(|l| l["kind"] == "member").count();
+    for shown in [vec![], vec![bo.fingerprint()], vec![cy.fingerprint(), "0".repeat(64)]] {
+        let error = format!("{:?}", admit(&shown).unwrap_err());
+        assert!(error.contains("Nobody was let in"), "{error}");
+        assert_eq!(inside(), 1);
+    }
+    admit(&[cy.fingerprint(), bo.fingerprint()]).unwrap();
+    assert_eq!(inside(), 3);
+}
+
+#[test]
 fn removal_freezes_immediately_never_revives_on_regrant_and_rotates_cleanly() {
     let s = Server::new();
     let bo = s.register("bo");
