@@ -2603,6 +2603,14 @@ impl Session {
         });
     }
 
+    /// Something said here is still on its way, or its subs' news is still to be passed on: only this mallee
+    /// does either. (An agent at work needs no mallee.)
+    pub fn unfinished(&self) -> bool {
+        self.starting.is_some() || self.pending.is_some() || self.first.is_some() || self.recapping || !self.queue.is_empty()
+            || matches!(self.warm, Some(Warm::Starting(..))) || !self.sub_news.is_empty()
+            || self.tabs.iter().skip(1).any(|t| t.state == "working")
+    }
+
     pub fn working(&self) -> bool {
         self.busy && self.stopped.is_none() && self.state.asks.is_none() && !self.state.sign_in
     }
@@ -3007,6 +3015,34 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn what_is_on_its_way_from_here_is_unfinished_and_a_turn_is_not() {
+        let new = || { let (tx, rx) = std::sync::mpsc::channel(); Session::new("/x".into(), "claude".into(), Default::default(), tx, rx) };
+        assert!(!new().unfinished());
+        let tab = |state| sub::Tab { state, ..Default::default() };
+        let each: [(&str, fn(&mut Session), bool); 9] = [
+            ("an agent starting", |s| s.starting = Some(Starting { agent: "claude".into(), model: String::new(), effort: String::new(), words: None, replaces: None, conv: None }), true),
+            ("one warming up", |s| s.warm = Some(Warm::Starting(String::new(), String::new(), String::new())), true),
+            ("words not yet in the thread", |s| s.pending = Some("hi".into()), true),
+            ("a first task", |s| s.first = Some("hi".into()), true),
+            ("a queued message", |s| s.queue.push("hi".into()), true),
+            ("a recap", |s| s.recapping = true, true),
+            ("a sub's news", |s| s.sub_news.push(Default::default()), true),
+            ("one warmed up", |s| s.warm = Some(Warm::Ready(String::new(), String::new(), String::new(), String::new())), false),
+            ("nothing", |_| {}, false),
+        ];
+        for (what, with, unfinished) in each {
+            let mut s = new();
+            with(&mut s);
+            assert_eq!(s.unfinished(), unfinished, "{what}");
+        }
+        let mut s = new();
+        s.tabs = vec![tab("working"), tab("resting")];
+        assert!(!s.unfinished(), "the main agent's own turn goes on without mallee");
+        s.tabs[1].state = "working";
+        assert!(s.unfinished(), "a sub at work reports here");
+    }
 
     #[test]
     fn koala_carries_the_project_as_a_single_argument_on_launch_and_resume() {

@@ -642,6 +642,8 @@ struct Question {
     words: Option<compose::Composer>,
     /// the words are a comment on a line of the plan, never an answer of their own
     on_plan: bool,
+    /// its words have gone to the agent
+    sent: bool,
     paused: Option<compose::Composer>,
     digit: Option<char>,
     offset: std::cell::Cell<usize>,
@@ -2106,7 +2108,7 @@ impl App {
             // it arrived: a later failure is not this comment's
             if matches!(&msg, Msg::Delivered(e) | Msg::Answered(e, _, Ok(_)) if *e == mine) {
                 (self.plan_sent, self.plan_words) = (None, None);
-                if matches!(msg, Msg::Answered(..)) { self.question.on_plan &= self.question.sending; }
+                if matches!(msg, Msg::Answered(..)) { self.question.on_plan &= self.question.sending; self.question.sent = true; }
             }
             if failed && self.plan_line.is_none() {
                 self.plan_line = self.plan_sent.take();
@@ -2117,9 +2119,9 @@ impl App {
                 self.native_menu(command);
             }
             if asked.as_ref().is_some_and(|old| self.session.state.asks.as_ref().is_none_or(|q| !asks::same(old, q))) {
-                // a comment being written at the agent's own approval outlives it
+                // an answer being written outlives its question
                 let old = std::mem::take(&mut self.question);
-                if old.on_plan && !old.sending && let Some(words) = old.words { self.keep_words(&words.text); }
+                if !old.sent && !old.sending && let Some(words) = old.words.or(old.paused) { self.keep_words(&words.text); }
             }
             if failed && let Some(words) = self.plan_words.take() && self.question.words.as_ref().is_none_or(|w| w.text != words) {
                 self.keep_words(&words);
@@ -2943,27 +2945,34 @@ impl App {
     /// Whether this mallee may end by itself (`hosted`): nothing of yours is lost with it. What you were
     /// writing is kept first, to be recovered in the next one.
     fn can_end(&mut self) -> bool {
-        let s = &self.session;
-        let sending = s.starting.is_some() || s.pending.is_some() || s.first.is_some() || s.recapping || !s.queue.is_empty()
-            || matches!(s.warm, Some(Warm::Starting(..))) || self.outgoing.is_some() || self.question.sending
+        let sending = self.outgoing.is_some() || self.question.sending
             || !self.sending_choice.is_empty() || !self.queued.is_empty() || self.later.is_some() || self.new_wt.busy;
-        // its subs' news is this mallee's to pass on, and /auto's answers its to give
-        let owed = !s.sub_news.is_empty() || s.tabs.iter().skip(1).any(|t| t.state == "working") || !self.auto.is_empty();
         // written where no draft is kept
         let written = |c: &compose::Composer| !c.text.trim().is_empty();
-        let command = |c: &compose::Composer| c.text.trim_start().strip_prefix('/').is_some_and(|c| c.trim().contains(char::is_whitespace));
-        let unsaved = [&self.question.words, &self.question.paused].into_iter().flatten().any(written)
-            || written(&self.new_wt.task) || self.picker_draft.as_ref().is_some_and(command)
-            || self.overlay == Overlay::None && command(&self.input)
+        let command = |c: &compose::Composer| c.text.trim().len() > 1 && c.text.trim_start().starts_with('/');
+        let field = match self.overlay {
+            Overlay::NewWorktree => [&self.new_wt.branch, &self.new_wt.task, &self.new_wt.command].into_iter().any(written),
+            Overlay::Stack => self.stack_naming.is_some() && written(&self.input),
+            Overlay::Memory => written(&self.input),
+            _ => written(&self.new_wt.task),
+        };
+        let unsaved = field || [&self.question.words, &self.question.paused].into_iter().flatten().any(written)
+            || command(self.picker_draft.as_ref().unwrap_or(&self.input))
             || [&self.review, &self.parked].into_iter().flatten().any(|r| r.writing.as_ref().is_some_and(|w| !w.trim().is_empty()) || !r.held_comment.is_empty());
-        if sending || owed || self.tabs.shells.iter().any(|s| tmux::run(&["has-session", "-t", &format!("={s}")]).is_ok()) { return false; }
+        // /auto's answers are this mallee's to give
+        if self.session.unfinished() || sending || !self.auto.is_empty() || self.tabs.shells.iter().any(|s| tmux::run(&["has-session", "-t", &format!("={s}")]).is_ok()) { return false; }
         // nowhere is left to keep a draft, and nothing here to come back to
         if !hosted::home_there() { return true; }
         if unsaved { return false; }
         // a picker's filter stands in the draft's place
         if self.picker_draft.is_some() { self.close_filter(); }
         let scope = self.draft_path();
-        self.overlay != Overlay::None || drafts::checkpoint(&mut self.draft, &scope, &self.input).is_ok()
+        drafts::checkpoint(&mut self.draft, &scope, &self.input).is_ok()
+    }
+
+    /// It ends itself now.
+    fn ends(&mut self) -> bool {
+        hosted::over() && self.can_end() && self.host_socket.as_ref().is_some_and(|s| hosted::ends(s, &self.session.root))
     }
 
     /// The terminal's word on whether anyone looks here.
@@ -6217,7 +6226,10 @@ fn run() -> Result<(), String> {
         app.dash = true;
     }
     watch_details(app.watch.clone(), app.session.tx.clone());
-    if let Some(socket) = &app.host_socket { hosted::watch(socket.clone(), app.session.root.clone()); }
+    if let Some(socket) = &app.host_socket {
+        hosted::sweep(socket);
+        hosted::watch(socket.clone(), app.session.root.clone());
+    }
     if let Some(e) = layout_error { app.session.note = e; }
     if app.left { let _ = app.read_stack(); }
     app.sync_watch();
@@ -6228,7 +6240,6 @@ fn run() -> Result<(), String> {
     let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::PushKeyboardEnhancementFlags(ratatui::crossterm::event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
     print!("\x1b[>4;1m");
     let result = ui(&mut app, &mut terminal);
-    if let Some(socket) = &app.host_socket { hosted::leave(socket); }
     app.save_place();
     print!("\x1b[>4;0m");
     let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::DisableMouseCapture, ratatui::crossterm::event::DisableBracketedPaste, ratatui::crossterm::event::DisableFocusChange, ratatui::crossterm::event::PopKeyboardEnhancementFlags);
@@ -6277,12 +6288,13 @@ fn foreground(terminal: &mut DefaultTerminal, root: &Path, mut command: Command)
     let view = command.get_program() == "tmux";
     let result = command.spawn().and_then(|mut child| {
         while view && child.try_wait()?.is_none() {
-            if hosted::over() { let _ = Command::new("kill").arg(child.id().to_string()).status(); }
+            // told to detach: the agent it shows runs on
+            if hosted::over() { let _ = Command::new("kill").arg(child.id().to_string()).status(); break; }
             thread::sleep(Duration::from_millis(50));
         }
         child.wait()
     });
-    mallee::attention::looked(true);
+    if !hosted::over() { mallee::attention::looked(true); }
     *terminal = ratatui::init();
     let _ = execute!(std::io::stdout(), event::EnableMouseCapture, event::EnableBracketedPaste, event::EnableFocusChange, event::PushKeyboardEnhancementFlags(event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
     print!("\x1b[>4;1m");
@@ -6356,7 +6368,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
     }
     let mut looks = mallee::attention::looks();
     while !app.quit {
-        if hosted::over() && app.can_end() { break; }
+        if app.ends() { break; }
         app.pace();
         // someone looks again: what waited is read now
         if looks != mallee::attention::looks() {
@@ -6394,6 +6406,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         }
         if let Some(command) = app.foreground.take() {
             if let Err(e) = foreground(terminal, &app.session.root, command) { app.session.note = e; }
+            if app.ends() { break; }
             if app.dash { app.refresh_inbox(); }
             if let Some(r) = app.review.as_mut() {
                 r.refresh();

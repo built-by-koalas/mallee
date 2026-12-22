@@ -16,6 +16,7 @@ fn now() -> (bool, u64, u64) {
 pub fn looked(on: bool) {
     let mut now = NOW.lock().unwrap_or_else(|e| e.into_inner());
     let again = on && !now.0;
+    mallee_branches::looked(on);
     // what opencode said while no one looked will not do
     if again { crate::readers::opencode::ask_again(); }
     *now = (on, now.1 + 1, now.2 + u64::from(again));
