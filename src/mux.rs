@@ -448,6 +448,25 @@ pub fn keys(pane: &str, keys: &[&str]) -> Result<(), String> {
     under().keys(pane, keys)
 }
 
+/// The agent's next mode, by shift+tab: the mode its screen says once it has changed. A second press before
+/// a slow screen catches up would go past it.
+pub(crate) fn next_mode(pane: &str, agent: &str) -> Result<Option<String>, String> {
+    let mode = || crate::live::mode(agent, &capture(pane));
+    let was = mode();
+    keys(pane, &["BTab"])?;
+    Ok(moved(&was, mode, || std::thread::sleep(std::time::Duration::from_millis(100))))
+}
+
+/// What `now` says once it is something else than `was`; what it says after 3 s if it never is.
+fn moved(was: &Option<String>, mut now: impl FnMut() -> Option<String>, wait: impl Fn()) -> Option<String> {
+    for _ in 0..30 {
+        wait();
+        let is = now();
+        if is.is_some() && is != *was { return is; }
+    }
+    now()
+}
+
 /// Types a message into the agent and sends it.
 pub fn say(pane: &str, agent: &str, text: &str) -> Result<(), String> {
     let _input = input_lock(pane, agent)?;
@@ -543,6 +562,14 @@ pub fn shut_out() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mode_is_read_once_a_slow_screen_has_changed() {
+        let some = |m: &str| Some(m.to_string());
+        let mut screen = vec![some("plan"), None, some("auto"), some("auto")];
+        assert_eq!(moved(&some("auto"), || screen.pop().unwrap(), || ()), some("plan"));
+        assert_eq!(moved(&some("auto"), || some("auto"), || ()), some("auto"), "it never changed");
+    }
 
     #[test]
     fn agents_run_in_tmux_unless_another_is_said() {
