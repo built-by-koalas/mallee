@@ -511,6 +511,8 @@ impl Inbox {
                 (self.mine, self.failed) = (true, said.as_ref().err().cloned());
                 // another was drawn in its place meanwhile: the keys that follow are not for that one
                 if std::mem::take(&mut self.passed) { self.dropped(app); }
+                // its key may have gone all the same, and be read late: an Enter still held, or pressed again, sends no second one
+                else { self.pick = None; }
             }
             app.session.note = said.unwrap_or_else(|e| e);
         }
@@ -1279,6 +1281,25 @@ mod tests {
                 types(&mut p, &mut app, "2\n");
                 assert_eq!(p.sending.is_some(), went);
             }
+
+            // the same one still stands there: its key may be read yet, so Enter alone, held or pressed again, sends no second
+            let (mut app, _tx) = app();
+            let q = asked("a", "Do you want to proceed?", &["Yes", "No"]);
+            let mut p = page(q.clone());
+            draw(&mut p, &mut app, 80, 24);
+            types(&mut p, &mut app, "1");
+            let (tx, rx) = mpsc::channel();
+            p.sending = Some(("%9".into(), q, rx));
+            types(&mut p, &mut app, "\n\n");
+            tx.send(Err("claude still asks this".into())).unwrap();
+            p.follow(&mut app);
+            assert_eq!(app.session.note, "claude still asks this");
+            for _ in 0..3 {
+                types(&mut p, &mut app, "\n");
+                assert!(p.sending.is_none() && !draw(&mut p, &mut app, 80, 24).contains("Send “"), "{}", app.session.note);
+            }
+            types(&mut p, &mut app, "1\n");
+            assert!(p.sending.is_some(), "chosen again, it goes");
 
             // the new one is read before the refusal comes, or after
             for early in [true, false] {
