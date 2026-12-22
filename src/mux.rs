@@ -504,6 +504,13 @@ pub fn tagged(pane: &str, k: &str) -> String {
     under().labelled(pane, &key(k))
 }
 
+/// The conversation its agent is in, as its terminal's labels say, "" while they do not. An opencode's hooks alone say it:
+/// one remembered from before may be another by now.
+pub fn in_conversation(pane: &str, agent: &str) -> String {
+    let said = tagged(pane, "session");
+    if said.is_empty() && agent != "opencode" { tagged(pane, "conv") } else { said }
+}
+
 /// Takes a terminal's label off.
 pub fn untag(pane: &str, k: &str) {
     under().unlabel(pane, &key(k))
