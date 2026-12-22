@@ -257,6 +257,15 @@ impl Shell {
                 cx.notify();
             });
         }
+        // A run's question takes a digit and Enter as soon as it is opened.
+        if self.active_tab().is_none()
+            && let Some(page) = self.run_view(cx)
+        {
+            page.update(cx, |v, cx| {
+                v.focus_on_open = true;
+                cx.notify();
+            });
+        }
     }
 
     /// The active tab, beside the tab shown before it while split.

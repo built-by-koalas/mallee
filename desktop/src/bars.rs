@@ -9,13 +9,12 @@ use gpui::{
 use crate::tabs::Tab;
 use gpui::{MouseButton, Stateful, anchored, deferred};
 
-fn parent_path(parent: &Thread, selected: &Thread, marks: &crate::sidebar::Marks) -> Option<String> {
+/// The threads over the selected one, the topmost first.
+fn parents<'a>(parent: &'a Thread, selected: &Thread) -> Option<Vec<&'a Thread>> {
     parent.subs.iter().find_map(|sub| {
-        if std::ptr::eq(sub, selected) {
-            Some(marks.name(parent).to_owned())
-        } else {
-            parent_path(sub, selected, marks).map(|path| format!("{}  ›  {path}", marks.name(parent)))
-        }
+        let mut path = if std::ptr::eq(sub, selected) { vec![] } else { parents(sub, selected)? };
+        path.insert(0, parent);
+        Some(path)
     })
 }
 
@@ -221,22 +220,36 @@ impl Shell {
         let parents = thread.and_then(|selected| {
             std::iter::once(&self.data.as_ref()?.koala)
                 .chain(self.project().into_iter().flat_map(|p| &p.threads))
-                .find_map(|root| parent_path(root, selected, &self.marks))
+                .find_map(|root| parents(root, selected))
         });
         self.tab(0, title.to_owned(), cx)
             .pr(px(14.))
             .max_w(relative(0.42))
-            .when_some(parents, |bar, parents| {
-                bar.child(
-                    div()
-                        .min_w_0()
-                        .max_w(relative(0.35))
-                        .truncate()
-                        .text_color(t.t3)
-                        .child(parents),
-                )
-                .child(div().flex_none().text_color(t.t3).child("›"))
-            })
+            .children(parents.into_iter().flatten().enumerate().map(|(i, parent)| {
+                let (name, key) = (self.marks.name(parent).to_owned(), parent.key());
+                div()
+                    .flex()
+                    .min_w_0()
+                    .max_w(relative(0.35))
+                    .gap(px(6.))
+                    .text_color(t.t3)
+                    .child(
+                        div()
+                            .id(("parent", i))
+                            .debug_selector(move || format!("parent-{i}"))
+                            .role(Role::Button)
+                            .aria_label(format!("Open {name}"))
+                            .min_w_0()
+                            .truncate()
+                            .hover(|s| s.underline())
+                            .child(name)
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                cx.stop_propagation();
+                                s.select(key.clone(), cx);
+                            })),
+                    )
+                    .child(div().flex_none().child("›"))
+            }))
             .when_some(thread.filter(|s| !run && !s.head.agent.is_empty()), |bar, s| {
                 bar.child(div().mr(px(3.)).child(agent_icon(&s.head.agent, 14., t)))
             })

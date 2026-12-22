@@ -242,7 +242,9 @@ impl Sources {
         }
         let states = panes
             .iter()
-            .map(|p| (p.id.clone(), sub::state(p)))
+            // A run's agent is looked at on its screen: one it left open can wait there, for a sign-in too, though
+            // its hooks say it is done.
+            .map(|p| (p.id.clone(), if p.factory.is_empty() { sub::state(p) } else { sub::observe(p).0 }))
             .collect();
         (
             paths,

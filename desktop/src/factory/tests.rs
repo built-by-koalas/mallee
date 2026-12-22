@@ -688,3 +688,133 @@ fn a_plan_written_again_shows_its_version_not_when_the_last_one_was_answered() {
     took(&view, &mut run, cx);
     assert!(word(cx).contains(':'), "when it was approved");
 }
+
+/// The run's page on `run`, opened as a click in the sidebar does.
+fn opened<'a>(app: &'a mut TestAppContext, run: &Run) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    let (view, cx) = shell(app, run);
+    click(cx, "Keep my draft");
+    (view, cx)
+}
+
+#[test]
+fn a_long_question_is_scrolled_to_its_end_by_wheel_and_keys() {
+    let mut app = TestAppContext::single();
+    let mut run = waiting();
+    let ask = run.ask.as_mut().unwrap();
+    ask.question += &"\nOne more line on what it is about.".repeat(60);
+    let (_, cx) = opened(&mut app, &run);
+    let send = |cx: &mut VisualTestContext| cx.debug_bounds("run-send").unwrap().bottom();
+    let page = cx.debug_bounds("run-page").unwrap();
+    assert!(page.bottom() <= px(900.) && send(cx) > page.bottom(), "Send starts out of sight");
+    let top = send(cx);
+    cx.simulate_event(gpui::ScrollEvent { position: page.center(), delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-9000.))), ..Default::default() });
+    cx.run_until_parked();
+    assert!(send(cx) < page.bottom(), "by wheel");
+    cx.simulate_keystrokes("home");
+    assert_eq!(send(cx), top);
+    for keys in ["end", "pagedown pagedown pagedown pagedown"] {
+        cx.simulate_keystrokes(keys);
+        assert!(send(cx) < page.bottom(), "by {keys}");
+        cx.simulate_keystrokes("home");
+    }
+    cx.simulate_keystrokes("down");
+    assert!(send(cx) < top);
+    // An answer that wants a reason shows its field, and Send under it.
+    cx.simulate_keystrokes("home 2");
+    assert!(cx.debug_bounds("field-Reason").is_some_and(|f| f.top() > page.top()) && send(cx) < page.bottom());
+}
+
+#[test]
+fn a_question_takes_keys_from_the_sidebar_and_again_after_the_last_one() {
+    let mut app = TestAppContext::single();
+    let mut run = waiting();
+    let (view, cx) = opened(&mut app, &run);
+    let chosen = |view: &Entity<Shell>, cx: &mut VisualTestContext| page(view, cx).read_with(cx, |v, _| v.chosen());
+    // Its page was there before; opened again, it has the keyboard again.
+    click(cx, "Make saving atomic");
+    click(cx, "Keep my draft");
+    cx.simulate_keystrokes("1");
+    assert_eq!(chosen(&view, cx), Some(0));
+    // Answered from the reason's field, which goes with its question.
+    cx.simulate_keystrokes("2");
+    cx.simulate_input("too wide");
+    run.ask = None;
+    took(&view, &mut run, cx);
+    run.ask = Some(asks("Plan v3"));
+    took(&view, &mut run, cx);
+    cx.simulate_keystrokes("1");
+    assert_eq!(chosen(&view, cx), Some(0), "the next question");
+}
+
+#[test]
+fn a_plan_is_approved_with_its_words_on_the_page() {
+    let garden = Garden::new("words");
+    let mut notes = mallee::notes::Notes::open(&mallee::notes::repo_dir_in(&garden.0).unwrap()).unwrap();
+    for body in ["Saves nothing yet.", "## Scope\n\nSaves each draft.\n\n- A keeps its own"] {
+        notes.write("plan", Some("Plan: drafts".into()), None, body.into(), None, "draft-plan", None).unwrap();
+    }
+    let mut app = TestAppContext::single();
+    let mut run = waiting();
+    run.root = garden.0.to_string_lossy().into();
+    let (view, cx) = opened(&mut app, &run);
+    let words = |view: &Entity<Shell>, cx: &mut VisualTestContext| page(view, cx).read_with(cx, |v, _| v.plan_words());
+    assert_eq!(words(&view, cx), Some(Ok("## Scope\n\nSaves each draft.\n\n- A keeps its own".into())));
+    let (plan, option) = (cx.debug_bounds("run-plan").unwrap(), cx.debug_bounds("run-option-1").unwrap());
+    assert!(plan.bottom() <= option.top(), "read before it is answered");
+    // The version asked about, not the newest.
+    run.steps[2].attempts[0].evidence = vec![Evidence::Note { slug: "plan".into(), version: 1 }];
+    run.ask = Some(asks("Plan v1"));
+    took(&view, &mut run, cx);
+    assert_eq!(words(&view, cx), Some(Ok("Saves nothing yet.".into())));
+    run.steps[2].attempts[0].evidence = vec![Evidence::Note { slug: "plan".into(), version: 9 }];
+    took(&view, &mut run, cx);
+    assert_eq!(words(&view, cx), Some(Err("its note is gone".into())));
+    // Only what is to be approved.
+    run.ask.as_mut().unwrap().kind = AskKind::Paused;
+    took(&view, &mut run, cx);
+    assert!(words(&view, cx).is_none() && cx.debug_bounds("run-plan").is_none());
+}
+
+#[test]
+fn a_plan_changed_by_a_reader_pauses_the_run_and_its_new_version_is_asked_for() {
+    let mut app = TestAppContext::single();
+    let mut run = waiting();
+    let first = asks("Plan v1");
+    run.answered = vec![factory::Answered { key: first.key, title: first.title, pick: Pick::Approve, reason: String::new(), at: 0, bound: first.bound }];
+    let mut paused = asks("Plan v1");
+    paused.key = AskKey { step: "review".into(), ..paused.key };
+    (paused.kind, paused.title, paused.bound) = (AskKind::Paused, "Review needs you".into(), vec![]);
+    paused.question = "draft-review may only read, and the plan you approved changed during its step: v1 is now v2".into();
+    run.ask = Some(paused);
+    let (view, cx) = opened(&mut app, &run);
+    let note = |view: &Entity<Shell>, cx: &mut VisualTestContext| page(view, cx).read_with(cx, |v, _| v.note_words());
+    assert_eq!(note(&view, cx), "", "its question says it");
+    view.read_with(cx, |s, _| assert!(s.inbox_items().iter().any(|i| i.said.contains("v1 is now v2") && i.state == State::Waiting)));
+    run.ask = Some(asks("Plan v2"));
+    run.ask.as_mut().unwrap().key.attempt = 2;
+    took(&view, &mut run, cx);
+    assert_eq!(note(&view, cx), "Plan changed to v2. Your approval no longer counts.");
+}
+
+#[test]
+fn a_finished_run_shows_the_agent_it_left_open() {
+    let mut app = TestAppContext::single();
+    let mut run = waiting();
+    (run.ask, run.state) = (None, RunState::Finished { ends: "Ready for PR".into() });
+    let (view, cx) = opened(&mut app, &run);
+    assert!(cx.debug_bounds("run-open-draft-plan").is_none(), "its terminal is gone");
+    view.update(cx, |s, cx| {
+        let run = s.data.as_mut().unwrap().projects[0].threads.iter_mut().find(|t| is_run(t)).unwrap();
+        let sub = run.subs.iter_mut().find(|t| t.head.pane == "%3").unwrap();
+        std::sync::Arc::make_mut(sub.pane.as_mut().unwrap()).alive = Some(true);
+        sub.state = State::Waiting;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |s, _| assert!(s.inbox_items().iter().any(|i| i.key == ThreadKey::Pane("%3".into()) && i.state == State::Waiting)));
+    click(cx, "run-open-draft-plan");
+    view.read_with(cx, |s, _| assert_eq!(s.selected, Some(ThreadKey::Pane("%3".into()))));
+    // And back by the name over it.
+    click(cx, "parent-0");
+    view.read_with(cx, |s, _| assert!(s.run().is_some()));
+}

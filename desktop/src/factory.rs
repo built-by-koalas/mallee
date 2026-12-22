@@ -250,11 +250,15 @@ impl Shell {
     /// The selected run's page.
     pub(crate) fn run_view(&mut self, cx: &mut Context<Self>) -> Option<Entity<run::RunView>> {
         let run = self.run()?.clone();
+        let live = self.thread()?.subs.iter().filter(|t| t.pane.as_ref().is_some_and(|p| p.alive != Some(false)));
+        let open: Vec<_> = live.filter_map(|t| Some((subs(&run).find(|s| plays(s, t))?.clone(), t.state))).collect();
         if let Some(page) = self.factory.pages.get(&run.id) {
+            page.update(cx, |v, _| v.open = open);
             return Some(page.clone());
         }
         let id = run.id.clone();
         let page = cx.new(|cx| run::RunView::new(run, cx));
+        page.update(cx, |v, _| v.open = open);
         cx.subscribe(&page, |shell, page, event: &run::Event, cx| match event {
             run::Event::Changed(run) => shell.took_run((**run).clone(), cx),
             run::Event::Tab(tab) => shell.open_tab(tab.clone(), cx),

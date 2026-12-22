@@ -2,18 +2,19 @@
 //! reading path, and what it asks. Looking at it changes nothing; only Send, Carry on and Stop do.
 use super::{asked, attempt_state, title};
 use crate::{
-    Theme,
+    State, Theme,
     icons::state_glyph,
+    notes,
     relay::form::{Entered, Line, Look, button, small},
     tabs::Tab,
     thread::{code_row, rich},
 };
 use gpui::{
-    AnyElement, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, Role, SharedString,
-    Stateful, Window, div, prelude::*, px,
+    AnyElement, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, Role, ScrollHandle,
+    SharedString, Stateful, Window, div, point, prelude::*, px,
 };
 use mallee::{
-    factory::{self, AnswerError, Ask, AskKey, Attempt, AttemptState, By, Choose, Evidence, Run, RunState, Sub},
+    factory::{self, AnswerError, Ask, AskKey, AskKind, Attempt, AttemptState, By, Choose, Evidence, Run, RunState, Sub},
     transcript::{PatchLine, patch_lines},
 };
 use std::path::{Path, PathBuf};
@@ -38,6 +39,9 @@ enum Note {
     Stale(String, String),
 }
 
+/// A note's title and body, or why it was not read.
+type PlanWords = Result<(String, String), String>;
+
 pub(crate) struct RunView {
     pub run: Run,
     /// The option chosen, and the question it answers.
@@ -47,6 +51,11 @@ pub(crate) struct RunView {
     sending: Option<gpui::Task<()>>,
     stopping: bool,
     note: Option<Note>,
+    /// The plan its question is about: the note's slug and version, then its title and words once read.
+    plan: Option<(String, i64, Option<PlanWords>)>,
+    /// Agents still open though the run is over.
+    pub open: Vec<(Sub, State)>,
+    scroll: ScrollHandle,
     focus: FocusHandle,
     pub focus_on_open: bool,
 }
@@ -134,7 +143,7 @@ impl RunView {
     pub fn new(run: Run, cx: &mut Context<Self>) -> Self {
         let reason = Line::new("Reason", "", "Say why", cx);
         cx.subscribe(&reason, |v, _, _: &Entered, cx| v.send(cx)).detach();
-        Self { run, picked: None, reason, sending: None, stopping: false, note: None, focus: cx.focus_handle(), focus_on_open: true }
+        Self { run, picked: None, reason, sending: None, stopping: false, note: None, plan: None, open: vec![], scroll: ScrollHandle::new(), focus: cx.focus_handle(), focus_on_open: true }
     }
 
     pub fn say(&mut self, words: String, cx: &mut Context<Self>) {
@@ -180,6 +189,8 @@ impl RunView {
         let Some(option) = ask.options.get(n).filter(|_| self.sending.is_none()) else { return };
         if option.needs_reason {
             window.focus(&self.reason.read(cx).focus.clone(), cx);
+            // The field and Send come last.
+            self.scroll.scroll_to_bottom();
         }
         (self.picked, self.note) = (Some((ask.key.clone(), n)), None);
         cx.notify();
@@ -247,8 +258,27 @@ impl RunView {
     }
 
     fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if e.keystroke.modifiers.modified() {
+            return;
+        }
+        let page = self.scroll.bounds().size.height * 0.9;
+        let down = match e.keystroke.key.as_str() {
+            "pageup" => -page,
+            "pagedown" => page,
+            "up" => px(-40.),
+            "down" => px(40.),
+            "home" => -self.scroll.max_offset().y,
+            "end" => self.scroll.max_offset().y,
+            _ => px(0.),
+        };
+        if down != px(0.) {
+            let y = (self.scroll.offset().y - down).clamp(-self.scroll.max_offset().y, px(0.));
+            self.scroll.set_offset(point(px(0.), y));
+            cx.notify();
+            return cx.stop_propagation();
+        }
         // A digit typed in the reason is a word of it.
-        if e.keystroke.modifiers.modified() || asked(&self.run).is_none() || self.reason.read(cx).focus.is_focused(window) {
+        if asked(&self.run).is_none() || self.reason.read(cx).focus.is_focused(window) {
             return;
         }
         match e.keystroke.key.as_str() {
@@ -259,6 +289,63 @@ impl RunView {
             },
         }
         cx.stop_propagation();
+    }
+
+    /// Reads the plan that is to be approved, once for each version asked about.
+    fn read_plan(&mut self, cx: &mut Context<Self>) {
+        let ask = asked(&self.run).filter(|a| a.kind == AskKind::Approve);
+        let left = ask.and_then(|a| self.run.steps.iter().find(|s| s.id == a.key.step)?.attempts.last());
+        let note = left.and_then(|a| {
+            a.evidence.iter().rev().find_map(|e| match e {
+                Evidence::Note { slug, version } => Some((slug.clone(), *version)),
+                _ => None,
+            })
+        });
+        let Some((slug, version)) = note else { return self.plan = None };
+        if self.plan.as_ref().is_some_and(|(s, v, _)| (s, *v) == (&slug, version)) {
+            return;
+        }
+        self.plan = Some((slug.clone(), version, None));
+        let root = PathBuf::from(&self.run.root);
+        cx.spawn(async move |this, cx| {
+            let from = slug.clone();
+            let read = cx.background_spawn(async move {
+                let dir = mallee::notes::repo_dir_in(&root).ok_or("this folder keeps no notes")?;
+                let note = mallee::notes::Notes::open(&dir)?.version(&from, version)?.ok_or("its note is gone")?;
+                Ok((note.0, note.2))
+            });
+            let read = read.await;
+            this.update(cx, |v, cx| {
+                if let Some((_, _, words)) = v.plan.as_mut().filter(|(s, v, _)| (s, *v) == (&slug, version)) {
+                    *words = Some(read);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The words that are approved, all of them: they are read before the answer below.
+    fn plan(&self, mono: &'static str, t: &Theme, cx: &Context<Self>) -> Option<Div> {
+        let (slug, version, words) = self.plan.as_ref()?;
+        let slug = slug.clone();
+        let open = div()
+            .id("run-plan-open")
+            .debug_selector(|| "run-plan-open".into())
+            .role(Role::Button)
+            .cursor_pointer()
+            .hover(|s| s.underline())
+            .child("Open its note")
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(Event::Tab(Tab::Note(slug.clone())))));
+        let step = asked(&self.run).map_or("", |a| self.step_title(&a.key.step));
+        let head = div().flex().justify_between().mb(px(8.)).text_size(px(12.5)).text_color(t.t2).child(format!("{step} v{version}")).child(open);
+        let quote = div().debug_selector(|| "run-plan".into()).mt(px(12.)).px(px(14.)).py(px(10.)).rounded(px(8.)).border_1().border_color(t.line2).text_size(px(14.)).line_height(px(21.)).child(head);
+        Some(match words {
+            None => quote.child(small("Reading it…", t)),
+            Some(Err(why)) => quote.child(div().text_color(t.delt).child(format!("It could not be read: {why}."))),
+            Some(Ok((title, body))) => quote.children(notes::words(title, body, mono, t, cx)),
+        })
     }
 
     fn step_title<'a>(&'a self, id: &'a str) -> &'a str {
@@ -545,7 +632,7 @@ impl RunView {
             Some(o) => format!("**koala recommends {}.** {}", o.label, ask.why),
             None => ask.why.clone(),
         };
-        let mut body = self.said(state_glyph(crate::State::Waiting, t), &ask.title, &ask.bound.iter().map(|b| shown(b)).collect::<Vec<_>>().join(" · "), &ask.question, mono, t).debug_selector(|| "run-ask".into());
+        let mut body = self.said(state_glyph(State::Waiting, t), &ask.title, &ask.bound.iter().map(|b| shown(b)).collect::<Vec<_>>().join(" · "), &ask.question, mono, t).debug_selector(|| "run-ask".into());
         if !ask.why.is_empty() {
             body = body.child(div().mt(px(6.)).text_size(px(14.)).line_height(px(21.)).text_color(t.t2).child(rich(&why, t, mono)));
         }
@@ -559,7 +646,7 @@ impl RunView {
             let block = div().id("run-diff").mt(px(10.)).py(px(6.)).max_h(px(320.)).overflow_y_scroll().rounded(px(8.)).bg(t.code).font_family(mono).text_size(px(12.));
             body = body.child(block.children(rows));
         }
-        body = body.child(div().h(px(10.)));
+        body = body.children(self.plan(mono, t, cx)).child(div().h(px(10.)));
         let hover = t.hov;
         for (n, o) in ask.options.iter().enumerate() {
             let on = picked == Some(n);
@@ -616,16 +703,16 @@ impl RunView {
                 let sub = self.run.attempt().filter(|a| a.state == AttemptState::Asking)?.sub.clone()?;
                 let step = self.step_title(self.run.at.as_deref().unwrap_or_default());
                 let open = format!("Open {}", sub.name);
-                self.said(mark(crate::State::Waiting), step, &format!("{} asks you", sub.name), "Answer it in its thread. The run goes on from there.", mono, t)
+                self.said(mark(State::Waiting), step, &format!("{} asks you", sub.name), "Answer it in its thread. The run goes on from there.", mono, t)
                     .child(div().mt(px(12.)).flex().child(button("run-open-sub", open, Look::Main, true, t).on_click(cx.listener(move |_, _, _, cx| cx.emit(Event::Sub(sub.clone()))))))
             }
             RunState::Unknown { why } => self
-                .said(mark(crate::State::Waiting), "Not known", "nothing new starts until it is", why, mono, t)
+                .said(mark(State::Waiting), "Not known", "nothing new starts until it is", why, mono, t)
                 .child(div().mt(px(12.)).flex().child(button("run-carry-on", "Carry on", Look::Main, sent, t).on_click(cx.listener(|v, _, _, cx| v.act(factory::open, cx))))),
-            RunState::Stopping => self.said(mark(crate::State::Working), "Stopping", "", "Ending what still runs. Its branch and commits stay.", mono, t),
+            RunState::Stopping => self.said(mark(State::Working), "Stopping", "", "Ending what still runs. Its branch and commits stay.", mono, t),
             RunState::Stopped { why } => self.said(None, "Stopped", "its branch and commits stay", why, mono, t),
             RunState::Finished { ends } => {
-                let done = self.said(mark(crate::State::Done), "Finished", "", ends, mono, t);
+                let done = self.said(mark(State::Done), "Finished", "", ends, mono, t);
                 match &self.run.pr_draft {
                     Some(draft) => {
                         let copied = draft.clone();
@@ -641,6 +728,20 @@ impl RunView {
             RunState::Preparing => small("Making its worktree and running the project's setup…", t).mt(px(12.)),
             RunState::Working => return None,
         })
+    }
+
+    /// A run that is over closes its agents, but not one that asks, waits for a sign-in or still has work.
+    fn still_open(&self, t: &Theme, cx: &Context<Self>) -> Option<Div> {
+        let rows = self.open.iter().map(|(sub, state)| {
+            let word = match state {
+                State::Waiting => "waits for you",
+                State::Working => "still works",
+                _ => "not closed yet",
+            };
+            let row = div().flex().items_center().h(px(26.)).child(div().flex().flex_none().w(px(22.)).children(state_glyph(*state, t))).child(div().flex_none().child(sub.name.clone())).child(div().flex_1().min_w_0().truncate().pl(px(9.)).text_color(t.t2).child(word));
+            self.attempt_row(format!("run-open-{}", sub.name), row, Some(sub), t, cx)
+        });
+        (self.run.state.over() && !self.open.is_empty()).then(|| div().mt(px(14.)).child(small("Still open", t).text_color(t.t2).mb(px(4.))).children(rows))
     }
 
     fn noted(&self, t: &Theme) -> Option<AnyElement> {
@@ -693,6 +794,10 @@ impl RunView {
         self.reason.read(cx).text().to_owned()
     }
 
+    pub fn plan_words(&self) -> Option<Result<String, String>> {
+        self.plan.as_ref()?.2.clone().map(|r| r.map(|(_, body)| body))
+    }
+
     pub fn chosen(&self) -> Option<usize> {
         self.choice().map(|(_, n, _)| n)
     }
@@ -703,6 +808,11 @@ impl Render for RunView {
         if std::mem::take(&mut self.focus_on_open) {
             window.focus(&self.focus, cx);
         }
+        // The field goes with its question, and must not take the keyboard along.
+        if !self.choice().is_some_and(|(_, _, o)| o.needs_reason) && self.reason.read(cx).focus.is_focused(window) {
+            window.focus(&self.focus, cx);
+        }
+        self.read_plan(cx);
         let mono = crate::theme::mono(cx);
         let t = cx.global::<Theme>().clone();
         let column = div()
@@ -718,7 +828,8 @@ impl Render for RunView {
             .children(match asked(&self.run) {
                 Some(ask) => Some(self.ask(ask, mono, &t, cx)),
                 None => self.standing(mono, &t, cx),
-            });
+            })
+            .children(self.still_open(&t, cx));
         div()
             .id("run-page")
             .debug_selector(|| "run-page".into())
@@ -728,7 +839,10 @@ impl Render for RunView {
             .on_key_down(cx.listener(Self::key_down))
             .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .flex()
+            // Its own height, or there is nothing to scroll.
+            .items_start()
             .justify_center()
             .px(px(52.))
             .text_size(px(13.5))

@@ -689,7 +689,7 @@ impl Setup {
         // Review only is Mallee's own: it has no file to save.
         let was = self.file().unwrap_or_default();
         let own = now.is_some_and(|w| w.origin != Origin::BuiltIn);
-        let left = div().id("factory-says").flex_1().min_w_0().h_full().overflow_y_scroll().flex().justify_center().px(px(40.)).child(left);
+        let left = div().id("factory-says").flex_1().min_w_0().h_full().overflow_y_scroll().flex().items_start().justify_center().px(px(40.)).child(left);
         let base = self.read.iter().flatten().next().map_or(String::new(), |(l, _)| short(&l.base.commit).to_owned());
         let same = draft.text == was;
         let ready = draft.shown.is_ok() && !same && self.task.is_none();
@@ -880,6 +880,7 @@ impl Render for Setup {
             None => page
                 .overflow_y_scroll()
                 .flex()
+                .items_start()
                 .justify_center()
                 .px(px(52.))
                 .child(self.steps(&t, cx)),
