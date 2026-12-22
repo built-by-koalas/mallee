@@ -380,6 +380,43 @@ def queued(root: Path):
     print("PASS  queued messages wait again after quitting and after a kill, and each goes once")
 
 
+def killed(root: Path):
+    g = Garden(root)
+    finish = g.home / "finish"
+    sent = []
+    # The turn ends, the message that waited goes, and Mallee is killed somewhere on its way.
+    for i, wait in enumerate((.05, .3, .6, .9, 1.3, 2)):
+        words = f"then the corn {i}"
+        g.works(f"work on bed {i}")
+        g.say(words, key="M-Enter")
+        g.t.expect("waits")
+        time.sleep(.5)
+        finish.touch()
+        until(lambda: f"Done: work on bed {i}" in g.agent("capture-pane", "-pt", "%0"), "the turn's end")
+        time.sleep(wait)
+        g.again()
+        finish.unlink()
+        time.sleep(1.5)
+        screen = g.t.expect("")
+        if words in g.told():
+            sent.append("arrived")
+        elif "waits" in screen:
+            sent.append("waits")
+            assert words in screen and "sends · alt ↑" in screen, screen
+            g.t.keys("Enter")
+        else:
+            # Not known: it is there to choose, and goes by a key alone.
+            sent.append("yours")
+            g.agent("send-keys", "-t", "%0", "C-u")
+            g.t.keys("C-z", "d")
+            until(lambda: words in field(g.t.expect("")), "the message that may have gone")
+            g.t.keys("Enter")
+        until(lambda: words in g.told(), words)
+        g.t.expect(f"Done: {words}")
+    g.tells("Plant the peas", *(w for i in range(6) for w in (f"work on bed {i}", f"then the corn {i}")))
+    print(f"PASS  a waiting message goes once wherever Mallee is killed on its way ({', '.join(sent)})")
+
+
 def ended(root: Path):
     g = Garden(root)
     # Dead at rest, then in a turn with a message waiting.
@@ -441,15 +478,32 @@ def comment(root: Path):
     g.t.expect("why corn here")
     g.t.keys("Enter")
     g.t.expect("1 open")
+    # Put aside by Esc, it is still there when the review is moved through and opened again.
+    g.t.keys("k", "c")
+    time.sleep(.3)
+    g.t.keys("-l", "and the peas")
+    g.t.expect("and the peas")
+    g.t.keys("Escape")
+    g.t.keys("j")
+    g.t.expect("Unsent comment on seeds.txt:")
+    g.again()
+    review()
+    g.t.expect("Unsent comment on seeds.txt:")
+    g.t.keys("Enter")
+    time.sleep(.5)
+    g.t.keys("k", "c")
+    g.t.expect("and the peas")
+    g.t.keys("Enter")
+    g.t.expect("2 open")
     # Filed, it is offered no more.
     time.sleep(.5)
     g.again()
     time.sleep(1)
-    assert "Unsent comment" not in g.t.expect("1 open"), g.t.expect("")
+    assert "Unsent comment" not in g.t.expect("2 open"), g.t.expect("")
     print("PASS  a half-written review comment is offered when the review opens again, and no more once filed")
 
 
-CHECKS = [steered, esc, shell, inbox, unsent, queued, ended, comment]
+CHECKS = [steered, esc, shell, inbox, unsent, queued, killed, ended, comment]
 
 if __name__ == "__main__":
     ends_cleanly()

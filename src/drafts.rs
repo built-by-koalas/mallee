@@ -28,15 +28,39 @@ pub fn kind(path: &Path) -> Kept {
     }
 }
 
+// For tests: how many more steps this thread may take before it ends there, as at a kill.
+#[cfg(debug_assertions)]
+thread_local! { pub static STEPS_LEFT: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) } }
+
+/// Between two things a kill can come between: words written down, renamed, let go of, or sent.
+pub fn step() {
+    #[cfg(debug_assertions)]
+    STEPS_LEFT.with(|left| match left.get() {
+        Some(0) => { left.set(None); panic!("killed here") }
+        Some(n) => left.set(Some(n - 1)),
+        None => {}
+    });
+}
+
 impl Draft {
     pub fn delivered(self) -> io::Result<()> {
+        step();
         fs::remove_file(&self.path)
+    }
+
+    /// When these words were last written down.
+    pub fn written(&self) -> io::Result<std::time::SystemTime> {
+        self.file.metadata()?.modified()
+    }
+
+    pub fn name(&self) -> String {
+        name(&self.path)
     }
 
     /// Whether a turn of this time came after these words were last written down, as they are when sent. None for
     /// one with no time. In whole seconds where its transcript has no finer.
     pub fn before(&self, turn: &str) -> Option<bool> {
-        let sent = self.file.metadata().ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as i64;
+        let sent = self.written().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as i64;
         Some(match turn.split_once('.') {
             Some((_, fine)) => {
                 let ms: String = fine.chars().take_while(char::is_ascii_digit).chain("000".chars()).take(3).collect();
@@ -60,6 +84,7 @@ impl Draft {
             }
         };
         let path = self.scope.with_extension(id);
+        step();
         fs::rename(&self.path, &path)?;
         self.path = path;
         Ok(())
@@ -71,6 +96,10 @@ impl Drop for Draft {
         // A child between fork and exec may still hold a copy of the locked file.
         let _ = self.file.unlock();
     }
+}
+
+pub fn name(path: &Path) -> String {
+    path.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
 fn claim(scope: &Path, path: &Path) -> io::Result<Draft> {
@@ -116,33 +145,41 @@ pub fn read(scope: &Path, path: &Path) -> io::Result<(Draft, Composer)> {
 
 pub fn checkpoint(active: &mut Option<Draft>, scope: &Path, input: &Composer) -> io::Result<()> {
     if input.text.trim_start().starts_with('/') { return Ok(()); }
-    let current = active.as_ref().filter(|d| d.scope == scope);
     if input.text.is_empty() && input.images.is_empty() {
         if let Some(d) = active {
+            step();
             fs::remove_file(&d.path)?;
             *active = None;
         }
         return Ok(());
     }
+    let id = getrandom::u64().map_err(|e| io::Error::other(e.to_string()))?;
+    let path = active.as_ref().filter(|d| d.scope == scope).map_or_else(|| scope.with_extension(format!("{id:016x}")), |d| d.path.clone());
+    let new = write(scope, path, input)?;
+    // begun before the conversation had an id: left under the old name too, it was offered again once sent
+    if let Some(old) = active.replace(new) && old.scope != scope {
+        step();
+        fs::remove_file(&old.path)?;
+    }
+    Ok(())
+}
+
+/// Words about to be sent, written down as sent from the first.
+pub fn sent(scope: &Path, input: &Composer) -> io::Result<Draft> {
+    let id = getrandom::u64().map_err(|e| io::Error::other(e.to_string()))?;
+    write(scope, scope.with_extension(format!("{SENT}{id:016x}")), input)
+}
+
+fn write(scope: &Path, path: PathBuf, input: &Composer) -> io::Result<Draft> {
     let parent = scope.parent().expect("draft directory");
     fs::create_dir_all(parent)?;
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
     serde_json::to_writer(&mut file, &(&input.text, &input.images))?;
     // Lock before publishing so another terminal never sees an unowned checkpoint.
     file.as_file().try_lock().map_err(io::Error::from)?;
-    let (path, lock) = if let Some(d) = current {
-        (d.path.clone(), file.persist(&d.path)?)
-    } else {
-        let id = getrandom::u64().map_err(|e| io::Error::other(e.to_string()))?;
-        let path = scope.with_extension(format!("{id:016x}"));
-        let lock = file.persist_noclobber(&path)?;
-        (path, lock)
-    };
-    // begun before the conversation had an id: left under the old name too, it was offered again once sent
-    if let Some(old) = active.replace(Draft { scope: scope.into(), path, file: lock }) && old.scope != scope {
-        fs::remove_file(&old.path)?;
-    }
-    Ok(())
+    step();
+    let file = file.persist(&path)?;
+    Ok(Draft { scope: scope.into(), path, file })
 }
 
 /// What a thread of the desktop holds that its agent does not have, kept until it is sent or cleared.
