@@ -99,7 +99,8 @@ class Garden:
         self.home, self.repo, _, agent = prepare(root)
         agent.write_text(CLAUDE)
         agent.chmod(0o700)
-        (self.home / ".zshrc").touch() # else zsh asks to make one
+        # a short prompt: one with the machine's name and the folder breaks what is typed after it over two rows
+        for rc in (".zshrc", ".bashrc", ".profile"): (self.home / rc).write_text("PS1='$ '\n")
         self.git("init", "-q", "-b", "main")
         (self.repo / "seeds.txt").write_text("peas\nbeans\n")
         self.git("add", ".")

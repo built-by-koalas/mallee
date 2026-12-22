@@ -419,6 +419,17 @@ fn app(dir: &Path) {
     // its stream open and heard first: a machine whose word comes while a send asks for it is there, and is
     // told; one whose stream never opened is tried again and again
     shows("1 of 1 responding", 15);
+    // which conversation it is in is not known: yours to send or not, never sent by itself
+    types("/next garden.side first words");
+    enter();
+    shows("does not say which conversation it is in", 5);
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(!heard().contains("first words"), "{}", heard());
+    tmux(&["send-keys", "-t", "=app:", "M-Up"]);
+    shows("/next garden.side first words", 2);
+    clear("/next garden.side first words");
+    // it says so from here on, as an agent's hooks do
+    mux::tag(&mux::all_panes().into_iter().find(|p| p.name == "typed").unwrap().id, "session", "c1");
     // told once it rests: ssh takes 3s to find the machine gone, and what is typed shows all the while
     net("sinking");
     let _ = std::fs::remove_file(dir.join("master"));
