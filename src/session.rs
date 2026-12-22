@@ -1948,6 +1948,7 @@ impl Session {
         }
         // the last permission its hooks told of: another one can come before its box is drawn
         let permission = asks::permission(&target.pane);
+        let asked = mux::try_asked(&target.pane).map_err(Busy)?;
         let ready = |screen: &str| {
             // (not read, it may ask)
             let Ok(hook) = mux::try_tagged(&target.pane, "state") else { return false };
@@ -1994,7 +1995,8 @@ impl Session {
         let deliver = || {
             mux::under().paste(&target.pane, words)?;
             // from here the words are there: whoever sent them hears that they didn't go
-            let unsent = |why: String| format!("Text may already be in Terminal. Check it before retrying. It was not sent: Enter wasn't pressed. {}", why.trim_end_matches("Nothing was sent.").trim_end());
+            let unsure = |why: &str| format!("Text may already be in Terminal. Check it before retrying. {why}");
+            let unsent = |why: String| unsure(&format!("It was not sent: Enter wasn't pressed. {}", why.trim_end_matches("Nothing was sent.").trim_end()));
             thread::sleep(Duration::from_millis(if matches!(self.agent.as_str(), "claude" | "codex") { 400 } else { 80 }));
             let there = || looked_again(|| target.check_input());
             there().map_err(unsent)?;
@@ -2006,7 +2008,12 @@ impl Session {
             }
             // the words stand in its message box: a question answered before them is gone (as in `mux::stands`)
             if !canonical { mux::untag(&target.pane, "tried"); }
-            mux::keys(&target.pane, &["Enter"])
+            // a question that came since would take this Enter as its answer; never pressed a second time
+            match mux::enter_unless_asked(&target.pane, &asked) {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(unsent("The agent asks something now.".into())),
+                Err(e) => Err(unsure(&e)),
+            }
         };
         if let Err(e) = deliver() {
             if first { mux::untag(&target.pane, "phone_first"); }

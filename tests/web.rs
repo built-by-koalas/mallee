@@ -430,8 +430,8 @@ fn a_running_agent_is_one_windows_at_a_time_and_nothing_is_typed_to_it() {
     assert_eq!(std::fs::read_to_string(web.dir.join("typed")).unwrap(), "", "looking types nothing");
 }
 
-/// tmux that answers nothing about the agent for `$HOME/blind` seconds after a paste; at the first look in that time
-/// `$HOME/play` happens. (Without a control client each look is a tmux of its own.)
+/// tmux that answers nothing about the agent for `$HOME/blind` seconds after a paste; at the first look in that time,
+/// or else right before the Enter, `$HOME/play` happens. (Without a control client each look is a tmux of its own.)
 const BLIND: &str = r#"#!/bin/sh
 case " $* " in
   *" -C "*) exit 1;;
@@ -441,6 +441,7 @@ case " $* " in
       if mv "$HOME/play" "$HOME/played" 2>/dev/null; then . "$HOME/played"; fi
       exit 1
     fi;;
+  *" if-shell "*Enter*) if mv "$HOME/play" "$HOME/played" 2>/dev/null; then . "$HOME/played"; fi;;
 esac
 exec REAL "$@"
 "#;
@@ -450,11 +451,14 @@ fn words_pasted_while_tmux_does_not_answer_go_once_or_are_said_to_stand_there() 
     let real = Command::new("sh").args(["-c", "command -v tmux"]).output().unwrap();
     let real = String::from_utf8(real.stdout).unwrap();
     // unseen for a moment; for longer than is waited; and in that moment: it asks, someone types on after the words, or
-    // sends them and begins their own. What the agent was sent then, and what stands in its box.
+    // sends them and begins their own. Seen all the while: it asks between the last look and the Enter, or that step fails.
+    // What the agent was sent then, and what stands in its box.
     for (blind, play, went, left) in [
         ("3", "", 1, "❯"), ("60", "", 0, "❯ Fix the cart"), ("3", "TMUX set -p -t PANE @mallee_state asks", 0, "❯ Fix the cart"),
         ("3", "TMUX send-keys -t PANE -l ' and mine'", 0, "❯ Fix the cart and mine"),
         ("3", "TMUX send-keys -t PANE Enter; sleep .5; TMUX send-keys -t PANE -l 'half a'", 1, "❯ half a"),
+        ("0", "TMUX set -p -t PANE @mallee_state asks", 0, "❯ Fix the cart"), ("0", "TMUX set -p -t PANE @mallee_permission another", 0, "❯ Fix the cart"),
+        ("0", "exit 1", 0, "❯ Fix the cart"),
     ] {
         let web = Web::new();
         web.agent();
@@ -476,7 +480,7 @@ fn words_pasted_while_tmux_does_not_answer_go_once_or_are_said_to_stand_there() 
             assert!(told["result"].is_object(), "{told}");
             soon("it did not arrive", || sent() == "Fix the cart\n");
         } else {
-            assert!(told["code"].is_null() && told["error"].as_str().is_some_and(|e| e.contains("not sent") && !e.contains("Nothing was sent")), "{told}");
+            assert!(told["code"].is_null() && told["error"].as_str().is_some_and(|e| e.contains("may already be in Terminal") && e.contains("not sent") == (play != "exit 1") && !e.contains("Nothing was sent")), "{told}");
         }
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(sent(), "Fix the cart\n".repeat(went), "{blind} {play}");

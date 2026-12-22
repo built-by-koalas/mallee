@@ -837,7 +837,7 @@ fn say_to_locked(owner: &Pane, text: &str) -> Result<(), String> {
         let panes = try_all_panes().map_err(unread)?;
         let p = owner.current(&panes).map_err(|e| (panes.iter().all(|p| p.id != *pane), e))?;
         let screen = tmux::run(&["capture-pane", "-p", "-J", "-t", pane]).map_err(unread)?;
-        let now = (try_tagged(pane, "permission").map_err(unread)?, try_tagged(pane, "state").map_err(unread)? == "asks");
+        let now = try_asked(pane).map_err(unread)?;
         if !takes_words(Some(p), agent, &screen) || newer(&now, &asked) { return Err((false, NO_PROMPT.into())); }
         Ok(())
     };
@@ -908,6 +908,16 @@ fn takes_words(p: Option<&Pane>, agent: &str, screen: &str) -> bool {
 
 /// What the agent asked leave for last, and whether its hooks still say it asks.
 fn asked(pane: &str) -> (String, bool) { (tagged(pane, "permission"), tagged(pane, "state") == "asks") }
+
+/// `asked`, where tmux not answering is no "nothing".
+pub(crate) fn try_asked(pane: &str) -> Result<(String, bool), String> { Ok((try_tagged(pane, "permission")?, try_tagged(pane, "state")? == "asks")) }
+
+/// Presses Enter unless the agent asked leave since `before` was read, in one step of tmux's: whether it was pressed.
+// ponytail: elsewhere than in tmux there is no such step
+pub(crate) fn enter_unless_asked(pane: &str, before: &(String, bool)) -> Result<bool, String> {
+    if under() != Mux::Tmux { return keys(pane, &["Enter"]).map(|()| true); }
+    mallee_mux::tmux::enter_if(pane, &not_asked_since(before))
+}
 
 /// Whether the agent asked leave for something new since `before` was read: its hook notes that, then says "asks", so a
 /// fresh request isn't taken for the one an "Interrupted" on its screen was about, before its box is drawn.

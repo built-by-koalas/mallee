@@ -291,12 +291,17 @@ pub fn say_checked(pane: &str, agent: &str, text: &str, quiet: &str, check: impl
         std::thread::sleep(std::time::Duration::from_millis(if matches!(agent, "claude" | "codex") { 400 } else { 80 }));
         check(Some(&text).filter(|t| !t.is_empty()).map(|t| t.as_str())).map_err(unsent)?;
     }
-    let enter = format!("send-keys -t {pane} Enter ; display-message -p -t {pane} pressed");
-    match run(&["if-shell", "-F", "-t", pane, quiet, &enter]) {
-        Ok(said) if said.trim() == "pressed" => Ok(()),
-        Ok(_) => Err(unsent("The agent asks something now.".into())),
+    match enter_if(pane, quiet) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(unsent("The agent asks something now.".into())),
         Err(e) => Err(partial(e)),
     }
+}
+
+/// Presses Enter where `quiet` holds, looked at and done in one step: whether it was pressed. Failed, nobody knows.
+pub fn enter_if(pane: &str, quiet: &str) -> Result<bool, String> {
+    let enter = format!("send-keys -t {pane} Enter ; display-message -p -t {pane} pressed");
+    run(&["if-shell", "-F", "-t", pane, quiet, &enter]).map(|said| said.trim() == "pressed")
 }
 
 /// Whether words are typed key by key: a command, for the menu that opens as it is typed. All else is pasted from stdin,
