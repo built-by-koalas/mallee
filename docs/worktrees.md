@@ -90,6 +90,26 @@ To label a worktree without renaming anything, run `mallee worktree rename "CRM 
 
 From a shell: `mallee stack`, `mallee stack new <name> [--insert] [--worktree]`, `mallee stack go <branch>`, `mallee stack restack`, `mallee stack pr`. Mallee prints pull request commands but never pushes or opens them.
 
+## All worktrees
+
+The **more worktrees** row in the sidebar opens a page with every worktree of the project, on this computer and your other machines. They are grouped under **Waiting or working**, **At rest** and **No threads**. The threads of the selected one are shown below if the window is high enough.
+
+| Key | Does |
+| --- | --- |
+| **Enter** | Focus on it |
+| **o** | Open it |
+| **t** | New thread there |
+| **r** | Rename it |
+| **s** | Its stack, if you are in that worktree |
+| **n** | New worktree |
+| **d** | Delete it |
+| **/** | Find by name, branch, machine or thread |
+| **Esc** | Back |
+
+**t**, **r** and **d** work for worktrees on this computer.
+
+When you press **d**, mallee looks at what is in the worktree and shows it. Type `remove` and press **Enter** to delete it; its branch stays. If something changed since mallee looked, nothing is deleted. If ignored files hold it back, mallee gives you the command that deletes them too.
+
 ## Remove a worktree
 
 In **Worktrees**, select it and press **d**. Only a clean checkout with nothing running can be removed; type `remove` to confirm. Its branch is kept.
