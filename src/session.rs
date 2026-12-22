@@ -2027,7 +2027,7 @@ impl Session {
     /// Answers what an opened thread asks, if it still does: a sub's or a stream's as `mallee sub answer` does.
     /// False, nothing sent: it changed, closed, or was asked again. Once a key may have gone for it, no other goes before
     /// its agent has shown to have taken that (asks::ANSWERED): one that is late would take it for its next question's.
-    pub(crate) fn phone_answer(&mut self, a: &types::Asks, reply: asks::Reply, request: &str, command: Option<&str>, refuses: bool) -> Result<bool, String> {
+    pub(crate) fn phone_answer(&mut self, a: &types::Asks, reply: asks::Reply, request: &str, command: Option<&str>, change: Option<&str>, refuses: bool) -> Result<bool, String> {
         let target = self.target();
         target.check_input()?;
         let stream = target.opened.as_ref().is_some_and(|p| !p.stream.is_empty());
@@ -2055,8 +2055,11 @@ impl Session {
         };
         let first = command.filter(|_| !stream).map(|_| run());
         if first.as_ref().is_some_and(|r| r.as_ref().map(|r| r.command.as_str()) != command) { return Ok(false); }
+        // the only open edit that fits its box, by the transcripts as they are by then, and the one that was shown
+        let edits = || asks::leave::change(&target.pane, a).is_some_and(|c| c["id"].as_str() == change);
+        if change.is_some() && (stream || !edits()) { return Ok(false); }
         // a no to a command that could not be read whole stops nothing but that
-        let asked = (first.is_some() || refuses && !stream).then_some(|| first.as_ref().is_none_or(|first| run() == *first));
+        let asked = (first.is_some() || change.is_some() || refuses && !stream).then_some(|| if change.is_some() { edits() } else { first.as_ref().is_none_or(|first| run() == *first) });
         let mine = || Some(mux::tagged(&target.pane, "acted")).filter(|m| m.split(' ').nth(1) == Some(std::process::id().to_string().as_str()));
         let was = mine();
         let said = sub::answer_for(&pane, &shown, a.ticked.clone(), reply, asked.as_ref().map(|f| f as &dyn Fn() -> bool));

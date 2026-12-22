@@ -114,6 +114,8 @@ impl Opened {
         // a stream's request itself, while it is still the one shown
         let stream = s.target().opened.filter(|p| !p.stream.is_empty())
             .map(|p| crate::headless::pending(Path::new(&p.stream)).filter(|p| Some(&p.id) == a.prompt.as_ref()));
+        // no part of which question it is: it goes with the next look
+        if stream.is_none() && asks::held(&s.pane(), &s.agent, a) { asks["held"] = json!(true); }
         let unread = matches!(stream, Some(None));
         let (once, deny) = asks::leave::once_and_deny(&s.agent, a);
         let once = once.filter(|_| !unread && !asks::unchecked(a));
@@ -136,7 +138,8 @@ impl Opened {
         });
         if question { return; }
         // `reply` would refuse a yes, so none is offered (claude's cut box is told by its transcript)
-        let there = stream.is_none() && s.agent != "claude" && asks::unread(&s.agent, a);
+        let unseen = stream.is_none() && asks::unread(&s.agent, a);
+        let there = unseen && s.agent != "claude";
         if let Some(n) = once.filter(|_| !there) { asks["once"] = json!(n); }
         if let Some(n) = if there { asks::no(&s.agent, a).map(|n| n as usize) } else { deny } { asks["deny"] = json!(n); }
         let turns = || s.live.values().map(|t| &**t);
@@ -147,8 +150,13 @@ impl Opened {
             None => Some(mux::capture(&s.pane())).filter(|screen| asks::on_screen(&s.agent, screen).is_some_and(|now| now.options == a.options))
                 .and_then(|screen| asks::leave::on_pane(&s.pane(), &s.agent, &screen, turns())),
         };
-        // its call can be written after `request` was looked for: told so once it can be answered as well
-        asks["whole"] = json!(!unread && !there && asks["request"].is_string() && command.as_ref().map_or_else(|| given || asks::leave::file_known(&a.text, turns()), |c| c.whole));
+        // its call can be written after `request` was looked for: told so once it can be answered as well. Of an edit whose
+        // box isn't all on the screen only `change` says what it is
+        asks["whole"] = json!(!unread && !there && asks["request"].is_string() && command.as_ref().map_or_else(|| given || !unseen && asks::leave::file_known(&a.text, turns()), |c| c.whole));
+        // shown whole beside its box, that very change can be allowed this once (`phone_answer`). `whole` stays false: who
+        // doesn't know of `change` has only the no
+        if unseen && !there && command.is_none() && asks["request"].is_string() && asks["once"].is_u64()
+            && let Some(change) = asks::leave::change(&s.pane(), a) { asks["change"] = change; }
         if let Some(run) = command {
             asks["command"] = json!(run.command);
             if let Some(at) = run.folder { asks["cwd"] = json!(tilde(&Path::new(folder).join(at).to_string_lossy())); }
@@ -1316,6 +1324,21 @@ mod tests {
             s.state.asks = Some(a);
             Opened { asked: "claude:a".into(), t: at_rest("a", &std::env::temp_dir()), helpers: vec![], jobs: None, starting: None, review: Default::default() }.tell_leave(&s, &mut asks, "/srv/shop");
             assert_eq!((asks["kind"].as_str(), asks.get("once")), (Some("permission"), None), "{asks}");
+        }
+    }
+
+    #[test]
+    fn an_edit_whose_box_is_taller_than_the_window_is_offered_no_yes() {
+        let mut s = session();
+        s.agent = "claude".into();
+        s.live.insert(1, Box::new(types::Turn { n: 1, kind: "tool".into(), name: "Edit".into(), file: "/srv/shop/cart.ts".into(), ..Default::default() }));
+        for (drawn, whole) in [("Edit file\ncart.ts\n41 + const total = 0;", true), ("", false)] {
+            let a = types::Asks { text: "Do you want to make this edit to cart.ts?".into(), drawn: drawn.into(), options: vec!["Yes".into(), "No".into()], numbered: true, ..Default::default() };
+            let mut asks = asks::describe(&a, "claude");
+            asks["request"] = json!("one");
+            s.state.asks = Some(a);
+            Opened { asked: "claude:a".into(), t: at_rest("a", &std::env::temp_dir()), helpers: vec![], jobs: None, starting: None, review: Default::default() }.tell_leave(&s, &mut asks, "/srv/shop");
+            assert_eq!((asks["kind"].as_str(), asks["whole"].as_bool(), asks["deny"].as_u64()), (Some("permission"), Some(whole), Some(2)), "{asks}");
         }
     }
 

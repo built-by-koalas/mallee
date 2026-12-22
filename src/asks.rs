@@ -301,7 +301,9 @@ fn words(a: &Asks) -> String {
 fn answered_at(pane: &str, agent: &str, a: &Asks) -> String {
     // an agy's by its call (@), the last one in its transcript: once that is another, the one before is over
     let name = permission(pane).map(digest).or_else(|| if agent == "agy" { leave::called(pane, a).map(|call| format!("@{}", digest(call))) } else { None });
-    format!("{} {} {}", name.unwrap_or("-".into()), words(a), digest(squeezed(&a.drawn)))
+    // an edit taller than its window by its change ("!", with nothing after it where that isn't known): its box says nothing
+    let drawn = if leave::tall_edit(agent, a) { format!("!{}", leave::change(pane, a).and_then(|c| Some(c["id"].as_str()?.to_owned())).unwrap_or_default()) } else { digest(squeezed(&a.drawn)) };
+    format!("{} {} {drawn}", name.unwrap_or("-".into()), words(a))
 }
 
 /// Whether what is asked now may be what the pane was answered at: the same words under the same name, or under any other
@@ -311,7 +313,9 @@ fn answered_at(pane: &str, agent: &str, a: &Asks) -> String {
 fn still_answered(was: &str, now: &str) -> bool {
     let (was, now): (Vec<_>, Vec<_>) = (was.split(' ').collect(), now.split(' ').collect());
     let (&[of, words, drawn, ..], &[by, same, again, ..]) = (&was[..], &now[..]) else { return false };
-    words == same && (of == by && of != "-" || drawn == again && !(of.starts_with('@') && by.starts_with('@')))
+    let unsure = |one: &str, other: &str| one == "!" && other.starts_with('!');
+    let alike = drawn == again || unsure(drawn, again) || unsure(again, drawn);
+    words == same && (of == by && of != "-" || alike && !(of.starts_with('@') && by.starts_with('@')))
 }
 
 /// Nothing typed lies unread, or it can't be seen from here.
@@ -320,8 +324,13 @@ fn all_read(pane: &str) -> bool { crate::tmux::unread(pane).is_none_or(|n| n == 
 /// Whether this question has an answer that its agent hasn't shown to have taken: its next question would take a second
 /// one. However long that is: then it is finished in its own terminal. Asked under the pane's input lock.
 fn waits_for_agent(pane: &str, agent: &str, a: &Asks) -> bool {
+    !crate::mux::tagged(pane, "tried").is_empty() && (!all_read(pane) || held(pane, agent, a))
+}
+
+/// Whether an answer from here would be refused for that, told with the question before anyone presses.
+pub(crate) fn held(pane: &str, agent: &str, a: &Asks) -> bool {
     let was = crate::mux::tagged(pane, "tried");
-    !was.is_empty() && (!all_read(pane) || still_answered(&was, &answered_at(pane, agent, a)))
+    !was.is_empty() && still_answered(&was, &answered_at(pane, agent, a))
 }
 
 /// Whoever reads a pane tells when the question it was answered at is gone: another or none on its screen, at each look
@@ -385,6 +394,8 @@ struct Prompt<'a> {
     told: std::cell::Cell<bool>,
     /// a key went that can answer it: kept on the pane, for whoever answers next
     answers: std::cell::Cell<bool>,
+    /// what `tried` will say of an edit taller than its window: its transcripts are read before the last look, never after
+    tall: Option<String>,
 }
 
 impl<'a> Prompt<'a> {
@@ -392,13 +403,16 @@ impl<'a> Prompt<'a> {
     fn new(pane: &'a str, agent: &str, expected: &Asks) -> Result<Self, String> {
         let id = expected.prompt.as_ref().ok_or("Cannot verify this question. Answer it in Terminal.")?;
         let stamp = appearance(pane, agent, expected).filter(|s| &standing_id(pane, agent, expected, s).0 == id).ok_or(crate::sub::CHANGED)?;
-        Ok(Self { pane, agent: agent.into(), asks: expected.clone(), stamp: std::cell::RefCell::new(stamp), told: Default::default(), answers: Default::default() })
+        Ok(Self { pane, agent: agent.into(), asks: expected.clone(), stamp: std::cell::RefCell::new(stamp), told: Default::default(), answers: Default::default(), tall: leave::tall_edit(agent, expected).then(|| answered_at(pane, agent, expected)) })
     }
 
     /// From here on nobody else answers it. Kept before the key goes, were this ended in between.
     fn goes(&self) {
         match &self.asks.prompt { Some(id) => { answers(self.pane, &self.asks, id); } None => moves_on(self.pane, &self.asks) }
-        if !self.answers.replace(true) { crate::mux::tag(self.pane, "tried", &format!("{} {}", answered_at(self.pane, &self.agent, &self.asks), own_mark())); }
+        if !self.answers.replace(true) {
+            let at = self.tall.clone().unwrap_or_else(|| answered_at(self.pane, &self.agent, &self.asks));
+            crate::mux::tag(self.pane, "tried", &format!("{at} {}", own_mark()));
+        }
     }
 
     /// As `keys`, for one that can answer it: not a tick, nor what only opens a field or moves the mark.
@@ -697,16 +711,20 @@ fn reply_under(pane: &str, agent: &str, expected: &Asks, reply: &Reply, request:
             }
             let live = current()?;
             asks_it()?;
+            // A number that went may have been the answer, whatever is marked: then it is waited for below
+            let still = || format!("{agent} still asks this, or asks it again. Look before you answer. Finish this in Terminal.");
+            let waits = a.numbered && matches!(agent, "claude" | "codex" | "opencode") || picks;
+            let went = prompt.answers.get();
             // Horizontal and hotkey-only pickers have no cursor in the captured text.
-            if keys == ["Enter"] && live.selected != n && !live.across && live.keys.is_empty() && agent != "opencode" {
-                return Err("The menu moved. Check the selected option.".into());
+            if keys == ["Enter"] && live.selected != n && !live.across && live.keys.is_empty() && agent != "opencode" && !(waits && went) {
+                return Err(if went { still() } else { "The menu moved. Check the selected option.".into() });
             }
             let changed = previous.replace(live.selected) != live.selected;
             let redraw = changed && (keys == ["Enter"] || !live.numbered);
             // The number was the answer, or may have been, and the box can be slow to go: an Enter would be the next question's,
             // wherever the mark stands and however long the wait. With no hook to name each question, one standing there now
             // may be another in the same words that nobody has seen
-            if keys == ["Enter"] && (a.numbered && matches!(agent, "claude" | "codex" | "opencode") || picks) {
+            if keys == ["Enter"] && waits {
                 prompt.check(redraw)?;
                 for _ in 0..20 {
                     std::thread::sleep(Duration::from_millis(100));
@@ -719,8 +737,7 @@ fn reply_under(pane: &str, agent: &str, expected: &Asks, reply: &Reply, request:
                     prompt.answers.set(false);
                     return Err("It may only be marked now. Look, then choose it again.".into());
                 }
-                return Err(if picks { ANSWERED.into() }
-                    else { format!("{agent} still asks this, or asks it again. Look before you answer. Finish this in Terminal.") });
+                return Err(if picks { ANSWERED.into() } else { still() });
             }
             if keys.iter().all(|k| matches!(*k, "Up" | "Down" | "Left" | "Right")) { prompt.keys(keys, redraw) } else { prompt.answer(keys, redraw) }
         });
@@ -905,12 +922,14 @@ fn one_answer_until_the_agent_took_it(dir: &std::path::Path, asked: &str, marked
     let agent = Late::new(dir, "codex", json!({"asked": [asked], "moves": [asked, marked], "again": [asked], "gone": ["Working"]}));
     agent.hook("one");
     let first = agent.asks();
+    assert!(!held(&agent.pane, agent.agent, &first));
     // two at the same moment
     let both = std::thread::scope(|t| [t.spawn(|| agent.answer(&first, 1)), t.spawn(|| agent.answer(&first, 1))].map(|t| t.join().unwrap()));
     assert_eq!(both.iter().filter(|said| **said == late).count(), 1, "{both:?}");
     // whoever sees it gone can say where it was answered
     let said = |a: &Asks, from: &str| assert_eq!(answered_from(&crate::mux::tagged(&agent.pane, "moved_on")), Some(json!({"request": a.prompt, "where": from})));
     said(&first, "elsewhere");
+    assert!(held(&agent.pane, agent.agent, &first), "told before anyone presses");
     // a no would be its next question's as well, and so would an answer under another name while the first lies unread
     assert_eq!(agent.answer(&first, 2), late);
     agent.hook("two");
@@ -935,6 +954,7 @@ fn one_answer_until_the_agent_took_it(dir: &std::path::Path, asked: &str, marked
         agent.put("mode", "asked");
     };
     gone();
+    assert!(!held(&agent.pane, agent.agent, &agent.asks()));
     agent.put("then", "gone");
     let _ = agent.answer(&agent.asks(), 1);
     assert_eq!(crate::mux::tagged(&agent.pane, "tried"), "");
@@ -953,6 +973,11 @@ fn one_answer_until_the_agent_took_it(dir: &std::path::Path, asked: &str, marked
     gone();
     let _ = agent.answer(&agent.asks(), 1);
     agent.typed("1111");
+    // a choice that isn't the one marked is told in the same words as one that is
+    gone();
+    let said = [1, 2].map(|n| { agent.hook(&format!("late {n}")); let said = agent.answer(&agent.asks(), n); gone(); said });
+    assert!(said[0].as_ref().is_err_and(|e| e.contains("still asks this")) && said[0] == said[1], "{said:?}");
+    agent.typed("111112");
     the_look_after_an_answer_keeps_nobody_waiting(dir, asked);
 }
 
@@ -1045,6 +1070,9 @@ fn a_question_is_held_by_its_name_or_by_its_box() {
     for now in ["a x d", "b w e", "- w e", ""] { assert!(!still_answered("a w d", now), "{now}"); }
     assert!(still_answered("- w d", "- w d") && !still_answered("- w d", "- w e"));
     assert!(still_answered("@a w d", "@a w d") && !still_answered("@a w d", "@b w d"), "an agy's next call");
+    // an edit taller than its window: another change is another question, one that isn't known may be the same
+    for now in ["b w !one", "b w !", "a w !two"] { assert!(still_answered("a w !one", now), "{now}"); }
+    assert!(still_answered("a w !", "b w !one") && !still_answered("a w !one", "b w !two") && !still_answered("a w !", "b w d"));
     // (whose answer it was, and which, says nothing of the question)
     assert!(still_answered("a w d me.1", "a w d") && !still_answered("a w d me.1", "a x d"));
 }

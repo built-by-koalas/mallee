@@ -638,9 +638,13 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
                 let request = p["question"]["request"].as_str().ok_or("This question can only be answered on its own screen.")?;
                 // refusing is always open; for all else, what it lets run is known whole
                 let refuses = matches!(&reply, crate::asks::Reply::Choices(ns) if ns.iter().map(|&n| json!(n)).eq([shown["deny"].clone()]));
-                if shown["kind"] == "permission" && shown["whole"] != true && !refuses { return Err("Answer this on its machine: the whole request is shown there.".into()); }
+                // an edit taller than its window, by the change that was shown whole, and only for this once
+                if !p["question"]["change"].is_null() && p["question"]["change"] != shown["change"] { return Err(Refusal::Changed); }
+                let once = matches!(&reply, crate::asks::Reply::Choices(ns) if ns.iter().map(|&n| json!(n)).eq([shown["once"].clone()]));
+                let change = p["question"]["change"]["id"].as_str().filter(|_| once);
+                if shown["kind"] == "permission" && shown["whole"] != true && !refuses && change.is_none() { return Err("Answer this on its machine: the whole request is shown there.".into()); }
                 let command = shown["command"].as_str().filter(|_| shown["whole"] == true);
-                let said = s.phone_answer(&expected, reply, request, command, refuses).map_err(|e| if e == crate::asks::ANSWERED { Refusal::Answered(e) } else { e.into() });
+                let said = s.phone_answer(&expected, reply, request, command, change, refuses).map_err(|e| if e == crate::asks::ANSWERED { Refusal::Answered(e) } else { e.into() });
                 return if said? { Ok(json!(true)) } else { Err(Refusal::Changed) };
             }
             s.reply(&expected, &reply, p["question"]["request"].as_str())?;
