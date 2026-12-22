@@ -36,7 +36,18 @@ When an agent asks something, the question appears in the conversation with its 
 - To write your own answer, pick the write-in field and type.
 - Codex questions that offer **Add note**: highlight a choice, press **Tab**, type the note, **Enter**.
 
-**Ctrl+L** opens the **Inbox**: every question waiting on you, across your projects and machines. Answer from there, or **Enter** to open that agent.
+### The Inbox
+
+**Ctrl+L** opens the **Inbox**: every question waiting on you, across your projects and machines. The first one is shown in full and the others below it.
+
+- **↑** **↓** or a number picks an answer, and **Enter** sends it. **Space** ticks options on a checklist.
+- To write your own answer, pick the row for it and type, where the question takes one. What you began is kept if you leave.
+- **PgDn** shows the rest of a long question. You can't say yes to one before you have seen all of it.
+- **Ctrl+L** again goes to the next question, **o** opens the thread and **Esc** goes back.
+
+An answer goes only to the question you chose it for. If that question goes away first, nothing is sent and the page says so; press **Ctrl+L** to go on.
+
+Some questions have to be answered in the thread or in the agent's own terminal, such as several questions at once. The page tells you which, and takes you there. While a machine is offline you can read its threads but not answer them.
 
 ## Read the agent's own screen
 
