@@ -43,7 +43,7 @@ try {
 const linux = s => icon({r: 220, head: s <= 48});
 for (const s of [16, 24, 32, 48, 64, 128, 256, 512]) png(linux(s), s, `linux/icons/${s}.png`);
 
-const flat = (s, w, f) => { png(s, w, f); execFileSync('magick', [root + f, '-alpha', 'off', 'PNG24:' + root + f]); };
+const flat = (s, w, f) => { png(s, w, f); execFileSync('magick', [root + f, '-alpha', 'off', '-strip', '-define', 'png:exclude-chunks=date,time', 'PNG24:' + root + f]); };
 const appIcon = 'ios/Mallee/Assets.xcassets/AppIcon.appiconset/';
 flat(icon(), 1024, appIcon + 'Icon.png');
 png(icon({bare: true}), 1024, appIcon + 'Icon-dark.png');
