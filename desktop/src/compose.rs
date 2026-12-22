@@ -36,7 +36,7 @@ pub(crate) struct Compose {
     open: Option<Open>,
     /// The words are a comment on a line of the plan, never an answer of their own.
     on_plan: bool,
-    stage: Stage,
+    pub(crate) stage: Stage,
     revision: u64,
     pub(crate) sending: bool,
     session: Option<Box<mallee::session::Session>>,
