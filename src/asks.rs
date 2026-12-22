@@ -500,7 +500,9 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
                     asks_it()?;
                     return prompt.keys(keys, false);
                 }
-                for _ in 0..20 {
+                // (by the clock: a look can take half a second on a machine at work)
+                let sent = std::time::Instant::now();
+                while sent.elapsed() < Duration::from_secs(2) {
                     if look(pane, agent, &a).is_none() || prompt.check(false).is_err() { return Ok(()); }
                     std::thread::sleep(Duration::from_millis(100));
                 }

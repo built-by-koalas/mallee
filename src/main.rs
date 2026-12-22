@@ -659,7 +659,7 @@ fn card_line(key: &str) -> Option<&str> {
     if key.starts_with("send|") { key.rsplit_once('|').map(|(at, _)| at) } else { Some(key).filter(|k| k.starts_with("pick|")) }
 }
 
-const CLICK_FIRST: &str = "Your words are in the message box. Click a choice first.";
+const CLICK_FIRST: &str = "Nothing was sent. Click a choice first, then Send.";
 const CARD_MOVED: &str = "The card just moved. Nothing was done: click again.";
 const ON_ITS_WAY: &str = "The answer before is still on its way.";
 const CHOOSE_AGAIN: &str = "The question changed. Choose again.";
@@ -4619,12 +4619,14 @@ impl App {
             Some(("pick", rest)) => if let Some((pane, n)) = rest.rsplit_once('|') && let Ok(n) = n.parse()
                 && let Some((pane, asked)) = pane.rsplit_once('|') && let Ok(asked) = asked.parse() {
                 self.sub_answer.insert(pane.into(), (asked, n));
+                if [CLICK_FIRST, CARD_MOVED].contains(&self.session.note.as_str()) { self.session.note.clear(); }
                 self.sub_changed = None;
             },
             Some(("send", rest)) => if let [pane, asked, n] = rest.rsplitn(3, '|').collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>()[..]
                 && let (Ok(asked), Ok(n)) = (asked.parse(), n.parse()) {
-                // nothing chosen, and words under it: as in the thread's own card
-                if !self.input.text.trim().is_empty() && self.sub_answer.get(pane).is_none_or(|(chosen, _)| *chosen != asked) {
+                // only what was chosen in it goes, never the sub's own mark: a click that was meant for a choice can land
+                // here, as the card goes up and down with its agent's turns
+                if self.sub_answer.get(pane).is_none_or(|(chosen, _)| *chosen != asked) {
                     return self.session.note = CLICK_FIRST.into();
                 }
                 self.answer_sub(pane, asked, n)

@@ -3254,6 +3254,13 @@ while True:
     t.expect("Yes, append-only")
     t.expect("Click a choice, then Send")
     assert "⏎ Send" not in t.expect("Send 1 to docs")
+    # Send alone sends nothing: a click meant for a choice can land on it
+    t.click("Send 1 to docs")
+    t.expect("Click a choice first")
+    assert not (root / "sent").exists(), (root / "sent").read_bytes()
+    t.click("Yes, append-only")
+    t.expect("Click a choice, then Send")
+    time.sleep(.9)
     # clicked just as it asks something else: that is not answered, and its card says so
     ask("Delete the old log?", "Yes, delete it", "Keep it")
     t.click("Send 1 to docs")

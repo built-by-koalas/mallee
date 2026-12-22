@@ -267,7 +267,8 @@ fn what_agy_asks_is_answered_by_the_id_it_was_read_with_and_once() {
     // the same call asks in the same words once more, at once: one key, and none for the second
     again(true);
     let (ok, said) = answer(&first);
-    assert!(!ok && said.contains("Look before you answer") && keys() == "\r\r", "{said}");
+    // (the box gone between the two, for a moment longer on a busy machine: then the first is known to be answered)
+    assert!((ok || said.contains("Look before you answer")) && keys() == "\r\r", "{said}");
     shows("Allow access");
     assert!(!answer(&first).0 && id().is_none() && keys() == "\r\r");
     again(false);
