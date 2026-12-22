@@ -3771,7 +3771,7 @@ impl App {
             && s.pending.is_none() && s.starting.is_none() && s.first.is_none()
     }
 
-    fn settle(&mut self) {
+    fn session_settles(&mut self) {
         self.session.settle();
         self.send_queued();
     }
@@ -7266,7 +7266,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             }
         }
         let sent = app.session.sent;
-        app.settle();
+        app.session_settles();
         app.went_down(sent);
         app.watch_reviews();
         app.watch_show();
