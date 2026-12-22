@@ -171,6 +171,10 @@ struct Stack {
     name: Option<(Entity<Line>, bool)>,
     /// The layer to take out if it is asked again.
     out: Option<String>,
+    /// The layer whose restack a conflict stopped, for as long as it is so.
+    stopped: Option<String>,
+    /// Undoing that is done if it is asked again.
+    undo: bool,
     busy: bool,
     said: Said,
 }
@@ -641,7 +645,7 @@ impl Shell {
         if page.stack.take().is_some_and(|s| s.path == path) {
             return cx.notify();
         }
-        page.stack = Some(Stack { path, layers: vec![], stacked: HashSet::new(), name: None, out: None, busy: false, said: None });
+        page.stack = Some(Stack { path, layers: vec![], stacked: HashSet::new(), name: None, out: None, stopped: None, undo: false, busy: false, said: None });
         self.run_stack(vec![], cx);
     }
 
@@ -650,7 +654,12 @@ impl Shell {
         let Some(page) = self.machines.as_mut() else { return };
         let root = page.root.clone();
         let Some(stack) = page.stack.as_mut().filter(|s| !s.busy) else { return };
-        (stack.busy, stack.name, stack.out, stack.said) = (true, None, None, None);
+        (stack.busy, stack.out, stack.undo, stack.said) = (true, None, false, None);
+        // A name git refuses stays to be put right.
+        let naming = args.first().is_some_and(|a| a == "new");
+        if !naming {
+            stack.name = None;
+        }
         let (path, at) = (stack.path.clone(), stack.path.clone());
         let ran = !args.is_empty();
         self.on_page(
@@ -658,17 +667,20 @@ impl Shell {
             move |say| {
                 let path = Path::new(&path);
                 let did = ran.then(|| stack::run_in(path, &args));
-                say((did, stack::layers(path), stack::parents(Path::new(&root))));
+                say((did, stack::stopped(path), stack::layers(path), stack::parents(Path::new(&root))));
             },
-            move |s, (did, layers, parents), cx| {
+            move |s, (did, stopped, layers, parents), cx| {
                 let Some(stack) = s.machines.as_mut().and_then(|p| p.stack.as_mut()).filter(|s| s.path == at) else { return };
                 stack.busy = false;
+                stack.stopped = stopped;
+                if naming && matches!(did, Some(Ok(_))) {
+                    stack.name = None;
+                }
                 match layers {
                     Ok(layers) => {
                         stack.stacked = parents.into_iter().filter(|(b, on)| b != on).map(|(b, _)| b).collect();
                         (stack.layers, stack.said) = (layers, did);
                     }
-                    // A rebase stopped halfway leaves no branch to read the stack of: why it stopped is what to know.
                     Err(e) => stack.said = did.filter(Result::is_err).or(Some(Err(e))),
                 }
                 if ran {
@@ -1031,6 +1043,8 @@ impl Shell {
             let out = stack.out.as_ref() == Some(&l.branch);
             let state = if out {
                 "Click again to take it out · the branch stays".into()
+            } else if stack.stopped.as_ref() == Some(&l.branch) {
+                "The restack stopped here".into()
             } else if l.current {
                 "Checked out".into()
             } else if l.landed {
@@ -1078,19 +1092,36 @@ impl Shell {
                     )
                 })
         });
+        let undo = stack.stopped.as_ref().map(|_| {
+            let label = if stack.undo { "Click again to undo · what was resolved is lost" } else { "Undo restack" };
+            link(label, false, t).when(stack.undo, |l| l.text_color(t.fail)).on_click(cx.listener(|s, _, _, cx| {
+                let Some(stack) = s.machines.as_mut().and_then(|p| p.stack.as_mut()).filter(|s| !s.busy) else { return };
+                if std::mem::replace(&mut stack.undo, true) {
+                    s.run_stack(vec!["restack".into(), "--abort".into()], cx);
+                }
+                cx.notify();
+            }))
+        });
         let actions = div()
             .flex()
             .gap(px(18.))
             .mt(px(6.))
+            .children(undo)
             .child(link("New layer", false, t).on_click(cx.listener(|s, _, _, cx| s.name_layer(false, cx))))
             .child(link("Insert layer", false, t).on_click(cx.listener(|s, _, _, cx| s.name_layer(true, cx))))
-            .child(link("Restack", false, t).on_click(cx.listener(|s, _, _, cx| s.run_stack(vec!["restack".into()], cx))))
+            .when(stack.stopped.is_none(), |d| d.child(link("Restack", false, t).on_click(cx.listener(|s, _, _, cx| s.run_stack(vec!["restack".into()], cx)))))
             .child(link("Copy PR commands", false, t).on_click(cx.listener(|s, _, _, cx| s.copy_prs(cx))));
+        // Said as long as it is so; just stopped, that says where and in which files.
+        let stopped = stack.stopped.as_ref().filter(|_| !stack.busy && !matches!(stack.said, Some(Err(_)))).map(|layer| {
+            let advice = format!("The restack stopped at {layer} for a conflict. {}, or undo it.", stack::REBASE_STOPPED);
+            caption(advice, t).whitespace_normal().mt(px(8.))
+        });
         div().pb(px(10.)).children(layers).child(
             div()
                 .ml(px(68.))
                 .children(stack.name.as_ref().map(|(line, _)| line.clone()))
                 .child(actions)
+                .children(stopped)
                 .when(stack.busy, |d| d.child(caption("Working…", t).mt(px(8.))))
                 .children(said(&stack.said, t)),
         )

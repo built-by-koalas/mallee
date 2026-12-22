@@ -320,9 +320,20 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
     click(cx, "worktree-main");
     assert_eq!(layers(cx), [(main.clone(), true)]);
     assert!(cx.debug_bounds("take-out-main").is_none());
+    // A name git refuses stays to be put right.
     click(cx, "New layer");
-    cx.simulate_input("api");
+    cx.simulate_input("api..");
     enter(cx);
+    let naming = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |s, cx| {
+            let stack = s.machines.as_ref().unwrap().stack.as_ref().unwrap();
+            (stack.name.as_ref().map(|(l, _)| l.read(cx).text()), matches!(stack.said, Some(Err(_))))
+        })
+    };
+    assert_eq!(naming(cx), (Some("api..".into()), true));
+    cx.simulate_keystrokes("backspace backspace");
+    enter(cx);
+    assert_eq!(naming(cx), (None, false));
     assert_eq!(layers(cx), [(main.clone(), false), (api.clone(), true)]);
     assert!(cx.debug_bounds("take-out-main").is_none());
     // A restack that stops for a conflict says so, and not that there is no branch to read the stack of.
@@ -339,8 +350,24 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
     git(&["checkout", "-q", "api"]);
     click(cx, "Restack");
     let said = view.read_with(cx, |s, _| s.machines.as_ref().unwrap().stack.as_ref().unwrap().said.clone().unwrap().unwrap_err());
-    assert!(said.contains("conflict"), "{said}");
-    git(&["rebase", "--abort"]);
+    assert!(said.starts_with("Stopped at api, on its way onto main: a conflict in file. ") && !said.contains("Rebasing ("), "{said}");
+    // It stays said, its layer in hand, until it is undone: a second click, as what was resolved is lost.
+    let halfway = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |s, _| {
+            let stack = s.machines.as_ref().unwrap().stack.as_ref().unwrap();
+            (stack.stopped.clone(), stack.layers.iter().filter(|l| l.current).map(|l| l.branch.clone()).collect::<Vec<_>>())
+        })
+    };
+    for _ in 0..2 {
+        assert_eq!(halfway(cx), (Some(api.clone()), vec![api.clone()]));
+        assert!(cx.debug_bounds("Undo restack").is_some() && cx.debug_bounds("Restack").is_none());
+        click(cx, "worktree-mallee");
+        click(cx, "worktree-mallee");
+    }
+    click(cx, "Undo restack");
+    assert_eq!(halfway(cx).0, Some(api.clone()));
+    click(cx, "Click again to undo · what was resolved is lost");
+    assert_eq!(halfway(cx), (None, vec![api.clone()]));
     git(&["branch", "-qf", "main", "origin/main"]);
     git(&["reset", "-q", "--hard", "origin/main"]);
     // While one stack is worked on, no other is opened over it and nothing of it is copied.
@@ -350,7 +377,7 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
     busy(cx, true);
     cx.write_to_clipboard(gpui::ClipboardItem::new_string("mine".into()));
     click(cx, "Copy PR commands");
-    click(cx, "worktree-mallee");
+    click(cx, "worktree-api");
     assert!(view.read_with(cx, |s, _| s.machines.as_ref().unwrap().stack.is_some()));
     assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("mine"));
     busy(cx, false);
