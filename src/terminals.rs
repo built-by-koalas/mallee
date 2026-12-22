@@ -57,6 +57,7 @@ fn state(status: &Status) -> Span<'static> {
     match status {
         Status::Exited(c) if *c != 0 => Span::raw(status.label()).red(),
         Status::Signal(_) => Span::raw(status.label()).red(),
+        Status::Ready => Span::styled(status.label(), view::home_key()),
         _ => Span::styled(status.label(), DIM),
     }
 }
@@ -106,11 +107,19 @@ impl App {
         if self.tabs.strip.active != active || self.tabs.strip.open != open { self.session.dirty = true; }
     }
 
-    pub(super) fn jobs_status(&self) -> Vec<Span<'static>> {
+    /// The status line's jobs, the fullest first: with their ports, without, then only the one that
+    /// matters most (failed, else live). None without jobs.
+    pub(super) fn jobs_status(&self) -> Vec<Vec<Span<'static>>> {
         let jobs: Vec<_> = self.checkout_jobs().map(|j| (agent_of(j), j.run.name.as_str(), &j.status)).collect();
         let ports: Vec<u16> = self.checkout_jobs().filter(|j| j.status.live())
             .filter_map(|j| self.tabs.ports.get(&j.run.id).copied()).collect();
-        summary(&jobs, &ports)
+        if jobs.is_empty() { return vec![]; }
+        let first = jobs.iter().max_by_key(|(_, _, s)| match s {
+            Status::Exited(0) => 0,
+            Status::Running | Status::Ready => 1,
+            Status::Exited(_) | Status::Signal(_) => 2,
+        }).copied();
+        vec![summary(&jobs, &ports), summary(&jobs, &[]), summary(first.as_slice(), &[])]
     }
 
     /// The machine the thread's agent runs on, None for this one, and the checkout's folder there.
@@ -310,7 +319,7 @@ impl App {
                 let place = lines.next().and_then(|h| h.strip_prefix("host:").and_then(|h| h.split_once('\t')).map(|(h, d)| (h.to_string(), d.to_string())));
                 match place {
                     Some((host, dir)) => {
-                        head.push(Span::styled(format!(" · {} · {}", view::home_path(Path::new(&dir)), host_label(&host)), DIM));
+                        head.extend([format!(" · {}", view::home_path(Path::new(&dir))), format!(" · {}", host_label(&host))].map(|s| Span::styled(s, DIM)));
                         lines.collect()
                     }
                     None => vec![format!("The shell ended · {}", self.keys.hint("enter", "start it again"))],
@@ -328,7 +337,7 @@ impl App {
                 // the port it serves on now: the last it said, read again as its screen is
                 if stop && let Some(p) = mallee::jobs::port_in(&lines.join("\n")) { self.tabs.ports.insert(id.clone(), p); }
                 if let Some(p) = self.tabs.ports.get(id).filter(|_| stop) {
-                    head.push(Span::styled(format!(" · :{p} → {} localhost:{p}", host_label("")), DIM));
+                    head.extend([format!(" · :{p}"), format!(" → {}", host_label(""))].map(|s| Span::styled(s, DIM)));
                 }
                 lines
             }
@@ -350,9 +359,14 @@ impl App {
         button("×", Act::Hide);
         if stop { button("Stop", Act::Stop); }
         let head_w = right.saturating_sub(area.x);
+        // a piece that has no room is left out whole, from the end
+        let mut used = 0;
+        head.retain(|s| { used += s.width(); used <= head_w as usize });
         frame.render_widget(Line::from(head), Rect::new(area.x, area.y, head_w, 1));
         // the tab has no status line of its own: what a key here said goes under its header
         frame.render_widget(Line::styled(view::cut(&self.session.note, area.width as usize), Style::new().fg(Color::Yellow)), Rect::new(area.x, area.y + 1, area.width, 1));
+        // one blank row under the header, not a program's own besides
+        let lines = &lines[lines.iter().position(|l| !l.trim().is_empty()).unwrap_or(0)..];
         let body = Rect::new(area.x, area.y + 2, area.width, area.height - 2);
         for (i, l) in lines[lines.len().saturating_sub(body.height as usize)..].iter().enumerate() {
             frame.render_widget(Span::raw(view::cut(l, body.width as usize)), Rect::new(body.x, body.y + i as u16, body.width, 1));
@@ -396,7 +410,7 @@ pub(super) fn jobs_popup(app: &App, frame: &mut Frame, rect: Rect) {
         }
     };
     if menu.rows.is_empty() {
-        put(frame, y, Line::styled("No jobs here. Start one with mallee run web -- npm run dev", DIM));
+        put(frame, y, Line::styled("No jobs here. Start one: mallee run web -- npm run dev", DIM));
         y += 2;
     }
     let ports = ports(app);
@@ -404,11 +418,17 @@ pub(super) fn jobs_popup(app: &App, frame: &mut Frame, rect: Rect) {
     let below = 2 + if ports.is_empty() { 0 } else { 2 + ports.len() as u16 };
     let count = menu.rows.len().min(6).min((last.saturating_sub(y + below) / 2).max(1) as usize);
     let start = (menu.selected + 1).saturating_sub(count);
+    // the logo's column is kept for every row once one has a logo, so the names stand under each other
+    let logos = menu.rows.iter().any(|j| agent_of(j).is_some());
     for (i, job) in menu.rows.iter().enumerate().skip(start).take(count) {
-        let mut l = vec![];
-        if let Some(a) = agent_of(job) { l.extend([view::agent_mark(a), Span::raw(" ")]); }
-        let name = if i == menu.selected { Style::new().fg(Color::Cyan).bold() } else { view::HOME_TEXT };
-        l.extend([crate::tabs::job_status(&job.status), Span::raw(" "), Span::styled(job.run.name.clone(), name), Span::raw(" "), state(&job.status)]);
+        let mut l = vec![crate::tabs::job_dot(&job.status), Span::raw(" ")];
+        if logos {
+            let mark = agent_of(job).map(view::agent_mark).unwrap_or_default();
+            let pad = " ".repeat(3 - mark.width().min(2));
+            l.extend([mark, Span::raw(pad)]);
+        }
+        let name = if i == menu.selected { view::home_key().bold() } else { view::HOME_TEXT };
+        l.extend([Span::styled(job.run.name.clone(), name), Span::raw(" "), state(&job.status)]);
         let port = app.tabs.ports.get(&job.run.id).filter(|_| job.status.live()).map_or(String::new(), |p| format!(" :{p}"));
         l.push(Span::styled(format!(" · {}{port}", host_label("")), DIM));
         put(frame, y, Line::from(l));
@@ -416,10 +436,10 @@ pub(super) fn jobs_popup(app: &App, frame: &mut Frame, rect: Rect) {
         let mut acts = vec![("Open", Hit::Job(i))];
         if job.status.live() { acts.push(("Stop", Hit::Term(Act::StopRow(i)))); }
         buttons(frame, &mut hits, y, &acts);
-        put(frame, y + 1, Line::styled(format!("  {}", job.run.program), DIM));
+        put(frame, y + 1, Line::styled(format!("{}{}", " ".repeat(if logos { 5 } else { 2 }), job.run.program), DIM));
         y += 2;
     }
-    put(frame, y + 1, Line::styled(view::cut("Open reveals the job's terminal tab. Closing a tab hides it; Stop sends Ctrl-C.", w as usize), DIM));
+    put(frame, y + 1, Line::styled(view::cut("Closing a tab only hides the job. Stop sends Ctrl-C.", w as usize), DIM));
     y += 2;
     if !ports.is_empty() {
         y += 1;

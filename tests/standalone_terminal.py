@@ -332,10 +332,7 @@ def exercise(root):
         # The game is available even with no installed "type" script. Search keeps the draft.
         keys("keep this draft")
         wait_for(lambda: "keep this draft" in screen(), True)
-        row = next((x, y) for y, line in enumerate(surface().splitlines(), 1)
-                   if (x := line.find("Popups ▾") + 1) > 0)
-        mouse(*row, "down")
-        mouse(*row, "up")
+        keys("C-z", "u")
         wait_for(lambda: "Search popups" in surface(), True)
         assert "Typing game" in surface() and "Personal popup" in surface(), surface()
         keys("game")
@@ -362,7 +359,7 @@ def exercise(root):
         keys("C-k", "typing")
         wait_for(lambda: "Popup · type" in surface(), True)
         keys("Escape")
-        wait_for(lambda: "Popups ▾" in surface(), True)
+        wait_for(lambda: "Popup · type" in surface(), False)
         print("PASS  popup picker, typing score, draft restoration, slash completion and command search")
 
         # A real press lasts long enough to open the chooser before release.

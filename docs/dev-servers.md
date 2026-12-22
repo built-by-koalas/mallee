@@ -35,7 +35,7 @@ mallee jobs history web      # earlier runs
 
 ## A button for it
 
-Put a button on the toolbar that runs it, in `~/.config/mallee/tui.toml`:
+Add a button that runs it to **Ctrl+Z** and **Ctrl+K**, in `~/.config/mallee/tui.toml`:
 
 ```toml
 [[buttons]]

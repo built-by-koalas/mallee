@@ -7,12 +7,17 @@ claude writes them. Nothing of yours is read or shown.
 Writes docs/screens/<scene>.png. Needs tmux, git, python3 with Pillow.
 Set MALLEE_SCREENS_DIR to a short parent path for each run's temporary folder (default /tmp),
 MALLEE_SCREENS_SIZE to COLSxROWS (default 116x44) and MALLEE_SCREENS_OUT to another folder for the PNGs.
+MALLEE_SCREENS_TEXT=1 writes each scene's cells as <scene>.txt instead, and needs no Pillow or fonts (tests/grid.py).
 """
 from __future__ import annotations
 
 import json, os, re, shlex, shutil, subprocess, sys, tempfile, time, unicodedata
 from pathlib import Path
-from PIL import Image, ImageDraw, ImageFont
+
+TEXT = os.getenv("MALLEE_SCREENS_TEXT") == "1"
+if not TEXT:
+    from fontTools.ttLib import TTFont
+    from PIL import Image, ImageDraw, ImageFont
 
 BIN = str(Path(sys.argv[1]).resolve())
 ONLY = sys.argv[2:]
@@ -45,6 +50,12 @@ FILES = {
 
 def mallee(*args, cwd=SHOP, check=True):
     return sh(BIN, *args, cwd=cwd, check=check, env={**env(), "GIT_AUTHOR_NAME": "Sam", "GIT_AUTHOR_EMAIL": "sam@example.com", "GIT_COMMITTER_NAME": "Sam", "GIT_COMMITTER_EMAIL": "sam@example.com", "GIT_CONFIG_GLOBAL": "/dev/null"})
+
+def make_kitty():
+    """A description of kitty's terminal of its own: few machines have one, and tmux takes no client without."""
+    like = subprocess.run(["infocmp", "-x", "xterm-256color"], text=True, capture_output=True, check=True).stdout
+    names = next(line for line in like.splitlines() if line.startswith("xterm-256color|"))
+    subprocess.run(["tic", "-x", "-o", str(ROOT / "terminfo"), "-"], input=like.replace(names, "xterm-kitty|KovIdTTY,"), text=True, capture_output=True, check=True)
 
 def make_home():
     (HOME / "bin").mkdir(parents=True)
@@ -196,12 +207,12 @@ class Screen:
         if LOGOS:
             import pty, threading
             tmux("set-option", "-g", "allow-passthrough", "on")
-            tmux("set-option", "-g", "window-size", "manual")
+            # on its window, not for all: with that, tmux 3.4 crashes on the next new session
+            tmux("set-option", "-w", "-t", self.name, "window-size", "manual")
             tmux("pipe-pane", "-t", self.name, f"cat >> {shlex.quote(str(self.stream))}")
             master, slave = pty.openpty()
             self.client = subprocess.Popen(["tmux", "-S", str(SOCK), "attach", "-t", self.name], stdin=slave, stdout=slave, stderr=slave,
-                                           env={**env(), "TERM": "xterm-kitty",
-                                                "TERMINFO_DIRS": ":".join(filter(None, [os.getenv("TERMINFO"), str(Path.home() / ".terminfo"), os.getenv("TERMINFO_DIRS", "")]))}, start_new_session=True,
+                                           env={**env(), "TERM": "xterm-kitty", "TERMINFO": str(ROOT / "terminfo")}, start_new_session=True,
                                            preexec_fn=lambda: __import__("fcntl").ioctl(0, __import__("termios").TIOCSCTTY, 0))
             os.close(slave)
             self.master = master
@@ -217,7 +228,7 @@ class Screen:
     def text(self):
         return tmux("capture-pane", "-pt", self.name)
 
-    def wait(self, words, gone=None, secs=20):
+    def wait(self, words, gone=None, secs=60):
         end = time.monotonic() + secs
         while time.monotonic() < end:
             s = self.text()
@@ -235,7 +246,8 @@ class Screen:
 
     def shot(self, scene):
         # the made-up home as a person's home would read, where mallee prints a whole path
-        text = tmux("capture-pane", "-e", "-pt", self.name).replace(str(HOME), "/Users/sam")
+        if TEXT: (OUT / f"{scene}.txt").write_text(self.text()); return print("  ", scene)
+        text = tmux("capture-pane", "-eN", "-pt", self.name).replace(str(HOME), "/Users/sam")
         draw(text, OUT / f"{scene}.png", pictures(self.stream) if LOGOS else {})
         print("  ", scene)
 
@@ -266,12 +278,12 @@ PALETTE = [(40, 44, 52), (224, 108, 117), (152, 195, 121), (229, 192, 123), (97,
            (92, 99, 112), (224, 108, 117), (152, 195, 121), (229, 192, 123), (97, 175, 239), (198, 120, 221), (86, 182, 194), (230, 230, 230)]
 S = 2                                   # 2x, sharp on a high-density screen
 CW, CH = 11 * S, 22 * S
-FONTS = Path.home() / "Library/Fonts"
-REG = ImageFont.truetype(str(FONTS / "JetBrainsMonoNerdFont-Regular.ttf"), 17 * S)
-BOLD = ImageFont.truetype(str(FONTS / "JetBrainsMonoNerdFont-Bold.ttf"), 17 * S)
-FALLBACK = ImageFont.truetype("/System/Library/Fonts/Supplemental/Arial Unicode.ttf", 16 * S)
-from fontTools.ttLib import TTFont
-HAS = set(TTFont(str(FONTS / "JetBrainsMonoNerdFont-Regular.ttf")).getBestCmap())
+if not TEXT:
+    FONTS = Path.home() / "Library/Fonts"
+    REG = ImageFont.truetype(str(FONTS / "JetBrainsMonoNerdFont-Regular.ttf"), 17 * S)
+    BOLD = ImageFont.truetype(str(FONTS / "JetBrainsMonoNerdFont-Bold.ttf"), 17 * S)
+    FALLBACK = ImageFont.truetype("/System/Library/Fonts/Supplemental/Arial Unicode.ttf", 16 * S)
+    HAS = set(TTFont(str(FONTS / "JetBrainsMonoNerdFont-Regular.ttf")).getBestCmap())
 
 def colour(n):
     if n < 16: return PALETTE[n]
@@ -282,12 +294,32 @@ def colour(n):
 MARKS = "\u0305\u030D\u030E\u0310\u0312\u033D\u033E\u033F"
 PLACEHOLDER = "\U0010EEEE"
 
+# The lines of the box characters from the cell's middle: up, down, left, right; 1 light, 2 heavy.
+BOX = {"│": (1, 1, 0, 0), "─": (0, 0, 1, 1), "┌": (0, 1, 0, 1), "┐": (0, 1, 1, 0), "└": (1, 0, 0, 1), "┘": (1, 0, 1, 0),
+       "├": (1, 1, 0, 1), "┤": (1, 1, 1, 0), "┬": (0, 1, 1, 1), "┴": (1, 0, 1, 1), "┼": (1, 1, 1, 1),
+       "╭": (0, 1, 0, 1), "╮": (0, 1, 1, 0), "╰": (1, 0, 0, 1), "╯": (1, 0, 1, 0),
+       "━": (0, 0, 2, 2), "┃": (2, 2, 0, 0), "╸": (0, 0, 2, 0), "╺": (0, 0, 0, 2)}
+LEFT, LOWER = "▏▎▍▌▋▊▉", "▁▂▃▄▅▆▇"
+
+def drawn(d, ch, X, Y, f):
+    """Box and block characters as a terminal draws them: shapes that reach the cell's edges, not the font's."""
+    if ch in LEFT: d.rectangle((X, Y, X + CW * (LEFT.index(ch) + 1) // 8 - 1, Y + CH - 1), fill=f); return True
+    if ch in LOWER: d.rectangle((X, Y + CH - CH * (LOWER.index(ch) + 1) // 8, X + CW - 1, Y + CH - 1), fill=f); return True
+    if ch == "▐": d.rectangle((X + CW // 2, Y, X + CW - 1, Y + CH - 1), fill=f); return True
+    if ch not in BOX: return False
+    up, down, left, right = BOX[ch]
+    mx, my = X + CW // 2, Y + CH // 2
+    for arm, box in ((up, lambda h: (mx - h, Y, mx + h - 1, my + h - 1)), (down, lambda h: (mx - h, my - h, mx + h - 1, Y + CH - 1)),
+                     (left, lambda h: (X, my - h, mx + h - 1, my + h - 1)), (right, lambda h: (mx - h, my - h, X + CW - 1, my + h - 1))):
+        if arm: d.rectangle(box(S * arm // 2), fill=f)
+    return True
+
 def draw(text, path, pics=None):
     pics = pics or {}
     lines = text.rstrip("\n").split("\n")[:ROWS]
     img = Image.new("RGB", (COLS * CW, ROWS * CH), BG); d = ImageDraw.Draw(img)
+    fg, bg, bold, dim, rev, under = FG, None, False, False, False, False   # tmux carries these from line to line
     for y, line in enumerate(lines):
-        fg, bg, bold, dim, rev, under = FG, None, False, False, False, False
         x = 0
         for tok in re.split(r"(\x1b\[[0-9;:]*m)", line):
             m = re.fullmatch(r"\x1b\[([0-9;:]*)m", tok)
@@ -341,9 +373,10 @@ def draw(text, path, pics=None):
                 if ch == "▀": d.rectangle((X, Y, X + CW - 1, Y + CH // 2 - 1), fill=f)
                 elif ch == "▄": d.rectangle((X, Y + CH // 2, X + CW - 1, Y + CH - 1), fill=f)
                 elif ch == "█": d.rectangle((X, Y, X + CW - 1, Y + CH - 1), fill=f)
+                elif drawn(d, ch, X, Y, f): pass
                 elif ch != " ":
                     font = (BOLD if bold else REG) if ord(ch) in HAS else FALLBACK
-                    d.text((X, Y + 2 * S), ch, font=font, fill=f)
+                    d.text((X, Y), ch, font=font, fill=f)   # the font's own line is the cell: capitals stand in its middle
                 if under: d.line((X, Y + CH - 3 * S, X + CW, Y + CH - 3 * S), fill=f, width=S)
                 x += 1
     img.save(path, optimize=True)
@@ -516,7 +549,11 @@ def sidebar():
     old.you("Rotate staging keys").says("The keys are updated.").write()
     path = HOME / ".claude/projects" / mangle(SHOP) / f"{old.sid}.jsonl"
     os.utime(path, (old.t, old.t))
-    Thread(SHOP, "c2345678-cart", "Count items in a cart").you("Count items in a cart").says("Done.").write()
+    # an hour old, so that it always lists under the thread in hand
+    cart = Thread(SHOP, "c2345678-cart", "Count items in a cart")
+    cart.t = int(time.time()) - 3600
+    cart.you("Count items in a cart").says("Done.").write()
+    os.utime(HOME / ".claude/projects" / mangle(SHOP) / f"{cart.sid}.jsonl", (cart.t, cart.t))
     k = Screen(HOME / "config/mallee/agent", "claude", "--thread", "k0a1a000-orchestrate")
     k.wait("Both are done")
     s = Screen(HOME / "code/sydney", "claude", "--thread", "a1b2c3d4-fix-empty")
@@ -532,10 +569,12 @@ def sidebar():
     agent(shop, review, "edge-cases", "agy", "done")
     if COLS < 100:
         s.keys("C-z", "e")
-    else:
-        s.wait("review-50")
-        if "PROJECTS" not in s.text():
-            s.keys("C-s")
+    # the agents' panel opens as the subs come, over the sidebar where both don't fit, and names them first
+    for _ in range(60):
+        lines = s.text().splitlines()
+        if any("edge-cases" in line[:32] for line in lines) and any("relay-docs" in line[:32] for line in lines): break
+        if COLS >= 100 and "agents  " in "\n".join(lines) and not any(line.startswith(" PROJECTS") for line in lines): s.keys("C-s")
+        time.sleep(1)
     s.wait("edge-cases")
     s.wait("relay-docs")
     s.shot("sidebar")
@@ -583,6 +622,7 @@ def right_sidebar():
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     make_home()
+    if LOGOS: make_kitty()
     for name, fn in SCENES.items():
         if ONLY and name not in ONLY:
             continue
@@ -591,6 +631,7 @@ def main():
             s = fn()
         except AssertionError as e:
             print(f"!! {name}: {e}")
+            if TEXT: sys.exit(1)
         finally:
             if s: s.close()
 

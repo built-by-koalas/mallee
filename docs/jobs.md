@@ -29,7 +29,7 @@ Add a button that runs a job, sends a message or does an action. See [Customize]
 
 ## Popups
 
-A **popup** is a small program that floats over mallee, such as lazygit. Open the list with **Popups** on the toolbar, `/popup`, or **Ctrl+K** and its name.
+A **popup** is a small program that floats over mallee, such as lazygit. Open the list with **Ctrl+Z U**, `/popup`, or **Ctrl+K** and its name.
 
 ![The popup list](screens/popups.png)
 
