@@ -202,7 +202,7 @@ test("A1: the first words of a new thread don't come back into the box once they
 });
 
 test("A2: only where mallee surely sent nothing is it said so", async (t) => {
-  for (const [code, at] of [[undefined, "maybe"], ["maybe", "maybe"], ["busy", "failed"], ["changed", "failed"], ["stream", "failed"]] as const) {
+  for (const [code, at] of [[undefined, "maybe"], ["maybe", "maybe"], ["busy", "failed"], ["draft", "failed"], ["held", "failed"], ["own_screen", "failed"], ["changed", "failed"], ["stream", "failed"]] as const) {
     const { desk, pass } = await setup(t, { said: { error: "The prompt changed after paste.", ...(code && { code }) } });
     desk.type("a", "one");
     desk.send(open({ target }));
@@ -394,4 +394,18 @@ test("C4: words typed while one is taken back are saved too", async (t) => {
   gone.give({ result: true });
   await pass();
   assert.equal(mallee.draft, "first and more");
+});
+
+test("what a Stop holds is not tried again by the page, only pressed, or after the next turn", async (t) => {
+  const { desk, mallee, pass } = await setup(t, { queue: [{ id: "q1", text: "first" }], said: { error: "A Stop holds it.", code: "held" } });
+  desk.look(open({ target, busy: true }));
+  desk.look(open({ target }));
+  await pass(20_000);
+  desk.look(open({ target }));
+  await pass(20_000);
+  assert.deepEqual([mallee.of("say").length, mallee.of("say")[0]?.["pressed"], desk.box("a").holds, desk.box("a").sent.length], [1, undefined, true, 0]);
+  assert.deepEqual(desk.box("a").queue.map((w) => [w.id, w.held]), [["q1", undefined]], "still first, and it can be sent");
+  mallee.said = { result: { through: 3 } };
+  await desk.next(open({ target, interrupted: true }));
+  assert.deepEqual([mallee.of("say").length, mallee.of("say")[1]?.["pressed"], desk.box("a").holds], [2, true, undefined]);
 });

@@ -151,8 +151,11 @@ class Page implements Does {
 
   private hear(line: FromServer): void {
     const was = this.world.open?.thread;
+    const had = was !== undefined && find(this.world.threads, was) !== undefined;
     this.world = apply(this.world, line);
     const open = this.world.open;
+    // One that was just started, or came back: it wasn't there a moment ago, and now it is.
+    if (open?.refused?.code === "gone" && !had && find(this.world.threads, open.thread)) this.open(open.thread, false);
     if (open && was !== undefined && open.thread !== was) this.desk.rename(was, open.thread);
     if (open && line.event === "opened" && !open.asked) void this.desk.load(open.thread);
     if (line.event === "send_failed") {
