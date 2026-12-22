@@ -707,19 +707,61 @@ fn a_thread_open_in_two_places_is_said_to_be() {
     lab.tmux(&host, &["kill-server"]);
 }
 
-/// A thread picked with its agent, as a window does it: never taken from the mallee that has it.
+/// A phone opens a thread that a terminal has in hand (`mallee serve`): it reads it and writes in it, and the
+/// terminal keeps it, there and once the phone is gone.
 #[test]
-fn a_thread_another_mallee_follows_is_not_taken_from_it() {
+fn a_phone_joins_a_thread_that_a_terminal_has_in_hand() {
+    let lab = Lab::new();
+    let host = lab.open("claude --here --say 'fix it'");
+    lab.sees("All done here.");
+    lab.settles("");
+    let (was, agents) = (owners(&lab), lab.agents());
+    assert!(!was.trim().is_empty());
+    let open = r#"{"id":1,"method":"open","params":{"id":"a1b2c3d4-0000-4000-8000-000000000001"}}"#;
+    let (turns, say) = (r#"{"id":2,"method":"turns"}"#, r#"{"id":3,"method":"say","params":{"text":"from the phone"}}"#);
+    let phone = format!("(echo '{open}'; sleep 4; echo '{turns}'; echo '{say}'; sleep 4) | {} serve --new --agent claude", env!("CARGO_BIN_EXE_mallee"));
+    let out = std::thread::scope(|s| {
+        let phone = s.spawn(|| lab.run("/bin/sh", &["-c", &phone]));
+        lab.sees("from the phone");
+        assert_eq!(owners(&lab), was, "the phone took it");
+        phone.join().unwrap()
+    });
+    let said = String::from_utf8_lossy(&out.stdout);
+    let read = said.lines().find(|l| l.contains(r#""id":2"#)).unwrap_or_default();
+    assert!(read.contains("All done here."), "{said}{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(lab.thread().matches("from the phone").count(), 1);
+    // the terminal goes on with it
+    assert_eq!((owners(&lab), lab.agents(), lab.hosts()), (was, agents, vec![host]));
+    lab.keys(&["and from here"]);
+    lab.sees("and from here");
+}
+
+/// The other way round: a terminal opens a thread that a phone has open, at once, and the phone goes on.
+#[test]
+fn a_terminal_opens_a_thread_that_a_phone_has_open() {
     let lab = Lab::new();
     lab.open("claude --here --say 'fix it'");
     lab.sees("All done here.");
+    lab.settles("");
+    lab.keys(&["/quit", "Enter"]);
+    until("no mallee", || lab.hosts().is_empty().then_some(()));
+    lab.close();
+    let agents = lab.agents();
     let was = owners(&lab);
-    assert!(!was.trim().is_empty());
     let open = r#"{"id":1,"method":"open","params":{"id":"a1b2c3d4-0000-4000-8000-000000000001"}}"#;
-    let out = lab.run("/bin/sh", &["-c", &format!("echo '{open}' | {} serve --new --agent claude", env!("CARGO_BIN_EXE_mallee"))]);
-    let said = String::from_utf8_lossy(&out.stdout);
-    assert!(said.contains(r#""id":1"#), "{said}{}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(owners(&lab), was, "{said}");
+    let say = r#"{"id":2,"method":"say","params":{"text":"from the phone"}}"#;
+    let there = lab.root.join("there");
+    let phone = format!("(echo '{open}'; i=0; while [ ! -e {} ] && [ $i -lt 250 ]; do i=$((i+1)); sleep .1; done; echo '{say}'; sleep 4) | {} serve --new --agent claude", there.display(), env!("CARGO_BIN_EXE_mallee"));
+    std::thread::scope(|s| {
+        s.spawn(|| lab.run("/bin/sh", &["-c", &phone]));
+        let phones = until("the phone's", || Some(owners(&lab)).filter(|o| *o != was && !o.trim().is_empty()));
+        lab.open(TAKE_UP);
+        lab.sees("All done here.");
+        until("the terminal's", || (owners(&lab) != phones).then_some(()));
+        std::fs::write(&there, "").unwrap();
+        lab.sees("from the phone");
+    });
+    assert_eq!(lab.agents(), agents);
 }
 
 /// In a host with no word of who opened it no mallee can end: the agent ready for a first message stays as it is.

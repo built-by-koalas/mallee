@@ -122,9 +122,23 @@ pub fn followed_elsewhere(pid: &str) -> bool {
     !pid.is_empty() && pid != std::process::id().to_string() && std::process::Command::new("kill").args(["-0", pid]).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
-/// Another mallee, still running, follows the agent in this pane.
+/// Another mallee, still running, has the agent in this pane.
 pub fn held_elsewhere(pane: &str) -> bool {
-    followed_elsewhere(&tagged(pane, "follower"))
+    has(pane, &tagged(pane, "follower"))
+}
+
+/// `mallee serve`, a phone's: it follows agents beside the terminals here, and none of them asks it to let go.
+static BESIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// On an agent's pane: the follower that is such a one.
+const PHONE: &str = "phone";
+
+pub(crate) fn go_beside() { BESIDE.store(true, std::sync::atomic::Ordering::Relaxed); }
+
+pub(crate) fn beside() -> bool { BESIDE.load(std::sync::atomic::Ordering::Relaxed) }
+
+/// Whether this follower keeps the agent from this mallee: a phone's keeps it from another phone alone.
+fn has(pane: &str, owner: &str) -> bool {
+    followed_elsewhere(owner) && (beside() || tagged(pane, PHONE) != owner)
 }
 
 /// On an agent's pane: that a mallee would have it from the one that follows it, or that one's no.
@@ -137,7 +151,7 @@ pub fn ask_free(pane: &str) -> Result<(), String> {
     // (tmux takes no name for the pane it is asked from: another agent's, and its mallee would let go of that one)
     if pane.is_empty() { return Ok(()); }
     let owner = tagged(pane, "follower");
-    if !followed_elsewhere(&owner) { return Ok(()); }
+    if !has(pane, &owner) { return Ok(()); }
     if under() != Mux::Tmux { return Err("This agent already has a chat open.".into()); }
     tag(pane, WANTED, PLEASE);
     let asked = std::time::Instant::now();
@@ -222,7 +236,7 @@ fn claim_locked(pane: &str, project: Option<&std::path::Path>, require_free: boo
     let _lock = follower_lock().map_err(|e| format!("Claim agent: {e}"))?;
     let owner = tagged(pane, "follower");
     let me = std::process::id().to_string();
-    if followed_elsewhere(&owner) || (require_free && owner == me) { return Ok(false); }
+    if has(pane, &owner) || (require_free && owner == me) { return Ok(false); }
     if let Some(dir) = project {
         let old = tagged(pane, "koala_project");
         if !old.is_empty() && std::path::Path::new(&old) != dir { return Ok(false); }
@@ -231,6 +245,7 @@ fn claim_locked(pane: &str, project: Option<&std::path::Path>, require_free: boo
             if std::path::Path::new(&tagged(pane, "koala_project")) != dir { return Err("Could not identify the agent's project.".into()); }
         }
     }
+    if beside() { tag(pane, PHONE, &me); }
     tag(pane, "follower", &me);
     if tagged(pane, "follower") != me { return Err("Could not claim the agent's pane.".into()); }
     Ok(true)
