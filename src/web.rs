@@ -13,7 +13,7 @@ use std::net::{Shutdown, TcpStream};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::{Arc, Mutex, OnceLock, RwLock, atomic::{AtomicBool, AtomicU64, Ordering::{Relaxed, SeqCst}}, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, TryLockError, atomic::{AtomicBool, AtomicU64, Ordering::{Relaxed, SeqCst}}, mpsc};
 use std::time::{Duration, Instant};
 
 mod folders;
@@ -423,10 +423,14 @@ impl Server {
     }
 
     /// Takes nothing more, lets what is on its way be done, then has each window's child end, and the window told.
-    fn stop(&self) {
+    fn stop(&self) { self.stop_within(START + Duration::from_secs(5)); }
+
+    /// `acts`: how long what is on its way has at most, for a child that hangs never takes what it is told.
+    fn stop_within(&self, acts: Duration) {
         self.stopping.store(true, SeqCst);
         // what began before that has this; what comes after sees that it is too late
-        drop(self.acts.write());
+        let late = Instant::now() + acts;
+        while matches!(self.acts.try_write(), Err(TryLockError::WouldBlock)) && Instant::now() < late { std::thread::sleep(Duration::from_millis(50)); }
         for stream in self.streams.lock().unwrap().values() { stream.close(); }
         let late = Instant::now() + Duration::from_secs(35);
         while self.windows.try_write().is_err() && Instant::now() < late { std::thread::sleep(Duration::from_millis(50)); }
@@ -1023,17 +1027,17 @@ mod tests {
             let window = Arc::new(Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(),
                 asks: Mutex::default(), agents: Mutex::default(), tab: "one".into(), away: Mutex::default(), out: OnceLock::new() });
             server.streams.lock().unwrap().insert("one".into(), window.clone());
-            // it is being told something, and doesn't take it
-            let told = window.stdin.lock().unwrap();
+            // it is being told something a page asked, and doesn't take it
+            let (act, told) = (server.acts.read().unwrap(), window.stdin.lock().unwrap());
             let (done, comes) = mpsc::channel();
             let in_time = std::thread::scope(|s| {
                 let server = &server;
                 s.spawn(move || {
-                    if stops { server.stop(); } else { server.room(&mut server.streams.lock().unwrap(), "one", true); }
+                    if stops { server.stop_within(Duration::from_millis(200)); } else { server.room(&mut server.streams.lock().unwrap(), "one", true); }
                     let _ = done.send(());
                 });
                 let in_time = comes.recv_timeout(Duration::from_secs(5)).is_ok();
-                drop(told);
+                drop((told, act));
                 in_time
             });
             assert!(in_time, "stops: {stops}");
