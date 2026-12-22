@@ -4245,7 +4245,7 @@ impl Session {
             p.id.clone()
         } else if let Some(t) = joined { t } else { match &open.agent {
             Some(a) => {
-                let mine: Vec<&mux::Pane> = here.iter().filter(|p| p.agent == *a && p.parent.is_empty() && !p.followed_elsewhere() && mux::alive(&p.id)).collect();
+                let mine: Vec<&mux::Pane> = here.iter().filter(|p| p.agent == *a && p.parent.is_empty() && !mux::held_elsewhere(&p.id) && mux::alive(&p.id)).collect();
                 let free = mine.iter().filter(|p| !p.watched).max_by_key(|p| p.window).map(|p| p.id.clone());
                 if free.is_none() && !mine.is_empty() {
                     said = format!("{a} is open in window {} and someone is on it", mine[0].window);
@@ -4256,7 +4256,7 @@ impl Session {
             // none named: an agent left running here that no other mallee follows is joined (the one last
             // chosen first, else the newest), its subs with it; with none, mallee opens on its home
             None => {
-                let free: Vec<&mux::Pane> = here.iter().filter(|p| !p.agent.is_empty() && p.parent.is_empty() && !p.watched && !p.followed_elsewhere() && mux::alive(&p.id)).collect();
+                let free: Vec<&mux::Pane> = here.iter().filter(|p| !p.agent.is_empty() && p.parent.is_empty() && !p.watched && !mux::held_elsewhere(&p.id) && mux::alive(&p.id)).collect();
                 let pick = free.iter().filter(|p| p.agent == agent).max_by_key(|p| p.window).or_else(|| free.iter().max_by_key(|p| p.window));
                 match pick {
                     Some(p) => {
@@ -4281,7 +4281,7 @@ impl Session {
             thread::spawn(move || {
                 for _ in 0..20 {
                     thread::sleep(Duration::from_secs(1));
-                    let free: Vec<mux::Pane> = mux::panes(&root).into_iter().filter(|p| !there.contains(&p.id) && !p.watched && p.parent.is_empty() && !p.followed_elsewhere()).collect();
+                    let free: Vec<mux::Pane> = mux::panes(&root).into_iter().filter(|p| !there.contains(&p.id) && !p.watched && p.parent.is_empty() && !mux::held_elsewhere(&p.id)).collect();
                     let pick = free.iter().find(|p| p.agent == agent).or(match free.as_slice() {
                         [only] => Some(only),
                         _ => None,

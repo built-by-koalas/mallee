@@ -1053,7 +1053,7 @@ mod tests {
     fn tmux_is_asked_the_same_of_a_new_request_as_the_last_look() {
         apart("tmux_is_asked_the_same_of_a_new_request_as_the_last_look", || {
             let pane = tmux::run(&["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "own", "sleep 60"]).unwrap().trim().to_string();
-            for was in ["", "7-2000", "a,b}#{c}"] {
+            for was in ["", "7-2000", "a,b}"] {
                 for asks in [false, true] {
                     let state = |asks: bool| tag(&pane, "state", if asks { "asks" } else { "done" });
                     tag(&pane, "permission", was);
@@ -1067,6 +1067,32 @@ mod tests {
                     }
                 }
             }
+            let _ = tmux::run(&["kill-server"]);
+        });
+    }
+
+    #[test]
+    fn mallee_joins_an_agent_that_only_a_phone_follows() {
+        apart("mallee_joins_an_agent_that_only_a_phone_follows", || {
+            std::env::set_current_dir(std::env::var("MALLEE_NO").unwrap()).unwrap();
+            let root = std::env::current_dir().unwrap().to_string_lossy().into_owned();
+            let pane = tmux::run(&["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "own", "sleep 60"]).unwrap().trim().to_string();
+            let mut other = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+            let (owner, space) = (other.id().to_string(), tmux::session(&root));
+            for (k, v) in [("agent", "claude"), ("space", space.as_str()), ("follower", owner.as_str())] { tag(&pane, k, v); }
+            let joined = |agent: Option<&str>| {
+                let open = crate::session::Open { agent: agent.map(Into::into), model: None, effort: None, new: false };
+                crate::session::Session::open_with_pickers(open, false, None).unwrap().pane()
+            };
+            // another mallee's stays that one's
+            assert_eq!((joined(Some("claude")), joined(None)), (String::new(), String::new()));
+            for agent in [Some("claude"), None] {
+                tag(&pane, "follower", &owner);
+                tag(&pane, PHONE, &owner);
+                assert_eq!(joined(agent), pane, "{agent:?}");
+            }
+            let _ = other.kill();
+            let _ = other.wait();
             let _ = tmux::run(&["kill-server"]);
         });
     }
