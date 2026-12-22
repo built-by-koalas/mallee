@@ -11,8 +11,8 @@ use attach::{Attach, Attaching};
 use delivery::{Action, Live, Open};
 use gpui::{Context, Div, EventEmitter, FocusHandle, FollowMode, FontWeight, Role, Task, Window, div, prelude::*, px};
 use input::Input;
-use mallee::{drafts::Unsent, mux::Pane, sub::State, types::ConversationHead};
-use sight::{Sight, visible};
+use mallee::{asks::visible, drafts::Unsent, mux::Pane, sub::State, types::ConversationHead};
+use sight::Sight;
 use stage::Stage;
 use std::{
     sync::Arc,

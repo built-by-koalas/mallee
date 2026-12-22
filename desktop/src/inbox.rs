@@ -4,7 +4,7 @@
 use crate::{
     Shell, Theme,
     catalog::{State, Thread, ThreadKey},
-    compose::{sight::visible, stage::Stage},
+    compose::stage::Stage,
     icons::{agent_icon, state_glyph},
     machines::{Away, Unread},
 };
@@ -13,7 +13,7 @@ use gpui::{
     div, prelude::*, px,
 };
 use mallee::{
-    asks::Reply,
+    asks::{Reply, visible},
     mux::Pane,
     sub::{self, Question},
 };

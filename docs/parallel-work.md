@@ -40,4 +40,10 @@ mallee sub start codex --worktree results-page "add src/results.js that renders 
 mallee sub wait results-page
 ```
 
+When a sub asks something, `wait` and `mallee sub read` print the question with its id. Answer that question and no other:
+
+```sh
+mallee sub answer results-page --ask <id> 1
+```
+
 `--worktree` gives the sub its own branch, so its edits stay out of yours. **Ctrl+S** shows an agent's subs and **Ctrl+←** **Ctrl+→** moves between them. See [Commands](commands.md#subagents).
