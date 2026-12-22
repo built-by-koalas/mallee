@@ -325,7 +325,9 @@ pub(super) fn review_page(rows: &[(Option<usize>, Line<'static>)], at: usize, pa
 }
 
 fn park_review(parked: &mut Option<review::Review>, current: Option<review::Review>) {
-    if let Some(r) = current && (!r.browse || parked.is_none()) {
+    // (a comment half written is in no file yet: it never gives way to a review without one)
+    let written = parked.as_ref().is_some_and(|p| p.writing.is_some());
+    if let Some(r) = current && (r.writing.is_some() || !written && (!r.browse || parked.is_none())) {
         *parked = Some(r);
     }
 }
@@ -361,22 +363,9 @@ impl App {
     pub(super) fn toggle_right(&mut self) {
         if self.right.is_some() { return self.close_right(); }
         let of_page = self.page.as_ref().and_then(|(_, p)| p.checkout(self));
-        let root = if let Some(root) = of_page {
-            root
-        } else if let Some(sub) = self.current_sub() {
-            if let Some(host) = sub.place.strip_prefix('@') {
-                self.session.note = format!("Open {} on {host} to browse its checkout", sub.name);
-                return;
-            }
-            let path = mux::tagged(&sub.pane, "worktree");
-            let path = if path.is_empty() { mux::cwd(&sub.pane) } else { path };
-            if path.is_empty() {
-                self.session.note = format!("Could not find {}’s checkout", sub.name);
-                return;
-            }
-            PathBuf::from(path)
-        } else {
-            self.checkout().to_path_buf()
+        let root = match of_page.map_or_else(|| self.thread_folder(), Ok) {
+            Ok(root) => root,
+            Err(why) => return self.session.note = why,
         };
         self.left_at = None;
         self.on_agent = false;
@@ -389,6 +378,24 @@ impl App {
         // A review in a document tab stays there: its sidebar section would be empty.
         let section = if self.split_review() { Section::Review } else { Section::Changes };
         self.right = Some(Sidebar::new(root, section));
+    }
+
+    /// The checkout of the thread in hand, a sub's where that is shown; or why it can't be browsed from here.
+    fn thread_folder(&self) -> Result<PathBuf, String> {
+        let Some(sub) = self.current_sub() else { return Ok(self.checkout().to_path_buf()) };
+        if let Some(host) = sub.place.strip_prefix('@') {
+            return Err(format!("Open {} on {host} to browse its checkout", sub.name));
+        }
+        let path = mux::tagged(&sub.pane, "worktree");
+        let path = if path.is_empty() { mux::cwd(&sub.pane) } else { path };
+        if path.is_empty() { return Err(format!("Could not find {}’s checkout", sub.name)); }
+        Ok(PathBuf::from(path))
+    }
+
+    /// A page has gone: what stood beside it goes too, unless it is the thread's own folder. A review of another
+    /// one beside the thread would send its findings to the thread's agent.
+    pub(super) fn close_right_of_page(&mut self) {
+        if self.right.as_ref().is_some_and(|p| self.thread_folder().ok().as_ref() != Some(&p.root)) { self.close_right(); }
     }
 
     /// ◨ clicked: opened beside the thread, or beside a shell, what you type next still goes where it went.
@@ -985,6 +992,8 @@ mod tests {
         let browser = review::Review::picture(PathBuf::from("."), "a.png", "a picture");
         park_review(&mut parked, Some(browser));
         assert_eq!(parked.as_ref().map(|r| (r.browse, r.writing.as_deref())), Some((false, Some("keep this draft"))));
+        park_review(&mut parked, Some(review::Review::kept(PathBuf::from("."), "another")));
+        assert_eq!(parked.as_ref().and_then(|r| r.writing.as_deref()), Some("keep this draft"), "nor for a review with nothing written");
     }
 
     #[test]

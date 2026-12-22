@@ -360,7 +360,8 @@ impl App {
         // what an agent showed has no tab: beside the thread, as it opens there
         if gone { return row.active = 0; }
         // the keys to the agent (⌃H, backspace, ⌃⌥H, fix, attach): the thread, never half of one
-        if self.on_agent { return self.select_tab(0); }
+        // (asked every turn: with a comment half written it stays, and need not say why)
+        if self.on_agent { return if !self.writing_review() { self.select_tab(0) }; }
         self.review_slide = None;
         if let Some(tab) = showing { row.retarget(tab); }
     }
@@ -404,8 +405,15 @@ impl App {
         self.review.as_ref().is_some_and(|r| r.writing.is_some())
     }
 
+    /// Whether a comment half written in a review keeps things as they are; the note says so.
+    pub(super) fn mid_comment(&mut self) -> bool {
+        let writing = self.writing_review();
+        if writing { self.session.note = "Finish or cancel your comment in the review first".into(); }
+        writing
+    }
+
     pub(super) fn show_tab(&mut self, tab: Tab) {
-        if self.writing_review() || !self.leave_page() { return; }
+        if self.mid_comment() || !self.leave_page() { return; }
         let tab = match tab {
             Tab::File(path) => Tab::File(mallee::tab::normalize(Path::new(&path)).to_string_lossy().into_owned()),
             tab => tab,
@@ -416,7 +424,7 @@ impl App {
 
     pub(super) fn select_tab(&mut self, i: usize) {
         let Some(tab) = self.tabs.strip.open.get(i).cloned() else { return };
-        if self.writing_review() || !self.leave_page() { return; }
+        if self.mid_comment() || !self.leave_page() { return; }
         self.left_at = None;
         self.tabs.hover = None;
         self.put_away_review();
@@ -444,7 +452,7 @@ impl App {
 
     pub(super) fn close_tab(&mut self, i: usize) {
         let active = self.tabs.strip.active;
-        if i == 0 || i == active && (self.writing_review() || !self.leave_page()) { return; }
+        if i == 0 || i == active && (self.mid_comment() || !self.leave_page()) { return; }
         if let Some(&Tab::Terminal(n)) = self.tabs.strip.open.get(i) { self.close_shell(n); }
         // the closed tab's review put away as a tab's, before the one left of it is shown
         if i == active { self.put_away_review(); }
@@ -454,7 +462,7 @@ impl App {
     }
 
     pub(super) fn document_key(&mut self, c: char) {
-        if self.overlay != Overlay::None || self.dash || self.writing_review() || !self.leave_page() { return; }
+        if self.overlay != Overlay::None || self.dash || self.mid_comment() || !self.leave_page() { return; }
         self.sync_review_tab();
         match c {
             'X' => self.close_tab(self.tabs.strip.active),
@@ -512,7 +520,7 @@ impl App {
     }
 
     pub(super) fn open_tab_list(&mut self) {
-        if self.overlay != Overlay::None || self.dash || self.writing_review() || self.only_thread() { return; }
+        if self.overlay != Overlay::None || self.dash || self.only_thread() || self.mid_comment() { return; }
         self.tabs.list = Some(self.tabs.strip.active);
     }
 
@@ -827,7 +835,8 @@ impl App {
     }
 
     pub(super) fn open_choice(&mut self, row: crate::Go, mods: KeyModifiers) {
-        if self.tabs.strip.active != 0 || self.review.is_some() { self.select_tab(0); }
+        // (over a page `go` does so, for what is not beside it)
+        if self.page.is_none() && (self.tabs.strip.active != 0 || self.review.is_some()) { self.select_tab(0); }
         if let crate::Go::File(path) = &row && mods == KeyModifiers::ALT {
             self.close_filter();
             self.terminal(Some(&format!("nvim {}", crate::tmux::quote(path))));

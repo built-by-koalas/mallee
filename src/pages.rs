@@ -111,10 +111,7 @@ impl App {
     /// What is beside the thread goes before a page takes its place. false, with a note, while a comment is written there
     /// or in a tab: nobody would see it under the page.
     fn clear_for_page(&mut self) -> bool {
-        if self.writing_review() {
-            self.session.note = "Finish or cancel your comment in the review first".into();
-            return false;
-        }
+        if self.mid_comment() { return false; }
         // (the right sidebar showed the thread's checkout, or another page's)
         self.close_right();
         // a review of ⌃R has no sidebar to close with: it would be drawn beside the page, and take its clicks
@@ -126,7 +123,7 @@ impl App {
     pub(super) fn leave_page(&mut self) -> bool {
         let Some((kind, mut page)) = self.page.take() else { return true };
         let goes = page.leave(self);
-        if !goes { self.page = Some((kind, page)); } else if page.checkout(self).is_some() { self.close_right(); }
+        if !goes { self.page = Some((kind, page)); } else { self.close_right_of_page(); }
         self.session.dirty = true;
         goes
     }
@@ -243,7 +240,7 @@ mod tests {
 
     /// A page with a field, which keeps its words unless told it can't.
     #[derive(Default)]
-    struct Field { words: String, stuck: bool, done: bool, said: std::rc::Rc<std::cell::RefCell<Vec<String>>> }
+    struct Field { folder: Option<PathBuf>, words: String, stuck: bool, done: bool, said: std::rc::Rc<std::cell::RefCell<Vec<String>>> }
 
     impl Page for Field {
         fn draw(&mut self, app: &App, frame: &mut Frame, area: Rect) {
@@ -261,6 +258,7 @@ mod tests {
         }
         fn click(&mut self, _app: &mut App, n: u32) -> Did { self.said.borrow_mut().push(format!("click {n}")); Did::Kept }
         fn paste(&mut self, _app: &mut App, text: &str) { self.words.push_str(text); }
+        fn checkout(&self, _app: &App) -> Option<PathBuf> { self.folder.clone().filter(|f| f.is_dir()) }
         fn unsaved(&self) -> bool { !self.words.is_empty() }
         fn tick(&mut self, _app: &mut App) -> (bool, Did) { (false, if self.done { Did::Closed } else { Did::Kept }) }
         fn leave(&mut self, app: &mut App) -> bool {
@@ -453,6 +451,78 @@ mod tests {
             app.tabs.strip.active = 0;
             app.put_away_review();
             assert_eq!(app.parked.as_ref().unwrap().writing.as_deref(), Some("why this?"), "nor is it written over");
+        });
+    }
+
+    #[test]
+    fn a_review_of_a_folder_that_went_does_not_stay_beside_the_thread() {
+        crate::plan_comments::alone("pages::tests::a_review_of_a_folder_that_went_does_not_stay_beside_the_thread", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            let run = tempfile::tempdir().unwrap();
+            app.page = Some((Kind::Designs, Box::new(Field { folder: Some(run.path().into()), ..Default::default() })));
+            app.toggle_right();
+            crate::plan_comments::click(&mut app, Hit::RightSection(crate::right::Section::Review));
+            assert_eq!(app.review.as_ref().map(|r| r.root.as_path()), Some(run.path()));
+            run.close().unwrap();
+            assert!(app.leave_page() && app.right.is_none() && app.review.is_none(), "its findings would go to the thread's agent");
+            // the thread's own folder stays beside it
+            app.page = Some((Kind::Designs, Box::<Field>::default()));
+            app.toggle_right();
+            assert!(app.leave_page() && app.right.is_some());
+        });
+    }
+
+    #[test]
+    fn a_half_written_comment_behind_a_page_says_why_nothing_opens() {
+        crate::plan_comments::alone("pages::tests::a_half_written_comment_behind_a_page_says_why_nothing_opens", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            app.tabs.strip.open.push(Tab::File("Cargo.toml".into()));
+            app.tabs.strip.active = 1;
+            app.review = Some(crate::review::Review::files(std::env::current_dir().unwrap()));
+            app.review.as_mut().unwrap().writing = Some("why this?".into());
+            app.page = Some((Kind::Designs, Box::<Field>::default()));
+            for what in [|app: &mut App| app.open_palette(), |app: &mut App| app.select_tab(0), |app: &mut App| app.show_tab(Tab::Thread)] {
+                app.session.note.clear();
+                what(&mut app);
+                assert!(app.page.is_some() && app.overlay == crate::Overlay::None);
+                assert_eq!(app.session.note, "Finish or cancel your comment in the review first");
+            }
+            // the screen's own loop asks each turn, and says nothing of it
+            app.page = None;
+            app.on_agent = true;
+            app.session.note.clear();
+            app.sync_review_tab();
+            assert!(app.session.note.is_empty());
+        });
+    }
+
+    #[test]
+    fn a_command_beside_a_page_leaves_it_with_a_file_tab_behind() {
+        crate::plan_comments::alone("pages::tests::a_command_beside_a_page_leaves_it_with_a_file_tab_behind", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            app.tabs.strip.open.push(Tab::File("Cargo.toml".into()));
+            app.tabs.strip.active = 1;
+            app.page = Some((Kind::Designs, Box::<Field>::default()));
+            app.open_palette();
+            app.open_choice(crate::Go::Do("Keyboard shortcuts", ""), KeyModifiers::NONE);
+            assert!(app.page.is_some() && app.tabs.strip.active == 1);
+            app.help = None;
+            app.open_palette();
+            app.open_choice(crate::Go::Do("Show or fold tool calls", ""), KeyModifiers::NONE);
+            assert!(app.page.is_none() && app.tabs.strip.active == 0, "what is done to the thread shows it");
+        });
+    }
+
+    #[test]
+    fn words_put_in_the_conversations_list_are_searched_for() {
+        crate::plan_comments::alone("pages::tests::words_put_in_the_conversations_list_are_searched_for", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            app.open_filter(crate::Overlay::Timeline);
+            app.pick = 3;
+            app.session.said_in.insert("an older search".into(), Default::default());
+            app.input.insert("beans");
+            app.filter_changed();
+            assert!(app.pick == 0 && app.session.said_in.is_empty(), "searched anew");
         });
     }
 

@@ -2113,6 +2113,9 @@ impl App {
     fn filter_changed(&mut self) {
         if self.overlay == Overlay::Ribbon {
             self.ribbon.1 = 0;
+        } else if self.overlay == Overlay::Timeline {
+            self.pick = 0;
+            self.search_turns();
         } else {
             self.pick = 0;
             if self.popup_choices.is_empty() {
@@ -5085,7 +5088,7 @@ impl App {
     }
 
     fn open_palette(&mut self) {
-        if self.overlay != Overlay::None || self.dash || self.writing_review() { return; }
+        if self.overlay != Overlay::None || self.dash || self.mid_comment() { return; }
         self.tabs.read_designs(&self.session.common);
         self.left_at = None;
         self.draft_choices.clear();
@@ -5164,7 +5167,10 @@ impl App {
         // (these are beside a page or over it; anything else is of the thread, or takes its place)
         let beside = matches!(row, Go::Do("Toggle sidebar" | "Focus sidebar" | "Focus worktree / show all" | "Show one worktree" | "Jobs and servers"
             | "Keyboard shortcuts" | "Right sidebar · Files, Changes, Review, Notes", _));
+        let tab = self.page.is_some() && self.tabs.strip.active != 0;
         if !beside && !self.leave_page() { return; }
+        // the thread itself, not a tab that was behind the page
+        if !beside && tab { self.select_tab(0); }
         match row {
             Go::Worktree(_, path) => {
                 let Some(_) = self.world.as_ref().and_then(|m| m.here(&path)) else {
@@ -5530,13 +5536,11 @@ impl App {
             (Overlay::Memory, KeyCode::Char(c)) if !key.modifiers.contains(KeyModifiers::CONTROL) => self.input.insert(&c.to_string()),
             (Overlay::Timeline, KeyCode::Backspace) => {
                 self.input.back();
-                self.pick = 0;
-                self.search_turns();
+                self.filter_changed();
             }
             (Overlay::Timeline, KeyCode::Char(c)) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.input.insert(&c.to_string());
-                self.pick = 0;
-                self.search_turns();
+                self.filter_changed();
             }
             // ←→ its family's efforts; tab, or ←→ on a family of one, the agents
             // searching: ↑↓ through what was found across the agents; no tabs or efforts until it is let go
@@ -7895,7 +7899,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                         app.layout_input(Hit::LayoutKey(KeyCode::Char('/')));
                     }
                 }
-                Term::Paste(text) if matches!(app.overlay, Overlay::Ribbon | Overlay::Palette) => {
+                Term::Paste(text) if matches!(app.overlay, Overlay::Ribbon | Overlay::Palette | Overlay::Timeline) => {
                     app.input.insert(text.lines().next().unwrap_or_default());
                     app.filter_changed();
                 }
@@ -7906,11 +7910,8 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                         app.input.insert(text.lines().next().unwrap_or_default());
                     }
                 }
-                // over a page nothing is pasted behind it: it is the page's, or a list's search
-                Term::Paste(text) if app.page.is_some() => {
-                    if app.overlay == Overlay::None { app.page_paste(&text); }
-                    else if app.picker_draft.is_some() { app.input.insert(text.lines().next().unwrap_or_default()); app.pick = 0; }
-                }
+                // over a page nothing is pasted behind it
+                Term::Paste(text) if app.page.is_some() => if app.overlay == Overlay::None { app.page_paste(&text); },
                 Term::Paste(text) if app.paste_right(&text) => {}
                 Term::Paste(_) if app.dash && !app.dash_card && app.overlay == Overlay::None => {
                     app.session.note = "Open a conversation before pasting".into();
