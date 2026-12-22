@@ -531,6 +531,86 @@ mod tests {
         });
     }
 
+    /// agy draws its box again and again, on a tmux that counts that, and nobody knows which call it is about.
+    #[test]
+    fn a_choice_for_an_agy_that_draws_on_stands_and_answers_one_question() {
+        use std::{os::unix::fs::PermissionsExt, process::Command, time::Duration};
+        let Some(dir) = std::env::var_os("MALLEE_TEST_COUNTED").map(std::path::PathBuf::from) else {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().canonicalize().unwrap();
+            let real = Command::new("sh").args(["-c", "command -v tmux"]).output().unwrap().stdout;
+            // a number that grows with each look in place of the counter, and no client kept, which would ask past this
+            std::fs::write(dir.join("tmux"), format!("#!/bin/sh\nfor a do\n  shift\n  [ \"$a\" = -C ] && exit 1\n  b=${{a%'#{{pane_output_generation}}'}}\n  [ \"$b\" = \"$a\" ] || {{ echo >> '{0}/looks'; b=$b$(($(wc -l < '{0}/looks'))); }}\n  set -- \"$@\" \"$b\"\ndone\nexec '{1}' \"$@\"\n",
+                dir.display(), String::from_utf8(real).unwrap().trim())).unwrap();
+            std::fs::set_permissions(dir.join("tmux"), std::fs::Permissions::from_mode(0o700)).unwrap();
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+                .env("MALLEE_TEST_COUNTED", &dir).env("HOME", &dir).env("XDG_CONFIG_HOME", dir.join("config")).env("XDG_DATA_HOME", dir.join("data"))
+                .env("MALLEE_MUX_TMUX_SOCKET", dir.join("mux")).env("PATH", format!("{}:{}", dir.display(), std::env::var("PATH").unwrap()))
+                .env_remove("TMUX").env_remove("TMUX_PANE").env_remove("MALLEE_MUX").current_dir(&dir).output().unwrap();
+            let _ = Command::new("tmux").arg("-S").arg(dir.join("mux")).arg("kill-server").output();
+            assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            return;
+        };
+        // each key it is sent is written down, and the same box stands there again at once
+        std::fs::write(dir.join("agy.py"), r#"import os, select, tty
+rows = ["Command", "─" * 118, "", "Requesting permission for:", "   rm -rf build", "", "Run this command?", "> 1. Yes, run command",
+        "  2. Yes, and always allow in this conversation for commands that start with 'rm'", "  3. Yes, and always allow for commands that start with 'rm' (Persist to settings.json)",
+        "  4. No, cancel", "", "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command", "esc to cancel"]
+tty.setraw(0)
+while True:
+    os.write(1, ("\033[2J\033[H" + "\r\n".join(rows)).encode())
+    if select.select([0], [], [], .5)[0]:
+        with open("typed", "ab") as out: out.write(os.read(0, 1))
+"#).unwrap();
+        let id = &mallee::tmux::run(&["new-session", "-d", "-x", "130", "-y", "24", "-P", "-F", "#{pane_id}", "-n", "agy", "-c", dir.to_str().unwrap(), "exec python3 agy.py"]).unwrap().trim().to_string();
+        let (mut app, tx) = crate::plan_comments::app();
+        app.session.tx = tx;
+        for (k, v) in [("agent", "agy"), ("parent", app.session.pane().as_str()), ("name", "docs")] { mux::tag(id, k, v); }
+        let typed = || std::fs::read_to_string(dir.join("typed")).unwrap_or_default();
+        // what it asks now, read as its watcher does, and its card: the rows and what they do
+        let read = |app: &mut App| {
+            let pane = mux::all_panes().into_iter().find(|p| p.id == *id).unwrap();
+            let question = (0..50).find_map(|_| sub::observe(&pane).1.or_else(|| { std::thread::sleep(Duration::from_millis(100)); None }));
+            assert!(question.is_some(), "{}", mux::capture(id));
+            app.sidebar.panes = vec![pane.clone()];
+            app.session.tabs = vec![sub::Tab { pane: id.clone(), agent: "agy".into(), name: "docs".into(), state: "asks", question, ..Default::default() }];
+            let mut s = Sub::running(&pane, None);
+            s.live = Some((pane, app.session.tabs.first().cloned()));
+            let (mut out, mut keys) = (Vec::new(), Vec::new());
+            asks(app, &s, "", 100, &mut Page { out: &mut out, keys: &mut keys });
+            (out.iter().map(text).collect::<Vec<_>>().join("\n"), keys)
+        };
+        let send = |app: &mut App, key: &str| {
+            app.open_row(key);
+            for _ in 0..200 {
+                if app.sending_choice.is_empty() { return app.session.note.clone(); }
+                std::thread::sleep(Duration::from_millis(50));
+                app.drain();
+            }
+            panic!("no word of the answer");
+        };
+
+        let (rows, keys) = read(&mut app);
+        app.open_row(keys.iter().find(|k| k.starts_with("pick|") && k.ends_with("|4")).unwrap_or_else(|| panic!("no choice to take in\n{rows}")));
+        let mut key = String::new();
+        for _ in 0..4 {
+            std::thread::sleep(Duration::from_millis(600));
+            let (rows, keys) = read(&mut app);
+            key = keys.into_iter().find(|k| k.starts_with("send|") && k.ends_with("|4")).unwrap_or_else(|| panic!("the choice fell back in\n{rows}"));
+        }
+        let said = send(&mut app, &key);
+        assert_eq!(typed(), "4", "{said}");
+        // Send again on the card as it was drawn, before the next question is read, and after
+        let said = send(&mut app, &key);
+        assert_eq!(typed(), "4", "the next question was answered: {said}");
+        assert!(said.contains("question changed"), "{said}");
+        let (rows, keys) = read(&mut app);
+        assert!(rows.contains(CHANGED) && !keys.iter().any(|k| k.starts_with("send|")), "{rows} {keys:?}");
+        assert_eq!(send(&mut app, &key), CHANGED);
+        assert_eq!(typed(), "4");
+    }
+
     #[test]
     fn a_subs_long_question_is_cut_over_its_choices_and_a_yes_waits_for_all_of_it() {
         crate::plan_comments::alone("subs::tests::a_subs_long_question_is_cut_over_its_choices_and_a_yes_waits_for_all_of_it", || {

@@ -937,10 +937,13 @@ fn words_typed_at_an_approval_never_answer_it() {
             app.key(KeyCode::Enter.into());
             assert!(!app.question.sending && app.question.error.is_some());
             assert_eq!(app.input.text, "please add 2 tests");
-            // nor does a click on Send, which stands on the agent's own mark
-            screen(&mut app);
-            click(&mut app, Hit::Submit);
-            assert!(!app.question.sending && app.question.error.is_some());
+            // nor does a click on Send, which stands on the agent's own mark, or enter once a click gave the card the keys
+            for hit in [Hit::Submit, Hit::Submit, Hit::QuestionBody] {
+                screen(&mut app);
+                click(&mut app, hit);
+                app.key(KeyCode::Enter.into());
+                assert!(!app.question.sending && app.question.error.is_some());
+            }
             // an arrow gives the card the keys back: a number answers again
             app.key(KeyCode::Down.into());
             app.key(KeyCode::Char('1').into());
