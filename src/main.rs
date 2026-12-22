@@ -3401,7 +3401,8 @@ impl App {
                 KeyCode::Up => self.question.pick = Some(0),
                 KeyCode::Down if no.is_some() => self.question.pick = Some(1),
                 KeyCode::PageUp | KeyCode::PageDown => self.question.turn_page(action == Some(KeyCode::PageUp)),
-                KeyCode::Enter => self.submit_question(),
+                // (never into that terminal: held a moment too long, or pressed twice, it is a yes there)
+                KeyCode::Enter if no.is_some() && self.question.pick == Some(1) => self.submit_question(),
                 KeyCode::Esc => self.question.error = self.session.target().close_menu(a).err(),
                 _ if let KeyCode::Char(c) = key && !c.is_whitespace() && !c.is_ascii_digit() => self.words_beside(&c.to_string()),
                 // no number: one meant for the agent's own list would be another answer here
@@ -4689,7 +4690,7 @@ impl App {
         if let Some((pane, asked)) = next {
             self.scroll = self.card_scroll(&pane);
             self.to_card(&pane, asked);
-        }
+        } else { self.scroll = 0; }
         self.session.dirty = true;
         any
     }
@@ -4698,7 +4699,8 @@ impl App {
     fn card_scroll(&self, pane: &str) -> usize {
         let start = format!("pick|{pane}|");
         let Some(card) = self.folds.iter().find(|(_, k)| k.starts_with(&start)).and_then(|(row, _)| subs::card_at(&self.shown, *row)) else { return 0 };
-        if subs::last_card(&self.shown).is_some_and(|last| last == card) { return 0; }
+        // (in Canvas the draft stands under it, and may cover it)
+        if self.inline_rows == 0 && subs::last_card(&self.shown).is_some_and(|last| last == card) { return 0; }
         let rows = |lines: std::ops::Range<usize>| lines.map(|i| self.height(i, self.reading) as usize).sum::<usize>();
         let after = self.inline_rows + rows(card.end..self.shown.len());
         if after + rows(card) <= self.body_rows as usize { 0 } else { after }
@@ -4735,6 +4737,7 @@ impl App {
             // held or pressed again would send the draft there): Esc, a click or a letter gives the keys back
             if action.unwrap_or(key) == KeyCode::Esc {
                 self.sub_card = None;
+                if self.canvas_on() { self.scroll = 0; }
                 self.session.note.clear();
                 return true;
             }
@@ -4774,6 +4777,8 @@ impl App {
             }
             KeyCode::Esc => {
                 self.sub_card = None;
+                // (in Canvas the draft that enter sends now is at the end of the page)
+                if self.canvas_on() { self.scroll = 0; }
                 // ("Enter again sends it" isn't so any more: enter is the message box's)
                 self.session.note.clear();
                 return true;

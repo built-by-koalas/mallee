@@ -1133,15 +1133,56 @@ while True:
             // Tab shows the card it gives the keys to, also where the next one fills the window
             (app.cols, app.reading) = (80, 74);
             app.layout_thread();
-            let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 16)).unwrap();
+            let draw = |app: &mut App, h: u16| {
+                app.layout_thread();
+                let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, h)).unwrap();
+                t.draw(|f| view::draw(app, f)).unwrap();
+                t.backend().buffer().content.iter().map(|c| c.symbol()).collect::<String>()
+            };
+            draw(&mut app, 16);
             for name in ["tests", "docs"] {
-                t.draw(|f| view::draw(&mut app, f)).unwrap();
                 app.key(ratatui::crossterm::event::KeyCode::Tab.into());
-                t.draw(|f| view::draw(&mut app, f)).unwrap();
-                let rows: String = t.backend().buffer().content.iter().map(|c| c.symbol()).collect();
+                let rows = draw(&mut app, 16);
                 assert!(app.sub_card.as_ref().is_some_and(|(on, _)| *on == format!("%{name}")) && rows.contains(&format!("{name} no")) && rows.contains("Nothing picked yet"), "{name} {rows}");
             }
+            let tab = ratatui::crossterm::event::KeyCode::Tab;
+            let key_of = |app: &App, i: usize| app.session.tabs[i].question.as_ref().unwrap().key();
+            // a no goes only if its row was in view
+            let no = (key_of(&app, 0), 2);
+            app.sub_answer.insert("%docs".into(), no);
+            let mut sent = [false; 2];
+            for h in 12..40 {
+                (app.sub_card, app.scroll) = (Some(("%docs".into(), no.0)), 0);
+                let seen = draw(&mut app, h).contains("docs no");
+                let goes = app.drawn_key(&format!("send|%docs|{}|2", no.0)).starts_with("send|");
+                assert_eq!(goes, seen, "{h}");
+                sent[usize::from(goes)] = true;
+            }
+            assert_eq!(sent, [true; 2]);
+            // Canvas: the keys back with the message box, the draft that enter sends is in view again
+            app.layout.mode = crate::tui::Mode::Canvas;
+            app.sub_answer.clear();
+            for keys in [&[tab, tab, tab][..], &[tab, tab, ratatui::crossterm::event::KeyCode::Esc]] {
+                (app.sub_card, app.scroll) = (None, 0);
+                for key in keys { draw(&mut app, 16); app.key((*key).into()); }
+                assert!(app.sub_card.is_none() && app.scroll == 0, "{keys:?} {}", app.scroll);
+            }
+            // a yes chosen, then a draft over all of the page: Tab shows the card, before that nothing goes from it
+            let yes = (key_of(&app, 1), 1);
+            app.sub_answer.insert("%tests".into(), yes);
+            app.sub_card = Some(("%tests".into(), yes.0));
+            draw(&mut app, 40);
+            assert!(!app.sub_sends.borrow().is_empty());
             app.sub_card = None;
+            app.input.set(&"a line\n".repeat(60));
+            draw(&mut app, 16);
+            assert!(app.sub_sends.borrow().is_empty());
+            app.key(tab.into());
+            assert!(draw(&mut app, 16).contains("tests no"));
+            app.input.clear();
+            app.layout.mode = crate::tui::Mode::Chat;
+            app.sub_answer.clear();
+            (app.sub_card, app.scroll) = (None, 0);
             let asked = app.session.tabs[0].question.as_ref().unwrap().key();
             app.sub_answer.insert("%docs".into(), (asked, 1));
             app.sub_card = Some(("%docs".into(), asked));

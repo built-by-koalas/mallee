@@ -887,10 +887,14 @@ fn a_question_only_the_terminal_answers_says_so_at_once() {
             app.input.clear();
             app.question = super::Question { given: true, ..Default::default() };
             screen(&mut app);
-            // enter goes to its terminal, which this one doesn't have, and answers nothing
+            // enter, held or pressed twice, never gets into its terminal, where it is a yes: it says which key does
             app.session.note.clear();
-            types(&mut app, "\n");
-            assert!(!app.question.sending && !app.session.note.is_empty(), "{:?}", app.question.error);
+            types(&mut app, "\n\n");
+            assert!(!app.question.sending && app.session.note.is_empty() && app.foreground.is_none()
+                && app.question.error.as_deref().is_some_and(|e| e.contains("its own terminal")), "{:?}", app.question.error);
+            // a click goes there (this one has none)
+            click(&mut app, Hit::Answer(1));
+            assert!(!app.question.sending && !app.session.note.is_empty());
             // its no is sent only from its own row
             app.key(KeyCode::Down.into());
             screen(&mut app);

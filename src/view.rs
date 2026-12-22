@@ -377,7 +377,7 @@ fn question_laid(app: &App, a: &crate::types::Asks, w: u16, notes: crate::tui::N
         return (rows, text);
     };
     let agent = &app.session.agent;
-    let mut card = crate::types::Asks { options: vec!["Answer in Terminal".into()], notes: vec![format!("opens {agent}'s own screen")], own: String::new(), selected: 1, ..a.clone() };
+    let mut card = crate::types::Asks { options: vec!["Answer in Terminal".into()], notes: vec![app.keys.hint("ctrl-\\", &format!("opens {agent}'s own screen"))], own: String::new(), selected: 1, ..a.clone() };
     if no.is_some() { card.options.push("Don't run it".into()); }
     let mut rows = question_body(&app.question, &card, None, w, crate::tui::Notes::All, room);
     let text = question_text(&rows);
@@ -2440,9 +2440,6 @@ pub use crate::handoff::is_handoff;
 
 /// Draws lines bottom-up into area, each wrapped, `scroll` rows up from the end.
 fn draw_lines(app: &App, frame: &mut Frame, area: Rect, lines: &[Line<'static>], scroll: usize) {
-    if area.height == 0 || area.width == 0 {
-        return;
-    }
     let w = area.width;
     let mut skip = scroll;
     let mut y = area.bottom();
@@ -2458,12 +2455,15 @@ fn draw_lines(app: &App, frame: &mut Frame, area: Rect, lines: &[Line<'static>],
     // an overlay's panel or a note of several lines lies over some of these rows, and leaves what they do
     let covered = covered(app, frame.area().width) || app.overlay != Overlay::None || app.session.note.lines().count() > 1;
     if !covered { app.sub_sends.borrow_mut().clear(); }
+    // (after that: with a draft over all of the page nothing of a card is in view, and nothing goes from it)
+    if area.height == 0 || area.width == 0 { return; }
     for (i, line) in lines.iter().enumerate().rev() {
         // the gutter drawn on its own, the words wrapped beside it: a long line's next rows keep its column
         let mut line = live(line);
         // a sub's question sends its answer, but for a no, only with all of its card in view: else its
         // button opens the sub's thread, where all of it is read
-        if skip == 0 && let Some(key) = app.fold_end(i).filter(|k| k.starts_with("send|")) {
+        // (nor a no from the row just over the window)
+        if skip == 0 && y > area.y && let Some(key) = app.fold_end(i).filter(|k| k.starts_with("send|")) {
             let over = lines[..i].iter().enumerate().rev().take_while(|(_, l)| crate::subs::asked(l)).map(|(j, _)| app.height(j, w) as usize).sum::<usize>();
             // and to its last: the rest of the choice and the agent's exact words stand under this row
             let under = lines[i + 1..].iter().enumerate().take_while(|(_, l)| crate::subs::asked(l)).map(|(j, _)| app.height(i + 1 + j, w) as usize).sum::<usize>();
