@@ -5825,7 +5825,7 @@ fn new_tab_menu(exe: &str) -> String {
     let exe = exe.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$");
     // tmux rejects an oversized popup and only accepts literal dimensions.
     let fits = "#{&&:#{e|>=:#{client_width},40},#{e|>=:#{client_height},14}}";
-    let popup = format!(r##"-E -x R -y S -T " New tab " -d "#{{?@mallee_checkout,#{{@mallee_checkout}},#{{pane_current_path}}}}" "{exe}" --tab-menu"##);
+    let popup = format!(r##"-E -x R -y S -T " New tab " -d "{}" "{exe}" --tab-menu"##, popups::TAB_FOLDER);
     format!(r#"mallee-new=if-shell -F "{fits}" {{ display-popup -w 40 -h 13 {popup} }} {{ display-popup -w 34 -h 11 {popup} }}"#)
 }
 
