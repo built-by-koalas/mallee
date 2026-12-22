@@ -114,6 +114,10 @@ pub(crate) struct ReviewView {
     resolving: HashSet<String>,
     /// The reply is on its way to the agent.
     replying: bool,
+    /// The review, finding and words of the reply on its way, kept under the finding once the agent has it.
+    about: Option<(String, String, String)>,
+    /// Who has the last reply, until the next words or another step.
+    sent: Option<String>,
     mono: &'static str,
     read: Option<Task<()>>,
     rows_read: Option<Task<()>>,
@@ -224,6 +228,8 @@ impl ReviewView {
             reply_note: None,
             resolving: HashSet::new(),
             replying: false,
+            about: None,
+            sent: None,
             mono: crate::theme::mono(cx),
             read: None,
             rows_read: None,
@@ -373,7 +379,7 @@ impl ReviewView {
             self.seen.insert(self.step);
         }
         (self.step, self.chosen) = (step, true);
-        (self.line, self.quoting, self.menu) = (None, true, None);
+        (self.line, self.quoting, self.menu, self.sent) = (None, true, None, None);
         self.read_rows(false, cx);
         cx.notify();
     }
@@ -439,21 +445,39 @@ impl ReviewView {
         Some((format!("{}:{}", stop.file, number?), row.text.trim().to_owned()))
     }
 
+    /// The finding a reply answers: the one opened, else the first open one on the quoted line.
+    fn answered(&self) -> Option<&Finding> {
+        let state = self.state().filter(|_| self.quoting)?;
+        let row = self.stop_rows().and_then(|(rows, _)| rows.get(self.quoted()?));
+        let on = |f: &&Finding| row.is_some_and(|r| r.threads.contains(&f.id));
+        // Another line clicked is about that line.
+        let opened = finding_at(state, self.step).filter(|f| self.line.is_none() || on(f));
+        opened.or_else(|| state.threads.iter().find(|f| live(f) && on(f)))
+    }
+
     fn send(&mut self, cx: &mut Context<Self>) {
         let text = self.reply.buf.text.trim();
         if text.is_empty() || self.replying || self.to.is_none() {
             return;
         }
-        let words = match self.quote().filter(|_| self.quoting) {
-            Some((place, line)) => format!("{place} `{line}`\n\n{text}"),
-            None => text.to_owned(),
-        };
+        let mut words = String::new();
+        if let Some((place, line)) = self.quote().filter(|_| self.quoting) {
+            words += &format!("{place} `{line}`\n\n");
+        }
+        let finding = self.answered();
+        if let Some(f) = finding {
+            let severity = if f.severity.is_empty() { String::new() } else { format!(", {}", f.severity) };
+            let body: Vec<_> = f.posts.first().map_or(f.first.as_str(), |p| &p.body).lines().map(|l| format!("> {l}")).collect();
+            words += &format!("Review finding {}{severity}, from {}:\n{}\n\n", f.id, f.sender, body.join("\n"));
+        }
+        words += text;
+        self.about = self.state().zip(finding).map(|(s, f)| (s.slug.clone(), f.id.clone(), text.to_owned()));
         cx.emit(Reply(words));
     }
 
     /// The thread is delivering the reply.
     pub(crate) fn replying(&mut self, cx: &mut Context<Self>) {
-        (self.replying, self.reply_note) = (true, None);
+        (self.replying, self.reply_note, self.sent) = (true, None, None);
         cx.notify();
     }
 
@@ -461,10 +485,30 @@ impl ReviewView {
     pub(crate) fn delivered(&mut self, outcome: Result<(), String>, cx: &mut Context<Self>) {
         self.replying = false;
         match outcome {
-            Ok(()) => (self.reply, self.reply_note) = (Input::default(), None),
+            Ok(()) => {
+                (self.reply, self.reply_note, self.sent) = (Input::default(), None, self.to.clone());
+                self.keep_reply(cx);
+            }
             Err(why) => self.reply_note = Some(format!("Not sent: {why}")),
         }
         cx.notify();
+    }
+
+    /// The reply sent, written under the finding it answers.
+    fn keep_reply(&mut self, cx: &mut Context<Self>) {
+        let Some((slug, id, words)) = self.about.take() else { return };
+        let root = self.root.clone();
+        let task = cx.background_spawn(async move { Reviews::at(&root).on(&slug).reply(&id, &words) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |view, cx| {
+                view.write_note = result.err().map(|e| format!("Sent, but not kept in the review: {e}"));
+                view.read(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -649,6 +693,15 @@ impl ReviewView {
             .when(!rest.trim().is_empty(), |d| {
                 d.child(div().text_size(px(14.)).line_height(px(21.)).text_color(t.t1).child(rest.trim().to_owned()))
             })
+            // What was said on it since.
+            .children(f.posts.iter().enumerate().skip(1).map(|(i, p)| {
+                let selector = format!("reply-{}-{i}", f.id);
+                div()
+                    .debug_selector(move || selector)
+                    .mt(px(8.))
+                    .child(div().text_size(px(12.5)).line_height(px(18.)).text_color(t.t2).child(p.author.clone()))
+                    .child(div().text_size(px(14.)).line_height(px(21.)).text_color(t.t1).child(p.body.clone()))
+            }))
     }
 
     /// One side of a row: its number, sign and text, the quoted line lit.
@@ -817,6 +870,12 @@ impl ReviewView {
 
     fn reply_bar(&self, t: &Theme, cx: &Context<Self>) -> Div {
         let quote = self.quote().filter(|_| self.quoting);
+        let finding = self.answered().map(|f| f.first.clone());
+        let hint = match (&finding, &quote) {
+            (Some(_), _) => "Reply to this finding…",
+            (None, Some(_)) => "Reply about this line…",
+            _ => "Reply…",
+        };
         let close = self
             .button("review-unquote", t)
             .debug_selector(|| "review-unquote".into())
@@ -842,8 +901,11 @@ impl ReviewView {
             .line_height(px(19.))
             .text_color(t.t2)
             .when_some(quote, |d, (place, line)| {
-                d.child(div().flex_none().child(place)).child(div().min_w_0().truncate().font_family(self.mono).text_color(t.t1).child(line))
+                // The finding's words say what the line is about.
+                let line = div().min_w_0().truncate().font_family(self.mono).text_color(t.t1).child(line);
+                d.child(div().flex_none().child(place)).when(finding.is_none(), |d| d.child(line))
             })
+            .when_some(finding, |d, first| d.child(div().min_w_0().truncate().text_color(t.t1).child(first)))
             .child(div().flex_1())
             .when_some(self.to.clone(), |d, to| d.child(div().flex_none().debug_selector(|| "review-to".into()).child(format!("To {to}"))))
             .when(self.quoting, |d| d.child(close));
@@ -865,7 +927,7 @@ impl ReviewView {
             .text_size(px(16.))
             .line_height(px(23.))
             .on_key_down(cx.listener(Self::key_down))
-            .child(self.field("Reply about this line…".into(), 23., t, cx));
+            .child(self.field(hint.into(), 23., t, cx));
         let bar = div().relative().mt(px(22.)).ml(px(40.)).mb(px(36.)).child(avatar).child(head);
         let Some(to) = self.to.clone() else {
             return bar.child(div().text_size(px(13.)).text_color(t.t3).debug_selector(|| "review-no-agent".into())
@@ -873,6 +935,7 @@ impl ReviewView {
         };
         bar.child(self.bind_field(field, cx).id("review-reply").debug_selector(|| "review-reply".into()).role(Role::TextInput).aria_label(format!("Reply to {to}")))
             .when(self.replying, |d| d.child(div().mt(px(6.)).text_size(px(12.5)).text_color(t.t3).child(format!("Sending to {to}…"))))
+            .when_some(self.sent.clone(), |d, to| d.child(div().mt(px(6.)).text_size(px(12.5)).text_color(t.t3).debug_selector(|| "review-sent".into()).child(format!("Sent to {to}."))))
             .when_some(self.reply_note.clone(), |d, note| d.child(div().mt(px(6.)).text_size(px(12.5)).text_color(t.t3).debug_selector(|| "review-reply-note".into()).child(note)))
     }
 }
@@ -889,6 +952,7 @@ impl Field for ReviewView {
     }
     fn edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.notify_text_input_changed(&self.focus);
+        self.sent = None;
         cx.notify();
     }
 }

@@ -261,7 +261,12 @@ fn a_reply_quotes_its_line_and_stays_here_when_it_cannot_be_sent() {
     cx.simulate_input("Compare the plan ID too.");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
-    let sent = "src/plan.rs:4 `let active = self.session.plan()?;`\n\nCompare the plan ID too.";
+    // The finding on that line goes along, by its id and in its words.
+    let id = view.read_with(cx, |v, _| v.state().unwrap().threads[0].id.clone());
+    let sent = format!(
+        "src/plan.rs:4 `let active = self.session.plan()?;`\n\nReview finding {id}, major, from claude:\n> Same revision, different plan\n\
+         > If you switch plans, this sends A's comment to B.\n\nCompare the plan ID too."
+    );
     assert_eq!(*words.borrow(), [sent]);
     // With no conversation to resume it fails: the reply stays here, saying why, and the composer keeps its own.
     view.read_with(cx, |v, _| {
@@ -396,4 +401,37 @@ fn a_quoted_line_is_followed_as_its_file_changes() {
         v.follow_line(&file, &Ok(vec![row("add", "a")]));
         assert_eq!((v.line, v.quoting), (None, false));
     });
+}
+
+#[test]
+fn a_reply_the_agent_has_is_kept_under_its_finding() {
+    let f = fixture("reply-kept");
+    let mut app = TestAppContext::single();
+    let (_, view, cx) = open(&f, &mut app);
+    let posts = || Reviews::at(&f.repo).on(&f.slug).state().unwrap().threads[0].posts.len();
+    let id = view.read_with(cx, |v, _| v.state().unwrap().threads[0].id.clone());
+    // Delivered as the shell does it, with an agent that takes it.
+    let send = |words: &str, outcome: Result<(), String>, cx: &mut VisualTestContext| {
+        view.update(cx, |v, cx| {
+            v.reply.buf.set(words);
+            v.send(cx);
+            v.replying(cx);
+            let taken = outcome.is_ok();
+            v.delivered(outcome, cx);
+            assert_eq!(v.sent.is_some(), taken);
+        });
+        cx.run_until_parked();
+    };
+    send("Compare the plan ID too.", Err("offline".into()), cx);
+    assert_eq!(posts(), 1);
+    // The shell's own delivery fails here (no conversation to resume), so only the page's part is asked.
+    send("Compare the plan ID too.", Ok(()), cx);
+    assert_eq!(posts(), 2);
+    assert!(cx.debug_bounds(selector(format!("reply-{id}-1"))).is_some());
+    // Another line is no reply to it.
+    let line = view.read_with(cx, |v, _| v.rows["src/plan.rs"].as_ref().unwrap().iter().position(|r| r.new == Some(5)).unwrap());
+    click(cx, selector(format!("review-row-{line}")));
+    view.read_with(cx, |v, _| assert!(v.answered().is_none()));
+    send("And this?", Ok(()), cx);
+    assert_eq!(posts(), 2);
 }
