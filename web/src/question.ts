@@ -51,7 +51,7 @@ export function changeOf(q: Question): Question["change"] {
 }
 
 /** `tall`: a yes to an edit taller than its window. Off until somebody has seen a real claude's tall box beside the card
- *  (/web/src/cards/Question.tsx turns it on for `npm run dev` with `?tall`). To let it out: true here, and nothing else. */
+ *  (/web/src/cards/Question.tsx turns it on for `npm run dev` with `?tall`). To let it out: true here, and `TALL_YES` in /src/serve.rs. */
 export const allows = { tall: false };
 
 /** What can be answered from here. Nothing at all: "Answer in its terminal". */
