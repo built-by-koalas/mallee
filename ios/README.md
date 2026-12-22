@@ -75,7 +75,7 @@ python3 tests/phone_koala.py target/debug/mallee
 python3 tests/phone_home.py target/debug/mallee
 node tests/phone_hooks.mjs  # Node 22.18+ and tmux
 xcodebuild test -project ios/Mallee.xcodeproj -scheme Mallee \
-  -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=26.3.1' -parallel-testing-enabled NO
+  -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=26.3.1' -parallel-testing-enabled NO -collect-test-diagnostics never
 ```
 
 For another iOS 26 runtime, find the iPhone in `xcrun simctl list devices available` and use `-destination 'platform=iOS Simulator,id=YOUR-UDID'`.
