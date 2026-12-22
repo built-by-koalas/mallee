@@ -314,8 +314,11 @@ fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
         let button = Style::new().fg(Color::Black).bg(view::accent()).bold();
         let own = question.is_some_and(|q| q.asks.options.get(pick - 1).is_some() && crate::asks::own_key(&q.asks, &p.agent) == Some(pick.to_string()));
         let (label, key) = if app.sending_choice.contains(&p.id) { ("Sending…".to_string(), None) }
-            else if quick.is_some() && !own { (format!(" ⏎ Send to {}{host} ", s.name), Some(format!("send|{}|{pick}", p.id))) }
-            else { (format!(" Open {} to answer ", s.name), Some(format!("tab|{}", p.id))) };
+            else if quick.is_some() && !own {
+                let whole = format!(" ⏎ Send to {}{host} ", s.name);
+                // where it goes gives way before whom it goes to
+                (if whole.chars().count() > inner { format!(" ⏎ Send to {} ", s.name) } else { whole }, Some(format!("send|{}|{pick}", p.id)))
+            } else { (format!(" Open {} to answer ", s.name), Some(format!("tab|{}", p.id))) };
         rows.push((Line::from(Span::styled(label, button)), key));
     }
     rows.insert(0, (Line::default(), None));

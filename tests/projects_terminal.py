@@ -190,14 +190,14 @@ def canvas(root: Path):
         assert y < rows // 2 + 1 and "─" not in screen[y - 2] + screen[y + 1], screen
         assert "Send F4" in screen[y] and sum("Send" in line for line in screen) == 1, screen
         ansi = t.tmux("capture-pane", "-pe", "-t", t.target).splitlines()
-        assert "48;2;44;59;73" not in ansi[y], ansi[y]
+        assert "48;2;42;42;44" not in ansi[y], ansi[y]
         assert screen[y - 1].index("❯") == x and screen[y].index("second line") == x + 3, screen
         assert screen[y].index("Send F4") + len("Send F4 ") == x + min(48, cols) - 4, screen
         t.keys("C-n")
         chat = t.expect("Chat ·").splitlines()
         assert "second line" in chat[rows - 4] and "Send F4" in chat[rows - 4], chat
         ansi = t.tmux("capture-pane", "-pe", "-t", t.target).splitlines()
-        assert "48;2;44;59;73" in ansi[rows - 4], ansi
+        assert "48;2;42;42;44" in ansi[rows - 4], ansi
         t.keys("C-n")
         assert "second line" in t.expect("Canvas ·").splitlines()[y]
         t.click("first line")
@@ -335,7 +335,7 @@ def check_modes(t, first, last):
             assert at("First line") + 1 == at(draft)
             assert rows[at("First line")].index("❯") == rows[at("❯  You")].index("❯")
         colors = t.tmux("capture-pane", "-peN", "-t", t.target).splitlines()
-        assert all("48;2;44;59;73" not in row.split("│")[-1] for row in colors[at(draft):title + 6]), screen
+        assert all("48;2;42;42;44" not in row.split("│")[-1] for row in colors[at(draft):title + 6]), screen
         t.click(draft)
         t.expect(draft, absent="its modes")
     t.keys("C-u")
@@ -364,7 +364,7 @@ def stats(root: Path):
     t.click("sample request 0")
     rows = t.expect("sample reply 23").splitlines()
     assert any(row.rstrip().endswith("❯  You") for row in rows)
-    assert any(row.rstrip().endswith("✳  claude") for row in rows)
+    assert any(re.search(r"✳  claude  (this computer · )?\d", row) for row in rows)
     t.expect(READY)
     # the status line says how full memory is, never a reply's token count (each reply's own footer may)
     assert not any("3% memory" in row and "tokens" in row for row in t.expect("3% memory").splitlines())
@@ -399,7 +399,8 @@ def stats(root: Path):
     reading = t.expect("lines below", absent="sample reply 23")
     assert "draft lines" in reading
     t.keys("C-n")
-    assert bottom(t.expect("❯  You", absent="draft lines")) == bottom(reading)
+    page = t.expect("❯  You", absent="draft lines")
+    assert bottom(page) == bottom(reading), reading + "\n=====\n" + page
     t.keys("C-n")
     assert bottom(t.expect("draft lines", absent="❯  You")) == bottom(reading)
     t.keys("PageDown")

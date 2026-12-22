@@ -295,7 +295,8 @@ pub(super) fn question_body(q: &crate::Question, a: &crate::types::Asks, own: Op
             }
         }
     }
-    if q.airy.get() {
+    // (never at the cost of the row a focused detail keeps: the choices would move under the mouse)
+    if q.airy.get() && (longest == 0 || rows.len() + longest + a.options.len().saturating_sub(1) <= room) {
         // a blank row between the choices, where the screen has room for them
         for n in (2..=a.options.len() as u64).rev() {
             if let Some(at) = rows.iter().position(|(_, h)| *h == Some(Hit::Answer(n))) { rows.insert(at, (Line::default(), None)); }
@@ -1400,8 +1401,9 @@ fn running(text: &str) -> (String, Option<String>) {
 
 /// Keep the whole turn together, including quoted text, code and attached pictures.
 fn yours(style: Content<'_>, text: &str, width: usize, out: &mut Vec<Line<'static>>) {
-    // your picture where the terminal can draw it, else ❯; a block at the right is yours without one
-    if !style.chat {
+    // your picture where the terminal can draw it, else ❯; a block at the right is yours without one:
+    // its sign is empty, there for what finds where each of you speaks (nav)
+    if style.chat { out.push(Line::raw(MARKED)); } else {
         out.push(match crate::review::mark("you") {
             Some(m) => Line::from(Span::styled(format!("{}{MARKED}", m.content), m.style)),
             None => Line::from(Span::styled(YOU, home_key())),
@@ -1542,6 +1544,10 @@ fn guttered(out: Vec<Line<'static>>, roles: bool) -> Vec<Line<'static>> {
             // padded by what it takes on screen (a picture's cells are many characters each)
             let shown = s.content.trim_end_matches(MARKED).to_string();
             let pad = GUTTER.saturating_sub(Span::raw(shown.clone()).width());
+            if shown.is_empty() {
+                mark = Some(Span::raw(format!("{MARKED}{}", " ".repeat(pad))));
+                continue;
+            }
             let icon = Span::styled(format!("{shown}{}", " ".repeat(pad)), s.style);
             if roles {
                 if l.spans.is_empty() { l.spans.push(Span::styled("You", home_key().bold())); }
@@ -5305,9 +5311,10 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     let mut below = if opened.is_empty() { top_y } else { grid::RULE + 2 + opened.len() as u16 };
     // the sidebar closed (or no room for it), a sub that asks says so over the card, so it is not missed
     // ponytail: its card counted as in view by lines, not by wrapped rows
-    let in_view = |pane: &str| app.scroll == 0 && app.folds.iter().any(|(r, k)| k.contains(pane) && app.shown.len() - r + 12 < full.height as usize);
+    let in_view = |pane: &str| app.scroll == 0 && app.folds.iter().find(|(_, k)| k.contains(pane)).is_some_and(|(r, _)| app.shown.len() - r + 16 < full.height as usize);
     let asking_sub = (!side).then(|| app.session.tabs.iter().enumerate().skip(1).find(|(_, t)| t.state == "asks" && t.pane != app.session.pane() && !in_view(&t.pane))).flatten();
-    let notice = u16::from(asking_sub.is_some());
+    // with the blank row over it, where rows are not short
+    let notice = if asking_sub.is_some() { 1 + gap } else { 0 };
     let editing = draft_visible(app) && asking(app).is_none();
     let inline = editing && app.canvas_on();
     let modes = app.overlay == Overlay::Modes;
@@ -5344,7 +5351,7 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     }
     let mut body = Rect::new(x, below, w, end.saturating_sub(below + notice));
     if let Some((i, t)) = asking_sub {
-        let y = body.y + body.height;
+        let y = body.y + body.height + gap;
         let mut spans = vec![Span::styled("? ", Style::new().fg(Color::Yellow).bold()), Span::styled(t.name.clone(), Style::new().bold()), Span::styled(" asks: ", dim())];
         let hint = if side_fits(app, full.width) { format!("   click to answer · {}", app.keys.hint("ctrl-s", "open")) } else { "   click to answer".into() };
         let available = (w as usize).saturating_sub(spans.iter().map(Span::width).sum::<usize>());
@@ -6084,6 +6091,18 @@ mod tests {
         assert_eq!(super::recommended("Recommended by nobody"), ("Recommended by nobody", false));
         q.airy.set(true);
         assert_eq!(rows(60)[3], "");
+        // the blank rows never take the detail's: the choices stay where they are as you go through them
+        for room in [5, 6, 7, 40] {
+            let places = |pick| {
+                let q = crate::Question { pick: Some(pick), ..Default::default() };
+                q.airy.set(true);
+                let focused = |room| super::question_body(&q, &a, None, 24, crate::tui::Notes::Focused, room);
+                let measured = focused(room);
+                assert_eq!(measured.len(), focused(measured.len()).len(), "drawn as measured");
+                measured.iter().map(|(l, _)| l.to_string()).enumerate().filter(|(_, l)| l.contains("iOS") || l.contains("Android")).map(|(i, _)| i).collect::<Vec<_>>()
+            };
+            if room >= 6 { assert_eq!(places(0), places(1), "room {room}"); }
+        }
     }
 
     #[test]
@@ -6215,6 +6234,7 @@ mod tests {
 
         let mut chat = Vec::new();
         yours(Content { chat: true, ..content() }, "A short note\nsecond line", 80, &mut chat);
+        assert_eq!(chat.remove(0).to_string(), MARKED, "a sign that draws nothing");
         assert_eq!(chat.iter().map(Line::width).collect::<Vec<_>>(), [14, 14], "a block of its own, no mark beside it");
         assert!(chat.iter().all(|l| l.alignment == Some(ratatui::layout::Alignment::Right)
             && l.spans.iter().all(|s| s.style.bg == Some(YOURS))));
@@ -6416,6 +6436,10 @@ mod tests {
         assert_eq!(text, ["❯  hi", "", "   ok"]);
         // under the agent's line come its steps at once, its name and what is known of it kept whole
         let head = Line::from(vec![Span::raw(format!("◎{MARKED}")), Span::raw("codex"), Span::raw("  box · 9:18")]);
+        // yours in Chat draws no sign, and is still found as where you speak
+        let out = guttered(vec![Line::raw(MARKED), Line::from("hi")], true);
+        assert_eq!((out.len(), out[0].width()), (1, GUTTER + 2));
+        assert!(!out[0].spans[0].content.trim().is_empty());
         let out = guttered(vec![blank(), head, blank(), Line::from("≡ a.rs")], true);
         assert_eq!(out.iter().map(Line::to_string).collect::<Vec<_>>(), ["◎  codex  box · 9:18", "   ≡ a.rs"]);
     }

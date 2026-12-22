@@ -22,7 +22,10 @@ fn signature(line: &Line) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hash = std::hash::DefaultHasher::new();
     // The gutter and Chat's padding change sides without changing the words.
-    for span in line.spans.iter().skip(1).filter(|s| !s.content.trim().is_empty()) { span.content.hash(&mut hash); }
+    // An agent's line is known by its name: its machine is filled in once that is read.
+    let named = line.spans.first().is_some_and(|s| !s.content.trim_matches([' ', crate::view::SOFT]).is_empty());
+    let words = line.spans.iter().skip(1).filter(|s| !s.content.trim().is_empty());
+    for span in words.take(if named { 1 } else { usize::MAX }) { span.content.hash(&mut hash); }
     hash.finish()
 }
 
@@ -83,6 +86,13 @@ fn reading_a_wrapped_line_survives_new_history_and_reopening() {
     let stats = [line("reply"), line(""), line("2s · 4 tokens"), line("next")];
     let mark = Bookmark::at(&stats, 1, |_| 1).unwrap();
     assert_eq!(mark.offset(&[line("reply"), line("next")], |_| 1), 1);
+}
+
+#[test]
+fn an_agents_line_keeps_the_place_when_its_machine_is_filled_in() {
+    let page = |meta: &'static str| [Line::from(vec!["   ".into(), "ask".into()]), Line::from(vec!["✳  ".into(), "claude".into(), meta.into()]), Line::from(vec!["   ".into(), "reply".into()])];
+    let mark = Bookmark::at(&page("  5:22"), 1, |_| 1).unwrap();
+    assert_eq!(mark.offset(&page("  box · 5:22"), |_| 1), 1);
 }
 
 #[test]
