@@ -688,6 +688,8 @@ struct Question {
     offset: std::cell::Cell<usize>,
     overflow: std::cell::Cell<usize>,
     offscreen: std::cell::Cell<bool>,
+    /// where its Send was last drawn, and since when: a click right after it came, moved or grew was meant for what stood there
+    send: std::cell::Cell<Option<(ratatui::layout::Rect, Instant)>>,
     /// rows PageUp and PageDown go: all but one of those its text has
     page: std::cell::Cell<usize>,
     /// how far its text was shown, row after row from the first, at that width; and that all of it was, once
@@ -6483,6 +6485,8 @@ impl App {
                 if n == 2 { self.submit_question(); } else { self.own_screen(); }
             }
             Some(Hit::Answer(n)) => self.answer(n),
+            Some(Hit::Submit) if self.question.send.get().is_some_and(|(_, at)| at.elapsed() < Duration::from_millis(700)) =>
+                self.question.error = Some(CARD_MOVED.into()),
             Some(Hit::Submit) => self.submit_question(),
             Some(Hit::AnswerBack) if !self.question.sending => self.question.back(),
             Some(Hit::AddNote) if !self.question.sending && self.session.state.asks.as_ref().is_some_and(asks::takes_note) => {

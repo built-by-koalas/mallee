@@ -506,9 +506,9 @@ fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a:
         else if last { format!("Submit all · {pick}") }
         else if !a.tabs.is_empty() && a.tab < a.tabs.len() { format!("Next · {pick}") }
         else if !a.tabs.is_empty() && a.options.get(pick as usize - 1).is_some_and(|s| s == "Submit answers") { "Submit answers".into() }
-        // (not on which machine: that is known a moment later, and the button would grow under a click meant for the one beside it.
-        // The card's first row says it)
-        else { format!(" {}Send to {} ", if app.box_has_keys() { "" } else { "⏎ " }, app.agent_name()) };
+        // (not on which machine, nor a sub's name: those are known a moment later, and the button would grow under a click meant for
+        // the one beside it. The card's first row says them)
+        else { format!(" {}Send to {} ", if app.box_has_keys() { "" } else { "⏎ " }, if app.is_koala() { "koala" } else { &app.session.agent }) };
     let terminal = if w >= 42 { app.keys.button("Answer in Terminal", "ctrl-\\") } else { "Terminal".into() };
     let mut items = vec![(choose.as_str(), Hit::Submit)];
     if q.words.is_some() { items.push(("Back", Hit::AnswerBack)); }
@@ -517,6 +517,11 @@ fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a:
     if there.is_some() { items.truncate(usize::from(refuses)); }
     items.push((&terminal, Hit::Leader('o')));
     actions(app, frame, x, row, w, &items);
+    let send = items.first().filter(|(_, h)| *h == Hit::Submit).map(|(text, _)| Rect::new(x, row, shown(text) as u16, 1));
+    q.send.set(send.map(|now| match q.send.get() {
+        Some((was, at)) if (was.x, was.y) == (now.x, now.y) && now.width <= was.width + 2 => (now, at),
+        _ => (now, std::time::Instant::now()),
+    }));
     let used = items.iter().map(|(s, _)| shown(s) + 2).sum::<usize>();
     if max > 0 {
         let range = format!("{}–{} / {}", skip + 1, skip + win, max + win);
