@@ -124,17 +124,96 @@ fn selector(lines: &[&str]) -> bool {
 /// Only Enter into the editor that received this paste. Inspect the surrounding UI for
 /// approvals and login screens without mistaking the person's own words for either.
 pub(crate) fn after_paste(agent: &str, before: &str, after: &str, words: &str, canonical: bool) -> Option<String> {
-    let same = |text: &str| text.split_whitespace().eq(words.split_whitespace());
     if canonical {
         let echo = after.strip_prefix(before.trim_end())?;
-        return (!echo.trim().is_empty() && same(echo)).then(|| before.to_owned());
+        return (!echo.trim().is_empty() && same(echo, words)).then(|| before.to_owned());
     }
+    let (prompt, ui) = boxed(agent, after)?;
+    holds(agent, &prompt, words).then_some(ui)
+}
+
+fn same(text: &str, words: &str) -> bool { text.split_whitespace().eq(words.split_whitespace()) }
+
+/// Whether an agent's editor with `prompt` in it has these words: as they are, or as it folds a long paste.
+fn holds(agent: &str, prompt: &str, words: &str) -> bool {
+    let folded = match agent {
+        // opencode's own rule: of three lines or more, or over 150 long ("~1 lines" for one long line)
+        "opencode" => {
+            let words = words.replace("\r\n", "\n").replace('\r', "\n");
+            let (words, lines) = (words.trim(), words.trim().matches('\n').count() + 1);
+            (lines >= 3 || words.encode_utf16().count() > 150) && prompt == format!("[Pasted ~{lines} lines]")
+        }
+        // pi's own rule: control characters go and a tab is four spaces, then over ten lines or over 1000 long
+        "pi" => {
+            let words: String = words.replace("\r\n", "\n").replace('\r', "\n").replace('\t', "    ").chars().filter(|c| *c >= ' ' || *c == '\n').collect();
+            let (lines, long) = (words.matches('\n').count() + 1, words.encode_utf16().count());
+            let size = prompt.strip_prefix("[paste #").and_then(|p| p.split_once(' ')).filter(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).map(|(_, size)| size);
+            (lines > 10 && size == Some(&format!("+{lines} lines]"))) || (lines <= 10 && long > 1000 && size == Some(&format!("{long} chars]")))
+        }
+        _ => (prompt.starts_with("[Pasted text #") || prompt.starts_with("[Pasted Content ")) && prompt.ends_with(']'),
+    };
+    folded || same(prompt, words)
+}
+
+/// after_paste for words sent from here (the desktop, the terminal, `mallee sub ask`): the editor has them and nothing
+/// else. None where no editor can be read, as in a menu a word opens: those went before it was looked for, and still do.
+pub(crate) fn pasted(agent: &str, after: &str, words: &str) -> Option<bool> {
+    let letters = |t: &str| t.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    // a command draws its own hint beside itself
+    if words.trim_start().starts_with(['/', '!']) || letters(words).is_empty() { return None; }
+    let (prompt, _) = boxed(agent, after)?;
+    let prompt = past_images(&prompt);
+    // one whose folding rule is not known here (grok's program says "Pasted: 15 lines", not when) is not held up by it
+    let chip = prompt.strip_prefix('[').and_then(|p| p.strip_suffix(']')).filter(|p| !p.contains(['[', ']'])).is_some_and(|p| p.to_lowercase().contains("paste"))
+        || (prompt.starts_with("Pasted: ") && prompt.split(' ').count() == 3);
+    if chip && !matches!(agent, "claude" | "codex" | "opencode" | "pi") { return None; }
+    // a word broken at the editor's edge is the same word, and a tall message shows only its end: where the same
+    // letters stand earlier too, it may be a part of it still being drawn
+    let (shown, sent) = (letters(prompt), letters(words));
+    Some(holds(agent, prompt, words) || shown == sent || (shown.chars().count() >= 40 && sent.find(&shown) == Some(sent.len() - shown.len().min(sent.len()))))
+}
+
+/// Pictures go in before the words.
+fn past_images(mut prompt: &str) -> &str {
+    while let Some((_, rest)) = prompt.strip_prefix("[Image #").and_then(|p| p.split_once(']')) { prompt = rest.trim_start(); }
+    prompt
+}
+
+/// How far the editor has drawn these words, in letters: a beginning of them, or in a tall message a piece from
+/// further on. None when it holds anything else.
+fn drawn(agent: &str, after: &str, words: &str) -> Option<usize> {
+    let letters = |t: &str| t.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    let (shown, sent) = (letters(past_images(&boxed(agent, after)?.0)), letters(words));
+    if shown.is_empty() { return None; }
+    if sent.starts_with(&shown) { return Some(shown.len()); }
+    sent.find(&shown).filter(|_| shown.chars().count() >= 40).map(|at| at + shown.len())
+}
+
+/// Looks until all the words are in the editor, as `whole` knows it: a loaded machine draws a long paste bit by bit.
+/// Waited for while more of them comes, 20 seconds at most; false once nothing came for 2.
+pub(crate) fn arrived(agent: &str, words: &str, look: impl Fn() -> Result<String, String>, whole: impl Fn(&str) -> bool) -> Result<bool, String> {
+    use std::time::{Duration, Instant};
+    let begun = Instant::now();
+    let (mut most, mut grew) = (0, begun);
+    loop {
+        let screen = look()?;
+        if whole(&screen) { return Ok(true); }
+        if let Some(n) = drawn(agent, &screen, words).filter(|n| *n > most) { (most, grew) = (n, Instant::now()); }
+        if grew.elapsed() >= Duration::from_secs(2) || begun.elapsed() >= Duration::from_secs(20) { return Ok(false); }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// What is in an agent's editor, and the screen around it.
+fn boxed(agent: &str, after: &str) -> Option<(String, String)> {
     let mut lines: Vec<_> = after.lines().collect();
     let region = editor(agent, &lines)?;
     if (region.start == 0 && agent != "opencode") || selector(&lines[region.end..]) { return None; }
+    // opencode's sidebar stands right of its box
+    let foot = lines.get(region.end + 1).filter(|l| agent == "opencode" && l.trim_start().starts_with("╹▀")).map(|l| l.trim_end().chars().count()).filter(|w| *w >= 20).unwrap_or(usize::MAX);
     let text = lines.drain(region).map(|line| match agent {
         "grok" => line.trim().trim_matches('│').trim(),
-        "opencode" => line.trim_start().trim_start_matches('┃').trim(),
+        "opencode" => line.char_indices().nth(foot).map_or(line, |(at, _)| &line[..at]).trim_start().trim_start_matches('┃').trim(),
         _ => line.trim(),
     }).collect::<Vec<_>>().join(" ");
     let prompt = match agent {
@@ -142,8 +221,7 @@ pub(crate) fn after_paste(agent: &str, before: &str, after: &str, words: &str, c
         "agy" => text.trim().strip_prefix('>').unwrap_or(&text).trim(),
         _ => text.trim(),
     };
-    let collapsed = (prompt.starts_with("[Pasted text #") || prompt.starts_with("[Pasted Content ")) && prompt.ends_with(']');
-    (same(prompt) || collapsed).then(|| lines.join("\n"))
+    Some((prompt.to_owned(), lines.join("\n")))
 }
 
 // The dim suggestion and a real draft can contain identical words, even with
@@ -173,6 +251,65 @@ pub fn clear_draft(pane: &str) -> Result<(), String> {
 fn plain_start(mut line: &str) -> &str {
     while let Some((_, tail)) = line.strip_prefix("\x1b[").and_then(|s| s.split_once('m')) { line = tail; }
     line
+}
+
+/// A pane's screen, to look for its agent's editor on. pi's notices stand between rules as wide as its
+/// editor's, which its colours alone tell from one typed in a draft: those are left out (see unnoticed).
+pub(crate) fn screen(pane: &str, agent: &str) -> String {
+    if agent == "pi" && crate::mux::under() == mallee_mux::Mux::Tmux
+        && let Ok(styled) = run(&["capture-pane", "-p", "-e", "-J", "-t", pane]) { return unnoticed(&styled); }
+    crate::mux::capture(pane)
+}
+
+/// A styled capture as plain text, without the rules of pi's notices: its editor lies between the last two rules of
+/// its borders' colour, and every coloured rule above those is a notice's, of that colour too in some themes.
+/// A rule with no colour, as one typed in a draft or written in a reply, stays wherever it is.
+fn unnoticed(styled: &str) -> String {
+    let (mut colour, mut rows) = (None, Vec::new());
+    for line in styled.lines() {
+        let (mut text, mut rule, mut rest) = (String::new(), None, line);
+        while let Some(c) = rest.chars().next() {
+            if let Some(tail) = rest.strip_prefix("\x1b[") {
+                let Some(end) = tail.find(|c: char| ('@'..='~').contains(&c)) else { break };
+                if tail[end..].starts_with('m') { foreground(&tail[..end], &mut colour); }
+                rest = &tail[end + 1..];
+            } else if let Some(tail) = rest.strip_prefix("\x1b]") {
+                // a link
+                let Some(end) = tail.find("\x1b\\") else { break };
+                rest = &tail[end + 2..];
+            } else {
+                if c == '─' && text.is_empty() { rule = Some(colour.clone()); }
+                text.push(c);
+                rest = &rest[c.len_utf8()..];
+            }
+        }
+        let rule = rule.filter(|_| text.trim_end().chars().all(|c| c == '─'));
+        rows.push((text, rule));
+    }
+    let mut rules = rows.iter().enumerate().rev().filter_map(|(i, (_, rule))| Some((i, rule.as_ref()?)));
+    if let Some((_, border @ Some(_))) = rules.next() && let Some((top, _)) = rules.find(|(_, rule)| *rule == border) {
+        for (text, rule) in &mut rows[..top] {
+            if matches!(rule, Some(Some(_))) { text.clear(); }
+        }
+    }
+    rows.into_iter().map(|(text, _)| text + "\n").collect()
+}
+
+/// The text colour after these SGR parameters; tmux says it only where it changes, also from row to row.
+fn foreground(sgr: &str, colour: &mut Option<String>) {
+    let mut codes = sgr.split(';');
+    while let Some(code) = codes.next() {
+        match code {
+            "" | "0" | "39" => *colour = None,
+            "38" | "48" | "58" => {
+                let kind = codes.next().unwrap_or("");
+                let value: Vec<&str> = codes.by_ref().take(if kind == "2" { 3 } else { 1 }).collect();
+                if code == "38" { *colour = Some(format!("{kind};{}", value.join(";"))); }
+            }
+            _ if code.starts_with("38:") || matches!(code.parse(), Ok(30..=37 | 90..=97)) => *colour = Some(code.into()),
+            _ => {}
+        }
+    }
 }
 
 // The first visible row may already be inside a clipped editor.
@@ -281,6 +418,74 @@ mod tests {
     }
 
     #[test]
+    fn opencode_folds_a_long_paste_and_only_that_paste_is_entered() {
+        // opencode 2.5 itself, given a comment on its plan
+        let real = include_str!("testdata/opencode-paste.screen");
+        let fold = "[Pasted ~4 lines]";
+        assert_eq!(real.matches(fold).count(), 1);
+        let (four, long) = ("On the plan\n\nRead them back.\nWhich?", "word ".repeat(31));
+        let sent = |typed: &str, words: &str| {
+            let after = real.replace(fold, typed);
+            let phone = after_paste("opencode", &real.replace(fold, ""), &after, words, false).is_some();
+            assert_eq!(pasted("opencode", &after, words), Some(phone), "every way in alike: {typed}");
+            phone
+        };
+        assert!(sent(fold, four) && sent(fold, &format!("\n{four}\n")) && sent(fold, &four.replace('\n', "\r\n")));
+        assert!(sent("[Pasted ~1 lines]", &long) && sent("two  ┃  lines", "two ┃ lines"));
+        for (typed, words) in [
+            ("[Pasted ~5 lines]", four), ("[Pasted ~1 lines]", "short"), ("[Pasted ~2 lines]", "two\nlines"), ("", four), (&format!("draft {fold}"), four),
+            (&format!("{fold} draft"), four), (&format!("{fold} {fold}"), four), ("[Pasted text #1 +4 lines]", four),
+        ] { assert!(!sent(typed, words), "{typed}"); }
+        // the others do not draw it so: there it is someone's words
+        assert!(after_paste("pi", "────────\n\n────────\nm", &format!("────────\n{fold}\n────────\nm"), four, false).is_none());
+        // the sidebar beside the box is not in it
+        let rows: Vec<String> = real.lines().map(|l| if l.contains(fold) { format!("{l:<200}  2 files changed") } else { l.into() }).collect();
+        assert_eq!(pasted("opencode", &rows.join("\n"), four), Some(true));
+    }
+
+    #[test]
+    fn words_from_here_are_entered_when_the_editor_has_them() {
+        let screen = |typed: &str| format!("────────\n❯ {typed}\n────────\n? for shortcuts");
+        let (words, long) = ("Look at https://example.com/a/b", "Say each of these words again, one by one, slowly, then stop there.");
+        let seen = |typed: &str, words: &str| pasted("claude", &screen(typed), words);
+        for typed in [words, "Look at https://exam\n  ple.com/a/b", "[Image #1] Look at https://example.com/a/b", "[Pasted text #1 +4 lines]"] { assert_eq!(seen(typed, words), Some(true), "{typed}"); }
+        assert_eq!(seen(&long[4..], long), Some(true), "its top is scrolled away");
+        for typed in ["", "draft Look at https://example.com/a/b", "b", "something else"] { assert_eq!(seen(typed, words), Some(false), "{typed}"); }
+        // no editor to read, a command, no words
+        assert_eq!((pasted("claude", "? for shortcuts\n❯ ", words), seen("/compact  [instructions]", "/compact"), seen("?", "?")), (None, None, None));
+    }
+
+    /// Each agent's own screen at work (as live.rs has them), said something while it goes on drawing.
+    #[test]
+    fn words_said_while_it_works_are_known_to_be_in_its_box_and_only_there() {
+        let words = "Also run the slow tests";
+        for (agent, screen) in [
+            ("claude", "⏺ Sleeping\n  ⎿  $ sleep 45 (~s)\n✻ Coalescing… (~s)\n────────\n❯ |\n────────\n  esc to interrupt"),
+            ("codex", "› run tools\n• Working (7m ~s • esc to interrupt)\n────────\n› |\n────────"),
+            ("pi", "run tools\n⠹ Working ~s\n────────\n|\n────────\ngemini-4-neon • xhigh"),
+            ("agy", "> run ls\n⣻  Running command ~...\n└ Tip: View artifacts with /artifact.\n────────\n> |\n────────\nesc to cancel        auto · Gemini 4 Neon · low"),
+            ("grok", "  ┃  The user just\n   ⠧ Thinking… ~s                 2.0s [stop]\n  ╭────╮\n  │ ❯ |  │\n  ╰── Grok 4.7 (high) ─╯\n  Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+x:shortcuts"),
+            ("opencode", "  ┃  run it\n     ⠹ ~ thoughts\n     Press ctrl+b to move running work to the background\n  ┃ |\n  ┃  Build · DeepSeek\n  ╹▀▀▀▀\n   ⬝⬝■■ esc interrupt                ctrl+p commands"),
+        ] {
+            let at = |time: &str, typed: &str| screen.replace('~', time).replace('|', typed);
+            let (before, after) = (at("19", ""), at("20", words));
+            assert!(agent == "codex" || agent == "pi" || crate::live::working(agent, &before), "{agent} works");
+            let asks = |ui: &str| crate::asks::may_ask(agent, ui) || crate::live::sign_in(ui);
+            assert!(!asks(&before), "{agent}");
+            let ui = after_paste(agent, &before, &after, words, false).unwrap_or_else(|| panic!("{agent}"));
+            assert!(!asks(&ui), "{agent}: {ui}");
+            // written elsewhere, or beside a draft: no Enter
+            let elsewhere = format!("{words}\n{}", at("20", ""));
+            assert!(after_paste(agent, &before, &elsewhere, words, false).is_none(), "{agent}");
+            assert!(after_paste(agent, &before, &at("20", &format!("draft {words}")), words, false).is_none(), "{agent}");
+            // a permission came up under the box, or in its place
+            for asked in [format!("{after}\nDo you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel"), "Do you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel".into()] {
+                assert!(after_paste(agent, &before, &asked, words, false).is_none_or(|ui| asks(&ui)), "{agent}");
+            }
+        }
+    }
+
+    #[test]
     fn native_drafts_and_suggestions_are_distinct() {
         let occupied = |prompt| draft(&format!("› old message\n────────\n{prompt}\n────────\n  shortcuts")) == Some(true);
         assert!(!occupied("\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m"));
@@ -308,6 +513,42 @@ mod tests {
     }
 
     #[test]
+    fn pis_notices_are_told_from_a_rule_in_a_draft_by_colour_alone() {
+        const RULE: &str = "────────────";
+        const EDGE: &str = "\x1b[38;2;90;100;200m";
+        // as tmux writes it: a colour at its change, and back at the next row's start
+        let notice = format!("\x1b[33m{RULE}\n\x1b[39m \x1b[1m\x1b[33mUpdate Available\n\x1b[0m \x1b]8;;https://x.example\x1b\\Changelog\x1b]8;;\x1b\\\n\x1b[33m{RULE}\n\x1b[39m\n");
+        let editor = |draft: &str| format!("{EDGE}{RULE}\n\x1b[39m{draft}\n{EDGE}{RULE}\n\x1b[39m~/src (main)\n");
+        let ready = |styled: String| check_phone_prompt("pi", &unnoticed(&styled)).is_ok();
+        assert!(ready(editor("")));
+        assert!(ready(format!("{notice}{notice} READY\n{}", editor(""))));
+        assert!(!ready(format!("{notice}{}", editor("private"))));
+        // a rule in the draft, alone or with a notice above; and one in a reply, which has no colour either
+        assert!(!ready(editor(&format!("private\n{RULE}\n "))));
+        assert!(!ready(format!("{notice}{}", editor(&format!("private\n{RULE}\n ")))));
+        assert!(!ready(format!("{RULE}\n{}", editor(""))));
+        // a notice of the editor's own colour, as in some themes
+        let alike = notice.replace("\x1b[33m", EDGE);
+        assert!(ready(format!("{alike}{notice}{alike}{}", editor(""))));
+        assert!(!ready(format!("{alike}{}", editor(&format!("private\n{RULE}\n ")))));
+        // its top scrolled away under a notice; borders with no colour; no colours at all
+        for notice in [&notice, &alike] { assert!(!ready(format!("{notice}{EDGE}─── ↑ 3 more\n\x1b[39mprivate\n{EDGE}{RULE}\n"))); }
+        assert!(!ready(format!("{notice}{RULE}\n\n{RULE}\n")));
+        assert!(!ready(format!("{RULE}\n Update Available\n{RULE}\n\n{RULE}\n\n{RULE}\n")));
+        // pi 1.9 itself, its theme's notices as its borders; and with words left in its box
+        let real = include_str!("testdata/pi-notices.screen");
+        assert!(ready(real.into()));
+        let empty = "\x1b[7m\x1b[39m \x1b[0m";
+        assert_eq!(real.matches(empty).count(), 1);
+        assert!(!ready(real.replace(empty, "\x1b[39mprivate")));
+        assert!(!ready(real.replace(empty, &format!("\x1b[39mprivate\n{}\n ", "─".repeat(200)))));
+        // what was pasted is found again under the notice, and only that
+        let (before, after) = (unnoticed(&format!("{notice}{}", editor(""))), unnoticed(&format!("{notice}{}", editor("Go on"))));
+        assert!(after_paste("pi", &before, &after, "Go on", false).is_some());
+        assert!(after_paste("pi", &before, &after, "Go", false).is_none());
+    }
+
+    #[test]
     fn a_short_rule_in_the_editor_does_not_hide_unsent_text() {
         assert!(check_phone_prompt("pi", "────────\nprivate\n──── notes\n \n────────").is_err());
         assert!(check_phone_prompt("pi", "────────\nprivate\n────\n \n────────").is_err());
@@ -321,5 +562,53 @@ mod tests {
         assert_ne!(session("/a/shop"), session("/b/shop"));
         assert_eq!(quote("--model"), "--model");
         assert_eq!(quote("it's here"), "'it'\\''s here'");
+    }
+
+    #[test]
+    fn a_paste_drawn_bit_by_bit_is_waited_for_and_never_entered_in_part() {
+        let words = "Water the beds, then the pots by the wall and at last the trees behind the shed.";
+        let screen = |typed: &str| format!("────────\n> {typed}\n────────\n? for shortcuts");
+        let whole = |s: &str| pasted("agy", s, words) != Some(false);
+        // pieces, each after the last look: how many are drawn in the end
+        let run = |pieces: &[&str]| {
+            let n = std::cell::Cell::new(0);
+            let took = arrived("agy", words, || { n.set(n.get() + 1); Ok(screen(pieces[((n.get() - 1) / 6).min(pieces.len() - 1)])) }, whole).unwrap();
+            (took, n.get())
+        };
+        std::thread::scope(|t| {
+            t.spawn(|| assert!(run(&["", &words[..10], &words[..30], &words[..50], &words[..70], words]).0));
+            t.spawn(|| { let (took, looks) = run(&["", &words[..30]]); assert!(!took && looks > 10, "stopped half way"); });
+            t.spawn(|| { let (took, looks) = run(&["mine"]); assert!(!took && looks <= 21, "something else"); });
+            t.spawn(|| assert!(arrived("agy", words, || Err("gone".into()), whole).is_err()));
+        });
+        // the end of a tall message is all of it, unless those letters come before as well
+        let tall = format!("{} the end of it all, where nothing comes again", "again ".repeat(30));
+        assert_eq!(pasted("agy", &screen(&tall[90..]), &tall), Some(true));
+        assert_eq!(pasted("agy", &screen(&"again ".repeat(10)), &"again ".repeat(30)), Some(false));
+        assert_eq!(drawn("agy", &screen("Water the"), words), Some(8));
+        assert_eq!(drawn("agy", &screen("[Image #1] Water the"), words), Some(8));
+        assert_eq!(drawn("agy", &screen("the pots"), words), None);
+    }
+
+    #[test]
+    fn a_paste_pi_folds_is_known_by_its_count_and_one_with_no_known_rule_holds_nobody_up() {
+        let boxed = |typed: &str| format!("────────\n{typed}\n────────\nmodel • high");
+        let phone = |typed: &str, words: &str| after_paste("pi", &boxed(""), &boxed(typed), words, false).is_some();
+        let (fifteen, long) = (vec!["a line"; 15].join("\n"), "word ".repeat(240));
+        for (typed, words) in [
+            ("[paste #1 +15 lines]", &fifteen), ("[paste #12 +15 lines]", &fifteen), ("[paste #2 +16 lines]", &format!("{fifteen}\n")),
+            ("[paste #1 +15 lines]", &fifteen.replace('\n', "\r\n")), ("[paste #3 1200 chars]", &long), ("[paste #1 1203 chars]", &format!("\t{}", &long[1..])),
+        ] { assert!(phone(typed, words) && pasted("pi", &boxed(typed), words) == Some(true), "{typed}"); }
+        for (typed, words) in [
+            ("[paste #1 +14 lines]", &fifteen), ("[paste #1 90 chars]", &fifteen), ("[paste #1 +10 lines]", &vec!["a line"; 10].join("\n")), ("[paste #1 1199 chars]", &long),
+            ("draft [paste #1 +15 lines]", &fifteen), ("[paste #1 +15 lines] draft", &fifteen), ("[paste #x +15 lines]", &fifteen), ("[paste #1 +15 lines][paste #2 +15 lines]", &fifteen),
+        ] { assert!(!phone(typed, words) && pasted("pi", &boxed(typed), words) == Some(false), "{typed}"); }
+        // grok's program has these words, not when it folds: from here it is sent as before, from a phone it is not
+        let grok = |typed: &str| format!("╭────╮\n│ ❯ {typed}  │\n╰── Grok ─╯\nShift+Tab:mode");
+        for typed in ["Pasted: 15 lines", "Pasted: 1 line", "[Pasted: 2 KB]"] {
+            assert_eq!(pasted("grok", &grok(typed), &fifteen), None, "{typed}");
+            assert!(after_paste("grok", &grok(""), &grok(typed), &fifteen, false).is_none());
+        }
+        for typed in ["draft Pasted: 15 lines", "Pasted: 15 lines draft", "[Image: a cat]", ""] { assert_eq!(pasted("grok", &grok(typed), &fifteen), Some(false), "{typed}"); }
     }
 }

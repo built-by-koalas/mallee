@@ -206,20 +206,21 @@ pub fn keys(pane: &str, keys: &[&str]) -> Result<(), String> {
 
 /// Types one message into the pane's agent and presses Enter.
 pub fn say(pane: &str, agent: &str, text: &str) -> Result<(), String> {
-    say_checked(pane, agent, text, || Ok(()))
+    say_checked(pane, agent, text, |_| Ok(()))
 }
 
-/// Recheck the destination after each paste has settled, before any more input.
-pub fn say_checked(pane: &str, agent: &str, text: &str, check: impl Fn() -> Result<(), String>) -> Result<(), String> {
+/// Recheck the destination after each paste has settled, before any more input: the last time with the words its
+/// editor has to have.
+pub fn say_checked(pane: &str, agent: &str, text: &str, check: impl Fn(Option<&str>) -> Result<(), String>) -> Result<(), String> {
     let (images, text) = images(text);
     let mut pasted = false;
     let partial = |why: String| format!("Text may already be in Terminal. Check it before retrying. {why}");
-    check()?;
+    check(None)?;
     for path in &images {
         paste(pane, path)?;
         pasted = true;
         std::thread::sleep(std::time::Duration::from_millis(300));
-        check().map_err(partial)?;
+        check(None).map_err(partial)?;
     }
     let bracketed = matches!(agent, "claude" | "codex");
     if !text.is_empty() {
@@ -233,7 +234,7 @@ pub fn say_checked(pane: &str, agent: &str, text: &str, check: impl Fn() -> Resu
     // Both Claude and Codex can treat an immediate Enter as part of the paste.
     if pasted {
         std::thread::sleep(std::time::Duration::from_millis(if bracketed { 400 } else { 80 }));
-        check().map_err(partial)?;
+        check(Some(&text).filter(|t| !t.is_empty()).map(|t| t.as_str())).map_err(partial)?;
     }
     keys(pane, &["Enter"]).map_err(partial)
 }
@@ -854,7 +855,7 @@ mod tests {
             capture(editor)
         };
         assert!(wait_for("ready").contains("ready"));
-        let error = say_checked(editor, "claude", "unconfirmed", || {
+        let error = say_checked(editor, "claude", "unconfirmed", |_| {
             if capture(editor).contains("unconfirmed") { return Err("new question".into()); }
             Ok(())
         }).unwrap_err();

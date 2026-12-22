@@ -833,7 +833,7 @@ private func assertJSON(_ bytes: Data, _ expected: String) throws {
     #expect(String(decoding: sorted, as: UTF8.self) == expected)
 }
 
-@MainActor private final class MemoryTransport: ChatTransport {
+@MainActor final class MemoryTransport: ChatTransport {
     let incoming = AsyncStream<Data>.makeStream()
     let outgoing = AsyncStream<Data>.makeStream()
     var command: String?
@@ -906,4 +906,23 @@ private func assertJSON(_ bytes: Data, _ expected: String) throws {
     for _ in 0..<100 where chat.connecting { try await Task.sleep(for: .milliseconds(5)) }
     #expect(!chat.connecting && !chat.connected)
     #expect(chat.notice == ConnectionError.closed.localizedDescription)
+}
+
+// The host answers one thing at a time, and saying something to a slow agent can take it 20 seconds.
+@MainActor @Test(.timeLimit(.minutes(1))) func aSlowAnswerIsNotALostLink() async throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let wire = MemoryTransport(), interval = Duration.milliseconds(200)
+    let chat = Chat(defaults: defaults, pingInterval: interval) { wire }
+    defer { chat.suspend() }
+    chat.connect(to: Machine(host: "test.invalid", user: "tester"))
+    wire.incoming.continuation.yield(Data(#"{"connect":1,"koala":1,"sessions":true,"home":1}"#.utf8))
+    wire.incoming.continuation.yield(Data(#"{"event":"opened"}"#.utf8))
+    var reader = wire.outgoing.stream.makeAsyncIterator()
+    _ = try #require(await reader.next())
+    while !chat.connected { await Task.yield() }
+    let sent = ContinuousClock.now
+    await #expect(throws: ConnectionError.closed) { _ = try await chat.call(.places, [String: String]()) }
+    #expect(sent.duration(to: .now) >= interval * 2 - .milliseconds(20) && !chat.connected)
 }

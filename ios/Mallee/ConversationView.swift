@@ -2,7 +2,9 @@ import SwiftUI
 
 struct ConversationView: View {
     @Bindable var chat: Chat
+    let show: (ThreadPage) -> Void
     @State private var atEnd = true
+    @Environment(\.accessibilityReduceMotion) private var still
 
     var body: some View {
         GeometryReader { area in
@@ -10,13 +12,17 @@ struct ConversationView: View {
                 let exchanges = chat.transcript.exchanges
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
+                        if chat.session?.transcript == false {
+                            Label("Open it on \(chat.session?.machine ?? "its machine")", systemImage: "laptopcomputer")
+                                .sized(16).foregroundStyle(Color.second).frame(maxWidth: .infinity).padding(.vertical, 40)
+                        }
                         ForEach(exchanges) { exchange in
-                            let current = exchange.id == exchanges.last?.id && chat.pending == nil
+                            let current = exchange.id == exchanges.last?.id && (chat.pending == nil || chat.session?.busy == true)
                             VStack(alignment: .leading, spacing: 12) {
                                 if let prompt = exchange.prompt { bubble(prompt, area.size.width) }
                                 if let output = exchange.output { Text(output) }
-                                if !exchange.steps.isEmpty || (current && chat.working) {
-                                    Steps(exchange: exchange, chat: chat, live: current && chat.working)
+                                if !exchange.steps.isEmpty {
+                                    Steps(exchange: exchange, chat: chat, now: current ? chat.moment : .past)
                                 }
                                 ForEach(exchange.replies) { reply in
                                     if reply.kind == "answer" { bubble(reply.text, area.size.width) }
@@ -34,15 +40,21 @@ struct ConversationView: View {
                                 }
                             }
                         }
-                        if let pending = chat.pending { bubble(pending, area.size.width) }
-                        if chat.working && (chat.pending != nil || exchanges.isEmpty) {
-                            Steps(exchange: Exchange(id: "sending"), chat: chat, live: true)
+                        if let pending = chat.pending {
+                            VStack(alignment: .trailing, spacing: 4) {
+                                bubble(pending, area.size.width)
+                                if chat.hasHome && chat.sending != nil {
+                                    Text("Sent, not seen yet").sized(13).foregroundStyle(Color.second)
+                                }
+                            }
                         }
                         if let writing = chat.session?.writing, !writing.isEmpty, chat.working,
                            exchanges.last?.showsPreview(writing) != true {
                             Reply(text: writing)
                         }
-                        if let question = chat.session?.asks, let target = chat.session?.target {
+                        if chat.hasHome && !chat.transcript.replaying { ThreadCards(chat: chat, show: show) }
+                        if chat.working { WorkingLine(chat: chat) }
+                        if !chat.hasHome, let question = chat.session?.asks, let target = chat.session?.target {
                             QuestionCard(title: question.title, text: question.text, options: question.request == nil ? [] : question.options,
                                          notes: question.notes, multi: question.request != nil && question.multi, selected: $chat.selected,
                                          writeIn: question.write_in, custom: question.request != nil && question.custom) { choices in
@@ -55,8 +67,8 @@ struct ConversationView: View {
                         Color.clear.frame(height: 1).id("bottom")
                     }
                     .textSelection(.enabled)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 60)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 8)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .overlay {
@@ -87,10 +99,10 @@ struct ConversationView: View {
                     }
                 }
                 .overlay(alignment: .bottom) {
-                    if !atEnd || chat.working {
+                    if !atEnd {
                         Button {
                             atEnd = true
-                            withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
+                            withAnimation(still ? nil : .default) { proxy.scrollTo("bottom", anchor: .bottom) }
                         } label: {
                             Image(systemName: "arrow.down").font(.subheadline)
                                 .frame(width: 36, height: 36).glassEffect(.regular.interactive(), in: .circle)
@@ -104,18 +116,152 @@ struct ConversationView: View {
     }
 
     private func bubble(_ text: String, _ width: CGFloat) -> some View {
-        Text(text)
+        Text(text).sized(16).lineSpacing(3)
             .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 14).padding(.vertical, 9)
-            .background(Color(uiColor: .systemGray6), in: RoundedRectangle(cornerRadius: 20, style: .circular))
-            .frame(maxWidth: (width - 32) * 0.78 + 28, alignment: .trailing)
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .background(Color.soft, in: UnevenRoundedRectangle(topLeadingRadius: 20, bottomLeadingRadius: 20, bottomTrailingRadius: 6, topTrailingRadius: 20))
+            .frame(maxWidth: max(300, width * 0.77), alignment: .trailing)
             .frame(maxWidth: .infinity, alignment: .trailing)
             .accessibilityLabel("You: \(text)")
     }
 
 }
 
-private struct Reply: View {
+// Who works for this thread and what it changed, under the last reply.
+private struct ThreadCards: View {
+    let chat: Chat
+    let show: (ThreadPage) -> Void
+    @State private var showsFiles = false
+    @Environment(\.dynamicTypeSize) private var type
+
+    private var reviewable: Bool { chat.session?.review == true }
+
+    var body: some View {
+        if chat.session?.plan == true {
+            Button { show(.plan) } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "list.bullet.clipboard").sized(16).frame(minWidth: 20).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("Plan").sized(15)
+                        Text("Read it, comment, start").sized(13).foregroundStyle(Color.second)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.system(size: 13, weight: .medium)).accessibilityHidden(true)
+                }
+                .padding(.horizontal, 14).padding(.vertical, 9).frame(minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityElement(children: .combine).card()
+        }
+        if let helpers = chat.session?.helpers, !helpers.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                let asking = helpers.count { $0.state == .asks }
+                let line = type.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+                line {
+                    Text(helpers.count == 1 ? "1 helper" : "\(helpers.count) helpers").sized(15, .semibold).accessibilityAddTraits(.isHeader)
+                    if !type.isAccessibilitySize { Spacer() }
+                    if asking > 0 {
+                        Text(asking == 1 ? "1 needs you" : "\(asking) need you").sized(13, .semibold).foregroundStyle(Color.amber)
+                    }
+                }.padding(.horizontal, 14).padding(.vertical, 11)
+                ForEach(helpers) { helper in
+                    Rectangle().fill(Color.line).frame(height: 1)
+                    Button { chat.open(helper.thread, from: chat.thread) } label: { row(helper) }
+                        .buttonStyle(.plain).disabled(!chat.canNavigate)
+                }
+            }.card()
+        }
+        if let files = chat.session?.files, let first = files.first {
+            VStack(alignment: .leading, spacing: 0) {
+                Button { if reviewable { show(.review) } else { showsFiles.toggle() } } label: {
+                    let large = type.isAccessibilitySize
+                    let layout = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 10))
+                    layout {
+                        if !large { Image(systemName: "doc.text").sized(16).frame(minWidth: 20).accessibilityHidden(true) }
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(files.count == 1 ? first.name : files.map(\.name).joined(separator: ", "))
+                                .sized(15).lineLimit(type.isAccessibilitySize ? nil : 1)
+                            Text(files.count == 1 ? "1 file changed" : "\(files.count) files changed").sized(13).foregroundStyle(Color.second)
+                        }
+                        if !large { Spacer(minLength: 0) }
+                        Changes(files)?.sized(15, .semibold)
+                        if !large { Image(systemName: showsFiles ? "chevron.down" : "chevron.right").font(.system(size: 13, weight: .medium)).accessibilityHidden(true) }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14).padding(.vertical, 9).frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).accessibilityElement(children: .combine)
+                .accessibilityValue(reviewable ? "" : showsFiles ? "Expanded" : "Collapsed")
+                .accessibilityHint(reviewable ? "Opens the review" : "")
+                if showsFiles {
+                    ForEach(files, id: \.self) { file in
+                        Rectangle().fill(Color.line).frame(height: 1)
+                        let large = type.isAccessibilitySize
+                        let line = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout())
+                        line {
+                            Text(file.path).sized(13, .regular, .monospaced)
+                            if !large { Spacer(minLength: 8) }
+                            Changes([file])?.sized(13, .semibold)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14).padding(.vertical, 9).accessibilityElement(children: .combine)
+                    }
+                }
+            }.card()
+        }
+    }
+
+    private func row(_ helper: AgentThread) -> some View {
+        HStack(spacing: 10) {
+            AgentLogo(helper.agent)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(helper.name.flatMap { $0.isEmpty ? nil : $0 } ?? helper.label).sized(15)
+                let doing = helper.asks ?? helper.doing ?? ""
+                Text(doing.isEmpty ? helper.state.words : doing).sized(13).foregroundStyle(Color.second)
+                    .lineLimit(type.isAccessibilitySize ? nil : 1)
+            }
+            Spacer(minLength: 0)
+            StateMark(state: helper.state)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 9).frame(minHeight: 44).contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityValue("\(helper.agent), \(helper.state.words)")
+        .accessibilityHint("Opens this helper")
+    }
+}
+
+struct Changes: View {
+    let added: Int
+    let removed: Int
+
+    // Nothing to show when a count is not known. A total that leaves some out would be wrong.
+    init?(_ files: [FileChange]) {
+        let added = files.compactMap(\.added), removed = files.compactMap(\.removed)
+        guard added.count == files.count, removed.count == files.count else { return nil }
+        self.init(added: added.reduce(0, +), removed: removed.reduce(0, +))
+    }
+
+    init(added: Int, removed: Int) {
+        self.added = added
+        self.removed = removed
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if added > 0 || removed == 0 { Text("+\(added)").foregroundStyle(Color.added) }
+            if removed > 0 { Text("−\(removed)").foregroundStyle(Color.removed) }
+        }
+        .fixedSize().accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(added) added, \(removed) removed")
+    }
+}
+
+extension View {
+    func card() -> some View {
+        foregroundStyle(Color.ink).clipShape(.rect(cornerRadius: 18))
+            .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Color.line))
+    }
+}
+
+struct Reply: View {
     let text: String
     @State private var markdown = Markdown()
     @State private var destination: Destination?
@@ -127,7 +273,7 @@ private struct Reply: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 14) {
             ForEach(markdown.blocks.indices, id: \.self) { i in
                 block(markdown.blocks[i])
             }
@@ -165,13 +311,21 @@ private struct Reply: View {
         }
     }
 
+    private func chips(_ text: AttributedString) -> AttributedString {
+        var text = text
+        for run in text.runs where run.inlinePresentationIntent?.contains(.code) == true {
+            text[run.range].swiftUI.backgroundColor = .soft
+        }
+        return text
+    }
+
     @ViewBuilder private func block(_ block: Markdown.Block) -> some View {
         switch block {
         case .text(let text, let style):
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 if let marker = style.marker { Text(marker).foregroundStyle(.secondary) }
-                Text(text)
-                    .font(style.heading == 0 ? .body : style.heading == 1 ? .title2.bold() : style.heading == 2 ? .title3.bold() : .headline)
+                Text(chips(text)).lineSpacing(3)
+                    .font(style.heading == 0 ? .callout : style.heading == 1 ? .title2.bold() : style.heading == 2 ? .title3.bold() : .headline)
                     .accessibilityAddTraits(style.heading == 0 ? [] : .isHeader)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -198,7 +352,7 @@ private struct Reply: View {
                 }.padding(12)
             }
             .scrollBounceBehavior(.basedOnSize)
-            .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+            .background(Color.soft, in: RoundedRectangle(cornerRadius: 12))
         case .rule: Divider()
         case .pull(let pull):
             Button { destination = Destination(url: pull.url) } label: {
@@ -214,7 +368,7 @@ private struct Reply: View {
                     Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.tertiary)
                 }
                 .padding(.horizontal, 14).padding(.vertical, 12)
-                .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 16))
+                .background(Color.page, in: RoundedRectangle(cornerRadius: 16))
                 .overlay(RoundedRectangle(cornerRadius: 16).stroke(.quaternary, lineWidth: 0.5))
                 .shadow(color: .black.opacity(0.04), radius: 5, y: 2)
             }.buttonStyle(.plain)
@@ -251,7 +405,7 @@ private struct CodeBlock: View {
                     .fixedSize().padding(.horizontal, 12).padding(.bottom, 12)
             }.scrollBounceBehavior(.basedOnSize)
         }
-        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Color.soft, in: RoundedRectangle(cornerRadius: 12))
     }
 }
 
@@ -296,8 +450,8 @@ private struct QuestionCard: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(.vertical, 8).padding(.horizontal, 6)
                             .frame(maxWidth: .infinity, minHeight: 44)
-                            .foregroundStyle(checked ? Color(uiColor: .systemBackground) : .primary)
-                            .background(checked ? Color.primary : Color(uiColor: .systemBackground),
+                            .foregroundStyle(checked ? Color.page : .primary)
+                            .background(checked ? Color.primary : Color.page,
                                         in: RoundedRectangle(cornerRadius: 22))
                             .overlay(RoundedRectangle(cornerRadius: 22).stroke(.quaternary, lineWidth: 0.5))
                         }

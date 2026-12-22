@@ -34,6 +34,9 @@ pub struct WindowState {
     /// its screen asks you to sign in
     #[serde(skip)]
     pub sign_in: bool,
+    /// what its hooks said last it asked was allowed: session::asks_but_works
+    #[serde(skip)]
+    pub works_on: bool,
 }
 
 #[derive(Deserialize, Default, Debug, Clone)]

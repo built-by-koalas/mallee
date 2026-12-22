@@ -13,7 +13,7 @@ use delivery::{Action, Live, Open};
 use gpui::{Context, Div, EventEmitter, FocusHandle, FollowMode, FontWeight, Role, Task, Window, div, prelude::*, px};
 use input::Input;
 use refused::{Refused, refused, waits};
-use mallee::{asks::visible, drafts::Unsent, mux::Pane, sub::State, types::ConversationHead};
+use mallee::{asks::visible, delivery::Call, drafts::Unsent, mux::Pane, sub::State, types::ConversationHead};
 use sight::Sight;
 use stage::Stage;
 use std::{
@@ -85,7 +85,7 @@ struct Sent {
 /// The message being delivered: what calls it off, and what its words go back by.
 #[derive(Clone)]
 struct Going {
-    call: delivery::Call,
+    call: Call,
     words: gpui::SharedString,
     /// The plan line they comment on, and the comment.
     commented: Option<(String, String)>,
@@ -461,7 +461,14 @@ impl ThreadView {
         let c = &mut self.compose;
         if live.state == State::Working {
             c.hold = Hold::No;
+            if let Some(s) = c.session.as_mut().filter(|s| s.stopping.is_some())
+                && s.stop_failed()
+            {
+                let note = std::mem::take(&mut s.note);
+                self.notice(note, cx);
+            }
         }
+        let c = &mut self.compose;
         let changed = match (&c.open, &live.open) {
             (Some(a), Some(b)) => !a.same_display(b),
             (None, None) => false,
@@ -877,7 +884,7 @@ impl ThreadView {
         let stopping = matches!(action, Action::Stop | Action::StopAsking(_));
         // What is queued for this agent waits for the person, as after any stop.
         let holds = matches!(&action, Action::StopAsking(q) if pane.as_ref().is_some_and(|p| p.id == q.pane.id));
-        let call = delivery::Call::default();
+        let call = Call::default();
         let mut sent = None;
         let mut commented = None;
         let said = match &action {

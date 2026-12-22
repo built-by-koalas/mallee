@@ -56,8 +56,9 @@ while True:
     with out.open("ab") as f:
         f.write(b)
     if b == b"!": show(1)
+    # its question at the start has no hook: the number is the answer, as claude takes it
+    if out.name == "guard" and b == b"2": show(0)
     if 0 < shown < 4 and b in (b"2", b"3"): show(int(b))
-    if out.name == "guard" and b == b"\r": show(0)
     if shown == 5 and b == b"1": show(6)
     if shown == 7 and b == b"\x1b": show(8)
 ''')
@@ -69,7 +70,7 @@ while True:
 
     for cmd, name in [("new-session", "parent"), ("new-window", "tests")]:
         pane = tmux(cmd, "-d", "-P", "-F", "#{pane_id}", "-n", "claude", sys.executable, agent, name)
-        for k, v in {"agent": "claude", "started": "1", "session": name, "name": name}.items():
+        for k, v in {"agent": "claude", "started": "1", "session": name, "name": name, "permission": name}.items():
             tmux("set-option", "-pt", pane, "@mallee_" + k, v)
         if name == "parent":
             parent = pane

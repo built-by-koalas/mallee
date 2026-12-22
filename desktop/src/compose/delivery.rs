@@ -1,13 +1,14 @@
 //! Keep one session for the open thread. Only an explicit chat message may resume it.
 use mallee::{
     asks::Reply,
+    delivery::{Call, finish, resume, session},
     mux::{self, Pane},
     plan::{self, Plan},
-    session::{CALLED_OFF, Msg, Session, Target, resume_recipient},
+    session::Session,
     sub::{self, Question, State},
     types::ConversationHead,
 };
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::Arc;
 
 #[derive(Clone)]
 pub(crate) struct Open {
@@ -66,86 +67,6 @@ pub(super) enum Action {
     StopAsking(Box<Open>),
 }
 
-/// A message on its way, which can wait half a minute for its agent to come up. Until the first of it is typed it can
-/// be called off, from the page's thread: the session that says it is with the delivery until then, and a sub's words
-/// go through none, so neither can be asked (`Session::call_off`).
-#[derive(Clone, Default)]
-pub(crate) struct Call(Arc<Mutex<Way>>);
-
-#[derive(Clone, Copy, Default, PartialEq)]
-enum Way {
-    #[default]
-    Waits,
-    Goes,
-    Off,
-}
-
-impl Call {
-    fn at(&self) -> std::sync::MutexGuard<'_, Way> {
-        self.0.lock().unwrap()
-    }
-
-    /// True where it still waited: from now on nothing of it is typed, and its words are the caller's to put back.
-    pub fn off(&self) -> bool {
-        let mut way = self.at();
-        let waits = *way == Way::Waits;
-        if waits {
-            *way = Way::Off;
-        }
-        waits
-    }
-
-    pub fn waits(&self) -> bool {
-        *self.at() == Way::Waits
-    }
-
-    pub fn is_off(&self) -> bool {
-        *self.at() == Way::Off
-    }
-
-    /// Waits for the agent in this pane. Ok: its words are typed now, and can't be called off any more.
-    fn goes(&self, pane: &str) -> Result<(), String> {
-        let up = mux::wait_started(pane, || self.is_off());
-        let mut way = self.at();
-        if *way == Way::Off {
-            return Err(CALLED_OFF.into());
-        }
-        up?;
-        *way = Way::Goes;
-        Ok(())
-    }
-}
-
-// A live question or stop must never take up an ended agent. Keep the exact foreground job.
-fn session(head: &ConversationHead, pane: Option<&Arc<Pane>>) -> Box<Session> {
-    let target = pane
-        .map(|p| Target {
-            pane: p.id.clone(),
-            terminal: p.terminal.clone(),
-            recipient: Some(p.clone()),
-            conversation: head.id.clone(),
-            agent: p.agent.clone(),
-            ..Default::default()
-        })
-        .unwrap_or_default();
-    let (tx, rx) = mpsc::channel();
-    Box::new(Session::new(head.cwd.clone().into(), head.agent.clone(), Arc::new(Mutex::new(target)), tx, rx))
-}
-
-fn finish(s: &mut Session) -> Result<(), String> {
-    let epoch = s.target().epoch;
-    loop {
-        match s.rx.recv().map_err(|_| "The agent disconnected.")? {
-            Msg::Delivered(at) if at == epoch => return Ok(()),
-            msg @ (Msg::SendFailed(..) | Msg::InterruptFailed(..) | Msg::Failed(_)) => {
-                s.take(msg);
-                return Err(s.note.clone());
-            }
-            _ => {}
-        }
-    }
-}
-
 /// Whether a message can start the thread's agent again: one of yours here, with its conversation kept, or a sub
 /// whose connection to its machine was lost.
 pub(crate) fn resumable(head: &ConversationHead, pane: Option<&Pane>) -> bool {
@@ -156,46 +77,15 @@ pub(crate) fn resumable(head: &ConversationHead, pane: Option<&Pane>) -> bool {
     kept && pane.is_none_or(|p| p.parent.is_empty() && p.machine.is_empty() && p.stream.is_empty())
 }
 
-fn resume(s: &mut Session, head: &ConversationHead, pane: &mut Option<Arc<Pane>>, action: Action, call: &Call) -> Result<bool, String> {
+/// The conversation taken up again, and told `action`.
+fn take_up(s: &mut Session, head: &ConversationHead, pane: &mut Option<Arc<Pane>>, action: Action, call: &Call) -> Result<bool, String> {
     if let Action::Plan(plan, _) = &action
         && !plan.current()
     {
-        return Err("The plan changed. Look at it again first. Nothing was sent.".into());
+        return Err(plan::CHANGED.into());
     }
-    let mut offline = head.clone();
-    offline.pane.clear();
-    s.take_up(offline, false);
-    let launched = s.starting.is_some();
-    if launched {
-        let msg = s.rx.recv().map_err(|_| "The agent did not start.")?;
-        s.take(msg);
-    }
-    s.unfollow(); // ThreadView already follows this file.
-    if s.home() {
-        return Err(s.note.clone());
-    }
-    let id = s.pane();
-    let result = (|| {
-        let look = || {
-            let found = mux::all_panes().into_iter().find(|p| p.id == id && resume_recipient(p, &head.conv, launched));
-            found.ok_or("The conversation changed while resuming. Nothing was sent.")
-        };
-        let mut p = look()?;
-        // opencode's window says its conversation itself, a moment after it is up.
-        for _ in 0..30 {
-            if !p.conversation().is_empty() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            p = look()?;
-        }
-        // Keep following this exact pane even if the first delivery needs a retry.
-        let p = pane.insert(Arc::new(p));
-        s.target.lock().unwrap().recipient = Some(p.clone());
-        call.goes(&id)?;
-        if sub::observe(p).0 == State::Waiting {
-            return Err("Answer the startup question first. Your message is still in the composer.".into());
-        }
+    resume(s, head, pane, |s, p| {
+        call.goes(&p.id)?;
         match action {
             Action::Say(words) => {
                 s.say(&words);
@@ -208,9 +98,7 @@ fn resume(s: &mut Session, head: &ConversationHead, pane: &mut Option<Arc<Pane>>
             }),
             _ => Err("The agent is offline. Nothing was sent.".into()),
         }
-    })();
-    mux::release(&id);
-    result
+    })
 }
 
 fn say(p: &Pane, saved: &mut Option<Box<Session>>, create: impl FnOnce() -> Box<Session>, words: &str) -> Result<(), String> {
@@ -220,63 +108,6 @@ fn say(p: &Pane, saved: &mut Option<Box<Session>>, create: impl FnOnce() -> Box<
     let s = saved.get_or_insert_with(create);
     s.say(words);
     finish(s)
-}
-
-/// What a new thread starts with: its agent on a model and effort ("" the agent's own), in a checkout,
-/// or in koala's home on a project ("" for none).
-pub(crate) struct Start {
-    pub cwd: std::path::PathBuf,
-    pub koala: Option<std::path::PathBuf>,
-    pub agent: String,
-    pub model: String,
-    pub effort: String,
-    pub words: String,
-    pub call: Call,
-}
-
-/// Starts the agent, as the TUI's first message does, and says the words once it is ready: the new
-/// pane, and how saying them went. Only ever called when the person sends a new thread's first message.
-pub(crate) fn start(new: Start) -> (Option<String>, Result<(), String>) {
-    let root = match &new.koala {
-        Some(_) => match mallee::session::koala_home() {
-            Ok(dir) => dir,
-            Err(e) => return (None, Err(e)),
-        },
-        // tmux would start it in the home folder instead.
-        None if !new.cwd.is_dir() => {
-            return (None, Err(format!("{} is gone. Pick another checkout, then send this.", new.cwd.display())));
-        }
-        None => new.cwd,
-    };
-    // The agent reports its state through mallee's hooks, as one the TUI starts does.
-    let _ = mallee::hooks::ensure();
-    let (tx, rx) = mpsc::channel();
-    let mut s = Session::new(root, new.agent, Arc::new(Mutex::new(Target::default())), tx, rx);
-    (s.model, s.effort, s.koala_project) = (new.model, new.effort, new.koala.filter(|p| !p.as_os_str().is_empty()));
-    s.start(None);
-    let Ok(msg) = s.rx.recv() else { return (None, Err("The agent did not start.".into())) };
-    s.take(msg);
-    if s.home() {
-        return (None, Err(s.note.clone()));
-    }
-    let id = s.pane();
-    // Told something at once: the sidebar lists it before it has a transcript, and koala's row takes the newest.
-    // Before the pane is read, for its recipient is compared with this too.
-    mux::tag(&id, "since", &mallee::now().to_string());
-    let Some(p) = mux::all_panes().into_iter().find(|p| p.id == id) else {
-        return (None, Err("The agent closed as it started.".into()));
-    };
-    let result = (|| {
-        new.call.goes(&id)?;
-        if sub::observe(&p).0 == State::Waiting {
-            return Err(format!("{} asks something first. Answer it, then send your message.", p.agent));
-        }
-        s.target.lock().unwrap().recipient = Some(Arc::new(p));
-        s.say(&new.words);
-        finish(&mut s)
-    })();
-    mux::release(&id);
-    (Some(id), result)
 }
 
 /// A word about the plan, sent: whether as a message (true), or by answering the agent's own approval.
@@ -322,7 +153,7 @@ pub(super) fn deliver(
         }
         let mut s = session(head, None);
         let mut taken = None;
-        let result = resume(&mut s, head, &mut taken, action, call);
+        let result = take_up(&mut s, head, &mut taken, action, call);
         // One that does not say what it shows is known to show this thread only now, as it starts: not kept for the next.
         if taken.as_ref().is_some_and(|p| p.conversation() == head.conv.id) {
             (*pane, *saved) = (taken, Some(s));

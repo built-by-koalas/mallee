@@ -1,7 +1,7 @@
 //! New thread and New koala: the composer first, the agent · model · effort and checkout picked in the
 //! status bar under it (frame `new-agent`). Nothing starts until the person sends the first message.
 use crate::compose::attach::{Attach, Attaching};
-use crate::compose::delivery::{self, Start};
+use mallee::delivery::{self, Start};
 use crate::compose::input::{Field, Input};
 use crate::sidebar::worktrees::{Picker, Said};
 use crate::{Shell, Theme, icons::agent_icon, settings::prose};

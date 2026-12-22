@@ -595,7 +595,7 @@ impl App {
     /// How the thread in hand stands, on its tab and its row in the sidebar; None before anything is said.
     pub(super) fn thread_state(&self) -> Option<State> {
         let (s, sub) = (&self.session, self.current_sub().map(|s| s.state));
-        if s.state.asks.is_some() || s.state.sign_in || s.hook == "asks" || sub == Some("asks") {
+        if s.state.asks.is_some() || s.state.sign_in || s.hook == "asks" && !s.working() || sub == Some("asks") {
             Some(State::Waiting)
         } else if s.failed.is_some() || s.hook == "failed" || s.disconnected() && s.starting.is_none() || sub == Some("ended") {
             Some(State::Failed)

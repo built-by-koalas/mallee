@@ -346,7 +346,8 @@ pub fn place_sessions_with(subs: &mut [mux::Pane], threads: &[readers::Conversat
         p.agent_session = crate::session::said_session(p.pid, "agy").unwrap_or_default();
     }
     let mut taken: Vec<String> = subs.iter().map(|p| p.agent_session.clone()).filter(|s| !s.is_empty()).collect();
-    let born = |c: &readers::Conversation| std::fs::metadata(&c.file).and_then(|m| m.created()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+    // opencode's has no file: when it was begun is its reader's to say
+    let born = |c: &readers::Conversation| u64::try_from(readers::thread::begun(c)).unwrap_or(0);
     let mut order: Vec<_> = subs.iter_mut().filter(|p| p.agent_session.is_empty() && p.agent != "agy" && !mux::says_itself(&p.agent)).collect();
     order.sort_by_key(|p| std::cmp::Reverse(p.since));
     for p in order {
@@ -427,7 +428,17 @@ pub fn interrupt(p: &mux::Pane) -> Result<(), String> {
     mux::reach(&p.id)?;
     match p.stream.as_str() {
         s if !s.is_empty() => crate::headless::interrupt(std::path::Path::new(s), &format!("mallee-{}", now())),
-        _ => mux::keys(&p.id, &["Escape"]),
+        _ => {
+            // ⌃C on one at rest is on its way to ending it
+            if crate::slash::stop_keys(&p.agent) == ["C-c"] && observe(p).0 != State::Working { return Err(format!("{} is not working", p.name)); }
+            mux::stop(&p.id, &p.agent)?;
+            let since = std::time::Instant::now();
+            loop {
+                std::thread::sleep(Duration::from_millis(300));
+                if !crate::detail_of(&p.agent, &mux::capture(&p.id)).working { return Ok(()); }
+                if since.elapsed() >= crate::session::STOP_TIMEOUT { return Err(format!("{} was told to stop and works on: check its screen or try again", p.name)); }
+            }
+        }
     }
 }
 
@@ -438,7 +449,7 @@ pub fn stop_turn(p: &mux::Pane) -> Result<(), String> {
     if observe(live).0 != State::Working { return Err("The turn has ended".into()); }
     if !live.stream.is_empty() { return interrupt(live); }
     mux::reach(&live.id)?;
-    mux::keys(&live.id, crate::slash::stop_keys(&live.agent))
+    mux::stop(&live.id, &live.agent)
 }
 
 /// Stops the turn of an agent at the question shown, for one that can't be answered where it is shown. Ok only once it
@@ -1133,6 +1144,25 @@ fn start_of(repo: &mallee_branches::Repo, branch: &str) -> Result<String, String
         .find(|c| !c.is_empty()).ok_or(format!("no commit to start {branch} from"))
 }
 
+/// A worktree of its own for a thread the phone starts: on `branch`, or one named after its first words.
+pub(crate) fn new_worktree(root: &str, branch: Option<&str>, words: &str) -> Result<String, String> {
+    let repo = mallee_branches::Repo::open(std::path::Path::new(root))?;
+    let known = crate::branch::Names::load(&repo)?;
+    let branch = match branch {
+        Some(branch) => branch.to_owned(),
+        None => {
+            let base = Some(names::slug(words)).filter(|b| !b.is_empty()).unwrap_or_else(|| "thread".into());
+            (1..).map(|n| if n == 1 { base.clone() } else { format!("{base}-{n}") })
+                .find(|b| !known.exists(b) && !known.exists(&known.worktree(b))).expect("a free name")
+        }
+    };
+    let full = known.worktree(&branch);
+    if let Some(w) = repo.worktrees()?.into_iter().find(|w| w.branch.as_deref() == Some(&full)) {
+        return Err(format!("{full} is already checked out as {}. Choose that worktree.", w.name));
+    }
+    worktree(&repo, &branch).map_err(|e| e.trim_start_matches("mallee sub start: ").to_owned())
+}
+
 /// A worktree of its own for a sub, on a new branch: made, recorded and readied (its setup run). Its path.
 fn worktree(repo: &mallee_branches::Repo, branch: &str) -> Result<String, String> {
     let place = crate::branch::next_place(repo)?.unwrap_or_else(|| crate::alone::worktree_name(branch));
@@ -1201,6 +1231,10 @@ fn answer(rest: &[String], params: Option<&serde_json::Value>) -> Result<(), Str
 
 /// Deliver to the sub that asked, including a task it was holding for approval.
 pub fn answer_to(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Reply) -> Result<String, String> {
+    answer_as(p, a, request, reply, None)
+}
+
+fn answer_as(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Reply, asked: asks::Asked) -> Result<String, String> {
     p.current(&mux::all_panes())?;
     if let Some(request) = request {
         if p.stream.is_empty() { return Err("The agent changed streams.".into()); }
@@ -1211,7 +1245,7 @@ pub fn answer_to(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Re
         return Ok(format!("{} {} answered: {said}; mallee sub wait {}", p.name, p.agent, p.name));
     }
     if !p.stream.is_empty() { return Err("Check the agent’s current request.".into()); }
-    asks::reply(&p.id, &p.agent, a, &reply)?;
+    asks::reply_for(&p.id, &p.agent, a, &reply, asked)?;
     // a task held back while it asked goes in now, once it is ready for it
     let pending = tag(&p.id, "pending");
     if !pending.is_empty() {
@@ -1227,10 +1261,19 @@ pub fn answer_to(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Re
     Ok(format!("{} {} answered; mallee sub wait {}", p.name, p.agent, p.name))
 }
 
+pub(crate) const CHANGED: &str = "The question changed or closed. Nothing was sent.";
+
 /// What `p` asks now, when it is still the question that was shown, with the ticks shown on it; else
 /// why not. A question that changed or closed since it was read is never answered.
 pub fn still_asks(p: &mux::Pane, shown: &Question, ticks: Vec<bool>) -> Result<Question, String> {
-    let mut q = observe(p).1.filter(|q| shown.same(q)).ok_or("The question changed or closed. Nothing was sent.")?;
+    let mut now = observe(p).1;
+    // a box caught half drawn is looked at again; a stream's request is not drawn
+    for _ in 0..5 {
+        if !p.stream.is_empty() || now.as_ref().is_some_and(|q| shown.same(q)) { break; }
+        std::thread::sleep(Duration::from_millis(100));
+        now = observe(p).1;
+    }
+    let mut q = now.filter(|q| shown.same(q)).ok_or(CHANGED)?;
     if q.request.is_none() {
         q.asks.ticked = ticks;
     }
@@ -1241,13 +1284,17 @@ pub fn still_asks(p: &mux::Pane, shown: &Question, ticks: Vec<bool>) -> Result<Q
 /// stream's request as `mallee sub answer` does, an agent's own screen by its keys. `p` may be an old
 /// reading: an agent that ended keeps its question on its screen, so the pane is looked up again too.
 pub fn answer_shown(p: &mux::Pane, shown: &Question, ticks: Vec<bool>, reply: asks::Reply) -> Result<(), String> {
+    answer_for(p, shown, ticks, reply, None)
+}
+
+pub(crate) fn answer_for(p: &mux::Pane, shown: &Question, ticks: Vec<bool>, reply: asks::Reply, asked: asks::Asked) -> Result<(), String> {
     let panes = mux::all_panes();
     let p = p.current(&panes)?;
     let q = still_asks(p, shown, ticks)?;
     if !p.parent.is_empty() || q.request.is_some() {
-        return answer_to(p, &q.asks, q.request.as_deref(), reply).map(|_| ());
+        return answer_as(p, &q.asks, q.request.as_deref(), reply, asked).map(|_| ());
     }
-    asks::reply(&p.id, &p.agent, &q.asks, &reply)
+    asks::reply_for(&p.id, &p.agent, &q.asks, &reply, asked)
 }
 
 /// Where a sub is in its turn.
@@ -1369,6 +1416,8 @@ fn screen_state(p: &mux::Pane, hook: &str, screen: &str, d: &crate::Detail) -> S
     let spinner = p.title.trim_start().starts_with(|c: char| ('\u{2800}'..='\u{28ff}').contains(&c));
     match State::hook(hook) {
         State::Idle if d.working || spinner => State::Working,
+        State::Waiting | State::Working if crate::session::stopped_short(&p.agent, screen) => State::Idle,
+        State::Waiting if crate::session::asks_but_works(&p.agent, screen) => State::Working,
         state => state,
     }
 }
@@ -1557,7 +1606,9 @@ fn inspect(p: &mux::Pane, question: bool) -> (State, Option<Question>) {
         return (if q.is_some() { State::Waiting } else { State::hook(&p.state) }, q);
     }
     let hook = State::hook(&p.state);
-    if !question && hook != State::Idle { return (hook, None); }
+    // the word that it asks can be old, and that claude or codex works
+    let old = hook == State::Waiting || (hook == State::Working && matches!(p.agent.as_str(), "claude" | "codex"));
+    if !question && hook != State::Idle && !old { return (hook, None); }
     let screen = mux::capture(&p.id);
     if question && let Some(a) = asking(&p.id, &p.agent, &screen) {
         let custom = asks::own_key(&a, &p.agent).is_some();
@@ -1950,6 +2001,13 @@ mod tests {
         assert_eq!(state(&pane), State::Working);
         pane.state.clear();
         assert_eq!(screen_state(&pane, "", "⇧← to answer", &Default::default()), State::Waiting);
+        // allowed at its box, it works, and no hook says so
+        let works = "• Working (12s • esc to interrupt)\n───\n›";
+        assert_eq!(screen_state(&pane, "asks", works, &Default::default()), State::Working);
+        assert_eq!(screen_state(&pane, "asks", "›", &Default::default()), State::Waiting);
+        // stopped, and no hook says so
+        let stopped = "› run\n■ Conversation interrupted - tell the model what to do differently.\n›";
+        for hook in ["asks", "busy"] { assert_eq!(screen_state(&pane, hook, stopped, &Default::default()), State::Idle); }
         pane.title = "⠇ running".into();
         assert_eq!(screen_state(&pane, "", "", &Default::default()), State::Working);
     }

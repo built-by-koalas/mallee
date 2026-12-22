@@ -2,40 +2,61 @@ import XCTest
 
 @MainActor
 final class ChatTests: XCTestCase {
-    private func launch() -> XCUIApplication {
-        let app = XCUIApplication()
-        app.launchArguments = ["-machine", "", "-conversation", ""]
+    private let app = XCUIApplication()
+
+    private func launch(_ sample: String) {
+        app.launchArguments = ["-sample", sample]
         app.launch()
-        return app
     }
 
     func testSuggestionEditsTheSameComposer() {
-        let app = launch()
-        let send = app.buttons["Send"]
-        XCTAssertTrue(send.waitForExistence(timeout: 8))
-        XCTAssertFalse(send.isEnabled)
-        for title in ["Menu", "New koala", "Where are we?", "Connect to a machine", "Add", "Send"] {
-            let frame = app.buttons[title].frame
-            XCTAssertGreaterThanOrEqual(min(frame.width, frame.height).rounded(), 44, title)
-        }
+        launch("old")
+        XCTAssertTrue(app.buttons["New koala"].waitForExistence(timeout: 15))
+        app.buttons.matching(NSPredicate(format: "label CONTAINS 'Plan the release'")).firstMatch.tap()
+        let add = app.buttons["Add"]
+        XCTAssertTrue(add.waitForExistence(timeout: 15))
+        XCTAssertFalse(app.buttons["Send"].isEnabled)
+        add.tap()
         app.buttons["Where are we?"].tap()
-        XCTAssertTrue(send.isEnabled)
+        XCTAssertTrue(app.buttons["Send"].isEnabled)
         XCTAssertFalse(app.buttons["Dictate message"].exists)
-        XCTAssertTrue(app.textFields["Message koala"].exists || app.textViews["Message koala"].exists)
     }
 
-    func testConnectKeepsAnUnsentDraftAndRejectsAnEmptyHost() {
-        let app = launch()
-        let message = app.textFields["Message koala"]
-        message.tap()
-        message.typeText("/")
-        app.buttons["/status"].tap()
-        XCTAssertEqual(message.value as? String, "Where are we?")
-        app.buttons["Send"].tap()
-        let alert = app.alerts["Connect over SSH"]
-        XCTAssertTrue(alert.waitForExistence(timeout: 4))
-        alert.buttons["Connect"].tap()
-        XCTAssertTrue(app.staticTexts["Enter a host, user and valid SSH port."].waitForExistence(timeout: 4))
-        XCTAssertEqual(message.value as? String, "Where are we?")
+    func testFirstLaunchLeadsToAConnectedPhoneAndSaysWhatIsWrong() {
+        launch("first")
+        XCTAssertTrue(app.staticTexts["Your agents,\nwherever you are"].waitForExistence(timeout: 15))
+        app.buttons["Connect your Mac"].tap()
+        let line = app.staticTexts["line"]
+        XCTAssertTrue(line.waitForExistence(timeout: 5))
+        XCTAssertTrue(line.label.contains("authorized_keys") && line.label.contains("ssh-ed25519"))
+        XCTAssertTrue(app.buttons["Share"].exists)
+        app.buttons["Copy"].tap()
+        XCTAssertTrue(app.buttons["Copied"].exists)
+        app.buttons["I pasted it"].tap()
+        let problem = app.staticTexts["problem"], connect = app.buttons["Connect"]
+        XCTAssertTrue(connect.waitForExistence(timeout: 5))
+        connect.tap()
+        XCTAssertEqual(problem.label, "Enter the machine’s name or address.")
+        app.textFields["Name or address"].tap()
+        app.textFields["Name or address"].typeText("locked.example")
+        app.textFields["User name on that machine"].tap()
+        app.textFields["User name on that machine"].typeText("jo")
+        connect.tap()
+        let refused = NSPredicate(format: "label BEGINSWITH 'The machine does not know this phone’s key.'")
+        expectation(for: refused, evaluatedWith: problem)
+        waitForExpectations(timeout: 10)
+        app.buttons["Back"].tap()
+        XCTAssertTrue(app.buttons["I pasted it"].waitForExistence(timeout: 5))
+        app.buttons["I pasted it"].tap()
+        let host = app.textFields["Name or address"]
+        XCTAssertTrue(host.waitForExistence(timeout: 5))
+        host.tap()
+        host.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 14) + "box.example")
+        connect.tap()
+        let trust = app.alerts.firstMatch
+        XCTAssertTrue(trust.waitForExistence(timeout: 10))
+        XCTAssertTrue(trust.staticTexts.matching(NSPredicate(format: "label CONTAINS 'ssh-keygen'")).firstMatch.exists)
+        trust.buttons["Trust and connect"].tap()
+        XCTAssertTrue(app.buttons["Search threads"].waitForExistence(timeout: 15))
     }
 }

@@ -488,7 +488,7 @@ fn words_that_wait_for_an_agent_still_starting_are_called_off_by_stop() {
     // Called off in the middle of the wait, and not once they are typed.
     let head = l.compose(|c| c.head.clone());
     let deliver = |words: &str| {
-        let call = delivery::Call::default();
+        let call = Call::default();
         let (head, to, words, its) = (head.clone(), now.clone(), words.to_owned(), call.clone());
         let ends = std::thread::spawn(move || delivery::deliver(&head, &mut Some(to), &mut None, delivery::Action::Say(words), &its));
         std::thread::sleep(Duration::from_millis(500));

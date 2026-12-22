@@ -1,0 +1,50 @@
+   mac-simple s   Mallee facto   New session    New session    Phone app ch   Phone app ch   Phone app ch   Phone app ch   Phone app ch   Phone app ch   Phone app ch • Print a word                  +
+
+  ┃                                                                                                                                                             Print a word
+  ┃  This is a check of a phone app. Do not read the repository, ask no question and start no helper. Make a plan with exactly one numbered step: run the
+  ┃  shell command python3 -c "print('APRICOT')" and say what it printed. Title it Print a word. The plan edits no file and uses no git. Write it at once       Context
+  ┃  and give it for approval.                                                                                                                                  22,096 tokens
+  ┃                                                                                                                                                             2% used
+  ┃  If this asks for a plan, write it as Markdown to /home/gardener0/.opencode/plan/garden-18f377dd8843b018.md for me to approve, and change nothing else
+  ┃  until I say to start it.                                                                                                                                   MCP
+  ┃                                                                                                                                                             • opencode_console            Sign in
+
+     + 1 edit, 2 thoughts
+
+     Print a word
+
+     1. Run the shell command python3 -c "print('APRICOT')" and say what it printed. This edits no files and uses no git.
+
+     Saved to /home/gardener0/.opencode/plan/garden-18f377dd8843b018.md for your approval.
+
+     Build · Kimi K3.1 Pro · 25.9s · 43.6 tok/s
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ┃
+  ┃  [Pasted ~4 lines]
+  ┃
+  ┃  Build · Kimi K3.1 Pro OpenCode Go · max
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  ~/src/garden:main                                                                                                              22.1K (2%)  ctrl+p commands    ~/src/garden:main
+
