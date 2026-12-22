@@ -396,23 +396,186 @@ fn an_opencode_that_may_have_the_thread_is_offered_and_no_second_one_started() {
     });
 }
 
-/// Of those that take up one opencode conversation at once, one starts it.
+/// Of those that take up one conversation at once, one starts it.
 #[test]
-fn an_opencode_conversation_is_resumed_once_by_two_at_once() {
-    alone("an_opencode_conversation_is_resumed_once_by_two_at_once", || {
+fn a_conversation_is_resumed_once_by_four_at_once() {
+    alone("a_conversation_is_resumed_once_by_four_at_once", || {
         let here = std::env::current_dir().unwrap().to_string_lossy().into_owned();
         tmux(&["-f", "/dev/null", "new-session", "-d", "-s", "own", "-c", &here, "sleep 60"]);
-        let resumes = || {
-            let _turn = mallee::mux::resuming("opencode", "ses_old", &here, |_| false)?;
-            // slow to open: the others look meanwhile
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            let pane = tmux(&["new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "own:", "-c", &here, "sleep 60"]);
-            tmux(&["set-option", "-p", "-t", &pane, "@mallee_agent", "opencode"]);
-            Ok::<_, String>(())
-        };
-        let all: Vec<_> = std::thread::scope(|s| [(); 4].map(|()| s.spawn(resumes)).into_iter().map(|t| t.join().unwrap()).collect());
+        for agent in ["opencode", "claude"] {
+            let resumes = || {
+                let _turn = mallee::mux::resuming(agent, "old", &here, |_| false)?;
+                // slow to open: the others look meanwhile
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                let pane = tmux(&["new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "own:", "-c", &here, "sleep 60"]);
+                tmux(&["set-option", "-p", "-t", &pane, "@mallee_agent", agent, ";", "set-option", "-p", "-t", &pane, "@mallee_conv", "old"]);
+                Ok::<_, String>(())
+            };
+            let all: Vec<_> = std::thread::scope(|s| [(); 4].map(|()| s.spawn(resumes)).into_iter().map(|t| t.join().unwrap()).collect());
+            assert_eq!(all.iter().filter(|r| r.is_ok()).count(), 1, "{agent}: {all:?}");
+        }
         tmux(&["kill-server"]);
-        assert_eq!(all.iter().filter(|r| r.is_ok()).count(), 1, "{all:?}");
+    });
+}
+
+/// An agent another mallee has just started, which drops what is typed for 2 s, then writes each line down in `got`:
+/// its pane, and what that mallee hears once it is up.
+fn starts_slowly() -> (String, mpsc::Receiver<Msg>) {
+    let here = std::env::current_dir().unwrap().to_string_lossy().into_owned();
+    std::fs::write("agent.sh", r#"stty -echo
+i=0; while [ $i -lt 20 ]; do i=$((i+1)); echo "loading $i"; sleep 0.1; done
+stty -icanon min 0 time 0; cat > /dev/null; stty icanon echo
+echo ready
+while IFS= read -r line; do printf '%s\n' "$line" >> got; done
+"#).unwrap();
+    tmux(&["-f", "/dev/null", "new-session", "-d", "-s", "own", "sleep 60"]);
+    let (tx, starts) = mpsc::channel();
+    mallee::session::launch_as(here, "fake".into(), vec!["sh".into(), "agent.sh".into()], tx, Msg::Started);
+    let pane = (0..1000).find_map(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        mallee::mux::all_panes().into_iter().find(|p| p.agent == "fake" && !p.follower.is_empty())
+    }).expect("its pane").id;
+    (pane, starts)
+}
+
+#[test]
+fn words_for_an_agent_still_starting_arrive_once() {
+    alone("words_for_an_agent_still_starting_arrive_once", || {
+        let here = std::env::current_dir().unwrap();
+        let (pane, starts) = starts_slowly();
+        let (tx, said) = mpsc::channel();
+        let target = Arc::new(Mutex::new(Target { pane: pane.clone(), agent: "fake".into(), ..Default::default() }));
+        let mut s = mallee::Session::new(here, "fake".into(), target, tx, mpsc::channel().1);
+        s.say("fix it");
+        let wait = std::time::Duration::from_secs(20);
+        let went = loop {
+            match said.recv_timeout(wait) {
+                Ok(Msg::Delivered(_)) => break Ok(()),
+                Ok(Msg::SendFailed(_, why)) => break Err(why),
+                Ok(_) => {}
+                Err(e) => break Err(e.to_string()),
+            }
+        };
+        let up = matches!(starts.recv_timeout(wait), Ok(Msg::Started(Ok(_))));
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let label = tmux(&["show-options", "-pqv", "-t", &pane, "@mallee_starting"]);
+        tmux(&["kill-server"]);
+        assert_eq!((went, up, label.as_str()), (Ok(()), true, ""));
+        assert_eq!(std::fs::read_to_string("got").unwrap_or_default(), "fix it\n");
+    });
+}
+
+/// Words that wait for their agent to start, stopped or taken back: never typed, in the field again, and sent again
+/// they arrive once.
+fn called_off(by: fn(&mut App)) {
+    let (pane, starts) = starts_slowly();
+    let (mut app, tx) = app();
+    app.session.tx = tx;
+    app.session.agent = "fake".into();
+    {
+        let mut t = app.session.target.lock().unwrap();
+        (t.pane, t.agent) = (pane, "fake".into());
+    }
+    app.input.set("fix it");
+    app.submit();
+    let gone = app.input.text.is_empty();
+    by(&mut app);
+    for _ in 0..50 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        app.drain();
+        if !app.input.text.is_empty() { break; }
+    }
+    let back = (app.input.text.clone(), app.session.note.clone(), app.session.pending.is_none(), app.outgoing.is_none());
+    let up = matches!(starts.recv_timeout(std::time::Duration::from_secs(20)), Ok(Msg::Started(Ok(_))));
+    let settle = || std::thread::sleep(std::time::Duration::from_secs(2));
+    settle();
+    let typed = std::fs::read_to_string("got").unwrap_or_default();
+    app.submit();
+    settle();
+    tmux(&["kill-server"]);
+    assert!(gone && up);
+    assert_eq!(back, ("fix it".into(), mallee::session::CALLED_OFF.into(), true, true));
+    assert_eq!((typed.as_str(), std::fs::read_to_string("got").unwrap_or_default().as_str()), ("", "fix it\n"));
+}
+
+#[test]
+fn words_stopped_before_their_agent_is_up_are_never_typed() {
+    alone("words_stopped_before_their_agent_is_up_are_never_typed", || called_off(|app| app.session.interrupt()));
+}
+
+#[test]
+fn words_taken_back_before_their_agent_is_up_go_once_when_sent_again() {
+    alone("words_taken_back_before_their_agent_is_up_go_once_when_sent_again", || called_off(|app| app.recover_draft()));
+}
+
+/// What is sent to opencode before its models are there opens its list of providers, however long its screen stands still.
+#[test]
+fn opencode_is_not_up_before_its_models_are_there() {
+    alone("opencode_is_not_up_before_its_models_are_there", || {
+        let pane = tmux(&["-f", "/dev/null", "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "own", r"echo No provider selected; sleep 4; printf '\033[2J\033[Hready\n'; exec sleep 60"]);
+        let began = std::time::Instant::now();
+        let up = mallee::session::ready(&pane, "opencode");
+        let took = began.elapsed().as_secs_f32();
+        tmux(&["kill-server"]);
+        assert!(up.is_ok() && took > 3.0 && took < 20.0, "{up:?} {took}");
+    });
+}
+
+/// What a mallee that was killed left on the pane it was starting holds words back only while an agent may still start.
+#[test]
+fn an_agent_that_never_said_it_was_up_is_waited_for_no_longer_than_it_has() {
+    alone("an_agent_that_never_said_it_was_up_is_waited_for_no_longer_than_it_has", || {
+        let pane = tmux(&["-f", "/dev/null", "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "own", "echo ready; exec cat"]);
+        tmux(&["set-option", "-p", "-t", &pane, "@mallee_agent", "fake"]);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let says = |ago: i64, words: &str| {
+            tmux(&["set-option", "-p", "-t", &pane, "@mallee_starting", &(mallee::session::now() - ago).to_string()]);
+            let began = std::time::Instant::now();
+            (mallee::mux::say(&pane, "fake", words), began.elapsed().as_secs())
+        };
+        let (early, waited) = says(27, "too early");
+        let (late, at_once) = says(60, "in time");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let shown = tmux(&["capture-pane", "-p", "-t", &pane]);
+        tmux(&["kill-server"]);
+        assert!(early.as_ref().is_err_and(|e| e.contains("still starting")) && (1..15).contains(&waited), "{early:?} {waited}");
+        assert!(late.is_ok() && at_once < 15, "{late:?} {at_once}");
+        assert!(shown.contains("in time") && !shown.contains("too early"), "{shown}");
+    });
+}
+
+/// A mallee that hangs as it starts an agent doesn't hold up the others for good.
+#[test]
+fn the_turn_to_start_an_agent_is_not_waited_for_for_ever() {
+    alone("the_turn_to_start_an_agent_is_not_waited_for_for_ever", || {
+        let held = mallee::files::turn(&mallee::session::config_file("locks/start")).unwrap();
+        let began = std::time::Instant::now();
+        let why = mallee::mux::resuming("claude", "old", "/x", |_| false).unwrap_err();
+        assert_eq!(why, "Another Mallee is starting an agent · try again");
+        assert!((3..10).contains(&began.elapsed().as_secs()), "{:?}", began.elapsed());
+        drop(held);
+    });
+}
+
+#[test]
+fn words_for_another_agent_come_back_where_the_thread_cannot_be_written_out_for_it() {
+    alone("words_for_another_agent_come_back_where_the_thread_cannot_be_written_out_for_it", || {
+        // a file where the folder goes
+        let folder = mallee::session::config_file("handoffs");
+        std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
+        std::fs::write(&folder, "").unwrap();
+        let (mut app, tx) = app();
+        app.session.tx = tx;
+        let turns = vec![Turn { n: 1, kind: "asked".into(), text: "fix it".into(), ..Default::default() }];
+        app.session.agent = "claude".into();
+        app.session.hand_next = Some(mallee::session::Hand { from: "codex".into(), id: "c1".into(), turns, was: Default::default(), fork: false });
+        app.input.set("go on");
+        app.submit();
+        assert_eq!(app.input.text, "");
+        app.drain();
+        assert_eq!((app.input.text.as_str(), app.session.agent.as_str()), ("go on", "claude"));
+        assert!(app.session.hand_next.as_ref().is_some_and(|h| h.id == "c1") && app.session.starting.is_none());
+        assert!(app.session.note.contains("handoffs"), "{}", app.session.note);
     });
 }
 

@@ -24,6 +24,8 @@ pub struct Thread {
     pub id: String,
     pub agent: String,
     pub cwd: String,
+    /// a sub's: its tabs are kept, and it is not the one opened again
+    pub sub: bool,
     pub tabs: Vec<Tab>,
     pub front: usize,
     /// a terminal beside the thread
@@ -63,6 +65,11 @@ fn put(all: &mut Vec<Thread>, t: Thread) {
     all.truncate(THREADS);
 }
 
+/// Whether `mallee <agent>` in this folder may open it again.
+fn opens(t: &Thread, agent: &str, root: &str) -> bool {
+    !t.sub && t.agent == agent && t.cwd == root
+}
+
 /// This agent's thread last in hand in this folder, its agent let go of by a mallee whose terminal was closed.
 /// None where there is none to open; why, where another has it.
 pub fn last(agent: &str) -> Result<Option<ConversationHead>, String> {
@@ -70,7 +77,7 @@ pub fn last(agent: &str) -> Result<Option<ConversationHead>, String> {
     let common = mallee_branches::common_dir(&root).unwrap_or_else(|| root.join(".git"));
     let (root, archived) = (root.to_string_lossy().into_owned(), mallee::kept::ids("archived"));
     let all: Vec<Thread> = kept(&file(&common));
-    let Some(c) = all.iter().filter(|t| t.agent == agent && t.cwd == root && !archived.contains(&t.id))
+    let Some(c) = all.iter().filter(|t| opens(t, agent, &root) && !archived.contains(&t.id))
         .find_map(|t| readers::find(Some(agent), std::slice::from_ref(&root), &t.id)) else { return Ok(None) };
     free(c).map(Some)
 }
@@ -98,6 +105,8 @@ impl App {
             id: c.id.clone(),
             agent: c.agent.to_string(),
             cwd: self.session.root.to_string_lossy().into_owned(),
+            // (one that ended is among the subs no more)
+            sub: self.current_sub().is_some() || self.kept_in_hand.as_ref().is_some_and(|k| k.sub && k.id == c.id),
             front: tabs.iter().position(|t| *t == row.open[row.active]).unwrap_or(0),
             split: row.split.as_ref().filter(stays).cloned(),
             // (one whose shell ended has none)
@@ -237,4 +246,41 @@ fn of_two_mallees_that_write_at_once_neither_loses_its_thread() {
         });
     });
     assert_eq!(kept::<Vec<Thread>>(&file).len(), THREADS);
+}
+
+/// A sub's tab in front: its thread is not the one `mallee <agent>` opens, and who asks for the main one has this mallee
+/// end for it, subs and all, where only the main one was given up.
+#[cfg(test)]
+#[test]
+fn with_a_sub_in_front_the_main_thread_is_the_one_in_hand() {
+    crate::plan_comments::alone("with_a_sub_in_front_the_main_thread_is_the_one_in_hand", || {
+        let tmux = |args: &[&str]| String::from_utf8(std::process::Command::new("tmux").args(args).output().unwrap().stdout).unwrap().trim().to_string();
+        let main = tmux(&["-f", "/dev/null", "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "own", "sleep 60"]);
+        let [sub, below] = [(); 2].map(|()| tmux(&["new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "own:", "sleep 60"]));
+        for (pane, parent) in [(&sub, &main), (&below, &sub)] { tmux(&["set-option", "-p", "-t", pane, "@mallee_parent", parent]); }
+        let (mut app, _tx) = crate::plan_comments::app();
+        let tab = |pane: &String| mallee::sub::Tab { pane: pane.clone(), agent: "codex".into(), ..Default::default() };
+        let conv = |id: &str| Some(readers::Conversation { agent: "codex", id: id.into(), ..Default::default() });
+        app.session.tabs = vec![tab(&main), tab(&sub)];
+        app.to_tab(0);
+        app.session.conv = conv("main");
+        app.keep_in_hand();
+        app.to_tab(1);
+        app.session.conv = conv("sub");
+        app.keep_in_hand();
+        // its row goes as it ends
+        app.session.tabs.truncate(1);
+        app.keep_in_hand();
+        let root = app.session.root.to_string_lossy().into_owned();
+        let all: Vec<Thread> = kept(&file(&app.session.common));
+        let again = all.iter().find(|t| opens(t, "codex", &root)).map(|t| t.id.clone());
+        // (without a host of its own it can't end, and says nothing: what it only left it would refuse)
+        tmux(&["set-option", "-p", "-t", &main, "@mallee_wanted", "please"]);
+        app.asked_for(&main);
+        let said = tmux(&["show-options", "-pqv", "-t", &main, "@mallee_wanted"]);
+        let subs = [mux::is_sub_of(&below, &main), mux::is_sub_of(&main, &below), mux::is_sub_of("", &main)];
+        tmux(&["kill-server"]);
+        assert_eq!((all.len(), again.as_deref()), (2, Some("main")));
+        assert_eq!((said.as_str(), subs), ("please", [true, false, false]));
+    });
 }

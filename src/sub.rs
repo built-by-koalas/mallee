@@ -970,6 +970,8 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         // A sub started from a shell still has a parent marker.
         let parent = Some(me()).filter(|m| !m.is_empty()).unwrap_or_else(|| "-".into());
         let pane = mux::open_with_parent(root, &local, agent, &argv, Some((&parent, &name)))?;
+        // whoever tells it something meanwhile waits for `ready` below
+        if !headless && given.is_none() { mux::starts_up(&pane); }
         crate::trace("sub opened");
         // its pane is still here, in mallee's session; its folder, and so its conversation, is the worktree's
         // (one on another machine has its hooks and its transcript there: its screen says how it does)
@@ -1014,7 +1016,9 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         let _ = writeln!(out, "{name} {agent} started on its task{how}{at}; mallee sub wait {name} for its reply");
         return Ok(out);
     }
-    crate::ready(&pane, agent)?;
+    let up = crate::ready(&pane, agent);
+    mux::untag(&pane, "starting");
+    up?;
     crate::trace("sub ready");
     let p = mux::panes(root).into_iter().find(|p| p.id == pane).ok_or("its pane is gone")?;
     // it asks before it takes anything (a folder to trust): the task waits for the answer. A question
