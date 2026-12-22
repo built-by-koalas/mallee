@@ -19,9 +19,10 @@ from run_all import run_all
 from tui_terminal import BIN, READY, Terminal, environment, isolated, prepare
 
 # ask-1, ask-2 … are drawn as they are put into its folder, each under a permission of its own as its hook gives one.
+# An answer marks its choice and takes its box away after "slow" seconds, and "then", where it is there, is what it asks next at once.
 # It is never done by itself: its tmux server ends it.
 AGENT = r'''#!/usr/bin/env python3
-import os, select, subprocess, sys, tty
+import os, select, subprocess, sys, time, tty
 from pathlib import Path
 box = Path(os.environ.get("ASKS") or Path.home() / "asks/thread")
 if "ASKS" not in os.environ:
@@ -38,12 +39,21 @@ while True:
     if following.exists():
         asked += 1
         label(permission=f"{box.name}-{asked}", state="asks")
-        draw(following.read_text())
+        text = following.read_text()
+        draw(text)
         (box / "shown").write_text(str(asked))
     if select.select([0], [], [], .05)[0]:
         key = os.read(0, 64)
         if not key: break
         with (box / "keys").open("ab") as f: f.write(key)
+        if (box / "slow").exists():
+            # its mark goes to the choice meanwhile
+            n = key.decode()
+            draw(text.replace("❯", " ").replace(f"  {n}. ", f"❯ {n}. "))
+            time.sleep(float((box / "slow").read_text()))
+        if (box / "then").exists():
+            (box / "then").rename(box / f"ask-{asked + 1}")
+            continue
         label(state="done")
         draw("› " if Path(sys.argv[0]).name == "codex" else "? for shortcuts\n❯ ")
 '''
@@ -127,6 +137,7 @@ def sees(t: Terminal, what: str, test: Callable[[str], object]) -> str:
 
 def click(t: Terminal, words: str) -> None:
     """On the last row that has them: the card stands under the conversation, the Inbox beside the sidebar."""
+    if words.startswith(("Send ", "Don't run")): time.sleep(.8)  # a click where Send came to stand just now does nothing
     screen = t.tmux("capture-pane", "-pt", t.target)
     found = [(m, y) for y, row in enumerate(screen.splitlines(), 1) if (m := re.search(words, row))]
     assert found, f"nothing to click: {words}\n{screen}"
@@ -241,6 +252,27 @@ def card(root: Path) -> None:
         sent += b"1"
         agent.gets(sent)
     print("PASS  Enter sends nothing in a thread come back to until something is chosen")
+    # claude slow to take its box away, and one that asks the next at once: both in the same words, under an id of its own
+    for name, slow, n in (("slow", "1", "1"), ("slower than mallee waits", "3", "2"), ("at once", "0", "1")):
+        agent.ask(f"echo {name}")
+        t.expect(f"echo {name}")
+        (agent.box / "slow").write_text(slow)
+        (agent.box / "then").write_text(agent.draw(f"echo {name}", "cancel"))
+        agent.asked += 1
+        t.keys(n)
+        sent += n.encode()
+        # and Enter held behind it, till after the next is there
+        end = time.monotonic() + (5 if slow == "3" else 0)
+        while time.monotonic() < end:
+            t.keys("Enter")
+            time.sleep(.05)
+        until("the next was not asked", lambda: (agent.box / "shown").read_text() == str(agent.asked))
+        # longer than mallee waits for the box to go
+        time.sleep(3)
+        assert agent.got() == sent, (name, agent.got(), sent)
+        if slow != "3": assert "still asks this" not in t.tmux("capture-pane", "-pt", t.target)
+        (agent.box / "slow").unlink()
+    print("PASS  no Enter follows a number into the next request, however slow the answered box goes")
 
 
 def codex_refused(root: Path) -> None:
@@ -376,6 +408,26 @@ def inbox(root: Path) -> None:
     t.expect("Nothing waits on you")
     assert (first.got(), other.got()) == (b"1", b"1"), (first.got(), other.got())
     print("PASS  the question that is drawn takes one key, by digit and by click")
+
+    # claude 3 s late to take its box away, the next asked in the same words, and Enter held all the while. The choice it
+    # has marked is refused after some seconds, another one ("The menu moved") in the first half
+    (first.box / "slow").write_text("3")
+    for n, answered in (("1", b"11"), ("2", b"112")):
+        first.ask(f"echo {first.name}-late-{n}")
+        t.expect(f"echo {first.name}-late-{n}")
+        (first.box / "then").write_text(first.draw(f"echo {first.name}-late-{n}", "cancel"))
+        first.asked += 1
+        t.keys("C-l")
+        t.expect("1  Yes", absent="is gone, ")
+        t.keys(n)
+        t.expect("Send answer")
+        end = time.monotonic() + 6
+        while time.monotonic() < end:
+            t.keys("Enter")
+            time.sleep(.05)
+        until("the next was not asked", lambda: (first.box / "shown").read_text() == str(first.asked))
+        assert first.got() == answered, (n, first.got())
+    print("PASS  Enter held at a slow claude sends its number once, and nothing to the next request")
 
 
 def confirm(root: Path) -> None:

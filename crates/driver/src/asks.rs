@@ -731,13 +731,23 @@ pub fn answer(agent: &str, n: u64, read: impl Fn() -> String, keys: impl Fn(&[&s
         if moves > asks.options.len() {
             return Err(format!("the cursor did not come to option {n}; nothing was answered"));
         }
-        keys(&[if n < at { "Up" } else { "Down" }])?;
-        std::thread::sleep(std::time::Duration::from_millis(120));
-        at = by(agent, &read()).map_or(at, |a| a.selected);
+        press(if n < at { "Up" } else { "Down" })?;
+        // a slow agent draws the step late: pressed again meanwhile, its mark would go one past the choice
+        let from = at;
+        for _ in 0..20 {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            at = by(agent, &read()).map_or(at, |a| a.selected);
+            if at != from { break; }
+        }
+        if at == from { return Err("Its mark didn't move. Finish this in Terminal.".into()); }
         moves += 1;
     }
     std::thread::sleep(std::time::Duration::from_millis(80));
-    press("Enter")
+    // Enter takes what is marked: only where that is the choice still
+    match by(agent, &read()) {
+        Some(now) if still(&now, &asks) && now.selected != n => Err("The menu moved. Check the selected option.".into()),
+        _ => press("Enter"),
+    }
 }
 
 /// A number toggles a checkbox without moving into its text field.
@@ -1445,6 +1455,28 @@ mod tests {
         })
         .unwrap();
         assert_eq!(*pressed.borrow(), ["Down", "Enter"]);
+        // an agent that draws the step late gets it once, and one that never draws it no Enter
+        for (late, sent) in [(4, vec!["Down", "Enter"]), (usize::MAX, vec!["Down"])] {
+            let (pressed, reads) = (std::cell::RefCell::new(vec![]), std::cell::Cell::new(0));
+            let said = answer("", 2, || {
+                if !pressed.borrow().is_empty() { reads.set(reads.get() + 1); }
+                trust(if reads.get() > late { 2 } else { 1 })
+            }, |k: &[&str]| {
+                pressed.borrow_mut().push(k.join(" "));
+                Ok(())
+            });
+            assert_eq!((said.is_ok(), pressed.into_inner()), (late == 4, sent.into_iter().map(String::from).collect()));
+        }
+        // its mark goes on by itself just before Enter: no Enter
+        let (pressed, reads) = (std::cell::RefCell::new(vec![]), std::cell::Cell::new(0));
+        assert!(answer("", 2, || {
+            if !pressed.borrow().is_empty() { reads.set(reads.get() + 1); }
+            trust(if reads.get() == 1 { 2 } else { 1 })
+        }, |k: &[&str]| {
+            pressed.borrow_mut().push(k.join(" "));
+            Ok(())
+        }).is_err());
+        assert_eq!(pressed.into_inner(), ["Down"]);
         // claude takes the number: the question gone, no Enter after
         let pressed = std::cell::RefCell::new(vec![]);
         let gone = std::cell::Cell::new(false);

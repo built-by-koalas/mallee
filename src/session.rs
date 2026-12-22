@@ -339,12 +339,21 @@ impl Target {
         mux::under().press(&self.pane, command)
     }
 
+    /// Whether its screen may be asking something just now, read or not: a folder to trust, a sign-in.
+    pub fn may_ask_now(&self) -> bool {
+        let screen = mux::capture(&self.pane);
+        asks::may_ask(&self.agent, &screen) || live::sign_in(&screen)
+    }
+
     pub fn close_menu(&self, expected: &mallee_driver::Asks) -> Result<(), String> {
         let _input = mux::input_known(&self.pane)?;
         self.check_input()?;
         let screen = mux::capture(&self.pane);
-        if !(asks::auto_notice(expected) || closes_with_esc(&screen))
-            || !asks::on_pane(&self.pane, &self.agent, &screen).is_some_and(|a| asks::same(&a, expected))
+        // a menu that stays up after a choice is drawn anew, and has another id then: Esc only closes it, so its words are enough.
+        // (to claude's notice Esc is a no)
+        let (notice, menu) = (asks::auto_notice(expected), closes_with_esc(&screen));
+        if !(notice || menu)
+            || !asks::on_pane(&self.pane, &self.agent, &screen).is_some_and(|a| asks::same(&a, expected) || menu && !notice && asks::same_content(&a, expected))
         {
             return Err("Open the agent's terminal to check this prompt".into());
         }

@@ -465,6 +465,7 @@ def exercise(root):
             mouse(x, 1, "down")
             mouse(x, 1, "up")
 
+        # (a tab is there before the menu that opened it is gone, and until then the menu swallows the next key or click)
         def chooser():
             return "⏎ open" in surface()
 
@@ -533,6 +534,7 @@ def exercise(root):
         mouse(98, terminal, "down")
         mouse(98, terminal, "up")
         wait_for(lambda: info("#{session_windows} #{window_index}"), "2 1")
+        wait_for(chooser, False)
         assert info("#{pane_current_path}") == str(repo)
         # The same trigger must immediately work again from a shell, even in a burst.
         for index in (2, 3):
@@ -541,6 +543,7 @@ def exercise(root):
             wait_for(chooser, True)
             keys("t")
             wait_for(lambda: info("#{session_windows} #{window_index}"), f"{index + 1} {index}")
+            wait_for(chooser, False)
         for count in ("3", "2"):
             keys("exit", "Enter")
             wait_for(lambda: info("#{session_windows}"), count)
@@ -551,6 +554,7 @@ def exercise(root):
         wait_for(chooser, True)
         keys("t")
         wait_for(lambda: info("#{session_windows}"), "2")
+        wait_for(chooser, False)
         assert info("#{pane_current_path}") == str(repo)
         tmux(host, "select-window", "-t", ":0")
         keys("C-q", "c")
@@ -559,6 +563,7 @@ def exercise(root):
         keys("Up", "Up", "Up", "Up", "Enter")
         wait_for(lambda: said.exists() and said.read_text(), f'Jen\'s "tool" $HOME|{repo}')
         wait_for(lambda: info("#{session_windows}"), "2")
+        wait_for(chooser, False)
         tmux(host, "select-window", "-t", ":1")
         print("PASS  + new runs a tool with quotes and $ in its name, at the checkout, told which")
         wait_for(lambda: "Terminal" in bar() and "×" in bar().partition("Terminal")[2], True)
@@ -647,6 +652,7 @@ def exercise(root):
         wait_for(chooser, True)
         keys("t")
         wait_for(lambda: info("#{session_windows}"), "2")
+        wait_for(chooser, False)
         keys("C-b", "x")
         wait_for(lambda: info("#{window_panes}"), "2")
         keys("exit", "Enter")
@@ -670,6 +676,7 @@ def exercise(root):
         wait_for(chooser, True)
         keys("t")
         wait_for(lambda: info("#{session_windows}"), "2")
+        wait_for(chooser, False)
         keys("F4", "p")
         wait_for(lambda: info("#{pane_id}"), original)
         keys("F4", "n")

@@ -2,6 +2,7 @@
 //! Each test drives the app's own clicks, keys and messages; what the session would send goes nowhere.
 
 use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
 
 use mallee::session::{Msg, Target, Warm};
 use mallee::types::{Asks, Turn, WindowState};
@@ -75,6 +76,8 @@ fn closes(app: &mut App, tx: &mpsc::Sender<Msg>) {
 }
 
 pub(super) fn click(app: &mut App, hit: Hit) {
+    // (its Send has stood where it is for a while)
+    if let Some((at, _)) = app.question.send.get() { app.question.send.set(Some((at, Instant::now() - Duration::from_secs(1)))); }
     *app.hits.borrow_mut() = vec![(Rect::new(5, 5, 1, 1), hit)];
     app.mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: 5, row: 5, modifiers: KeyModifiers::NONE });
 }
@@ -295,6 +298,117 @@ fn a_question_met_in_a_thread_come_to_is_answered_only_by_a_choice() {
 }
 
 #[test]
+fn esc_pressed_while_an_answer_is_on_its_way_closes_the_menu_that_stays_up() {
+    alone("esc_pressed_while_an_answer_is_on_its_way_closes_the_menu_that_stays_up", || {
+        // (no agent runs here: that it is tried is told by its refusal)
+        let anew = Asks { prompt: Some("drawn anew".into()), ..approval() };
+        // there Esc is a no, and it may be asked anew
+        let notice = Asks { prompt: Some("notice".into()), text: "Auto mode can't check actions in this session".into(),
+            options: ["Yes", "No"].map(String::from).into(), keys: ["Enter", "Escape"].map(String::from).into(), ..Default::default() };
+        assert!(crate::asks::auto_notice(&notice));
+        for (esc, first, next, tried) in [(true, approval(), approval(), true), (true, approval(), anew, true), (false, approval(), approval(), false),
+            (true, approval(), runs("npm test"), false), (true, notice.clone(), notice, false)] {
+            let (mut app, tx) = app();
+            drawn(&mut app, first.clone());
+            app.question.sending = true;
+            if esc { app.key(KeyCode::Esc.into()); }
+            hear(&mut app, &tx, Msg::Answered(0, Box::new(first), Ok(Some(1))));
+            assert!(app.session.state.asks.is_none() && app.question.error.is_none());
+            hear(&mut app, &tx, Msg::State(0, WindowState { asks: Some(next), ..Default::default() }));
+            assert_eq!((app.question.error.is_some(), app.question.closes.is_some()), (tried, false), "{esc} {:?}", app.question.error);
+        }
+    });
+}
+
+#[test]
+fn enter_after_a_question_that_is_gone_sends_no_draft() {
+    alone("enter_after_a_question_that_is_gone_sends_no_draft", || {
+        let come = |given: bool| {
+            let (mut app, tx) = app();
+            drawn(&mut app, runs("npm test"));
+            app.question.given = given;
+            app.input.set("see you at ");
+            closes(&mut app, &tx);
+            (app, tx)
+        };
+        let kept = |app: &App| app.input.text == "see you at " && app.session.pending.is_none() && app.session.queue.is_empty();
+        for given in [false, true] {
+            let (mut app, _tx) = come(given);
+            types(&mut app, "\n\n\n");
+            assert!(kept(&app) && app.session.note == super::CARD_GONE, "{given} {:?} {}", app.input.text, app.session.note);
+            // Esc gives the keys back, and stops nothing
+            app.key(KeyCode::Esc.into());
+            assert!(kept(&app) && app.sub_card.is_none() && app.session.stopping.is_none());
+            types(&mut app, "\n");
+            assert!(app.input.text.is_empty(), "{given} {}", app.session.note);
+            // so does a letter, small or not, and it is typed
+            for key in [KeyEvent::from(KeyCode::Char('s')), KeyEvent::new(KeyCode::Char('S'), KeyModifiers::SHIFT)] {
+                let (mut app, _tx) = come(given);
+                app.key(key);
+                assert!(app.sub_card.is_none() && app.input.text.eq_ignore_ascii_case("see you at s"), "{given} {}", app.input.text);
+            }
+        }
+        // the card had the keys: a number was its as well
+        let (mut app, _tx) = come(true);
+        types(&mut app, "1\n");
+        assert!(kept(&app));
+        // the message box was written in: what is typed goes on, also with the question back before it
+        let (mut app, _tx) = come(false);
+        types(&mut app, "10");
+        assert!(app.input.text == "see you at 10" && app.sub_card.is_none());
+        let (mut app, tx) = come(false);
+        hear(&mut app, &tx, Msg::State(0, WindowState { asks: Some(runs("npm test")), ..Default::default() }));
+        types(&mut app, "10");
+        assert_eq!(app.input.text, "see you at 10");
+        // answered, and Enter held longer than the answer takes
+        let (mut app, tx) = self::app();
+        drawn(&mut app, approval());
+        app.input.set("see you at ");
+        app.question.sending = true;
+        hear(&mut app, &tx, answered(Ok(Some(1))));
+        closes(&mut app, &tx);
+        types(&mut app, "\n\n");
+        assert!(kept(&app), "{}", app.session.note);
+        types(&mut app, "10pm");
+        assert_eq!(app.input.text, "see you at 10pm");
+        // the next message typed while the answer is on its way: its Enter sends it. Words from before the answer are held
+        for (before, after) in [("", "ask again"), ("see you", "")] {
+            let (mut app, tx) = self::app();
+            drawn(&mut app, approval());
+            app.input.set(before);
+            app.ahead = before.len();
+            types(&mut app, "1");
+            assert!(app.question.sending, "{:?}", app.question.error);
+            types(&mut app, after);
+            hear(&mut app, &tx, answered(Ok(Some(1))));
+            closes(&mut app, &tx);
+            types(&mut app, "\n");
+            assert_eq!(app.input.text, before, "{}", app.session.note);
+        }
+        // so are they after a comment on a line of the plan, which answers its approval
+        let (mut app, tx) = commenting("add retries");
+        app.input.set("see you");
+        app.ahead = 7;
+        app.submit_question();
+        assert!(app.question.sending, "{:?}", app.question.error);
+        types(&mut app, "\n");
+        hear(&mut app, &tx, answered(Ok(None)));
+        closes(&mut app, &tx);
+        types(&mut app, "\n");
+        assert_eq!(app.input.text, "see you", "{}", app.session.note);
+        // vim's keys stay vim's, and with nothing in the box there is nothing to hold
+        for (vim, draft) in [(true, "see you at "), (false, "")] {
+            let (mut app, tx) = self::app();
+            drawn(&mut app, runs("npm test"));
+            app.input.set(draft);
+            app.vim = vim;
+            closes(&mut app, &tx);
+            assert!(app.sub_card.is_none() && app.vim == vim);
+        }
+    });
+}
+
+#[test]
 fn what_is_typed_while_an_answer_is_on_its_way_waits_in_the_message_box() {
     alone("what_is_typed_while_an_answer_is_on_its_way_waits_in_the_message_box", || {
         for result in [Ok(Some(1)), Err("codex is locked".to_string())] {
@@ -418,7 +532,7 @@ fn an_opencode_that_may_have_the_thread_is_offered_and_no_second_one_started() {
         let picks = |app: &mut App| { app.input.set("not sent yet"); app.take_up("ses_old", false); };
         picks(&mut app);
         let said = app.session.note.clone();
-        app.own_screen();
+        app.offered_screen();
         let opened = app.foreground.take().map(|c| format!("{c:?}"));
         // gone with its note
         picks(&mut app);
@@ -750,6 +864,119 @@ fn a_question_one_row_too_long_is_shown_whole() {
 }
 
 #[test]
+fn a_held_enter_never_gets_into_an_agents_terminal_that_may_ask() {
+    alone("a_held_enter_never_gets_into_an_agents_terminal_that_may_ask", || {
+        // the palette and /own; agent commands and /native; a pane beside; the Inbox, its page and the sidebar, here and elsewhere
+        let ways: [(&str, fn(&mut App)); 5] = [
+            ("own", |a| a.own_screen()),
+            ("commands", |a| a.native_menu("/".into())),
+            ("split", |a| { let n = a.ribbon_agents().len() + 1; a.split(true, n); }),
+            ("another agent", |a| a.screen_of("%77")),
+            ("another machine", |a| a.go_pane("box", "%78")),
+        ];
+        for (name, opens) in ways {
+            for key in [KeyEvent::from(KeyCode::Enter), KeyCode::Char('2').into(), KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL)] {
+                let (mut app, _tx) = app();
+                assert!(!app.session.home(), "nothing is started here");
+                app.session.state.asks = Some(runs("npm test"));
+                app.entered = false;
+                app.help = Some(Default::default());
+                app.key(key);
+                app.help = None;
+                opens(&mut app);
+                opens(&mut app);
+                assert!(app.foreground.is_none() && app.offered.is_some() && app.session.note.contains("opens this agent's terminal"), "{name} {key:?}: {}", app.session.note);
+            }
+        }
+        // ⌃\ opens the one offered, on its machine
+        let (mut app, _tx) = app();
+        app.entered = true;
+        app.go_pane("box", "%78");
+        app.key(KeyEvent::new(KeyCode::Char('\\'), KeyModifiers::CONTROL));
+        let opened = app.foreground.take().map(|c| format!("{c:?}")).unwrap_or_default();
+        assert!(opened.contains("box") && opened.contains("%78"), "{opened} {}", app.session.note);
+        // a button in a thread is its own agent's, whatever another note offers
+        let (mut app, _tx) = self::app();
+        app.entered = true;
+        app.screen_of("%77");
+        app.entered = false;
+        app.own_screen();
+        assert!(app.offered.as_ref().is_some_and(|(pane, _)| pane == "%77") && !app.session.note.contains("where Enter could"), "{}", app.session.note);
+        // a folder to trust, on its screen and not read yet
+        let pane = tmux(&["-f", "/dev/null", "new-session", "-d", "-P", "-F", "#{pane_id}", "-x", "100", "-y", "30", "-s", "trusts",
+            "printf 'Do you trust the contents of this directory?\n\n› 1. Yes, continue\n  2. No, quit\n\n  Press enter to continue\n'; sleep 60"]);
+        let (mut app, _tx) = self::app();
+        app.session.target.lock().unwrap().pane = pane;
+        for _ in 0..100 {
+            if app.session.target().may_ask_now() { break; }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(app.session.target().may_ask_now() && app.session.state.asks.is_none());
+        app.entered = true;
+        app.own_screen();
+        let kept = app.foreground.is_none() && app.offered.is_some();
+        tmux(&["kill-server"]);
+        assert!(kept, "{}", app.session.note);
+    });
+}
+
+#[test]
+fn a_click_where_send_came_to_stand_just_now_sends_nothing() {
+    alone("a_click_where_send_came_to_stand_just_now_sends_nothing", || {
+        let place = |app: &App, hit: Hit| app.hits.borrow().iter().rev().find(|(_, h)| *h == hit).map(|(r, _)| *r);
+        let press = |app: &mut App, at: Rect| app.mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: at.x, row: at.y, modifiers: KeyModifiers::NONE });
+        let old = |app: &App| app.question.send.set(app.question.send.get().map(|(at, _)| (at, Instant::now() - Duration::from_secs(1))));
+        let held = |app: &App| !app.question.sending && app.question.error.as_deref() == Some(super::CARD_MOVED);
+        let terminal = Hit::Leader('o');
+
+        // refused: "Sending…" is the longer Send again, over where the terminal's button stood, and the choice is still there
+        let (mut app, _tx) = app();
+        app.session.state.asks = Some(runs("npm test"));
+        app.question.given = true;
+        app.question.pick = Some(0);
+        app.question.sending = true;
+        screen(&mut app);
+        old(&app);
+        let at = place(&app, terminal).unwrap();
+        app.question.sending = false;
+        screen(&mut app);
+        assert!(place(&app, Hit::Submit).unwrap().contains((at.x, at.y).into()));
+        press(&mut app, at);
+        assert!(held(&app), "{:?}", app.question.error);
+        // a moment later it is what it says
+        old(&app);
+        screen(&mut app);
+        press(&mut app, at);
+        assert!(app.question.sending, "{:?}", app.question.error);
+
+        // a sub's name comes late: the button stays as it is
+        let (mut app, _tx) = self::app();
+        app.session.state.asks = Some(runs("npm test"));
+        app.question.given = true;
+        screen(&mut app);
+        let before = (place(&app, Hit::Submit), place(&app, terminal));
+        app.session.tabs = vec![Default::default(), crate::sub::Tab { pane: app.session.pane(), agent: "codex".into(), name: "a-sub-with-a-long-name".into(), ..Default::default() }];
+        assert_eq!(app.agent_name(), "a-sub-with-a-long-name");
+        screen(&mut app);
+        assert_eq!((place(&app, Hit::Submit), place(&app, terminal)), before);
+
+        // one that only its terminal answers, then an ordinary one: Send stands where the terminal's button stood
+        let (mut app, tx) = self::app();
+        let only = Asks { text: "Allow edit?".into(), drawn: String::new(), across: true, numbered: false, options: ["Allow once", "Reject"].map(String::from).into(), ..runs("") };
+        app.session.state.asks = Some(only);
+        app.question.given = true;
+        screen(&mut app);
+        let at = place(&app, terminal).unwrap();
+        let epoch = app.session.target().epoch;
+        hear(&mut app, &tx, Msg::State(epoch, WindowState { asks: Some(runs("npm test")), ..Default::default() }));
+        screen(&mut app);
+        assert_eq!(place(&app, Hit::Submit).map(|r| (r.x, r.y)), Some((at.x, at.y)));
+        press(&mut app, at);
+        assert!(held(&app), "{:?}", app.question.error);
+    });
+}
+
+#[test]
 fn a_question_only_the_terminal_answers_says_so_at_once() {
     alone("a_question_only_the_terminal_answers_says_so_at_once", || {
         let (mut app, _tx) = app();
@@ -776,10 +1003,14 @@ fn a_question_only_the_terminal_answers_says_so_at_once() {
             app.input.clear();
             app.question = super::Question { given: true, ..Default::default() };
             screen(&mut app);
-            // enter goes to its terminal, which this one doesn't have, and answers nothing
+            // enter, held or pressed twice, never gets into its terminal, where it is a yes: it says which key does
             app.session.note.clear();
-            types(&mut app, "\n");
-            assert!(!app.question.sending && !app.session.note.is_empty(), "{:?}", app.question.error);
+            types(&mut app, "\n\n");
+            assert!(!app.question.sending && app.session.note.is_empty() && app.foreground.is_none()
+                && app.question.error.as_deref().is_some_and(|e| e.contains("its own terminal")), "{:?}", app.question.error);
+            // a click goes there (this one has none)
+            click(&mut app, Hit::Answer(1));
+            assert!(!app.question.sending && !app.session.note.is_empty());
             // its no is sent only from its own row
             app.key(KeyCode::Down.into());
             screen(&mut app);
@@ -969,6 +1200,48 @@ fn an_answer_refused_for_a_question_that_changed_leaves_no_yes_to_enter() {
             // refused, it is chosen again; gone, this is the next question, answered as it is drawn
             assert_eq!(app.question.sending, !refused);
         }
+    });
+}
+
+#[test]
+fn an_answer_that_came_back_is_not_sent_again_by_enter_alone() {
+    alone("an_answer_that_came_back_is_not_sent_again_by_enter_alone", || {
+        let late = || Err("claude still asks this, or asks it again. Look before you answer.".to_string());
+        // by its number, by an arrow, by a click, and by enter alone on the agent's own mark
+        for way in 0..4 {
+            let (mut app, tx) = app();
+            app.session.state.asks = Some(runs("npm test"));
+            app.question.given = true;
+            let chosen = |app: &mut App| {
+                screen(app);
+                match way { 0 => types(app, "1"), 1 => { app.key(KeyCode::Down.into()); types(app, "\n"); } 2 => click(app, Hit::Answer(1)), _ => types(app, "\n") }
+            };
+            chosen(&mut app);
+            assert!(app.question.sending);
+            hear(&mut app, &tx, Msg::Answered(0, Box::new(runs("npm test")), late()));
+            // enter held, or pressed again, and its Send
+            for _ in 0..3 {
+                screen(&mut app);
+                types(&mut app, "\n");
+                assert!(!app.question.sending && app.question.error.as_deref() == Some(super::LOOK_AGAIN), "{way}: {:?}", app.question.error);
+                app.submit_question();
+                assert!(!app.question.sending);
+            }
+            if way == 3 { types(&mut app, "1"); } else { chosen(&mut app); }
+            assert!(app.question.sending, "{way}: chosen again, it goes: {:?}", app.question.error);
+        }
+        // words of your own stay in their field, and go again once they are touched
+        let (mut app, tx) = app();
+        drawn(&mut app, suites("Which suite?"));
+        types(&mut app, "only the beds\n");
+        assert!(app.question.sending);
+        hear(&mut app, &tx, Msg::Answered(0, Box::new(suites("Which suite?")), late()));
+        types(&mut app, "\n\n");
+        assert!(!app.question.sending && field(&app) == Some("only the beds"));
+        types(&mut app, "1 more");
+        assert_eq!((field(&app), app.question.pick), (Some("only the beds1 more"), None));
+        types(&mut app, "\n");
+        assert!(app.question.sending);
     });
 }
 

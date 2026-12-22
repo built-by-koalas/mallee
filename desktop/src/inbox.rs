@@ -293,7 +293,12 @@ impl Inbox {
                         }
                         inbox.sent = Some((id, q));
                     }
-                    Err(why) => inbox.note = Some((id, why)),
+                    Err(why) => {
+                        if let Some((_, stage)) = inbox.open.as_mut().filter(|(open, _)| *open == id) {
+                            stage.came_back();
+                        }
+                        inbox.note = Some((id, why));
+                    }
                 }
                 inbox.read(cx);
                 cx.notify();

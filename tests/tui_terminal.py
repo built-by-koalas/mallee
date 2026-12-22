@@ -74,13 +74,17 @@ class Terminal:
         self.tmux("load-buffer", "-", data=text)
         self.tmux("paste-buffer", "-p", "-t", self.target)
 
-    def click(self, label: str):
+    def click(self, label: str, just_before=lambda: None):
         screen = self.expect(label)
+        if label.startswith(("Send ", "Next ·", "Don't run")):
+            time.sleep(.8)  # a click where Send came to stand just now does nothing
+            screen = self.expect(label)
         for y, row in enumerate(screen.splitlines(), 1):
             if label in row:
                 x = row.index(label) + max(1, len(label) // 2)
                 self.clicked = f"\nlast click: {label!r} at column {x}, row {y} of\n{screen}"
                 data = f"\033[<0;{x};{y}M\033[<0;{x};{y}m"
+                just_before()
                 self.tmux("send-keys", "-H", "-t", self.target, *(f"{b:02x}" for b in data.encode()))
                 return
 
@@ -116,7 +120,7 @@ from pathlib import Path
 print("? for shortcuts\n❯ ", flush=True)
 assert input() == "Test my settings"
 tty.setraw(0)
-# This picker redraws after a digit and needs Enter, like a hooked permission request.
+# A digit is the whole answer, like at a hooked permission request.
 for key, value in (("permission", "sample"), ("state", "asks")):
     subprocess.run(["tmux", "-S", os.environ["MALLEE_MUX_TMUX_SOCKET"], "set", "-pt", os.environ["TMUX_PANE"], "@mallee_" + key, value], check=True)
 def ask(n):
@@ -125,8 +129,7 @@ def ask(n):
 ask(1)
 assert os.read(0, 1) == b"2"
 Path("selected").touch()
-ask(2)
-assert os.read(0, 1) == b"\r"
+os.write(1, "\033[2J\033[H? for shortcuts\r\n❯ ".encode())
 Path("confirmed").touch()
 time.sleep(60)
 ''')
@@ -190,8 +193,6 @@ def ask(i):
          + ("❯" if i == 3 else " ") + " 3. Type something.\nEnter to select · ↑/↓ to navigate · Esc to cancel")
 ask(1)
 assert key() == b"2"
-ask(2)
-assert key() == b"\r"
 question = "What else?\n❯ 1. Basic checks\n  2. Type something.\nEnter to select · ↑/↓ to navigate · Esc to cancel"
 show(question)
 while not Path("repaint").exists(): time.sleep(.03)
@@ -281,7 +282,7 @@ time.sleep(60)
     assert not (repo / "received").exists()
     t.keys("F4")
     t.expect("What else?")
-    assert (repo / "received").read_bytes() == b"2\r"
+    assert (repo / "received").read_bytes() == b"2"
     t.paste("12 hours\nmore tests")
     t.expect("more tests")
     (repo / "repaint").touch()
@@ -320,7 +321,7 @@ time.sleep(60)
     t.expect("next draft")
     wait_state("done")
     actual = (repo / "received").read_bytes()
-    assert actual == b"2\r212 hours\rmore tests\r2\x1b[C11", actual
+    assert actual == b"2212 hours\rmore tests\r2\x1b[C11", actual
     assert not (home / "unexpected-agent").exists()
     print("PASS  checklist, next question, final review and original draft")
     t.keys("C-z", ",")
