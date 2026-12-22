@@ -54,6 +54,8 @@ pub struct Run {
     pub changed: i64,
     /// Why the current step runs again, told to the one who does it
     pub(super) returned: Option<String>,
+    /// How the change edits what checks it, and whether the person let it
+    pub(super) own_checks: Option<OwnChecks>,
     pub(super) stop: bool,
     pub(super) launched: i64,
 }
@@ -106,6 +108,8 @@ pub struct Attempt {
     pub(super) from: Option<String>,
     /// the review it files findings in
     pub(super) review: Option<String>,
+    /// for a review of a checkout or a range, what that was as it began
+    pub(super) seen: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,6 +152,8 @@ pub enum Evidence {
         commit: String,
         /// None when it was ended by a signal or its time limit
         exit: Option<i32>,
+        /// how many tests its output says ran. None when it gives no count.
+        tests: Option<u64>,
         /// what this command should have done: a regression should fail on the base
         expected: bool,
         seconds: u64,
@@ -157,10 +163,14 @@ pub enum Evidence {
         log: String,
     },
     Note { slug: String, version: i64 },
-    Review { slug: String, findings: usize, blockers: usize },
-    /// a transcript, screenshot or recording the agent names
+    /// a pass of its own over `commit`, and any uncommitted changes when a checkout is reviewed
+    Review { slug: String, commit: String, findings: usize, blockers: usize, warnings: usize },
+    /// a transcript, screenshot or recording the agent left in the run's own folder
     File { path: String },
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct OwnChecks { pub files: Vec<String>, pub hash: String, pub allowed: bool }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Finding { pub review: String, pub file: String, pub line: u64, pub what: String }
@@ -204,6 +214,8 @@ pub struct Ask {
     pub why: String,
     /// `Plan v2`, `head 3f9e1c2`
     pub bound: Vec<String>,
+    /// the change to look at, for `Checks`
+    pub diff: Option<String>,
     pub options: Vec<Choose>,
 }
 
@@ -218,6 +230,8 @@ pub enum AskKind {
     Returns,
     /// the active time is used
     Time,
+    /// the change edits what checks it
+    Checks,
     /// proof is missing, or something other than the work broke
     Paused,
     /// a launch was cut off, and may or may not have happened
@@ -283,6 +297,34 @@ impl Run {
 #[derive(Clone)]
 pub(super) struct Store { pub dir: PathBuf }
 
+/// A file written whole or not at all, and on disk before anything it speaks of is launched.
+pub(super) fn whole(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let fail = |e: std::io::Error| format!("{}: {e}", path.display());
+    let mut next = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(path)).map_err(fail)?;
+    std::io::Write::write_all(&mut next, bytes).map_err(fail)?;
+    next.as_file().sync_all().map_err(fail)?;
+    next.persist(path).map_err(|e| fail(e.error)).map(|_| ())
+}
+
+/// Secrets out of every word a person, an agent or a command put in. What was started from the project's own
+/// file stays as it is committed there.
+fn scrub(run: &mut Run) {
+    let clean = |s: &mut String| *s = super::proof::redact(s);
+    clean(&mut run.setup.input.goal);
+    if let RunState::Unknown { why } | RunState::Stopped { why } = &mut run.state { clean(why); }
+    run.returned.iter_mut().chain(&mut run.pr_draft).for_each(clean);
+    for a in run.steps.iter_mut().flat_map(|s| &mut s.attempts) { clean(&mut a.line); }
+    for e in run.prepared.iter_mut().chain(run.steps.iter_mut().flat_map(|s| &mut s.attempts).flat_map(|a| &mut a.evidence)) {
+        if let Evidence::Command { excerpt, .. } = e { clean(excerpt); }
+    }
+    for p in &mut run.path { clean(&mut p.why); }
+    for f in &mut run.fixed { clean(&mut f.what); }
+    for a in &mut run.answered { clean(&mut a.reason); }
+    if let Some(a) = &mut run.ask {
+        for s in [&mut a.title, &mut a.question, &mut a.why].into_iter().chain(&mut a.diff) { clean(s); }
+    }
+}
+
 /// Git's common folder, found by reading files alone.
 fn common(dir: &Path) -> Result<PathBuf, String> {
     let dir = std::path::absolute(dir).map_err(|e| e.to_string())?;
@@ -309,14 +351,7 @@ impl Store {
         serde_json::from_slice(&text).map_err(|e| format!("{}: {e}", file.display()))
     }
 
-    fn write(&self, run: &Run) -> Result<(), String> {
-        let fail = |e: std::io::Error| format!("{}: {e}", self.dir.display());
-        let mut next = tempfile::NamedTempFile::new_in(&self.dir).map_err(fail)?;
-        std::io::Write::write_all(&mut next, &serde_json::to_vec(run).map_err(|e| e.to_string())?).map_err(fail)?;
-        // on disk before anything it speaks of is launched
-        next.as_file().sync_all().map_err(fail)?;
-        next.persist(self.dir.join("run.json")).map_err(|e| fail(e.error)).map(|_| ())
-    }
+    fn write(&self, run: &Run) -> Result<(), String> { whole(&self.dir.join("run.json"), &serde_json::to_vec(run).map_err(|e| e.to_string())?) }
 
     fn lock(&self, name: &str) -> Result<File, String> {
         File::options().create(true).truncate(false).write(true).open(self.dir.join(name)).map_err(|e| format!("{name}: {e}"))
@@ -329,6 +364,7 @@ impl Store {
         let was = self.read()?;
         let mut run = was.clone();
         change(&mut run)?;
+        scrub(&mut run);
         if run != was {
             run.revision += 1;
             run.changed = now();
@@ -363,8 +399,9 @@ impl Store {
         crate::mux::missing()?;
         let exe = crate::executable().map_err(|e| e.to_string())?;
         // The tmux server's own environment may name another socket, or none.
-        let socket = std::env::var("MALLEE_MUX_TMUX_SOCKET").ok().filter(|s| !s.is_empty()).map(|s| format!("MALLEE_MUX_TMUX_SOCKET={}", crate::tmux::quote(&s)));
-        let line = format!("exec env {} {} factory carry {}", socket.unwrap_or_default(), crate::tmux::quote(&exe.to_string_lossy()), run.id);
+        let socket = std::env::var("MALLEE_MUX_TMUX_SOCKET").ok().filter(|s| !s.is_empty()).map(|s| format!("export MALLEE_MUX_TMUX_SOCKET={}; ", crate::tmux::quote(&s)));
+        // Its mark is in place before it starts anything.
+        let line = format!("{}export {}={}; exec {} factory carry {}", socket.unwrap_or_default(), crate::mux::FACTORY, run.id, crate::tmux::quote(&exe.to_string_lossy()), run.id);
         crate::jobs::start(&run.root, &format!("factory-{}", run.id), &line)?;
         self.update(|r| { r.launched = now(); Ok::<_, String>(()) }).map(|_| ())
     }
@@ -407,7 +444,7 @@ pub fn start(dir: &Path, seen: &Preview) -> Result<Run, String> {
     let edits = seen.workflow.edits();
     let limits = seen.workflow.limits;
     let steps: Vec<RunStep> = seen.steps.iter().map(|s| RunStep { id: s.step.id.clone(), skipped: s.skipped.clone(), passed: false, attempts: vec![] }).collect();
-    let run = Run {
+    let mut run = Run {
         thread: format!("factory:{id}"),
         id,
         revision: 1,
@@ -424,9 +461,10 @@ pub fn start(dir: &Path, seen: &Preview) -> Result<Run, String> {
         at: if edits { None } else { steps.iter().find(|s| s.skipped.is_none()).map(|s| s.id.clone()) },
         steps,
         prepared: vec![], ask: None, answered: vec![], fixed: vec![], path: vec![], pr_draft: None,
-        started: now(), changed: now(), returned: None, stop: false, launched: now(),
+        started: now(), changed: now(), returned: None, own_checks: None, stop: false, launched: now(),
         setup: seen.clone(),
     };
+    scrub(&mut run);
     store.write(&run)?;
     if let Err(e) = store.ensure(&run) {
         // nothing has read it yet, and it did nothing
@@ -466,6 +504,7 @@ pub fn open(dir: &Path, id: &str) -> Result<Run, String> {
 
 /// Answer the question `key` names, if it is still the one asked.
 pub fn answer(dir: &Path, key: &AskKey, pick: Pick, reason: &str) -> Result<Run, AnswerError> {
+    if crate::mux::factory_run().is_some() { return Err(AnswerError::Other("An agent of a run cannot answer for the person. Nothing was sent".into())); }
     let store = Store::at(dir, &key.run).map_err(AnswerError::Other)?;
     let run = store.read().map_err(AnswerError::Other)?;
     if run.ask.as_ref().is_none_or(|a| a.key != *key) { return Err(AnswerError::Stale { now: run.ask.map(Box::new) }); }
@@ -490,12 +529,22 @@ fn reachable(store: &Store, run: &Run) -> Result<(), String> { store.ensure(run)
 /// Stop a run at any time. Its process halts what is running and keeps the work: `Stopping` until it has.
 pub fn stop(dir: &Path, id: &str) -> Result<Run, String> {
     let store = Store::at(dir, id)?;
+    let mut before = false;
     let run = store.update(|r| {
         if r.state.over() { return Err("This run is already over".to_string()); }
+        before = r.stop;
         (r.stop, r.state) = (true, RunState::Stopping);
         Ok(())
     })?;
-    store.ensure(&run)?;
+    // Asked again, with nothing having come to do it: the process that would cannot live.
+    let dead = before && now() - run.launched > LAUNCH_S && !store.carried();
+    let failed = if dead { Err("its process ends as it starts".into()) } else { store.ensure(&run) };
+    if let Err(e) = failed {
+        store.update(|r| {
+            if !r.state.over() { super::carry::stopped(r, vec![format!("Mallee could not look for what it left running: {e}")]); }
+            Ok::<_, String>(())
+        })?;
+    }
     show(dir, id)
 }
 

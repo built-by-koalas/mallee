@@ -177,6 +177,7 @@ fn print_run(r: &Run) {
     if let Some(a) = &r.ask {
         println!("\n{}\n{}\n{}", a.title, a.question, a.why);
         if !a.bound.is_empty() { println!("About {}", a.bound.join(", ")); }
+        if let Some(diff) = &a.diff { println!("\n{diff}\n"); }
         for o in &a.options {
             let word = serde_json::to_value(o.pick).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
             println!("  {word}: {}. {}{}{}", o.label, o.consequence, if o.needs_reason { " (needs --reason)" } else { "" }, if Some(o.pick) == a.recommend { " (recommended)" } else { "" });
@@ -190,7 +191,7 @@ fn print_evidence(e: &Evidence) {
     match e {
         Evidence::Command { argv, commit, exit, expected, seconds, .. } => println!("    {} $ {}  at {}, {}, {seconds}s", if *expected { "ok" } else { "no" }, mallee_machines::run::shell_join(argv), commit.get(..7).unwrap_or(commit), exit.map_or("cut off".into(), |c| format!("exit {c}"))),
         Evidence::Note { slug, version } => println!("    note {slug} v{version}"),
-        Evidence::Review { slug, findings, blockers } => println!("    review {slug}: {findings} findings, {blockers} blockers"),
+        Evidence::Review { slug, commit, findings, blockers, warnings } => println!("    review {slug} at {}: {findings} findings, {blockers} blockers, {warnings} warnings", commit.get(..7).unwrap_or(commit)),
         Evidence::File { path } => println!("    {path}"),
     }
 }

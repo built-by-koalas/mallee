@@ -203,6 +203,11 @@ pub(crate) fn launch(wt: &str, name: &str, cwd: Option<&str>, keys: &[String], a
     };
     let metadata = serde_json::to_string(&run).map_err(|e| e.to_string())?;
     let cwd = crate::job::literal(&cwd.replace('#', "##"));
+    // A run's own process is not part of what a stop of the run ends.
+    let args = match mux::factory_run().filter(|run| name != format!("factory-{run}")) {
+        Some(run) => mux::of_factory(&run, args.to_vec()),
+        None => args.to_vec(),
+    };
     let words = args.iter().map(|a| tmux::quote(a)).collect::<Vec<_>>().join(" ");
     let line = match tmux::run(&["-V"])?.trim() {
         // Record the result before the PTY closes. Pass argv literally, even with a non-POSIX login shell.

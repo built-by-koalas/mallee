@@ -41,22 +41,56 @@ fn broken(ran: &Ran) -> Option<String> {
     match ran.exit {
         None => Some("was cut off".into()),
         Some(code @ (126 | 127)) => Some(format!("could not be run (exit {code})")),
-        Some(_) => no_tests(&ran.output).then(|| "ran no tests".into()),
+        Some(_) => (tests_run(&ran.output) == Some(0)).then(|| "ran no tests".into()),
     }
 }
 
-/// Whether a test tool says it ran none. One that gives no counts is taken at its exit code.
-fn no_tests(output: &str) -> bool {
-    let text = output.to_lowercase();
-    let words: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
-    const AFTER: &[&str] = &["test", "tests", "passed", "failed", "passing", "failing", "pass", "fail", "items", "item", "examples", "specs"];
-    let (mut some, mut none) = (false, false);
-    for pair in words.windows(2) {
-        let count = if AFTER.contains(&pair[1]) { pair[0].parse::<u64>() } else if ["tests", "pass", "fail"].contains(&pair[0]) { pair[1].parse() } else { continue };
-        match count { Ok(0) => none = true, Ok(_) => some = true, Err(_) => {} }
+/// How many tests a run says it ran. None when it gives no count: a plain script, or a tool that prints none.
+/// Only a tool's own summary lines count, so a path, a warning or `collected 12 items` is not taken for tests.
+pub(super) fn tests_run(output: &str) -> Option<u64> {
+    let (mut ran, mut total, mut skipped, mut none) = (None::<u64>, None::<u64>, 0u64, false);
+    for line in output.lines() {
+        let low = line.trim().trim_matches(|c: char| "=#│ℹ─ \t".contains(c)).to_lowercase();
+        none |= ["no tests ran", "no tests to run", "no tests found", "no tests were found", "no test files", "no tests collected", "no tests executed"].iter().any(|s| low.contains(s));
+        // go: `ok  	shop/cart	0.12s`, one per package
+        if let ["ok" | "fail", _, time, ..] = line.to_lowercase().split('\t').map(str::trim).collect::<Vec<_>>()[..]
+            && (time == "(cached)" || time.strip_suffix('s').is_some_and(|t| t.parse::<f64>().is_ok())) && !low.contains("[no tests to run]")
+        {
+            ran = Some(ran.unwrap_or(0) + 1);
+            continue;
+        }
+        if low.starts_with("--- pass:") || low.starts_with("--- fail:") { ran = Some(ran.unwrap_or(0) + 1); continue; }
+        let mut rest = low.as_str();
+        // `Summary [ 0.1s] 3 tests run: …` and `[  PASSED  ] 3 tests.`
+        if let Some((_, after)) = ["summary [", "[  passed", "[  failed", "[====="].iter().any(|p| rest.starts_with(p)).then(|| rest.split_once(']')).flatten() { rest = after.trim(); }
+        let gtest = low.starts_with("[  passed") || low.starts_with("[  failed");
+        for p in ["test result: ok.", "test result: failed.", "passed!  -", "failed!  -", "tests:", "tests ", "ok (", "executed", "ran"] { rest = rest.strip_prefix(p).unwrap_or(rest).trim(); }
+        let words: Vec<&str> = rest.split_whitespace().map(|w| w.trim_matches(|c: char| ",;.:()".contains(c))).collect();
+        let count = |i: usize| words.get(i).and_then(|w| w.parse::<u64>().ok());
+        let outcome = |w: &str| ["passed", "failed", "passing", "failing", "pass", "fail"].contains(&w);
+        // The line opens with its counts: `3 passed, 1 failed`, `pass 3`, `Failed: 0, Passed: 3`.
+        let forward = count(0).is_some();
+        let backward = words.first().is_some_and(|w| outcome(w)) && count(1).is_some();
+        if forward || backward {
+            for i in 0..words.len().saturating_sub(1) {
+                let (n, w) = if forward { (count(i), words[i + 1]) } else { (count(i + 1), words[i]) };
+                let Some(n) = n else { continue };
+                if outcome(w) { ran = Some(ran.unwrap_or(0) + n); }
+                if ["skipped", "skips", "pending", "ignored", "deselected"].contains(&w) { skipped += n; }
+            }
+        }
+        if gtest && let Some(n) = count(0) { ran = Some(ran.unwrap_or(0) + n); }
+        // Tools that give a total only: `Ran 3 tests in 0.1s`, `3 examples, 0 failures`, `Tests run: 3, Failures: 0`.
+        let whole = if let Some(n) = low.strip_prefix("tests run:") { n.split(',').next().and_then(|n| n.trim().parse().ok()) }
+            else if low.starts_with("running ") && low.contains(" test") { low.split(' ').nth(1).and_then(|n| n.parse().ok()) }
+            else if low.starts_with("ran ") || low.starts_with("executed ") || low.starts_with("ok (") || low.starts_with("[=====") || words.get(1).is_some_and(|w| ["examples", "example", "runs"].contains(w)) && low.contains("failure") { count(0) }
+            else { None };
+        if let Some(n) = whole { total = Some(total.unwrap_or(0) + n); }
+        if let Some((_, n)) = low.split_once("skipped=").or_else(|| low.starts_with("tests run:").then(|| low.split_once("skipped: ")).flatten()) {
+            skipped += n.chars().take_while(char::is_ascii_digit).collect::<String>().parse().unwrap_or(0);
+        }
     }
-    const SAID: &[&str] = &["no tests ran", "no tests to run", "no tests found", "no tests were found", "no test files"];
-    !some && (none || SAID.iter().any(|s| text.contains(s)))
+    ran.or(total.map(|t| t.saturating_sub(skipped))).or((none || skipped > 0).then_some(0))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -132,47 +166,66 @@ fn redact_with(text: &str, own: impl Iterator<Item = String>) -> String {
     out.join("\n")
 }
 
+/// `name=value`, `"name": "a value"`, `?name=value&`, `--name value` and `Bearer value`, their values taken out by place.
 fn redact_line(line: &str) -> String {
-    let mut out = String::new();
-    // the value of a named secret comes next, past a separator
-    let mut next = false;
-    for word in line.split_inclusive(char::is_whitespace) {
-        let bare = word.trim_end();
-        let space = &word[bare.len()..];
-        let plain = bare.trim_matches(['"', '\'', ',', ';']);
-        if next && !plain.is_empty() {
-            let scheme = ["bearer", "basic", "token"].contains(&plain.to_lowercase().as_str());
-            if scheme || plain == "=" || plain == ":" { out += word; continue; }
-            next = false;
-            if plain.len() >= 6 { out += HIDDEN; out += space; continue; }
+    let part = |c: char| c.is_alphanumeric() || "_-.".contains(c);
+    let (mut out, mut rest) = (String::new(), line);
+    while !rest.is_empty() {
+        let start = rest.find(part).unwrap_or(rest.len());
+        out += &rest[..start];
+        rest = &rest[start..];
+        let end = rest.find(|c| !part(c)).unwrap_or(rest.len());
+        let (word, after) = rest.split_at(end);
+        out += word;
+        rest = after;
+        let bearer = word.eq_ignore_ascii_case("bearer");
+        if !bearer && !sensitive(word) { continue; }
+        // up to the value: a closing quote, one separator, spaces
+        let quote = after.starts_with(['"', '\'']) as usize;
+        let mut gap = &after[quote..];
+        let spaces = |s: &str| s.len() - s.trim_start_matches([' ', '\t']).len();
+        let lead = spaces(gap);
+        let sign = gap[lead..].chars().next().filter(|c| "=:".contains(*c));
+        let flag = word.starts_with("--") && sign.is_none() && lead > 0;
+        if sign.is_none() && !(bearer || flag) || sign == Some(':') && gap[lead..].starts_with("://") { continue; }
+        gap = &gap[lead + sign.is_some() as usize..];
+        gap = &gap[spaces(gap)..];
+        out += &after[..after.len() - gap.len()];
+        rest = gap;
+        // `Authorization: Basic abc`: the scheme is not the secret
+        for scheme in ["bearer ", "basic ", "token "] {
+            if gap.get(..scheme.len()).is_some_and(|s| s.eq_ignore_ascii_case(scheme)) { out += &gap[..scheme.len()]; rest = &gap[scheme.len()..]; }
         }
-        out += &redact_word(bare);
-        out += space;
-        next = ["bearer"].contains(&plain.to_lowercase().as_str()) || sensitive(plain) && (bare.ends_with([':', '=']) || plain.trim_end_matches(['"', '\'']).ends_with([':', '=']));
+        let value = match rest.chars().next() {
+            Some(q @ ('"' | '\'')) => { out.push(q); rest = &rest[1..]; rest.find(q).unwrap_or(rest.len()) }
+            _ => rest.find(|c: char| c.is_whitespace() || "&,;\"'".contains(c)).unwrap_or(rest.len()),
+        };
+        // punctuation alone is prose or code: `Unexpected token: }`
+        if rest[..value].chars().any(char::is_alphanumeric) { out += HIDDEN; } else { out += &rest[..value]; }
+        rest = &rest[value..];
     }
-    out
+    out.split_inclusive(char::is_whitespace).map(|w| { let bare = w.trim_end(); redact_word(bare) + &w[bare.len()..] }).collect()
 }
 
+/// A URL's user and password, and keys known by their shape.
 fn redact_word(word: &str) -> String {
-    // name=value, "name":"value", --name=value
-    if let Some(i) = word.find(['=', ':']) && sensitive(&word[..i]) && !word[i..].starts_with("://") {
-        let value = word[i + 1..].trim_matches(['"', '\'', ',', ';']);
-        if value.len() >= 6 { return word.replacen(value, HIDDEN, 1); }
-    }
-    // scheme://user:password@host
+    let mut word = word.to_owned();
     if let Some((scheme, rest)) = word.split_once("://") {
-        let host = rest.split('/').next().unwrap_or_default();
-        if let Some(at) = host.rfind('@') { return format!("{scheme}://{HIDDEN}{}", &rest[at..]); }
+        let host = rest.split(['/', '?']).next().unwrap_or_default();
+        if let Some(at) = host.rfind('@') { word = format!("{scheme}://{HIDDEN}{}", &rest[at..]); }
     }
     const SHAPES: &[&str] = &["sk-", "ghp_", "gho_", "ghs_", "ghu_", "github_pat_", "glpat-", "xoxb-", "xoxp-", "xapp-", "AKIA", "ASIA", "AIza", "eyJ", "npm_"];
     for shape in SHAPES {
-        let Some(at) = word.find(shape) else { continue };
-        // the start of a word of its own, not "task-"
-        if word[..at].ends_with(|c: char| c.is_alphanumeric()) { continue; }
-        let end = word[at..].find(|c: char| !(c.is_ascii_alphanumeric() || "-_.".contains(c))).map_or(word.len(), |e| at + e);
-        if end - at >= shape.len() + 12 { return format!("{}{HIDDEN}{}", &word[..at], &word[end..]); }
+        let mut from = 0;
+        while let Some(at) = word[from..].find(shape).map(|i| i + from) {
+            let end = word[at..].find(|c: char| !(c.is_ascii_alphanumeric() || "-_.".contains(c))).map_or(word.len(), |e| at + e);
+            // the start of a word of its own, not "task-"
+            if word[..at].ends_with(|c: char| c.is_alphanumeric()) || end - at < shape.len() + 12 { from = at + shape.len(); continue; }
+            word.replace_range(at..end, HIDDEN);
+            from = at + HIDDEN.len();
+        }
     }
-    word.to_owned()
+    word
 }
 
 #[cfg(test)]
@@ -208,6 +261,18 @@ mod tests {
     }
 
     #[test]
+    fn only_a_summary_says_tests_ran() {
+        let none = ["collected 12 items / 12 deselected\n\n===== 12 deselected in 0.01s =====", "collected 12 items\nno tests ran in 0.01s", "warning: src/foo-1-test.rs\nrunning 0 tests\ntest result: ok. 0 passed; 0 failed; 3 ignored; 0 measured; 9 filtered out",
+            "Tests:       4 skipped, 4 total", "Ran 0 tests in 0.000s\n\nOK", "Ran 2 tests in 0.000s\n\nOK (skipped=2)", "0 examples, 0 failures", "Tests run: 0, Failures: 0, Errors: 0, Skipped: 0", "testing: warning: no tests to run\nPASS\nok  \tshop\t0.1s [no tests to run]", "[==========] 0 tests from 0 test suites ran. (0 ms total)\n[  PASSED  ] 0 tests.", "Passed!  - Failed:     0, Passed:     0, Skipped:     2, Total:     2", "Summary [   0.01s] 0 tests run: 0 passed, 9 skipped", "No test files found, exiting with code 0"];
+        for text in none { assert_eq!(tests_run(text), Some(0), "{text}"); }
+        for (text, n) in [("==== 3 passed, 1 failed, 2 deselected in 0.1s ====", 4), ("test result: ok. 3 passed; 0 failed; 1 ignored", 3), ("Tests:       1 failed, 3 passed, 4 total", 4), (" Tests  3 passed (3)", 3), ("  3 passing (2ms)\n  1 failing", 4), ("# tests 3\n# pass 3\n# fail 0", 3),
+            ("Ran 3 tests in 0.1s\n\nOK (skipped=1)", 2), ("3 examples, 0 failures, 1 pending", 2), ("?   \tshop/a\t[no test files]\nok  \tshop/b\t0.12s", 1), ("[  PASSED  ] 3 tests.", 3), ("Passed!  - Failed:     0, Passed:     3, Skipped:     0", 3), ("Summary [   0.01s] 3 tests run: 3 passed, 9 skipped", 3), ("Tests run: 3, Failures: 0, Errors: 0, Skipped: 1", 2)] {
+            assert_eq!(tests_run(text), Some(n), "{text}");
+        }
+        for silent in ["", "ok", "12 tests are slow", "collected 12 items", "fix 1 test, then 2 pass"] { assert_eq!(tests_run(silent), None, "{silent}"); }
+    }
+
+    #[test]
     fn a_report_is_read_from_its_last_lines_only() {
         let r = report("Result: fail is what I saw first.\n\nThen it worked.\n\n**Result:** pass\nSummary: A came back.\nEvidence: proof/a.txt\nEvidence: `proof/b.png`");
         assert_eq!((r.said, r.summary.as_str(), r.evidence), (Some(Said::Pass), "A came back.", vec!["proof/a.txt".into(), "proof/b.png".into()]));
@@ -221,6 +286,11 @@ mod tests {
         let out = redact_with(text, ["my-own-value".to_string()].into_iter());
         for gone in ["abcdef123456", "abc.def-ghi", "hunter2222", "me:pw", "sk-ant", "MIIE", "my-own-value"] { assert!(!out.contains(gone), "{gone}: {out}"); }
         assert!(out.contains("API_TOKEN=") && out.contains(" ok\n") && out.contains("@example.com/x") && out.contains(" done"));
-        for kept in ["Unexpected token: }", "task-1234567890abcdef", "3 passed; 0 failed", "src/a.rs:12: expected 3", "https://example.com/a@b"] { assert_eq!(redact_with(kept, std::iter::empty()), kept); }
+        for (text, want) in [("GET https://x.io/a?api_key=abcdef123456&page=2", "GET https://x.io/a?api_key=[redacted]&page=2"), ("password=\"a b c\" next", "password=\"[redacted]\" next"), ("secret=secret", "secret=[redacted]"), ("token=token123", "token=[redacted]"), ("login --password hunter2 now", "login --password [redacted] now"), ("Authorization: Basic abc", "Authorization: Basic [redacted]"), ("API_KEY = 'x y'", "API_KEY = '[redacted]'")] {
+            let out = redact_with(text, std::iter::empty());
+            assert_eq!(out, want);
+            assert_eq!(redact_with(&out, std::iter::empty()), want, "the same again");
+        }
+        for kept in ["Unexpected token: }", "task-1234567890abcdef", "3 passed; 0 failed", "src/a.rs:12: expected 3", "https://example.com/a@b", "the token is spent"] { assert_eq!(redact_with(kept, std::iter::empty()), kept); }
     }
 }

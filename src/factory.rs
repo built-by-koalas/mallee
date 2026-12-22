@@ -10,6 +10,7 @@ use std::path::Path;
 
 mod carry;
 mod file;
+mod guard;
 mod proof;
 mod run;
 pub use carry::carry;

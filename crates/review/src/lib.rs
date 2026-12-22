@@ -585,6 +585,19 @@ impl Reviews {
         Reviews::at(&self.root).state()
     }
 
+    /// A pass of its own over the change as it is now, with nothing in it: `name` tells it from others of the same
+    /// change. A pull request's is of the commits fetched for it.
+    pub fn open_fresh(&self, what: &Open, name: &str) -> Result<State> {
+        let repo = engine::Repo::open(&self.root)?;
+        let revset = match what {
+            Open::Range(r) => Some(r.clone()),
+            Open::Worktree => repo.default_revset(),
+            Open::Pr(_) => { let pr = self.open(what)?; Some(format!("{}..{}", pr.base, pr.head)) }
+        };
+        let slug = repo.open_fresh(revset.as_deref(), name)?;
+        Reviews::at(&self.root).on(&slug).state()
+    }
+
     /// A reading path drafted from the change, kept nowhere.
     pub fn propose_path(&self) -> Result<Vec<Stop>> {
         let (repo, _) = self.engine()?;
