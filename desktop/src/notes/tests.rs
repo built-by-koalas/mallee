@@ -34,7 +34,7 @@ fn open<'a>(f: &Fixture, app: &'a mut TestAppContext) -> (Entity<Shell>, &'a mut
         head: head(), pane: None, state: State::Idle, project, remote: None, subs: vec![], day: Day::Today, started: 0,
     };
     let data = Catalog {
-        projects: vec![crate::Project { root: f.top.to_str().unwrap().into(), threads: vec![thread(Some(0))], other_checkouts: vec![] }],
+        projects: vec![crate::Project { root: f.top.to_str().unwrap().into(), threads: vec![thread(Some(0))] }],
         koala: crate::Thread { head: Default::default(), ..thread(None) },
         waiting: false,
         unread: Default::default(),
@@ -238,7 +238,7 @@ fn notes_follow_the_project_and_never_mix_two() {
     let (f, other) = (fixture("one"), fixture("two"));
     let mut app = TestAppContext::single();
     let (shell, cx) = open(&f, &mut app);
-    let project = |f: &Fixture| crate::Project { root: f.top.to_str().unwrap().into(), threads: vec![], other_checkouts: vec![] };
+    let project = |f: &Fixture| crate::Project { root: f.top.to_str().unwrap().into(), threads: vec![] };
     shell.update(cx, |s, _| s.data.as_mut().unwrap().projects.push(project(&other)));
     click(cx, "sidebar-notes");
     let view = shell.read_with(cx, |s, _| s.notes.clone().unwrap());

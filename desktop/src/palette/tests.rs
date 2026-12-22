@@ -35,7 +35,6 @@ fn shell(app: &mut TestAppContext, tree: Option<mallee::places::Worktree>) -> (g
         projects: vec![
             Project {
                 root: "/dev/null/mallee".into(),
-                other_checkouts: vec![],
                 threads: vec![
                     thread("%1", "Make saving atomic", "codex", State::Working),
                     thread("%2", "review-50", "claude", State::Done),
@@ -43,7 +42,6 @@ fn shell(app: &mut TestAppContext, tree: Option<mallee::places::Worktree>) -> (g
             },
             Project {
                 root: "/dev/null/wazo".into(),
-                other_checkouts: vec![],
                 threads: vec![thread("%4", "Rotate relay keys", "agy", State::Idle)],
             },
         ],

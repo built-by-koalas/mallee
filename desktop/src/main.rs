@@ -120,7 +120,7 @@ struct Shell {
     menu: Option<sidebar::Menu>,
     list_options: Option<sidebar::OptionsMenu>,
     prompt: Option<sidebar::Prompt>,
-    other_checkouts: bool,
+    worktrees: sidebar::Worktrees,
     opened_at: i64,
     read: HashMap<ThreadKey, i64>,
     /// Threads seen working that have finished since, until they are opened.
@@ -201,6 +201,7 @@ impl Shell {
                         if first && shell.in_notes {
                             shell.open_notes(cx);
                         }
+                        shell.place_agents(cx);
                         shell.sync_inbox(cx);
                         if !shell.follow_new_thread(cx) {
                             shell.open_selected(cx);
@@ -531,6 +532,7 @@ impl Render for Shell {
             )
             .children(self.inbox.clone())
             .children(self.sidebar_menus(cx))
+            .children(self.worktree_picker(window, cx))
             .children(self.palette.clone())
             .children(bars::resize_edges(window))
     }
@@ -683,7 +685,7 @@ fn main() {
 #[cfg(test)]
 #[test]
 fn sidebar_clicks_select_fold_and_restore() {
-    use catalog::{Checkout, Day};
+    use catalog::Day;
     use mallee::{readers::Conversation, session};
     use std::{io::Write, time::Duration};
 
@@ -722,10 +724,6 @@ fn sidebar_clicks_select_fold_and_restore() {
     let unread = HashMap::from([(another.key(), vec![])]);
     let project = Project {
         root: "/dev/null/mallee".into(),
-        other_checkouts: vec![Checkout {
-            branch: "main".into(),
-            machine: String::new(),
-        }],
         threads: vec![
             thread("parent", vec![thread("sub", vec![])]),
             another,
@@ -742,7 +740,6 @@ fn sidebar_clicks_select_fold_and_restore() {
     };
     let other = Project {
         root: "/dev/null/other".into(),
-        other_checkouts: vec![],
         threads: vec![thread("other thread", vec![])],
     };
     let mut helper = thread("helper", vec![]);
@@ -838,9 +835,6 @@ fn sidebar_clicks_select_fold_and_restore() {
     assert!(view.read_with(cx, |s, _| s.earlier));
     click(cx, "old");
     selected(cx, "old");
-    click(cx, "1 other checkout");
-    assert!(cx.debug_bounds("checkout-main").is_some());
-    selected(cx, "old");
     // The project list scrolls independently of the fixed utility rows.
     cx.simulate_resize(size(px(800.), px(400.)));
     let notes = cx.debug_bounds("sidebar-notes").unwrap();
@@ -863,7 +857,7 @@ fn sidebar_clicks_select_fold_and_restore() {
     assert!(cx.debug_bounds("old").is_some());
     click(cx, "other");
     selected(cx, "other thread");
-    assert!(!view.read_with(cx, |s, _| s.earlier || s.other_checkouts));
+    assert!(!view.read_with(cx, |s, _| s.earlier));
     assert!(cx.debug_bounds("parent").is_none());
     // Koala's helper works in the first project while the sidebar browses the second.
     click(cx, "helper");
@@ -932,7 +926,6 @@ fn a_thread_that_finishes_unopened_stays_unread_until_opened() {
         Catalog {
             projects: vec![Project {
                 root: "/dev/null/app".into(),
-                other_checkouts: vec![],
                 threads: vec![Thread {
                     head,
                     pane: None,

@@ -11,7 +11,11 @@ use gpui::{
     Context, Div, EventEmitter, FocusHandle, KeyDownEvent, MouseButton, Role, ScrollHandle, Stateful, Window,
     div, prelude::*, px,
 };
-use mallee::{alone, notes, places::Worktree};
+use mallee::{
+    alone, notes,
+    places::{Worktree, host_label},
+    worktrees::Key,
+};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -29,6 +33,7 @@ enum Group {
     Tabs,
     Files,
     Notes,
+    Worktrees,
     Commands,
     /// New thread, always last, under no heading.
     New,
@@ -41,6 +46,7 @@ impl Group {
             Self::Tabs => "Tabs & terminals",
             Self::Files => "Files",
             Self::Notes => "Notes",
+            Self::Worktrees => "Worktrees",
             Self::Commands => "Commands",
             Self::New => "",
         }
@@ -51,7 +57,7 @@ impl Group {
         match self {
             Self::Threads => 30,
             Self::Files => 20,
-            Self::Notes => 10,
+            Self::Notes | Self::Worktrees => 10,
             Self::Tabs | Self::Commands | Self::New => usize::MAX,
         }
     }
@@ -75,6 +81,8 @@ enum Go {
     Thread(Option<String>, ThreadKey),
     Tab(Tab),
     Do(Command),
+    /// The project's list narrowed to a worktree.
+    Worktree(Key),
     /// A new thread (or koala) with what is typed as its first words.
     New { koala: bool },
 }
@@ -151,9 +159,9 @@ impl Palette {
         palette
     }
 
-    /// The `i`th row of threads, tabs, files, notes, then commands.
+    /// The `i`th row of threads, tabs, files, notes, worktrees, then commands.
     fn get(&self, i: usize) -> &Row {
-        let split = self.rows.iter().position(|r| r.group >= Group::Commands).unwrap_or(self.rows.len());
+        let split = self.rows.iter().position(|r| r.group >= Group::Worktrees).unwrap_or(self.rows.len());
         if i < split {
             &self.rows[i]
         } else if i < split + self.found.len() {
@@ -174,7 +182,7 @@ impl Palette {
         while i < total {
             let r = self.get(i);
             let n = if taken.0 == r.group { taken.1 } else { 0 };
-            if n >= r.group.cap() || !wide && matches!(r.group, Group::Files | Group::Notes) {
+            if n >= r.group.cap() || !wide && matches!(r.group, Group::Files | Group::Notes | Group::Worktrees) {
                 // The rest of this group is not scanned.
                 let group = r.group;
                 while i < total && self.get(i).group == group {
@@ -588,6 +596,13 @@ impl Shell {
             (row.state, row.hint) = (job_state(job), "Terminal".into());
             rows.push(row);
         }
+        for e in self.worktree_entries() {
+            let host = host_label(&e.key.machine);
+            let place = if e.branch.is_empty() || e.branch == e.name { host } else { format!("{} · {host}", e.branch) };
+            let mut row = Row::new(Group::Worktrees, e.name, place, "worktree", Go::Worktree(e.key));
+            row.icon = svg!("branch");
+            rows.push(row);
+        }
         let side = if self.hidden { "Show sidebar" } else { "Hide sidebar" };
         let panel = if self.panel.is_some() { "Hide right sidebar" } else { "Show right sidebar" };
         let mut commands = vec![(side, svg!("sidebar"), Command::Sidebar), (panel, svg!("inspector"), Command::Panel)];
@@ -654,7 +669,19 @@ impl Shell {
         window.focus(&focus, cx);
         self.palette = Some(palette);
         self.read_found(cx);
+        self.worktrees_for_palette(cx);
         cx.notify();
+    }
+
+    /// The open palette's own rows again, once more worktrees are known.
+    pub(crate) fn refresh_palette(&mut self, cx: &mut Context<Self>) {
+        let Some(palette) = self.palette.clone() else { return };
+        let rows = self.palette_rows(cx);
+        palette.update(cx, |p, cx| {
+            p.rows = rows;
+            p.filter();
+            cx.notify();
+        });
     }
 
     fn found_tree(&self) -> Option<&Worktree> {
@@ -716,7 +743,7 @@ impl Shell {
     pub(crate) fn go_thread(&mut self, list: Option<String>, key: ThreadKey, cx: &mut Context<Self>) {
         let list = list.and_then(|root| self.data.as_ref()?.projects.iter().position(|p| p.root == root));
         if let Some(i) = list.filter(|&i| i != self.project) {
-            (self.project, self.earlier, self.other_checkouts) = (i, false, false);
+            (self.project, self.earlier) = (i, false);
         }
         self.project_folded = false;
         self.select(key, cx);
@@ -730,6 +757,10 @@ impl Shell {
             Go::Thread(list, key) => self.go_thread(list, key, cx),
             Go::Tab(tab) => self.open_tab(tab, cx),
             Go::New { .. } => {}
+            Go::Worktree(key) => {
+                self.hidden = false;
+                self.show_worktree(Some(key), cx);
+            }
             Go::Do(Command::Sidebar) => {
                 self.hidden = !self.hidden;
                 cx.notify();

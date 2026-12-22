@@ -11,7 +11,9 @@ use gpui::{
 use mallee::kept::{self, ListOptions, Place, Sort};
 
 mod menu;
+mod worktrees;
 pub(crate) use menu::{Menu, OptionsMenu, Prompt};
+pub(crate) use worktrees::Worktrees;
 
 /// What this machine keeps about threads, as `mallee::kept` reads it: read again after each change.
 #[derive(Default)]
@@ -130,6 +132,8 @@ impl Marks {
 pub(crate) struct Listed<'a> {
     pub thread: &'a Thread,
     pub project: Option<&'a str>,
+    /// A sub's, where its worktree is shown without it.
+    pub parent: Option<&'a str>,
 }
 
 #[derive(Default)]
@@ -152,11 +156,13 @@ fn ago(at: i64, now: i64) -> String {
     }
 }
 
-/// How a row is drawn: koala's tree, the ungrouped list's project name, a dim row hidden until it replies.
+/// How a row is drawn: koala's tree, the ungrouped list's project name, a sub's parent that is not shown, a dim
+/// row hidden until it replies.
 #[derive(Clone, Copy)]
 struct Look<'a> {
     koala: bool,
     project: Option<&'a str>,
+    parent: Option<&'a str>,
     hidden: bool,
 }
 
@@ -311,15 +317,13 @@ impl Shell {
                     (this.in_notes, this.page, this.machines) = (false, None, None);
                     this.earlier = false;
                     this.hidden_open = false;
-                    this.other_checkouts = false;
                     this.selected = None;
                     this.open_selected(cx);
                     this.focus_preview(cx);
                 }
             }));
         div().child(folder).when(expanded, |d| {
-            let roots = project.threads.iter().map(|thread| Listed { thread, project: None }).collect();
-            d.child(self.threads(roots, Some(project), cx))
+            d.child(self.project_threads(project, cx))
         })
     }
 
@@ -371,7 +375,8 @@ impl Shell {
             thread.state
         };
         let quiet = state == State::Done || state == State::Idle && thread.day >= Day::Yesterday;
-        let mut name = label(title)
+        let parent = look.parent.filter(|_| depth == 0);
+        let mut name = label(&parent.map_or(title.to_owned(), |p| format!("{p} › {title}")))
             .when(unread, |l| {
                 l.font_weight(FontWeight::SEMIBOLD)
                     .debug_selector(|| format!("unread-{title}"))
@@ -476,7 +481,7 @@ impl Shell {
         });
         if !root {
             let key = key.clone();
-            let sub = depth > 0;
+            let sub = depth > 0 || parent.is_some();
             line = line.on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, e: &MouseDownEvent, window, cx| {
@@ -545,10 +550,10 @@ impl Shell {
     fn listed(&self) -> Vec<Listed<'_>> {
         if self.marks.options.by_project {
             let threads = self.project().into_iter().flat_map(|p| &p.threads);
-            return threads.map(|thread| Listed { thread, project: None }).collect();
+            return threads.map(|thread| Listed { thread, project: None, parent: None }).collect();
         }
         let projects = self.data.iter().flat_map(|d| &d.projects);
-        projects.flat_map(|p| p.threads.iter().map(|thread| Listed { thread, project: Some(p.name()) })).collect()
+        projects.flat_map(|p| p.threads.iter().map(|thread| Listed { thread, project: Some(p.name()), parent: None })).collect()
     }
 
     /// The roots in the order the list options ask for.
@@ -563,18 +568,26 @@ impl Shell {
         roots
     }
 
-    /// Pinned, your sections, Today, Yesterday, Earlier ›, Hidden ›, then New thread; `project` is the one
-    /// whose threads these are, None for every project's.
-    fn threads(&self, roots: Vec<Listed>, project: Option<&Project>, cx: &Context<Self>) -> Div {
+    /// Pinned, your sections, Today, Yesterday, Earlier ›, Hidden ›, then New thread. One worktree's are few:
+    /// they go without the labels.
+    fn threads(&self, roots: Vec<Listed>, only: Option<&worktrees::Filter>, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
-        let groups = self.marks.groups(self.sorted(roots));
-        let ungrouped = project.is_none();
+        let empty = roots.is_empty();
+        let mut groups = self.marks.groups(self.sorted(roots));
+        let ungrouped = only.is_none() && !self.marks.options.by_project;
         let inset = if ungrouped { 22. } else { 32. };
         let selected = self.selected.as_ref();
         let root = |l: &Listed, hidden: bool| {
-            self.thread_row(l.thread, 0, Look { koala: false, project: l.project, hidden }, cx)
+            self.thread_row(l.thread, 0, Look { koala: false, project: l.project, parent: l.parent, hidden }, cx)
         };
         let mut list = div();
+        if only.is_some() {
+            let g = std::mem::take(&mut groups);
+            let sections = g.sections.into_iter().flat_map(|(_, rows)| rows);
+            let rows: Vec<_> = g.pinned.into_iter().chain(sections).chain(g.today).chain(g.yesterday).collect();
+            list = list.children(rows.iter().map(|l| root(l, false)));
+            (groups.earlier, groups.hidden) = (g.earlier, g.hidden);
+        }
         if !groups.pinned.is_empty() {
             list = list
                 .child(day_label("Pinned", inset, t))
@@ -645,45 +658,23 @@ impl Shell {
         list = fold("Earlier", self.earlier, &groups.earlier, false, list);
         list = fold("Hidden", self.hidden_open, &groups.hidden, true, list);
         let new = self.new_thread_view().is_some_and(|n| !n.read(cx).koala);
+        if empty && only.is_some() {
+            list = list.child(row().pl(px(inset)).text_color(t.t3).child("No threads here yet"));
+        }
+        let words = match only.map(worktrees::new_thread_words) {
+            Some(Err(why)) => return list.child(row().pl(px(inset)).text_color(t.t3).child(why)),
+            Some(Ok(words)) => words,
+            None => "New thread".into(),
+        };
         list = list.child(
-            button(row().pl(px(inset)), "new-thread".into(), "New thread", new, t)
+            button(row().pl(px(inset)), "new-thread".into(), &words, new, t)
                 .text_color(if new { t.t1 } else { t.t2 })
-                .child(label("New thread"))
+                .child(label(&words))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.in_notes = false;
                     this.open_new_thread(false, "", cx);
                 })),
         );
-        let Some(project) = project else { return list };
-        let count = project.other_checkouts.len();
-        if count > 0 {
-            let title = if count == 1 {
-                "1 other checkout".into()
-            } else {
-                format!("{count} other checkouts")
-            };
-            list = list.child(
-                disclosure(&title, self.other_checkouts, t).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.other_checkouts = !this.other_checkouts;
-                        cx.notify();
-                    },
-                )),
-            );
-            if self.other_checkouts {
-                list = list.children(project.other_checkouts.iter().map(|c| {
-                    row()
-                        .relative()
-                        .debug_selector(|| format!("checkout-{}", c.branch))
-                        .pl(px(44.))
-                        .text_color(t.t2)
-                        .child(guide(24., t))
-                        .child(icon!("branch", t.t3).size(px(13.)))
-                        .child(label(&c.branch))
-                        .child(meta(c.host().into(), t))
-                }));
-            }
-        }
         list
     }
 
@@ -691,7 +682,8 @@ impl Shell {
     fn list_header(&self, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
         let options = self.marks.options;
-        let shown = options != ListOptions::default() || self.list_options.is_some();
+        let (narrowed, worktrees) = self.worktrees_icon(cx);
+        let shown = options != ListOptions::default() || self.list_options.is_some() || narrowed;
         let hover = t.hov;
         let title = if options.by_project { "Projects" } else { "Threads" };
         heading(title, t)
@@ -700,6 +692,7 @@ impl Shell {
             .items_center()
             .pr(px(10.))
             .child(div().flex_1())
+            .child(worktrees)
             .child(
                 div()
                     .id("list-options")
@@ -737,6 +730,7 @@ impl Shell {
             .flex_none()
             .flex()
             .flex_col()
+            .on_key_down(cx.listener(Self::sidebar_key))
             .bg(t.side)
             .border_r_1()
             .border_color(t.line)
@@ -769,7 +763,7 @@ impl Shell {
                     .min_h_0()
                     .overflow_y_scroll()
                     .when_some(self.data.as_ref(), |list, data| {
-                        let koala = Look { koala: true, project: None, hidden: false };
+                        let koala = Look { koala: true, project: None, parent: None, hidden: false };
                         let list = list
                             .child(
                                 div()
@@ -786,6 +780,8 @@ impl Shell {
                                     .enumerate()
                                     .map(|(i, p)| self.project_row(i, p, cx)),
                             )
+                        } else if let Some(p) = self.project().filter(|_| self.worktree_filter().is_some()) {
+                            list.child(self.project_threads(p, cx))
                         } else {
                             list.child(self.threads(self.listed(), None, cx))
                         }

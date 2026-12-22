@@ -250,7 +250,6 @@ fn palette_show_plan_reopens_closed_plan_and_returns_to_thread_tab() {
             data: Some(Catalog {
                 projects: vec![Project {
                     root: dir.to_string_lossy().into_owned(),
-                    other_checkouts: vec![],
                     threads: vec![thread, other],
                 }],
                 koala: Thread {

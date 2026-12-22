@@ -40,7 +40,7 @@ fn shell<'a>(app: &'a mut TestAppContext, root: &str) -> (Entity<Shell>, &'a mut
         cx.on_action(crate::palette::open);
     });
     let catalog = Catalog {
-        projects: vec![Project { root: root.into(), other_checkouts: vec![], threads: vec![thread("%1", "Make saving atomic", root)] }],
+        projects: vec![Project { root: root.into(), threads: vec![thread("%1", "Make saving atomic", root)] }],
         koala: thread("%9", "", root),
         waiting: false,
         unread: Default::default(),
@@ -201,7 +201,7 @@ fn an_empty_project_and_a_koala_never_started_open_a_composer_until_there_is_a_t
     let (view, cx) = shell(&mut app, "/dev/null/mallee");
     view.update(cx, |s, cx| {
         let data = s.data.as_mut().unwrap();
-        data.projects.push(Project { root: "/dev/null/empty".into(), other_checkouts: vec![], threads: vec![] });
+        data.projects.push(Project { root: "/dev/null/empty".into(), threads: vec![] });
         data.koala = thread("", "koala", "");
         cx.notify();
     });

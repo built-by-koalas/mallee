@@ -525,14 +525,16 @@ impl Shell {
         let Some(project) = self.project() else { return };
         let root = project.root.clone();
         (self.machines, self.page) = (None, None);
-        let cwd = self
-            .thread()
-            .filter(|t| t.project == Some(self.project) && t.remote.is_none())
-            .map_or(root.clone(), |t| t.head.cwd.clone());
+        // The worktree the list is narrowed to, if it is here.
+        let only = self.worktree_filter().filter(|k| !koala && k.machine.is_empty()).map(|k| k.path.clone());
+        let cwd = only.clone().unwrap_or_else(|| {
+            let there = self.thread().filter(|t| t.project == Some(self.project) && t.remote.is_none());
+            there.map_or(root.clone(), |t| t.head.cwd.clone())
+        });
         self.leave_new_thread(cx);
         let kept = self.kept_new.iter().position(|page| {
             let page = page.read(cx);
-            words.is_empty() && page.koala == koala && page.project == root
+            words.is_empty() && page.koala == koala && page.project == root && only.as_ref().is_none_or(|at| *at == page.cwd)
         });
         let view = kept.map(|i| self.kept_new.remove(i)).unwrap_or_else(|| {
             let view = cx.new(|cx| NewThread::new(koala, &root, &cwd, words, cx));

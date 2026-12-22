@@ -75,7 +75,6 @@ fn the_inbox_lists_who_waits_newest_first_then_unread_ones_and_opens_their_threa
     let read_key = read.key();
     let project = Project {
         root: "/dev/null/mallee".into(),
-        other_checkouts: vec![],
         threads: vec![
             thread("Start the phone app", "codex", State::Waiting, 360, Some(gone("%1"))),
             done,
@@ -147,7 +146,6 @@ fn an_open_line_shows_all_it_asks_and_only_the_picked_line_takes_a_digit() {
     let waits = |name: &str, id: &str, ago| thread(name, "codex", State::Waiting, ago, Some(gone(id)));
     let project = Project {
         root: "/dev/null/mallee".into(),
-        other_checkouts: vec![],
         threads: vec![
             waits("Permission", "%1", 10),
             waits("Write-in", "%2", 20),
@@ -275,7 +273,7 @@ fn the_inbox_answers_a_private_agent_and_its_sub_only_while_the_question_stands(
     };
     let mut top = thread("Pick the suite", "claude", State::Waiting, 300, Some(parent.clone()));
     top.subs.push(thread("tests", "claude", State::Waiting, 60, Some(child.clone())));
-    let project = Project { root: repo.to_string_lossy().into_owned(), other_checkouts: vec![], threads: vec![top] };
+    let project = Project { root: repo.to_string_lossy().into_owned(), threads: vec![top] };
     let mut app = TestAppContext::single();
     let (view, cx) = shell(Catalog { projects: vec![project], koala: thread("koala", "claude", State::Idle, 0, None), waiting: true, unread: HashMap::new() }, &mut app);
     click(cx, "sidebar-inbox");

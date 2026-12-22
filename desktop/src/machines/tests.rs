@@ -170,7 +170,7 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
         thread("%2", "Start the phone app", State::Waiting, "/h/mallee.phone", Some("box")),
     ];
     let koala = Thread { project: None, pane: None, ..thread("%9", "koala", State::Idle, "", None) };
-    let projects = vec![Project { root: root.clone(), threads, other_checkouts: vec![] }];
+    let projects = vec![Project { root: root.clone(), threads }];
     let (view, cx) = app.add_window_view(|_, _| Shell {
         data: Some(Catalog { projects, koala, waiting: false, unread: Default::default() }),
         ..Default::default()
