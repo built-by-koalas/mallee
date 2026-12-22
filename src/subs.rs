@@ -1124,7 +1124,7 @@ while True:
             let mut ask = |name: &str| {
                 let (mut pane, tab) = running(name, "asks", "");
                 pane.parent = app.session.pane();
-                let question = sub::Question { asks: crate::types::Asks { prompt: Some("seen".into()), text: format!("{name}?"), options: vec![format!("{name} yes"), format!("{name} no")], ..Default::default() }, request: None, custom: false };
+                let question = sub::Question { asks: crate::types::Asks { prompt: Some("seen".into()), text: format!("{name}?"), options: vec![format!("{name} yes"), format!("No, {name} no")], ..Default::default() }, request: None, custom: false };
                 app.sidebar.panes.push(pane);
                 app.session.tabs.push(sub::Tab { question: Some(question), ..tab.unwrap() });
             };
