@@ -15,7 +15,7 @@ import { Start } from "./start/Start.tsx";
 import { Thread } from "./Thread.tsx";
 import { Top } from "./Top.tsx";
 import type { Row, ThreadId } from "./wire.ts";
-import { find, type Open, type World } from "./world.ts";
+import { find, type Open, type World, unasked } from "./world.ts";
 
 export interface Shown {
   world: World;
@@ -90,8 +90,7 @@ function Choose({ world }: { world: World }) {
 }
 
 function Page({ world, now, does, thread, up }: { world: World; now: number; does: Does; thread: ThreadId; up: boolean }) {
-  // (not asked for yet: with the number it gets then, so that the box somebody already types in stays the same one)
-  const open: Open = world.open ?? { thread, by: thread, view: (world.asks ?? 0) + 1, asked: true };
+  const open = world.open ?? unasked(world, thread);
   const row = find(world.threads, thread);
   const state = open.state;
   const koala = row?.koala === true;

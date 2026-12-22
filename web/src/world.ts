@@ -117,6 +117,12 @@ function entry(turn: Turn, before: boolean, at: number): Entry {
   return { id: before ? `before-${at}` : `${turn.n}`, before, turn };
 }
 
+/** A thread that is shown and not asked for yet: with the number `ask` gives it then, so that the box somebody already types
+ *  in stays the same one. */
+export function unasked(world: World, thread: ThreadId): Open {
+  return { thread, by: thread, view: (world.asks ?? 0) + 1, asked: true };
+}
+
 /** A thread is asked for. After a lost connection it is the same one: what was there stays until it is told anew. */
 export function ask(world: World, thread: ThreadId): World {
   const was = world.open?.thread === thread ? world.open : undefined;
