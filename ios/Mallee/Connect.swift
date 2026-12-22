@@ -1,0 +1,189 @@
+import NIOCore
+import NIOPosix
+import SwiftUI
+
+extension Identity {
+    // Everything the Mac needs, as one line to paste. The key is base64, so the quotes hold for any shell.
+    static func setup(_ key: String) -> String {
+        "mkdir -p ~/.ssh && printf '\\n%s\\n' '\(key)' >> ~/.ssh/authorized_keys && chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys"
+    }
+}
+
+extension ConnectionError {
+    // What went wrong and what to do about it, for the errors people meet while they set this up.
+    static func words(for error: any Error, host: String) -> String {
+        let silent = "\(host) did not answer. Check that it is awake and on the same network or Tailscale, and that Mallee may use the local network in this iPhone’s Settings."
+        switch error {
+        case let error as NIOConnectionError:
+            guard let first = error.connectionErrors.first else {
+                return "No machine named \(host) was found. Check the name, and that Tailscale is on if you use it."
+            }
+            return words(for: first.error, host: host)
+        case let error as IOError where error.errnoCode == ECONNREFUSED:
+            return "\(host) is there but refused SSH. On a Mac, turn on Remote Login in System Settings, General, Sharing. Check the port too."
+        case is IOError: return silent
+        case ChannelError.connectTimeout: return silent
+        case ConnectionError.remote(let said) where said.contains("mallee") && said.contains("not found"):
+            return "Mallee is not installed on \(host). Install it there, then connect again."
+        case ConnectionError.remote(let said) where said.contains("cd:"):
+            return "The project folder was not found on \(host). Check the path, or leave it empty."
+        default: return error.localizedDescription
+        }
+    }
+}
+
+struct ConnectView: View {
+    enum Page { case welcome, key, host }
+    @Bindable var chat: Chat
+    let cancel: (() -> Void)?
+    @State private var page: Page
+    @State private var machine: Machine
+    @State private var port: String
+    @State private var key: String?
+    @State private var problem: String?
+    @State private var copied = false
+    @FocusState private var typing: Bool
+    @Environment(\.dynamicTypeSize) private var type
+
+    init(chat: Chat, cancel: (() -> Void)? = nil) {
+        self.chat = chat
+        self.cancel = cancel
+        _page = State(initialValue: chat.machine == nil ? .welcome : .host)
+        _machine = State(initialValue: chat.machine ?? Machine())
+        _port = State(initialValue: String(chat.machine?.port ?? 22))
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if page != .welcome { top }
+            GeometryReader { area in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        switch page {
+                        case .welcome: welcome(area.size.height)
+                        case .key: keyPage
+                        case .host: hostPage
+                        }
+                    }
+                    .padding(.horizontal, 28).padding(.bottom, 20).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .scrollBounceBehavior(.basedOnSize).scrollDismissesKeyboard(.interactively)
+            }
+            foot.padding(.horizontal, 20).padding(.vertical, 8)
+        }
+        .foregroundStyle(Color.ink).background(Color.page)
+    }
+
+    private var top: some View {
+        HStack {
+            if page == .key || (page == .host && chat.machine == nil) {
+                Button { chat.suspend(); problem = nil; chat.notice = nil; page = page == .host ? .key : .welcome } label: { Image(systemName: "chevron.left").roundButton() }
+                    .accessibilityLabel("Back")
+            } else if let cancel {
+                Button(action: cancel) { Image(systemName: "xmark").roundButton() }.accessibilityLabel("Close")
+            }
+            Spacer()
+            if chat.machine == nil { Text(page == .key ? "Step 1 of 2" : "Step 2 of 2").sized(13, .semibold).foregroundStyle(Color.second) }
+        }
+        .buttonStyle(.plain).padding(.horizontal, 18).padding(.top, 4)
+    }
+
+    private func welcome(_ height: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            let large = type.isAccessibilitySize
+            Image("Mark").resizable().frame(width: large ? 84 : 118, height: large ? 84 : 118)
+                .frame(width: large ? 120 : 168, height: large ? 120 : 168)
+                .background(Color(red: 0x0c / 255, green: 0x16 / 255, blue: 0x13 / 255), in: .rect(cornerRadius: large ? 28 : 40))
+                .environment(\.colorScheme, .dark).accessibilityHidden(true)
+                .frame(maxWidth: .infinity).padding(.top, large ? 16 : max(24, height * 0.1))
+            Text("Your agents,\nwherever you are").sized(35, .bold).kerning(-1).padding(.top, large ? 24 : 44).accessibilityAddTraits(.isHeader)
+            Text("See what they’re doing, answer them, and start new work. mallee talks straight to your own machines over SSH.")
+                .sized(17).lineSpacing(3).foregroundStyle(Color.second).padding(.top, 12)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var keyPage: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            title("Let this phone in")
+            Text("This phone made its own key, and the secret half never leaves it. Open Terminal on your Mac, paste this line and press Return.")
+                .sized(16).lineSpacing(3).foregroundStyle(Color.second)
+            if let key {
+                let line = Identity.setup(key)
+                Text(line).sized(13, .regular, .monospaced).textSelection(.enabled).padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.soft, in: .rect(cornerRadius: 14)).accessibilityIdentifier("line")
+                let layout = type.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+                layout {
+                    WideButton(copied ? "Copied" : "Copy") { UIPasteboard.general.string = line; copied = true }
+                    ShareLink(item: line) {
+                        Text("Share").sized(16, .semibold).frame(maxWidth: .infinity, minHeight: 50).background(Color.soft, in: .rect(cornerRadius: 25))
+                    }.buttonStyle(.plain)
+                }
+                Text("Also turn on Remote Login on the Mac: System Settings, General, Sharing.").sized(14).foregroundStyle(Color.second)
+            } else if let problem {
+                Text(problem).sized(15).foregroundStyle(Color.amber)
+                WideButton("Try again") { Task { await makeKey() } }
+            } else { ProgressView("Making the key…") }
+        }
+        .fixedSize(horizontal: false, vertical: true).padding(.top, 12)
+        .task { if key == nil { await makeKey() } }
+    }
+
+    private var hostPage: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            title("Which machine?")
+            Text("The one you pasted the line on. mallee finds your other machines from there.").sized(16).foregroundStyle(Color.second)
+            field("Name or address", "macbook.local", $machine.host).keyboardType(.URL)
+            field("User name on that machine", "jo", $machine.user)
+            field("Port", "22", $port).keyboardType(.numberPad)
+            field("Project folder, if you want one", "~/src/project", $machine.project)
+            if let text = problem ?? chat.notice { Text(text).sized(15).foregroundStyle(Color.amber).accessibilityIdentifier("problem") }
+        }
+        .fixedSize(horizontal: false, vertical: true).padding(.top, 12)
+    }
+
+    private func title(_ text: String) -> some View { Text(text).sized(28, .bold).accessibilityAddTraits(.isHeader) }
+
+    private func field(_ name: String, _ example: String, _ text: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(name).sized(13, .semibold).foregroundStyle(Color.second).accessibilityHidden(true)
+            TextField(name, text: text, prompt: Text(example).foregroundStyle(Color.third)).sized(17).textInputAutocapitalization(.never).autocorrectionDisabled().focused($typing)
+                .padding(.horizontal, 14).frame(minHeight: 48).background(Color.soft, in: .rect(cornerRadius: 14)).accessibilityLabel(name)
+        }
+    }
+
+    @ViewBuilder private var foot: some View {
+        switch page {
+        case .welcome:
+            VStack(spacing: 18) {
+                HStack(spacing: 12) {
+                    Image(systemName: "key").font(.system(size: 17)).rotationEffect(.degrees(-135)).accessibilityHidden(true)
+                    Text("This phone makes its own key. You add it to your Mac once.").sized(14).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .foregroundStyle(Color.second).padding(.horizontal, 6)
+                WideButton("Connect your Mac", main: true) { page = .key }
+            }
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+        case .key: WideButton("I pasted it", main: true) { page = .host; problem = nil }.disabled(key == nil)
+        case .host:
+            if chat.connecting { WideButton("Connecting… Tap to stop") { chat.suspend() } }
+            else { WideButton("Connect", main: true, action: connect) }
+        }
+    }
+
+    private func makeKey() async {
+        problem = nil
+        do { key = try await Identity.line() } catch { problem = error.localizedDescription }
+    }
+
+    private func connect() {
+        typing = false
+        chat.notice = nil
+        machine.host = machine.host.trimmingCharacters(in: .whitespaces)
+        machine.user = machine.user.trimmingCharacters(in: .whitespaces)
+        machine.port = Int(port) ?? 0
+        problem = machine.host.isEmpty ? "Enter the machine’s name or address." : machine.user.isEmpty ? "Enter your user name on that machine."
+            : machine.port == 0 ? "The port is a number. SSH normally uses 22." : machine.valid ? nil : "Check the name, user and folder. They can’t hold line breaks, and the first two no spaces."
+        if problem == nil { chat.connect(to: machine) }
+    }
+}

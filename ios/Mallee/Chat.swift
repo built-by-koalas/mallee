@@ -158,7 +158,7 @@ final class Chat {
                     self.verification = chosen
                     self.verification?.fingerprint = fingerprint
                 } else {
-                    self.notice = error.localizedDescription
+                    self.notice = ConnectionError.words(for: error, host: chosen.host)
                 }
             }
         }
