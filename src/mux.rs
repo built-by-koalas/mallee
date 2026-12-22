@@ -256,7 +256,13 @@ pub use open as open_in;
 /// A helper being replaced is neither addressable nor a top-level koala.
 pub(crate) const SWITCHING: &str = ":switching:";
 
+/// Why nothing starts in a folder that is gone: tmux would open the pane in the home folder, without a word.
+pub fn folder(dir: &str) -> Result<(), String> {
+    if std::path::Path::new(dir).is_dir() { Ok(()) } else { Err(format!("The folder {dir} is gone. Nothing was started.")) }
+}
+
 pub(crate) fn open_with_parent(root: &str, cwd: &str, agent: &str, argv: &[String], sub: Option<(&str, &str)>) -> Result<String, String> {
+    folder(cwd)?;
     let mux = under();
     let space = tmux::session(root);
     let (place, name) = (space.clone(), agent.to_string());
