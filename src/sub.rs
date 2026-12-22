@@ -1870,7 +1870,7 @@ mod tests {
         std::fs::create_dir(&cwd).unwrap();
         let task = "keep `printf tick` $(printf dollar) 'single' \"double\"; : < /dev/null > /dev/null\n:";
         let agent = ["sh", "-c", r#"printf '%s\0' "$@" > received"#, "agent", "--model", "a b"];
-        let ssh = interactive_argv(agent.map(String::from).into(), Some(task), "host", cwd.to_str().unwrap());
+        let ssh = interactive_argv(agent.map(String::from).into(), Some(task), "host", cwd.to_str().unwrap(), "");
         // ssh joins all words after the host and -- into one command for the remote shell.
         let out = std::process::Command::new("sh").args(["-c", &ssh[4..].join(" ")])
             .env("SHELL", "/bin/sh").env("HOME", tmp.path()).output().unwrap();
