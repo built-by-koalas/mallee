@@ -4111,15 +4111,20 @@ impl App {
         if agent.is_empty() {
             return self.session.note = "no agent runs yet".into();
         }
+        self.screen_of(&agent);
+    }
+
+    /// An agent's own terminal in mallee's place, by its pane.
+    fn screen_of(&mut self, agent: &str) {
         if mux::through_hc() {
             // Herdr shows the agent's terminal in mallee's pane; its Terminal | mallee switch (or ⌘\\) brings mallee back
-            let shown = Command::new("herdr-app").args(["do", "terminal.show", "--terminal", &agent]).stdin(std::process::Stdio::null()).output();
+            let shown = Command::new("herdr-app").args(["do", "terminal.show", "--terminal", agent]).stdin(std::process::Stdio::null()).output();
             if !shown.is_ok_and(|o| o.status.success()) {
                 self.session.note = format!("Herdr would not show it: hc attach {agent} does");
             }
             return;
         }
-        self.show_terminal(&agent);
+        self.show_terminal(agent);
     }
 
     fn show_terminal(&mut self, pane: &str) {

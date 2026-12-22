@@ -73,6 +73,8 @@ pub enum Did {
     Open(Kind),
     /// a sub's thread, by its pane while that lives, else its conversation in its folder
     Thread { pane: String, conversation: String, folder: String },
+    /// An agent's own terminal, by its pane: of this computer, or `at` another as `mallee go` names it (tree@machine)
+    Terminal { at: Option<String>, pane: String },
     /// Review in a checkout, at the review of this name and no other
     Review { checkout: PathBuf, slug: String },
 }
@@ -166,6 +168,7 @@ impl App {
             Some(Did::Open(Kind::Note(slug, version))) => self.page_note(&slug, version),
             Some(Did::Open(kind)) => if !self.open_page(&kind) { self.session.note = "That page can't be shown".into(); },
             Some(Did::Thread { pane, conversation, folder }) => self.page_thread(&pane, &conversation, &folder),
+            Some(Did::Terminal { at, pane }) => self.page_terminal(at.as_deref(), &pane),
             Some(Did::Review { checkout, slug }) => self.page_review(&checkout, &slug),
         }
     }
@@ -203,6 +206,16 @@ impl App {
         if conversation.is_empty() { return self.show_terminal(pane); }
         if self.session.heads.iter().any(|h| h.id == conversation) { return self.take_up(conversation, false); }
         self.open_checkout(folder.into(), Some(conversation.into()));
+    }
+
+    /// Back from it, the thread is in front: the page has gone, its words kept.
+    fn page_terminal(&mut self, at: Option<&str>, pane: &str) {
+        if pane.is_empty() { return self.session.note = "This agent has no terminal to open".into(); }
+        if !self.leave_page() { return; }
+        match at {
+            Some(target) => self.go_pane(target, pane),
+            None => self.screen_of(pane),
+        }
     }
 
     /// A note, at a version where its page can show one.
@@ -273,6 +286,7 @@ mod tests {
                 KeyCode::Char('q') if self.words.is_empty() => Did::Closed,
                 KeyCode::F(2) => Did::Open(Kind::Machines),
                 KeyCode::F(3) => Did::Review { checkout: std::env::temp_dir(), slug: "a-review".into() },
+                KeyCode::F(4) => Did::Terminal { at: Some("shop@box".into()), pane: "%7".into() },
                 KeyCode::Char(c) if key.modifiers.is_empty() => { self.words.push(c); Did::Kept }
                 _ => Did::Passed,
             }
@@ -575,6 +589,20 @@ mod tests {
             shown(&mut app, false);
             app.document_key('n');
             assert!(app.page.is_none() && app.tabs.strip.active == 0, "after the last tab comes the first");
+        });
+    }
+
+    #[test]
+    fn an_agents_terminal_opens_once_the_pages_words_are_kept() {
+        crate::plan_comments::alone("pages::tests::an_agents_terminal_opens_once_the_pages_words_are_kept", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            for stuck in [true, false] {
+                app.page = Some((Kind::Designs, Box::new(Field { words: "beans".into(), stuck, ..Default::default() })));
+                key(&mut app, KeyCode::F(4), KeyModifiers::NONE);
+                assert_eq!((app.page.is_some(), app.foreground.is_some()), (stuck, !stuck));
+            }
+            let args: Vec<_> = app.foreground.as_ref().unwrap().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+            assert_eq!(args, ["go", "shop@box", "--pane", "%7"]);
         });
     }
 
