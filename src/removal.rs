@@ -104,7 +104,7 @@ pub fn preview(root: &str, target: &str) -> Result<Preview, String> {
         name: w.name, path: path.into(), branch: w.branch, head: w.head,
         ..Default::default()
     };
-    if !w.adopted { p.blockers.push("Mallee did not make this worktree. `git worktree remove` deletes it".into()); }
+    if !w.adopted { p.blockers.push("Mallee did not make this worktree. Delete it with git worktree remove".into()); }
     if w.git_dir.join("locked").exists() { p.blockers.push("Git has locked this worktree".into()); }
     if p.branch.is_none() && !git(&w.path, &["rev-list", "-1", "HEAD", "--not", "--branches", "--remotes", "--tags"])?.is_empty() {
         p.blockers.push("Detached commits have no branch or tag. Create a branch first".into());
