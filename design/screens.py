@@ -420,7 +420,7 @@ def scene(fn):
 @scene
 def home():
     s = Screen(SHOP, start="koala"); s.wait("Resume conversation")
-    time.sleep(3)   # the tree has grown
+    time.sleep(1)   # the koala, between two blinks
     s.shot("home"); return s
 
 @scene

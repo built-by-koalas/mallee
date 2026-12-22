@@ -361,6 +361,52 @@ fn a_thread_whose_terminal_was_closed_comes_to_the_next_mallee_at_once() {
     until("the message", || lab.thread().contains("a long one").then_some(()));
 }
 
+/// Its claude writes what it is told after its first words with the last letter gone, as an agent may drop one: that
+/// message is never found word for word in its thread.
+fn drops_a_letter(lab: &Lab) {
+    let drops = CLAUDE.replace(r#""$more" >> "$to"#, r#""${more%?}" >> "$to"#);
+    assert_ne!(drops, CLAUDE);
+    lab.program("claude", &drops);
+}
+
+/// Not answered by the mallee left behind, the next one would start a second agent.
+#[test]
+fn a_thread_whose_last_message_lost_a_letter_comes_to_the_next_mallee() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    drops_a_letter(&lab);
+    let host = lab.open("claude --here --say 'fix it'");
+    lab.sees("All done here.");
+    lab.settles("");
+    lab.keys(&["water the peas", "Enter"]);
+    until("the message", || lab.thread().contains("\"water the pea\"").then_some(()));
+    let agents = lab.agents();
+    assert_eq!(agents.len(), 1);
+    lab.close();
+    lab.open("claude");
+    lab.sees("water the pea");
+    lab.ends(&host);
+    assert_eq!(lab.agents(), agents, "another agent was started, or its own ended");
+    assert!(lab.kept().iter().any(|d| d.contains("water the peas")), "the words as you wrote them are gone");
+}
+
+/// The same of the thread now in hand, as one it left is asked for.
+#[test]
+fn a_thread_left_is_given_up_though_the_next_ones_last_message_lost_a_letter() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    drops_a_letter(&lab);
+    let host = two_threads(&lab, || {});
+    lab.keys(&["water the peas", "Enter"]);
+    until("its turn", || { let s = lab.screen(); (s.contains("water the pea") && !s.contains("water the peas")).then_some(()) });
+    let agents = lab.agents();
+    lab.close();
+    lab.open(TAKE_UP);
+    lab.sees("fix it claude");
+    assert!(lab.hosts().contains(&host), "the first mallee ended");
+    assert_eq!(lab.agents(), agents, "another agent was started, or one ended");
+}
+
 #[test]
 fn what_waits_in_a_thread_comes_with_it_and_goes_once() {
     let mut lab = Lab::new();

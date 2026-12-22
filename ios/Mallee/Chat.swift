@@ -340,6 +340,9 @@ final class Chat {
 
     var row: AgentThread? { list?.rows.first { $0.thread == thread } }
 
+    // Every other thread is opened by its id, also before the list names it. A new koala has none.
+    var isKoala: Bool { !hasHome || thread == nil || row?.koala == true }
+
     func open(_ id: String, from parent: String? = nil) {
         guard hasHome, canNavigate, id != thread else { return }
         show(id, trail: parent.map { trail + [$0] } ?? [])

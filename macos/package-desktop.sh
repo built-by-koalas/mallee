@@ -24,16 +24,11 @@ fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 contents="$tmp/Mallee.app/Contents"
-mkdir -p "$contents/MacOS" "$contents/Resources" "$tmp/Mallee.iconset"
+mkdir -p "$contents/MacOS" "$contents/Resources"
 install -m 755 "$app" "$contents/MacOS/mallee-desktop"
 install -m 644 "$root/LICENSE" "$contents/Resources/LICENSE.txt"
 install -m 644 "$root/src/notes_vendor/LICENSES.txt" "$contents/Resources/NOTES-LICENSES.txt"
-for size in 16 32 128 256 512; do
-    double=$((size * 2))
-    sips -z $size $size "$root/macos/mallee-desktop.png" --out "$tmp/Mallee.iconset/icon_${size}x$size.png" >/dev/null
-    sips -z $double $double "$root/macos/mallee-desktop.png" --out "$tmp/Mallee.iconset/icon_${size}x$size@2x.png" >/dev/null
-done
-iconutil -c icns -o "$contents/Resources/Mallee.icns" "$tmp/Mallee.iconset"
+install -m 644 "$root/macos/Mallee.icns" "$contents/Resources/Mallee.icns"
 
 # macOS 12: gpui compiles its Metal shaders for it. The usage texts are for the agents, shells and jobs
 # started from the app: macOS asks in its name, and refuses some of these outright when the text is missing.

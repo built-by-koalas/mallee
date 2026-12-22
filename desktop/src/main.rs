@@ -772,6 +772,12 @@ fn main() {
             cx.set_global(restart::Keeps(mallee::config_file("")));
             settings::dress(cx);
             notify::start(cx);
+            // gpui doesn't ask the system itself; the first frames don't wait for the answer.
+            cx.spawn(async move |cx| {
+                let less = cx.background_spawn(async { mallee::icons::less_motion() }).await;
+                cx.update(|cx| cx.set_reduce_motion(less));
+            })
+            .detach();
             // Settings alone does not keep the app open.
             cx.on_window_closed(|cx, _| {
                 if !cx.windows().iter().any(|w| w.downcast::<Shell>().is_some()) {

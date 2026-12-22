@@ -239,7 +239,7 @@ fn types(app: &mut App, keys: &str) {
 }
 
 /// A question on the screen, its card with the keys.
-fn drawn(app: &mut App, asks: Asks) {
+pub(super) fn drawn(app: &mut App, asks: Asks) {
     app.question.given = true;
     app.question.whole.set(true);
     *app.question.shown.borrow_mut() = Some((app.session.pane(), asks.clone(), 0));

@@ -28,7 +28,7 @@ pub(crate) struct Item {
     pub pane: Option<Arc<Pane>>,
     /// An agent another machine's mallee runs: its question came with it, and is answered there.
     pub there: Option<Away>,
-    /// Whose logo it shows: the agent's, or koala's grove mark on koala's own row.
+    /// Whose logo it shows: the agent's, or the koala on koala's own row.
     pub logo: String,
     pub agent: String,
     pub state: State,

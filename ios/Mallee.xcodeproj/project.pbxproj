@@ -10,7 +10,10 @@
 		019E1CE298B44569B8B8AF37 /* koala.jsonl in Resources */ = {isa = PBXBuildFile; fileRef = 18384B7341FD443E8F26D487 /* koala.jsonl */; };
 		1D298EB0CF17463993898B50 /* agents.json in Resources */ = {isa = PBXBuildFile; fileRef = 7EB82EB378A04B4696C14600 /* agents.json */; };
 		20C6D5D18805A18739F57987 /* MalleeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA5F8F14366997020400D06D /* MalleeApp.swift */; };
-		3B3C5C1D63CF196BCECCD3AE /* Grove.png in Resources */ = {isa = PBXBuildFile; fileRef = 554BDBFDC483C44A53D61ED5 /* Grove.png */; };
+		A1B2C3D4E5F6000100000001 /* idle.png in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6000100000002 /* idle.png */; };
+		A1B2C3D4E5F6000200000001 /* think.png in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6000200000002 /* think.png */; };
+		A1B2C3D4E5F6000300000001 /* small-idle.png in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6000300000002 /* small-idle.png */; };
+		A1B2C3D4E5F6000400000001 /* small-think.png in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6000400000002 /* small-think.png */; };
 		44E4EC945BD17D6DEDDED657 /* NIOSSH in Frameworks */ = {isa = PBXBuildFile; productRef = 4523CB9D2059484F458820A8 /* NIOSSH */; };
 		507FAC9C62811B38DA2DFD6F /* Machine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33CCD25589B51B45CE6DB18A /* Machine.swift */; };
 		5D34E360AB777A32CA822808 /* SSHTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71AED4839FB1418012C2097D /* SSHTests.swift */; };
@@ -73,7 +76,10 @@
 		33CCD25589B51B45CE6DB18A /* Machine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Machine.swift; sourceTree = "<group>"; };
 		4BF000DCE42C795AB9E778B5 /* Mallee.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Mallee.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		52E9CB3731E5E002FC642432 /* Steps.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Steps.swift; sourceTree = "<group>"; };
-		554BDBFDC483C44A53D61ED5 /* Grove.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = Grove.png; sourceTree = "<group>"; };
+		A1B2C3D4E5F6000100000002 /* idle.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = idle.png; sourceTree = "<group>"; };
+		A1B2C3D4E5F6000200000002 /* think.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = think.png; sourceTree = "<group>"; };
+		A1B2C3D4E5F6000300000002 /* small-idle.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "small-idle.png"; sourceTree = "<group>"; };
+		A1B2C3D4E5F6000400000002 /* small-think.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "small-think.png"; sourceTree = "<group>"; };
 		5D1CCD68EE2C0EBD4B698186 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		71AED4839FB1418012C2097D /* SSHTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSHTests.swift; sourceTree = "<group>"; };
 		87623A8EA7E3090D94852F80 /* ProtocolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProtocolTests.swift; sourceTree = "<group>"; };
@@ -124,7 +130,10 @@
 				3B4557485FFA4E0C97EB0912 /* Markdown.swift */,
 				CF96BCC4422F44CEAB06F128 /* Koalas.swift */,
 				B9F94A87AB40FF8DB634C821 /* ConversationView.swift */,
-				554BDBFDC483C44A53D61ED5 /* Grove.png */,
+				A1B2C3D4E5F6000100000002 /* idle.png */,
+				A1B2C3D4E5F6000200000002 /* think.png */,
+				A1B2C3D4E5F6000300000002 /* small-idle.png */,
+				A1B2C3D4E5F6000400000002 /* small-think.png */,
 				33CCD25589B51B45CE6DB18A /* Machine.swift */,
 				CA5F8F14366997020400D06D /* MalleeApp.swift */,
 				31E054AF4A85D6C1B9DB2E19 /* Protocol.swift */,
@@ -300,7 +309,10 @@
 			buildActionMask = 2147483647;
 			files = (
 				969462DA0BE3ADF19CDF3E1D /* Assets.xcassets in Resources */,
-				3B3C5C1D63CF196BCECCD3AE /* Grove.png in Resources */,
+				A1B2C3D4E5F6000100000001 /* idle.png in Resources */,
+				A1B2C3D4E5F6000200000001 /* think.png in Resources */,
+				A1B2C3D4E5F6000300000001 /* small-idle.png in Resources */,
+				A1B2C3D4E5F6000400000001 /* small-think.png in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -501,7 +513,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 0.4.2;
+				MARKETING_VERSION = 0.4.3;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -578,7 +590,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 0.4.2;
+				MARKETING_VERSION = 0.4.3;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";

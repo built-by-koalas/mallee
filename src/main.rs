@@ -660,7 +660,12 @@ fn card_line(key: &str) -> Option<&str> {
 }
 
 const CLICK_FIRST: &str = "Nothing was sent. Click a choice first, then Send.";
+const ASKS_ANEW: &str = "Another question now. Look, then choose.";
+const CHOOSE: &str = "Choose first, with an arrow or a number.";
+const CARD_GONE: &str = "That question is gone. Esc, then Enter sends your message.";
 const CARD_MOVED: &str = "The card just moved. Nothing was done: click again.";
+/// Why a sub's card did nothing, said in it in place of how it gets the keys.
+const CARD_REFUSED: [&str; 4] = [CLICK_FIRST, CHOOSE, ASKS_ANEW, CARD_MOVED];
 const ON_ITS_WAY: &str = "The answer before is still on its way.";
 /// Enter in a thread come to with its question up already.
 const CHOOSE_ONE: &str = "Nothing was sent. Choose an answer first.";
@@ -785,7 +790,10 @@ struct App {
     /// where each choice and Send of the subs' cards was last drawn, and when it last moved from there
     pub card_rows: std::cell::RefCell<std::collections::HashMap<String, (u16, Option<Instant>)>>,
     /// a sub's question last answered, kept where another had taken its place: its pane, which
-    pub sub_changed: Option<(String, u64)>,
+    pub sub_changed: std::collections::HashMap<String, u64>,
+    /// the sub whose card in the thread has the keys (its pane), and for which question, by Tab or a choice clicked; what the
+    /// message box takes ends it
+    pub sub_card: Option<(String, u64)>,
     /// the Send buttons of subs' questions last drawn as such, by their keys: the others open the sub's thread
     pub sub_sends: std::cell::RefCell<std::collections::HashSet<String>>,
     /// the pane followed, and since when (seconds)
@@ -1155,7 +1163,8 @@ impl App {
             card_rows: Default::default(),
             stop: None,
             composer_at: Default::default(),
-            sub_changed: None,
+            sub_changed: Default::default(),
+            sub_card: None,
             sub_sends: Default::default(),
             followed: Default::default(),
             opened_folds: Default::default(),
@@ -2285,6 +2294,7 @@ impl App {
         let draft = self.draft.take().map(|d| d.path().to_path_buf());
         self.outgoing = None;
         self.question = Question { met: true, ..Default::default() };
+        self.sub_card = None;
         (self.plan_sent, self.plan_words) = (None, None);
         self.session.plan_left();
         self.nav = None;
@@ -2610,10 +2620,10 @@ impl App {
                     // the choice went: the next question has none yet, and is no changed one (one chosen in it meanwhile stays)
                     // (sent as well where the same words stand there again: the card doesn't say that nothing went)
                     let went = result.as_ref().map_or_else(|e| e.contains("asks it again"), |_| true);
-                    if went && let Some((pane, asked)) = &self.sub_changed && *pane == key && self.sub_answer.get(pane).is_some_and(|(chosen, _)| chosen == asked) {
-                        self.sub_answer.remove(pane);
+                    if went && let Some(asked) = self.sub_changed.get(&key) && self.sub_answer.get(&key).is_some_and(|(chosen, _)| chosen == asked) {
+                        self.sub_answer.remove(&key);
                     }
-                    if !result.as_ref().is_err_and(|e| e.contains("question changed")) { self.sub_changed = None; }
+                    if !result.as_ref().is_err_and(|e| e.contains("question changed")) { self.sub_changed.remove(&key); }
                     self.settle();
                     let yours = self.inbox_answered.take_if(|k| *k == key).is_some();
                     if result.is_ok() {
@@ -3496,7 +3506,13 @@ impl App {
 
     /// Something is on its way out of here this moment: nothing here ends, or gives its agent up, before it has gone.
     fn sending(&self) -> bool {
-        self.outgoing.is_some() || self.answering() || !self.sending_choice.is_empty() || self.later.is_some() || self.new_wt.busy
+        self.outgoing.is_some() || self.going()
+    }
+
+    /// The same, but for a message its agent has taken and whose turn is not known here (it may have dropped a letter of
+    /// it): never found, it would keep another mallee waiting for good. It is on the disk as sent: see `keep_yours`.
+    fn going(&self) -> bool {
+        self.session.sending() || self.answering() || !self.sending_choice.is_empty() || self.later.is_some() || self.new_wt.busy
     }
 
     /// What must hold before the thread here is left or stopped, or this mallee ends: nothing of yours is on its way, and
@@ -3567,7 +3583,7 @@ impl App {
     /// mallee: the next one follows them.)
     fn lets_go(&mut self) -> Option<Result<(), String>> {
         let s = &self.session;
-        if self.sending() || s.sending() || s.recapping || matches!(s.warm, Some(Warm::Starting(..))) { return None; }
+        if self.going() || s.recapping || matches!(s.warm, Some(Warm::Starting(..))) { return None; }
         let back = self.host_socket.as_deref().map_or(String::new(), hosted::back);
         let queue = self.keep_queue();
         self.keep_comment();
@@ -3597,7 +3613,7 @@ impl App {
                 Some(Err(why)) => hosted::answer(pane, Some(&why)),
                 None => {}
             }
-        } else if self.sending() || self.session.sending() {
+        } else if self.going() {
         } else if !self.queued.is_empty() || Self::commenting(&self.parked) {
             let back = self.host_socket.as_deref().map_or(String::new(), hosted::back);
             hosted::answer(pane, Some(&format!("{back}half-written words are there")));
@@ -4234,6 +4250,7 @@ impl App {
     fn edited(&mut self) {
         if self.session.note.starts_with("Send or clear your queue") || self.session.note.starts_with("Finish or clear the command") || self.session.note.starts_with("Cannot switch · ") || self.session.note.starts_with("No saved draft") || self.session.note.starts_with("Draft recovered") || self.session.note.starts_with("Draft kept") || self.session.note.ends_with("brings it back") || self.session.note.contains("recover private draft") { self.session.note.clear(); }
         self.menu_shut = false;
+        self.sub_card = None;
         self.pick = 0;
         self.quit_armed = None;
         self.check_next_for();
@@ -4596,6 +4613,7 @@ impl App {
     fn enter_nav(&mut self) {
         self.nav = Some(nav::Nav::at_end(self.shown.len()));
         self.session.note.clear();
+        self.session.dirty = true;
         self.follow_nav();
     }
 
@@ -4617,8 +4635,113 @@ impl App {
     pub fn card_drawn(&self, key: &str, y: u16) {
         let Some(at) = card_line(key) else { return };
         let mut rows = self.card_rows.borrow_mut();
-        let row = rows.entry(at.into()).or_insert((y, None));
+        let row = rows.entry(at.into()).or_insert((y, Some(Instant::now())));
         if row.0 != y { *row = (y, Some(Instant::now())); }
+    }
+
+    /// A sub's card has the keys and did nothing with the last one: why is said also while the agent works.
+    pub fn refused_card(&self) -> bool {
+        let note = &self.session.note;
+        self.sub_card.is_some() && !note.is_empty() && !note.starts_with("Answered ") && !note.starts_with("Sending to ")
+    }
+
+    /// Tab: the keys to the card of the next sub that asks in the thread, after the last one back to the message box.
+    fn next_card(&mut self) -> bool {
+        let mut cards: Vec<(String, u64)> = self.folds.iter().filter_map(|(_, k)| {
+            let mut of = k.strip_prefix("pick|")?.split('|');
+            Some((of.next()?.into(), of.next()?.parse().ok()?))
+        }).collect();
+        cards.dedup();
+        let i = self.sub_card.as_ref().and_then(|on| cards.iter().position(|c| c.0 == on.0)).map_or(0, |i| i + 1);
+        let (next, any) = (cards.get(i).cloned(), !cards.is_empty());
+        // (its question gone, the card keeps them as its words say: till Esc)
+        if !any { return self.sub_card.is_some(); }
+        self.sub_card = None;
+        if let Some((pane, asked)) = next {
+            self.scroll = 0;
+            self.to_card(&pane, asked);
+        }
+        self.session.dirty = true;
+        any
+    }
+
+    /// The keys to a sub's card, for this question, by Tab or a click. Vim's keys would take what the card says it takes, and Enter
+    /// send the draft.
+    fn to_card(&mut self, pane: &str, asked: u64) {
+        self.sub_card = Some((pane.into(), asked));
+        if self.vim { self.vim = false; self.vim_ed.reset(); }
+    }
+
+    /// A key while a sub's card has them: arrows and numbers choose, Enter sends what was chosen in this very question and
+    /// never the sub's own mark. By the question's keys, not its rows: those move while the agent works.
+    fn card_key(&mut self, key: KeyCode) -> bool {
+        let Some((pane, seen)) = self.sub_card.clone() else { return false };
+        self.session.dirty = true;
+        // (the keys a thread's own question has)
+        let action = self.keys.questions.action(key);
+        // a letter is the message box's again, and what goes over the whole page keeps the keys where they are. No other key gives
+        // them back unseen (→, End, a number with no choice): the next Enter would send the draft
+        let letter = matches!(key, KeyCode::Char(c) if !c.is_ascii_digit()) && !matches!(action, Some(KeyCode::Up | KeyCode::Down | KeyCode::Enter | KeyCode::Esc));
+        let passes = matches!(key, KeyCode::PageUp | KeyCode::PageDown | KeyCode::F(_));
+        let of = format!("pick|{pane}|");
+        let choices: Vec<(u64, u64)> = self.folds.iter().filter_map(|(_, k)| k.strip_prefix(&of)?.split_once('|'))
+            .filter_map(|(asked, n)| Some((asked.parse().ok()?, n.parse().ok()?))).collect();
+        let Some(&(asked, _)) = choices.first() else {
+            // meant for a question that is gone: not for the message box, nor to stop the agent. However many come (Enter
+            // held or pressed again would send the draft there): Esc, a click or a letter gives the keys back
+            if action.unwrap_or(key) == KeyCode::Esc {
+                self.sub_card = None;
+                self.session.note.clear();
+                return true;
+            }
+            if letter { self.sub_card = None; } else if !passes { self.session.note = CARD_GONE.into(); }
+            return !letter && !passes;
+        };
+        // pressed for the question before, maybe in the same words: this one is looked at first
+        if asked != seen && (key == KeyCode::Enter || matches!(key, KeyCode::Char('0'..='9')) || matches!(action, Some(KeyCode::Enter | KeyCode::Up | KeyCode::Down))) {
+            self.sub_card = Some((pane, asked));
+            self.session.note = ASKS_ANEW.into();
+            return true;
+        }
+        let last = choices.iter().map(|c| c.1).max().unwrap_or(1);
+        let mine = self.sub_answer.get(&pane).filter(|(of, _)| *of == asked).map(|(_, n)| *n);
+        let mark = || self.running_subs().into_iter().find(|(p, _)| p.id == pane).and_then(|(_, t)| Some(t?.question?.asks.selected)).unwrap_or(1).max(1);
+        let n = match action.unwrap_or(key) {
+            KeyCode::Up => mine.unwrap_or_else(mark).saturating_sub(1).max(1),
+            KeyCode::Down => (mine.unwrap_or_else(mark) + 1).min(last),
+            // another key sends here: this one is not the message box's all the same
+            KeyCode::Enter if action.is_none() => return true,
+            KeyCode::Enter => {
+                let Some(n) = mine else {
+                    self.session.note = CHOOSE.into();
+                    return true;
+                };
+                if self.sending_choice.contains(&pane) { return true; }
+                if let Some(key) = self.folds.iter().map(|(_, k)| k).rfind(|k| **k == format!("tab|{pane}") || k.starts_with(&format!("send|{pane}|{asked}|"))) {
+                    // chosen in the same moment, its button is still of the choice before
+                    if key.starts_with("send|") && !key.ends_with(&format!("|{n}")) {
+                        self.session.note = "Enter again sends it.".into();
+                        return true;
+                    }
+                    let key = self.drawn_key(key);
+                    // (sent, or its thread not opened, the card keeps the keys: a second Enter isn't the draft's)
+                    self.open_row(&key);
+                }
+                return true;
+            }
+            KeyCode::Esc => {
+                self.sub_card = None;
+                // ("Enter again sends it" isn't so any more: enter is the message box's)
+                self.session.note.clear();
+                return true;
+            }
+            KeyCode::Char(c) if let Some(n) = c.to_digit(10).map(u64::from).filter(|n| (1..=last).contains(n)) => n,
+            _ if letter => { self.sub_card = None; return false; }
+            _ => return !passes,
+        };
+        self.session.note.clear();
+        self.open_row(&format!("pick|{pane}|{asked}|{n}"));
+        true
     }
 
     /// The card goes up or down some rows as its agent begins or ends a turn. A click right after was meant for what stood
@@ -4650,14 +4773,17 @@ impl App {
             Some(("pick", rest)) => if let Some((pane, n)) = rest.rsplit_once('|') && let Ok(n) = n.parse()
                 && let Some((pane, asked)) = pane.rsplit_once('|') && let Ok(asked) = asked.parse() {
                 self.sub_answer.insert(pane.into(), (asked, n));
-                if [CLICK_FIRST, CARD_MOVED].contains(&self.session.note.as_str()) { self.session.note.clear(); }
-                self.sub_changed = None;
+                self.to_card(pane, asked);
+                if CARD_REFUSED.contains(&self.session.note.as_str()) { self.session.note.clear(); }
+                self.sub_changed.remove(pane);
             },
             Some(("send", rest)) => if let [pane, asked, n] = rest.rsplitn(3, '|').collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>()[..]
                 && let (Ok(asked), Ok(n)) = (asked.parse(), n.parse()) {
                 // only what was chosen in it goes, never the sub's own mark: a click that was meant for a choice can land
                 // here, as the card goes up and down with its agent's turns, or on a Send still drawn for the choice before
                 if self.sub_answer.get(pane) != Some(&(asked, n)) {
+                    // (an Enter after it is meant for the card as well)
+                    self.to_card(pane, asked);
                     return self.session.note = CLICK_FIRST.into();
                 }
                 self.answer_sub(pane, asked, n)
@@ -4669,7 +4795,7 @@ impl App {
     /// An option of the question a sub asks (`asked`, its key), sent to the sub itself as `mallee sub answer` does.
     fn answer_sub(&mut self, pane: &str, asked: u64, n: u64) {
         let now = self.running_subs().into_iter().find(|(p, _)| p.id == pane).and_then(|(p, t)| Some((p, t?.question?)));
-        self.sub_changed = Some((pane.into(), asked));
+        self.sub_changed.insert(pane.into(), asked);
         let Some((p, question)) = now.filter(|(_, q)| q.key() == asked) else {
             return self.session.note = subs::CHANGED.into();
         };
@@ -4740,7 +4866,10 @@ impl App {
             return self.follow_nav();
         }
         match n.key(key, &lines, page) {
-            nav::Did::Leave => return self.session.note.clear(),
+            nav::Did::Leave => {
+                self.session.dirty = true;
+                return self.session.note.clear();
+            }
             nav::Did::Copy(text, count) => {
                 self.session.note = match nav::copy(&nav::clean(&text)) {
                     Ok(()) => format!("copied {count} line{}", if count == 1 { "" } else { "s" }),
@@ -5910,7 +6039,7 @@ impl App {
     }
 
     fn mouse(&mut self, m: MouseEvent) {
-        if matches!(m.kind, MouseEventKind::Down(_)) { self.home_pick = None; }
+        if matches!(m.kind, MouseEventKind::Down(_)) { (self.home_pick, self.sub_card) = (None, None); }
         if let Some(help) = &mut self.help {
             match m.kind {
                 MouseEventKind::ScrollUp => help.offset = help.offset.saturating_sub(3),
@@ -6218,7 +6347,15 @@ impl App {
                 self.overlay_key(enter);
             }
             Some(Hit::Row(id)) => match self.folds.iter().find(|(_, k)| view::row_id(k) == id).map(|(_, k)| self.drawn_key(k)) {
-                Some(key) if self.card_moved(&key) => self.session.note = CARD_MOVED.into(),
+                Some(key) if self.card_moved(&key) => {
+                    // an Enter after it is meant for the card, and never for the choice before the one clicked
+                    if let [kind, pane, asked, _] = key.split('|').collect::<Vec<_>>()[..] && let Ok(asked) = asked.parse() {
+                        if kind == "pick" { self.sub_answer.remove(pane); }
+                        self.to_card(pane, asked);
+                    }
+                    self.session.note = CARD_MOVED.into();
+                    self.session.dirty = true;
+                }
                 Some(key) => self.open_row(&key),
                 None => self.session.note = "That line changed. Nothing was done.".into(),
             },
@@ -6634,6 +6771,9 @@ impl App {
             return self.nav_key(key);
         }
         if self.vim {
+            // Tab has no use in it: the card's, as the card says
+            if key.code == KeyCode::Tab && key.modifiers.is_empty() && self.overlay == Overlay::None && !self.dash
+                && self.session.state.asks.is_none() && self.next_card() { return; }
             return self.vim_key(key);
         }
         if self.overlay != Overlay::None {
@@ -6650,6 +6790,13 @@ impl App {
         if self.session.state.asks.as_ref().is_some_and(|a| !a.options.is_empty()) {
             if self.question.sending && !ctrl && self.keys.questions.action(key.code) == Some(KeyCode::Esc) {
                 return self.question.closing = Some(key.code);
+            }
+            // meant for a sub's card, it would answer the thread's own question
+            if self.sub_card.take().is_some() && !ctrl && (matches!(key.code, KeyCode::Enter | KeyCode::Char('0'..='9')) || self.keys.questions.action(key.code).is_some()) {
+                self.session.dirty = true;
+                // nor does the same key pressed again
+                self.question.met = true;
+                return self.session.note = format!("{} asks as well: the keys are for its question now.", self.session.agent);
             }
             if self.typing_ahead() { return self.type_ahead(key); }
             // its first arrow gives the card the keys; every other key is still the message box's
@@ -6688,6 +6835,11 @@ impl App {
         if self.session.state.asks.is_none() { self.question.given = false; }
         self.ahead = 0;
         let menu = self.menu();
+        // (a draft that begins a command or names a file has its menu open: Tab is the card's as the card says, and with the keys on
+        // it so are the others. What was meant as an answer would go with the draft)
+        if key.modifiers.is_empty() && (menu.is_empty() || key.code == KeyCode::Tab || self.sub_card.is_some()) && self.session.state.asks.is_none() && !self.dash {
+            if key.code == KeyCode::Tab && self.next_card() || key.code != KeyCode::Tab && self.card_key(key.code) { return; }
+        } else if matches!(key.code, KeyCode::Enter | KeyCode::Char('j')) || self.session.state.asks.is_some() { self.sub_card = None; }
         match key.code {
             // ↑ on an empty card goes up into the thread, line by line as Delta's; on the home, the conversations here
             KeyCode::Down | KeyCode::Up if self.is_koala() && self.input.text.is_empty() && menu.is_empty()

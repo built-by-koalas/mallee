@@ -76,7 +76,11 @@ struct ConversationView: View {
                             Reply(text: writing)
                         }
                         if chat.hasHome && !chat.transcript.replaying { ThreadCards(chat: chat, show: show) }
-                        if chat.working { WorkingLine(chat: chat) }
+                        if chat.working {
+                            WorkingLine(chat: chat,
+                                        agent: (chat.session?.agent).flatMap { $0.isEmpty ? nil : $0 } ?? chat.row?.agent ?? "",
+                                        koala: chat.isKoala)
+                        }
                         if !chat.hasHome, let question = chat.session?.asks, let target = chat.session?.target {
                             QuestionCard(title: question.title, text: question.text, options: question.request == nil ? [] : question.options,
                                          notes: question.notes, multi: question.request != nil && question.multi, selected: $chat.selected,

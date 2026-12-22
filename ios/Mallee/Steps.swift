@@ -86,16 +86,35 @@ struct Steps: View {
 
 // How long this turn has run, and what it does right now.
 struct WorkingLine: View {
+    enum Mark: Equatable {
+        case koala
+        case agent(String)
+
+        static func of(agent: String?, koala: Bool) -> Mark {
+            if koala { return .koala }
+            let name = (agent ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return AgentLogo.known.contains(name) ? .agent(name) : .koala
+        }
+    }
+
     let chat: Chat
+    let agent: String
+    let koala: Bool
     @ScaledMetric(relativeTo: .subheadline) private var mark = 20.0
+
+    var icon: Mark { .of(agent: agent, koala: koala) }
 
     var body: some View {
         TimelineView(.everyMinute) { clock in
             let start = chat.session?.since.flatMap { $0 > 0 ? $0 : nil }
             let stopping = chat.session?.stopping == true
             let minutes = start.map { max(0, Int(clock.date.timeIntervalSince1970 - $0)) / 60 } ?? 0
+            let side = min(mark, 42)
             HStack(alignment: .top, spacing: 8) {
-                Grove(size: min(mark, 42), animated: true)
+                switch icon {
+                case .koala: KoalaMark(size: side, motion: .think)
+                case .agent(let name): AgentLogo(name, size: side, scaled: false)
+                }
                 VStack(alignment: .leading, spacing: 2) {
                     Text((stopping ? "Stopping" : "Working") + (minutes > 0 ? " · \(minutes) min" : ""))
                     if let doing = chat.session?.doing, !doing.isEmpty { Text(doing).foregroundStyle(Color.second) }

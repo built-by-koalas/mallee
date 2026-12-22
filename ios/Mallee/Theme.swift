@@ -68,17 +68,21 @@ extension View {
 }
 
 struct AgentLogo: View {
+    static let known: Set<String> = ["agy", "claude", "codex", "grok", "opencode", "pi"]
     let agent: String
-    @ScaledMetric private var size: CGFloat
+    @ScaledMetric private var scaledSize: CGFloat
+    private let fixedSize: CGFloat?
 
-    init(_ agent: String, size: CGFloat = 20) {
+    init(_ agent: String, size: CGFloat = 20, scaled: Bool = true) {
         self.agent = agent
-        _size = ScaledMetric(wrappedValue: size, relativeTo: .largeTitle)
+        _scaledSize = ScaledMetric(wrappedValue: size, relativeTo: .largeTitle)
+        self.fixedSize = scaled ? nil : size
     }
 
     var body: some View {
+        let size = fixedSize ?? scaledSize
         Group {
-            if ["agy", "claude", "codex", "grok", "opencode", "pi"].contains(agent) {
+            if Self.known.contains(agent) {
                 Image("agent-" + agent).resizable()
             } else {
                 Image(systemName: "terminal").resizable().scaledToFit().foregroundStyle(Color.second)

@@ -3237,7 +3237,14 @@ while True:
     if now != shown:
         os.write(1, ("\033[2J\033[H" + now.replace("\n", "\r\n")).encode()); shown = now
     if select.select([0], [], [], .02)[0]:
-        with (here / "sent").open("ab") as f: f.write(os.read(0, 64))
+        key = os.read(0, 64)
+        # its mark goes down, and Enter ends its question (before the key is noted: the next question comes after that)
+        if b"\x1b[B" in key:
+            rows = now.split("\n")
+            now = "\n".join([rows[0], "  " + rows[1][2:], "> " + rows[2][2:], *rows[3:]])
+            (here / "screen").write_text(now)
+        if b"\r" in key: (here / "screen").write_text("Working\n")
+        with (here / "sent").open("ab") as f: f.write(key)
 ''')
     ask = lambda text, a, b: (root / "screen").write_text(f"{text}\n> {a}\n  {b}\n  ↑/↓ Navigate · enter Confirm\n")
     def sub(parent, name, who, state, *command):
@@ -3252,14 +3259,23 @@ while True:
     ask("Keep the log append-only?", "Yes, append-only", "Allow checkpoints")
     docs = sub(main, "docs", "agy", "asks", sys.executable, str(asker), str(root))
     t.expect("Yes, append-only")
-    t.expect("Click a choice, then Send")
+    t.expect("Tab or click to answer")
     assert "⏎ Send" not in t.expect("Send 1 to docs")
+    # by keys: Tab gives them to the card, Enter alone sends nothing, Esc gives them back
+    t.keys("Tab")
+    t.expect("Enter sends")
+    t.keys("Enter")
+    t.expect("Choose first")
+    t.keys("Escape")
+    t.expect("Tab or click to answer")
+    # (a card just come takes no click for a moment)
+    time.sleep(.9)
     # Send alone sends nothing: a click meant for a choice can land on it
     t.click("Send 1 to docs")
     t.expect("Click a choice first")
     assert not (root / "sent").exists(), (root / "sent").read_bytes()
     t.click("Yes, append-only")
-    t.expect("Click a choice, then Send")
+    t.expect("Enter sends")
     time.sleep(.9)
     # clicked just as it asks something else: that is not answered, and its card says so
     ask("Delete the old log?", "Yes, delete it", "Keep it")
@@ -3277,11 +3293,28 @@ while True:
     # (chosen, the word of the change goes and Send moves up: a click on it counts once it has stood still)
     time.sleep(.9)
     t.click("Send 2 to docs")
-    for _ in range(100):
-        if (root / "sent").exists(): break
-        time.sleep(.05)
-    else: raise AssertionError("the sub was not answered\n" + t.tmux("capture-pane", "-pt", t.target))
+    def answered(times):
+        """The second choice, whole: its mark moved there, then one Enter."""
+        got = lambda: (root / "sent").read_bytes() if (root / "sent").exists() else b""
+        for _ in range(200):
+            if got().count(b"\r") >= times: break
+            time.sleep(.05)
+        assert got() == b"\x1b[B\r" * times, (got(), t.tmux("capture-pane", "-pt", t.target))
+    answered(1)
+    # the next by keys alone
+    ask("Rotate the key?", "Yes, rotate it", "Not now")
+    t.expect("Not now")
+    t.expect("Tab or click to answer")
+    t.keys("Tab")
+    t.expect("Enter sends")
+    t.keys("2")
+    t.expect("Send 2 to docs")
+    t.keys("Enter")
+    answered(2)
     print("PASS  a sub's question answered from the thread, and never the one that took its place")
+    # it asks again: what follows is seen with a question up
+    ask("Rotate the key?", "Yes, rotate it", "Not now")
+    t.expect("Not now")
     # windows too small for a sub, its question or the menu
     size = lambda x, y: (t.tmux("resize-window", "-t", t.target, "-x", str(x), "-y", str(y)), time.sleep(.3))
     for x, y in ((40, 12), (9, 9), (5, 5), (3, 3), (1, 1)): size(x, y)
@@ -3295,6 +3328,12 @@ while True:
     t.expect("First message", absent="With docs")
     print("PASS  a sub's question and the stop menu live through any window")
     # a queued message stays with its thread, and the menu says so before it is ended
+    # (claude hears of the sub's questions by itself: that turn over first, or its end lets the queue go)
+    told, since = None, time.monotonic()
+    while time.monotonic() - since < 3:
+        now = (history / "First.jsonl").read_text()
+        if now != told: told, since = now, time.monotonic()
+        time.sleep(.1)
     t.expect("Noted.")
     private("set-option", "-p", "-t", main, "@mallee_state", "busy")
     t.expect("Esc stop")
