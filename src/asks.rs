@@ -483,7 +483,8 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
         // A digit may submit one question before a second, identical one appears.
         let mux = crate::mux::under();
         let previous = std::cell::Cell::new(a.selected);
-        let hooked = permission(pane).is_some();
+        let hook = permission(pane);
+        let hooked = hook.is_some();
         // known by what it is about, not by its redraws: once a key has gone, the same words can be the next one's
         let called = !hooked && a.numbered && prompt.stamp.borrow().still;
         let marked = called && a.selected == n;
@@ -514,8 +515,8 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
                 && echo == n.to_string() && parse(pane, agent, body).is_some_and(|q| same_content(&q, expected)) {
                 return prompt.keys(keys, true);
             }
-            // the number was enough: its hook says it goes on, its box is drawn a moment longer
-            if keys == ["Enter"] && hooked && permission(pane).is_none() { return Ok(()); }
+            // the number was enough: its hook says it goes on, or asks the next already; its box is drawn a moment longer
+            if keys == ["Enter"] && hooked && permission(pane) != hook { return Ok(()); }
             let live = current()?;
             asks_it()?;
             // Horizontal and hotkey-only pickers have no cursor in the captured text.
@@ -525,14 +526,19 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
             let changed = previous.replace(live.selected) != live.selected;
             let redraw = changed && (keys == ["Enter"] || !live.numbered);
             // claude takes the number as the answer, and may be slow to take its box away: an Enter would be the next question's.
-            // (With its hook, a mark the number is seen to have moved still wants one; a choice marked before says nothing.)
             // With no hook to name each question, one standing there now may be another in the same words that nobody has
             // seen, its cursor on this number as if moved there
-            if keys == ["Enter"] && a.numbered && agent == "claude" && (!hooked || a.selected == n) {
+            if keys == ["Enter"] && a.numbered && agent == "claude" {
                 prompt.check(redraw)?;
                 for _ in 0..20 {
                     std::thread::sleep(Duration::from_millis(100));
-                    if current().is_err() || hooked && permission(pane).is_none() { return Ok(()); }
+                    if current().is_err() || hooked && permission(pane) != hook { return Ok(()); }
+                }
+                // the mark came to the choice, and the same request stands 2 s later: its number only moved there. (A next box
+                // begins on its first)
+                if hooked && a.selected != n && n != 1 && current()?.selected == n {
+                    asks_it()?;
+                    return prompt.keys(keys, false);
                 }
                 return Err("claude still asks this, or asks it again. Look before you answer.".into());
             }

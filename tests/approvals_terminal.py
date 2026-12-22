@@ -19,9 +19,10 @@ from run_all import run_all
 from tui_terminal import BIN, READY, Terminal, environment, isolated, prepare
 
 # ask-1, ask-2 … are drawn as they are put into its folder, each under a permission of its own as its hook gives one.
+# An answer takes its box away after "slow" seconds, and "then", where it is there, is what it asks next at once.
 # It is never done by itself: its tmux server ends it.
 AGENT = r'''#!/usr/bin/env python3
-import os, select, subprocess, sys, tty
+import os, select, subprocess, sys, time, tty
 from pathlib import Path
 box = Path(os.environ.get("ASKS") or Path.home() / "asks/thread")
 if "ASKS" not in os.environ:
@@ -44,6 +45,10 @@ while True:
         key = os.read(0, 64)
         if not key: break
         with (box / "keys").open("ab") as f: f.write(key)
+        if (box / "slow").exists(): time.sleep(float((box / "slow").read_text()))
+        if (box / "then").exists():
+            (box / "then").rename(box / f"ask-{asked + 1}")
+            continue
         label(state="done")
         draw("› " if Path(sys.argv[0]).name == "codex" else "? for shortcuts\n❯ ")
 '''
@@ -242,6 +247,22 @@ def card(root: Path) -> None:
         sent += b"1"
         agent.gets(sent)
     print("PASS  Enter sends nothing in a thread come back to until something is chosen")
+    # claude slow to take its box away, and one that asks the next at once: both in the same words, under an id of its own
+    for name, slow in (("slow", "1"), ("at once", "0")):
+        agent.ask(f"echo {name}")
+        t.expect(f"echo {name}")
+        (agent.box / "slow").write_text(slow)
+        (agent.box / "then").write_text(agent.draw(f"echo {name}", "cancel"))
+        agent.asked += 1
+        t.keys("1")
+        sent += b"1"
+        until("the next was not asked", lambda: (agent.box / "shown").read_text() == str(agent.asked))
+        # longer than mallee waits for the box to go
+        time.sleep(3)
+        assert agent.got() == sent, (name, agent.got(), sent)
+        assert "still asks this" not in t.tmux("capture-pane", "-pt", t.target)
+        (agent.box / "slow").unlink()
+    print("PASS  no Enter follows a number into the next request, however slow the answered box goes")
 
 
 def codex_refused(root: Path) -> None:
