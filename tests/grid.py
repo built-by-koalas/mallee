@@ -13,7 +13,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 BIN = str(Path(sys.argv[1]).resolve())
 SIZES = [(160, 48), (100, 30), (96, 30), (80, 24)]
-SCENES = sys.argv[2:] or ["home", "koala", "conversation", "sidebar", "tabs", "terminals", "right-sidebar", "review", "thread-ask", "thread-command", "thread-subs", "thread-compare", "thread-stop"]
+SCENES = sys.argv[2:] or ["home", "koala", "conversation", "sidebar", "tabs", "terminals", "right-sidebar", "review", "thread-ask", "thread-command", "thread-subs", "thread-compare", "thread-stop",
+    # and every scene of design/scenes_*.py, a page's each
+    *(name.replace("_", "-") for file in sorted((ROOT / "design").glob("scenes_*.py")) for name in re.findall(r"^@scene\ndef (\w+)", file.read_text(), re.M))]
 SIDEBAR = 32            # its columns are 0 to 31, the rule after it at 32
 MARGIN = 2              # clear columns at each side of the main area
 RULE = 1                # the row of the rule under the tabs

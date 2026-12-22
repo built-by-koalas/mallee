@@ -810,6 +810,11 @@ def right_sidebar():
     return s
 
 
+# each page's scenes are in a file of their own beside this one, written as if they stood here
+for more in sorted(Path(__file__).resolve().parent.glob("scenes_*.py")):
+    exec(compile(more.read_text(), more, "exec"))
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     make_home()
