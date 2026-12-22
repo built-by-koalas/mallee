@@ -719,7 +719,10 @@ fn a_phone_joins_a_thread_that_a_terminal_has_in_hand() {
     assert!(!was.trim().is_empty());
     let open = r#"{"id":1,"method":"open","params":{"id":"a1b2c3d4-0000-4000-8000-000000000001"}}"#;
     let (turns, say) = (r#"{"id":2,"method":"turns"}"#, r#"{"id":3,"method":"say","params":{"text":"from the phone"}}"#);
-    let phone = format!("(echo '{open}'; sleep 4; echo '{turns}'; echo '{say}'; sleep 4) | {} serve --new --agent claude", env!("CARGO_BIN_EXE_mallee"));
+    // what would end or change the terminal's agent
+    let theirs = [r#""hand","params":{"agent":"codex"}"#, r#""fork","params":{}"#, r#""model","params":{"model":"opus"}"#, r#""mode","params":{"mode":"plan"}"#,
+        r#""open","params":{"id":"a1b2c3d4-0000-4000-8000-000000000001","hand":true}"#].map(|m| format!("echo '{{\"id\":9,\"method\":{m}}}'; ")).concat();
+    let phone = format!("(echo '{open}'; sleep 4; echo '{turns}'; {theirs}echo '{say}'; sleep 4) | {} serve --new --agent claude", env!("CARGO_BIN_EXE_mallee"));
     let out = std::thread::scope(|s| {
         let phone = s.spawn(|| lab.run("/bin/sh", &["-c", &phone]));
         lab.sees("from the phone");
@@ -729,6 +732,7 @@ fn a_phone_joins_a_thread_that_a_terminal_has_in_hand() {
     let said = String::from_utf8_lossy(&out.stdout);
     let read = said.lines().find(|l| l.contains(r#""id":2"#)).unwrap_or_default();
     assert!(read.contains("All done here."), "{said}{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(said.lines().filter(|l| l.contains(r#""id":9"#) && l.contains("open in Mallee on the computer")).count(), 5, "{said}");
     assert_eq!(lab.thread().matches("from the phone").count(), 1);
     // the terminal goes on with it
     assert_eq!((owners(&lab), lab.agents(), lab.hosts()), (was, agents, vec![host]));
@@ -762,6 +766,60 @@ fn a_terminal_opens_a_thread_that_a_phone_has_open() {
         lab.sees("from the phone");
     });
     assert_eq!(lab.agents(), agents);
+}
+
+/// A phone still on a thread whose agent ended, and a terminal has taken it up since: its words go to that one.
+#[test]
+fn a_phones_words_go_to_the_agent_a_terminal_started_again() {
+    let lab = Lab::new();
+    lab.open("claude --here --say 'fix it'");
+    lab.sees("All done here.");
+    lab.settles("");
+    lab.keys(&["/quit", "Enter"]);
+    until("no mallee", || lab.hosts().is_empty().then_some(()));
+    lab.close();
+    let (first, was) = (lab.agents(), owners(&lab));
+    let open = r#"{"id":1,"method":"open","params":{"id":"a1b2c3d4-0000-4000-8000-000000000001"}}"#;
+    let say = r#"{"id":2,"method":"say","params":{"text":"from the phone"}}"#;
+    let there = lab.root.join("there");
+    let phone = format!("(echo '{open}'; i=0; while [ ! -e {} ] && [ $i -lt 600 ]; do i=$((i+1)); sleep .1; done; echo '{say}'; sleep 4) | {} serve --new --agent claude", there.display(), env!("CARGO_BIN_EXE_mallee"));
+    let agents = lab.root.join("agents");
+    std::thread::scope(|s| {
+        let phone = s.spawn(|| lab.run("/bin/sh", &["-c", &phone]));
+        until("the phone's", || Some(owners(&lab)).filter(|o| *o != was && !o.trim().is_empty()));
+        assert!(Command::new("kill").args(["-9", first[0].split(' ').nth(1).unwrap()]).status().unwrap().success());
+        until("its agent's end", || lab.agents().is_empty().then_some(()));
+        lab.open(TAKE_UP);
+        until("the terminal's agent", || (lab.agents().len() == 1 && lab.tmux(&agents, &["list-panes", "-a", "-f", "#{==:#{pane_dead},0}", "-F", "#{@mallee_conv}"]).contains("a1b2c3d4")).then_some(()));
+        lab.settles("");
+        let (now, has) = (lab.agents(), owners(&lab));
+        std::fs::write(&there, "").unwrap();
+        until("the phone's words", || lab.thread().contains("from the phone").then_some(()));
+        let out = phone.join().unwrap();
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("already has a chat open"), "{out:?}");
+        assert_eq!((lab.agents(), owners(&lab)), (now, has), "another was started, or the phone took it");
+    });
+}
+
+/// A phone that goes from one thread to another keeps nothing of the first.
+#[test]
+fn a_phone_lets_go_of_the_thread_it_left() {
+    let lab = Lab::new();
+    two_threads(&lab, || {});
+    lab.keys(&["/quit", "Enter"]);
+    until("no mallee", || lab.hosts().is_empty().then_some(()));
+    lab.close();
+    let lines = || owners(&lab).lines().map(String::from).collect::<Vec<_>>();
+    let was = lines();
+    let open = |n: u8| format!(r#"{{"id":{n},"method":"open","params":{{"id":"a1b2c3d4-0000-4000-8000-00000000000{n}"}}}}"#);
+    let phone = format!("(echo '{}'; sleep 4; echo '{}'; sleep 6) | {} serve --new --agent claude", open(1), open(2), env!("CARGO_BIN_EXE_mallee"));
+    std::thread::scope(|s| {
+        s.spawn(|| lab.run("/bin/sh", &["-c", &phone]));
+        let first = until("the first", || lines().iter().zip(&was).position(|(l, w)| l != w && !l.is_empty()));
+        let phones = lines()[first].clone();
+        until("the second", || (lines()[1 - first] == phones).then_some(()));
+        until("the first let go of", || lines()[first].is_empty().then_some(()));
+    });
 }
 
 /// In a host with no word of who opened it no mallee can end: the agent ready for a first message stays as it is.
