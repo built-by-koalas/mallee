@@ -107,7 +107,7 @@ impl App {
         self.tabs.shells.extend(shells.values().cloned());
         let row = &mut self.tabs.strip;
         (row.open, row.split, row.shells) = (t.tabs, t.split, shells);
-        let writing = !self.input.text.is_empty() && self.put_back.as_ref() != Some(&self.input.text);
+        let writing = !self.input.text.is_empty() && self.put_back.as_ref() != Some(&self.input);
         if t.front > 0 && !writing && !self.is_koala() { self.select_tab(t.front); }
         self.session.dirty = true;
     }

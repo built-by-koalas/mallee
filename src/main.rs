@@ -3058,12 +3058,12 @@ impl App {
         let s = &self.session;
         if self.sending() || s.sending() { return None; }
         let back = self.host_socket.as_deref().and_then(|s| Path::new(s).file_name()).map_or(String::new(), |n| format!("tmux -L {} attach · ", n.to_string_lossy()));
-        self.keep_queue();
+        let queue = self.keep_queue();
         self.keep_comment();
         let comment = Self::commenting(&self.parked) || Self::commenting(&self.review)
             && self.review.as_ref().is_some_and(|r| r.browse || r.unsent().get(1..) != self.comment_kept.1.get(1..));
         // (those for other agents, from the dashboard, are kept nowhere)
-        Some(if self.queue_kept.1 != self.session.queue || !self.queued.is_empty() { Err(format!("{back}queued messages wait there")) }
+        Some(if !queue || !self.queued.is_empty() { Err(format!("{back}queued messages wait there")) }
             else if self.unsaved() || comment { Err(format!("{back}half-written words are there")) }
             else if !self.keep_draft() { Err(format!("{back}the draft there can't be saved")) }
             else { Ok(()) })

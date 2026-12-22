@@ -487,7 +487,6 @@ def comment(root: Path):
     g.t.keys("j")
     g.t.expect("Unsent comment on seeds.txt:")
     g.again()
-    review()
     g.t.expect("Unsent comment on seeds.txt:")
     g.t.keys("Enter")
     time.sleep(.5)
