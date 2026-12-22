@@ -151,8 +151,8 @@ pub const MODES: [&str; 4] = ["ask", "edits", "plan", "auto"];
 pub fn modes(agent: &str) -> &'static [&'static str] {
     match agent {
         "claude" => &MODES,
-        "codex" | "opencode" | "grok" => &["ask", "auto"],
-        _ => &["ask"],
+        "codex" | "opencode" | "grok" => &["ask", "plan", "auto"],
+        _ => &["ask", "plan"],
     }
 }
 
@@ -173,6 +173,10 @@ pub fn mode_flags(agent: &str, mode: &str) -> Result<Vec<String>, String> {
         ("claude", "edits") => f(&["--permission-mode", "acceptEdits"]),
         ("claude", "plan") => f(&["--permission-mode", "plan"]),
         ("claude", "auto") => f(&["--permission-mode", "auto"]),
+        ("agy", "plan") => f(&["--mode", "plan"]),
+        ("grok", "plan") => f(&["--permission-mode", "plan"]),
+        // no flag for it: mallee starts opencode as its Plan agent, gives codex its task by /plan, asks pi for one
+        ("opencode" | "codex" | "pi", "plan") => Ok(Vec::new()),
         ("codex", "auto") => f(&["--approve-for-me"]),
         ("opencode", "auto") => f(&["--auto"]),
         ("grok", "auto") => f(&["--always-approve"]),

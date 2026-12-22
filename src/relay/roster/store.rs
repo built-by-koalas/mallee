@@ -12,9 +12,9 @@ pub(in crate::relay) enum Command {
     Lookup { fingerprint: String },
     Challenge { device: Device },
     Request { claim: Claim, answer: String },
-    Commit { entry: Box<Entry>, answer: String, password: Option<String> },
+    Commit { entry: Box<Entry>, answer: String, password: Option<Zeroizing<String>> },
     Recover { account: String, device: String, proof: String, device_proof: String },
-    Reset { entry: Box<Entry>, password: String },
+    Reset { entry: Box<Entry>, password: Zeroizing<String> },
 }
 
 pub(in crate::relay) enum Pending {

@@ -78,7 +78,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let [from, to, note @ ..] = rest else { return Err(HELP.into()) };
             let panes = mux::try_all_panes()?;
             let (a, b) = (names::resolve(&panes, from)?, names::resolve(&panes, to)?);
-            let said = reply(&root, a, &mux::capture(&a.id));
+            let (said, _) = reply(&root, a, &mux::capture(&a.id));
             let note = note.join(" ");
             let lead = if note.is_empty() { "Here is what another agent came to; carry on from it.".to_string() } else { note };
             tell(b, &format!("{lead}\n\nFrom {} ({}), its task \"{}\":\n{said}", a.name, a.agent, a.task))?;
@@ -109,7 +109,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         "read" => {
             let p = sub(rest.first().ok_or(HELP)?)?;
             let (phase, screen) = phase(&p);
-            println!("{} {} {}\n{}", p.name, p.agent, said_phase(&phase), reply(&root, &p, &screen));
+            println!("{} {} {}\n{}", p.name, p.agent, said_phase(&phase), reply(&root, &p, &screen).0);
             Ok(())
         }
         "list" => {
@@ -119,7 +119,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let mut mine = subs(&panes, &root, all);
             let parent = |p: &mux::Pane| panes.iter().find(|x| x.id == p.parent);
             if rest.iter().any(|a| a == "--json") {
-                // an agent that does not say its session (agy, no hook): its thread found, and kept
+                // an agent whose hooks do not say its session: its thread found
                 place_sessions(&mut mine);
                 // the app's: which sub holds which thread (its agent's session), and what it does now
                 let subs: Vec<_> = mine
@@ -311,24 +311,26 @@ fn folder_of(p: &mux::Pane) -> String {
     }
 }
 
-/// The thread of each sub whose agent never says its session (agy has no hook to): one of its
-/// agent's threads in its folder, begun since it started, that begins with its task and no other
+/// The thread of each sub whose agent's hooks do not say its session. agy's process says it, or it
+/// has none yet; another's is one of its agent's threads in its folder, begun since it started, that begins with its task and no other
 /// sub holds (not by time alone: one waiting to be trusted begins its thread late). Found again
 /// each time, not kept.
 pub fn place_sessions(subs: &mut [mux::Pane]) {
-    let mut folders: Vec<_> = subs.iter().filter(|p| p.agent_session.is_empty()).map(|p| p.folder().to_owned()).collect();
+    let mut folders: Vec<_> = subs.iter().filter(|p| p.agent_session.is_empty() && p.agent != "agy").map(|p| p.folder().to_owned()).collect();
     folders.sort();
     folders.dedup();
-    if !folders.is_empty() {
-        place_sessions_with(subs, &readers::list_all(&folders));
-    }
+    let threads = if folders.is_empty() { vec![] } else { readers::list_all(&folders) };
+    place_sessions_with(subs, &threads);
 }
 
 /// Match against an existing timeline without starting another provider scan per sub.
 pub fn place_sessions_with(subs: &mut [mux::Pane], threads: &[readers::Conversation]) {
+    for p in subs.iter_mut().filter(|p| p.agent == "agy" && p.agent_session.is_empty()) {
+        p.agent_session = crate::session::said_session(p.pid, "agy").unwrap_or_default();
+    }
     let mut taken: Vec<String> = subs.iter().map(|p| p.agent_session.clone()).filter(|s| !s.is_empty()).collect();
     let born = |c: &readers::Conversation| std::fs::metadata(&c.file).and_then(|m| m.created()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-    let mut order: Vec<_> = subs.iter_mut().filter(|p| p.agent_session.is_empty()).collect();
+    let mut order: Vec<_> = subs.iter_mut().filter(|p| p.agent_session.is_empty() && p.agent != "agy").collect();
     order.sort_by_key(|p| std::cmp::Reverse(p.since));
     for p in order {
         if p.task.is_empty() { continue; }
@@ -541,6 +543,9 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     if task.trim().is_empty() {
         return Err("mallee sub start: say its task".into());
     }
+    if mode == "plan" && (headless || !machine.is_empty()) {
+        return Err("mallee sub start: --mode plan is for a sub with its own screen, here: a plan is approved there, and its file read here".into());
+    }
     if headless && agent != "claude" {
         return Err("mallee sub start --headless: claude, for now".into());
     }
@@ -555,7 +560,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     }
     // a sub of yours of that agent (and model, where one is named) at rest, its last reply told: it takes the task
     let compare = group.is_some();
-    if !new && !compare && let Some(p) = subs(&mux::try_all_panes()?, root, false).into_iter().find(|p| p.agent == *agent && idle(p) && (model.is_empty() || tag(&p.id, "model") == model)) {
+    if !new && !compare && mode != "plan" && let Some(p) = subs(&mux::try_all_panes()?, root, false).into_iter().find(|p| p.agent == *agent && idle(p) && (model.is_empty() || tag(&p.id, "model") == model)) {
         assign(&p, &task)?;
         tell(&p, &task)?;
         let _ = writeln!(out, "{} {} was idle and took the task (its conversation goes on; --new starts another); mallee sub wait {} for its reply", p.name, agent, p.name);
@@ -616,6 +621,13 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         task = format!("{memory}\n{task}");
     }
     let mut argv = crate::agents::with_mode(agent, &mode, crate::agents::argv(agent, &model, &effort, &then)).map_err(|e| format!("mallee sub: {e}"))?;
+    if mode == "plan" {
+        if agent == "opencode" { argv = crate::agents::opencode_as(argv, &model, "plan"); }
+        if agent == "codex" { task = format!("/plan {task}"); }
+        if matches!(agent.as_str(), "opencode" | "pi") {
+            task = crate::plan::ask(agent, &task).ok_or_else(|| format!("mallee sub: {agent} is asked for a plan in words: its task cannot start with /, and mallee must be able to make its plans folder"))?;
+        }
+    }
     // Claude and pi take the task after -- and hold it through any trust question.
     let given = (!headless && matches!(agent.as_str(), "claude" | "pi")).then_some(task.as_str());
     // Release the claim before any readiness wait or cleanup (which may need SSH).
@@ -1073,28 +1085,35 @@ fn phase(p: &mux::Pane) -> (Phase, String) {
     (if working { Phase::Working(d.doing) } else { Phase::Resting }, screen)
 }
 
-/// What a sub said in its last turn, from its transcript; else the last its screen shows.
-fn reply(root: &str, p: &mux::Pane, screen: &str) -> String {
+/// What was said since the last thing asked, and which turn that is: its conversation, and where its
+/// last words are in it. None while nothing is said.
+fn last_said(c: &readers::Conversation, turns: &[readers::Turn]) -> Option<(String, String)> {
+    let from = turns.iter().rposition(|t| t.kind == "asked").map_or(0, |i| i + 1);
+    let said: Vec<(usize, &str)> = turns.iter().enumerate().skip(from).filter(|(_, t)| t.kind == "said").map(|(i, t)| (i, t.text.trim())).filter(|(_, t)| !t.is_empty()).collect();
+    let (last, _) = said.last()?;
+    Some((said.iter().map(|(_, t)| *t).collect::<Vec<_>>().join("\n\n"), format!("{}@{last}", c.id)))
+}
+
+/// What a sub said in its last turn, from its transcript, and which turn; else the last its screen
+/// shows, of no turn.
+fn reply(root: &str, p: &mux::Pane, screen: &str) -> (String, String) {
     let since = tag(&p.id, "since").parse().unwrap_or(0);
     let t = crate::Target { epoch: 0, pane: p.id.clone(), conversation: p.conv.clone(), agent: p.agent.clone(), since, ..Default::default() };
     if let Some(c) = crate::find(&t, root) {
         if c.id != p.conv {
             mux::tag(&p.id, "conv", &c.id);
         }
-        let turns = readers::read(&c);
-        let from = turns.iter().rposition(|t| t.kind == "asked").map_or(0, |i| i + 1);
-        let said: Vec<&str> = turns[from..].iter().filter(|t| t.kind == "said").map(|t| t.text.trim()).filter(|t| !t.is_empty()).collect();
-        if !said.is_empty() {
-            return said.join("\n\n");
+        if let Some(said) = last_said(&c, &readers::read(&c)) {
+            return said;
         }
     }
     // a headless one whose thread is on another machine: its stream, here, has it
     let stream = tag(&p.id, "stream");
     let said = if stream.is_empty() { String::new() } else { crate::headless::last_said(std::path::Path::new(&stream)) };
     if !said.trim().is_empty() {
-        return said;
+        return (said, String::new());
     }
-    crate::detail_of(&p.agent, screen).said
+    (crate::detail_of(&p.agent, screen).said, String::new())
 }
 
 /// The last thing it said, without what it said on the way there. None when its conversation is not found.
@@ -1105,14 +1124,20 @@ pub(crate) fn final_words(root: &str, p: &mux::Pane) -> Option<String> {
 
 /// Its reply to what it was told at `since` (seconds), from its conversation: None while what it was
 /// told is not in it yet, or nothing is said after it.
-fn answered(root: &str, p: &mux::Pane, since: i64) -> Option<String> {
+fn answered(root: &str, p: &mux::Pane, since: i64) -> Option<(String, String)> {
     let t = crate::Target { epoch: 0, pane: p.id.clone(), conversation: p.conv.clone(), agent: p.agent.clone(), since: tag(&p.id, "since").parse().unwrap_or(0), ..Default::default() };
-    let turns = readers::read(&crate::find(&t, root)?);
+    let c = crate::find(&t, root)?;
+    let turns = readers::read(&c);
     let asked = turns.iter().rposition(|t| t.kind == "asked")?;
     // a moment's grace: the time it was told is mallee's clock, the turn's the agent's
     (readers::seconds(&turns[asked].at)? >= since - 2).then_some(())?;
-    let said: Vec<&str> = turns[asked + 1..].iter().filter(|t| t.kind == "said").map(|t| t.text.trim()).filter(|t| !t.is_empty()).collect();
-    (!said.is_empty()).then(|| said.join("\n\n"))
+    last_said(&c, &turns)
+}
+
+/// Whether `turn` is what was told last (`reported`), under something said to it before `sent`: words
+/// already told, whose sub has not answered what it was told since.
+fn told_before(reported: &str, sent: &str, turn: &str) -> bool {
+    !turn.is_empty() && reported.split_once(":replied:").is_some_and(|(at, was)| was == turn && at != sent)
 }
 
 fn wait(root: &str, rest: &[String]) -> Result<(), String> {
@@ -1204,6 +1229,8 @@ pub struct Watch {
     pub doing: String,
     /// its last words: its reply once it is done (read once a turn), else what its screen shows it saying
     pub said: String,
+    /// the turn those words are of (its conversation, and where in it), "" off its screen
+    turn: String,
     /// a question seen once: told only when the next look still shows it (words being typed into
     /// agy's prompt look like a cursor on options for a moment)
     asked: String,
@@ -1262,20 +1289,23 @@ impl Watch {
                 let done = rest.elapsed() >= Duration::from_secs(3) && (self.worked || told >= 15)
                     // (claude's hooks say its turn's end: no moment to wait; one read from its screen can pause between steps)
                     || (p.agent == "claude" || rest.elapsed() >= Duration::from_secs(1)) && answered().is_some_and(|w| {
-                        self.said = w;
+                        (self.said, self.turn) = w;
                         true
                     });
                 // its reply read once it is done, and again while none is found (its transcript can come after its screen settles)
                 if done && (self.state != "done" || self.said.trim().is_empty()) {
-                    self.said = reply(root, p, &screen);
+                    (self.said, self.turn) = reply(root, p, &screen);
                 }
+                // the turn told already, before it was told more: looked for again, not told as new
+                let old = done && told_before(&tag(&p.id, "reported"), &sent, &self.turn);
+                if old { self.said.clear(); }
                 self.state = if done { "done" } else if self.state == "working" { "working" } else { "resting" };
                 if done && self.said.trim().is_empty() && rest.elapsed() < Duration::from_secs(15) {
                     return None;
                 }
                 // no words found (its transcript not read yet, its screen bare): say where to look, not nothing
                 let words = if self.said.trim().is_empty() { format!("(no words of its reply found: mallee sub read {target} shows its screen)") } else { self.said.clone() };
-                done.then(|| (format!("{sent}:replied"), format!("{name} {agent} replied:\n{words}")))
+                done.then(|| (format!("{sent}:{}replied:{}", if old { "nothing new:" } else { "" }, self.turn), format!("{name} {agent} replied:\n{words}")))
             }
             Phase::Asks(a, _) => {
                 let opts = format!("{}|{}", a.text, a.options.join("|"));
@@ -1408,10 +1438,10 @@ mod tests {
     fn a_hookless_sub_uses_an_unclaimed_thread_in_its_checkout() {
         let mut subs = [
             mux::Pane { agent_session: "claimed".into(), ..Default::default() },
-            mux::Pane { agent: "agy".into(), cwd: "/app".into(), worktree: "/app.fix/".into(), task: "Check".into(), ..Default::default() },
+            mux::Pane { agent: "opencode".into(), cwd: "/app".into(), worktree: "/app.fix/".into(), task: "Check".into(), ..Default::default() },
         ];
         let thread = |id: &str, cwd: &str| readers::Conversation {
-            id: id.into(), agent: "agy", cwd: cwd.into(), asked: "Check this".into(), ..Default::default()
+            id: id.into(), agent: "opencode", cwd: cwd.into(), asked: "Check this".into(), ..Default::default()
         };
         place_sessions_with(&mut subs, &[thread("wrong", "/app"), thread("claimed", "/app.fix"), thread("right", "/app.fix")]);
         assert_eq!(subs[1].agent_session, "right");

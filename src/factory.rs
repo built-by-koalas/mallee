@@ -432,8 +432,9 @@ pub fn preview(dir: &Path, workflow: &Workflow, input: &Input) -> Result<Preview
                             if !there { gap(id, format!("Install {}, or choose another agent", c.agent), format!("It is not on {}", host.label)); }
                         }
                         let modes = crate::commands::modes(&c.agent);
-                        if mode == Mode::Plan && !modes.contains(&"plan") {
-                            gap(id, format!("Choose another agent for {}", step.owner), format!("{} has no plan mode", c.agent));
+                        // The others plan by their own ways, which can let commands go ahead unasked.
+                        if mode == Mode::Plan && c.agent != "claude" {
+                            gap(id, format!("Choose another agent for {}", step.owner), format!("A run starts only claude in plan mode, not {}", c.agent));
                         }
                         if mode == Mode::Edits && !modes.contains(&"edits") { mode = Mode::Ask; }
                     }
@@ -605,6 +606,9 @@ mod tests {
         assert_eq!(full.stops.iter().map(|s| (s.step.as_str(), s.always)).collect::<Vec<_>>(), [("plan", true), ("try", false), ("accept", true)]);
         assert!(full.leaves.len() == 1 && full.leaves[0].by == Way::ModelProvider);
         assert_eq!(preview(&p.dir(), &reviewed, &input).unwrap(), full);
+        let mut planned = reviewed.clone();
+        planned.roles.get_mut("planner").unwrap().mode = Mode::Plan;
+        assert!(preview(&p.dir(), &planned, &input).unwrap().gaps.iter().any(|g| g.why.contains("only claude in plan mode")), "codex plans, but not under a run");
 
         for (branch, why) in [("main", "already exists"), ("a..b", "Git does not take"), ("-x", "Git does not take"), ("@{-1}", "Git does not take")] {
             let g = preview(&p.dir(), &reviewed, &Input { branch: Some(branch.into()), ..input.clone() }).unwrap().gaps;
