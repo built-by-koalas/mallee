@@ -193,7 +193,7 @@ impl InboxPreview {
         win.working = d.working;
         let mut preview = Self { said: d.said, doing: d.doing, sign_in: d.sign_in, thread: mux::in_conversation(&win.pane, &win.agent), ..Default::default() };
         if let Some(a) = asks::on_pane(&win.pane, &win.agent, &screen) {
-            if a.tabs.is_empty() && a.ticked.is_empty() {
+            if a.tabs.is_empty() && a.ticked.is_empty() && !asks::unread(&win.agent, &a) {
                 if (1..=a.options.len()).any(|n| asks::quick_choice(&a, &win.agent, n as u64)) {
                     preview.prompt = a.prompt.as_ref().map(|p| asks::exact_id(p, &a));
                     preview.write_in = asks::own_key(&a, &win.agent).and_then(|k| k.parse().ok());
