@@ -359,6 +359,15 @@ impl Catalog {
         );
     }
 
+    /// One whole reading, as `read` publishes them.
+    #[cfg(test)]
+    pub fn once(cwd: &Path) -> Self {
+        let (roots, sources) = Sources::read(cwd);
+        let now = Zoned::now();
+        let heads = sources.heads(readers::list_all(&roots), now.timestamp().as_second());
+        Self::group(&sources, heads, &now)
+    }
+
     fn group(sources: &Sources, heads: Vec<ConversationHead>, now: &Zoned) -> Self {
         let Sources {
             roots,

@@ -506,13 +506,14 @@ impl ThreadView {
             let words = gpui::SharedString::from(text);
             self.compose.pending.push(words.clone());
             sent = Some(words);
-            if pane.is_none() {
+            if pane.is_none() || self.compose.state == State::Failed && delivery::resumable(&head, pane.as_deref()) {
                 self.notice(format!("Taking it up with {}…", head.agent), cx);
             }
         }
         self.compose.sending = true;
         self.update_tail(true, cx);
         let mut session = self.compose.session.take();
+        let was = pane.clone();
         let task = cx.background_spawn(async move {
             let result = delivery::deliver(&head, &mut pane, &mut session, action);
             (pane, session, result)
@@ -529,8 +530,11 @@ impl ThreadView {
                 if let Some(s) = c.session.as_mut() {
                     s.observe_turn(c.state);
                 }
-                if c.pane.is_none() {
-                    c.pane = pane;
+                // Taken up again in a new pane, unless the thread got another meanwhile.
+                let same = |a: &Option<Arc<Pane>>, b: &Option<Arc<Pane>>| a.as_ref().map(|p| &p.id) == b.as_ref().map(|p| &p.id);
+                if !same(&pane, &was) && (c.pane.is_none() || same(&c.pane, &was)) {
+                    // Its own state is seen at the next look.
+                    (c.pane, c.state) = (pane, State::Idle);
                 }
                 match result {
                     Ok(typed) => {
@@ -826,5 +830,7 @@ impl Attaching for ThreadView {
     }
 }
 
+#[cfg(test)]
+mod life;
 #[cfg(test)]
 mod tests;

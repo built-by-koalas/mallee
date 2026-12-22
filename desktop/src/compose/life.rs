@@ -1,0 +1,181 @@
+//! A thread's whole life with a real agent process: it dies, is taken up again, is stopped; the person's words with it.
+//! Each test runs again in a process of its own, with a private home and tmux (tests/life.py).
+use super::*;
+use crate::{Catalog, Shell, ThreadKey};
+use gpui::{Entity, TestAppContext, VisualTestContext, size};
+use mallee::mux;
+use std::{env, fs, path::PathBuf, process::Command};
+
+fn fixture() -> Option<PathBuf> {
+    if let Some(repo) = env::var_os("MALLEE_DESKTOP_FIXTURE") {
+        return Some(repo.into());
+    }
+    let result = Command::new("python3")
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/life.py"))
+        .arg(env::current_exe().unwrap())
+        .arg(std::thread::current().name().unwrap())
+        .status()
+        .unwrap();
+    assert!(result.success());
+    None
+}
+
+/// The window, reading the sidebar when told to as it does by itself every few seconds.
+struct Life<'a> {
+    repo: PathBuf,
+    view: Entity<Shell>,
+    cx: &'a mut VisualTestContext,
+}
+
+impl<'a> Life<'a> {
+    fn new(repo: PathBuf, app: &'a mut TestAppContext) -> Self {
+        app.set_global(Theme::dark());
+        app.update(|cx| cx.bind_keys(crate::bindings(cfg!(target_os = "macos"))));
+        let agents = vec![mallee::agents::AgentInfo { name: "claude".into(), installed: true, ..Default::default() }];
+        let data = Some(Catalog::once(&repo));
+        let (view, cx) = app.add_window_view(|_, _| Shell {
+            data,
+            agents: Some(Arc::new(agents)),
+            agents_read: Some(Task::ready(())),
+            ..Default::default()
+        });
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_resize(size(px(1200.), px(900.)));
+        Self { repo, view, cx }
+    }
+
+    fn tick(&mut self) {
+        self.cx.executor().advance_clock(Duration::from_millis(500));
+        self.cx.run_until_parked();
+    }
+
+    fn until(&mut self, what: &str, done: impl Fn(&mut Self) -> bool) {
+        for _ in 0..500 {
+            self.tick();
+            if done(self) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("waited for {what}: {}", self.says());
+    }
+
+    /// The sidebar read again.
+    fn read(&mut self) {
+        let mut data = Catalog::once(&self.repo);
+        self.view.update(self.cx, |s, cx| {
+            s.with_opened(&mut data);
+            s.data = Some(data);
+            if !s.follow_new_thread(cx) {
+                s.open_selected(cx);
+            }
+        });
+        self.tick();
+    }
+
+    /// Each thread listed: its title and state.
+    fn rows(&mut self) -> Vec<(String, State)> {
+        self.view.read_with(self.cx, |s, _| {
+            let threads = &s.data.as_ref().unwrap().projects[0].threads;
+            threads.iter().map(|t| (t.title().to_owned(), t.state)).collect()
+        })
+    }
+
+    fn select(&mut self, title: &str) {
+        self.view.update(self.cx, |s, cx| {
+            let threads = &s.data.as_ref().unwrap().projects[0].threads;
+            let key: ThreadKey = threads.iter().find(|t| t.title() == title).unwrap().key();
+            s.select(key, cx);
+        });
+        self.tick();
+    }
+
+    fn compose<T>(&mut self, read: impl FnOnce(&Compose) -> T) -> T {
+        self.view.read_with(self.cx, |s, cx| read(&s.document.as_ref().expect("a thread").read(cx).compose))
+    }
+
+    fn says(&mut self) -> String {
+        self.view.read_with(self.cx, |s, cx| {
+            let Some(doc) = &s.document else { return "no thread open".into() };
+            let c = &doc.read(cx).compose;
+            format!(
+                "state {:?}, pane {:?}, draft {:?}, pending {:?}, queue {:?}, replaced {}, notice {:?}",
+                c.state,
+                c.pane.as_ref().map(|p| &p.id),
+                c.draft.buf.text,
+                c.pending,
+                c.queue,
+                c.replaced,
+                c.notice.as_ref().map(|n| &n.0)
+            )
+        })
+    }
+
+    fn keys(&mut self, words: &str, key: &'static str) {
+        self.cx.simulate_input(words);
+        self.cx.simulate_keystrokes(key);
+        self.cx.run_until_parked();
+    }
+
+    /// What the agents began a turn with, in order.
+    fn told(&self) -> Vec<String> {
+        let told = fs::read_to_string(self.repo.parent().unwrap().join("home/told")).unwrap_or_default();
+        told.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+    }
+
+    /// A new thread with these first words, open once its agent answered.
+    fn start(&mut self, words: &str) -> String {
+        self.view.update(self.cx, |s, cx| s.open_new_thread(false, "", cx));
+        self.cx.run_until_parked();
+        self.view.update(self.cx, |s, cx| {
+            s.new_thread.as_ref().unwrap().update(cx, |v, _| (v.agent, v.model) = ("claude".into(), String::new()))
+        });
+        self.keys(words, "enter");
+        let first = words.to_owned();
+        self.until("its thread", |l| {
+            l.read();
+            l.rows().iter().any(|r| *r == (first.clone(), State::Done)) && l.view.read_with(l.cx, |s, _| s.document.is_some())
+        });
+        self.compose(|c| c.pane.as_ref().unwrap().id.clone())
+    }
+
+    /// Sent, and the agent at work on it.
+    fn works_on(&mut self, words: &str) {
+        self.keys(words, "enter");
+        self.until("the turn", |l| l.compose(|c| c.working() && c.pending.is_empty()));
+    }
+
+    /// Its process goes, as in a crash: tmux keeps the pane.
+    fn dies(&mut self, pane: &str) {
+        let pid = mux::pid(pane).unwrap().to_string();
+        assert!(Command::new("kill").args(["-9", &pid]).status().unwrap().success());
+        self.until("its end", |_| !mux::alive(pane));
+        assert!(mux::all_panes().iter().any(|p| p.id == pane && p.alive == Some(false)));
+    }
+}
+
+// 1. The page kept the dead pane while something was unsent, and refused every message for good.
+#[test]
+fn words_go_to_the_living_agent_of_a_thread_whose_first_one_died() {
+    let Some(repo) = fixture() else { return };
+    let mut app = TestAppContext::single();
+    let mut l = Life::new(repo, &mut app);
+    let first = l.start("Export notes");
+    l.works_on("a long job");
+    l.keys("not sent yet", "left");
+    l.dies(&first);
+    l.tick();
+    // The sidebar reads nobody in it: as while two panes had its conversation.
+    l.view.update(l.cx, |s, cx| {
+        s.data.as_mut().unwrap().projects[0].threads[0].pane = None;
+        s.open_selected(cx);
+    });
+    l.cx.simulate_keystrokes("enter");
+    l.until("the words", |l| l.told().len() == 3);
+    assert_eq!(l.told(), ["Export notes", "a long job", "not sent yet"]);
+    l.until("rest", |l| l.compose(|c| c.state == State::Done && c.pending.is_empty()));
+    assert_ne!(l.compose(|c| c.pane.as_ref().unwrap().id.clone()), first);
+    // And the next, to the same one.
+    l.works_on("another long job");
+    assert_eq!(mux::all_panes().iter().filter(|p| p.alive == Some(true)).count(), 1);
+}
