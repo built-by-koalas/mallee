@@ -258,9 +258,24 @@ pub fn mark(a: &Asks) -> String { format!("{} {}", own_mark(), words(a)) }
 
 pub(crate) fn moves_on(pane: &str, a: &Asks) { crate::mux::tag(pane, "moved_on", &mark(a)); }
 
+/// This mallee is the window in the terminal: what is answered in it was answered there.
+pub static IN_TERMINAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// As `moves_on`, for an answer to the question of this id: with it, and whether it was given in the terminal.
+pub(crate) fn answers(pane: &str, a: &Asks, id: &str) {
+    let from = if IN_TERMINAL.load(std::sync::atomic::Ordering::Relaxed) { "terminal" } else { "elsewhere" };
+    crate::mux::tag(pane, "moved_on", &format!("{} {from} {id}", mark(a)));
+}
+
+/// The question that a mark's key answered, by its request, and where. None: that key was no answer.
+pub(crate) fn answered_from(mark: &str) -> Option<Value> {
+    let [_, _, from, id] = mark.splitn(4, ' ').collect::<Vec<_>>()[..] else { return None };
+    Some(json!({"request": id, "where": from}))
+}
+
 pub fn by_another(mark: &str) -> bool { mark.split_once('.').is_some_and(|(who, _)| who != me()) }
 
-pub fn marks(mark: &str, a: &Asks) -> bool { mark.split_once(' ').is_some_and(|(_, of)| of == words(a)) }
+pub fn marks(mark: &str, a: &Asks) -> bool { mark.split(' ').nth(1).is_some_and(|of| of == words(a)) }
 
 fn digest(s: String) -> String {
     use sha2::{Digest, Sha256};
@@ -374,7 +389,7 @@ impl<'a> Prompt<'a> {
 
     /// From here on nobody else answers it. Kept before the key goes, were this ended in between.
     fn goes(&self) {
-        moves_on(self.pane, &self.asks);
+        match &self.asks.prompt { Some(id) => answers(self.pane, &self.asks, id), None => moves_on(self.pane, &self.asks) }
         if !self.answers.replace(true) { crate::mux::tag(self.pane, "tried", &format!("{} {}", answered_at(self.pane, &self.agent, &self.asks), own_mark())); }
     }
 
@@ -692,6 +707,7 @@ fn reply_under(pane: &str, agent: &str, expected: &Asks, reply: &Reply, request:
                 // seen to be marked by the number, that was read and answered nothing: its Enter may still go
                 if picks && !marked && all_read(pane) && current().is_ok_and(|q| q.selected == n) {
                     crate::mux::untag(pane, "tried");
+                    moves_on(pane, &a);
                     prompt.answers.set(false);
                     return Err("It may only be marked now. Look, then choose it again.".into());
                 }
@@ -884,6 +900,9 @@ fn one_answer_until_the_agent_took_it(dir: &std::path::Path, asked: &str, marked
     // two at the same moment
     let both = std::thread::scope(|t| [t.spawn(|| agent.answer(&first, 1)), t.spawn(|| agent.answer(&first, 1))].map(|t| t.join().unwrap()));
     assert_eq!(both.iter().filter(|said| **said == late).count(), 1, "{both:?}");
+    // whoever sees it gone can say where it was answered
+    let said = |a: &Asks, from: &str| assert_eq!(answered_from(&crate::mux::tagged(&agent.pane, "moved_on")), Some(json!({"request": a.prompt, "where": from})));
+    said(&first, "elsewhere");
     // a no would be its next question's as well, and so would an answer under another name while the first lies unread
     assert_eq!(agent.answer(&first, 2), late);
     agent.hook("two");
@@ -914,7 +933,11 @@ fn one_answer_until_the_agent_took_it(dir: &std::path::Path, asked: &str, marked
     agent.typed("11");
     agent.put("mode", "asked");
     agent.hook("three");
-    let _ = agent.answer(&agent.asks(), 1);
+    let third = agent.asks();
+    IN_TERMINAL.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = agent.answer(&third, 1);
+    IN_TERMINAL.store(false, std::sync::atomic::Ordering::Relaxed);
+    said(&third, "terminal");
     agent.typed("111");
     // with no hook the same words are held, until a reader has seen them gone a while
     crate::mux::tag(&agent.pane, "state", "busy");
@@ -973,7 +996,7 @@ fn the_look_after_an_answer_keeps_nobody_waiting(dir: &std::path::Path, asked: &
     assert_eq!(on(), answered);
     press("Right");
     let right = on();
-    assert!(right != answered && marks(&right, &a));
+    assert!(right != answered && marks(&right, &a) && answered_from(&right).is_none());
     // one in the same words, answered while the first is still looked for: only its own look takes its mark off, and none
     // while someone has the lock
     agent.put("mode", "gone");

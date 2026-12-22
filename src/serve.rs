@@ -714,7 +714,10 @@ pub(crate) fn state(s: &Session) -> Value {
         if let Some(t) = &target { value["conv"] = json!(t.conv); }
         value["target"] = json!(target);
     }
-    if let Some(open) = &s.opened { open.tell(s, &mut value); }
+    if let Some(open) = &s.opened {
+        open.tell(s, &mut value);
+        if value["asks"].is_null() && let Some(answered) = crate::asks::answered_from(&s.state.moved_on) { value["answered"] = answered; }
+    }
     value
 }
 

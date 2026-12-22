@@ -7991,6 +7991,7 @@ fn run() -> Result<(), String> {
     let root = PathBuf::from(root);
     // links in the thread: the repository's files and its reviews
     let _ = view::LINK_ROOT.set((root.clone(), common.join("mallee-review/reviews")));
+    asks::IN_TERMINAL.store(true, std::sync::atomic::Ordering::Relaxed);
     trace("app built");
     let layout = tui::load();
     let layout_error = layout.as_ref().err().cloned();
