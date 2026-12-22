@@ -18,6 +18,16 @@ mallee layout show                          # the current settings and the file'
 mallee layout undo
 ```
 
+### What a tab shows
+
+The **Window** page also sets what each tab in the top row shows: its state sign, agent, number, project and machine, how long its title may be, and whether **+ New tab** is there. From a shell:
+
+```sh
+mallee layout set tabs-number true tabs-project true tabs-width 20
+mallee layout set tabs-machine always       # another (the default: only other machines), always or off
+mallee layout set tabs-new-button false     # Ctrl+Q then C still works
+```
+
 ### An example `tui.toml`
 
 ```toml
