@@ -44,6 +44,8 @@ async function keys(): Promise<string[]> {
       .catch(() => undefined);
     if (told && "key" in told) {
       given = told.key;
+      // (at once: the code is used up and out of the address, so a reload before mallee says hello would have neither)
+      local.set(KEY, given);
       if (told.thread !== undefined) history.replaceState(undefined, "", href({ at: "thread", thread: told.thread }));
     }
   }

@@ -185,7 +185,7 @@ test("a start pressed again after nobody knew is the same start; another one is 
   const start = { machine: "macbook", project: "p1", agent: "claude", model: "", effort: "", text: "Begin" };
   const { ask } = mallee;
   let told: object = { error: "lost", code: "maybe" };
-  const desk2 = new Desk(async (method, params, key) => (await ask(method, params, key), read(JSON.stringify(method === "start" ? told : { result: true }))), () => {}, memory());
+  const desk2 = new Desk(async (method, params, key) => (await ask(method, params, key), read(JSON.stringify(method === "start" ? told : { result: method === "kept" ? { draft: "", queue: [], sent: [] } : true }))), () => {}, memory());
   assert.equal(await desk2.starts(start), undefined);
   assert.equal(desk2.begin.at, "maybe");
   told = { result: { thread: "t1" } };
@@ -609,4 +609,173 @@ test("closed while a waiting one goes, or an unsure one is sent again, or one is
   desk.closes();
   await pass();
   assert.deepEqual(await places(), ["three", [], [], "three"], "taken back all the same");
+});
+
+/** A window that can be closed and opened again on what it remembers, and whose line does as it is told to: `never`: the
+ *  call doesn't arrive. `lost`: it does, and its answer doesn't. */
+async function windows(t: TestContext) {
+  const { mallee, pass } = await setup(t);
+  const kept = memory();
+  const line: Record<string, "never" | "lost" | "stream" | "unsaved" | "hangs" | undefined> = {};
+  let here: object;
+  const window = (): Desk => {
+    const me = (here = {}); // (the one before is closed: it does nothing more)
+    return new Desk(async (method, params, key) => {
+      const how = line[method];
+      if (how === "hangs" || here !== me) return new Promise(() => {});
+      if (how !== undefined && how !== "lost") return read(JSON.stringify({ error: "It broke.", code: how === "never" ? "maybe" : how }));
+      const told = await mallee.ask(method, params, key);
+      return how === "lost" ? read(JSON.stringify({ error: "It broke.", code: "maybe" })) : told;
+    }, () => {}, { read: kept.read, write: (text) => void (here === me && kept.write(text)) });
+  };
+  const anew = async (thread = "a"): Promise<Desk> => {
+    for (const method of Object.keys(line)) line[method] = undefined;
+    const desk = window();
+    await desk.load(thread);
+    await pass(6000);
+    return desk;
+  };
+  return { mallee, pass, line, window, anew, kept };
+}
+
+for (const thread of ["a", "new"]) for (const how of ["hangs", "unsaved", "stream"] as const) test(`typed in ${thread} before it is known what is kept (${how}): a reload has it, with what was there`, async (t) => {
+  const { mallee, pass, line, window, anew } = await windows(t);
+  mallee.draft = "Old draft";
+  line["kept"] = how;
+  const desk = window();
+  void desk.load(thread);
+  desk.type(thread, "Typed while loading");
+  await pass(1000);
+  desk.closes();
+  // And once more, on top of what the first one noted.
+  const second = window();
+  void second.load(thread);
+  second.type(thread, "And this");
+  second.closes();
+  assert.equal(mallee.draft, "Old draft");
+  assert.equal((await anew(thread)).box(thread).text, "Old draft\n\nTyped while loading\n\nAnd this");
+  assert.equal(mallee.draft, "Old draft\n\nTyped while loading\n\nAnd this");
+});
+
+test("a reload that finds what was typed over a draft keeps the newer one: a paragraph taken out stays out", async (t) => {
+  const { mallee, window, anew } = await windows(t);
+  mallee.draft = "One\n\nTwo";
+  const desk = window();
+  await desk.load("a");
+  desk.type("a", "One");
+  assert.equal((await anew()).box("a").text, "One");
+});
+
+for (const how of ["lost", "never", "stream"] as const) test(`taken back while the line breaks (${how}): the words are in one place, and what is typed on is kept`, async (t) => {
+  const { mallee, pass, line, window, anew } = await windows(t);
+  mallee.draft = "Own words";
+  mallee.queue = [{ id: "q1", text: "Waiting words" }];
+  const desk = window();
+  await desk.load("a");
+  line["draft"] = how;
+  void desk.takeBack("a", "q1");
+  await pass(100);
+  const places = (d: Desk): string => [d.box("a").text, ...d.box("a").queue.map((w) => w.text)].join("\n\n");
+  assert.equal(places(desk), "Own words\n\nWaiting words");
+  desk.type("a", `${desk.box("a").text}\n\nTyped on`);
+  assert.deepEqual(places(await anew()).split("\n\n").sort(), ["Own words", "Typed on", "Waiting words"]);
+  assert.deepEqual([mallee.draft, ...mallee.queue.map((w) => w.text)].join("\n\n").split("\n\n").sort(), ["Own words", "Typed on", "Waiting words"]);
+});
+
+for (const method of ["say", "queue"] as const) test(`${method} while what is kept can't be read leaves the older draft alone`, async (t) => {
+  const { mallee, pass, line, window, anew } = await windows(t);
+  mallee.draft = "Old draft";
+  line["kept"] = "unsaved";
+  const desk = window();
+  await desk.load("a");
+  desk.type("a", "New words");
+  if (method === "say") desk.send(open({ target }));
+  else void desk.wait(open({ target, busy: true }));
+  await pass(100);
+  assert.deepEqual([mallee.of(method).length, "draft" in (mallee.of(method)[0] ?? {}), mallee.draft], [1, false, "Old draft"]);
+  assert.equal((await anew()).box("a").text, "Old draft");
+});
+
+test("a name given while what is kept is read: what was begun under the old one goes on under the new one", async (t) => {
+  const { mallee, pass } = await setup(t);
+  const kept = later();
+  mallee.told["kept"] = kept.answer;
+  const desk = new Desk(mallee.ask, () => {}, memory());
+  void desk.load("a");
+  desk.type("a", "Send this");
+  desk.send(open({ target }));
+  desk.type("a", "Typed after");
+  desk.rename("a", "b");
+  await pass();
+  delete mallee.told["kept"];
+  kept.give({ result: { draft: "", queue: [], sent: [] } });
+  await pass(1000);
+  const said = mallee.of("say");
+  assert.deepEqual([said.length, said[0]?.["thread"], said[0]?.["draft"], desk.box("b").text], [1, "b", "Typed after", "Typed after"]);
+  assert.equal(desk.box("a").text, "Typed after", "the old name is the same box");
+});
+
+test("one that waits goes by itself, once, though its agent comes to rest while the draft is still being saved", async (t) => {
+  const { desk, mallee, pass } = await setup(t);
+  await desk.load("a");
+  desk.look(open({ target, busy: true }));
+  desk.type("a", "half");
+  const saving = later();
+  mallee.told["draft"] = saving.answer;
+  await pass(600);
+  desk.type("a", "Count them");
+  void desk.wait(open({ target, busy: true }));
+  await pass();
+  desk.look(open({ target }));
+  await pass();
+  assert.equal(mallee.of("say").length, 0, "mallee doesn't know of it yet");
+  delete mallee.told["draft"];
+  saving.give({ result: true });
+  await pass(100);
+  assert.deepEqual([mallee.of("say").length, desk.box("a").queue.length, desk.box("a").error], [1, 0, undefined]);
+});
+
+test("the same words sent twice are two: one turn is of the first only, however often it is looked at", async (t) => {
+  const { desk, mallee, pass } = await setup(t);
+  await desk.load("a");
+  mallee.said = { result: { through: 0 } };
+  for (let i = 0; i < 2; i++) {
+    desk.type("a", "go on");
+    desk.send(open({ target }));
+    await pass(50);
+  }
+  for (let i = 0; i < 3; i++) desk.look(open({ target }, [[1, "go on"]]));
+  assert.equal(desk.box("a").sent.length, 1);
+  desk.look(open({ target }, [[1, "go on"], [2, "go on"]]));
+  assert.equal(desk.box("a").sent.length, 0);
+});
+
+test("typed on while not connected, what is noted doesn't grow with each pause", async (t) => {
+  const { pass, line, window, kept } = await windows(t);
+  const desk = window();
+  await desk.load("a");
+  line["draft"] = "stream";
+  for (let i = 1; i <= 10; i++) {
+    desk.type("a", "x".repeat(100 * i));
+    await pass(600);
+  }
+  assert.ok((kept.read() ?? "").length < 1500, kept.read());
+});
+
+test("one is lost on the way, and the next goes before that is known: the first one's words stay in mallee's draft", async (t) => {
+  const { mallee, pass, line, window } = await windows(t);
+  const desk = window();
+  await desk.load("a");
+  desk.type("a", "First");
+  await pass(600);
+  assert.equal(mallee.draft, "First");
+  line["say"] = "never";
+  line["kept"] = "unsaved";
+  desk.send(open({ target }));
+  await pass();
+  line["say"] = undefined;
+  desk.type("a", "Second");
+  desk.send(open({ target }));
+  await pass(100);
+  assert.deepEqual([mallee.of("say").map((s) => s["text"]), mallee.draft], [["Second"], "First"]);
 });

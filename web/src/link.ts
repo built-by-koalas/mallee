@@ -159,6 +159,8 @@ export function connect(keys: string[], tab: (anew: boolean) => string, good: (k
         try {
           return await post();
         } catch {
+          // (it can have been saved)
+          if (method === "draft") return { error: "The connection was lost on the way.", code: "maybe" };
           if (once === undefined) return { error: "The connection was lost.", code: "stream" };
           // Asked again later, it would stop whatever runs by then.
           if (method === "interrupt") return { error: "The connection was lost on the way.", code: "maybe" };
