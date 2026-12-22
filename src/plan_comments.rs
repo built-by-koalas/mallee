@@ -11,11 +11,11 @@ use ratatui::layout::Rect;
 use super::{App, Hit};
 
 /// Runs the test in a process of its own, with a home of its own: sending keeps drafts on disk.
-fn alone(name: &str, test: impl FnOnce()) {
+pub(super) fn alone(name: &str, test: impl FnOnce()) {
     if std::env::var_os("MALLEE_PLAN_COMMENTS").is_some() { return test(); }
     let home = tempfile::tempdir().unwrap();
     let mut run = std::process::Command::new(std::env::current_exe().unwrap());
-    run.args(["--exact", &format!("plan_comments::{name}"), "--nocapture"]).current_dir(home.path()).env("MALLEE_PLAN_COMMENTS", "1");
+    run.args(["--exact", &format!("{}::{name}", std::thread::current().name().unwrap().rsplit_once("::").unwrap().0), "--nocapture"]).current_dir(home.path()).env("MALLEE_PLAN_COMMENTS", "1");
     for var in ["HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "TMUX_TMPDIR"] { run.env(var, home.path()); }
     for var in ["TMUX", "TMUX_PANE", "MALLEE_MUX_TMUX_SOCKET"] { run.env_remove(var); }
     let out = run.output().unwrap();
@@ -54,7 +54,7 @@ fn approval() -> Asks {
 
 fn asks(app: &mut App) { app.session.state.asks = Some(approval()); }
 
-fn hear(app: &mut App, tx: &mpsc::Sender<Msg>, msg: Msg) {
+pub(super) fn hear(app: &mut App, tx: &mpsc::Sender<Msg>, msg: Msg) {
     tx.send(msg).unwrap();
     app.drain();
 }
