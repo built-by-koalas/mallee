@@ -318,6 +318,11 @@ export type Code =
   | "busy"
   /** its own screen is open in the terminal, and has to be closed there first. Nothing was sent. A waiting message is held */
   | "own_screen"
+  /** words stand in the agent's own box in the terminal: to be sent or cleared there first. Nothing was sent. A waiting
+   *  message is held */
+  | "draft"
+  /** a Stop: another turn began just now, from elsewhere. Nothing was stopped; pressed again it stops that one */
+  | "another_turn"
   | "unsupported"
   /** nobody knows whether it was done: never tried again by itself, the person looks first */
   | "maybe"

@@ -321,7 +321,7 @@ fn maybe() -> Value { refused("The connection was lost on the way. Look whether 
 
 /// Whether it is known that nothing was done: then the same can be tried again.
 fn nothing_was_sent(told: &Value) -> bool {
-    matches!(told["code"].as_str(), Some("gone" | "changed" | "occupied" | "busy" | "own_screen" | "unsupported" | "stream"))
+    matches!(told["code"].as_str(), Some("gone" | "changed" | "occupied" | "busy" | "draft" | "own_screen" | "another_turn" | "unsupported" | "stream"))
 }
 
 impl Server {
@@ -491,6 +491,8 @@ impl Server {
                     Ok(text) => json!(text),
                     Err(e) => return refused(&e, "changed"),
                 };
+                // it goes by itself: not after a Stop, nor into a turn that began since
+                params["waited"] = json!(true);
                 let told = stream.ask(method, params, None, true);
                 // (not written down, it stays held: never twice)
                 let _ = self.words.settle(thread, id, &told);
