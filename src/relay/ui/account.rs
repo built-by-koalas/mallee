@@ -80,11 +80,11 @@ fn plain<T>(result: Result<T, SyncError>) -> Result<T, String> {
     })
 }
 
-fn credentials(name: &str, password: &str) -> Result<String, String> {
+fn credentials(name: &str, password: &str) -> Result<Zeroizing<String>, String> {
     if !valid_name(name) {
         return Err("account names start with a lowercase letter, then letters, digits, - or _ (32 maximum)".into());
     }
-    auth::normalized_password(password).ok_or_else(|| PASSWORD_RULE.into())
+    auth::normalized_password(password).map(Zeroizing::new).ok_or_else(|| PASSWORD_RULE.into())
 }
 
 /// Create an account. It does not sign in.
@@ -95,7 +95,7 @@ pub fn sign_up(root: &Path, name: &str, password: &Zeroizing<String>, remote: Op
 #[doc(hidden)]
 pub fn sign_up_over(name: &str, password: &Zeroizing<String>, route: &Route) -> Result<(), String> {
     let password = credentials(name, password)?;
-    plain(Relay::default().exchange(route, |input, out| Ok(client::register(name, || Ok(password), input, out)?)))
+    plain(Relay::default().exchange(route, |input, out| Ok(client::register(name, || Ok(password.to_string()), input, out)?)))
 }
 
 /// Sign in and keep the session in the OS keychain. The device's keys are made here if it has none.
@@ -105,10 +105,10 @@ pub fn sign_in(root: &Path, name: &str, password: &Zeroizing<String>, remote: Op
 
 #[doc(hidden)]
 pub fn sign_in_over(root: &Path, name: &str, password: &Zeroizing<String>, route: &Route) -> Result<Session, String> {
-    let password = credentials(name, password)?;
     keychain::available(root)?;
+    let password = credentials(name, password)?;
     let mut session =
-        plain(Relay::default().exchange(route, |i, o| Ok(client::log_in(root, name, || Ok(password), i, o)?)))?;
+        plain(Relay::default().exchange(route, |i, o| Ok(client::log_in(root, name, || Ok(password.to_string()), i, o)?)))?;
     session.wrap = keychain::wrapping(root, &session, true)?;
     Ok(session)
 }
