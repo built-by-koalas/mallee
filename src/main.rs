@@ -12,6 +12,7 @@ pub use mallee::session::*;
 use mallee::plan::{Reply, Said};
 use mallee::transcript::dropped_image;
 mod drafts;
+mod factory_cli;
 mod grid;
 mod hosted;
 mod keys;
@@ -5613,7 +5614,7 @@ fn args() -> Result<Args, String> {
                      mallee keys [show | check]  ·  terminal bindings and named actions in keys.toml\n\
 mallee [agent] [--here] [--model <m>] [--effort <e>] [--say <words>]  ·  mallee dash [agent]  ·  mallee hooks [status] [--json]  ·  mallee hooks on|off [--dry-run]\n\
                      mallee run <name> [--wait | --ready <text>] -- <command…>  ·  mallee jobs [--all] [--json] [stop|clear|history <name>]  ·  mallee logs <name> [--lines N]  ·  mallee wait <name> [--timeout s]\n\
-                     mallee sub <start|wait|ask|answer|read|list|rename|stop> …  ·  mallee thread <list|search|show|resume|why|fork> …  ·  mallee mcp  ·  mallee memory <list|add|rm|suggest> …  ·  mallee popup [list | new <name> | open <name>]  ·  mallee notes [list|read|write|patch|search|history|revert|comment] …  ·  mallee design [list|path|shot|comments|reply] …  ·  mallee agents [--json]  ·  mallee go <worktree>@<machine>  ·  mallee stop\n\
+                     mallee sub <start|wait|ask|answer|read|list|rename|stop> …  ·  mallee thread <list|search|show|resume|why|fork> …  ·  mallee mcp  ·  mallee memory <list|add|rm|suggest> …  ·  mallee factory <list|preview|start|show|answer|stop> …  ·  mallee popup [list | new <name> | open <name>]  ·  mallee notes [list|read|write|patch|search|history|revert|comment] …  ·  mallee design [list|path|shot|comments|reply] …  ·  mallee agents [--json]  ·  mallee go <worktree>@<machine>  ·  mallee stop\n\
                      mallee context [connect [machine] | list [words…] | show machine key | open machine key | pull machine key --with-files | refresh | disconnect [machine]]\n\
                      mallee machine [list | add <name> <ssh-target> | check <name> | map <name> <folder> | unmap <name>]\n\
                      mallee worktree rename [<worktree>] <display-name|--clear>  ·  mallee worktree new <branch> [--from <base>]  ·  mallee worktree prefix [<prefix> | --clear]  ·  mallee worktrees [--json] [<dir>]  ·  mallee connect [<dir> | --koala [--new | --sessions]]  ·  mallee stack [show|new <name>|go <branch>|restack] [--json]  ·  mallee projects [--json]  ·  mallee env <show|up|down|rm|shell|host …> [-C <worktree>]\n\
@@ -5970,6 +5971,9 @@ fn run() -> Result<(), String> {
         }
     if all.first().is_some_and(|a| a == "sub") {
         return sub::run(&all[1..]);
+    }
+    if all.first().is_some_and(|a| a == "factory") {
+        return factory_cli::run(&all);
     }
     if all.first().is_some_and(|a| a == "memory") {
         return memory::run(&all[1..]);

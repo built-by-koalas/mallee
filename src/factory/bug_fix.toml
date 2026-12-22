@@ -1,0 +1,73 @@
+schema = 1
+machine = "local"
+active_minutes = 30
+automatic_returns = 2
+
+# A role with no agent uses the one chosen at Start. To pin one:
+# builder = { agent = "claude", model = "opus", effort = "high", mode = "edits" }
+[roles]
+investigator = { mode = "ask" }
+planner = { mode = "ask" }
+builder = { mode = "edits" }
+tester = { mode = "ask" }
+reviewer = { mode = "ask" }
+
+# Each argv runs at the checkout's root, e.g. ["./check", "all"].
+# regression runs the new test alone: it must fail on the base and pass on the fix.
+[checks]
+regression = { argv = [], timeout_s = 60 }
+suite = { argv = [], timeout_s = 600 }
+
+[workflows.bug_fix]
+start = { if_provided = "repro", then = "reproduce", otherwise = "gather" }
+
+[[workflows.bug_fix.steps]]
+id = "gather"
+owner = "investigator"
+done = "Record steps, expected result and actual result."
+optional = true
+
+[[workflows.bug_fix.steps]]
+id = "reproduce"
+owner = "investigator"
+done = "Demonstrate the reported failure on the base revision."
+
+[[workflows.bug_fix.steps]]
+id = "plan"
+owner = "planner"
+done = "Write scope, excluded cases and expected proof in a note."
+gate = { kind = "person", who = "starter" }
+on_fail = "reproduce"
+
+[[workflows.bug_fix.steps]]
+id = "fix"
+owner = "builder"
+done = "Supply the test-only commit and the candidate."
+
+[[workflows.bug_fix.steps]]
+id = "test"
+owner = "tester"
+done = "Prove the regression and run the suite."
+gate = { kind = "tests", regression = "regression", checks = ["suite"] }
+on_fail = "fix"
+
+[[workflows.bug_fix.steps]]
+id = "review"
+owner = "reviewer"
+done = "Compare the diff to the plan and record findings."
+gate = { kind = "review" }
+on_fail = "fix"
+
+[[workflows.bug_fix.steps]]
+id = "try"
+owner = "tester"
+done = "Attach evidence for each acceptance criterion."
+gate = { kind = "judgment", question = "Does the evidence meet the approved plan?" }
+on_fail = "fix"
+
+[[workflows.bug_fix.steps]]
+id = "accept"
+owner = "starter"
+done = "Confirm fixes and decide on the exact change."
+gate = { kind = "person", who = "starter" }
+on_fail = "fix"
