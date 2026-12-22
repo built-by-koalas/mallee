@@ -331,6 +331,12 @@ impl Repo {
     pub fn resolve(&self, query: &str) -> Result<Worktree, String> {
         let all = self.worktrees()?;
         let path = if query.contains('/') || query == "." { toplevel(Path::new(query)).ok() } else { None };
+        // One whose own .git is gone lies in another as git sees it: never that one in its place, it may be to be removed.
+        if let Some(outer) = &path
+            && let Some(w) = all.iter().find(|w| w.path != *outer && w.path == resolved(Path::new(query)))
+        {
+            return Err(format!("{} has lost its .git: what is there belongs to {} now", w.path.display(), outer.display()));
+        }
         let found = path
             .and_then(|p| all.iter().find(|w| w.path == p))
             .or_else(|| all.iter().find(|w| w.adopted && w.name.eq_ignore_ascii_case(query)))
@@ -579,6 +585,26 @@ mod tests {
         assert_eq!((branch.as_str(), made.map(|r| r.name)), ("menu-icons", Some("manly".to_string())));
         assert_eq!(repo.resolve("menu-icons").unwrap().base, "menu");
         assert_eq!(repo.resolve("menu").unwrap().base, "main");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn a_worktree_that_lost_its_git_is_never_taken_for_the_one_around_it() {
+        let (dir, home) = temp_repo("inner");
+        let repo = Repo::at(&dir, home).unwrap();
+        let outer = repo.create("outer", None, None).unwrap().path;
+        let inner = outer.join("inner");
+        let path = inner.display().to_string();
+        git(&dir, &["worktree", "add", "-q", "-b", "inner", &path]).unwrap();
+        assert_eq!(repo.resolve(&path).unwrap().path, inner);
+        std::fs::remove_file(inner.join(".git")).unwrap();
+        // git still lists it, and there is nothing uncommitted around it to stop a removal
+        assert!(repo.worktrees().unwrap().iter().any(|w| w.path == inner) && !dirty(&outer).unwrap());
+        assert!(repo.resolve(&path).unwrap_err().contains("lost its .git"));
+        assert!(repo.remove(&path, true).is_err() && outer.exists());
+        // a folder of the outer one still finds that one
+        std::fs::create_dir(outer.join("src")).unwrap();
+        assert_eq!(repo.resolve(&outer.join("src").display().to_string()).unwrap().path, outer);
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
