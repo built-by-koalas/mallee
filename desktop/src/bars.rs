@@ -426,7 +426,8 @@ impl Shell {
             tabs.resize(window.viewport_size().width, self.hidden);
         }
         let page = self.page.as_ref().map(|p| p.title(cx));
-        let first = self.new_thread.is_some() && self.project().is_none();
+        let team = matches!(self.page, Some(crate::relay::Page::Team(_)));
+        let first = self.new_thread.is_some() && self.project().is_none() && !team;
         let tabs = self.current_tabs().filter(|tabs| page.is_none() && !tabs.other.is_empty());
         top_strip(t.line)
             .pl(px(if self.hidden { LIGHTS } else { 8. }))

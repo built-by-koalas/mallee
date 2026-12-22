@@ -65,9 +65,16 @@ pub(crate) enum ThreadStep {
     Init,
     Invite(String, String),
     Accept(String),
-    /// A new key. It lets in exactly these devices, by who they are said to be and their whole fingerprints, and fails
-    /// if any other has accepted since.
-    Rotate(Vec<(String, String)>),
+    /// A new key, for exactly who was shown to stay and to come in. It fails if that changed since.
+    Rotate(NewKey),
+}
+
+/// Whom a new key is for, and whom it leaves out: who they are said to be, and their whole fingerprints.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct NewKey {
+    pub joins: Vec<(String, String)>,
+    pub stays: Vec<(String, String)>,
+    pub leaves: Vec<(String, String)>,
 }
 
 /// A followed thread's updates, and what ends it when dropped.
@@ -239,14 +246,14 @@ impl Api for SignedIn {
             }
             Step::Thread(log, step) => {
                 let (org, thread) = parts(log)?;
-                let mut joins = vec![];
+                let mut devices = vec![];
                 let step = match step {
                     ThreadStep::Init => Membership::Init { org, thread },
                     ThreadStep::Invite(account, fingerprint) => Membership::Invite { org, thread, account, fingerprint },
                     ThreadStep::Accept(issuer_fingerprint) => Membership::Accept { org, thread, issuer_fingerprint },
-                    ThreadStep::Rotate(shown) => {
-                        joins.extend(shown.iter().map(|(_, fingerprint)| fingerprint.clone()));
-                        Membership::Admit { org, thread, joins: &joins }
+                    ThreadStep::Rotate(key) => {
+                        devices.extend(key.joins.iter().chain(&key.stays).map(|(_, fingerprint)| fingerprint.clone()));
+                        Membership::Admit { org, thread, devices: &devices }
                     }
                 };
                 self.session.change_thread(&self.root, step)

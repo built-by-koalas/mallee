@@ -14,14 +14,11 @@ use api::{Api, Door};
 use account::{Account, OpenOrg};
 use form::blocking;
 use gpui::{Context, Div, Entity, FontWeight, MouseButton, MouseDownEvent, Role, Task, WeakEntity, div, prelude::*, px, rgb};
-use mallee::relay::ui::{AccountInfo, OrgRow, Refreshed, ThreadRow, session_over};
+use mallee::relay::ui::{AccountInfo, Calls, OrgRow, Refreshed, ThreadRow, session_over};
 use org::OrgPage;
 use share::Share;
 use sign_in::SignIn;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::{Arc, Mutex, Weak};
 use team::Team;
 
 /// How often the organizations and the threads nobody is looking at are read again.
@@ -60,33 +57,60 @@ pub(crate) struct TeamRow {
 pub(crate) struct Me {
     api: Arc<dyn Api>,
     pub info: AccountInfo,
-    here: Arc<AtomicBool>,
+    /// What it still asks the relay. None once signed out.
+    open: Arc<Mutex<Option<Vec<Weak<Calls>>>>>,
 }
 
 impl Me {
     fn new(api: Arc<dyn Api>) -> Self {
-        Self { info: api.info(), api, here: Arc::new(true.into()) }
+        Self { info: api.info(), api, open: Arc::new(Mutex::new(Some(vec![]))) }
     }
 
     /// False once signed out, also for whoever signs in next, as the same account or another.
     fn here(&self) -> bool {
-        self.here.load(Ordering::Relaxed)
+        self.open.lock().unwrap().is_some()
     }
 
     /// Asks off the UI thread. Everything the relay or this machine's copy answers an account comes back this way.
     fn ask<T: Send + 'static>(&self, job: impl FnOnce(&dyn Api) -> T + Send + 'static) -> Late<T> {
-        let api = self.api.clone();
-        Late { answer: blocking(move || job(&*api)), me: self.clone() }
+        let (api, calls) = (self.api.clone(), Arc::new(Calls::default()));
+        match &mut *self.open.lock().unwrap() {
+            Some(open) => {
+                open.retain(|c| c.strong_count() > 0);
+                open.push(Arc::downgrade(&calls));
+            }
+            None => calls.end(),
+        }
+        let own = calls.clone();
+        Late { answer: blocking(move || own.within(|| job(&*api))), me: self.clone(), calls, kept: false }
     }
 }
 
-/// An answer on its way to the account that asked.
+/// An answer on its way to the account that asked. Nobody waiting for it any more ends the relay calls it needs.
 pub(crate) struct Late<T> {
     answer: async_channel::Receiver<T>,
     me: Me,
+    calls: Arc<Calls>,
+    kept: bool,
+}
+
+impl<T> Drop for Late<T> {
+    fn drop(&mut self) {
+        // Closed once the work is over. Ending a process waits for it, so not here.
+        if !self.kept && !self.answer.is_closed() {
+            let calls = self.calls.clone();
+            std::thread::spawn(move || calls.end());
+        }
+    }
 }
 
 impl<T> Late<T> {
+    /// It changes something, so it goes on without anyone waiting for it, until the account is signed out.
+    fn kept(mut self) -> Self {
+        self.kept = true;
+        self
+    }
+
     /// None once that account is signed out: nobody else gets its answer.
     async fn get(self) -> Option<T> {
         self.answer.recv().await.ok().filter(|_| self.me.here())
@@ -149,7 +173,9 @@ impl Relay {
     /// The account before `next` is over, and so is all it still waits for.
     fn end(&mut self, next: Option<Me>) {
         if let Some(old) = std::mem::replace(&mut self.me, next) {
-            old.here.store(false, Ordering::Relaxed);
+            let calls = old.open.lock().unwrap().take();
+            // Ending a process waits for it.
+            std::thread::spawn(move || calls.iter().flatten().filter_map(Weak::upgrade).for_each(|c| c.end()));
         }
     }
 
@@ -274,7 +300,7 @@ pub(crate) enum Page {
 
 /// The name a team thread's marks are kept under on this machine.
 fn kept_as(me: &AccountInfo, log: &str) -> String {
-    format!("relay/{}/{log}", me.origin)
+    format!("relay/{}/{}/{log}", me.origin, me.account)
 }
 
 impl Page {

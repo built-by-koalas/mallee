@@ -2,7 +2,7 @@
 //! the way of posting. Everything other people wrote is shown as plain text: no markdown, links or pictures.
 use super::{
     Me, Relay,
-    api::{Aside, Step, ThreadStep},
+    api::{Aside, NewKey, Step, ThreadStep},
     form::{Line, fingerprint, Look, button, hex, small},
     initial,
     steps::{Done, Failed, Offer, Steps},
@@ -16,6 +16,8 @@ use std::time::Duration;
 
 /// How often this device says it is here, at most.
 const PRESENCE: Duration = Duration::from_secs(60);
+
+pub(super) const UNSIGNED: &str = "Names come from the relay and are not signed, so go by the fingerprints.";
 
 /// Someone left the thread, or it is gone.
 pub(crate) struct Left;
@@ -45,6 +47,8 @@ pub(crate) struct Team {
     pub invite: Option<ThreadInvite>,
     org: Option<Org>,
     pub(super) names: Names,
+    /// A new key that was refused, until who is in it was read again.
+    refused: Option<NewKey>,
     /// Who is in it, shown over the posts.
     pub showing_people: bool,
     /// Whom to share it with: an account, or `#group`.
@@ -59,7 +63,12 @@ pub(crate) struct Team {
     live: Option<Aside>,
     tasks: Vec<Task<()>>,
     /// The newest look at who is in it: an older one must not answer after it.
-    looking: Option<Task<()>>,
+    pub(super) looking: Option<Task<()>>,
+}
+
+/// What decides whether this device can read and post, and with whom.
+fn standing(row: &ThreadRow) -> (u32, bool, bool, bool) {
+    (row.epoch, row.frozen, row.quarantined, row.locked)
 }
 
 impl EventEmitter<Left> for Team {}
@@ -85,11 +94,18 @@ impl Team {
             v.look(cx);
         })
         .detach();
-        cx.subscribe(&steps, |v, _, _: &Failed, cx| v.look(cx)).detach();
+        cx.subscribe(&steps, |v, _, Failed(step): &Failed, cx| {
+            if let Step::Thread(_, ThreadStep::Rotate(key)) = step {
+                v.refused = Some(key.clone());
+            }
+            v.look(cx);
+        })
+        .detach();
         let list = ListState::new(1, ListAlignment::Top, px(240.));
         list.set_follow_mode(FollowMode::Tail);
         let mut view = Self {
-            names: Names::new(Some(&me.info), &[]),
+            names: Names::new(&me.info),
+            refused: None,
             log,
             me,
             relay,
@@ -205,6 +221,7 @@ impl Team {
             LiveUpdate::Snapshot { reader, row } => {
                 self.list.reset(reader.posts.len() + 1);
                 self.list.set_follow_mode(FollowMode::Tail);
+                self.names.learn(reader.posts.iter().map(|p| (p.author.clone(), String::new())));
                 (self.reader, self.row) = (Some(reader), Some(row));
             }
             LiveUpdate::Connected { .. } => {
@@ -235,7 +252,7 @@ impl Team {
     }
 
     fn changed(&mut self, row: ThreadRow, cx: &mut Context<Self>) {
-        let epoch = self.row.as_ref().is_some_and(|old| old.epoch != row.epoch || old.frozen != row.frozen);
+        let epoch = self.row.as_ref().is_some_and(|old| standing(old) != standing(&row));
         if let Some(reader) = &mut self.reader {
             (reader.quarantined, reader.frozen) = (row.quarantined, row.frozen);
         }
@@ -259,7 +276,8 @@ impl Team {
             if let Some(Ok(())) = done.get().await {
                 this.update(cx, |v, cx| {
                     if let Some(row) = &mut v.row {
-                        row.unread = (row.seq - through).max(0);
+                        // An older answer may come after a newer one.
+                        row.unread = row.unread.min((row.seq - through).max(0));
                     }
                     let (log, row) = (v.log.clone(), v.row.clone());
                     v.relay.update(cx, |r, cx| r.now(&log, row, cx));
@@ -289,15 +307,34 @@ impl Team {
     /// Who is in it, their names, and an invitation for this device if it is not.
     pub(super) fn look(&mut self, cx: &mut Context<Self>) {
         let (log, org) = (self.log.clone(), self.org_name().to_owned());
-        let read = self.me.ask(move |api| (api.people(&log).ok(), api.invite(&log).ok().flatten(), api.org(&org).ok(), api.names(&log).ok()));
+        let read = self.me.ask(move |api| (api.people(&log).ok(), api.invite(&log), api.org(&org), api.names(&log)));
         self.looking = Some(cx.spawn(async move |this, cx| {
             let Some((people, invite, org, names)) = read.get().await else { return };
             this.update(cx, |v, cx| {
-                // Offline, the names read before stay.
-                if org.is_some() || names.is_some() {
-                    v.names = Names::new(Some(&v.me.info), org.as_slice()).with(names.unwrap_or_default());
+                // Offline, what was read before stays.
+                let fresh = people.is_some();
+                v.names.learn(names.unwrap_or_default());
+                if let Some(people) = people {
+                    v.names.learn(people.members.iter().map(|m| (m.account.clone(), String::new())));
+                    let joining = people.invited.iter().filter(|i| !i.device.account.is_empty());
+                    v.names.learn(joining.map(|i| (i.device.account.clone(), i.name.clone())));
+                    v.people = Some(people);
                 }
-                (v.people, v.invite, v.org) = (people, invite, org);
+                if let Ok(invite) = invite {
+                    v.names.learn(invite.iter().map(|i| (i.issuer.account.clone(), String::new())));
+                    v.invite = invite;
+                }
+                v.org = org.ok().or(v.org.take());
+                // A new key was refused: offer it again to whoever it would be for now.
+                let refused = v.refused.take().filter(|_| fresh);
+                if refused.is_some_and(|old| old != v.new_key()) {
+                    let why = v.steps.read(cx).note.clone();
+                    v.rotate(cx);
+                    v.steps.update(cx, |s, _| s.note = why);
+                }
+                if matches!(&v.steps.read(cx).offer, Some(Offer { step: Step::Leave(_), .. })) {
+                    v.leave(cx);
+                }
                 cx.notify();
             })
             .ok();
@@ -313,11 +350,10 @@ impl Team {
     }
 
     pub fn leave(&mut self, cx: &mut Context<Self>) {
-        let alone = self.people.as_ref().is_some_and(|p| p.members.iter().all(|m| m.you));
-        let about = if alone {
-            "Nobody else is in it, so nobody will be able to open it again. What is on this machine stays."
-        } else {
-            "You stop reading and posting here. The others go on once one of them continues it. An administrator can let you back in."
+        let about = match self.people.as_ref().map(|p| p.members.iter().all(|m| m.you)) {
+            Some(true) => "Nobody else is in it, so nobody will be able to open it again. What is on this machine stays.",
+            Some(false) => "You stop reading and posting here. The others go on once one of them continues it. An administrator can let you back in.",
+            None => "Who else is in it is not known yet. If nobody is, nobody will be able to open it again. What is on this machine stays.",
         };
         let offer = Offer {
             step: Step::Leave(self.log.clone()),
@@ -363,7 +399,11 @@ impl Team {
         let offer = Offer {
             step: Step::Thread(self.log.clone(), ThreadStep::Invite(account.clone(), device.clone())),
             ask: format!("Invite this device of {account}?").into(),
-            about: "Compare every digit with what the device itself shows. They have 15 minutes to accept, then you let it in.".into(),
+            about: if self.names.taken(&account) {
+                format!("Someone called {account} is in this thread, so this must be one more device of theirs. Compare every digit with what the device itself shows. They have 15 minutes to accept, then you let it in.").into()
+            } else {
+                "Compare every digit with what the device itself shows. They have 15 minutes to accept, then you let it in.".into()
+            },
             fingerprint: Some(device),
             yes: "It matches: invite",
             danger: false,
@@ -376,20 +416,42 @@ impl Team {
         self.steps.update(cx, |s, cx| s.run(step, said, cx));
     }
 
-    /// A new key for everyone in it. Whoever accepted an invitation comes in with it, so they are named first.
-    fn rotate(&mut self, cx: &mut Context<Self>) {
-        let accepted = self.people.iter().flat_map(|p| &p.invited).filter(|i| i.accepted).map(|i| &i.device);
-        let joins: Vec<_> = accepted.map(|d| (d.account.clone(), d.fingerprint.clone())).collect();
-        if joins.is_empty() {
-            return self.step(ThreadStep::Rotate(joins), "It goes on with a new key.", cx);
+    /// Whom a new key would be for, as last read.
+    fn new_key(&self) -> NewKey {
+        let mut key = NewKey::default();
+        if let Some(p) = &self.people {
+            for m in &p.members {
+                let who = if m.you { "This device".into() } else { self.names.who(&m.account) };
+                let list = if p.leaving.contains(&m.fingerprint) { &mut key.leaves } else { &mut key.stays };
+                list.push((who, m.fingerprint.clone()));
+            }
+            let accepted = p.invited.iter().filter(|i| i.accepted);
+            key.joins.extend(accepted.map(|i| (self.names.who(&i.device.account), i.device.fingerprint.clone())));
         }
-        let one = joins.len() == 1;
+        key
+    }
+
+    /// A new key. Whoever it lets in, keeps and leaves out is named first.
+    fn rotate(&mut self, cx: &mut Context<Self>) {
+        let key = self.new_key();
+        let (ask, yes) = match key.joins.len() {
+            0 => (format!("Continue {} with a new key?", self.title()), "Continue"),
+            1 => ("Let this device in?".into(), "It matches: let it in"),
+            n => (format!("Let these {n} devices in?"), "They match: let them in"),
+        };
+        let about = if !key.joins.is_empty() {
+            "Compare every digit with what the device itself shows. It reads every post from now on, none from before."
+        } else if key.leaves.is_empty() {
+            "The relay paused it, but names nobody who is out. Everyone here goes on reading every post."
+        } else {
+            "Whoever stays reads every post from now on."
+        };
         let offer = Offer {
-            ask: if one { "Let this device in?".into() } else { format!("Let these {} devices in?", joins.len()).into() },
-            step: Step::Thread(self.log.clone(), ThreadStep::Rotate(joins)),
-            about: "Compare every digit with what the device itself shows. It reads every post from now on, none from before. Names come from the relay and are not signed.".into(),
+            ask: ask.into(),
+            step: Step::Thread(self.log.clone(), ThreadStep::Rotate(key)),
+            about: format!("{about} {UNSIGNED}").into(),
             fingerprint: None,
-            yes: if one { "It matches: let it in" } else { "They match: let them in" },
+            yes,
             danger: false,
         };
         self.steps.update(cx, |s, cx| s.offer(offer, cx));
@@ -423,7 +485,7 @@ impl Team {
             return Some(line("state-locked", "Locked. This device's key is not available. Unlock your keychain and sign in again.".into()));
         }
         if let Some(invite) = &self.invite {
-            let who = self.names.who(&invite.issuer.account, &invite.issuer.signing);
+            let who = self.names.who(&invite.issuer.account);
             let fingerprint = invite.issuer.fingerprint.clone();
             return Some(line("state-invited", format!("{who} invites this device in.")).child(
                 button("thread-accept", "Accept…", Look::Main, true, t).on_click(cx.listener(move |v, _, _, cx| {
@@ -431,7 +493,7 @@ impl Team {
                     let offer = Offer {
                         step,
                         ask: format!("Accept {who}'s invitation?").into(),
-                        about: "Compare these digits with their own screen first. They then let you in.".into(),
+                        about: format!("Compare these digits with their own screen first. They then let you in. {UNSIGNED}").into(),
                         fingerprint: Some(fingerprint.clone()),
                         yes: "It matches: accept",
                         danger: false,
@@ -456,7 +518,7 @@ impl Team {
         let waiting = self.people.as_ref().map_or(0, |p| p.invited.iter().filter(|i| i.accepted).count());
         if self.people.as_ref().is_some_and(|p| p.frozen) {
             return Some(line("state-rotate", "Paused. Someone left, so nobody can post until one of you continues it with a new key.".into()).child(
-                button("thread-rotate", if waiting > 0 { "Continue…" } else { "Continue" }, Look::Main, true, t)
+                button("thread-rotate", "Continue…", Look::Main, true, t)
                     .on_click(cx.listener(|v, _, _, cx| v.rotate(cx))),
             ));
         }
@@ -486,8 +548,7 @@ impl Team {
         let inside = |f: &String| people.members.iter().any(|m| m.fingerprint == *f) || people.invited.iter().any(|i| i.device.fingerprint == *f);
         let devices = self.org.iter().filter(|_| admin).flat_map(|o| &o.devices);
         let outside: Vec<_> = devices.filter(|d| d.approved && d.fingerprint.as_ref().is_some_and(|f| !inside(f))).collect();
-        let one = |account: &str, signing: &str, fingerprint: &str, state: String| {
-            let who = self.names.who(account, signing);
+        let one = |who: String, fingerprint: &str, state: String| {
             div()
                 .flex()
                 .items_start()
@@ -496,20 +557,27 @@ impl Team {
                 .child(div().w(px(420.)).flex_none().child(hex(fingerprint, mono, t)))
                 .child(div().flex_1().child(small(state, t)))
         };
-        part.child(small("Every device that can read new posts. Names come from the relay and are not signed, so go by the fingerprints.", t))
+        part.child(small(format!("Every device that can read new posts. {UNSIGNED}"), t))
             .children(people.members.iter().map(|m| {
                 let state = if m.you {
                     "This device"
+                } else if people.leaving.contains(&m.fingerprint) {
+                    "Out with the next key"
                 } else if self.here.iter().any(|p| p.device == m.signing) {
                     "Here now"
                 } else {
                     ""
                 };
-                one(&m.account, &m.signing, &m.fingerprint, state.into())
+                one(self.names.who(&m.account), &m.fingerprint, state.into())
             }))
             .children(people.invited.iter().map(|i| {
                 let state = if i.accepted { "Accepted, not let in yet" } else { "Invited" };
-                one(&i.device.account, &i.device.signing, &i.device.fingerprint, state.into())
+                let who = match (&*i.device.account, &*i.name) {
+                    ("", "") => "No name".into(),
+                    ("", name) => name.into(),
+                    (id, _) => self.names.who(id),
+                };
+                one(who, &i.device.fingerprint, state.into())
             }))
             .children(outside.into_iter().map(|d| {
                 let (account, device) = (d.name.clone(), d.fingerprint.clone().unwrap_or_default());
@@ -547,18 +615,17 @@ impl Team {
 
     /// Faces of the people here now, for the title bar.
     pub fn faces(&self) -> Vec<String> {
-        let mut names: Vec<String> = vec![self.me.info.name.clone()];
+        let mut here = vec![&self.me.info.account];
         for p in &self.here {
-            let name = self.names.who(&p.account, &p.device);
-            if !names.contains(&name) {
-                names.push(name);
+            if !here.contains(&&p.account) {
+                here.push(&p.account);
             }
         }
-        names
+        here.into_iter().map(|id| self.names.who(id)).collect()
     }
 
     fn post(&self, p: &Post, t: &Theme) -> Div {
-        let who = if p.author == self.me.info.account { "You".to_owned() } else { self.names.who(&p.author, &p.device) };
+        let who = if p.author == self.me.info.account { "You".to_owned() } else { self.names.who(&p.author) };
         let face = if p.author == self.me.info.account { &self.me.info.name } else { &who };
         let body = match (&p.body, &p.rejected) {
             (_, Some(why)) => div().text_color(t.delt).child(format!("Not shown: it failed verification ({why}).")),

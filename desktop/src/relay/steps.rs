@@ -32,7 +32,7 @@ pub(crate) struct Done(pub Step);
 impl EventEmitter<Done> for Steps {}
 
 /// It did not, maybe because what the page shows is out of date.
-pub(crate) struct Failed;
+pub(crate) struct Failed(pub Step);
 impl EventEmitter<Failed> for Steps {}
 
 impl Steps {
@@ -57,7 +57,8 @@ impl Steps {
         let said = said.into();
         let ask = self.prompter.update(cx, |p, cx| p.ask(cx));
         let sent = step.clone();
-        let answer = self.me.ask(move |api| api.act(&sent, ask));
+        // Asked for, so it goes on when the page closes.
+        let answer = self.me.ask(move |api| api.act(&sent, ask)).kept();
         self.busy = Some(cx.spawn(async move |this, cx| {
             let Some(done) = answer.get().await else { return };
             this.update(cx, |s, cx| {
@@ -70,7 +71,7 @@ impl Steps {
                     }
                     Err(e) => {
                         s.note = Some((e.into(), true));
-                        cx.emit(Failed);
+                        cx.emit(Failed(step));
                     }
                 }
                 cx.notify();
@@ -111,18 +112,25 @@ impl Render for Steps {
                         .when_some(offer.fingerprint.as_ref(), |d, f| {
                             d.child(div().debug_selector(|| "fingerprint".into()).p(px(11.)).rounded(px(7.)).bg(t.code).child(hex(f, mono, t)))
                         })
-                        // Out of the step itself, so that whoever comes in is who was shown.
-                        .when_some(if let Step::Thread(_, ThreadStep::Rotate(joins)) = &offer.step { Some(joins) } else { None }, |d, joins| {
-                            d.children(joins.iter().map(|(who, fingerprint)| {
-                                let tag = format!("join-{fingerprint}");
-                                div()
-                                    .debug_selector(move || tag)
-                                    .p(px(11.))
-                                    .rounded(px(7.))
-                                    .bg(t.code)
-                                    .child(div().font_weight(FontWeight::MEDIUM).child(who.clone()))
-                                    .child(hex(fingerprint, mono, t))
-                            }))
+                        // Out of the step itself, so that whoever gets the key is who was shown.
+                        .when_some(if let Step::Thread(_, ThreadStep::Rotate(key)) = &offer.step { Some(key) } else { None }, |d, key| {
+                            let part = |id: &'static str, words: &'static str, list: &[(String, String)]| {
+                                (!list.is_empty()).then(|| {
+                                    div().flex().flex_col().gap(px(6.)).child(small(words, t)).children(list.iter().map(|(who, fingerprint)| {
+                                        let tag = format!("{id}-{fingerprint}");
+                                        div()
+                                            .debug_selector(move || tag)
+                                            .p(px(11.))
+                                            .rounded(px(7.))
+                                            .bg(t.code)
+                                            .child(div().font_weight(FontWeight::MEDIUM).child(who.clone()))
+                                            .child(hex(fingerprint, mono, t))
+                                    }))
+                                })
+                            };
+                            d.children(part("leave", "Out, and reads no new posts:", &key.leaves))
+                                .children(part("join", "Comes in:", &key.joins))
+                                .children(part("stay", "Stays:", &key.stays))
                         })
                         .child(
                             div()
