@@ -59,6 +59,11 @@ pub fn stop_keys(agent: &str) -> &'static [&'static str] {
     }
 }
 
+/// The same while it asks something: one Escape is opencode's no there, a second would meet what comes next.
+pub fn stop_keys_asking(agent: &str) -> &'static [&'static str] {
+    if agent == "opencode" { &["Escape"] } else { stop_keys(agent) }
+}
+
 /// What to type into the agent to call a skill: claude and pi have commands
 /// for them, others are told in words.
 pub fn call_skill(agent: &str, name: &str, args: &str) -> String {

@@ -4,7 +4,7 @@
 use crate::{
     Shell, Theme,
     catalog::{State, Thread, ThreadKey},
-    compose::stage::Stage,
+    compose::{refused::{Refused, refused}, stage::Stage},
     icons::{agent_icon, state_glyph},
     machines::{Away, Unread},
 };
@@ -44,6 +44,19 @@ impl Item {
     fn pane_id(&self) -> Option<&str> {
         let there = self.there.as_ref().map(|a| a.id.as_str());
         there.or(self.pane.as_ref().map(|p| p.id.as_str())).filter(|_| self.state == State::Waiting)
+    }
+
+    /// Why its question takes no answer in the list, and the command that leads to where it does. Whether one on
+    /// another machine is shown whole, its own mallee says once it is answered.
+    fn refused(&self, q: &Question) -> Option<Refused> {
+        match (&self.there, &self.pane) {
+            (Some(there), _) => (!q.verified()).then(|| Refused {
+                says: format!("This one can only be answered on {}. Copy the command and run it in a terminal.", self.host),
+                command: there.command(),
+            }),
+            (None, Some(pane)) => refused(pane, q),
+            (None, None) => None,
+        }
     }
 }
 
@@ -204,7 +217,8 @@ impl Inbox {
     fn choose(&mut self, n: usize, cx: &mut Context<Self>) {
         let Some((id, stage)) = &mut self.open else { return };
         let Some(Some(q)) = self.asked.get(id.as_str()) else { return };
-        if self.sending.is_some() || !q.verified() || stage.own == Some(n) {
+        let refused = self.items.iter().find(|i| i.pane_id() == Some(id.as_str())).is_none_or(|i| i.refused(q).is_some());
+        if self.sending.is_some() || refused || stage.own == Some(n) {
             return;
         }
         if let Err(why) = stage.sight.read(cx) {
@@ -235,7 +249,7 @@ impl Inbox {
         else {
             return;
         };
-        if self.sending.is_some() || !q.verified() {
+        if self.sending.is_some() || item.refused(q).is_some() {
             return;
         }
         if let Err(why) = stage.sight.read(cx) {
@@ -429,19 +443,14 @@ impl Inbox {
                     .child(visible(rest)),
             );
         }
-        if !q.verified() {
-            for option in &a.options {
-                body = body.child(div().px(px(8.)).text_color(t.t2).child(visible(option)));
-            }
-            let why = match &item.there {
-                Some(_) => format!("This one can only be answered on {}. Copy the command and run it in a terminal.", item.host),
-                None => "Cannot verify this question. Answer it in its thread.".into(),
-            };
-            body = body.child(div().px(px(8.)).pt(px(4.)).text_size(px(12.5)).text_color(t.t3).child(why));
+        let refused = item.refused(q);
+        if let Some(r) = &refused {
+            let says = div().debug_selector(|| "inbox-refused".into()).px(px(8.)).pt(px(4.)).text_size(px(12.5));
+            body = body.child(says.line_height(px(18.)).text_color(t.t2).child(r.says.clone()));
         }
         let hover = t.hov;
         // A write-in can come after the listed options (codex's, a stream's).
-        let rows = if q.verified() { stage.own.unwrap_or(0).max(a.options.len()) } else { 0 };
+        let rows = if refused.is_none() { stage.own.unwrap_or(0).max(a.options.len()) } else { 0 };
         for n in 1..=rows {
             let own = stage.own == Some(n);
             let selected = !own && stage.selected(n);
@@ -520,7 +529,7 @@ impl Inbox {
                 .flex()
                 .items_center()
                 .gap(px(14.))
-                .children(q.verified().then(|| {
+                .children(refused.is_none().then(|| {
                     div()
                         .id("inbox-send")
                         .debug_selector(|| "inbox-send".into())
@@ -539,6 +548,18 @@ impl Inbox {
                         .cursor_pointer()
                         .child(label)
                         .on_click(cx.listener(|inbox, _, _, cx| inbox.send(cx)))
+                }))
+                .children(refused.filter(|_| item.there.is_none()).map(|r| {
+                    div()
+                        .id("inbox-copy-command")
+                        .debug_selector(|| "inbox-copy-command".into())
+                        .role(Role::Button)
+                        .cursor_pointer()
+                        .text_size(px(12.5))
+                        .text_color(t.t2)
+                        .hover(|s| s.underline())
+                        .child("Copy command")
+                        .on_click(cx.listener(move |inbox, _, _, cx| inbox.copy(&r.command, cx)))
                 }))
                 .child(
                     div()
