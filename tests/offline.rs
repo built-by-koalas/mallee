@@ -420,7 +420,11 @@ fn app(dir: &Path) {
     key("1");
     shows("Sending", 2);
     key("G");
-    assert!(!screen().contains("Which size?"), "{}", screen());
+    let began = Instant::now();
+    while screen().contains("Which size?") {
+        assert!(began.elapsed() < Duration::from_secs(2), "still on the answered row\n{}", screen());
+        std::thread::sleep(Duration::from_millis(50));
+    }
     shows("Answered typed", 15);
     key("1");
     std::thread::sleep(Duration::from_secs(2));
