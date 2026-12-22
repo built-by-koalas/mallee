@@ -1140,6 +1140,8 @@ fn a_thread_answers_once_all_of_the_question_was_on_the_screen() {
     click(cx, "answer-1");
     assert_eq!(picked(cx), None);
     assert!(said(cx).contains("whole question"), "{}", said(cx));
+    let page = doc.read_with(cx, |v, _| v.list.viewport_bounds());
+    assert!(cx.debug_bounds("thread-notice").unwrap().bottom() <= page.top(), "the notice hides nothing of it");
     let choose = |cx: &mut VisualTestContext| doc.update_in(cx, |v, window, cx| v.stage(1, window, cx));
     for _ in 0..20 {
         seen(cx);

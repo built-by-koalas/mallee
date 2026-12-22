@@ -621,6 +621,7 @@ impl ThreadView {
         let (message, _) = self.compose.notice.as_ref()?;
         Some(
             div()
+                .debug_selector(|| "thread-notice".into())
                 .absolute()
                 .top(px(14.))
                 .right(px(16.))
@@ -659,7 +660,8 @@ impl ThreadView {
     /// taller than the page moves towards its top.
     fn refuse(&mut self, why: &str, cx: &mut Context<Self>) {
         if self.compose.stage.sight.cut() {
-            self.list.scroll_by(-(self.list.viewport_bounds().size.height - px(40.)).max(px(40.)));
+            // Less than a page: the notice takes its row from the page, and what was seen must join on.
+            self.list.scroll_by(-(self.list.viewport_bounds().size.height - px(140.)).max(px(40.)));
         }
         self.notice(why.into(), cx);
     }

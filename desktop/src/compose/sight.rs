@@ -75,6 +75,13 @@ impl Sight {
         }
     }
 
+    /// Its window came to the front or went behind. Hidden before it is drawn again, it was not read on.
+    pub fn window(&self, window: &Window, cx: &App) {
+        if !window.is_window_active() {
+            self.covered(cx.background_executor().now());
+        }
+    }
+
     /// Something lies over it, or the window is behind another: what was read stays read, what was not starts anew.
     fn covered(&self, now: Instant) {
         let mut seen = self.0.borrow_mut();
@@ -188,6 +195,19 @@ mod tests {
         over!(Some(px(0.)));
         wait!(300);
         assert_eq!(read!(), Ok(()));
+
+        // Hidden before the next draw: what the window tells is enough.
+        cx.deactivate_window();
+        cx.update(|window, cx| {
+            let sight = Sight::default();
+            let all = Bounds::new(point(px(0.), px(0.)), size(px(400.), px(100.)));
+            sight.drawn(all, all, cx.background_executor().now());
+            assert!(whole(&sight));
+            sight.window(window, cx);
+            assert!(!whole(&sight));
+        });
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
 
         // Read once, it stays read.
         over!(Some(px(20.)));

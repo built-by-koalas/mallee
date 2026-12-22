@@ -75,6 +75,8 @@ pub(crate) struct Inbox {
     /// What had focus when it opened, focused again when it closes.
     pub(crate) back: Option<FocusHandle>,
     reading: Option<Task<()>>,
+    /// Told as its window goes behind another.
+    front: Option<gpui::Subscription>,
 }
 
 impl EventEmitter<Event> for Inbox {}
@@ -95,6 +97,7 @@ impl Inbox {
             scroll: ScrollHandle::new(),
             back,
             reading: None,
+            front: None,
         };
         inbox.set_items(items, cx);
         inbox
@@ -583,6 +586,13 @@ impl Render for Inbox {
         if !self.focus.contains_focused(window, cx) {
             self.back = window.focused(cx).or(self.back.take());
             window.focus(&self.focus, cx);
+        }
+        if self.front.is_none() {
+            self.front = Some(cx.observe_window_activation(window, |inbox, window, cx| {
+                if let Some((_, stage)) = &inbox.open {
+                    stage.sight.window(window, cx);
+                }
+            }));
         }
         let t = cx.global::<Theme>();
         let mut list = div()
