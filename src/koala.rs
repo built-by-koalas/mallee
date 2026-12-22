@@ -33,9 +33,13 @@ pub(crate) fn matches(t: &session::Target, pid: u32) -> bool {
     let threads = readers::list(&t.agent, std::slice::from_ref(&root));
     let Some(current) = threads.iter().find(|c| c.id == cached) else { return false };
     let panes = mux::panes(&root);
-    if threads.iter().any(|c| c.id != cached && c.active >= current.active && !other_owns(&panes, t, &c.id)) { return false; }
+    let screen = crate::tmux::screen(&t.pane, &t.agent);
+    let shows = |c| visible_exchange(&t.agent, &screen, &readers::read_end(c, 32 * 1024));
+    // opencode's screen holds one conversation alone: another is this pane's only if it is the one drawn there
+    let others = threads.iter().filter(|c| c.id != cached && c.active >= current.active && !other_owns(&panes, t, &c.id));
+    if others.into_iter().any(|c| t.agent != "opencode" || shows(c)) { return false; }
     // A hookless /new can replace the editor before there is a second file.
-    visible_exchange(&t.agent, &crate::tmux::screen(&t.pane, &t.agent), &readers::read_end(current, 32 * 1024))
+    shows(current)
 }
 
 fn visible_exchange(agent: &str, screen: &str, turns: &[readers::Turn]) -> bool {
@@ -49,17 +53,47 @@ fn visible_exchange(agent: &str, screen: &str, turns: &[readers::Turn]) -> bool 
     let question = first(&turns[asked].text);
     if question.is_empty() { return false; }
     let reply = answer.map(|t| first(&t.text));
-    let (mut seen, mut matched) = (false, false);
-    for line in lines[..end].iter().map(|l| l.trim()).filter(|l| !l.is_empty()) {
-        if matches!(line.split_whitespace().next(), Some("/new" | "/clear" | "/reset" | "/resume" | "/fork" | "/session")) {
-            (seen, matched) = (false, false);
-            continue;
+    let whole = |text: &str| text.split_whitespace().collect::<String>();
+    let (question, reply) = (whole(question), reply.map(whole));
+    // How many of these rows draw the line, a long one being wrapped.
+    fn drawn(rows: &[&str], line: &str, bullets: &[char]) -> Option<usize> {
+        let mut so_far = String::new();
+        for (i, row) in rows.iter().enumerate() {
+            so_far.extend(if i == 0 { row.trim_start_matches(bullets) } else { row }.split_whitespace());
+            if !line.is_empty() && so_far == line { return Some(i + 1); }
+            if !line.starts_with(&so_far) { return None; }
         }
-        if seen && reply == Some(line.trim_start_matches(['⏺', '•', '●']).trim()) { matched = true; }
-        if let Some(text) = line.strip_prefix(['❯', '›', '>', '┃']) {
-            seen = text.trim() == question;
-            matched = seen && reply.is_none();
-        } else if line == question { seen = true; }
+        None
+    }
+    let opencode = agent == "opencode";
+    // it draws a sidebar right of the conversation, which is as wide as its box's foot
+    // ponytail: counted in characters; double-width ones beside a sidebar keep some of it, and are refused
+    let foot = lines.iter().rfind(|l| opencode && l.trim_start().starts_with("╹▀▀")).map_or(usize::MAX, |l| l.trim_end().chars().count());
+    let lines: Vec<&str> = lines[..end].iter().map(|l| l.char_indices().nth(foot).map_or(*l, |(at, _)| &l[..at]).trim()).collect();
+    let (mut seen, mut matched, mut i) = (false, false, 0);
+    while i < lines.len() {
+        // rows that belong together: up to an empty one, or all of a box's
+        let boxed = lines[i].starts_with('┃');
+        let len = lines[i..].iter().take_while(|l| if boxed { l.starts_with('┃') } else { !l.is_empty() }).count();
+        let marked = lines[i].starts_with(['❯', '›', '>', '┃']);
+        let rows: Vec<&str> = lines[i..i + len].iter().enumerate()
+            .map(|(n, l)| if boxed || n == 0 { l.trim_start_matches(['❯', '›', '>', '┃']).trim() } else { l }).collect();
+        if len == 0 { i += 1; continue; }
+        if matches!(rows.iter().find_map(|r| r.split_whitespace().next()), Some("/new" | "/clear" | "/reset" | "/resume" | "/fork" | "/session")) {
+            (seen, matched) = (false, false);
+            i += if boxed { len } else { 1 };
+        } else if marked {
+            let asked = drawn(&rows, &question, &[]);
+            // opencode's screen holds one conversation alone, and what a tool printed stands in a box as well
+            if asked.is_some() || !opencode { (seen, matched) = (asked.is_some(), asked.is_some() && reply.is_none()); }
+            i += if boxed { len } else { asked.unwrap_or(1) };
+        } else if seen && let Some(n) = reply.as_ref().and_then(|r| drawn(&rows, r, &['⏺', '•', '●'])) {
+            matched = true;
+            i += n;
+        } else if let Some(n) = drawn(&rows, &question, &[]) {
+            seen = true;
+            i += n;
+        } else { i += 1; }
     }
     matched
 }
@@ -77,6 +111,35 @@ fn a_banner_or_draft_does_not_identify_a_conversation_without_hooks() {
     assert!(!visible("> New session\nHello!\n/resume other\n────────\n \n────────"));
     assert!(visible("/new\n> New session\nHello!\n────────\n \n────────"));
     assert!(!visible_exchange("pi", "New session\n────────\n \n────────", &history[..1]));
+}
+
+#[test]
+fn a_long_message_and_opencodes_box_identify_their_conversation() {
+    let turn = |kind: &str, text: &str| readers::Turn { kind: kind.into(), text: text.into(), ..Default::default() };
+    let words = "This is a check of a phone app. Never edit files and never run git. Reply with just the word READY and use no tool.";
+    let history = [turn("asked", words), turn("said", "READY")];
+    let other = [turn("asked", "Phone app check"), turn("said", "READY")];
+    // opencode 2.5 itself, with its tabs and its sidebar
+    let real = include_str!("testdata/opencode-reply.screen");
+    assert!(visible_exchange("opencode", real, &history));
+    assert!(!visible_exchange("opencode", real, &other), "its title is no message");
+    assert!(!visible_exchange("opencode", real, &[turn("asked", words), turn("said", "NOT READY")]));
+    let open = |above: &str, draft: &str| format!("{above}\n\n  ┃\n  ┃  {draft}\n  ┃\n  ┃  Build · Kimi\n  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀\n");
+    let asked = "  ┃\n  ┃  This is a check of a phone app. Never edit files and\n  ┃  never run git. Reply with just the word READY and use no\n  ┃  tool.\n  ┃\n";
+    let seen = |above: &str, draft: &str| visible_exchange("opencode", &open(above, draft), &history);
+    assert!(seen(&format!("{asked}\n     READY"), ""));
+    assert!(seen(&format!("{asked}\n  ┃  # Lists files\n  ┃  $ ls\n\n     READY\n\n  ┃  $ pwd"), ""), "a tool's box is no message");
+    assert!(!seen(asked, ""), "its reply is not there");
+    assert!(!seen("     READY", words), "a draft");
+    assert!(!seen(&format!("{asked}\n     READY\n\n  ┃  /new"), ""));
+    assert!(!seen("  ┃  Something else\n\n     READY", ""));
+    assert!(!visible_exchange("opencode", &open("  ┃  hi\n  ┃  READY", ""), &[turn("asked", "hi"), turn("said", "READY")]), "of the message itself");
+    // the others wrap it with no mark on the rows after the first
+    let visible = |screen: &str| visible_exchange("pi", &format!("{screen}\n────────\n \n────────"), &history);
+    let wrapped = "This is a check of a phone app. Never edit files and\n  never run git. Reply with just the word READY and use no\n  tool.";
+    assert!(visible(&format!("> {wrapped}\nREADY")) && visible(&format!(" {wrapped}\n\n READY")));
+    assert!(!visible(&format!("> {wrapped}")) && !visible(&format!("> {wrapped}\nREADY\n> /new")) && !visible(&format!("> {wrapped}\nREADY\n> Next")));
+    assert!(!visible("> This is a check of a phone app. Never edit files and\nREADY"), "a part of it");
 }
 
 // Legacy clients publish a follower instead of holding a phone lease. Serialize that claim
