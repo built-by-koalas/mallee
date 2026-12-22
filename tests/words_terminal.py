@@ -605,7 +605,7 @@ def number(root: Path):
     g.t.expect("Type something")
     # It could begin words of your own: marked, and sent by Enter.
     g.t.keys("2")
-    g.t.expect("Choose 2")
+    g.t.expect("❯ 2  Integration")
     time.sleep(.5)
     assert unsent()
     g.t.keys("Enter")
