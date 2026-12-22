@@ -61,3 +61,21 @@ test("a press goes again with the same key after a lost connection, but a Stop n
   const stop = await link.ask("interrupt", { thread: "a", target: { pane: "%1", pid: 1, agent: "claude", conv: "c" } }, "press-2");
   assert.deepEqual(["code" in stop && stop.code, asked.length], ["maybe", 3]);
 });
+
+test("once mallee was stopped nothing more is asked, whatever keys there are", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  let asked = 0;
+  const said: Status[] = [];
+  Object.assign(globalThis, { addEventListener: () => {}, document: { hidden: false, addEventListener: () => {} } });
+  t.mock.method(globalThis, "fetch", async () => {
+    asked++;
+    return new Response(`{"event":"hello","stream":"s","host":"h","version":"0","os":"mac"}\n{"event":"over","code":"stopped","error":"It was stopped."}\n`);
+  });
+  connect(["k", "k"], () => {})({ line: () => {}, status: (s) => said.push(s) });
+  for (let ms = 0; ms < 30_000; ms += 100) {
+    for (let i = 0; i < 5; i++) await new Promise(setImmediate);
+    t.mock.timers.tick(100);
+  }
+  assert.equal(asked, 1);
+  assert.deepEqual(said.at(-1), { at: "key", why: "It was stopped." });
+});
