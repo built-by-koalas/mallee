@@ -87,7 +87,8 @@ impl Opened {
             None => Some(mux::capture(&s.pane())).filter(|screen| asks::on_screen(&s.agent, screen).is_some_and(|now| now.options == a.options))
                 .and_then(|screen| asks::leave::on_pane(&s.pane(), &s.agent, &screen, turns())),
         };
-        asks["whole"] = json!(command.as_ref().map_or_else(|| given || asks::leave::file_known(&a.text, turns()), |c| c.1));
+        // its call can be written after `request` was looked for: told so once it can be answered as well
+        asks["whole"] = json!(asks["request"].is_string() && command.as_ref().map_or_else(|| given || asks::leave::file_known(&a.text, turns()), |c| c.1));
         if let Some((text, _)) = command { asks["command"] = json!(text); }
     }
 }
