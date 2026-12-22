@@ -45,6 +45,17 @@ function Fresh({ onPress, ...of }: { onPress: () => void } & Omit<ComponentProps
 export function Composer({ open, box, desk, up, name }: { open: Open; box: Box; desk: Desk; up: boolean; name: string }) {
   const { state, thread } = open;
   const works = state?.busy === true;
+  // The button that had the keyboard is gone, or can't be pressed any more: it goes on in the box. A finger's keyboard
+  // would only cover the page.
+  const dock = useRef<HTMLDivElement>(null);
+  const had = useRef<Element | undefined>(undefined);
+  useLayoutEffect(() => {
+    const e = had.current;
+    if (!e || (e.isConnected && !e.matches(":disabled"))) return;
+    had.current = undefined;
+    const now = document.activeElement;
+    if ((now === document.body || now === e) && !matchMedia("(pointer: coarse)").matches) dock.current?.querySelector("textarea")?.focus();
+  });
   const typed = box.text.trim() !== "";
   const may = up && mayWrite(open);
   const send = (): void => void (may && desk.send(open));
@@ -64,7 +75,15 @@ export function Composer({ open, box, desk, up, name }: { open: Open; box: Box; 
   const mode = state && modeOf(state.agent, state.mode);
   const next = box.queue[0];
   return (
-    <div class="dock">
+    <div
+      class="dock"
+      ref={dock}
+      onFocusIn={(e) => { had.current = e.target instanceof Element ? e.target : undefined; }}
+      onFocusOut={({ relatedTarget }) => {
+        // (left for somewhere else, not taken away)
+        if (relatedTarget instanceof Node && !dock.current?.contains(relatedTarget)) had.current = undefined;
+      }}
+    >
       {box.error !== undefined && <p class="note bad" role="alert">{box.error}</p>}
       {box.queue.length > 0 && (
         <ul class="queue" aria-label="Waiting to be sent">
