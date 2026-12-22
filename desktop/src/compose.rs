@@ -12,7 +12,7 @@ use attach::{Attach, Attaching};
 use delivery::{Action, Live, Open};
 use gpui::{Context, Div, EventEmitter, FocusHandle, FollowMode, FontWeight, Role, Task, Window, div, prelude::*, px};
 use input::Input;
-use refused::{Refused, refused};
+use refused::{Refused, refused, waits};
 use mallee::{asks::visible, drafts::Unsent, mux::Pane, sub::State, types::ConversationHead};
 use sight::Sight;
 use stage::Stage;
@@ -888,7 +888,7 @@ impl ThreadView {
                         let raw = sent
                             .and_then(|sent| c.pending.iter().rposition(|p| p.words == sent))
                             .map(|i| c.pending.remove(i).words.to_string());
-                        if raw.is_some() || approving {
+                        if raw.is_some() || approving || holds {
                             c.hold = Hold::Turn;
                         }
                         // One that was queued says its line in its words.
@@ -984,10 +984,10 @@ impl ThreadView {
                     }),
             );
         }
-        if c.state == State::Waiting {
-            return footer.children(queue()).child(
-                div().text_color(t.t2).text_size(px(14.)).child("Check the pending question in the agent’s terminal."),
-            );
+        // Being stopped, what it last said can still be that it asks.
+        if c.state == State::Waiting && !c.sending {
+            let says = c.pane.as_ref().map_or_else(|| "Check the pending question in the agent’s terminal.".into(), |p| waits(p));
+            return footer.children(queue()).child(div().text_color(t.t2).text_size(px(14.)).child(says));
         }
         let working = c.working();
         if c.state == State::Failed && c.offline.is_none() && !c.sending {
@@ -1104,7 +1104,7 @@ impl ThreadView {
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(command.clone()));
                         this.notice(format!("Copied: {command}"), cx);
                     })))
-                    .child(form::button("stop-asking", "Stop turn", Look::Plain, !c.sending, t).on_click(cx.listener(move |this, _, _, cx| {
+                    .child(form::button("stop-asking", if c.sending { "Stopping…" } else { "Stop turn" }, Look::Plain, !c.sending, t).on_click(cx.listener(move |this, _, _, cx| {
                         if this.compose.revision == rev {
                             this.stop_asking(cx);
                         }

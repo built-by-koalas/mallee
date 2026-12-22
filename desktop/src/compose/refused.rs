@@ -23,11 +23,21 @@ pub(crate) fn refused(p: &Pane, q: &Question) -> Option<Refused> {
     } else {
         return None;
     };
-    let (at, command) = match p.cwd.as_str() {
-        "" => (String::new(), "mallee".into()),
-        dir => (format!(" in {}", visible(&tilde(dir))), format!("cd {} && mallee", quote(dir))),
+    let command = match p.cwd.as_str() {
+        "" => "mallee".into(),
+        dir => format!("cd {} && mallee", quote(dir)),
     };
-    Some(Refused { says: format!("{why} Run mallee{at}, open this conversation and choose Answer in Terminal."), command })
+    Some(Refused { says: format!("{why} {} and choose Answer in Terminal.", open(p)), command })
+}
+
+fn open(p: &Pane) -> String {
+    let at = if p.cwd.is_empty() { String::new() } else { format!(" in {}", visible(&tilde(&p.cwd))) };
+    format!("Run mallee{at}, open this conversation")
+}
+
+/// Where to look when it waits for something no window can read: a sign-in, or opencode asking why it was told no.
+pub(crate) fn waits(p: &Pane) -> String {
+    format!("{} waits for you in its own terminal. {} and press Ctrl+\\ to see it.", p.agent, open(p))
 }
 
 #[test]
@@ -44,6 +54,7 @@ fn a_question_not_shown_whole_says_where_it_is_answered() {
     assert_eq!(r.command, r"cd '/src/kim'\''s shop' && mallee");
     let nowhere = refused(&Pane { cwd: String::new(), ..p.clone() }, &q).unwrap();
     assert!(nowhere.says.contains("shown. Run mallee, open") && nowhere.command == "mallee");
+    assert_eq!(waits(&p), "codex waits for you in its own terminal. Run mallee in /src/kim's shop, open this conversation and press Ctrl+\\ to see it.");
     q.request = Some("r".into());
     assert!(refused(&p, &q).is_none(), "a stream's");
 

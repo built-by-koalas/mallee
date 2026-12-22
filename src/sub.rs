@@ -441,16 +441,48 @@ pub fn stop_turn(p: &mux::Pane) -> Result<(), String> {
     mux::keys(&live.id, crate::slash::stop_keys(&live.agent))
 }
 
-/// Stops the turn of an agent at the question shown, for one that can't be answered where it is shown. No agent takes
-/// its stop key for a yes.
+/// Stops the turn of an agent at the question shown, for one that can't be answered where it is shown. Ok only once it
+/// rests: opencode's no can ask for a reason first, and another request can come next.
+// ponytail: that ⌃C is no yes at claude's, agy's and grok's own boxes was not tried.
 pub fn stop_asking(p: &mux::Pane, shown: &Question) -> Result<(), String> {
-    let _input = mux::queued_input(&p.id)?;
+    let input = mux::queued_input(&p.id)?;
     let panes = mux::all_panes();
     let live = p.current(&panes)?;
-    let now = observe(live).1.filter(|q| !shown.verified() || shown.same(q));
-    now.ok_or("The question changed or closed. Nothing was stopped.")?;
+    let same = |q: &Question| if shown.verified() { shown.same(q) } else { q.request == shown.request && asks::same_content(&shown.asks, &q.asks) };
+    observe(live).1.filter(same).ok_or("The question changed or closed. Nothing was stopped.")?;
     if !live.stream.is_empty() { return interrupt(live); }
-    mux::keys(&live.id, crate::slash::stop_keys(&live.agent))
+    mux::keys(&live.id, crate::slash::stop_keys_asking(&live.agent))?;
+    drop(input);
+    let (began, mut rests) = (Instant::now(), None::<Instant>);
+    while began.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(100));
+        let Ok(panes) = mux::try_all_panes() else { continue };
+        let now = match p.current(&panes) {
+            Ok(now) => now,
+            Err(_) if !mux::alive(&p.id) => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let screen = mux::capture(&p.id);
+        // by its screen alone: claude and codex say nothing to their hooks when a turn is stopped
+        let looks = screen_state(now, "", &screen, &crate::detail_of(&p.agent, &screen));
+        if looks != State::Idle || screen.trim().is_empty() || asking(&p.id, &p.agent, &screen).is_some() || wants_reason(&p.agent, &screen) {
+            rests = None;
+            continue;
+        }
+        let stale = matches!(State::hook(&now.state), State::Waiting | State::Working);
+        let wait = if stale { 2000 } else { 500 };
+        if rests.get_or_insert_with(Instant::now).elapsed() < Duration::from_millis(wait) { continue; }
+        // else it would be taken to ask, or to work, for good
+        if stale { mux::tag(&p.id, "state", "done"); }
+        return Ok(());
+    }
+    Err(format!("{} hasn't stopped yet. It may be asking something else.", p.agent))
+}
+
+/// opencode's page after a no to one of its own subagents' requests, where nothing is refused until it is sent; or a
+/// request whose choices are off the screen.
+fn wants_reason(agent: &str, screen: &str) -> bool {
+    agent == "opencode" && screen.lines().any(|l| l.trim_start().starts_with('┃') && (l.contains("Reject permission") || l.contains("△ Permission required")))
 }
 
 /// The subs an agent started, and those they started: no other agent's.
@@ -1905,6 +1937,14 @@ mod tests {
         assert_eq!(screen_state(&pane, "", "⇧← to answer", &Default::default()), State::Waiting);
         pane.title = "⠇ running".into();
         assert_eq!(screen_state(&pane, "", "", &Default::default()), State::Working);
+    }
+
+    #[test]
+    fn opencodes_page_for_a_reason_is_not_a_stopped_turn() {
+        let page = "  ┃  △ Reject permission\n  ┃\n  ┃  Tell OpenCode what to do differently\n";
+        assert!(wants_reason("opencode", page) && !wants_reason("codex", page) && !wants_reason("opencode", "Reject permission"));
+        assert_eq!(crate::slash::stop_keys_asking("opencode"), ["Escape"], "a second one goes back to the request");
+        assert_eq!(crate::slash::stop_keys_asking("codex"), ["Escape"]);
     }
 
     #[test]

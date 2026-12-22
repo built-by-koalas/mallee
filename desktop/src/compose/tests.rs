@@ -1120,24 +1120,30 @@ fn a_thread_answers_only_the_command_it_showed() {
     doc.update(cx, |v, _| v.compose.queue.push("later".into()));
     click(cx, "stop-asking");
     assert_eq!(written(&repo.join("parent"), |b| b.len() > 1), b"1\x1b");
-    for _ in 0..300 {
-        cx.run_until_parked();
-        if doc.read_with(cx, |v, _| !v.compose.sending) {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    // Stopped, the queue waits for the person.
-    show(repo, &pane, "done");
-    for _ in 0..100 {
+    // While it winds down it isn't stopped, and nothing queued goes.
+    mux::tag(&id, "state", "busy");
+    for _ in 0..5 {
         tick(cx);
-        if doc.read_with(cx, |v, _| !v.compose.asking()) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    doc.read_with(cx, |v, _| assert!(v.compose.sending && v.compose.queue == ["later"]));
+    // At rest, though its hook never says so, it is: the queue waits for the person, who can write again.
+    let screen = repo.join("parent.screen");
+    fs::write(screen.with_extension("tmp"), "0").unwrap();
+    fs::rename(screen.with_extension("tmp"), &screen).unwrap();
+    for _ in 0..500 {
+        tick(cx);
+        if doc.read_with(cx, |v, _| !v.compose.sending && !v.compose.asking() && v.compose.state == State::Done) {
             break;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
     tick(cx);
-    doc.read_with(cx, |v, _| assert!(!v.compose.asking() && v.compose.queue == ["later"] && v.compose.held().is_some()));
+    assert_eq!(mux::tagged(&id, "state"), "done");
+    doc.read_with(cx, |v, _| {
+        assert!(!v.compose.sending && v.compose.state == State::Done);
+        assert!(v.compose.queue == ["later"] && v.compose.held().is_some());
+    });
     assert_eq!(received(), b"1\x1b");
 }
 
