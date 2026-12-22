@@ -238,30 +238,55 @@ fn redraws(pane: &str) -> Option<Appearance> {
 }
 
 const CHANGED: &str = "The question or agent changed. Check Terminal before answering.";
-pub(crate) const ANSWERED: &str = "Answered already, waiting for the agent. Nothing more was sent.";
+pub(crate) const ANSWERED: &str = "The agent hasn't taken your answer yet. If it doesn't go on, finish it in its own terminal.";
 
-fn screen_hash(pane: &str) -> String {
+/// Which question a pane was answered at: who names it, "-" where nobody does, and its content as far as `same_content`
+/// looks at it, without what only the transcript adds.
+fn answered_at(pane: &str, agent: &str, a: &Asks) -> String {
     use sha2::{Digest, Sha256};
-    crate::hex(&Sha256::digest(squeezed(&crate::mux::capture(pane))))
+    let digest = |s: String| crate::hex(&Sha256::digest(s));
+    // an agy's by its call: another one lets go, in the same words as well
+    let name = permission(pane).or_else(|| if agent == "agy" { leave::called(pane, a) } else { None });
+    let (options, tabs): (Vec<_>, Vec<_>) = (a.options.iter().map(|o| squeezed(o)).collect(), a.tabs.iter().map(|t| &t.0).collect());
+    let content = json!([squeezed(&a.text), squeezed(&a.drawn), options, a.numbered, a.keys, a.own, a.across, a.tab, tabs, a.ticked.is_empty()]);
+    format!("{} {}", name.map_or("-".into(), digest), digest(content.to_string()))
 }
 
-/// Whether this very question has an answer its agent hasn't taken yet: the key lies unread, or the screen stands as it
-/// did a moment ago. A second one would be taken by its next question. Asked under the pane's input lock.
-// ponytail: an agent that reads its keys at once but acts on them more than 5 s later still gets a second one. A longer
-// wait would hold the answer to one that threw the first key away (claude does, while its notice comes up)
-fn waits_for_agent(pane: &str, id: Option<&str>) -> bool {
-    let tried = crate::mux::tagged(pane, "tried");
-    let mut words = tried.split(' ');
-    let (of, at) = (words.next(), words.next().and_then(|at| at.parse::<i64>().ok()));
-    let Some(at) = at.filter(|_| id.is_some() && of == id) else { return false };
-    let unread = crate::tmux::unread(pane);
-    if unread.is_some_and(|n| n > 0) { return true; }
-    let now = screen_hash(pane);
-    if !words.any(|seen| seen == now) { return false; }
-    if (0..if unread.is_some() { 5 } else { 30 }).contains(&(crate::session::now() - at)) { return true; }
-    // read only now, after a long wait, it needs a moment to draw: who asked looks at the question again after this
-    std::thread::sleep(Duration::from_millis(500));
-    false
+/// Whether what is asked now is what the pane was answered at: the same words, and not known to be another request.
+fn still_answered(was: &str, now: &str) -> bool {
+    let (Some((of, content)), Some((by, words))) = (was.split_once(' '), now.split_once(' ')) else { return false };
+    content == words && (of == by || of == "-" || by == "-")
+}
+
+/// Nothing typed lies unread, or it can't be seen from here.
+fn all_read(pane: &str) -> bool { crate::tmux::unread(pane).is_none_or(|n| n == 0) }
+
+/// Whether this question has an answer that its agent hasn't shown to have taken: its next question would take a second
+/// one. However long that is: then it is finished in its own terminal. Asked under the pane's input lock.
+fn waits_for_agent(pane: &str, agent: &str, a: &Asks) -> bool {
+    let was = crate::mux::tagged(pane, "tried");
+    !was.is_empty() && (!all_read(pane) || still_answered(&was, &answered_at(pane, agent, a)))
+}
+
+/// Whoever reads a pane tells when the question it was answered at is gone: another or none on its screen, at each look
+/// for a second and more, for an agent clears its screen before it draws the same one again.
+fn seen_gone(pane: &str, agent: &str, screen: &str, now: Option<&Asks>) {
+    use std::{collections::HashMap, sync::Mutex, time::Instant};
+    static GONE: Mutex<Option<HashMap<String, (String, Instant)>>> = Mutex::new(None);
+    if pane.is_empty() || screen.trim().is_empty() { return; }
+    let was = crate::mux::tagged(pane, "tried");
+    let there = !was.is_empty() && now.is_some_and(|a| still_answered(&was, &answered_at(pane, agent, a)));
+    {
+        let mut gone = GONE.lock().unwrap_or_else(|e| e.into_inner());
+        let gone = gone.get_or_insert_default();
+        if was.is_empty() || there { gone.remove(pane); return; }
+        let (mark, since) = gone.entry(pane.into()).or_insert_with(|| (was.clone(), Instant::now()));
+        if *mark != was { (*mark, *since) = (was.clone(), Instant::now()); }
+        if since.elapsed() < Duration::from_secs(1) { return; }
+    }
+    // not while someone answers
+    let Ok(_input) = crate::mux::input_known(pane) else { return };
+    if all_read(pane) && crate::mux::tagged(pane, "tried") == was { crate::mux::untag(pane, "tried"); }
 }
 
 struct Prompt<'a> {
@@ -271,16 +296,20 @@ struct Prompt<'a> {
     stamp: std::cell::RefCell<Appearance>,
     /// its id was marked as used
     told: std::cell::Cell<bool>,
-    /// it is answered, not only ticked: kept on the pane, for whoever answers next
-    answers: bool,
-    /// the screen before the first key
-    before: std::cell::RefCell<String>,
+    /// a key went that can answer it: kept on the pane, for whoever answers next
+    answers: std::cell::Cell<bool>,
 }
 
-/// After the keys, however that went: the screen as they left it.
+/// Where nobody names the question, whoever answered it looks whether it is gone: there may be no other reader.
 impl Drop for Prompt<'_> {
     fn drop(&mut self) {
-        if self.answers && self.told.get() { self.keep(&screen_hash(self.pane)); }
+        if !self.answers.get() || !crate::mux::tagged(self.pane, "tried").starts_with("- ") { return; }
+        let screen = || crate::mux::capture(self.pane);
+        let there = |screen: &str| screen.trim().is_empty() || parse(self.pane, &self.agent, screen).is_some_and(|a| same_content(&a, &self.asks));
+        if there(&screen()) { return; }
+        std::thread::sleep(Duration::from_millis(500));
+        // (and at each look for half a second more)
+        if !there(&crate::session::settled(screen, there)) && all_read(self.pane) { crate::mux::untag(self.pane, "tried"); }
     }
 }
 
@@ -289,16 +318,20 @@ impl<'a> Prompt<'a> {
     fn new(pane: &'a str, agent: &str, expected: &Asks) -> Result<Self, String> {
         let id = expected.prompt.as_ref().ok_or("Cannot verify this question. Answer it in Terminal.")?;
         let stamp = appearance(pane, agent, expected).filter(|s| &standing_id(pane, agent, expected, s).0 == id).ok_or(crate::sub::CHANGED)?;
-        Ok(Self { pane, agent: agent.into(), asks: expected.clone(), stamp: std::cell::RefCell::new(stamp), told: Default::default(), answers: false, before: Default::default() })
+        Ok(Self { pane, agent: agent.into(), asks: expected.clone(), stamp: std::cell::RefCell::new(stamp), told: Default::default(), answers: Default::default() })
     }
 
-    fn answering(pane: &'a str, agent: &str, expected: &Asks) -> Result<Self, String> {
-        Self::new(pane, agent, expected).map(|mut p| { p.answers = true; p })
+    /// From here on nobody else answers it. Kept before the key goes, were this ended in between.
+    fn goes(&self) {
+        if !self.answers.replace(true) { crate::mux::tag(self.pane, "tried", &answered_at(self.pane, &self.agent, &self.asks)); }
     }
 
-    fn keep(&self, after: &str) {
-        let id = self.asks.prompt.as_deref().unwrap_or_default();
-        crate::mux::tag(self.pane, "tried", &format!("{id} {} {} {after}", crate::session::now(), self.before.borrow()));
+    /// As `keys`, for one that can answer it: not a tick, nor what only opens a field or moves the mark.
+    fn answer(&self, keys: &[&str], redraw: bool) -> Result<(), String> {
+        self.check(redraw)?;
+        self.goes();
+        self.used();
+        crate::mux::keys(self.pane, keys)
     }
 
     fn check(&self, redraw: bool) -> Result<(), String> {
@@ -310,13 +343,8 @@ impl<'a> Prompt<'a> {
     /// Its id is used up before the first key goes: were this ended in between, nobody could use it again.
     // ponytail: the last 64 are kept. One asked about an older call doesn't come back
     fn used(&self) {
-        if self.told.replace(true) { return; }
-        if self.answers {
-            *self.before.borrow_mut() = screen_hash(self.pane);
-            self.keep("");
-        }
         let now = self.stamp.borrow();
-        if !now.still { return; }
+        if !now.still || self.told.replace(true) { return; }
         let id = prompt_id(&self.asks, &self.agent, &now.nonce());
         let was = crate::mux::tagged(self.pane, "answered");
         let mut ids: Vec<&str> = was.split_whitespace().collect();
@@ -428,7 +456,7 @@ fn refuse(prompt: &Prompt<'_>, expected: &Asks) -> Result<(), String> {
     let says = agent == "opencode" || screen.lines().rev().filter(|l| !l.trim().is_empty()).take(6).any(|l| { let l = l.to_lowercase(); l.contains("esc to ") || l.contains("(esc)") });
     if !says || codex::noting(&screen) || crate::tmux::line_input(pane)? { return Err("Say no in Terminal. Nothing was answered.".into()); }
     let before = permission(pane);
-    prompt.keys(&["Escape"], false)?;
+    prompt.answer(&["Escape"], false)?;
     // time for what it draws next: half drawn, it could pass for no question at all
     std::thread::sleep(Duration::from_millis(400));
     for _ in 0..20 {
@@ -467,16 +495,17 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
         return Err("Finish this question in Terminal. Its identity changes on redraw.".into());
     }
     if request.is_some_and(|id| expected.prompt.as_deref() != Some(id)) { return Err(CHANGED.into()); }
-    if waits_for_agent(pane, expected.prompt.as_deref()) { return Err(ANSWERED.into()); }
+    // an unread key is never safe to add to, whatever it was for
+    if !all_read(pane) || waits_for_agent(pane, agent, expected) { return Err(ANSWERED.into()); }
     // claude's box can show less than its command: enough where the transcript says the rest, as it takes the number alone
     let asks_it = || if asked.is_none_or(|is| is()) { Ok(()) } else { Err(CHANGED.to_string()) };
     asks_it()?;
     let told = asked.is_some() && agent == "claude";
     if !told && unread(agent, expected) {
         if no(agent, expected).is_none_or(|n| *reply != Reply::Choices(vec![n])) { return Err(elsewhere(agent, expected)); }
-        return refuse(&Prompt::answering(pane, agent, expected)?, expected);
+        return refuse(&Prompt::new(pane, agent, expected)?, expected);
     }
-    let prompt = Prompt::answering(pane, agent, expected)?;
+    let prompt = Prompt::new(pane, agent, expected)?;
     // answered, it goes on: a message that waits elsewhere is not for this turn
     crate::acts::mark(pane, crate::acts::Act::Steered);
     let current = || parse(pane, agent, &crate::mux::capture(pane))
@@ -494,6 +523,7 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
                 prompt.check(true)?;
                 // redraws say nothing of grok's review (steady): see that its keys are off before typing a letter
                 if a.text == mallee_driver::asks::GROK_PLAN && !takes_words(parse(pane, agent, &crate::mux::capture(pane)).as_ref()) { return Err(CHANGED.into()); }
+                prompt.goes();
                 return crate::mux::under().say(pane, agent, text);
             }
             let n = key.parse::<u64>().map_err(|_| "Open this write-in field in Terminal.")?;
@@ -507,7 +537,7 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
                     let live = parse(pane, agent, &crate::mux::capture(pane)).ok_or(CHANGED)?;
                     let typed = written(&a, &live, n, text);
                     if live.selected != n || (!typed && !same_content(&a, &live)) { return Err(CHANGED.into()); }
-                    return prompt.keys(&["Enter"], typed);
+                    return prompt.answer(&["Enter"], typed);
                 }
             }
             return Err("Check the write-in field in Terminal".into());
@@ -523,16 +553,18 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
     if a.ticked.is_empty() {
         let n = keys[0];
         if auto_notice(&a) {
-            prompt.keys(&[&a.keys[n as usize - 1]], false)?;
-            // Claude can ignore Enter while mounting the notice. Never retry into the approval.
+            // Claude can ignore Enter while mounting the notice: it has to stand a while. Never retry into the approval.
+            std::thread::sleep(Duration::from_secs(1));
+            look(pane, agent, expected).ok_or(CHANGED)?;
+            prompt.answer(&[&a.keys[n as usize - 1]], false)?;
             for _ in 0..10 {
                 std::thread::sleep(Duration::from_millis(80));
                 if current().is_err() { return Ok(()); }
             }
-            return Err("Claude is still waiting. Review the notice and try again.".into());
+            return Err("Claude still shows its notice. If this stays, answer it in claude's own terminal.".into());
         }
         if a.numbered && crate::tmux::line_input(pane)? {
-            return prompt.keys(&[&n.to_string(), "Enter"], false);
+            return prompt.answer(&[&n.to_string(), "Enter"], false);
         }
         // A digit may submit one question before a second, identical one appears.
         let mux = crate::mux::under();
@@ -549,7 +581,7 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
             if marked && keys != ["Enter"] {
                 asks_it()?;
                 if current()?.selected != n { return Err("The menu moved. Check the selected option.".into()); }
-                return prompt.keys(&["Enter"], false);
+                return prompt.answer(&["Enter"], false);
             }
             if called && keys == ["Enter"] {
                 // (one press, one key that answers: its mark on the choice doesn't say that the number only moved it there)
@@ -565,7 +597,7 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
             if keys == ["Enter"] && a.numbered
                 && let Some((body, echo)) = mux.capture(pane).trim_end().rsplit_once('\n')
                 && echo == n.to_string() && parse(pane, agent, body).is_some_and(|q| same_content(&q, expected)) {
-                return prompt.keys(keys, true);
+                return prompt.answer(keys, true);
             }
             // the number was enough: its hook says it goes on, or asks the next already; its box is drawn a moment longer
             if keys == ["Enter"] && hooked && permission(pane) != hook { return Ok(()); }
@@ -586,10 +618,16 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
                     std::thread::sleep(Duration::from_millis(100));
                     if current().is_err() || hooked && permission(pane) != hook { return Ok(()); }
                 }
-                return Err(if picks { "It may only be marked now. Look, then choose it again.".into() }
+                // seen to be marked by the number, that was read and answered nothing: its Enter may still go
+                if picks && !marked && all_read(pane) && current().is_ok_and(|q| q.selected == n) {
+                    crate::mux::untag(pane, "tried");
+                    prompt.answers.set(false);
+                    return Err("It may only be marked now. Look, then choose it again.".into());
+                }
+                return Err(if picks { ANSWERED.into() }
                     else { format!("{agent} still asks this, or asks it again. Look before you answer. Finish this in Terminal.") });
             }
-            prompt.keys(keys, redraw)
+            if keys.iter().all(|k| matches!(*k, "Up" | "Down" | "Left" | "Right")) { prompt.keys(keys, redraw) } else { prompt.answer(keys, redraw) }
         });
     }
     if keys.iter().any(|&n| n > 9) { return Err(mallee_driver::asks::PAST_NINE.into()); }
@@ -628,7 +666,7 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
     mallee_driver::asks::submit(|| mux.capture(pane), |keys| {
         let live = parse(pane, agent, &mux.capture(pane)).ok_or(CHANGED)?;
         if !same_content(&live, &a) || live.ticked != a.ticked { return Err(CHANGED.into()); }
-        prompt.keys(keys, false)
+        if keys == ["Right"] { prompt.keys(keys, false) } else { prompt.answer(keys, false) }
     })
 }
 
@@ -701,53 +739,145 @@ while True:
             assert_eq!(std::fs::read_to_string(own.join("keys")).unwrap_or_default(), sent, "{agent} {n}: {said:?}\n{}", crate::mux::capture(&pane));
         });
     });
-    one_answer_until_the_agent_took_it(&dir, &codex("colour", 1));
+    one_answer_until_the_agent_took_it(&dir, &codex("colour", 1), &codex("colour", 2));
+    ticks_and_a_notice_are_held_by_what_answers_them(&dir);
 }
 
-/// Answered by two at once, and again while the agent is late: one key. Once it has read that, and in the same words asked
-/// anew, the next answer goes.
+/// A made-up agent: it draws the frames of its `mode` in turn, reads its keys once there is a file `reads`, and a key moves
+/// it on to the mode in `then`.
 #[cfg(test)]
-fn one_answer_until_the_agent_took_it(dir: &std::path::Path, asked: &str) {
-    std::fs::write(dir.join("one.py"), r#"import os, sys, time, tty
+struct Late { pane: String, agent: &'static str, own: std::path::PathBuf }
+
+#[cfg(test)]
+impl Late {
+    fn new(dir: &std::path::Path, agent: &'static str, modes: Value) -> Self {
+        let own = dir.join(format!("late-{agent}"));
+        let _ = std::fs::remove_dir_all(&own);
+        std::fs::create_dir(&own).unwrap();
+        std::fs::write(own.join("modes"), modes.to_string()).unwrap();
+        std::fs::write(own.join("run.py"), r#"import json, os, select, sys, time, tty
 from pathlib import Path
 box = Path(sys.argv[1])
+modes, was, turn = json.loads((box / "modes").read_text()), None, 0
 tty.setraw(0)
-os.write(1, (box / "one").read_text().replace("\n", "\r\n").encode())
-while not (box / "reads").exists(): time.sleep(.02)
-while got := os.read(0, 64):
-    with (box / "one-keys").open("ab") as f: f.write(got)
+while True:
+    mode = (box / "mode").read_text() if (box / "mode").exists() else "asked"
+    if mode in modes and (mode != was or len(modes[mode]) > 1):
+        turn += 1
+        text = modes[mode][turn % len(modes[mode])]
+        os.write(1, ("\033[H" + "".join(line + "\033[K\r\n" for line in text.split("\n")) + "\033[J").encode())
+        was = mode
+    if (box / "reads").exists() and select.select([0], [], [], 0)[0]:
+        with (box / "keys").open("ab") as f: f.write(os.read(0, 64))
+        if (box / "then").exists(): (box / "then").rename(box / "mode")
+    time.sleep(.1)
 "#).unwrap();
-    std::fs::write(dir.join("one"), asked).unwrap();
-    let run = format!("exec python3 {} {}", dir.join("one.py").display(), dir.display());
-    let pane = crate::tmux::run(&["new-session", "-d", "-x", "130", "-y", "30", "-P", "-F", "#{pane_id}", "-n", "codex", &run]).unwrap().trim().to_string();
-    for (key, value) in [("agent", "codex"), ("permission", "one"), ("state", "asks")] { crate::mux::tag(&pane, key, value); }
-    let asks = || (0..100).find_map(|_| on_pane(&pane, "codex", &crate::mux::capture(&pane)).filter(|a| a.prompt.is_some())
-        .or_else(|| { std::thread::sleep(Duration::from_millis(50)); None })).unwrap_or_else(|| panic!("asks nothing\n{}", crate::mux::capture(&pane)));
-    let keys = |want: &str| {
-        let got = || std::fs::read_to_string(dir.join("one-keys")).unwrap_or_default();
-        for _ in 0..100 { if got() == want { break; } std::thread::sleep(Duration::from_millis(20)); }
-        // (nothing comes after them)
-        std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(got(), want);
-    };
-    let first = asks();
-    let answer = |a: &Asks, n: u64| reply(&pane, "codex", a, &Reply::Choices(vec![n]));
+        let run = format!("exec python3 {} {}", own.join("run.py").display(), own.display());
+        let pane = crate::tmux::run(&["new-session", "-d", "-x", "130", "-y", "30", "-P", "-F", "#{pane_id}", "-n", agent, &run]).unwrap().trim().to_string();
+        crate::mux::tag(&pane, "agent", agent);
+        Self { pane, agent, own }
+    }
+
+    fn put(&self, file: &str, text: &str) {
+        std::fs::write(self.own.join("new"), text).unwrap();
+        std::fs::rename(self.own.join("new"), self.own.join(file)).unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+    }
+
+    /// Its hook says that it asks, and by which name.
+    fn hook(&self, name: &str) { for (key, value) in [("permission", name), ("state", "asks")] { crate::mux::tag(&self.pane, key, value); } }
+
+    fn look(&self) -> Option<Asks> { on_pane(&self.pane, self.agent, &crate::mux::capture(&self.pane)) }
+
+    fn asks(&self) -> Asks {
+        (0..100).find_map(|_| self.look().filter(|a| a.prompt.is_some()).or_else(|| { std::thread::sleep(Duration::from_millis(50)); None }))
+            .unwrap_or_else(|| panic!("asks nothing\n{}", crate::mux::capture(&self.pane)))
+    }
+
+    fn answer(&self, a: &Asks, n: u64) -> Result<(), String> { reply(&self.pane, self.agent, a, &Reply::Choices(vec![n])) }
+
+    #[track_caller]
+    fn typed(&self, want: &str) {
+        // (and nothing comes after it)
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(std::fs::read_to_string(self.own.join("keys")).unwrap_or_default(), want, "{}", crate::mux::capture(&self.pane));
+    }
+}
+
+#[cfg(test)]
+fn one_answer_until_the_agent_took_it(dir: &std::path::Path, asked: &str, marked: &str) {
     let late = Err(ANSWERED.to_string());
-    let both = std::thread::scope(|t| [t.spawn(|| answer(&first, 1)), t.spawn(|| answer(&first, 1))].map(|t| t.join().unwrap()));
+    let agent = Late::new(dir, "codex", json!({"asked": [asked], "moves": [asked, marked], "again": [asked], "gone": ["Working"]}));
+    agent.hook("one");
+    let first = agent.asks();
+    // two at the same moment
+    let both = std::thread::scope(|t| [t.spawn(|| agent.answer(&first, 1)), t.spawn(|| agent.answer(&first, 1))].map(|t| t.join().unwrap()));
     assert_eq!(both.iter().filter(|said| **said == late).count(), 1, "{both:?}");
-    // however long it takes, and a no as well: Escape would be its next question's
-    std::thread::sleep(Duration::from_secs(6));
-    assert_eq!((answer(&first, 1), answer(&first, 2)), (late.clone(), late.clone()));
-    std::fs::write(dir.join("reads"), "").unwrap();
-    keys("1");
-    // it read the key and did nothing with it
-    let _ = answer(&first, 1);
-    keys("11");
-    assert_eq!(answer(&first, 1), late, "a moment to draw");
-    // the same words from another hook, on a screen that stands as it did
-    crate::mux::tag(&pane, "permission", "two");
-    let _ = answer(&asks(), 1);
-    keys("111");
+    // a no would be its next question's as well, and so would an answer under another name while the first lies unread
+    assert_eq!(agent.answer(&first, 2), late);
+    agent.hook("two");
+    assert_eq!(agent.answer(&agent.asks(), 1), late);
+    agent.hook("one");
+    // read and not acted on, while its screen moves; also while another tool's hook says that it works
+    agent.put("reads", "");
+    agent.put("mode", "moves");
+    agent.typed("1");
+    assert_eq!(agent.answer(&first, 1), late);
+    crate::mux::tag(&agent.pane, "state", "busy");
+    assert_eq!(agent.answer(&agent.asks(), 1), late);
+    // another request in the same words goes at once
+    agent.put("mode", "again");
+    agent.hook("two");
+    let _ = agent.answer(&agent.asks(), 1);
+    agent.typed("11");
+    // with no hook the same words are held, until a reader has seen them gone a while
+    crate::mux::tag(&agent.pane, "state", "busy");
+    assert_eq!(agent.answer(&agent.asks(), 1), late);
+    agent.put("mode", "gone");
+    for _ in 0..15 { assert!(agent.look().is_none()); std::thread::sleep(Duration::from_millis(100)); }
+    agent.put("mode", "asked");
+    let _ = agent.answer(&agent.asks(), 1);
+    agent.typed("111");
+}
+
+#[cfg(test)]
+fn ticks_and_a_notice_are_held_by_what_answers_them(dir: &std::path::Path) {
+    let colour = |bar: &str, what: &str| format!("{bar}\nWhich {what}?\n❯ 1. Red\n  2. Green\n  3. Type something.\n────────\n  4. Chat about this\nEnter to select · ↑/↓ to navigate · Esc to cancel\n");
+    let fruit = |tick: &str| format!("Which fruits?\n❯ 1. [{tick}] Apple\n  2. [ ] Banana\n  3. [ ] Type something\n     Submit\n────────\n  4. Chat about this\nEnter to select · ↑/↓ to navigate · Esc to cancel\n");
+    let agent = Late::new(dir, "claude", json!({
+        "asked": [colour("←  ☐ Wall  ☐ Door  ✔ Submit  →", "wall")], "door": [colour("←  ☒ Wall  ☐ Door  ✔ Submit  →", "door")],
+        "fruit": [fruit(" ")], "ticked": [fruit("✔")], "gone": ["Working"],
+        "notice": [format!("{AUTO_NOTICE}\nThe check isn't getting through.\nYou can stay in auto mode and approve each action.\nenter to stay in auto mode · shift+tab to leave for accept edits mode and stop · esc to cancel")],
+    }));
+    agent.hook("one");
+    agent.put("reads", "");
+    // two questions in one call have one name
+    agent.put("then", "door");
+    let _ = agent.answer(&agent.asks(), 1);
+    agent.typed("1");
+    let _ = agent.answer(&agent.asks(), 2);
+    agent.typed("12");
+    // a tick that isn't confirmed leaves it open
+    agent.put("mode", "fruit");
+    agent.hook("two");
+    assert!(agent.answer(&agent.asks(), 1).unwrap_err().contains("confirm the selection"));
+    agent.typed("121");
+    agent.put("then", "ticked");
+    let said = agent.answer(&agent.asks(), 1);
+    std::thread::sleep(Duration::from_millis(500));
+    let keys = std::fs::read_to_string(agent.own.join("keys")).unwrap();
+    assert!(keys.starts_with("1211") && keys.ends_with('\r'), "{keys:?} {said:?}");
+    // the notice's Enter is an answer: read late, a second one would allow what comes next
+    agent.put("mode", "notice");
+    agent.hook("three");
+    std::fs::remove_file(agent.own.join("reads")).unwrap();
+    let notice = agent.asks();
+    assert!(auto_notice(&notice));
+    assert!(agent.answer(&notice, 1).unwrap_err().contains("still shows its notice"));
+    assert_eq!(agent.answer(&notice, 1), Err(ANSWERED.to_string()));
+    agent.put("reads", "");
+    assert_eq!(agent.answer(&notice, 1), Err(ANSWERED.to_string()));
+    agent.typed(&format!("{keys}\r"));
 }
 
 fn written(before: &Asks, after: &Asks, n: u64, text: &str) -> bool {
@@ -967,7 +1097,7 @@ fn toggle(pane: &str, agent: &str, a: &Asks, n: u64) -> Result<(), String> {
     if n == 0 || n > a.ticked.len() as u64 { return Err("Missing checkbox".into()); }
     if current(pane, agent, a)?.ticked != a.ticked { return Err("The selection changed. Review the choices.".into()); }
     if n > 9 { return Err(mallee_driver::asks::PAST_NINE.into()); }
-    if waits_for_agent(pane, a.prompt.as_deref()) { return Err(ANSWERED.into()); }
+    if waits_for_agent(pane, agent, a) { return Err(ANSWERED.into()); }
     let keys = mallee_driver::asks::keys(a, n);
     Prompt::new(pane, agent, a)?.keys(&[&keys[0]], false)
 }
@@ -1032,7 +1162,9 @@ fn a_numbered_list_said_to_agy_is_no_question() {
 
 /// What a pane's screen asks; claude's own question as it asked it, where its transcript has it.
 pub fn on_pane(pane: &str, agent: &str, screen: &str) -> Option<Asks> {
-    let mut a = parse(pane, agent, screen)?;
+    let asks = parse(pane, agent, screen);
+    seen_gone(pane, agent, screen, asks.as_ref());
+    let mut a = asks?;
     a.prompt = identity(pane, agent, &a);
     Some(a)
 }

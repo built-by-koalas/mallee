@@ -1941,7 +1941,7 @@ impl Session {
 
     /// Answers what an opened thread asks, if it still does: a sub's or a stream's as `mallee sub answer` does.
     /// False, nothing sent: it changed, closed, or was asked again. Once a key may have gone for it, no other goes before
-    /// its screen has changed (asks::ANSWERED): an agent that reads late would take that for its next question's.
+    /// its agent has shown to have taken that (asks::ANSWERED): one that is late would take it for its next question's.
     pub(crate) fn phone_answer(&mut self, a: &types::Asks, reply: asks::Reply, request: &str, command: Option<&str>, refuses: bool) -> Result<bool, String> {
         let target = self.target();
         target.check_input()?;

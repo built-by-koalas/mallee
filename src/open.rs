@@ -130,6 +130,10 @@ impl Opened {
             None => (once.is_none() && !sub::permission(a)) || (s.agent == "claude" && asks::own_key(a, &s.agent).is_some()) || approval,
         };
         asks["kind"] = json!(if question { "question" } else { "permission" });
+        asks["no_plan"] = json!(match &stream {
+            Some(p) => p.as_ref().is_some_and(|p| p.tool != "ExitPlanMode"),
+            None => !approval && no_plan_open(s.live.values().map(|t| &**t), question),
+        });
         if question { return; }
         // `reply` would refuse a yes, so none is offered (claude's cut box is told by its transcript)
         let there = stream.is_none() && s.agent != "claude" && asks::unread(&s.agent, a);
@@ -177,6 +181,14 @@ fn plan_asked(s: &Session) -> Option<String> {
     crate::plan::find(&s.agent, log, s.live.values().map(Box::as_ref).filter(|t| since.is_none_or(|n| t.n > n)))?;
     let ended = s.agent == "claude" && s.live.values().rev().find(|t| t.name == "ExitPlanMode").is_some_and(|t| !t.status.is_empty());
     (!plan.started && !ended).then_some(version)
+}
+
+/// Whether the transcript says that what is asked approves no plan, however its box words it: no plan was given for approval
+/// and has no answer yet, and a question is one that the agent asked with its tool for questions.
+fn no_plan_open<'a>(turns: impl DoubleEndedIterator<Item = &'a crate::types::Turn> + Clone, question: bool) -> bool {
+    let waits = |t: &crate::types::Turn| t.name == "ExitPlanMode" && matches!(t.status.as_str(), "" | "running");
+    !turns.clone().any(waits)
+        && (!question || turns.rev().find(|t| matches!(t.kind.as_str(), "asked" | "tool" | "did" | "sub" | "question" | "answer")).is_some_and(|t| t.kind == "question"))
 }
 
 /// Whether an answer to that approval is to the plan as it is now. A phone's that names none is not held to it.
@@ -1060,6 +1072,21 @@ mod tests {
             ("codex", ask("Would you like to run the following command?", &["Yes, proceed (y)", "No, and tell Codex what to do differently (esc)"], "")),
             ("agy", ask("Implement this plan?", &["Yes, implement this plan", "No, stay in Plan mode"], "")),
         ] { assert_eq!(told(agent, &a), None, "{agent}: {}", a.text); }
+    }
+
+    #[test]
+    fn a_question_is_known_to_approve_no_plan_by_its_tool_alone() {
+        let turn = |kind: &str, name: &str, status: &str| types::Turn { kind: kind.into(), name: name.into(), status: status.into(), ..Default::default() };
+        let is = |turns: &[types::Turn], question| no_plan_open(turns.iter(), question);
+        let (asked, asks) = (turn("asked", "", ""), turn("question", "", ""));
+        assert!(is(&[asked.clone(), asks.clone()], true));
+        // its call isn't in the transcript yet, it is another one's, or it was answered
+        for turns in [vec![], vec![asked.clone()], vec![asks.clone(), asked.clone()], vec![asks.clone(), turn("tool", "bash", "")], vec![asks.clone(), turn("answer", "", "")]] {
+            assert!(!is(&turns, true), "{turns:?}");
+            assert!(is(&turns, false));
+        }
+        for question in [true, false] { assert!(!is(&[turn("tool", "ExitPlanMode", ""), asks.clone()], question)); }
+        assert!(is(&[turn("tool", "ExitPlanMode", "ok"), asks], true));
     }
 
     #[test]
