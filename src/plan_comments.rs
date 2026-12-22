@@ -2,6 +2,7 @@
 //! Each test drives the app's own clicks, keys and messages; what the session would send goes nowhere.
 
 use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
 
 use mallee::session::{Msg, Target, Warm};
 use mallee::types::{Asks, Turn, WindowState};

@@ -76,6 +76,9 @@ class Terminal:
 
     def click(self, label: str, just_before=lambda: None):
         screen = self.expect(label)
+        if label.startswith(("Send ", "Next ·", "Don't run")):
+            time.sleep(.8)  # a click where Send came to stand just now does nothing
+            screen = self.expect(label)
         for y, row in enumerate(screen.splitlines(), 1):
             if label in row:
                 x = row.index(label) + max(1, len(label) // 2)
