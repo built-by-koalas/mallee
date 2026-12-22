@@ -110,6 +110,25 @@ fn a_waiting_message_is_sent_once_at_most() {
 }
 
 #[test]
+fn a_turn_that_comes_late_confirms_its_message() {
+    alone("killed::a_turn_that_comes_late_confirms_its_message", || {
+        let mut app = open("c1", PANE);
+        wait(&mut app, &["one"]);
+        turns_ends(&mut app);
+        drop(app);
+        let mut app = open("c1", PANE);
+        app.session.note = "something else".into();
+        app.put_words_back();
+        assert!(app.session.note.starts_with("Delivery unconfirmed"), "{}", app.session.note);
+        app.put_words_back();
+        assert!(app.session.note.starts_with("Delivery unconfirmed"));
+        hears(&mut app, "one");
+        app.put_words_back();
+        assert_eq!((app.session.note.as_str(), places(&app, "one")), ("", (0, 0)));
+    });
+}
+
+#[test]
 fn a_message_taken_from_the_queue_or_put_in_it_is_in_one_place() {
     alone("killed::a_message_taken_from_the_queue_or_put_in_it_is_in_one_place", || {
         let does: [(&str, fn(&mut App)); 3] = [

@@ -3222,7 +3222,7 @@ impl App {
             return self.session.note = "Draft recovered · check Terminal before sending again".into();
         }
         let scope = self.draft_path();
-        match drafts::available(&scope) {
+        match self.kept(&scope) {
             Ok(paths) if paths.is_empty() => self.session.note = match Self::held_in(&scope) {
                 Some((_, tab)) => format!("The draft is in another tab · {tab}"),
                 None => "No saved draft here".into(),
@@ -3275,7 +3275,14 @@ impl App {
         {
             self.session.note = format!("Draft not saved: {e}");
         }
-        if self.kept_for.as_ref() == Some(&scope) { return; }
+        if self.kept_for.as_ref() == Some(&scope) {
+            // its turn came after all
+            if self.session.note.starts_with("Delivery unconfirmed") && self.kept(&scope).is_ok_and(|p| p.iter().all(|p| drafts::kind(p) != drafts::Kept::Sent)) {
+                self.session.note.clear();
+                self.session.dirty = true;
+            }
+            return;
+        }
         // what was sent is told by its turn
         if !self.session.home() && self.session.live.is_empty() { return; }
         // another conversation came: words nobody touched stay with their own
@@ -3287,18 +3294,16 @@ impl App {
         }
         self.kept_for = Some(scope.clone());
         self.queue_back();
-        let mut paths = drafts::available(&scope).unwrap_or_default();
-        paths.retain(|path| match drafts::kind(path) {
-            drafts::Kept::Unsent => true,
-            drafts::Kept::Cleared => false,
-            drafts::Kept::Sent => !self.arrived(&scope, path),
-        });
+        let mut paths = self.kept(&scope).unwrap_or_default();
+        paths.retain(|path| drafts::kind(path) != drafts::Kept::Cleared);
+        let unconfirmed = paths.iter().any(|p| drafts::kind(p) == drafts::Kept::Sent);
         if let [path] = &paths[..] && drafts::kind(path) == drafts::Kept::Unsent && self.input == compose::Composer::default()
             && self.session.starting.is_none() && self.session.pending.is_none() && self.session.first.is_none() {
             self.load_draft(path);
             self.put_back = Some(self.input.clone());
-        } else if !paths.is_empty() && self.session.note.is_empty() {
-            self.session.note = self.keys.hint("ctrl-z d", "recover private draft");
+        } else if unconfirmed || !paths.is_empty() && self.session.note.is_empty() {
+            let hint = self.keys.hint("ctrl-z d", "recover private draft");
+            self.session.note = if unconfirmed { format!("Delivery unconfirmed · {hint}") } else { hint };
         }
     }
 
@@ -3457,6 +3462,13 @@ impl App {
         self.session.send(&words);
     }
 
+    /// The words kept here, less those whose turn is seen.
+    fn kept(&self, scope: &Path) -> std::io::Result<Vec<PathBuf>> {
+        let mut paths = drafts::available(scope)?;
+        paths.retain(|path| drafts::kind(path) != drafts::Kept::Sent || !self.arrived(scope, path));
+        Ok(paths)
+    }
+
     /// Whether a sent draft has its turn in the conversation: it is let go of then.
     fn arrived(&self, scope: &Path, path: &Path) -> bool {
         let Ok((draft, input)) = drafts::read(scope, path) else { return false };
@@ -3474,7 +3486,7 @@ impl App {
                 }
                 self.draft = Some(draft);
                 self.input = input;
-                self.session.note = "Draft recovered · review before sending".into();
+                self.session.note = if drafts::kind(path) == drafts::Kept::Sent { "Draft recovered · check Terminal before sending again" } else { "Draft recovered · review before sending" }.into();
             }
             Err(e) => self.session.note = format!("Cannot recover draft: {e}"),
         }
