@@ -623,7 +623,9 @@ fn start(root: &str, rest: &[String], group: Option<names::Preparing>) -> Result
     if mode == "plan" {
         if agent == "opencode" { argv = crate::agents::opencode_as(argv, &model, "plan"); }
         if agent == "codex" { task = format!("/plan {task}"); }
-        task = crate::plan::ask(agent, &task).unwrap_or(task);
+        if matches!(agent.as_str(), "opencode" | "pi") {
+            task = crate::plan::ask(agent, &task).ok_or_else(|| format!("mallee sub: {agent} is asked for a plan in words: its task cannot start with /, and mallee must be able to make its plans folder"))?;
+        }
     }
     // Claude and pi take the task after -- and hold it through any trust question.
     let given = (!headless && matches!(agent.as_str(), "claude" | "pi")).then_some(task.as_str());

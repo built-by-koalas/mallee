@@ -24,6 +24,8 @@ pub(crate) struct Compose {
     pub(crate) draft: Input,
     words: Input,
     open: Option<Open>,
+    /// The words are a comment on a line of the plan, never an answer of their own.
+    on_plan: bool,
     stage: Stage,
     revision: u64,
     pub(crate) sending: bool,
@@ -50,6 +52,7 @@ impl Compose {
             draft: Input::default(),
             words: Input::default(),
             open: None,
+            on_plan: false,
             stage: Stage::default(),
             revision: 0,
             sending: false,
@@ -109,15 +112,33 @@ impl Compose {
         !self.replaced && !self.sending && self.awaiting_advance.is_none() && approval.unwrap_or(self.state != State::Waiting)
     }
 
+    /// Words that could not go where they were written, before what the draft holds.
+    fn keep_words(&mut self, mut text: String) {
+        if text.trim().is_empty() {
+            return;
+        }
+        if !self.draft.buf.text.is_empty() {
+            text.push('\n');
+            text.push_str(&self.draft.buf.text);
+        }
+        self.draft = Input::default();
+        self.draft.replace(None, &text);
+        if self.asking() {
+            self.keyboard_ready = false;
+        }
+    }
+
     /// At the plan's own approval, a line picked opens the words for a comment on it.
     pub(crate) fn comment_on_plan(&mut self, on: bool) {
         let agent = self.head.agent.clone();
         if self.asking() && self.takes_plan(&agent) {
             self.stage.writing = on;
+            self.on_plan = on;
         }
     }
 
     fn reset_stage(&mut self) {
+        self.on_plan = false;
         self.stage = self
             .open
             .as_ref()
@@ -207,7 +228,11 @@ impl ThreadView {
                 && c.awaiting_advance.is_none()
                 && (c.stage.pick.is_some() || !c.stage.ticks.is_empty() || c.stage.writing);
             c.revision += 1;
-            c.words = Input::default();
+            let words = std::mem::take(&mut c.words);
+            // A comment being written at the agent's own approval outlives it.
+            if c.on_plan && !c.sending && c.awaiting_advance.is_none() {
+                c.keep_words(words.buf.text.clone());
+            }
             c.open = live.open;
             c.reset_stage();
             c.awaiting_advance = None;
@@ -281,6 +306,7 @@ impl ThreadView {
             return;
         }
         c.stage.choose(&q.question.asks, n);
+        c.on_plan = false;
         c.keyboard_ready = true;
         c.notice = None;
         window.focus(&c.focus, cx);
@@ -313,10 +339,10 @@ impl ThreadView {
         if c.editable() && c.input().buf.text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t')) {
             return self.notice("Remove control characters before sending.".into(), cx);
         }
-        let action = if c.asking() && c.stage.writing && c.takes_plan(&c.head.agent)
-            && !c.words.buf.text.trim().is_empty()
-            && let Some((plan, reply)) = self.plan.comment(&c.words.buf.text)
-        {
+        let action = if c.asking() && c.on_plan && !c.words.buf.text.trim().is_empty() {
+            let Some((plan, reply)) = self.plan.comment(&c.words.buf.text).filter(|_| c.takes_plan(&c.head.agent)) else {
+                return self.notice("The plan changed. Pick its line again. Nothing was sent.".into(), cx);
+            };
             self.plan.picked = None;
             Action::Plan(Box::new(plan), reply)
         } else if let Some(q) = &c.open {
@@ -387,6 +413,8 @@ impl ThreadView {
         let mut pane = self.compose.pane.clone();
         let revision = self.compose.revision;
         let answering = matches!(action, Action::Answer(..));
+        // Words about the plan, through the agent's own approval.
+        let approving = matches!(action, Action::Plan(..)) && self.compose.asking();
         let mut sent = None;
         let mut commented = None;
         let said = match &action {
@@ -439,7 +467,12 @@ impl ThreadView {
                             c.pending.remove(i);
                             c.sent = Some(words);
                         }
-                        if answering && c.revision == revision {
+                        if (answering || approving) && c.revision == revision {
+                            if approving {
+                                c.words = Input::default();
+                                c.stage.writing = false;
+                                c.on_plan = false;
+                            }
                             // Sending keys is not an acknowledgment. A new prompt cancels this timer.
                             c.awaiting_advance = Some(cx.spawn(async |this, cx| {
                                 cx.background_executor().timer(Duration::from_secs(4)).await;
@@ -471,16 +504,12 @@ impl ThreadView {
                             this.plan.repick(line);
                         }
                         // Words refused by an open question stay in its own field, where they were typed.
-                        if !answering && let Some(mut text) = commented.map(|(_, words)| words).filter(|_| raw.is_some()).or(raw) {
-                            if !c.draft.buf.text.is_empty() {
-                                text.push('\n');
-                                text.push_str(&c.draft.buf.text);
-                            }
-                            c.draft = Input::default();
-                            c.draft.replace(None, &text);
-                            if c.asking() {
-                                c.keyboard_ready = false;
-                            }
+                        let held = |words: &String| approving && c.asking() && c.words.buf.text == *words;
+                        if !answering
+                            && let Some(text) = commented.map(|(_, words)| words).or(raw)
+                            && !held(&text)
+                        {
+                            c.keep_words(text);
                         }
                         this.notice(why, cx);
                     }

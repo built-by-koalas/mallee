@@ -430,7 +430,7 @@ fn start_and_line_comment_deliver_to_private_agent_and_keep_draft_on_start() {
     let settled = |cx: &mut VisualTestContext| {
         for _ in 0..200 {
             cx.run_until_parked();
-            if doc.read_with(cx, |v, _| !v.compose.sending && !v.plan.starting) {
+            if doc.read_with(cx, |v, _| !v.compose.sending && !v.plan.is_starting()) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(20));

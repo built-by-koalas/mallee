@@ -32,7 +32,8 @@ pub(crate) struct PlanState {
     /// Picked line to comment on: ((version, file), line_index, quoted_line).
     pub picked: Option<((u64, String), usize, String)>,
     pub scroll: ScrollHandle,
-    pub starting: bool,
+    /// The plan (version, file) whose Start is on its way, until the thread has it.
+    pub starting: Option<(u64, String)>,
 }
 
 impl PlanState {
@@ -44,6 +45,10 @@ impl PlanState {
     pub fn shown(&self) -> Option<&Plan> {
         let plan = self.current.as_ref()?;
         (self.closed != Some(plan.key())).then_some(plan)
+    }
+
+    pub fn is_starting(&self) -> bool {
+        self.starting.is_some() && self.starting == self.current.as_ref().map(Plan::key)
     }
 
     /// The picked line index and quote, only while that exact plan version and file are shown.
@@ -71,7 +76,6 @@ impl PlanState {
         if self.current.as_ref().map(|p| p.key().1) != next.as_ref().map(|p| p.key().1) {
             self.scroll = ScrollHandle::new();
         }
-        self.starting = false;
         self.current = next;
         true
     }
@@ -131,12 +135,13 @@ impl ThreadView {
     }
 
     pub(crate) fn start_plan(&mut self, cx: &mut Context<Self>) {
-        if self.plan.starting {
+        if self.plan.is_starting() {
             return;
         }
         let Some(plan) = self.plan.shown().map(|p| p.of.clone()) else {
             return;
         };
+        let starting = Some(plan.key());
         let Some(outcome) = self.reply_plan(plan, Reply::Start, cx) else {
             let reason = if self.compose.asking() || self.compose.state == State::Waiting {
                 "Answer the pending question before starting the plan."
@@ -146,7 +151,7 @@ impl ThreadView {
             self.notice(reason.into(), cx);
             return;
         };
-        self.plan.starting = true;
+        self.plan.starting = starting;
         // The line a comment being written is on: put back when the start fails.
         let picked = self.plan.picked.take();
         self.update_tail(true, cx);
@@ -155,7 +160,7 @@ impl ThreadView {
             this.update(cx, |this, cx| {
                 // Once sent, it stays starting until the thread has it (or the plan changes): the agent can be busy.
                 if let Ok(Err(why)) = result {
-                    this.plan.starting = false;
+                    this.plan.starting = None;
                     if this.plan.picked_line().is_none() {
                         this.plan.picked = picked;
                     }
@@ -309,6 +314,7 @@ impl ThreadView {
                     .on_click(cx.listener(|this, _, window, cx| {
                         window.focus(&this.compose.focus, cx);
                         this.plan.close();
+                        this.compose.comment_on_plan(false);
                         this.update_tail(false, cx);
                     })),
             );
@@ -430,8 +436,8 @@ impl ThreadView {
         }
 
         let c = &self.compose;
-        let busy = self.plan.starting || !c.takes_plan(&plan.of.agent);
-        let start_label = if self.plan.starting { "Starting…" } else { "Start" };
+        let busy = self.plan.is_starting() || !c.takes_plan(&plan.of.agent);
+        let start_label = if self.plan.is_starting() { "Starting…" } else { "Start" };
         let hint = match self.plan.picked_line() {
             Some(line) => format!("Commenting on “{line}”"),
             None => "Click a line to comment".into(),

@@ -629,6 +629,8 @@ struct Question {
     pick: Option<usize>,
     ticks: Option<Vec<bool>>,
     words: Option<compose::Composer>,
+    /// the words are a comment on a line of the plan, never an answer of their own
+    on_plan: bool,
     paused: Option<compose::Composer>,
     digit: Option<char>,
     offset: std::cell::Cell<usize>,
@@ -658,6 +660,7 @@ impl Question {
     }
 
     fn back(&mut self) {
+        self.on_plan = false;
         if let Some(field) = self.words.take() { self.paused = (!field.text.is_empty()).then_some(field); }
         self.digit = None;
         self.error = None;
@@ -894,6 +897,8 @@ struct App {
     plan_line: Option<((u64, String), String)>,
     /// the line a comment on its way is on, picked again when it is not delivered
     plan_sent: Option<((u64, String), String)>,
+    /// the comment on it, sent through the agent's own approval: put in the message box if it does not arrive
+    plan_words: Option<String>,
     /// when the mallee was last clicked: it is pleased a moment
     pub(crate) petted: Option<Instant>,
     /// a wave, and what it says (hi as mallee opens, the agent that took the work over)
@@ -1813,6 +1818,7 @@ impl App {
         self.draft = None;
         self.outgoing = None;
         self.question = Question::default();
+        (self.plan_sent, self.plan_words, self.session.plan_next) = (None, None, false);
         self.nav = None;
         self.vim = false;
         true
@@ -1929,7 +1935,8 @@ impl App {
                 self.question.error = result.as_ref().err().cloned();
             }
             let mine = self.session.target().epoch;
-            if matches!(&msg, Msg::SendFailed(e, _) | Msg::Answered(e, _, Err(_)) if *e == mine) && self.plan_line.is_none() {
+            let failed = matches!(&msg, Msg::SendFailed(e, _) | Msg::Answered(e, _, Err(_)) if *e == mine);
+            if failed && self.plan_line.is_none() {
                 self.plan_line = self.plan_sent.take();
             }
             let (starts, pane) = (matches!(msg, Msg::Started(_) | Msg::Warmed(_)), self.session.pane());
@@ -1938,7 +1945,12 @@ impl App {
                 self.native_menu(command);
             }
             if asked.as_ref().is_some_and(|old| self.session.state.asks.as_ref().is_none_or(|q| !asks::same(old, q))) {
-                self.question = Question::default();
+                // a comment being written at the agent's own approval outlives it
+                let old = std::mem::take(&mut self.question);
+                if old.on_plan && !old.sending && let Some(words) = old.words { self.keep_words(&words.text); }
+            }
+            if failed && let Some(words) = self.plan_words.take() && self.question.words.as_ref().is_none_or(|w| w.text != words) {
+                self.keep_words(&words);
             }
             // a menu that stays up after a choice: the Esc pressed meanwhile closes it
             if !self.question.sending && let Some(key) = self.question.closing.take() && self.question.error.is_none() {
@@ -2323,8 +2335,18 @@ impl App {
         self.wave_next |= self.session.hand_next.is_some();
         let asked = self.session.state.asks.is_some();
         match commented {
-            Some(reply) => { self.session.reply_plan(reply); }
-            None => self.session.say(text),
+            Some(reply) => {
+                self.plan_words = None;
+                if let Err(why) = self.session.reply_plan(reply) {
+                    self.input.set(text.to_string());
+                    self.plan_line = self.plan_sent.take();
+                    self.session.note = why;
+                }
+            }
+            None => {
+                (self.plan_sent, self.plan_words) = (None, None);
+                self.session.say(text)
+            }
         }
         if asked && self.session.state.asks.is_none() {
             self.question = Question::default();
@@ -2592,11 +2614,16 @@ impl App {
         if let Some(words) = &self.question.words {
             if words.text.trim().is_empty() { return self.question.error = Some("Type your answer first".into()); }
             // the agent's own approval of its plan, a line of the plan picked: a comment on that line
+            if self.question.on_plan && self.plan_pick().is_none() {
+                return self.question.error = Some("The plan changed. Pick its line again".into());
+            }
             if mallee::plan::approval(&self.session.agent, a) && self.plan_pick().is_some() {
                 let text = words.text.clone();
                 if let Some(reply) = self.plan_commented(&text) {
-                    self.question.error = None;
-                    self.question.sending = self.session.reply_plan(reply);
+                    let sent = self.session.reply_plan(reply);
+                    self.question.sending = sent.is_ok();
+                    if sent.is_ok() { self.plan_words = Some(text); } else { self.plan_line = self.plan_sent.take(); }
+                    self.question.error = sent.err();
                 }
                 return;
             }
@@ -2701,6 +2728,15 @@ impl App {
         let line = self.plan_pick()?.to_string();
         self.plan_sent = self.plan_line.take();
         Some(Reply::Comment { line, words: text.into() })
+    }
+
+    /// Words that could not go where they were written, before what the message box holds.
+    fn keep_words(&mut self, words: &str) {
+        if words.trim().is_empty() { return; }
+        let rest = &self.input.text;
+        let text = if rest.is_empty() { words.to_string() } else { format!("{words}\n{rest}") };
+        self.input.set(text);
+        self.edited();
     }
 
     /// The line of the plan picked to comment on, while that version of it is shown.
@@ -4644,19 +4680,24 @@ impl App {
             Some(Hit::Stop) if self.session.working() => self.session.interrupt(),
             // what you were writing kept, and the line it comments on
             Some(Hit::PlanStart) => if view::plan_shown(self).is_some() {
-                if self.session.reply_plan(Reply::Start) { self.wave_next = true; } else { self.session.note = "Start is sent".into(); }
+                match self.session.reply_plan(Reply::Start) {
+                    Ok(()) => self.wave_next = true,
+                    Err(why) => self.session.note = why,
+                }
             },
             Some(Hit::PlanLine(i)) => {
                 let line = self.plan_lines.borrow().get(i).cloned();
                 self.plan_line = if self.plan_pick() == line.as_deref() { None } else { self.session.plan().map(|p| p.key()).zip(line) };
                 if self.session.state.asks.as_ref().is_some_and(|a| mallee::plan::approval(&self.session.agent, a)) {
-                    self.question.words = self.plan_line.is_some().then(Default::default);
+                    if self.plan_line.is_some() { self.question.type_words(""); } else { self.question.back(); }
+                    self.question.on_plan = self.plan_line.is_some();
                 }
             }
             Some(Hit::PlanClose) if self.note_open.is_some() => self.note_open = None,
             Some(Hit::PlanClose) => {
                 self.plan_closed = self.session.plan().map(|p| p.key());
                 self.plan_line = None;
+                if self.question.on_plan { self.question.back(); }
             }
             Some(Hit::Latest) => self.scroll = 0,
             Some(Hit::Back) => self.overlay_key(KeyCode::Esc.into()),
@@ -6041,6 +6082,7 @@ fn run() -> Result<(), String> {
         plan_lines: Default::default(),
         plan_line: None,
         plan_sent: None,
+        plan_words: None,
         petted: None,
         wave: Some((Instant::now(), "hi".into())),
         native_command: None,

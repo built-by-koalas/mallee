@@ -438,9 +438,9 @@ impl ThreadView {
     pub(crate) fn reopen(&mut self, thread: &crate::Thread, cx: &mut Context<Self>) {
         if self.follow.is_none() || !self.follows(&thread.head.conv) {
             // The draft comes along, and with it the plan line it comments on.
-            let (closed, picked) = (self.plan.closed.take(), self.plan.picked.take());
+            let (closed, picked, starting) = (self.plan.closed.take(), self.plan.picked.take(), self.plan.starting.take());
             let mut fresh = Self::new(thread.head.conv.clone(), cx);
-            (fresh.plan.closed, fresh.plan.picked) = (closed, picked);
+            (fresh.plan.closed, fresh.plan.picked, fresh.plan.starting) = (closed, picked, starting);
             std::mem::swap(&mut fresh.compose, &mut self.compose);
             *self = fresh;
             self.compose.refocus();

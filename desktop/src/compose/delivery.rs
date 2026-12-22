@@ -94,7 +94,12 @@ fn finish(s: &mut Session) -> Result<(), String> {
     }
 }
 
-fn resume(s: &mut Session, head: &ConversationHead, pane: &mut Option<Arc<Pane>>, words: String) -> Result<(), String> {
+fn resume(s: &mut Session, head: &ConversationHead, pane: &mut Option<Arc<Pane>>, action: Action) -> Result<(), String> {
+    if let Action::Plan(plan, _) = &action
+        && !plan.current()
+    {
+        return Err("The plan changed. Look at it again first. Nothing was sent.".into());
+    }
     if head.conv.file.as_os_str().is_empty() || head.conv.id.is_empty() || head.agent.is_empty() {
         return Err("No conversation to resume.".into());
     }
@@ -122,8 +127,18 @@ fn resume(s: &mut Session, head: &ConversationHead, pane: &mut Option<Arc<Pane>>
         if sub::observe(p).0 == State::Waiting {
             return Err("Answer the startup question first. Your message is still in the composer.".into());
         }
-        s.say(&words);
-        finish(s)
+        match action {
+            Action::Say(words) => {
+                s.say(&words);
+                finish(s)
+            }
+            // As to a running one: taken up again, opencode can still be in its Plan agent.
+            Action::Plan(plan, reply) => plan::deliver(p, &plan, &reply, |words| {
+                s.say(words);
+                finish(s)
+            }),
+            _ => Err("The agent is offline. Nothing was sent.".into()),
+        }
     })();
     mux::release(&id);
     result
@@ -145,13 +160,11 @@ pub(super) fn deliver(
     action: Action,
 ) -> Result<(), String> {
     let Some(bound) = pane.as_ref() else {
-        let words = match action {
-            Action::Say(words) => words,
-            Action::Plan(plan, reply) => plan.words(&reply),
-            _ => return Err("The agent is offline. Nothing was sent.".into()),
-        };
+        if !matches!(action, Action::Say(_) | Action::Plan(..)) {
+            return Err("The agent is offline. Nothing was sent.".into());
+        }
         let mut s = session(head, None);
-        let result = resume(&mut s, head, pane, words);
+        let result = resume(&mut s, head, pane, action);
         if pane.is_some() {
             *saved = Some(s);
         }
