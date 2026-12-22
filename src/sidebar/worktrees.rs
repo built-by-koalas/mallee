@@ -33,7 +33,8 @@ fn agents(threads: &[Thread]) -> Vec<Agent> {
         let id = id(&t.row.item);
         all.push(Agent {
             id: id.clone(), parent: parent.map(Into::into), agent: t.row.agent.clone().unwrap_or_default(),
-            at: t.at.clone(), state: t.row.glyph.unwrap_or(sub::State::Idle), live: t.running,
+            at: (!t.at.path.is_empty()).then(|| t.at.clone()), state: t.row.glyph.unwrap_or(sub::State::Idle), live: t.running,
+            active: t.active, pinned: t.pinned, section: t.section.clone(), hidden: t.hidden, ..Default::default()
         });
         for child in &t.children { add(child, Some(&id), all); }
     }
@@ -161,8 +162,8 @@ impl App {
         for p in &projects {
             if !self.sidebar.only.contains_key(&p.path) && self.sidebar.pick.as_ref().is_none_or(|pick| pick.project != p.path) { continue; }
             let places = self.places_of(&projects, &p.path);
-            for a in agents(&p.threads) {
-                found.entry(a.at).or_insert_with_key(|at| Key::of(&at.machine, &at.path, &places));
+            for at in agents(&p.threads).into_iter().filter_map(|a| a.at) {
+                found.entry(at).or_insert_with_key(|at| Key::of(&at.machine, &at.path, &places));
             }
         }
         self.sidebar.at = found;
@@ -230,7 +231,7 @@ impl App {
         let (_, mut projects) = self.left_tree();
         let places = self.places_of(&projects, &project);
         let row = self.left_at.as_ref().map(id).filter(|id| !id.is_empty());
-        let thread = row.and_then(|row| projects.iter_mut().flat_map(|p| agents(&p.threads)).find(|a| a.id == row)).map(|a| a.at);
+        let thread = row.and_then(|row| projects.iter_mut().flat_map(|p| agents(&p.threads)).find(|a| a.id == row)).and_then(|a| a.at);
         let at = thread.unwrap_or_else(|| Key {
             path: self.sidebar_checkout().unwrap_or_else(|| self.checkout().to_string_lossy().into_owned()), ..Default::default()
         });

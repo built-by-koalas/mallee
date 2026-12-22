@@ -38,7 +38,7 @@ fn machine(name: &str, answers: bool, trees: &[(&str, &str)]) -> Machine {
 
 fn agent(id: &str, parent: &str, at: &Key, state: State) -> Agent {
     let parent = (!parent.is_empty()).then(|| parent.to_owned());
-    Agent { id: id.into(), parent, agent: "claude".into(), at: at.clone(), state, live: true }
+    Agent { id: id.into(), parent, agent: "claude".into(), at: Some(at.clone()), state, live: true, ..Default::default() }
 }
 
 fn key(machine: &str, path: impl AsRef<Path>) -> Key {
@@ -220,7 +220,7 @@ fn seventy_worktrees_with_hundreds_of_agents_are_quick_and_hide_no_question() {
     }
     // Each question is counted on its own worktree's row, and picking that one shows it.
     for a in asks {
-        assert!(all.iter().any(|e| e.key == a.at && e.waiting > 0), "{}", a.id);
-        assert!(shown(&a.at, &agents).agents.iter().any(|(s, _)| s.id == a.id), "{}", a.id);
+        assert!(all.iter().any(|e| Some(&e.key) == a.at.as_ref() && e.waiting > 0), "{}", a.id);
+        assert!(shown(a.at.as_ref().unwrap(), &agents).agents.iter().any(|(s, _)| s.id == a.id), "{}", a.id);
     }
 }

@@ -237,7 +237,7 @@ fn placing_a_thread_reads_no_disk() {
     let away = Machine { name: "box".into(), ..here(vec![tree("/app".into())]) };
     let places = [here(vec![tree(at("app")), tree(at("app/trees/fix")), tree(at("app/.claude/worktrees/own"))]), away];
     let koala = thread("koala", "claude", State::Idle, "/", None, true, vec![]);
-    let found = |folder: &str| agents(&koala, &[thread("Saves", "codex", State::Idle, &at(folder), None, true, vec![])], 0, &places).remove(0).at.path;
+    let found = |folder: &str| agents(&koala, &[thread("Saves", "codex", State::Idle, &at(folder), None, true, vec![])], 0, &places).remove(0).at.unwrap().path;
     let got = [found("link"), found("app/src"), found("app/trees/fix/src"), found("app.gone"), found("app/.claude/worktrees/own")];
     fs::remove_dir_all(&temp).unwrap();
     assert_eq!(got, [at("link"), at("app"), at("app/trees/fix"), at("app.gone"), at("app")]);
