@@ -73,6 +73,13 @@ A first line with `"home":1` can also list every thread, not only koalas. `host`
 - `"transcript":false` in `state` means the agent runs on another machine from a pane here. Its conversation is there: open it on `machine`. Its state, questions and input work as usual.
 - Add `"changes":true` to the `params` of `watch` to be sent the whole list once and then only what changed: new and different rows in `threads`, IDs no longer listed in `gone`.
 
+When `state.plan` is true the open thread gave a plan that waits for you:
+
+- Send `{"id":7,"method":"plan","params":{"thread":"…"}}` for its `markdown`, `title`, `agent`, `started` and `version`, and its `steps`: `n`, the exact `line` in the plan and the `text` to show. Without numbered headings, numbered items or bullets there are no steps.
+- Send `{"id":8,"method":"plan-comment","params":{"thread":"…","version":"…","line":"…","text":"…"}}` to comment on one of the plan’s lines, a step or any other, also while the agent works on an earlier comment.
+- Send `{"id":9,"method":"plan-start","params":{"thread":"…","version":"…"}}` to start it. At the agent’s own approval this chooses the option that still asks before each edit. At rest the conversation is taken up first.
+- Both are for the `version` you were given. If the plan changed since, the answer is `"code":"changed"` and nothing is sent: read it again. A change of the file alone sends no event.
+
 To start a thread:
 
 - Send `{"id":5,"method":"places"}` for where one can start: `machines`, each with its `state`, `projects` (an opaque `id`, a `name` and its `worktrees`, the main checkout’s name empty) and `agents`. A machine that is away or slow holds the answer up for 4 seconds at most.

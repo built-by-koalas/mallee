@@ -253,3 +253,14 @@ fn what_is_said_of_a_plan_reads_back() {
     assert_eq!(said("Start the plan"), None);
     assert_eq!(said("On the plan: just talking"), None);
 }
+
+#[test]
+fn a_plans_steps_are_its_numbered_headings_or_items_or_bullets() {
+    let shown = |t: &str| steps(t).into_iter().map(|(l, t)| (l.to_string(), t)).collect::<Vec<_>>();
+    let is = |v: &[(&str, &str)]| v.iter().map(|(l, t)| (l.to_string(), t.to_string())).collect::<Vec<_>>();
+    assert_eq!(shown("# P\n## Why\n### Step 1: **Store**\n1. a detail\n## 2. `Api`\n"), is(&[("### Step 1: **Store**", "Store"), ("## 2. `Api`", "Api")]));
+    assert_eq!(shown("# P\n1. **One** thing\n   1. inside\n- note\n```\n3. code\n```\n2) Two\n2.5 times\n"), is(&[("1. **One** thing", "One thing"), ("2) Two", "Two")]));
+    assert_eq!(shown("- [ ] Do\n  - inside\n* This\n"), is(&[("- [ ] Do", "Do"), ("* This", "This")]));
+    assert_eq!(shown("# Only words\n\nNo list."), []);
+    assert_eq!(quote_line("## 2. `Api`"), "2. `Api`");
+}

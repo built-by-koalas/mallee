@@ -70,7 +70,7 @@ fn take_up(s: &mut Session, head: &ConversationHead, pane: &mut Option<Arc<Pane>
     if let Action::Plan(plan, _) = &action
         && !plan.current()
     {
-        return Err("The plan changed. Look at it again first. Nothing was sent.".into());
+        return Err(plan::CHANGED.into());
     }
     resume(s, head, pane, |s, p| match action {
         Action::Say(words) => {

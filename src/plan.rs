@@ -317,7 +317,39 @@ pub fn quote(plan: &str, row: &str) -> String {
         .unwrap_or(row)
 }
 
+/// A line of the plan's markdown as a comment quotes it: that line, not an earlier one like it.
+pub fn quote_line(line: &str) -> String {
+    quote(line, line.trim().trim_start_matches(['#', '-', '*', '+', '>', ' ']))
+}
+
+/// Its steps, each line as it stands and as it is shown: the numbered headings, where it has none the numbered
+/// items at the edge, else the bullets there.
+pub fn steps(plan: &str) -> Vec<(&str, String)> {
+    let mut code = false;
+    let lines: Vec<&str> = plan.lines().filter(|l| {
+        let fence = l.starts_with("```") || l.starts_with("~~~");
+        code ^= fence;
+        !fence && !code
+    }).collect();
+    let numbered = |l: &str| -> Option<String> {
+        let l = l.trim_start_matches(['*', '_']);
+        let step = l.strip_prefix("Step ");
+        let rest = step.unwrap_or(l).trim_start_matches(|c: char| c.is_ascii_digit());
+        if rest.len() == step.unwrap_or(l).len() { return None; }
+        let words = rest.trim_start_matches(['.', ')', ':', '*', '_']);
+        // "2.5 times" is no second step
+        (words.starts_with(' ') && (step.is_some() || rest.starts_with(['.', ')', ':']))).then(|| words.trim_start_matches([' ', '—', '–', '-', ':']).into())
+    };
+    let heading = |l: &str| l.strip_prefix('#').and_then(|l| numbered(l.trim_start_matches('#').trim_start()));
+    let bullet = |l: &str| ["- ", "* ", "+ "].iter().find_map(|m| l.strip_prefix(m)).map(|l| ["[ ] ", "[x] "].iter().find_map(|m| l.strip_prefix(m)).unwrap_or(l).to_string());
+    let of = |is: &dyn Fn(&str) -> Option<String>| lines.iter().filter_map(|l| Some((*l, is(l)?.replace("**", "").replace('`', "").trim().to_string()))).filter(|(_, t)| !t.is_empty()).collect::<Vec<_>>();
+    [of(&heading), of(&numbered), of(&bullet)].into_iter().find(|s| !s.is_empty()).unwrap_or_default()
+}
+
 // ---- said to the agent ----
+
+/// What a reply gets for a plan that is no longer the one shown.
+pub const CHANGED: &str = "The plan changed. Look at it again first. Nothing was sent.";
 
 /// What a reply is to what an agent's screen asks.
 #[derive(Debug, PartialEq)]
@@ -363,7 +395,7 @@ pub fn approval(agent: &str, a: &Asks) -> bool {
 /// it is open, otherwise as words, by `say`. Err, nothing sent, while it asks anything else, or when the
 /// plan changed since it was shown.
 pub fn deliver(pane: &mux::Pane, plan: &Plan, reply: &Reply, say: impl FnOnce(&str) -> Result<(), String>) -> Result<(), String> {
-    if plan.started || !plan.current() { return Err("The plan changed. Look at it again first. Nothing was sent.".into()); }
+    if plan.started || !plan.current() { return Err(CHANGED.into()); }
     let words = plan.words(reply);
     if !pane.stream.is_empty() {
         return match crate::sub::observe(pane).1 {

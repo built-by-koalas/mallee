@@ -54,10 +54,10 @@ fn user_turn(text: &str, at: &str) -> String {
 
 #[test]
 fn a_line_is_quoted_without_its_marks_and_as_itself() {
-    assert_eq!(quote("  - Use `rename` last"), "Use `rename` last");
-    assert_eq!(quote("## Risks"), "Risks");
-    assert_eq!(quote("2. Fsync"), "2. Fsync");
-    assert_eq!(quote("- "), "");
+    assert_eq!(plan::quote_line("  - Use `rename` last"), "Use `rename` last");
+    assert_eq!(plan::quote_line("## Risks"), "Risks");
+    assert_eq!(plan::quote_line("2. Fsync"), "2. Fsync");
+    assert_eq!(plan::quote_line("- "), "");
 }
 
 fn plan_of(file: &str, version: u64, text: &str) -> Plan {

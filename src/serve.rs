@@ -45,6 +45,7 @@ pub(crate) enum Refusal {
     Gone,
     Occupied,
     Changed,
+    PlanChanged,
     Unsupported(String),
     Message(String),
 }
@@ -59,6 +60,7 @@ impl Refusal {
             Self::Gone => json!({"id": id, "code": "gone", "error": "The saved agent is no longer available in that pane."}),
             Self::Occupied => json!({"id": id, "code": "occupied", "error": "This chat is open on another connection. Retry after it disconnects."}),
             Self::Changed => json!({"id": id, "code": "changed", "error": "The question changed or closed. Nothing was sent."}),
+            Self::PlanChanged => json!({"id": id, "code": "changed", "error": crate::plan::CHANGED}),
             Self::Unsupported(error) => json!({"id": id, "code": "unsupported", "error": error}),
             Self::Message(error) => json!({"id": id, "error": error}),
         }
@@ -725,6 +727,13 @@ mod tests {
         Said { sent: true, ..Default::default() }.tell(&s, &mut out).unwrap();
         say(&mut out, &Refusal::Gone.reply(json!(7))).unwrap();
         say(&mut out, &Refusal::Unsupported("Mallee on cellar is older. Update it to open its threads.".into()).reply(json!(8))).unwrap();
+        // the plan it gave, and a reply to a version of it that is gone
+        let markdown = "# Factory core\n\n## 1. Store the runs\n\nOne file for each run.\n\n## 2. Read them back\n";
+        s.live.insert(3, Box::new(Turn { n: 3, kind: "tool".into(), name: "ExitPlanMode".into(), plan: Some(markdown.into()), ..Default::default() }));
+        *s.plan_read.borrow_mut() = None;
+        Said { sent: true, ..Default::default() }.tell(&s, &mut out).unwrap();
+        say(&mut out, &Answer { id: json!(13), result: crate::open::plan(&s).unwrap() }).unwrap();
+        say(&mut out, &Refusal::PlanChanged.reply(json!(14))).unwrap();
         let fixture = "ios/MalleeTests/home.jsonl";
         if std::env::var("UPDATE_PHONE_FIXTURE").as_deref() == Ok("1") {
             std::fs::write(fixture, &out).unwrap();

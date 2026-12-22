@@ -1207,7 +1207,7 @@ pub struct Session {
     pub plan_next: bool,
     /// the message on its way took plan_next: given back if it does not arrive
     plan_asked: bool,
-    plan_read: std::cell::RefCell<Option<(Instant, Option<PlanText>)>>,
+    pub(crate) plan_read: std::cell::RefCell<Option<(Instant, Option<PlanText>)>>,
     frozen: Vec<Frozen>,
     /// a long transcript read from its end: where what is read of it begins, the number of its first turn
     /// (the next part before it is numbered beneath), and whether that part is being read
@@ -1465,6 +1465,38 @@ impl Session {
             }
         });
         if !answered { self.record_send(&words, None, false); }
+        Ok(())
+    }
+
+    /// The plan last given here, started or not, its markdown, and what names this version of it to a phone.
+    pub(crate) fn phone_plan(&self) -> Option<(crate::plan::Plan, String, String)> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let file = self.conv.as_ref().map(|c| c.file.as_path()).unwrap_or(Path::new(""));
+        let mut plan = crate::plan::find(&self.agent, file, self.live.values().map(Box::as_ref))?;
+        plan.started |= self.plan_starting.as_ref() == Some(&plan.key());
+        let text = plan.text();
+        let mut hash = DefaultHasher::new();
+        (plan.key(), &text).hash(&mut hash);
+        Some((plan, text, format!("{:016x}", hash.finish())))
+    }
+
+    /// A phone's reply about that plan, to the agent that runs: through its own approval, else as a phone's words.
+    pub(crate) fn phone_reply_plan(&mut self, plan: &crate::plan::Plan, reply: &crate::plan::Reply) -> Result<(), String> {
+        let target = self.target();
+        target.check_input()?;
+        let pane = mux::all_panes().into_iter().find(|p| p.id == target.pane).ok_or("The agent exited. Nothing was sent.")?;
+        let approval = self.state.asks.as_ref().is_some_and(|a| crate::plan::approval(&self.agent, a));
+        let start = *reply == crate::plan::Reply::Start;
+        let mut typed = false;
+        crate::plan::deliver(&pane, plan, reply, |words| {
+            typed = true;
+            // put away just now, it is still what was last read of the screen
+            if approval { self.state.asks = None; }
+            // several comments in a row reach it while it works on the first
+            self.phone_prompt(words, !start)
+        })?;
+        if !typed { self.record_send("", None, true); }
+        if start { self.plan_starting = Some(plan.key()); }
         Ok(())
     }
 

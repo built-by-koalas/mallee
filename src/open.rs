@@ -48,7 +48,7 @@ impl Opened {
         if s.busy && let Some(at) = s.live.values().rev().find(|t| t.kind == "asked").and_then(|t| types::seconds(&t.at)) {
             state["since"] = json!(at);
         }
-        (state["plan"], state["review"]) = (json!(false), json!(false));
+        (state["plan"], state["review"]) = (json!(s.plan().is_some()), json!(false));
         if !state["target"].is_null() { state["target"]["machine"] = json!(row.machine); }
         if state["asks"].is_object() { self.tell_leave(s, &mut state["asks"], folder); }
         if let Some(words) = &self.starting { (state["starting"], state["pending"]) = (json!(true), json!(words)); }
@@ -87,6 +87,15 @@ impl Opened {
         asks["whole"] = json!(command.as_ref().map_or_else(|| given || asks::leave::file_known(&a.text, turns()), |c| c.1));
         if let Some((text, _)) = command { asks["command"] = json!(text); }
     }
+}
+
+/// The plan of the open thread, as the phone shows it.
+pub(crate) fn plan(s: &Session) -> Result<Value, Refusal> {
+    let (plan, text, version) = s.phone_plan().ok_or("This thread has no plan.")?;
+    let title = text.lines().find_map(|l| l.strip_prefix("# ")).map(str::trim).filter(|t| !t.is_empty())
+        .or(s.opened.as_ref().map(|o| o.t.row.title.as_str())).unwrap_or("");
+    let steps: Vec<Value> = crate::plan::steps(&text).into_iter().enumerate().map(|(i, (line, shown))| json!({"n": i + 1, "line": line, "text": shown})).collect();
+    Ok(json!({"version": version, "agent": plan.agent, "started": plan.started, "title": title, "markdown": text, "steps": steps}))
 }
 
 /// A folder as a person reads it.
@@ -210,6 +219,7 @@ impl Home {
                 return self.pass(&machine, method, json!({}), id).err().map(Err);
             }
             "say" | "answer" | "interrupt" if thread.is_some() || self.phone.far.is_some() => return self.to_open(s, method, p, id),
+            "plan" | "plan-comment" | "plan-start" => return self.to_open(s, method, p, id),
             _ => session_request(s, method, p),
         })
     }
@@ -224,18 +234,38 @@ impl Home {
             return self.pass(&machine, method, p.clone(), id).err().map(Err);
         }
         let Some(o) = s.opened.as_ref().filter(|o| o.is(thread)) else { return Some(Err(Refusal::Gone)) };
+        if method == "plan" { return Some(plan(s)); }
         if o.starting.is_some() { return Some(Err("Its agent is starting. Nothing was sent.".into())); }
+        if method.starts_with("plan-") { return Some(self.reply_plan(s, method, p)); }
         if p["target"].is_null() {
             if method != "say" || !s.home() { return Some(Err(Refusal::Gone)); }
-            return Some(self.resume(s, p));
+            return Some(crate::start::words(p).and_then(|words| self.resume(s, words, None)));
         }
         if p["target"].get("machine").is_some_and(|m| *m != json!(o.t.row.machine)) { return Some(Err(Refusal::Gone)); }
         Some(session_request(s, method, p))
     }
 
+    /// Start, or a comment on a line, for the version of the plan the phone was shown and no other.
+    fn reply_plan(&mut self, s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
+        use crate::plan::{CHANGED, Reply, quote_line};
+        let (plan, text, version) = s.phone_plan().ok_or(Refusal::PlanChanged)?;
+        if p["version"].as_str() != Some(&version) { return Err(Refusal::PlanChanged); }
+        if plan.started { return Err("This plan is started already. Nothing was sent.".into()); }
+        let reply = if method == "plan-start" { Reply::Start } else {
+            let line = p["line"].as_str().filter(|l| !l.trim().is_empty() && text.lines().any(|t| t == *l)).ok_or("Choose a line of the plan.")?;
+            Reply::Comment { line: quote_line(line), words: crate::start::words(p)? }
+        };
+        if s.home() {
+            if !plan.current() { return Err(Refusal::PlanChanged); }
+            self.resume(s, plan.words(&reply), Some((plan, reply)))?;
+        } else {
+            s.phone_reply_plan(&plan, &reply).map_err(|e| if e == CHANGED { Refusal::PlanChanged } else { e.into() })?;
+        }
+        Ok(json!(true))
+    }
+
     /// Says something to a thread at rest: its agent is started on that conversation, off this thread.
-    fn resume(&mut self, s: &mut Session, p: &Value) -> Result<Value, Refusal> {
-        let words = crate::start::words(p)?;
+    fn resume(&mut self, s: &mut Session, words: String, plan: Option<(crate::plan::Plan, crate::plan::Reply)>) -> Result<Value, Refusal> {
         let Some(o) = &mut s.opened else { return Err(Refusal::Gone) };
         let head = head(&o.t);
         if head.id.is_empty() || head.conv.file.as_os_str().is_empty() { return Err("There is no conversation to resume.".into()); }
@@ -256,9 +286,15 @@ impl Home {
             let mut session = delivery::session(&head, None);
             session.koala_project = project;
             let mut pane = None;
-            let result = delivery::resume(&mut session, &head, &mut pane, |s, _| {
-                s.say(&words);
-                delivery::finish(s)
+            let result = delivery::resume(&mut session, &head, &mut pane, |s, p| {
+                let mut say = |words: &str| {
+                    s.say(words);
+                    delivery::finish(s)
+                };
+                match &plan {
+                    Some((plan, reply)) => crate::plan::deliver(p, plan, reply, say),
+                    None => say(&words),
+                }
             });
             let _ = tx.send(Msg::Home(News::Resumed(key, pane, result)));
         });

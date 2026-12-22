@@ -93,6 +93,22 @@ def refused():
                 tag("state", "busy")
                 return typed.decode()
             if not part.startswith(b"\033[20"): typed += part
+PLAN = "# Water the beds\n\n## 1. Check the tank\n\nBefore noon.\n\n## 2. Open the tap\n"
+def planning():
+    """A plan sent back once, in its file: every message about it kept whole, as its box takes a paste."""
+    tty.setraw(0)
+    os.write(1, b"\033[?2004h")
+    typed, pasting = "", False
+    while True:
+        os.write(1, ("\033[2J\033[H" + f"The plan is written\n──────────\n❯ {typed}\n──────────\n? for shortcuts".replace("\n", "\r\n")).encode())
+        for part in re.split(r"(\033\[20[01]~|\r)", os.read(0, 65536).decode()):
+            if part.startswith("\033[20"): pasting = part.endswith("0~")
+            elif part == "\r" and not pasting:
+                with (home / (cid + ".plan")).open("a") as log: print(json.dumps(typed), file=log)
+                write("user", [dict(type="text", text=typed)])
+                write("assistant", [dict(type="text", text="Noted")])
+                typed = ""
+            else: typed += part.replace("\r", "\n")
 tag("session", cid)
 tag("state", "done")
 prompt()
@@ -102,6 +118,22 @@ while words := todo.pop() if todo else sys.stdin.readline():
     if not words: continue
     with (home / (cid + ".input")).open("a") as log: print(words, file=log)
     write("user", [dict(type="text", text=words)])
+    if words.startswith("plan "):
+        file = home / ".claude/plans" / (cid + ".md")
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(PLAN)
+        write("assistant", [dict(type="tool_use", id="t3", name="ExitPlanMode", input=dict(plan=PLAN, planFilePath=str(file)))])
+        if words != "plan with its box":
+            write("user", [dict(type="tool_result", tool_use_id="t3", is_error=True, content="Not yet")])
+            planning()
+        previous = termios.tcgetattr(0)
+        tty.setcbreak(0)
+        tag("permission", words)
+        tag("state", "asks")
+        print("\033[2J\033[H" + "─" * 120 + "\n Ready to code?\n\n Would you like to proceed?\n\n ❯ 1. Yes, and use auto mode\n   2. Yes, manually approve edits\n   3. Tell Claude what to change\n\n esc to cancel", flush=True)
+        with (home / (cid + ".keys")).open("ab", buffering=0) as keys: keys.write(os.read(0, 1))
+        termios.tcsetattr(0, termios.TCSANOW, previous)
+        write("user", [dict(type="tool_result", tool_use_id="t3", content="User has approved your plan")])
     if words == "work":
         work()
         prompt()
@@ -641,11 +673,65 @@ def hookless_part(home, repo, phone, lead):
     print("PASS  agy's box stays one question through its redraws, and the same command asked again is another; opencode's thread is found without a hook")
 
 
+def plan_part(home, repo, phone):
+    def planner(words):
+        pane = agent(home, repo, words)
+        thread = "claude:chat-home-" + pane[1:]
+        phone.home(lambda h: any(t["thread"] == thread and t["live"] for t in h["threads"]))
+        assert phone.ask("open", thread=thread).get("result") is True, phone.events[-1]
+        phone.until(lambda r: r.get("event") == "state" and r["thread"] == thread and r["plan"] and r["target"])
+        return pane, thread, home / f"chat-home-{pane[1:]}"
+
+    pane, thread, kept = planner("plan the beds")
+    here = lambda: phone.ask("plan", thread=thread)["result"]
+    told = lambda: [json.loads(l) for l in kept.with_suffix(".plan").read_text().splitlines()] if kept.with_suffix(".plan").exists() else []
+    plan = here()
+    assert (plan["agent"], plan["started"], plan["title"]) == ("claude", False, "Water the beds"), plan
+    assert plan["steps"] == [dict(n=1, line="## 1. Check the tank", text="Check the tank"), dict(n=2, line="## 2. Open the tap", text="Open the tap")], plan
+    comment = lambda version, line="## 2. Open the tap", text="Which tap?": phone.ask("plan-comment", thread=thread, version=version, line=line, text=text)
+    # it changed since the phone read it
+    file = home / ".claude/plans" / (kept.name + ".md")
+    file.write_text(plan["markdown"] + "\n## 3. Close it\n")
+    assert comment(plan["version"])["code"] == "changed" and phone.ask("plan-start", thread=thread, version=plan["version"])["code"] == "changed"
+    now = here()
+    assert len(now["steps"]) == 3 and now["version"] != plan["version"], now
+    assert "line" in comment(now["version"], line="## 4. Not in it")["error"] and "error" in comment(now["version"], text="a\x1bb")
+    assert phone.ask("plan-start", thread="claude:nobody", version=now["version"])["code"] == "gone"
+    time.sleep(.5)
+    assert told() == [], told()
+    # two in a row, each once and whole
+    for text in ("Which tap?", "And when?"): assert comment(now["version"], text=text).get("result") is True, phone.events[-1]
+    wait_for(lambda: len(told()) == 2, "the comments did not arrive")
+    assert [t.split("\n")[0] for t in told()] == ["On the plan: Which tap?", "On the plan: And when?"] and all('data: "2. Open the tap"' in t for t in told()), told()
+    # at rest: its agent is started on that conversation and told once
+    mux(home, "kill-pane", "-t", pane)
+    phone.until(lambda r: r.get("event") == "state" and r["thread"] == thread and r["target"] is None)
+    phone.home(lambda h: not next(t for t in h["threads"] if t["thread"] == thread)["live"])
+    assert phone.ask("plan-start", thread=thread, version=here()["version"]).get("result") is True, phone.events[-1]
+    said = lambda: kept.with_suffix(".input").read_text().splitlines()
+    wait_for(lambda: "Start the plan" in said(), "Start did not arrive")
+    phone.until(lambda r: r.get("event") == "state" and r["thread"] == thread and r["target"] and not r["plan"])
+    again = here()
+    assert again["started"] and "started" in phone.ask("plan-start", thread=thread, version=again["version"])["error"], again
+    assert said().count("Start the plan") == 1 and len(told()) == 2
+
+    # at claude's own approval Start is the option that lets no edit through by itself, pressed once
+    pane, thread, kept = planner("plan with its box")
+    phone.until(lambda r: r.get("event") == "state" and r["thread"] == thread and r.get("asks")) if not (phone.events[-1].get("asks")) else None
+    version = here()["version"]
+    assert phone.ask("plan-start", thread=thread, version=version).get("result") is True, phone.events[-1]
+    assert "error" in phone.ask("plan-start", thread=thread, version=version)
+    wait_for(lambda: here()["started"], "it was not started")
+    assert kept.with_suffix(".keys").read_bytes() == b"2"
+    print("PASS  a plan is read, commented on and started once, at rest as well; one that changed gets nothing; claude's own approval gets the careful yes")
+
+
 def exercise(root):
     home, repo, box = prepare(root)
     phone, panes = home_part(home, repo, box)
     start_part(home, repo, box, phone)
     thread_part(home, repo, box, phone, panes)
+    plan_part(home, repo, phone)
     hookless_part(home, repo, phone, panes["lead"])
     phone.close()
 
