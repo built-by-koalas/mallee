@@ -45,6 +45,8 @@ pub(super) enum Shown {
     Diff,
     /// Only the uncommitted edits, against HEAD.
     Uncommitted,
+    /// Only what the branch committed, against its base.
+    Committed,
 }
 
 /// A binary or very large file is one unnumbered row saying so.
@@ -72,6 +74,7 @@ impl Sheet {
             Shown::File => alone::checkout_file(&root, name)?,
             Shown::Diff => alone::checkout_diff(&root, name)?,
             Shown::Uncommitted => alone::uncommitted_diff(&root, name)?,
+            Shown::Committed => alone::committed_diff(&root, name)?,
         };
         let widest = (0..rows.len()).max_by_key(|&i| {
             rows[i]

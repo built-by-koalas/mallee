@@ -130,6 +130,22 @@ impl Repo {
     /// `mallee review open` (a range, or the working tree): read or made, refreshed, re-anchored, written; this worktree's current.
     pub fn open_review(&self, revset: Option<&str>) -> Result<String> {
         let (target, base, head) = self.resolve(revset)?;
+        let slug = self.opened(target, base, head)?;
+        let dir = Path::new(&self.git_dir).join("mallee-review");
+        std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(dir.join("current"), format!("{slug}\n"))).map_err(|e| refuse(e.to_string()))?;
+        Ok(slug)
+    }
+
+    /// A review of its own by `name`, with nothing in it, whatever else reviews the same commits. This worktree's
+    /// current review stays.
+    pub fn open_fresh(&self, revset: Option<&str>, name: &str) -> Result<String> {
+        let (mut target, base, head) = self.resolve(revset)?;
+        target.scope = if target.scope.is_empty() { slugify(name) } else { format!("{}_{}", target.scope, slugify(name)) };
+        if self.read(&target.slug()).is_ok() { return Err(refuse(format!("there is already a review {}", target.slug()))); }
+        self.opened(target, base, head)
+    }
+
+    fn opened(&self, target: Target, base: String, head: String) -> Result<String> {
         let slug = target.slug();
         self.locked(|| {
             let mut r = match self.read(&slug) {
@@ -152,8 +168,6 @@ impl Repo {
             r.touch();
             self.write(&slug, &r)
         })?;
-        let dir = Path::new(&self.git_dir).join("mallee-review");
-        std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(dir.join("current"), format!("{slug}\n"))).map_err(|e| refuse(e.to_string()))?;
         Ok(slug)
     }
 }

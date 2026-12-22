@@ -1,0 +1,10 @@
+schema = 1
+
+[roles]
+reviewer = { mode = "ask" }
+
+[[workflows.review_only.steps]]
+id = "review"
+owner = "reviewer"
+done = "Record findings and a reading path."
+gate = { kind = "review" }
