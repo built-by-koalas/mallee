@@ -107,12 +107,41 @@ pub fn open(p: &Popup, root: &Path, agent: &str) -> Result<Option<Command>, Stri
 /// The folder a new tab opens in, as tmux says it: the checkout the mallee in front shows, else where its shell is.
 pub const TAB_FOLDER: &str = "#{?@mallee_checkout,#{@mallee_checkout},#{pane_current_path}}";
 
-/// Runs inside the private host's popup. Every entry opens a real tmux window.
+/// An entry of the + menu: its key, its sign and name, and what opens its window.
+struct Entry { key: Option<char>, mark: ratatui::text::Span<'static>, name: String, opens: Command }
+
+/// The agents that are installed here, in mallee's order.
+fn installed(path: &std::ffi::OsStr) -> Vec<&'static str> {
+    crate::mux::AGENTS.iter().copied().filter(|a| std::env::split_paths(path).any(|d| executable(&d.join(a)))).collect()
+}
+
+/// The rows as they are drawn, each with its place among the entries. A short window goes without the blank row and the rule.
+fn menu_rows(entries: &[Entry], agents: usize, elsewhere: usize, width: usize, roomy: bool) -> Vec<(Option<usize>, ratatui::text::Line<'static>)> {
+    use crate::view::{HOME_META, HOME_TEXT, branch, home_key, sidebar_field};
+    use ratatui::text::{Line, Span};
+    let mut rows = vec![];
+    for (i, e) in entries.iter().enumerate() {
+        if i == 0 && agents > 0 { rows.push((None, Line::styled(" New thread with", HOME_META))); }
+        if roomy && i == agents && agents > 0 { rows.push((None, Line::default())); }
+        if i == elsewhere {
+            if roomy { rows.push((None, Line::styled(format!(" {}", "─".repeat(width.saturating_sub(2))), branch()))); }
+            rows.push((None, Line::styled(" Somewhere else", HOME_META)));
+        }
+        rows.push((Some(i), Line::from(vec![
+            Span::raw("   "), e.mark.clone(), Span::raw(" ".repeat(3usize.saturating_sub(e.mark.width()))),
+            Span::styled(sidebar_field(&e.name, width.saturating_sub(10)), HOME_TEXT),
+            Span::styled(format!(" {}  ", e.key.unwrap_or(' ')), home_key().bold()),
+        ])));
+    }
+    rows
+}
+
+/// Runs inside the private host's popup. Every entry opens a real tmux window; the thread in hand stays as it is.
 pub fn tab_menu() -> Result<(), String> {
     use ratatui::crossterm::{event::{self, Event, KeyCode::*, MouseButton, MouseEventKind}, execute};
-    use crate::view::{HOME_META, HOME_SELECTED, HOME_TEXT, home_key, home_path, middle, sidebar_field};
+    use crate::view::{HOME_META, HOME_SELECTED, HOME_TEXT, agent_mark, home_key, home_path, middle};
     use ratatui::{layout::Rect, text::{Line, Span}};
-    use ratatui::widgets::{List, ListState, Paragraph};
+    use ratatui::widgets::{List, ListState};
 
     // the folder it was asked for: where that is gone, tmux opens the popup in the home folder, without a word
     let asked = Command::new("tmux").args(["display-message", "-p", TAB_FOLDER]).output().map_err(|e| e.to_string())?;
@@ -122,81 +151,102 @@ pub fn tab_menu() -> Result<(), String> {
         cmd.args(["new-window", "-c"]).arg(&root);
         cmd
     };
-    let mut rows = vec![];
-    let path = std::env::var_os("PATH").unwrap_or_default();
+    crate::view::use_accent(&crate::tui::load().unwrap_or_default().accent);
+    let sign = |s: &'static str| Span::styled(s, HOME_META);
+    let mut rows: Vec<Entry> = vec![];
     let exe = mallee::executable().map_err(|e| e.to_string())?;
-    for &agent in crate::mux::AGENTS {
-        if std::env::split_paths(&path).any(|d| executable(&d.join(agent))) {
-            let mut cmd = window();
-            cmd.arg(&exe).args([agent, "--new"]);
-            rows.push((Some((b'1' + rows.len() as u8) as char), agent.to_string(), cmd));
-        }
+    for (key, agent) in ('1'..='9').zip(installed(&std::env::var_os("PATH").unwrap_or_default())) {
+        let mut opens = window();
+        opens.arg(&exe).args([agent, "--new"]);
+        rows.push(Entry { key: Some(key), mark: agent_mark(agent), name: agent.into(), opens });
     }
+    let agents = rows.len();
     let mut shell = window();
     shell.args(["-n", "Terminal"]);
-    rows.push((Some('t'), "Terminal".into(), shell));
+    rows.push(Entry { key: Some('t'), mark: sign("$"), name: "Terminal".into(), opens: shell });
     for tool in list(&root) {
         // Only installed tools also open as tabs. Keep the built-in game in the popup picker.
         let (Source::Project(path) | Source::Personal(path)) = tool.source else { continue };
         let mut cmd = window();
         cmd.args(["-n", &tool.name, "-e", &format!("MALLEE_ROOT={}", root.display()), "-e", &format!("MALLEE_POPUP={}", tool.name)])
             .arg("env").arg(path);
-        rows.push((None, tool.name, cmd));
+        rows.push(Entry { key: None, mark: sign("▫"), name: tool.name, opens: cmd });
+    }
+    let elsewhere = rows.len();
+    for (key, mark, name, pick) in [('p', "▸", "Another project", "projects"), ('m', "⌂", "Another machine", "machines"), ('o', "↗", "A thread you have", "threads")] {
+        // the picker there is, in the window that becomes what is picked in it
+        let mut opens = window();
+        opens.arg(&exe).args(["--here", "--new", "--pick", pick]);
+        rows.push(Entry { key: Some(key), mark: sign(mark), name: name.into(), opens });
     }
 
+    let project = mallee::alone::project(&root);
+    let project = project.rsplit('/').next().unwrap_or_default().to_string();
     let checkout = home_path(&root);
-    let mut selection = ListState::default().with_selected(Some(0));
-    let mut note = " ↑↓ Pick  Enter Open  Esc Cancel".to_string();
+    let mut i = 0;
+    let mut list = ListState::default();
+    let mut note = String::new();
     let result = ratatui::run(|terminal| -> std::io::Result<()> {
         execute!(std::io::stdout(), event::EnableMouseCapture)?;
         loop {
             let mut area = Rect::default();
+            let mut drawn = vec![];
             terminal.draw(|f| {
                 let full = f.area();
-                let heading = u16::from(full.height > 3);
-                area = Rect::new(0, heading, full.width, full.height.saturating_sub(heading + 1));
-                if heading > 0 {
-                    let path = middle(&checkout, full.width.saturating_sub(2) as usize);
-                    f.render_widget(Line::styled(format!(" {path}"), HOME_META), full.rows().next().unwrap_or_default());
+                let width = full.width as usize;
+                let mut lines = menu_rows(&rows, agents, elsewhere, width, true);
+                // a blank row under the folder and one over the keys
+                let roomy = lines.len() + 4 <= full.height as usize;
+                if !roomy { lines = menu_rows(&rows, agents, elsewhere, width, false); }
+                let (over, under) = if roomy { (2, 2) } else { (u16::from(full.height > 3), 1) };
+                area = Rect::new(0, over, full.width, full.height.saturating_sub(over + under));
+                if over > 0 {
+                    let path = middle(&checkout, width.saturating_sub(Span::raw(&project).width() + 8));
+                    let place = vec![Span::styled(" in  ", HOME_META), Span::styled(project.clone(), HOME_TEXT.bold()), Span::styled(format!("  {path}"), HOME_META)];
+                    f.render_widget(Line::from(place), full.rows().next().unwrap_or_default());
                 }
-                let items = rows.iter().map(|(key, name, _)| {
-                    let label = sidebar_field(name, area.width.saturating_sub(5) as usize);
-                    let key = key.unwrap_or(' ').to_ascii_uppercase();
-                    Line::from(vec![Span::styled(label, HOME_TEXT), Span::styled(format!(" {key}"), home_key())])
-                });
-                let list = List::new(items).highlight_symbol("› ").highlight_style(HOME_TEXT.bg(HOME_SELECTED).bold());
-                f.render_stateful_widget(list, area, &mut selection);
-                f.render_widget(Paragraph::new(note.as_str()).style(HOME_META), full.rows().next_back().unwrap_or_default());
+                let texts: Vec<Line> = lines.iter().map(|(_, l)| l.clone()).collect();
+                drawn = lines.into_iter().map(|(at, _)| at).collect::<Vec<Option<usize>>>();
+                list.select(drawn.iter().position(|at| *at == Some(i)));
+                // (the heading over the first one comes back with it)
+                if i == 0 { *list.offset_mut() = 0; }
+                f.render_stateful_widget(List::new(texts).highlight_style(HOME_TEXT.bg(HOME_SELECTED).bold()), area, &mut list);
+                let foot = if note.is_empty() {
+                    Line::from([(" ↑↓", " pick  "), ("⏎", " open  "), ("esc", " close")].into_iter()
+                        .flat_map(|(key, does)| [Span::styled(key, home_key().bold()), Span::styled(does, HOME_META)]).collect::<Vec<_>>())
+                } else { Line::styled(note.clone(), HOME_META) };
+                f.render_widget(foot, full.rows().next_back().unwrap_or_default());
             })?;
-            let i = selection.selected().unwrap_or_default();
             let pick = match event::read()? {
                 Event::Key(k) if k.kind != event::KeyEventKind::Release => match k.code {
                     Esc | Char('q') => break,
                     Char('c') if k.modifiers.contains(event::KeyModifiers::CONTROL) => break,
-                    Up | Char('k') => { selection.select(Some((i + rows.len() - 1) % rows.len())); continue; }
-                    Down | Char('j') => { selection.select(Some((i + 1) % rows.len())); continue; }
+                    Up | Char('k') => { i = (i + rows.len() - 1) % rows.len(); continue; }
+                    Down | Char('j') => { i = (i + 1) % rows.len(); continue; }
                     Enter => Some(i),
-                    Char(c) => rows.iter().position(|(key, ..)| *key == Some(c.to_ascii_lowercase())),
+                    Char(c) => rows.iter().position(|e| e.key == Some(c.to_ascii_lowercase())),
                     _ => None,
                 },
                 Event::Mouse(m) if area.contains((m.column, m.row).into()) => {
-                    let row = selection.offset() + usize::from(m.row - area.y);
-                    if row >= rows.len() { continue; }
                     match m.kind {
-                        MouseEventKind::Moved => { selection.select(Some(row)); continue; }
-                        MouseEventKind::ScrollUp => { selection.select(Some(i.saturating_sub(1))); continue; }
-                        MouseEventKind::ScrollDown => { selection.select(Some((i + 1).min(rows.len() - 1))); continue; }
+                        MouseEventKind::ScrollUp => { i = i.saturating_sub(1); continue; }
+                        MouseEventKind::ScrollDown => { i = (i + 1).min(rows.len() - 1); continue; }
+                        _ => {}
+                    }
+                    let Some(&Some(row)) = drawn.get(list.offset() + usize::from(m.row - area.y)) else { continue };
+                    match m.kind {
+                        MouseEventKind::Moved => { i = row; continue; }
                         MouseEventKind::Down(MouseButton::Left) => Some(row),
                         _ => None,
                     }
                 }
                 _ => None,
             };
-            if let Some(i) = pick {
-                selection.select(Some(i));
+            if let Some(at) = pick {
+                i = at;
                 // the folder is named above the list
                 if !root.is_dir() { note = " Folder gone. Nothing started.".into(); continue; }
-                match rows[i].2.output() {
+                match rows[i].opens.output() {
                     Ok(o) if o.status.success() => break,
                     Ok(o) => note = String::from_utf8_lossy(&o.stderr).trim().to_string(),
                     Err(e) => note = e.to_string(),
@@ -280,4 +330,23 @@ fn a_repositorys_popup_comes_before_yours_of_the_same_name_and_only_executables_
     let rows = complete(root, "board");
     assert_eq!(rows[0].insert, "/popup board");
     assert!(rows.iter().any(|r| r.label == "a-board"));
+}
+
+#[test]
+fn the_tab_menu_offers_the_agents_that_are_here_and_gives_way_in_a_short_window() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    for (name, mode) in [("codex", 0o755), ("claude", 0o755), ("pi", 0o644)] {
+        std::fs::write(dir.path().join(name), "").unwrap();
+        std::fs::set_permissions(dir.path().join(name), std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    assert_eq!(installed(dir.path().as_os_str()), ["claude", "codex"]);
+
+    let entry = |key, name: &str| Entry { key: Some(key), mark: "$".into(), name: name.into(), opens: Command::new("true") };
+    let entries = [entry('1', "claude"), entry('2', "codex"), entry('t', "Terminal"), entry('p', "Another project")];
+    let drawn = |roomy| menu_rows(&entries, 2, 3, 25, roomy).into_iter().map(|(i, l)| (i, l.to_string().trim_end().to_string())).collect::<Vec<_>>();
+    let row = |i, name: &str, key: char| (Some(i), format!("   $  {name:<15} {key}"));
+    assert_eq!(drawn(false), [(None, " New thread with".to_string()), row(0, "claude", '1'), row(1, "codex", '2'), row(2, "Terminal", 't'),
+        (None, " Somewhere else".to_string()), row(3, "Another project", 'p')]);
+    assert_eq!(drawn(true).len(), drawn(false).len() + 2);
 }

@@ -961,6 +961,8 @@ struct App {
     pub editing: Option<(String, u64)>,
     foreground: Option<Command>,
     pending_projects: Option<projects::Start>,
+    /// this window was opened to pick what it is to be (--pick), and nothing is picked yet
+    picking: bool,
     refresh_projects: Sender<()>,
     /// the checkout, the thread in it, and the review it opens on, by its name
     switch_to: Option<(PathBuf, Option<String>, Option<String>)>,
@@ -1158,6 +1160,7 @@ impl App {
             editing: None,
             foreground: None,
             pending_projects: None,
+            picking: false,
             refresh_projects,
             switch_to: None,
             stack_naming: None,
@@ -1906,7 +1909,9 @@ impl App {
     /// On a review of that checkout, by its name: a window of its own then, as one already open there shows what it
     /// shows.
     fn open_checkout_at(&mut self, path: PathBuf, thread: Option<String>, review: Option<String>) {
-        if path == self.session.root && thread.is_none() {
+        // (picked in a window of its own, a folder is opened there, whatever else shows it)
+        let anew = self.picking && thread.is_none();
+        if path == self.session.root && thread.is_none() && !anew {
             self.session.note = "Already here".into();
         } else if !path.is_dir() {
             self.session.note = format!("Missing folder: {}", path.display());
@@ -1925,7 +1930,7 @@ impl App {
             let hosted = std::env::var_os("TMUX").is_some();
             let agent = thread.as_ref().and_then(|id| mux::panes(&dir).into_iter()
                 .find(|p| p.alive != Some(false) && if p.agent_session.is_empty() { &p.conv == id } else { &p.agent_session == id }));
-            if hosted && review.is_none() {
+            if hosted && !anew && review.is_none() {
                 let pid = agent.as_ref().map(|p| p.follower.clone());
                 if let Ok(out) = Command::new("tmux").args(["list-panes", "-s", "-F",
                     "#{pane_id}\t#{pane_pid}\t#{pane_current_command}\t#{pane_current_path}"]).output()
@@ -6749,10 +6754,12 @@ struct Args {
     new: bool,
     /// --here: open on this folder, not koala's home first
     here: bool,
+    /// --pick projects|machines|threads: this window, opened by the + menu, is for what is picked there
+    pick: Option<String>,
 }
 
 fn args() -> Result<Args, String> {
-    let mut a = Args { dash: false, agent: None, model: None, effort: None, say: None, thread: None, review: None, new: false, here: false };
+    let mut a = Args { dash: false, agent: None, model: None, effort: None, say: None, thread: None, review: None, new: false, here: false, pick: None };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -6763,6 +6770,7 @@ fn args() -> Result<Args, String> {
             "--review" => a.review = Some(it.next().ok_or("--review needs a review's name")?),
             "--new" => a.new = true,
             "--here" => a.here = true,
+            "--pick" => a.pick = Some(it.next().filter(|p| ["projects", "machines", "threads"].contains(&p.as_str())).ok_or("--pick projects|machines|threads")?),
             "-h" | "--help" => {
                 println!(
                     "mallee version · mallee update [--check]\n\
@@ -7112,9 +7120,10 @@ fn host_tab_args(socket: &str, pane: &str, checkout: &std::ffi::OsStr, tab_state
 fn new_tab_menu(exe: &str) -> String {
     let exe = exe.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$");
     // tmux rejects an oversized popup and only accepts literal dimensions.
-    let fits = "#{&&:#{e|>=:#{client_width},40},#{e|>=:#{client_height},14}}";
+    let fits = |w: u16, h: u16| format!("#{{&&:#{{e|>=:#{{client_width}},{w}}},#{{e|>=:#{{client_height}},{h}}}}}");
+    let (whole, small) = (fits(44, 21), fits(40, 14));
     let popup = format!(r##"-E -x R -y S -T " New tab " -d "{}" "{exe}" --tab-menu"##, popups::TAB_FOLDER);
-    format!(r#"mallee-new=if-shell -F "{fits}" {{ display-popup -w 40 -h 13 {popup} }} {{ display-popup -w 34 -h 11 {popup} }}"#)
+    format!(r#"mallee-new=if-shell -F "{whole}" {{ display-popup -w 44 -h 20 {popup} }} {{ if-shell -F "{small}" {{ display-popup -w 40 -h 13 {popup} }} {{ display-popup -w 34 -h 11 {popup} }} }}"#)
 }
 
 fn shell_style(host: &mut Command, layout: &tui::Layout) {
@@ -7141,6 +7150,8 @@ fn shell_style(host: &mut Command, layout: &tui::Layout) {
                ";", "set", "-gw", "window-style", &base,
                ";", "set", "-gw", "window-active-style", &base,
                ";", "set", "-gwq", "popup-style", &base,
+               ";", "set", "-gwq", "popup-border-lines", "rounded",
+               ";", "set", "-gwq", "popup-border-style", &format!("fg={accent},bg={bg}"),
                ";", "set", "-gw", "pane-border-style", &format!("fg=colour240,bg={bg}"),
                ";", "set", "-gw", "pane-active-border-style", &format!("fg={accent},bg={bg}"),
                // Reserve two real cells per pane without changing shell prompts or obscuring output.
@@ -7589,6 +7600,13 @@ fn run() -> Result<(), String> {
         app.session.platform = true;
         app.dash = true;
     }
+    app.picking = args.pick.is_some();
+    match args.pick.as_deref() {
+        Some("projects") => app.leader_key('p'),
+        Some("machines") => app.open_places(),
+        Some(_) => app.leader_key('l'),
+        None => {}
+    }
     watch_details(app.watch.clone(), app.session.tx.clone());
     hosted::listen(app.host_socket.clone());
     if let Some(socket) = &app.host_socket {
@@ -7742,6 +7760,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
     if !wrong.is_empty() {
         app.session.note = wrong.join(" · ");
     }
+    let mut picker_said = app.session.note.clone();
     // read again when it is written (looked at once a second)
     let (mut keys_seen, mut keys_written) = (Instant::now(), keys::Keys::written());
     let mut layout_written = tui::written();
@@ -7815,6 +7834,19 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         app.page_tick();
         if pages::factory::turn(app) { app.session.dirty = true; }
         app.put_words_back();
+        if app.picking {
+            // (a click into the sidebar closes the picker, and what is picked there counts too)
+            let picks = app.overlay != Overlay::None || app.later.is_some() || app.asking.is_some() || app.switch_to.is_some() || app.foreground.is_some()
+                || app.left_at.is_some() || app.page.is_some() || app.sidebar.menu.is_some();
+            if picks { picker_said.clone_from(&app.session.note); } else {
+                // nothing picked, or it is in another window: this one has no use. One that could not be opened says why here
+                app.picking = false;
+                let said = !app.session.note.is_empty() && app.session.note != picker_said;
+                if app.session.home() && app.session.starting.is_none() && !said { app.quit = true; continue; }
+            }
+        }
+        // (the words of a new thread here are not for a window that only picks)
+        if !app.picking { app.put_words_back(); }
         app.follow_thread_tabs();
         app.sync_job_tabs();
         // nothing goes on without a page's words
@@ -7884,6 +7916,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         }
         if keys_seen.elapsed() > Duration::from_secs(1) {
             keys_seen = Instant::now();
+            let before = app.session.note.clone();
             let layout_now = tui::written();
             if app.layout_edit.is_none() && layout_now != layout_written {
                 layout_written = layout_now;
@@ -7913,6 +7946,8 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                 };
                 app.session.dirty = true;
             }
+            // not what came of a pick: the + menu's window doesn't stay for it
+            if app.session.note != before { picker_said.clone_from(&app.session.note); }
         }
         let next_host_style = host_key(&app.layout);
         if host_style != next_host_style {
