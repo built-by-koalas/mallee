@@ -22,7 +22,7 @@ const WORD = /[\p{L}\p{N}_]/u;
 /** One word list for every language, with no state across lines, matching `transcript::code`. */
 export function tokens(line: string, lang: string): { text: string; token: Token }[] {
   if (line === "") return [];
-  if (PROSE.has(lang)) return [{ text: line, token: "plain" }];
+  if (PROSE.has(lang) || line.length > 4000) return [{ text: line, token: "plain" }];
   const hash = HASH.has(lang);
   const dash = DASH.has(lang);
   const chars = Array.from(line);

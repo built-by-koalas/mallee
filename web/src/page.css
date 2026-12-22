@@ -94,6 +94,8 @@ summary.row { padding-left: 32px; }
 .prose .item { display: flex; gap: 8px; }
 .prose .item > :last-child { min-width: 0; }
 .prose .mark { flex: none; min-width: 12px; color: var(--t3); }
+.prose a, .host { unicode-bidi: isolate; }
+.host { color: var(--t3); font-size: 0.86em; }
 .prose blockquote { padding-left: 12px; border-left: 2px solid var(--line2); color: var(--t2); }
 .prose a { color: var(--tint-t); text-decoration: underline; text-underline-offset: 2px; }
 .prose code, .text code, .me-body code, .notice code { font-size: 0.86em; padding: 1px 4px; border-radius: 4px; background: var(--code); }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { lines } from "./link.ts";
+import { connect, lines, type Status } from "./link.ts";
 
 test("lines come whole, however the stream was cut", async () => {
   const bytes = new TextEncoder().encode(`{"a":"ü"}\n\n{"b":1}\nhalf`);
@@ -15,4 +15,26 @@ test("lines come whole, however the stream was cut", async () => {
     for await (const line of lines(body)) got.push(line);
     assert.deepEqual(got, [`{"a":"ü"}`, "", `{"b":1}`], `${size} at a time`);
   }
+});
+
+test("a stream that says hello and ends is asked for less and less often, and the key that was good before still counts", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const asked: string[] = [];
+  const good: string[] = [];
+  const said: Status["at"][] = [];
+  Object.assign(globalThis, { addEventListener: () => {}, document: { hidden: false, addEventListener: () => {} } });
+  t.mock.method(globalThis, "fetch", async (_: string, init: RequestInit) => {
+    const key = new Headers(init.headers).get("x-mallee-key") ?? "";
+    asked.push(key);
+    return key === "made-up" ? new Response("{}", { status: 401 }) : new Response(`{"event":"hello","stream":"s","host":"h","version":"0"}\n`);
+  });
+  connect(["made-up", "kept"], (key) => good.push(key))({ line: () => {}, status: (s) => said.push(s.at) });
+  for (let ms = 0; ms < 20_000; ms += 100) {
+    for (let i = 0; i < 5; i++) await new Promise(setImmediate);
+    t.mock.timers.tick(100);
+  }
+  assert.deepEqual(asked.slice(0, 2), ["made-up", "kept"]);
+  assert.ok(good.every((key) => key === "kept"));
+  assert.ok(asked.length >= 5 && asked.length <= 8, `${asked.length} in 20 s`);
+  assert.ok(!said.includes("key"));
 });

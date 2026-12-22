@@ -11,7 +11,9 @@ export interface Entry {
 /** The thread on the page. */
 export interface Open {
   thread: ThreadId;
-  /** Asked for. Until the server says it is open, what comes is still of the thread before it. */
+  /** The id it was asked for by: its agent can name the conversation later, and `thread` is then that name. */
+  by: ThreadId;
+  /** Asked for. Until the server says it is open, what comes is still of the thread before it: also after a refusal. */
   asked: boolean;
   /** Why it can't be shown, or no longer is followed. */
   refused?: { error: string; code?: Code };
@@ -24,6 +26,8 @@ export interface Open {
 }
 
 export interface World {
+  /** How many times a thread was asked for: only the last one's answer counts. */
+  asks?: number;
   host?: string;
   threads?: Row[];
   agents?: Agent[];
@@ -56,7 +60,7 @@ function listed(was: Row[] | undefined, line: Extract<FromServer, { event: "home
 
 function told(open: Open, line: Extract<FromServer, { event: "opened" | "taken" | "reset" | "turn" | "state" | "note" }>): Open {
   // Another one's: this thread was left and come back to, and its own word is still on its way.
-  if (line.event === "opened") return { ...open, asked: line.thread !== open.thread };
+  if (line.event === "opened") return { ...open, asked: line.thread !== open.by };
   if (open.asked) return open;
   switch (line.event) {
     case "taken":
@@ -64,8 +68,9 @@ function told(open: Open, line: Extract<FromServer, { event: "opened" | "taken" 
     case "note":
       return { ...open, note: line.text };
     case "state":
-      // Its agent named the conversation: it has another id from now on.
-      return { ...open, thread: line.thread && line.was === open.thread ? line.thread : open.thread, state: line };
+      // Of this one, or it says nothing here: one thread's question must never stand under another's name.
+      if (line.thread === undefined || ![line.thread, line.was].some((id) => id === open.thread || id === open.by)) return open;
+      return { ...open, thread: line.thread, state: line };
     case "reset": {
       const { coming: _, ...rest } = open;
       return line.count === 0 ? { ...rest, entries: [] } : { ...rest, coming: { left: line.count, entries: [] } };
@@ -96,12 +101,14 @@ export function ask(world: World, thread: ThreadId): World {
   const was = world.open?.thread === thread ? world.open : undefined;
   return {
     ...world,
-    open: { thread, asked: true, ...(was?.state && { state: was.state }), ...(was?.entries && { entries: was.entries }) },
+    asks: (world.asks ?? 0) + 1,
+    open: { thread, by: thread, asked: true, ...(was?.state && { state: was.state }), ...(was?.entries && { entries: was.entries }) },
   };
 }
 
-export function refuse(world: World, thread: ThreadId, refused: NonNullable<Open["refused"]>): World {
-  return world.open?.asked && world.open.thread === thread ? { ...world, open: { ...world.open, asked: false, refused } } : world;
+/** `asks` as it was once this was asked. The server goes on telling of the thread before, so `asked` stays. */
+export function refuse(world: World, asks: number | undefined, refused: NonNullable<Open["refused"]>): World {
+  return world.open?.asked && world.asks === asks ? { ...world, open: { ...world.open, refused } } : world;
 }
 
 export function close(world: World): World {

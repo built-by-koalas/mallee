@@ -51,7 +51,7 @@ export function Words({ of }: { of: Inline[] }) {
       {of.map((p, i) => {
         const word =
           p.kind === "code" ? <code key={i}>{p.text}</code>
-          : p.kind === "link" ? <a key={i} href={p.to} title={p.to} target="_blank" rel="noopener noreferrer">{p.text}</a>
+          : p.kind === "link" ? <Fragment key={i}><a href={p.to} title={p.to} target="_blank" rel="noopener noreferrer">{p.text}</a>{p.host !== undefined && <span class="host"> ({p.host})</span>}</Fragment>
           : p.text;
         return p.bold ? <strong key={i}>{word}</strong> : word;
       })}

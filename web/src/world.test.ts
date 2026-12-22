@@ -6,7 +6,7 @@ import { apply, ask, find, refuse, type World } from "./world.ts";
 const after = (world: World, ...lines: object[]): World => lines.reduce<World>((w, line) => apply(w, read<FromServer>(JSON.stringify(line))), world);
 const turn = (n: number, text: string, before = false): object => ({ event: "turn", turn: { n, kind: "said", text }, ...(before && { before }) });
 const home = (threads: object[], more: object = {}): object => ({ event: "home", host: "macbook", threads, ...more });
-const state = { event: "state", agent: "claude", asks: null };
+const stateOf = (thread: string, more: object = {}): object => ({ event: "state", thread, agent: "claude", asks: null, ...more });
 const texts = (w: World): string[] | undefined => w.open?.entries?.map((e) => e.turn.text);
 const opened = (thread: string): World => after(ask({}, thread), { event: "opened", thread });
 
@@ -25,21 +25,35 @@ test("a conversation is shown once all of it is here, and then changes by number
 });
 
 test("until a thread is open, what comes is of the one before it", () => {
-  const first = after(opened("a"), { event: "reset", count: 1 }, turn(1, "first"), state);
-  let w = after(ask(first, "b"), turn(2, "late"), state, { event: "taken", thread: "a" }, { event: "opened", thread: "a" }, turn(3, "later"));
-  assert.deepEqual(w.open, { thread: "b", asked: true }, "nothing of the first under the second's name");
-  w = after(w, { event: "opened", thread: "b" }, { event: "reset", count: 1 }, turn(1, "second"), state);
+  const first = after(opened("a"), { event: "reset", count: 1 }, turn(1, "first"), stateOf("a"));
+  let w = after(ask(first, "b"), turn(2, "late"), stateOf("a"), { event: "taken", thread: "a" }, { event: "opened", thread: "a" }, turn(3, "later"));
+  assert.deepEqual(w.open, { thread: "b", by: "b", asked: true }, "nothing of the first under the second's name");
+  w = after(w, { event: "opened", thread: "b" }, { event: "reset", count: 1 }, turn(1, "second"), stateOf("b"));
   assert.deepEqual([texts(w), w.open?.state?.agent, "asks" in (w.open?.state ?? {})], [["second"], "claude", false]);
   assert.deepEqual(texts(ask(w, "b")), ["second"], "after a lost connection it stays");
   assert.equal(after(w, { event: "taken", thread: "b" }).open?.refused?.code, "occupied");
-  assert.equal(after(w, { ...state, thread: "named", was: "b" }).open?.thread, "named");
-  assert.equal(after(w, { ...state, thread: "named", was: "c" }).open?.thread, "b");
 });
 
-test("a refusal is only the thread's that was asked for last", () => {
-  const w = ask(ask({}, "a"), "b");
-  assert.equal(refuse(w, "a", { error: "gone" }), w);
-  assert.equal(refuse(w, "b", { error: "gone", code: "gone" }).open?.refused?.code, "gone");
+test("a state is of the open thread or changes nothing, also once its agent has named it", () => {
+  const w = after(opened("b"), stateOf("b", { doing: "mine" }));
+  for (const other of [stateOf("a"), stateOf("named", { was: "c" }), { event: "state" }]) assert.equal(after(w, other).open?.state?.doing, "mine");
+  const named = after(w, stateOf("named", { was: "b" }));
+  assert.equal(named.open?.thread, "named");
+  assert.equal(after(named, stateOf("named", { was: "b", doing: "on" })).open?.state?.doing, "on");
+});
+
+test("refused, a thread shows nothing of the one that stays open", () => {
+  const a = after(opened("a"), { event: "reset", count: 1 }, turn(1, "of a"), stateOf("a"));
+  let w = ask(a, "b");
+  w = after(refuse(w, w.asks, { error: "open elsewhere", code: "occupied" }), turn(2, "more of a"), stateOf("a", { asks: { text: "a's question" } }));
+  assert.deepEqual([w.open?.thread, w.open?.refused?.code, w.open?.entries, w.open?.state], ["b", "occupied", undefined, undefined]);
+});
+
+test("only the last asking's answer counts, also where it was the same thread", () => {
+  const one = ask({}, "a");
+  const three = ask(ask(one, "b"), "a");
+  assert.equal(refuse(three, one.asks, { error: "Another thread was opened." }), three);
+  assert.equal(refuse(three, three.asks, { error: "gone", code: "gone" }).open?.refused?.code, "gone");
 });
 
 test("the list changes by the thread, and an unknown line changes nothing", () => {

@@ -61,7 +61,7 @@ function Choose({ world }: { world: World }) {
 }
 
 function Page({ world, now, does, thread }: { world: World; now: number; does: Does; thread: ThreadId }) {
-  const open: Open = world.open ?? { thread, asked: true };
+  const open: Open = world.open ?? { thread, by: thread, asked: true };
   const row = find(world.threads, thread);
   const state = open.state;
   const koala = row?.koala === true;
