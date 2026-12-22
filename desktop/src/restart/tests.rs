@@ -272,3 +272,72 @@ fn a_restart_reads_no_thread_behind_a_page_and_keeps_a_page_that_waits_for_the_a
     });
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_second_app_is_refused_until_the_first_one_ends() {
+    let dir = folder("one");
+    let (words, other) = (dir.join("kept"), dir.join("other"));
+    let first = only_one(&words, Duration::ZERO).unwrap().expect("nobody else is open");
+    fs::write(words.join("desktop-place"), "mine").unwrap();
+    assert!(only_one(&words, Duration::from_millis(120)).unwrap().is_none());
+    assert_eq!(fs::read_to_string(words.join("desktop-place")).unwrap(), "mine");
+    assert!(only_one(&other, Duration::ZERO).unwrap().is_some(), "another folder, another app");
+    // A restart: the old app is still ending.
+    let ending = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        first.unlock().unwrap();
+    });
+    assert!(only_one(&words, Duration::from_secs(20)).unwrap().is_some());
+    ending.join().unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A fresh process holds the lock and is killed.
+#[test]
+fn a_killed_app_does_not_keep_the_next_one_out() {
+    const HOLD: &str = "MALLEE_TEST_HOLDS";
+    if let Some(dir) = std::env::var_os(HOLD).map(PathBuf::from) {
+        let _held = only_one(&dir, Duration::ZERO).unwrap().unwrap();
+        fs::write(dir.join("held"), "").unwrap();
+        std::thread::sleep(Duration::from_secs(60));
+        return;
+    }
+    let dir = folder("killed");
+    let mut app = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", std::thread::current().name().unwrap()])
+        .env(HOLD, &dir)
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while !dir.join("held").exists() && start.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let while_open = only_one(&dir, Duration::ZERO);
+    app.kill().unwrap();
+    app.wait().unwrap();
+    assert!(dir.join("held").exists() && while_open.unwrap().is_none());
+    assert!(only_one(&dir, Duration::from_secs(20)).unwrap().is_some());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn what_could_not_be_read_is_said_once_and_kept() {
+    let dir = folder("unread");
+    let place = dir.join("kept/desktop-place");
+    fs::create_dir(dir.join("kept")).unwrap();
+    fs::write(&place, "half a fi").unwrap();
+    run(&dir, &["new", "old"], |view, cx| {
+        assert_eq!(view.read_with(cx, |s, _| s.unread_files.clone()), [dir.join("kept/desktop-place.unread-1")]);
+        let close = cx.debug_bounds("unread-files-close").expect("the line that says so").center();
+        cx.simulate_click(close, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("unread-files-close").is_none());
+        select("old", &dir, view, cx);
+    });
+    run(&dir, &["new", "old"], |view, cx| {
+        assert_eq!(at(view, cx).as_deref(), Some("old"), "kept anew");
+        assert!(cx.debug_bounds("unread-files-close").is_none());
+    });
+    assert_eq!(fs::read_to_string(dir.join("kept/desktop-place.unread-1")).unwrap(), "half a fi");
+    fs::remove_dir_all(&dir).unwrap();
+}
