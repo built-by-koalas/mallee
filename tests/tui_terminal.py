@@ -464,20 +464,14 @@ def drag_flow(root: Path):
     print("PASS  dragging the sidebar's rule widens it")
 
 
-def isolated(flow):
-    with tempfile.TemporaryDirectory(prefix=f"mallee-tui-{os.getpid()}-", dir="/tmp") as directory:
-        root = Path(directory).resolve()
-        home = root / "home"
-        try:
-            flow(root)
-        finally:
-            for socket in (root / "mux", home / "private.sock"):
-                if socket.exists():
-                    subprocess.run(["tmux", "-S", socket, "kill-server"], env=environment(home),
-                                   capture_output=True, timeout=5)
+def end_servers(root: Path):
+    """Ends every tmux server a check started under its folder: its own, the agents' and each window mallee opened."""
+    for socket in [p for p in root.rglob("*") if p.is_socket()]:
+        subprocess.run(["tmux", "-S", str(socket), "kill-server"], capture_output=True, check=False)
 
 
-if __name__ == "__main__":
+def ends_cleanly():
+    """A stopped run still cleans up: without this, SIGTERM and SIGHUP skip every finally."""
     import signal
 
     def interrupted(signum, _):
@@ -485,6 +479,19 @@ if __name__ == "__main__":
 
     signal.signal(signal.SIGHUP, interrupted)
     signal.signal(signal.SIGTERM, interrupted)
+
+
+def isolated(flow):
+    with tempfile.TemporaryDirectory(prefix=f"mallee-tui-{os.getpid()}-", dir="/tmp") as directory:
+        root = Path(directory).resolve()
+        try:
+            flow(root)
+        finally:
+            end_servers(root)
+
+
+if __name__ == "__main__":
+    ends_cleanly()
     if len(sys.argv) > 2: isolated(personal_flow)
     isolated(answer_flow)
     isolated(codex_note)

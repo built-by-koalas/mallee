@@ -63,6 +63,7 @@ enum Command {
     Shell,
     NewShell,
     ShowPlan,
+    Designs,
 }
 
 /// What Enter on a row does.
@@ -594,6 +595,9 @@ impl Shell {
         if self.document.as_ref().is_some_and(|d| d.read(cx).has_plan()) {
             commands.push(("Show the plan", svg!("note"), Command::ShowPlan));
         }
+        if self.project().is_some() {
+            commands.push(("Designs", svg!("design"), Command::Designs));
+        }
         for (title, icon, command) in commands {
             let shell = matches!(command, Command::Shell | Command::NewShell);
             let meta = if shell { place.clone() } else { String::new() };
@@ -720,6 +724,7 @@ impl Shell {
                 cx.notify();
             }
             Go::Do(Command::Panel) => self.toggle_panel(cx),
+            Go::Do(Command::Designs) => self.open_designs(cx),
             Go::Do(Command::Shell) => {
                 // Opens or shows a shell; unlike ⌃` it never hides one.
                 let open = self.current_tabs().and_then(|t| t.other.iter().find(|t| matches!(t, Tab::Shell(_))).cloned());

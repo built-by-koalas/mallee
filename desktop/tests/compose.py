@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-from tui_terminal import environment, isolated, prepare
+from tui_terminal import ends_cleanly, environment, isolated, prepare
 
 
 def run(root):
@@ -65,4 +65,5 @@ while True:
     subprocess.run([sys.argv[1], "--exact", sys.argv[2], "--nocapture"], env=env, cwd=repo, timeout=120, check=True)
 
 
+ends_cleanly()
 isolated(run)
