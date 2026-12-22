@@ -56,6 +56,7 @@ export function connect(keys: string[], good: (key: string) => void): Connect {
       let silent = setTimeout(() => stop.abort(), SILENT);
       let why: string | undefined;
       let from: number | undefined;
+      let stopped = false;
       full = false;
       try {
         const got = await fetch("/api/stream", { headers: { "x-mallee-key": key }, signal: stop.signal, cache: "no-store" });
@@ -76,6 +77,7 @@ export function connect(keys: string[], good: (key: string) => void): Connect {
           if (line.event === "over") {
             why = line.error;
             full = line.code === "windows";
+            stopped = line.code === "stopped";
           }
           hears.line(line);
         }
@@ -87,7 +89,7 @@ export function connect(keys: string[], good: (key: string) => void): Connect {
         if (from !== undefined && Date.now() - from > STOOD) tries = 0;
         lost(why);
       }
-      return false;
+      return stopped;
     }
 
     async function run(): Promise<void> {

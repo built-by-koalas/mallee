@@ -314,9 +314,10 @@ export type Code =
   | "changed"
   /** another window or a phone has it open */
   | "occupied"
-  /** not now: it is at work, another message is on its way, or its own screen is open in the terminal. Nothing was sent.
-   *  A waiting message waits on */
+  /** not now: it is at work, or another message is on its way. Nothing was sent. A waiting message waits on */
   | "busy"
+  /** its own screen is open in the terminal, and has to be closed there first. Nothing was sent. A waiting message is held */
+  | "own_screen"
   | "unsupported"
   /** nobody knows whether it was done: never tried again by itself, the person looks first */
   | "maybe"

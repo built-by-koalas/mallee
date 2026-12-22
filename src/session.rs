@@ -112,6 +112,8 @@ pub enum Msg {
     Everywhere(String, Vec<(String, String, String)>),
     /// the notes written by others since you last read them: what is shown, its file
     NotesNew(Vec<(String, std::path::PathBuf)>),
+    /// what came of opening or closing mallee in the browser, and the address to show where none opened
+    Browser(String, Option<String>),
     /// facts proposed from a thread (its short id) for /memory to keep
     Suggested(String, Vec<String>),
     /// the agent's pane under this epoch ended, its last line
