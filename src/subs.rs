@@ -948,6 +948,9 @@ while True:
         assert_eq!(typed(), "4");
 
         // a yes, after eight answers in the same words: the next box stands there with its mark on yes as well, and gets nothing
+        // (held while the same words stand there, for nobody knows whether they are new; then a reader saw them gone)
+        assert!(!mux::tagged(id, "tried").is_empty());
+        mux::untag(id, "tried");
         mux::tag(id, "answered", &[mux::tagged(id, "answered").as_str(); 8].join(" "));
         let (rows, keys) = read(&mut app);
         app.open_row(keys.iter().find(|k| k.starts_with("pick|") && k.ends_with("|1")).unwrap_or_else(|| panic!("no choice to take in\n{rows}")));

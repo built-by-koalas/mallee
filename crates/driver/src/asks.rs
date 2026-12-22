@@ -693,7 +693,14 @@ pub fn answer(agent: &str, n: u64, read: impl Fn() -> String, keys: impl Fn(&[&s
     if let Some(key) = asks.keys.get(n as usize - 1) {
         keys(&[key])?;
         std::thread::sleep(std::time::Duration::from_millis(400));
-        return match by(agent, &read()) {
+        let mut now = by(agent, &read());
+        // a slow one marks it later than this look
+        for _ in 0..16 {
+            if !now.as_ref().is_some_and(|q| still(q, &asks) && q.text.starts_with("grok asks to") && q.selected != n) { break; }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            now = by(agent, &read());
+        }
+        return match now {
             Some(now) if still(&now, &asks) && now.text.starts_with("grok asks to") => {
                 if now.selected == n { keys(&["Enter"]) } else { Err("The menu moved. Check the selected option.".into()) }
             }
