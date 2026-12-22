@@ -6356,6 +6356,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
     let mut laid = Duration::ZERO;
     // when the screen was last drawn, and whether keys or the mouse came since
     let (mut framed, mut input) = (Instant::now(), true);
+    let mut resized: Option<Instant> = None;
     let (mut drawn, mut drawn_turns) = (false, false);
     let opened = Instant::now();
     let mut pictures = false;
@@ -6561,6 +6562,13 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         // agent works, to take what it writes at once, it drew the whole screen each time
         let due = input || relaid || framed.elapsed() >= Duration::from_millis(40);
         if due { framed = Instant::now(); }
+        // another size is drawn whole by itself, but not one made smaller and back before a look, where what was
+        // drawn between is cut: whole once more as the size has settled, not at each step of a window dragged
+        if due && resized.is_some_and(|t| t.elapsed() >= Duration::from_millis(100)) {
+            resized = None;
+            let size = terminal.size().map_err(|e| e.to_string())?;
+            terminal.resize(size.into()).map_err(|e| e.to_string())?;
+        }
         if due { terminal.draw(|f| {
             view::draw(app, f);
             if let Some(pick) = app.home_pick && !app.home_rows().contains(&pick) { app.home_pick = None; }
@@ -6667,6 +6675,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                 review::send_again();
                 app.session.dirty = true;
             }
+            if matches!(ev, Term::Resize(..)) { resized = Some(Instant::now()); }
             if matches!(ev, Term::Paste(_) | Term::FocusLost) { app.home_pick = None; }
             if matches!(ev, Term::Paste(_) | Term::Resize(..) | Term::FocusLost) { app.jobs = None; app.leader = false; app.selection = None; }
             match ev {
