@@ -36,12 +36,32 @@ pub enum Item {
     NewIn(String),
     /// How many agents its other worktrees have.
     Elsewhere(String),
+    /// A worktree's heading inside a project; `key: None` is the group of deleted worktrees.
+    Worktree { project: String, key: Option<Key> },
+    /// "3 more worktrees ›" under a project's grouped list.
+    MoreWorktrees(String),
     Archived,
     Pane(String),
     New,
     Notes,
     Designs,
     Machines,
+}
+
+/// Extra details drawn only on a worktree's heading row.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorktreeHead {
+    pub branch: String,
+    /// Empty when on this computer.
+    pub machine: String,
+    pub waiting: usize,
+    pub working: usize,
+    pub failed: usize,
+    pub done: usize,
+    pub added: u64,
+    pub deleted: u64,
+    pub in_hand: bool,
+    pub deleted_group: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -64,12 +84,14 @@ pub struct Row {
     pub aside: Option<String>,
     /// Hidden until it replies: drawn dim.
     pub quiet: bool,
+    /// Details drawn only on a worktree heading.
+    pub head: Option<WorktreeHead>,
 }
 
 impl Row {
     pub fn new(item: Item, label: impl Into<String>) -> Self {
         Self { item, label: label.into(), depth: 0, sub: false, agent: None, glyph: None, unread: false,
-            selected: false, subtitle: None, open: None, count: None, muted: false, aside: None, quiet: false }
+            selected: false, subtitle: None, open: None, count: None, muted: false, aside: None, quiet: false, head: None }
     }
 
     fn urgency(&self) -> Option<sub::State> {
@@ -148,7 +170,7 @@ impl Thread {
 
     fn keep(&self) -> bool {
         self.pinned || self.running || self.row.selected
-            || matches!(self.row.glyph, Some(sub::State::Waiting | sub::State::Working))
+            || matches!(self.row.glyph, Some(sub::State::Waiting | sub::State::Working | sub::State::Failed))
             || self.children.iter().any(Self::keep)
     }
 
@@ -205,11 +227,262 @@ pub struct Project {
     pub extra: Vec<Row>,
     /// The worktree picked to be shown alone, and once it is, the rows over and under its threads.
     pub only: Option<Only>,
+    /// The project's worktrees on each machine, as last read (empty until read).
+    pub places: Vec<places::Machine>,
+    /// Worktree folds kept for this project, read with the thread lists.
+    pub wt_folds: mallee::worktrees::Folds,
     head: Vec<Row>,
     tail: Vec<Row>,
 }
 
+/// The current user's login name, read once per process.
+fn current_user() -> &'static str {
+    static USER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    USER.get_or_init(|| std::env::var("USER").or_else(|_| std::env::var("LOGNAME")).unwrap_or_default())
+}
+
+/// A branch without the person's own "<user>/" prefix.
+fn strip_user_prefix<'a>(branch: &'a str, user: &str) -> &'a str {
+    if user.is_empty() { return branch; }
+    branch.split_once('/').filter(|(head, rest)| *head == user && !rest.is_empty()).map_or(branch, |(_, rest)| rest)
+}
+
+fn wt_earlier_key(project: &str, key: Option<&Key>) -> String {
+    match key {
+        Some(k) => format!("{project}\0{}\0{}", k.machine, k.path),
+        None => format!("{project}\0\0"),
+    }
+}
+
+fn emit_placed(
+    placed: &[mallee::worktrees::Placed<'_>],
+    by_id: &mut HashMap<String, std::collections::VecDeque<Row>>,
+    folds: &Folds,
+    rows: &mut Vec<Row>,
+    headings: bool,
+    under_head: bool,
+    quiet: bool,
+) {
+    let mut skip_above: Option<usize> = None;
+    for (idx, p) in placed.iter().enumerate() {
+        if let Some(d) = skip_above {
+            if p.depth > d { continue; }
+            skip_above = None;
+        }
+        let Some(mut row) = by_id.get_mut(&p.agent.id).and_then(std::collections::VecDeque::pop_front) else { continue };
+        row.depth = p.depth + 1;
+        row.sub = p.depth > 0;
+        if quiet { row.quiet = true; }
+        // Under a worktree head, the head already names the worktree: no second line on the thread in hand.
+        if under_head && headings {
+            row.subtitle = None;
+        } else if p.depth == 0 && let Some(place) = &p.place {
+            if row.selected { row.subtitle = Some(place.clone()); }
+        }
+        // A sub that runs in another worktree than its parent shows that worktree's name at the right.
+        if p.depth > 0 && let Some(place) = &p.place {
+            row.aside = Some(match row.aside.take() {
+                Some(old) if !old.is_empty() => format!("{place} · {old}"),
+                _ => place.clone(),
+            });
+        }
+        let has_children = placed.get(idx + 1).is_some_and(|next| next.depth > p.depth);
+        if has_children {
+            let open = folds.open(&row.item, true);
+            row.open = Some(open);
+            if !open {
+                let desc = &placed[idx + 1..];
+                let end = desc.iter().position(|d| d.depth <= p.depth).unwrap_or(desc.len());
+                let children = &desc[..end];
+                row.count = Some(children.iter().filter(|d| d.depth == p.depth + 1).count());
+                let max_urg = children.iter().map(|d| d.agent.state).filter(|&s| s > sub::State::Done).max();
+                row.glyph = row.glyph.filter(|&g| g > sub::State::Done).max(max_urg).or(row.glyph);
+                skip_above = Some(p.depth);
+            }
+        } else {
+            row.open = None;
+        }
+        rows.push(row);
+    }
+}
+
 impl Project {
+    /// Threads grouped under their worktrees by `mallee::worktrees::groups`.
+    fn emit_worktrees(mut self, rows: &mut Vec<Row>, selected: bool, now: i64, folds: &Folds) {
+        let name = self.path.rsplit('/').next().unwrap_or(&self.path);
+        let mut proj = Row::new(Item::Project(self.path.clone()), name);
+        let open = folds.open(&proj.item, selected);
+        proj.open = Some(open);
+        if !selected || !open {
+            proj.count = Some(self.threads.len());
+            proj.glyph = self.threads.iter().filter_map(Thread::urgency)
+                .chain(self.extra.iter().filter_map(Row::urgency)).max();
+        }
+        rows.push(proj);
+        if !open { return; }
+
+        self.threads.sort_by_key(|t| Reverse(t.order.or(t.active)));
+        let mut quiet = 0;
+        let mut olds = Vec::with_capacity(self.threads.len());
+        for t in &mut self.threads {
+            if t.hidden && t.urgency() == Some(sub::State::Waiting) {
+                t.row.unread |= !t.row.selected && !t.row.muted;
+            }
+            let skipped = (t.hidden && t.urgency() != Some(sub::State::Waiting)) || t.pinned || t.section.is_some();
+            let old = if skipped || t.keep() {
+                false
+            } else {
+                let recent = t.active.is_some_and(|at| at > now - 2 * 86400);
+                quiet += usize::from(recent);
+                !recent || quiet > 8
+            };
+            olds.push(old);
+        }
+
+        let mut agents = worktrees::agents(&self.threads);
+        let mut rows_flat = Vec::with_capacity(agents.len());
+        fn take_rows(t: Thread, out: &mut Vec<Row>) {
+            out.push(t.row);
+            for child in t.children { take_rows(child, out); }
+        }
+        for t in self.threads { take_rows(t, &mut rows_flat); }
+
+        let mut by_id: HashMap<String, std::collections::VecDeque<Row>> = HashMap::new();
+        let mut id_at = HashMap::new();
+        let mut in_hand = None;
+        let mut root_i = 0;
+        for (idx, (a, row)) in agents.iter_mut().zip(rows_flat).enumerate() {
+            if a.parent.is_none() {
+                a.old = olds[root_i];
+                root_i += 1;
+            }
+            a.gone = a.at.as_ref().is_some_and(|k| mallee::worktrees::stands(k, &self.places) == Some(false));
+            if row.selected && in_hand.is_none() { in_hand = Some(a.id.clone()); }
+            id_at.insert(a.id.clone(), idx);
+            by_id.entry(a.id.clone()).or_default().push_back(row);
+        }
+        let groups = mallee::worktrees::groups(&self.places, &agents, in_hand.as_deref(), &self.wt_folds);
+        let gap = |rows: &mut Vec<Row>| rows.push(Row { depth: 1, ..Row::new(Item::Label, "") });
+        let mut had_body = false;
+
+        if !groups.pinned.is_empty() {
+            rows.push(Row { depth: 1, ..Row::new(Item::Label, "Pinned") });
+            emit_placed(&groups.pinned, &mut by_id, folds, rows, groups.headings, false, false);
+            had_body = true;
+        }
+        for (sec_name, srows) in &groups.sections {
+            let item = Item::Section { project: self.path.clone(), name: sec_name.clone() };
+            let sec_open = folds.open(&item, true);
+            let mut row = Row::new(item, sec_name.as_str());
+            row.depth = 1;
+            row.open = Some(sec_open);
+            if !sec_open {
+                row.count = Some(srows.iter().filter(|r| r.depth == 0).count());
+                row.glyph = srows.iter().map(|r| r.agent.state).filter(|&s| s > sub::State::Done).max();
+            }
+            rows.push(row);
+            if sec_open { emit_placed(srows, &mut by_id, folds, rows, groups.headings, false, false); }
+            had_body = true;
+        }
+        if !groups.loose.is_empty() {
+            emit_placed(&groups.loose, &mut by_id, folds, rows, groups.headings, false, false);
+            had_body = true;
+        }
+        // Safety net: any row the library did not place is drawn right after loose rather than dropped.
+        let placed_ids: HashSet<&str> = groups.pinned.iter()
+            .chain(&groups.loose)
+            .chain(&groups.hidden)
+            .chain(groups.sections.iter().flat_map(|(_, r)| r.iter()))
+            .chain(groups.trees.iter().flat_map(|g| g.threads.iter().chain(&g.earlier)))
+            .map(|p| p.agent.id.as_str())
+            .collect();
+        let mut left: Vec<_> = by_id.keys().filter(|k| !placed_ids.contains(k.as_str())).cloned().collect();
+        left.sort_by_key(|k| id_at.get(k).copied().unwrap_or(usize::MAX));
+        for k in left {
+            if let Some(mut q) = by_id.remove(&k) {
+                while let Some(mut row) = q.pop_front() {
+                    row.depth = 1;
+                    rows.push(row);
+                    had_body = true;
+                }
+            }
+        }
+
+        let user = current_user();
+        let mut had_folded = false;
+        for g in &groups.trees {
+            if groups.headings {
+                if g.open {
+                    if had_body { gap(rows); }
+                    had_folded = false;
+                } else if !had_folded {
+                    if had_body { gap(rows); }
+                    had_folded = true;
+                }
+                let (added, deleted) = g.key.as_ref().and_then(|k| App::tree(&self.places, k)).map_or((0, 0), |w| (w.added, w.deleted));
+                let machine = g.key.as_ref().map(|k| k.machine.clone()).unwrap_or_default();
+                let deleted_group = g.key.is_none();
+                let mut hrow = Row::new(Item::Worktree { project: self.path.clone(), key: g.key.clone() }, g.name.as_str());
+                hrow.depth = 1;
+                hrow.open = Some(g.open);
+                hrow.head = Some(WorktreeHead {
+                    branch: strip_user_prefix(&g.branch, user).to_owned(),
+                    machine,
+                    waiting: g.waiting,
+                    working: g.working,
+                    failed: g.failed,
+                    done: g.done,
+                    added,
+                    deleted,
+                    in_hand: g.in_hand,
+                    deleted_group,
+                });
+                rows.push(hrow);
+                had_body = true;
+                if !g.open { continue; }
+            }
+            emit_placed(&g.threads, &mut by_id, folds, rows, groups.headings, true, false);
+            if !g.earlier.is_empty() {
+                let ekey = if groups.headings { wt_earlier_key(&self.path, g.key.as_ref()) } else { self.path.clone() };
+                let item = Item::Earlier(ekey);
+                let eopen = folds.open(&item, false);
+                let mut erow = Row::new(item, "Earlier");
+                erow.depth = 1;
+                erow.open = Some(eopen);
+                rows.push(erow);
+                if eopen { emit_placed(&g.earlier, &mut by_id, folds, rows, groups.headings, true, false); }
+            }
+            if !groups.headings { had_body = true; }
+        }
+
+        if groups.headings && groups.more > 0 {
+            let label = format!("{} more worktree{}", groups.more, if groups.more == 1 { "" } else { "s" });
+            rows.push(Row { depth: 1, ..Row::new(Item::MoreWorktrees(self.path.clone()), label) });
+            had_body = true;
+        }
+        let new = selected;
+        if !groups.hidden.is_empty() {
+            if groups.headings && had_body { gap(rows); }
+            let item = Item::Hidden(self.path.clone());
+            let hopen = folds.open(&item, false);
+            let mut row = Row::new(item, "Hidden");
+            row.depth = 1;
+            row.open = Some(hopen);
+            if !hopen {
+                row.glyph = groups.hidden.iter().map(|r| r.agent.state).filter(|&s| s > sub::State::Done).max();
+            }
+            rows.push(row);
+            if hopen { emit_placed(&groups.hidden, &mut by_id, folds, rows, groups.headings, false, true); }
+        } else if groups.headings && new && had_body {
+            gap(rows);
+        }
+        if new { self.extra.push(Row::new(Item::New, "New thread")); }
+        for mut row in self.extra {
+            row.depth = 1;
+            rows.push(row);
+        }
+    }
+
     /// Pinned, your sections, the days, Earlier ›, Hidden ›, then New thread. `grouped` is false for the one
     /// list of every project's threads: no project row.
     fn emit(mut self, rows: &mut Vec<Row>, selected: bool, now: i64, folds: &Folds, grouped: bool) {
@@ -366,7 +639,11 @@ pub fn rows(koala: Thread, mut projects: Vec<Project>, now: i64, folds: &Folds, 
     if options.by_project {
         rows.push(Row::new(Item::Projects, "Projects"));
         for (i, project) in projects.into_iter().enumerate() {
-            project.emit(&mut rows, i == 0, now, folds, true);
+            if options.by_worktree && project.only.is_none() && !project.places.is_empty() {
+                project.emit_worktrees(&mut rows, i == 0, now, folds);
+            } else {
+                project.emit(&mut rows, i == 0, now, folds, true);
+            }
         }
     } else {
         rows.push(Row::new(Item::Projects, "Threads"));
@@ -510,6 +787,8 @@ pub(super) struct State {
     /// Back from Hidden by themselves, and not opened since.
     returned: HashSet<String>,
     folds: Folds,
+    /// Each project's worktree folds, read with the thread lists, never while drawing.
+    wt_folds: HashMap<String, mallee::worktrees::Folds>,
     drawn: Vec<Row>,
     start: usize,
     history: HashMap<String, Vec<ConversationHead>>,
@@ -578,6 +857,7 @@ impl App {
                 self.session.dirty = true;
             }
             state.reading = Some(std::thread::spawn(mux::all_panes));
+            self.read_wt_folds();
             if open { self.take_back_hidden(); }
         }
         // the thread names its machine and its subs from the panes; the rest is the sidebar's alone
@@ -599,6 +879,17 @@ impl App {
             }
             if read { self.places_read(); }
         }
+        let missing = if self.sidebar.marks.options.grouped_by_worktree()
+            && self.sidebar.reading_trees.is_none() && self.layout.projects
+            && let Some(m) = &self.world
+        {
+            let root = self.sidebar_root();
+            m.projects.iter().find(|p| **p != root && std::path::Path::new(p.as_str()) != config_file("agent")
+                && self.sidebar.folds.open(&Item::Project((*p).clone()), false) && !self.sidebar.trees.contains_key(*p)).cloned()
+        } else {
+            None
+        };
+        if let Some(path) = missing { self.read_trees(&path); }
         let state = &mut self.sidebar;
         let Some(m) = &self.world else { return };
         if state.refreshed.is_some_and(|t| t.elapsed() < Duration::from_secs(60))
@@ -612,6 +903,29 @@ impl App {
             projects::load_heads(folders, tx);
             self.sidebar.loading = Some(rx);
         }
+    }
+
+    fn read_wt_folds(&mut self) {
+        let mut paths = vec![self.sidebar_root()];
+        if let Some(world) = &self.world && self.layout.projects {
+            for p in &world.projects {
+                if std::path::Path::new(p) != config_file("agent") && !paths.contains(p) {
+                    paths.push(p.clone());
+                }
+            }
+        }
+        self.sidebar.wt_folds = paths.into_iter().map(|p| {
+            let f = mallee::worktrees::folds(&p);
+            (p, f)
+        }).collect();
+    }
+
+    fn set_wt_fold(&mut self, project: &str, key: Option<&Key>, open: Option<bool>) {
+        match mallee::worktrees::keep_fold(project, key, open) {
+            Ok(folds) => { self.sidebar.wt_folds.insert(project.to_owned(), folds); }
+            Err(e) => { self.session.note = e; }
+        }
+        self.session.dirty = true;
     }
 
     /// Hidden threads that replied or asked come off the list kept, so their next turn doesn't hide them again.
@@ -792,6 +1106,22 @@ impl App {
             place(&mut projects[i].threads, &state.at);
             projects[i].only = self.only(&projects, &projects[i].path);
         }
+        if state.marks.options.grouped_by_worktree() {
+            let root = self.sidebar_root();
+            let places_list: Vec<_> = (0..projects.len()).map(|i| {
+                let path = &projects[i].path;
+                let read = if *path == root {
+                    self.world.as_ref().is_some_and(|w| !w.worktrees.is_empty())
+                } else {
+                    state.trees.get(path).is_some_and(|t| !t.is_empty())
+                };
+                read.then(|| self.places_of(&projects, path))
+            }).collect();
+            for (i, places) in places_list.into_iter().enumerate() {
+                if let Some(places) = places { projects[i].places = places; }
+                if let Some(f) = state.wt_folds.get(&projects[i].path) { projects[i].wt_folds = f.clone(); }
+            }
+        }
         (koala, projects)
     }
 
@@ -859,6 +1189,7 @@ impl App {
             Item::Project(path) if *path == self.sidebar_root() => Some(self.checkout().to_string_lossy().into_owned()),
             Item::Only(project) | Item::NewIn(project) | Item::Elsewhere(project) => self.sidebar.only.get(project)
                 .filter(|key| key.machine.is_empty()).map_or_else(|| Some(project.clone()), |key| Some(key.path.clone())),
+            Item::Worktree { key: Some(key), .. } if key.machine.is_empty() => Some(key.path.clone()),
             Item::Project(path) | Item::Thread { path, .. } => Some(path.clone()),
             _ => None,
         }
@@ -887,7 +1218,10 @@ impl App {
         // beside a page the thread behind it isn't drawn as the one shown, but a click must not take it up again
         if self.page.is_some() { row.selected = self.left_rows().iter().any(|r| r.selected && r.item == row.item); }
         if let Some(open) = row.open && column < row.arrow_end(width) {
-            self.sidebar.folds.set(row.item.clone(), !open);
+            match &row.item {
+                Item::Worktree { project, key } => self.set_wt_fold(project, key.as_ref(), Some(!open)),
+                _ => self.sidebar.folds.set(row.item.clone(), !open),
+            }
             if self.left_at.is_some() { self.left_at = Some(row.item); }
             self.session.dirty = true;
         } else {
@@ -931,15 +1265,43 @@ impl App {
             KeyCode::Char('p') if plain => self.pending_projects = Some(projects::Start::Projects),
             KeyCode::Char('w') if plain => self.open_picker(None),
             KeyCode::Char('n') if plain => self.open_new_wt(),
-            KeyCode::Left if plain => {
-                if row.open.is_some() { self.sidebar.folds.set(row.item.clone(), false); }
+            KeyCode::Char('z') if plain => {
+                let project = self.project_at(&rows, Some(&row.item));
+                let heads: Vec<_> = rows.iter().filter_map(|r| match &r.item {
+                    Item::Worktree { project: p, key } if p == &project => Some((key.clone(), r.open == Some(true))),
+                    _ => None,
+                }).collect();
+                if !heads.is_empty() {
+                    let target = !heads.iter().any(|(_, open)| *open);
+                    for (key, _) in heads {
+                        self.set_wt_fold(&project, key.as_ref(), Some(target));
+                    }
+                }
             }
-            KeyCode::Right if plain => {
-                if row.open.is_some() { self.sidebar.folds.set(row.item.clone(), true); }
-                else { self.left_do(row.clone()); }
+            KeyCode::Char('[') if plain => {
+                if let Some(prev) = rows[..at].iter().rev().find(|r| matches!(r.item, Item::Worktree { .. })) {
+                    self.left_at = Some(prev.item.clone());
+                }
             }
-            KeyCode::Char(' ') if plain => if let Some(open) = row.open {
-                self.sidebar.folds.set(row.item.clone(), !open);
+            KeyCode::Char(']') if plain => {
+                if let Some(next) = rows[at + 1..].iter().find(|r| matches!(r.item, Item::Worktree { .. })) {
+                    self.left_at = Some(next.item.clone());
+                }
+            }
+            KeyCode::Left if plain => match &row.item {
+                Item::Worktree { project, key } => self.set_wt_fold(project, key.as_ref(), Some(false)),
+                _ if row.open.is_some() => self.sidebar.folds.set(row.item.clone(), false),
+                _ => {}
+            },
+            KeyCode::Right if plain => match &row.item {
+                Item::Worktree { project, key } => self.set_wt_fold(project, key.as_ref(), Some(true)),
+                _ if row.open.is_some() => self.sidebar.folds.set(row.item.clone(), true),
+                _ => self.left_do(row.clone()),
+            },
+            KeyCode::Char(' ') if plain => match &row.item {
+                Item::Worktree { project, key } => self.set_wt_fold(project, key.as_ref(), Some(row.open != Some(true))),
+                _ if row.open.is_some() => self.sidebar.folds.set(row.item.clone(), row.open != Some(true)),
+                _ => {}
             }
             KeyCode::Enter if plain => self.left_do(row.clone()),
             KeyCode::Char('q') if plain => self.toggle_left(),
@@ -1016,6 +1378,11 @@ impl App {
                 self.sidebar.folds.set(row.item.clone(), row.open != Some(true));
                 if focused { self.left_at = Some(row.item); }
             }
+            Item::Worktree { ref project, ref key } => {
+                self.set_wt_fold(project, key.as_ref(), Some(row.open != Some(true)));
+                if focused { self.left_at = Some(row.item); }
+            }
+            Item::MoreWorktrees(project) => self.open_picker(Some(project)),
             Item::Only(project) | Item::Elsewhere(project) => self.open_picker(Some(project)),
             Item::NewIn(project) => self.new_thread_in(&project),
             Item::Archived => self.open_archived(),
@@ -1107,7 +1474,7 @@ impl Row {
         match self.item {
             Item::Thread { .. } | Item::Agent(_) | Item::Run(_) | Item::Remote { .. } => grid::TITLE + self.deeper(),
             Item::Only(_) => grid::LOGO + 2,
-            Item::Earlier(_) | Item::Hidden(_) | Item::Label | Item::Section { .. } | Item::New | Item::NewIn(_)
+            Item::Worktree { .. } | Item::MoreWorktrees(_) | Item::Earlier(_) | Item::Hidden(_) | Item::Label | Item::Section { .. } | Item::New | Item::NewIn(_)
                 | Item::Elsewhere(_) | Item::Archived | Item::Pane(_) => grid::LOGO,
             _ => grid::NAME,
         }
@@ -1128,7 +1495,10 @@ impl Row {
 
     fn line(&self, width: usize, cursor: bool, search: &str) -> Line<'static> {
         let dim = Style::new().fg(Color::Indexed(245));
-        let group = matches!(self.item, Item::Earlier(_) | Item::Hidden(_) | Item::Elsewhere(_));
+        if let Some(head) = &self.head {
+            return self.worktree_line(head, width, cursor);
+        }
+        let group = matches!(self.item, Item::Earlier(_) | Item::Hidden(_) | Item::Elsewhere(_) | Item::MoreWorktrees(_));
         let section = matches!(self.item, Item::Section { .. });
         let thread = matches!(self.item, Item::Thread { .. } | Item::Agent(_) | Item::Run(_) | Item::Remote { .. });
         let name_at = self.name_in(width);
@@ -1183,6 +1553,115 @@ impl Row {
         let title = if matches!(self.item, Item::Remote { .. }) { view::middle(&self.label, cells) }
             else { cut(&self.label, cells) };
         at(self.name_at(), Span::styled(sidebar_field(&title, cells), style));
+        line.extend(right.spans);
+        view::one_row(line.spans, width)
+    }
+
+    /// A worktree heading row: arrow at col 2, nickname at col 4, dim branch + machine, sums or focus at right, ± from 44 cols.
+    fn worktree_line(&self, head: &WorktreeHead, width: usize, cursor: bool) -> Line<'static> {
+        let dim = Style::new().fg(Color::Indexed(245));
+        let is_open = self.open == Some(true);
+        let name_at = self.name_in(width);
+        let shift = (self.name_at() as usize).saturating_sub(name_at);
+
+        // Build the right slot first so folded sums are never cut.
+        let mut right = Line::default();
+        if !is_open {
+            let mut push_sum = |sign: &str, n: usize, style: Style| {
+                if n == 0 { return; }
+                right.push_span(Span::raw(" "));
+                right.push_span(Span::styled(format!("{sign}{n}"), style));
+            };
+            push_sum("◆", head.waiting, Style::new().fg(Color::Yellow).bold());
+            push_sum("✕", head.failed, Style::new().fg(Color::Red));
+            push_sum("●", head.working, home_key());
+            push_sum("✓", head.done, Style::new().fg(Color::Green));
+        } else if cursor && head.machine.is_empty() && !head.deleted_group {
+            right.push_span(Span::raw(" "));
+            right.push_span(Span::styled("f", home_key()));
+            right.push_span(Span::styled(" focus", dim));
+        } else if head.in_hand {
+            right.push_span(Span::raw(" "));
+            right.push_span(Span::styled("focus", HOME_META));
+        }
+        right.push_span(" ");
+        let right_w = right.width();
+
+        // +added −deleted from 44 columns on, aligned before the right slot.
+        let mut pm_spans: Vec<Span<'static>> = vec![];
+        let mut pm_w = 0usize;
+        let mut pm_right_pad = 0usize;
+        if width >= 44 && (head.added > 0 || head.deleted > 0) {
+            let del_s = if head.deleted > 0 { format!("−{}", head.deleted) } else { String::new() };
+            let add_s = if head.added > 0 { format!("+{}", head.added) } else { String::new() };
+            let del_len = del_s.chars().count();
+            let del_col = del_len.max(6);
+            if !add_s.is_empty() {
+                pm_spans.push(Span::styled(add_s, Style::new().fg(Color::Green)));
+                pm_spans.push(Span::raw(" ".repeat(1 + del_col.saturating_sub(del_len))));
+            }
+            if !del_s.is_empty() {
+                pm_spans.push(Span::styled(del_s, Style::new().fg(Color::Red)));
+            }
+            pm_w = pm_spans.iter().map(Span::width).sum();
+            pm_right_pad = 10usize.saturating_sub(right_w);
+        }
+        let show_pm = !pm_spans.is_empty() && name_at + 4 + 1 + pm_w + pm_right_pad + right_w <= width;
+        let text_room = width.saturating_sub(name_at + right_w + if show_pm { pm_w + pm_right_pad + 1 } else { 0 });
+
+        let mut line = Line::from(Span::styled(if cursor { "›" } else { " " }, home_key().bold()));
+        let mut at = |col: u16, span: Span<'static>| {
+            let Some(pad) = (col as usize).checked_sub(shift + line.width()) else { return };
+            line.extend([Span::raw(" ".repeat(pad)), span]);
+        };
+        at(grid::ARROW, Span::styled(if is_open { "▾" } else { "▸" }, dim));
+
+        // Nickname before branch: swap these two to flip them.
+        let (primary, secondary) = (self.label.as_str(), head.branch.as_str());
+        let name_shown = cut(primary, text_room);
+        let name_w = Span::raw(&name_shown).width();
+        let name_style = if head.deleted_group { HOME_META } else if cursor { HOME_TEXT.bold() } else { HOME_META.bold() };
+        at(self.name_at(), Span::styled(name_shown, name_style));
+
+        let mut rem = text_room.saturating_sub(name_w);
+        let machine_tail = if head.machine.is_empty() { String::new() } else { format!(" · {}", head.machine) };
+        let machine_w = Span::raw(&machine_tail).width();
+        if machine_w == 0 {
+            if !secondary.is_empty() && rem > 4 {
+                let b = cut(secondary, rem - 1);
+                let bw = Span::raw(&b).width();
+                line.push_span(Span::raw(" "));
+                line.push_span(Span::styled(b, dim));
+                rem = rem.saturating_sub(1 + bw);
+            }
+        } else if rem >= machine_w {
+            let branch_room = rem.saturating_sub(machine_w + 1);
+            if !secondary.is_empty() && branch_room >= 4 {
+                let b = cut(secondary, branch_room);
+                let bw = Span::raw(&b).width();
+                line.push_span(Span::raw(" "));
+                line.push_span(Span::styled(b, dim));
+                rem = rem.saturating_sub(1 + bw);
+            }
+            line.push_span(Span::styled(machine_tail, dim));
+            rem = rem.saturating_sub(machine_w);
+        }
+
+        if rem > 0 { line.push_span(Span::raw(" ".repeat(rem))); }
+        if show_pm {
+            line.push_span(Span::raw(" "));
+            line.extend(pm_spans);
+            if pm_right_pad > 0 { line.push_span(Span::raw(" ".repeat(pm_right_pad))); }
+        }
+        // On a tiny sidebar, trim the left before cutting folded sums.
+        if line.width() + right_w > width && right_w <= width {
+            let keep_left = width - right_w;
+            let mut built = view::one_row(line.spans, keep_left);
+            let pad = keep_left.saturating_sub(built.width());
+            if pad > 0 { built.push_span(Span::raw(" ".repeat(pad))); }
+            built.spans.extend(right.spans);
+            return view::one_row(built.spans, width);
+        }
         line.extend(right.spans);
         view::one_row(line.spans, width)
     }
@@ -1401,7 +1880,8 @@ mod tests {
         let mut other = project(vec![root("One", "/wazo", 1)]);
         other.path = "/wazo".into();
         let projects = vec![project(vec![old, pin, root("Save", "/mallee", 10)]), other];
-        let tree = rows(koala(), projects, NOW, &Folds::default(), &ListOptions::default());
+        let by_proj = ListOptions { by_worktree: false, ..Default::default() };
+        let tree = rows(koala(), projects, NOW, &Folds::default(), &by_proj);
         assert_eq!(labels(&tree), ["Search", "Inbox", "koala", "Projects", "mallee", "Pinned", "Review", "Today",
             "Save", "Relay plan", "relay-tests", "New thread", "wazo", "Notes", "Designs", "Machines"]);
         assert_eq!(tree[12].count, Some(1));
@@ -1420,18 +1900,19 @@ mod tests {
             root("Docs", "/mallee", 100_000),
         ];
         let mut folds = Folds::default();
-        let tree = rows(koala(), vec![project(threads())], NOW, &folds, &ListOptions::default());
+        let by_proj = ListOptions { by_worktree: false, ..Default::default() };
+        let tree = rows(koala(), vec![project(threads())], NOW, &folds, &by_proj);
         assert_eq!(&labels(&tree)[4..], ["mallee", "Pinned", "Match", "Phone app", "Phone", "Release 0.3", "Rotate keys",
             "Ship notes", "Today", "Save", "Yesterday", "Docs", "Hidden", "New thread", "Notes", "Designs", "Machines"]);
         // A section folds to its count; Hidden opens dim, each row saying it waits for a reply.
         folds.set(Item::Section { project: "/mallee".into(), name: "Release 0.3".into() }, false);
         folds.set(Item::Hidden("/mallee".into()), true);
-        let tree = rows(koala(), vec![project(threads())], NOW, &folds, &ListOptions::default());
+        let tree = rows(koala(), vec![project(threads())], NOW, &folds, &by_proj);
         assert_eq!(&labels(&tree)[9..17], ["Release 0.3", "Today", "Save", "Yesterday", "Docs", "Hidden", "Quiet", "New thread"]);
         assert_eq!((tree[9].open, tree[9].count), (Some(false), Some(2)));
         let mut asked = marked("Quiet", 40, |t| t.hidden = true);
         asked.children.push(sub("relay-tests", "codex", sub::State::Waiting));
-        let back = rows(koala(), vec![project(vec![asked])], NOW, &Folds::default(), &ListOptions::default());
+        let back = rows(koala(), vec![project(vec![asked])], NOW, &Folds::default(), &by_proj);
         assert_eq!(&labels(&back)[4..8], ["mallee", "Quiet", "relay-tests", "New thread"]);
         assert!(back[5].unread);
         assert!(tree[15].quiet && tree[15].aside.is_none(), "the heading says it, the title has the room");
@@ -1604,7 +2085,7 @@ mod tests {
         let render = |folds: &Folds| {
             let p = project(vec![root("Old", "/mallee", 200_000), root("Recent", "/mallee", 1),
                 root("Other", "/topic", 2), root("Older", "/topic", 300_000)]);
-            rows(koala(), vec![p], NOW, folds, &ListOptions::default())
+            rows(koala(), vec![p], NOW, folds, &ListOptions { by_worktree: false, ..Default::default() })
         };
         let mut folds = Folds::default();
         let tree = render(&folds);
@@ -1668,7 +2149,7 @@ mod tests {
         running.running = true;
         work.push(running);
         let p = project(work);
-        let tree = rows(koala(), vec![p], NOW, &Folds::default(), &ListOptions::default());
+        let tree = rows(koala(), vec![p], NOW, &Folds::default(), &ListOptions { by_worktree: false, ..Default::default() });
         assert_eq!(&labels(&tree)[5..15], ["Waiting","relay","relay-tests","Busy","relay","relay-tests",
             "Selected","relay","relay-tests","Run"]);
         assert!(tree[13].selected);
@@ -1744,5 +2225,265 @@ mod tests {
         assert_eq!(tree[7].glyph, Some(sub::State::Waiting));
         assert_eq!(tree[6].item, Item::Agent("%2".into()));
         assert_eq!(tree[6].glyph, Some(sub::State::Working));
+    }
+
+    fn wt_machine(trees: Vec<places::Worktree>) -> Vec<places::Machine> {
+        vec![places::Machine { worktrees: trees, ..Default::default() }]
+    }
+
+    fn wt_entry(name: &str, path: &str, branch: &str, main: bool, added: u64, deleted: u64) -> places::Worktree {
+        places::Worktree { label: Some(name.into()), name: name.into(), path: path.into(), branch: branch.into(), main, added, deleted, ..Default::default() }
+    }
+
+    fn row_text(line: &Line<'_>) -> String {
+        line.spans.iter().map(|s| s.content.as_ref()).collect()
+    }
+
+    #[test]
+    fn each_thread_sub_and_loose_row_is_drawn_exactly_once() {
+        let mut p = project(vec![]);
+        p.places = wt_machine(vec![
+            wt_entry("main checkout", "/mallee", "staging", true, 0, 0),
+            wt_entry("perth", "/mallee.perth", "gift-card-balance", false, 412, 36),
+            wt_entry("geelong", "/mallee.geelong", "basket-ui", false, 100, 10),
+        ]);
+        let mut pin = root("pinned-t", "/mallee.perth", 10);
+        pin.pinned = true;
+        let mut sec = root("sec-t", "/mallee", 20);
+        sec.section = Some((0, "Release".into()));
+        let mut hid = root("hid-t", "/mallee", 30);
+        hid.hidden = true;
+        let mut hid_wait = root("hid-wait", "/mallee.perth", 40);
+        hid_wait.hidden = true;
+        hid_wait.row.glyph = Some(sub::State::Waiting);
+        let mut loose = root("loose-t", "", 50);
+        loose.at = Key::default();
+        let mut parent = root("parent-t", "/mallee.geelong", 5);
+        parent.row.glyph = Some(sub::State::Working);
+        let mut far_sub = sub("cart-pages", "codex", sub::State::Working);
+        far_sub.at.path = "/mallee.perth".into();
+        let mut near_sub = sub("cart-check", "agy", sub::State::Done);
+        near_sub.at.path = "/mallee.geelong".into();
+        parent.children = vec![far_sub, near_sub];
+        let old = root("old-t", "/mallee.geelong", 300_000);
+        p.threads = vec![pin, sec, hid, hid_wait, loose, parent, old];
+
+        let mut folds = Folds::default();
+        folds.set(Item::Hidden("/mallee".into()), true);
+        folds.set(Item::Earlier(wt_earlier_key("/mallee", Some(&Key { machine: String::new(), path: "/mallee.geelong".into() }))), true);
+        p.wt_folds.insert(Some(Key { machine: String::new(), path: "/mallee".into() }), true);
+        let out = rows(koala(), vec![p], NOW, &folds, &ListOptions::default());
+
+        for expected in ["pinned-t", "sec-t", "hid-t", "hid-wait", "loose-t", "parent-t", "cart-pages", "cart-check", "old-t"] {
+            let count = out.iter().filter(|r| r.label == expected).count();
+            assert_eq!(count, 1, "{expected} drawn {count} times: {:?}", labels(&out));
+        }
+        // Only the sub in another worktree gets that worktree's name at the right.
+        let paging = out.iter().find(|r| r.label == "cart-pages").unwrap();
+        let review = out.iter().find(|r| r.label == "cart-check").unwrap();
+        assert_eq!(paging.aside.as_deref(), Some("perth"));
+        assert_eq!(review.aside.as_deref(), None);
+        // Waiting hidden thread came back out of Hidden.
+        let hidden_idx = out.iter().position(|r| matches!(r.item, Item::Hidden(_))).unwrap();
+        let wait_idx = out.iter().position(|r| r.label == "hid-wait").unwrap();
+        assert!(wait_idx < hidden_idx);
+    }
+
+    #[test]
+    fn a_waiting_thread_in_a_folded_group_shows_on_its_head_and_inbox() {
+        let mut p = project(vec![]);
+        let key_a = Key { machine: String::new(), path: "/mallee.a".into() };
+        p.places = wt_machine(vec![
+            wt_entry("main checkout", "/mallee", "main", true, 0, 0),
+            wt_entry("newcastle", "/mallee.a", "fix-empty-carts", false, 10, 2),
+        ]);
+        let mut waiting = root("wait-t", "/mallee.a", 10);
+        waiting.row.glyph = Some(sub::State::Waiting);
+        let mut done = root("done-t", "/mallee", 20);
+        done.row.glyph = Some(sub::State::Done);
+        p.threads = vec![waiting, done];
+        p.wt_folds.insert(Some(key_a.clone()), false);
+
+        let out = rows(koala(), vec![p], NOW, &Folds::default(), &ListOptions::default());
+        assert_eq!(out[1].item, Item::Inbox);
+        assert_eq!(out[1].glyph, Some(sub::State::Waiting));
+        let head = out.iter().find(|r| r.item == Item::Worktree { project: "/mallee".into(), key: Some(key_a.clone()) }).unwrap();
+        assert_eq!(head.open, Some(false));
+        assert_eq!(head.head.as_ref().unwrap().waiting, 1);
+        assert!(row_text(&head.line(32, false, "")).contains("◆1"));
+    }
+
+    #[test]
+    fn the_cursor_stays_on_its_thread_when_groups_change_places() {
+        let mut app = crate::sizes::app("sidebar");
+        app.sidebar.panes.clear();
+        app.sidebar.marks.options = ListOptions::default();
+        let root = app.checkout().to_string_lossy().into_owned();
+        let beta = format!("{root}.beta");
+        app.world = Some(crate::PlaceState {
+            worktrees: vec![wt_entry("alpha", &root, "alpha", true, 0, 0), wt_entry("beta", &beta, "beta", false, 0, 0)],
+            ..Default::default()
+        });
+        let head = |id: &str, cwd: &str, activity: &'static str, age: i64| {
+            let mut h = ConversationHead { id: id.into(), agent: "codex".into(), cwd: cwd.into(), asked: id.into(), activity, ..Default::default() };
+            h.conv.active = now() - age;
+            h
+        };
+        app.session.heads = vec![head("c1", &root, "done", 5), head("b-thread", &beta, "done", 10)];
+        let open = [&root, &beta].map(|path| (Some(Key { machine: String::new(), path: path.clone() }), true));
+        app.sidebar.wt_folds.insert(app.sidebar_root(), open.into());
+
+        let cursor = Item::Thread { id: "b-thread".into(), path: beta.clone() };
+        app.left_at = Some(cursor.clone());
+        let before = app.left_rows();
+        let i_before = before.iter().position(|r| Some(&r.item) == app.left_at.as_ref()).unwrap();
+
+        app.session.heads[1].activity = "busy";
+        let after = app.left_rows();
+        let i_after = after.iter().position(|r| Some(&r.item) == app.left_at.as_ref()).unwrap();
+        assert!(i_after < i_before, "beta moved above alpha when it began working");
+        assert_eq!(app.left_at, Some(cursor.clone()));
+        assert_eq!(after[i_after].item, cursor);
+    }
+
+    #[test]
+    fn worktree_heads_fit_24_32_and_48_columns_without_cutting_sums() {
+        assert_eq!(strip_user_prefix("ana/fix-empty-carts", "ana"), "fix-empty-carts");
+        assert_eq!(strip_user_prefix("other/fix-empty-carts", "ana"), "other/fix-empty-carts");
+        let folded = Row {
+            open: Some(false),
+            depth: 1,
+            head: Some(WorktreeHead {
+                branch: strip_user_prefix("ana/a-very-long-branch-name", "ana").into(),
+                machine: "box".into(),
+                waiting: 1,
+                working: 2,
+                failed: 1,
+                done: 3,
+                added: 8420,
+                deleted: 10275,
+                in_hand: false,
+                deleted_group: false,
+            }),
+            ..Row::new(Item::Worktree { project: "/mallee".into(), key: Some(Key { machine: "box".into(), path: "/mallee.x".into() }) }, "newcastle")
+        };
+        for width in [24, 32, 48] {
+            let line = folded.line(width, false, "");
+            assert_eq!(line.width(), width, "folded width {width}: {line}");
+            let text = row_text(&line);
+            for sum in ["◆1", "✕1", "●2", "✓3"] {
+                assert!(text.contains(sum), "{sum} cut at {width}: {text:?}");
+            }
+            if width >= 44 {
+                assert!(text.contains("+8420") && text.contains("−10275"), "missing ± at {width}: {text:?}");
+            } else {
+                assert!(!text.contains("+8420"), "unexpected ± at {width}: {text:?}");
+            }
+        }
+        let open = Row {
+            open: Some(true),
+            depth: 1,
+            head: Some(WorktreeHead { branch: "basket-ui".into(), added: 8420, deleted: 10275, in_hand: true, ..Default::default() }),
+            ..Row::new(Item::Worktree { project: "/mallee".into(), key: Some(Key { machine: String::new(), path: "/mallee.m".into() }) }, "geelong")
+        };
+        for width in [24, 32, 48] {
+            assert_eq!(open.line(width, false, "").width(), width);
+            assert_eq!(open.line(width, true, "").width(), width);
+        }
+        assert!(row_text(&open.line(32, false, "")).contains("focus"));
+        assert!(row_text(&open.line(48, true, "")).contains("f focus"));
+    }
+
+    #[test]
+    fn the_thread_in_hands_group_opens_and_has_no_second_line() {
+        let mut p = project(vec![]);
+        let key_b = Key { machine: String::new(), path: "/mallee.b".into() };
+        p.places = wt_machine(vec![
+            wt_entry("alpha", "/mallee.a", "alpha", true, 0, 0),
+            wt_entry("beta", "/mallee.b", "beta", false, 0, 0),
+        ]);
+        let mut a = root("a-thread", "/mallee.a", 5);
+        a.row.glyph = Some(sub::State::Done);
+        let mut b = root("b-thread", "/mallee.b", 20);
+        b.row.glyph = Some(sub::State::Done);
+        b.row.selected = true;
+        b.row.subtitle = Some("beta · this computer".into());
+        p.threads = vec![a, b];
+
+        let out = rows(koala(), vec![p], NOW, &Folds::default(), &ListOptions::default());
+        let head = out.iter().find(|r| r.item == Item::Worktree { project: "/mallee".into(), key: Some(key_b.clone()) }).unwrap();
+        assert_eq!(head.open, Some(true));
+        assert!(head.head.as_ref().unwrap().in_hand);
+        let sel = out.iter().find(|r| r.label == "b-thread").unwrap();
+        assert_eq!(sel.subtitle, None);
+    }
+
+    #[test]
+    fn a_project_whose_worktrees_are_not_read_yet_draws_no_heading() {
+        let mut p = project(vec![root("a-thread", "/mallee.a", 10), root("b-thread", "/mallee.b", 20)]);
+        p.places.clear();
+        let out = rows(koala(), vec![p], NOW, &Folds::default(), &ListOptions::default());
+        assert!(!out.iter().any(|r| matches!(r.item, Item::Worktree { .. })));
+        assert_eq!(out.iter().filter(|r| matches!(r.item, Item::Thread { .. })).count(), 2);
+    }
+
+    #[test]
+    fn two_rows_without_an_id_are_both_drawn() {
+        let mut p = project(vec![]);
+        p.places = wt_machine(vec![
+            wt_entry("alpha", "/mallee.a", "alpha", true, 0, 0),
+            wt_entry("beta", "/mallee.b", "beta", false, 0, 0),
+        ]);
+        let mut first = Thread::new(Row::new(Item::Pane("%1".into()), "first-unnamed"));
+        first.at.path = "/mallee.a".into();
+        first.active = Some(NOW); // else it is old, and under Earlier
+        let mut second = Thread::new(Row::new(Item::Pane("%2".into()), "second-unnamed"));
+        second.at.path = "/mallee.b".into();
+        second.active = Some(NOW);
+        p.threads = vec![first, second];
+        p.wt_folds.insert(Some(Key { machine: String::new(), path: "/mallee.a".into() }), true);
+        p.wt_folds.insert(Some(Key { machine: String::new(), path: "/mallee.b".into() }), true);
+        let out = rows(koala(), vec![p], NOW, &Folds::default(), &ListOptions::default());
+        assert_eq!(out.iter().filter(|r| r.label == "first-unnamed").count(), 1);
+        assert_eq!(out.iter().filter(|r| r.label == "second-unnamed").count(), 1);
+    }
+
+    #[test]
+    fn a_row_without_an_id_keeps_its_sub_under_it() {
+        let mut p = project(vec![]);
+        p.places = wt_machine(vec![
+            wt_entry("alpha", "/mallee.a", "alpha", true, 0, 0),
+            wt_entry("beta", "/mallee.b", "beta", false, 0, 0),
+        ]);
+        let mut parent = Thread::new(Row::new(Item::Pane("%1".into()), "parent-unnamed"));
+        parent.at.path = "/mallee.a".into();
+        let mut child = sub("child-of-unnamed", "codex", sub::State::Working);
+        child.at.path = "/mallee.a".into();
+        parent.children = vec![child];
+        p.threads = vec![parent];
+        let out = rows(koala(), vec![p], NOW, &Folds::default(), &ListOptions::default());
+        let pi = out.iter().position(|r| r.label == "parent-unnamed").unwrap();
+        let ci = out.iter().position(|r| r.label == "child-of-unnamed").unwrap();
+        assert_eq!(ci, pi + 1);
+        assert_eq!(out[pi].depth, 1);
+        assert_eq!(out[ci].depth, 2);
+        assert!(out[ci].sub);
+    }
+
+    #[test]
+    fn a_failed_old_thread_stays_out_of_earlier() {
+        let mut p = project(vec![]);
+        p.places = wt_machine(vec![
+            wt_entry("alpha", "/mallee.a", "alpha", true, 0, 0),
+            wt_entry("beta", "/mallee.b", "beta", false, 0, 0),
+        ]);
+        let mut failed = root("failed-old", "/mallee.a", 400_000);
+        failed.row.glyph = Some(sub::State::Failed);
+        let old = root("quiet-old", "/mallee.a", 400_000);
+        p.threads = vec![failed, old];
+        p.wt_folds.insert(Some(Key { machine: String::new(), path: "/mallee.a".into() }), true);
+        let out = rows(koala(), vec![p], NOW, &Folds::default(), &ListOptions::default());
+        assert_eq!(out.iter().filter(|r| r.label == "failed-old").count(), 1);
+        assert_eq!(out.iter().filter(|r| r.label == "quiet-old").count(), 0);
     }
 }

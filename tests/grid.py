@@ -78,7 +78,9 @@ class Shot:
                 seen.add("name"); self.want(row[2] == " " and row[3].isalpha(), "an icon at 1 and its name at 3 wanted", y)
             elif row[1] in "▾▸":
                 seen.add("project"); self.want(row[2] == " " and row[3] != " ", "a project's name not at 3", y)
-            elif re.match(r"(Pinned|Today|Yesterday|Release 0\.3|Earlier|Hidden|New thread|No threads|\d+ in other)", words.lstrip("›▌ ")):
+            elif row[2] in "▾▸":    # a worktree's heading, its threads under it
+                seen.add("worktree"); self.want(row[1] == " " and row[3] == " " and row[4] != " ", "a worktree's name not at 4", y)
+            elif re.match(r"(Pinned|Today|Yesterday|Release 0\.3|Earlier|Hidden|New thread|No threads|\d+ in other|\d+ more worktree)", words.lstrip("›▌ ")):
                 seen.add("quiet"); self.want(self.first(y, 1, w) == 4, "a quiet row not at column 4", y)
                 self.want("+" not in row, "a quiet row with a plus", y)
             elif "⑂" in row:    # the one worktree shown, its branch and machine under its name
@@ -89,7 +91,9 @@ class Shot:
                 self.want(self.first(y, 1, w) == 8, "a second row not under its title", y)
         agents = set() if self.scene in ("home", "koala", "jobs") else {"logo"}
         self.want({"name", "projects", "project", "quiet"} | agents <= seen, f"only saw {seen}", 2)
-        if self.scene == "sidebar": self.want(levels == {4, 7, 10}, f"threads and subs of subs at {levels}", 2)
+        if self.scene == "sidebar":
+            self.want(levels == {4, 7, 10}, f"threads and subs of subs at {levels}", 2)
+            self.want("worktree" in seen, "no worktree's heading over the threads", 2)
 
     # ---- the main area: its columns are x to w
     def main(self, x: int, w: int, marks: bool = False) -> None:

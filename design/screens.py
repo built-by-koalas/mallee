@@ -622,6 +622,10 @@ def sidebar():
     s.shot("sidebar-folded")
     s.keys("l")
     s.row("review-50")
+    # the old thread is under Earlier in its own worktree, which stands folded while nothing in it works
+    s.to("main checkout")
+    s.keys("l")
+    s.row("main checkout", "▾", cursor=True)
     s.to("Earlier")
     s.keys("Enter")
     s.row("Earlier", "▾", cursor=True)
