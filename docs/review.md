@@ -16,6 +16,17 @@ mallee review open -r main..HEAD   # a range of commits
 mallee review open --pr 42         # a pull request (needs gh signed in)
 ```
 
+## Read a large one in parts
+
+A review of eight files or more is split into named parts, unless all of it would be a single part. If an agent wrote a reading path for the review, the parts are the agent's. Otherwise mallee makes them from the folders, with tests and deleted files in parts of their own.
+
+| Key | Does |
+| --- | --- |
+| **]p** **[p** | Next or previous place to read, across parts |
+| **W** | Show or hide the parts. In a small window it opens them as a list: **Enter** goes to one |
+
+Each part shows its added and removed lines, its open findings and how many of its files you have read. Below 88 columns or 30 rows you see only the part you are in.
+
 ## Read it
 
 Move as you would in vim:
