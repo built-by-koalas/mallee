@@ -857,7 +857,7 @@ test("a draft, or one that is to wait, still on its way as the thread is taken: 
   await pass(50);
   assert.equal(mallee.of("queue").length, 1);
   desk.look(lost());
-  assert.deepEqual(desk.held("a"), [{ text: "On its way", maybe: true }]);
+  assert.deepEqual(desk.held("a"), [{ text: "On its way", maybe: true, going: true }]);
 });
 
 test("nothing goes by itself from a window that lost its thread, nor as it is used there again", async (t) => {
@@ -1064,4 +1064,15 @@ test("taken back, and gone meanwhile: what was typed beside it is saved all the 
   void desk.takeBack("a", "q1");
   await pass(100);
   assert.equal(mallee.draft, "And this");
+});
+
+test("sent, and no answer yet as the thread is taken: where its conversation isn't shown it may have been sent, not 'Not sent'", async (t) => {
+  const { desk, mallee, pass } = await setup(t);
+  await desk.load("a");
+  mallee.said = later().answer;
+  desk.type("a", "Count them");
+  desk.send(open({ target }));
+  await pass(100);
+  desk.look(lost());
+  assert.deepEqual([desk.held("a"), desk.held("a", true)], [[], [{ text: "Count them", maybe: true, going: true }]]);
 });
