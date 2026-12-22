@@ -5,11 +5,10 @@ use crate::{
     Shell,
     catalog::{Catalog, Day, State, Thread, ThreadKey},
     new_thread::{self, NewThread},
-    tabs::Tab,
 };
 use gpui::{Context, Entity, Role, Task, div, prelude::*, px};
 use mallee::{
-    factory::{self, AttemptState, Run, RunState, Sub},
+    factory::{self, Ask, AttemptState, Run, RunState, Sub},
     readers::Conversation,
     types::ConversationHead,
 };
@@ -27,6 +26,8 @@ pub(crate) struct Factory {
     runs: HashMap<String, Vec<Run>>,
     /// The run pages opened, by run: a choice not sent yet stays on its page.
     pages: HashMap<String, Entity<run::RunView>>,
+    /// How many runs were taken in one at a time: a reading begun before the last of them may lack it.
+    taken: u64,
     watch: Option<Task<()>>,
 }
 
@@ -46,6 +47,12 @@ fn state(run: &Run) -> State {
         RunState::Finished { .. } => State::Done,
         RunState::Stopped { .. } => State::Idle,
     }
+}
+
+/// What the run asks the person now. Its last question stays in its file while it stops, or is not known to go on:
+/// no answer to it would count.
+fn asked(run: &Run) -> Option<&Ask> {
+    run.ask.as_ref().filter(|_| run.state == RunState::NeedsYou)
 }
 
 /// The goal's first line. A review can be started with none.
@@ -89,7 +96,7 @@ fn thread(run: &Run, i: usize, mut own: Vec<Thread>, now: &jiff::Zoned) -> Threa
             agent: agent.unwrap_or_else(|| "koala".into()),
             cwd: run.worktree.clone().unwrap_or_else(|| run.root.clone()),
             asked: title(run).to_owned(),
-            said: match (&run.ask, &run.state) {
+            said: match (asked(run), &run.state) {
                 (Some(ask), _) => ask.question.clone(),
                 (_, RunState::Unknown { why }) => why.clone(),
                 (_, RunState::Finished { ends }) => ends.clone(),
@@ -135,19 +142,26 @@ impl Shell {
     pub(crate) fn watch_runs(&mut self, cx: &mut Context<Self>) {
         self.factory.watch = Some(cx.spawn(async move |this, cx| {
             loop {
-                let roots = this.read_with(cx, |s, _| s.data.iter().flat_map(|d| &d.projects).map(|p| p.root.clone()).collect::<Vec<_>>());
-                let Ok(roots) = roots else { return };
+                let roots = this.read_with(cx, |s, _| (s.factory.taken, s.data.iter().flat_map(|d| &d.projects).map(|p| p.root.clone()).collect::<Vec<_>>()));
+                let Ok((taken, roots)) = roots else { return };
                 let read = cx.background_spawn(async move {
                     // One that cannot be read now keeps what was read before.
                     roots.into_iter().filter_map(|root| factory::runs(Path::new(&root)).ok().map(|runs| (root, runs))).collect::<Vec<_>>()
                 });
                 let read = read.await;
-                if this.update(cx, |s, cx| s.took_runs(read, cx)).is_err() {
+                if this.update(cx, |s, cx| s.took_reading(taken, read, cx)).is_err() {
                     return;
                 }
                 cx.background_executor().timer(Duration::from_secs(2)).await;
             }
         }));
+    }
+
+    /// A reading begun when `taken` runs had been taken in, unless one has been since: the next has it.
+    pub(crate) fn took_reading(&mut self, taken: u64, read: Vec<(String, Vec<Run>)>, cx: &mut Context<Self>) {
+        if self.factory.taken == taken {
+            self.took_runs(read, cx);
+        }
     }
 
     pub(crate) fn took_runs(&mut self, read: Vec<(String, Vec<Run>)>, cx: &mut Context<Self>) {
@@ -171,6 +185,7 @@ impl Shell {
 
     /// One run as an answer, Carry on or Stop left it, or one just started.
     pub(crate) fn took_run(&mut self, run: Run, cx: &mut Context<Self>) {
+        self.factory.taken += 1;
         let root = self.factory.runs.iter().find(|(_, runs)| runs.iter().any(|r| r.id == run.id)).map(|(root, _)| root.clone());
         let runs = self.factory.runs.entry(root.unwrap_or_else(|| run.root.clone())).or_default();
         match runs.iter_mut().find(|r| r.id == run.id) {
@@ -231,7 +246,7 @@ impl Shell {
             RunState::Unknown { .. } | RunState::Finished { .. } => true,
             _ => false,
         };
-        let bound = run.ask.iter().flat_map(|a| a.bound.first().map(|b| run::shown(b).to_owned()));
+        let bound = asked(run).into_iter().flat_map(|a| a.bound.first().map(|b| run::shown(b).to_owned()));
         let words = [self.marks.name(thread).to_owned(), "koala".into()].into_iter().chain(bound).chain([run.setup.host.label.clone()]);
         asks.then(|| words.collect::<Vec<_>>().join(" · "))
     }
@@ -246,8 +261,13 @@ impl Shell {
         let page = cx.new(|cx| run::RunView::new(run, cx));
         cx.subscribe(&page, |shell, page, event: &run::Event, cx| match event {
             run::Event::Changed(run) => shell.took_run((**run).clone(), cx),
-            run::Event::Tab(Tab::Review) => shell.open_review(None, cx),
             run::Event::Tab(tab) => shell.open_tab(tab.clone(), cx),
+            run::Event::Review(slug) => {
+                shell.open_review(None, cx);
+                if let (Some(slug), Some(view)) = (slug, shell.review_view(None, cx)) {
+                    view.update(cx, |v, cx| v.show(slug.clone(), cx));
+                }
+            }
             run::Event::Sub(sub) => {
                 let found = shell.thread().and_then(|t| t.subs.iter().find(|t| plays(sub, t))).map(Thread::key);
                 match found {

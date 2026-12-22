@@ -230,6 +230,19 @@ impl ReviewView {
         }));
     }
 
+    /// Another review than the one shown, from its start.
+    pub(crate) fn show(&mut self, slug: String, cx: &mut Context<Self>) {
+        self.slug = Some(slug);
+        (self.step, self.menu, self.line) = (0, None, None);
+        self.seen.clear();
+        self.read(cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn slug(&self) -> Option<&str> {
+        self.slug.as_deref()
+    }
+
     /// The review read again unless a read is under way: the tab shown again, or another view wrote to it.
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.read.is_none() {
@@ -452,10 +465,7 @@ impl ReviewView {
                     .map(|(i, r)| {
                         let slug = r.slug.clone();
                         let item = div().id(("review-kept", i)).on_click(cx.listener(move |view, _, _, cx| {
-                            view.slug = Some(slug.clone());
-                            (view.step, view.menu, view.line) = (0, None, None);
-                            view.seen.clear();
-                            view.read(cx);
+                            view.show(slug.clone(), cx);
                         }));
                         (r.label.clone(), r.slug == state.slug, item)
                     })

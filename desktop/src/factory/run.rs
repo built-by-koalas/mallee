@@ -1,6 +1,6 @@
 //! A run's page: its steps with who did them and what they left, the proof of its last checks, the reviewer's
 //! reading path, and what it asks. Looking at it changes nothing; only Send, Carry on and Stop do.
-use super::{attempt_state, title};
+use super::{asked, attempt_state, title};
 use crate::{
     Theme,
     icons::state_glyph,
@@ -18,10 +18,13 @@ use mallee::{
 };
 use std::path::{Path, PathBuf};
 
+#[derive(Clone)]
 pub(crate) enum Event {
     /// The run as something done here left it.
     Changed(Box<Run>),
     Tab(Tab),
+    /// The review of this slug, None the checkout's own.
+    Review(Option<String>),
     Sub(Sub),
 }
 
@@ -106,7 +109,7 @@ fn clock(at: i64) -> Option<String> {
 /// An approval given and asked for again: what it was of has changed since, so it no longer counts. What is said of
 /// it, and the approval as it was.
 fn lapsed(run: &Run) -> Option<(String, String)> {
-    let ask = run.ask.as_ref()?;
+    let ask = asked(run)?;
     // A step can ask more than one kind of question; the title tells them apart.
     let last = run.answered.iter().rev().find(|a| a.key.step == ask.key.step && a.title == ask.title)?;
     (last.pick == factory::Pick::Approve && last.key != ask.key).then(|| {
@@ -114,6 +117,17 @@ fn lapsed(run: &Run) -> Option<(String, String)> {
         let said = moved(&last.bound, &ask.bound).unwrap_or_else(|| "What you approved has changed since".into());
         (format!("{said}. Your approval no longer counts."), format!("Approved {}", clock(last.at).unwrap_or_default()))
     })
+}
+
+/// The last review left: its attempt, slug, findings and how many of them block.
+fn reviewed(run: &Run) -> Option<(&Attempt, &str, usize, usize)> {
+    let mut reviews = run.steps.iter().flat_map(|s| &s.attempts).filter_map(|a| {
+        a.evidence.iter().rev().find_map(|e| match e {
+            Evidence::Review { slug, findings, blockers, .. } => Some((a, slug.as_str(), *findings, *blockers)),
+            _ => None,
+        })
+    });
+    reviews.next_back()
 }
 
 impl RunView {
@@ -155,14 +169,14 @@ impl RunView {
     }
 
     fn choice(&self) -> Option<(&Ask, usize, &Choose)> {
-        let ask = self.run.ask.as_ref()?;
+        let ask = asked(&self.run)?;
         let (key, n) = self.picked.as_ref()?;
         (*key == ask.key).then_some(())?;
         Some((ask, *n, ask.options.get(*n)?))
     }
 
     pub fn pick(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ask) = &self.run.ask else { return };
+        let Some(ask) = asked(&self.run) else { return };
         let Some(option) = ask.options.get(n).filter(|_| self.sending.is_none()) else { return };
         if option.needs_reason {
             window.focus(&self.reason.read(cx).focus.clone(), cx);
@@ -172,7 +186,7 @@ impl RunView {
     }
 
     pub fn send(&mut self, cx: &mut Context<Self>) {
-        if self.sending.is_some() || self.run.ask.is_none() {
+        if self.sending.is_some() || asked(&self.run).is_none() {
             return;
         }
         let Some((ask, n, option)) = self.choice() else { return self.say("Choose an option first.".into(), cx) };
@@ -194,7 +208,11 @@ impl RunView {
                         v.reason.update(cx, |r, cx| drop(r.take(cx)));
                         cx.emit(Event::Changed(Box::new(run)));
                     }
-                    Err(AnswerError::Stale { now }) => v.stale(&ask, n, now.as_deref()),
+                    Err(AnswerError::Stale { now }) => {
+                        v.stale(&ask, n, now.as_deref());
+                        // What is asked now, or the next reading takes the note for one on an older question.
+                        v.run.ask = now.map(|a| *a);
+                    }
                     // The choice stays, to send again.
                     Err(why) => v.note = Some(Note::Said(format!("{why}."))),
                 }
@@ -229,7 +247,8 @@ impl RunView {
     }
 
     fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if e.keystroke.modifiers.modified() || self.run.ask.is_none() {
+        // A digit typed in the reason is a word of it.
+        if e.keystroke.modifiers.modified() || asked(&self.run).is_none() || self.reason.read(cx).focus.is_focused(window) {
             return;
         }
         match e.keystroke.key.as_str() {
@@ -283,13 +302,13 @@ impl RunView {
     }
 
     /// What an attempt left, in a word, and where it opens.
-    fn left(&self, step: &str, tries: usize, a: &Attempt) -> (String, Option<Tab>) {
+    fn left(&self, step: &str, tries: usize, a: &Attempt) -> (String, Option<Event>) {
         let last = a.evidence.last();
-        let tab = last.map(|e| match e {
-            Evidence::Command { log, .. } => Tab::File(log.into()),
-            Evidence::Note { slug, .. } => Tab::Note(slug.clone()),
-            Evidence::Review { .. } => Tab::Review,
-            Evidence::File { path } => Tab::File(path.into()),
+        let opens = last.map(|e| match e {
+            Evidence::Command { log, .. } => Event::Tab(Tab::File(log.into())),
+            Evidence::Note { slug, .. } => Event::Tab(Tab::Note(slug.clone())),
+            Evidence::Review { slug, .. } => Event::Review(Some(slug.clone())),
+            Evidence::File { path } => Event::Tab(Tab::File(path.into())),
         });
         let word = match last {
             _ if a.added + a.removed > 0 => format!("+{} −{}", a.added, a.removed),
@@ -298,7 +317,7 @@ impl RunView {
             Some(Evidence::Review { findings, .. }) => format!("{findings} findings"),
             Some(Evidence::Note { version, .. }) => {
                 // When it was approved, unless it is asked again: then the version that is asked about.
-                let asked = self.run.ask.as_ref().is_some_and(|a| a.key.step == step);
+                let asked = asked(&self.run).is_some_and(|a| a.key.step == step);
                 let at = self.run.answered.iter().rev().find(|x| x.key.step == step && !asked).map(|x| x.at);
                 at.and_then(clock).unwrap_or_else(|| format!("v{version}"))
             }
@@ -308,7 +327,7 @@ impl RunView {
             Some(Evidence::Command { .. }) => "output".into(),
             None => String::new(),
         };
-        (word, tab)
+        (word, opens)
     }
 
     fn attempt_row(&self, id: String, row: Div, sub: Option<&Sub>, t: &Theme, cx: &Context<Self>) -> Stateful<Div> {
@@ -347,12 +366,12 @@ impl RunView {
                 continue;
             };
             // The question under the list is that step's row.
-            if a.sub.is_none() && r.ask.as_ref().is_some_and(|ask| ask.key.step == step.id) {
+            if a.sub.is_none() && asked(r).is_some_and(|ask| ask.key.step == step.id) {
                 continue;
             }
             // Passed on something that has changed since.
             let again = a.state == AttemptState::Passed && !step.passed;
-            let (word, tab) = self.left(&step.id, step.attempts.len(), a);
+            let (word, opens) = self.left(&step.id, step.attempts.len(), a);
             let word = if again { "runs again".into() } else { word };
             let who = a.sub.as_ref().map_or("you", |s| &s.name).to_owned();
             let id = step.id.clone();
@@ -363,10 +382,10 @@ impl RunView {
                 .child(div().flex_1().min_w_0().truncate().pl(px(9.)).text_color(t.t2).when(!a.line.is_empty(), |d| d.child(format!("— {}", a.line))))
                 .when(!word.is_empty(), |row| {
                     let word = div().id("evidence").debug_selector(move || format!("run-left-{id}")).flex_none().pl(px(10.)).text_size(px(12.5)).text_color(t.t2).child(word);
-                    row.child(match tab {
-                        Some(tab) => word.role(Role::Button).cursor_pointer().hover(|s| s.underline()).on_click(cx.listener(move |_, _, _, cx| {
+                    row.child(match opens {
+                        Some(opens) => word.role(Role::Button).cursor_pointer().hover(|s| s.underline()).on_click(cx.listener(move |_, _, _, cx| {
                             cx.stop_propagation();
-                            cx.emit(Event::Tab(tab.clone()));
+                            cx.emit(opens.clone());
                         })),
                         None => word,
                     })
@@ -474,14 +493,8 @@ impl RunView {
         if r.path.is_empty() {
             return None;
         }
-        let mut reviews = r.steps.iter().flat_map(|s| &s.attempts).filter_map(|a| {
-            let found = a.evidence.iter().rev().find_map(|e| match e {
-                Evidence::Review { findings, blockers, .. } => Some((*findings, *blockers)),
-                _ => None,
-            });
-            Some((a.sub.as_ref().map_or("The review", |s| &s.name), found?))
-        });
-        let head = reviews.next_back().map_or("Reading path".into(), |(who, (findings, blockers))| {
+        let head = reviewed(r).map_or("Reading path".into(), |(a, _, findings, blockers)| {
+            let who = a.sub.as_ref().map_or("The review", |s| &s.name);
             let blockers = if blockers == 0 { "no blockers".into() } else { format!("{blockers} blocking") };
             format!("{who}'s reading path · {blockers}, {findings} finding{}", if findings == 1 { "" } else { "s" })
         });
@@ -586,7 +599,10 @@ impl RunView {
                 .gap(px(12.))
                 .child(button("run-send", label, Look::Main, !sending, t).on_click(cx.listener(|v, _, _, cx| v.send(cx))))
                 .when(self.run.worktree.is_some(), |d| {
-                    d.child(button("run-review", "Open Review", Look::Plain, true, t).on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Tab(Tab::Review)))))
+                    d.child(button("run-review", "Open Review", Look::Plain, true, t).on_click(cx.listener(|v, _, _, cx| {
+                        let slug = reviewed(&v.run).map(|(_, slug, ..)| slug.to_owned());
+                        cx.emit(Event::Review(slug));
+                    })))
                 }),
         )
     }
@@ -660,6 +676,10 @@ impl RunView {
         }
     }
 
+    pub fn reason(&self, cx: &gpui::App) -> String {
+        self.reason.read(cx).text().to_owned()
+    }
+
     pub fn chosen(&self) -> Option<usize> {
         self.choice().map(|(_, n, _)| n)
     }
@@ -682,9 +702,9 @@ impl Render for RunView {
             .children(self.proof(mono, &t, cx))
             .children(self.reading(mono, &t, cx))
             .children(self.noted(&t))
-            .children(match &self.run.ask {
-                Some(ask) if !self.run.state.over() => Some(self.ask(ask, mono, &t, cx)),
-                _ => self.standing(mono, &t, cx),
+            .children(match asked(&self.run) {
+                Some(ask) => Some(self.ask(ask, mono, &t, cx)),
+                None => self.standing(mono, &t, cx),
             });
         div()
             .id("run-page")

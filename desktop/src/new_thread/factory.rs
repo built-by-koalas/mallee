@@ -5,7 +5,7 @@ use crate::{
     factory::{run::short, setup::origin},
     relay::form::{Entered, Line, Look, button, small},
 };
-use gpui::{Context, Div, Entity, EventEmitter, FontWeight, Role, Stateful, Task, div, prelude::*, px};
+use gpui::{App, Context, Div, Entity, EventEmitter, FontWeight, Role, Stateful, Task, div, prelude::*, px};
 use mallee::factory::{self, By, Choice, Gate, Input, Listing, Origin, Preview, Run, Workflow};
 use std::{path::PathBuf, time::Duration};
 
@@ -30,7 +30,7 @@ pub(crate) struct Picker {
     /// The branch named from the words, until the person names one.
     suggested: String,
     /// The preview shown, and what it was made from.
-    shown: Option<(Input, Result<Preview, String>)>,
+    pub shown: Option<(Input, Result<Preview, String>)>,
     folded: bool,
     read: Option<Task<()>>,
 }
@@ -76,7 +76,7 @@ impl NewThread {
         cx.notify();
     }
 
-    fn run_input(&self, cx: &Context<Self>) -> Input {
+    fn run_input(&self, cx: &App) -> Input {
         let branch = self.factory.branch.as_ref().map(|b| b.read(cx).text().to_owned());
         Input {
             goal: self.draft.buf.clone().sent(),
@@ -323,6 +323,11 @@ impl NewThread {
 impl NewThread {
     pub fn said(&self) -> String {
         self.notice.clone().unwrap_or_default()
+    }
+
+    /// Whether Start would take what is shown for what is written.
+    pub fn up_to_date(&self, cx: &App) -> bool {
+        self.factory.read.is_none() && self.factory.shown.as_ref().is_some_and(|(of, _)| *of == self.run_input(cx))
     }
 
     pub fn shown_run(&self) -> Option<Preview> {

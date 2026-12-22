@@ -295,6 +295,7 @@ impl Setup {
             });
         };
         match field {
+            Field::Workflow if !self.settled(cx) => {}
             Field::Workflow => (self.at, self.open, self.writing) = (value.parse().unwrap_or(0), None, None),
             Field::Minutes => self.edit(|w| w.limits.active_minutes = value.parse().unwrap_or(w.limits.active_minutes)),
             Field::Returns => self.edit(|w| w.limits.automatic_returns = value.parse().unwrap_or(w.limits.automatic_returns)),
@@ -307,7 +308,16 @@ impl Setup {
         cx.notify();
     }
 
+    /// The command being written is kept, unless it cannot be: then it stays open, and why is said.
+    fn settled(&mut self, cx: &mut Context<Self>) -> bool {
+        self.keep_check(cx);
+        self.writing.is_none()
+    }
+
     fn write_check(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.settled(cx) {
+            return;
+        }
         let argv = self.now().and_then(|w| w.checks.get(name)).map(|c| factory::shown_line(&c.argv)).unwrap_or_default();
         let line = Line::new("Command", "run at the checkout's root, with no shell", "./check all", cx);
         line.update(cx, |l, _| l.set(&argv));
@@ -323,6 +333,9 @@ impl Setup {
             Ok(argv) => {
                 let name = name.clone();
                 self.writing = None;
+                if self.now().and_then(|w| w.checks.get(&name)).is_none_or(|c| c.argv == argv) {
+                    return cx.notify();
+                }
                 self.edit(|w| {
                     if let Some(c) = w.checks.get_mut(&name) {
                         c.argv = argv.clone();
@@ -341,8 +354,7 @@ impl Setup {
     }
 
     pub fn preview(&mut self, cx: &mut Context<Self>) {
-        self.keep_check(cx);
-        if self.writing.is_some() || self.task.is_some() {
+        if !self.settled(cx) || self.task.is_some() {
             return;
         }
         let Some(now) = self.now().cloned() else { return };
@@ -374,7 +386,7 @@ impl Setup {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
-        let Some(draft) = self.draft.as_ref().filter(|d| d.shown.is_ok() && self.task.is_none()) else { return };
+        let Some(draft) = self.draft.as_ref().filter(|d| d.shown.is_ok() && self.task.is_none() && d.text != self.file().unwrap_or_default()) else { return };
         let (root, text, was) = (self.root.clone(), draft.text.clone(), self.file().map(str::to_owned));
         let done = move || factory::save(&root, &text, was.as_deref()).map(|()| read(&root));
         let after = |v: &mut Self, done: Result<Read, String>, _: &mut Context<Self>| match done {
@@ -393,12 +405,17 @@ impl Setup {
         format!("{} › Factory{}", self.project, if self.draft.is_some() { " › Preview" } else { "" })
     }
 
+    /// Whether a field can be changed now. A preview on its way is of the workflow shown.
+    pub fn opens(&self, field: Field) -> bool {
+        self.editable() || field == Field::Workflow && self.task.is_none()
+    }
+
     /// Words that open a menu under them. Plain words where nothing can be changed.
     fn pick(&self, field: Field, words: String, t: &Theme, cx: &Context<Self>) -> Stateful<Div> {
         let id = SharedString::from(format!("factory-{field:?}").to_lowercase());
         let tag = id.clone();
         let row = div().id(id).debug_selector(move || tag.to_string()).relative().flex().flex_none().items_center().gap(px(6.)).child(words);
-        if !self.editable() && field != Field::Workflow {
+        if !self.opens(field) {
             return row;
         }
         let hover = t.t1;
@@ -514,8 +531,10 @@ impl Setup {
             .when(!open, |r| r.hover(move |s| s.bg(hover)))
             .child(div().flex_none().w(px(105.)).text_size(px(15.)).font_weight(FontWeight::MEDIUM).child(step.title.clone()))
             .on_click(cx.listener(move |v, _, _, cx| {
-                v.open = (v.open.as_ref() != Some(&id)).then(|| id.clone());
-                (v.menu, v.writing) = (None, None);
+                if v.settled(cx) {
+                    v.open = (v.open.as_ref() != Some(&id)).then(|| id.clone());
+                }
+                v.menu = None;
                 cx.notify();
             }));
         let chevron = div().flex_none().ml(px(12.)).child(if open { icon!("down", t.t2) } else { icon!("chev", t.t2) }.size(px(12.)));
@@ -751,6 +770,16 @@ impl Setup {
     #[cfg(all(debug_assertions, feature = "proof"))]
     pub fn proof_save(&mut self, cx: &mut Context<Self>) {
         self.save(cx);
+    }
+
+    #[cfg(test)]
+    pub fn argv(&self, check: &str) -> Vec<String> {
+        self.now().unwrap().checks[check].argv.clone()
+    }
+
+    #[cfg(test)]
+    pub fn changed(&self) -> bool {
+        self.changed
     }
 
     #[cfg(test)]

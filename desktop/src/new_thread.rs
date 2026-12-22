@@ -127,6 +127,7 @@ impl NewThread {
         (self.agents, self.accounts) = (Some(agents), accounts);
         if !installed && let Some(first) = first {
             self.pick_agent(first);
+            self.read_run(cx);
         }
         cx.notify();
     }
@@ -174,7 +175,8 @@ impl NewThread {
 
     pub fn choose(&mut self, menu: Menu, value: String, cx: &mut Context<Self>) {
         match menu {
-            Menu::Checkout => self.cwd = value,
+            // Another checkout has workflows of its own, and starts from its own commit.
+            Menu::Checkout => (self.cwd, self.factory.shown) = (value, None),
             Menu::Agent => self.pick_agent(value),
             Menu::Model => self.model = value,
             Menu::Effort => self.effort = value,
@@ -482,6 +484,9 @@ impl Attaching for NewThread {
     }
     fn checkout(&self) -> PathBuf {
         PathBuf::from(&self.cwd)
+    }
+    fn attached_changed(&mut self, cx: &mut Context<Self>) {
+        self.read_run(cx);
     }
 }
 

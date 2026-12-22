@@ -296,6 +296,7 @@ impl Shell {
                 let Some(root) = self.checkout().map(|(_, root)| root.to_owned()) else {
                     return message(pane, "No local checkout for this thread.", cx);
                 };
+                let run = self.run().map(|r| r.id.clone());
                 let Some(tabs) = self.selected.as_ref().and_then(|k| self.tabs.get_mut(k)) else {
                     return pane;
                 };
@@ -305,7 +306,7 @@ impl Shell {
                         let shown = match tab {
                             Tab::Diff(_) => source::Shown::Diff,
                             Tab::Uncommitted(_) => source::Shown::Uncommitted,
-                            _ => source::Shown::File,
+                            _ => run.map_or(source::Shown::File, source::Shown::Run),
                         };
                         let (at, path) = (root.clone().into(), path.clone());
                         let source = cx.new(|cx| source::Source::new(at, path, shown, cx));

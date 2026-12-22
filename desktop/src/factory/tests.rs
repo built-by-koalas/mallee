@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Project, Theme, inbox::Item};
+use crate::{Project, Theme, inbox::Item, tabs::Tab};
 use gpui::{TestAppContext, VisualTestContext, px, size};
 use mallee::factory::{Attempt, Ask, AskKey, AskKind, Base, By, Choice, Choose, Evidence, Host, Input, Origin, Pick, Planned, Preview, RunStep};
 use serde_json::json;
@@ -266,6 +266,7 @@ fn garden_shell<'a>(app: &'a mut TestAppContext, garden: &Garden) -> (Entity<She
     let (view, cx) = shell(app, &waiting());
     cx.executor().allow_parking();
     view.update(cx, |s, _| {
+        s.factory.runs.clear();
         let mut one = listed("%1", "Make saving atomic", State::Idle);
         one.head.cwd = garden.0.to_string_lossy().into();
         s.data.as_mut().unwrap().projects = vec![Project { root: garden.0.to_string_lossy().into(), threads: vec![one], other_checkouts: vec![] }];
@@ -431,4 +432,211 @@ fn factory_is_one_place_at_a_time_with_designs_notes_and_new_thread() {
     assert_eq!(at(cx), (false, false, true, false));
     view.update(cx, |s, cx| s.open_new_thread(false, "", cx));
     assert_eq!(at(cx), (false, false, false, true));
+}
+
+fn took(view: &Entity<Shell>, run: &mut Run, cx: &mut VisualTestContext) {
+    run.revision += 1;
+    let root = view.read_with(cx, |s, _| s.data.as_ref().unwrap().projects[0].root.clone());
+    view.update(cx, |s, cx| s.took_runs(vec![(root, vec![run.clone()])], cx));
+    cx.run_until_parked();
+}
+
+#[test]
+fn a_digit_typed_in_the_reason_is_a_word_of_it() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(&mut app, &waiting());
+    click(cx, "Keep my draft");
+    let page = page(&view, cx);
+    cx.simulate_keystrokes("2");
+    cx.simulate_input("see line 1");
+    cx.run_until_parked();
+    page.read_with(cx, |v, cx| assert_eq!((v.chosen(), v.reason(cx).as_str()), (Some(1), "see line 1")));
+}
+
+#[test]
+fn an_answer_too_late_shows_what_is_asked_now_and_keeps_saying_so() {
+    let garden = Garden::new("late");
+    let mut app = TestAppContext::single();
+    let (view, cx) = garden_shell(&mut app, &garden);
+    let mut run = waiting();
+    run.root = garden.0.to_string_lossy().into();
+    took(&view, &mut run, cx);
+    click(cx, "Keep my draft");
+    let page = page(&view, cx);
+    click(cx, "run-option-1");
+    // The plan moves on, and this window has not read it yet.
+    (run.revision, run.ask) = (run.revision + 1, Some(asks("Plan v3")));
+    let folder = garden.0.join(".git/mallee/factory").join(&run.id);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("run.json"), serde_json::to_vec(&run).unwrap()).unwrap();
+    click(cx, "run-send");
+    let said = "Plan changed to v3. Your answer was not sent.";
+    page.read_with(cx, |v, _| assert_eq!((v.note_words().as_str(), v.run.ask.as_ref()), (said, run.ask.as_ref())));
+    took(&view, &mut run, cx);
+    page.read_with(cx, |v, _| assert_eq!(v.note_words(), said));
+}
+
+#[test]
+fn a_question_is_answerable_only_while_the_run_waits_on_it() {
+    let mut app = TestAppContext::single();
+    let mut run = waiting();
+    let (view, cx) = shell(&mut app, &run);
+    click(cx, "Keep my draft");
+    let page = page(&view, cx);
+    cx.simulate_keystrokes("1");
+    run.state = RunState::Unknown { why: "git did not answer".into() };
+    took(&view, &mut run, cx);
+    assert!(cx.debug_bounds("run-ask").is_none() && cx.debug_bounds("run-carry-on").is_some());
+    view.read_with(cx, |s, _| {
+        let items = s.inbox_items();
+        assert_eq!((items[0].place.as_str(), items[0].said.as_str()), ("Keep my draft · koala · this Mac", "git did not answer"));
+    });
+    page.update(cx, |v, cx| v.send(cx));
+    cx.simulate_keystrokes("2");
+    page.read_with(cx, |v, _| assert_eq!((v.chosen(), v.note_words()), (None, String::new())));
+    // Known again, the same question is back with the choice made on it.
+    run.state = RunState::NeedsYou;
+    took(&view, &mut run, cx);
+    page.read_with(cx, |v, _| assert_eq!(v.chosen(), Some(0)));
+    run.state = RunState::Stopping;
+    took(&view, &mut run, cx);
+    assert!(cx.debug_bounds("run-ask").is_none() && cx.debug_bounds("run-send").is_none());
+}
+
+#[test]
+fn a_runs_review_opens_by_its_own_name() {
+    let garden = Garden::new("review");
+    let mut app = TestAppContext::single();
+    let mut run = waiting();
+    run.root = garden.0.to_string_lossy().into();
+    run.worktree = Some(run.root.clone());
+    let review = |slug: &str| Evidence::Review { slug: slug.into(), commit: "3f9e1c2aa".into(), findings: 1, blockers: 0, warnings: 1 };
+    let at = run.steps.iter().position(|s| s.id == "review").unwrap();
+    run.steps[at].attempts = vec![attempt(1, sub("draft-review", "%5"), "failed", "one blocker", vec![review("pass-1")]), attempt(2, sub("draft-review-2", "%6"), "passed", "clean", vec![review("pass-2")])];
+    let (view, cx) = garden_shell(&mut app, &garden);
+    took(&view, &mut run, cx);
+    for button in ["run-left-review", "run-review"] {
+        view.update(cx, |s, cx| s.select(key(&run), cx));
+        cx.run_until_parked();
+        // As a person reading another review left it.
+        let shown = view.update(cx, |s, cx| {
+            s.open_review(None, cx);
+            s.review_view(None, cx)
+        });
+        let shown = shown.unwrap();
+        shown.update(cx, |v, cx| v.show("another".into(), cx));
+        view.update(cx, |s, cx| s.activate_tab(0, cx));
+        cx.run_until_parked();
+        click(cx, button);
+        view.read_with(cx, |s, _| assert_eq!(s.active_tab(), Some(&Tab::Review)));
+        assert_eq!(shown.read_with(cx, |v, _| v.slug().map(str::to_owned)).as_deref(), Some("pass-2"), "{button}");
+    }
+}
+
+#[test]
+fn a_reading_begun_before_a_run_started_does_not_drop_it() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(&mut app, &waiting());
+    let began = view.read_with(cx, |s, _| s.factory.taken);
+    let mut new = waiting();
+    (new.id, new.thread) = ("ffffffff".into(), "factory:ffffffff".into());
+    view.update(cx, |s, cx| {
+        s.took_run(new, cx);
+        s.took_reading(began, vec![(ROOT.into(), vec![waiting()])], cx);
+        assert_eq!(s.factory.runs[ROOT].len(), 2);
+        s.took_reading(s.factory.taken, vec![(ROOT.into(), vec![waiting()])], cx);
+        assert_eq!(s.factory.runs[ROOT].len(), 1, "one begun since counts");
+    });
+}
+
+#[test]
+fn a_command_being_written_is_kept_when_another_or_another_step_is_opened() {
+    let garden = Garden::new("writing");
+    let mut app = TestAppContext::single();
+    let (view, cx) = garden_shell(&mut app, &garden);
+    view.update(cx, |s, cx| s.open_factory(0, cx));
+    cx.run_until_parked();
+    let Some(crate::relay::Page::Factory(setup)) = view.read_with(cx, |s, _| s.page.clone()) else { panic!("no Factory") };
+    let argv = |name: &str, cx: &mut VisualTestContext| setup.read_with(cx, |v, _| v.argv(name));
+    click(cx, "factory-step-test");
+    // Looked at and left as it was, nothing is changed.
+    click(cx, "factory-check-regression");
+    click(cx, "factory-check-suite");
+    assert!(!setup.read_with(cx, |v, _| v.changed()));
+    cx.simulate_input("sh suite");
+    click(cx, "factory-check-regression");
+    cx.simulate_input("sh one");
+    click(cx, "factory-step-fix");
+    assert_eq!((argv("suite", cx), argv("regression", cx)), (vec!["sh".into(), "suite".into()], vec!["sh".into(), "one".into()]));
+    // One that cannot be kept stays open.
+    click(cx, "factory-step-test");
+    click(cx, "factory-check-suite");
+    cx.simulate_input(" 'x");
+    click(cx, "factory-step-fix");
+    assert!(cx.debug_bounds("factory-keep").is_some());
+    assert_eq!(setup.read_with(cx, |v, _| v.note_words().to_owned()), "A quote is not closed.");
+}
+
+#[test]
+fn a_preview_stays_with_its_workflow_and_save_writes_only_changes() {
+    let garden = Garden::new("same");
+    std::fs::create_dir_all(garden.0.join(".mallee")).unwrap();
+    std::fs::write(garden.0.join(factory::FILE), factory::BUG_FIX.replace("argv = []", r#"argv = ["sh", "check"]"#)).unwrap();
+    garden.commit();
+    let mut app = TestAppContext::single();
+    let (view, cx) = garden_shell(&mut app, &garden);
+    view.update(cx, |s, cx| s.open_factory(0, cx));
+    cx.run_until_parked();
+    let Some(crate::relay::Page::Factory(setup)) = view.read_with(cx, |s, _| s.page.clone()) else { panic!("no Factory") };
+    setup.update(cx, |v, cx| {
+        assert!(v.opens(setup::Field::Workflow));
+        v.preview(cx);
+        assert!(!v.opens(setup::Field::Workflow), "while the preview is on its way");
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("factory-save").is_some());
+    click(cx, "factory-save");
+    assert_eq!(setup.read_with(cx, |v, _| v.note_words().to_owned()), "", "nothing changed, nothing saved");
+}
+
+#[test]
+fn what_a_run_would_do_is_read_again_for_another_checkout_an_attachment_and_another_agent() {
+    use crate::compose::{attach::Attaching, input::Field as _};
+    use crate::new_thread::Menu;
+    let garden = Garden::new("again");
+    garden.git(&["worktree", "add", "-q", "-b", "side", "side"]);
+    let side = garden.0.join("side");
+    let mut app = TestAppContext::single();
+    let (view, cx) = garden_shell(&mut app, &garden);
+    view.update(cx, |s, cx| s.open_new_thread(false, "Look at it", cx));
+    let page = view.read_with(cx, |s, _| s.new_thread.clone()).unwrap();
+    page.update(cx, |v, cx| v.pick_workflow(Some((factory::Origin::BuiltIn, "review_only".into())), cx));
+    let ready = |cx: &mut VisualTestContext| {
+        settle(cx);
+        settle(cx);
+        page.read_with(cx, |v, cx| (v.shown_run().map(|p| (p.input.goal, p.input.choice.unwrap().agent)), v.up_to_date(cx)))
+    };
+    let (Some(_), true) = ready(cx) else { panic!("not read") };
+    page.update(cx, |v, cx| v.choose(Menu::Checkout, side.to_string_lossy().into(), cx));
+    page.read_with(cx, |v, _| assert!(v.shown_run().is_none(), "the other checkout's is not started here"));
+    let (Some(_), true) = ready(cx) else { panic!("not read for the checkout") };
+    // Attached with a key, and taken off with its ×.
+    page.update_in(cx, |v, window, cx| {
+        v.attach_mut().set_all(vec![mallee::compose::Attachment::Pr { number: 68, title: "Release".into() }]);
+        v.input_mut().replace(None, " @rel");
+        v.edited(window, cx);
+        window.focus(&v.field_focus().clone(), cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    let (with, true) = ready(cx) else { panic!("not read with what is attached") };
+    assert!(with.unwrap().0.contains("#68"));
+    click(cx, "unattach-0");
+    let (without, true) = ready(cx) else { panic!("not read without it") };
+    assert!(!without.unwrap().0.contains("#68"));
+    // The agent in hand turns out not to be installed.
+    let there = mallee::agents::AgentInfo { name: "another".into(), installed: true, ..Default::default() };
+    page.update(cx, |v, cx| v.set_agents(std::sync::Arc::new(vec![there]), vec![], cx));
+    let (agent, true) = ready(cx) else { panic!("not read for the agent") };
+    assert_eq!(agent.unwrap().1, "another");
 }
