@@ -94,10 +94,15 @@ pub struct Route {
 }
 
 impl Route {
-    fn find(root: &Path, name: Option<&str>) -> Result<Self, String> {
+    pub(super) fn find(root: &Path, name: Option<&str>) -> Result<Self, String> {
         let found = name.map(|name| remote::find(root, name)).transpose()?;
         let pinned = found.as_ref().map(|r| r.origin.clone());
         Ok(Self { command: Box::new(move || remote::command(found.as_ref())), pinned })
+    }
+
+    /// An SSH destination not pinned yet, to read its greeting.
+    pub(super) fn unpinned(target: String) -> Self {
+        Self { command: Box::new(move || remote::unpinned(&target)), pinned: None }
     }
 
     /// Reach the relay through `command`, which speaks the protocol on its stdin and stdout.
@@ -114,7 +119,7 @@ struct State {
 
 /// Owns the relay process, so another thread can end it even while its greeting is awaited.
 #[derive(Default)]
-struct Relay {
+pub(super) struct Relay {
     state: Mutex<State>,
     wake: Condvar,
 }
@@ -156,7 +161,7 @@ impl Relay {
     }
 
     /// Run `op` on a fresh connection. The process is gone when this returns.
-    fn exchange<T>(
+    pub(super) fn exchange<T>(
         &self,
         route: &Route,
         op: impl FnOnce(&mut Input, &mut Output) -> Result<T, SyncError>,
@@ -302,7 +307,7 @@ impl Session {
         self.thread_row(root, log)
     }
 
-    fn once<T>(
+    pub(super) fn once<T>(
         &self,
         root: &Path,
         route: &Route,

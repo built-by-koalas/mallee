@@ -116,11 +116,11 @@ struct Hello {
 enum Request {
     Signup {
         name: String,
-        password: String,
+        password: zeroize::Zeroizing<String>,
     },
     Login {
         name: String,
-        password: String,
+        password: zeroize::Zeroizing<String>,
     },
     Whoami {
         token: String,
@@ -549,13 +549,18 @@ fn frame<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Option<T> {
 }
 
 fn send(out: &mut impl Write, frame: &impl Serialize) -> Result<(), String> {
-    let mut text = serde_json::to_vec(frame).map_err(|e| e.to_string())?;
+    // A frame may hold a password: room for the longest, so none is left behind as it grows, then wiped.
+    let mut text = zeroize::Zeroizing::new(Vec::with_capacity(8192));
+    serde_json::to_writer(&mut *text, frame).map_err(|e| e.to_string())?;
     text.push(b'\n');
     out.write_all(&text).and_then(|()| out.flush()).map_err(|e| e.to_string())
 }
 
 /// Frames queue for a writer thread. A reader that leaves the queue full past `patience` is cut off,
-/// so it cannot hold a relay worker. Memory stays under 64 frames of 96 KiB.
+/// so it cannot hold a relay worker. Keeping the queue small bounds both memory (4 frames of 96 KiB)
+/// and how many frames are buffered ahead of a logout or revocation check.
+const PACED_QUEUE: usize = 4;
+
 struct Paced {
     queue: Option<mpsc::SyncSender<Vec<u8>>>,
     done: mpsc::Receiver<()>,
@@ -564,7 +569,7 @@ struct Paced {
 
 impl Paced {
     fn new(mut out: impl Write + Send + 'static, patience: Duration) -> Self {
-        let (queue, frames) = mpsc::sync_channel::<Vec<u8>>(64);
+        let (queue, frames) = mpsc::sync_channel::<Vec<u8>>(PACED_QUEUE);
         let (finished, done) = mpsc::channel();
         std::thread::spawn(move || {
             for frame in frames {

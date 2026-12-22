@@ -148,7 +148,7 @@ fn malformed_reauthentication_cannot_keep_a_previous_identity() {
 #[test]
 fn logout_stops_a_slow_replay_before_the_next_unbuffered_event() {
     let s = Server::new();
-    // More than fits in the child pipe. A single successful read must not authorize the whole stream.
+    // More than fits in the server's output queue and the child pipe. A single successful read must not authorize the whole stream.
     s.db()
         .execute_batch(
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<64)
@@ -168,7 +168,7 @@ fn logout_stops_a_slow_replay_before_the_next_unbuffered_event() {
         assert_eq!(row["op"], "event");
         received += 1;
     }
-    assert!(received < 64);
+    assert!(received < 64, "received {received}");
     assert_eq!(pipe.request(POST)["op"], "unauthorized");
 }
 

@@ -50,11 +50,13 @@ pub(super) fn name_ok(name: &str) -> bool {
 
 pub(super) const MAX_PASSWORD_INPUT: usize = 2048; // UTF-8 before NFC normalization
 
-pub(super) fn normalized_password(password: &str) -> Option<String> {
+pub(super) fn normalized_password(password: &str) -> Option<zeroize::Zeroizing<String>> {
     if password.len() > MAX_PASSWORD_INPUT || password.contains(['\n', '\r', '\0']) {
         return None;
     }
-    let normalized: String = password.nfc().collect();
+    // Room for the most it can grow, so no piece of it is left behind in freed memory.
+    let mut normalized = zeroize::Zeroizing::new(String::with_capacity(password.len() * 3));
+    normalized.extend(password.nfc());
     (15..=128).contains(&normalized.chars().count()).then_some(normalized)
 }
 

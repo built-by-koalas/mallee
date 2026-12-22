@@ -96,7 +96,7 @@ impl Client {
         let session = mallee::relay::client::Session::login(
             DeviceSource::Memory(&key, &sha2::Sha256::digest(seed).into()),
             name,
-            || Ok(password.into()),
+            || Ok(password.to_owned().into()),
             &mut p.output,
             p.child.stdin.as_mut().unwrap(),
         )?;
@@ -152,7 +152,8 @@ impl Client {
                 }
                 Prompt::Password | Prompt::ConfirmPassword | Prompt::NewPassword => password.to_owned(),
                 Prompt::Code => code.to_owned(),
-            })
+            }
+            .into())
         })?;
         Ok(next)
     }
@@ -331,6 +332,9 @@ mod live;
 
 #[path = "relay/live_api.rs"]
 mod live_api;
+
+#[path = "relay/account.rs"]
+mod account;
 
 #[test]
 fn an_empty_data_home_falls_back_to_the_private_home_store() {
