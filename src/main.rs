@@ -12,6 +12,7 @@ pub use mallee::session::*;
 use mallee::plan::{Reply, Said};
 use mallee::transcript::dropped_image;
 mod drafts;
+mod hosted;
 mod keys;
 mod nav;
 mod popups;
@@ -2939,6 +2940,32 @@ impl App {
         }
     }
 
+    /// Whether this mallee may end by itself (`hosted`): nothing of yours is lost with it. What you were
+    /// writing is kept first, to be recovered in the next one.
+    fn can_end(&mut self) -> bool {
+        let s = &self.session;
+        let sending = s.starting.is_some() || s.pending.is_some() || s.first.is_some() || s.recapping || !s.queue.is_empty()
+            || matches!(s.warm, Some(Warm::Starting(..))) || self.outgoing.is_some() || self.question.sending
+            || !self.sending_choice.is_empty() || !self.queued.is_empty() || self.later.is_some() || self.new_wt.busy;
+        // its subs' news is this mallee's to pass on, and /auto's answers its to give
+        let owed = !s.sub_news.is_empty() || s.tabs.iter().skip(1).any(|t| t.state == "working") || !self.auto.is_empty();
+        // written where no draft is kept
+        let written = |c: &compose::Composer| !c.text.trim().is_empty();
+        let command = |c: &compose::Composer| c.text.trim_start().strip_prefix('/').is_some_and(|c| c.trim().contains(char::is_whitespace));
+        let unsaved = [&self.question.words, &self.question.paused].into_iter().flatten().any(written)
+            || written(&self.new_wt.task) || self.picker_draft.as_ref().is_some_and(command)
+            || self.overlay == Overlay::None && command(&self.input)
+            || [&self.review, &self.parked].into_iter().flatten().any(|r| r.writing.as_ref().is_some_and(|w| !w.trim().is_empty()) || !r.held_comment.is_empty());
+        if sending || owed || self.tabs.shells.iter().any(|s| tmux::run(&["has-session", "-t", &format!("={s}")]).is_ok()) { return false; }
+        // nowhere is left to keep a draft, and nothing here to come back to
+        if !hosted::home_there() { return true; }
+        if unsaved { return false; }
+        // a picker's filter stands in the draft's place
+        if self.picker_draft.is_some() { self.close_filter(); }
+        let scope = self.draft_path();
+        self.overlay != Overlay::None || drafts::checkpoint(&mut self.draft, &scope, &self.input).is_ok()
+    }
+
     /// The terminal's word on whether anyone looks here.
     fn attend(ev: &Term) {
         use mallee::attention;
@@ -5864,7 +5891,10 @@ fn standalone_host(args: &[String]) -> Result<bool, String> {
         let socket = PathBuf::from(tmp).join(format!("tmux-{uid}")).join(&name);
         match std::os::unix::net::UnixStream::connect(&socket) {
             Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => { let _ = std::fs::remove_file(socket); }
-            Ok(_) => eprintln!("Resume with tmux -L {name} attach"),
+            // it stays for as long as it was told how to come back: not when the terminal is what went
+            Ok(_) => if std::io::Write::write_all(&mut std::io::stderr(), format!("Resume with tmux -L {name} attach\n").as_bytes()).is_ok() {
+                let _ = Command::new("tmux").arg("-S").arg(&socket).args(["set", "-g", hosted::TOLD, "1"]).status();
+            },
             _ => {}
         }
     }
@@ -6187,6 +6217,7 @@ fn run() -> Result<(), String> {
         app.dash = true;
     }
     watch_details(app.watch.clone(), app.session.tx.clone());
+    if let Some(socket) = &app.host_socket { hosted::watch(socket.clone(), app.session.root.clone()); }
     if let Some(e) = layout_error { app.session.note = e; }
     if app.left { let _ = app.read_stack(); }
     app.sync_watch();
@@ -6197,6 +6228,7 @@ fn run() -> Result<(), String> {
     let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::PushKeyboardEnhancementFlags(ratatui::crossterm::event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
     print!("\x1b[>4;1m");
     let result = ui(&mut app, &mut terminal);
+    if let Some(socket) = &app.host_socket { hosted::leave(socket); }
     app.save_place();
     print!("\x1b[>4;0m");
     let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::DisableMouseCapture, ratatui::crossterm::event::DisableBracketedPaste, ratatui::crossterm::event::DisableFocusChange, ratatui::crossterm::event::PopKeyboardEnhancementFlags);
@@ -6241,7 +6273,15 @@ fn foreground(terminal: &mut DefaultTerminal, root: &Path, mut command: Command)
     ratatui::restore();
     if command.get_current_dir().is_none() { command.current_dir(root); }
     mallee::attention::looked(false); // the focus is told to it, not here
-    let result = command.status();
+    // a view of an agent's terminal, not a program of yours: it goes when no one can come back to it
+    let view = command.get_program() == "tmux";
+    let result = command.spawn().and_then(|mut child| {
+        while view && child.try_wait()?.is_none() {
+            if hosted::over() { let _ = Command::new("kill").arg(child.id().to_string()).status(); }
+            thread::sleep(Duration::from_millis(50));
+        }
+        child.wait()
+    });
     mallee::attention::looked(true);
     *terminal = ratatui::init();
     let _ = execute!(std::io::stdout(), event::EnableMouseCapture, event::EnableBracketedPaste, event::EnableFocusChange, event::PushKeyboardEnhancementFlags(event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
@@ -6316,6 +6356,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
     }
     let mut looks = mallee::attention::looks();
     while !app.quit {
+        if hosted::over() && app.can_end() { break; }
         app.pace();
         // someone looks again: what waited is read now
         if looks != mallee::attention::looks() {
