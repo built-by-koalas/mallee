@@ -680,8 +680,7 @@ impl Shell {
             self.toggle_inbox(window, cx);
         }
         let rows = self.palette_rows(cx);
-        let picker = self.close_worktrees();
-        let back = window.focused(cx).filter(|_| !picker);
+        let back = self.close_worktrees(window, cx);
         let palette = cx.new(|cx| Palette::new(rows, back, cx));
         cx.subscribe_in(&palette, window, |shell, _, event: &Event, window, cx| match event {
             Event::Dismiss => shell.close_palette(window, cx),

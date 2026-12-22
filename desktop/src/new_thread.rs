@@ -6,7 +6,7 @@ use crate::compose::input::{Field, Input};
 use crate::sidebar::worktrees::{Picker, Said};
 use crate::{Shell, Theme, icons::agent_icon, settings::prose};
 use gpui::{
-    Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, MouseButton, Role, Stateful, Task, Window, div,
+    Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, Role, Stateful, Task, Window, div,
     prelude::*, px, rgb,
 };
 use mallee::{
@@ -225,6 +225,11 @@ impl NewThread {
         self.places = Some(places);
         self.read_trees(cx);
         cx.notify();
+    }
+
+    /// Closes its list for a panel over the window: what gets the keyboard back after it.
+    pub(crate) fn leave_places(&mut self) -> Option<FocusHandle> {
+        self.places.take().map(|_| self.focus.clone())
     }
 
     fn close_places(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -864,15 +869,15 @@ impl Render for NewThread {
             .child(page)
             .child(self.bar(cx))
             .children(self.menu.map(|m| self.menu(m, cx)))
-            // Over what takes the next click away from the page.
+            // Over what takes the next click away from the page. One in the sidebar or the panel closes it too: it would
+            // hold on to the keyboard.
             .children(self.places.clone().map(|places| {
                 let list = div().absolute().left(px(14.)).bottom(px(44.)).max_h(window.viewport_size().height - px(100.));
                 div()
                     .absolute()
                     .inset_0()
                     .occlude()
-                    .on_mouse_down(MouseButton::Left, cx.listener(|v, _, window, cx| v.close_places(window, cx)))
-                    .child(list.flex().flex_col().child(places))
+                    .child(list.flex().flex_col().child(places).on_mouse_down_out(cx.listener(|v, _, window, cx| v.close_places(window, cx))))
             }));
         self.bind_field(root, cx)
     }
@@ -1052,7 +1057,7 @@ impl Shell {
 
     /// The new thread's agent once the sidebar lists it: selected, and the new thread page closed, with what
     /// could not be sent in its composer. An offered page also gives way to a thread that turns up, while
-    /// nothing is written on it. True while the page stays up.
+    /// nothing is written on it and its list is not open: the keys meant for that would go to the thread. True while the page stays up.
     pub(crate) fn follow_new_thread(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(page) = self.new_thread.clone() else { return false };
         let Some(data) = &self.data else { return true };
@@ -1087,7 +1092,7 @@ impl Shell {
             // A project turned up: its threads take the first page's place, unless words are on it.
             return self.project().is_none() || !v.blank();
         }
-        if v.offered && v.blank() {
+        if v.offered && v.blank() && v.places.is_none() {
             let koala = Some(&data.koala).filter(|k| k.conversation().is_some() || k.pane.is_some());
             let there = if v.koala { koala } else { self.project().and_then(|p| p.threads.first()) };
             if let Some(key) = there.map(crate::Thread::key) {

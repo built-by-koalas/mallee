@@ -438,6 +438,22 @@ fn a_picked_worktree_narrows_the_list_and_is_renamed_and_deleted_from_its_row() 
     click(cx, "worktrees");
     press(cx, "escape");
     assert!(composing(cx), "dismissed, the composer has the keys again");
+    // A thread that opens by itself behind the list asks for the keyboard: the list keeps it.
+    click(cx, "worktrees");
+    view.update(cx, |s, cx| s.select(ThreadKey::Pane("%Relay API".into()), cx));
+    let ask = |cx: &mut VisualTestContext| {
+        view.update(cx, |s, cx| s.document.as_ref().unwrap().update(cx, |v, cx| {
+            v.compose.focus_on_open = true;
+            cx.notify();
+        }));
+        cx.run_until_parked();
+    };
+    ask(cx);
+    cx.simulate_input("dodo");
+    assert!(!composing(cx) && picker(cx).unwrap().1 == "dodo");
+    press(cx, "escape");
+    view.update(cx, |s, cx| s.select(ThreadKey::Pane("%Saves".into()), cx));
+    cx.run_until_parked();
     click(cx, "worktrees");
     cx.simulate_input("arusha");
     press(cx, "enter");
@@ -589,4 +605,51 @@ fn a_picked_worktree_narrows_the_list_and_is_renamed_and_deleted_from_its_row() 
     click(cx, "Remove box…");
     click(cx, "Remove box");
     until(cx, "the filter gone with box", |cx| !shows(cx, "worktree-chip"));
+}
+
+#[test]
+fn the_pick_moves_by_hand_alone_and_enter_takes_no_other_once_its_worktree_is_gone() {
+    let mut app = TestAppContext::single();
+    app.set_global(Theme::dark());
+    let (picker, cx) = app.add_window_view(|_, cx| Picker::new("/app".into(), None, cx));
+    let said = std::rc::Rc::new(std::cell::Cell::new(0));
+    cx.update(|window, cx| {
+        window.activate_window();
+        let said = said.clone();
+        cx.subscribe(&picker, move |_, _: &Said, _| said.set(said.get() + 1)).detach();
+    });
+    let set = |cx: &mut VisualTestContext, names: &[&str]| {
+        picker.update(cx, |p, cx| p.set(names.iter().map(|n| entry(n, "", 1)).collect(), 3, cx));
+        cx.run_until_parked();
+    };
+    let picked = |cx: &mut VisualTestContext| picker.read_with(cx, |p, _| p.tree(p.lines().get(p.at)).map(|e| e.name.clone()));
+    // A row comes to be under a mouse at rest: nobody pointed at it.
+    set(cx, &["arusha", "moshi"]);
+    let at = cx.debug_bounds("worktree-moshi").unwrap().center();
+    cx.simulate_mouse_move(at + gpui::point(px(0.), px(300.)), None, Modifiers::default());
+    set(cx, &["arusha"]);
+    cx.simulate_mouse_move(at, None, Modifiers::default());
+    cx.run_until_parked();
+    picker.update(cx, |p, _| p.moved = false);
+    set(cx, &["arusha", "moshi"]);
+    assert_eq!(picked(cx).as_deref(), Some("arusha"));
+    // Pointed at, it is picked.
+    cx.simulate_mouse_move(at + gpui::point(px(3.), px(0.)), None, Modifiers::default());
+    assert_eq!(picked(cx).as_deref(), Some("moshi"));
+    // Keys that change no word keep it, and so does the system's text input ending a word that was not composed.
+    press(cx, "left right home end");
+    picker.update_in(cx, |p, window, cx| p.edited(window, cx));
+    assert_eq!(picked(cx).as_deref(), Some("moshi"));
+    // It is gone as Enter comes.
+    set(cx, &["arusha", "kilwa"]);
+    press(cx, "enter right");
+    assert_eq!((picked(cx), said.get()), (None, 0));
+    assert!(picker.read_with(cx, |p, _| p.menu.is_none()));
+    press(cx, "down down");
+    assert_eq!(picked(cx).as_deref(), Some("arusha"));
+    set(cx, &["kilwa"]);
+    press(cx, "up up");
+    assert_eq!(picked(cx).as_deref(), Some("kilwa"));
+    press(cx, "enter");
+    assert_eq!(said.get(), 1);
 }

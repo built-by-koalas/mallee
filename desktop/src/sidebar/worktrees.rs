@@ -260,9 +260,10 @@ impl Shell {
         self.read_worktrees(true, cx);
     }
 
-    /// Another panel takes the picker's place: whether it was open.
-    pub(crate) fn close_worktrees(&mut self) -> bool {
-        self.worktrees.picker.take().is_some()
+    /// Another panel takes the place of the picker, or of New thread's: what has the keyboard once that closes.
+    pub(crate) fn close_worktrees(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<FocusHandle> {
+        let page = self.new_thread.as_ref().and_then(|page| page.update(cx, |v, _| v.leave_places()));
+        page.or_else(|| window.focused(cx).filter(|_| self.worktrees.picker.take().is_none()))
     }
 
     /// A machine is forgotten, and what was shown of it.
@@ -567,8 +568,10 @@ pub(crate) struct Picker {
     live: usize,
     /// The one picked, in `lines`.
     at: usize,
-    /// Picked by hand: it stays where it is as machines answer.
+    /// Picked by hand: it stays where it is as machines answer, and once its worktree is gone nothing is picked.
     moved: bool,
+    /// What the lines were last found by.
+    found: String,
     /// Every worktree without agents, not the first few.
     all: bool,
     menu: Option<Entry>,
@@ -600,6 +603,7 @@ impl Picker {
             live: 0,
             at: 0,
             moved: false,
+            found: String::new(),
             all: false,
             menu: None,
             renaming: None,
@@ -659,7 +663,8 @@ impl Picker {
         }
         let lines = self.lines();
         let same = was.and_then(|was| self.find(was, key.as_ref()));
-        self.at = same.filter(|_| self.moved).unwrap_or_else(|| self.home());
+        // Never another in place of one picked by hand: Enter may be on its way.
+        self.at = if self.moved { same.unwrap_or(lines.len()) } else { self.home() };
         // The menu is its row's: it goes with a row that is no longer picked, and never acts out of sight.
         let picked = self.tree(lines.get(self.at)).cloned();
         self.menu = self.menu.take().and(picked).filter(|e| Some(&e.key) == key.as_ref());
@@ -693,7 +698,10 @@ impl Picker {
     }
 
     fn pick(&mut self, by: isize, cx: &mut Context<Self>) {
-        self.at = (self.at as isize + by).rem_euclid(self.lines().len() as isize) as usize;
+        let len = self.lines().len() as isize;
+        // With nothing picked, down goes to the first and up to the last.
+        let at = if by > 0 && self.at as isize >= len { -1 } else { self.at as isize };
+        self.at = (at + by).rem_euclid(len) as usize;
         self.moved = true;
         self.scroll.scroll_to_item(self.at);
         cx.notify();
@@ -720,6 +728,13 @@ impl Picker {
                 cx.notify();
             }
             Line::New => cx.emit(Said::New),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn branches_for_test(&mut self, read: Option<Result<NewWorktreeContext, String>>) {
+        if let Some(naming) = &mut self.naming {
+            naming.context = read;
         }
     }
 
@@ -971,11 +986,8 @@ impl Picker {
             .cursor_pointer()
             .when(on, |r| r.bg(t.tint_s))
             .child(div().flex_none().w(px(26.)).pl(px(7.)).text_size(px(12.)).child(if checked { "✓" } else { "" }))
-            .on_hover(cx.listener(move |p, &on, _, cx| {
-                if on {
-                    p.point(line, over.as_ref(), cx);
-                }
-            }))
+            // Not on_hover, which also tells of a row that came to be under a mouse at rest.
+            .on_mouse_move(cx.listener(move |p, _, _, cx| p.point(line, over.as_ref(), cx)))
             .on_click(cx.listener(move |p, _, _, cx| match &key {
                 Some(key) => cx.emit(Said::Pick(Some(key.clone()))),
                 None => p.go(line, cx),
@@ -1092,6 +1104,7 @@ impl Picker {
         let empty = if self.query().is_empty() { "Reading worktrees…" } else { "No worktree matches" };
         let list = div()
             .id("worktree-list")
+            .debug_selector(|| "worktree-list".into())
             .track_scroll(&self.scroll)
             .flex()
             .flex_col()
@@ -1189,7 +1202,9 @@ impl Field for Picker {
             *text = text.replace(['\n', '\r', '\t'], " ");
         }
         self.note = None;
-        if self.renaming.is_none() && self.naming.is_none() {
+        // A caret that moved, or a word no longer composed, finds the same lines: the pick stays.
+        if self.renaming.is_none() && self.naming.is_none() && self.found != self.query() {
+            self.found = self.query().to_owned();
             self.moved = false;
             self.at = self.home();
             self.scroll.scroll_to_item(self.at);
@@ -1200,7 +1215,11 @@ impl Field for Picker {
 }
 
 impl Render for Picker {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Drawn after what is behind it, which may have taken the keyboard: a thread that opened by itself does.
+        if !self.focus.contains_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
         let t = cx.global::<Theme>();
         let (hint, icon) = match (&self.renaming, &self.naming) {
             (Some(_), _) => ("Its folder's name", icon!("pencil", t.t2)),
