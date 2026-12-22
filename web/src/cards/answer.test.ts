@@ -1,3 +1,4 @@
+import { allows } from "../question.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { OpenState, Question } from "../wire.ts";
@@ -229,7 +230,9 @@ test("where it was answered is said only of this question, and never of an answe
   assert.equal(lost && answeredAt(lost, { answered: { request: "r1", where: "elsewhere" } }), undefined, "it can be the one from here");
 });
 
-test("a yes to an edit goes with its change, once all of it was opened, and another change clears it", () => {
+test("a yes to an edit goes with its change, once all of it was opened, and another change clears it", (t) => {
+  allows.tall = true;
+  t.after(() => (allows.tall = false));
   const { command: _, ...rest } = leave({ whole: false });
   const long = { id: "c1", tool: "Edit" as const, path: "till.ts", old: "a\n".repeat(20), new: "b", all: false };
   const q = { ...rest, change: long };
@@ -265,7 +268,9 @@ test("a permission seen first as it is drawn, without its command, is no new que
   assert.deepEqual(meets(meets(fresh(q), at, bare), at, other).note, { of: "new" }, "another one, drawn after it");
 });
 
-test("where only its change comes or goes it is the same question: a no and what was sent stay, a yes goes", () => {
+test("where only its change comes or goes it is the same question: a no and what was sent stay, a yes goes", (t) => {
+  allows.tall = true;
+  t.after(() => (allows.tall = false));
   const { command: _, ...rest } = leave({ whole: false });
   const c1 = { id: "c1", tool: "Edit" as const, path: "till.ts", old: "a", new: "b", all: false };
   const q = { ...rest, change: c1 };

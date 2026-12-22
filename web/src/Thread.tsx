@@ -105,6 +105,8 @@ function Log({ view, all, own, asks, draw, children }: {
   const column = useRef<HTMLDivElement>(null);
   const follows = useRef(kept?.follows ?? true);
   const was = useRef(0);
+  /** Where the page last knew it to stand: seen in a scroll, or put there. */
+  const stood = useRef(0);
   /** What is read, and where it stood, before others are drawn above it. */
   const place = useRef<{ at: Element; top: number } | undefined>(undefined);
   const [away, setAway] = useState(!follows.current);
@@ -139,7 +141,13 @@ function Log({ view, all, own, asks, draw, children }: {
   };
 
   const goOn = (): void => {
-    if (!box.current || !column.current || follow(box.current, column.current, !drawnOnce.current, whole.current)) return;
+    if (!box.current || !column.current) return;
+    // Somebody scrolled up, and the word of it is still to come: what is drawn in between must not take them back.
+    const risen = box.current.scrollTop < stood.current && gap() > 1;
+    if (risen) whole.current = false;
+    const ends = !risen && follow(box.current, column.current, !drawnOnce.current, whole.current);
+    stood.current = box.current.scrollTop;
+    if (ends) return;
     follows.current = false;
     setAway(true);
   };
@@ -179,9 +187,9 @@ function Log({ view, all, own, asks, draw, children }: {
     if (!box.current) return;
     if (place.current) box.current.scrollTop += place.current.at.getBoundingClientRect().top - place.current.top;
     else if (follows.current) {
-      // A window left open at the end lets go of what has long gone by.
-      if (all.length - from > 2 * PAGE) setFirst(all.length - PAGE);
       goOn();
+      // A window left open at the end lets go of what has long gone by.
+      if (follows.current && all.length - from > 2 * PAGE) setFirst(all.length - PAGE);
     }
     place.current = undefined;
     drawnOnce.current = true;
@@ -212,6 +220,7 @@ function Log({ view, all, own, asks, draw, children }: {
           follows.current = to === all.length && (whole.current || gap() <= 1 || (gap() < 40 && scrollTop > was.current));
           const down = scrollTop > was.current;
           was.current = scrollTop;
+          stood.current = scrollTop;
           setAway(!follows.current);
           left = { view, first: from, top: scrollTop, follows: follows.current };
           if (down && to < all.length && gap() < clientHeight) draws(from + PAGE);

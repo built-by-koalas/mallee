@@ -346,8 +346,8 @@ fn answers(shown: &Value, p: &Value) -> Result<(), Value> {
     // what it lets run isn't known whole: a no is all it can be given
     let no = shown["deny"].is_u64() && p["n"] == json!([shown["deny"]]) && p.get("text").is_none();
     if may_be_a_plan(shown) && !no { return Err(refused("This approves a plan, or may do so. Answer it in its own terminal. Nothing was sent.", "unsupported")); }
-    // but for an edit whose change was shown whole beside it: that one, this once
-    let edit = shown["change"]["id"].is_string() && shown["once"].is_u64() && p["n"] == json!([shown["once"]]) && p.get("text").is_none();
+    // but for an edit whose change was shown whole beside it, once that is let out: that one, this once
+    let edit = crate::serve::TALL_YES && shown["change"]["id"].is_string() && shown["once"].is_u64() && p["n"] == json!([shown["once"]]) && p.get("text").is_none();
     if shown["kind"] != "question" && shown["whole"] != true && !no && !edit {
         return Err(refused("The whole request is shown only in its own terminal. Answer it there. Nothing was sent.", "unsupported"));
     }
@@ -1219,7 +1219,8 @@ mod tests {
         // an edit taller than its window: the change shown whole beside it, this once, and no other
         let tall = part(&[("whole", json!(false)), ("command", Value::Null), ("options", json!(["Yes", "Yes, allow all edits during this session", "No"])), ("deny", json!(3)),
             ("change", json!({"id": "c1", "tool": "Edit", "path": "/srv/shop/cart.ts", "old": "a", "new": "b", "all": false}))]);
-        assert_eq!((code(&tall, &tall, 1), code(&tall, &tall, 2).as_deref(), code(&tall, &tall, 3)), (None, Some("unsupported"), None));
+        let yes = (!crate::serve::TALL_YES).then_some("unsupported");
+        assert_eq!((code(&tall, &tall, 1).as_deref(), code(&tall, &tall, 2).as_deref(), code(&tall, &tall, 3)), (yes, Some("unsupported"), None));
         for (key, other) in [("id", json!("c2")), ("new", json!("c")), ("all", json!(true))] {
             let mut seen = tall.clone();
             seen["change"][key] = other;

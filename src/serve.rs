@@ -537,6 +537,13 @@ fn read_answer(mut question: Asks, shown: &Value, p: &Value) -> Result<(Asks, cr
     Ok((question, reply))
 }
 
+/// A yes to an edit taller than its window, from anywhere but its own screen: the phone, the browser, another computer. Off
+/// until somebody has seen a real claude's tall box beside the card. To let it out: true here, and `allows.tall` in web/src/question.ts.
+pub(crate) const TALL_YES: bool = false;
+
+/// The change such a yes is for, by its id. None: only a no can go.
+fn tall_yes(may: bool, question: &Value) -> Option<&str> { question["change"]["id"].as_str().filter(|_| may) }
+
 fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
     let text = |k: &str| p[k].as_str().filter(|t| !t.trim().is_empty());
     if s.phone_lease.is_some() && !matches!(method, "state" | "say" | "answer" | "interrupt") {
@@ -646,7 +653,7 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
                 // an edit taller than its window, by the change that was shown whole, and only for this once
                 if !p["question"]["change"].is_null() && p["question"]["change"] != shown["change"] { return Err(Refusal::Changed); }
                 let once = matches!(&reply, crate::asks::Reply::Choices(ns) if ns.iter().map(|&n| json!(n)).eq([shown["once"].clone()]));
-                let change = p["question"]["change"]["id"].as_str().filter(|_| once);
+                let change = tall_yes(TALL_YES && once, &p["question"]);
                 if shown["kind"] == "permission" && shown["whole"] != true && !refuses && change.is_none() { return Err("Answer this on its machine: the whole request is shown there.".into()); }
                 let command = shown["command"].as_str().filter(|_| shown["whole"] == true);
                 let said = s.phone_answer(&expected, reply, request, command, change, refuses).map_err(|e| if e == crate::asks::ANSWERED { Refusal::Answered(e) } else { e.into() });
@@ -805,6 +812,12 @@ mod tests {
     fn a_key_is_called_open_only_under_sshd() {
         for sshd in ["sshd\n", "sshd-session\n", "/usr/sbin/sshd\n", "sshd-session: jo@notty\n", "sshd: jo@notty\n"] { assert!(by_sshd(sshd), "{sshd}"); }
         for other in ["", "tailscaled\n", "sh\n", "/home/sshd/wrapper\n", "sshdog\n"] { assert!(!by_sshd(other), "{other}"); }
+    }
+
+    #[test]
+    fn a_tall_edit_gets_no_yes_from_elsewhere_until_it_is_let_out() {
+        let question = json!({"change": {"id": "c1"}});
+        assert_eq!((tall_yes(TALL_YES, &question), tall_yes(true, &question), tall_yes(true, &json!({}))), (None, Some("c1"), None));
     }
 
     /// In a process with a tmux server of its own: a message is said only to a terminal that runs.

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { blanks, changeOf, drawable, identity, offer, onlyBlanks, signs, Steady, STILL, understood } from "./question.ts";
+import { allows, blanks, changeOf, drawable, identity, offer, onlyBlanks, signs, Steady, STILL, understood } from "./question.ts";
 import type { Question } from "./wire.ts";
 
 const asks = (more: Partial<Question> = {}): Question => ({
@@ -23,7 +23,10 @@ test("what may approve a plan gets no yes, as the server has it", () => {
 const tall = (change: unknown): Question => ({ ...without("command"), whole: false, change } as unknown as Question);
 const edit = { id: "c1", tool: "Edit", path: "till.ts", old: "a", new: "b", all: false };
 
-test("an edit that isn't whole on its screen gets a yes for this once, only with a change that is known in all its parts", () => {
+test("an edit that isn't whole on its screen gets a yes for this once, only with a change that is known in all its parts", (t) => {
+  assert.deepEqual(offer(tall(edit)), { choices: [3], words: false }, "until it is let out: only a no");
+  allows.tall = true;
+  t.after(() => (allows.tall = false));
   assert.deepEqual(offer(tall(edit)), { choices: [1, 3], words: false });
   assert.deepEqual(offer(tall({ id: "c1", tool: "Write", path: "till.ts", new: "b", replaces: true })), { choices: [1, 3], words: false });
   const no = { choices: [3], words: false };

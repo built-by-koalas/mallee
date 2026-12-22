@@ -50,12 +50,16 @@ export function changeOf(q: Question): Question["change"] {
   return known ? c : undefined;
 }
 
+/** `tall`: a yes to an edit taller than its window. Off until somebody has seen a real claude's tall box beside the card
+ *  (/web/src/cards/Question.tsx turns it on for `npm run dev` with `?tall`). To let it out: true here, and `TALL_YES` in /src/serve.rs. */
+export const allows = { tall: false };
+
 /** What can be answered from here. Nothing at all: "Answer in its terminal". */
 export function offer(q: Question): Offer {
   // (held: whatever is pressed now would be refused)
   if (!isText(q.request) || !understood(q) || q.held) return { choices: [], words: false };
   // An edit taller than its window: with its change beside it, a yes for this one time and no other.
-  if (!mayBePlan(q) && q.kind === "permission" && q.whole !== true && q.command === undefined && q.once !== undefined && q.deny !== undefined && changeOf(q)) {
+  if (allows.tall && !mayBePlan(q) && q.kind === "permission" && q.whole !== true && q.command === undefined && q.once !== undefined && q.deny !== undefined && changeOf(q)) {
     return { choices: [q.once, q.deny], words: false };
   }
   if (mayBePlan(q) || (q.kind === "permission" && q.whole !== true)) return { choices: q.deny === undefined ? [] : [q.deny], words: false };
