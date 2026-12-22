@@ -989,7 +989,7 @@ impl ThreadView {
     }
 }
 
-fn rich(text: &str, theme: &Theme, mono: &'static str) -> StyledText {
+pub(crate) fn rich(text: &str, theme: &Theme, mono: &'static str) -> StyledText {
     let mut words = String::new();
     let mut styles = Vec::new();
     let mut fonts = Vec::new();
@@ -1238,7 +1238,7 @@ impl ThreadView {
 
     pub(crate) fn question_heading(
         &self,
-        text: &str,
+        words: StyledText,
         label: String,
         mark: &'static str,
         color: gpui::Hsla,
@@ -1271,7 +1271,7 @@ impl ThreadView {
                     .font_weight(FontWeight::SEMIBOLD)
                     .line_height(px(24.))
                     .mb(px(10.))
-                    .child(rich(text, theme, self.mono)),
+                    .child(words),
             )
     }
 
@@ -1291,7 +1291,7 @@ impl ThreadView {
             ("○", theme.t3, "no answer recorded".to_owned())
         };
         let verb = if !answered && waiting { "asks" } else { "asked" };
-        let mut body = self.question_heading(&t.text, format!("{agent} {verb}"), mark, color, &status, theme);
+        let mut body = self.question_heading(rich(&t.text, theme, self.mono), format!("{agent} {verb}"), mark, color, &status, theme);
         let mut matched = false;
         for (i, option) in t.options.iter().enumerate() {
             let selected = chosen(t, option);

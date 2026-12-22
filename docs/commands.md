@@ -85,7 +85,7 @@ For koala’s own write-in option, send `answer` with `question` and `text` inst
 | `mallee sub rename <name> <new-name>` | Change the live name while keeping the task, thread and IDs |
 | `mallee sub wait [<name>…] [--timeout s]` | Wait until a sub replies or asks something |
 | `mallee sub ask <name> "<more>"` | Send its next message |
-| `mallee sub answer <name> <n \| words>` | Answer its question |
+| `mallee sub answer <name> --ask <id> <n \| words>` | Answer its question; the id is printed with it |
 | `mallee sub reply <name>` | Answer a specific question with JSON on stdin |
 | `mallee sub read <name>` · `mallee sub screen <name>` | Read its reply or see its terminal |
 | `mallee sub interrupt <name>` · `mallee sub stop <name>` | Cancel the current turn or end the sub |

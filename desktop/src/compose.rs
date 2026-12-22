@@ -487,7 +487,9 @@ impl ThreadView {
         } else {
             crate::thread::elapsed(self.live_since()).map_or("waiting".into(), |age| format!("waiting {age}"))
         };
-        let mut body = self.question_heading(&a.text, format!("{name} asks"), "◆", t.wait, &status, t);
+        // a command holds the marks of Markdown too, and a link would hide where it goes: each stands as it is
+        let words = if mallee::asks::leave(&q.pane.agent, a) { gpui::StyledText::new(a.text.clone()) } else { crate::thread::rich(&a.text, t, self.mono) };
+        let mut body = self.question_heading(words, format!("{name} asks"), "◆", t.wait, &status, t);
         if !q.question.verified() {
             for option in &a.options {
                 body = body.child(div().text_color(t.t2).child(option.clone()));
