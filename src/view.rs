@@ -292,6 +292,48 @@ fn selected_count(q: &crate::Question, a: &crate::types::Asks, own: Option<Strin
     q.ticks.as_ref().unwrap_or(&a.ticked).iter().enumerate().filter(|(i, tick)| **tick || Some(i + 1) == custom).count()
 }
 
+/// The rows of a question that `room` shows, where they begin, how many they are of its text's and how far they go.
+/// A text too long goes by over the choices, which stay, and says that it is cut; where they leave it no two rows,
+/// all goes by. What was shown of the text is kept: a yes waits for all of it.
+fn question_rows(q: &crate::Question, mut rows: Vec<(Line<'static>, Option<Hit>)>, room: usize, w: u16, pick: u64, says: impl Fn(usize, usize) -> Line<'static>) -> (Vec<(Line<'static>, Option<Hit>)>, usize, usize, usize) {
+    // its text's rows, before the blank one over the choices
+    let text = rows.iter().position(|(_, h)| h.is_some()).unwrap_or(rows.len()).saturating_sub(1);
+    let win = room.saturating_sub(rows.len() - text);
+    let pinned = rows.len() > room && win >= 2;
+    let (win, max) = if pinned { (win, text - win) } else { (room, rows.len().saturating_sub(room)) };
+    // laid out anew, its rows are others
+    if q.read.get().0 != w && !q.whole.get() {
+        q.read.set((w, 0));
+        q.offset.set(0);
+    }
+    let mut skip = q.offset.get().min(max);
+    let on = |(_, h): &(_, Option<Hit>)| *h == Some(Hit::Answer(pick));
+    if pinned {
+        q.follow.set(false);
+        q.offscreen.set(false);
+    } else if let Some(first) = rows.iter().position(on) {
+        if q.follow.replace(false) {
+            let last = rows.iter().rposition(on).unwrap_or(first);
+            skip = skip.max((last + 1).saturating_sub(room)).min(first);
+        }
+        q.offscreen.set(!(skip..skip + room).contains(&first));
+    }
+    q.offset.set(skip);
+    q.overflow.set(max);
+    let mut read = q.read.get().1;
+    if skip <= read { read = read.max((skip + win).min(text)); }
+    q.read.set((w, read));
+    if read >= text { q.whole.set(true); }
+    if pinned {
+        let choices = rows.split_off(text + 1);
+        rows = rows.drain(skip..skip + win).chain([(says(text - skip - win, text), None)]).chain(choices).collect();
+    } else {
+        rows.drain(..skip);
+        rows.truncate(room);
+    }
+    (rows, skip, win, max)
+}
+
 /// Keep the current step and the submit button visible while the options scroll.
 fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a: &crate::types::Asks) {
     if n == 0 || w == 0 { return; }
@@ -325,20 +367,14 @@ fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a:
     let editing = answer_rows(q, w).min(bottom.saturating_sub(y + 2) as usize);
     let room = bottom.saturating_sub(y + 1) as usize - editing;
     let rows = question_body(q, a, app.session.own_key(), w, app.layout.questions.notes, room);
-    let max = rows.len().saturating_sub(room);
-    let mut skip = q.offset.get().min(max);
     let pick = q.pick.map_or(a.selected.max(1), |i| i as u64 + 1);
-    let on = |(_, h): &(_, Option<Hit>)| *h == Some(Hit::Answer(pick));
-    if let Some(first) = rows.iter().position(on) {
-        if q.follow.replace(false) {
-            let last = rows.iter().rposition(on).unwrap_or(first);
-            skip = skip.max((last + 1).saturating_sub(room)).min(first);
-        }
-        q.offscreen.set(!(skip..skip + room).contains(&first));
-    }
-    q.offset.set(skip);
-    q.overflow.set(max);
-    for (i, (line, target)) in rows.into_iter().skip(skip).take(room).enumerate() {
+    let (rows, skip, win, max) = question_rows(q, rows, room, w, pick, |left, text| {
+        let key = |k, what: &str| app.keys.questions.hint(&app.keys, k, what);
+        use ratatui::crossterm::event::KeyCode;
+        if left > 0 { Line::styled(cut(&key(KeyCode::PageDown, &format!("shows {left} more line{}", if left == 1 { "" } else { "s" })), w as usize), Style::new().fg(Color::Yellow)) }
+        else { Line::styled(cut(&key(KeyCode::PageUp, &format!("goes back · all {text} lines shown")), w as usize), grey()) }
+    });
+    for (i, (line, target)) in rows.into_iter().enumerate() {
         let row = y + i as u16;
         if let Some(t) = target { hit(app, x, row, w, 1, t); }
         put(frame, x, row, w, line);
@@ -379,7 +415,7 @@ fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a:
     actions(app, frame, x, row, w, &items);
     let used = items.iter().map(|(s, _)| shown(s) + 2).sum::<usize>();
     if max > 0 {
-        let range = format!("{}–{} / {}", skip + 1, skip + room, max + room);
+        let range = format!("{}–{} / {}", skip + 1, skip + win, max + win);
         if used + shown(&range) <= w as usize { put_right(frame, x, row, w, Line::styled(range, grey())); }
     } else if !app.session.mode.is_empty() {
         let chip = Line::from(mode_chip(app));
@@ -6523,6 +6559,52 @@ mod tests {
         assert!(first.last().unwrap().0.to_string().contains("worktree"));
         let short = super::question_body(&q, &a, None, 24, crate::tui::Notes::Focused, 5);
         assert_eq!(short.last().unwrap().1, Some(Hit::Answer(2)));
+    }
+
+    #[test]
+    fn a_yes_waits_until_all_of_the_question_was_on_the_screen_and_a_no_does_not() {
+        use super::Hit;
+        use crate::asks::Reply;
+        let command: Vec<String> = (1..=40).map(|n| format!("   rm -rf build/part-{n:02}")).collect();
+        let a = crate::types::Asks {
+            text: format!("Bash command\n\n{}\n\nDo you want to proceed?", command.join("\n")),
+            options: ["Yes", "Yes, and don't ask again", "No, and say what to do"].map(String::from).into(), selected: 1, numbered: true, ..Default::default()
+        };
+        // a card with room for some of it over its choices, and one with room for the choices alone
+        for room in [12, 4] {
+            let q = crate::Question::default();
+            let draw = |w| super::question_rows(&q, super::question_body(&q, &a, None, w, crate::tui::Notes::All, room), room, w, 1, |left, _| Line::raw(format!("{left} left"))).0;
+            let words = |rows: &[(Line, Option<Hit>)]| rows.iter().map(|(l, _)| l.to_string()).collect::<Vec<_>>();
+            // not drawn yet, no yes is taken; a no always, and words of your own
+            let yes = |n| q.unread(&a, &Reply::Choices(vec![n])) && q.unread(&a, &Reply::Note(n, "go".into()));
+            assert!(yes(1) && yes(2) && !q.unread(&a, &Reply::Choices(vec![3])) && !q.unread(&a, &Reply::Words("why?".into())));
+            let first = draw(60);
+            assert!(first.len() <= room && yes(1) && yes(2) && !yes(3), "{:?}", words(&first));
+            if room == 12 {
+                assert!(first.iter().filter(|(_, h)| h.is_some()).count() == 3 && words(&first).iter().any(|l| l.ends_with(" left")));
+            }
+            let mut seen = words(&first);
+            for _ in 0..60 {
+                if q.whole.get() { break; }
+                assert!(yes(1), "a yes before its last line");
+                // keys coming faster than it is drawn pass nothing by
+                for _ in 0..5 { q.scroll(4); }
+                seen.extend(words(&draw(60)));
+            }
+            for n in 1..=40 { assert!(seen.iter().any(|l| l.contains(&format!("part-{n:02}"))), "line {n} was never shown"); }
+            assert!(seen.iter().any(|l| l.contains("proceed?")) && !yes(1) && !yes(2));
+            // read once it stays so, back at its top and at another width
+            q.scroll(-99);
+            draw(30);
+            assert!(!q.unread(&a, &Reply::Choices(vec![1])));
+        }
+        // one that fits is read as it is drawn
+        let (q, short) = (crate::Question::default(), crate::types::Asks { text: "Run ls?".into(), ..a.clone() });
+        super::question_rows(&q, super::question_body(&q, &short, None, 60, crate::tui::Notes::All, 12), 12, 60, 1, |_, _| Line::default());
+        assert!(!q.unread(&short, &Reply::Choices(vec![1])));
+        let no = |o| crate::says_no(o);
+        assert!(no("No") && no("No, quit") && no("no (esc)") && no("Reject") && no("Cancel"));
+        assert!(!no("No sandbox") && !no("Don't ask again") && !no("Not now, always") && !no("Allow once") && !no("Nothing") && !no(""));
     }
 
     #[test]

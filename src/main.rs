@@ -665,6 +665,9 @@ struct Question {
     offset: std::cell::Cell<usize>,
     overflow: std::cell::Cell<usize>,
     offscreen: std::cell::Cell<bool>,
+    /// how far its text was shown, row after row from the first, at that width; and that all of it was, once
+    read: std::cell::Cell<(u16, usize)>,
+    whole: std::cell::Cell<bool>,
     missing_since: Option<Instant>,
     follow: std::cell::Cell<bool>,
     sending: bool,
@@ -683,7 +686,19 @@ impl Question {
 
     fn scroll(&self, rows: isize) {
         self.follow.set(false);
-        self.offset.set(self.offset.get().saturating_add_signed(rows).min(self.overflow.get()));
+        // several keys before one drawing pass no row by unshown
+        let far = if self.whole.get() { self.overflow.get() } else { self.overflow.get().min(self.read.get().1) };
+        self.offset.set(self.offset.get().saturating_add_signed(rows).min(far));
+    }
+
+    /// Whether this answer takes a choice that isn't plainly a no before all of the question was shown: goes back to
+    /// where it was left off then. Whether it asks leave for something isn't asked: what isn't sure is taken as if.
+    fn unread(&self, a: &types::Asks, answer: &asks::Reply) -> bool {
+        let ns = match answer { asks::Reply::Choices(ns) => ns.as_slice(), asks::Reply::Note(n, _) => std::slice::from_ref(n), asks::Reply::Words(_) => &[] };
+        if self.whole.get() || ns.iter().all(|&n| (n as usize).checked_sub(1).and_then(|i| a.options.get(i)).is_some_and(|o| says_no(o))) { return false; }
+        self.follow.set(false);
+        self.offset.set(self.offset.get().min(self.read.get().1));
+        true
     }
 
     fn back(&mut self) {
@@ -697,6 +712,17 @@ impl Question {
         self.error = None;
         if let Some(c) = self.digit.take() { field.insert(&c.to_string()); }
         field.insert(text);
+    }
+}
+
+/// Whether an option is plainly a no: "No, and say what to do", "Reject", never "No sandbox" or "Don't ask again".
+fn says_no(option: &str) -> bool {
+    let option = option.trim().to_lowercase();
+    let (word, rest) = option.split_at(option.find(|c: char| !c.is_alphanumeric()).unwrap_or(option.len()));
+    match word {
+        "no" => !rest.trim_start().starts_with(char::is_alphanumeric),
+        "reject" | "deny" | "decline" | "cancel" | "abort" => true,
+        _ => false,
     }
 }
 
@@ -2589,6 +2615,9 @@ impl App {
 
     fn reply(&mut self, answer: asks::Reply) {
         if self.question.sending { return; }
+        if self.session.state.asks.as_ref().is_some_and(|a| self.question.unread(a, &answer)) {
+            return self.question.error = Some(self.keys.questions.hint(&self.keys, KeyCode::PageDown, "shows the rest: read all of it before you choose this"));
+        }
         self.question.sending = true;
         self.question.error = None;
         self.session.note.clear();
@@ -2625,7 +2654,7 @@ impl App {
             return self.reply(asks::Reply::Words(words.text.clone()));
         }
         if !a.ticked.is_empty() { return self.submit_ticks(); }
-        if self.question.offscreen.get() {
+        if self.question.offscreen.get() && !a.options.get(n as usize - 1).is_some_and(|o| says_no(o)) {
             self.question.pick = Some(n as usize - 1);
             self.question.follow.set(true);
             return;
