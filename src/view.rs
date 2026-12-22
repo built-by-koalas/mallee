@@ -344,7 +344,7 @@ fn selected_count(q: &crate::Question, a: &crate::types::Asks, own: Option<Strin
 /// named here. What lies under it was not shown. (An overlay takes the question's place, a docked sidebar pushes it aside.)
 pub(super) fn covered(app: &App, width: u16) -> bool {
     app.prefix || app.leader || app.jobs.is_some() || app.help.is_some() || app.layout_edit.is_some() || app.stop.is_some()
-        || app.tabs_listed() || crate::right::over(app) || left_over(app, width) || left_open(app, width) && app.sidebar.menu.is_some()
+        || app.tabs_listed() || crate::right::over(app) || left_over(app, width) || left_open(app, width) && (app.sidebar.menu.is_some() || app.sidebar.pick.is_some())
 }
 
 /// Keep the current step and the submit button visible while the options scroll.

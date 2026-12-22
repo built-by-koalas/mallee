@@ -529,7 +529,7 @@ fn replies_follow_the_question_and_the_final_selection() {
 pub fn answer(pane: &str, agent: &str, n: u64) -> Result<(), String> {
     let a = on_pane(pane, agent, &crate::mux::capture(pane)).ok_or("The agent is no longer asking")?;
     // nothing here says which question was seen
-    if crate::sub::permission(&a) { return Err("Open this conversation to answer".into()); }
+    if crate::sub::leave(&a) { return Err("Open this conversation to answer".into()); }
     pick(pane, agent, &a, n)
 }
 
