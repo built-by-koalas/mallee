@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { OpenState, Question } from "../wire.ts";
-import { flies, folds, leaves, meets, params, pick, reply, settles, Sight, stands, write, type Draft } from "./answer.ts";
+import { flies, folds, leaves, meets, params, pick, reply, settles, Sight, stands, touched, write, type Draft } from "./answer.ts";
 import { change, draft, moved, settle } from "./drafts.ts";
 
 const target = { pane: "%1", pid: 7, agent: "claude", conv: "c1", machine: "here" };
@@ -91,7 +91,8 @@ test("answered here, the next of several questions comes without a word; answere
   assert.equal(sent && leaves(sent), undefined);
   assert.deepEqual(sent && stands(sent).note, { of: "still" });
   assert.deepEqual(sent && stands(sent).picks, []);
-  assert.equal(leaves(fresh(q)), undefined);
+  assert.equal(leaves(fresh(q))?.over, true, "also to one who only looked at it");
+  assert.equal(touched(fresh(q)), false);
   assert.equal(leaves(pick(fresh(q), q, 1))?.over, true);
 });
 
@@ -133,6 +134,62 @@ test("a pick stays but isn't sent while nobody knows whether it is no plan, and 
   assert.deepEqual(reply(q, meets(meets(picked, at, unsure), at, q), true), { n: [1] });
   const sent = settles(flies(picked, "k"), "k", { result: true }, "Long");
   assert.equal(sent && meets(sent, at, unsure).sent, "Long");
+});
+
+test("a question that was drawn once more without its command, and then went, is said to have closed", () => {
+  const q = leave();
+  const { command: _, ...redrawn } = q;
+  const last = leaves(meets(pick(fresh(q), q, 3), at, redrawn));
+  assert.deepEqual([last?.over, last && touched(last)], [true, true]);
+  // the answer from here was given, and the agent took it late: nothing closed by itself
+  const sent = settles(flies(pick(fresh(q), q, 3), "k"), "k", { result: true }, "No");
+  assert.equal(sent && leaves(stands(sent)), undefined);
+});
+
+test("after an answer that left, no redraw of its question makes the card say that nothing was sent", () => {
+  const q = leave();
+  const { command: _, ...redrawn } = q;
+  const { request: __, ...unnamed } = redrawn;
+  const lost = { error: "", code: "maybe" as const };
+  const untold = { error: "claude still asks this." };
+  const sending = flies(pick(fresh(q), q, 3), "k");
+  for (const other of [redrawn, unnamed]) {
+    const settled = (told: Parameters<typeof settles>[2]) => settles(sending, "k", told, "No") as Draft;
+    // 1. given, then drawn again
+    assert.equal(leaves(meets(settled({ result: true }), at, other)), undefined);
+    // 2. given, still asked, something picked again
+    const still = stands(settled({ result: true }));
+    assert.equal(leaves(pick(still, q, 1)), undefined);
+    assert.equal(leaves(meets(pick(still, q, 1), at, other)), undefined);
+    // 3. nobody knows
+    for (const told of [lost, untold]) assert.equal(leaves(meets(settled(told), at, other))?.went, "maybe");
+    // drawn again while it was on its way, gone before or after it was told
+    const going = meets(sending, at, other);
+    assert.equal(leaves(settles(going, "k", { result: true }, "No") as Draft), undefined);
+    assert.equal(settles(leaves(going) as Draft, "k", { result: true }, "No"), undefined);
+    assert.equal(settles(leaves(going) as Draft, "k", untold, "No")?.went, "maybe");
+    // one surely refused never left
+    assert.equal(leaves(meets(settled({ error: "It changed.", code: "changed" }), at, other))?.went, undefined);
+  }
+  // another question knows nothing of it
+  const next = meets(settles(sending, "k", { result: true }, "No"), at, { ...q, request: "r2" });
+  assert.deepEqual([next.went, leaves(next)?.over], [undefined, true]);
+  assert.equal(settles(meets(sending, at, { ...q, request: "r2" }), "k", { result: true }, "No")?.went, undefined);
+});
+
+test("words that were given aren't shown again as the question goes, only others written since", () => {
+  const q = asks();
+  const sending = flies(write(fresh(q), q, "Green"), "k");
+  const given = settles(sending, "k", { result: true }, "Green") as Draft;
+  assert.equal(leaves(given), undefined);
+  assert.equal(settles(leaves(sending) as Draft, "k", { result: true }, "Green"), undefined, "gone while it was on its way");
+  const still = stands(given);
+  assert.deepEqual([still.text, leaves(still)], ["Green", undefined], "the words stay for one who is asked still");
+  assert.equal(leaves(write(still, q, "Blue"))?.text, "Blue");
+  // words that stood there beside another choice weren't sent, but nobody waits for them
+  assert.equal(leaves(settles(flies(pick(write(fresh(q), q, "Green"), q, 1), "k"), "k", { result: true }, "Long") as Draft), undefined);
+  // nobody knows: they are shown
+  assert.equal(leaves(settles(sending, "k", { error: "", code: "maybe" }, "Green") as Draft)?.text, "Green");
 });
 
 test("the question goes back whole and as it came, and nothing goes without a connection", () => {

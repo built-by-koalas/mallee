@@ -215,6 +215,23 @@ const rules = {
 };
 
 Object.assign(rules, {
+  async "after words that were given the card goes without another word"() {
+    const p = await open("Export the orders");
+    await p.locator(".q-own").fill("For the bookkeeper");
+    await p.waitForTimeout(STILL);
+    await send(p).click();
+    await p.locator(".q-sent").waitFor();
+    await p.locator(".q-sent").waitFor({ state: "detached" });
+    await p.waitForTimeout(STILL);
+    assert.equal(await p.locator(".q, .q-over").count(), 0);
+    assert.equal((await answers(p)).length, 1);
+  },
+  async "that a question closed is said to one who only looked at it as well, for a while"() {
+    const p = await open("Answered somewhere else");
+    const line = p.locator(".q-over", { hasText: "This question has closed: it was answered somewhere else, or taken back. Nothing was sent from here." });
+    await line.waitFor();
+    await line.waitFor({ state: "detached", timeout: 14_000 });
+  },
   async "a plan that comes after its question is shown, and can be answered then"() {
     const p = await open("A plan that comes late", {}, "&plans");
     await p.locator(".q-why", { hasText: "own window" }).waitFor();

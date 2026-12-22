@@ -5,7 +5,7 @@ import type { Link } from "../link.ts";
 import { Logo } from "../Marks.tsx";
 import { drawable, mayBePlan, offer, signs, Steady } from "../question.ts";
 import type { OpenState, Question, ThreadId } from "../wire.ts";
-import { flies, folds, leaves, meets, open, params, pick, reply, settles, Sight, stands, told, write, type Draft, type Note } from "./answer.ts";
+import { flies, folds, leaves, meets, open, params, pick, reply, settles, Sight, stands, told, touched, write, type Draft, type Note } from "./answer.ts";
 import { planFor } from "./plan.ts";
 import { change, draft, listen, moved, settle } from "./drafts.ts";
 import "./question.css";
@@ -27,6 +27,10 @@ const PLANS = import.meta.env.DEV && new URLSearchParams(location.search).has("p
 const OPENS = 300;
 /** A plan can come after its question: so often it is asked for until it is there. */
 const AGAIN = 2000;
+/** An agent that draws its screen again can be without its question for a moment. */
+const REDRAWN = 500;
+/** So long it is said that a question closed which nobody was at. */
+const READ = 10_000;
 /** So long after an answer was given the agent may still show its question. */
 const GOES_ON = 6000;
 
@@ -64,7 +68,7 @@ export function QuestionCard(props: QuestionProps) {
       }}
     >
       {question && now && <Card {...props} question={question} now={now} inside={inside} />}
-      {!question && now?.over && <Over agent={state.agent} now={now} close={() => change(thread, () => undefined)} />}
+      {!question && now?.over && <Over key={thread} now={now} close={() => change(thread, () => undefined)} />}
       <Says text={question && now ? spoken(drawable(question, state.agent), now) : ""} />
     </div>
   );
@@ -352,19 +356,46 @@ function Elsewhere({ agent, why }: { agent: string; why: "drawn" | "unsure" | "p
   );
 }
 
-/** The question went away while someone was at it. */
-function Over({ agent, now: d, close }: { agent: string; now: Draft; close: () => void }) {
+/** The question went away, without an answer from here. */
+function Over({ now: d, close }: { now: Draft; close: () => void }) {
+  const [there, show] = useState(false);
+  const stays = touched(d) || d.flies !== undefined;
+  useEffect(() => {
+    const timer = setTimeout(() => show(true), REDRAWN);
+    return () => clearTimeout(timer);
+  }, []);
+  useEffect(() => {
+    if (stays) return;
+    // (its time begins again each time the window is looked at)
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const looked = (): void => {
+      clearTimeout(timer);
+      if (!document.hidden) timer = setTimeout(close, READ);
+    };
+    looked();
+    document.addEventListener("visibilitychange", looked);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", looked);
+    };
+  }, [stays]);
   if (d.flies) return <p class="q-sent">Sending your answer…</p>;
   const says =
     d.note?.of === "maybe" ? "The connection was lost on the way. Nobody knows whether your answer arrived, but the question is closed now."
     : d.note?.of === "answered" ? d.note.error
     : d.note?.of === "failed" ? `${d.note.sure ? "Your answer was not sent." : "Your answer may have arrived."} ${d.note.error}`
-    : `${agent} doesn’t ask this any more: it was answered somewhere else, or taken back. Nothing was sent from here.`;
+    : d.went === "maybe" ? "Nobody knows whether your answer arrived, but the question is closed now."
+    : d.went === "given" ? "This question has closed."
+    : "This question has closed: it was answered somewhere else, or taken back. Nothing was sent from here.";
   return (
-    <div class="q-over" role="status">
-      <p>{says}</p>
-      {d.text.trim() !== "" && <p class="q-kept">You had written: “{d.text.trim()}”</p>}
-      <button type="button" class="plain" onClick={close}>Close</button>
+    <div role="status">
+      {there && (
+        <div class="q-over">
+          <p>{says}</p>
+          {d.text.trim() !== "" && <p class="q-kept">You had written: “{d.text.trim()}”</p>}
+          <button type="button" class="plain" onClick={close}>Close</button>
+        </div>
+      )}
     </div>
   );
 }

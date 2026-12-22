@@ -8,6 +8,12 @@ export type Reply = { n: number[] } | { text: string; ticked?: boolean[] };
 export interface Draft {
   /** `identity` of its question: with another one the choice goes. */
   id: string;
+  /** The server's id of it, or of the one before while it has none. */
+  request: string | undefined;
+  /** An answer left from here to that `request`: it was given, or nobody knows. It holds however the question is drawn again. */
+  went?: "given" | "maybe";
+  /** The words that stood there as it was given: they aren't written since. */
+  gave?: string;
   /** What that question says, for one that only is asked again. */
   says: string;
   /** Options from 1, in no order. */
@@ -18,7 +24,7 @@ export interface Draft {
   /** All of a folded command was shown. */
   opened: boolean;
   /** An answer on its way: to this question, or still to the one before. */
-  flies?: { key: string; id: string };
+  flies?: { key: string; id: string; request: string | undefined };
   /** mallee gave it to the agent. */
   sent?: string;
   /** How many answers to it may have arrived, and it is asked still. After each it is as if it was asked anew: a second press, or a key
@@ -55,7 +61,10 @@ export function meets(was: Draft | undefined, state: Pick<OpenState, "target">, 
     const { over: _, ...back } = was;
     return back;
   }
-  const fresh: Draft = { id, says, picks: [], own: false, text: "", opened: false, round: 0 };
+  // (one without a request can be the same one, drawn again)
+  const request = q.request ?? was?.request;
+  const went = was?.went !== undefined && was.request === request ? { went: was.went, ...(was.gave !== undefined && { gave: was.gave }) } : {};
+  const fresh: Draft = { id, request, ...went, says, picks: [], own: false, text: "", opened: false, round: 0 };
   if (!was) return fresh;
   const flies = was.flies && { flies: was.flies };
   if (was.sent !== undefined || was.flies) return { ...fresh, ...flies };
@@ -67,10 +76,13 @@ export function meets(was: Draft | undefined, state: Pick<OpenState, "target">, 
 /** No question is asked any more. */
 export function leaves(was: Draft): Draft | undefined {
   if (was.flies) return was.over ? was : { ...was, over: true };
-  if (was.sent !== undefined) return undefined;
-  if (begun(was) || was.note?.of === "maybe" || was.note?.of === "failed" || was.note?.of === "answered") return was.over ? was : { ...was, over: true };
-  return undefined;
+  // An answer from here was given, so it closed by that. Only words that were written since are shown once more.
+  if (was.went === "given" && (was.text.trim() === "" || was.text === was.gave)) return undefined;
+  return was.over ? was : { ...was, over: true };
 }
+
+/** Whether someone was at it, or something is to be read of it: then the line that it closed stays until it is closed. */
+export const touched = (d: Draft): boolean => begun(d) || d.note !== undefined || d.went !== undefined;
 
 /** A long command is folded at first: about so many lines of it are seen. */
 const LINES = 7;
@@ -120,7 +132,7 @@ export function told(q: Question, d: Draft): string {
 
 export function flies(d: Draft, key: string): Draft {
   const { note: _, ...rest } = d;
-  return { ...rest, flies: { key, id: d.id } };
+  return { ...rest, flies: { key, id: d.id, request: d.request } };
 }
 
 /** The choice is gone, and what was written is picked by nobody. */
@@ -130,11 +142,14 @@ const anew = (d: Draft): Draft => ({ ...d, picks: [], own: false, round: d.round
  *  question as it stands then. */
 export function settles(d: Draft, key: string, was: Told<"answer">, says: string): Draft | undefined {
   if (d.flies?.key !== key) return d;
-  const { flies: { id }, ...rest } = d;
+  const { flies: { id, request }, ...left } = d;
   const same = id === d.id;
+  // A surely refused one never left.
+  const went = !("error" in was) ? "given" : was.code === undefined || was.code === "maybe" || was.code === "answered" ? "maybe" : undefined;
+  const rest: Draft = went !== undefined && request === d.request ? { ...left, went, ...(went === "given" && same && { gave: d.text }) } : left;
   if (!("error" in was)) {
-    if (!same) return rest;
-    return d.over ? undefined : { ...rest, sent: says };
+    if (d.over) return leaves(rest);
+    return same ? { ...rest, sent: says } : rest;
   }
   const before = same ? {} : { before: true as const };
   if (was.code === "maybe") return { ...anew(rest), note: { of: "maybe", ...before } };
