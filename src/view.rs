@@ -2404,7 +2404,8 @@ fn draw_lines(app: &App, frame: &mut Frame, area: Rect, lines: &[Line<'static>],
         }
     };
     let g = GUTTER as u16;
-    let covered = covered(app, frame.area().width);
+    // an overlay's panel or a note of several lines lies over some of these rows, and leaves what they do
+    let covered = covered(app, frame.area().width) || app.overlay != Overlay::None || app.session.note.lines().count() > 1;
     if !covered { app.sub_sends.borrow_mut().clear(); }
     for (i, line) in lines.iter().enumerate().rev() {
         // the gutter drawn on its own, the words wrapped beside it: a long line's next rows keep its column

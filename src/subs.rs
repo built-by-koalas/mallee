@@ -531,7 +531,7 @@ mod tests {
     fn a_subs_yes_goes_from_the_thread_only_with_its_question_in_view() {
         crate::plan_comments::alone("subs::tests::a_subs_yes_goes_from_the_thread_only_with_its_question_in_view", || {
             // the button as drawn at 80 columns and this height, with its key
-            let drawn = |command: &str, n: u64, h: u16| {
+            let under = |over: fn(&mut App), command: &str, n: u64, h: u16| {
                 let (mut app, _tx) = crate::plan_comments::app();
                 let question = sub::Question { asks: crate::plan_comments::runs(command), request: None, custom: false };
                 let (mut pane, tab) = running("docs", "asks", "");
@@ -541,6 +541,7 @@ mod tests {
                 app.sub_answer = Some(("%docs".into(), question.key(), n));
                 (app.cols, app.reading) = (80, 74);
                 app.layout_thread();
+                over(&mut app);
                 let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, h)).unwrap();
                 t.draw(|f| view::draw(&mut app, f)).unwrap();
                 let rows: String = t.backend().buffer().content.iter().map(|c| c.symbol()).collect();
@@ -551,9 +552,12 @@ mod tests {
             let long = (1..=40).map(|n| format!("rm -rf build/part-{n:02}")).collect::<Vec<_>>().join("\n");
             for (command, n, h, says, does) in [("rm -rf ~", 1, 60, "Send to docs", "send"), ("rm -rf ~", 1, 16, "Open docs to answer", "tab"),
                 ("rm -rf ~", 2, 16, "Send to docs", "send"), (&long, 1, 24, "Open docs to answer", "tab"), (&long, 1, 60, "Open docs to answer", "tab"), (&long, 2, 24, "Send to docs", "send")] {
-                let (rows, key) = drawn(command, n, h);
+                let (rows, key) = under(|_| (), command, n, h);
                 assert!(rows.contains(says) && key == does, "{n} at {h}: {key} {rows}");
             }
+            // first drawn with something over it: a click on what is left of its Send opens the sub's thread
+            let overs: [(&str, fn(&mut App)); 2] = [("the agents' panel", |a| a.overlay = crate::Overlay::Subs), ("a long note", |a| a.session.note = "one\ntwo\nthree".into())];
+            for (name, over) in overs { assert_eq!(under(over, "rm -rf ~", 1, 60).1, "tab", "{name}"); }
         });
     }
 
