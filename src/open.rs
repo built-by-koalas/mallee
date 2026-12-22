@@ -229,11 +229,11 @@ pub(crate) struct Far {
 const REOPEN: &str = "reopen";
 const WAIT: Duration = Duration::from_secs(10);
 
+/// Beside whatever has the agent on this computer, by any name and in any tmux: only another phone or browser window
+/// keeps this one out. One of an older mallee may hold no lock, and has its tag.
 fn lease(pane: &mux::Pane) -> Result<std::fs::File, Refusal> {
     let lease = mux::pane_lock(&pane.id, "phone")?.ok_or(Refusal::Occupied)?;
-    let follower = mux::tagged(&pane.id, "follower");
-    let pane = mux::Pane { follower, ..Default::default() };
-    if pane.followed_elsewhere() && !koala::desktops().contains_key(&pane.follower) { return Err(Refusal::Occupied); }
+    if mux::held_elsewhere(&pane.id) && !mux::in_a_terminal(&pane.id) { return Err(Refusal::Occupied); }
     Ok(lease)
 }
 
