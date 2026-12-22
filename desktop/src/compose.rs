@@ -1107,6 +1107,8 @@ impl ThreadView {
                 format!("{agent} ended, or the connection to {machine} was lost. Your next message starts it again there, in the same conversation. If it still runs there, that ends it first, even in the middle of a turn.")
             } else if resumable {
                 format!("{agent} stopped. Your next message starts it again.")
+            } else if agent == "codex" && c.elsewhere() {
+                format!("{agent} ended, or the connection to {machine} was lost. {} Start a new thread to go on.", mallee::sub::CODEX_ENDED)
             } else {
                 format!("{agent} has ended and can't be taken up again from here. Start a new thread to go on.")
             };
