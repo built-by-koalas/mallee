@@ -239,6 +239,10 @@ fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
         Span::styled(format!("  ·  sub of {}", app.agent_name()), view::grey())];
     rows.push((view::one_row(head, inner), None));
     let picked = pane.zip(question).and_then(|(p, q)| app.sub_answer.as_ref().filter(|(id, asked, _)| *id == p.id && *asked == q.key()).map(|(_, _, n)| *n as usize));
+    // chosen or sent for a question that is no longer this one (agy's gets another key once its call is written): nothing goes
+    // till something is chosen in this one, for the agent's own mark can stand on a yes
+    let stale = pane.zip(question).is_some_and(|(p, q)| [app.sub_answer.as_ref().map(|(id, asked, _)| (id, asked)), app.sub_changed.as_ref().map(|(id, asked)| (id, asked))]
+        .into_iter().flatten().any(|(id, asked)| *id == p.id && *asked != q.key()));
     // what a stream asks is answered in it; a sub on another machine has its pane here
     let terminal = |q: &sub::Question| q.request.is_none() && crate::asks::unread(&s.agent, &q.asks);
     // ticks, several questions together and words of your own are answered in its own thread
@@ -266,13 +270,13 @@ fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
         }
     }
     if let Some(p) = pane {
-        if app.sub_changed.as_ref().is_some_and(|(id, asked)| *id == p.id && question.is_some_and(|q| q.key() != *asked)) {
+        if stale {
             rows.push((view::one_row(vec![Span::styled(CHANGED, Style::new().fg(Color::Yellow))], inner), None));
         }
         let own = question.is_some_and(|q| q.asks.options.get(pick - 1).is_some() && crate::asks::own_key(&q.asks, &p.agent) == Some(pick.to_string()));
         let (label, key) = if app.sending_choice.contains(&p.id) { ("Sending…".to_string(), None) }
             // anything but a no to a text cut here is said in its own thread, which knows what of it was shown
-            else if let Some(q) = quick.filter(|_| !own && (fits || !sub::grants(&asked, pick as u64))) {
+            else if let Some(q) = quick.filter(|_| !stale && !own && (fits || !sub::grants(&asked, pick as u64))) {
                 // no enter's mark: enter is the message box's
                 let whole = format!(" Send to {}{host} ", s.name);
                 // where it goes gives way before whom it goes to
@@ -495,6 +499,31 @@ mod tests {
             app.open_row(&format!("send|{}|{}|1", pane.id, question("Delete the old log?").key()));
             assert_eq!(app.session.note, CHANGED);
             assert!(app.sending_choice.is_empty());
+        });
+    }
+
+    #[test]
+    fn a_choice_made_for_the_question_before_is_not_sent_as_another() {
+        crate::plan_comments::alone("subs::tests::a_choice_made_for_the_question_before_is_not_sent_as_another", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            let question = |id: &str| sub::Question { asks: crate::types::Asks { prompt: Some(id.into()), text: "Delete the old log?".into(),
+                options: vec!["Yes, delete it".into(), "Keep it".into()], selected: 1, ..Default::default() }, request: None, custom: false };
+            let (mut pane, tab) = running("docs", "asks", "");
+            pane.parent = app.session.pane();
+            let mut s = Sub::running(&pane, None);
+            s.live = Some((pane, Some(sub::Tab { question: Some(question("its call written")), ..tab.unwrap() })));
+            let draw = |app: &App| {
+                let (mut out, mut keys) = (Vec::new(), Vec::new());
+                asks(app, &s, "Delete the old log?", 60, &mut Page { out: &mut out, keys: &mut keys });
+                (out.iter().map(text).collect::<String>(), keys)
+            };
+            app.sub_answer = Some(("%docs".into(), question("as first drawn").key(), 2));
+            let (rows, keys) = draw(&app);
+            assert!(rows.contains(CHANGED) && !keys.iter().any(|k| k.starts_with("send|")), "{rows} {keys:?}");
+            // chosen in this one, it goes, and as chosen
+            app.open_row(keys.iter().find(|k| k.starts_with("pick|") && k.ends_with("|2")).unwrap());
+            let (rows, keys) = draw(&app);
+            assert!(!rows.contains(CHANGED) && keys.iter().any(|k| k.starts_with("send|") && k.ends_with("|2")), "{rows} {keys:?}");
         });
     }
 

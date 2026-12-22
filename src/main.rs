@@ -2553,6 +2553,8 @@ impl App {
                 Msg::InboxAnswered(key, result) => {
                     self.sending_choice.remove(&key);
                     if !result.as_ref().is_err_and(|e| e.contains("question changed")) { self.sub_changed = None; }
+                    // the choice went: the next question has none yet, and is no changed one
+                    if result.is_ok() { self.sub_answer.take_if(|(pane, ..)| *pane == key); }
                     self.settle();
                     let yours = self.inbox_answered.take_if(|k| *k == key).is_some();
                     if result.is_ok() {
